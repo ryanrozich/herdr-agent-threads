@@ -17,33 +17,34 @@ Long agent sessions are hard to look back through. The answer you got an hour ag
 
 ## How it works
 
-Press `Cmd-Shift-T` in a Claude Code, Codex, OpenCode, Pi or Cursor terminal. Agent Threads opens to its right and keeps up with that session as it runs. Press it again to move between the pane and the terminal. Every terminal can have its own Agent Threads pane, and each pane follows only its own session.
+Press `Cmd-Shift-T` in a Claude Code, Codex, OpenCode, Pi, Cursor, Antigravity or Amp terminal. Agent Threads opens to its right and keeps up with that session as it runs. Press it again to move between the pane and the terminal. Every terminal can have its own Agent Threads pane, and each pane follows only its own session.
 
-Agent Threads reads the agent's session on your computer. It sends nothing over the network, and it never types into your terminal except when you press `q` to quote.
+Agent Threads reads the agent's session on your computer. It sends nothing over the network, and it never types into your terminal except when you press `q` to quote. Amp is the one exception to the first: Amp keeps its threads on its own server, so the pane reads an Amp thread with Amp's own `amp threads export`, which asks Amp's server with the login Amp already has.
 
 ## Which agents it reads
 
-Tested on Claude Code 2.1.318, Codex CLI 0.160.0, OpenCode 1.19.5 and 2.2.5, Pi 1.5.0 (the terminal agent, not Pi Durable), and the Cursor agent CLI 2026.11.05. OpenCode 2.x moved its sessions to new tables, and the pane reads whichever the database has. None of these formats is a public promise, so a new version can change what the pane finds.
+Tested on Claude Code 2.1.318, Codex CLI 0.160.0, OpenCode 1.19.5 and 2.2.5, Pi 1.5.0 (the terminal agent, not Pi Durable), the Cursor agent CLI 2026.11.05, the Antigravity CLI (`agy`) 1.5.3, and Amp 0.0.1794182455. OpenCode 2.x moved its sessions to new tables, and the pane reads whichever the database has. None of these formats is a public promise, so a new version can change what the pane finds.
 
-| | Claude Code | Codex | OpenCode | Pi | Cursor |
-|---|---|---|---|---|---|
-| Prompts, replies, search, copy, quote, links | Yes | Yes | Yes | Yes | Yes |
-| Pasted images | Yes | Yes | Yes | Yes, while the temporary file Pi saved is on disk | No, the word `[Image]` shows in their place |
-| Tokens, time, model, tool count, cache hit | Yes | Yes | Yes | Yes | Tool count, and the time of a turn the pane watched. No tokens, model or cache |
-| Agent messages | Yes | Yes | No | No | No |
-| Reads its session from | A JSONL file | A JSONL file | A SQLite database, read-only | A JSONL file | A JSONL file |
-| Finds the terminal's session by | The process's session record | The file the process has open | The terminal's title, then its folder | Its command line, then its folder | The chat the process has open, then its command line, then its folder |
+| | Claude Code | Codex | OpenCode | Pi | Cursor | Antigravity | Amp |
+|---|---|---|---|---|---|---|---|
+| Prompts, replies, search, copy, quote, links | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| Pasted images | Yes | Yes | Yes | Yes, while the temporary file Pi saved is on disk | No, the word `[Image]` shows in their place | No | No |
+| Tokens, time, model, tool count, cache hit | Yes | Yes | Yes | Yes | Tool count, and the time of a turn the pane watched. No tokens, model or cache | Yes, with the model you chose in agy | Yes |
+| Agent messages | Yes | Yes | No | No | No | No | No |
+| Reads its session from | A JSONL file | A JSONL file | A SQLite database, read-only | A JSONL file | A JSONL file | A JSONL file | Amp's server, through `amp threads export` |
+| Finds the terminal's session by | The process's session record | The file the process has open | The terminal's title, then its folder | Its command line, then its folder | The chat the process has open, then its command line, then its folder | The conversation folder the process has open, then its command line | Its command line, then the thread Amp last ran in the folder |
 
 Where an agent has no data, the pane leaves the feature out:
 
 - **OpenCode has no agent messages.** Its subagents run as separate sessions, so nothing arrives in the session you are reading, and the agents button and `a` hint stay hidden.
-- **Pi has no agent messages** either: it has no subagents of its own. Nor does Cursor's transcript.
+- **Pi has no agent messages** either: it has no subagents of its own. Nor do Cursor's, Antigravity's or Amp's records.
 - **Pi pastes an image as a file path.** `Ctrl-V` in Pi saves the image to a temporary file and puts its path in your prompt. The pane shows `[Image #1]` in place of that path and the image as a thumbnail, after checking the file starts like a PNG, JPEG, GIF or WebP. It reads only files named `pi-clipboard-<id>` in the temp folder, the name Pi gives them. The pane keeps its own copy once shown. If macOS or a reboot clears the file before then, the open turn shows its path with "Image no longer on disk".
 - **Cursor records no tokens, model or turn time.** The pane leaves out tokens, model and cache. A turn shows a time only when the pane watched it run, from when Cursor wrote the prompt (a few seconds after you sent it) to the turn's end. A turn read from the file later shows none. A prompt's clock time is Cursor's own, to the minute.
 - **Cursor keeps no pasted image in its transcript.** It writes the word `[Image]` where the image was, and the pane shows that word.
 - **Cursor joins thinking onto the reply.** Thinking it hides is the word `[REDACTED]` after the reply, and the pane drops it. Thinking it keeps has no mark that tells it apart from the reply, so the pane shows the reply as Cursor stored it. In testing, Composer's thinking was hidden and Grok 4.7 stored none.
 - **A Codex, OpenCode or Pi turn with no usage on record**, such as one you stopped right away, shows no token count. Claude Code's cards still show theirs.
-- **Codex, OpenCode, Pi and Cursor report no status to Herdr here**, so the pane looks for a new session every 3 seconds, and a quote pressed while they work has no "will queue it" message.
+- **Antigravity and Amp keep no pasted image the pane can read.** Their prompts show as text.
+- **Codex, OpenCode, Pi, Cursor, Antigravity and Amp report no status to Herdr here**, so the pane looks for a new session every 3 seconds, and a quote pressed while they work has no "will queue it" message.
 
 Some behaviour differs by agent:
 
@@ -53,6 +54,8 @@ Some behaviour differs by agent:
 - **Pi's `/tree` branches stay in the list.** Pi keeps a branch you left in the same file, and the pane reads the file in order, so both branches' turns show.
 - **Cursor is found by the chat it has open.** Cursor keeps each chat's database open, and the file's path names the chat. The pane reads that path and never the database. A new chat (`/clear`) opens its database with its first prompt, so until then the pane stays on the chat before it. Without an open chat the pane takes `--resume <id>` from Cursor's command line, else the folder's newest chat since Cursor started.
 - **Cursor sometimes writes its whole file again.** After `Esc`, for example, it writes the chat again from its own records, keeping only the last turn's end, and the pane reads the file again from the top. If you press `Esc` before Cursor has written your prompt, Cursor drops that prompt and marks the turn before it as stopped, so the pane shows that turn as stopped.
+- **Antigravity is found by the conversation it has open.** `agy` keeps the conversation's folder open (`~/.gemini/antigravity-cli/brain/<id>`), and the pane reads `transcript_full.jsonl` in it, the copy that keeps long replies whole. A new conversation writes its file with the first prompt. Without an open folder the pane takes `--conversation <id>` from the command line. The model is the one agy records when you choose it, with its level, such as "Medium".
+- **Amp keeps its threads on its server.** Amp writes a log for each thread it runs (`~/.cache/amp/logs/threads/<thread id>.log`), and the pane watches that log: when it grows, the pane reads the thread again with `amp threads export <id>`, about a second and a half each time. Amp records the last thread it ran in each folder, so the pane takes `amp threads continue <id>` from the command line, else that thread, if Amp wrote it after this Amp started. With two Amp terminals in one folder that is a guess with **Choose**, as for OpenCode. Without the network, or with Amp logged out, the read fails and says so.
 - **OpenCode's `/undo` shows late.** The pane keeps an undone turn until OpenCode deletes it, at your next prompt.
 
 ## Screenshots
@@ -85,7 +88,7 @@ To quote part of a reply on Herdr 0.1.13 or newer, open the turn, drag across th
 
 ## Install
 
-Needs the [Herdr](https://herdr.dev) app (built on 0.1.12), `jq`, and at least one of Claude Code, Codex, OpenCode, Pi or Cursor. Codex also needs `lsof`, OpenCode needs `sqlite3`, `pgrep` and `lsof`, and Pi and Cursor need `pgrep` and `lsof`. Besides those it runs its own `sh` scripts, `hc` and `git remote get-url origin` (for link rules).
+Needs the [Herdr](https://herdr.dev) app (built on 0.1.12), `jq`, and at least one of Claude Code, Codex, OpenCode, Pi, Cursor, Antigravity or Amp. Codex also needs `lsof`, OpenCode needs `sqlite3`, `pgrep` and `lsof`, Pi, Cursor and Antigravity need `pgrep` and `lsof`, and Amp needs `pgrep`, `lsof` and `shasum`. Besides those it runs its own `sh` scripts, `hc` and `git remote get-url origin` (for link rules).
 
 ```sh
 git clone https://github.com/ryanrozich/herdr-agent-threads

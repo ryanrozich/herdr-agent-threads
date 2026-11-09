@@ -1,6 +1,9 @@
 // agent-threads: the agents the pane can read, as pure functions (no Herdr imports), so the
-// tests run them under bun. Claude Code, Codex, Pi and Cursor append to a JSONL file. OpenCode
-// keeps every session in one SQLite database, so its "file" is "<database>#<session id>".
+// tests run them under bun. Claude Code, Codex, Pi, Cursor and Antigravity append to a JSONL
+// file. OpenCode keeps every session in one SQLite database, so its "file" is
+// "<database>#<session id>". Amp keeps its threads on its server; its "file" is the thread's
+// local log (<cache>/logs/threads/<thread id>.log), which grows as the thread does, and amp.sh
+// reads the thread itself with Amp's own `amp threads export`.
 
 export const HARNESS = {
   claude: { key: "claude", name: "Claude Code", short: "Claude", cmd: "claude" },
@@ -8,6 +11,21 @@ export const HARNESS = {
   opencode: { key: "opencode", name: "OpenCode", short: "OpenCode", cmd: "opencode" },
   pi: { key: "pi", name: "Pi", short: "Pi", cmd: "pi" },
   cursor: { key: "cursor", name: "Cursor", short: "Cursor", cmd: "cursor-agent" },
+  antigravity: { key: "antigravity", name: "Antigravity", short: "Antigravity", cmd: "agy" },
+  amp: { key: "amp", name: "Amp", short: "Amp", cmd: "amp" },
+};
+
+// Each agent's mark, as Herdr itself draws it (Herdr's bundled icons: LobeHub icons, MIT, and
+// Pi's own mark; see ICONS.md). tint: a one-colour mark drawn in white on the tile (svg()),
+// else a full-colour one drawn as it is (image()). Claude keeps its own orange tile.
+export const MARKS = {
+  claude: { icon: "claude-mark", tile: "#d97757", tint: true },
+  codex: { icon: "logo-codex", tile: "#1c1d21", tint: false },
+  opencode: { icon: "logo-opencode", tile: "#1c1d21", tint: true },
+  pi: { icon: "logo-pi", tile: "#1c1d21", tint: true },
+  cursor: { icon: "logo-cursor", tile: "#1c1d21", tint: true },
+  antigravity: { icon: "logo-antigravity", tile: "#1c1d21", tint: false },
+  amp: { icon: "logo-amp", tile: "#1c1d21", tint: false },
 };
 
 const base = (p) => (p ?? "").split("/").pop().replace(/^-/, "");
@@ -25,9 +43,11 @@ export function harnessOf(fg, pane) {
   const script = WRAPPERS.has(cmd) ? base(argv[1]).replace(/\.[cm]?js$/, "") : null;
   if (cmd === "cursor-agent" || name === "cursor-agent" || script === "cursor-agent" || pane?.app === "cursor"
     || argv.slice(0, 4).some((a) => CURSOR_SCRIPT.test(a ?? ""))) return "cursor";
-  for (const key of ["codex", "opencode", "pi"]) {
+  for (const key of ["codex", "opencode", "pi", "amp"]) {
     if (cmd === key || name === key || script === key || pane?.app === key) return key;
   }
+  // Antigravity's CLI is a native program named agy.
+  if (cmd === "agy" || name === "agy" || pane?.app === "antigravity") return "antigravity";
   if (cmd === "claude" || script === "claude" || /^\d+\.\d+\.\d+/.test(fg?.name ?? "") || pane?.app === "claude-code") return "claude";
   return null;
 }
@@ -38,11 +58,18 @@ const CURSOR_SCRIPT = /\/cursor-agent\/versions\/[^/]+\/index\.js$/;
 const PI_FILE = /\/(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z)_([^/]+)\.jsonl$/;
 // Cursor writes a chat to <data>/projects/<folder>/agent-transcripts/<id>/<id>.jsonl.
 const CURSOR_FILE = /\/agent-transcripts\/([^/]+)\/\1\.jsonl$/;
+// Antigravity's CLI writes a conversation to <data>/brain/<id>/.system_generated/logs/
+// transcript_full.jsonl (transcript.jsonl beside it cuts long fields).
+const AGY_FILE = /\/brain\/([0-9A-Za-z_-]+)\/\.system_generated\/logs\/transcript(?:_full)?\.jsonl$/;
+// Amp's local log of a thread: <cache>/logs/threads/T-<id>.log.
+const AMP_FILE = /\/logs\/threads\/(T-[0-9A-Za-z-]+)\.log$/;
 
 export function harnessOfFile(file) {
   const f = file ?? "";
   if (f.includes(".db#")) return "opencode";
   if (CURSOR_FILE.test(f)) return "cursor";
+  if (AGY_FILE.test(f)) return "antigravity";
+  if (AMP_FILE.test(f)) return "amp";
   if (PI_FILE.test(f)) return "pi";
   return /\/rollout-[^/]*\.jsonl$/.test(f) ? "codex" : "claude";
 }
@@ -88,6 +115,8 @@ export function idOfFile(file) {
   if (f.includes(".db#")) return f.slice(f.lastIndexOf("#") + 1);
   const pi = PI_FILE.exec(f);
   if (pi) return pi[2];
+  const other = AGY_FILE.exec(f) ?? AMP_FILE.exec(f);
+  if (other) return other[1];
   const name = f.split("/").pop().replace(/\.jsonl$/, "");
   const m = /^rollout-.*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(name);
   return m ? m[1] : name;
@@ -122,6 +151,46 @@ export function cursorArgv(argv) {
     else if (a === "--continue") cont = true;
   }
   return { id: /^[0-9A-Za-z_-]{8,}$/.test(id ?? "") ? id : null, cont };
+}
+
+// The transcript of an Antigravity conversation, under its data folder.
+export function agyFile(data, id) {
+  return `${data}/brain/${id}/.system_generated/logs/transcript_full.jsonl`;
+}
+
+// The conversation an Antigravity process has open, from a folder it holds open
+// (<data>/brain/<id>): { data, id }, or null.
+export function agyBrain(path) {
+  const m = /^(.+)\/brain\/([0-9A-Za-z_-]{8,})\/?$/.exec(path ?? "");
+  return m ? { data: m[1], id: m[2] } : null;
+}
+
+// The conversation named on an agy command line: { id, cont }. --conversation <id> resumes
+// one; -c or --continue the most recent.
+export function agyArgv(argv) {
+  const args = argv ?? [];
+  let id = null;
+  let cont = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--conversation") id = args[i + 1] ?? null;
+    else if (a.startsWith("--conversation=")) id = a.slice(15);
+    else if (a === "-c" || a === "--continue") cont = true;
+  }
+  return { id: /^[0-9A-Za-z_-]{8,}$/.test(id ?? "") ? id : null, cont };
+}
+
+// The thread named on an amp command line: `amp threads continue <id>` (also `t c`), or null.
+export function ampArgv(argv) {
+  const args = argv ?? [];
+  const at = args.findIndex((a) => a === "threads" || a === "thread" || a === "t");
+  if (at < 0 || !["continue", "c"].includes(args[at + 1])) return null;
+  return args.slice(at + 2).find((a) => /^T-[0-9A-Za-z-]{8,}$/.test(a)) ?? null;
+}
+
+// The local log of an Amp thread, under Amp's cache folder.
+export function ampFile(cache, id) {
+  return `${cache}/logs/threads/${id}.log`;
 }
 
 // The database of an OpenCode "file".
