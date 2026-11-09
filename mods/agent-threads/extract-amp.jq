@@ -54,7 +54,11 @@ def reply:
        u: {i: (.inputTokens // 0), o: (.outputTokens // 0), cr: (.cacheReadInputTokens // 0), cc: (.cacheCreationInputTokens // 0)}}
       + (if .timestamp then {ts: .timestamp} else {} end) );
 
-(.messages // []) as $msgs
+# A run without --argjson off (a syntax check) reads from the first prompt; input other than
+# an export prints nothing.
+select(type == "object")
+| ($ARGS.named.off // 0) as $off
+| (.messages // []) as $msgs
 | [$msgs | to_entries[] | select(.value | prompt) | .key] as $at
 | ($at | length) as $n
 | [range(0; $n) as $i | $msgs[$at[$i]:($at[$i + 1] // ($msgs | length))]] as $turns
