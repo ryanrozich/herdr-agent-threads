@@ -1,12 +1,15 @@
-// Writes the synthetic Codex, OpenCode, Pi and Cursor sessions staged for the README's "beside
-// each agent" screenshot: the made-up acme-web project of make-hero.js, a few turns each, in the
-// line shapes the tests use. Nothing here comes from a real session.
+// Writes the synthetic Codex, OpenCode, Pi, Cursor, Antigravity and Amp sessions staged for the
+// README's "beside each agent" screenshot: the made-up acme-web project of make-hero.js, a few
+// turns each, in the line shapes the tests use. Nothing here comes from a real session.
 // Usage: bun test/make-agents.js <out folder> <cwd> <startISO>
 // Writes <out>/rollout-<time>-<id>.jsonl (Codex), <out>/opencode.db (OpenCode 2.x; the pane reads
-// "<out>/opencode.db#ses_0003acme"), <out>/<time>_<id>.jsonl (Pi) and
-// <out>/agent-transcripts/<id>/<id>.jsonl (Cursor), and prints the four paths.
+// "<out>/opencode.db#ses_0003acme"), <out>/<time>_<id>.jsonl (Pi),
+// <out>/agent-transcripts/<id>/<id>.jsonl (Cursor), <out>/brain/<id>/.system_generated/logs/
+// transcript_full.jsonl (Antigravity), and for Amp <out>/amp/logs/threads/<id>.log, the thread
+// <out>/amp/<id>.json and <out>/amp/amp, a stand-in for `amp threads export` that prints it: put
+// that at <the app's HOME>/.amp/bin/amp. Prints the six paths the pane's transcript takes.
 import { Database } from "bun:sqlite";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [out, cwd, start] = process.argv.slice(2);
@@ -130,4 +133,62 @@ writeFileSync(cursorFile, [
   cline2({ type: "turn_ended", status: "success" }),
 ].join(""));
 
-console.log([codexFile, `${ocPath}#${SID}`, piFile, cursorFile].join("\n"));
+// ---- Antigravity: a conversation's transcript ----
+const agyId = "00000000-0000-4000-8000-0000000000a9";
+const agyDir = join(out, "brain", agyId, ".system_generated", "logs");
+mkdirSync(agyDir, { recursive: true });
+const A0 = T0 + 2400000;
+let step = 0;
+const astep = (o, ms) => `${JSON.stringify({ step_index: step++, created_at: iso(A0 + ms).replace(/\.\d+Z$/, "Z"), status: "DONE", ...o })}\n`;
+const auser = (text, ms, model) => astep({ source: "USER_EXPLICIT", type: "USER_INPUT",
+  content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: ${iso(A0 + ms)}.\n</ADDITIONAL_METADATA>${model
+    ? `\n<USER_SETTINGS_CHANGE>\nThe user changed setting \`Model Selection\` from None to ${model}. No need to comment on this change if the user doesn't ask about it.\n</USER_SETTINGS_CHANGE>` : ""}` }, ms);
+const aplan = (ms, content, calls, [i, o, cr]) => astep({ source: "MODEL", type: "PLANNER_RESPONSE", ...(content ? { content } : {}),
+  input_tokens: i, output_tokens: o, cache_read_tokens: cr, ...(calls ? { tool_calls: calls.map((name) => ({ name, args: {} })) } : {}) }, ms);
+const aout = (ms) => astep({ source: "MODEL", type: "GENERIC", content: "(tool output)" }, ms);
+const agyFile = join(agyDir, "transcript_full.jsonl");
+writeFileSync(agyFile, [
+  auser("Why does the search box lose its text when I go back?", 0, "Gemini 3.5 Flash (Medium)"),
+  aplan(2000, null, ["grep_search"], [11400, 70, 0]),
+  aout(4000),
+  aplan(6000, null, ["view_file"], [2300, 90, 9300]),
+  aout(7000),
+  aplan(12000, "The search page keeps its text in component state, which resets when the page mounts again on back.\n\nKeeping it in the URL (`?q=`) fixes both back and reload:\n\n- `SearchBox` reads `q` from the URL on mount\n- typing updates `q` with `replace`, so it adds no history entry\n\nShall I make the change?", null, [2400, 160, 9600]),
+  auser("Yes, do it", 60000),
+  aplan(63000, null, ["replace_file_content"], [2600, 210, 10100]),
+  aout(64000),
+  aplan(68000, "Done. `SearchBox` now keeps the query in `?q=`, and going back restores it.", null, [2800, 40, 10600]),
+].join(""));
+
+// ---- Amp: a thread, as `amp threads export` prints it, and its local log ----
+const ampId = "T-00000000-0000-7000-8000-0000000000a3";
+const ampDir = join(out, "amp");
+mkdirSync(join(ampDir, "logs", "threads"), { recursive: true });
+const M0 = T0 + 3000000;
+let mid = 0;
+const muser = (ms, ...content) => ({ role: "user", messageId: ++mid, createdAt: iso(M0 + ms), content });
+const msaid = (ms, content, stopReason, [i, o, cr, cc]) => ({ role: "assistant", messageId: ++mid, createdAt: iso(M0 + ms), content,
+  state: { type: "complete", stopReason },
+  usage: { model: "claude-sonnet-5-5", timestamp: iso(M0 + ms + 80), inputTokens: i, outputTokens: o, cacheReadInputTokens: cr, cacheCreationInputTokens: cc } });
+const mtext = (text) => ({ type: "text", text });
+const mtool = (name) => ({ type: "tool_use", id: "toolu_1", name, input: {} });
+const mresult = () => ({ type: "tool_result", toolUseID: "toolu_1", run: { status: "done" } });
+writeFileSync(join(ampDir, `${ampId}.json`), JSON.stringify({ id: ampId, v: 1, created: M0, title: "Flaky date test", agentMode: "smart", messages: [
+  muser(0, mtext("The date test fails only after 6 pm. Why?")),
+  msaid(3000, [mtext("Reading the test."), mtool("Read")], "tool_use", [12, 60, 0, 18000]),
+  muser(3100, mresult()),
+  msaid(9000, [mtext("It builds \"today\" in UTC but formats it in local time, so after 6 pm in UTC-6 the two are a day apart.\n\nPassing `timeZone: \"UTC\"` to the formatter in `formatDay()` makes them agree.")], "end_turn", [8, 140, 18000, 200]),
+  muser(70000, mtext("Fix it and run the test")),
+  msaid(74000, [mtool("edit_file")], "tool_use", [6, 90, 18200, 150]),
+  muser(74100, mresult()),
+  msaid(79000, [mtool("Bash")], "tool_use", [6, 40, 18350, 120]),
+  muser(79100, mresult()),
+  msaid(83000, [mtext("Fixed, and `date.test.ts` passes at any hour now.")], "end_turn", [5, 30, 18470, 60]),
+] }));
+const ampLog = join(ampDir, "logs", "threads", `${ampId}.log`);
+writeFileSync(ampLog, "synthetic thread log\n");
+const ampBin = join(ampDir, "amp");
+writeFileSync(ampBin, `#!/bin/sh\n# A stand-in for Amp: \`amp threads export <id>\` prints the staged thread.\n[ "$1 $2" = "threads export" ] && [ -f "${ampDir}/$3.json" ] && exec cat "${ampDir}/$3.json"\nexit 1\n`);
+chmodSync(ampBin, 0o755);
+
+console.log([codexFile, `${ocPath}#${SID}`, piFile, cursorFile, agyFile, ampLog].join("\n"));
