@@ -10,7 +10,7 @@ The pane draws each agent's own mark in the header badge, the "No turns yet" sta
 | `mods/agent-threads/logo-pi.svg` | Pi | Herdr's `pi.svg`, Pi's own mark | White on a dark tile |
 | `mods/agent-threads/logo-cursor.svg` | Cursor | Herdr's `cursor.svg`, from LobeHub icons | White on a dark tile (a one-colour mark) |
 | `mods/agent-threads/logo-antigravity.svg` | Antigravity | Herdr's `antigravity.svg`, from LobeHub icons | As it is, on a dark tile |
-| `mods/agent-threads/logo-amp.svg` | Amp | Herdr's `amp.svg`, from LobeHub icons | As it is, on a dark tile |
+| `mods/agent-threads/logo-amp.svg` | Amp (on its "isn't supported" page) | Herdr's `amp.svg`, from LobeHub icons | As it is, on a dark tile |
 
 The dark tile is `#1c1d21`, the colour Herdr puts behind these icons. Which marks are drawn white follows Herdr's own list (its `tint` flag).
 

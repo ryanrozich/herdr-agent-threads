@@ -5,7 +5,8 @@
 // never followed by Enter or any other submit. Nothing else types into a terminal. The
 // other commands it runs are pane.split (to open itself), pane.focus (the Terminal
 // button, and before the quote's paste) and pane.close (its own pane). The only programs
-// it runs besides its scripts are hc get and git remote get-url (the scripts run jq, lsof, ps
+// it runs besides its scripts are hc get, git remote get-url and open <the README URL> (the
+// Amp page's button; the scripts run jq, lsof, ps
 // and sqlite3 -readonly). The only file it writes
 // is its own settings file (settings.js).
 //
@@ -30,7 +31,7 @@ import {
   fmtTokens, fmtDuration, fmtClock, fmtTime, fmtBytes, shortModel, fmtPct, cacheLine, cachePct, commandParts, fmtCount,
 } from "./turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
-import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, codexArgvSession, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, MARKS, agyBrain, agyArgv, agyFile, ampArgv, ampFile } from "./harness.js";
+import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, codexArgvSession, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget,
   rowLines, flattenMd, rowShape, rowTextWidth, ROW, senderLabel, senderIcon, kindWords, isShown, countLabel,
@@ -209,6 +210,9 @@ async function resolve(address, claudeHome, current = null) {
   const shell = SHELLS.has(cmd) || SHELLS.has(base(fg.name));
   const app = pane?.app === "claude-code";
   const program = pane?.program;
+  // Amp: the pane knows it and does not read it (UNREAD says why).
+  const unread = !claude && !app && !harnessOf(fg, pane) ? unreadOf(fg, pane) : null;
+  if (unread) return { kind: "unsupported", name: UNREAD[unread].name, key: unread };
   if (!claude && !app && !harnessOf(fg, pane) && program?.agent && program.key !== "claude" && !shell)
     return { kind: "unsupported", name: program.name ?? cmd };
   const pid = fg.pid ?? null;
@@ -224,7 +228,6 @@ async function resolve(address, claudeHome, current = null) {
   if (harness === "cursor") return resolveCursor({ argv, pid, cwd, cwds, cmd }, current);
   if (harness === "opencode") return resolveOpenCode({ argv, pid, cwd, cwds, cmd, title: info.title ?? pane?.title ?? term.title }, current);
   if (harness === "antigravity") return resolveAntigravity({ argv, pid, cwd, cmd });
-  if (harness === "amp") return resolveAmp({ argv, pid, cwd, cwds, cmd }, current);
   const who = { claude, live, pid, cwd };
   tried.program = { what: "Program in pane", detail: `${claude ? `claude${version ? ` ${version}` : ""}` : cmd || "?"}${pid ? ` · pid ${pid}` : ""}`, ok: claude };
   const fromArgv = argvSession(argv);
@@ -413,42 +416,10 @@ async function resolveAntigravity({ argv, pid, cwd, cmd }) {
   return { kind: "found", id, file, via, ...who, guess: false, tried: [program, openStep] };
 }
 
-// Amp keeps its threads on its server and holds no thread file open. `amp threads continue
-// <id>` names one; else the thread Amp last ran in this folder since the process started, as
-// for OpenCode (pickOpenCode). The thread's local log stands for its file: it grows as the
-// thread does, and amp.sh reads the thread with `amp threads export`.
-async function resolveAmp({ argv, pid, cwd, cwds, cmd }, current) {
-  const who = { harness: "amp", claude: false, live: true, pid, cwd };
-  const program = { what: "Program in pane", detail: `${cmd}${pid ? ` · pid ${pid}` : ""}`, ok: true };
-  const script = async (...args) => {
-    const r = await exec("sh", [SCRIPT("amp.sh"), ...args]).catch(() => null);
-    return r && r.code === 0 ? r.stdout.trim() : null;
-  };
-  const cache = (await script("cache")) ?? `${home()}/.cache/amp`;
-  const named = ampArgv(argv);
-  if (named) return { kind: "found", id: named, file: ampFile(cache, named), via: "argv", ...who, guess: false, tried: [program] };
-  const list = ((await script("threads", ...cwds)) ?? "").split("\n").filter(Boolean).map((l) => {
-    const [at, id] = l.split(" ");
-    return { id, created: Number(at) * 1000, updated: Number(at) * 1000, busy: Number(at) * 1000 };
-  });
-  const age = pid ? etimeMs(await locate("etime", String(pid))) : null;
-  const peers = pid && cwd ? Number(await script("peers", String(pid), cwd)) || 0 : 0;
-  const pick = pickOpenCode(list, age == null ? null : Date.now() - age, peers, { id: null, cont: false }, current, null);
-  const step = {
-    what: "Threads in this folder since the process started",
-    detail: !pick.id ? "none yet" : `${pick.id.slice(0, 12)}${peers ? ` · ${plural(peers + 1, "Amp terminal")} here` : ""}`,
-    ok: Boolean(pick.id),
-  };
-  const choices = await Promise.all(pick.choices.map(async (x) => ({ mtime: x.updated, size: null, path: ampFile(cache, x.id), label: (await script("label", ampFile(cache, x.id))) || null })));
-  if (!pick.id) return { kind: "pending", id: null, via: null, ...who, tried: [program, step], watch: `${cache}/logs/threads`, choices };
-  return { kind: "found", id: pick.id, file: ampFile(cache, pick.id), via: pick.via, ...who, guess: pick.guess, choices, tried: [program, step] };
-}
-
 // What a session's file takes to read one chunk.
 function readArgs(file, offset, chunk) {
   const h = harnessOfFile(file);
   if (h === "opencode") return [SCRIPT("opencode.sh"), "read", dbOfFile(file), idOfFile(file), String(offset), String(chunk)];
-  if (h === "amp") return [SCRIPT("amp.sh"), "read", file, String(offset), String(chunk)];
   if (h === "codex" || h === "pi" || h === "cursor" || h === "antigravity") return [SCRIPT("extract.sh"), file, String(offset), String(chunk), h];
   return [SCRIPT("extract.sh"), file, String(offset), String(chunk)];
 }
@@ -1086,7 +1057,7 @@ export default class Threads extends View {
       // The record names a session whose transcript is not written yet: keep what is shown
       // and watch for that file.
       this.watchFor = r.id;
-      // A Codex, OpenCode, Pi, Cursor, Antigravity or Amp process that has written nothing yet says so only by not having
+      // A Codex, OpenCode, Pi, Cursor or Antigravity process that has written nothing yet says so only by not having
       // a session: the 1 s timer looks again (poll).
       if (!cur) {
         this.res = r;
@@ -1368,11 +1339,11 @@ export default class Threads extends View {
     else if (this.lookPolled()) this.resolve(cx);
   }
 
-  // Codex, OpenCode, Pi, Cursor, Antigravity and Amp report no status here and name a new session
+  // Codex, OpenCode, Pi, Cursor and Antigravity report no status here and name a new session
   // (/new) nowhere the pane is told about, so a pane on one of them looks again every few seconds
   // while it runs.
   lookPolled() {
-    if (this.pinned || !this.res?.live || !["codex", "opencode", "pi", "cursor", "antigravity", "amp"].includes(this.res.harness)) return false;
+    if (this.pinned || !this.res?.live || !["codex", "opencode", "pi", "cursor", "antigravity"].includes(this.res.harness)) return false;
     const at = Date.now();
     if (at - (this.lastPoll ?? 0) < POLL_MS) return false;
     this.lastPoll = at;
@@ -2840,8 +2811,14 @@ export default class Threads extends View {
     if (this.choosing) return this.chooser(t);
     if (r.kind === "resolving" && !s) return this.loading(t, "Finding the session…", null);
     if (r.kind === "remote") return this.empty(t, "messages", "Remote sessions aren't read yet", `${this.terminal} runs on another machine. This version reads sessions on this computer only.`);
-    if (r.kind === "unsupported") return this.empty(t, "messages", `${r.name} isn't supported yet`, "Threads reads Claude Code, Codex, OpenCode, Pi, Cursor, Antigravity and Amp sessions. Other terminal panes are left alone.", null,
-      [HARNESS.claude, HARNESS.codex, HARNESS.opencode, HARNESS.pi, HARNESS.cursor, HARNESS.antigravity, HARNESS.amp].map((h) => h_flex().h(22).px(7).gap(5).items_center().rounded(5).border_1().border_color(t.border).text_size(11.5).text_color(t.muted)
+    // Amp: why it is not read, in one line, and the README section that says more.
+    if (r.kind === "unsupported" && UNREAD[r.key]) {
+      const u = UNREAD[r.key];
+      return this.empty(t, mark(u.key, 36) ?? "messages", `${u.name} isn't supported`, u.why, "Threads reads only the sessions agents keep on this computer.",
+        [this.button(t, "th-why-unread", `Why ${u.name} isn't supported`, () => { exec("open", [u.url]).catch(() => null); }, "info")]);
+    }
+    if (r.kind === "unsupported") return this.empty(t, "messages", `${r.name} isn't supported yet`, "Threads reads Claude Code, Codex, OpenCode, Pi, Cursor and Antigravity sessions. Other terminal panes are left alone.", null,
+      [HARNESS.claude, HARNESS.codex, HARNESS.opencode, HARNESS.pi, HARNESS.cursor, HARNESS.antigravity].map((h) => h_flex().h(22).px(7).gap(5).items_center().rounded(5).border_1().border_color(t.border).text_size(11.5).text_color(t.muted)
         .child(mark(h.key, 12))
         .child(h.key === "claude" ? "Claude Code" : h.name)), true);
     if (r.kind === "gone" && !s) return this.empty(t, "circle-x", "Terminal closed", `${this.terminal} is gone, and nothing was read from it.`, null, this.closeButtons(t));
@@ -2852,7 +2829,7 @@ export default class Threads extends View {
     if (s && !s.loaded && s.error && s.turns.length === 0)
       return this.empty(t, "alert", "Couldn't read this session", s.error, null, [this.retryButton(t), ...this.closeButtons(t)]);
     if (s && !s.loaded && s.turns.length === 0)
-      return this.loading(t, `Reading session${s.size && !["opencode", "amp"].includes(harnessOfFile(s.file)) ? ` (${fmtBytes(s.size)})` : ""}…`, this.readPct(s));
+      return this.loading(t, `Reading session${s.size && harnessOfFile(s.file) !== "opencode" ? ` (${fmtBytes(s.size)})` : ""}…`, this.readPct(s));
     if (s?.loaded && this.sessions.length === 1 && s.turns.length === 0) return noTurns();
     const rows = this.rows();
     if (s?.loaded && !this.filterText() && !this.turnKeys(rows).length && this.counts().hiddenAll > 0) {
@@ -2987,7 +2964,7 @@ export default class Threads extends View {
         .child(div().flex_1().min_w(0).text_size(14).font_semibold().child(`No session found for ${this.terminal}`)))
       .child(div().text_size(12).text_color(t.muted).child(r.claude
         ? "Claude runs in this pane, but no transcript could be matched."
-        : `No Claude Code, Codex, OpenCode, Pi, Cursor, Antigravity or Amp process runs in ${this.terminal}, and no transcript was matched for its folder.`))
+        : `No Claude Code, Codex, OpenCode, Pi, Cursor or Antigravity process runs in ${this.terminal}, and no transcript was matched for its folder.`))
       .child(v_flex().rounded(8).bg(t.chrome).border_1().border_color(t.border).overflow_hidden()
         .child(div().px(10).pt(9).pb(7).text_size(10.5).font_semibold().text_color(t.dim).child("WHAT WE TRIED"))
         .children(steps.map((x) => h_flex().px(10).py(8).gap(8).items_start().border_t(1).border_color(t.border)
@@ -3006,7 +2983,7 @@ export default class Threads extends View {
     const list = this.choices ?? [];
     return v_flex().flex_1().min_h(0).p(12).gap(8)
       .child(div().text_size(13.5).font_semibold().child(`Choose the session for ${this.terminal}`))
-      .child(div().text_size(12).text_color(t.muted).child(["opencode", "pi", "cursor", "amp"].includes(this.res?.harness) ? `Newest first. ${this.agent().name} doesn't record which terminal runs a session. Threads stays on the one you pick.` : "Newest first. Transcripts another running claude writes are left out. Threads stays on the one you pick."))
+      .child(div().text_size(12).text_color(t.muted).child(["opencode", "pi", "cursor"].includes(this.res?.harness) ? `Newest first. ${this.agent().name} doesn't record which terminal runs a session. Threads stays on the one you pick.` : "Newest first. Transcripts another running claude writes are left out. Threads stays on the one you pick."))
       .children(list.map((c, i) => h_flex().id(`th-choice-${i}`).px(10).py(8).gap(9).items_center().rounded(7).cursor_pointer()
         .bg(t.raised).border_1().border_color(t.border).hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => { cx.stop_propagation(); this.pick(c, cx); })
