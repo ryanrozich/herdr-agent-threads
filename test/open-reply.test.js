@@ -1008,9 +1008,9 @@ test("Latest or a jump key pressed after an open card asks for its scrolls goes 
   expect(seen).toEqual([[null, true, ["top part", "top head"]], ["latest", true, ["bottom"]], ["prev", true, []]]);
 }, 60000);
 
-// The same for the other moves a person makes: a wheel, and a jump to another turn (a rail
-// tick, a pin, the outline, a search step, which all go by scrollTo). The card's two scrolls
-// are not made after them; the jump's own are.
+// The same for the other moves a person makes: a wheel, and a jump to another turn (here a
+// rail tick's click; a pin, the outline and a search step go the same way, by scrollTo, each
+// counted as the reader's move). The card's two scrolls are not made after them; the jump's own are.
 test("a wheel or a jump to another turn made after an open card asks for its scrolls: the card's scrolls are not made after it", async () => {
   const seen = [];
   for (const move of ["wheel", "jump"]) {
@@ -1026,7 +1026,7 @@ test("a wheel or a jump to another turn made after an open card asks for its scr
     for (let k = 0; k < 50 && !waits(); k++) { draw(v, cx); if (!waits()) cx.flush(0); }
     const asked = waits() && asks.length === 0;
     if (move === "wheel") v.listWheel({ delta: { y: -120 } });
-    else v.scrollTo = { key, how: "head", flash: true };
+    else v.railClick(key, cx);
     draw(v, cx);
     cx.flush(16);
     draw(v, cx);
@@ -1038,6 +1038,40 @@ test("a wheel or a jump to another turn made after an open card asks for its scr
     seen.push([move, asked, ofCard, move === "jump" ? asks.includes(key) : true]);
   }
   expect(seen).toEqual([["wheel", true, 0, true], ["jump", true, 0, true]]);
+}, 60000);
+
+// The pane's own scrolls are not the reader's moves. After a draw Herdr stopped while it drew a
+// row, the pane gives the list back its place (rowCut): with the end off screen, a scroll to the
+// row at the top. That scroll left the card's two scrolls unmade, so a long card opened away
+// from the end stayed where it was clicked and never landed on its head.
+test("a row draw Herdr stopped after an open card asks for its scrolls, with the end off screen: the card's scrolls are still made", async () => {
+  const { v, cx, keys } = await openLong([shortParas(300), "Short reply."], true);
+  const card = keys[0];
+  costedFrames(v, cx, 40, () => true);
+  dropTimers(v, cx);
+  const asks = [];
+  const ask = v.askScroll;
+  v.askScroll = function (i, how) { asks.push(this.rowsMemo?.[i]?.key ?? "?"); return ask.call(this, i, how); };
+  v.toggle(card, cx);
+  const waits = () => cx.timers.some((x) => x.ms === 48);
+  for (let k = 0; k < 50 && !waits(); k++) { draw(v, cx); if (!waits()) cx.flush(0); }
+  const asked = waits() && asks.length === 0;
+  // A row's draw stopped by Herdr, with the end off screen and the row above the card at the top.
+  const top = v.rowsMemo[v.rowsMemo.findIndex((r) => r.key === card) - 1]?.key ?? null;
+  v.topKey = top;
+  v.bottomShown = false;
+  v.drawingRow = { key: top, lite: false };
+  const cuts = v.rowCuts ?? 0;
+  draw(v, cx);
+  const placed = (v.rowCuts ?? 0) === cuts + 1 && v.scrollTo == null;
+  cx.flush(16);
+  draw(v, cx);
+  draw(v, cx);
+  cx.flush(48);
+  draw(v, cx);
+  draw(v, cx);
+  const ofCard = asks.filter((k) => k === card || k.startsWith(`md:${card}:`) || k.startsWith(`mr:${card}:`)).length;
+  expect([asked, top != null, placed, ofCard]).toEqual([true, true, true, 2]);
 }, 60000);
 
 // The whole reply's links (linkedSegs) are kept with the texts they were made for, which hold
