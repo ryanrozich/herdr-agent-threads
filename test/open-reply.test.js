@@ -1088,6 +1088,17 @@ test("a closed card's whole-reply links are not kept: the link memo holds only o
   expect([open, v.linkMemo?.has(keys[0]) ?? false, v.linkMemo?.has(keys[1]) ?? false]).toEqual([[true, true], false, true]);
 }, 60000);
 
+// A session read again from the top (restart: a replaced file, an interrupted read, Retry) drops
+// its turns, and the open replies' records with them. The whole reply's links go too: kept, they
+// held the old turns' texts while their cards stayed open.
+test("a session read again from the top keeps no whole-reply links made from its old turns", async () => {
+  const { v, cx, keys } = await openLong(["See ACME-1 in the first made-up reply.", "See ACME-2 in the second made-up reply."], true);
+  for (const k of keys) { v.toggle(k, cx); settleRows(v, cx); }
+  const held = keys.map((k) => v.linkMemo?.has(k) ?? false);
+  v.restart(v.sessions.at(-1));
+  expect([held, v.linkMemo?.size ?? 0]).toEqual([[true, true], 0]);
+}, 60000);
+
 test("a stop after the probe's step, with one part left to measure, brings three light draws, not one a frame", async () => {
   const { v, cx } = await openLong(shortParas(4000));
   v.scrollTo = null;
