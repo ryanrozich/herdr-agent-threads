@@ -779,6 +779,40 @@ test("a turn that comes in while an open card has a part still to link leaves th
   expect(seen).toEqual([[false, true, true], [true, true, true]]);
 }, 60000);
 
+// A settled open card kept by a build (keptFrom: a turn came in, or the running one grew) waits
+// on nothing, so it is not built again: only a kept card whose build left work (a placeholder,
+// a part still to link, a rough height) is counted and built again. Counting every kept open
+// card built a settled one again after every new turn or growth of the running reply.
+test("a turn that comes in under a settled open card leaves the card as it is: it is not built again", async () => {
+  const { v, cx, keys } = await openLong([shortParas(4000), "Short reply."], true);
+  const s = v.sessions.at(-1);
+  const T = s.turns;
+  T.forEach((t, i) => { t.day = i < T.length - 1 ? "2026-11-01" : "2026-11-02"; });
+  v.rowsKey = null;
+  settleRows(v, cx);
+  dropTimers(v, cx);
+  v.toggle(keys[0], cx);
+  const r0 = costedFrames(v, cx, 200, await cardDone(v, keys[0]), { secs: 20 });
+  dropTimers(v, cx);
+  let builds = 0;
+  const tr = v.turnRows;
+  v.turnRows = function (item, ...a) { if (item?.key === keys[0]) builds++; return tr.call(this, item, ...a); };
+  const kf = v.keptFrom;
+  let kept = 0;
+  v.keptFrom = function (rest) { const out = kf.call(this, rest); if (out != null) kept++; return out; };
+  const per = [];
+  for (let e = 0; e < 3; e++) {
+    const b0 = builds;
+    T.push({ ...T.at(-1), n: T.length + 1, after: [`A new made-up reply, number ${e + 1}.`], shapeKey: null });
+    s.version = (s.version ?? 0) + 1;
+    costedFrames(v, cx, 200, await cardDone(v, keys[0]), { secs: 20 });
+    per.push(builds - b0);
+  }
+  delete v.turnRows;
+  delete v.keptFrom;
+  expect([r0.settled > 0, kept, per, v.otherLeft ?? 0, Boolean(v.againOpen)]).toEqual([true, 3, [0, 0, 0], 0, false]);
+}, 60000);
+
 // Stopped inside the rebuild the shape timer asked for (againOpen), as it builds the card: the
 // request stands, and the light draw after it builds the card again and splits on. With the
 // request given up before the build, the shape timer asks again only at the window's end.
