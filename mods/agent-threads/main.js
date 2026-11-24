@@ -2613,6 +2613,7 @@ export default class Threads extends View {
     // The open replies' records hold rows made from the old turns.
     this.partTurns = null;
     this.linkMemo = null;
+    this.cardWaits = null;
     Object.assign(s, newSession(s.id, s.file), { reason: s.reason, version: s.version + 1, partial: false, clock: s.clock, senders: s.senders });
     if (fresh) { s.loaded = false; s.error = null; s.missing = false; }
   }
@@ -2876,10 +2877,11 @@ export default class Threads extends View {
       if (from) for (let i = from.row; i < this.baseRows.length; i++) index.delete(this.baseRows[i].key);
       // An open card's rows kept unbuilt keep whatever work they wait on (a placeholder, a part
       // still to link, a height still to work out), which only a build of the card counts: each
-      // such card counts as work left, so the open turns' rebuild is asked for and counts it.
+      // card whose last build left work (cardWaits) counts as work left, so the open turns'
+      // rebuild is asked for and counts it. A settled card kept is not built again.
       if (from) for (const k of this.open) {
         const at = this.baseIndex.get(k);
-        if (at != null && at < from.row) { this.shapeLeft++; this.otherLeft++; }
+        if (at != null && at < from.row && this.cardWaits?.has(k)) { this.shapeLeft++; this.otherLeft++; }
       }
       job = this.rowJob = {
         key, rest, other, sessions: this.sessions.slice(), vers: this.sessions.map((x) => x.version),
@@ -3215,11 +3217,18 @@ export default class Threads extends View {
   // One shown turn's rows: running, open or closed, and the wake line under the newest.
   turnRows(item, ti, out, status, cg) {
     const { key, turn, s, si, last, live } = item;
+    const left = this.otherLeft ?? 0;
     if (live) this.liveRows(item, out);
     else if (this.open.has(key)) this.expanded(item, out);
     else if (cg && !last) this.closedCached(item, out, cg);
     else this.closedRows(item, out);
     if (this.waking(s, si, ti, status)) out.push({ kind: "wake", key: `wk:${key}`, turn, s });
+    // An open card whose build left work (a placeholder, a part still to split, link or size):
+    // a later build that keeps its rows counts it (buildStep). A card built with none is settled.
+    if (this.open.has(key)) {
+      if ((this.otherLeft ?? 0) > left) (this.cardWaits ??= new Set()).add(key);
+      else this.cardWaits?.delete(key);
+    }
   }
 
   // The sets that say which parts of each turn are open or shown. Every key in them starts
@@ -5569,6 +5578,7 @@ export default class Threads extends View {
       // links too (linkedSegs), which hold the reply's segments' texts.
       this.partTurns?.delete(key);
       this.linkMemo?.delete(key);
+      this.cardWaits?.delete(key);
       this.dropCode(`${key}:`);
       if (this.selecting === key) this.endSelect();
     } else {
@@ -7087,6 +7097,7 @@ export default class Threads extends View {
     this.open.clear();
     this.partTurns = null;
     this.linkMemo = null;
+    this.cardWaits = null;
     this.full.clear();
     this.sel = null;
     this.res = { kind: "resolving" };
