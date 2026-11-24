@@ -9687,9 +9687,11 @@ export default class Threads extends View {
         const ask = (k) => { const at = this.rowsMemo?.findIndex((x) => x.key === k) ?? -1; if (at >= 0) this.askScroll(at, "top"); };
         const last = rows[j].key, head = rows[top].key;
         // Neither is made once the reader has moved since (their count, readerMoves: a key, a
-        // wheel, the rail, a pin, the outline, a search step), or another card asked for its own:
-        // the one at 48 ms took the view back from the end after Latest. The pane's own scrolls
-        // (rowCut giving the list back its place, a new turn followed) leave them be.
+        // click, a wheel or the list's own bar, the rail, a pin, the outline, a search step, a
+        // session switch, leaving the Trajectory), or another card asked for its own: the one at
+        // 48 ms took the view back from the end after Latest. The pane's own scrolls (rowCut
+        // giving the list back its place, a new turn followed, this card's 16 ms one) are busy
+        // in stickCheck and leave them be.
         const tok = (this.cardAsk = { moves: this.readerMoves ?? 0 });
         const mine = () => this.cardAsk === tok && (this.readerMoves ?? 0) === tok.moves;
         cx.timer.after(16, (cx) => { if (mine()) ask(last); cx.notify(); });
