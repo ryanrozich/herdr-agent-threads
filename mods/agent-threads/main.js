@@ -5417,8 +5417,6 @@ export default class Threads extends View {
 
   listWheel(e) {
     const dy = Number(e?.delta?.y) || 0;
-    // A wheel is a newer move than an open card's scrolls still to come: they are not made.
-    if (dy) this.cardAsk = null;
     if (!dy || this.openActive()) return;
     // A list that fits the pane (the spacer above it) does not scroll at all.
     if (this.rowsMemo?.[0]?.kind === "spacer") return;
@@ -5465,7 +5463,6 @@ export default class Threads extends View {
   }
 
   jumpLatest(select = true) {
-    this.cardAsk = null;
     this.follow = true;
     this.stickStep = null;
     this.unseen = false;
@@ -6807,7 +6804,6 @@ export default class Threads extends View {
     const at = keys.indexOf(this.sel);
     const go = (i) => {
       if (!keys.length) return;
-      this.cardAsk = null;
       this.sel = keys[Math.max(0, Math.min(keys.length - 1, i))];
       this.follow = this.sel === keys[keys.length - 1];
       this.scrollTo = { key: this.sel, how: "center" };
@@ -9628,9 +9624,6 @@ export default class Threads extends View {
     } else if (this.scrollTo) {
       // A pin's place can be gone (the reply changed): the next best item, then the card.
       const st = this.scrollTo;
-      // A newer scroll (a rail tick, a pin, the outline, a search step, another open) drops an
-      // open card's scrolls still to come; a card's own open asks for them again below.
-      this.cardAsk = null;
       // The pane's own scrolls never count as the person's (stickCheck); debugScroll does.
       if (st.person) { this.upAt = Date.now() + 600; this.downAt = this.upAt; }
       else { this.scrollBusyUntil = Date.now() + 500; this.upAt = 0; this.downAt = 0; }
@@ -9675,11 +9668,14 @@ export default class Threads extends View {
         // Asked by key, as the rows can change in between (a card above coming in).
         const ask = (k) => { const at = this.rowsMemo?.findIndex((x) => x.key === k) ?? -1; if (at >= 0) this.askScroll(at, "top"); };
         const last = rows[j].key, head = rows[top].key;
-        // Neither is made once a newer move has taken over (go, jumpLatest, a wheel and any
-        // newer scroll drop cardAsk): the one at 48 ms took the view back from the end after Latest.
-        const tok = (this.cardAsk = {});
-        cx.timer.after(16, (cx) => { if (this.cardAsk === tok) ask(last); cx.notify(); });
-        cx.timer.after(48, (cx) => { if (this.cardAsk === tok) { this.cardAsk = null; ask(head); } cx.notify(); });
+        // Neither is made once the reader has moved since (readerMoved: a key, a wheel, the rail,
+        // a pin, the outline, a search step), or another card asked for its own: the one at 48 ms
+        // took the view back from the end after Latest. The pane's own scrolls (rowCut giving the
+        // list back its place, a new turn followed) are not the reader's and leave them be.
+        const tok = (this.cardAsk = { moves: this.readerMoves ?? 0 });
+        const mine = () => this.cardAsk === tok && (this.readerMoves ?? 0) === tok.moves;
+        cx.timer.after(16, (cx) => { if (mine()) ask(last); cx.notify(); });
+        cx.timer.after(48, (cx) => { if (mine()) { this.cardAsk = null; ask(head); } cx.notify(); });
       } else if (i >= 0 && how === "land") {
         // scroll_to_item only brings an item to the nearest edge, so a place below the view
         // would land at the bottom. An item a pane further down first, then the place, which
