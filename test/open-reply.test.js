@@ -813,6 +813,25 @@ test("a turn that comes in under a settled open card leaves the card as it is: i
   expect([r0.settled > 0, kept, per, v.otherLeft ?? 0, Boolean(v.againOpen)]).toEqual([true, 3, [0, 0, 0], 0, false]);
 }, 60000);
 
+// A card's mark that its build left work (cardWaits) goes when the card closes: the marks are
+// only ever of open cards. Kept, every card opened and closed in a session stayed in them until
+// the session was read again or another was picked.
+test("a card closed while its build has work left leaves no mark of it: only open cards are marked", async () => {
+  const { v, cx, keys } = await openLong([shortParas(4000), "Short reply."], true);
+  // The second card opened and settled; the first opened for one draw, on its placeholder.
+  v.toggle(keys[1], cx);
+  costedFrames(v, cx, 200, await cardDone(v, keys[1]), { secs: 20 });
+  dropTimers(v, cx);
+  v.toggle(keys[0], cx);
+  costedFrames(v, cx, 1, () => true);
+  const marked = Boolean(v.cardWaits?.has(keys[0]));
+  const waited = v.baseRows.some((x) => x.kind === "mdrest" && x.key.includes(`:${keys[0]}:`));
+  v.toggle(keys[0], cx);
+  costedFrames(v, cx, 200, () => !v.rowJob && !v.baseRows.some((x) => x.key.includes(`:${keys[0]}:`) && x.kind !== "turn"), { secs: 20 });
+  const left = [...(v.cardWaits ?? [])];
+  expect([marked, waited, v.open.has(keys[0]), v.open.has(keys[1]), left.filter((k) => !v.open.has(k))]).toEqual([true, true, false, true, []]);
+}, 60000);
+
 // Stopped inside the rebuild the shape timer asked for (againOpen), as it builds the card: the
 // request stands, and the light draw after it builds the card again and splits on. With the
 // request given up before the build, the shape timer asks again only at the window's end.
