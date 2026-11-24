@@ -677,6 +677,43 @@ test("a full build Herdr stops between sizing a row and indexing it leaves no ro
   expect([armed, hit, r.stops, r.settled > 0, parts, v.baseRows.every((x, i) => v.baseIndex.get(x.key) === i)]).toEqual([false, key, 1, true, 58, true]);
 }, 60000);
 
+// With the row indexed before it is sized, the stop can fall after the index entry and before
+// the size: the row is indexed and has no size. The build's next slice sizes from its first row
+// with no size, which is that row, at the place its entry already names. Stopped there for the
+// open card's head: the card settles, every row has its size and its own index entry, and the
+// index holds no other key.
+test("a full build Herdr stops between indexing a row and sizing it sizes that row in the next draw: the open card settles", async () => {
+  const { v, cx, key } = await openLong(shortParas(4000));
+  await cardDone(v, key);
+  const MARK = { key: "stop-here", kind: "md" };
+  let armed = true;
+  let at = null;
+  // The build's own index (rowJob), made before its rows are: its entry for the open card's
+  // head is made, then the draw is stopped, in this build only.
+  const buildRows = v.buildRows;
+  v.buildRows = function (...a) {
+    const out = buildRows.apply(this, a);
+    const job = this.rowJob;
+    if (job?.index && !Object.hasOwn(job.index, "set")) {
+      job.index.set = function (k, i) {
+        const m = Map.prototype.set.call(this, k, i);
+        if (armed && k === key && v.rowJob?.index === this) { armed = false; at = [i, job.sizes.length]; v.height(MARK); }
+        return m;
+      };
+    }
+    return out;
+  };
+  v.rowsKey = null;
+  const r = costedFrames(v, cx, 80, await cardDone(v, key), { stopAt: (_w, x) => x === MARK });
+  delete v.buildRows;
+  const parts = v.baseRows.filter((x) => x.key.startsWith(`md:${key}:`) && x.kind === "md").length;
+  const sized = v.baseSizes.length === v.baseRows.length && v.baseRows.every((x, i) => v.baseSizes[i] === (v.partH(x) ?? v.height(x)));
+  const indexed = v.baseIndex.size === v.baseRows.length && v.baseRows.every((x, i) => v.baseIndex.get(x.key) === i);
+  // at: the head's place and the sizes made when the stop fell, the same number: the head was
+  // indexed and had no size yet.
+  expect([armed, at?.[0] === at?.[1], r.stops, r.settled > 0, parts, sized, indexed]).toEqual([false, true, 1, true, 58, true, true]);
+}, 60000);
+
 // A turn that comes in while an open card waits on its placeholder (mdrest): the build after
 // it keeps the rows before the last day band (keptFrom), the card's among them, so they are not
 // built again. The open turns' work left is counted from what that build makes, and the kept
