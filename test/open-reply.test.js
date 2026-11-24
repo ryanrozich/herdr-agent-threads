@@ -1070,7 +1070,8 @@ test("a row draw Herdr stopped after an open card asks for its scrolls, with the
   cx.flush(48);
   draw(v, cx);
   draw(v, cx);
-  const ofCard = asks.filter((k) => k === card || k.startsWith(`md:${card}:`) || k.startsWith(`mr:${card}:`)).length;
+  // The card's own rows: its head, and its parts by any kind (md:, mr:, cp: ...).
+  const ofCard = asks.filter((k) => { const r = k.replace(/^[a-z]+:/, ""); return r === card || r.startsWith(`${card}:`); }).length;
   expect([asked, top != null, placed, ofCard]).toEqual([true, true, true, 2]);
 }, 60000);
 
