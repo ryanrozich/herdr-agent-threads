@@ -2,8 +2,10 @@
 // JavaScript with no Herdr imports, tested under bun (test/detail.test.js); main.js draws what
 // this returns.
 
-// The most characters of a folder's name a row shows, its "…" among them.
-export const CD_NAME_MAX = 24;
+// The most characters of a folder's name a row shows, its "…" among them. A list 390 px wide has
+// 33 columns for a Bash row's words: 12 for the folder and a gap leave the command 20, and 13
+// beside the longest status ("no result"), so the command keeps the larger share.
+export const CD_NAME_MAX = 12;
 
 // A leading "cd <folder> &&" or "cd <folder>;". The folder is one plain word, or whole inside
 // quotes; what the shell would work out (a variable, a command, a pattern, an escape) is none.
