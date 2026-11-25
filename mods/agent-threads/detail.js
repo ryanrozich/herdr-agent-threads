@@ -52,3 +52,11 @@ export function cdRow(text, own, home, listW = Infinity) {
   const name = [...(names.at(-1) ?? "/")];
   return out(name.length > CD_NAME_MAX ? `${name.slice(0, CD_NAME_MAX - 1).join("")}…` : name.join(""));
 }
+
+// The tooltip of a row that leaves a folder's name out (a list under CD_LIST_MIN): the command
+// with its cd, as the row's text has it, since along the bottom under 700 px there is no detail
+// to say it. null for any other row: a cd to the session's own folder tells nothing, and from CD_LIST_MIN
+// the name shows.
+export function cdTip(text, own, home, listW) {
+  return !cdNamed(listW) && cdRow(text, own, home).dir ? String(text) : null;
+}
