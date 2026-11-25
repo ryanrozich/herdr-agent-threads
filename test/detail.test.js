@@ -77,3 +77,47 @@ test("cd on a row: a folder's name past CD_NAME_MAX characters is cut, and no st
   const cut = row(`cd /work/${astral} && ls`).dir;
   expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(cut)).toBe(false);
 });
+
+// The columns a Bash row's words have, 12 px mono at 0.62 em a character, in a list w px wide:
+// its padding, the mark, the duration and the gaps taken out, the start from 420 px and the bar
+// from 500 px (ledger.js ledgerCols), then the tool's name and the gap after it.
+function columns(w, { tool = "Bash", status = 0 } = {}) {
+  const ch = 12 * 0.62;
+  const side = 20 + 16 + 8 + 8 + 52 + (w >= 420 ? 40 + 8 : 0) + (w >= 500 ? 64 + 8 : 0) + (status ? status + 8 : 0);
+  return (w - side - tool.length * ch - 6) / ch;
+}
+// What is left for the command beside a folder's name as long as it can be, and the 6 px gap.
+const left = (cols) => Math.floor(cols - CD_NAME_MAX - 6 / (12 * 0.62));
+
+test("cd on a row: a folder's name is at most 12 characters, so the command keeps the larger share of a Bash row at the stills' widths", () => {
+  expect(CD_NAME_MAX).toBe(12);
+  // The columns the design counted: 390 px (the narrowest, the phone's), 460 and 560.
+  expect([390, 460, 560].map((w) => Math.floor(columns(w)))).toEqual([33, 36, 40]);
+  expect([390, 460, 560].map((w) => left(columns(w)))).toEqual([20, 23, 27]);
+  for (const w of [390, 460, 560, 600, 740, 900, 1280]) expect([w, left(columns(w)) > CD_NAME_MAX]).toEqual([w, true]);
+  // With "no result", the longest status (about 50 px), it still does at 390 px.
+  expect(left(columns(390, { status: 50 }))).toBeGreaterThan(CD_NAME_MAX);
+});
+
+test("cd on a row: a folder's name is never longer than CD_NAME_MAX, whatever it is, and a cut one ends in …", () => {
+  for (const ch of ["a", "é", "字", "𝒹", "-"]) {
+    for (let n = 1; n <= 40; n++) {
+      const name = `d${ch.repeat(n)}`;
+      if (`cd ${name} && ls`.length > 120) continue;
+      const { dir, text } = row(`cd ${name} && ls`);
+      const len = [...dir].length;
+      expect([name, text, len <= CD_NAME_MAX]).toEqual([name, "ls", true]);
+      const whole = [...name].length <= CD_NAME_MAX;
+      expect([name, dir]).toEqual([name, whole ? name : `${[...name].slice(0, CD_NAME_MAX - 1).join("")}…`]);
+    }
+  }
+  // Quoted, with spaces, with a slash at its end, and deep in a path: the same.
+  for (const path of ["'/work/a folder with spaces in it'", "\"/work/a folder with spaces in it/\"", "/work/one/two/a-folder-with-a-long-name/", "~/a-folder-with-a-long-name"]) {
+    const { dir } = row(`cd ${path} && ls`);
+    expect([path, [...dir].length, dir.endsWith("…")]).toEqual([path, CD_NAME_MAX, true]);
+  }
+  // A name that fits is whole: the stills' docs-site, and one of exactly 12.
+  expect(row("cd /work/docs-site && ls").dir).toBe("docs-site");
+  expect(row("cd /work/design-notes && ls").dir).toBe("design-notes");
+  expect(row("cd /work/design-notes2 && ls").dir).toBe("design-note…");
+});
