@@ -148,16 +148,24 @@ test("cd on a row: in a list under 330 px the folder's name is left out and the 
   for (let w = 330; w <= 1280; w++) expect([w, left(columns(w)) >= CD_NAME_MAX]).toEqual([w, true]);
 });
 
-test("cd on a row: the tooltip is the whole command where a list under 330 px leaves a folder's name out, and none on any other row", () => {
-  const tip = (text, listW, own = OWN) => detail.cdTip(text, own, HOME, listW);
-  for (const text of ["cd /work/docs-site && ls", "cd packages/panel; ls", "cd '/work/my docs' && ls", "cd ~ && ls", "cd / && ls", "cd /work/design-notes2 && ls"]) {
-    expect([text, tip(text, 200), tip(text, 329)]).toEqual([text, text, text]);
-    // From 330 px the name shows, a cut one too.
-    expect([text, tip(text, 330), tip(text, 960)]).toEqual([text, null, null]);
-  }
-  expect([tip("cd /work/demo && ls", 329, null), tip("cd /work/demo && ls", 330, null)]).toEqual(["cd /work/demo && ls", null]);
-  // The session's own folder, a command with no cd, and one left as it is: none at any width.
-  for (const w of [200, 329, 330, 960]) {
-    for (const text of ["cd /work/demo && ls", "ls", "", "cd .. && ls", "cd $HOME && ls", "cd /work/docs"]) expect([w, text, tip(text, w)]).toEqual([w, text, null]);
+test("cd on a row: the tooltip is the whole command for a cd to another folder at every width, and none for the session's own or a command left as it is", () => {
+  // The rule has no width in it: a width given is not looked at.
+  for (const w of [undefined, 64, 200, 329, 330, 960]) {
+    const tip = (text, own = OWN, home = HOME) => detail.cdTip(text, own, home, w);
+    // The name whole, cut to 12 characters, and a long path's last name; ~ and /, quoted or not.
+    for (const text of [
+      "cd /work/docs-site && ls", "cd /work/design-notes2 && ls", "cd /work/one/two/three/docs && ls", "cd packages/panel; ls", "cd '/work/my docs' && ls",
+      "cd ~ && ls", "cd ~/docs && ls", "cd /home/dev && ls", "cd / && ls",
+    ]) expect([w, tip(text)]).toEqual([w, text]);
+    // The session's own folder, spelled each way, the home folder when it is the session's, and
+    // with no folder known every folder is another.
+    for (const [text, own] of [["cd /work/demo && ls"], ["cd /work/demo/ && ls"], ["cd '/work/demo' && ls"], ["cd ~ && ls", HOME], ["cd /home/dev && ls", HOME], ["cd ~/x && ls", "/home/dev/x"]]) {
+      expect([w, text, tip(text, own)]).toEqual([w, text, null]);
+    }
+    expect([w, tip("cd /work/demo && ls", null), tip("cd ~ && ls", OWN, null)]).toEqual([w, "cd /work/demo && ls", "cd ~ && ls"]);
+    // No cd, one left as it is, or nothing after it.
+    for (const text of ["ls", "", "cd .. && ls", "cd ../x && ls", "cd $HOME && ls", "cd - && ls", "cd /work/docs", "bun test && cd /work/docs && ls"]) {
+      expect([w, text, tip(text)]).toEqual([w, text, null]);
+    }
   }
 });

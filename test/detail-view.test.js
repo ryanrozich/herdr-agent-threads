@@ -179,25 +179,48 @@ test("a 1 px size change across 330 px counts both ways, in the Chat's own pane 
   }
 });
 
-test("a row that leaves the folder's name out has the whole command in its tooltip, along the bottom with no detail too, and no other row's tooltip changes", async () => {
-  const own = "cd /work/demo && bun test cart";
+const tipsOf = (v, drawn) => callRows(v).map((r) => drawn.get(r.key).calls.filter((e) => e[0] === "tooltip").map((e) => e[1]));
+
+test("a row whose cd goes to another folder has the whole command as its tooltip at every width and dock, and no other row has one", async () => {
   const cut = "cd /work/design-notes2 && ls";
-  const calls = [["Bash", OTHER], ["Bash", cut], ["Bash", own], ["Bash", "bun run build"], ["Bash", "cd .. && ls"], ["Read", OTHER]];
+  const path = "cd /work/one/two/three/docs && ls";
+  const calls = [
+    ["Bash", OTHER], ["Bash", cut], ["Bash", path], ["Bash", "cd ~ && ls"],
+    ["Bash", "cd /work/demo && bun test cart"], ["Bash", "bun run build"], ["Bash", "cd .. && ls"], ["Bash", "cd $HOME && ls"],
+    ["Read", OTHER], ["Edit", OTHER], ["Grep", OTHER], ["mcp__notes__add", OTHER],
+  ];
+  const none = calls.slice(4).map(() => []);
   for (const bottom of [false, true]) {
-    for (const w of [200, 329, 330, 960]) {
+    for (const w of [200, 329, 330, 420, 500, 699, 960]) {
       const { v, cx, drawn } = await rowsPane(calls, { w, bottom });
-      const c = frame(v, cx);
-      const tips = callRows(v).map((r) => drawn.get(r.key).calls.filter((e) => e[0] === "tooltip").map((e) => e[1]));
-      const left = w < 330;
-      expect([bottom, w, tips]).toEqual([bottom, w, [left ? [OTHER] : [], left ? [cut] : [], [], [], [], []]]);
-      if (bottom && left) expect(c.some((e) => e[0] === "id" && e[1] === "th-traj-detail")).toBe(false);
+      frame(v, cx);
+      expect([bottom, w, tipsOf(v, drawn)]).toEqual([bottom, w, [[OTHER], [cut], [path], ["cd ~ && ls"], ...none]]);
     }
+  }
+  // With the detail open, at its right and under the list: the same.
+  for (const [w, open] of [[960, true], [960, false], [500, true]]) {
+    const { v, cx, drawn } = await rowsPane(calls, { w });
+    v.tdetail = open;
+    frame(v, cx);
+    expect([w, open, tipsOf(v, drawn)]).toEqual([w, open, [[OTHER], [cut], [path], ["cd ~ && ls"], ...none]]);
   }
   // A compact row keeps the tooltip it has.
   const { v, cx, drawn } = await rowsPane(calls, { w: 150 });
   frame(v, cx);
-  for (const r of callRows(v)) {
-    const tips = drawn.get(r.key).calls.filter((e) => e[0] === "tooltip").map((e) => e[1]);
-    expect(tips).toEqual([compactRow(r, 152, 150).tip]);
+  expect(tipsOf(v, drawn)).toEqual(callRows(v).map((r) => [compactRow(r, 152, 150).tip]));
+});
+
+test("a row's tooltip is the command as the reader keeps it: up to 120 characters, a run of spaces or a new line as one space", async () => {
+  const typed = `cd  /work/docs-site   &&\n  npm   run lint -- --fix ${"src/panel ".repeat(20)}end`;
+  expect(typed.length).toBeGreaterThan(120);
+  const kept = typed.slice(0, 120).replace(/\s+/g, " ").trim();
+  for (const w of [329, 960]) {
+    const { v, cx, drawn } = await rowsPane([["Bash", typed], ["Bash", "cd /work/docs-site && npm run lint"]], { w });
+    frame(v, cx);
+    const [r] = callRows(v);
+    expect([w, r.text, detailOf(r).text]).toEqual([w, kept, kept]);
+    expect([w, tipsOf(v, drawn)]).toEqual([w, [[kept], ["cd /work/docs-site && npm run lint"]]]);
+    expect(kept.startsWith("cd /work/docs-site && npm run lint -- --fix src/panel")).toBe(true);
+    expect([kept.length <= 120, /\s\s|\n/.test(kept)]).toEqual([true, false]);
   }
 });
