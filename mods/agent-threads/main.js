@@ -12315,7 +12315,7 @@ export default class Threads extends View {
     const { start, dur } = rowTimes(r);
     // rw (rowW): the list's width along the bottom, elsewhere the pane's (the list's under 900 px), never the window's.
     const cd = r.tool && !r.sub && toolKind(r.tool) === "command" ? cdRow(r.text, folder, at, rw) : null;
-    const tip = cd ? cdTip(r.text, folder, at, rw) : null;
+    const tip = cd ? cdTip(r.text, folder, at) : null;
     const words = r.tool
       ? h_flex().flex_1().min_w(0).gap(6).items_center()
         .child(div().flex_none().font_family(mono).text_size(12).text_color(t.foreground).child(r.tool))

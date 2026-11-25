@@ -53,10 +53,11 @@ export function cdRow(text, own, home, listW = Infinity) {
   return out(name.length > CD_NAME_MAX ? `${name.slice(0, CD_NAME_MAX - 1).join("")}…` : name.join(""));
 }
 
-// The tooltip of a row that leaves a folder's name out (a list under CD_LIST_MIN): the command
-// with its cd, as the row's text has it, since along the bottom under 700 px there is no detail
-// to say it. null for any other row: a cd to the session's own folder tells nothing, and from CD_LIST_MIN
-// the name shows.
-export function cdTip(text, own, home, listW) {
-  return !cdNamed(listW) && cdRow(text, own, home).dir ? String(text) : null;
+// The tooltip of a row whose cd goes to another folder, at every width: the command as the
+// reader keeps it (its first 120 characters, a run of spaces as one), since the row may leave
+// the name out, cut it, or show a long path's last name alone. null for any other row: a cd to
+// the session's own folder is left out because it is the session's, and one that is not plain
+// is in the row as it is.
+export function cdTip(text, own, home) {
+  return cdRow(text, own, home).dir ? String(text) : null;
 }
