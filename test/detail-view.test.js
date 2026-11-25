@@ -178,3 +178,26 @@ test("a 1 px size change across 330 px counts both ways, in the Chat's own pane 
     }
   }
 });
+
+test("a row that leaves the folder's name out has the whole command in its tooltip, along the bottom with no detail too, and no other row's tooltip changes", async () => {
+  const own = "cd /work/demo && bun test cart";
+  const cut = "cd /work/design-notes2 && ls";
+  const calls = [["Bash", OTHER], ["Bash", cut], ["Bash", own], ["Bash", "bun run build"], ["Bash", "cd .. && ls"], ["Read", OTHER]];
+  for (const bottom of [false, true]) {
+    for (const w of [200, 329, 330, 960]) {
+      const { v, cx, drawn } = await rowsPane(calls, { w, bottom });
+      const c = frame(v, cx);
+      const tips = callRows(v).map((r) => drawn.get(r.key).calls.filter((e) => e[0] === "tooltip").map((e) => e[1]));
+      const left = w < 330;
+      expect([bottom, w, tips]).toEqual([bottom, w, [left ? [OTHER] : [], left ? [cut] : [], [], [], [], []]]);
+      if (bottom && left) expect(c.some((e) => e[0] === "id" && e[1] === "th-traj-detail")).toBe(false);
+    }
+  }
+  // A compact row keeps the tooltip it has.
+  const { v, cx, drawn } = await rowsPane(calls, { w: 150 });
+  frame(v, cx);
+  for (const r of callRows(v)) {
+    const tips = drawn.get(r.key).calls.filter((e) => e[0] === "tooltip").map((e) => e[1]);
+    expect(tips).toEqual([compactRow(r, 152, 150).tip]);
+  }
+});

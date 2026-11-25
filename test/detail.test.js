@@ -147,3 +147,17 @@ test("cd on a row: in a list under 330 px the folder's name is left out and the 
   // From 330 px the command has as many columns as the longest name, or more.
   for (let w = 330; w <= 1280; w++) expect([w, left(columns(w)) >= CD_NAME_MAX]).toEqual([w, true]);
 });
+
+test("cd on a row: the tooltip is the whole command where a list under 330 px leaves a folder's name out, and none on any other row", () => {
+  const tip = (text, listW, own = OWN) => detail.cdTip(text, own, HOME, listW);
+  for (const text of ["cd /work/docs-site && ls", "cd packages/panel; ls", "cd '/work/my docs' && ls", "cd ~ && ls", "cd / && ls", "cd /work/design-notes2 && ls"]) {
+    expect([text, tip(text, 200), tip(text, 329)]).toEqual([text, text, text]);
+    // From 330 px the name shows, a cut one too.
+    expect([text, tip(text, 330), tip(text, 960)]).toEqual([text, null, null]);
+  }
+  expect([tip("cd /work/demo && ls", 329, null), tip("cd /work/demo && ls", 330, null)]).toEqual(["cd /work/demo && ls", null]);
+  // The session's own folder, a command with no cd, and one left as it is: none at any width.
+  for (const w of [200, 329, 330, 960]) {
+    for (const text of ["cd /work/demo && ls", "ls", "", "cd .. && ls", "cd $HOME && ls", "cd /work/docs"]) expect([w, text, tip(text, w)]).toEqual([w, text, null]);
+  }
+});
