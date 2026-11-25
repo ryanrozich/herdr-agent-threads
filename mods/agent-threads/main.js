@@ -91,6 +91,7 @@ import {
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
   BAR_W, BAR_H, BAR_SLANT, LINE_H, LINE_SLANT, trajLayout, rowsLeft,
 } from "./ledger.js";
+import { cdRow } from "./detail.js";
 import { VERSION, versionLine, parseBuild } from "./version.js";
 // build.js, what install.sh found (version.js). A dynamic import, so a copy whose build.js
 // is missing or does not parse still loads; the version line then says the commit is not
@@ -3530,10 +3531,8 @@ export default class Threads extends View {
   // ~. Only what is drawn: the transcript and anything copied keep the full path. The folder
   // is the one the session was found by, else the terminal's own (a pane pinned to a
   // transcript sits beside a terminal too).
-  short(text) {
-    const cwd = this.res?.cwd || terminals().find((x) => x.address === this.terminal)?.cwd || null;
-    return shortPaths(text, cwd, home());
-  }
+  short(text) { return shortPaths(text, this.workFolder(), home()); }
+  workFolder() { return this.res?.cwd || terminals().find((x) => x.address === this.terminal)?.cwd || null; }
 
   groupInfo(r) {
     if (!r.read) return { known: false, failed: 0, current: null };
@@ -12156,7 +12155,8 @@ export default class Threads extends View {
     const inks = trajInks(t, dark);
     const detail = this.detailOpen() && selRow ? detailOf(selRow) : null;
     const right = shape.side === "right";
-    const list = this.ledgerList(t, shown, i, cols, inks, cx, right);
+    // The folder a shell row's cd is held against (detail.js cdRow), looked up once a frame.
+    const list = this.ledgerList(t, shown, i, cols, inks, cx, right, this.workFolder());
     const panel = detail ? this.ledgerDetail(t, detail, inks, right, shape.detailW) : null;
     // TRD-23's timeline goes here, across the whole pane above the list and the detail, shown
     // only where it leaves enough rows (rowsLeft with the list box's measured height, tlistH).
@@ -12260,8 +12260,9 @@ export default class Threads extends View {
   // The ledger: a uniform LEDGER_ROW px list, so Herdr places every row with no measuring.
   // right: the detail sits at its right, in a row, where the list takes the row's height
   // (h_flex centres its children, so it would have none).
-  ledgerList(t, shown, i, cols, inks, cx, right = false) {
+  ledgerList(t, shown, i, cols, inks, cx, right = false, folder = null) {
     const sel = shown[i]?.key ?? null;
+    const at = home();
     // The first draw shows the selected row (the newest heading when none is selected).
     if (!this.tscrolled && shown.length) { this.tscrolled = true; this.tscrollTo ??= sel; }
     const goTo = this.tscrollTo;
@@ -12286,7 +12287,7 @@ export default class Threads extends View {
       .child(v_virtual_list("th-traj-list", shown.length, LEDGER_ROW, (j) => shown[j]?.key ?? `gone:${j}`,
         (range) => {
           const out = [];
-          for (let j = range.start; j < range.end; j++) out.push(this.ledgerRow(t, shown[j], shown[j]?.key === sel, cols, inks));
+          for (let j = range.start; j < range.end; j++) out.push(this.ledgerRow(t, shown[j], shown[j]?.key === sel, cols, inks, folder, at));
           return out;
         })
         .track_scroll(this.tscroll)
@@ -12296,7 +12297,8 @@ export default class Threads extends View {
         .size_full());
   }
 
-  ledgerRow(t, r, on, cols, inks) {
+  // folder and at: the session's folder and the home folder, for a shell call's cd (cdRow).
+  ledgerRow(t, r, on, cols, inks, folder = null, at = null) {
     if (!r) return div().h(LEDGER_ROW);
     const mono = this.mono();
     if (r.kind === "sess") {
@@ -12310,10 +12312,12 @@ export default class Threads extends View {
     const k = LEDGER_KINDS[r.lk] ?? LEDGER_KINDS.text;
     const ink = inks[k.ink] ?? t.dim;
     const { start, dur } = rowTimes(r);
+    const cd = r.tool && !r.sub && toolKind(r.tool) === "command" ? cdRow(r.text, folder, at) : null;
     const words = r.tool
       ? h_flex().flex_1().min_w(0).gap(6).items_center()
         .child(div().flex_none().font_family(mono).text_size(12).text_color(t.foreground).child(r.tool))
-        .child(div().flex_1().min_w(0).truncate().font_family(mono).text_size(12).text_color(k.faint ? t.dim : t.muted).child(r.sub ? r.text || " " : r.text || " "))
+        .when(Boolean(cd?.dir), (el) => el.child(div().flex_none().font_family(mono).text_size(12).text_color(t.dim).child(cd.dir)))
+        .child(div().flex_1().min_w(0).truncate().font_family(mono).text_size(12).text_color(k.faint ? t.dim : t.muted).child((cd ? cd.text : r.text) || " "))
       : div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t[k.tone] ?? t.foreground)
         .child(r.sender ? `${r.sender} · ${r.text}` : r.text);
     return h_flex().id(r.key).h(LEDGER_ROW).px(10).gap(8).items_center().cursor_pointer()

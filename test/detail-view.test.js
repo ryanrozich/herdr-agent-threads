@@ -8,7 +8,7 @@ import { compactRow, detailOf } from "../mods/agent-threads/ledger.js";
 setup();
 
 const at = (s) => new Date(Date.UTC(2026, 10, 1, 9, 0) + s * 1000).toISOString();
-// One turn with a call of each input, in the Trajectory at 960 px with its detail closed. each
+// One turn with a call of each input, in the Trajectory at 960 px with its detail closed. Each
 // row's own element calls in the last frame are in drawn, by the row's key.
 async function rowsPane(calls, { cwd = "/work/demo" } = {}) {
   const ev = [{ k: "p", o: "human", t: "Run the checks", ts: at(0) }];
