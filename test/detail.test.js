@@ -1,7 +1,9 @@
 // bun test: the Trajectory's detail and its rows' words, as data (mods/agent-threads/detail.js).
 // Made-up commands and folders only.
 import { test, expect } from "bun:test";
-import { CD_NAME_MAX, cdRow } from "../mods/agent-threads/detail.js";
+import * as detail from "../mods/agent-threads/detail.js";
+
+const { CD_NAME_MAX, cdRow } = detail;
 
 const OWN = "/work/demo";
 const HOME = "/home/dev";
@@ -120,4 +122,28 @@ test("cd on a row: a folder's name is never longer than CD_NAME_MAX, whatever it
   expect(row("cd /work/docs-site && ls").dir).toBe("docs-site");
   expect(row("cd /work/design-notes && ls").dir).toBe("design-notes");
   expect(row("cd /work/design-notes2 && ls").dir).toBe("design-note…");
+});
+
+test("cd on a row: in a list under 330 px the folder's name is left out and the command stands alone, and from 330 px the name shows", () => {
+  expect(detail.CD_LIST_MIN).toBe(330);
+  const at = (text, listW, own = OWN) => cdRow(text, own, HOME, listW);
+  for (const [text, dir] of [
+    ["cd /work/docs-site && ls", "docs-site"], ["cd packages/panel; ls", "panel"], ["cd '/work/my docs' && ls", "my docs"], ["cd ~ && ls", "~"],
+    ["cd /home/dev && ls", "~"], ["cd / && ls", "/"], ["cd /work/design-notes && ls", "design-notes"], ["cd /work/design-notes2 && ls", "design-note…"],
+  ]) {
+    expect([text, at(text, 329)]).toEqual([text, { dir: null, text: "ls" }]);
+    expect([text, at(text, 330)]).toEqual([text, { dir, text: "ls" }]);
+  }
+  // With no session folder known, and with no home: the same.
+  expect([at("cd /work/demo && ls", 329, null), at("cd /work/demo && ls", 330, null)]).toEqual([{ dir: null, text: "ls" }, { dir: "demo", text: "ls" }]);
+  expect([cdRow("cd ~ && ls", OWN, null, 329), cdRow("cd ~ && ls", OWN, null, 330)]).toEqual([{ dir: null, text: "ls" }, { dir: "~", text: "ls" }]);
+  // Own folder, a command with no cd, and one whose folder is not plain: alike at both widths.
+  for (const w of [200, 329, 330, 960]) {
+    expect([w, at("cd /work/demo && ls", w)]).toEqual([w, { dir: null, text: "ls" }]);
+    for (const text of ["ls", "cd .. && ls", "cd $HOME && ls", "cd /work/docs"]) expect([w, at(text, w)]).toEqual([w, { dir: null, text }]);
+  }
+  // A width with a part of a px, as at zoom 1.25, is rounded as the pane's other widths are.
+  expect([at("cd docs && ls", 329.4).dir, at("cd docs && ls", 329.5).dir]).toEqual([null, "docs"]);
+  // From 330 px the command has as many columns as the longest name, or more.
+  for (let w = 330; w <= 1280; w++) expect([w, left(columns(w)) >= CD_NAME_MAX]).toEqual([w, true]);
 });

@@ -2,24 +2,27 @@
 // (test/render-harness.js). A shell call's row leaves out a leading cd to the session's own
 // folder and keeps another folder's last name, dim, before the command. Made-up calls only.
 import { test, expect } from "bun:test";
-import { frame, H, hostReads, scripted, setup } from "./render-harness.js";
+import { frame, H, handlerAfterId, hostReads, scripted, setup } from "./render-harness.js";
 import { compactRow, detailOf } from "../mods/agent-threads/ledger.js";
 
 setup();
 
 const at = (s) => new Date(Date.UTC(2026, 10, 1, 9, 0) + s * 1000).toISOString();
-// One turn with a call of each input, in the Trajectory at 960 px with its detail closed. Each
-// row's own element calls in the last frame are in drawn, by the row's key.
-async function rowsPane(calls, { cwd = "/work/demo" } = {}) {
+// One turn with a call of each input, in the Trajectory w px wide with its detail closed: in the
+// Chat's own pane, or (bottom) in its own along the bottom. Each row's own element calls in the
+// last frame are in drawn, by the row's key.
+async function rowsPane(calls, { cwd = "/work/demo", w = 960, bottom = false } = {}) {
   const ev = [{ k: "p", o: "human", t: "Run the checks", ts: at(0) }];
   calls.forEach(([n, input], i) => ev.push({ k: "u", n, id: `toolu_${i}`, in: input, ts: at(i + 1) }));
   ev.push({ k: "t", t: "All done." }, { k: "d", ms: 90000, ts: at(90) });
   const { v, cx } = await scripted(ev);
   v.debug = false;
   v.res = { ...v.res, cwd };
-  v.width = 960;
-  v.paneW = 960;
+  v.width = w;
+  v.paneW = w;
   v.enterTraj();
+  v.trajPane = bottom;
+  v.trajDock = bottom ? "bottom" : "right";
   v.tdetail = false;
   const drawn = new Map();
   const real = v.ledgerRow;
@@ -106,4 +109,72 @@ test("a frame asks Herdr for the terminals no more often with 60 shell rows than
   };
   const one = await reads(1);
   expect(await reads(60)).toBe(one);
+});
+
+const OTHER = "cd /work/docs-site && npm run lint";
+const named = (v, drawn) => words(drawn.get(callRows(v)[0].key).calls).includes("docs-site");
+
+test("in a list of 329 px a Bash row is its command alone, at 330 px the folder's name is before it, and the detail has the whole command at both", async () => {
+  for (const bottom of [false, true]) {
+    for (const w of [329, 330]) {
+      const { v, cx, drawn } = await rowsPane([["Bash", OTHER], ["Bash", "cd /work/demo && bun test cart"], ["Bash", "bun run build"]], { w, bottom });
+      frame(v, cx);
+      expect([bottom, w, v.rowW(), v.trajShape().listW]).toEqual([bottom, w, w, w]);
+      const [other, own, plain] = callRows(v).map((r) => drawn.get(r.key).calls);
+      const n = (c) => c.filter((e) => e[0] === "child").length;
+      expect([bottom, w, words(other).includes("docs-site"), words(other).includes("npm run lint")]).toEqual([bottom, w, w === 330, true]);
+      expect([bottom, w, n(other) - n(plain), n(own) - n(plain)]).toEqual([bottom, w, w === 330 ? 1 : 0, 0]);
+      expect([words(own).includes("bun test cart"), words(other).some((x) => x.includes("cd "))]).toEqual([true, false]);
+      // The row keeps the whole command, and so does the detail where there is one (along the
+      // bottom, from 700 px).
+      const [r] = callRows(v);
+      expect([r.text, detailOf(r).text]).toEqual([OTHER, OTHER]);
+      v.tsel = r.key;
+      v.tdetail = true;
+      const c = frame(v, cx);
+      const from = c.findIndex((e) => e[0] === "id" && e[1] === "th-traj-detail-body");
+      expect([bottom, w, from > -1]).toEqual([bottom, w, !bottom]);
+      if (!bottom) expect(words(c.slice(from))).toContain(OTHER);
+    }
+  }
+});
+
+test("the folder's name goes by the list's width, not the pane's: a 329 px list in a 960 px pane leaves it out", async () => {
+  const { v, cx, drawn } = await rowsPane([["Bash", OTHER]]);
+  const real = v.rowW;
+  for (const w of [329, 330]) {
+    v.rowW = () => w;
+    frame(v, cx);
+    expect([w, named(v, drawn)]).toEqual([w, w === 330]);
+  }
+  v.rowW = real;
+  // The width the rows read is on the list's side of 330 px in every layout: along the bottom
+  // it is the list's, and elsewhere the pane's, which a list beside the detail is 600 px of or more.
+  for (const bottom of [false, true]) {
+    v.trajPane = bottom;
+    v.trajDock = bottom ? "bottom" : "right";
+    for (const open of [false, true]) {
+      v.tdetail = open;
+      for (let w = 200; w <= 1400; w++) {
+        v.paneW = w;
+        const at = [bottom, open, w];
+        expect([...at, v.rowW() < 330]).toEqual([...at, v.trajShape().listW < 330]);
+      }
+    }
+  }
+});
+
+test("a 1 px size change across 330 px counts both ways, in the Chat's own pane and along the bottom", async () => {
+  for (const bottom of [false, true]) {
+    for (const [from, to] of [[330, 329], [329, 330]]) {
+      const { v, cx, drawn } = await rowsPane([["Bash", OTHER]], { w: from, bottom });
+      const c = frame(v, cx);
+      const at = [bottom, from, to];
+      expect([...at, named(v, drawn)]).toEqual([...at, from === 330]);
+      handlerAfterId(c, "threads-root", "on_size_change")({ width: to, height: 400 }, cx);
+      expect([...at, v.paneW]).toEqual([...at, to]);
+      frame(v, cx);
+      expect([...at, named(v, drawn)]).toEqual([...at, to === 330]);
+    }
+  }
 });
