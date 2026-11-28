@@ -1401,6 +1401,9 @@ async function pricedDrain({ n = 120, rate = 0.001, after = 10 } = {}) {
   const realPerf = performance.now.bind(performance);
   let clock = 0;
   performance.now = () => (clock += 0.001);
+  // The real clock back if the pane or its first drain fails here: on success, end() puts it back.
+  let made = false;
+  try {
   const { v, cx, go } = await openingPane(plainChat(n));
   v.debug = false;
   v.opening.at -= 1000;
@@ -1466,7 +1469,9 @@ async function pricedDrain({ n = 120, rate = 0.001, after = 10 } = {}) {
   const end = () => { performance.now = realPerf; };
   // A new chunk of the session read (its version), as an agent writing its reply makes.
   const grow = () => { v.sessions[0].version++; };
+  made = true;
   return { v, cx, step, turns: v.sessions[0].turns, restale, begin, end, grow, setBuild: (x) => { build = x; }, setAhead: (x) => { ahead = x; }, charge: (turn, ms) => extra.set(turn, ms) };
+  } finally { if (!made) performance.now = realPerf; }
 }
 // Frames until nothing is left to reshape and the light frames after a stop are over.
 function untilDone(v, step, max = 900) {

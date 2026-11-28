@@ -4001,7 +4001,9 @@ export default class Threads extends View {
       }
       if (sh === r.shape) continue;
       if (Boolean(sh.thumbs) !== Boolean(r.shape?.thumbs)) return false;
-      const nr = { ...r, shape: sh };
+      // Not the probe's mark of the old shape (probeOk): the new one's part is found measured
+      // again, or measured, by the next walk.
+      const nr = { ...r, shape: sh, probeOk: null };
       // Its height first: a draw Herdr stopped in it left the new shape at the old height, and
       // the next pass, finding the shape new, never sized it again.
       const h = this.height(nr);
