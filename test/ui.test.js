@@ -1835,3 +1835,15 @@ test("cardReveal: the card's view moves only as far as shows the control with th
   expect(cardReveal(290, 318, 0, h, viewH)).not.toBeNull();
   expect(cardReveal(-4, 24, 10, h, viewH)).toEqual({ y: 0, mark: 0 });
 });
+
+// Code is kept as typed: a fenced line over a view with an unspaced string of full-width commas
+// in it splits at spaces, as before, never after the marks. Split there, the pieces would go
+// into separate fenced blocks.
+test("mdChunks: a fenced code line over a view with an unspaced string of full-width commas keeps that string whole", () => {
+  const run = prose(["倉庫の在庫を午後に数え直し、", "仓库的订单按线路分配给司机，"], 6000).slice(0, 6000);
+  const md = `Before the code.\n\n\`\`\`text\nconst routes = "${run}";\n\`\`\`\n\nAfter the code.`;
+  const whole = (parts) => parts.some((p) => (p.text ?? p).includes(run));
+  const job = mdSplit(md, MD_MAX);
+  for (let k = 0; k < 1e6 && !job.done; k++) mdSplitOn(job, 1, 1);
+  expect([/\s/.test(run), run.includes("，"), whole(mdChunks(md, MD_MAX)), whole(job.parts)]).toEqual([false, true, true, true]);
+});
