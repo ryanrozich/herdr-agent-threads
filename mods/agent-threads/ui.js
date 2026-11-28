@@ -583,7 +583,8 @@ export function mdSplitOn(job, lines = Infinity, units = Infinity) {
     // A word measured a part at a time too: a line with no space is one word. A word longer than
     // a view is looked at for a mark as it is measured, in the same steps.
     const [k, end] = utf8Run(w.word, w.wScan, Math.min(w.word.length, w.wScan + Math.max(256, room())));
-    const long = !w.inSub && w.word.length > MD_VIEW_CHARS;
+    // Not in code, which is kept as typed: there a word over a view stays whole, as before.
+    const long = !w.inSub && !r.code && w.word.length > MD_VIEW_CHARS;
     // Counted up to the mark found, as the search stops there: the whole slice made a read of the
     // whole word count more than reads a step at a time.
     if (long && !w.mark) { const m = MD_MARK.exec(w.word.slice(w.wScan, end)); w.mark = m != null; work += m ? m.index + 1 : end - w.wScan; }
@@ -624,7 +625,8 @@ export function mdSplitOn(job, lines = Infinity, units = Infinity) {
     const extra = headLen + 1 + footLen;
     blk.sp = null;
     if (extra * 2 > max || to <= from) { blk.run = plain(blk.p); return; }
-    const own = { from, to, room: max - extra, wrap: { head, foot, extra }, k: from, out: { chunk: [], len: 0 }, inner: null, next: end };
+    // A fence's body is code (foot: its closing line), split at spaces only (runStep).
+    const own = { from, to, room: max - extra, wrap: { head, foot, extra }, code: Boolean(foot), k: from, out: { chunk: [], len: 0 }, inner: null, next: end };
     // The lines before it first, as their own run, then its body.
     blk.run = a > blk.p ? { ...plain(blk.p), to: a, rest: own } : own;
   };

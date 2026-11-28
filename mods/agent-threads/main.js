@@ -7453,8 +7453,9 @@ export default class Threads extends View {
     // lengthen a part, so such a part is not linked. A part longer than a view is one word (the
     // split's pieces are within MD_MAX bytes, a word longer than that a piece of its own), so it
     // is past without a look at its pieces: a look at a 200,000-character word costs as much as
-    // the split's read of it.
-    if (!table && (src.length > MD_VIEW_CHARS || !this.partFits(pm, src))) return this.longPart(pm, item, key, src, j);
+    // the split's read of it. A table part too: the split keeps a cell with no break whole, so a
+    // table with one longer than a view is past it as well.
+    if (src.length > MD_VIEW_CHARS || !this.partFits(pm, src)) return this.longPart(pm, item, key, src, j);
     let lk = whole ?? this.partLinks(pm, src);
     // A part that fits as written but not with its links (a long URL with a ticket key in it)
     // is drawn as written, without them: whole and selectable, where linked it would draw
