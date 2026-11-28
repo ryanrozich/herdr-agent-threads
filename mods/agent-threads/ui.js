@@ -3467,10 +3467,14 @@ function cut(text, max) {
   return chars.length <= max ? chars.join("") : `${chars.slice(0, max - 1).join("").trimEnd()}…`;
 }
 
-// The name for a pane: "Pinned", "Trajectory", or the Chat's agent ("Claude Code"), with the
+// The Pinned pane's name, with a pin: the one mark (the Trajectory and the Chat have none).
+// Herdr's header draws the emoji in colour at its 12 px.
+export const PINNED_NAME = "📌 Pinned";
+
+// The name for a pane: PINNED_NAME, "Trajectory", or the Chat's agent ("Claude Code"), with the
 // session's title after it when there is one ("Claude Code · Fix the login form").
 export function paneTitle({ view, agent, title } = {}) {
-  if (view === "pinned") return "Pinned";
+  if (view === "pinned") return PINNED_NAME;
   if (view === "trajectory") return "Trajectory";
   const who = String(agent ?? "").trim() || "Threads";
   const what = typeof title === "string" ? title.replace(/\s+/g, " ").trim() : "";

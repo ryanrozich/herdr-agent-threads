@@ -2,7 +2,7 @@
 // the rows inside the Pinned and Trajectory panes that only repeated it, on the render harness
 // (test/render-harness.js). On a Herdr without the command the panes look as they did.
 import { test, expect } from "bun:test";
-import { canRename, paneTitle, nameStep, NAMES_KEY, SETTLE_MS, TITLE_MAX } from "../mods/agent-threads/ui.js";
+import { canRename, paneTitle, nameStep, NAMES_KEY, PINNED_NAME, SETTLE_MS, TITLE_MAX } from "../mods/agent-threads/ui.js";
 import { fixture, frame, H, log, makeCx, settle, setup, state, Threads, unsliced } from "./render-harness.js";
 
 setup();
@@ -40,7 +40,7 @@ test("canRename reads Herdr's command list: 0.1.16 has the list without pane.ren
 });
 
 test("paneTitle: Pinned, Trajectory, and the Chat's agent with the session's title cut at 40 characters", () => {
-  expect(paneTitle({ view: "pinned", agent: "Claude Code", title: "x" })).toBe("Pinned");
+  expect(paneTitle({ view: "pinned", agent: "Claude Code", title: "x" })).toBe("📌 Pinned");
   expect(paneTitle({ view: "trajectory", agent: "Codex" })).toBe("Trajectory");
   expect(paneTitle({ view: "chat", agent: "Claude Code" })).toBe("Claude Code");
   expect(paneTitle({ view: "chat", agent: "Codex", title: "  Fix   the login\nform " })).toBe("Codex · Fix the login form");
@@ -137,7 +137,7 @@ test("a name a person set stays: before the mod wrote, after it wrote, and after
   // Set from the menu after the mod wrote.
   o = await openPane({ view: "pinned" });
   o.v.syncName(o.cx);
-  expect(o.p2.name).toBe("Pinned");
+  expect(o.p2.name).toBe("📌 Pinned");
   o.p2.name = "review list";
   const real = Date.now;
   const t0 = real();
@@ -281,4 +281,35 @@ test("the Pinned pane's empty note is as tall as its wrapped lines at every widt
   }
   // A one-line note keeps its 34 px.
   expect(v.estimate({ kind: "note", text: "No turns in this session yet" })).toBe(34);
+});
+
+test("the Pinned pane's own name carries the pin; a person's name still wins, and a Herdr without pane.rename gets nothing", async () => {
+  expect(PINNED_NAME).toBe("📌 Pinned");
+  let o = await openPane({ view: "pinned" });
+  o.v.syncName(o.cx);
+  expect(renames()).toEqual([{ pane: "p2", name: "📌 Pinned" }]);
+  expect(o.p2.name).toBe("📌 Pinned");
+  // The Trajectory and the Chat have no mark.
+  const t = await openPane({ view: "trajectory" });
+  t.v.syncName(t.cx);
+  expect(renames()).toEqual([{ pane: "p2", name: "Trajectory" }]);
+  // A pane an earlier build named plain "Pinned" (still its name) takes the pin.
+  o = await openPane({ view: "pinned" }, { name: "Pinned", shared: { [NAMES_KEY]: { p2: { wrote: "Pinned", was: null, at: 1 } } } });
+  o.v.syncName(o.cx);
+  expect(renames()).toEqual([{ pane: "p2", name: "📌 Pinned" }]);
+  // A person's name, set before or after: never replaced by the pinned one.
+  for (const name of ["my pins", "Pinned"]) {
+    o = await openPane({ view: "pinned" }, { name });
+    o.v.syncName(o.cx);
+    expect(renames()).toEqual([]);
+    expect(o.p2.name).toBe(name);
+  }
+  // No pane.rename: nothing sent, the pane keeps its heading row as today.
+  for (const cmds of [null, [{ name: "pane.split" }]]) {
+    o = await openPane({ view: "pinned" }, { cmds });
+    o.v.syncName(o.cx);
+    expect(renames()).toEqual([]);
+    expect(o.p2.name ?? null).toBe(null);
+    expect(ids(frame(o.v, o.cx))).toContain("th-pinned-heading");
+  }
 });
