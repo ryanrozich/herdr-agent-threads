@@ -10939,8 +10939,8 @@ test("the settings card: over the list, opens at the top with the keyboard, clos
   const bodyId = (c) => idsIn(c).find((x) => x.startsWith("th-set-body-"));
   expect(ids).not.toContain("th-top");
   // 440 px at most, 12 px from the pane's right edge, and the pane less 12 px each side when narrower.
-  expect(c[c.findIndex((e) => e[0] === "id" && e[1] === "th-set-card") + 3]).toEqual(["right", 12]);
-  expect(c[c.findIndex((e) => e[0] === "id" && e[1] === "th-set-card") + 4]).toEqual(["w", 440]);
+  expect(c[c.findIndex((e) => e[0] === "id" && e[1] === "th-set-place") + 3]).toEqual(["right", 12]);
+  expect(c[c.findIndex((e) => e[0] === "id" && e[1] === "th-set-place") + 4]).toEqual(["w", 440]);
   v.paneW = 360;
   expect(v.setCardW()).toBe(336);
   v.paneW = 573;
@@ -11283,7 +11283,7 @@ test("the card never grows when the pane shrinks, with the key hints on or off",
   onOf(cardOf(v), "th-set-rows-main", "on_size_change")({ height: 2000, width: 400 }, cx);
   const box = () => {
     const c = cardOf(v);
-    const card = c.findIndex((e) => e[0] === "id" && e[1] === "th-set-card");
+    const card = c.findIndex((e) => e[0] === "id" && e[1] === "th-set-place");
     const top = c.slice(card).find((e) => e[0] === "top")[1];
     const at = c.findIndex((e) => e[0] === "id" && String(e[1]).startsWith("th-set-body-main"));
     return { top, height: 40 + 40 + 2 + c.slice(at).find((e) => e[0] === "h")[1] };
@@ -11312,7 +11312,7 @@ test("in a very short pane the card stays inside it: the rows shrink first, then
   onOf(cardOf(v), "th-set-rows-main", "on_size_change")({ height: 2000, width: 400 }, cx);
   const box = () => {
     const c = cardOf(v);
-    const card = c.findIndex((e) => e[0] === "id" && e[1] === "th-set-card");
+    const card = c.findIndex((e) => e[0] === "id" && e[1] === "th-set-place");
     const top = c.slice(card).find((e) => e[0] === "top")[1];
     const at = c.findIndex((e) => e[0] === "id" && String(e[1]).startsWith("th-set-body-main"));
     return { top, bodyH: c.slice(at).find((e) => e[0] === "h")[1] };

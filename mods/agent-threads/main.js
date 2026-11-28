@@ -1622,6 +1622,7 @@ export default class Threads extends View {
     this.quietRail();
     this.cardOpens++;
     this.cardPlaces = {};
+    this.cardViewH = {};
     this.cardSizes = {};
     this.cardSlots = {};
     // A handle keeps its place from the last opening: its mark at 0 (child 1) takes the view
@@ -9250,6 +9251,11 @@ export default class Threads extends View {
   // While it is open nothing under it reacts (covered()), and the wheel moves only the card:
   // the clear layer keeps the wheel from the list. No scrim, so the colors and the text size
   // are chosen against the real list; the border and a deep shadow mark the layer.
+  // The card sits in a place held to the pane by its top and bottom (th-set-place): the card
+  // is as tall as its rows up to the height worked out from the pane's measured height
+  // (rootH), and the place's bottom stops it at the pane in any case, with the rows shrinking
+  // and scrolling, so a measured height larger than the pane can never push the card or its
+  // foot past the pane's bottom. Its scroll works from the view's own measured height.
   settingsCard(t, cx = null) {
     const close = (_e, cx) => { cx.stop_propagation(); this.closeSettings(); cx.notify(); };
     // A rules page (Link rules or Sender rules) has the head with Back, and no tabs or preview.
@@ -9270,22 +9276,33 @@ export default class Threads extends View {
     const key = page ?? "main";
     const rowsH = this.cardBody?.key === key ? this.cardBody.h : null;
     const bodyH = Math.min(bodyMax, rowsH ?? bodyMax);
+    // The place's bottom, from the pane's bottom: where the card ends at the most.
+    const inset = Math.max(0, h - top - Math.max(room, fixed));
+    // The view's height as drawn (smaller than bodyH when the place holds the card in).
+    const seen = this.cardViewH?.[key];
+    const viewH = seen != null ? Math.min(bodyH, seen) : bodyH;
     // Built top to bottom (the foot last, in place), so the controls take their places in
     // Tab's order as drawn.
     this.cardStops = [];
     const head = this.cardHead(t, page, close, pad);
     const rows = () => (page === "links" ? this.linkRulesRows(t, w) : page === "senders" ? this.senderRulesRows(t, w) : this.settingsRows(t, w));
     const place = this.cardPlace(key);
-    place.viewH = bodyH;
+    place.viewH = viewH;
     // When the rows get shorter (a rule closes), the place stays inside them, as Herdr's own
     // scroll does; a scroll to the ring is worked out from there.
-    if (rowsH != null) place.y = Math.max(0, Math.min(place.y, rowsH - bodyH));
+    if (rowsH != null) place.y = Math.max(0, Math.min(place.y, rowsH - viewH));
     const handle = this.cardScrolls?.[key] ?? null;
     const id = `th-set-body-${key}-${this.cardOpens}`;
     // Child 0 is the rows; the marks after it are what the keys bring into view (cardMarks).
     const marks = handle && rowsH ? cardMarks(rowsH) : [];
     const wheel = (from) => (e) => this.cardWheel(e, key, from);
-    const body = v_flex().id(id).flex_none().h(bodyH)
+    // Its height is bodyH, and it shrinks (to nothing at the least) when the place is shorter.
+    const view = (size, cx) => {
+      const vh = size.height / this.zoom();
+      const all = (this.cardViewH ??= {});
+      if (Math.abs((all[key] ?? -1) - vh) > 1) { all[key] = vh; cx.notify(); }
+    };
+    const body = v_flex().id(id).flex_shrink(1).min_h(0).h(bodyH)
       .when(this.cardBar, (el) => el.overflow_y_scroll()).when(!this.cardBar, (el) => el.overflow_y_scrollbar())
       .when(Boolean(handle), (el) => el.track_scroll(handle))
       .on_scroll_wheel(wheel("area"))
@@ -9300,7 +9317,9 @@ export default class Threads extends View {
       .on_click(close)
       // The card's own scroll runs first (it is drawn over this layer); the wheel stops here.
       .on_scroll_wheel((_e, cx) => cx.stop_propagation())
-      .child(v_flex().id("th-set-card").absolute().top(top).right(CARD_GAP).w(w)
+      // The place: no listeners, so a press under a short card still reaches the layer.
+      .child(v_flex().id("th-set-place").absolute().top(top).right(CARD_GAP).w(w).bottom(inset)
+      .child(v_flex().id("th-set-card").flex_shrink(1).min_h(0).max_h("100%")
         .rounded(8).border_1().border_color(t.border).bg(this.solidFill(t)).shadow_2xl()
         .on_click((_e, cx) => cx.stop_propagation())
         // A pointer press anywhere on the card takes the keyboard ring away.
@@ -9310,10 +9329,10 @@ export default class Threads extends View {
         // The always-drawn bar sits in a strip at the right edge, so it takes no press meant
         // for a row.
         .child(this.cardBar
-          ? div().relative().flex_none().h(bodyH).child(body)
+          ? v_flex().relative().flex_shrink(1).min_h(0).h(bodyH).on_size_change(view).child(body)
             .child(div().absolute().top(0).bottom(0).right(0).w(CARD_BAR_W).child(gpuiBase.Scrollbar.vertical(id).mode("always").absolute().top(0).bottom(0).left(0).right(0)))
-          : body)
-        .child(this.cardFoot(t, pad)));
+          : body.on_size_change(view))
+        .child(this.cardFoot(t, pad))));
     this.placeRing(cx);
     this.revealRing(cx, key);
     return card;
