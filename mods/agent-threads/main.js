@@ -2660,6 +2660,8 @@ export default class Threads extends View {
     this.readBeat = Date.now();
     const gen = (this.readGen = (this.readGen ?? 0) + 1);
     if (this.mem) claimRead(this.mem, s, gen);
+    // The session this read claimed: a /clear can move the pane on before it ends (watchRead).
+    this.readClaim = s;
     const live = () => this.readGen === gen && this.current() === s;
     // A read superseded with events of its chunk applied: the session stays in the pane's sum
     // (heldBytes), so its turns are counted all at once and the pane's total published before
@@ -2824,6 +2826,7 @@ export default class Threads extends View {
           this.reading = false;
           this.readWaiting = false;
           this.readBeat = null;
+          this.readClaim = null;
           // What this read did is this pane's own: not followed again (followShared).
           if (this.current() === s) this.shareSeen = this.shareMark(s);
           if (this.sessions.includes(s)) this.tellSharers(s);
@@ -2938,8 +2941,13 @@ export default class Threads extends View {
     if (!all.includes(this)) all.push(this);
     const back = all.slice(1).filter((p) => p.current() === s);
     while (back.length && windowBytes() > BUDGET) back.pop().standBack(s);
-    if (windowBytes() > BUDGET) { all[0].refuse(s); return true; }
-    return !this.sessions.includes(s);
+    if (windowBytes() <= BUDGET) return !this.sessions.includes(s);
+    // A pane that holds s as an older session has no refusal view to say it went: s keeps its
+    // newest turns that fit there (trimOlder), as for a read a /clear left behind.
+    const older = sharers(s).find((p) => p.current() !== s);
+    if (older) { older.trimOlder(s); return !this.sessions.includes(s); }
+    all[0].refuse(s);
+    return true;
   }
   // This pane alone lets s go: refused, with an empty session of its own in s's place (Retry
   // takes the window's copy again), and the panes still on s read on if it is not read in full.
@@ -3201,7 +3209,7 @@ export default class Threads extends View {
     if (!was || was.s !== s) {
       // Marked once the jump is made: a draw Herdr stops in it makes it again.
       if (s.loaded && this.follow) this.jumpLatest(true);
-      this.shareSeen = this.shareMark(s, true);
+      this.shareSeen = this.shareMark(s, holdersOf(s) > 1);
       return true;
     }
     if (s.loaded) {
@@ -3212,7 +3220,9 @@ export default class Threads extends View {
       if (!was.loaded && cx && this.openActive() && this.opening.list === this.sessions) this.openStat(s, cx);
       this.readStalls = 0;
     }
-    this.shareSeen = this.shareMark(s, true);
+    // Alone on s now (the reader closed), the pane follows no one after this: a change it makes
+    // itself (its sender rules marked again) is not another pane's read.
+    this.shareSeen = this.shareMark(s, holdersOf(s) > 1);
     return true;
   }
   // Each counted once with every pane's view of it (budget.js sharedBytes).
@@ -3273,15 +3283,21 @@ export default class Threads extends View {
     if (gap > TICK_GAP) { this.readBeat = at; return; }
     if (at - this.readBeat < (this.readWaiting ? EXEC_STALL : READ_STALL)) return;
     const s = this.current();
-    // The stalled read's claim on its session goes too, or a pane on it would wait for a read
-    // that never ends (followShared, the 1 s timer); by its generation, so a newer one stays.
-    if (this.mem) { dropRead(this.mem); if (s) releaseRead(this.mem, s, this.readGen); }
+    // The stalled read's claim on the session it read goes too (not the pane's current one, if a
+    // /clear moved it on), or a pane on it would wait for a read that never ends (followShared,
+    // the 1 s timer); by its generation, so a newer one stays.
+    const claimed = this.readClaim ?? s;
+    this.readClaim = null;
+    if (this.mem) { dropRead(this.mem); if (claimed) releaseRead(this.mem, claimed, this.readGen); }
     this.readGen = (this.readGen ?? 0) + 1;
     this.reading = false;
     this.readAgain = false;
     this.readWaiting = false;
     this.readBeat = null;
     if (!s) return;
+    // What the pane last saw is its own now, not a follower's: alone on s, it does not follow
+    // what its own stopped read applied (followShared).
+    if (this.shareSeen?.s === s) this.shareSeen = this.shareMark(s);
     if (s.partial) this.restart(s, true);
     this.readStalls = (this.readStalls ?? 0) + 1;
     if (this.readStalls > 1) {
@@ -8451,7 +8467,8 @@ export default class Threads extends View {
     // Another pane read more of the session this one shows (followShared): inside the stop
     // watch (renderOpen), and before renderWant, which keeps any jump it asks for.
     this.renderOpen = true;
-    this.followShared(cx);
+    // A throw (not a stop, which runs no catch) leaves no stop watch set, as one from frame does.
+    try { this.followShared(cx); } catch (err) { this.renderOpen = false; throw err; }
     // Herdr asks for no render after one it stopped: the 120 ms timer asks for the next.
     this.renderWant = { toBottom: this.toBottom, scrollTo: this.scrollTo, wheels: this.wheelN ?? 0 };
     const light = this.cutUntil > now();
