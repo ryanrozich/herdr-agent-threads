@@ -4602,8 +4602,11 @@ export default class Threads extends View {
     if (s?.file !== w.file) return;
     const c = this.calls.get(w.key);
     if (c?.st === "wait" && now() - (c.waitAt ?? 0) < DETAIL_WAIT_MS) return;
+    // whole: the entry was read with --detail (whole is then a string, or null when none came).
     const whole = NO_WHOLE.has(harnessOfFile(w.file)) || c?.whole !== undefined;
-    if (c && c.st !== "wait" && whole && (c.out != null || c.ver === s.version)) {
+    // A read that found nothing, or failed, waits for the session to move before another.
+    const settled = c && c.st !== "wait" && (c.st !== "ok" ? c.ver === s.version : whole && (c.out != null || c.ver === s.version));
+    if (settled) {
       if (!c.view) { this.calls.set(w.key, { ...c, view: callView(c, w.shell) }); cx.notify(); }
       return;
     }
@@ -4629,6 +4632,8 @@ export default class Threads extends View {
       if (!was || was.tok !== tok) return;
       // A read that finds nothing new keeps what the entry had.
       const c = got || was.input != null ? { ...was, ...got, st: "ok", ver } : { st: ok ? "none" : "err", ver };
+      // Read with --detail: whole is known now, as null when calls.sh printed none.
+      c.whole = got?.whole ?? was.whole ?? null;
       c.view = callView(c, w.shell);
       this.calls.set(w.key, c);
       this.pruneCalls();
