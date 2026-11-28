@@ -58,9 +58,11 @@ test("a Bash row leaves out a cd to the session's folder, and draws another fold
   const j = other.calls.findIndex((e) => e[0] === "child" && e[1] === "npm run lint");
   expect(other.calls.slice(0, j).filter((e) => e[0] === "text_color").at(-1)).toEqual(["text_color", other.t.muted]);
   // A row with no folder to name draws no element for one: as many as a command with no cd.
+  // The name is one element more, which records two child calls: the row's words take the
+  // element, and the element takes the name.
   const n = (c) => c.filter((e) => e[0] === "child").length;
   expect(n(own.calls)).toBe(n(plain.calls));
-  expect(n(other.calls)).toBe(n(plain.calls) + 1);
+  expect(n(other.calls)).toBe(n(plain.calls) + 2);
 });
 
 test("only a shell call's row loses its cd: a Read, an Edit, a search and an MCP call keep their words", async () => {
@@ -124,9 +126,10 @@ test("in a list of 329 px a Bash row is its command alone, at 330 px the folder'
       frame(v, cx);
       expect([bottom, w, v.rowW(), v.trajShape().listW]).toEqual([bottom, w, w, w]);
       const [other, own, plain] = callRows(v).map((r) => drawn.get(r.key).calls);
+      // The name's element is two child calls (as in the first test).
       const n = (c) => c.filter((e) => e[0] === "child").length;
       expect([bottom, w, words(other).includes("docs-site"), words(other).includes("npm run lint")]).toEqual([bottom, w, w === 330, true]);
-      expect([bottom, w, n(other) - n(plain), n(own) - n(plain)]).toEqual([bottom, w, w === 330 ? 1 : 0, 0]);
+      expect([bottom, w, n(other) - n(plain), n(own) - n(plain)]).toEqual([bottom, w, w === 330 ? 2 : 0, 0]);
       expect([words(own).includes("bun test cart"), words(other).some((x) => x.includes("cd "))]).toEqual([true, false]);
       // The row keeps the whole command, and so does the detail where there is one (along the
       // bottom, from 700 px).
