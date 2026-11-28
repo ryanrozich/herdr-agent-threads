@@ -50,7 +50,7 @@ const rebuild = (p) => { p.v.rowsKey = null; p.v.rows(); };
 // What the turn objects carried when shapes were kept on them.
 const ON_TURN = ["shapeKey", "shapeMemo", "shapeFast", "shapesKept", "pinShapeKey", "pinShapeMemo", "youMemo"];
 
-test("two panes on one session at other widths and sender rules keep their own shapes: building them in turn reshapes nothing after each one's first build", async () => {
+test("two panes on one session with other sender rules, at one width and then at two, keep their own shapes: building them in turn reshapes nothing after each one's first build", async () => {
   const file = fixture("--only", "1");
   fakeReader({ [file]: 40 });
   const a = openPane(file);
@@ -59,14 +59,24 @@ test("two panes on one session at other widths and sender rules keep their own s
   await settle(b.v);
   const s = a.v.current();
   expect(b.v.current()).toBe(s);
+  // Sender rules read once more in one pane than in the other (settings.js parseSenders), at
+  // one width: on the turn, each pane's build found the other's shape and made its own again.
   a.v.width = 380;
-  b.v.width = 560;
-  // Sender rules read once more in one pane than in the other (settings.js parseSenders).
+  b.v.width = 380;
   b.v.sendersVer = a.v.sendersVer + 1;
   rebuild(a);
   rebuild(b);
   const na = countReshapes(a.v);
   const nb = countReshapes(b.v);
+  for (let k = 0; k < 3; k++) { rebuild(a); rebuild(b); }
+  expect(na.calls).toBe(0);
+  expect(nb.calls).toBe(0);
+  // And at two widths.
+  b.v.width = 560;
+  rebuild(b);
+  rebuild(a);
+  na.calls = 0;
+  nb.calls = 0;
   for (let k = 0; k < 3; k++) { rebuild(a); rebuild(b); }
   expect(na.calls).toBe(0);
   expect(nb.calls).toBe(0);
@@ -89,6 +99,8 @@ test("a pane's shapes go with it: the shared turns carry none, and the pane left
   await settle(b.v);
   const s = a.v.current();
   for (const p of [a, b]) { rebuild(p); p.v.render(p.cx); }
+  // Shaped in both panes, and on none of the shared turns.
+  for (const t of s.turns) for (const f of ON_TURN) expect(Object.hasOwn(t, f)).toBe(false);
   expect(s.turns.some((t) => a.v.heldShape(t))).toBe(true);
   a.v.close();
   expect(s.turns.length).toBe(40);
@@ -106,9 +118,12 @@ test("the Pinned pane shapes only its pins: none of the session's other turns, a
   await settle(pin.v);
   const s = chat.v.current();
   expect(pin.v.current()).toBe(s);
-  // No pins yet: nothing shaped.
+  // No pins yet: nothing shaped, at a width of its own (the Chat's shapes are no use to it).
+  pin.v.width = 280;
+  const np = countReshapes(pin.v);
   rebuild(pin);
   pin.v.render(pin.cx);
+  expect(np.calls).toBe(0);
   expect(s.turns.filter((t) => pin.v.heldShape(t)).length).toBe(0);
   // Two pins: each has its compact shape, and nothing else does.
   expect(pin.v.togglePin("0:5", pin.cx)).toBe(true);
