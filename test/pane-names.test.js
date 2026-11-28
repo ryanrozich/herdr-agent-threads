@@ -3,7 +3,9 @@
 // (test/render-harness.js). On a Herdr without the command the panes look as they did.
 import { test, expect } from "bun:test";
 import { canRename, paneTitle, nameStep, NAMES_KEY, PINNED_NAME, SETTLE_MS, TITLE_MAX } from "../mods/agent-threads/ui.js";
-import { fixture, frame, H, log, makeCx, settle, setup, state, Threads, unsliced } from "./render-harness.js";
+import { fixture, frame, H, herdrRest, log, makeCx, settle, setup, state, Threads, unsliced } from "./render-harness.js";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
 setup();
 
@@ -322,4 +324,34 @@ test("a pane whose panes() entry has no name field is left alone, even where pan
   expect("name" in p2).toBe(false);
   expect(v.paneNamed).toBeFalsy();
   expect(ids(frame(v, cx))).toContain("th-pinned-heading");
+});
+
+// Bun keeps the export names of the first mock of "herdr" in a run, so a file that mocks it with
+// a list of stub names, run before this one, decides which names main.js can see: without
+// "commands" the mod reads no pane.rename, and every pane here goes unnamed in the full suite.
+test("every stub list of herdr's names in a test file carries all the names the harness gives main.js", () => {
+  const want = ["exec", "hc", ...Object.keys(herdrRest())].sort();
+  const dir = import.meta.dir;
+  let lists = 0;
+  for (const f of readdirSync(dir).filter((x) => x.endsWith(".test.js"))) {
+    const src = readFileSync(join(dir, f), "utf8");
+    for (const m of src.matchAll(/mock\.module\("herdr", \(\) => \(\{([\s\S]*?)\}\)\);/g)) {
+      if (!/\.map\(\(k\) => \[k, stub\]\)/.test(m[1])) continue; // a mock of one or two names only, not of the whole module
+      lists++;
+      // The stub list's names, and any it gives a body of its own (writeTextFile).
+      const names = [...m[1].matchAll(/"([^"]+)"/g), ...m[1].matchAll(/^\s*(\w+):/gm)].map((x) => x[1]);
+      expect({ f, missing: want.filter((k) => !names.includes(k)) }).toEqual({ f, missing: [] });
+    }
+  }
+  expect(lists).toBeGreaterThanOrEqual(2);
+});
+
+test("main.js's herdr has commands() in this run, so two panes opened in a row both name themselves", async () => {
+  const herdr = await import("herdr");
+  expect(typeof herdr.commands).toBe("function");
+  for (const view of ["pinned", "trajectory"]) {
+    const { v, cx } = await openPane({ view });
+    v.syncName(cx);
+    expect(renames()).toEqual([{ pane: "p2", name: view === "pinned" ? PINNED_NAME : "Trajectory" }]);
+  }
 });
