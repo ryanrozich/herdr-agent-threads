@@ -3427,3 +3427,63 @@ export function figRuns(text) {
   for (const m of String(text ?? "").matchAll(/(\d[\d,.]*\d|\d)|([^\d]+)/g)) out.push(m[1] ? [m[1], true] : [m[2], false]);
   return out;
 }
+
+// ---- pane names (Herdr 0.1.17 pane.rename) ----
+// The name each Threads pane carries in Herdr's own pane header (Herdr 0.1.17 and later:
+// the pane.rename command; panes()[i].name reads it back). Herdr keeps one name per pane
+// with no record of who set it, so the mod remembers, per pane, the name it last wrote
+// (shared("threads.paneNames")), and writes only while the pane is unnamed or still carries
+// that name. A name a person gave (the pane menu's Rename), or a person's clear back to no
+// name, is left alone from then on.
+
+export const NAMES_KEY = "threads.paneNames";
+// A session title longer than this is cut, with an ellipsis, in the Chat's name. Herdr's
+// header also truncates the name at 260 px.
+export const TITLE_MAX = 40;
+// After a write, a read that still shows the name before it is taken for Herdr not having
+// drawn the write yet, for this long; after it, for a person's change.
+export const SETTLE_MS = 10000;
+
+// Whether this Herdr has pane.rename: its own list of commands (Herdr 0.1.16 has the list,
+// without the command). run() returns null to a mod, so a missing command cannot be seen from
+// the call itself.
+export function canRename(list) {
+  return Array.isArray(list) && list.some((c) => c?.name === "pane.rename");
+}
+
+function cut(text, max) {
+  const chars = Array.from(String(text).replace(/\s+/g, " ").trim());
+  return chars.length <= max ? chars.join("") : `${chars.slice(0, max - 1).join("").trimEnd()}…`;
+}
+
+// The name for a pane: "Pinned", "Trajectory", or the Chat's agent ("Claude Code"), with the
+// session's title after it when there is one ("Claude Code · Fix the login form").
+export function paneTitle({ view, agent, title } = {}) {
+  if (view === "pinned") return "Pinned";
+  if (view === "trajectory") return "Trajectory";
+  const who = String(agent ?? "").trim() || "Threads";
+  const what = typeof title === "string" ? title.replace(/\s+/g, " ").trim() : "";
+  return what ? `${who} · ${cut(what, TITLE_MAX)}` : who;
+}
+
+// One step: given the pane's name now (null when unnamed), what this mod remembers of it
+// (undefined: nothing; { wrote, was, at }: it wrote `wrote` at `at` over `was`; { left: true }:
+// a person's), the name wanted and the time, says what to write (null: nothing) and what to
+// remember (undefined: no change).
+export function nameStep(current, mark, want, at = Date.now()) {
+  const cur = typeof current === "string" && current.trim() ? current.trim() : null;
+  if (mark?.left) return { write: null, mark: undefined };
+  if (!want) return { write: null, mark: undefined };
+  if (!mark?.wrote) {
+    if (cur == null) return { write: want, mark: { wrote: want, was: null, at } };
+    // Named before the mod wrote anything: the person's, unless it is the very name wanted.
+    return cur === want ? { write: null, mark: { wrote: want, was: null, at } } : { write: null, mark: { left: true } };
+  }
+  if (cur === mark.wrote) {
+    if (want === mark.wrote) return { write: null, mark: undefined };
+    return { write: want, mark: { wrote: want, was: cur, at } };
+  }
+  // Not drawn yet: the name from before the write, read back soon after it.
+  if (cur === (mark.was ?? null) && at - (mark.at ?? 0) < SETTLE_MS) return { write: null, mark: undefined };
+  return { write: null, mark: { left: true } };
+}
