@@ -1165,6 +1165,33 @@ test("a row draw Herdr stopped after an open card asks for its scrolls, with the
   expect([asked, top != null, placed, ofCard]).toEqual([true, true, true, 2]);
 }, 60000);
 
+// Where that leaves the view: the list takes the last scroll asked before its layout, so the
+// card's head asked for at the top must come last. rowCut's own scroll back to the row above
+// the card asked 16 and 48 ms on too, after the card's, and the view ended above the card's
+// head, at the place the reader clicked away from.
+test("a row draw Herdr stopped after an open card asks for its scrolls, with the end off screen: the last scroll asked is the card's head at the top", async () => {
+  const { v, cx, keys } = await openLong([shortParas(300), "Short reply."], true);
+  const card = keys[0];
+  costedFrames(v, cx, 40, () => true);
+  dropTimers(v, cx);
+  const asks = [];
+  const ask = v.askScroll;
+  v.askScroll = function (i, how) { asks.push([this.rowsMemo?.[i]?.key ?? "?", how]); return ask.call(this, i, how); };
+  const end = v.askEnd;
+  v.askEnd = function () { asks.push(["end", null]); return end.call(this); };
+  v.toggle(card, cx);
+  const waits = () => cx.timers.some((x) => x.ms === 48);
+  for (let k = 0; k < 50 && !waits(); k++) { draw(v, cx); if (!waits()) cx.flush(0); }
+  const top = v.rowsMemo[v.rowsMemo.findIndex((r) => r.key === card) - 1]?.key ?? null;
+  v.topKey = top;
+  v.bottomShown = false;
+  v.drawingRow = { key: top, lite: false };
+  draw(v, cx);
+  for (const ms of [16, 48, 120]) { cx.flush(ms); draw(v, cx); draw(v, cx); }
+  const head = v.rowsMemo[v.landTop(v.rowsMemo, v.rowIndex(card), "card")]?.key;
+  expect([top != null, asks.length > 0, asks.at(-1)]).toEqual([true, true, [head, "top"]]);
+}, 60000);
+
 // The whole reply's links (linkedSegs) are kept with the texts they were made for, which hold
 // the reply's segments. They are kept while the card is open, as the card's own record is, and
 // go when it closes: kept for the last 200 turns opened, they held a second copy of up to 200
