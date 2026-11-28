@@ -313,3 +313,13 @@ test("the Pinned pane's own name carries the pin; a person's name still wins, an
     expect(ids(frame(o.v, o.cx))).toContain("th-pinned-heading");
   }
 });
+
+test("a pane whose panes() entry has no name field is left alone, even where pane.rename is listed", async () => {
+  const { v, cx, p2 } = await openPane({ view: "pinned" });
+  delete p2.name;
+  v.syncName(cx);
+  expect(renames()).toEqual([]);
+  expect("name" in p2).toBe(false);
+  expect(v.paneNamed).toBeFalsy();
+  expect(ids(frame(v, cx))).toContain("th-pinned-heading");
+});
