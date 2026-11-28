@@ -106,6 +106,8 @@ test("a Herdr without pane.rename: no call, and the Pinned and Trajectory panes 
 
 test("the Chat names its pane after its agent, then with the session's title, and remembers what it wrote", async () => {
   const { v, cx, p2 } = await openPane();
+  // The made-up session has a title; first, one that has none yet.
+  v.current().title = null;
   v.syncName(cx);
   expect(renames()).toEqual([{ pane: "p2", name: "Claude Code" }]);
   expect(p2.name).toBe("Claude Code");
@@ -193,12 +195,17 @@ test("the Trajectory pane, once named: from 540 px its controls end the filter r
   expect(v.paneNamed).toBe(true);
   v.width = 700;
   v.paneW = 700;
+  // The filter row's tail: what it is given to draw at its end (the recorder lists ids in the
+  // order they are built, and the tail is built before the row).
+  const bar = v.filterBar;
+  let tail;
+  v.filterBar = (...a) => { tail = a[5]; return bar.apply(v, a); };
   let c = frame(v, cx);
   expect(ids(c)).not.toContain("th-traj-heading");
   expect(words(c)).not.toContain("Trajectory");
-  const f = ids(c).indexOf("th-traj-filters");
-  expect(f).toBeGreaterThanOrEqual(0);
-  expect(ids(c).indexOf("th-settings")).toBeGreaterThan(f);
+  expect(ids(c)).toContain("th-traj-filters");
+  expect(ids(c)).toContain("th-settings");
+  expect(Array.isArray(tail) && tail.length).toBeGreaterThanOrEqual(2);
   // 420 px: no filter row, so the controls keep a row of their own, with no icon or word.
   v.width = 420;
   v.paneW = 420;
