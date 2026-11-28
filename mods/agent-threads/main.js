@@ -14203,14 +14203,16 @@ export default class Threads extends View {
     };
     // Copy on Result copies the output alone, never the $ line; on Input, the whole input read.
     const copyText = (which) => (which === "input" ? c?.whole ?? c?.input : c?.out);
-    const button = (id, label, tip, fn) => h_flex().id(id).flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer()
-      .text_size(12).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip)
-      .on_click((_e, cx) => { cx.stop_propagation(); fn(cx); cx.notify(); }).child(label);
+    // The click right after the id, where test/render-harness.js handlerAfterId finds it.
+    const button = (id, label, tip, fn) => h_flex().id(id).on_click((_e, cx) => { cx.stop_propagation(); fn(cx); cx.notify(); })
+      .flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer()
+      .text_size(12).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip).child(label);
     const buttons = (which) => h_flex().id("th-traj-detail-buttons").flex_none().h(35).px(12).gap(6).items_center().when(tabs, (el) => el.border_t(1).border_color(t.border))
       .when(copyText(which) != null && copyText(which) !== "", (el) => el.child(button("th-traj-detail-copy", "Copy", which === "input" ? "Copy the input" : "Copy the output", (cx) => cx.write_to_clipboard(String(copyText(which))))))
       .when(which === "result" && c?.out != null && c.out !== "", (el) => el.child(button("th-traj-detail-view", "Open in viewer", "Open the result in the viewer (o)",
         () => this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, name: r.tool }))));
-    const head = h_flex().flex_none().h(34).px(12).gap(8).items_center().border_b(1).border_color(t.border)
+    // Made inside the box's chain (head()), so its words come after the box's id.
+    const head = () => h_flex().flex_none().h(34).px(12).gap(8).items_center().border_b(1).border_color(t.border)
       .child(div().flex_none().px(6).h(18).flex().items_center().rounded(4).bg(alpha(tagInk, 0.16)).text_size(11).text_color(tagInk).child(d.tag))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_semibold().when(d.code, (el) => el.font_family(mono)).child(d.title))
       .when(tabs, (el) => el.children(callHead(d.fields).map((x, j) => div().id(`th-traj-detail-fig-${j}`).flex_none().text_size(11.5).text_color(t.dim).child(x))))
@@ -14228,7 +14230,7 @@ export default class Threads extends View {
           .on_click((_e, cx) => { cx.stop_propagation(); this.dtab = key; cx.notify(); })
           .child(L[key]);
       };
-      return box.child(head)
+      return box.child(head())
         .child(h_flex().id("th-traj-tabs").flex_none().h(32).px(10).gap(6).items_center().border_b(1).border_color(t.border).child(tabBtn("input")).child(tabBtn("result")))
         .child(v_flex().id("th-traj-detail-body").flex_1().min_h(0).overflow_y_scrollbar().px(12).py(8).gap(6)
           .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out", true)))
@@ -14239,7 +14241,7 @@ export default class Threads extends View {
       .child(div().flex_1().min_w(0).text_size(12).text_color(label === "Result" && value === "failed" ? t.blocked : t.foreground).child(value));
     const section = (id, label) => div().id(id).pt(10).text_size(11.5).font_semibold().text_color(t.muted).child(label);
     const n = v?.result?.total;
-    return box.child(head)
+    return box.child(head())
       .child(v_flex().id("th-traj-detail-body").flex_1().min_h(0).overflow_y_scrollbar().px(12).py(10).gap(6)
         .children(d.fields.map(field))
         .child(section("th-traj-in-label", "Input")).children(inputPart("th-traj-in"))

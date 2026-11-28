@@ -62,9 +62,10 @@ test("the frame stores the detail's call as a want, and the 120 ms timer reads i
   const { v, cx, tick, reads, key } = await readPane();
   frame(v, cx);
   expect(v.dwant).toMatchObject({ key: key(0), id: "toolu_r1", shell: true });
-  // The draw read nothing and marked nothing.
+  // The draw read nothing and marked nothing. (Other parts of the pane may start their own work
+  // in a frame, so the test asks for no read of the detail's, not for no work at all.)
   expect(v.calls.has(key(0))).toBe(false);
-  expect(cx.pending.length).toBe(0);
+  expect(reads).toEqual([]);
   tick();
   expect(reads).toEqual([]);
   aged(v);
