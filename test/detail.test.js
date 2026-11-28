@@ -169,3 +169,84 @@ test("cd on a row: the tooltip is the whole command for a cd to another folder a
     }
   }
 });
+
+// ---- slice 2: a call's Input and Result in the detail, as data ----
+const { DETAIL_LINES, DETAIL_LINE_CHARS, DETAIL_CHARS, DETAIL_CHROME_H, DETAIL_LINE_H, cutText, callView, tabLabels, stepTab, dollarRows, dollarText, bodyState, callHead } = detail;
+
+test("a detail's text is cut by source lines and characters, never by measuring, and says how much it has", () => {
+  expect(cutText("a\nb\nc")).toEqual({ text: "a\nb\nc", shown: 3, total: 3, cut: false });
+  // The trailing line break is not a line.
+  expect(cutText("a\nb\n")).toEqual({ text: "a\nb", shown: 2, total: 2, cut: false });
+  // The reader's whole count, when it kept less than it counted.
+  expect(cutText("a\nb", 36)).toMatchObject({ shown: 2, total: 36, cut: true });
+  const many = Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join("\n");
+  expect(cutText(many)).toMatchObject({ shown: DETAIL_LINES, total: 200, cut: true });
+  expect(cutText(many).text.split("\n").at(-1)).toBe(`line ${DETAIL_LINES}`);
+  // A one-line 24 KB result is held to one line's characters.
+  const one = cutText("x".repeat(24576));
+  expect(one).toMatchObject({ shown: 1, total: 1, cut: true });
+  expect(one.text.length).toBe(DETAIL_LINE_CHARS);
+  expect(one.text.endsWith("…")).toBe(true);
+  // And the whole is held to DETAIL_CHARS, whatever its lines.
+  const wide = cutText(Array.from({ length: 50 }, () => "y".repeat(300)).join("\n"));
+  expect(wide.text.length).toBeLessThanOrEqual(DETAIL_CHARS + DETAIL_LINES);
+  expect(wide.cut).toBe(true);
+});
+
+test("a call's view: the whole input when calls.sh gave it, else the summary, the result, and a shell call's command", () => {
+  const v = callView({ st: "ok", input: "cd /work/demo && bun test", whole: "cd /work/demo && bun test   --watch", wholeLen: 35, out: "ok\nfine", lines: 2 }, true);
+  expect(v).toMatchObject({ summary: false, inputOf: null, command: "cd /work/demo && bun test --watch" });
+  expect(v.input.text).toBe("cd /work/demo && bun test   --watch");
+  expect(v.result).toMatchObject({ text: "ok\nfine", total: 2 });
+  // No whole input (OpenCode, or an entry the Chat read): the summary, said as such.
+  expect(callView({ st: "ok", input: "src/a.ts", out: "x" })).toMatchObject({ summary: true, command: null });
+  // An input cut at 16,384 characters keeps its whole length.
+  expect(callView({ st: "ok", whole: "z".repeat(16384), wholeLen: 41200, out: "" }).inputOf).toBe(41200);
+  // Not a shell call: no command for a "$" line.
+  expect(callView({ st: "ok", whole: "{\"file_path\":\"a.ts\"}", out: "" }, false).command).toBe(null);
+  expect(callView(null)).toBe(null);
+});
+
+test("the tabs are Input and Result, Result with its line count, and [ and ] step them round", () => {
+  expect(tabLabels(callView({ st: "ok", input: "ls", out: "a\nb", lines: 36 }))).toEqual({ input: "Input", result: "Result 36" });
+  expect(tabLabels(null)).toEqual({ input: "Input", result: "Result" });
+  expect([stepTab("result", 1), stepTab("result", -1), stepTab("input", 1), stepTab("input", -1), stepTab(undefined, 1)])
+    .toEqual(["input", "input", "result", "result", "result"]);
+});
+
+test("the $ line takes two lines, or one where the body under the tabs holds fewer than six (the 291 px pane)", () => {
+  expect(dollarRows(DETAIL_CHROME_H + 6 * DETAIL_LINE_H)).toBe(2);
+  expect(dollarRows(DETAIL_CHROME_H + 6 * DETAIL_LINE_H - 1)).toBe(1);
+  // Under the list the detail is 140 to 300 px tall.
+  expect([dollarRows(140), dollarRows(300)]).toEqual([1, 2]);
+  const cmd = `npm run lint -- ${"src/panel ".repeat(30)}`.trim();
+  const two = dollarText(cmd, 400, 2);
+  const one = dollarText(cmd, 400, 1);
+  expect(two.startsWith("$ npm run lint")).toBe(true);
+  expect(two.endsWith("…")).toBe(true);
+  expect(one.length).toBeLessThan(two.length);
+  expect(dollarText("ls", 400, 1)).toBe("$ ls");
+});
+
+test("a tab with nothing to show says why: reading, could not read, no result yet, no output", () => {
+  expect(bodyState(null, "result")).toBe("Reading…");
+  expect(bodyState({ st: "wait" }, "result")).toBe("Reading…");
+  expect(bodyState({ st: "err" }, "result")).toBe("Could not read this call");
+  expect(bodyState({ st: "none" }, "result")).toBe("Could not read this call");
+  expect(bodyState({ st: "none" }, "result", { open: true })).toBe("No result yet");
+  expect(bodyState({ st: "ok", input: "ls" }, "result")).toBe("No result yet");
+  expect(bodyState({ st: "ok", input: "ls", out: "" }, "result")).toBe("No output");
+  expect(bodyState({ st: "ok", input: "ls", out: "  \n" }, "result")).toBe("No output");
+  expect(bodyState({ st: "ok", input: "ls", out: "a" }, "result")).toBe(null);
+  expect(bodyState({ st: "ok", input: "ls" }, "input")).toBe(null);
+  expect(bodyState({ st: "none" }, "input")).toBe("No input recorded");
+  // A read again (the session grew) keeps what it had on screen.
+  expect(bodyState({ st: "wait", input: "ls", out: "a" }, "result")).toBe(null);
+});
+
+test("the heading line has the call's time and start, and leaves out what was not recorded", () => {
+  expect(callHead([["Turn", "4"], ["Started", "0:12 into the turn"], ["Took", "2.1s"], ["Result", "ok"]])).toEqual(["took 2.1s", "at 0:12"]);
+  expect(callHead([["Started", "not recorded"], ["Took", "not recorded"]])).toEqual([]);
+  expect(callHead([["Started", "1:05 into the turn"], ["Took", "still running"]])).toEqual(["still running", "at 1:05"]);
+  expect(callHead([["Started", "no times in this turn"]])).toEqual([]);
+});
