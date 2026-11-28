@@ -103,12 +103,14 @@ test("a render Herdr stops after the probe asked for its next draw, with that ti
   let asked = 0;
   cx.notifyHook = () => { asked++; };
   v.render(cx);
-  // The light draws after a stopped one (CUT_MS, 5 s) measure nothing; that time passes.
+  // The light draws after a stopped one (CUT_MS, 5 s) measure nothing; that time passes, for
+  // the timers too: a probe asked for in a light draw is due at the light window's end, not in
+  // 16 ms (main.js render, probeNext), so the first round runs the timers due within 5 s.
   v.cutUntil = 0;
-  // The probe's timer is 16 ms: the timers due within 20 ms run between draws.
+  // Then the probe's timer is 16 ms: the timers due within 20 ms run between draws.
   for (let k = 0; k < 2000; k++) {
     asked = 0;
-    cx.flush(20);
+    cx.flush(k === 0 ? 5000 : 20);
     if (!asked) break;
     v.render(cx);
   }
