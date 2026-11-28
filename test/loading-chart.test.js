@@ -453,6 +453,26 @@ test("the totals keep the status line's sum past float32's whole numbers, and an
   for (const a of m.areas) for (const x of a.fill) expect(Number.isFinite(x)).toBe(true);
 });
 
+test("a count given again, lower, in a later bucket takes back the model's earlier tokens there, and the total matches the count the turn holds", () => {
+  const t0 = Date.UTC(2026, 10, 20, 9, 0);
+  const b = newBurn();
+  burnTokens(b, t0, "opus 5.5", 100);
+  burnTokens(b, t0, "sonnet 5.5", 30);
+  // Ten minutes on, a later bucket, empty: the same id reports 50.
+  const later = t0 + 600000;
+  burnTokens(b, later, "opus 5.5", -50);
+  expect(b.tot[0]).toBe(50);
+  expect(b.data[0]).toBe(50);
+  const at = Math.floor(b.v / b.w);
+  expect(at).toBeGreaterThan(0);
+  expect(b.data[at * BURN.COLS]).toBe(0);
+  // Another model's tokens are not touched, and no bucket goes below zero.
+  expect(b.tot[1]).toBe(30);
+  burnTokens(b, later, "opus 5.5", -500);
+  expect(b.tot[0]).toBe(0);
+  for (const x of b.data) expect(x).toBeGreaterThanOrEqual(0);
+});
+
 test("a tail read again (OpenCode) writes the settled chart over the series in use, a newer version, so no new array is made", () => {
   const s = newSession("s", "f");
   const t0 = Date.UTC(2026, 10, 20, 9, 0);
