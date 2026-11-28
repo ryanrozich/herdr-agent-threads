@@ -354,6 +354,8 @@ const DAY_STRIP = 32; // the Pinned view's strip above the list that shows the d
 // The floating top: the band the state and the icons sit in over the top of the list, and the
 // gap the list leaves above its first row so nothing starts under them.
 const TOP_BAND = 32;
+// A character of a note row's 12 px text, rounded up (estimate "note"): 12 px text runs about 6 px a character.
+const NOTE_CH = 7;
 // The settings card: at most this wide, and the heights of its fixed parts (the title and the
 // foot), so its rows get the rest of the room.
 const CARD_W = 440;
@@ -11468,7 +11470,10 @@ export default class Threads extends View {
       case "day": return 46;
       case "pday": return PDAY_H;
       case "hidden": return 28;
-      case "note": return 34;
+      // 16 px of padding and an 18 px line per wrapped line of its 12 px text, the text 32 px
+      // narrower than the list (px 16 a side); NOTE_CH a character, wide enough that a line is
+      // never counted short (the Pinned pane's empty note wraps to three lines at 300 px).
+      case "note": return 16 + 18 * this.wrapped(r.text ?? "", Math.max(40, w - 32), NOTE_CH);
       case "more": return 36;
       case "resume": return 30;
       case "working": {

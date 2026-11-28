@@ -225,3 +225,50 @@ test("the Trajectory in the Chat's own pane keeps its heading and Chat button: t
   expect(ids(c)).toContain("th-traj-chat");
   expect(words(c)).toContain("Trajectory");
 });
+
+test("a named Trajectory pane under 200 px keeps its icon heading while calls failed, for the red dot, and drops it with none", async () => {
+  const { v, cx } = await openPane({ view: "trajectory" });
+  v.syncName(cx);
+  v.width = 150;
+  v.paneW = 150;
+  const groups = v.current().turns.flatMap((x) => x.steps.filter((st) => st.k === "group"));
+  expect(groups.length).toBeGreaterThan(0);
+  const build = (fail) => {
+    for (const g of groups) for (const info of g.info) info.f = false;
+    if (fail) groups.at(-1).info[0].f = true;
+    v.ledgerMemo = null;
+    v.ledgerJob = null;
+    v.turnLedger = new WeakMap();
+    let c = frame(v, cx);
+    for (let n = 0; v.ledgerJob && n < 100; n++) { cx.timers.splice(0).forEach((x) => x.fn(cx)); c = frame(v, cx); }
+    return c;
+  };
+  let c = build(false);
+  expect(v.ledger().totals.failed).toBe(0);
+  expect(ids(c)).not.toContain("th-traj-heading");
+  c = build(true);
+  expect(v.ledger().totals.failed).toBe(1);
+  expect(ids(c)).toContain("th-traj-heading");
+  expect(ids(c)).toContain("th-traj-icon-fails");
+});
+
+test("the Pinned pane's empty note is as tall as its wrapped lines at every width, under the floating top too", async () => {
+  const { v, cx } = await openPane({ view: "pinned" });
+  v.syncName(cx);
+  expect(v.floating()).toBe(true);
+  const note = () => v.rows().find((r) => r.key === "pins:none");
+  for (const w of [240, 300, 360, 480, 700, 1000]) {
+    v.width = w;
+    v.paneW = w;
+    v.rowsMemo = null;
+    const r = note();
+    expect(r).toBeTruthy();
+    // At least one 18 px line per (text width / 7 px) characters, plus 16 px of padding.
+    const per = Math.floor(Math.max(40, v.inner() - 32) / 7);
+    const lines = Math.ceil(r.text.length / per);
+    expect(v.height(r)).toBeGreaterThanOrEqual(16 + 18 * lines);
+    if (w <= 480) expect(v.height(r)).toBeGreaterThan(34);
+  }
+  // A one-line note keeps its 34 px.
+  expect(v.estimate({ kind: "note", text: "No turns in this session yet" })).toBe(34);
+});
