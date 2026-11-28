@@ -74,9 +74,10 @@ test("nameStep: writes while unnamed or still the mod's own, and never over a pe
   expect(nameStep(null, { wrote: "Pinned", was: null, at }, "Pinned", at + SETTLE_MS)).toEqual({ write: null, mark: { left: true } });
   // Theirs stays theirs, whatever the pane carries later, a clear included.
   for (const cur of [null, "Pinned", "notes"]) expect(nameStep(cur, { left: true }, "Pinned", at)).toEqual({ write: null, mark: undefined });
-  // Named before the mod wrote anything: a person's, unless it is the very name wanted.
+  // Named before the mod wrote anything: a person's.
   expect(nameStep("my build", undefined, "Pinned", at)).toEqual({ write: null, mark: { left: true } });
-  expect(nameStep("Pinned", undefined, "Pinned", at)).toEqual({ write: null, mark: { wrote: "Pinned", was: null, at } });
+  // A name already there with no record of the mod writing it is a person's, even the one wanted.
+  expect(nameStep("Pinned", undefined, "Pinned", at)).toEqual({ write: null, mark: { left: true } });
   // A read soon after a write that still shows the name from before it: not drawn yet, so it waits.
   expect(nameStep(null, { wrote: "Pinned", was: null, at }, "Pinned", at + 100)).toEqual({ write: null, mark: undefined });
   expect(nameStep("Claude Code", { wrote: "Claude Code · Fix it", was: "Claude Code", at }, "Claude Code · Fix it", at + 100))
@@ -354,4 +355,16 @@ test("main.js's herdr has commands() in this run, so two panes opened in a row b
     v.syncName(cx);
     expect(renames()).toEqual([{ pane: "p2", name: view === "pinned" ? PINNED_NAME : "Trajectory" }]);
   }
+});
+
+test("a Chat a person named after its agent before the mod's first pass keeps that name when the session's title comes", async () => {
+  const { v, cx, p2 } = await openPane({}, { name: "Claude Code" });
+  v.current().title = null;
+  v.syncName(cx);
+  expect(renames()).toEqual([]);
+  expect(state.shared[NAMES_KEY].p2).toEqual({ left: true });
+  v.current().title = "login flake";
+  v.syncName(cx);
+  expect(renames()).toEqual([]);
+  expect(p2.name).toBe("Claude Code");
 });

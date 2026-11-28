@@ -3491,8 +3491,9 @@ export function nameStep(current, mark, want, at = Date.now()) {
   if (!want) return { write: null, mark: undefined };
   if (!mark?.wrote) {
     if (cur == null) return { write: want, mark: { wrote: want, was: null, at } };
-    // Named before the mod wrote anything: the person's, unless it is the very name wanted.
-    return cur === want ? { write: null, mark: { wrote: want, was: null, at } } : { write: null, mark: { left: true } };
+    // Named before the mod wrote anything: the person's, even when it matches the name wanted
+    // (a Chat a person named "Claude Code" must not be retitled when the session's title comes).
+    return { write: null, mark: { left: true } };
   }
   if (cur === mark.wrote) {
     if (want === mark.wrote) return { write: null, mark: undefined };
