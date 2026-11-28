@@ -10618,6 +10618,13 @@ export default class Threads extends View {
       this.scanStep();
       if (!h.done && !h.at.has(this.sel)) return keep();
     }
+    // From a turn the search does not match, the step goes to the newest match placed (next).
+    // While a tail is checked again, oldest first, a newer match in it may have no place yet:
+    // one slice, here, and the step kept until the check ends. With no tail, it lands at once.
+    if (h.cur.tail && !h.at.has(this.sel) && !this.selMatches()) {
+      this.scanStep();
+      if (h.cur.tail) return keep();
+    }
     let j = next();
     // Past the oldest match found so far, while more can come: one slice, here, and the step
     // kept while that finds none.
