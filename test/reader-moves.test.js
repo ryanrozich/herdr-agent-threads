@@ -13,7 +13,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cardKey, keyAction, ledgerKey, ringKey } from "../mods/agent-threads/ui.js";
 import { trajCompact } from "../mods/agent-threads/ledger.js";
-import { H, drawRange, fixture, keyEv, pane, pinsShown, root, settleRows, setup, state } from "./render-harness.js";
+import { turnId } from "../mods/agent-threads/core/ids.js";
+import { H, draw, drawRange, dropTimers, fixture, keyEv, openAt, pane, pinsShown, probeFrame, root, scripted, settleList, settleRows, setup, simList, state, stillAt } from "./render-harness.js";
 
 setup();
 
@@ -75,7 +76,7 @@ test("a key goes through the same count: j once, and a key with no action not at
 // the Trajectory's turn. Its other keys move the Trajectory's own list.
 const LEDGER = {
   lprev: 0, lnext: 0, lfirst: 0, llast: 0, ldetail: 0, lfail: 0, lfailBack: 0, luser: 0, luserBack: 0,
-  trajectory: 1, escape: 1, focus: 0, settings: 0, keys: 0, narrower: 0, wider: 0,
+  trajectory: 1, escape: 1, focus: 0, settings: 0, keys: 0, narrower: 0, wider: 0, timeline: 0,
 };
 const RING = { next: 0, back: 0, press: 0 };
 const CARD = { down: 0, up: 0, pagedown: 0, pageup: 0, home: 0, end: 0 };
@@ -87,11 +88,39 @@ function allKeys() {
 const label = (e) => `${e.modifiers.shift ? "shift-" : ""}${e.key}`;
 // What a key that goes on to keyAction counts (the first walk's rows).
 const onward = (v, e) => { const n = keyAction(e, v.filtering, v.quoteKey); return n ? ACTIONS[n] ?? `no row for ${n}` : 0; };
+// The Trajectory in the Chat's own pane at 800 px: y shows it there under the split width, and
+// the pane is then made wider (from 480 px, y opens the Trajectory's own pane instead).
+function wideTraj(v, cx) {
+  v.paneW = 400;
+  v.width = 400;
+  if (!v.traj) v.action("trajectory", cx);
+  v.paneW = 800;
+  v.width = 800;
+}
 const BEFORE = {
+  // The plain list, nothing open: every key goes through key() to keyAction, so a key key()
+  // takes on its own in the list only is walked too.
+  list: {
+    enter: () => {},
+    check: (v) => !v.traj && !v.settingsOpen && !v.keysOpen && !v.filtering && !v.fieldFocused && v.view !== "pinned" && !v.outlined(),
+    want: (v, e) => onward(v, e),
+  },
   // The Trajectory in this pane (y in a Chat under its split width).
   trajectory: {
     enter: (v, cx) => { v.paneW = 400; v.width = 400; v.action("trajectory", cx); v.tdetail = false; },
     check: (v) => v.traj && !v.trajPane,
+    want: (_v, e) => { const n = ledgerKey(e); return n ? LEDGER[n] ?? `no row for ${n}` : 0; },
+  },
+  // The same from 540 px, with the timeline shown, then with it hidden: b has something to do
+  // only there (under 540 px it passes on).
+  timeline: {
+    enter: (v, cx) => { wideTraj(v, cx); v.tdetail = false; v.tlHidden = false; },
+    check: (v) => v.traj && !v.trajPane && v.tlShown(),
+    want: (_v, e) => { const n = ledgerKey(e); return n ? LEDGER[n] ?? `no row for ${n}` : 0; },
+  },
+  timelineHidden: {
+    enter: (v, cx) => { wideTraj(v, cx); v.tdetail = false; v.tlHidden = true; },
+    check: (v) => v.traj && !v.trajPane && v.tlCan() && !v.tlShown(),
     want: (_v, e) => { const n = ledgerKey(e); return n ? LEDGER[n] ?? `no row for ${n}` : 0; },
   },
   // The settings card, its ring on nothing and then on its first control that is not a field.
@@ -112,7 +141,7 @@ const BEFORE = {
     want: (_v, e) => (ringKey(e, false) ? RING[ringKey(e, false)] : 0),
   },
 };
-test("every key key() takes ahead of keyAction counts as its row says: the Trajectory's, the settings card's ring and scroll, a field's", async () => {
+test("every key key() takes ahead of keyAction counts as its row says: the plain list's, the Trajectory's, the settings card's ring and scroll, a field's", async () => {
   const got = {};
   const wanted = {};
   const states = [];
@@ -123,6 +152,9 @@ test("every key key() takes ahead of keyAction counts as its row says: the Traje
       for (let k = 0; k < 4 && (v.keysOpen || v.settingsOpen || v.filtering || v.query) && v.action("escape", cx); k++);
       v.fieldFocused = null;
       if (v.traj) v.leaveTraj();
+      if (v.outlined()) v.action("outline:off", cx);
+      if (v.view === "pinned") v.action("pinned", cx);
+      v.choosing = false;
       v.sel = v.sel ?? v.turnKeys(v.rows()).at(-1);
       s.enter(v, cx);
       v.render(cx);
@@ -184,6 +216,12 @@ const HANDLERS = [
   ["on_click", /^th-traj-chat$/, 1, PRESS],
   ["on_click", /^th-traj-fail-(prev|next)$/, 0, PRESS],
   ["on_item_click", /^tr:N:N:N$/, 0, "item"],
+  // From 540 px: its filter buttons, the timeline's button, and a press on the timeline's
+  // lanes (24 px down, in the middle lane of their 48), which selects a row as a press on the
+  // row does. They move nothing of the Chat's.
+  ["on_click", /^th-filter-(failed|user|input|model|tools)$/, 0, PRESS],
+  ["on_click", /^th-traj-timeline$/, 0, PRESS],
+  ["on_mouse_down", /^th-tl-lanes$/, 0, { local_position: { x: 120, y: 24 } }],
   // The keys sheet: its close, its scrim and the sheet itself.
   ["on_click", /^th-keys(-close|-scrim)?$/, 0, PRESS],
   ["on_scroll_wheel", /^th-keys-scrim$/, 0, WHEEL],
@@ -251,6 +289,13 @@ const STATES = {
   trajectory: (v, cx) => v.action("trajectory", cx),
   // The Trajectory in this pane at its compact width: its Chat button is an icon.
   trajIcon: { enter: (v, cx) => { v.paneW = 150; v.width = 150; v.action("trajectory", cx); }, check: (v) => v.traj && trajCompact(v.trajPx()) != null },
+  // The Trajectory in this pane from 540 px, with the timeline shown (the strip built), then
+  // hidden: its button in both, and its lanes.
+  timeline: {
+    enter: (v, cx) => { wideTraj(v, cx); v.tlHidden = false; for (let k = 0; k < 50 && (k === 0 || v.tlJob || v.tlWait); k++) v.render(cx); },
+    check: (v) => v.traj && v.tlShown() && Boolean(v.tlModel) && !v.tlWait,
+  },
+  timelineHidden: { enter: (v, cx) => { wideTraj(v, cx); v.tlHidden = true; }, check: (v) => v.traj && v.tlCan() && !v.tlShown() },
   // A search kept with its field shown and not typing in: a press on the field takes the
   // typing back.
   kept: { enter: (v, cx) => { v.action("search:Turn", cx); v.filtering = false; }, check: (v) => Boolean(v.query) && !v.filtering },
@@ -320,7 +365,7 @@ test("every pointer handler the pane draws has a row, and each counts as its row
 // put back after a stopped row draw (rowCut), the scroll handles themselves (askScroll,
 // askEnd), and jumpLatest, which the reader reaches only through its callers (End, the pill:
 // the action latest). None of them counts.
-const PANE = ["read", "reselectVisible", "applyStick", "latestAfterBuild", "render", "bodyNow", "openOver", "openFinish", "rowCut", "askScroll", "askEnd", "jumpLatest"];
+const PANE = ["read", "reselectVisible", "applyStick", "latestAfterBuild", "render", "bodyNow", "openOver", "openFinish", "rowCut", "askScroll", "ownAsk", "askEnd", "jumpLatest", "letGo"];
 function body(name) {
   const at = SRC.search(new RegExp(`^  (async )?${name}\\(`, "m"));
   if (at < 0) return null;
@@ -353,9 +398,61 @@ function code(src) {
 }
 // Whether this source calls readerMoved (in its code, not its comments).
 const callsReaderMoved = (src) => /\breaderMoved\s*\(/.test(code(src));
+// A regex literal: a slash that opens no comment, up to the slash that closes it, after
+// anything but what a division follows (an identifier's character, a closing bracket or
+// parenthesis), so after an operator of any kind (=>, +, ?, !), a bracket, a quote or return.
+// The lead skips spaces but is not one itself, and is not a slash (a division's or a
+// comment's). The comment strip above reads a regex ending in an escaped slash as a comment
+// (the rest of the line, a call too, dropped), and a quote in one as the start of a string.
+// So the regex literals in the bodies the check reads are listed here, and none holds a slash,
+// a quote, a backtick or a star: a new one fails until it is looked at and listed. A false
+// match (a string with such a slash in it, or a division after ++) fails too, the safe way round.
+const REGEX_AT = /(?:^|[^\w$)\]\s/]|\breturn)\s*(\/(?![/*])(?:[^/\\\n[]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\/[dgimsuyv]*)/gm;
+const regexes = (src) => [...src.matchAll(REGEX_AT)].map((m) => m[1]);
+const KNOWN_REGEXES = { bodyNow: ["/ or ([^ ]+)$/"] };
+test("the bodies the source check reads hold only the regex literals listed, none the strip could misread", () => {
+  // The pattern itself: the reader's case, a quote in a class, and a regex after an arrow and
+  // after a plus are found; a division, a division after a closing bracket and a comment are not.
+  const cases = {
+    afterParen: "if (/^https?:\\/\\//.test(u)) this.readerMoved();",
+    division: "const a = b / 2; // half",
+    divisions: "x = y / z / 3;",
+    afterBracket: "x = a[1] / b[2] / c;",
+    quoteInClass: "return /[\"']/.test(s);",
+    afterArrow: "const okA = (s) => /a\\//.test(s); this.readerMoved();",
+    afterPlus: "const okD = s + /a\\//.source; this.readerMoved();",
+  };
+  expect(Object.fromEntries(Object.entries(cases).map(([k, c]) => [k, regexes(c).length])))
+    .toEqual({ afterParen: 1, division: 0, divisions: 0, afterBracket: 0, quoteInClass: 1, afterArrow: 1, afterPlus: 1 });
+  const found = Object.fromEntries(PANE.map((n) => [n, regexes(body(n) ?? "")]).filter(([, r]) => r.length));
+  expect(found).toEqual(KNOWN_REGEXES);
+  expect(Object.values(found).flat().filter((r) => /[\\/'"`*]/.test(r.slice(1, r.lastIndexOf("/"))))).toEqual([]);
+});
 test("no scroll the pane makes itself counts as the reader's", () => {
   const found = Object.fromEntries(PANE.map((n) => [n, body(n) == null ? "missing" : callsReaderMoved(body(n)) ? "counts" : "no"]));
   expect(found).toEqual(Object.fromEntries(PANE.map((n) => [n, "no"])));
+});
+
+// ownAsk counts a row ask as the pane's own (askN), so every one is made there: askScroll is
+// named in the code in two places, its own line and ownAsk's. Any other naming fails, in
+// whatever form (a call, ["askScroll"]), a comment after code and a block comment too. Read a
+// line at a time: over the whole file the strip above loses its place and leaves comments in.
+// A line the strip takes the name out of must be a comment from its start, so a regex it
+// misreads cannot hide a call.
+function namings(src, name) {
+  const lines = src.split("\n").filter((l) => l.includes(name));
+  return lines.filter((l) => code(l).includes(name) || !/^\s*\/\//.test(l)).map((l) => l.trim().split("(")[0]);
+}
+test("askScroll is called only from ownAsk", () => {
+  const cases = {
+    call: "  bodyNow() {\n    this.askScroll(i, how);\n  }",
+    bracket: "    this[\"askScroll\"](i, how);",
+    afterRegex: "    if (/a\\//.test(u)) this.askScroll(i, how);",
+    trailing: "    this.x = 1; // askScroll",
+    comment: "    // askScroll is not called here",
+  };
+  expect(Object.fromEntries(Object.entries(cases).map(([k, src]) => [k, namings(src, "askScroll").length]))).toEqual({ call: 1, bracket: 1, afterRegex: 1, trailing: 1, comment: 0 });
+  expect(namings(SRC, "askScroll")).toEqual(["askScroll", "ownAsk"]);
 });
 
 test("the pane's own scrolls leave the count: a reply growing while following, a build, and a stopped render's scroll asked for again", async () => {
@@ -474,6 +571,265 @@ test("the pane's own scroll landing counts nothing: a scroll just asked for, and
   expect(got).toEqual({ asked: 0, landed: 0, bar: 1 });
 });
 
+// debugScroll stands for the reader's scroll in the still tests: it counts once, at the
+// command. Its landing, a frame or more later, moves the top row with no wheel and no busy
+// window (a person's scroll sets none), and must not count again. Followed through the frames
+// that take it, as Herdr's list does (simList), not only through command().
+test("debugScroll counts once, through the frames that land it", async () => {
+  const { v, cx } = await pane(fixture("--extra", "30"));
+  settleRows(v, cx);
+  v.listH = 300;
+  const sim = simList(v);
+  try {
+    v.follow = false;
+    v.toBottom = false;
+    v.pinningUntil = 0;
+    v.scrollBusyUntil = 0;
+    v.scrollTo = null;
+    for (let k = 0; k < 3; k++) { cx.flush(20); draw(v, cx); }
+    const keys = v.turnKeys(v.rows());
+    const top0 = sim.last().key;
+    const n0 = moves(v);
+    v.command(`debugScroll:${keys[Math.floor(keys.length / 2)]}`, cx);
+    const atCommand = moves(v) - n0;
+    for (let k = 0; k < 8; k++) { cx.flush(20); draw(v, cx); }
+    expect({ debug: v.debug, atCommand, moved: sim.last().key !== top0, asked: v.scrollTo, all: moves(v) - n0 }).toEqual({ debug: true, atCommand: 1, moved: true, asked: null, all: 1 });
+  } finally { H.listWindow = null; }
+});
+
+// The landing's two asks one frame each, as Herdr runs a 16 ms and a 48 ms timer in the gaps
+// between frames: the frame that takes the 16 ms ask, then the one that takes the 48 ms ask.
+// Each moves the top row here (the turn is half the list away, and the 48 ms ask puts an
+// earlier item at the top), and neither counts. Then the reader's own drag on the bar, gap
+// frames after the last ask: it counts once, so the mark the asks set is caught up by the
+// frame that takes them (seen) and does not swallow the reader's later moves.
+async function landThenDrag(gap) {
+  const { v, cx } = await pane(fixture("--extra", "30"));
+  settleRows(v, cx);
+  v.listH = 300;
+  const sim = simList(v);
+  // The timers due at ms, and nothing else (the 0 ms ones a frame asks for go first).
+  const run = (ms) => {
+    const due = cx.timers.filter((x) => x.ms === ms);
+    cx.timers = cx.timers.filter((x) => x.ms !== ms);
+    for (const x of due) x.fn(cx);
+  };
+  // A frame after the timers due at ms: the pane's own asks they made (ownAsk), and the top row.
+  const frame = (ms) => {
+    run(0);
+    const a0 = v.askN ?? 0;
+    if (ms != null) run(ms);
+    const n = (v.askN ?? 0) - a0;
+    draw(v, cx);
+    return { n, key: sim.last().key };
+  };
+  try {
+    v.follow = false;
+    v.toBottom = false;
+    v.pinningUntil = 0;
+    v.scrollBusyUntil = 0;
+    v.scrollTo = null;
+    for (let k = 0; k < 3; k++) { cx.flush(20); draw(v, cx); }
+    dropTimers(v, cx);
+    draw(v, cx);
+    const keys = v.turnKeys(v.rows());
+    const n0 = moves(v);
+    v.command(`debugScroll:${keys[Math.floor(keys.length / 2)]}`, cx);
+    const f0 = frame();
+    const f16 = frame(16);
+    const f48 = frame(48);
+    const landing = moves(v) - n0;
+    for (let k = 1; k < gap; k++) frame();
+    const rows = v.rows();
+    const n1 = moves(v);
+    sim.off = Math.max(0, sim.off - 120);
+    const f = frame();
+    return {
+      asks: [f16.n, f48.n], moved16: f16.key !== f0.key, moved48: f48.key !== f16.key,
+      landing, dragMoved: f.key !== f48.key, sameRows: v.rows() === rows, drag: moves(v) - n1,
+    };
+  } finally { H.listWindow = null; }
+}
+for (const gap of [1, 2]) test(`a drag on the bar ${gap} frame${gap > 1 ? "s" : ""} after the pane's own asks land counts once, and the asks count nothing`, async () => {
+  expect(await landThenDrag(gap)).toEqual({ asks: [1, 1], moved16: true, moved48: true, landing: 1, dragMoved: true, sameRows: true, drag: 1 });
+});
+
+// A jump held while it waits (the cut moved, and the rows are still being built in slices):
+// every frame asks for its row again (the held ask, one of the pane's own asks), so the turn it
+// goes to stays on screen until it lands. A drag on the bar in that wait does not count: the
+// jump the reader asked for is still under way (scrollTo, busy), and it lands where it was
+// asked, from wherever the drag left the list. A jump to the centre (a key) has the drag put
+// back by the same frame's held ask, before the list is laid out; one to the top (debugScroll's
+// "land") only brings the turn to the nearest edge, so a drag that keeps it on screen stays
+// until the landing. The jump then lands, and a drag after it counts once: the held asks, one
+// a frame, leave no mark that swallows the reader's later moves. The whole jump counts once,
+// at its key or command. A key's jump is settled for 500 ms after it lands (scrollBusyUntil),
+// and a drag in that time does not count either; the test moves past it.
+const capTurn = (i, long = false, parts = 25) => {
+  const ts = new Date(Date.UTC(2026, 10, 1, 9, 0, 0) + i * 1000).toISOString();
+  const said = long ? Array.from({ length: parts }, (_, j) => `Part ${j}: ${"word ".repeat(600)}`).join("\n\n") : `Reply ${i}: the order is fine.`;
+  return [{ k: "p", o: "human", t: `Prompt ${i}: check order ${i}.`, ts }, { k: "t", t: said }, { k: "d", ts }];
+};
+// The rows a simList frame shows, by key: those between its offset and the list's height on,
+// not every item the list holds.
+function shownIn(v, f) {
+  const pre = [0];
+  for (const x of f.sizes) pre.push(pre[pre.length - 1] + x);
+  return f.keys.filter((_k, i) => pre[i + 1] > f.off && pre[i] < f.off + v.listH);
+}
+async function heldThenDrag(go) {
+  const ev = [];
+  for (let i = 0; i < 80; i++) ev.push(...capTurn(i, i === 40, 170));
+  const { v, cx } = await scripted(ev);
+  v.debug = false;
+  v.win.cap = { ...v.win.cap, max: 60 };
+  v.width = 560; v.rootH = 1100; v.listH = 1000;
+  const sim = simList(v);
+  try {
+    // Past a cap of 60 items, with #41's long reply open: #65 is past the cut.
+    openAt(v, cx, sim, 562);
+    v.open.add("0:41");
+    v.command("search:#41", cx);
+    settleList(v, cx, sim);
+    const cut = v.rows().at(-1).key;
+    // The jump waits on a rows build in slices, at the same width.
+    v.buildMax = () => 0;
+    v.rowsKey = null;
+    probeFrame(v, cx);
+    // The search's own landing is settled before the jump.
+    v.scrollBusyUntil = 0;
+    const n00 = moves(v);
+    go(v, cx);
+    probeFrame(v, cx);
+    probeFrame(v, cx);
+    const held = Boolean(v.scrollTo?.held);
+    const off0 = sim.last().off;
+    const n0 = moves(v);
+    const a0 = v.askN ?? 0;
+    // The reader's drag on the bar, up 300 px.
+    sim.off = Math.max(0, sim.off - 300);
+    probeFrame(v, cx);
+    const during = { asked: (v.askN ?? 0) > a0, moved: sim.last().off !== off0, drag: moves(v) - n0, waiting: v.scrollTo?.key ?? null };
+    delete v.buildMax;
+    settleList(v, cx, sim);
+    const landed = { scrollTo: v.scrollTo, shows: shownIn(v, sim.last()).includes("0:65"), jump: moves(v) - n00 };
+    // The landing's settle (scrollBusyUntil, 500 ms on) is over by the reader's next drag.
+    v.scrollBusyUntil = 0;
+    const off1 = sim.last().off;
+    const n1 = moves(v);
+    sim.off = Math.max(0, sim.off - 300);
+    probeFrame(v, cx);
+    const after = { moved: sim.last().off !== off1, drag: moves(v) - n1 };
+    return { cut, held, during, landed, after };
+  } finally { H.listWindow = null; }
+}
+for (const [name, go, moved] of [
+  ["a key", (v, cx) => { v.sel = "0:64"; v.action("next", cx); }, false],
+  ["debugScroll", (v, cx) => { v.debug = true; v.command("debugScroll:0:65", cx); v.debug = false; }, true],
+]) test(`a drag on the bar while a jump by ${name} is held counts nothing, the jump counts once and lands, and a drag once it has landed counts once`, async () => {
+  expect(await heldThenDrag(go)).toEqual({
+    cut: "capped-later", held: true,
+    during: { asked: true, moved, drag: 0, waiting: "0:65" },
+    landed: { scrollTo: null, shows: true, jump: 1 },
+    after: { moved: true, drag: 1 },
+  });
+}, 60000);
+
+// Two of the pane's own moves of the list, with no wheel and no bar, in the list, the outline
+// and the Pinned view: neither counts.
+// - A held place let go (letGo): after a re-wrap the probe measures the rows above, and the
+//   list is put back at the same row with a scroll the pane asks for. In the list that is a
+//   column step; the outline's rows keep their heights through it, so letGo asks for nothing
+//   there; the narrow Pinned view has one column step, and a text size change takes no place
+//   in it, so nothing is let go.
+// - A row above the view measured again: the list keeps its offset in px, so the row at the
+//   top edge changes, in a frame whose rows are built again for the new size. The outline's
+//   and the Pinned view's rows are not measured by the probe, so it does not happen there.
+// Each run says which of these it met, so a change that makes one happen in a view shows.
+async function wrapPane(n) {
+  const words = "the cart total rounds per line so the order is off by a cent when a coupon applies to a split shipment".split(" ");
+  const say = (i, k) => Array.from({ length: k }, (_, j) => words[(i * 7 + j * 3) % words.length]).join(" ");
+  const ev = [];
+  for (let i = 0; i < n; i++) {
+    const ts = new Date(Date.UTC(2026, 10, 1, 8, 0) + i * 60000).toISOString();
+    ev.push({ k: "p", o: "human", t: `Prompt ${i}: ${say(i, 18 + (i % 5) * 6)}.`, ts }, { k: "t", t: `Reply ${i}: ${say(i + 3, 30 + (i % 7) * 8)}.` }, { k: "d", ts });
+  }
+  return scripted(ev);
+}
+// Per view: how to make it, what changes its wrap, and what each run meets there.
+const OWN_MOVES = {
+  list: {
+    make: async () => (await wrapPane(400)), w: 650, change: (v) => stillAt(v, 750),
+    letGo: { lets: 1, asked: true }, measured: { above: true, moved: true },
+  },
+  outline: {
+    make: async () => (await wrapPane(400)), w: 650, change: (v) => stillAt(v, 750), after: (v, cx) => v.action("outline", cx),
+    letGo: { lets: 1, asked: false }, measured: { above: true, moved: false },
+  },
+  pinned: {
+    make: async () => (await pinsShown(["--extra", "40"], Array.from({ length: 30 }, (_, i) => i + 1))), w: 400, change: (v, cx) => v.command("textSize:17", cx),
+    letGo: { lets: 0, asked: false }, measured: { above: false, moved: false },
+  },
+};
+const viewOf = (v) => (v.view === "pinned" ? "pinned" : v.outlined() ? "outline" : "list");
+// The pane at its width, rows built and measured, away from the end and the top (the list from
+// its end, up half way; the views from their top, down half way), the wheel's count behind it.
+async function ownMovePane(where) {
+  const o = OWN_MOVES[where];
+  const { v, cx } = await o.make();
+  v.debug = false;
+  v.listH = where === "pinned" ? 300 : 600;
+  const sim = simList(v);
+  stillAt(v, o.w);
+  settleList(v, cx, sim);
+  if (o.after) { o.after(v, cx); settleList(v, cx, sim); }
+  if (where === "list") { v.jumpLatest(); settleList(v, cx, sim); sim.wheel(sim.off / 2); }
+  else sim.wheel(-sim.last().sizes.reduce((x, y) => x + y, 0) / 2);
+  sim.wheel(37);
+  settleList(v, cx, sim);
+  return { v, cx, sim, o };
+}
+for (const where of Object.keys(OWN_MOVES)) test(`a held place let go counts nothing, in the ${where}`, async () => {
+  const { v, cx, sim, o } = await ownMovePane(where);
+  try {
+    const n0 = moves(v);
+    const go = v.letGo;
+    const ask = v.askScroll;
+    let inGo = false;
+    const got = { lets: 0, asks: 0 };
+    v.letGo = function (why, c) { got.lets++; inGo = true; try { return go.call(this, why, c); } finally { inGo = false; } };
+    v.askScroll = function (i, how) { if (inGo) got.asks++; return ask.call(this, i, how); };
+    const look = () => `${v.chars()}|${v.prefs.textSize}`;
+    const was = look();
+    o.change(v, cx);
+    settleList(v, cx, sim);
+    v.letGo = go;
+    v.askScroll = ask;
+    expect({ view: viewOf(v), changed: look() !== was, lets: got.lets, asked: got.asks > 0, wheel: v.wheelN === v.stickWheelN, moves: moves(v) - n0 })
+      .toEqual({ view: where, changed: true, ...o.letGo, wheel: true, moves: 0 });
+  } finally { H.listWindow = null; }
+}, 60000);
+for (const where of Object.keys(OWN_MOVES)) test(`a row above the view measured again counts nothing, in the ${where}`, async () => {
+  const { v, cx, sim, o } = await ownMovePane(where);
+  try {
+    const n0 = moves(v);
+    const f0 = sim.last();
+    const top = f0.keys.indexOf(f0.key);
+    // A measured part of a row well above the top edge (of the Chat's list), taller by 400 px.
+    const rowOf = (k) => (k.startsWith("cmd:") ? k.slice(4) : k.startsWith("wyou:") ? k.slice(5) : k);
+    const list = v.baseRows?.map((r) => r.key) ?? [];
+    const part = [...(v.meas ?? new Map()).keys()].find((k) => { const j = list.indexOf(rowOf(k)); return j >= 0 && j < Math.max(0, top - 2); });
+    if (part) {
+      const m = v.meas.get(part);
+      v.probed(part, m.sig, { width: 300, height: (m.h + 400) * v.zoom() }, cx);
+    }
+    for (let k = 0; k < 4; k++) probeFrame(v, cx);
+    const f1 = sim.last();
+    expect({ view: viewOf(v), above: Boolean(part), moved: f1.keys.indexOf(f1.key) !== top, wheel: v.wheelN === v.stickWheelN, moves: moves(v) - n0 })
+      .toEqual({ view: where, ...o.measured, wheel: true, moves: 0 });
+  } finally { H.listWindow = null; }
+}, 60000);
+
 // The outline and the Pinned view scroll on the same list: a scroll it reports with no wheel
 // since the last frame (a drag on its bar) counts once there too, a wheel there counts once
 // (the frame after it does not count it again), and the pane's own scrolls there (a scroll
@@ -587,11 +943,12 @@ test("the Trajectory pane beside the Chat moving its selection counts once in th
   state.shared["threads.trajByTerminal"] = { [v.terminal]: { pane: "p3" } };
   const keys = v.turnKeys(v.rows());
   const pick = keys.find((k) => k !== v.sel);
+  const id = turnId(v.current().turns, v.findTurn(pick));
   const n0 = moves(v);
-  state.shared["threads.turnSel"] = { [v.terminal]: { key: pick, by: "other", at: Date.now() + 1000, pane: "trajectory" } };
+  state.shared["threads.turnSel"] = { [v.terminal]: { key: pick, id, by: "other", at: Date.now() + 1000, pane: "trajectory" } };
   const took = v.syncSel();
   const once = moves(v) - n0;
-  state.shared["threads.turnSel"] = { [v.terminal]: { key: pick, by: "other", at: Date.now() + 2000, pane: "trajectory" } };
+  state.shared["threads.turnSel"] = { [v.terminal]: { key: pick, id, by: "other", at: Date.now() + 2000, pane: "trajectory" } };
   const again = v.syncSel();
   expect({ took, sel: v.sel === pick, once, again, after: moves(v) - n0 - once }).toEqual({ took: true, sel: true, once: 1, again: false, after: 0 });
 });
@@ -619,17 +976,23 @@ const COMMANDS = {
   "debugScroll:": [(v) => `debugScroll:${v.turnKeys(v.rows())[0]}`, 1], "debugHover:": ["debugHover:1", 0], debugDayPill: ["debugDayPill", 0],
   "debugClick:": [(v) => `debugClick:40:${v.turnKeys(v.rows())[0]}`, 1], debugQuote: ["debugQuote", 0],
 };
-// action()'s forms, read from its code.
-function forms() {
-  const b = code(body("action"));
+// action()'s forms, read from its code: a case, a name it compares, a prefix, a pattern, and
+// the name split and its first part compared (name.split(":")[0] === "x", either way round),
+// which is the prefix "x:".
+function forms(b = code(body("action"))) {
   const out = new Set();
   for (const m of b.matchAll(/case "([^"]+)"/g)) out.add(m[1]);
   for (const m of b.matchAll(/name === "([^"]+)"/g)) out.add(m[1]);
   for (const m of b.matchAll(/name\.startsWith\("([^"]+)"\)/g)) out.add(m[1]);
   for (const m of b.matchAll(/\/\^(\(?[^/]*?:)/g)) out.add(m[1]);
+  for (const m of b.matchAll(/name\.split\("([^"]+)"\)\[0\]\s*===\s*"([^"]+)"/g)) out.add(m[2] + m[1]);
+  for (const m of b.matchAll(/"([^"]+)"\s*===\s*name\.split\("([^"]+)"\)\[0\]/g)) out.add(m[1] + m[2]);
   return [...out].sort();
 }
 test("every command form the pane takes has a row, and each counts as its row says", async () => {
+  // The walk reads each form, the split one too: a command matched only that way (the
+  // reader's K2) gets no row and fails below.
+  expect(forms('if (name.split(":")[0] === "goto") x(); if ("seek" === name.split(":")[0]) y();')).toEqual(["goto:", "seek:"]);
   const all = forms();
   expect(all.filter((f) => !(f in COMMANDS) && !(f in ACTIONS) && !(`${f}1` in ACTIONS))).toEqual([]);
   const { v, cx } = await pane(fixture("--open", "--extra", "30"));
