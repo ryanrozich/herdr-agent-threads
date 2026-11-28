@@ -247,3 +247,20 @@ test("Cursor records no call ids: its rows have no want", async () => {
   frame(v, cx);
   expect(v.dwant).toBe(null);
 });
+
+test("a call calls.sh does not find is read once a session version, not on every tick", async () => {
+  const { v, cx, s, tick, reads } = await readPane();
+  frame(v, cx);
+  aged(v);
+  // As if the transcript had no such call: the read lands with nothing.
+  v.dwant = { ...v.dwant, id: "toolu_gone", key: `${v.dwant.file}#toolu_gone` };
+  tick();
+  await settleCx(cx);
+  expect(v.calls.get(v.dwant.key).st).toBe("none");
+  for (let k = 0; k < 5; k++) tick();
+  expect(reads.length).toBe(1);
+  // The session grows: one read again.
+  s.version += 1;
+  tick();
+  expect(reads.length).toBe(2);
+});
