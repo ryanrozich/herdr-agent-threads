@@ -2484,3 +2484,42 @@ test("under the minimum the list is as it was, nothing is checked, and the field
   v.setQuery("#", cx);
   expect(fieldText(v)).toBe("turn #");
 }, 120000);
+
+// A step from a turn the search does not match falls back to the newest match placed. While a
+// tail is checked again, oldest first, that is not yet the newest match: the step waits for
+// the check, and lands on the newest one.
+for (const [key, older] of [["olderMatch", true], ["newerMatch", false]]) {
+  test(`a ${older ? "older" : "newer"} step from a turn the search does not match, while a long tail is checked again, waits for the check and lands on the newest match, not the newest placed so far`, async () => {
+    const { v, cx, s } = await longPane(600);
+    const base = s.turns.length;
+    // A 2,400-turn tail, under HITS_TAIL_MAX: "zebra" in its 11th turn and its 2,001st.
+    for (let i = 0; i < 2400; i++) asked(s, i === 10 || i === 2000 ? `Tail ${i}: the zebra list.` : `Tail ${i}: nothing here.`);
+    settleRows(v, cx);
+    const first = `0:${base + 11}`;
+    const newest = `0:${base + 2001}`;
+    const r = {};
+    X = 2;
+    try { priced(v, () => {
+      v.action("search:zebra", cx);
+      for (let k = 0; k < 200 && counting(v); k++) drawOnce(v, cx);
+      r.counted = !counting(v);
+      asked(s, "A new turn: nothing here.");
+      // The draws after the turn check the tail again, until the first match has its place
+      // again and the newest none yet.
+      for (let k = 0; k < 80 && !r.mid; k++) {
+        drawOnce(v, cx);
+        const h = v.hitsNow();
+        if (h.cur.tail && h.at.has(first) && !h.at.has(newest)) r.mid = true;
+      }
+      // From the new turn, which the search does not match.
+      v.sel = `0:${s.turns.length}`;
+      v.action(key, cx);
+      r.notFirst = v.sel !== first;
+      for (let k = 0; k < 80 && v.sel !== newest; k++) drawOnce(v, cx);
+      r.sel = v.sel;
+      for (let k = 0; k < 80 && counting(v); k++) drawOnce(v, cx);
+    }); } finally { X = 1; }
+    expect(r).toEqual({ counted: true, mid: true, notFirst: true, sel: newest });
+    expect(places(v)).toEqual(want(v, "zebra"));
+  }, 120000);
+}
