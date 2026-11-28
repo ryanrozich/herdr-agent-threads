@@ -13,7 +13,9 @@ const at = (s) => new Date(Date.UTC(2026, 10, 1, 9, 0) + s * 1000).toISOString()
 // last frame are in drawn, by the row's key.
 async function rowsPane(calls, { cwd = "/work/demo", w = 960, bottom = false } = {}) {
   const ev = [{ k: "p", o: "human", t: "Run the checks", ts: at(0) }];
-  calls.forEach(([n, input], i) => ev.push({ k: "u", n, id: `toolu_${i}`, in: input, ts: at(i + 1) }));
+  // Each call has its result, so its row is an ordinary call's: since main's turn ends (#322),
+  // a call with no result in an ended turn is "no result", drawn faint.
+  calls.forEach(([n, input], i) => ev.push({ k: "u", n, id: `toolu_${i}`, in: input, ts: at(i + 1) }, { k: "x", id: `toolu_${i}`, ts: at(i + 1.5), f: false }));
   ev.push({ k: "t", t: "All done." }, { k: "d", ms: 90000, ts: at(90) });
   const { v, cx } = await scripted(ev);
   v.debug = false;
