@@ -214,11 +214,14 @@ test("the Trajectory pane, once named: from 540 px its controls end the filter r
   expect(ids(c)).toContain("th-settings");
   expect(ids(c)).not.toContain("th-traj-filters");
   expect(words(c)).not.toContain("Trajectory");
-  // Under 200 px with no failed call: no heading at all.
+  // Under 200 px: the made-up session has a failed call, so the icon heading stays for its
+  // red dot (with none, no heading: the next test).
   v.width = 150;
   v.paneW = 150;
   c = frame(v, cx);
-  expect(ids(c)).not.toContain("th-traj-heading");
+  expect(v.ledger().totals.failed).toBeGreaterThan(0);
+  expect(ids(c)).toContain("th-traj-icon-fails");
+  expect(ids(c)).not.toContain("th-settings");
 });
 
 test("the Trajectory in the Chat's own pane keeps its heading and Chat button: the pane is still the Chat", async () => {

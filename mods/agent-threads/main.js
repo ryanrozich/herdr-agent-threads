@@ -13848,11 +13848,13 @@ export default class Threads extends View {
     const form = trajCompact(this.trajPx());
     if (form) {
       const inChat = this.traj && !this.trajPane;
+      // Its own named pane with no failed call: no heading, and nothing built for it.
+      if (!inChat && named && !fails) return null;
       const icon = () => div().id("th-traj-icon").flex_none().relative().tooltip(fails ? `Trajectory · ${fails}` : "Trajectory")
         .child(svg(ICON("list")).size(14).text_color(t.muted))
         .when(Boolean(fails), (el) => el.child(div().id("th-traj-icon-fails").absolute().top(-2).right(-3).size(6).rounded(3).bg(t.blocked)));
       const head = h_flex().id("th-traj-heading").flex_none().h(LEDGER_HEAD).px(COMPACT_PAD).gap(2).items_center().border_b(1).border_color(t.border);
-      if (!inChat) return named && !fails ? null : head.justify_center().child(icon());
+      if (!inChat) return head.justify_center().child(icon());
       return head
         .when(form === "line" && this.pw() >= HEAD_ICON_MIN, (el) => el.child(icon()).child(div().flex_1()))
         .when(form !== "line" || this.pw() < HEAD_ICON_MIN, (el) => el.justify_center())
