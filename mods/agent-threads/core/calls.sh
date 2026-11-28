@@ -1,11 +1,15 @@
 #!/bin/sh
 # agent-threads: one step group's tool calls, read from the transcript when the group opens.
-# Usage: calls.sh [--tail] <transcript> <harness> <call id>...
+# Usage: calls.sh [--tail] [--detail] <transcript> <harness> <call id>...
 # Prints one JSON line per part found, by call id: {"id","k":"in","ts","in"} for the call (its
 # command, file, pattern or query, at most 400 characters) and {"id","k":"out","ts","err",
 # "out","lines"} for its result (at most 24 KB of text, and its whole line count). The panel
 # keeps these in memory only: nothing is written here, and nothing is saved.
 # --tail reads only the transcript's last 4 MB, for the newest call of a group still running.
+# --detail (the Trajectory's detail) also prints each call's whole input as {"id","k":"whole",
+# "in","len"}: a shell call's command, a string input as it is, else the input as compact JSON,
+# at most 16,384 characters, and len its whole length in characters. Claude Code, Codex, Pi
+# and Antigravity; OpenCode prints none (its Input is the 400-character summary).
 # With THREADS_WHOLE=1 (the ATIF export) a result is cut only past 4,194,304 characters, with
 # a marker that gives its whole length: an eval reader needs all of it.
 # With THREADS_ARGS=1 (the ATIF export, core/atif.js) it also prints each call's whole input
@@ -18,8 +22,16 @@
 # with these call ids.
 set -eu
 tail=
-if [ "${1:-}" = --tail ]; then tail=1; shift; fi
-[ $# -ge 2 ] || { echo "usage: calls.sh [--tail] transcript harness call-id..." >&2; exit 2; }
+THREADS_DETAIL=
+while :; do
+  case ${1:-} in
+    --tail) tail=1; shift ;;
+    --detail) THREADS_DETAIL=1; shift ;;
+    *) break ;;
+  esac
+done
+export THREADS_DETAIL
+[ $# -ge 2 ] || { echo "usage: calls.sh [--tail] [--detail] transcript harness call-id..." >&2; exit 2; }
 file=$1
 harness=$2
 shift 2
@@ -42,6 +54,8 @@ threads_core=$(dirname "$0")
 . "$threads_core/lines.sh"
 # A result's first 24 KB for the panel. For the ATIF export (THREADS_WHOLE=1) the whole of
 # it up to 4,194,304 characters, and past that a marker with its whole length.
+# The whole input for --detail: its text cut at 16,384 characters, and its whole length.
+whole='def whole($id): tostring as $w | {id: $id, k: "whole", in: $w[0:16384], len: ($w | length)};'
 outcap='def outcap: if $ENV.THREADS_WHOLE == "1" then (if length <= 4194304 then . else .[0:4194304] + "\n\n… (cut at 4,194,304 characters of \(length))" end) else .[0:24576] end;'
 case $harness in
   claude)
@@ -50,7 +64,7 @@ case $harness in
     # not grep: macOS grep takes about 4 s a pattern over a 600 MB transcript, perl 0.25 s
     # for any number of them.
     if [ -n "$tail" ]; then tail -c 4194304 -- "$file"; else cat -- "$file"; fi |
-      IDS=$ids perl -ne 'BEGIN { $re = join "|", map { quotemeta } split " ", $ENV{IDS}; $re = qr/$re/ } print if /$re/ && length($_) <= ($ENV{THREADS_LINE_MAX} || 9e18)' | lines | jq -c --arg ids "$ids" "$outcap"'
+      IDS=$ids perl -ne 'BEGIN { $re = join "|", map { quotemeta } split " ", $ENV{IDS}; $re = qr/$re/ } print if /$re/ && length($_) <= ($ENV{THREADS_LINE_MAX} || 9e18)' | lines | jq -c --arg ids "$ids" "$whole$outcap"'
       def text: if type == "string" then . elif type == "array" then (map(select(type == "object" and .type == "text") | .text) | join("\n")) else "" end;
       ($ids | split(" ") | map(select(. != ""))) as $want
       | (fromjson? // empty) | select(type == "object" and (.type == "assistant" or .type == "user")) | . as $l
@@ -59,6 +73,7 @@ case $harness in
           {id: .id, k: "in", ts: $l.timestamp,
            in: ((.input // {}) | if type == "object" then (.command // .file_path // .path // .pattern // .query // .url // .description // .prompt // tojson) else . end
                 | tostring | .[0:400])},
+          (select($ENV.THREADS_DETAIL == "1") | .id as $id | (.input // {}) | (if type == "object" and (.command | type) == "string" then .command elif type == "string" then . else tojson end) | whole($id)),
           (select($ENV.THREADS_ARGS == "1") | {id: .id, k: "args", args: ((.input // {}) | if type == "object" then . else {value: .} end)}
             + (if .input == null then {} else {raw: .input} end))
         elif .type == "tool_result" and (.tool_use_id as $i | $want | index($i)) != null then
@@ -74,7 +89,7 @@ case $harness in
     # its history, so only response_item lines count. A call failed when its script failed, it
     # was aborted, or a command it ran (a chunk line of its exec tool) exited with a code.
     if [ -n "$tail" ]; then tail -c 4194304 -- "$file"; else cat -- "$file"; fi |
-      IDS=$ids perl -ne 'BEGIN { $re = join "|", map { quotemeta } split " ", $ENV{IDS}; $re = qr/$re/ } print if /$re/ && length($_) <= ($ENV{THREADS_LINE_MAX} || 9e18)' | lines | jq -c --arg ids "$ids" "$outcap"'
+      IDS=$ids perl -ne 'BEGIN { $re = join "|", map { quotemeta } split " ", $ENV{IDS}; $re = qr/$re/ } print if /$re/ && length($_) <= ($ENV{THREADS_LINE_MAX} || 9e18)' | lines | jq -c --arg ids "$ids" "$whole$outcap"'
       def argv: if type == "array" then (if .[2] != null and (.[1] | tostring | test("^-l?c$")) then .[2] else map(tostring) | join(" ") end) else . end;
       def firstline: tostring | split("\n") | map(select(test("\\S"))) | (.[0] // "");
       def input:
@@ -90,6 +105,15 @@ case $harness in
           | if ($files | length) != 0 then ($files | join(", ")) elif $cmd then $cmd else ($i | firstline) end
         end | tostring | .[0:400];
       def text: if type == "string" then . elif type == "array" then (map(select(type == "object" and (.type == "input_text" or .type == "output_text" or .type == "text")) | .text) | join("\n")) elif . == null then "" else tojson end;
+      # The whole input for the detail: the command of a shell call, else the arguments as JSON.
+      def wholein:
+        if .type == "function_call" then
+          ((.arguments // "") | (fromjson? // .)) as $a
+          | if ($a | type) == "object" then
+              (if ($a.cmd | type) == "string" then $a.cmd elif $a.command != null then ($a.command | argv | tostring) else ($a | tojson) end)
+            else ($a | tostring) end
+        elif .type == "local_shell_call" then (.action.command // [] | argv | tostring)
+        else (.input // "" | tostring) end;
       # The whole input, as Harbor reads it: arguments JSON, a custom tool text as input.
       def args:
         if .type == "function_call" then
@@ -103,6 +127,7 @@ case $harness in
       | select(($p.call_id | type) == "string" and (($p.call_id) as $i | $want | index($i)) != null)
       | if ($p.type == "function_call" or $p.type == "custom_tool_call" or $p.type == "local_shell_call") then
           {id: $p.call_id, k: "in", ts: $l.timestamp, in: ($p | input)},
+          (select($ENV.THREADS_DETAIL == "1") | $p | wholein | whole($p.call_id)),
           (select($ENV.THREADS_ARGS == "1") | {id: $p.call_id, k: "args"} + ($p | args))
         elif ($p.type == "function_call_output" or $p.type == "custom_tool_call_output") then
           ($p.output | if type == "string" then (fromjson? // .) else . end) as $o
@@ -118,7 +143,7 @@ case $harness in
     # outcome: true when a tool threw, and when the bash tool's command exited with a code
     # other than 0. A result with no isError leaves err null: unknown, not false.
     if [ -n "$tail" ]; then tail -c 4194304 -- "$file"; else cat -- "$file"; fi |
-      IDS=$ids perl -ne 'BEGIN { $re = join "|", map { quotemeta } split " ", $ENV{IDS}; $re = qr/$re/ } print if /$re/ && length($_) <= ($ENV{THREADS_LINE_MAX} || 9e18)' | lines | jq -c --arg ids "$ids" "$outcap"'
+      IDS=$ids perl -ne 'BEGIN { $re = join "|", map { quotemeta } split " ", $ENV{IDS}; $re = qr/$re/ } print if /$re/ && length($_) <= ($ENV{THREADS_LINE_MAX} || 9e18)' | lines | jq -c --arg ids "$ids" "$whole$outcap"'
       def text: if type == "string" then . elif type == "array" then (map(select(type == "object" and .type == "text") | .text) | join("\n")) else "" end;
       ($ids | split(" ") | map(select(. != ""))) as $want
       | (fromjson? // empty) | select(type == "object" and .type == "message") | . as $l | ($l.message // {}) as $m
@@ -127,6 +152,8 @@ case $harness in
           | {id: .id, k: "in", ts: $l.timestamp,
              in: ((.arguments // {}) | (if type == "string" then (fromjson? // .) else . end)
                   | if type == "object" then (.command // .path // .file_path // .pattern // .query // .url // tojson) else . end | tostring | .[0:400])},
+            (select($ENV.THREADS_DETAIL == "1") | .id as $id | (.arguments // {}) | (if type == "string" then (fromjson? // .) else . end)
+              | (if type == "object" and (.command | type) == "string" then .command elif type == "string" then . else tojson end) | whole($id)),
             (select($ENV.THREADS_ARGS == "1") | {id: .id, k: "args"}
               + ((.arguments // {}) | if type == "string" then (try fromjson catch "\u0000unread") else . end
                  | if . == "\u0000unread" then {unread: true} elif type == "object" then {args: .} else {args: {value: .}} end))
@@ -145,7 +172,7 @@ case $harness in
     # other status leaves err null: a DONE step does not say whether its command exited 0, so
     # unknown, not false. A step rewritten under its step_index prints a line each time; the
     # last one is the result (atif.js and the pane read the last whole).
-    lines < "$file" | jq -c --arg ids "$ids" "$outcap"'
+    lines < "$file" | jq -c --arg ids "$ids" "$whole$outcap"'
       def head($k): [.[] | select(startswith($k + " At: ")) | .[($k | length) + 5:]];
       def st: .status // "" | tostring | ascii_upcase;
       ($ids | split(" ") | map(select(. != "") | match("^s([0-9]+)\\.([0-9]+)$") | .captures | {id: "s\(.[0].string).\(.[1].string)", s: (.[0].string | tonumber), i: (.[1].string | tonumber)})) as $want
@@ -156,6 +183,7 @@ case $harness in
           ($calls[$l.step_index | tostring] // [])[] | . as $w | ($l.tool_calls[$w.i]? // empty) | select(type == "object")
           | {id: $w.id, k: "in", ts: $l.created_at,
              in: ((.args // {}) | if type == "object" then (.CommandLine // .Path // .query // .Query // .Url // .Message // .TaskId // tojson) else . end | tostring | .[0:400])},
+            (select($ENV.THREADS_DETAIL == "1") | (.args // {}) | (if type == "object" and (.CommandLine | type) == "string" then .CommandLine elif type == "string" then . else tojson end) | whole($w.id)),
             (select($ENV.THREADS_ARGS == "1") | {id: $w.id, k: "args", args: ((.args // {}) | if type == "object" then . else {value: .} end)})
         elif $l.type == "GENERIC" and ($l | st | . != "RUNNING" and . != "PENDING") then
           ($results[$l.step_index | tostring] // [])[] | . as $w
