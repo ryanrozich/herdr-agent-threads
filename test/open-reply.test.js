@@ -1608,3 +1608,20 @@ test("a paragraph of Thai prose of 5,000 characters with no space shows whole as
   const drawn = frame(v, cx).filter((e) => e[0] === "child" && typeof e[1] === "string").map((e) => e[1]);
   expect([para.length, /[ \n]/.test(para), card.length, last.kind, drawn.includes(para), drawn.includes("Herdr could not draw this part as Markdown, so it shows as plain text."), drawn.some((x) => x.includes("only its start is shown"))]).toEqual([5000, false, 1, "mdlong", true, true, false]);
 }, 60000);
+
+// A pipe table whose one row is a run of 5,000 characters with no space, its bars and all: the
+// split keeps the row whole as one word under the repeated header, so the part is still a
+// table, and no Markdown view holds it. It shows whole as plain text, as a long run of prose
+// does. (With spaces around the cell, the cell is a word of its own on a line under the header,
+// which is no table row, and so was plain text already.)
+test("a table part with one cell of 5,000 characters and no break shows whole as plain text, not as a table no view can hold", async () => {
+  const cell = "q7".repeat(2500);
+  const text = `Before the table.\n\n| Field | Value |\n| --- | --- |\n| short | one |\n|long|${cell}|\n\nAfter the table.`;
+  const { v, cx, card } = await oneRun(text);
+  const row = card.find((x) => x.src?.includes(cell));
+  expect(row).toBeTruthy();
+  // The part is the table's header and the long row: a table part, past one view.
+  expect([row.src.startsWith("| Field | Value |\n| --- | --- |"), row.src.includes(`|long|${cell}|`), row.src.length > 4096]).toEqual([true, true, true]);
+  const drawn = frame(v, cx).filter((e) => e[0] === "child" && typeof e[1] === "string").map((e) => e[1]);
+  expect([row.kind, drawn.some((x) => x.includes(cell))]).toEqual(["mdlong", true]);
+}, 60000);
