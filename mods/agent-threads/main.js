@@ -10942,8 +10942,10 @@ export default class Threads extends View {
           const now = rows[k] ? this.rowIndex(rows[k].key) : -1;
           if (now >= 0) this.ownAsk(now, "top");
         };
+        // Until its last ask, the card has the list's place (rowCut leaves it be).
+        this.cardLand = { n: cardN, moves, until: now() + 200 };
         first(16, (cx) => { askCard(j); cx.notify(); });
-        cx.timer.after(48, (cx) => { askCard(top); cx.notify(); });
+        cx.timer.after(48, (cx) => { if (this.cardLand?.n === cardN) this.cardLand = null; askCard(top); cx.notify(); });
       } else if (i >= 0 && how === "land") {
         // scroll_to_item only brings an item to the nearest edge, so a place below the view
         // would land at the bottom. An item a pane further down first, then the place, which
@@ -12346,7 +12348,16 @@ export default class Threads extends View {
     // kept at the place it had: the end when the end was on screen.
     this.listGen = (this.listGen ?? 0) + 1;
     if (this.bottomShown) this.toBottom = true;
+    else if (this.cardLanding()) return;
     else if (this.topKey != null) this.scrollTo = { key: this.topKey, how: "top" };
+  }
+  // An open card's two scrolls still to come, the reader not moved since: they set the new
+  // list's place. rowCut's own scroll back to the row at the top, 16 and 48 ms on as well, came
+  // after them and left the view above the card's head. For 200 ms at most: a stopped render
+  // can lose the 48 ms timer, and the list must not be left with no place.
+  cardLanding() {
+    const c = this.cardLand;
+    return Boolean(c && c.n === this.cardN && c.moves === (this.readerMoves ?? 0) && now() < c.until);
   }
 
   // Kept for render(), which publishes it: the drawing pass may not notify or write state.
