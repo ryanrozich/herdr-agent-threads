@@ -10929,14 +10929,21 @@ export default class Threads extends View {
         const top = this.landTop(rows, i, how);
         // Neither is made once the reader has moved since (their count, readerMoves: a key, a
         // click, a wheel or the list's own bar, the rail, a pin, the outline, a search step, a
-        // session switch, leaving the Trajectory), as well as after a newer landing (still): the
-        // one at 48 ms took the view back from the end after Latest. The pane's own scrolls
-        // (rowCut giving the list back its place, a new turn followed, this card's 16 ms one)
-        // are busy in stickCheck and leave them be.
+        // session switch, leaving the Trajectory), or another card asked for its own (cardN): the
+        // one at 48 ms took the view back from the end after Latest. Not by every newer landing,
+        // as ask's other scrolls are (still): the pane's own scrolls land too (rowCut giving the
+        // list back its place after a stopped row, a new turn followed), and a card's scrolls
+        // stopped by one never brought a long card opened away from the end onto its head.
         const moves = this.readerMoves ?? 0;
-        const mine = () => (this.readerMoves ?? 0) === moves;
-        first(16, (cx) => { if (mine()) ask(j, "top"); cx.notify(); });
-        cx.timer.after(48, (cx) => { if (mine()) ask(top, "top"); cx.notify(); });
+        const cardN = (this.cardN = (this.cardN ?? 0) + 1);
+        const mine = () => (this.readerMoves ?? 0) === moves && this.cardN === cardN;
+        const askCard = (k) => {
+          if (!mine()) return;
+          const now = rows[k] ? this.rowIndex(rows[k].key) : -1;
+          if (now >= 0) this.ownAsk(now, "top");
+        };
+        first(16, (cx) => { askCard(j); cx.notify(); });
+        cx.timer.after(48, (cx) => { askCard(top); cx.notify(); });
       } else if (i >= 0 && how === "land") {
         // scroll_to_item only brings an item to the nearest edge, so a place below the view
         // would land at the bottom. An item a pane further down first, then the place, which
