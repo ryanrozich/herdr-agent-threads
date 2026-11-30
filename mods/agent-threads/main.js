@@ -4205,8 +4205,9 @@ export default class Threads extends View {
       const at = this.baseIndex.get(k) ?? this.baseIndex.get(`imgs:${k}`);
       const r = at != null ? this.baseRows[at] : null;
       // Not shown (an agent turn while they are hidden), or a turn the session has no more (it
-      // was read again from a shorter file, and the turn's key stayed open): it draws nothing.
-      if (!r) continue;
+      // was read again from a shorter file, and the turn's key stayed open): it draws nothing. A
+      // part's own key (Show all in a message or a code block) names no turn: every row is built.
+      if (!r) { if (/^\d+:\d+$/.test(k)) continue; return false; }
       if (!r.turn || r.si == null || !r.s) return false;
       let a = at;
       let z = at;
