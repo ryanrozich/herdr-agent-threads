@@ -36,8 +36,9 @@ const add = (s, from, to) => { for (let i = from; i < to; i++) for (const e of t
 // bottom edge, or to the end (visible_range).
 // The callback belongs to the render that made the list: Herdr calls it in the layout after that
 // render, again in each layout with no render between, and, when it stops a render, in a layout
-// of the list kept from the render before (view.rs; the reader's account of the v0.1.17 source).
-// With no rows it calls neither the measure nor the rows (the same account).
+// of the list kept from the render before (crates/shell/src/view.rs rebuild and draw, v0.1.18).
+// With no rows it calls neither the measure nor the rows; the ask is dropped and the offset goes
+// to 0 (virtual_list.rs measure_item and prepaint, v0.1.18).
 // Not taken: pixel snapping, the gap, the zoom, the horizontal axis, scroll_to_bottom, and the
 // wheel's own path (a wheel here moves the offset, held at the next layout, and calls the list
 // box's wheel handler if the pane has one).
@@ -303,6 +304,15 @@ test("a restart lets go of the row at the list's top, and a layout of the kept l
   list.settle();
   expect(typeof v.ttop).toBe("string");
   v.restartView(s);
+  list.paint();
+  expect([v.ttop, v.ttopTo]).toEqual([null, null]);
+}, 20000);
+
+test("a pick lets go of the row at the list's top, and a layout of the kept list gives it none", async () => {
+  const { v, cx, s, list } = await ledgerPane(60);
+  list.settle();
+  expect(typeof v.ttop).toBe("string");
+  v.pick({ path: s.file }, cx);
   list.paint();
   expect([v.ttop, v.ttopTo]).toEqual([null, null]);
 }, 20000);
