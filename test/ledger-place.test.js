@@ -1,5 +1,7 @@
 // bun test: the Trajectory's place in its list while the list grows or is built again: at the
 // newest turn when nothing was moved, and, in the cases tested here, on the row the reader was at.
+// After a trim the list is built again from the newest turn on, as it always was, and the row is
+// asked for once when that build ends, unless the reader moved since the trim.
 // Not for a reader who moved during the first build (an issue of its own): rows then come in
 // over the row they were at. Made-up sessions only.
 import { test, expect } from "bun:test";
@@ -113,6 +115,7 @@ async function ledgerPane(turns, loaded = true) {
   v.enterTraj();
   v.tsel = null;
   v.tscrollTo = null;
+  v.tlistH = VIEW;
   v.ledgerMemo = null;
   v.ledgerJob = null;
   v.turnLedger = new WeakMap();
@@ -145,6 +148,17 @@ function letGoAtOnce(v, s, n) {
 }
 // The same row, told apart by object: a deep comparison of two turns could pass on equal words.
 const same = (a, b) => Boolean(a.turn) && a.turn === b.turn && a.at === b.at;
+
+// The reader at row 180 of 300, built and laid out.
+async function placed(row = 180) {
+  const p = await ledgerPane(60);
+  p.list.settle();
+  p.list.wheel(-p.list.off);
+  p.list.wheel(row * LEDGER_ROW);
+  p.list.settle();
+  expect(p.list.off).toBe(row * LEDGER_ROW);
+  return p;
+}
 
 // ---- (1) the first draw's scroll, on a list that then grows ----
 
@@ -258,11 +272,12 @@ test("the stand-in for Herdr's list: an ask for a row above the view lands it at
 // The reader's row after a trim, wherever it then is from the offset the list was left with:
 // near the first turn left (in view there), in the middle, and near the end (far below).
 // trims: turns let go in each trim, all before the next draw.
-for (const [name, row, trims] of [
+for (const [name, row, trims, go = letGo] of [
   ["a little under the turns that went", 62, [10]],
   ["in the middle, after a large trim", 210, [30]],
   ["near the list's end", 270, [10]],
   ["in the middle, after two trims with no draw between them", 180, [10, 10]],
+  ["in the middle, after one trim of many turns at once, as the guard makes it", 180, [10], letGoAtOnce],
 ]) {
   test(`after a trim the reader's row lands at the view's top: ${name}`, async () => {
     const { v, s, list } = await ledgerPane(60);
@@ -272,7 +287,7 @@ for (const [name, row, trims] of [
     list.settle();
     const top = list.top();
     expect(list.off).toBe(row * LEDGER_ROW);
-    for (const n of trims) letGo(v, s, n);
+    for (const n of trims) go(v, s, n);
     expect(s.turns.includes(top.turn)).toBe(true);
     list.settle();
     expect(same(list.top(), top)).toBe(true);
@@ -280,20 +295,18 @@ for (const [name, row, trims] of [
 }
 
 test("a draw Herdr stops as it asks for the reader's row after a trim: the next draw asks again", async () => {
-  const { v, s, list } = await ledgerPane(60);
-  list.settle();
-  list.wheel(-list.off);
-  list.wheel(180 * LEDGER_ROW);
-  list.settle();
+  const { v, s, list } = await placed();
   const top = list.top();
   letGo(v, s, 10);
+  // The rebuild's draws, up to the one that will end it.
+  while (!v.ledgerJob || v.ledgerJob.next > 0) list.layout();
   const ask = v.tscroll.scroll_to_item;
   let stops = 0;
   const STOP = new Error("stopped by Herdr");
   v.tscroll.scroll_to_item = (...a) => { if (!stops++) throw STOP; ask(...a); };
   // Herdr's stop runs no catch: the render is left open (test/stop-calls.test.js).
   try { list.layout(); } catch (e) { if (e !== STOP) throw e; v.renderOpen = true; }
-  expect(stops).toBe(1);
+  expect([stops, v.ledgerJob]).toEqual([1, null]);
   // Herdr lays out the list kept from the draw before, whose callback is the old one.
   list.paint();
   list.settle();
@@ -322,7 +335,7 @@ test("a restart lets go of the row at the list's top, and a layout of the kept l
   expect(typeof v.ttop).toBe("string");
   v.restartView(s);
   list.paint();
-  expect([v.ttop, v.ttopTo]).toEqual([null, null]);
+  expect([v.ttop, v.tend]).toEqual([null, null]);
 }, 20000);
 
 test("a pick lets go of the row at the list's top, and a layout of the kept list gives it none", async () => {
@@ -331,69 +344,32 @@ test("a pick lets go of the row at the list's top, and a layout of the kept list
   expect(typeof v.ttop).toBe("string");
   v.pick({ path: s.file }, cx);
   list.paint();
-  expect([v.ttop, v.ttopTo]).toEqual([null, null]);
+  expect([v.ttop, v.tend]).toEqual([null, null]);
 }, 20000);
 
-// ---- a trim past the rows the list has ----
-
-test("a trim that lets go of every turn the list has: the newest turn shows in the next draw", async () => {
-  const { v, s, list } = await ledgerPane(5, false);
-  list.settle();
-  add(s, 5, 60);
-  letGo(v, s, 50);
-  list.layout();
-  expect(Boolean(v.ledgerJob)).toBe(true);
-  expect(list.rows.some(newest(s))).toBe(true);
-}, 20000);
-
-test("a trim that leaves the list less than a view of rows: the newest turn shows in the next draw", async () => {
-  const { v, s, list } = await ledgerPane(60);
-  list.settle();
-  v.tlistH = VIEW;
-  add(s, 60, 100);
-  letGo(v, s, 58);
-  list.layout();
-  expect(Boolean(v.ledgerJob)).toBe(true);
-  expect(list.rows.some(newest(s))).toBe(true);
-}, 20000);
-
-// Holds on the head before too (a pin): a view of rows is enough to keep them.
-test("a trim that leaves the list a view of rows keeps them on screen", async () => {
-  const { v, s, list } = await ledgerPane(60);
-  list.settle();
-  v.tlistH = VIEW;
-  letGo(v, s, 56);
-  list.layout();
-  expect(Boolean(v.ledgerJob)).toBe(true);
-  expect(list.rows.length * LEDGER_ROW).toBe(VIEW);
-}, 20000);
-
-// The reader at the list's end, and 40 turns in one chunk of which the trim leaves less than a
-// view of the rows that were there: the newest turn is in view once the build has ended too.
+// The reader at the list's end, and 40 turns in one chunk with the trim: the newest turn is in view
+// once the build has ended, and not the selected row, which is far from it.
 for (const [name, moved] of [["who never moved", false], ["who wheeled there", true]]) {
-  test(`a trim that leaves less than a view of rows: a reader at the end, ${name}, is still at the newest turn when the build ends`, async () => {
+  test(`a reader at the list's end, ${name}, is at the newest turn when the build after a trim ends`, async () => {
     const { v, s, list } = await ledgerPane(60);
     list.settle();
-    v.tlistH = VIEW;
     if (moved) { list.wheel(-40 * LEDGER_ROW); list.layout(); list.wheel(400 * LEDGER_ROW); list.layout(); }
     expect([v.tend, v.tmoved]).toEqual([true, moved]);
+    v.tsel = "0:59";
     add(s, 60, 100);
-    letGo(v, s, 58);
+    letGo(v, s, 20);
+    expect(v.tsel).toBe("0:39");
     list.layout();
     list.layout();
     expect(Boolean(v.ledgerJob)).toBe(true);
     list.settle();
-    expect(list.shows(newest(s))).toBe(true);
+    expect(list.shows((r) => r === list.rows.at(-1) && r.turn === s.turns[79])).toBe(true);
   }, 20000);
 }
 
-// Holds on the head before too (a pin): a reader up in the list is not taken to the newest turn.
-test("a trim that leaves less than a view of rows: a reader who was not at the end is not taken there", async () => {
-  const { v, s, list } = await ledgerPane(60);
-  list.settle();
-  v.tlistH = VIEW;
-  list.wheel(-list.off);
-  list.layout();
+// Holds on main too (a pin): a reader up in the list is not taken to the newest turn.
+test("a reader who was not at the end is not taken there after a trim", async () => {
+  const { v, s, list } = await placed(0);
   expect(v.tend).toBe(false);
   add(s, 60, 100);
   letGo(v, s, 58);
@@ -401,83 +377,7 @@ test("a trim that leaves less than a view of rows: a reader who was not at the e
   expect(list.shows(newest(s))).toBe(false);
 }, 20000);
 
-test("with a filter that hides every row the trim left: the newest turn shows in the next draw", async () => {
-  const { v, s, list } = await ledgerPane(5);
-  for (let i = 5; i < 65; i++) for (const e of turnOf(i)) if (e.k !== "u") apply(s, e);
-  list.settle();
-  v.tlistH = VIEW;
-  v.tfilter = { ...ledger.ALL_ROWS, input: false, model: false };
-  list.layout();
-  expect(list.rows.length).toBeGreaterThan(0);
-  add(s, 65, 105);
-  letGo(v, s, 10);
-  list.layout();
-  expect(Boolean(v.ledgerJob)).toBe(true);
-  expect(list.rows.some(newest(s))).toBe(true);
-}, 20000);
-
-// ---- a wheel between a trim and the next draw ----
-
-// The wheel lays out the kept list, then the next draw comes: the reader's row is the wheel's.
-for (const [name, px, trims] of [
-  ["up", -40, [10]],
-  ["down", 20, [10]],
-  ["up, and a second trim before the draw", -20, [10, 10]],
-]) {
-  test(`a wheel after a trim, before the next draw, is not undone: ${name}`, async () => {
-    const { v, s, list } = await ledgerPane(60);
-    list.settle();
-    list.wheel(-list.off);
-    list.wheel(180 * LEDGER_ROW);
-    list.settle();
-    letGo(v, s, trims[0]);
-    list.wheel(px * LEDGER_ROW);
-    list.paint();
-    const top = list.top();
-    for (const n of trims.slice(1)) letGo(v, s, n);
-    expect(s.turns.includes(top.turn)).toBe(true);
-    list.settle();
-    expect(same(list.top(), top)).toBe(true);
-  }, 20000);
-}
-
-test("a wheel after a trim, before the next draw, onto a row that went: the first turn left is at the top", async () => {
-  const { v, s, list } = await ledgerPane(60);
-  list.settle();
-  list.wheel(-list.off);
-  list.wheel(180 * LEDGER_ROW);
-  list.settle();
-  letGoAtOnce(v, s, 10);
-  list.wheel(-160 * LEDGER_ROW);
-  list.paint();
-  list.settle();
-  expect(list.top().turn === s.turns[0]).toBe(true);
-}, 20000);
-
-test("a wheel after a trim, before the next draw, to the list's end: the newest turn is in view", async () => {
-  const { v, s, list } = await ledgerPane(60);
-  list.settle();
-  list.wheel(-list.off);
-  list.wheel(180 * LEDGER_ROW);
-  list.settle();
-  letGo(v, s, 10);
-  list.wheel(400 * LEDGER_ROW);
-  list.paint();
-  list.settle();
-  expect(list.shows(newest(s))).toBe(true);
-}, 20000);
-
-test("a wheel after a trim by a reader who was at the end, up, is kept", async () => {
-  const { v, s, list } = await ledgerPane(60);
-  list.settle();
-  expect(v.tend).toBe(true);
-  letGo(v, s, 10);
-  list.wheel(-40 * LEDGER_ROW);
-  list.paint();
-  const top = list.top();
-  list.settle();
-  expect(same(list.top(), top)).toBe(true);
-}, 20000);
+// ---- a click between a trim and the next draw ----
 
 // A press's hit box holds the key of the list drawn before the trim.
 test("a click between a trim and the next draw selects no turn that took the number", async () => {
@@ -525,39 +425,171 @@ test("a filter pressed while the session is read: the list is not taken to the n
   expect(list.shows(newest(s))).toBe(false);
 }, 20000);
 
-test("a trim under a filter that leaves few rows, and the filter off again: the list is not taken to the newest turn when the build ends", async () => {
-  const { v, s, list } = await ledgerPane(0);
-  for (let i = 0; i < 58; i++) for (const e of turnOf(i)) if (e.k !== "u") apply(s, e);
-  add(s, 58, 60);
-  list.settle();
-  v.tlistH = VIEW;
-  for (const k of ["input", "model"]) v.ledgerFilter(k);
-  list.layout();
-  expect([list.rows.length > 0, list.rows.length < 20, v.tend]).toEqual([true, true, true]);
+// ---- the reader's own move since the trim ----
+
+// Hold on main too (pins): the row from before is not asked for over the reader's move, which is
+// made while the rebuild runs. The rows that come in move the list as they do on main.
+for (const [name, move] of [
+  ["a wheel", (_v, list) => list.wheel(-LEDGER_ROW)],
+  ["a click", (_v, list) => list.click(list.top0().key)],
+  ["a key", (v) => v.ledgerAction("lprev", null)],
+  ["a filter press", (v) => v.ledgerFilter("input")],
+  ["a press on the timeline", (v, list) => v.tlPick({ key: list.top0().key, turn: list.top0().key })],
+]) {
+  test(`the reader moved while the rows were rebuilt after a trim: the row from before is not asked for: ${name}`, async () => {
+    const { v, cx, s, list } = await placed();
+    letGo(v, s, 10);
+    list.layout();
+    expect(Boolean(v.ledgerJob)).toBe(true);
+    move(v, list);
+    list.layout();
+    cx.flush(20, 1);
+    list.layout();
+    expect(Boolean(v.ledgerJob)).toBe(true);
+    const { off } = list;
+    list.settle();
+    expect([v.ledgerJob, list.off]).toEqual([null, off]);
+  }, 20000);
+}
+
+// Holds on main too (a pin): the wheel comes before the trim's first draw, on the list from before.
+test("the reader wheeled between a trim and the next draw: the row from before is not asked for", async () => {
+  const { v, s, list } = await placed();
   letGo(v, s, 10);
-  for (const k of ["input", "model"]) v.ledgerFilter(k);
+  list.wheel(-LEDGER_ROW);
+  list.paint();
   list.layout();
-  expect(Boolean(v.ledgerJob)).toBe(true);
+  const { off } = list;
   list.settle();
-  expect(list.shows(newest(s))).toBe(false);
+  expect(list.off).toBe(off);
 }, 20000);
 
-// ---- the timeline after a trim ----
-
-test("after a trim the timeline waits for the rebuilt rows, and takes nothing from the moved ones", async () => {
-  const { v, s, list } = await ledgerPane(60);
-  v.width = 800;
-  v.paneW = 800;
-  v.tlHidden = false;
-  const drawn = () => { for (let k = 0; k < 400 && (k === 0 || v.ledgerJob || v.tlJob || !v.tlModel); k++) list.layout(); };
-  drawn();
-  expect(Boolean(v.tlModel)).toBe(true);
+// Holds on main too (a pin). The list laid out between is from before the first trim: its numbers
+// are no place for the second to keep, and the row from before the wheel is none either.
+test("a trim, a wheel on the list from before it, and a second trim before the next draw: no row is asked for", async () => {
+  const { v, s, list } = await placed();
+  letGo(v, s, 10);
+  list.wheel(-20 * LEDGER_ROW);
+  list.paint();
   letGo(v, s, 10);
   list.layout();
+  const { off } = list;
+  list.settle();
+  expect(list.off).toBe(off);
+}, 20000);
+
+test("the reader wheeled after a trim's build ended, and a second trim came: their new row is at the top when that build ends", async () => {
+  const { v, s, list } = await placed();
+  letGo(v, s, 10);
+  list.settle();
+  list.wheel(-30 * LEDGER_ROW);
+  list.layout();
+  const top = list.top();
+  letGo(v, s, 5);
+  list.settle();
+  expect(s.turns.includes(top.turn)).toBe(true);
+  expect(same(list.top(), top)).toBe(true);
+}, 20000);
+
+test("a second trim while the rows are rebuilt: the reader's row is at the top when the build ends", async () => {
+  const { v, s, list } = await placed();
+  const top = list.top();
+  letGo(v, s, 10);
+  list.layout();
+  list.layout();
   expect(Boolean(v.ledgerJob)).toBe(true);
-  expect([v.tlWait, v.tlModel ?? null, v.tlJob ?? null].map((x) => (x && typeof x === "object" ? "made" : x))).toEqual([true, null, null]);
-  drawn();
-  expect(v.tlModel?.heads.length).toBe(50);
+  letGo(v, s, 10);
+  list.settle();
+  expect(same(list.top(), top)).toBe(true);
+}, 20000);
+
+// Holds on main too (a pin): once the row has been shown, nothing asks for it again.
+test("the row is asked for once: the list moves no more when the next turn comes in", async () => {
+  const { v, s, list } = await placed();
+  letGo(v, s, 10);
+  list.settle();
+  expect(v.ledgerJob).toBeNull();
+  // The list's offset as Herdr keeps it, moved with no event the pane sees.
+  list.off = 40 * LEDGER_ROW;
+  add(s, s.turns.length, s.turns.length + 1);
+  list.settle();
+  expect(list.off).toBe(40 * LEDGER_ROW);
+}, 20000);
+
+// Holds on main too (a pin): the Chat's pick, taken up while the rows are rebuilt, is the newer ask.
+test("a turn asked for while the rows are rebuilt, and shown: the row from before the trim is not asked for after it", async () => {
+  const { v, cx, s, list } = await placed();
+  letGo(v, s, 10);
+  list.layout();
+  v.tscrollTo = list.rows.find((r) => r.kind === "trh").key;
+  list.layout();
+  cx.flush(20, 1);
+  list.layout();
+  expect(Boolean(v.ledgerJob)).toBe(true);
+  const { off } = list;
+  list.settle();
+  expect(list.off).toBe(off);
+}, 20000);
+
+// ---- whose session was trimmed ----
+
+const second = (v, s) => {
+  const s2 = newSession("00000000-0000-4000-8000-00000000000b", s.file);
+  add(s2, 20, 60);
+  s2.loaded = true;
+  v.sessions.push(s2);
+  return s2;
+};
+const at = (list, f) => { list.off = list.rows.findIndex(f) * LEDGER_ROW; list.paint(); };
+
+test("an earlier session's trim leaves the reader's row in the newer one at the top", async () => {
+  const { v, s, list } = await ledgerPane(40);
+  const s2 = second(v, s);
+  list.settle();
+  at(list, (r) => r.kind === "trh" && r.turn === s2.turns[10]);
+  const top = list.top();
+  letGo(v, s, 20);
+  list.settle();
+  expect(top.turn === s2.turns[10]).toBe(true);
+  expect(same(list.top(), top)).toBe(true);
+}, 20000);
+
+// The first turn left of the session the row was in, not the list's first row.
+for (const [name, trims] of [["one trim", [10]], ["the second trim, before the build ends", [2, 8]]]) {
+  test(`a trim that lets go of the reader's row in the newer session leaves that session's first turn left at the top: ${name}`, async () => {
+    const { v, s, list } = await ledgerPane(40);
+    const s2 = second(v, s);
+    list.settle();
+    at(list, (r) => r.kind === "trh" && r.turn === s2.turns[4]);
+    expect(list.top().turn === s2.turns[4]).toBe(true);
+    for (const n of trims) { letGo(v, s2, n); list.layout(); }
+    expect(Boolean(v.ledgerJob)).toBe(true);
+    list.settle();
+    expect(list.top0().turn === s2.turns[0] && list.top0().kind === "trh").toBe(true);
+  }, 20000);
+}
+
+// ---- what lets go of the row ----
+
+for (const [name, go] of [["a restart", (v, _cx, s) => v.restartView(s)], ["a pick", (v, cx, s) => v.pick({ path: s.file }, cx)], ["the way into the Trajectory", (v) => v.enterTraj()]]) {
+  test(`${name} lets go of the row a trim keeps`, async () => {
+    const { v, cx, s } = await placed();
+    letGo(v, s, 10);
+    expect(typeof v.tback?.key).toBe("string");
+    go(v, cx, s);
+    expect([v.tback, v.tend]).toEqual([null, null]);
+  }, 20000);
+}
+
+// A list that was never laid out has no place to keep.
+test("a trim before the list was ever laid out: the selected row shows when the build ends, and none is asked for over it", async () => {
+  const { v, s, list } = await ledgerPane(60);
+  v.tsel = "0:30";
+  const turn = s.turns[29];
+  letGo(v, s, 10);
+  expect(v.tback ?? null).toBeNull();
+  list.settle();
+  expect(list.shows((r) => r.kind === "trh" && r.turn === turn)).toBe(true);
 }, 20000);
 
 // ---- a move that is asked for, or under a cover ----
@@ -591,108 +623,6 @@ for (const card of ["settingsOpen", "keysOpen"]) {
   }, 20000);
 }
 
-test("a turn asked for in the same step as a trim, read with it and not in the moved rows, is shown once they are rebuilt", async () => {
-  const { v, s, list } = await ledgerPane(60);
-  list.settle();
-  list.wheel(-list.off);
-  list.wheel(180 * LEDGER_ROW);
-  list.settle();
-  add(s, 60, 62);
-  letGo(v, s, 10);
-  const turn = s.turns[51];
-  v.tscrollTo = "0:52";
-  list.settle();
-  expect(list.shows((r) => r.turn === turn && r.kind === "trh")).toBe(true);
-}, 20000);
-
-// The reader moves while that ask waits: it is not taken up over the reader's move.
-for (const [name, move] of [["a wheel", (_v, list) => list.wheel(-LEDGER_ROW)], ["a click", (v, list) => v.ledgerClick(list.top0().key)]]) {
-  test(`a turn asked for that waits for the rebuilt rows is let go of at the reader's own move: ${name}`, async () => {
-    const { v, s, list } = await ledgerPane(60);
-    list.settle();
-    list.wheel(-list.off);
-    list.wheel(180 * LEDGER_ROW);
-    list.settle();
-    add(s, 60, 62);
-    letGo(v, s, 10);
-    v.tscrollTo = "0:52";
-    list.layout();
-    expect([Boolean(v.ledgerJob), v.tscrollTo]).toEqual([true, "0:52"]);
-    move(v, list);
-    list.layout();
-    const top = list.top();
-    list.settle();
-    expect(same(list.top(), top)).toBe(true);
-  }, 20000);
-}
-
-test("a click that opens the detail under the list keeps the ask for its row, and drops the one that waited", async () => {
-  const { v, list } = await ledgerPane(60);
-  v.width = 460;
-  v.paneW = 460;
-  list.settle();
-  const key = v.ledgerRows()[v.ledgerSel(v.ledgerRows())].key;
-  v.tscrollTo = "0:999";
-  v.tdetail = false;
-  expect(v.trajShape(false).side).toBe("under");
-  v.ledgerClick(key);
-  expect([v.detailOpen(), v.tscrollTo]).toEqual([true, key]);
-}, 20000);
-
-// The wheel ends only an ask that a draw has left waiting: one made since the last draw is newer
-// than the list the reader wheels.
-test("a wheel between an ask and its draw leaves the ask", async () => {
-  const { v, s, list } = await ledgerPane(60);
-  list.settle();
-  const turn = s.turns[19];
-  v.tscrollTo = "0:20";
-  list.wheel(-LEDGER_ROW);
-  list.settle();
-  expect(list.shows((r) => r.kind === "trh" && r.turn === turn)).toBe(true);
-}, 20000);
-
-test("a wheel after a newer ask than the one that waits leaves the newer", async () => {
-  const { v, s, list } = await ledgerPane(60);
-  list.settle();
-  add(s, 60, 62);
-  letGo(v, s, 10);
-  v.tscrollTo = "0:52";
-  list.layout();
-  expect(v.tscrollTo).toBe("0:52");
-  const turn = s.turns[9];
-  v.tscrollTo = "0:10";
-  list.wheel(-LEDGER_ROW);
-  list.settle();
-  expect(list.shows((r) => r.kind === "trh" && r.turn === turn)).toBe(true);
-}, 20000);
-
-test("a second trim moves the ask that waits, and a wheel still ends it", async () => {
-  const { v, s, list } = await ledgerPane(60);
-  list.settle();
-  add(s, 60, 62);
-  letGo(v, s, 10);
-  v.tscrollTo = "0:52";
-  list.layout();
-  letGo(v, s, 10);
-  expect(v.tscrollTo).toBe("0:42");
-  list.wheel(-LEDGER_ROW);
-  expect(v.tscrollTo).toBeNull();
-}, 20000);
-
-for (const [name, go] of [["a restart", (v, _cx, s) => v.restartView(s)], ["a pick", (v, cx, s) => v.pick({ path: s.file }, cx)]]) {
-  test(`${name} lets go of an ask that waits`, async () => {
-    const { v, cx, s, list } = await ledgerPane(60);
-    list.settle();
-    add(s, 60, 62);
-    letGo(v, s, 10);
-    v.tscrollTo = "0:52";
-    list.layout();
-    expect(v.tscrollTo).toBe("0:52");
-    go(v, cx, s);
-    expect(v.tscrollTo).toBeNull();
-  }, 20000);
-}
-
 // The first build's partial list: an ask it has no row for is spent, and waits for nothing.
 test("an ask for a turn the newest turns alone do not hold is spent by the first draw", async () => {
   const { v, list } = await ledgerPane(60);
@@ -715,41 +645,6 @@ test("a trim between a scroll and its 16 ms repeat: the repeat does not go to th
   held[0].fn(cx);
   expect(list.ask).toBeNull();
 }, 20000);
-
-// ---- the moved rows ----
-
-test("right after a trim the list still shows every turn that is left, under the keys the rebuild gives them, until it ends", async () => {
-  const { v, s, list } = await ledgerPane(60);
-  list.settle();
-  letGo(v, s, 10);
-  list.layout();
-  expect(v.ledgerJob).toBeTruthy();
-  const look = (rows) => rows.map((r) => [r.key, r.kind, r.n ?? null, r.failKeys ?? null, r.userKeys ?? null, r.steps?.map((x) => x.key) ?? null]);
-  const moved = look(list.rows);
-  expect(new Set(list.rows.map((r) => r.turn)).size).toBe(50);
-  list.settle();
-  expect(v.ledgerJob).toBeNull();
-  expect(moved).toEqual(look(list.rows));
-}, 20000);
-
-test("the moved rows are copies: the rows they come from, another session's and a divider keep their own, and a heading holds its moved steps", () => {
-  expect(typeof ledger.movedRows).toBe("function");
-  const turn = (n) => ({ n });
-  const [a, b, c] = [turn(1), turn(2), turn(1)];
-  const rowsOf = (t, si) => {
-    const key = `${si}:${t.n}`;
-    const steps = [0, "stop"].map((i) => ({ kind: "tr", key: `tr:${key}:${i}`, turn: t, si }));
-    return [{ kind: "trh", key, turn: t, si, n: t.n, failKeys: [`tr:${key}:0`], userKeys: [`tr:${key}:0`], steps }, ...steps];
-  };
-  const rows = [...rowsOf(a, 0), ...rowsOf(b, 0), { kind: "sess", key: "sess:1", si: 1, ts: null }, ...rowsOf(c, 1)];
-  const was = JSON.stringify(rows);
-  const out = ledger.movedRows(rows, 0, 1, new Set([b]), budget.shiftKey);
-  expect(out.map((r) => r.key)).toEqual(["0:1", "tr:0:1:0", "tr:0:1:stop", "sess:1", "1:1", "tr:1:1:0", "tr:1:1:stop"]);
-  expect([out[0].n, out[0].failKeys, out[0].userKeys]).toEqual([1, ["tr:0:1:0"], ["tr:0:1:0"]]);
-  expect(out[0].steps[0] === out[1] && out[0].steps[1] === out[2]).toBe(true);
-  expect(out[4] === rows[7]).toBe(true);
-  expect(JSON.stringify(rows)).toBe(was);
-});
 
 test("the 16 ms repeat of a scroll goes to the row asked for, by its key, also when rows came in over it meanwhile", async () => {
   const { v, cx, list } = await ledgerPane(60);
