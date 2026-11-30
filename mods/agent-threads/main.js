@@ -1153,6 +1153,14 @@ export default class Threads extends View {
     this.linksVer = 0;
     this.senders = []; // compiled sender rules (settings.js parseSenders)
     this.sendersVer = 0;
+    // This pane's shapes of turns: shape() (key, memo, fast checks, those kept for other
+    // looks), pinShape() and youMd(). Off the turn, per pane: panes in one window share their
+    // turns (budget.js holdSession) and shape them at their own width and sender rules, so on
+    // the turn two panes reshaped each other's turns on every draw, and a closed pane's shapes
+    // stayed with the shared copy. Weak: a turn trimmed or let go takes its shapes with it.
+    this.shapes = new WeakMap();
+    this.pinShapes = new WeakMap();
+    this.yous = new WeakMap();
     this.prefsNotes = []; // notes on quoteKey, link rules and sender rules
     this.lastQuote = null; // the last quote press, for the debug report (never its text)
     this.remote = { key: null, repo: null, owner: null, why: "not looked up" }; // F3.3
@@ -4238,20 +4246,21 @@ export default class Threads extends View {
     const sig = this.closedSig(key, turn, si, cg);
     const tc = this.keptFor().rows;
     const c = tc.get(key);
-    // A turn sent back to be shaped again (shapeKey cleared) is built again too.
-    if (c && c.turn === turn && c.s === s && c.sig === sig && c.sizes && turn.shapeKey != null && c.shape === this.keptShape(turn)) {
+    // A turn sent back to be shaped again (unshape) is built again too.
+    const sh = this.shapes.get(turn);
+    if (c && c.turn === turn && c.s === s && c.sig === sig && c.sizes && sh?.key != null && c.shape === this.keptShape(turn)) {
       for (let j = 0; j < c.rows.length; j++) { this.cachedH.set(out.length, c.sizes[j]); out.push(c.rows[j]); }
       // Kept for another width than the turn's last shape: that shape is the turn's again, and
       // the newest kept, as shape() would make it.
       const look = this.shapeLook();
-      if (turn.shapeFast.look !== look) this.recallShape(turn, look);
+      if (sh.fast.look !== look) this.recallShape(turn, look);
       return;
     }
     const at = out.length;
     this.closedRows(item, out);
     // A row given an old shape for now is reshaped in place later: not kept.
     if (this.shapeStale) { tc.delete(key); return; }
-    const e = { turn, s, sig, rows: out.slice(at), sizes: null, at, shape: turn.shapeMemo };
+    const e = { turn, s, sig, rows: out.slice(at), sizes: null, at, shape: this.shapes.get(turn)?.memo };
     tc.set(key, e);
     this.cacheNew.push(e);
   }
@@ -5723,29 +5732,30 @@ export default class Threads extends View {
     this.scrollTo = { key: this.sel, how: "center" };
   }
 
-  // What a collapsed row shows: its prompt and reply lines at the pane width, kept on the
-  // turn until any of its inputs change.
+  // What a collapsed row shows: its prompt and reply lines at the pane width, kept for the
+  // turn (this.shapes) until any of its inputs change.
   shape(turn, live = false) {
     // The memo is checked field by field: building its key string for every turn on every
     // rebuild cost 3 µs a turn, 18 ms at 6,000 turns.
     const look = this.shapeLook();
     const text = this.replyText(turn);
-    let f = turn.shapeFast;
+    const e = this.shapes.get(turn);
+    let f = e?.fast;
     // Another width or text size than the shape's: the one kept for it (keepShape), if any.
     // The checks below still see whether the turn changed since.
     if (f && f.look !== look) f = this.recallShape(turn, look) ?? f;
     this.shapeStale = false;
-    if (f && turn.shapeKey === f.key && f.look === look && f.p === turn.prompt.length && f.t === text.length && f.live === live && f.tools === turn.tools
-      && f.int === Boolean(turn.interrupted) && f.by === turn.answeredBy && f.inn === turn.answeredIn && f.img === (turn.images?.length ?? 0) && f.ag === Boolean(turn.agent) && f.sv === this.sendersVer) return turn.shapeMemo;
+    if (f && e.key === f.key && f.look === look && f.p === turn.prompt.length && f.t === text.length && f.live === live && f.tools === turn.tools
+      && f.int === Boolean(turn.interrupted) && f.by === turn.answeredBy && f.inn === turn.answeredIn && f.img === (turn.images?.length ?? 0) && f.ag === Boolean(turn.agent) && f.sv === this.sendersVer) return e.memo;
     // Out of time and never shaped: no key to build (3 µs a turn, 30 ms a draw with 6,000 rows
     // waiting after renders were stopped through a whole load).
-    if (turn.shapeKey == null && (this.shapeSpent ?? 0) > this.shapeMax()) { this.shapeLeft = (this.shapeLeft ?? 0) + 1; this.shapeStale = true; return this.blankShape(); }
+    if (e?.key == null && (this.shapeSpent ?? 0) > this.shapeMax()) { this.shapeLeft = (this.shapeLeft ?? 0) + 1; this.shapeStale = true; return this.blankShape(); }
     const q = this.filterText();
     const P = this.prefs;
     const why = turn.interrupted && !answered(turn) ? `No reply · interrupted after ${plural(turn.tools, "tool call")}` : null;
     const key = `${Math.round(this.width)}|${P.textSize}|${this.chars()}|${P.truncate ? `${P.promptLines}|${P.replyLines}` : "all"}|${q}|${turn.prompt.length}|${text.length}|${why ? 1 : 0}|${live ? 1 : 0}|${turn.answeredBy}|${turn.answeredIn}|${turn.answeredBy && this.prefs.agentTurns ? 1 : 0}|${turn.images?.length ?? 0}|${turn.agent ? 1 : 0}|${this.sendersVer}`;
     const fast = { key, look, p: turn.prompt.length, t: text.length, live, tools: turn.tools, int: Boolean(turn.interrupted), by: turn.answeredBy, inn: turn.answeredIn, img: turn.images?.length ?? 0, ag: Boolean(turn.agent), sv: this.sendersVer };
-    if (turn.shapeKey === key) { turn.shapeFast = fast; this.keepShape(turn); return turn.shapeMemo; }
+    if (e && e.key === key) { e.fast = fast; this.keepShape(e); return e.memo; }
     // Out of time for this draw: the shape it had (a row never shaped yet, as when agent
     // messages are turned on, a blank one-line row), and the next frame reshapes it. A turn
     // whose shaping would take the draw past its time (shapeCost) waits too, unless it is the
@@ -5753,14 +5763,16 @@ export default class Threads extends View {
     // top of the draw's 12 ms it ran past Herdr's time.
     const spent = this.shapeSpent ?? 0;
     const cost = this.shapeCost(turn, text);
-    if (spent > this.shapeMax() || (spent > 0 && spent + cost > this.shapeMax())) { this.shapeLeft = (this.shapeLeft ?? 0) + 1; this.shapeStale = true; return turn.shapeMemo ?? this.blankShape(); }
+    if (spent > this.shapeMax() || (spent > 0 && spent + cost > this.shapeMax())) { this.shapeLeft = (this.shapeLeft ?? 0) + 1; this.shapeStale = true; return e?.memo ?? this.blankShape(); }
     const t0 = now();
     const sh = this.reshape(turn, live, q, P, why, text);
     this.shapeLearn(turn, text, now() - t0);
-    turn.shapeKey = key;
-    turn.shapeMemo = sh;
-    turn.shapeFast = fast;
-    this.keepShape(turn);
+    const n = e ?? { key: null, memo: null, fast: null, kept: null };
+    n.key = key;
+    n.memo = sh;
+    n.fast = fast;
+    if (!e) this.shapes.set(turn, n);
+    this.keepShape(n);
     this.shapeSpent = (this.shapeSpent ?? 0) + (now() - t0);
     return sh;
   }
@@ -5779,24 +5791,32 @@ export default class Threads extends View {
   // The shape a turn has for the current look, without shaping it: the last one, or one kept.
   keptShape(turn) {
     const look = this.shapeLook();
-    return turn.shapeFast?.look === look ? turn.shapeMemo : turn.shapesKept?.get(look)?.memo;
+    const e = this.shapes.get(turn);
+    return e?.fast?.look === look ? e.memo : e?.kept?.get(look)?.memo;
   }
   recallShape(turn, look) {
-    const k = turn.shapesKept?.get(look);
+    const e = this.shapes.get(turn);
+    const k = e?.kept?.get(look);
     if (!k) return null;
-    turn.shapeKey = k.key;
-    turn.shapeMemo = k.memo;
-    turn.shapeFast = k.fast;
-    this.keepShape(turn);
+    e.key = k.key;
+    e.memo = k.memo;
+    e.fast = k.fast;
+    this.keepShape(e);
     return k.fast;
   }
-  keepShape(turn) {
-    const m = (turn.shapesKept ??= new Map());
-    const look = turn.shapeFast.look;
+  // e: a turn's entry in this.shapes.
+  keepShape(e) {
+    const m = (e.kept ??= new Map());
+    const look = e.fast.look;
     m.delete(look);
-    m.set(look, { key: turn.shapeKey, memo: turn.shapeMemo, fast: turn.shapeFast });
+    m.set(look, { key: e.key, memo: e.memo, fast: e.fast });
     if (m.size > WIDTHS_KEPT) m.delete(m.keys().next().value);
   }
+  // A turn shaped again on its next draw, in this pane, as when it changed in a way shape()'s
+  // checks do not see.
+  unshape(turn) { this.shapes.delete(turn); }
+  // Whether this pane holds any shape of the turn (shape, pinShape or youMd).
+  heldShape(turn) { return this.shapes.has(turn) || this.pinShapes.has(turn) || this.yous.has(turn); }
   // What every row's shape depends on besides its turn, as one string kept while they stay.
   shapeLook() {
     const P = this.prefs;
@@ -5822,6 +5842,9 @@ export default class Threads extends View {
   // turn (its row is on screen while the pane follows), then up to SHAPE_FIRST shown turns
   // from the one at the top of the pane down (the newest when the pane has not drawn yet).
   shapeInView(status) {
+    // The Pinned view shows its pins only, shaped as its rows are built (pinRows): a shape of
+    // the running turn and the turns at the top was never drawn there.
+    if (this.view === "pinned") return;
     this.sessions.forEach((s, si) => {
       const ti = s.turns.length - 1;
       if (ti >= 0 && this.isLive(s, si, ti, status)) this.shape(s.turns[ti], true);
@@ -5922,12 +5945,13 @@ export default class Threads extends View {
     return sh;
   }
 
-  // A compact pin's lines (ui.js pinRowShape) at the pane width, kept on the turn like shape().
+  // A compact pin's lines (ui.js pinRowShape) at the pane width, kept for the turn like shape().
   pinShape(turn, live = false) {
     const why = turn.interrupted && !answered(turn) ? `No reply · interrupted after ${plural(turn.tools, "tool call")}` : null;
     const text = live ? "" : this.replyText(turn);
     const key = `${Math.round(this.width)}|${turn.prompt.length}|${text.length}|${why ? 1 : 0}|${live ? 1 : 0}|${turn.answeredIn}|${turn.errors.length}`;
-    if (turn.pinShapeKey === key) return turn.pinShapeMemo;
+    const kept = this.pinShapes.get(turn);
+    if (kept?.key === key) return kept.sh;
     const cmd = commandParts(turn);
     const prompt = cmd ? `${cmd.name} ${cmd.args}`.trim() : pinPromptText(noticeTurn(turn) ? kindWords(turn.sender) : turn.prompt.slice(0, PREVIEW_CHARS));
     let reply = "";
@@ -5942,8 +5966,7 @@ export default class Threads extends View {
     sh.tone = tone;
     sh.p = sh.prompt.length;
     sh.r = 1;
-    turn.pinShapeKey = key;
-    turn.pinShapeMemo = sh;
+    this.pinShapes.set(turn, { key, sh });
     return sh;
   }
 
@@ -11499,7 +11522,8 @@ export default class Threads extends View {
     // gap), up to the bubble's limit.
     const head = r.turn.agent ? Math.ceil(this.youLabel(r.turn).length * 7.5) + 16 + 2 * ROW.BUBBLE_PX : 0;
     const sig = `${r.full ? 1 : 0}${r.all ? 1 : 0}|${this.perLine()}|${Math.round(this.width)}|${this.prefs.textSize}|${this.chars()}|${this.linksVer}|${this.repoSig()}|${src.length}|${hl ? q : ""}|${plain ? 1 : 0}|${head}`;
-    if (r.turn.youMemo?.sig === sig) return r.turn.youMemo.v;
+    const kept = this.yous.get(r.turn);
+    if (kept?.sig === sig) return kept.v;
     const c = this.youText(r);
     // Show all reads up to 200,000 characters of the prompt, and says what it leaves out.
     const max = r.full ? FULL_PROMPT_CHARS / 8 : 4000;
@@ -11538,7 +11562,7 @@ export default class Threads extends View {
     // Its rows at the width inside the bubble's padding (the line has the same padding).
     const linkH = linkMd ? YOU_LINK_GAP + YOU_LINK_LINE * linkLineRows(lk.map((p) => p.t), bw - 2 * ROW.BUBBLE_PX) : 0;
     const v = { ...m, text: c.text, more: c.more, hl, plain, parts, extra, bw, bodyH: capped ? YOU_MAX : raw, capped, long, linkMd, linkH };
-    r.turn.youMemo = { sig, v };
+    this.yous.set(r.turn, { sig, v });
     return v;
   }
 

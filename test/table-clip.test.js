@@ -25,7 +25,7 @@ function openTable(v, cx, table, pinned = false) {
   const key = v.turnKeys(v.rows()).at(-2);
   const turn = v.findTurn(key);
   turn.after = [`Here is the plan:\n\n${table}\n\nWhich one first?`];
-  turn.shapeKey = null;
+  v.unshape(turn);
   v.rowsKey = null;
   draw(v, cx);
   if (pinned) {
