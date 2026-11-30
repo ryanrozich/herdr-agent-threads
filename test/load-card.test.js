@@ -160,6 +160,57 @@ test("a pane that joins while the session is read has the last write and the new
   await settle(chat.v, 800);
 }, 30000);
 
+// The other way round from the tests above: the narrower Pinned pane reads, the wider Chat follows.
+// All of it as the Chat's own draw leaves it: the lines and the chart.
+for (const late of [true, false]) {
+  test(`a wide Chat that follows a Pinned pane's read, ${late ? "opened mid-read, at its first draw" : "opened before the first chunk"}: both lines, Spans and the chart's axis are the reader's`, async () => {
+    const file = fixture("--only", "1");
+    const write = T0 + 400 * 60000;
+    utimesSync(file, write / 1000, write / 1000);
+    const st = reader(file);
+    const pin = openPane(file, { view: "pinned" });
+    const s = await carded(pin);
+    const size = (p, w) => Object.assign(p.v, { width: w, paneW: w });
+    await until(() => st.reads.length, "the Pinned pane's read");
+    const early = late ? null : openPane(file);
+    if (early) await carded(early);
+    expect(budget.readerOf(s) === pin.v).toBe(true);
+    await firstChunk(st, s);
+    await until(() => pin.v.opening.mtime && pin.v.opening.newest, "the reader's look");
+    // Tokens through what is read so far; the last write is well past it.
+    const { newBurn, burnTokens } = await import("../mods/agent-threads/core/burn.js");
+    s.burn = newBurn();
+    for (let i = 0; i < 120; i++) burnTokens(s.burn, T0 + i * 60000, "opus 5.5", 100);
+    const chat = early ?? openPane(file);
+    size(pin, 500);
+    size(chat, 900);
+    if (late) await carded(chat);
+    size(chat, 900);
+    pin.v.render(pin.cx);
+    chat.v.render(chat.cx);
+    expect([chat.v.reading ?? false, budget.readerOf(s) === pin.v]).toEqual([false, true]);
+    const now = T0 + 500 * 60000;
+    const shown = (p) => {
+      const c = p.v.opening.chart;
+      const w = Number(c.key.split("|")[1]);
+      const { active, newest } = { active: p.v.opening.mtime, newest: p.v.opening.newest };
+      const L = openLines({ ...p.v.openInfo(s), now });
+      return { w, share: c.m.readX / w, labels: [c.m.labels[0]?.text, c.m.labels.at(-1)?.text], active, newest: newest?.text ?? null, lines: [L[4], L[5], L[7], L[8]] };
+    };
+    const a = shown(pin);
+    const b = shown(chat);
+    expect(b.w).toBeGreaterThan(a.w);
+    expect([a.active, a.newest, a.share > 0.1 && a.share < 0.6]).toEqual([write, NEWEST, true]);
+    expect([b.active, b.newest]).toEqual([write, NEWEST]);
+    expect(b.lines).toEqual(a.lines);
+    expect(b.labels).toEqual(a.labels);
+    expect(Math.abs(b.share - a.share)).toBeLessThan(0.01);
+    expect(st.peeks).toBe(1);
+    st.holdRead = false;
+    await settle(pin.v, 800);
+  }, 30000);
+}
+
 // Holds on main too (a pin), where each pane looked for itself.
 test("the reader closes while it looks: the pane that reads on looks again and its card fills", async () => {
   const file = fixture("--only", "1");
