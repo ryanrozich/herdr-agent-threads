@@ -437,23 +437,6 @@ export function ledgerTotals(rows) {
   for (const r of rows) addTotals(t, r);
   return t;
 }
-// The list's rows after a trim let go of k turns of session si, kept the turns left: copies under
-// their turns' new keys (shift, budget.js shiftKey), without the rows of turns that went. The rows
-// given are in the panes' kept rows too, and stay as they are. A heading holds its moved steps.
-export function movedRows(rows, si, k, kept, shift) {
-  const out = [];
-  let head = null;
-  const sh = (key) => shift(key, si, k);
-  for (const r of rows) {
-    if (r.kind === "sess" || r.si !== si) { out.push(r); continue; }
-    if (!kept.has(r.turn)) continue;
-    const m = { ...r, key: sh(r.key) };
-    if (r.kind === "trh") head = Object.assign(m, { n: r.n - k, failKeys: r.failKeys.map(sh), userKeys: r.userKeys.map(sh), steps: [] });
-    else head?.steps.push(m);
-    out.push(m);
-  }
-  return out;
-}
 // The session's numbers before any row: also the rows in each lane, the user's and agents'
 // messages, tokens and the time worked (from the headings), and the user's rows in order.
 export function newTotals() {
