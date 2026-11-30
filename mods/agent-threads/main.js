@@ -14109,6 +14109,7 @@ export default class Threads extends View {
     // The list grew since: the newest turns alone until the first build ends, the turns read so
     // far until the read does. At the end of each, once, the selected row is shown again, unless
     // the reader moved the list or the selection meanwhile.
+    const asked = this.tscrollTo;
     const built = shown.length > 0 && !this.ledgerShown?.partial;
     const readDone = built && !this.unread() && !this.ledgerJob;
     if (built && (!this.tbuilt || (readDone && !this.tread))) {
@@ -14144,8 +14145,8 @@ export default class Threads extends View {
         this.tscroll.scroll_to_item(j, "center");
         cx.timer.after(16, (cx) => {
           // By key: rows can have come in over it since. Not after a trim: the key then names
-          // another turn.
-          if (cut !== this.tcut) return;
+          // another turn. Nor a build's or read's end over the reader's move since.
+          if (cut !== this.tcut || (!asked && this.tmoved)) return;
           const at = place(goTo, this.ledgerShown?.shown ?? []);
           if (at >= 0) this.tscroll.scroll_to_item(at, "center");
           cx.notify();
