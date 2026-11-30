@@ -359,6 +359,59 @@ held("the first turn's key with no row to go to, before a new search's match com
   expect(v.sel).toBe("0:11");
 }));
 
+// The file replaced and read again before a draw: the turn under the selected key is another
+// turn, so a press kept from the old file must not go on from it.
+held("a step kept when the file is replaced and read again is dropped, also when its turn's number matches again", ({ v, cx, s }) => heldClock(() => {
+  feed(s, zebras(60, (i) => i === 40 || i === 59));
+  settleRows(v, cx);
+  holdScan(v);
+  v.sel = "0:60";
+  v.action("search:zebra", cx);
+  v.action("olderMatch", cx);
+  expect(v.hits.step?.key).toBe("0:60");
+  v.restart(s);
+  feed(s, zebras(60, (i) => i === 20 || i === 59));
+  letScan(v);
+  settleRows(v, cx);
+  expect(placed(v)).toEqual(["0:60", "0:21"]);
+  expect(v.sel).toBe("0:60");
+}));
+
+// The cut (hitsCut) of a stopped slice, itself stopped: the places below the last whole slice's
+// are empty and the set's oldest edge still below them.
+held("an older step after a stop between the cut's last delete and its edge lands on the next older match", ({ v, cx, s }) => heldClock(() => {
+  feed(s, zebras(200, () => true));
+  settleRows(v, cx);
+  shortSlices(v);
+  v.query = "zebra";
+  const h = v.hitsNow();
+  const edge = h.cur.bot;
+  expect([h.done, h.bot]).toEqual([false, edge]);
+  // A slice stopped before its one write of cur: its places are made.
+  for (let i = 0; i < 20; i++) v.hitCheck(h, s, 0, h.cur.ti - i, false);
+  expect(h.bot).toBe(edge - 20);
+  const stop = new Error("stopped");
+  const del = h.by.delete;
+  h.by.delete = function (p) { del.call(this, p); if (p === edge - 1) throw stop; };
+  expect(() => v.hitsCut(h)).toThrow("stopped");
+  delete h.by.delete;
+  expect([h.bot, h.by.has(edge - 1)]).toEqual([edge - 20, false]);
+  v.sel = h.by.get(edge);
+  const at = Number(v.sel.slice(2));
+  v.action("olderMatch", cx);
+  expect(v.sel).toBe(`0:${at - 1}`);
+}));
+
+held("picking another session lets the search's set of the old one go", ({ v, cx, s }) => heldClock(() => {
+  feed(s, zebras(6, () => true));
+  letScan(v);
+  v.action("search:zebra", cx);
+  expect(v.hits.sessions[0] === s).toBe(true);
+  v.resolve = () => {};
+  v.pick({ path: "/made-up/other.jsonl" }, cx);
+  expect(v.hits).toBe(null);
+}));
+
 held("a drag of the list's bar after a draw stopped with a step's landing in it is not taken back by the next draw", ({ v, cx, s }) => heldClock(() => {
   feed(s, zebras(40, (i) => i === 4 || i === 39));
   holdScan(v);

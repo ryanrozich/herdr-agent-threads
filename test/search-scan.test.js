@@ -1103,8 +1103,9 @@ for (const seed of PLANTED) test(`hidden matches among the newest turns, checked
 // tail ("look again"), whose places are dropped and found again while it is checked again.
 const TAIL_QUERIES = ["zqxjvk", "look again"];
 const tailName = (q) => (q === "zqxjvk" ? "" : `, "${q}" matching the tail`);
-// The field's words while counting: none found yet, or a count with a "+".
-const countingWords = (t) => t === "Counting…" || /^[\d,]+\+ matches$|^\d+ of [\d,]+\+/.test(t);
+// The field's words while counting: none found yet, or a count with a "+". The total's digit
+// groups follow the machine's locale.
+const countingWords = (t) => t === "Counting…" || /^\p{Nd}[\p{Nd}\p{P}\p{Zs}]*\+ matches$|^\d+ of \d+\+/u.test(t);
 // The field's words once counted, for the selection where it is.
 const finalWords = (v, q) => {
   const w = wantOf(v, q).keys;
