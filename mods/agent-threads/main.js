@@ -67,6 +67,14 @@ import * as herdrNs from "herdr";
 const paintKit = () => (gpuiKit.PathBuilder?.fill && gpuiKit.Background?.linear_gradient ? gpuiKit : null);
 // A stroked path (the timeline's hatched breaks, TRD-23), where Herdr has one.
 const strokeKit = () => (gpuiKit.PathBuilder?.stroke ? gpuiKit : null);
+// The loading chart's paths failed (main.js chartPaints, chartPainted): said once per run, so a
+// wrong call there shows in the log instead of only as the plainer chart. The flag is kept on
+// the class (Threads.chartPaintSaid), where a test can clear it.
+function chartPaintFailed(what, e) {
+  if (Threads.chartPaintSaid) return;
+  Threads.chartPaintSaid = true;
+  console.log(`agent-threads: ${what} failed: ${e?.message ?? e}`);
+}
 import {
   exec, hc, home, appHome, readTextFile, watchFolder, theme, themes, settings, panes, terminals, spaces,
   focused, props, run, shared, setShared, closeOverlay, openOverlay, notify, nextCommand, updates,
@@ -86,7 +94,9 @@ import {
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
   REWRAP_PAUSE_MS, keySheet, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
-import { openLines, newestPrompt, figRuns } from "./ui.js";
+import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep } from "./ui.js";
+import { chartModel, CHART } from "./chart.js";
+import { BURN } from "./core/burn.js";
 import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergeDirty, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime } from "./pins.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
@@ -354,6 +364,8 @@ const DAY_STRIP = 32; // the Pinned view's strip above the list that shows the d
 // The floating top: the band the state and the icons sit in over the top of the list, and the
 // gap the list leaves above its first row so nothing starts under them.
 const TOP_BAND = 32;
+// A character of a note row's 12 px text, rounded up (estimate "note"): 12 px text runs about 6 px a character.
+const NOTE_CH = 7;
 // The settings card: at most this wide, and the heights of its fixed parts (the title and the
 // foot), so its rows get the rest of the room.
 const CARD_W = 440;
@@ -1230,6 +1242,7 @@ export default class Threads extends View {
         else { this.read(cx); cx.notify(); }
       }
       this.poll(cx);
+      this.syncName(cx);
       this.flushCode(cx);
       if (this.pinDueAt != null && Date.now() >= this.pinDueAt) this.savePins(cx);
       if (this.liveShown && ["working", "blocked"].includes(this.status())) cx.notify();
@@ -9046,8 +9059,9 @@ export default class Threads extends View {
   }
 
   // The Pinned view leads its header with a pin and "Pinned", so the column reads as its own
-  // view beside the feed: Herdr titles every copy of a mod's pane with the mod's name, and a
-  // mod cannot rename its pane.
+  // view beside the feed: before Herdr 0.1.17 Herdr titles every copy of a mod's pane with the
+  // mod's name, and a mod cannot rename its pane. From 0.1.17 the Pinned pane's own header
+  // names it (syncName) and the pane has no header row (floating).
   pinnedHeading(t) {
     return h_flex().id("th-pinned-heading").flex_none().gap(6).items_center()
       .child(svg(ICON("pin")).size(14).flex_none().text_color(t.accent))
@@ -9059,7 +9073,42 @@ export default class Threads extends View {
   // the pointer is in the pane or the panel has the keyboard. The rest is in settings. The
   // Pinned view, and the Pinned pane, keep their header: every row there is a pin, so the view
   // keeps its own tinted line.
-  floating() { return this.view !== "pinned" && !this.pinnedPane; }
+  // The Pinned pane floats its top too once Herdr's own pane header carries its name (syncName):
+  // the pin and "Pinned" were all its header row added; its count and buttons float.
+  floating() { return (this.view !== "pinned" && !this.pinnedPane) || (this.pinnedPane && this.view === "pinned" && Boolean(this.paneNamed)); }
+
+  // ---- the pane's name in Herdr's own header (Herdr 0.1.17 pane.rename; ui.js nameStep) ----
+  // Once a second: the name this pane should carry ("Claude Code · <title>", "Pinned",
+  // "Trajectory"), written only while the pane is unnamed or still carries the name the mod
+  // wrote last (shared(NAMES_KEY), per pane). A name a person gave, or a person's clear, stays.
+  // On a Herdr without the command nothing is written and paneNamed stays false, so the pane
+  // looks as it did. paneNamed: Herdr's header shows a name for this pane (the mod's or a
+  // person's), so the rows that only repeated it are left out.
+  syncName(cx) {
+    if (this.renameOk == null) {
+      try { this.renameOk = canRename(herdrNs.commands?.()); } catch { this.renameOk = false; }
+    }
+    if (!this.renameOk) return;
+    const me = this.me();
+    if (!me?.pane || !("name" in me)) return;
+    const s = this.current();
+    const view = this.trajPane ? "trajectory" : this.pinnedPane ? "pinned" : "chat";
+    // The Chat waits for its agent: a pane still finding its session has none to name.
+    const known = Boolean(s) || (this.res?.harness && HARNESS[this.res.harness]);
+    const want = view !== "chat" || known ? paneTitle({ view, agent: this.agent().name, title: s?.title }) : null;
+    const marks = shared(NAMES_KEY) ?? {};
+    const step = nameStep(me.name ?? null, marks[me.pane], want, Date.now());
+    if (step.mark !== undefined) {
+      // Kept for the panes that are still there only.
+      const live = new Set(panes().filter((p) => p.mod === MOD).map((p) => p.pane));
+      const next = Object.fromEntries(Object.entries(marks).filter(([k]) => live.has(k)));
+      next[me.pane] = step.mark;
+      setShared(NAMES_KEY, next);
+    }
+    if (step.write) run("pane.rename", { pane: me.pane, name: step.write });
+    const named = Boolean(step.write || (typeof me.name === "string" && me.name.trim()));
+    if (named !== Boolean(this.paneNamed)) { this.paneNamed = named; cx?.notify?.(); }
+  }
 
   // The search field and the banners sit in the flow under the band, so the state and the
   // icons float over empty room and never over a control. Settings is a card over the list.
@@ -9078,9 +9127,11 @@ export default class Threads extends View {
       .when(Boolean(day), (el) => el.child(h_flex().absolute().top(4).left(0).right(0).justify_center()
         .child(div().id("th-sticky-day").child(this.dayPill(t, day)))))
       .child(h_flex().absolute().top(0).left(0).right(0).h(TOP_BAND).pl(8).pr(10).gap(6).items_center()
-        .child(this.floatState(t))
+        .child(this.pinnedPane ? this.pinCount(t) : this.floatState(t))
         .child(div().flex_1())
-        .when(show, (el) => el.children(this.floatButtons().map(([id, icon, tip, act, on, count]) => {
+        // The Pinned pane's unpin and All turns stay shown: All turns is its way back.
+        .when(this.pinnedPane, (el) => el.children(this.headerButtons().map((b) => this.headButton(t, b).bg(t.background))))
+        .when(show && !this.pinnedPane, (el) => el.children(this.floatButtons().map(([id, icon, tip, act, on, count]) => {
           const b = this.iconButton(t, id, icon, tip, this.headerClick(act), on, count);
           // A patch in the list's colour, so a reply under the icon never shows through.
           return on ? b : b.bg(t.background);
@@ -9157,12 +9208,24 @@ export default class Threads extends View {
         .when(!this.pinnedPane && !this.compact() && Boolean(this.agentStateNow()), (el) => el.child(this.stateChip(t)))
         .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(this.headerText()))
         .when(this.debug && Boolean(this.timing) && !this.narrow(), (el) => el.child(div().flex_none().max_w(160).truncate().text_size(10.5).font_family(this.mono()).text_color(t.dim).child(this.timing)))
-        .children(this.headerButtons().map(([id, icon, tip, act, on, count, label, dot, off]) => {
-          if (off) return this.offButton(t, id, icon, tip);
-          const click = this.headerClick(act);
-          return label ? this.labelButton(t, id, label, tip, click, on) : this.iconButton(t, id, icon, tip, click, on, count, dot);
-        })))
+        .children(this.headerButtons().map((b) => this.headButton(t, b))))
       .when(this.filtering || Boolean(this.query), (el) => el.child(this.searchField(t)));
+  }
+
+  // One of headerButtons, drawn: dimmed and inert when off, labelled, or an icon.
+  headButton(t, [id, icon, tip, act, on, count, label, dot, off]) {
+    if (off) return this.offButton(t, id, icon, tip);
+    const click = this.headerClick(act);
+    return label ? this.labelButton(t, id, label, tip, click, on) : this.iconButton(t, id, icon, tip, click, on, count, dot);
+  }
+
+  // The Pinned pane's count at the floating top's left ("3 of 7"), where the Chat has its
+  // state, or what the pane is doing before it has pins to count ("Reading… 42%").
+  pinCount(t) {
+    const text = this.headerText();
+    if (!text) return div();
+    return h_flex().id("th-pin-count").flex_none().h(24).px(STATE_PAD + 1).items_center().rounded(5).bg(t.background)
+      .child(div().flex_none().text_size(12).text_color(t.muted).child(text));
   }
 
   // A header or floating-top button's click: the search button opens or closes the field
@@ -10739,6 +10802,8 @@ export default class Threads extends View {
   openFinish() {
     const o = this.opening;
     o.done = true;
+    // The chart's memo goes with the loading state (loadChart).
+    o.chart = null;
     o.shownAt = Date.now();
     this.shownList = this.sessions;
     // The end is held while parts above it wait, and in the next frame (render: partsDue).
@@ -10791,7 +10856,7 @@ export default class Threads extends View {
   openSwitch(s) {
     const o = this.opening;
     if (!o || o.shows === s) return;
-    Object.assign(o, { shows: s, mtime: null, newest: null, v: null, stats: null });
+    Object.assign(o, { shows: s, mtime: null, newest: null, v: null, stats: null, chart: null });
   }
   // What the loading state shows now (ui.js openLines). The counts are summed again only when
   // the session changed, as the status line's are (statusStats, whose tokens these are).
@@ -10812,7 +10877,7 @@ export default class Threads extends View {
       for (const t of s.turns) if (t.sender?.kind === "you" && !t.cmd) prompts++;
       let model = null;
       for (let i = s.turns.length - 1; i >= 0 && !model; i--) model = s.turns[i].model ?? null;
-      o.stats = { tools: st.tools, tokens: st.tokens, prompts, model, pins: this.pinStore.sessions[this.sessionKey(s)]?.pins?.length ?? 0 };
+      o.stats = { tools: st.tools, tokens: st.tokens, cachePct: st.cachePct, prompts, model, pins: this.pinStore.sessions[this.sessionKey(s)]?.pins?.length ?? 0 };
     }
     const h = harnessOfFile(s.file);
     const read = s.offset > 0 || s.loaded;
@@ -10821,7 +10886,7 @@ export default class Threads extends View {
       offset: s.offset, size: s.size, pct: o.pct, units: h === "opencode" ? "turns" : "bytes", turns: s.turns.length, loaded: Boolean(s.loaded),
       agent: h === "claude" ? "Claude Code" : this.agent().name, model: o.stats.model, start: s.turns[0]?.ts ?? null, active: o.mtime,
       working: Boolean(s.loaded && s.turns.length && this.isLive(s, si, s.turns.length - 1)),
-      prompts: read ? o.stats.prompts : null, tools: read ? o.stats.tools : null, tokens: read ? o.stats.tokens : null, pins: o.stats.pins,
+      prompts: read ? o.stats.prompts : null, tools: read ? o.stats.tools : null, tokens: read ? o.stats.tokens : null, cachePct: read ? o.stats.cachePct : null, pins: o.stats.pins,
       newest: (s.loaded ? newestPrompt(s.turns) : null) ?? o.newest, now: Date.now(),
     };
     // Every figure holds its peak, as the bar does: a read started over part way (a stall,
@@ -10834,7 +10899,9 @@ export default class Threads extends View {
   // of the session. Every line keeps its row from the first paint (ui.js openLines), and each
   // digit takes a cell of one width, so nothing moves as figures arrive and grow.
   openView(t, s) {
-    const L = openLines(this.openInfo(s));
+    const info = this.openInfo(s);
+    const L = openLines(info);
+    const C = openCounts(info);
     const pct = this.opening.pct;
     const figs = (text, size) => {
       const cw = Math.ceil(size * 0.62);
@@ -10853,19 +10920,151 @@ export default class Threads extends View {
     return v_flex().id("th-opening").flex_1().min_h(0).w_full().bg(t.background).items_center()
       // Clear of the floating top, as the list's first row is (TOP_BAND).
       .child(v_flex().w(w).px(ROW.PAD_X).pt(18 + (this.floating() ? TOP_BAND : 0)).flex_none()
-        .child(div().h(22).flex_none().text_size(14).font_semibold().text_color(t.foreground).child(L[0]))
-        .child(line(L[1], 18, 12.5, t.muted, 4))
+        .child(h_flex().h(32).flex_none().items_center().text_size(14).font_semibold().text_color(t.foreground).child(L[0]))
+        .child(line(L[1], 18, 12.5, t.muted, 2))
         .child(div().h(3).mt(6).flex_none().w_full().rounded(2).bg(t.border).overflow_hidden()
           .child(pct != null ? div().h_full().w(`${pct}%`).bg(t.accent) : div().h_full().w("30%").bg(t.accent).loop("opacity", { from: 0.3, to: 1, period: 1100 })))
         .child(line(L[2], 18, 12.5, t.foreground, 8))
+        .child(this.loadChart(t, s, w - 2 * ROW.PAD_X))
         .child(h_flex().h(18).mt(18).flex_none().gap(6).items_center().min_w(0)
           .when(Boolean(mk), (el) => el.child(mk))
           .child(h_flex().flex_1().min_w(0).overflow_hidden().text_size(12).text_color(t.muted).children(figs(L[3], 12))))
         .child(line(L[4], 18, 12, t.muted, 4))
         .child(line(L[5], 18, 12, t.muted, 4))
-        .child(line(L[6], 18, 12, t.muted, 4))
+        .child(line(C[0], 18, 12, t.muted, 4))
+        .child(line(C[1], 18, 12, t.muted, 2))
         .child(line(L[7], 16, 11.5, t.dim, 18))
         .child(div().h(38).mt(4).flex_none().w_full().overflow_hidden().text_size(12.5).line_height("19px").text_color(t.foreground).child(said || " ")));
+  }
+
+  // ---- the loading chart (chart.js) ----
+  // Under the bar: tokens over the session's time by model (prompts for Cursor), filled to
+  // the point read, with its scale, time axis and legend. Each row has its place from the
+  // first paint, empty until the series has a point. The model and its paths are made again
+  // only when the series, the width, the file's last write or the theme change, and are
+  // dropped with the loading state (openFinish).
+  loadChart(t, s, w) {
+    const o = this.opening;
+    const h = CHART.H;
+    const b = s.burn ?? null;
+    const end = o.mtime ?? null;
+    const key = `${b?.ver ?? -1}|${w}|${s.loaded ? 1 : 0}|${end}|${dayKey(Date.now())}|${t.background}|${t.foreground}|${t.accent}`;
+    let c = o.chart;
+    if (!c || c.key !== key || c.b !== b) {
+      const m = chartModel(b, { w, h, end, loaded: Boolean(s.loaded), prompts: harnessOfFile(s.file) === "cursor", agent: this.agent().name });
+      o.chart = c = { key, b, m, inks: this.chartInks(t), paints: null };
+      c.paints = this.chartPaints(c, h);
+    }
+    const { m, inks } = c;
+    const label = (text, color = t.dim) => div().flex_none().whitespace_nowrap().text_size(11.5).text_color(color).child(text);
+    // Painted first: a paint that fails drops the paths, and the bars draw in this same frame.
+    const painted = this.chartPainted(c, w, h);
+    const fallback = !c.paints;
+    return v_flex().id("th-load-chart").flex_none().w(w)
+      .child(h_flex().h(16).mt(16).flex_none().w_full().items_center().justify_between()
+        .child(label(m.title)).child(label(m.top || " ")))
+      .child(div().id("th-load-plot").relative().h(h + 1).mt(6).flex_none().w(w).overflow_hidden()
+        .child(div().absolute().top(0).left(0).w(w).h(1).bg(inks.grid))
+        .child(div().absolute().top(h / 2).left(0).w(w).h(1).bg(inks.grid))
+        .children(painted)
+        .when(fallback, (el) => el.children(this.chartBars(m, inks, h)))
+        .child(div().absolute().top(h).left(0).w(Math.max(0, m.base)).h(1).bg(inks.axis))
+        .when(m.readX != null, (el) => el.child(div().absolute().top(0).left(m.readX).w(1).h(h).bg(inks.edge))))
+      .child(div().relative().h(14).mt(5).flex_none().w(w).overflow_hidden().text_size(10.5).text_color(t.dim)
+        .children(m.labels.map((l) => (l.right ? div().absolute().top(0).right(0) : div().absolute().top(0).left(l.x)).whitespace_nowrap().child(l.text))))
+      .child(h_flex().h(16).mt(8).flex_none().w_full().gap(14).items_center().overflow_hidden()
+        .children(m.legend.map((it) => h_flex().flex_none().gap(5).items_center()
+          .child(div().flex_none().w(8).h(8).rounded(2).bg(inks.line[it.slot]))
+          .child(label(it.name, t.muted))
+          .when(Boolean(it.share), (el) => el.child(label(it.share)))))
+        .when(m.more > 0, (el) => el.child(label(`+${m.more}`)))
+        .when(Boolean(m.note), (el) => el.child(label(m.note))));
+  }
+  // The chart's colours from the theme: five for models in order of first use, grey for the
+  // rest, and the accent for prompts; each area is its line's colour, see-through.
+  chartInks(t) {
+    const dark = (contrast(t.background, "#FFFFFF") ?? 0) > (contrast(t.background, "#000000") ?? 0);
+    const line = [t.accent, t.ansi2 ?? t.done, t.ansi3 ?? t.working, t.ansi5 ?? t.blocked, t.ansi1 && t.ansi3 ? mix(t.ansi1, t.ansi3, 0.5) : t.muted, t.dim, t.accent];
+    return { line, fill: line.map((x) => alpha(x, dark ? 0.5 : 0.32)), grid: alpha(t.foreground, dark ? 0.06 : 0.05), axis: alpha(t.foreground, dark ? 0.14 : 0.12), edge: alpha(t.accent, 0.7), fold: t.dim };
+  }
+  // The painted parts as [path, colour]: one path per area and per top line, the bars as one
+  // path, and the fold marks; null where Herdr has no paths (chartBars draws then). The paths
+  // are plain frozen data, kept with the chart; each frame paints them as new elements. kit:
+  // gpui-kit's paths (a test gives its own); a failure here or in chartPainted is logged once
+  // and the bars draw.
+  chartPaints(c, h, kit = paintKit()) {
+    const win = globalThis.window;
+    if (!kit || typeof win?.paint_path !== "function") return null;
+    const { m, inks } = c;
+    const at = (pb, color) => [pb.build(), color];
+    const poly = (pb, xy, close) => {
+      pb.move_to(xy[0], xy[1]);
+      for (let i = 2; i < xy.length; i += 2) pb.line_to(xy[i], xy[i + 1]);
+      if (close) pb.close();
+    };
+    try {
+      const out = [];
+      for (const a of m.areas) {
+        const f = kit.PathBuilder.fill();
+        poly(f, a.fill, true);
+        out.push(at(f, inks.fill[a.slot]));
+      }
+      // Herdr's stroked paths came with its filled ones; an older one without them keeps the areas.
+      const stroke = typeof kit.PathBuilder.stroke === "function";
+      for (const a of m.areas) {
+        if (!stroke || !a.line.length) continue;
+        const l = kit.PathBuilder.stroke(1.25);
+        for (const seg of a.line) poly(l, seg, false);
+        out.push(at(l, inks.line[a.slot]));
+      }
+      if (m.bars.length) {
+        const f = kit.PathBuilder.fill();
+        const top = kit.PathBuilder.fill();
+        for (const r of m.bars) {
+          poly(f, [r.x, h - r.h, r.x + r.w, h - r.h, r.x + r.w, h, r.x, h], true);
+          poly(top, [r.x, h - r.h, r.x + r.w, h - r.h, r.x + r.w, h - r.h + 1.25, r.x, h - r.h + 1.25], true);
+        }
+        out.push(at(f, inks.fill[BURN.PROMPTS]), at(top, inks.line[BURN.PROMPTS]));
+      }
+      if (stroke && m.folds.length) {
+        const l = kit.PathBuilder.stroke(1);
+        for (const x of m.folds) { poly(l, [x - 2.5, h + 0.5, x - 0.5, h - 6], false); poly(l, [x + 0.5, h + 0.5, x + 2.5, h - 6], false); }
+        out.push(at(l, inks.fold));
+      }
+      return out;
+    } catch (e) {
+      chartPaintFailed("the loading chart's paths", e);
+      return null;
+    }
+  }
+  // The chart c's paths as elements. When painting fails, the chart keeps no paths (c.paints
+  // null), so this frame and the next draw the bars (chartBars) in their place.
+  chartPainted(c, w, h) {
+    const win = globalThis.window;
+    if (!c.paints) return [];
+    try {
+      return c.paints.map(([path, color]) => div().absolute().top(0).left(0).w(w).h(h + 1).child(win.paint_path(path, color).w(w).h(h + 1)));
+    } catch (e) {
+      chartPaintFailed("painting the loading chart", e);
+      c.paints = null;
+      return [];
+    }
+  }
+  // Without paths: each point's total as a bar of the first model's colour, or the prompts' bars.
+  chartBars(m, inks, h) {
+    if (m.bars.length) return m.bars.map((r) => div().absolute().left(r.x).top(h - r.h).w(r.w).h(r.h).bg(inks.fill[BURN.PROMPTS]));
+    const a = m.areas.at(-1);
+    if (!a) return [];
+    const top = a.fill;
+    const n = a.n;
+    const out = [];
+    for (let i = 0; i + 1 < n; i++) {
+      const x = top[2 * i];
+      const y = top[2 * i + 1];
+      const wd = top[2 * i + 2] - x;
+      if (wd > 0 && y < h) out.push(div().absolute().left(x).top(y).w(Math.max(1, wd)).h(h - y).bg(inks.fill[0]));
+    }
+    return out;
   }
 
   progress(t, s) {
@@ -11436,7 +11635,10 @@ export default class Threads extends View {
       case "day": return 46;
       case "pday": return PDAY_H;
       case "hidden": return 28;
-      case "note": return 34;
+      // 16 px of padding and an 18 px line per wrapped line of its 12 px text, the text 32 px
+      // narrower than the list (px 16 a side); NOTE_CH a character, wide enough that a line is
+      // never counted short (the Pinned pane's empty note wraps to three lines at 300 px).
+      case "note": return 16 + 18 * this.wrapped(r.text ?? "", Math.max(40, w - 32), NOTE_CH);
       case "more": return 36;
       case "resume": return 30;
       case "working": {
@@ -13470,6 +13672,9 @@ export default class Threads extends View {
     // has it, for the list's size callback (tlBase).
     const tlOn = this.tlShown();
     this.tlSlot = tlOn;
+    // The heading row, or null where Herdr's pane header names the pane and the filter row
+    // takes its controls (trajHeading).
+    const heading = this.trajHeading(t, L, shown, i, cols.filters);
     // A hidden strip keeps no model (about 452 B a turn at Fit, 2.5 MiB at 5,600 turns), no
     // build in progress and no painted paths: shown again, it places the turns anew.
     if (!tlOn) { this.tlModel = null; this.tlJob = null; this.tlKeep = null; this.tlHatch = null; this.tlFails = null; }
@@ -13493,8 +13698,8 @@ export default class Threads extends View {
       })
       .size_full().min_h(0).relative()
       .bg(t.background).text_color(t.foreground).text_size(13)
-      .child(this.trajHeading(t, L, shown, i))
-      .when(cols.filters, (el) => el.child(this.filterBar(t, L.totals, w, inks, this.ledgerHeld(L))))
+      .when(Boolean(heading), (el) => el.child(heading))
+      .when(cols.filters, (el) => el.child(this.filterBar(t, L.totals, w, inks, this.ledgerHeld(L), heading ? null : this.trajTools(t, L, shown, i))))
       .when(tlOn, (el) => el.child(this.timelineView(t, L, shown, i, inks)))
       .child(right
         ? h_flex().id("th-traj-body").flex_1().min_h(0).w_full().items_start().child(list).when(Boolean(panel), (el) => el.child(panel))
@@ -13792,9 +13997,14 @@ export default class Threads extends View {
   // The heading, 40 px: the list icon and "Trajectory", the failures with the
   // previous and next arrows, then the timeline button from TL_MIN_W px, the settings button,
   // and the Chat button when the Trajectory shows in the Chat's own pane.
-  trajHeading(t, L, shown, i) {
+  // In a Trajectory pane that Herdr's own header names (syncName), the list icon and the word
+  // go: from FILTER_MIN px the whole row goes and its controls end the filter row (trajTools);
+  // narrower, the row keeps only its controls; under 200 px it is left out unless calls failed
+  // (its red dot).
+  trajHeading(t, L, shown, i, filters = false) {
     const fails = this.failCount(L, shown, i);
-    const arrow = (id, icon, tip, name) => this.iconButton(t, id, icon, tip, (_e, cx) => { this.ledgerAction(name, cx); cx.notify(); });
+    const named = this.trajPane && Boolean(this.paneNamed);
+    if (named && filters && !trajCompact(this.trajPx())) return null;
     // Below 200 px, the icon alone (ledger.js trajCompact), with a red dot at its corner when
     // calls failed, and the count in its tooltip; f and Shift f still go through them.
     // In the Chat's own pane (y in a Chat under 480 px) its way back stays: the settings and the
@@ -13803,6 +14013,8 @@ export default class Threads extends View {
     const form = trajCompact(this.trajPx());
     if (form) {
       const inChat = this.traj && !this.trajPane;
+      // Its own named pane with no failed call: no heading, and nothing built for it.
+      if (!inChat && named && !fails) return null;
       const icon = () => div().id("th-traj-icon").flex_none().relative().tooltip(fails ? `Trajectory · ${fails}` : "Trajectory")
         .child(svg(ICON("list")).size(14).text_color(t.muted))
         .when(Boolean(fails), (el) => el.child(div().id("th-traj-icon-fails").absolute().top(-2).right(-3).size(6).rounded(3).bg(t.blocked)));
@@ -13814,25 +14026,39 @@ export default class Threads extends View {
         .child(this.iconButton(t, "th-settings", "sliders-horizontal", "Settings (,)", this.headerClick("settings"), this.settingsOpen))
         .child(this.iconButton(t, "th-traj-chat", "messages", "Back to the Chat (y)", (_e, cx) => { this.leaveTraj(); cx.notify(); }));
     }
+    if (named) return h_flex().id("th-traj-heading").flex_none().h(LEDGER_HEAD).px(10).gap(8).items_center().border_b(1).border_color(t.border)
+      .children(this.trajTools(t, L, shown, i));
     return h_flex().id("th-traj-heading").flex_none().h(LEDGER_HEAD).px(10).gap(8).items_center().border_b(1).border_color(t.border)
       .child(svg(ICON("list")).size(14).flex_none().text_color(t.muted))
       .child(div().flex_none().text_size(13.5).font_semibold().text_color(t.foreground).child("Trajectory"))
-      .when(Boolean(fails), (el) => el.child(h_flex().id("th-traj-fails").flex_none().gap(4).items_center().ml(4)
+      .children(this.trajTools(t, L, shown, i));
+  }
+
+  // The heading's controls after its name: the failures with the previous and next arrows,
+  // a spacer, the timeline button from TL_MIN_W px, settings, and the Chat button in the
+  // Chat's own pane.
+  trajTools(t, L, shown, i) {
+    const fails = this.failCount(L, shown, i);
+    const arrow = (id, icon, tip, name) => this.iconButton(t, id, icon, tip, (_e, cx) => { this.ledgerAction(name, cx); cx.notify(); });
+    return [
+      ...(fails ? [h_flex().id("th-traj-fails").flex_none().gap(4).items_center().ml(4)
         .child(div().flex_none().size(6).rounded(3).bg(t.blocked))
         .child(div().flex_none().text_size(12).text_color(t.muted).child(fails))
         .child(arrow("th-traj-fail-prev", "chevron-up", "Previous failed call (Shift f)", "lfailBack"))
-        .child(arrow("th-traj-fail-next", "chevron-down", "Next failed call (f)", "lfail"))))
-      .child(div().flex_1())
-      .when(this.tlCan(), (el) => el.child(this.iconButton(t, "th-traj-timeline", "chart-gantt", this.tlShown() ? "Hide the timeline (b)" : "Show the timeline (b)",
-        (_e, cx) => { this.toggleTimeline(); cx.notify(); }, this.tlShown())))
-      .child(this.iconButton(t, "th-settings", "sliders-horizontal", "Settings (,)", this.headerClick("settings"), this.settingsOpen))
-      .when(this.traj && !this.trajPane, (el) => el.child(this.labelButton(t, "th-traj-chat", "Chat", "Back to the Chat (y)",
-        (_e, cx) => { this.leaveTraj(); cx.notify(); })));
+        .child(arrow("th-traj-fail-next", "chevron-down", "Next failed call (f)", "lfail"))] : []),
+      div().flex_1(),
+      ...(this.tlCan() ? [this.iconButton(t, "th-traj-timeline", "chart-gantt", this.tlShown() ? "Hide the timeline (b)" : "Show the timeline (b)",
+        (_e, cx) => { this.toggleTimeline(); cx.notify(); }, this.tlShown())] : []),
+      this.iconButton(t, "th-settings", "sliders-horizontal", "Settings (,)", this.headerClick("settings"), this.settingsOpen),
+      ...(this.traj && !this.trajPane ? [this.labelButton(t, "th-traj-chat", "Chat", "Back to the Chat (y)",
+        (_e, cx) => { this.leaveTraj(); cx.notify(); })] : []),
+    ];
   }
 
   // The filter buttons: Input, Model and Tools each with their swatch, Failed with a red dot,
   // User with the user mark. From 900 px they say "Failed only" and "User only", with counts.
-  filterBar(t, totals, w, inks, held = false) {
+  // tail: the heading's controls (trajTools), at the row's end, where the heading row is left out.
+  filterBar(t, totals, w, inks, held = false, tail = null) {
     const sq = (c) => div().flex_none().size(8).rounded(2).bg(c);
     const swatch = {
       input: h_flex().flex_none().gap(1).child(sq(inks.user)).child(sq(inks.agent)).child(sq(inks.context)),
@@ -13851,7 +14077,8 @@ export default class Threads extends View {
           .child(swatch[b.key])
           .child(div().flex_none().child(b.label))
           .when(b.count != null, (el) => el.child(div().flex_none().text_color(t.dim).child(String(b.count))));
-      }));
+      }))
+      .when(Boolean(tail), (el) => el.children(tail));
   }
 
   // The ledger: a uniform LEDGER_ROW px list, so Herdr places every row with no measuring.
