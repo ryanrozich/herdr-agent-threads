@@ -42,8 +42,8 @@ async function openCard(h = 800) {
 // With no place: its own top and its whole height, as it was before the place.
 // The card's min_h is the head, the foot and the border, so the box is never shorter than what is in it.
 // What this small model can't show: that Herdr's layout takes these calls this way (percent
-// max_h, shrink inside an absolute column, the scroll area's own minimum); what is painted, such
-// as a head and foot running out of a card shorter than they are; that the rows really scroll;
+// max_h, shrink inside an absolute column, the scroll area's own minimum); what is painted,
+// such as the head and foot in a place shorter than the card's least height; that the rows really scroll;
 // and whether rootH is ever larger than the pane in the app. Those need the rig.
 function cardBottom(c, realH) {
   const place = own(c, "th-set-place");
@@ -200,7 +200,7 @@ test("the card scrolls by the view's own height once it is measured, not by the 
   expect(v.cardViewH).toEqual({});
 });
 
-test("a Trajectory pane draws its card in the same place, and in a pane shorter than rootH says it still ends inside", async () => {
+test("a Trajectory pane 300 px tall that rootH gives as 900: by the model, its card ends inside it", async () => {
   (await pane(fixture("--extra", "3"))).v.close();
   const state = H.state;
   state.shared["threads.byTerminal"] = { t4: { pane: "p2" } };
