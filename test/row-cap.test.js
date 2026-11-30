@@ -1477,7 +1477,8 @@ test("past the cap, a pin's place that is gone falls back to the turn's head whi
 
 test("past the cap, a jump that waits to a turn with pasted images holds the same item as it lands on: the tiles over the row", async () => {
   const { v, cx, sim } = await cutScene();
-  Object.assign(v.findTurn("0:65"), { images: [{ path: "x.png" }], shapeKey: null });
+  Object.assign(v.findTurn("0:65"), { images: [{ path: "x.png" }] });
+  v.unshape(v.findTurn("0:65"));
   v.rowsKey = null;
   settleList(v, cx, sim);
   // The jump waits on a rows build in slices, at the same width: no row changes its height.
@@ -1505,7 +1506,8 @@ test("past the cap, a jump that waits to an agent turn folded to its one line ke
   ]) {
     const { v, cx, sim } = await cutScene();
     // A task's notice with no prompt of its own: its one line (afold) is over its row.
-    Object.assign(v.findTurn("0:65"), { sender: { kind: "task-notification", name: "Background task" }, prompt: "", shapeKey: null });
+    Object.assign(v.findTurn("0:65"), { sender: { kind: "task-notification", name: "Background task" }, prompt: "" });
+    v.unshape(v.findTurn("0:65"));
     v.rowsKey = null;
     settleList(v, cx, sim);
     expect(v.allRows().find((r) => r.key === "af:0:65")?.turnKey).toBe("0:65");
@@ -1522,7 +1524,8 @@ test("past the cap, a jump that waits to an agent turn folded to its one line ke
 test("past the cap, a pin's return to a turn the search hides keeps the note over its head on screen in every frame, held and landed", async () => {
   const { v, cx, sim } = await cutScene();
   // Every turn matches the search but #65; the open #41 keeps the list past the cap.
-  Object.assign(v.findTurn("0:65"), { prompt: "Prompt 64: left out.", shapeKey: null });
+  Object.assign(v.findTurn("0:65"), { prompt: "Prompt 64: left out." });
+  v.unshape(v.findTurn("0:65"));
   v.pinnedList = () => [{ key: "0:65", turn: v.findTurn("0:65"), pin: { n: 65 }, s: v.current(), state: "done" }];
   v.action("search:check order", cx);
   v.toList();
@@ -2299,7 +2302,8 @@ test("a key held down while a turn comes in and then is done: each press lands o
 test("a key held down onto a turn with pasted images: the ask in its frame and the one 16 ms on put the list at the same place, and the tiles' own comes after them", async () => {
   const { v, cx } = await capSession(80);
   const sim = simList(v);
-  Object.assign(v.findTurn("0:32"), { images: [{ path: "x.png" }], shapeKey: null });
+  Object.assign(v.findTurn("0:32"), { images: [{ path: "x.png" }] });
+  v.unshape(v.findTurn("0:32"));
   v.rowsKey = null;
   v.command("search:#28", cx);
   v.command("escape", cx);
