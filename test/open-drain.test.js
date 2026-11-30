@@ -1492,6 +1492,20 @@ function pacer(v, step) {
     return step(light > 8 ? Math.max(16, Math.min(500, left + 1)) : 16);
   };
 }
+// The light window after each stop of frames drawn by pacer, "5 s" where it is the 5 s after a
+// stop (CUT_MS) and else [its ms, its light draws]: from the stopped draw's start to the first
+// draw after it that is not light, which pacer draws 1 ms past the window's end, so the ms over
+// 5,000 are the stopped draw's own (up to about 150 here) and one gap. A stop whose window
+// frames does not reach the end of is left out.
+function windows(frames) {
+  return frames.flatMap((f, i) => {
+    if (!f.stopped) return [];
+    const n = frames.slice(i + 1).findIndex((x) => !x.light);
+    if (n < 0) return [];
+    const ms = Math.round(frames[i + 1 + n].at - f.at);
+    return [ms >= 5000 && ms < 5300 && n >= 15 && n <= 22 ? "5 s" : [ms, n]];
+  });
+}
 // Frames to show a turn is not run again: 300 paced ones (over the 128 draws after which an owed
 // row runs alone, the light ones aside), then 24 that are 1.2 s apart: over 30 s in all, six
 // times the 5 s.
@@ -1524,6 +1538,7 @@ test("shaping: a turn that can never fit runs alone as its draw's first unit, pa
     expect(withBig[0].log.map((x) => x.turn === big)).toEqual([true]);
     expect(frames.filter((f) => f.stopped).length).toBe(1);
     expect(withBig[0].stopped).toBe(true);
+    expect(windows(frames)).toEqual(["5 s"]);
     expect([p.v.staleRows.length, big.shapeKey != null, (p.v.aloneRun ?? 0) - alone0]).toEqual([0, true, 1]);
     for (const t of near) expect(frames.some((f) => f.log.some((x) => x.turn === t))).toBe(true);
     // A run that ended leaves no mark: after a new width it is run alone once more.
@@ -1573,6 +1588,7 @@ test("shaping: two turns that can never fit run one a draw, alone, in order", as
     const shaped = frames.filter((f) => f.log.length);
     expect(shaped.map((f) => f.log.map((x) => p.turns.indexOf(x.turn)))).toEqual([[p.turns.indexOf(b)], [p.turns.indexOf(a)]]);
     expect(frames.filter((f) => f.stopped).length).toBe(2);
+    expect(windows(frames)).toEqual(["5 s", "5 s"]);
     expect(p.v.staleRows.length).toBe(0);
   } finally { p.end(); }
 }, 120000);
@@ -1664,6 +1680,7 @@ test("shaping: a turn that costs more than its estimate is cut once with others,
     p.v.reshape = function (...a) { if (a[0] === big && this.renderOpen) alone.push(Boolean(this.unitAlone)); return reshape.apply(this, a); };
     const frames = longRun(p.v, p.step);
     expect([alone, frames.filter((f) => f.stopped).length]).toEqual([[false, true], 2]);
+    expect(windows(frames)).toEqual(["5 s", "5 s"]);
     expect([big.shapeMark?.alone, big.shapeMark?.cut, big.shapeKey ?? null, p.v.baseRows.find((r) => r.turn === big).shape === before]).toEqual([true, true, null, true]);
     p.v.report();
     const d = state.shared["threads.debug"][p.v.terminal];
@@ -1702,7 +1719,7 @@ test("shaping: a text cut in company waits through the time spent to its release
     // The run alone waited out the 5 s of plain draws and then a second 64 draws refused.
     const between = frames.slice(runs[0][0] + 1, runs[1][0]);
     expect(between.filter((f) => !f.light).length).toBeGreaterThanOrEqual(2 * 64 - 2);
-    expect(frames[runs[1][0]].at - frames[runs[0][0]].at).toBeGreaterThanOrEqual(5000);
+    expect(windows(frames)).toEqual(["5 s", "5 s"]);
     expect([big.shapeMark?.alone, big.shapeMark?.cut, big.shapeKey ?? null, p.v.sharedCut, p.v.aloneCut, p.v.cutHeld > 0]).toEqual([true, true, null, 1, 1, true]);
   } finally { p.end(); }
 }, 300000);
@@ -2017,6 +2034,8 @@ test("shaping: a reshape in a draw is marked as it starts, run alone or not, and
     frames = frames.concat(each(150));
     expect([alone >= 8, at.length > alone]).toEqual([true, true]);
     expect(at.every(Boolean)).toBe(true);
+    expect(windows(frames).length).toBeGreaterThanOrEqual(4);
+    expect(windows(frames).filter((w) => w !== "5 s")).toEqual([]);
     expect([frames.filter((f) => f.stopped).length > 0, marked(), p.v.aloneCut ?? 0]).toEqual([true, 0, 0]);
   } finally { p.end(); }
 }, 300000);
