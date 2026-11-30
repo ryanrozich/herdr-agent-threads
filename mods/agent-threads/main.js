@@ -9316,9 +9316,10 @@ export default class Threads extends View {
   // are chosen against the real list; the border and a deep shadow mark the layer.
   // The card sits in a place held to the pane by its top and bottom (th-set-place): the card
   // is as tall as its rows up to the height worked out from the pane's measured height
-  // (rootH), and the place's bottom stops it at the pane in any case, with the rows shrinking
-  // and scrolling, so a measured height larger than the pane can never push the card or its
-  // foot past the pane's bottom. Its scroll works from the view's own measured height.
+  // (rootH), and when the pane is shorter than that the place's bottom holds it in, with the
+  // rows shrinking and scrolling. The head and the foot never shrink, and the place's top still
+  // comes from rootH, so a pane with no room for them under that top is not covered. Its scroll
+  // works from the view's own measured height.
   settingsCard(t, cx = null) {
     const close = (_e, cx) => { cx.stop_propagation(); this.closeSettings(); cx.notify(); };
     // A rules page (Link rules or Sender rules) has the head with Back, and no tabs or preview.
@@ -9340,7 +9341,9 @@ export default class Threads extends View {
     const rowsH = this.cardBody?.key === key ? this.cardBody.h : null;
     const bodyH = Math.min(bodyMax, rowsH ?? bodyMax);
     // The place's bottom, from the pane's bottom: where the card ends at the most.
-    const inset = Math.max(0, h - top - Math.max(room, fixed));
+    // At most the foot's space and the gap: the strip of list under the card comes from bodyH
+    // alone, so a rootH larger than the pane takes no more than this from the rows' room.
+    const inset = Math.min(this.footSpace() + CARD_GAP, Math.max(0, h - top - Math.max(room, fixed)));
     // The view's height as drawn (smaller than bodyH when the place holds the card in).
     const seen = this.cardViewH?.[key];
     const viewH = seen != null ? Math.min(bodyH, seen) : bodyH;
