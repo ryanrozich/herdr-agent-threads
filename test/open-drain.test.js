@@ -1443,14 +1443,16 @@ async function pricedDrain({ n = 120, rate = 0.001, after = 10 } = {}) {
   go(() => false);
   await settle(v);
   v.scroll = { scroll_to_bottom() {}, scroll_to_item() {} };
-  const step = () => {
-    clock += 16;
-    for (const x of cx.timers) x.ms -= 16;
+  // A frame gap ms after the last. at: the clock as it begins; light: drawn in the 5 s after a stop.
+  const step = (gap = 16) => {
+    clock += gap;
+    for (const x of cx.timers) x.ms -= gap;
     cx.flush(16);
     log = [];
     let stopped = false;
+    const at = clock;
     try { frame(v, cx); } catch (e) { if (e !== STOP) throw e; stopped = true; v.renderOpen = true; H.rec = null; }
-    return { log, stopped };
+    return { log, stopped, at, light: Boolean(v.light) };
   };
   for (let k = 0; (v.openActive() || v.staleRows?.length) && k < 800; k++) step();
   expect([v.openActive(), v.staleRows.length]).toEqual([false, 0]);
@@ -1476,7 +1478,28 @@ async function pricedDrain({ n = 120, rate = 0.001, after = 10 } = {}) {
 // Frames until nothing is left to reshape and the light frames after a stop are over.
 function untilDone(v, step, max = 900) {
   const frames = [];
-  for (let k = 0; k < max && (v.staleRows.length || v.cutUntil > performance.now() || frames.length < 3); k++) frames.push(step());
+  const next = pacer(v, step);
+  for (let k = 0; k < max && (v.staleRows.length || v.cutUntil > performance.now() || frames.length < 3); k++) frames.push(next());
+  return frames;
+}
+// Frames 16 ms apart, but for the 5 s of light draws after a stop: their first 8 are, and the
+// rest 500 ms apart, to the end of the 5 s (about 18 draws, not 312). The clock passes all of it.
+function pacer(v, step) {
+  let light = 0;
+  return () => {
+    const left = v.cutUntil - performance.now();
+    light = left > 0 ? light + 1 : 0;
+    return step(light > 8 ? Math.max(16, Math.min(500, left + 1)) : 16);
+  };
+}
+// Frames to show a turn is not run again: 300 paced ones (over the 128 draws after which an owed
+// row runs alone, the light ones aside), then 24 that are 1.2 s apart: over 30 s in all, six
+// times the 5 s.
+function longRun(v, step) {
+  const next = pacer(v, step);
+  const frames = [];
+  for (let k = 0; k < 300; k++) frames.push(next());
+  for (let k = 0; k < 24; k++) frames.push(step(1200));
   return frames;
 }
 
@@ -1586,8 +1609,8 @@ test("shaping: a running turn whose reply can never fit is not reshaped at each 
 }, 120000);
 
 // A turn of 60 ms, over Herdr's limit alone, on a clock that goes on past the 5 s after a
-// stop: one alone run, cut at 50 ms (one stop), its mark left on the turn. In the 2,000 frames
-// after (32 s, six times the 5 s) it is not run again: no retry, no further stop, and the
+// stop: one alone run, cut at 50 ms (one stop), its mark left on the turn. In the frames
+// after (over 30 s, six times the 5 s: longRun) it is not run again: no retry, no further stop, and the
 // reader keeps its last shape. A width change does not clear the mark (each step of a divider
 // drag would cost a stop). New text does: one more alone run. The debug report counts the run,
 // the cut found and the refusals since.
@@ -1600,7 +1623,7 @@ test("shaping: a turn whose run alone was cut by Herdr's stop is not run again f
     expect(before).toBeTruthy();
     p.restale(big, 60000);
     const row = () => p.v.baseRows.find((r) => r.turn === big);
-    let frames = untilDone(p.v, p.step, 2000);
+    let frames = longRun(p.v, p.step);
     const runs = (fs) => fs.filter((f) => f.log.some((x) => x.turn === big)).length;
     expect([runs(frames), frames.filter((f) => f.stopped).length, big.shapeMark?.cut]).toEqual([1, 1, true]);
     expect([row().shape === before, big.shapeMemo === before]).toEqual([true, true]);
@@ -1609,11 +1632,11 @@ test("shaping: a turn whose run alone was cut by Herdr's stop is not run again f
     expect([d().alone, d().aloneCut, d().cutHeld > 0]).toEqual([1, 1, true]);
     // A new width: every row reshaped, the cut turn still not run.
     p.v.width -= 40;
-    frames = untilDone(p.v, p.step, 2000);
+    frames = longRun(p.v, p.step);
     expect([runs(frames), frames.filter((f) => f.stopped).length, big.shapeMark?.cut]).toEqual([0, 0, true]);
     // New text: run alone once more (and cut once more).
     p.restale(big, 20);
-    frames = untilDone(p.v, p.step, 2000);
+    frames = longRun(p.v, p.step);
     expect([runs(frames), frames.filter((f) => f.stopped).length]).toEqual([1, 1]);
     p.v.report();
     expect([d().alone, d().aloneCut]).toEqual([2, 2]);
@@ -1639,7 +1662,7 @@ test("shaping: a turn that costs more than its estimate is cut once with others,
     const alone = [];
     const reshape = p.v.reshape;
     p.v.reshape = function (...a) { if (a[0] === big && this.renderOpen) alone.push(Boolean(this.unitAlone)); return reshape.apply(this, a); };
-    const frames = untilDone(p.v, p.step, 2000);
+    const frames = longRun(p.v, p.step);
     expect([alone, frames.filter((f) => f.stopped).length]).toEqual([[false, true], 2]);
     expect([big.shapeMark?.alone, big.shapeMark?.cut, big.shapeKey ?? null, p.v.baseRows.find((r) => r.turn === big).shape === before]).toEqual([true, true, null, true]);
     p.v.report();
@@ -1667,8 +1690,9 @@ test("shaping: a text cut in company waits through the time spent to its release
     let k = 0;
     p.v.reshape = function (...a) { if (a[0] === big && this.renderOpen) runs.push([k, Boolean(this.unitAlone)]); return reshape.apply(this, a); };
     const frames = [];
-    for (; k < 1200; k++) {
-      const f = p.step();
+    const next = pacer(p.v, p.step);
+    for (; k < 500; k++) {
+      const f = next();
       frames.push(f);
       if (f.stopped && runs.length === 1) p.setAhead(25);
     }
@@ -1676,7 +1700,9 @@ test("shaping: a text cut in company waits through the time spent to its release
     expect(runs.map(([, a]) => a)).toEqual([false, true]);
     expect(stops).toEqual(runs.map(([i]) => i));
     // The run alone waited out the 5 s of plain draws and then a second 64 draws refused.
-    expect(runs[1][0] - runs[0][0]).toBeGreaterThanOrEqual(312 + 2 * 64 - 2);
+    const between = frames.slice(runs[0][0] + 1, runs[1][0]);
+    expect(between.filter((f) => !f.light).length).toBeGreaterThanOrEqual(2 * 64 - 2);
+    expect(frames[runs[1][0]].at - frames[runs[0][0]].at).toBeGreaterThanOrEqual(5000);
     expect([big.shapeMark?.alone, big.shapeMark?.cut, big.shapeKey ?? null, p.v.sharedCut, p.v.aloneCut, p.v.cutHeld > 0]).toEqual([true, true, null, 1, 1, true]);
   } finally { p.end(); }
 }, 300000);
@@ -1837,17 +1863,20 @@ test("shaping: a turn cut in company, with another row reshaped first in every d
       p.restale(third);
       const frames = [];
       let shapedAt = -1;
-      for (let k = 0; k < 1500; k++) {
+      const next = pacer(p.v, p.step);
+      for (let k = 0; k < 300; k++) {
         p.restale(other);
-        frames.push(p.step());
+        frames.push(next());
         if (shapedAt < 0 && cut.shapeKey != null) shapedAt = k;
       }
       const runs = frames.flatMap((f, k) => (f.log.some((x) => x.turn === cut) ? [k] : []));
       // The first run, with first, is cut at 50 ms; the 5 s of plain draws after it shape
-      // nothing (312 frames); the run alone comes within a few frames of their end.
+      // nothing; the run alone comes within a few frames of their end.
       expect([back, frames.filter((f) => f.stopped).length, runs.length]).toEqual([back, 1, 2]);
+      expect(frames.some((f) => f.light)).toBe(true);
+      expect(frames.filter((f) => f.light && f.log.length)).toEqual([]);
       expect([back, frames[runs[1]].log[0].turn === cut, frames[runs[1]].stopped]).toEqual([back, true, false]);
-      expect([back, shapedAt > 0 && shapedAt < 330, cut.shapeMark ?? null, cut.refused ?? null]).toEqual([back, true, null, null]);
+      expect([back, shapedAt > 0 && !frames[runs[1]].light && frames[runs[1]].at - frames[runs[0]].at < 5000 + 18 * 16, cut.shapeMark ?? null, cut.refused ?? null]).toEqual([back, true, null, null]);
       expect([back, p.v.sharedCut, p.v.aloneCut ?? 0, p.v.owedPaid > 0]).toEqual([back, 1, 0, true]);
       if (!win) continue;
       // The rows drawn are the last 12, and the turn off screen was never owed or run.
@@ -1878,9 +1907,10 @@ test("shaping: a text cut in company, with another row reshaped first in every d
     let k = 0;
     p.v.reshape = function (...a) { if (a[0] === big && this.renderOpen) runs.push([k, Boolean(this.unitAlone)]); return reshape.apply(this, a); };
     const frames = [];
-    for (; k < 1200; k++) {
+    const next = pacer(p.v, p.step);
+    for (; k < 500; k++) {
       if (runs.length) p.restale(other);
-      const f = p.step();
+      const f = next();
       frames.push(f);
       if (f.stopped && runs.length === 1) p.setAhead(25);
     }
@@ -1897,7 +1927,7 @@ test("shaping: a text cut in company, with another row reshaped first in every d
 // Herdr's stop landing after a turn's reshape has ended but before its shape is stored (here
 // in shapeLearn, as if the stop came there): nothing of the run is kept, so it counts as a cut.
 // The mark comes off only once the shape is stored, so the turn is held for that text: one
-// run, one stop, in 2,000 frames.
+// run, one stop, in over 30 s (longRun).
 test("shaping: a stop that lands after a turn's reshape but before its shape is stored counts as a cut", async () => {
   const p = await pricedDrain();
   try {
@@ -1906,7 +1936,7 @@ test("shaping: a stop that lands after a turn's reshape but before its shape is 
     p.restale(big, 44000);
     const learn = p.v.shapeLearn;
     p.v.shapeLearn = function (...a) { if (a[0] === big && this.renderOpen) throw STOP; return learn.apply(this, a); };
-    const frames = untilDone(p.v, p.step, 2000);
+    const frames = longRun(p.v, p.step);
     expect([frames.filter((f) => f.log.some((x) => x.turn === big)).length, frames.filter((f) => f.stopped).length]).toEqual([1, 1]);
     expect([big.shapeMark?.alone, big.shapeMark?.cut, big.shapeKey ?? null]).toEqual([true, true, null]);
   } finally { p.end(); }
@@ -1949,7 +1979,7 @@ test("shaping: a turn never shaped whose run alone was cut shows the pane's unsh
     // As a row the rows build made before it was ever shaped.
     big.shapeMemo = null;
     p.v.baseRows.find((r) => r.turn === big).shape = p.v.blankShape();
-    const frames = untilDone(p.v, p.step, 2000);
+    const frames = longRun(p.v, p.step);
     expect([frames.filter((f) => f.log.some((x) => x.turn === big)).length, frames.filter((f) => f.stopped).length, big.shapeKey ?? null]).toEqual([1, 1, null]);
     expect(p.v.baseRows.find((r) => r.turn === big).shape).toEqual(p.v.blankShape());
   } finally { p.end(); }
@@ -1976,14 +2006,15 @@ test("shaping: a reshape in a draw is marked as it starts, run alone or not, and
     };
     const marked = () => p.turns.filter((t) => t.shapeMark).length;
     const check = (frames) => { for (const f of frames) if (!f.stopped) expect(marked()).toBe(0); };
-    const each = (n) => { const fs = []; for (let k = 0; k < n; k++) { fs.push(p.step()); check(fs.slice(-1)); } return fs; };
-    // Each run alone here stops its draw, and the 5 s after a stop (312 frames) shape nothing.
-    let frames = each(1600);
+    const each = (n) => { const fs = []; for (let k = 0; k < n; k++) { fs.push(next()); check(fs.slice(-1)); } return fs; };
+    const next = pacer(p.v, p.step);
+    // Each run alone here stops its draw, and the 5 s after a stop (about 18 frames, pacer) shape nothing.
+    let frames = each(350);
     p.v.width -= 40;
-    frames = frames.concat(each(1600));
+    frames = frames.concat(each(350));
     p.v.wheelN = (p.v.wheelN ?? 0) + 1;
     p.v.follow = false;
-    frames = frames.concat(each(400));
+    frames = frames.concat(each(150));
     expect([alone >= 8, at.length > alone]).toEqual([true, true]);
     expect(at.every(Boolean)).toBe(true);
     expect([frames.filter((f) => f.stopped).length > 0, marked(), p.v.aloneCut ?? 0]).toEqual([true, 0, 0]);
