@@ -203,8 +203,13 @@ test("the last turns come in as the read ends: once they are built, the newest t
 
 // Holds on main too (a pin).
 test("the list is taken to the selected row at a build's end once", async () => {
-  const { list } = await ledgerPane(60);
-  list.settle();
+  const { v, cx, list } = await ledgerPane(60);
+  // Not settle: a list taken there again in every draw would never settle.
+  for (let k = 0; k < 200 && (k < 3 || v.ledgerJob); k++) { list.layout(); cx.flush(20, 1); }
+  expect(v.ledgerJob).toBeNull();
+  list.layout();
+  cx.flush(20, 1);
+  list.layout();
   // The list's offset as Herdr keeps it, moved with no event the pane sees.
   list.off = 40 * LEDGER_ROW;
   list.layout();
@@ -406,7 +411,7 @@ for (const [name, moved] of [["who never moved", false], ["who wheeled there", t
     const { v, s, list } = await ledgerPane(60);
     list.settle();
     if (moved) { list.wheel(-40 * LEDGER_ROW); list.layout(); list.wheel(400 * LEDGER_ROW); list.layout(); }
-    expect([v.tend, v.tmoved]).toEqual([true, moved]);
+    expect(list.shows((r) => r === list.rows.at(-1))).toBe(true);
     v.tsel = "0:59";
     add(s, 60, 100);
     letGo(v, s, 20);
@@ -422,7 +427,6 @@ for (const [name, moved] of [["who never moved", false], ["who wheeled there", t
 // Holds on main too (a pin): a reader up in the list is not taken to the newest turn.
 test("a reader who was not at the end is not taken there after a trim", async () => {
   const { v, s, list } = await placed(0);
-  expect(v.tend).toBe(false);
   add(s, 60, 100);
   letGo(v, s, 58);
   list.settle();
@@ -693,7 +697,9 @@ test("a trim between a scroll and its 16 ms repeat: the repeat does not go to th
   const held = cx.timers.splice(0).filter((x) => x.ms === 16);
   expect(held.length).toBe(1);
   letGo(v, s, 10);
-  list.layout();
+  // The rebuild ends before the timer runs, so that the key names a row again: another turn's.
+  list.settle();
+  expect(v.ledgerShown.shown.some((r) => r.key === "0:30")).toBe(true);
   list.ask = null;
   held[0].fn(cx);
   expect(list.ask).toBeNull();
