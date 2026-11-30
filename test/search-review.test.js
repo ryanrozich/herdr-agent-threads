@@ -44,8 +44,9 @@ held("a prompt a limit cut off, answered past work that started by itself, is co
   expect(placed(v)).toEqual(["0:3", "0:1"]);
 }));
 
-// A guard on the walk back over such rows, not a fault's proof: the walk reads each row
-// once a call at the most, and none of them is matched again.
+// Two things: a guard on the walk back over such rows (it reads each row once a call at the
+// most, and none of them is matched again), and the place of the prompt above them all, which a
+// walk that stops at such a row loses.
 held("a turn growing under 5,000 rows that started by themselves reads them in two passes at most, and checks none again", ({ v, s }) => heldClock(() => {
   feed(s, [...cut("The first one.")]);
   for (let i = 0; i < 5000; i++) feed(s, own());
@@ -192,7 +193,7 @@ held("a new search's selection still to come when a trim renumbers the turns lan
 
 // The prompt left open has a row with its reply after it, and is answered with a later prompt.
 // The call that first sees it open is stopped in its last writes.
-held("a turn left open below a finished one, first seen in a call stopped among its last writes, is placed once a later turn answers it", ({ v, s }) => heldClock(() => {
+held("a turn left open below a finished one, first seen in a call stopped among its last writes, is placed when the next call comes after a later turn answered it", ({ v, s }) => heldClock(() => {
   feed(s, [...replied("One."), ...replied("Two.")]);
   letScan(v);
   v.query = "zebra";
@@ -204,7 +205,7 @@ held("a turn left open below a finished one, first seen in a call stopped among 
   Object.defineProperty(h, "loaded", { configurable: true, get: () => loaded, set() { throw new Error("stopped"); } });
   expect(() => v.hitsNow()).toThrow("stopped");
   Object.defineProperty(h, "loaded", { configurable: true, writable: true, enumerable: true, value: loaded });
-  v.hitsNow();
+  // No call in between: a call that sees nothing new still notes the open turns, and hides it.
   feed(s, [say("The zebra list."), end()]);
   expect(s.turns[2].answeredBy).toBe(5);
   expect(direct(v, "zebra")).toEqual(["0:5", "0:3"]);
