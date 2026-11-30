@@ -1464,8 +1464,11 @@ export default class Threads extends View {
   readPrefs(cx) {
     cx.spawn(async (cx) => {
       let text = await readTextFile(this.prefsPath()).catch(() => null);
+      // Emptied meanwhile by a reload that failed, which stops no task (forget).
+      if (this.forgotten) return;
       // No file under this name: adopt one saved under an earlier name, once.
       if (text == null && !this.adoptTried) { this.adoptTried = true; text = await adoptPrevious(appHome(), readTextFile).catch(() => null); }
+      if (this.forgotten) return;
       // A save of ours in flight: its own change event would show the older text.
       if (this.prefsSaving) return;
       if (text === this.prefsRaw && this.prefsLoaded) return;
@@ -2864,6 +2867,7 @@ export default class Threads extends View {
       this.readAgain = false;
       this.readWaiting = false;
       this.readBeat = null;
+      this.readClaim = null;
       if (this.mem) { dropRead(this.mem); releaseRead(this.mem, s); }
     }
     // A Select view of the session holds its old reply's text: it ends, as on a refusal.
@@ -2945,7 +2949,11 @@ export default class Threads extends View {
     // A pane that holds s as an older session has no refusal view to say it went: s keeps its
     // newest turns that fit there (trimOlder), as for a read a /clear left behind.
     const older = sharers(s).find((p) => p.current() !== s);
-    if (older) { older.trimOlder(s); return !this.sessions.includes(s); }
+    if (older) {
+      older.trimOlder(s);
+      if (windowBytes() <= BUDGET) return !this.sessions.includes(s);
+    }
+    // Over even at what a trim leaves (one turn at the least): s goes, so the window fits.
     all[0].refuse(s);
     return true;
   }
@@ -3335,6 +3343,7 @@ export default class Threads extends View {
     this.reading = false;
     this.readAgain = false;
     this.readWaiting = false;
+    this.readClaim = null;
     this.readStalls = 0;
     this.restart(s, true);
     this.read(cx);
@@ -3347,7 +3356,12 @@ export default class Threads extends View {
     const gen = (this.watchGen = (this.watchGen ?? 0) + 1);
     cx.spawn(async (cx) => {
       // Transcripts already in the folder are other sessions, not a new one of ours.
-      if (!this.watchFor) for (const p of ((await locate("names", dir)) ?? "").split("\n")) if (p) this.known.add(p);
+      if (!this.watchFor) {
+        const names = ((await locate("names", dir)) ?? "").split("\n");
+        // Emptied meanwhile by a reload that failed, which stops no task (forget).
+        if (this.forgotten) return;
+        for (const p of names) if (p) this.known.add(p);
+      }
       while (this.watchGen === gen) {
         let changed;
         try { changed = await watchFolder(dir); } catch { if (this.watched === dir) this.watched = null; return; }
@@ -7936,6 +7950,7 @@ export default class Threads extends View {
     if (this.mem) for (const s of this.sessions) letSession(this.mem, s, false);
     this.sessions = [];
     this.shareSeen = null;
+    this.readClaim = null;
     // What the sessions held leaves the window's estimate now (budget.js).
     if (this.mem) this.mem.bytes = 0;
     this.senderHits = null;
