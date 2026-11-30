@@ -688,6 +688,9 @@ export const ownOf = (c, id) => { const at = c.findIndex((e) => e[0] === "id" &&
 export async function openingPane(file, holdAt = () => true) {
   let hold = holdAt;
   const waiting = [];
+  // A fresh window registry, as reset() gives: a pane of an earlier opening still on this file
+  // would hand its copy over (budget.js), and this opening would read nothing.
+  delete globalThis.__agentThreadsWindow;
   const { v, cx } = await paneWith(file, (cx) => {
     cx.sleepHook = () => (hold(v) ? new Promise((r) => waiting.push(r)) : new Promise((r) => setTimeout(r, 0)));
   }, 0);
