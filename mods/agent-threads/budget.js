@@ -104,6 +104,28 @@ export function sessionBytes(s, w) {
 // A session read again from the top (main.js restart) starts with no estimate.
 export const forgetSize = (s) => { META.delete(s); };
 
+// What the loading state says of a session that its turns do not: the file's last write
+// (mtime) and the newest prompt at its end (newest). The session's, not a pane's: the pane that
+// reads it looks once, for every pane on it (main.js openPeek). by: the read that looked, so a
+// look cut short (its pane closed, an extractor error) is taken up by the next read. Weak, and
+// nothing in it holds the session.
+const LOOKS = new WeakMap();
+export const lookOf = (s) => LOOKS.get(s) ?? null;
+export function openLook(s, by) {
+  let k = LOOKS.get(s);
+  if (!k) LOOKS.set(s, (k = { by: null, peeked: false, mtime: null, newest: null }));
+  if (by) k.by = by;
+  return k;
+}
+export const dropLook = (s) => { LOOKS.delete(s); };
+// Whether the read `by` is to look at s: nobody has, or an earlier read's look came to nothing.
+export function lookDue(s, by) {
+  const k = LOOKS.get(s);
+  return !k || (k.by !== by && !(k.peeked && k.mtime != null));
+}
+// When the session started, in ms: its first timed turn's time, also once a trim let it go.
+export const startOf = (s) => META.get(s)?.start ?? s.turns[0]?.ts ?? null;
+
 // Lets go of the oldest turns until the session is at most bytes at weight w, keeping at least
 // the newest turn; the rest are numbered again from 1, so turns[n - 1] stays the turn numbered
 // n. Returns how many went.
@@ -124,6 +146,8 @@ export function trim(s, bytes, w) {
     fixed -= b[1] + (calls.get(t) ?? 0) * PER_INFO;
   }
   const went = s.turns.splice(0, k);
+  // The first timed turn to go is where the session started, whatever goes later.
+  m.start ??= went.find((t) => t.ts != null)?.ts ?? null;
   const dropped = new Set(went);
   // A repeated prompt keeps its count among the whole session's (core/ids.js), so pins match.
   m.ids = carryIds(went, s.turns, m.ids);

@@ -119,7 +119,7 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, trim, shiftKey, tailOf, tailNote, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, tailNote, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf } from "./budget.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
@@ -2662,6 +2662,8 @@ export default class Threads extends View {
     this.readWaiting = false;
     this.readBeat = Date.now();
     const gen = (this.readGen = (this.readGen ?? 0) + 1);
+    // This read, to the session's look (budget.js lookDue): a number is one pane's own.
+    const readId = {};
     if (this.mem) claimRead(this.mem, s, gen);
     const live = () => this.readGen === gen && this.current() === s;
     // A read superseded with events of its chunk applied: the session stays in the pane's sum
@@ -2790,10 +2792,9 @@ export default class Threads extends View {
             grown = used > 0;
             chunk = nextChunk(s, used, chunk, Math.min(cap, chunk * 2));
             if (!s.loaded) cx.notify();
-            // Once a session (peek holds the session peeked): another one on the list is
-            // statted and peeked again.
-            const o = this.opening;
-            if (!s.loaded && o && o.list === this.sessions && o.peek !== s) this.openPeek(s, cx);
+            // Once a session, for every pane on it (budget.js lookOf): another one on the
+            // list is statted and peeked on its own.
+            if (!s.loaded && this.lookWanted(s) && lookDue(s, readId)) this.openPeek(s, cx, readId);
             // Let the panel draw the new percentage before the next chunk.
             beat();
             await cx.sleep(0);
@@ -2804,7 +2805,7 @@ export default class Threads extends View {
           s.loaded = true;
           s.error = null;
           this.readStalls = 0;
-          if (this.openActive() && this.opening.list === this.sessions) this.openStat(s, cx);
+          if (this.lookWanted(s)) this.openStat(s, cx);
           // Following the newest turn (nothing moved the selection away): keep it on the newest.
           // Following, a read that grew the running reply keeps the view at the bottom too
           // (newestSig does not change while a reply grows; see stickCheck).
@@ -2850,6 +2851,7 @@ export default class Threads extends View {
     for (const p of others) p.restartView(s);
     this.restartView(s, true);
     forgetSize(s);
+    dropLook(s);
     Object.assign(s, newSession(s.id, s.file), { reason: s.reason, version: s.version + 1, partial: false, clock: s.clock, senders: s.senders });
     if (fresh) { s.loaded = false; s.error = null; s.missing = false; }
     for (const p of [this, ...others]) if (p.mem) p.mem.bytes = p.heldBytes();
@@ -2869,6 +2871,8 @@ export default class Threads extends View {
     // A Select view of the session holds its old reply's text: it ends, as on a refusal.
     const si = this.sessions.indexOf(s);
     if (si >= 0 && (this.selEditor?.key?.startsWith(`${si}:`) || this.selecting?.startsWith(`${si}:`))) this.endSelect();
+    // The look was the old file's (restart drops it): its lines are empty until the next one.
+    if (this.opening && this.current() === s) Object.assign(this.opening, { peek: false, mtime: null, newest: null, chart: null });
     this.dropAnchor();
     this.win.reset();
     this.capKey = null;
@@ -3191,7 +3195,7 @@ export default class Threads extends View {
   // A pane that follows another's read of its session does what the end of its own read does
   // (read): on the newest turn while following, at the bottom as the reply grows, or the new
   // turns noted. True when something moved.
-  followShared(cx) {
+  followShared() {
     // The launcher, the gallery and the output viewer hold no sessions and no registry entry.
     if (!this.mem || !this.sessions) return false;
     const s = this.current();
@@ -3212,7 +3216,6 @@ export default class Threads extends View {
       if ((s.turns.length !== was.n || !this.sel) && this.follow) this.jumpLatest(true);
       else if (this.follow && was.loaded && grew && this.view !== "pinned" && !this.outlined()) this.toBottom = true;
       else if (was.loaded) this.noteNew(was.sig);
-      if (!was.loaded && cx && this.openActive() && this.opening.list === this.sessions) this.openStat(s, cx);
       this.readStalls = 0;
     }
     this.shareSeen = this.shareMark(s, true);
@@ -8454,7 +8457,7 @@ export default class Threads extends View {
     // Another pane read more of the session this one shows (followShared): inside the stop
     // watch (renderOpen), and before renderWant, which keeps any jump it asks for.
     this.renderOpen = true;
-    this.followShared(cx);
+    this.followShared();
     // Herdr asks for no render after one it stopped: the 120 ms timer asks for the next.
     this.renderWant = { toBottom: this.toBottom, scrollTo: this.scrollTo, wheels: this.wheelN ?? 0 };
     const light = this.cutUntil > now();
@@ -10795,28 +10798,32 @@ export default class Threads extends View {
   // Once the first chunk is in: the file's last write (one stat) and, from a short read of its
   // end, the newest prompt a person typed. A file read in one chunk has its end already;
   // OpenCode's database and Cursor's transcripts are not read by bytes from the end.
-  openPeek(s, cx) {
+  // Asked by the pane that reads s, for every pane on it: the reader may be a Trajectory, which
+  // has no loading state. by: that read (budget.js lookDue).
+  openPeek(s, cx, by = {}) {
     this.openSwitch(s);
     const o = this.opening;
-    o.peek = s;
+    if (o && this.current() === s) o.peek = s;
+    const look = openLook(s, by);
     const h = harnessOfFile(s.file);
-    if (h === "opencode") return;
+    if (h === "opencode") { look.peeked = true; return; }
     this.openStat(s, cx);
-    if (h === "cursor" || !(s.size > CHUNK)) return;
+    if (h === "cursor" || !(s.size > CHUNK)) { look.peeked = true; return; }
     const from = Math.max(0, s.size - OPEN_PEEK);
     cx.spawn(async (cx) => {
       try {
         const t0 = now();
         const r = await exec("sh", readArgs(s.file, from, OPEN_PEEK));
-        o.peekMs = now() - t0;
-        if (this.opening !== o || this.current() !== s || o.done || r.code !== 0 || this.refusedNow()) return;
+        if (o) o.peekMs = now() - t0;
+        if (this.forgotten || lookOf(s) !== look || look.by !== by || r.code !== 0) return;
         const c = newChunk();
         for (const l of r.stdout.split("\n")) parseLine(c, l);
         const tail = newSession(s.id, s.file);
         tail.senders = s.senders;
         for (const e of c.events) apply(tail, e);
-        o.newest = newestPrompt(tail.turns);
-        cx.notify();
+        look.newest = newestPrompt(tail.turns);
+        look.peeked = true;
+        this.looked(s, cx);
       } catch {
         // No preview: the line stays empty.
       }
@@ -10824,9 +10831,25 @@ export default class Threads extends View {
   }
   // The file's last write, for "last active": at the first chunk, and again once it is read.
   openStat(s, cx) {
-    const o = this.opening;
     if (harnessOfFile(s.file) === "opencode") return;
-    listMtimes([s.file]).then((m) => { if (this.opening === o && this.current() === s && m.get(s.file)) { o.mtime = m.get(s.file); cx.notify(); } }).catch(() => {});
+    const look = openLook(s);
+    listMtimes([s.file]).then((m) => { if (!this.forgotten && lookOf(s) === look && m.get(s.file)) { look.mtime = m.get(s.file); this.looked(s, cx); } }).catch(() => {});
+  }
+  // A loading state that shows s, in this pane or another on it.
+  lookWanted(s) { return [this, ...sharers(s)].some((p) => p.opening && !p.opening.done && p.opening.list === p.sessions && p.current() === s); }
+  // Something of s's look came in: this pane takes it, and the others on s draw again.
+  looked(s, cx) {
+    this.takeLook(s);
+    this.tellSharers(s);
+    cx.notify();
+  }
+  // What was found of s, for the loading state here.
+  takeLook(s) {
+    const o = this.opening;
+    const look = lookOf(s);
+    if (!o || !look || o.done || this.current() !== s || this.refusedNow()) return;
+    o.mtime = look.mtime ?? o.mtime;
+    o.newest = look.newest ?? o.newest;
   }
   // The last write, the newest prompt and the summed figures are one session's: another one
   // on the list (a /clear, a restart while the first still loads) has none of them until its
@@ -10844,6 +10867,7 @@ export default class Threads extends View {
   openInfo(s) {
     const o = this.opening;
     this.openSwitch(s);
+    this.takeLook(s);
     // The bar and the peaks are this session's: another one on the list (a /clear, a restart
     // while the first still loads) starts from its own.
     if (o.peakFor !== s) { o.peakFor = s; o.peak = {}; o.pct = null; }
@@ -10865,7 +10889,7 @@ export default class Threads extends View {
     const si = this.sessions.indexOf(s);
     const info = {
       offset: s.offset, size: s.size, pct: o.pct, units: h === "opencode" ? "turns" : "bytes", turns: s.turns.length, loaded: Boolean(s.loaded),
-      agent: h === "claude" ? "Claude Code" : this.agent().name, model: o.stats.model, start: s.turns[0]?.ts ?? null, active: o.mtime,
+      agent: h === "claude" ? "Claude Code" : this.agent().name, model: o.stats.model, start: startOf(s), active: o.mtime,
       working: Boolean(s.loaded && s.turns.length && this.isLive(s, si, s.turns.length - 1)),
       prompts: read ? o.stats.prompts : null, tools: read ? o.stats.tools : null, tokens: read ? o.stats.tokens : null, cachePct: read ? o.stats.cachePct : null, pins: o.stats.pins,
       newest: (s.loaded ? newestPrompt(s.turns) : null) ?? o.newest, now: Date.now(),
