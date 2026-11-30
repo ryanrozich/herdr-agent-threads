@@ -206,8 +206,9 @@ test("a look the extractor fails leaves the lines empty, and the next pane to re
   chat.v.close();
   st.holdRead = 10 * MiB;
   for (let i = 0; i < 200 && !pin.v.reading; i++) { tick(pin); await sleep(10); }
-  await until(() => pin.v.openInfo(s).newest, "the next reader's look");
-  expect(pin.v.openInfo(s).newest.text).toBe(NEWEST);
+  // A bounded wait, so a look that never comes is compared, not timed out on.
+  for (let k = 0; k < 200 && !pin.v.openInfo(s).newest; k++) await sleep(5);
+  expect(pin.v.openInfo(s).newest?.text).toBe(NEWEST);
   expect(st.peeks).toBe(2);
   st.holdRead = false;
   await settle(pin.v, 800);
