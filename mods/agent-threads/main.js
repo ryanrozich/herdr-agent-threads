@@ -80,7 +80,7 @@ import {
   focused, props, run, shared, setShared, closeOverlay, openOverlay, notify, nextCommand, updates,
 } from "herdr";
 import {
-  newSession, apply, rewindTail, newChunk, parseLine, nextChunk, readCap, replaced, reply, hasReply, answered, updatesText, stats, segments, threadMatches, remarkSenders, ruleSender, typedTurn, RULE_TEXT,
+  newSession, apply, rewindTail, newChunk, parseLine, nextChunk, readCap, replaced, reply, hasReply, answered, updatesText, stats, segments, segmentsJob, segmentsOn, threadMatches, remarkSenders, ruleSender, typedTurn, RULE_TEXT,
   fmtTokens, fmtDuration, fmtClock, fmtTime, fmtBytes, shortModel, fmtPct, cacheLine, cachePct, commandParts, fmtCount, turnSums, sumsStats,
   noteSkip, skipNote,
 } from "./core/turns.js";
@@ -91,7 +91,7 @@ import {
   rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, isShown, agentReplied, countLabel,
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, linkify, escapeMd,
   quoteText, inReply, atLeast, foreground, canQuote, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, over, bubbleStyle, bubbleValue, BUBBLES,
-  thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
+  thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, mdSplit, mdSplitOn, MD_MAX, MD_VIEW_CHARS, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
   REWRAP_PAUSE_MS, keySheet, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
 import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep } from "./ui.js";
@@ -119,7 +119,7 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, trim, shiftKey, tailOf, tailNote, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, trim, shiftKey, turnOfKey, tailOf, tailNote, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf } from "./budget.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
@@ -142,7 +142,7 @@ const TURN_KEYED = Object.freeze([
   ["textSel", "key", { lazy: true }], ["selecting", "key"],
   ["open", "set"], ["full", "set"], ["lineOpen", "set"], ["lineTouched", "set"], ["groupOpen", "set"], ["groupTouched", "set"],
   ["callOpen", "set"], ["callAll", "set"], ["codeDue", "set", { lazy: true }], ["liveCode", "set", { lazy: true }],
-  ["mdBroken", "set", { lazy: true }],
+  ["mdBroken", "set", { lazy: true }], ["cardWaits", "set", { lazy: true }],
   ["code", "editors"], ["cutRows", "map", { lazy: true }], ["railTurns", "rail", { lazy: true }],
   ["scrollTo", ["key", "or", "head"], { lazy: true }], ["openWait", ["key"], { lazy: true }], ["pinResume", ["key", "part"]],
   ["outlineBack", ["sel", "top"]], ["flash", ["key"], { lazy: true }], ["railGrow", ["key"], { lazy: true }], ["selEditor", ["key"]],
@@ -160,7 +160,7 @@ const TURN_KEYED_RESET = Object.freeze([
   "tlModel", "tlJob", "tlKeep", "tlHatch", "fillMemo", "bubbleMemo", "mdMemo", "tableMemo", "outEds",
   "codeInfo", "landed", "diagramOpened", "outputOpened", "drawingRow", "drawError", "lastRange",
   "stickyShown", "stickyNow", "buildRail", "railMemo", "dayOfRows", "stickRows", "staleRows", "buildStale", "hoverPin", "unpinDown", "railHover", "railQuiet", "railHeld",
-  "dayAbove", "railSeen", "focusedEd", "ledgerShown", "ledgerJob", "tlFails", "shareSeen",
+  "dayAbove", "railSeen", "focusedEd", "ledgerShown", "ledgerJob", "tlFails", "shareSeen", "partTurns", "linkMemo",
 ]);
 
 const ICON = (n) => `mods/${MOD}/${n}.svg`;
@@ -239,6 +239,14 @@ const CUT_MS = 5000;
 // How soon a render Herdr stopped is asked for again, and how long a scroll to a place waits
 // for the rows to be built and shaped before it goes ahead with the heights it has.
 const CUT_WATCH_MS = 250;
+// How much of an open reply's split is read between two looks at the draw's time (splitOn):
+// at most SPLIT_LINES lines and SPLIT_UNITS of work (mdSplitOn), whatever the text's shape.
+// On the rig 128 lines of short paragraphs (about 4 KB) took 0.61 to 0.83 ms in the open draw;
+// SPLIT_UNITS is about half of that, 0.4 ms at the cold rate (about 0.00005 ms a unit), and a
+// read runs past it by at most one part made (with a table split out, about 1 ms), or by a
+// word longer than MD_MAX, a part of its own (a line with no space or full-width mark).
+const SPLIT_LINES = 128;
+const SPLIT_UNITS = 8192;
 // What a draw should cost. Reshaping and building rows share what the rest of the last draw
 // left of it, each down to its floor, so a machine where the rest of a draw is slow does
 // less of both per frame and stays clear of Herdr's 50 ms stop.
@@ -557,6 +565,14 @@ const DRAG_SLOP = 4; // design px a press may move and still be a click, not a t
 // reply's words from one beside them.
 const OPEN_WAIT_MS = 300;
 const FULL_REPLY_CHARS = 200000; // of an open reply; a note under it says what is left out
+// An open reply's part whose Markdown would not fit one view (MD_VIEW_CHARS, ui.js) is a run with
+// no place to split it (a word longer than MD_MAX: no space, line break, or Japanese or Chinese
+// sentence or clause mark), or one its dollar escapes take past a view: it shows whole as plain
+// text (mdlong), under main's line for a part Herdr could not draw as Markdown (BROKEN_NOTE).
+const BROKEN_NOTE = "Herdr could not draw this part as Markdown, so it shows as plain text.";
+// What the note's icon and the gap after it take from its line (brokenPlain): 12 px and 5 px.
+// The note's characters are MD_CHAR's at its own 11.5 px, not at the reading text's size.
+const BROKEN_ICON = 17;
 const VIEWER_PROMPT = 8000; // characters of the prompt in the image viewer's panel
 const LONG_REPLY = 1600; // characters past which an open reply ends in a Collapse (Esc) row
 // px above a paragraph drawn as its own list item, and above a heading, as inside one block
@@ -585,7 +601,7 @@ const WAKE_H = 24;
 const NOTE_LINE = 20; // the working card's 12 px note, set explicitly (about 1.618 em)
 // Open-card parts whose text gpui wraps: drawn once more in a hidden probe, measured, and
 // then given that height (measured()).
-const PROBED = new Set(["you", "rhead", "md", "itext", "lhead", "latest", "noreply", "cmd"]);
+const PROBED = new Set(["you", "rhead", "md", "mdlong", "itext", "lhead", "latest", "noreply", "cmd"]);
 const MD_CHAR = 6.1; // estimated width of a character of 13 px reply prose (scaled by charW())
 // Where hlBlock cuts a line into words: after white space or a HYPHEN_BREAK.
 const WORD_END = new RegExp(`(?<=[\\s${HYPHEN_BREAK}])`);
@@ -594,7 +610,7 @@ const SHELLS = new Set(["zsh", "bash", "fish", "sh", "dash", "nu", "pwsh", "logi
 // The rows a running turn can have under its own ("wrow" or "working"): its steps, and the answer
 // it has given so far.
 const LIVE_PARTS = new Set(["itext", "grp", "call", "cout", "oall", "wspin", "md", "codehead", "code", "codeall", "mview", "seltext", "fold"]);
-const CARD = new Set(["head", "imgs", "you", "ustrip", "rhead", "itext", "grp", "call", "cout", "wspin", "noreply", "md", "codehead", "code", "fold", "lhead", "latest", "copy", "seltext", "resume"]);
+const CARD = new Set(["head", "imgs", "you", "ustrip", "rhead", "itext", "grp", "call", "cout", "wspin", "noreply", "md", "mdlong", "mdrest", "codehead", "code", "fold", "lhead", "latest", "copy", "seltext", "resume"]);
 const PREVIEW_CHARS = 1200; // of a prompt or reply, enough for any row's line limit
 // The line limit of a collapsed row's prompt and reply when long messages are not shortened
 // (truncate off, the default): no message reaches it, so nothing is cut.
@@ -1355,6 +1371,7 @@ export default class Threads extends View {
         const y = this.youMd(r);
         return `you${n} ${this.youLabel(r.turn)} ${y.hl ? "hl" : "md"} q${y.quotes} code${y.code} links${y.links}${y.more ? ` +${y.more}` : ""} h${this.height(r)}${y.hl ? "" : ` | ${y.md.replace(/\n/g, " ⏎ ").slice(0, 300)}`}`;
       }
+      case "mdlong": return `mdlong${n} ${r.src.length} chars h${this.height(r)}`;
       case "md": return `md${n} links ${r.links ?? 0}${this.mdBroken?.has(r.key) ? " plain" : ""} h${this.height(r)}${r.links ? ` | ${(r.md.match(/\]\(https?:[^)]+\)/g) ?? []).join(" ")}` : ""}`;
       case "rhead": return `rhead${n} ${this.lineText(r.turn, `${r.si}:${r.turn.n}`)}${this.captionParts(r.turn).map(([i, x]) => ` · ${i} ${x}`).join("")} h${this.height(r)}`;
       case "lhead": return `lhead${n} LATEST UPDATE · after ${plural(r.turn.followups, "background update")}`;
@@ -2878,6 +2895,10 @@ export default class Threads extends View {
     const si = this.sessions.indexOf(s);
     if (si >= 0 && (this.selEditor?.key?.startsWith(`${si}:`) || this.selecting?.startsWith(`${si}:`))) this.endSelect();
     this.dropAnchor();
+    // The open replies' records hold rows made from the old turns.
+    this.partTurns = null;
+    this.linkMemo = null;
+    this.cardWaits = null;
     this.win.reset();
     this.capKey = null;
     this.viewEndKey = null;
@@ -2977,6 +2998,11 @@ export default class Threads extends View {
     // so a reply that came with the trimming chunk is still noted as new (followShared).
     const was = this.shareSeen;
     if (was?.s === s) this.shareSeen = { ...was, n: Math.max(0, was.n - k), sig: shiftKey(was.sig, si, k) };
+    // The open replies' records and links hold rows and keys under the old numbers: made again.
+    this.partTurns = null;
+    this.linkMemo = null;
+    // A card's scrolls still to come hold its rows from before: their keys are other turns' now.
+    this.cardN = (this.cardN ?? 0) + 1;
     if (s === this.current()) this.trimmedCurrent(s, si, k);
     else this.trimmedOlder(s, si, k);
   }
@@ -2991,7 +3017,7 @@ export default class Threads extends View {
     // kept instead.
     this.shiftKeys(si, k);
     // The top row's turn went: the tail's first turn is at the top now.
-    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? `${si}:1`, how: "top" };
+    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = this.topScroll(this.topKey ?? `${si}:1`);
     this.shiftRows(s, si, k);
     this.dropBuilt();
     this.dropTexts(s);
@@ -3026,7 +3052,7 @@ export default class Threads extends View {
     // a reader who is not following keeps the row at the top, in either session, as in guard.
     // Asked once the keys moved, so a jump to a turn that went leaves the top row kept.
     this.shiftKeys(si, k);
-    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? `${si}:1`, how: "top" };
+    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = this.topScroll(this.topKey ?? `${si}:1`);
     this.shiftRows(s, si, k);
     this.dropBuilt();
     this.dropTexts(s);
@@ -3449,12 +3475,12 @@ export default class Threads extends View {
     const P = this.prefs;
     const sess = this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}`).join(",");
     // What the rows depend on besides the sessions: the open and shown parts of each turn
-    // (turnSets, every key starting with its turn's key, which a splice can follow), then the rest.
+    // (turnSets, by key, which a splice can follow to its turn, or give up on), then the rest.
     const other = [
       this.filterText(), status,
       Math.round(this.width), Boolean(this.res.ended),
       `${P.textSize}.${this.chars()}.${P.promptLines}.${P.replyLines}.${P.truncate ? 1 : 0}.${P.agentTurns ? 1 : 0}.${P.agentRail === true ? 1 : 0}`, this.selecting ?? "",
-      this.linksVer, this.sendersVer, this.repoSig(), this.detailsOpen ? 1 : 0, this.imgVer ?? 0, this.pinVisit ?? "", this.resumeAt() ?? "",
+      this.linksVer, this.sendersVer, this.repoSig(), this.remote.owner ?? "", this.detailsOpen ? 1 : 0, this.imgVer ?? 0, this.pinVisit ?? "", this.resumeAt() ?? "",
       this.view, this.view === "pinned" ? this.pinVer : "", dayKey(Date.now()), this.outlined() ? "outline" : "",
     ].join("|");
     const rest = `${this.turnSets().map((x) => [...x].join(",")).join("|")}|${this.callVer ?? 0}|${other}`;
@@ -3687,6 +3713,9 @@ export default class Threads extends View {
     // A splice of an opened turn's rows that Herdr stopped halfway (spliceRows) left the rows
     // and their index apart: a splice from there found the turn in no row, and the card never drew.
     if (this.splicing) { this.splicing = false; this.rowsKey = null; }
+    // A card in the rows still waits and nothing counts it: a build that counted it and set the
+    // marks back was stopped before its rows came in, or dropped after a slice. Asked for again.
+    if (!job && !this.otherLeft && !this.againOpen) for (const k of this.cardWaits ?? []) if (this.open.has(k) && this.baseIndex?.has(k)) this.againOpen = true;
     if (!job && other != null && this.spliceRows(status, key, rest, other)) return;
     if (job) {
       job.key = key;
@@ -3696,14 +3725,27 @@ export default class Threads extends View {
       this.shapeStart();
       this.shapeLeft = 0;
       this.otherLeft = 0;
+      const again = this.againOpen;
       this.againOpen = false;
       this.reshapeDue = false;
       this.shapeInView(status);
       // Only the newest turns changed (a turn came in, the running one grew, the next piece
       // of a long session was read): the rows before them are kept (keptFrom).
-      const from = this.rowsKey != null && this.baseRows?.length ? this.keptFrom(rest) : null;
+      // Asked for by work left in a card (againOpen, which spliceRows did not take), the rows kept
+      // end before the first card that waits: kept, it would be counted again and never built.
+      let before = Infinity;
+      if (again) for (const k of this.cardWaits ?? []) before = Math.min(before, this.open.has(k) ? this.baseIndex?.get(k) ?? Infinity : Infinity);
+      const from = this.rowsKey != null && this.baseRows?.length ? this.keptFrom(rest, before) : null;
       const index = from ? new Map(this.baseIndex) : new Map();
       if (from) for (let i = from.row; i < this.baseRows.length; i++) index.delete(this.baseRows[i].key);
+      // An open card's rows kept unbuilt keep whatever work they wait on (a placeholder, a part
+      // still to link, a height still to work out), which only a build of the card counts: each
+      // card whose last build left work (cardWaits) counts as work left, so the open turns'
+      // rebuild is asked for and counts it. A settled card kept is not built again.
+      if (from) for (const k of this.open) {
+        const at = this.baseIndex.get(k);
+        if (at != null && at < from.row && this.cardWaits?.has(k)) { this.shapeLeft++; this.otherLeft++; }
+      }
       job = this.rowJob = {
         key, rest, other, sessions: this.sessions.slice(), vers: this.sessions.map((x) => x.version),
         // The rows before it, for noteRows when it is done, and how many of them it gives again
@@ -3743,7 +3785,9 @@ export default class Threads extends View {
         f.railRows.length = f.rail;
         if (job.sizes.length > f.row) job.sizes.length = f.row;
       }
+      this.waitsOut = job.waits ??= new Map();
       out = this.buildRows(status, job.from, until);
+      this.waitsOut = null;
       if (job.from?.before && job.from.dayRow != null && !this.buildInfo.resume) job.sizes[job.from.dayRow] = this.height(out[job.from.dayRow]);
       // The trim's note, kept with new counts (buildRows): sized again, and no longer the same
       // row as the last build's (noteRows).
@@ -3768,7 +3812,7 @@ export default class Threads extends View {
       // Indexed before it is sized: the build goes on from its first row with no size, and a
       // draw Herdr stopped between the two (its stop falls at any call) left this row in no index.
       job.index.set(out[i].key, i);
-      job.sizes.push(this.cachedH.get(i) ?? this.height(out[i]));
+      job.sizes.push(this.cachedH.get(i) ?? this.partH(out[i]) ?? this.height(out[i]));
       if (job.same === i && old && old[i] === out[i]) job.same = i + 1;
     }
     this.buildSpent = (this.buildSpent ?? 0) + Math.max(0, now() - b0 - ((this.shapeSpent ?? 0) - s0));
@@ -3804,6 +3848,7 @@ export default class Threads extends View {
     this.railTurns = this.buildRail;
     this.baseSizes = job.sizes;
     this.baseIndex = job.index;
+    for (const [k, w] of job.waits ?? []) this.cardWaiting(k, w);
     this.staleRows = job.stale;
     this.probeList();
     this.rowBuild = { rest, sessions: this.sessions.slice(), lens: this.sessions.map((x) => x.turns.length), vers: this.sessions.map((x) => x.version), multi: this.buildInfo.multi, marks: this.buildInfo.marks,
@@ -3856,8 +3901,8 @@ export default class Threads extends View {
   // session changed, and in it only turns at or after a turn with its reply. A turn with no
   // reply yet can still change (it is open, a later turn answers it, or it is the newest), so
   // the rebuild starts at the last mark (a day band, or every BAND_MARK turns in one) before
-  // the first such turn (firstChanged).
-  keptFrom(rest) {
+  // the first such turn (firstChanged), at the row before or above it.
+  keptFrom(rest, before = Infinity) {
     const b = this.rowBuild;
     if (!b || b.rest !== rest || !b.multi || this.view === "pinned" || this.outlined() || this.filterText()) return null;
     const S = this.sessions;
@@ -3873,7 +3918,7 @@ export default class Threads extends View {
     const safe = this.firstChanged(turns, was, b.vers[L]);
     for (let k = b.marks.length - 1; k >= 0; k--) {
       const m = b.marks[k];
-      if (m.ti <= safe) return { ...m, marks: b.marks.slice(0, k) };
+      if (m.ti <= safe && m.row <= before) return { ...m, marks: b.marks.slice(0, k) };
     }
     return null;
   }
@@ -3905,8 +3950,8 @@ export default class Threads extends View {
   // are. False when one changes what the row is made of (pasted images), for a full rebuild.
   reshapeStale(status) {
     this.shapeStart();
-    this.shapeLeft = 0;
-    this.otherLeft = 0;
+    // Work left in open turns (otherLeft) is theirs to count: only their builds give it up.
+    this.shapeLeft = this.otherLeft ?? 0;
     this.shapeInView(status);
     const left = [];
     // Nearest the newest first when following, where the view is. Once this draw's time is
@@ -4117,15 +4162,29 @@ export default class Threads extends View {
   // One shown turn's rows: running, open or closed, and the wake line under the newest.
   turnRows(item, ti, out, status, cg) {
     const { key, turn, s, si, last, live } = item;
+    const left = this.otherLeft ?? 0;
     if (live) this.liveRows(item, out);
     else if (this.open.has(key)) this.expanded(item, out);
     else if (cg && !last) this.closedCached(item, out, cg);
     else this.closedRows(item, out);
     if (this.waking(s, si, ti, status)) out.push({ kind: "wake", key: `wk:${key}`, turn, s });
+    // An open card whose build left work (a placeholder, a part still to split, link or size):
+    // a later build that keeps its rows counts it (buildStep). A card built with none is settled.
+    // A build in slices notes it apart (waitsOut): cardWaits says it of the rows on screen, and is
+    // written when the build's rows come in.
+    if (this.open.has(key)) {
+      const w = (this.otherLeft ?? 0) > left;
+      if (this.waitsOut) this.waitsOut.set(key, w); else this.cardWaiting(key, w);
+    }
+  }
+  cardWaiting(key, waits) {
+    if (waits) (this.cardWaits ??= new Set()).add(key);
+    else this.cardWaits?.delete(key);
   }
 
-  // The sets that say which parts of each turn are open or shown. Every key in them starts
-  // with its turn's key ("<session>:<number>", "l:" first for an update shown whole).
+  // The sets that say which parts of each turn are open or shown. A key in them starts with its
+  // turn's key ("<session>:<number>", "l:" first for an update shown whole), but for "ya:" and
+  // "c:" keys (a whole message, a whole code block), which a splice gives up on (spliceRows).
   turnSets() { return [this.open, this.full, this.lineOpen, this.lineTouched, this.groupOpen, this.groupTouched, this.callOpen, this.callAll]; }
 
   // A turn opened or closed, or a part of one (a group, a call, a whole prompt), and nothing
@@ -4150,11 +4209,10 @@ export default class Threads extends View {
       for (const k of b.sets[i]) if (!now[i].has(k)) keys.add(turnOf(k));
     }
     // New call details, or interim texts and estimates left out of time in open turns. The
-    // mark stays until the record below is made: a splice Herdr stopped before it (its stop
-    // falls at any call) left nothing to rebuild the open turns. otherLeft is cleared here, so
-    // what this rebuild leaves out of time is counted again.
+    // request (againOpen) and the work it stands for (otherLeft) are given up only once the
+    // rebuild below has finished: a draw stopped anywhere in it leaves both for the next.
     const again = this.againOpen;
-    if (again) this.otherLeft = 0;
+    const before = again ? (this.otherLeft ?? 0) : 0;
     if ((this.callVer ?? 0) !== b.callVer || again) {
       for (const k of this.open) keys.add(k);
       for (const r of this.baseRows) if (r.live) keys.add(r.turnKey ?? r.key);
@@ -4167,8 +4225,10 @@ export default class Threads extends View {
     for (const k of keys) {
       const at = this.baseIndex.get(k) ?? this.baseIndex.get(`imgs:${k}`);
       const r = at != null ? this.baseRows[at] : null;
-      // Not shown (an agent turn while they are hidden): its parts draw nothing.
-      if (!r) { if (this.findTurn(k)) continue; return false; }
+      // Not shown (an agent turn while they are hidden), or a turn the session has no more (it
+      // was read again from a shorter file, and the turn's key stayed open): it draws nothing. A
+      // part's own key (Show all in a message or a code block) names no turn: every row is built.
+      if (!r) { if (/^\d+:\d+$/.test(k)) continue; return false; }
       if (!r.turn || r.si == null || !r.s) return false;
       let a = at;
       let z = at;
@@ -4182,6 +4242,7 @@ export default class Threads extends View {
     }
     runs.sort((x, y) => y.a - x.a);
     this.shapeStart();
+    this.waitsOut = null;
     this.stepUntil = 0;
     this.stepCut = false;
     // From here to its end the rows, their sizes and their index change together: a draw Herdr
@@ -4196,7 +4257,7 @@ export default class Threads extends View {
       this.cachedH = new Map();
       this.cacheNew = [];
       this.turnRows({ kind: "turn", key: k, turn, s, si, last: Boolean(r.last), live: Boolean(r.live) }, ti, out, status, cg);
-      const sizes = out.map((x, j) => this.cachedH.get(j) ?? this.height(x));
+      const sizes = out.map((x, j) => this.cachedH.get(j) ?? this.partH(x) ?? this.height(x));
       for (const e of this.cacheNew) e.sizes = e.rows.map((_, j) => sizes[e.at + j]);
       const gone = z - a + 1;
       const d = out.length - gone;
@@ -4219,6 +4280,11 @@ export default class Threads extends View {
       stale.clear();
       for (const i of moved) stale.add(i);
       if (d) marks = marks.map((m) => (m.row > a || (m.dayRow != null && m.dayRow > a) ? { ...m, row: m.row > a ? m.row + d : m.row, dayRow: m.dayRow != null && m.dayRow > a ? m.dayRow + d : m.dayRow } : m));
+    }
+    // Built: what is left in the open turns is what this build counted.
+    if (again) {
+      this.againOpen = false;
+      this.otherLeft = Math.max(0, (this.otherLeft ?? 0) - before);
     }
     this.rowJob = null;
     this.staleRows = [...stale].sort((x, y) => x - y);
@@ -6028,6 +6094,8 @@ export default class Threads extends View {
   // runs. Both have the same keys, so an open turn's stay in place, and measured, when it ends.
   replyRows(item, text, out, { push = (row) => out.push(row), running = false } = {}) {
     const { key } = item;
+    // An open turn's reply is built in slices across draws (openReply); a running answer whole.
+    if (!running) { this.openReply(item, text, out, push); return; }
     const kept = running ? this.keptCut(key, text) : null;
     const segs = kept ? kept.segs : segments(text);
     // Editors cannot be made while drawing: note the turn, and flushCode() makes them
@@ -6064,6 +6132,102 @@ export default class Threads extends View {
     // A long reply ends in a quiet Collapse (Esc) row, with what the cap left out. A running turn
     // does not collapse, so it has the row only for what is left out.
     if (running ? left : text.length > LONG_REPLY || left) out.push({ ...item, kind: "fold", key: `fold:${key}`, left, ...(running ? { bare: true } : {}) });
+  }
+
+  // An open turn's reply rows (replyRows): its segments, split and built in each draw's
+  // reshaping time, with a row at a rough height (mdrest) for what is not built yet.
+  openReply(item, text, out, push) {
+    const { key } = item;
+    let used = 0;
+    let left = 0;
+    const selecting = this.selecting === key && this.selEditor?.key === key && text;
+    // The reply in prose and code (segmentsJob), kept with its parts (partMemo) until it
+    // changes, and read in the draw's reshaping time (segsOn): on the rig the pass over every
+    // line took 8.6 ms of the open of 120 KB, and the build runs again in each draw that brings
+    // parts in. Until it is done one row (mdrest) stands for the whole reply.
+    const pm = selecting ? null : this.partMemo(key, text);
+    const sj = pm ? (pm.segJob ??= segmentsJob(text)) : null;
+    if (sj) this.segsOn(sj);
+    const segs = sj ? (sj.done ? sj.out : null) : this.segmentsOf(text);
+    // Editors cannot be made while drawing: note the turn, and flushCode() makes them
+    // on the next tick.
+    const stale = segs && (segs.some((seg, i) => seg.kind === "code" && this.code.get(`${key}:${i}`)?.text !== seg.text)
+      || [...this.code.keys()].some((k) => k.startsWith(`${key}:`) && segs[Number(k.slice(key.length + 1))]?.kind !== "code"));
+    if (stale) (this.codeDue ??= new Set()).add(key);
+    const linked = selecting || !segs ? null : this.linkedSegs(key, segs);
+    if (pm) this.partGeo = this.rowsGeo();
+    if (selecting) {
+      const per = Math.max(8, Math.floor((this.inner() - 26) / SELECT_CHAR));
+      const lines = wrappedLines(this.selEditor.text.slice(0, SELECT_CHARS), per);
+      out.push({ ...item, kind: "seltext", key: `sx:${key}`, lines, boxH: Math.min(lines * 18 + 14, 2400) });
+    }
+    if (!selecting && !segs) {
+      this.shapeLeft = (this.shapeLeft ?? 0) + 1;
+      this.otherLeft = (this.otherLeft ?? 0) + 1;
+      push({ ...item, kind: "mdrest", key: `mr:${key}:0`, gap: 6, h: 6 + this.restHeight(Math.min(text.length, FULL_REPLY_CHARS), 1) });
+    }
+    // An open turn shows the whole reply, up to FULL_REPLY_CHARS.
+    if (!selecting && segs) segs.forEach((seg, i) => {
+      if (used >= FULL_REPLY_CHARS) { left += seg.text.length; return; }
+      if (seg.kind === "md") {
+        let md = seg.text;
+        if (used + md.length > FULL_REPLY_CHARS) {
+          md = cutMd(md, FULL_REPLY_CHARS - used);
+          left += Math.max(0, seg.text.length - md.length);
+        }
+        used += md.length;
+        // Herdr draws nothing for a Markdown block over 4,096 characters, so a long run of
+        // prose (no code fence to split it) becomes several list items of at most MD_MAX,
+        // split at paragraphs (mdChunks): "md:<turn>:<segment>.<n>". Each is one Markdown view,
+        // so a drag can select across the paragraphs in one item but not across items, and
+        // the list draws only the items in view. Link rules run on the text shown; heights use
+        // the text as written. A return to a pin lands at the start of its item.
+        // A table is an item of its own ("table"), so it can run wider than the reading line.
+        // The split goes on in each draw's reshaping time (splitOn), and each part's row is
+        // built and sized in it too (partRow): the parts split and built so far are shown, and
+        // one row at a rough height (mdrest) stands for the rest until later frames bring it.
+        let job = pm.split.get(i);
+        if (!job) pm.split.set(i, (job = mdSplit(md, MD_MAX, true)));
+        // Parts a read made before Herdr stopped it (mdSplitOn) are not the job's.
+        if (job.parts.length > job.n) job.parts.length = job.n;
+        const parts = job.parts;
+        let j = 0;
+        let shown = 0;
+        const rowsOn = () => {
+          const one = job.done && parts.length === 1;
+          for (; j < parts.length; j++) {
+            const { text: src, table } = parts[j];
+            const row = this.partRow(pm, item, `md:${key}:${one ? i : `${i}.${j}`}`, src, table, j, one && linked?.[i] && src === seg.text ? linked[i] : null);
+            if (!row) return false;
+            push(row);
+            shown += src.length;
+          }
+          return true;
+        };
+        // The rows of the parts split so far first, then the split (in a light draw in its own
+        // time), then the new parts' rows. The split first took a full draw's whole reshaping
+        // time, and no part of a split that ran over several draws showed until it finished.
+        const all = rowsOn();
+        this.splitOn(job);
+        if (all) rowsOn();
+        if (j < parts.length || !job.done) {
+          this.shapeLeft = (this.shapeLeft ?? 0) + 1;
+          this.otherLeft = (this.otherLeft ?? 0) + 1;
+          const gap = j ? this.paraGap() : 6;
+          push({ ...item, kind: "mdrest", key: `mr:${key}:${i}`, gap, h: gap + this.restHeight(Math.max(0, md.length - shown), parts.length - j) });
+        }
+      } else {
+        used += seg.text.length;
+        push({ ...item, kind: "codehead", key: `cc:${key}:${i}`, seg, i });
+        const cs = this.codeShape(seg.text, this.full.has(`c:${key}:${i}`));
+        out.push({ ...item, kind: "code", key: `code:${key}:${i}`, seg, i, ...cs });
+        if (cs.more) out.push({ ...item, kind: "codeall", key: `ca:${key}:${i}`, i, all: cs.all, left: cs.rows - CODE_LINES });
+        // A Mermaid block: View diagram, which opens it drawn as text in the output viewer.
+        if (isDiagram(seg.lang)) out.push({ ...item, kind: "mview", key: `mv:${key}:${i}`, i, seg });
+      }
+    });
+    // A long reply ends in a quiet Collapse (Esc) row, with what the cap left out.
+    if (!selecting && (text.length > LONG_REPLY || left)) out.push({ ...item, kind: "fold", key: `fold:${key}`, left });
   }
 
   // A reply's segments as the rows take them, up to FULL_REPLY_CHARS, and how much is left out.
@@ -6255,6 +6419,12 @@ export default class Threads extends View {
   scrollRow(st) {
     for (const k of [st.key, ...(st.or ?? [])]) { const i = this.rowIndex(k); if (i >= 0) return { i, how: st.how }; }
     return st.head ? { i: this.rowIndex(st.head), how: "card" } : { i: -1, how: st.how };
+  }
+  // The row at the top kept there. It can be one the next build does not make (a placeholder of
+  // an open reply, once its parts are in): its turn's head then.
+  topScroll(key) {
+    const head = turnOfKey(key);
+    return { key, how: "top", ...(head && head !== key ? { or: [head] } : {}) };
   }
   // A scroll the pane asks for itself, by its own count (askN): the frame that takes it does
   // not count it as the reader's (stickCheck), wherever it lands. A scrollTo's landing and a
@@ -6583,6 +6753,11 @@ export default class Threads extends View {
   toggle(key, cx) {
     if (this.open.has(key)) {
       this.open.delete(key);
+      // Its reply's record (partMemo): the split, the parts' links and rows. Its whole reply's
+      // links too (linkedSegs), which hold the reply's segments' texts.
+      this.partTurns?.delete(key);
+      this.linkMemo?.delete(key);
+      this.cardWaits?.delete(key);
       this.dropCode(`${key}:`);
       if (this.selecting === key) this.endSelect();
     } else {
@@ -7211,7 +7386,10 @@ export default class Threads extends View {
   }
 
   // Link rules on a reply's prose segments, kept per turn until the reply, the rules or the
-  // repo change. The caps (20,000 characters, 25 links) are for the whole reply.
+  // repo change. The caps (20,000 characters, 25 links) are for the segments linked here. A
+  // segment over MD_MAX is left out (null): it is shown in parts, each linked on its own
+  // (partLinks) in the reshaping time, and a pass over it here is never read. On the rig that
+  // pass took 18.2 ms of a 46.9 ms open of 120 KB, in one call.
   linkedSegs(key, segs) {
     if (!this.links.length) return null;
     const sig = `${this.linksVer}|${this.repoSig()}|${segs.map((x) => `${x.kind}${x.text.length}`).join(",")}`;
@@ -7223,8 +7401,9 @@ export default class Threads extends View {
     let chars = 20000;
     let matches = 25;
     const out = segs.map((seg) => {
+      if (seg.kind === "md" && seg.text.length > MD_MAX) { chars -= seg.text.length; return null; }
       if (seg.kind !== "md" || chars <= 0 || matches <= 0) { chars -= seg.text.length; return seg.kind === "md" ? { md: seg.text, links: 0 } : null; }
-      const r = linkify(seg.text, this.links, ctx, { maxChars: chars, maxMatches: matches });
+      const r = this.linkSeg(seg.text, ctx, { maxChars: chars, maxMatches: matches });
       chars -= seg.text.length;
       matches -= r.links;
       return r;
@@ -7233,6 +7412,9 @@ export default class Threads extends View {
     memo.set(key, { sig, segs, out });
     return out;
   }
+  // The two passes over a whole reply in an open turn's build, apart so the tests can price them.
+  linkSeg(md, ctx, caps) { return linkify(md, this.links, ctx, caps); }
+  segmentsOf(text) { return segments(text); }
   // An interim text with the link rules applied, kept for the step until the rules or the
   // repo change. Every rebuild of the rows asks for each step of every open turn, and the
   // rules run a set of patterns over the text: for hundreds of steps that ran past Herdr's
@@ -7261,6 +7443,218 @@ export default class Threads extends View {
   linkCtx() { return { repo: this.remote.repo, owner: this.remote.owner, host: this.remote.host ?? null }; }
   repoSig() { return this.remote.repo ? `${this.remote.host ?? ""}/${this.remote.repo}` : ""; }
   linkOne(md) { return this.links.length ? linkify(md, this.links, this.linkCtx()) : { md, links: 0 }; }
+  // An open reply's parts, kept per open turn: its Markdown segments split into parts (split,
+  // each a job that goes on over draws, until the reply changes), the parts with the link rules
+  // applied (links, until the reply, the rules or the repo change), and their rows (partRow). A closed turn's go at the next build of an open one. Every
+  // part of a 200,000-character reply linked in one draw took longer than Herdr's time for a
+  // draw ("This view could not be re-rendered", interrupted), and each draw after that began
+  // them again; one memo for every open turn, emptied when full, did the same once the open
+  // cards held more parts than it kept. Splitting the reply again on each of those draws cost
+  // about half as much as linking it. New parts share the reshaping time (SHAPE_MS) with the
+  // heights after them: past it a part shows as written, and the next frame links it. A new
+  // text for the reply keeps the links of the parts it still has (prev, one change back).
+  partMemo(key, text) {
+    const ver = `${this.linksVer}|${this.links.length}|${this.repoSig()}|${this.remote.owner ?? ""}`;
+    const turns = (this.partTurns ??= new Map());
+    if (turns.size > this.open.size) for (const k of turns.keys()) if (!this.open.has(k)) turns.delete(k);
+    let m = turns.get(key);
+    if (m?.text !== text) turns.set(key, (m = { text, ver, links: new Map(), prev: m?.ver === ver ? m.links : null, split: new Map(), rows: new Map() }));
+    // New rules or a new repository drop the fit answers with the links: each part's text,
+    // linked again, would be a new key of a few KB at every change (partFits).
+    else if (m.ver !== ver) { m.ver = ver; m.links = new Map(); m.prev = null; m.fit = null; }
+    return m;
+  }
+  // An open reply's Markdown segment split into its parts (chunks within MD_MAX, tables
+  // apart), in this draw's reshaping time: a read at a time (SPLIT_LINES, SPLIT_UNITS) until
+  // it is spent, the rest in later frames. On the rig a 120 KB reply's split alone took 44 ms.
+  splitOn(job) {
+    // Parts a read made before Herdr stopped it (mdSplitOn) are not the job's.
+    if (job.parts.length > job.n) job.parts.length = job.n;
+    this.readsOn(job, (x) => this.splitSome(x));
+    if (!job.done) {
+      this.shapeLeft = (this.shapeLeft ?? 0) + 1;
+      this.otherLeft = (this.otherLeft ?? 0) + 1;
+    }
+  }
+  splitSome(job) { mdSplitOn(job, SPLIT_LINES, SPLIT_UNITS); }
+  // The reply's segments (segmentsJob) in this draw's reshaping time, as its split (splitOn):
+  // a read of SPLIT_LINES lines and SPLIT_UNITS characters at a time.
+  segsOn(job) { this.readsOn(job, (x) => this.segsSome(x)); }
+  // Reads of an open reply's split or segments in this draw's reshaping time. A light draw
+  // gives them SHAPE_MIN_MS of their own (splitSpent), apart from the parts' rows' (partRow):
+  // in one shared 2 ms the split left no time for a row, and the card showed none of the parts
+  // it had.
+  readsOn(job, read) {
+    const light = this.light;
+    const max = light ? SHAPE_MIN_MS : this.partMax();
+    while (!job.done && ((light ? this.splitSpent : this.shapeSpent) ?? 0) <= max) {
+      const t0 = now();
+      read(job);
+      const d = now() - t0;
+      if (light) this.splitSpent = (this.splitSpent ?? 0) + d;
+      else this.shapeSpent = (this.shapeSpent ?? 0) + d;
+    }
+  }
+  segsSome(job) { segmentsOn(job, SPLIT_LINES, SPLIT_UNITS); }
+  // One part's row of an open reply. It is kept on the turn's record (rows) with its height
+  // (partHs, under the layout it was worked out for, partGeo), so a later build of the card
+  // sizes only new parts: building and sizing the 2,086 rows of a reply of 1,040 short
+  // paragraphs and tables stopped every draw on the rig. A new row is made and sized in this
+  // draw's reshaping time, or SHAPE_MIN_MS of a light draw. A part is shown only at a height
+  // worked out for this layout: a rough one (a text counted as one long line) is too short for
+  // short paragraphs, and the part was drawn cut off. Past the time the row the part had stands
+  // in: for new link rules at its height; for a new layout as "Laying out this part…" at a rough
+  // height, which has nothing to cut. A part with no height worked out gets null, and it and
+  // the parts after it wait in an mdrest row.
+  partRow(pm, item, key, src, table, j, whole) {
+    // Past what one Markdown view holds, as written: plain text (longPart). The link rules only
+    // lengthen a part, so such a part is not linked. A part longer than a view is one word (the
+    // split's pieces are within MD_MAX bytes, a word longer than that a piece of its own), so it
+    // is past without a look at its pieces: a look at a 200,000-character word costs as much as
+    // the split's read of it. A table part too: the split keeps a cell with no break whole, so a
+    // table with one longer than a view is past it as well.
+    if (src.length > MD_VIEW_CHARS || !this.partFits(pm, src)) return this.longPart(pm, item, key, src, j);
+    let lk = whole ?? this.partLinks(pm, src);
+    // A part that fits as written but not with its links (a long URL with a ticket key in it)
+    // is drawn as written, without them: whole and selectable, where linked it would draw
+    // nothing.
+    if (!table && lk.md !== src && !this.partFits(pm, lk.md)) lk = { md: src, links: 0 };
+    const gap = j ? this.paraGap() : undefined;
+    const old = pm.rows.get(key);
+    const same = old && old.src === src && Boolean(old.table) === Boolean(table) && old.gap === gap && this.sameItem(old, item);
+    const e = same ? this.partHs?.get(old) : null;
+    if (same && old.md === lk.md && old.links === lk.links && e?.geo === this.partGeo && e.sv === this.partSv && !e.rough && !e.stale) return old;
+    if ((this.shapeSpent ?? 0) > this.partMax()) {
+      // Shown before at a height worked out for this layout: it stands in at that height, to
+      // be built again (stale). Never shown, or not on this layout: as said above.
+      const real = same && e && !e.rough;
+      if (!real) return null;
+      this.shapeLeft = (this.shapeLeft ?? 0) + 1;
+      this.otherLeft = (this.otherLeft ?? 0) + 1;
+      if (e.geo === this.partGeo) {
+        this.partHs.set(old, { h: e.h, geo: this.partGeo, sv: this.partSv, stale: true });
+        return old;
+      }
+      return { ...old, kind: "mdrest", one: true, gap: gap ?? 6, h: (gap ?? 6) + this.restHeight(src.length, 1) };
+    }
+    const row = { ...item, kind: "md", key, md: lk.md, src, links: lk.links, ...(j ? { gap } : {}), ...(table ? { table: true } : {}) };
+    const spent = this.shapeSpent ?? 0;
+    const left = this.shapeLeft ?? 0;
+    const t0 = now();
+    // A light draw's time for the row is its height's too (mdHeight reads shapeMax). The height
+    // checks the time only before it starts, and costs by the text's length, so a part sized
+    // whole in a light draw is at most one view's (MD_VIEW_CHARS), about 0.8 ms at twice the
+    // price: a longer one is plain text (longPart). Kept out of light draws, a part of 3,501 to
+    // 4,096 characters caught by a stop waited behind its placeholder for the whole light window
+    // (5,153 ms for 3,800 characters, against 137 ms for 3,400).
+    this.lightRoom = this.light ? SHAPE_MIN_MS : null;
+    const h = this.height(row);
+    this.lightRoom = null;
+    this.shapeSpent = spent + (now() - t0);
+    // A rough height (out of time) is not shown, and is worked out at the next build.
+    const rough = (this.shapeLeft ?? 0) !== left;
+    (this.partHs ??= new WeakMap()).set(row, { h, geo: this.partGeo, sv: this.partSv, rough });
+    pm.rows.set(key, row);
+    return rough ? null : row;
+  }
+  // A part one Markdown view cannot hold (a run with no place to split it, or one its dollar
+  // escapes take past a view) as plain text: all of it, under main's line (brokenPlain). It can
+  // be prose, in a script written with no space and none of the marks the split breaks after
+  // (Thai and its neighbours). Its height is counted from its length, at no cost, until the
+  // probe measures it, and it has no link rules. As Markdown, at twice the price, sizing one of
+  // 200,000 characters ran past Herdr's time in every draw.
+  longPart(pm, item, key, src, j) {
+    const gap = j ? this.paraGap() : undefined;
+    const old = pm.rows.get(key);
+    if (old?.kind === "mdlong" && old.src === src && old.gap === gap && this.sameItem(old, item)) return old;
+    const row = { ...item, kind: "mdlong", key, src, ...(j ? { gap } : {}) };
+    pm.rows.set(key, row);
+    return row;
+  }
+  // A part as plain text under BROKEN_NOTE, with the warning's icon and colour: one Herdr drew at
+  // no height (mdBroken), or one a Markdown view cannot hold (mdlong). The note is 18 px a line,
+  // as its count (height) has it, and wraps beside the icon and its gap (BROKEN_ICON).
+  brokenPlain(t, r, text) {
+    return v_flex().mt(r.gap ?? 6).gap(4)
+      .child(h_flex().gap(5).items_center().text_size(11.5).text_color(t.warning ?? t.dim)
+        .child(svg(ICON("alert")).size(12).flex_none())
+        .child(div().min_w(0).line_height("18px").child(BROKEN_NOTE)))
+      .child(this.readBlock(div()).text_color(t.foreground).child(text));
+  }
+  // The time a draw gives an open reply's split and its parts' rows: its reshaping time, or
+  // SHAPE_MIN_MS of a light draw.
+  partMax() { return this.light ? SHAPE_MIN_MS : this.shapeMax(); }
+  // Whether the open's scroll of a card (toggle) can land now, before every row has settled:
+  // nothing at or above the card's head is still to be built, reshaped or laid out (rowJob,
+  // staleRows, an mdrest row), and the card is taller than the pane, so it lands with its head
+  // at the top whatever its own parts' heights come to. A card that may fit waits for them, to
+  // land wholly on screen; so does any card while the pane's height is not known yet.
+  cardLands(rows, slots) {
+    const key = this.scrollTo.key;
+    const i = rows.findIndex((x) => x.key === key);
+    if (i < 0 || this.rowJob || !(this.listH > 0)) return false;
+    const b = this.baseRows.findIndex((x) => x.key === key);
+    if (this.staleRows?.some((k) => k <= b)) return false;
+    for (let k = 0; k < i; k++) if (rows[k].kind === "mdrest") return false;
+    let h = slots[i] ?? 0;
+    for (let k = i + 1; k < rows.length && CARD.has(rows[k].kind) && rows[k].kind !== "head"; k++) h += slots[k] ?? 0;
+    return h > this.listH;
+  }
+  // A part row's height worked out for this layout (partRow), or null. Never a rough one.
+  partH(r) {
+    const e = this.partHs?.get(r);
+    return e && !e.rough && e.geo === this.partGeo && e.sv === this.partSv ? e.h : null;
+  }
+  // What a part row's height depends on besides its text: the layout (partGeo), and the link
+  // rules, the repository (both in its measure's sig) and the probe's measures (partSv). A row
+  // standing in keeps its height while only the second changed.
+  rowsGeo() {
+    this.partSv = `${this.linksVer}|${this.repoSig()}|${this.measEpoch ?? 0}`;
+    return this.geoNow();
+  }
+  geoNow() {
+    return `${this.sigBase()}|${this.prose()}|${this.rt().line}|${this.paraGap()}|${this.railShown() ? 1 : 0}|${this.colLeft()}|${this.pw()}`;
+  }
+  sameItem(row, item) {
+    for (const k in item) if (k !== "kind" && k !== "key" && row[k] !== item[k]) return false;
+    return true;
+  }
+  // The rough height of an open reply's parts not shown yet: chars characters in n parts (at
+  // least one), as mdHeight guesses one it has no time for.
+  restHeight(chars, n) {
+    const { line } = this.rt();
+    const k = Math.max(1, n);
+    return (Math.ceil((chars * this.charW(MD_CHAR)) / Math.max(this.prose(), 1)) + k) * line + (k - 1) * this.paraGap();
+  }
+  // Whether a part's Markdown fits Herdr's view (MD_VIEW_CHARS) in every piece its views draw
+  // (partViews: the dollar escape, then pieces of at most MD_MAX bytes). Only a run with no
+  // place to split it makes a piece longer than MD_MAX, and a text no longer than a view with
+  // no "$" fits as it is, at the cost of one scan. Asked only of a part of at most a view and of
+  // that part with its links, so a look is a few KB. Kept per open turn (m), by text: a new text
+  // for the reply makes a new record (partMemo), and new rules drop the answers, so it holds at
+  // most two keys a part.
+  partFits(m, md) {
+    if (md.length <= MD_VIEW_CHARS && !md.includes("$")) return true;
+    const fit = (m.fit ??= new Map());
+    let ok = fit.get(md);
+    if (ok == null) fit.set(md, (ok = mdChunks(escapeDollars(md)).every((p) => p.length <= MD_VIEW_CHARS)));
+    return ok;
+  }
+  partLinks(m, src) {
+    if (!this.links.length) return { md: src, links: 0 };
+    const known = m.links.get(src) ?? m.prev?.get(src);
+    if (known) { m.links.set(src, known); return known; }
+    if ((this.shapeSpent ?? 0) > this.shapeMax()) {
+      this.shapeLeft = (this.shapeLeft ?? 0) + 1;
+      this.otherLeft = (this.otherLeft ?? 0) + 1;
+      return { md: src, links: 0 };
+    }
+    const t0 = now();
+    const lk = this.linkOne(src);
+    m.links.set(src, lk);
+    this.shapeSpent = (this.shapeSpent ?? 0) + (now() - t0);
+    return lk;
+  }
 
   // Focuses the terminal this pane reads, by its pane id: pane.focus {terminal} prefers the
   // first layout block that shows the terminal, which can be another pane than the one
@@ -7518,7 +7912,7 @@ export default class Threads extends View {
       this.sel = rest.slice(0, 2).join(":");
       return cx.notify();
     }
-    if (["md", "nr", "code", "lh", "sx", "it", "cl", "ws"].includes(kind)) { this.sel = rest.slice(0, 2).join(":"); return cx.notify(); }
+    if (["md", "mr", "nr", "code", "lh", "sx", "it", "cl", "ws"].includes(kind)) { this.sel = rest.slice(0, 2).join(":"); return cx.notify(); }
   }
 
   // The icons of the strip under a reply, from the left edge of the list (ui.js actsLayout):
@@ -7679,7 +8073,9 @@ export default class Threads extends View {
         return true;
       }
       case "first": go(0); return true;
-      case "latest": this.jumpLatest(true); return true;
+      // A scroll still waiting for rows to settle (an open card's) gives way to it: held, it
+      // kept the end from being held while a long reply's parts came in.
+      case "latest": this.scrollTo = null; this.jumpLatest(true); return true;
       // A search: the next match back in time (older) or forward (newer). With no match
       // selected, either goes to the newest. At either end the selection stays: the search
       // field already says it is the first mention or the newest, and nothing wraps.
@@ -7950,6 +8346,9 @@ export default class Threads extends View {
     if (this.mem) this.mem.bytes = 0;
     this.senderHits = null;
     this.open.clear();
+    this.partTurns = null;
+    this.linkMemo = null;
+    this.cardWaits = null;
     this.full.clear();
     this.sel = null;
     // The selected turn's id holds its session: let it go with the list.
@@ -8460,6 +8859,8 @@ export default class Threads extends View {
       // So are the sender count's next draw and a held column's draw once the pane is still.
       this.countNext = false;
       this.holdNext = false;
+      // And the draw at a waiting scroll's 2 s limit.
+      this.scrollLimitNext = false;
       this.tlNext = false;
       // A scroll the stopped render took on (the jump to the newest turn, a return to a pin)
       // is asked for again: it was taken before the list was drawn. Not after the reader's
@@ -8487,6 +8888,7 @@ export default class Threads extends View {
     if (!this.rowJob) this.shapeSpent = 0;
     const spent = this.shapeSpent ?? 0;
     this.buildSpent = 0;
+    this.splitSpent = 0;
     this.shapeFrame = (this.renders ?? 0) + 1;
     this.renderOpen = true;
     let out;
@@ -8501,13 +8903,14 @@ export default class Threads extends View {
       }
     }
     // The draw's cost apart from reshaping and building rows sets the next draw's time for them.
-    this.frameBase = Math.max(0, now() - this.renderAt - Math.max(0, (this.shapeSpent ?? 0) - spent) - (this.buildSpent ?? 0));
+    this.frameBase = Math.max(0, now() - this.renderAt - Math.max(0, (this.shapeSpent ?? 0) - spent) - (this.buildSpent ?? 0) - (this.splitSpent ?? 0));
     return out;
   }
 
-  // Reshaping time left for this draw: none while a stopped render is being recovered from.
+  // Reshaping time left for this draw: none while a stopped render is being recovered from,
+  // but SHAPE_MIN_MS for the height of an open reply's part (lightRoom, partRow).
   shapeMax() {
-    if (this.light) return -1;
+    if (this.light) return this.lightRoom ?? -1;
     if (this.shapeBudget != null) return this.shapeBudget;
     return Math.max(SHAPE_MIN_MS, Math.min(SHAPE_MS, this.frameRoom() / 2));
   }
@@ -8526,6 +8929,8 @@ export default class Threads extends View {
     if (this.outv) return this.outputView();
     if (this.launcher) return div();
     this.light = light;
+    // Set only while a part's row is sized (partRow); a draw stopped there leaves it set.
+    this.lightRoom = null;
     this.renders = (this.renders ?? 0) + 1;
     this.monoFont = null;
     if (this.stickStep) this.applyStick();
@@ -10494,10 +10899,13 @@ export default class Threads extends View {
     const slots = this.slotsMemo;
     const due = this.light ? [] : this.probeDue();
     // Parts left for later frames (PROBE_MAX): the parts drawn now report their sizes and
-    // ask for a frame, but one that never reports would not, so ask here too.
+    // ask for a frame, but one that never reports would not, so ask here too. A light draw
+    // measures none: it asks for one draw at the light window's end, not one a frame (it drew
+    // again every frame through the window, doing nothing). With only measuring left, nothing
+    // else asks for a draw then.
     if (this.probeLeft > 0 && !this.probeNext) {
       this.probeNext = true;
-      cx.timer.after(16, (cx) => { this.probeNext = false; cx.notify(); });
+      cx.timer.after(this.light ? Math.max(0, this.cutUntil - now()) : 16, (cx) => { this.probeNext = false; cx.notify(); });
     }
     this.flushCode(cx);
     this.flushImages(cx);
@@ -10523,12 +10931,20 @@ export default class Threads extends View {
     // So is the end, for latest over other items (from the oldest window, say): asked for at
     // once, for this frame's layout, and again 16 ms on as below.
     else if (this.toBottom && rows.length && (this.capSpan ?? "") !== (this.capLaid ?? "")) this.askEnd();
-    const unsettled = this.shapeLeft > 0 || this.staleRows?.length || this.rowJob;
+    // The open's scroll of a card (toggle) waits only while the card may still move: see
+    // cardLands. Every other scroll waits for every row.
+    const unsettled = (this.shapeLeft > 0 || this.staleRows?.length || this.rowJob) && !(this.scrollTo?.how === "card" && this.cardLands(rows, slots));
     if (!(this.toBottom || this.scrollTo) || !unsettled) this.scrollWait = 0;
     else if (!this.scrollWait) this.scrollWait = Date.now();
     // A scroll to a place waits 2 s at most: while renders keep being stopped the rows never
-    // settle. The end is held to in every frame while they do (below).
+    // settle. The end is held to in every frame while they do (below). A frame is asked for at
+    // the limit: in a pane that asks for none (the light window after a stopped draw) the
+    // scroll waited until the next one, 5 s or more.
     const bottomHeld = this.toBottom && !this.scrollTo;
+    if (this.scrollTo && unsettled && !this.scrollLimitNext) {
+      this.scrollLimitNext = true;
+      cx.timer.after(Math.max(0, this.scrollWait + SCROLL_WAIT_MS - Date.now()) + 1, (cx) => { this.scrollLimitNext = false; cx.notify(); });
+    }
     // A step's ask dropped for the end, which can be held for long before it lands, or never land,
     // is not owed to the next step either.
     if (bottomHeld) this.stepDue = null;
@@ -10624,8 +11040,23 @@ export default class Threads extends View {
         while (j + 1 < rows.length && CARD.has(rows[j + 1].kind) && rows[j + 1].kind !== "head") j++;
         // A return to a turn the search hides: its note shows above its head (landTop).
         const top = this.landTop(rows, i, how);
-        first(16, (cx) => { ask(j, "top"); cx.notify(); });
-        cx.timer.after(48, (cx) => { ask(top, "top"); cx.notify(); });
+        // Neither is made once the reader has moved since (their count, readerMoves: a key, a
+        // click, a wheel or the list's own bar, the rail, a pin, the outline, a search step, a
+        // session switch, leaving the Trajectory), or another card asked for its own (cardN): the
+        // one at 48 ms took the view back from the end after Latest. Not by every newer landing,
+        // as ask's other scrolls are (still): the pane's own scrolls land too (rowCut giving the
+        // list back its place after a stopped row, a new turn followed), and a card's scrolls
+        // stopped by one never brought a long card opened away from the end onto its head.
+        const moves = this.readerMoves ?? 0;
+        const cardN = (this.cardN = (this.cardN ?? 0) + 1);
+        const mine = () => (this.readerMoves ?? 0) === moves && this.cardN === cardN;
+        const askCard = (k) => {
+          if (!mine()) return;
+          const now = rows[k] ? this.rowIndex(rows[k].key) : -1;
+          if (now >= 0) this.ownAsk(now, "top");
+        };
+        first(16, (cx) => { askCard(j); cx.notify(); });
+        cx.timer.after(48, (cx) => { askCard(top); cx.notify(); });
       } else if (i >= 0 && how === "land") {
         // scroll_to_item only brings an item to the nearest edge, so a place below the view
         // would land at the bottom. An item a pane further down first, then the place, which
@@ -11388,10 +11819,18 @@ export default class Threads extends View {
     if (memo.size > MD_MEMO) memo.delete(memo.keys().next().value);
     return parts;
   }
+  // An open reply's part, as mdParts gives it, kept with its row (on the turn's record) and not
+  // in mdMemo: a capped card's 58 parts, drawn, pushed 58 of the closed rows' texts out of it.
+  partViews(r) {
+    const m = (this.partView ??= new WeakMap());
+    let parts = m.get(r);
+    if (!parts) m.set(r, (parts = mdChunks(escapeDollars(r.md))));
+    return parts;
+  }
   // One TextView, or several stacked a paragraph apart when the Markdown is too long for one.
-  mdView(id, md, selectable) {
+  mdView(id, md, selectable, kept = null) {
     if (this.liteDraw) return div().w_full().text_color(theme().foreground).child(String(md ?? ""));
-    const parts = this.mdParts(md);
+    const parts = kept ?? this.mdParts(md);
     if (parts.length === 1) return TextView.markdown(id, parts[0]).selectable(selectable).w_full();
     return v_flex().w_full().gap(this.paraGap()).children(parts.map((p, i) => TextView.markdown(`${id}-${i}`, p).selectable(selectable).w_full()));
   }
@@ -11426,7 +11865,20 @@ export default class Threads extends View {
     if ((this.shapeSpent ?? 0) > this.shapeMax()) {
       this.shapeLeft = (this.shapeLeft ?? 0) + 1;
       this.otherLeft = (this.otherLeft ?? 0) + 1;
-      return (Math.ceil((md.length * cw) / Math.max(w, 1)) + 1) * line;
+      // Rough, in one pass with no wrapping: each line at least one line and as many as its
+      // length fills, each blank line between paragraphs a gap. Counting the text as one long
+      // line was far too short for short paragraphs (a fifth of their height or less).
+      let h = line;
+      let gapped = true;
+      for (let at = 0; at <= md.length;) {
+        const end = md.indexOf("\n", at);
+        const n = (end < 0 ? md.length : end) - at;
+        if (n) { h += Math.max(1, Math.ceil((n * cw) / Math.max(w, 1))) * line; gapped = false; }
+        else if (!gapped) { h += gap; gapped = true; }
+        if (end < 0) break;
+        at = end + 1;
+      }
+      return h;
     }
     const t0 = now();
     let h = 0;
@@ -11663,11 +12115,14 @@ export default class Threads extends View {
       case "latest": return 6 + (r.md ? this.mdHeight(r.md) + (r.left > 0 ? LATEST_NOTE : 0) + (r.whole ? 0 : 22) : this.latestBox(r) + (this.latestCut(r) ? 22 : 0));
       case "noreply": return 6 + TV_LINE * (this.wrapped(this.noReplyText(r.turn), w, MD_CHAR) + 1);
       case "md": return (r.gap ?? 6) + (r.table ? this.tableHeight(r) : this.mdHeight(r.src ?? r.md));
+      // Main's line's lines at its 11.5 px, 4 px, then the text at the reading line.
+      case "mdlong": return (r.gap ?? 6) + 18 * this.wrapped(BROKEN_NOTE, this.prose() - BROKEN_ICON, (MD_CHAR * 11.5) / 13) + 4 + this.restHeight(r.src.length, 1);
       case "seltext": return 6 + 22 + r.boxH;
       case "codehead": return 8 + 28;
       case "code": return this.codeBoxH(r);
       case "codeall": return SHOW_ALL_H;
       case "mview": return SHOW_ALL_H;
+      case "mdrest": return r.h;
       case "fold": return 8 + (r.bare ? 0 : 26) + (r.left ? 18 : 0);
       case "itext": return 6 + this.mdHeight(r.src);
       case "grp": return STEP_GAP + GROUP_H;
@@ -11705,6 +12160,7 @@ export default class Threads extends View {
       case "you": { const y = this.youMd(r); return `${head}|${y.text.length}|${y.more}|${r.full ? 1 : 0}|${y.hl ? this.filterText() : ""}|${y.plain ? 1 : 0}|${y.capped ? 1 : 0}|${this.linksVer}|${this.repoSig()}|${y.linkMd ?? ""}`; }
       case "rhead": return `${head}|${this.captionParts(r.turn).map((x) => x[1]).join("|")}`;
       case "itext": return `${head}|${r.md.length}|${this.linksVer}`;
+      case "mdlong": return `${head}|${r.src.length}|${r.gap ?? 6}`;
       // By its text too, hashed once a row: a running answer can be another text of the same
       // length, laid out another way ("xxxx", "x\n\nx").
       case "md": return `${head}|${r.md.length}|${r.mdHash ??= hash(r.md)}|${r.gap ?? 6}|${this.linksVer}|${this.repoSig()}|${this.mdBroken?.has(r.key) ? "plain" : "md"}${r.table ? `|t${this.tableExtra(r)}` : ""}`;
@@ -11758,6 +12214,7 @@ export default class Threads extends View {
     const part = key.startsWith("md:") ? this.baseRows?.[this.baseIndex?.get(key)] : null;
     if (part?.kind === "md" && part.key === key && !this.mdBroken?.has(key) && h <= (part.gap ?? 6) + 2 && (part.src ?? part.md ?? "").trim()) {
       (this.mdBroken ??= new Set()).add(key);
+      this.partHs?.delete(part);
       this.meas.delete(key);
       this.measVer = (this.measVer ?? 0) + 1;
       cx.notify();
@@ -11775,6 +12232,12 @@ export default class Threads extends View {
     const r = i != null ? this.baseRows[i] : null;
     if (r?.key === rowKey) {
       this.baseSizes[i] = this.height(r);
+      // The height just worked out is for the layout now: kept only when that is still the one
+      // the records are for (partGeo), else the part is sized again at the next build.
+      if (r.kind === "md" && this.partHs?.has(r)) {
+        if (this.geoNow() === this.partGeo) this.partHs.set(r, { h: this.baseSizes[i], geo: this.partGeo, sv: this.partSv });
+        else this.partHs.delete(r);
+      }
       this.sizesVer = (this.sizesVer ?? 0) + 1;
       // The turn's kept rows (closedCached) have the old size: built again next time.
       // A row kept for this layout gets the new size too, so a drag back to this width builds
@@ -12005,7 +12468,7 @@ export default class Threads extends View {
     // kept at the place it had: the end when the end was on screen.
     this.listGen = (this.listGen ?? 0) + 1;
     if (this.bottomShown) this.toBottom = true;
-    else if (this.topKey != null) this.scrollTo = { key: this.topKey, how: "top" };
+    else if (this.topKey != null) this.scrollTo = this.topScroll(this.topKey);
   }
 
   // Kept for render(), which publishes it: the drawing pass may not notify or write state.
@@ -12976,13 +13439,9 @@ export default class Threads extends View {
         // out of view and its end is never cut (C3).
         // A block Herdr drew at no height (mdBroken) shows as plain text with a note, so a
         // reply never vanishes.
-        if (this.mdBroken?.has(r.key)) return v_flex().mt(r.gap ?? 6).gap(4)
-          .child(h_flex().gap(5).items_center().text_size(11.5).text_color(t.warning ?? t.dim)
-            .child(svg(ICON("alert")).size(12).flex_none())
-            .child(div().min_w(0).child("Herdr could not draw this part as Markdown, so it shows as plain text.")))
-          .child(this.readBlock(div()).text_color(t.foreground).child(r.src ?? r.md));
+        if (this.mdBroken?.has(r.key)) return this.brokenPlain(t, r, r.src ?? r.md);
         return this.readBlock(div().mt(r.gap ?? 6))
-          .child(this.tableBlock(this.mdView(tv(`th-md-${r.key}`), r.md, this.replySelectable()), this.tableExtra(r)));
+          .child(this.tableBlock(this.mdView(tv(`th-md-${r.key}`), r.md, this.replySelectable(), this.partViews(r)), this.tableExtra(r)));
       case "seltext": {
         const st = this.selEditor?.st;
         return v_flex().mt(6)
@@ -13015,6 +13474,12 @@ export default class Threads extends View {
       }
       case "codeall": return this.showAllRow(t, r.all ? "Show less" : `Show all · ${plural(r.left, "more row")}`, r.all ? "chevron-up" : "chevron-down");
       case "mview": return this.showAllRow(t, "View diagram", "panel-right");
+      // A part one Markdown view cannot hold (longPart): all of it as plain text, under main's
+      // line (brokenPlain).
+      case "mdlong": return this.brokenPlain(t, r, r.src);
+      // The parts of a long reply not laid out yet: a quiet line in their place, at their rough
+      // height, until the next frames bring them (partRow).
+      case "mdrest": return v_flex().mt(r.gap ?? 6).h(Math.max(18, r.h - (r.gap ?? 6))).child(div().h(18).text_size(11.5).line_height("18px").text_color(t.dim).child(r.one ? "Laying out this part…" : "Laying out the rest of the reply…"));
       case "fold":
         // Quiet: no border or fill, so it reads as the end of the reply, not a button to find.
         return v_flex().mt(8)
