@@ -130,6 +130,19 @@ function letGo(v, s, n) {
   }
   expect(had - s.turns.length).toBe(n);
 }
+// The same, in one trim, as the guard does it: the turns that went keep the numbers they had. In
+// letGo each step gives those still there new ones. Every turn here has as many calls waiting.
+function letGoAtOnce(v, s, n) {
+  budget.measure(s);
+  const had = s.turns.length;
+  const of = (t) => { const [text, fixed] = budget.turnBytes(t); return text + fixed; };
+  const total = budget.sessionBytes(s, 1);
+  const calls = (total - s.turns.reduce((a, t) => a + of(t), 0)) / had;
+  const gone = s.turns.slice(0, n);
+  const k = budget.trim(s, total - gone.reduce((a, t) => a + of(t) + calls, 0) + 1, 1);
+  if (k) v.trimmedAll(s, k);
+  expect([k, had - s.turns.length, gone.map((t) => t.n)]).toEqual([n, n, gone.map((_t, i) => i + 1)]);
+}
 // The same row, told apart by object: a deep comparison of two turns could pass on equal words.
 const same = (a, b) => Boolean(a.turn) && a.turn === b.turn && a.at === b.at;
 
@@ -434,7 +447,7 @@ test("a wheel after a trim, before the next draw, onto a row that went: the firs
   list.wheel(-list.off);
   list.wheel(180 * LEDGER_ROW);
   list.settle();
-  letGo(v, s, 10);
+  letGoAtOnce(v, s, 10);
   list.wheel(-160 * LEDGER_ROW);
   list.paint();
   list.settle();
