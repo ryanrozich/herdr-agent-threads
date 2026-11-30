@@ -3467,7 +3467,7 @@ export default class Threads extends View {
     const P = this.prefs;
     const sess = this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}`).join(",");
     // What the rows depend on besides the sessions: the open and shown parts of each turn
-    // (turnSets, every key starting with its turn's key, which a splice can follow), then the rest.
+    // (turnSets, by key, which a splice can follow to its turn, or give up on), then the rest.
     const other = [
       this.filterText(), status,
       Math.round(this.width), Boolean(this.res.ended),
@@ -3705,6 +3705,9 @@ export default class Threads extends View {
     // A splice of an opened turn's rows that Herdr stopped halfway (spliceRows) left the rows
     // and their index apart: a splice from there found the turn in no row, and the card never drew.
     if (this.splicing) { this.splicing = false; this.rowsKey = null; }
+    // A card in the rows still waits and nothing counts it: a build that counted it and set the
+    // marks back was stopped before its rows came in, or dropped after a slice. Asked for again.
+    if (!job && !this.otherLeft && !this.againOpen) for (const k of this.cardWaits ?? []) if (this.open.has(k) && this.baseIndex?.has(k)) this.againOpen = true;
     if (!job && other != null && this.spliceRows(status, key, rest, other)) return;
     if (job) {
       job.key = key;
@@ -3774,7 +3777,9 @@ export default class Threads extends View {
         f.railRows.length = f.rail;
         if (job.sizes.length > f.row) job.sizes.length = f.row;
       }
+      this.waitsOut = job.waits ??= new Map();
       out = this.buildRows(status, job.from, until);
+      this.waitsOut = null;
       if (job.from?.before && job.from.dayRow != null && !this.buildInfo.resume) job.sizes[job.from.dayRow] = this.height(out[job.from.dayRow]);
       // The trim's note, kept with new counts (buildRows): sized again, and no longer the same
       // row as the last build's (noteRows).
@@ -3835,6 +3840,7 @@ export default class Threads extends View {
     this.railTurns = this.buildRail;
     this.baseSizes = job.sizes;
     this.baseIndex = job.index;
+    for (const [k, w] of job.waits ?? []) this.cardWaiting(k, w);
     this.staleRows = job.stale;
     this.probeList();
     this.rowBuild = { rest, sessions: this.sessions.slice(), lens: this.sessions.map((x) => x.turns.length), vers: this.sessions.map((x) => x.version), multi: this.buildInfo.multi, marks: this.buildInfo.marks,
@@ -4156,14 +4162,21 @@ export default class Threads extends View {
     if (this.waking(s, si, ti, status)) out.push({ kind: "wake", key: `wk:${key}`, turn, s });
     // An open card whose build left work (a placeholder, a part still to split, link or size):
     // a later build that keeps its rows counts it (buildStep). A card built with none is settled.
+    // A build in slices notes it apart (waitsOut): cardWaits says it of the rows on screen, and is
+    // written when the build's rows come in.
     if (this.open.has(key)) {
-      if ((this.otherLeft ?? 0) > left) (this.cardWaits ??= new Set()).add(key);
-      else this.cardWaits?.delete(key);
+      const w = (this.otherLeft ?? 0) > left;
+      if (this.waitsOut) this.waitsOut.set(key, w); else this.cardWaiting(key, w);
     }
   }
+  cardWaiting(key, waits) {
+    if (waits) (this.cardWaits ??= new Set()).add(key);
+    else this.cardWaits?.delete(key);
+  }
 
-  // The sets that say which parts of each turn are open or shown. Every key in them starts
-  // with its turn's key ("<session>:<number>", "l:" first for an update shown whole).
+  // The sets that say which parts of each turn are open or shown. A key in them starts with its
+  // turn's key ("<session>:<number>", "l:" first for an update shown whole), but for "ya:" and
+  // "c:" keys (a whole message, a whole code block), which a splice gives up on (spliceRows).
   turnSets() { return [this.open, this.full, this.lineOpen, this.lineTouched, this.groupOpen, this.groupTouched, this.callOpen, this.callAll]; }
 
   // A turn opened or closed, or a part of one (a group, a call, a whole prompt), and nothing
@@ -4221,6 +4234,7 @@ export default class Threads extends View {
     }
     runs.sort((x, y) => y.a - x.a);
     this.shapeStart();
+    this.waitsOut = null;
     this.stepUntil = 0;
     this.stepCut = false;
     // From here to its end the rows, their sizes and their index change together: a draw Herdr
