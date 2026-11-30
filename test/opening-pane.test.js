@@ -36,6 +36,19 @@ function openFrames(v, cx, n = 300) {
   return frames;
 }
 
+// Each opening reads its file itself: a pane an earlier opening left in the window's registry
+// (budget.js), holding the same file, would give the next one its copy, and nothing would be read.
+test("openingPane: two openings of one file, the first still open, each read the file themselves", async () => {
+  const file = endInChunk2();
+  const a = await openingPane(file);
+  const b = await openingPane(file);
+  expect([a.v.reading, b.v.reading].map(Boolean)).toEqual([true, true]);
+  expect([a.waiting.length > 0, b.waiting.length > 0]).toEqual([true, true]);
+  for (const o of [a, b]) { o.go(() => false); await settle(o.v); }
+  expect([a.v.current().loaded, b.v.current().loaded].map(Boolean)).toEqual([true, true]);
+  expect(a.v.current() === b.v.current()).toBe(false);
+});
+
 test("the opening: while the session is read there are no rows and no scrolling, only the loading state; a turn whose end is in a later chunk is never running", async () => {
   const { v, cx, go } = await openingPane(endInChunk2(), (v) => v.current()?.offset > 0);
   go((v) => v.current()?.offset > 0);
