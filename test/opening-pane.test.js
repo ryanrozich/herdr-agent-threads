@@ -49,6 +49,18 @@ test("openingPane: two openings of one file, the first still open, each read the
   expect(a.v.current() === b.v.current()).toBe(false);
 });
 
+// The same, without the read: what the registry held before an opening is not there after it. Two
+// files, so that nothing here waits for a read that never starts.
+test("openingPane: an opening starts with a window registry of its own", async () => {
+  const a = await openingPane(endInChunk2());
+  const before = globalThis.__agentThreadsWindow;
+  expect(before == null).toBe(false);
+  const b = await openingPane(endInChunk2());
+  const after = globalThis.__agentThreadsWindow;
+  expect([after == null, after === before]).toEqual([false, false]);
+  for (const o of [a, b]) { o.go(() => false); await settle(o.v); }
+});
+
 test("the opening: while the session is read there are no rows and no scrolling, only the loading state; a turn whose end is in a later chunk is never running", async () => {
   const { v, cx, go } = await openingPane(endInChunk2(), (v) => v.current()?.offset > 0);
   go((v) => v.current()?.offset > 0);
