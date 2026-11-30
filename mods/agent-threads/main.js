@@ -9402,7 +9402,7 @@ export default class Threads extends View {
         .rounded(8).border_1().border_color(t.border).bg(this.solidFill(t)).shadow_2xl()
         .on_click((_e, cx) => cx.stop_propagation())
         // A pointer press anywhere on the card takes the keyboard ring away.
-        .on_mouse_down("left", (_e, cx) => { this.ringDone = null; if (this.cardRing) { this.cardRing = null; cx.notify(); } })
+        .on_mouse_down("left", (_e, cx) => { this.ringDone = null; this.ringShow = null; if (this.cardRing) { this.cardRing = null; cx.notify(); } })
         .on_mouse_down_out((_e, cx) => { if (this.settingsOpen) { this.closeSettings(); cx.notify(); } })
         .child(head)
         // The always-drawn bar sits in a strip at the right edge, so it takes no press meant
