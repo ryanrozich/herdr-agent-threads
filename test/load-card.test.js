@@ -3,6 +3,7 @@
 // pane's, and Started and Spans go by the session's first turn also once a trim let it go.
 // Made-up sessions only.
 import { test, expect } from "bun:test";
+import { utimesSync } from "node:fs";
 import * as budget from "../mods/agent-threads/budget.js";
 import { apply, newSession } from "../mods/agent-threads/core/turns.js";
 import { openLines } from "../mods/agent-threads/ui.js";
@@ -270,6 +271,91 @@ test("what a look keeps does not keep a closed session alive", async () => {
   expect(refs.filter((r) => r.deref()).length).toBeLessThan(5);
 });
 
+// A Trajectory that reads a session, a Chat with its card up that follows it, the first chunk's
+// look in, and the file written to since. The Chat's rows are built one a draw, so its card stays
+// up a while after the read.
+const LATER = Date.UTC(2027, 0, 10, 9);
+async function nearEnd() {
+  const file = fixture("--only", "1");
+  const st = reader(file);
+  const traj = openPane(file, { view: "trajectory" });
+  await until(() => st.reads.length, "the Trajectory's read");
+  const chat = openPane(file);
+  const s = await carded(chat);
+  await firstChunk(st, s);
+  await until(() => budget.lookOf(s)?.mtime && budget.lookOf(s).peeked, "the first look");
+  info(chat);
+  utimesSync(file, LATER / 1000, LATER / 1000);
+  chat.v.buildMax = () => -1;
+  const end = async () => { st.holdRead = false; await until(() => s.loaded, "the read's end"); };
+  return { st, traj, chat, s, end };
+}
+const stated = async (s) => { for (let k = 0; k < 200 && budget.lookOf(s).mtime !== LATER; k++) await sleep(5); return budget.lookOf(s).mtime; };
+
+test("the reader closes as its read ends, its last stat unanswered: the card of the pane that follows has the file's last write", async () => {
+  const { traj, chat, s, end } = await nearEnd();
+  traj.v.openStat = () => {};
+  await end();
+  traj.v.close();
+  chat.v.render(chat.cx);
+  await stated(s);
+  expect(chat.v.opening.done).toBe(false);
+  expect(chat.v.openInfo(s).active).toBe(LATER);
+}, 30000);
+
+// Holds before the follower's own stat too (a pin): the reader's, though it has no card itself.
+test("a Trajectory whose read ends has the file's last write for the Chat that follows it, with no draw of the Chat's", async () => {
+  const { chat, s, end } = await nearEnd();
+  await end();
+  expect(await stated(s)).toBe(LATER);
+  expect(chat.v.openInfo(s).active).toBe(LATER);
+}, 30000);
+
+// Holds already (a pin).
+test("a look that lands between two chunks asks for a draw of the pane that looked and of the pane that follows", async () => {
+  const file = fixture("--only", "1");
+  const st = reader(file);
+  const chat = openPane(file);
+  const s = await carded(chat);
+  const pin = openPane(file, { view: "pinned" });
+  await carded(pin);
+  await until(() => chat.v.prefsLoaded && pin.v.prefsLoaded, "both panes' settings");
+  st.holdPeek = true;
+  await firstChunk(st, s);
+  await until(() => st.peeks === 1 && budget.lookOf(s)?.mtime, "the stat, with the look held");
+  await sleep(20);
+  pin.v.shareDue = false;
+  let drawn = 0;
+  chat.cx.notifyHook = () => { drawn++; };
+  st.holdPeek = false;
+  await until(() => budget.lookOf(s).peeked, "the look");
+  expect([pin.v.shareDue, drawn > 0]).toEqual([true, true]);
+  st.holdRead = false;
+  await settle(chat.v, 800);
+}, 30000);
+
+// Holds already (a pin).
+test("a look whose stat came to nothing is looked for again by the next pane to read", async () => {
+  const file = fixture("--only", "1");
+  const st = reader(file);
+  const chat = openPane(file);
+  const s = await carded(chat);
+  const pin = openPane(file, { view: "pinned" });
+  await carded(pin);
+  await until(() => chat.v.prefsLoaded && pin.v.prefsLoaded, "both panes' settings");
+  chat.v.openStat = () => {};
+  await firstChunk(st, s);
+  await until(() => budget.lookOf(s)?.peeked, "the look");
+  expect(budget.lookOf(s).mtime).toBeNull();
+  chat.v.close();
+  st.holdRead = 5 * MiB;
+  for (let i = 0; i < 200 && !pin.v.reading; i++) { tick(pin); await sleep(10); }
+  for (let k = 0; k < 200 && !pin.v.openInfo(s).active; k++) await sleep(5);
+  expect([Boolean(pin.v.openInfo(s).active), st.peeks]).toEqual([true, 2]);
+  st.holdRead = false;
+  await settle(pin.v, 800);
+}, 30000);
+
 // ---- B: when the session started ----
 
 // A session of made-up turns, trimmed to its newest turns as the window's guard does.
@@ -344,6 +430,29 @@ test("a session that opens with an agent's message starts there, before its firs
   expect(card.read().start).toBe(first);
   cut(s, 10);
   expect(card.read().start).toBe(first);
+}, 20000);
+
+for (const [name, ts] of [["no time", undefined], ["a time that cannot be read", "not a time"]]) {
+  test(`a session whose first turn has ${name} starts at its first timed turn, before a trim and after it`, async () => {
+    const s = newSession("made-up-untimed", "/made/up/untimed.jsonl");
+    for (let i = 0; i < 30; i++) for (const e of turnEvents(i)) apply(s, i ? e : { ...e, ts });
+    budget.measure(s);
+    const card = await cardOf(s);
+    expect(Number.isFinite(s.turns[0].ts)).toBe(false);
+    const before = card.read().start;
+    cut(s, 29);
+    const one = card.read().start;
+    cut(s, 10);
+    expect([before, one, card.read().start]).toEqual([T0 + 60000, T0 + 60000, T0 + 60000]);
+  }, 20000);
+}
+
+test("a session whose turns that went and first kept turn have no time starts at its first timed turn", async () => {
+  const s = longSession(30, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  const card = await cardOf(s);
+  cut(s, 25);
+  expect(s.turns[0].ts).toBeNull();
+  expect(card.read().start).toBe(T0 + 10 * 60000);
 }, 20000);
 
 // Holds on main too (a pin): the old file's start does not outlive it.
