@@ -109,6 +109,64 @@ held("a session read again from a shorter file, with an open turn it has no more
   expect([w.built > 0, n < 12, v.cardWaits?.size ?? 0]).toEqual([true, true, 0]);
 }));
 
+// A card's own reply, its split out of time (shapeMax), so its placeholder stands; then time again.
+const restOf = (v, n) => v.baseRows.some((r) => r.kind === "mdrest" && r.turn?.n === n);
+function outOfTime({ v, cx }, key, n) {
+  const max = v.shapeMax;
+  v.shapeMax = () => -1;
+  v.toggle(key, cx);
+  draw(v, cx);
+  expect([restOf(v, n), v.cardWaits?.has(key), v.otherLeft > 0]).toEqual([true, true, true]);
+  v.shapeMax = max;
+}
+
+held("nine cards open, the first with its reply still to split: a draw stopped in the build of every row leaves it built in the draws after", (p) => heldClock(() => {
+  const { v, cx, s } = p;
+  feed(s, turns(11));
+  v.follow = false;
+  settleRows(v, cx);
+  for (let i = 2; i <= 9; i++) { v.toggle(`0:${i}`, cx); settleRows(v, cx); }
+  outOfTime(p, "0:1", 1);
+  cx.flush(0);
+  expect(v.againOpen).toBe(true);
+  // Herdr's stop in buildStep's start, the splice refused before it, as over 8 cards are open.
+  const STOP = new Error("stopped by Herdr");
+  const own = v.shapeInView;
+  v.shapeInView = () => { v.shapeInView = own; throw STOP; };
+  expect(() => draw(v, cx)).toThrow("stopped by Herdr");
+  expect([v.rowJob ?? null, restOf(v, 1)]).toEqual([null, true]);
+  dropTimers(v, cx);
+  draw(v, cx);
+  // The light time after a stop is over.
+  v.cutUntil = 0;
+  settleRows(v, cx);
+  expect([restOf(v, 1), v.cardWaits?.size ?? 0]).toEqual([false, 0]);
+}));
+
+held("nine cards open, the first built whole in a slice of a build the reader's next card drops: it is drawn in the draws after", (p) => heldClock(() => {
+  const { v, cx, s } = p;
+  feed(s, turns(600, (i) => paras(i < 10 ? 20 : 2, `Reply ${i}`)));
+  v.follow = false;
+  settleRows(v, cx);
+  for (let i = 2; i <= 9; i++) { v.toggle(`0:${i}`, cx); settleRows(v, cx); }
+  outOfTime(p, "0:1", 1);
+  cx.flush(0);
+  expect(v.againOpen).toBe(true);
+  // Slices of a few turns each, from the first on: the first ones build card 1 whole.
+  const max = v.buildMax;
+  v.buildMax = () => -1;
+  let built = false;
+  const open = v.openReply;
+  v.openReply = function (item, ...a) { const left = this.otherLeft ?? 0; const r = open.call(this, item, ...a); if (item.key === "0:1") built = (this.otherLeft ?? 0) === left; return r; };
+  for (let i = 0; i < 20 && !built; i++) { draw(v, cx); cx.flush(0); }
+  expect([built, v.rowJob != null, restOf(v, 1)]).toEqual([true, true, true]);
+  v.buildMax = max;
+  v.toggle("0:50", cx);
+  draw(v, cx);
+  settleRows(v, cx);
+  expect([restOf(v, 1), v.cardWaits?.size ?? 0, v.open.size]).toEqual([false, 0, 10]);
+}));
+
 // The same key again: with it open, the draw asked for by a card's work left puts that card's
 // rows in place (spliceRows), where a build of every row would do too, at its cost.
 held("an open turn the session has no more does not make a card with work left build every row", (p) => heldClock(() => {
