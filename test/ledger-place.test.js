@@ -1,5 +1,7 @@
 // bun test: the Trajectory's place in its list while the list grows or is built again: at the
-// newest turn when nothing was moved, else on the row the reader was at. Made-up sessions only.
+// newest turn when nothing was moved, and on the row the reader was at after a trim or a read's
+// end. Not for a reader who moved during the first build (an issue of its own): rows then come in
+// over the row they were at. Made-up sessions only.
 import { test, expect } from "bun:test";
 import * as budget from "../mods/agent-threads/budget.js";
 import { apply } from "../mods/agent-threads/core/turns.js";
@@ -32,6 +34,10 @@ const add = (s, from, to) => { for (let i = from; i < to; i++) for (const e of t
 // The row callback is asked first for row 0 alone (measure_item), then for the rows in view: from
 // the first whose bottom is past the top edge, to two past the first whose bottom is past the
 // bottom edge, or to the end (visible_range).
+// The callback belongs to the render that made the list: Herdr calls it in the layout after that
+// render, again in each layout with no render between, and, when it stops a render, in a layout
+// of the list kept from the render before (view.rs; the reader's account of the v0.1.17 source).
+// With no rows it calls neither the measure nor the rows (the same account).
 // Not taken: pixel snapping, the gap, the zoom, the horizontal axis, scroll_to_bottom, and the
 // wheel's own path (a wheel here moves the offset, held at the next layout, and calls the list
 // box's wheel handler if the pane has one).
@@ -39,10 +45,16 @@ function herdrList(v, cx) {
   const list = { off: 0, ask: null, rows: [] };
   v.tscroll = { scroll_to_bottom() {}, scroll_to_item(j, how) { list.ask = { j, how }; } };
   let calls = [];
-  H.listWindow = (n) => {
+  // The list of the last render that ended, and of the one under way.
+  let kept = null;
+  let made = null;
+  H.listWindow = (n) => { made = { n, draw: H.lastList.draw, rows: v.ledgerShown.shown }; return null; };
+  list.paint = () => {
+    const { n, draw, rows } = kept;
     // The rows as drawn, which the list's keys name.
-    list.rows = v.ledgerShown.shown;
-    H.lastList.draw({ start: 0, end: 1 });
+    list.rows = rows;
+    if (!n) { list.ask = null; list.off = 0; return; }
+    draw({ start: 0, end: 1 });
     const at = list.ask;
     list.ask = null;
     if (at && at.j < n) {
@@ -54,9 +66,13 @@ function herdrList(v, cx) {
     list.off = Math.max(0, Math.min(list.off, n * LEDGER_ROW - VIEW));
     const before = (edge) => Math.min(n, Math.floor(edge / LEDGER_ROW));
     const past = before(list.off + VIEW);
-    return { start: before(list.off), end: past === n ? n : Math.min(n, past + 2) };
+    draw({ start: before(list.off), end: past === n ? n : Math.min(n, past + 2) });
   };
-  list.layout = () => { calls = frame(v, cx); };
+  list.layout = () => {
+    made = null;
+    calls = frame(v, cx);
+    if (made) { kept = made; list.paint(); }
+  };
   list.wheel = (px) => {
     list.off = Math.max(0, list.off + px);
     const i = calls.findIndex((c) => c[0] === "id" && c[1] === "th-traj-listbox");
@@ -259,8 +275,147 @@ test("a draw Herdr stops as it asks for the reader's row after a trim: the next 
   // Herdr's stop runs no catch: the render is left open (test/stop-calls.test.js).
   try { list.layout(); } catch (e) { if (e !== STOP) throw e; v.renderOpen = true; }
   expect(stops).toBe(1);
+  // Herdr lays out the list kept from the draw before, whose callback is the old one.
+  list.paint();
   list.settle();
   expect(same(list.top(), top)).toBe(true);
+}, 20000);
+
+// A wheel lays the pane out again with no render between, with the rows from before the trim.
+for (const [name, trims] of [["one trim", [10]], ["two trims", [10, 10]]]) {
+  test(`a layout of the kept list between a trim and the next draw leaves the reader's row as it was: ${name}`, async () => {
+    const { v, s, list } = await ledgerPane(60);
+    list.settle();
+    list.wheel(-list.off);
+    list.wheel(180 * LEDGER_ROW);
+    list.settle();
+    const top = list.top();
+    for (const n of trims) { letGo(v, s, n); list.paint(); }
+    list.settle();
+    expect(s.turns.includes(top.turn)).toBe(true);
+    expect(same(list.top(), top)).toBe(true);
+  }, 20000);
+}
+
+test("a restart lets go of the row at the list's top, and a layout of the kept list gives it none", async () => {
+  const { v, s, list } = await ledgerPane(60);
+  list.settle();
+  expect(typeof v.ttop).toBe("string");
+  v.restartView(s);
+  list.paint();
+  expect([v.ttop, v.ttopTo]).toEqual([null, null]);
+}, 20000);
+
+// ---- a trim past the rows the list has ----
+
+test("a trim that lets go of every turn the list has: the newest turn shows in the next draw", async () => {
+  const { v, s, list } = await ledgerPane(5, false);
+  list.settle();
+  add(s, 5, 60);
+  letGo(v, s, 50);
+  list.layout();
+  expect(Boolean(v.ledgerJob)).toBe(true);
+  expect(list.rows.some(newest(s))).toBe(true);
+}, 20000);
+
+test("a trim that leaves the list less than a view of rows: the newest turn shows in the next draw", async () => {
+  const { v, s, list } = await ledgerPane(60);
+  list.settle();
+  v.tlistH = VIEW;
+  add(s, 60, 100);
+  letGo(v, s, 58);
+  list.layout();
+  expect(Boolean(v.ledgerJob)).toBe(true);
+  expect(list.rows.some(newest(s))).toBe(true);
+}, 20000);
+
+// Holds on the head before too (a pin): a view of rows is enough to keep them.
+test("a trim that leaves the list a view of rows keeps them on screen", async () => {
+  const { v, s, list } = await ledgerPane(60);
+  list.settle();
+  v.tlistH = VIEW;
+  letGo(v, s, 56);
+  list.layout();
+  expect(Boolean(v.ledgerJob)).toBe(true);
+  expect(list.rows.length * LEDGER_ROW).toBe(VIEW);
+}, 20000);
+
+// ---- the timeline after a trim ----
+
+test("after a trim the timeline waits for the rebuilt rows, and takes nothing from the moved ones", async () => {
+  const { v, s, list } = await ledgerPane(60);
+  v.width = 800;
+  v.paneW = 800;
+  v.tlHidden = false;
+  const drawn = () => { for (let k = 0; k < 400 && (k === 0 || v.ledgerJob || v.tlJob || !v.tlModel); k++) list.layout(); };
+  drawn();
+  expect(Boolean(v.tlModel)).toBe(true);
+  letGo(v, s, 10);
+  list.layout();
+  expect(Boolean(v.ledgerJob)).toBe(true);
+  expect([v.tlWait, v.tlModel ?? null, v.tlJob ?? null].map((x) => (x && typeof x === "object" ? "made" : x))).toEqual([true, null, null]);
+  drawn();
+  expect(v.tlModel?.heads.length).toBe(50);
+}, 20000);
+
+// ---- a move that is asked for, or under a cover ----
+
+test("a wheel while the opening is under way counts as the reader's", async () => {
+  const { v, s, list } = await ledgerPane(40, false);
+  list.settle();
+  v.opening = { list: v.sessions, done: false };
+  list.wheel(-30 * LEDGER_ROW);
+  list.layout();
+  const top = list.top();
+  add(s, 40, 60);
+  list.settle();
+  s.loaded = true;
+  s.version++;
+  list.settle();
+  expect(same(list.top(), top)).toBe(true);
+}, 20000);
+
+// Holds on the head before too (a pin).
+for (const card of ["settingsOpen", "keysOpen"]) {
+  test(`a wheel under the card counts as no move: ${card}`, async () => {
+    const { v, list } = await ledgerPane(40, false);
+    list.settle();
+    v[card] = true;
+    list.wheel(-30 * LEDGER_ROW);
+    expect(v.tmoved).toBe(false);
+    v[card] = false;
+    list.wheel(-LEDGER_ROW);
+    expect(v.tmoved).toBe(true);
+  }, 20000);
+}
+
+test("a turn asked for in the same step as a trim, read with it and not in the moved rows, is shown once they are rebuilt", async () => {
+  const { v, s, list } = await ledgerPane(60);
+  list.settle();
+  list.wheel(-list.off);
+  list.wheel(180 * LEDGER_ROW);
+  list.settle();
+  add(s, 60, 62);
+  letGo(v, s, 10);
+  const turn = s.turns[51];
+  v.tscrollTo = "0:52";
+  list.settle();
+  expect(list.shows((r) => r.turn === turn && r.kind === "trh")).toBe(true);
+}, 20000);
+
+test("a trim between a scroll and its 16 ms repeat: the repeat does not go to the turn that took the number", async () => {
+  const { v, cx, s, list } = await ledgerPane(60);
+  list.settle();
+  v.tscrollTo = "0:30";
+  cx.timers.splice(0);
+  list.layout();
+  const held = cx.timers.splice(0).filter((x) => x.ms === 16);
+  expect(held.length).toBe(1);
+  letGo(v, s, 10);
+  list.layout();
+  list.ask = null;
+  held[0].fn(cx);
+  expect(list.ask).toBeNull();
 }, 20000);
 
 // ---- the moved rows ----

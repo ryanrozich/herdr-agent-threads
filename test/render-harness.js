@@ -280,7 +280,9 @@ export function setup() {
       if (Array.isArray(sizes) && sizes.length > 10000) throw new RangeError("item_sizes may contain at most 10000 entries");
       lastList = { sizes: typeof sizes === "number" ? Array.from({ length: n }, () => sizes) : [...sizes], keys: [], draw };
       for (let i = 0; i < n; i++) { if (!(size(i) > 0)) throw new Error(`item ${keyOf(i)} has height ${size(i)}`); lastList.keys.push(keyOf(i)); }
-      draw(listWindow ? listWindow(n) : { start: 0, end: n });
+      // A window that gives no range (null) draws the list itself, after the render.
+      const range = listWindow ? listWindow(n) : { start: 0, end: n };
+      if (range) draw(range);
       return el;
     },
     TextView: { html: (id, html) => { const calls = []; views.push({ id, html, calls }); if (rec) rec.push(["TextView", id]); return viewEl(calls); }, markdown: (id, md) => { mdSources.push([id, md]); const calls = []; views.push({ id, md, calls }); if (rec) rec.push(["TextView", id]); return viewEl(calls); } }, Editor: { new: () => el }, EditorState: { new: (opts) => { const st = { opts, handlers: {}, release() {}, on(ev, f) { st.handlers[ev] = f; return true; } }; editors.push(st); return st; } },
