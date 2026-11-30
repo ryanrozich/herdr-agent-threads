@@ -5,7 +5,7 @@ import { test, expect } from "bun:test";
 import * as T from "../mods/agent-threads/core/turns.js";
 import { measure, sessionBytes, trim } from "../mods/agent-threads/budget.js";
 import { isShown } from "../mods/agent-threads/ui.js";
-import { heldClock, scripted, settleRows, setup } from "./render-harness.js";
+import { frame, heldClock, scripted, settleRows, setup } from "./render-harness.js";
 
 setup();
 
@@ -212,6 +212,49 @@ held("a turn left open below a finished one, first seen in a call stopped among 
   expect(placed(v)).toEqual(["0:5", "0:3"]);
 }));
 
+// Text that comes after a row's end, with no prompt between: it is that row's reply, and so the
+// answer of the rows that row answered, which no event touches again.
+held("a reply that gains text after its end counts for the open turn it answered, below a finished one", ({ v, s }) => heldClock(() => {
+  feed(s, [...replied("One."), ...replied("Two."), prompt("Three, left open."), prompt("Four."), say("Done."), prompt("Five.")]);
+  letScan(v);
+  v.query = "zebra";
+  v.hitsNow();
+  feed(s, [say("Nothing here."), end()]);
+  expect([s.turns[2].answeredBy, s.turns.every((t) => t.done), placed(v)]).toEqual([5, true, []]);
+  feed(s, [say("The zebra list.")]);
+  expect(direct(v, "zebra")).toEqual(["0:5", "0:3"]);
+  expect(placed(v)).toEqual(["0:5", "0:3"]);
+}));
+
+held("a reply that gains text after its end counts for the cut-off prompt it answered, above work that started by itself", ({ v, s }) => heldClock(() => {
+  feed(s, [...cut("The first one."), ...own(), prompt("Another one."), say("Nothing here."), end()]);
+  letScan(v);
+  v.query = "zebra";
+  expect([s.turns[0].answeredIn, placed(v)]).toEqual([3, []]);
+  feed(s, [say("The zebra list.")]);
+  expect(direct(v, "zebra")).toEqual(["0:3", "0:1"]);
+  expect(placed(v)).toEqual(["0:3", "0:1"]);
+}));
+
+// Rows with no reply above a growing turn: the walk back over them gives up at the most turns a
+// tail holds (2,500), since the set is found again then.
+held("a turn growing under 6,000 rows with no reply reads no more of them than a tail holds before the set is found again", ({ v, s }) => heldClock(() => {
+  for (let i = 0; i < 6000; i++) feed(s, cut(`Turn ${i}.`));
+  feed(s, [prompt("Another one.")]);
+  letScan(v);
+  v.query = "zebra";
+  v.hitsNow();
+  holdScan(v);
+  let reads = 0;
+  for (const t of s.turns) {
+    const done = t.done;
+    Object.defineProperty(t, "done", { configurable: true, get() { reads++; return done; } });
+  }
+  s.version++;
+  v.hitsNow();
+  expect([s.turns.length, reads > 0, reads <= 2600]).toEqual([6001, true, true]);
+}));
+
 held("a step's check back that passed closed, cut-off turns starts again when a reply answers them with a match", ({ v, cx, s }) => heldClock(() => {
   feed(s, replied("The first one."));
   for (let i = 1; i <= 200; i++) feed(s, cut(i === 200 || i === 50 ? `Turn ${i}: the zebra list.` : `Turn ${i}: nothing here.`));
@@ -269,4 +312,74 @@ held("Enter before a new search's match is found leaves its selection to land", 
   letScan(v);
   settleRows(v, cx);
   expect(v.sel).toBe("0:21");
+}));
+
+// What moves neither the list nor the selection leaves a new search's selection to land.
+const STAYS = {
+  "the search key": (v, cx) => v.action("filter", cx),
+  "Enter, then the search key,": (v, cx) => { v.action("open", cx); v.action("filter", cx); },
+  "Enter twice": (v, cx) => { v.action("open", cx); v.action("open", cx); },
+  "a click back into the field": (v, cx) => {
+    v.action("open", cx);
+    const calls = frame(v, cx);
+    const at = calls.findIndex((c) => c[0] === "id" && c[1] === "th-search-field");
+    const down = calls.slice(at).find((c) => c[0] === "on_mouse_down");
+    down[2]({}, cx);
+  },
+};
+for (const [how, act] of Object.entries(STAYS)) held(`${how} before a new search's match is found leaves its selection to land`, (p) => heldClock(() => {
+  const { v, cx } = p;
+  waiting(p);
+  settleRows(v, cx);
+  const moves = v.readerMoves ?? 0;
+  act(v, cx);
+  expect((v.readerMoves ?? 0) > moves).toBe(true);
+  letScan(v);
+  settleRows(v, cx);
+  expect([v.hits.done, v.sel]).toEqual([true, "0:21"]);
+}));
+
+// No turn matches, so the search's rows are empty; one that matches comes in before the scan ends.
+held("the first turn's key with no row to go to, before a new search's match comes in, leaves its selection to land", ({ v, cx, s }) => heldClock(() => {
+  feed(s, zebras(10, () => false));
+  v.follow = false;
+  settleRows(v, cx);
+  holdScan(v);
+  v.sel = "0:10";
+  v.filtering = true;
+  v.action("search:zebra", cx);
+  settleRows(v, cx);
+  expect([v.turnKeys(v.allRows()), v.hitsSelect?.sel, v.sel]).toEqual([[], "0:10", "0:10"]);
+  const moves = v.readerMoves ?? 0;
+  v.action("first", cx);
+  expect((v.readerMoves ?? 0) > moves).toBe(true);
+  feed(s, replied("The zebra list."));
+  letScan(v);
+  settleRows(v, cx);
+  expect(v.sel).toBe("0:11");
+}));
+
+held("a drag of the list's bar after a draw stopped with a step's landing in it is not taken back by the next draw", ({ v, cx, s }) => heldClock(() => {
+  feed(s, zebras(40, (i) => i === 4 || i === 39));
+  holdScan(v);
+  v.sel = "0:40";
+  v.action("search:zebra", cx);
+  v.action("olderMatch", cx);
+  settleRows(v, cx);
+  v.scrollTo = null;
+  letScan(v);
+  const frame = v.frame;
+  v.frame = function (...a) { frame.apply(this, a); throw new Error("stopped"); };
+  expect(() => v.render(cx)).toThrow("stopped");
+  v.renderOpen = true;
+  cx.timers = [];
+  expect([v.sel, v.scrollTo ?? null, v.renderWant.scrollTo?.key]).toEqual(["0:5", null, "0:5"]);
+  const moves = v.readerMoves ?? 0;
+  drag(v);
+  expect(v.readerMoves).toBe(moves + 1);
+  let next = null;
+  v.frame = function (...a) { next ??= { key: this.scrollTo?.key ?? null }; return frame.apply(this, a); };
+  v.render(cx);
+  delete v.frame;
+  expect(next).toEqual({ key: null });
 }));
