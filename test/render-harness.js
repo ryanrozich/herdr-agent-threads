@@ -97,6 +97,10 @@ export let herdrSettings = { font_family: "Mono" };
 export let hostPlatform = "linux";
 // updates().app.version: Herdr's version.
 export let herdrVersion = "0.1.17";
+// Herdr's commands() list: null (the default) stands for a Herdr without pane.rename, as the
+// panes look today; a list with { name: "pane.rename" } for Herdr 0.1.17 and later, whose
+// run("pane.rename") names the pane in state.panes as Herdr does (trimmed; "" unnamed).
+export let herdrCommands = null;
 // Reads of Herdr's settings, panes and terminals, for the draw-time guard.
 export const hostReads = { settings: 0, panes: 0, terminals: 0 };
 // With marks set, exec records when the script hands off ("out") and gets its answer back
@@ -163,7 +167,16 @@ export function herdrRest() { return {
   theme: () => theme, themes: () => [{ name: "test", colors: theme }], settings: () => { hostReads.settings++; return herdrSettings; },
   panes: () => { hostReads.panes++; return state.panes; }, terminals: () => { hostReads.terminals++; return state.terminals; }, spaces: () => [{ tabs: [{ id: "A", name: "work" }] }],
   focused: () => focusNow, props: () => state.props,
-  run: (name, args) => { log.push(["run", name, args ?? null]); if (name === "pane.focus") afterFocus(args); return null; },
+  run: (name, args) => {
+    log.push(["run", name, args ?? null]);
+    if (name === "pane.focus") afterFocus(args);
+    if (name === "pane.rename" && herdrCommands?.some((c) => c.name === "pane.rename")) {
+      const p = state.panes.find((x) => x.pane === args?.pane);
+      if (p && typeof args?.name === "string") p.name = args.name.trim() || null;
+    }
+    return null;
+  },
+  commands: () => herdrCommands,
   shared: (k) => state.shared[k], setShared: (k, v) => { state.shared[k] = v; },
   closeOverlay: (id) => { closed.push(id); return null; }, openOverlay: (spec) => { overlays.push(spec); return `ov${overlays.length}`; }, notify: (n) => { log.push(["notify", n]); return null; }, nextCommand: never,
 }; }
@@ -205,6 +218,7 @@ export function reset() {
   herdrSettings = { font_family: "Mono" };
   hostPlatform = "linux";
   herdrVersion = "0.1.17";
+  herdrCommands = null;
   marks = null;
   pinWrites = 0;
   extractCalls = null;
@@ -602,6 +616,8 @@ export const H = {
   set hostPlatform(x) { hostPlatform = x; },
   get herdrVersion() { return herdrVersion; },
   set herdrVersion(x) { herdrVersion = x; },
+  get herdrCommands() { return herdrCommands; },
+  set herdrCommands(x) { herdrCommands = x; },
   get marks() { return marks; },
   set marks(x) { marks = x; },
   get pinWrites() { return pinWrites; },
