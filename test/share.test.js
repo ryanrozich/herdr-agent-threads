@@ -768,6 +768,26 @@ test("a read the watchdog stops leaves the pane's mark its own, not a follower's
   expect(other.v.shareSeen?.follower).toBe(false);
 }, 20000);
 
+test("a read the watchdog stops does not hide new turns from a pane that shares the session", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 60 });
+  const chat = openPane(file);
+  await settle(chat.v);
+  const other = openPane(file);
+  await settle(other.v);
+  other.v.follow = false;
+  other.v.sel = "0:30";
+  other.v.followShared(other.cx);
+  fakeReader({ [file]: 62 });
+  chat.v.read(chat.cx);
+  await settle(chat.v);
+  other.v.unseen = false;
+  Object.assign(other.v, { reading: true, readWaiting: true, readStalls: 1, lastTick: Date.now(), readBeat: Date.now() - 3600000 });
+  other.v.watchRead(other.cx);
+  expect(other.v.reading).toBe(false);
+  expect([other.v.followShared(other.cx), Boolean(other.v.unseen)]).toEqual([true, true]);
+}, 20000);
+
 test("a read the watchdog stops after the pane moved to a new session lets go of the old session's claim, and the pane following it reads on", async () => {
   const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
   fakeReader({ [f1]: 200, [f2]: 3 }, 16000);
@@ -807,9 +827,54 @@ for (const turns of [1, 60]) {
     const traj = openPane(f1, { view: "trajectory" });
     await until(() => traj.v.refused, "the Trajectory standing back");
     expect(s.turns.length).toBe(0);
-    expect(pin.v.refused).toEqual({ file: f1 });
+    // The pane's own refusal is for its current session only.
+    expect(pin.v.refused ?? null).toBeNull();
   }, 20000);
 }
+
+test("refusing a session a pane holds as an older one leaves that pane's refusal of its current session", async () => {
+  const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
+  fakeReader({ [f1]: 1, [f2]: 3 });
+  const pin = openPane(f1, { view: "pinned" });
+  await settle(pin.v);
+  const s = pin.v.current();
+  pin.v.adopt({ kind: "found", id: "made-up-second", file: f2, live: true }, pin.cx);
+  await settle(pin.v);
+  pin.v.refuse(pin.v.current());
+  expect(pin.v.refusedNow()).toBe(true);
+  phantom(BUDGET);
+  const traj = openPane(f1, { view: "trajectory" });
+  await until(() => traj.v.refused, "the Trajectory standing back");
+  expect(s.turns.length).toBe(0);
+  expect(pin.v.refused).toEqual({ file: f2 });
+  expect(pin.v.refusedNow()).toBe(true);
+}, 20000);
+
+test("a pane that joins a session too large for the window stops the read another pane has out: its answer is not applied to the emptied session", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 60 });
+  const pin = openPane(file, { view: "pinned" });
+  await settle(pin.v);
+  const s = pin.v.current();
+  // More was written, and the call that reads it is out.
+  fakeReader({ [file]: 70 });
+  const inner = H.extractHook;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  H.extractHook = async (args) => { await gate; return inner(args); };
+  pin.v.read(pin.cx);
+  await until(() => pin.v.readWaiting, "the call for more");
+  const other = phantom(BUDGET);
+  const traj = openPane(file, { view: "trajectory" });
+  await until(() => traj.v.refused, "the Trajectory standing back");
+  expect(s.turns.length).toBe(0);
+  const stopped = !pin.v.reading;
+  // The window has room again before the answer: the guard would not refuse what it brought.
+  windowState().panes.delete(other);
+  release();
+  await sleep(300);
+  expect([stopped, s.turns.length, s.offset]).toEqual([true, 0, 0]);
+}, 20000);
 
 // A pane on file whose first extractor call never returns.
 async function hungPane(file, props = {}) {
@@ -856,6 +921,31 @@ test("a Retry refused before it reads keeps no session as the stopped read's cla
   expect(p.v.refused).toEqual({ file });
   expect(p.v.reading).toBe(false);
   expect(p.v.readClaim).toBeFalsy();
+}, 20000);
+
+test("a Retry refused before it reads lets go of the stopped read's claim and of the window's read turn", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 5 });
+  const p = await hungPane(file, { view: "pinned" });
+  const s = p.v.current();
+  expect([readerOf(s) === p.v, windowState().lock?.e === p.v.mem]).toEqual([true, true]);
+  phantom(BUDGET + 1);
+  p.v.retryRead(p.cx);
+  expect(p.v.refused).toEqual({ file });
+  expect([readerOf(s) === p.v, windowState().lock?.e === p.v.mem]).toEqual([false, false]);
+}, 20000);
+
+test("a Retry after a /clear lets go of the older session's claim, which the stopped read had", async () => {
+  const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
+  fakeReader({ [f1]: 5, [f2]: 3 });
+  const p = await hungPane(f1, { view: "pinned" });
+  const s1 = p.v.current();
+  p.v.adopt({ kind: "found", id: "made-up-second", file: f2, live: true }, p.cx);
+  expect(p.v.current()).not.toBe(s1);
+  expect(readerOf(s1) === p.v).toBe(true);
+  phantom(BUDGET + 1);
+  p.v.retryRead(p.cx);
+  expect([p.v.reading, readerOf(s1) === p.v, windowState().lock?.e === p.v.mem]).toEqual([false, false, false]);
 }, 20000);
 
 test("picking another transcript keeps no session as the read's claim", async () => {
