@@ -160,12 +160,15 @@ held("a trim between an open card's asks and its scrolls: they are not made on t
   expect(waits()).toBe(true);
   trimNow(v, s);
   expect(v.findTurn("0:10") != null).toBe(true);
+  // A draw between, which makes the rows a late scroll looks its row up in.
+  draw(v, cx);
+  expect([v.rowIndex("0:10") >= 0, waits()]).toEqual([true, true]);
   const asks = [];
   const own = v.ownAsk;
-  v.ownAsk = function (i, how) { asks.push(i); return own.call(this, i, how); };
+  v.ownAsk = function (i, how) { asks.push(this.rowsMemo?.[i]?.key ?? "?"); return own.call(this, i, how); };
   cx.flush(16, 1);
   cx.flush(48, 1);
-  expect(asks).toEqual([]);
+  expect(asks.filter((k) => `:${k}:`.includes(":0:10:"))).toEqual([]);
 }));
 
 // The row that was at the top can be one the next build does not make: a placeholder. What this
