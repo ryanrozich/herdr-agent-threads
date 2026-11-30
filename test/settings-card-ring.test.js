@@ -156,7 +156,8 @@ for (const bar of [false, true]) {
 
 // In that pane, what the reader does after the draw that opened the rule and before the report
 // that the view is held in. Nothing more is asked of the list, and it stays where it was put.
-// The press is a pointer press on the card, which stands in for one on its bar.
+// The press is a pointer press on the card, not on its always-drawn bar: by Herdr's source the
+// bar stops a press on it before the card's own handler, so nothing here stands in for that.
 const between = {
   "the reader wheels": (v, s) => { s.y = 16; v.cardWheel({ delta: { y: -16 }, position: { x: 1, y: 1 } }, "links", "area"); },
   "the reader scrolls with a key": (v, _s, cx) => v.action("settingsScroll:home", cx),
@@ -181,6 +182,24 @@ for (const [what, act] of Object.entries(between)) {
     } finally { over(v); }
   });
 }
+
+test("a press on the card after the report that the view is held in and before the next draw: the late reveal moves nothing", async () => {
+  const { v, cx, s, asked } = await atAddRule(false, 1200);
+  try {
+    press(v, cx, "enter");
+    let pending = null;
+    s.next = (c) => {
+      s.after = () => {
+        pending = v.ringShow != null;
+        c.slice(c.findIndex((e) => e[0] === "id" && e[1] === "th-set-card")).find((e) => e[0] === "on_mouse_down").at(-1)({}, cx);
+      };
+    };
+    s.frame();
+    // The report asked for the late reveal, and the press came before the draw that does it.
+    expect([s.next, pending]).toEqual([null, true]);
+    expect([s.y, v.cardScrolls.links.asked.slice(asked)]).toEqual([0, []]);
+  } finally { over(v); }
+});
 
 test("at 250 ms the late reveal is still asked", async () => {
   const { v, cx, s, asked } = await atAddRule(false, 1200);
