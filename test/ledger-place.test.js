@@ -4,7 +4,7 @@
 // over the row they were at. Made-up sessions only.
 import { test, expect } from "bun:test";
 import * as budget from "../mods/agent-threads/budget.js";
-import { apply } from "../mods/agent-threads/core/turns.js";
+import { apply, newSession } from "../mods/agent-threads/core/turns.js";
 import * as ledger from "../mods/agent-threads/ledger.js";
 import { frame, H, scripted, setup } from "./render-harness.js";
 
@@ -478,6 +478,55 @@ test("a click between a trim and the next draw selects no turn that took the num
   const was = v.tsel;
   list.click("0:40");
   expect([was, v.tsel]).toEqual(["0:20", "0:20"]);
+}, 20000);
+
+// An earlier session's trim moves none of the newer one's keys.
+test("a click between an earlier session's trim and the next draw counts on a row of the newer session, and on none of its own", async () => {
+  const { v, s, list } = await ledgerPane(20);
+  const s2 = newSession("00000000-0000-4000-8000-00000000000b", s.file);
+  add(s2, 20, 60);
+  s2.loaded = true;
+  v.sessions.push(s2);
+  list.settle();
+  letGo(v, s, 5);
+  list.click("1:10");
+  expect(v.tsel).toBe("1:10");
+  list.click("0:12");
+  expect(v.tsel).toBe("1:10");
+}, 20000);
+
+// ---- a filter press is the reader's move ----
+
+test("a filter pressed while the session is read: the list is not taken to the newest turn when the read ends", async () => {
+  const { v, s, list } = await ledgerPane(40, false);
+  list.settle();
+  // Tools off and on again: the shorter list holds the offset, up in the longer one.
+  for (let k = 0; k < 2; k++) { v.ledgerFilter("tools"); list.layout(); }
+  const top = list.top();
+  add(s, 40, 60);
+  list.settle();
+  s.loaded = true;
+  s.version++;
+  list.settle();
+  expect(same(list.top(), top)).toBe(true);
+  expect(list.shows(newest(s))).toBe(false);
+}, 20000);
+
+test("a trim under a filter that leaves few rows, and the filter off again: the list is not taken to the newest turn when the build ends", async () => {
+  const { v, s, list } = await ledgerPane(0);
+  for (let i = 0; i < 58; i++) for (const e of turnOf(i)) if (e.k !== "u") apply(s, e);
+  add(s, 58, 60);
+  list.settle();
+  v.tlistH = VIEW;
+  for (const k of ["input", "model"]) v.ledgerFilter(k);
+  list.layout();
+  expect([list.rows.length > 0, list.rows.length < 20, v.tend]).toEqual([true, true, true]);
+  letGo(v, s, 10);
+  for (const k of ["input", "model"]) v.ledgerFilter(k);
+  list.layout();
+  expect(Boolean(v.ledgerJob)).toBe(true);
+  list.settle();
+  expect(list.shows(newest(s))).toBe(false);
 }, 20000);
 
 // ---- the timeline after a trim ----
