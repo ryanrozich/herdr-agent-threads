@@ -435,6 +435,19 @@ for (const [name, move] of [["a wheel", (_v, list) => list.wheel(-LEDGER_ROW)], 
   }, 20000);
 }
 
+test("a click that opens the detail under the list keeps the ask for its row, and drops the one that waited", async () => {
+  const { v, list } = await ledgerPane(60);
+  v.width = 460;
+  v.paneW = 460;
+  list.settle();
+  const key = v.ledgerRows()[v.ledgerSel(v.ledgerRows())].key;
+  v.tscrollTo = "0:999";
+  v.tdetail = false;
+  expect(v.trajShape(false).side).toBe("under");
+  v.ledgerClick(key);
+  expect([v.detailOpen(), v.tscrollTo]).toEqual([true, key]);
+}, 20000);
+
 // The first build's partial list: an ask it has no row for is spent, and waits for nothing.
 test("an ask for a turn the newest turns alone do not hold is spent by the first draw", async () => {
   const { v, list } = await ledgerPane(60);
