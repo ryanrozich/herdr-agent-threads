@@ -9344,9 +9344,11 @@ export default class Threads extends View {
     // At most the foot's space and the gap: the strip of list under the card comes from bodyH
     // alone, so a rootH larger than the pane takes no more than this from the rows' room.
     const inset = Math.min(this.footSpace() + CARD_GAP, Math.max(0, h - top - Math.max(room, fixed)));
-    // The view's height as drawn (smaller than bodyH when the place holds the card in).
+    // The view's height: what the card asks for, or less when the last report (h) was below
+    // what it asked for then (of), which is the place holding it in. A report equal to what
+    // was asked is no limit on rows that grow, and no other report need come for them.
     const seen = this.cardViewH?.[key];
-    const viewH = seen != null ? Math.min(bodyH, seen) : bodyH;
+    const viewH = seen && seen.h < seen.of - 1 ? Math.min(bodyH, seen.h) : bodyH;
     // Built top to bottom (the foot last, in place), so the controls take their places in
     // Tab's order as drawn.
     this.cardStops = [];
@@ -9366,7 +9368,9 @@ export default class Threads extends View {
     const view = (size, cx) => {
       const vh = size.height / this.zoom();
       const all = (this.cardViewH ??= {});
-      if (Math.abs((all[key] ?? -1) - vh) > 1) { all[key] = vh; cx.notify(); }
+      const moved = Math.abs((all[key]?.h ?? -1) - vh) > 1;
+      all[key] = { h: vh, of: bodyH };
+      if (moved) cx.notify();
     };
     const body = v_flex().id(id).flex_shrink(1).min_h(0).h(bodyH)
       .when(this.cardBar, (el) => el.overflow_y_scroll()).when(!this.cardBar, (el) => el.overflow_y_scrollbar())
@@ -9385,7 +9389,7 @@ export default class Threads extends View {
       .on_scroll_wheel((_e, cx) => cx.stop_propagation())
       // The place: no listeners, so a press under a short card still reaches the layer.
       .child(v_flex().id("th-set-place").absolute().top(top).right(CARD_GAP).w(w).bottom(inset)
-      .child(v_flex().id("th-set-card").flex_shrink(1).min_h(0).max_h("100%")
+      .child(v_flex().id("th-set-card").flex_shrink(1).min_h(fixed).max_h("100%")
         .rounded(8).border_1().border_color(t.border).bg(this.solidFill(t)).shadow_2xl()
         .on_click((_e, cx) => cx.stop_propagation())
         // A pointer press anywhere on the card takes the keyboard ring away.
@@ -9395,7 +9399,7 @@ export default class Threads extends View {
         // The always-drawn bar sits in a strip at the right edge, so it takes no press meant
         // for a row.
         .child(this.cardBar
-          ? v_flex().relative().flex_shrink(1).min_h(0).h(bodyH).on_size_change(view).child(body)
+          ? v_flex().id(`th-set-strip-${key}-${this.cardOpens}`).relative().flex_shrink(1).min_h(0).h(bodyH).on_size_change(view).child(body)
             .child(div().absolute().top(0).bottom(0).right(0).w(CARD_BAR_W).child(gpuiBase.Scrollbar.vertical(id).mode("always").absolute().top(0).bottom(0).left(0).right(0)))
           : body.on_size_change(view))
         .child(this.cardFoot(t, pad))));
