@@ -163,6 +163,12 @@ export function shiftKey(key, si, k) {
   if (n < 1) return null;
   return `${key.slice(0, m.index)}${m[1]}${si}:${n}${key.slice(m.index + m[0].length)}`;
 }
+// The turn's key ("si:n") in a row's or a part's key, or null.
+export function turnOfKey(key) {
+  if (typeof key !== "string" || NOT_A_TURN.test(key)) return null;
+  const m = /(?:^|:)(\d+:\d+)(?=:|$)/.exec(key);
+  return m ? m[1] : null;
+}
 // { shown, of } for a session trim() cut, else null; and the line the list shows over it.
 export function tailOf(s) {
   const d = META.get(s)?.dropped ?? 0;

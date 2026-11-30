@@ -537,7 +537,9 @@ export function mdSplitOn(job, lines = Infinity, units = Infinity) {
   // its body in the room its repeated lines leave, each piece with them (a table's header and
   // rule rows, or the fence's opening and closing lines); then on from its end. With none, or
   // when the repeated lines would take half the room, the rest at lines and words.
-  const plain = (from) => ({ from, to: blk.L.length, room: max, wrap: null, k: from, out: { chunk: [], len: 0 }, inner: null, next: null });
+  // a, b: the lines of a fence in it, which are code (an open one, or one whose own lines leave
+  // too little room), split at spaces only, as a fence's body is (runStep).
+  const plain = (from, a = 0, b = 0) => ({ from, to: blk.L.length, room: max, wrap: null, k: from, out: { chunk: [], len: 0 }, inner: null, next: null, a, b });
   const runStep = () => {
     const r = blk.run;
     const { L } = blk;
@@ -584,7 +586,8 @@ export function mdSplitOn(job, lines = Infinity, units = Infinity) {
     // a view is looked at for a mark as it is measured, in the same steps.
     const [k, end] = utf8Run(w.word, w.wScan, Math.min(w.word.length, w.wScan + Math.max(256, room())));
     // Not in code, which is kept as typed: there a word over a view stays whole, as before.
-    const long = !w.inSub && !r.code && w.word.length > MD_VIEW_CHARS;
+    const code = r.code || (r.k >= r.a && r.k < r.b);
+    const long = !w.inSub && !code && w.word.length > MD_VIEW_CHARS;
     // Counted up to the mark found, as the search stops there: the whole slice made a read of the
     // whole word count more than reads a step at a time.
     if (long && !w.mark) { const m = MD_MARK.exec(w.word.slice(w.wScan, end)); w.mark = m != null; work += m ? m.index + 1 : end - w.wScan; }
@@ -603,7 +606,7 @@ export function mdSplitOn(job, lines = Infinity, units = Infinity) {
     work += LINE_UNITS;
     if (sp?.ch) {
       // A fence's lines, to the one that closes it.
-      if (sp.j >= L.length) { blk.run = plain(blk.p); blk.sp = null; return; }
+      if (sp.j >= L.length) { blk.run = plain(blk.p, sp.at, L.length); blk.sp = null; return; }
       if (L[sp.j].match(FENCE)?.[1][0] !== sp.ch) { sp.j++; return; }
       return found(sp.at, sp.j + 1, L[sp.at], `\n${L[sp.j]}`, ls[sp.at], 1 + ls[sp.j]);
     }
@@ -624,7 +627,7 @@ export function mdSplitOn(job, lines = Infinity, units = Infinity) {
     const to = foot ? end - 1 : end;
     const extra = headLen + 1 + footLen;
     blk.sp = null;
-    if (extra * 2 > max || to <= from) { blk.run = plain(blk.p); return; }
+    if (extra * 2 > max || to <= from) { blk.run = foot ? plain(blk.p, a, end) : plain(blk.p); return; }
     // A fence's body is code (foot: its closing line), split at spaces only (runStep).
     const own = { from, to, room: max - extra, wrap: { head, foot, extra }, code: Boolean(foot), k: from, out: { chunk: [], len: 0 }, inner: null, next: end };
     // The lines before it first, as their own run, then its body.

@@ -119,7 +119,7 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, trim, shiftKey, tailOf, tailNote, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, trim, shiftKey, turnOfKey, tailOf, tailNote, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf } from "./budget.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
@@ -142,7 +142,7 @@ const TURN_KEYED = Object.freeze([
   ["textSel", "key", { lazy: true }], ["selecting", "key"],
   ["open", "set"], ["full", "set"], ["lineOpen", "set"], ["lineTouched", "set"], ["groupOpen", "set"], ["groupTouched", "set"],
   ["callOpen", "set"], ["callAll", "set"], ["codeDue", "set", { lazy: true }], ["liveCode", "set", { lazy: true }],
-  ["mdBroken", "set", { lazy: true }],
+  ["mdBroken", "set", { lazy: true }], ["cardWaits", "set", { lazy: true }],
   ["code", "editors"], ["cutRows", "map", { lazy: true }], ["railTurns", "rail", { lazy: true }],
   ["scrollTo", ["key", "or", "head"], { lazy: true }], ["openWait", ["key"], { lazy: true }], ["pinResume", ["key", "part"]],
   ["outlineBack", ["sel", "top"]], ["flash", ["key"], { lazy: true }], ["railGrow", ["key"], { lazy: true }], ["selEditor", ["key"]],
@@ -160,7 +160,7 @@ const TURN_KEYED_RESET = Object.freeze([
   "tlModel", "tlJob", "tlKeep", "tlHatch", "fillMemo", "bubbleMemo", "mdMemo", "tableMemo", "outEds",
   "codeInfo", "landed", "diagramOpened", "outputOpened", "drawingRow", "drawError", "lastRange",
   "stickyShown", "stickyNow", "buildRail", "railMemo", "dayOfRows", "stickRows", "staleRows", "buildStale", "hoverPin", "unpinDown", "railHover", "railQuiet", "railHeld",
-  "dayAbove", "railSeen", "focusedEd", "ledgerShown", "ledgerJob", "tlFails", "shareSeen",
+  "dayAbove", "railSeen", "focusedEd", "ledgerShown", "ledgerJob", "tlFails", "shareSeen", "partTurns", "linkMemo",
 ]);
 
 const ICON = (n) => `mods/${MOD}/${n}.svg`;
@@ -2990,6 +2990,11 @@ export default class Threads extends View {
     // so a reply that came with the trimming chunk is still noted as new (followShared).
     const was = this.shareSeen;
     if (was?.s === s) this.shareSeen = { ...was, n: Math.max(0, was.n - k), sig: shiftKey(was.sig, si, k) };
+    // The open replies' records and links hold rows and keys under the old numbers: made again.
+    this.partTurns = null;
+    this.linkMemo = null;
+    // A card's scrolls still to come hold its rows from before: their keys are other turns' now.
+    this.cardN = (this.cardN ?? 0) + 1;
     if (s === this.current()) this.trimmedCurrent(s, si, k);
     else this.trimmedOlder(s, si, k);
   }
@@ -3004,7 +3009,7 @@ export default class Threads extends View {
     // kept instead.
     this.shiftKeys(si, k);
     // The top row's turn went: the tail's first turn is at the top now.
-    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? `${si}:1`, how: "top" };
+    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = this.topScroll(this.topKey ?? `${si}:1`);
     this.shiftRows(s, si, k);
     this.dropBuilt();
     this.dropTexts(s);
@@ -3039,7 +3044,7 @@ export default class Threads extends View {
     // a reader who is not following keeps the row at the top, in either session, as in guard.
     // Asked once the keys moved, so a jump to a turn that went leaves the top row kept.
     this.shiftKeys(si, k);
-    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? `${si}:1`, how: "top" };
+    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = this.topScroll(this.topKey ?? `${si}:1`);
     this.shiftRows(s, si, k);
     this.dropBuilt();
     this.dropTexts(s);
@@ -3709,12 +3714,17 @@ export default class Threads extends View {
       this.shapeStart();
       this.shapeLeft = 0;
       this.otherLeft = 0;
+      const again = this.againOpen;
       this.againOpen = false;
       this.reshapeDue = false;
       this.shapeInView(status);
       // Only the newest turns changed (a turn came in, the running one grew, the next piece
       // of a long session was read): the rows before them are kept (keptFrom).
-      const from = this.rowsKey != null && this.baseRows?.length ? this.keptFrom(rest) : null;
+      // Asked for by work left in a card (againOpen, which spliceRows did not take), the rows kept
+      // end before the first card that waits: kept, it would be counted again and never built.
+      let before = Infinity;
+      if (again) for (const k of this.cardWaits ?? []) before = Math.min(before, this.open.has(k) ? this.baseIndex?.get(k) ?? Infinity : Infinity);
+      const from = this.rowsKey != null && this.baseRows?.length ? this.keptFrom(rest, before) : null;
       const index = from ? new Map(this.baseIndex) : new Map();
       if (from) for (let i = from.row; i < this.baseRows.length; i++) index.delete(this.baseRows[i].key);
       // An open card's rows kept unbuilt keep whatever work they wait on (a placeholder, a part
@@ -3877,8 +3887,8 @@ export default class Threads extends View {
   // session changed, and in it only turns at or after a turn with its reply. A turn with no
   // reply yet can still change (it is open, a later turn answers it, or it is the newest), so
   // the rebuild starts at the last mark (a day band, or every BAND_MARK turns in one) before
-  // the first such turn (firstChanged).
-  keptFrom(rest) {
+  // the first such turn (firstChanged), at the row before or above it.
+  keptFrom(rest, before = Infinity) {
     const b = this.rowBuild;
     if (!b || b.rest !== rest || !b.multi || this.view === "pinned" || this.outlined() || this.filterText()) return null;
     const S = this.sessions;
@@ -3894,7 +3904,7 @@ export default class Threads extends View {
     const safe = this.firstChanged(turns, was, b.vers[L]);
     for (let k = b.marks.length - 1; k >= 0; k--) {
       const m = b.marks[k];
-      if (m.ti <= safe) return { ...m, marks: b.marks.slice(0, k) };
+      if (m.ti <= safe && m.row <= before) return { ...m, marks: b.marks.slice(0, k) };
     }
     return null;
   }
@@ -4194,8 +4204,9 @@ export default class Threads extends View {
     for (const k of keys) {
       const at = this.baseIndex.get(k) ?? this.baseIndex.get(`imgs:${k}`);
       const r = at != null ? this.baseRows[at] : null;
-      // Not shown (an agent turn while they are hidden): its parts draw nothing.
-      if (!r) { if (this.findTurn(k)) continue; return false; }
+      // Not shown (an agent turn while they are hidden), or a turn the session has no more (it
+      // was read again from a shorter file, and the turn's key stayed open): it draws nothing.
+      if (!r) continue;
       if (!r.turn || r.si == null || !r.s) return false;
       let a = at;
       let z = at;
@@ -6371,6 +6382,12 @@ export default class Threads extends View {
     for (const k of [st.key, ...(st.or ?? [])]) { const i = this.rowIndex(k); if (i >= 0) return { i, how: st.how }; }
     return st.head ? { i: this.rowIndex(st.head), how: "card" } : { i: -1, how: st.how };
   }
+  // The row at the top kept there. It can be one the next build does not make (a placeholder of
+  // an open reply, once its parts are in): its turn's head then.
+  topScroll(key) {
+    const head = turnOfKey(key);
+    return { key, how: "top", ...(head && head !== key ? { or: [head] } : {}) };
+  }
   // A scroll the pane asks for itself, by its own count (askN): the frame that takes it does
   // not count it as the reader's (stickCheck), wherever it lands. A scrollTo's landing and a
   // held place let go (letGo) ask this way; nothing but stickCheck reads the count.
@@ -7555,6 +7572,9 @@ export default class Threads extends View {
   // standing in keeps its height while only the second changed.
   rowsGeo() {
     this.partSv = `${this.linksVer}|${this.repoSig()}|${this.measEpoch ?? 0}`;
+    return this.geoNow();
+  }
+  geoNow() {
     return `${this.sigBase()}|${this.prose()}|${this.rt().line}|${this.paraGap()}|${this.railShown() ? 1 : 0}|${this.colLeft()}|${this.pw()}`;
   }
   sameItem(row, item) {
@@ -7854,7 +7874,7 @@ export default class Threads extends View {
       this.sel = rest.slice(0, 2).join(":");
       return cx.notify();
     }
-    if (["md", "nr", "code", "lh", "sx", "it", "cl", "ws"].includes(kind)) { this.sel = rest.slice(0, 2).join(":"); return cx.notify(); }
+    if (["md", "mr", "nr", "code", "lh", "sx", "it", "cl", "ws"].includes(kind)) { this.sel = rest.slice(0, 2).join(":"); return cx.notify(); }
   }
 
   // The icons of the strip under a reply, from the left edge of the list (ui.js actsLayout):
@@ -8801,6 +8821,8 @@ export default class Threads extends View {
       // So are the sender count's next draw and a held column's draw once the pane is still.
       this.countNext = false;
       this.holdNext = false;
+      // And the draw at a waiting scroll's 2 s limit.
+      this.scrollLimitNext = false;
       this.tlNext = false;
       // A scroll the stopped render took on (the jump to the newest turn, a return to a pin)
       // is asked for again: it was taken before the list was drawn. Not after the reader's
@@ -12171,7 +12193,12 @@ export default class Threads extends View {
     const r = i != null ? this.baseRows[i] : null;
     if (r?.key === rowKey) {
       this.baseSizes[i] = this.height(r);
-      if (r.kind === "md" && this.partHs?.has(r)) this.partHs.set(r, { h: this.baseSizes[i], geo: this.partGeo, sv: this.partSv });
+      // The height just worked out is for the layout now: kept only when that is still the one
+      // the records are for (partGeo), else the part is sized again at the next build.
+      if (r.kind === "md" && this.partHs?.has(r)) {
+        if (this.geoNow() === this.partGeo) this.partHs.set(r, { h: this.baseSizes[i], geo: this.partGeo, sv: this.partSv });
+        else this.partHs.delete(r);
+      }
       this.sizesVer = (this.sizesVer ?? 0) + 1;
       // The turn's kept rows (closedCached) have the old size: built again next time.
       // A row kept for this layout gets the new size too, so a drag back to this width builds
@@ -12402,7 +12429,7 @@ export default class Threads extends View {
     // kept at the place it had: the end when the end was on screen.
     this.listGen = (this.listGen ?? 0) + 1;
     if (this.bottomShown) this.toBottom = true;
-    else if (this.topKey != null) this.scrollTo = { key: this.topKey, how: "top" };
+    else if (this.topKey != null) this.scrollTo = this.topScroll(this.topKey);
   }
 
   // Kept for render(), which publishes it: the drawing pass may not notify or write state.
