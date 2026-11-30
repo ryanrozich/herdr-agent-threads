@@ -301,13 +301,20 @@ test("the moved rows are copies: the rows they come from, another session's and 
 test("the 16 ms repeat of a scroll goes to the row asked for, by its key, also when rows came in over it meanwhile", async () => {
   const { v, cx, list } = await ledgerPane(60);
   list.layout();
+  expect(v.ledgerShown.partial).toBe(true);
+  // The reader presses the newest turn's heading while the list holds that turn alone.
   const key = list.rows[0].key;
-  // Two draws, each with an older turn over the first, before the timers of the first run.
+  v.tscrollTo = key;
+  v.tmoved = true;
+  cx.timers.splice(0);
+  list.layout();
   const held = cx.timers.splice(0);
+  // The build ends before the timers of that draw run: every older turn is over the row now.
+  for (let k = 0; k < 200 && v.ledgerJob; k++) list.layout();
   list.layout();
-  list.layout();
+  const at = v.ledgerShown.shown.findIndex((r) => r.key === key);
+  expect([v.ledgerJob, at > 0, held.some((x) => x.ms === 16)]).toEqual([null, true, true]);
   list.ask = null;
   for (const x of held) if (x.ms === 16) x.fn(cx);
-  expect(v.ledgerShown.shown.findIndex((r) => r.key === key)).toBe(list.ask?.j);
-  expect(list.ask.j).toBeGreaterThan(0);
+  expect(list.ask).toEqual({ j: at, how: "center" });
 }, 20000);
