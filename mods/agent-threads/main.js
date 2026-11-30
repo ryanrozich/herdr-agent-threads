@@ -2908,6 +2908,8 @@ export default class Threads extends View {
     // A Select view of the session holds its old reply's text: it ends, as on a refusal.
     const si = this.sessions.indexOf(s);
     if (si >= 0 && (this.selEditor?.key?.startsWith(`${si}:`) || this.selecting?.startsWith(`${si}:`))) this.endSelect();
+    // The search's set holds the old turns, and a step kept in it a key that is another turn's now.
+    this.hits = null;
     this.dropAnchor();
     this.win.reset();
     this.capKey = null;
@@ -7995,6 +7997,7 @@ export default class Threads extends View {
     // read in flight) sees it whole, as before it was shared (budget.js letSession).
     if (this.mem) for (const s of this.sessions) letSession(this.mem, s, false);
     this.sessions = [];
+    this.hits = null; // it holds the old sessions
     this.shareSeen = null;
     // What the sessions held leaves the window's estimate now (budget.js).
     if (this.mem) this.mem.bytes = 0;
@@ -10680,6 +10683,9 @@ export default class Threads extends View {
     // cannot land yet is kept and lands by itself, from a turn the search does not match too:
     // with no match found yet, on the newest once one is.
     this.hitsSelect = null;
+    // What a stopped slice left past cur, and a cut of it stopped before its edge moved, which
+    // leaves empty places inside the set.
+    this.hitsCut(h);
     while (h.top > h.bot && !h.by.has(h.top - 1)) h.top--;
     const next = () => {
       const p = h.at.get(this.sel);
