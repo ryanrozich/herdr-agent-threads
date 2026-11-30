@@ -2871,7 +2871,7 @@ export default class Threads extends View {
     // A Select view of the session holds its old reply's text: it ends, as on a refusal.
     const si = this.sessions.indexOf(s);
     if (si >= 0 && (this.selEditor?.key?.startsWith(`${si}:`) || this.selecting?.startsWith(`${si}:`))) this.endSelect();
-    // The look was the old file's (restart drops it): its lines are empty until the next one.
+    // A restart drops the look (the file may be another one): its lines are empty until the next.
     if (this.opening && this.current() === s) Object.assign(this.opening, { peek: false, mtime: null, newest: null, chart: null });
     this.dropAnchor();
     this.win.reset();
@@ -3195,7 +3195,7 @@ export default class Threads extends View {
   // A pane that follows another's read of its session does what the end of its own read does
   // (read): on the newest turn while following, at the bottom as the reply grows, or the new
   // turns noted. True when something moved.
-  followShared() {
+  followShared(cx) {
     // The launcher, the gallery and the output viewer hold no sessions and no registry entry.
     if (!this.mem || !this.sessions) return false;
     const s = this.current();
@@ -3216,6 +3216,8 @@ export default class Threads extends View {
       if ((s.turns.length !== was.n || !this.sel) && this.follow) this.jumpLatest(true);
       else if (this.follow && was.loaded && grew && this.view !== "pinned" && !this.outlined()) this.toBottom = true;
       else if (was.loaded) this.noteNew(was.sig);
+      // Its own last stat: the reader's is lost when that pane closes before it is answered.
+      if (!was.loaded && cx && this.openActive() && this.opening.list === this.sessions) this.openStat(s, cx);
       this.readStalls = 0;
     }
     this.shareSeen = this.shareMark(s, true);
@@ -8457,7 +8459,7 @@ export default class Threads extends View {
     // Another pane read more of the session this one shows (followShared): inside the stop
     // watch (renderOpen), and before renderWant, which keeps any jump it asks for.
     this.renderOpen = true;
-    this.followShared();
+    this.followShared(cx);
     // Herdr asks for no render after one it stopped: the 120 ms timer asks for the next.
     this.renderWant = { toBottom: this.toBottom, scrollTo: this.scrollTo, wheels: this.wheelN ?? 0 };
     const light = this.cutUntil > now();
