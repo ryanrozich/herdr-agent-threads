@@ -13636,9 +13636,10 @@ export default class Threads extends View {
   ledgerClick(key) {
     if (key.startsWith("sess:") || key.startsWith("gone:")) return false;
     const shown = this.ledgerRows();
+    // Before the detail, which asks for the row when it opens under the list.
+    this.tscrollTo = null;
     if (key === shown[this.ledgerSel(shown)]?.key) this.toggleDetail(key);
     this.tsel = key;
-    this.tscrollTo = null;
     this.tmoved = true;
     return true;
   }
