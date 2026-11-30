@@ -3405,7 +3405,10 @@ export function openLines(o) {
   const amount = (x) => (prompts ? openN(x) : kb ? fmtBytes(x) : (x / OPEN_MB).toFixed(1));
   const unit = prompts ? " prompts" : kb ? "" : " MB";
   const read = !(o.size > 0) ? "" : o.offset > 0 && o.pct != null ? `${amount(Math.min(o.offset, o.size))} of ${amount(o.size)}${unit} · ${o.pct}%` : `${amount(o.size)}${unit}`;
-  const turns = o.offset > 0 || o.loaded ? `${openMany(o.turns ?? 0, "turn")}${o.loaded ? "" : " so far"}` : "";
+  // A turn is every row (agents' messages, task notifications, commands too); the prompts
+  // below are only those a person typed, so the row says how many of its turns they are.
+  const mine = o.prompts != null && o.prompts < (o.turns ?? 0) ? `, ${openN(o.prompts)} of them your prompts` : "";
+  const turns = o.offset > 0 || o.loaded ? `${openMany(o.turns ?? 0, "turn")}${o.loaded ? "" : " so far"}${mine}` : "";
   const agent = [o.agent, o.model ? shortModel(o.model) : null].filter(Boolean).join(" · ");
   const active = o.loaded && o.working ? "Working now" : o.active ? `last active ${openWhen(o.active, o.now)}` : null;
   const when = [o.start ? `Started ${openWhen(o.start, o.now)}` : null, active].filter(Boolean).join(" · ");
@@ -3414,6 +3417,14 @@ export function openLines(o) {
     o.tokens != null ? `${fmtTokens(o.tokens)} tokens` : null, o.pins > 0 ? openMany(o.pins, "pin") : null].filter(Boolean);
   const head = o.newest ? `Newest prompt${o.newest.ts ? ` · ${openWhen(o.newest.ts, o.now)}` : ""}` : "";
   return ["Reading this session", read, turns, agent, when, spans, counts.length ? `So far: ${counts.join(" · ")}` : "", head, o.newest?.text ?? ""];
+}
+// The counts so far as the loading state shows them, in two rows: what happened (prompts,
+// tool calls, pins), then the tokens and the share of the prompt read from cache, in the
+// status line's forms. A count the session does not record is left out, never 0.
+export function openCounts(o) {
+  const done = [o.prompts != null ? openMany(o.prompts, "prompt") : null, o.tools != null ? openMany(o.tools, "tool call") : null, o.pins > 0 ? openMany(o.pins, "pin") : null].filter(Boolean);
+  const tokens = o.tokens != null ? [`${fmtTokens(o.tokens)} tokens`, o.cachePct != null ? `cache ${fmtPct(o.cachePct)}` : null].filter(Boolean).join(" · ") : "";
+  return [done.length ? `So far: ${done.join(" · ")}` : "", tokens];
 }
 // The newest prompt a person typed, by the rule that gives a turn the prompt bubble: their own
 // sender, not a command line, with text. Plain text, its whitespace collapsed. Null when none.
@@ -3432,4 +3443,69 @@ export function figRuns(text) {
   const out = [];
   for (const m of String(text ?? "").matchAll(/(\d[\d,.]*\d|\d)|([^\d]+)/g)) out.push(m[1] ? [m[1], true] : [m[2], false]);
   return out;
+}
+
+// ---- pane names (Herdr 0.1.17 pane.rename) ----
+// The name each Threads pane carries in Herdr's own pane header (Herdr 0.1.17 and later:
+// the pane.rename command; panes()[i].name reads it back). Herdr keeps one name per pane
+// with no record of who set it, so the mod remembers, per pane, the name it last wrote
+// (shared("threads.paneNames")), and writes only while the pane is unnamed or still carries
+// that name. A name a person gave (the pane menu's Rename), or a person's clear back to no
+// name, is left alone from then on.
+
+export const NAMES_KEY = "threads.paneNames";
+// A session title longer than this is cut, with an ellipsis, in the Chat's name. Herdr's
+// header also truncates the name at 260 px.
+export const TITLE_MAX = 40;
+// After a write, a read that still shows the name before it is taken for Herdr not having
+// drawn the write yet, for this long; after it, for a person's change.
+export const SETTLE_MS = 10000;
+
+// Whether this Herdr has pane.rename: its own list of commands (Herdr 0.1.16 has the list,
+// without the command). run() returns null to a mod, so a missing command cannot be seen from
+// the call itself.
+export function canRename(list) {
+  return Array.isArray(list) && list.some((c) => c?.name === "pane.rename");
+}
+
+function cut(text, max) {
+  const chars = Array.from(String(text).replace(/\s+/g, " ").trim());
+  return chars.length <= max ? chars.join("") : `${chars.slice(0, max - 1).join("").trimEnd()}…`;
+}
+
+// The Pinned pane's name, with a pin: the one mark (the Trajectory and the Chat have none).
+// Herdr's header draws the emoji in colour at its 12 px.
+export const PINNED_NAME = "📌 Pinned";
+
+// The name for a pane: PINNED_NAME, "Trajectory", or the Chat's agent ("Claude Code"), with the
+// session's title after it when there is one ("Claude Code · Fix the login form").
+export function paneTitle({ view, agent, title } = {}) {
+  if (view === "pinned") return PINNED_NAME;
+  if (view === "trajectory") return "Trajectory";
+  const who = String(agent ?? "").trim() || "Threads";
+  const what = typeof title === "string" ? title.replace(/\s+/g, " ").trim() : "";
+  return what ? `${who} · ${cut(what, TITLE_MAX)}` : who;
+}
+
+// One step: given the pane's name now (null when unnamed), what this mod remembers of it
+// (undefined: nothing; { wrote, was, at }: it wrote `wrote` at `at` over `was`; { left: true }:
+// a person's), the name wanted and the time, says what to write (null: nothing) and what to
+// remember (undefined: no change).
+export function nameStep(current, mark, want, at = Date.now()) {
+  const cur = typeof current === "string" && current.trim() ? current.trim() : null;
+  if (mark?.left) return { write: null, mark: undefined };
+  if (!want) return { write: null, mark: undefined };
+  if (!mark?.wrote) {
+    if (cur == null) return { write: want, mark: { wrote: want, was: null, at } };
+    // Named before the mod wrote anything: the person's, even when it matches the name wanted
+    // (a Chat a person named "Claude Code" must not be retitled when the session's title comes).
+    return { write: null, mark: { left: true } };
+  }
+  if (cur === mark.wrote) {
+    if (want === mark.wrote) return { write: null, mark: undefined };
+    return { write: want, mark: { wrote: want, was: cur, at } };
+  }
+  // Not drawn yet: the name from before the write, read back soon after it.
+  if (cur === (mark.was ?? null) && at - (mark.at ?? 0) < SETTLE_MS) return { write: null, mark: undefined };
+  return { write: null, mark: { left: true } };
 }
