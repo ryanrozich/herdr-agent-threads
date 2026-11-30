@@ -742,6 +742,16 @@ test("every field of a pane that holds a turn's key, walked through Maps, Sets, 
   // A session's worth of use: the outline, the Select view, a turn opened with its line, a
   // step group and a call, a pin, a flash and a rail tick, a frame drawn, a click on the rail,
   // the Trajectory, and the newest turn asked for while rows are built.
+  // An open reply first, with link rules, its build with work left (the outline below draws none).
+  const { parseLinks, LINK_TEMPLATES } = await import("../mods/agent-threads/settings.js");
+  const l = parseLinks([LINK_TEMPLATES.ticket.rule]);
+  v.setLinks(l.rules, l.list, 1);
+  const openReply = v.openReply;
+  v.openReply = function (item, ...a) { const out = openReply.call(this, item, ...a); this.otherLeft = (this.otherLeft ?? 0) + 1; return out; };
+  v.toggle("0:57", cx);
+  v.rows();
+  delete v.openReply;
+  for (const f of ["partTurns", "cardWaits", "linkMemo"]) expect([f, v[f]?.size > 0]).toEqual([f, true]);
   v.sel = "0:55";
   v.setOutline(true);
   v.toggleSelect("0:59", cx);
