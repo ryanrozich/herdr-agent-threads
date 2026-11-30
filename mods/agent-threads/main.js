@@ -146,7 +146,7 @@ const TURN_KEYED = Object.freeze([
   ["code", "editors"], ["cutRows", "map", { lazy: true }], ["railTurns", "rail", { lazy: true }],
   ["scrollTo", ["key", "or", "head"], { lazy: true }], ["openWait", ["key"], { lazy: true }], ["pinResume", ["key", "part"]],
   ["outlineBack", ["sel", "top"]], ["flash", ["key"], { lazy: true }], ["railGrow", ["key"], { lazy: true }], ["selEditor", ["key"]],
-  ["latestDue", ["sel"], { lazy: true, keep: true }], ["trajFrom", ["turn"], { lazy: true, keep: true }],
+  ["latestDue", ["sel"], { lazy: true, keep: true }], ["hitsSelect", ["sel"], { lazy: true, keep: true }], ["trajFrom", ["turn"], { lazy: true, keep: true }],
   ["renderWant", { scrollTo: ["key", "or", "head"] }, { lazy: true }],
 ]);
 // Fields keyed by turn that a trim does not move: it starts them over (guard, dropAnchor,
@@ -160,7 +160,7 @@ const TURN_KEYED_RESET = Object.freeze([
   "tlModel", "tlJob", "tlKeep", "tlHatch", "fillMemo", "bubbleMemo", "mdMemo", "tableMemo", "outEds",
   "codeInfo", "landed", "diagramOpened", "outputOpened", "drawingRow", "drawError", "lastRange",
   "stickyShown", "stickyNow", "buildRail", "railMemo", "dayOfRows", "stickRows", "staleRows", "buildStale", "hoverPin", "unpinDown", "railHover", "railQuiet", "railHeld",
-  "dayAbove", "railSeen", "focusedEd", "ledgerShown", "ledgerJob", "tlFails", "shareSeen",
+  "dayAbove", "railSeen", "focusedEd", "ledgerShown", "ledgerJob", "tlFails", "shareSeen", "hits",
 ]);
 
 const ICON = (n) => `mods/${MOD}/${n}.svg`;
@@ -3008,8 +3008,20 @@ export default class Threads extends View {
     // so a reply that came with the trimming chunk is still noted as new (followShared).
     const was = this.shareSeen;
     if (was?.s === s) this.shareSeen = { ...was, n: Math.max(0, was.n - k), sig: shiftKey(was.sig, si, k) };
+    this.trimHits(si, k);
     if (s === this.current()) this.trimmedCurrent(s, si, k);
     else this.trimmedOlder(s, si, k);
+  }
+  // The search's set holds the old numbers: it is found again at the next look (hitsNow finds
+  // no turns array it knows), also when as many turns came in as went. A step kept in it goes
+  // on from its turn's new number, or is dropped with the turn.
+  trimHits(si, k) {
+    const h = this.hits;
+    if (!h) return;
+    const key = h.step ? shiftKey(h.step.key, si, k) : null;
+    h.step = h.step && (key != null || h.step.key == null) ? { ...h.step, key } : null;
+    h.back = null;
+    h.arrs = [];
   }
   trimmedCurrent(s, si, k) {
     // Every turn has a new number: every row and place is built again, and the row window
@@ -7653,7 +7665,11 @@ export default class Threads extends View {
   action(name, cx) {
     this.stickStep = null; // a key decides, not a frame drawn before it
     // The trajectory action while the Trajectory shows leaves it, and leaveTraj counts that.
+    const before = this.readerMoves ?? 0;
     if ((READER_ACTIONS.has(name) && !(name === "trajectory" && this.traj)) || /^(go|pick|search):/.test(name)) this.readerMoved();
+    // Enter in the search field hands the keys to the list and moves nothing: a new search's
+    // selection still to come lands after it, unless the reader had moved before it.
+    if (name === "open" && this.filtering && this.hitsSelect?.moves === before) this.hitsSelect.moves = this.readerMoves ?? 0;
     // A key also calls off a step going on by itself (stepHit); a step sets it again.
     if (this.hits) this.hits.step = null;
     if (this.textSel && !["copy", "quote", "keys"].includes(name)) this.textSel = null;
@@ -10415,14 +10431,16 @@ export default class Threads extends View {
     h ??= { base, q, agents: Boolean(this.prefs.agentTurns), sessions: S.slice(), at: new Map(), by: new Places(), top: 0, bot: 0,
       hidOld: 0, hidL: [], cur: { si: L, ti: L >= 0 ? S[L].turns.length - 1 : -1, bot: 0, hidOld: 0, hidL: 0, tail: null }, done: false,
       get hidden() { return this.hidOld + this.hidL.length; } };
+    // The newest session's oldest open turn: a later turn's end can still answer it
+    // (answeredBy), so the next tail starts no later than it (hitsTail).
+    // Written before the rest: a stop after it has this done again, and one before it would
+    // leave the old one with nothing seen as changed.
+    const open = L >= 0 ? S[L].open : null;
+    h.open = open?.length ? Math.min(...open.map((t) => t.n - 1)) : Infinity;
     h.vers = S.map((s) => s.version);
     h.arrs = S.map((s) => s.turns);
     h.lens = S.map((s) => s.turns.length);
     h.loaded = S.map((s) => Boolean(s.loaded));
-    // The newest session's oldest open turn: a later turn's end can still answer it
-    // (answeredBy), so the next tail starts no later than it (hitsTail).
-    const open = L >= 0 ? S[L].open : null;
-    h.open = open?.length ? Math.min(...open.map((t) => t.n - 1)) : Infinity;
     // A new set's first slice, wherever it is first asked for (scanStep). A tail too long to
     // check again at once: its first slice, here, the same way.
     if (h !== this.hits) { h.step = step; this.hits = h; this.scanHits(h, now() + this.scanMax()); }
@@ -10462,16 +10480,12 @@ export default class Threads extends View {
     // The draw's own call only: a step's slices run inside it (stepHit), and are in its time.
     if (cx && this.renderOpen) this.scanSpent = (this.scanSpent ?? 0) + (now() - t0);
     // A new search's selection (setQuery): the newest match, once one is found, unless the
-    // selection moved meanwhile. Not while a tail is checked again (oldest first): a newer
+    // selection, or the reader's view of the list (readerMoves), moved meanwhile. Not while a tail is checked again (oldest first): a newer
     // match can still come there.
     const want = this.hitsSelect;
     if (want && ((h.top > h.bot && !h.cur.tail) || h.done)) {
       this.hitsSelect = null;
-      if (h.top > h.bot && this.sel === want.sel) {
-        this.sel = h.by.get(h.top - 1);
-        this.follow = false;
-        this.scrollTo = { key: this.sel, how: "center" };
-      }
+      if (h.top > h.bot && this.sel === want.sel && (this.readerMoves ?? 0) === want.moves) this.hitLand(h.by.get(h.top - 1));
     }
     if (cx && !h.done && !this.scanNext) {
       this.scanNext = true;
@@ -10567,8 +10581,8 @@ export default class Threads extends View {
   }
 
   // Only the newest session changed (a turn came in, the running one grew or ended): the
-  // matches before the first turn keptFrom's rule keeps (the turns before the last done turn
-  // with a reply are settled; a reply links back only to the turns after it) stay, and the
+  // matches before the first turn that can have changed (firstChanged, as keptFrom's rows: a
+  // prompt a limit cut off can be answered past work that started by itself) stay, and the
   // turns from there, the tail, are checked again, oldest first, each match the newest so far:
   // at once when they are HITS_TAIL or fewer, else as the scan's next slice (scanHits), first
   // in hitsNow and then first in each draw's slice. The count is final for every turn before
@@ -10581,10 +10595,11 @@ export default class Threads extends View {
     const turns = S[L].turns;
     const was = h.lens[L];
     if (turns.length < was || was < 2) return false;
-    let safe = was - 1;
-    // A tail longer than HITS_TAIL_MAX: the set is found again, so neither this walk nor the
-    // drop below goes past it.
-    while (safe > 0 && !(turns[safe - 1].done && turns[safe - 1].after?.length)) if (was - --safe > HITS_TAIL_MAX) return false;
+    // firstChanged's walk reads each turn once at the most, and stops at the first prompt done
+    // with its reply: rows that started by themselves are read past, not checked again. A tail
+    // longer than HITS_TAIL_MAX: the set is found again, so the drop below never goes past it.
+    let safe = this.firstChanged(turns, was, h.vers[L]);
+    if (was - safe > HITS_TAIL_MAX) return false;
     // A slice stopped earlier is cut back first. A tail still being checked again: from its
     // next turn on, the turns are not checked yet.
     this.hitsCut(h);
@@ -10608,10 +10623,16 @@ export default class Threads extends View {
     }
     h.hidL = h.hidL.filter((ti) => ti < safe);
     // A step's check back (tailBack) goes on from where it got to unless a turn it passed was
-    // open at the last check: a newer turn's end can answer that one now (answeredBy), and it
-    // can match. A turn closed then matches as it did, so the turns passed need no check again,
-    // and a step lands while turns come in before every draw.
-    if (h.back && h.open <= Number(h.back.key.slice(h.back.key.indexOf(":") + 1)) - 2) h.back = null;
+    // open at the last check, or has changed since (a prompt a limit cut off, answered by a
+    // later reply: linkAnswer): a newer turn's end can answer it, and it can match. Any other
+    // turn matches as it did, so the turns passed need no check again, and a step lands while
+    // turns come in before every draw.
+    if (h.back) {
+      const from = Number(h.back.key.slice(h.back.key.indexOf(":") + 1)) - 2;
+      let same = h.open > from;
+      for (let ti = from; same && ti > h.back.ti; ti--) same = !(turns[ti].v > h.vers[L]);
+      if (!same) h.back = null;
+    }
     // The tail from safe, marked with the counts as they are now, in one write. A scan still
     // among those turns found only matches from safe on, all gone now: it goes on from the turn
     // before safe.
@@ -10639,7 +10660,8 @@ export default class Threads extends View {
       return this.selMatches() ? this.hitNear(h, this.sel, older) : h.top - 1;
     };
     // A step that cannot land yet keeps itself (h.step, with its way): each draw after it goes
-    // on with it, a slice each (scanStep), until it lands. A key, a new selection or a change
+    // on with it (scanStep), until it lands: a slice of its own scan or check back, at times two,
+    // each with its own time (scanMax). A key, a new selection or a change
     // to the search calls it off.
     // It notes the reader's count as it was first kept, after the key's own (readerMoves): a
     // move since then calls it off (scanStep).
@@ -10662,7 +10684,7 @@ export default class Threads extends View {
     if (older && inTail && unplaced && n - 1 > tail.next) {
       const k = this.tailBack(h, this.sel, n - 2, now() + this.scanMax());
       if (k === undefined) return keep();
-      if (k) { this.sel = k; this.follow = false; this.scrollTo = { key: k, how: "center" }; return end(true); }
+      if (k) { this.hitLand(k); return end(true); }
     }
     // A selected match with no place yet, other than an older step in a tail: the scan has not
     // reached it, so the matches next to it are not all found. One slice here; then, while it
@@ -10703,17 +10725,26 @@ export default class Threads extends View {
     }
     if (h.top === h.bot) return end(!h.done);
     if (j < h.bot || j >= h.top) return end(true);
-    this.sel = h.by.get(j);
-    this.follow = false;
-    this.scrollTo = { key: this.sel, how: "center" };
+    this.hitLand(h.by.get(j));
     return end(true);
+  }
+
+  // The selection moved to a match, and the list to it. A scroll to the end still to come would
+  // take the draw from it: dropped. Inside a draw, what a stop of this draw asks for again
+  // (renderWant, noted before the draw moved anything) is this scroll, and no end.
+  hitLand(key) {
+    this.sel = key;
+    this.follow = false;
+    this.toBottom = false;
+    this.scrollTo = { key, how: "center" };
+    if (this.renderOpen && this.renderWant) Object.assign(this.renderWant, { toBottom: false, scrollTo: this.scrollTo, wheels: this.wheelN ?? 0 });
   }
 
   // The newest shown match among the newest session's turns from turn index from down to the
   // tail's next turn (those not checked again yet), checked within until: its key, or null
   // when there is none. A slice that runs out returns undefined and keeps where it got to
   // (h.back), and a later call for the same key goes on from there. hitsTail clears it when a
-  // turn it passed was open, so a newer turn's end can have changed it.
+  // turn it passed was open or has changed, so a newer turn's end can have answered it.
   tailBack(h, key, from, until) {
     const L = this.sessions.length - 1;
     const s = this.sessions[L];
@@ -10783,7 +10814,7 @@ export default class Threads extends View {
         }
         return;
       }
-      if (!this.selMatches()) this.hitsSelect = { sel: this.sel };
+      if (!this.selMatches()) this.hitsSelect = { sel: this.sel, moves: this.readerMoves ?? 0 };
       this.scanStep();
       return;
     }
