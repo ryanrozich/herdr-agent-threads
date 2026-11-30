@@ -13663,6 +13663,7 @@ export default class Threads extends View {
   }
   ledgerFilter(key) {
     this.tfilter = toggleFilter(this.tfilter, key);
+    this.tmoved = true;
   }
   // The failures counter in the heading: "1 of 2" on a failed call, else "2 failed" ("2+" when
   // some calls' results were not kept).
@@ -14215,8 +14216,10 @@ export default class Threads extends View {
         })
         .track_scroll(this.tscroll)
         .on_item_click((key, cx) => {
-          // A key from before a trim names another turn now.
-          if (cut === this.tcut && this.ledgerClick(key)) cx.notify();
+          // A key from before a trim of its session names another turn now: such a press is let go.
+          const turn = cut === this.tcut ? null : shown.find((r) => r.key === key)?.turn;
+          if (cut !== this.tcut && (!turn || this.findTurn(this.turnOfRow(key)) !== turn)) return;
+          if (this.ledgerClick(key)) cx.notify();
         })
         .size_full());
   }
