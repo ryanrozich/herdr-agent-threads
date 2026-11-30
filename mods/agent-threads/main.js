@@ -87,7 +87,7 @@ import {
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
-  keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
+  keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, searchable, ledgerKey, TRAJ_MAX,
   rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, isShown, agentReplied, countLabel,
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, linkify, escapeMd,
   quoteText, inReply, atLeast, foreground, canQuote, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, over, bubbleStyle, bubbleValue, BUBBLES,
@@ -146,7 +146,7 @@ const TURN_KEYED = Object.freeze([
   ["code", "editors"], ["cutRows", "map", { lazy: true }], ["railTurns", "rail", { lazy: true }],
   ["scrollTo", ["key", "or", "head"], { lazy: true }], ["openWait", ["key"], { lazy: true }], ["pinResume", ["key", "part"]],
   ["outlineBack", ["sel", "top"]], ["flash", ["key"], { lazy: true }], ["railGrow", ["key"], { lazy: true }], ["selEditor", ["key"]],
-  ["latestDue", ["sel"], { lazy: true, keep: true }], ["trajFrom", ["turn"], { lazy: true, keep: true }],
+  ["latestDue", ["sel"], { lazy: true, keep: true }], ["hitsSelect", ["sel"], { lazy: true, keep: true }], ["trajFrom", ["turn"], { lazy: true, keep: true }],
   ["renderWant", { scrollTo: ["key", "or", "head"] }, { lazy: true }],
 ]);
 // Fields keyed by turn that a trim does not move: it starts them over (guard, dropAnchor,
@@ -160,7 +160,7 @@ const TURN_KEYED_RESET = Object.freeze([
   "tlModel", "tlJob", "tlKeep", "tlHatch", "fillMemo", "bubbleMemo", "mdMemo", "tableMemo", "outEds",
   "codeInfo", "landed", "diagramOpened", "outputOpened", "drawingRow", "drawError", "lastRange",
   "stickyShown", "stickyNow", "buildRail", "railMemo", "dayOfRows", "stickRows", "staleRows", "buildStale", "hoverPin", "unpinDown", "railHover", "railQuiet", "railHeld",
-  "dayAbove", "railSeen", "focusedEd", "ledgerShown", "ledgerJob", "tlFails", "shareSeen",
+  "dayAbove", "railSeen", "focusedEd", "ledgerShown", "ledgerJob", "tlFails", "shareSeen", "hits",
 ]);
 
 const ICON = (n) => `mods/${MOD}/${n}.svg`;
@@ -245,6 +245,9 @@ const CUT_WATCH_MS = 250;
 const FRAME_AIM_MS = 30;
 const SHAPE_MIN_MS = 2;
 const BUILD_MIN_MS = 3;
+// A slice of the search's matches (scanStep): SCAN_MS a draw at most, SCAN_MIN_MS at least.
+const SCAN_MS = 6;
+const SCAN_MIN_MS = 1;
 const SCROLL_WAIT_MS = 2000;
 // While a place is held, the probe measures this many rows below the top row with the rows
 // above it, and the rest of the rows below once it is let go.
@@ -268,6 +271,40 @@ const TL_BUILD_MS = 8;
 const WIDTHS_KEPT = 3;
 // Rows left unsized at the end of a build slice that are sized in it anyway (buildStep).
 const SIZE_REST = 64;
+// A turn come in while a search is on: the newest turns, from the one keptFrom's rule keeps
+// (hitsTail), are checked again for the matches at once when they are this many or fewer;
+// more, and they are checked again in slices, as the scan's next slice.
+const HITS_TAIL = 64;
+// A tail of more turns than this is not checked again: the set is found again from the start,
+// in slices. hitsTail's walk back to the tail's start and its drop of the tail's places run in
+// one call, not cut by the clock. On the rig (Herdr 0.1.18), one such check of a 1,990- or
+// 2,490-turn tail took 1.9 to 2.4 ms (the median of the later checks in a run) with the places
+// in two arrays (Places), and 10.2 to 14.4 ms with a Map keyed by the place. It is above the
+// 2,000-turn tails the tests check again as tails.
+const HITS_TAIL_MAX = 2500;
+// The keys of a search's matches by place: up for the places from 0 up, dn for those from -1 down.
+// A place is written at its array's end or inside it, never past the end (a match takes the place
+// next to one taken before); a place dropped is written undefined, and no array gets shorter.
+// Arrays, not a Map keyed by the place: HITS_TAIL_MAX gives what a tail check took with each.
+class Places {
+  constructor() { this.up = []; this.dn = []; }
+  get(p) { return p >= 0 ? this.up[p] : this.dn[-1 - p]; }
+  has(p) { return this.get(p) !== undefined; }
+  set(p, key) { if (p >= 0) this.up[p] = key; else this.dn[-1 - p] = key; }
+  delete(p) {
+    const a = p >= 0 ? this.up : this.dn;
+    const i = p >= 0 ? p : -1 - p;
+    if (i < a.length) a[i] = undefined;
+  }
+}
+// A step kept from a press that could not land yet (stepHit) goes on for this many draws at
+// most, a slice each; then it is dropped with no words, the selection left where it is (an
+// older or newer match can still be there: the step gave up, it did not reach the end), and
+// the step button starts a new one. The bound is in draws, since a draw's slice is what moves a step on, whatever Herdr's
+// frame rate: 100 slices check about 150,000 turns at 6 ms and 4 µs a turn, many times the
+// longest sessions the figures use, so a step still kept then is waiting on a session that
+// changes before every draw (hitsTail), not on work left.
+const STEP_DRAWS = 100;
 // The hold (REWRAP_PAUSE_MS) is for a conversation whose last full re-wrap, at a column width
 // not kept, took more than this much of the pane's own draw time; before one has finished,
 // for one of more than HOLD_TURNS turns. A short one re-wraps at every step of a drag.
@@ -1539,6 +1576,8 @@ export default class Threads extends View {
         let i = 0;
         do {
           i = remarkSenders(s, rules, i, cx ? now() + SLICE_MS : Infinity);
+          // Each slice can change any turn's sender: the search's matches are found again (hits).
+          this.remarkVer = (this.remarkVer ?? 0) + 1;
           if (i >= s.turns.length) break;
           await cx.sleep(0);
           if (this.remarkGen !== gen) return;
@@ -2877,6 +2916,8 @@ export default class Threads extends View {
     // A Select view of the session holds its old reply's text: it ends, as on a refusal.
     const si = this.sessions.indexOf(s);
     if (si >= 0 && (this.selEditor?.key?.startsWith(`${si}:`) || this.selecting?.startsWith(`${si}:`))) this.endSelect();
+    // The search's set holds the old turns, and a step kept in it a key that is another turn's now.
+    this.hits = null;
     this.dropAnchor();
     this.win.reset();
     this.capKey = null;
@@ -2977,8 +3018,20 @@ export default class Threads extends View {
     // so a reply that came with the trimming chunk is still noted as new (followShared).
     const was = this.shareSeen;
     if (was?.s === s) this.shareSeen = { ...was, n: Math.max(0, was.n - k), sig: shiftKey(was.sig, si, k) };
+    this.trimHits(si, k);
     if (s === this.current()) this.trimmedCurrent(s, si, k);
     else this.trimmedOlder(s, si, k);
+  }
+  // The search's set holds the old numbers: it is found again at the next look (hitsNow finds
+  // no turns array it knows), also when as many turns came in as went. A step kept in it goes
+  // on from its turn's new number, or is dropped with the turn.
+  trimHits(si, k) {
+    const h = this.hits;
+    if (!h) return;
+    const key = h.step ? shiftKey(h.step.key, si, k) : null;
+    h.step = h.step && (key != null || h.step.key == null) ? { ...h.step, key } : null;
+    h.back = null;
+    h.arrs = [];
   }
   trimmedCurrent(s, si, k) {
     // Every turn has a new number: every row and place is built again, and the row window
@@ -3842,9 +3895,13 @@ export default class Threads extends View {
   // itself answers no other (linkAnswer), so it says nothing of the prompt above it: that one
   // stays too unless it was answered since (turn.v). Such rows are stepped over, not built
   // again: a loop's ticks after a prompt a limit cut off can be thousands.
-  firstChanged(turns, n, ver) {
+  // most: a caller that does not keep the turns before that many has the walk over turns with
+  // no reply end there (an answer past it, too far back for the caller). The step over rows that
+  // started by themselves has no such end: it reads one field of each, once a call, and ending
+  // it would find the search's set again at every change of a turn under them.
+  firstChanged(turns, n, ver, most = Infinity) {
     for (let safe = n - 1; ; ) {
-      while (safe > 0 && !(turns[safe - 1].done && hasReply(turns[safe - 1]))) safe--;
+      while (safe > 0 && !(turns[safe - 1].done && hasReply(turns[safe - 1]))) if (n - --safe > most) return safe;
       let i = safe - 1;
       while (i >= 0 && turns[i].self) i--;
       if (i < 0 || i === safe - 1 || !(turns[i].v > ver)) return safe;
@@ -6396,7 +6453,7 @@ export default class Threads extends View {
     // too, in every view, the outline and the Pinned view as well: the wheel counted its own
     // (listWheel). A scroll asked for or settling (busy), or one the pane asked for itself since
     // the last frame (asked), is the pane's own, and does not count.
-    if (moved && !busy && !wheeled && !asked) this.readerMoved();
+    if (moved && !busy && !wheeled && !asked) { this.readerMoved(); this.barN = (this.barN ?? 0) + 1; }
     seen();
     if (view) return;
     if (moved && !busy) this.scrolledBy(start < prevStart ? 1 : -1, now);
@@ -6413,6 +6470,9 @@ export default class Threads extends View {
   // The reader moved the list or left the view (a wheel, the rail, a pin, the outline, a search
   // step, a session switch): what a kept step or a card's scroll waits on is off.
   readerMoved() { this.readerMoves = (this.readerMoves ?? 0) + 1; }
+  // What the reader did moved nothing: a new search's selection still to come (hitsSelect) is
+  // not called off by it. before: their count until then. A move before that still does.
+  keepSelect(before) { if (this.hitsSelect?.moves === before) this.hitsSelect.moves = this.readerMoves ?? 0; }
 
   listWheel(e) {
     const dy = Number(e?.delta?.y) || 0;
@@ -7637,7 +7697,15 @@ export default class Threads extends View {
   action(name, cx) {
     this.stickStep = null; // a key decides, not a frame drawn before it
     // The trajectory action while the Trajectory shows leaves it, and leaveTraj counts that.
+    const before = this.readerMoves ?? 0;
     if ((READER_ACTIONS.has(name) && !(name === "trajectory" && this.traj)) || /^(go|pick|search):/.test(name)) this.readerMoved();
+    // Enter in the search field hands the keys to the list, and the search key gives them back:
+    // a new search's selection still to come lands after either, unless the reader had moved
+    // before it. (Enter in the field also leaves the outline, or widens the list's window at
+    // Show earlier and Show later; the selection lands after those too.)
+    if (name === "filter" || (name === "open" && this.filtering)) this.keepSelect(before);
+    // A key also calls off a step going on by itself (stepHit); a step sets it again.
+    if (this.hits) this.hits.step = null;
     if (this.textSel && !["copy", "quote", "keys"].includes(name)) this.textSel = null;
     const keys = this.turnKeys(this.allRows());
     // A selection the list's window left out (it moved on while following, or a block came in
@@ -7652,6 +7720,9 @@ export default class Threads extends View {
     }
     const steps = name === "prev" || name === "next" ? this.stepKeys(keys) : keys;
     const at = steps.indexOf(this.sel);
+    // A key with no row to act on moves nothing either (keepSelect).
+    if (name === "open" ? this.view !== "pinned" && !this.outlined() && this.sel !== "older" && this.sel !== "newer" && !keys.includes(this.sel)
+      : ["prev", "next", "first"].includes(name) && !steps.length) this.keepSelect(before);
     const go = (i) => {
       if (!steps.length) return;
       this.sel = steps[Math.max(0, Math.min(steps.length - 1, i))];
@@ -7681,10 +7752,14 @@ export default class Threads extends View {
       case "first": go(0); return true;
       case "latest": this.jumpLatest(true); return true;
       // A search: the next match back in time (older) or forward (newer). With no match
-      // selected, either goes to the newest. At either end the selection stays: the search
-      // field already says it is the first mention or the newest, and nothing wraps.
+      // selected, either goes to the newest. A selected match with no place yet (the scan has
+      // not reached it, or a tail is being checked again, hitsTail): the nearest match older
+      // or newer than it, by turn order. At either end the selection stays: the search field
+      // already says it is the first mention or the newest, and nothing wraps.
       case "olderMatch":
       case "newerMatch": {
+        const h = this.hitsNow();
+        if (h) return this.stepHit(h, name === "olderMatch");
         const mk = this.matchKeys(keys);
         if (!mk.length) return false;
         const i = mk.indexOf(this.sel);
@@ -7945,6 +8020,7 @@ export default class Threads extends View {
     // read in flight) sees it whole, as before it was shared (budget.js letSession).
     if (this.mem) for (const s of this.sessions) letSession(this.mem, s, false);
     this.sessions = [];
+    this.hits = null; // it holds the old sessions
     this.shareSeen = null;
     // What the sessions held leaves the window's estimate now (budget.js).
     if (this.mem) this.mem.bytes = 0;
@@ -8464,22 +8540,25 @@ export default class Threads extends View {
       // A scroll the stopped render took on (the jump to the newest turn, a return to a pin)
       // is asked for again: it was taken before the list was drawn. Not after the reader's
       // wheel since that render, which dropped it (listWheel) and is the newer word, as for
-      // the landing's timed asks; and not the end under a jump made since (a key, the rail, a
+      // the landing's timed asks, or their drag of the list's own bar (stickCheck); and not the end under a jump made since (a key, the rail, a
       // pin), which would lose to it.
       const want = this.renderWant;
-      if (want && (this.wheelN ?? 0) === (want.wheels ?? 0)) {
+      if (want && (this.wheelN ?? 0) === (want.wheels ?? 0) && (this.barN ?? 0) === (want.bars ?? 0)) {
         if (want.toBottom && !this.scrollTo) this.toBottom = true;
         if (want.scrollTo && !this.scrollTo) this.scrollTo = want.scrollTo;
       }
       // Counted at once: a render that is stopped too would never reach the end of the frame.
       this.publishCuts();
+      // The scan's next draw, asked for in the stopped render: its timer may never run, and
+      // its mark would keep this render from asking again (scanStep).
+      this.scanNext = false;
     }
     // Another pane read more of the session this one shows (followShared): inside the stop
     // watch (renderOpen), and before renderWant, which keeps any jump it asks for.
     this.renderOpen = true;
     this.followShared(cx);
     // Herdr asks for no render after one it stopped: the 120 ms timer asks for the next.
-    this.renderWant = { toBottom: this.toBottom, scrollTo: this.scrollTo, wheels: this.wheelN ?? 0 };
+    this.renderWant = { toBottom: this.toBottom, scrollTo: this.scrollTo, wheels: this.wheelN ?? 0, bars: this.barN ?? 0 };
     const light = this.cutUntil > now();
     this.renderAt = now();
     // One budget a draw; while rows are built over several draws (rowJob), one for them all,
@@ -8487,6 +8566,7 @@ export default class Threads extends View {
     if (!this.rowJob) this.shapeSpent = 0;
     const spent = this.shapeSpent ?? 0;
     this.buildSpent = 0;
+    this.scanSpent = 0;
     this.shapeFrame = (this.renders ?? 0) + 1;
     this.renderOpen = true;
     let out;
@@ -8500,8 +8580,9 @@ export default class Threads extends View {
         this.rewrap = null;
       }
     }
-    // The draw's cost apart from reshaping and building rows sets the next draw's time for them.
-    this.frameBase = Math.max(0, now() - this.renderAt - Math.max(0, (this.shapeSpent ?? 0) - spent) - (this.buildSpent ?? 0));
+    // The draw's cost apart from reshaping, building rows and finding the search's matches sets
+    // the next draw's time for them.
+    this.frameBase = Math.max(0, now() - this.renderAt - Math.max(0, (this.shapeSpent ?? 0) - spent) - (this.buildSpent ?? 0) - (this.scanSpent ?? 0));
     return out;
   }
 
@@ -8513,6 +8594,8 @@ export default class Threads extends View {
   }
   // A slice of a rows build.
   buildMax() { return Math.max(BUILD_MIN_MS, Math.min(BUILD_MS, this.frameRoom() / 2)); }
+  // A slice of the search's matches.
+  scanMax() { return Math.max(SCAN_MIN_MS, Math.min(SCAN_MS, this.frameRoom() / 2)); }
   frameRoom() { return FRAME_AIM_MS - (this.frameBase ?? 0); }
   // One reshaping budget a draw: rows() can be asked for more than once in a draw, and each
   // ask used to start the budget again. Outside a render (tests), each ask starts it.
@@ -8545,6 +8628,8 @@ export default class Threads extends View {
     // The Trajectory, in its own pane or in this one: the ledger only, with its own list.
     if (this.traj) return this.trajFrame(cx);
     this.rows();
+    // A slice of the search's matches, before anything in the draw reads them.
+    this.scanStep(cx);
     this.syncOutEditors(cx);
     // Rows left with their old shape (SHAPE_MS): the next frame goes on with them.
     // A rows build left for later slices (buildStep): the next frame goes on with it.
@@ -9271,7 +9356,7 @@ export default class Threads extends View {
     return h_flex().id("th-search-field").mx(10).mb(8).h(30).px(8).gap(6).items_center().rounded(7)
         .border_1().border_color(this.filtering ? t.accent : t.border).bg(t.chrome)
         // A click back into a kept search: the typing is the field's again.
-        .on_mouse_down("left", (_e, cx) => { if (!this.filtering) this.readerMoved(); this.filtering = true; cx.notify(); })
+        .on_mouse_down("left", (_e, cx) => { if (!this.filtering) { const before = this.readerMoves ?? 0; this.readerMoved(); this.keepSelect(before); } this.filtering = true; cx.notify(); })
         .child(svg(ICON("search")).size(13).flex_none().text_color(t.dim))
         .child(Input.new(this.input).flex_1().min_w(0).h_full().text_size(12.5).text_color(t.foreground))
         .when(!q, (el) => el.child(this.kbd(t, "/")))
@@ -9285,12 +9370,15 @@ export default class Threads extends View {
   // one with no match left that way is dimmed, takes no press, and its tooltip says so.
   stepButtons(t) {
     const { at, n } = this.matchPlace();
+    // While the matches are counted the older step stays on: more can come (scanStep). So does
+    // the newer one while a tail is checked again, oldest first (stepHit).
+    const more = this.view !== "pinned" && this.hits && !this.hits.done;
     const step = (id, icon, tip, name, off, none) => off
       ? div().id(id).flex_none().size(24).flex().items_center().justify_center().opacity(0.35).text_color(t.dim).tooltip(none).child(svg(ICON(icon)).size(14))
       : this.iconButton(t, id, icon, tip, (_e, cx) => { this.action(name, cx); cx.notify(); });
     return [
-      step("th-match-older", "chevron-up", "Older match (n)", "olderMatch", at === n, "No older match"),
-      step("th-match-newer", "chevron-down", "Newer match (Shift n)", "newerMatch", at === 1, "No newer match"),
+      step("th-match-older", "chevron-up", "Older match (n)", "olderMatch", at === n && !more, "No older match"),
+      step("th-match-newer", "chevron-down", "Newer match (Shift n)", "newerMatch", at === 1 && !(more && this.hits.cur.tail), "No newer match"),
     ];
   }
 
@@ -9303,21 +9391,27 @@ export default class Threads extends View {
     const n = jumpTarget(this.query);
     if (n != null) return !n ? "turn #" : this.jumpKey(n) ? `turn ${n}` : `no turn ${n}`;
     const q = this.filterText();
-    if (!q) return null;
-    const status = this.status();
+    // Less than a search: how much to type, in the count's place.
+    if (!q) return this.query.trim() ? (this.pw() < 420 ? "2 or more" : "Type 2 or more characters") : null;
     let hit = 0, hiddenHit = 0;
+    // While the matches are counted (scanStep): "Counting…" with none found yet, and the total
+    // so far with a "+"; the hidden ones, no match, and the first or only mention wait for
+    // the last turn checked (the words below the counting ones).
+    let more = false;
     // The Pinned view shows every pin, agent message or not, and nothing else: the matches
-    // are the pins the search matches.
+    // are the pins the search matches. Elsewhere the kept set (hitsNow).
     if (this.view === "pinned") hit = this.matchKeys().length;
-    else this.sessions.forEach((s, si) => s.turns.forEach((t, ti) => {
-      const on = isShown(t, { agentTurns: this.prefs.agentTurns, live: this.isLive(s, si, ti, status), turns: s.turns });
-      const m = threadMatches(s.turns, t, q);
-      if (on) { if (m) hit++; } else if (m) hiddenHit++;
-    }));
+    else {
+      const h = this.hitsNow();
+      hit = h.top - h.bot;
+      more = !h.done;
+      hiddenHit = h.hidden;
+    }
     const hidden = hiddenHit ? ` · ${hiddenHit} hidden` : "";
-    if (!hit) return `No matches${hidden}`;
+    if (!hit) return more ? "Counting…" : `No matches${hidden}`;
     const { at, n: all } = this.matchPlace();
     const tight = this.pw() < 420;
+    if (more) return !at ? `${all.toLocaleString()}+ matches` : tight ? `${at} of ${all}+` : `${at} of ${all}+ · newest first`;
     if (!at) return `${all.toLocaleString()} ${all === 1 ? "match" : "matches"}${hidden}`;
     const end = all === 1 ? "only mention" : at === all ? "first mention" : "newest first";
     if (tight) return `${at} of ${all}${at === all && all > 1 ? " · first" : ""}`;
@@ -10299,8 +10393,13 @@ export default class Threads extends View {
     return out;
   }
 
-  // The text the list is filtered by: none while the field holds a "#12" jump.
-  filterText() { return jumpTarget(this.query) == null ? this.query.trim() : ""; }
+  // The text the list is filtered by: none while the field holds a "#12" jump, or less than a
+  // search (ui.js searchable).
+  filterText() {
+    if (jumpTarget(this.query) != null) return "";
+    const q = this.query.trim();
+    return searchable(q) ? q : "";
+  }
   // The keys of the turns the search matches, oldest first, from the list's turn keys: a
   // pin's visit can show a turn that does not match, which is not a match to step to.
   matchKeys(keys = this.turnKeys(this.allRows())) {
@@ -10315,9 +10414,432 @@ export default class Threads extends View {
   // Where the selection is among the matches, counted from the newest: { at (1 for the
   // newest, 0 when no match is selected), n }.
   matchPlace() {
+    const h = this.hitsNow();
+    if (h) {
+      const p = h.at.get(this.sel);
+      return { at: p == null ? 0 : h.top - p, n: h.top - h.bot };
+    }
     const mk = this.matchKeys();
     const i = mk.indexOf(this.sel);
     return { at: i < 0 ? 0 : mk.length - i, n: mk.length };
+  }
+
+  // ---- the search's matches (hits) ----
+  // The shown turns the search matches, found once for each change and kept across draws:
+  // the field's count and place, its two steps, n / Shift n and a new search's first
+  // selection read them, and a draw with nothing changed checks no turn. Not in the Pinned
+  // view, whose matches are among its pins (matchKeys over its rows).
+  // The set: what it was found for (base, and each session, its version, turn count, turns
+  // array and loaded; a session read again from the top, restart, has a new array); at, a
+  // match's key to its place, and by, back: places run from bot (the oldest found) up to
+  // top - 1 (the newest); hidden, the matches among hidden agent messages: hidOld of them in
+  // the older sessions, and hidL, their turn indexes in the newest; cur, the next turn to
+  // check, going back from the newest, with bot, hidOld and the length of hidL as they were
+  // there, and tail, the newest session's turns still to check again (hitsTail): next, the
+  // first of them, and top as it was there; done once every turn is checked.
+  // Herdr can stop a draw anywhere in a slice: cur moves only at a slice's end, in one write,
+  // and each slice first cuts the set back to it (hitsCut), so the turns a stopped slice
+  // checked are checked again and counted once.
+  // It is found again from the newest turn for a new search, the agent messages shown or
+  // hidden, new sender rules (each slice of their marking, remark), or a session added,
+  // shortened or changed other than the newest. The rows' own build does not depend on it, and
+  // opening or closing a turn changes nothing in it.
+  hitsNow() {
+    const q = this.filterText();
+    if (!q || this.view === "pinned") return null;
+    const S = this.sessions;
+    const L = S.length - 1;
+    const base = `${q}|${this.prefs.agentTurns ? 1 : 0}|${this.sendersVer}|${this.remarkVer ?? 0}`;
+    let h = this.hits;
+    // The newest session's tail checked again (hitsTail) in this call.
+    let tail = false;
+    // A step kept in a set found again for the same search (stepHit): it goes on in the new one.
+    let step = null;
+    if (h && h.base === base && h.sessions.length === S.length && S.every((s, i) => s === h.sessions[i])) {
+      let older = false;
+      let newest = false;
+      for (let i = 0; i <= L; i++) {
+        if (S[i].turns !== h.arrs[i]) older = true;
+        if (S[i].version === h.vers[i] && S[i].turns.length === h.lens[i] && Boolean(S[i].loaded) === h.loaded[i]) continue;
+        if (i < L) older = true;
+        else newest = true;
+      }
+      if (older || (newest && !(tail = this.hitsTail(h)))) { step = h.step ?? null; h = null; }
+    } else h = null;
+    h ??= { base, q, agents: Boolean(this.prefs.agentTurns), sessions: S.slice(), at: new Map(), by: new Places(), top: 0, bot: 0,
+      hidOld: 0, hidL: [], cur: { si: L, ti: L >= 0 ? S[L].turns.length - 1 : -1, bot: 0, hidOld: 0, hidL: 0, tail: null }, done: false,
+      get hidden() { return this.hidOld + this.hidL.length; } };
+    // The newest session's oldest open turn: a later turn's end can still answer it
+    // (answeredBy), so the next tail starts no later than it (hitsTail).
+    // Written before the rest: a stop after it has this done again, and one before it would
+    // leave the old one with nothing seen as changed.
+    const open = L >= 0 ? S[L].open : null;
+    h.open = open?.length ? Math.min(...open.map((t) => t.n - 1)) : Infinity;
+    h.vers = S.map((s) => s.version);
+    h.arrs = S.map((s) => s.turns);
+    h.lens = S.map((s) => s.turns.length);
+    h.loaded = S.map((s) => Boolean(s.loaded));
+    // A new set's first slice, wherever it is first asked for (scanStep). A tail too long to
+    // check again at once: its first slice, here, the same way.
+    if (h !== this.hits) { h.step = step; this.hits = h; this.scanHits(h, now() + this.scanMax()); }
+    else if (tail && h.cur.tail) this.scanHits(h, now() + this.scanMax(), true);
+    return h;
+  }
+
+  // One slice of the matches, SCAN_MS at most (scanMax), in each draw until all are found, a
+  // 0 ms timer asking for the next draw as the rows' build does; and in the search command,
+  // each letter typed and an older step past the oldest match found so far, which run one
+  // slice each. Its time is left out of the draw's base cost, as the build's is.
+  scanStep(cx = null) {
+    const t0 = now();
+    const was = this.hits;
+    const h = this.hitsNow();
+    if (!h) return h;
+    // A step kept from a press that could not land yet (stepHit): in a draw, its next slice,
+    // in place of the scan's, while the turn it went from is still selected and, if it was a
+    // match, still matches (a step from a turn the search does not match goes on from it too).
+    // It keeps itself until it lands, so a stop in its slice leaves it for the next draw.
+    // A step still kept after STEP_DRAWS draws going on with it is dropped with no words, the
+    // selection left where it is: it gave up, so a match that way can still be there.
+    // The reader moving the list or leaving the view since the step was kept (readerMoves, noted
+    // when it was kept) drops it with no words, the selection left where it is.
+    let stepped = false;
+    if (cx && h.step != null) {
+      if ((this.readerMoves ?? 0) !== h.step.moves) h.step = null;
+      else if (h.step.key === this.sel && (h.step.miss || this.selMatches())) {
+        stepped = true;
+        h.step.draws = (h.step.draws ?? 0) + 1;
+        this.stepHit(h, h.step.older);
+        if (h.step && h.step.draws >= STEP_DRAWS) h.step = null;
+      } else h.step = null;
+    }
+    // A set made just now has had its first slice (hitsNow).
+    if (h === was && !h.done && !stepped) this.scanHits(h, t0 + this.scanMax());
+    // The draw's own call only: a step's slices run inside it (stepHit), and are in its time.
+    if (cx && this.renderOpen) this.scanSpent = (this.scanSpent ?? 0) + (now() - t0);
+    // A new search's selection (setQuery): the newest match, once one is found, unless the
+    // selection, or the reader's view of the list (readerMoves), moved meanwhile. Not while a tail is checked again (oldest first): a newer
+    // match can still come there.
+    const want = this.hitsSelect;
+    if (want && ((h.top > h.bot && !h.cur.tail) || h.done)) {
+      this.hitsSelect = null;
+      if (h.top > h.bot && this.sel === want.sel && (this.readerMoves ?? 0) === want.moves) this.hitLand(h.by.get(h.top - 1));
+    }
+    if (cx && !h.done && !this.scanNext) {
+      this.scanNext = true;
+      cx.timer.after(0, (cx) => { this.scanNext = false; cx.notify(); });
+    }
+    return h;
+  }
+
+  // Checks turns of the set until the clock passes until (read every 32 turns, as the rows'
+  // build does): first the newest session's tail to check again (cur.tail), oldest first, each
+  // match the newest so far; then, unless tailOnly, going back from cur. The turns checked.
+  scanHits(h, until, tailOnly = false) {
+    const S = this.sessions;
+    this.hitsCut(h);
+    let n = 0;
+    const tail = h.cur.tail;
+    if (tail) {
+      const L = S.length - 1;
+      const turns = S[L].turns;
+      for (let ti = tail.next; ti < turns.length; ti++) {
+        if ((++n & 31) === 0 && until !== Infinity && now() > until) { h.cur = { ...h.cur, hidL: h.hidL.length, tail: { next: ti, top: h.top } }; return n - 1; }
+        this.hitCheck(h, S[L], L, ti, true);
+      }
+      h.cur = { ...h.cur, hidL: h.hidL.length, tail: null };
+    }
+    if (tailOnly || h.cur.si < 0) {
+      if (h.cur.si < 0) h.done = true;
+      return n;
+    }
+    let { si, ti } = h.cur;
+    const mark = (si, ti) => ({ si, ti, bot: h.bot, hidOld: h.hidOld, hidL: h.hidL.length, tail: null });
+    while (si >= 0) {
+      const s = S[si];
+      for (; ti >= 0; ti--) {
+        if ((++n & 31) === 0 && until !== Infinity && now() > until) { h.cur = mark(si, ti); return n - 1; }
+        this.hitCheck(h, s, si, ti, false);
+      }
+      si--;
+      ti = si >= 0 ? S[si].turns.length - 1 : -1;
+    }
+    h.cur = mark(-1, -1);
+    h.done = true;
+    return n;
+  }
+
+  // The set cut back to where its last whole slice ended (cur): the places below cur.bot,
+  // from cur.tail.top up, and the hidden matches past cur's counts are from a slice that was
+  // stopped. A place a stop left half made (its key or place written, the edge not yet moved)
+  // is just outside the set, at bot - 1 or at top, and is cut too. Safe to stop and do again:
+  // a place's key by place goes last, so a stop between its two deletes leaves the key for
+  // the cut done again to find the place by key with.
+  hitsCut(h) {
+    const c = h.cur;
+    const drop = (p) => {
+      const k = h.by.get(p);
+      if (k !== undefined && h.at.get(k) === p) h.at.delete(k);
+      h.by.delete(p);
+    };
+    for (let p = h.bot - 1; p < c.bot; p++) drop(p);
+    h.bot = c.bot;
+    if (c.tail) {
+      for (let p = c.tail.top; p <= h.top; p++) drop(p);
+      if (h.top > c.tail.top) h.top = c.tail.top;
+    }
+    h.hidOld = c.hidOld;
+    if (h.hidL.length > c.hidL) h.hidL.length = c.hidL;
+  }
+
+  // One turn checked for the set: a shown match takes the next place, older (below bot) or
+  // newer (at top); a hidden one is counted. The place's key and place are written first and
+  // the edge moved last, so a stop at any point leaves no empty place inside the set, and one
+  // that hitsCut puts right.
+  hitCheck(h, s, si, ti, newer) {
+    const t = s.turns[ti];
+    if (!threadMatches(s.turns, t, h.q)) return;
+    if (!isShown(t, { agentTurns: h.agents, live: this.isLive(s, si, ti), turns: s.turns })) {
+      if (si === this.sessions.length - 1) h.hidL.push(ti);
+      else h.hidOld++;
+      return;
+    }
+    const key = `${si}:${t.n}`;
+    if (newer) {
+      const p = h.top;
+      h.by.set(p, key);
+      h.at.set(key, p);
+      h.top = p + 1;
+    } else {
+      const p = h.bot - 1;
+      h.by.set(p, key);
+      h.at.set(key, p);
+      h.bot = p;
+    }
+  }
+
+  // Whether the turn that answers t has changed since session version ver: t matches by that
+  // turn's reply too (threadMatches), which can gain text after its end.
+  answerChanged(turns, t, ver) { const n = t.answeredIn ?? t.answeredBy; return n != null && turns[n - 1]?.v > ver; }
+  // The first turn, from HITS_TAIL_MAX before the end on, that a finished turn changed since ver
+  // answers, or safe. No event touches an answered turn when its answer gains text after its end.
+  answeredFrom(turns, safe, was, ver) {
+    let any = false;
+    for (let i = safe; i < was && !any; i++) any = turns[i].done && turns[i].v > ver;
+    let low = safe;
+    for (let i = safe - 1; any && i >= Math.max(0, was - HITS_TAIL_MAX); i--) if (this.answerChanged(turns, turns[i], ver)) low = i;
+    return low;
+  }
+
+  // Only the newest session changed (a turn came in, the running one grew or ended): the
+  // matches before the first turn that can have changed (firstChanged, as keptFrom's rows: a
+  // prompt a limit cut off can be answered past work that started by itself) stay, and the
+  // turns from there, the tail, are checked again, oldest first, each match the newest so far:
+  // at once when they are HITS_TAIL or fewer, else as the scan's next slice (scanHits), first
+  // in hitsNow and then first in each draw's slice. The count is final for every turn before
+  // the tail all the while. A tail longer than a slice that changes before every draw is not
+  // done while it changes. False when the session got shorter, or the tail is longer than
+  // HITS_TAIL_MAX: the set is found again.
+  hitsTail(h) {
+    const S = this.sessions;
+    const L = S.length - 1;
+    const turns = S[L].turns;
+    const was = h.lens[L];
+    if (turns.length < was || was < 2) return false;
+    // firstChanged's walk reads each turn once at the most, and stops at the first prompt done
+    // with its reply or past HITS_TAIL_MAX turns with none: rows that started by themselves are
+    // read past, not checked again. A tail
+    // longer than HITS_TAIL_MAX: the set is found again, so the drop below never goes past it.
+    let safe = this.firstChanged(turns, was, h.vers[L], HITS_TAIL_MAX);
+    if (was - safe > HITS_TAIL_MAX) return false;
+    // A slice stopped earlier is cut back first. A tail still being checked again: from its
+    // next turn on, the turns are not checked yet.
+    this.hitsCut(h);
+    if (h.cur.tail) safe = Math.min(safe, h.cur.tail.next);
+    // A turn that was open at the last check can be answered by a newer one now.
+    if (h.open < safe) safe = h.open;
+    safe = this.answeredFrom(turns, safe, was, h.vers[L]);
+    // The cap is on the turns to check again, the new ones too: a long read after a finished
+    // session is found again newest first, not checked again oldest first.
+    if (turns.length - safe > HITS_TAIL_MAX) return false;
+    // The matches from safe on: the newest places, and the hidden ones in the newest session.
+    while (h.top > h.bot) {
+      const p = h.top - 1;
+      const k = h.by.get(p);
+      if (k !== undefined) {
+        const c = k.indexOf(":");
+        if (Number(k.slice(0, c)) !== L || Number(k.slice(c + 1)) - 1 < safe) break;
+        if (h.at.get(k) === p) h.at.delete(k);
+        h.by.delete(p);
+      }
+      h.top = p;
+    }
+    h.hidL = h.hidL.filter((ti) => ti < safe);
+    // A step's check back (tailBack) goes on from where it got to unless a turn it passed was
+    // open at the last check, or has changed since (a prompt a limit cut off, answered by a
+    // later reply: linkAnswer): a newer turn's end can answer it, and it can match. Any other
+    // turn matches as it did, so the turns passed need no check again, and a step lands while
+    // turns come in before every draw.
+    if (h.back) {
+      const from = Number(h.back.key.slice(h.back.key.indexOf(":") + 1)) - 2;
+      let same = h.open > from;
+      for (let ti = from; same && ti > h.back.ti; ti--) same = !(turns[ti].v > h.vers[L] || this.answerChanged(turns, turns[ti], h.vers[L]));
+      if (!same) h.back = null;
+    }
+    // The tail from safe, marked with the counts as they are now, in one write. A scan still
+    // among those turns found only matches from safe on, all gone now: it goes on from the turn
+    // before safe.
+    const inTail = h.cur.si === L && h.cur.ti >= safe;
+    h.cur = { ...h.cur, ...(inTail ? { ti: safe - 1 } : {}), bot: h.bot, hidOld: h.hidOld, hidL: h.hidL.length, tail: { next: safe, top: h.top } };
+    h.done = false;
+    if (turns.length - safe <= HITS_TAIL) this.scanHits(h, Infinity, true);
+    return true;
+  }
+
+  // A step through the set's matches, older or newer (n and Shift n): the next match back in
+  // time or forward from the selected one. The tail's pop stopped between its writes leaves
+  // top - 1 with no entry: top goes down to it, the pop's last write (hitsNow finishes the pop
+  // first; this is a guard).
+  stepHit(h, older) {
+    // A press is the reader's own step: a new search's selection still to come (hitsSelect) is
+    // called off, so a slice run here does not move the turn the step goes from. A press that
+    // cannot land yet is kept and lands by itself, from a turn the search does not match too:
+    // with no match found yet, on the newest once one is.
+    this.hitsSelect = null;
+    // What a stopped slice left past cur, and a cut of it stopped before its edge moved, which
+    // leaves empty places inside the set.
+    this.hitsCut(h);
+    while (h.top > h.bot && !h.by.has(h.top - 1)) h.top--;
+    const next = () => {
+      const p = h.at.get(this.sel);
+      if (p != null) return p + (older ? -1 : 1);
+      return this.selMatches() ? this.hitNear(h, this.sel, older) : h.top - 1;
+    };
+    // A step that cannot land yet keeps itself (h.step, with its way): each draw after it goes
+    // on with it (scanStep), until it lands: a slice of its own scan or check back, at times two,
+    // each with its own time (scanMax). A key, a new selection or a change
+    // to the search calls it off.
+    // It notes the reader's count as it was first kept, after the key's own (readerMoves): a
+    // move since then calls it off (scanStep).
+    const draws = h.step?.draws ?? 0;
+    const moves = h.step?.moves ?? this.readerMoves ?? 0;
+    const keep = () => { h.step = { key: this.sel, older, draws, moves, miss: !this.selMatches() }; return true; };
+    // A step kept stays kept through the slices it runs here, and goes only once it lands or
+    // stops at an end: Herdr's stop inside one of them leaves it for the next draw.
+    const end = (r) => { h.step = null; return r; };
+    // An older step from a match in a tail being checked again, not placed yet: the turns back
+    // from it to the tail's next turn, not checked again yet, are checked here, one slice at
+    // most (tailBack). It lands on the first match there; a slice that ends first keeps the
+    // step, which goes on from where it stopped. Every match before the tail's next turn has
+    // its place, so hitNear is exact there.
+    const tail = h.cur.tail;
+    const L = this.sessions.length - 1;
+    const [si, n] = this.sel ? this.sel.split(":").map(Number) : [-1, 0];
+    const inTail = tail && si === L && n - 1 >= tail.next;
+    const unplaced = !h.at.has(this.sel) && this.selMatches();
+    if (older && inTail && unplaced && n - 1 > tail.next) {
+      const k = this.tailBack(h, this.sel, n - 2, now() + this.scanMax());
+      if (k === undefined) return keep();
+      if (k) { this.hitLand(k); return end(true); }
+    }
+    // A selected match with no place yet, other than an older step in a tail: the scan has not
+    // reached it, so the matches next to it are not all found. One slice here; then, while it
+    // still has no place, the step is kept, and lands once the scan places it.
+    if (unplaced && !h.done && !(older && inTail)) {
+      this.scanStep();
+      if (!h.done && !h.at.has(this.sel)) return keep();
+    }
+    // From a turn the search does not match, the step goes to the newest match placed (next).
+    // While a tail is checked again, oldest first, a newer match in it may have no place yet:
+    // one slice, here, and the step kept until the check ends. With no tail, it lands at once.
+    if (h.cur.tail && !h.at.has(this.sel) && !this.selMatches()) {
+      this.scanStep();
+      if (h.cur.tail) return keep();
+    }
+    let j = next();
+    // Past the oldest match found so far, while more can come: one slice, here, and the step
+    // kept while that finds none.
+    if (older && j < h.bot && !h.done) {
+      this.scanStep();
+      j = next();
+      if (j < h.bot && !h.done) return keep();
+    }
+    // Past the newest match placed, while a tail is checked again (oldest first): the turns
+    // after it in the tail are not all checked again yet. One slice, here, and the step kept
+    // while the check goes on and that places none.
+    if (!older && j >= h.top && h.cur.tail) {
+      this.scanStep();
+      j = next();
+      if (j >= h.top && h.cur.tail) return keep();
+    }
+    // No match found yet while more can come, Shift n from a turn the search does not match (n
+    // goes past the oldest, above): one slice, here, and the step kept while that finds none.
+    if (!older && h.top === h.bot && !h.done) {
+      this.scanStep();
+      j = next();
+      if (h.top === h.bot && !h.done) return keep();
+    }
+    if (h.top === h.bot) return end(!h.done);
+    if (j < h.bot || j >= h.top) return end(true);
+    this.hitLand(h.by.get(j));
+    return end(true);
+  }
+
+  // The selection moved to a match, and the list to it. A scroll to the end still to come would
+  // take the draw from it: dropped. Inside a draw, what a stop of this draw asks for again
+  // (renderWant, noted before the draw moved anything) is this scroll, and no end.
+  hitLand(key) {
+    this.sel = key;
+    this.follow = false;
+    this.toBottom = false;
+    this.scrollTo = { key, how: "center" };
+    if (this.renderOpen && this.renderWant) Object.assign(this.renderWant, { toBottom: false, scrollTo: this.scrollTo, wheels: this.wheelN ?? 0, bars: this.barN ?? 0 });
+  }
+
+  // The newest shown match among the newest session's turns from turn index from down to the
+  // tail's next turn (those not checked again yet), checked within until: its key, or null
+  // when there is none. A slice that runs out returns undefined and keeps where it got to
+  // (h.back), and a later call for the same key goes on from there. hitsTail clears it when a
+  // turn it passed was open or has changed, so a newer turn's end can have answered it.
+  tailBack(h, key, from, until) {
+    const L = this.sessions.length - 1;
+    const s = this.sessions[L];
+    const turns = s.turns;
+    const stop = h.cur.tail.next;
+    let ti = h.back?.key === key ? Math.min(h.back.ti, from) : from;
+    for (let c = 1; ti >= stop; ti--, c++) {
+      if ((c & 31) === 0 && now() > until) { h.back = { key, ti }; return undefined; }
+      const t = turns[ti];
+      if (threadMatches(turns, t, h.q) && isShown(t, { agentTurns: h.agents, live: this.isLive(s, L, ti), turns })) return `${L}:${t.n}`;
+    }
+    return null;
+  }
+
+  // The place of the nearest match older (or newer) than turn key, by turn order: the places
+  // run in turn order from bot (the oldest) up. bot - 1, or top, when there is none that way.
+  hitNear(h, key, older) {
+    const turn = (k) => { const c = k.indexOf(":"); return [Number(k.slice(0, c)), Number(k.slice(c + 1))]; };
+    const [si, n] = turn(key);
+    const before = (k) => { const [a, b] = turn(k); return a < si || (a === si && b < n); };
+    // The first place not before key.
+    let lo = h.bot;
+    let hi = h.top;
+    while (lo < hi) {
+      const m = (lo + hi) >> 1;
+      if (before(h.by.get(m))) lo = m + 1;
+      else hi = m;
+    }
+    if (older) return lo - 1;
+    return lo < h.top && h.by.get(lo) === key ? lo + 1 : lo;
+  }
+
+  // Whether the selected turn is shown and the search matches it.
+  selMatches() {
+    const t = this.sel ? this.findTurn(this.sel) : null;
+    const si = t ? Number(this.sel.split(":")[0]) : -1;
+    const s = this.sessions[si];
+    if (!s || s.turns[t.n - 1] !== t) return false;
+    return isShown(t, { agentTurns: this.prefs.agentTurns, live: this.isLive(s, si, t.n - 1), turns: s.turns }) && threadMatches(s.turns, t, this.filterText());
   }
 
   // Turn n of the newest session that has one.
@@ -10332,13 +10854,24 @@ export default class Threads extends View {
     this.query = text ?? "";
     const n = jumpTarget(this.query);
     // A search starts at its newest match: the selection moves there unless it is on a match.
+    // The matches are found newest first (hitsNow), which moves the selection to the first
+    // one found.
+    this.hitsSelect = null;
+    // The field changed: a step kept in the set (stepHit) is called off, also when the same
+    // words are typed again after the field was cleared, which keeps the set.
+    if (this.hits) this.hits.step = null;
     if (n == null && this.filterText()) {
-      const mk = this.matchKeys();
-      if (mk.length && !mk.includes(this.sel)) {
-        this.sel = mk[mk.length - 1];
-        this.follow = false;
-        this.scrollTo = { key: this.sel, how: "center" };
+      if (this.view === "pinned") {
+        const mk = this.matchKeys();
+        if (mk.length && !mk.includes(this.sel)) {
+          this.sel = mk[mk.length - 1];
+          this.follow = false;
+          this.scrollTo = { key: this.sel, how: "center" };
+        }
+        return;
       }
+      if (!this.selMatches()) this.hitsSelect = { sel: this.sel, moves: this.readerMoves ?? 0 };
+      this.scanStep();
       return;
     }
     const key = n ? this.jumpKey(n) : null;

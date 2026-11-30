@@ -41,7 +41,7 @@ export const el = new Proxy(() => {}, {
     if (lacking.has(String(name))) return undefined;
     if (name === "when") return (cond, fn) => { if (cond) fn(el); return el; };
     if (name === "hover") return (fn) => { fn(el); return el; };
-    return (...args) => { calls++; if (rec) rec.push([String(name), ...args]); for (const a of args) if (a === undefined) throw new Error(`undefined passed to .${String(name)}()`); return el; };
+    return (...args) => { if (stopDraw && !inList && stopDraw()) throw new Error("interrupted"); calls++; if (rec) rec.push([String(name), ...args]); for (const a of args) if (a === undefined) throw new Error(`undefined passed to .${String(name)}()`); return el; };
   },
   apply() { return el; },
 });
@@ -120,6 +120,12 @@ export let keepSettings = false;
 // With settingsStale set, a settings write whose expected text is not what the file holds is
 // rejected, as Herdr rejects a stale snapshot.
 export let settingsStale = false;
+// Herdr's stop of a draw that runs past its time, modelled: while stopDraw() answers true,
+// every element made throws "interrupted". Not the rows the virtual list draws (inList), which
+// Herdr draws outside render() and whose errors the mod catches. A priced test sets it
+// (search-scan.test.js).
+export let stopDraw = null;
+let inList = false;
 // With drawBetweenAsks set, probeFrame draws again after each group of timers due before the
 // next frame, in the order of their delays (a scroll asked 16 ms on, then one 48 ms on), as
 // Herdr draws about every 16 ms between them. Off, they all run before the next frame's draw.
@@ -225,6 +231,8 @@ export function reset() {
   extractHook = null;
   keepSettings = false;
   settingsStale = false;
+  stopDraw = null;
+  inList = false;
   drawBetweenAsks = false;
   lacking.clear();
   stubHas.clear();
@@ -280,7 +288,8 @@ export function setup() {
       if (Array.isArray(sizes) && sizes.length > 10000) throw new RangeError("item_sizes may contain at most 10000 entries");
       lastList = { sizes: typeof sizes === "number" ? Array.from({ length: n }, () => sizes) : [...sizes], keys: [], draw };
       for (let i = 0; i < n; i++) { if (!(size(i) > 0)) throw new Error(`item ${keyOf(i)} has height ${size(i)}`); lastList.keys.push(keyOf(i)); }
-      draw(listWindow ? listWindow(n) : { start: 0, end: n });
+      inList = true;
+      try { draw(listWindow ? listWindow(n) : { start: 0, end: n }); } finally { inList = false; }
       return el;
     },
     TextView: { html: (id, html) => { const calls = []; views.push({ id, html, calls }); if (rec) rec.push(["TextView", id]); return viewEl(calls); }, markdown: (id, md) => { mdSources.push([id, md]); const calls = []; views.push({ id, md, calls }); if (rec) rec.push(["TextView", id]); return viewEl(calls); } }, Editor: { new: () => el }, EditorState: { new: (opts) => { const st = { opts, handlers: {}, release() {}, on(ev, f) { st.handlers[ev] = f; return true; } }; editors.push(st); return st; } },
@@ -622,6 +631,8 @@ export const H = {
   set keepSettings(x) { keepSettings = x; },
   get settingsStale() { return settingsStale; },
   set settingsStale(x) { settingsStale = x; },
+  get stopDraw() { return stopDraw; },
+  set stopDraw(x) { stopDraw = x; },
   get drawBetweenAsks() { return drawBetweenAsks; },
   set drawBetweenAsks(x) { drawBetweenAsks = x; },
 };
