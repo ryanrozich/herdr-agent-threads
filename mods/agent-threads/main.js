@@ -1636,7 +1636,6 @@ export default class Threads extends View {
     this.cardOpens++;
     this.cardPlaces = {};
     this.cardViewH = {};
-    this.ringDone = null;
     this.cardSizes = {};
     this.cardSlots = {};
     // A handle keeps its place from the last opening: its mark at 0 (child 1) takes the view

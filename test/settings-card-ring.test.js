@@ -6,12 +6,13 @@
 // A scroll asked for is done at the next layout, as little as brings its mark into view.
 // Heights are made up to the totals; where Herdr really paints, and the order of its own
 // events against a draw, aren't shown here.
-import { test, expect } from "bun:test";
+import { afterEach, test, expect } from "bun:test";
 
 import { cardMarks, cardReveal } from "../mods/agent-threads/ui.js";
 import { fixture, H, keyEv, pane, rec, recordFiles, setup, stubHas, theme } from "./render-harness.js";
 
 setup();
+afterEach(() => { Date.now = realNow; });
 
 const RULES = [
   { name: "Ticket", type: "ticket", pattern: "\\bACME-(\\d+)\\b", url: "https://tracker.example/ACME-$1", example: "Fixed in ACME-412." },
@@ -19,6 +20,10 @@ const RULES = [
 ];
 const [CLOSED, OPEN] = [200, 760];
 const ROOM = 240;
+const WAIT = 250; // REVEAL_WAIT in main.js
+// The clock the card reads, stopped from the pane's opening to the test's end; a test moves it.
+const realNow = Date.now;
+let now = 0;
 const press = (v, cx, key) => v.key(keyEv(key, key === "tab" ? { keystroke: "tab" } : {}), { ...cx, stop_propagation() {} });
 const draw = (v, cx) => { H.rec = []; v.settingsCard(theme, cx); const c = rec; H.rec = null; return c; };
 const bodyOf = (c, key) => c.slice(c.findIndex((e) => e[0] === "id" && String(e[1]).startsWith(`th-set-body-${key}`)));
@@ -85,6 +90,8 @@ function herdr(v, cx, key) {
 async function atAddRule(bar, rootH = null) {
   if (bar) stubHas.add("mode");
   const { v, cx } = await pane(fixture("--extra", "2"));
+  now = realNow();
+  Date.now = () => now;
   H.keepSettings = true;
   v.applyPrefs(JSON.stringify({ textSize: 15, links: RULES }));
   recordFiles[v.prefsPath()] = v.prefsRaw;
@@ -106,7 +113,7 @@ async function atAddRule(bar, rootH = null) {
   expect([v.cardRing, s.rows, s.view, v.cardView().view.h, v.cardPlace("links").y, s.y]).toEqual(["th-rule-add", CLOSED, CLOSED, CLOSED, 0, 0]);
   return { v, cx, s, asked: v.cardScrolls.links.asked.length };
 }
-const over = (v) => { H.keepSettings = false; delete recordFiles[v.prefsPath()]; };
+const over = (v) => { Date.now = realNow; H.keepSettings = false; delete recordFiles[v.prefsPath()]; };
 const name = (bar) => (bar ? ", with the bar's strip" : "");
 const ruleSpan = (v) => v.ringSpan(v.cardRoot, v.cardStops.findIndex((x) => x.id === v.editorFirst(v.ruleEdit)), 0, true);
 
@@ -153,9 +160,9 @@ for (const bar of [false, true]) {
 const between = {
   "the reader wheels": (v, s) => { s.y = 16; v.cardWheel({ delta: { y: -16 }, position: { x: 1, y: 1 } }, "links", "area"); },
   "the reader scrolls with a key": (v, _s, cx) => v.action("settingsScroll:home", cx),
-  // Back, then here again: the report comes while another page is open.
-  "another page is open": (v, s) => { v.setPage = "main"; s.after = () => { v.setPage = "links"; }; },
   "the reader presses on the card": (_v, _s, cx, c) => c.slice(c.findIndex((e) => e[0] === "id" && e[1] === "th-set-card")).find((e) => e[0] === "on_mouse_down").at(-1)({}, cx),
+  "the ring is moved to Close": (v) => v.ringTo("th-set-close"),
+  "more than 250 ms go by": () => { now += WAIT + 1; },
 };
 for (const [what, act] of Object.entries(between)) {
   test(`guard: ${what} between the draw and the report that the view is held in: the late reveal moves nothing`, async () => {
@@ -174,6 +181,83 @@ for (const [what, act] of Object.entries(between)) {
     } finally { over(v); }
   });
 }
+
+test("at 250 ms the late reveal is still asked", async () => {
+  const { v, cx, s, asked } = await atAddRule(false, 1200);
+  try {
+    press(v, cx, "enter");
+    s.next = () => { now += WAIT; };
+    s.frame();
+    expect(s.next).toBeNull();
+    expect(v.cardScrolls.links.asked.length - asked).toBe(1);
+  } finally { over(v); }
+});
+
+test("guard: a view held in already, held in further just after a reveal: the list stays where it is", async () => {
+  const { v, cx, s } = await atAddRule(false, 1200);
+  try {
+    press(v, cx, "enter");
+    s.frame();
+    v.ringTo("th-set-copy");
+    s.frame();
+    const y = s.y;
+    const [, end] = v.cardView().ringAt;
+    const asked = v.cardScrolls.links.asked.length;
+    // The pane gets shorter, so that the control with the ring is partly under the fold.
+    s.hold = Math.floor(end - y) - 4;
+    s.frame();
+    expect([s.view < ROOM, v.cardScrolls.links.asked.length - asked, s.y]).toEqual([true, 0, y]);
+  } finally { over(v); }
+});
+
+// Copy path is on both rules pages. A reveal of it on Link rules, then Sender rules opened with
+// the ring still on it: a report that a view is held in must not scroll Sender rules to it.
+for (const late of [false, true]) {
+  test(`guard: a reveal on Link rules, Sender rules open by the time ${late ? "Link rules' own view" : "Sender rules' view"} is reported held in: Sender rules isn't scrolled`, async () => {
+    const { v, cx } = await atAddRule(false, 1200);
+    try {
+      v.ringTo("th-set-copy");
+      const links = draw(v, cx);
+      cx.flush(0);
+      const asked = v.cardScrolls.senders.asked.length;
+      const view = (c) => c.filter((e) => e[0] === "on_size_change").map((e) => e.at(-1)).find((fn) => fn.name === "view");
+      v.setPage = "senders";
+      if (late) view(links)({ width: 400, height: 100 }, cx);
+      const colH = (n) => 2 * n.pad + n.cols.reduce((t, x) => t + (x ? colH(x) : 40), 0) + n.gap * Math.max(0, n.keys.length - 1);
+      // Frames of Sender rules, a 30 px view reported after the first.
+      for (let n = 0; n < 4; n++) {
+        const c = draw(v, cx);
+        for (const e of c) if (e[0] === "on_size_change" && e.at(-1).cardPath) e.at(-1)({ width: 400, height: 40 }, cx);
+        c.slice(c.findIndex((e) => e[0] === "id" && e[1] === "th-set-rows-senders")).find((e) => e[0] === "on_size_change").at(-1)({ width: 400, height: colH(v.cardRoot) }, cx);
+        if (!n) view(c)({ width: 400, height: 30 }, cx);
+        cx.flush(0);
+      }
+      expect([v.cardRing, v.cardView().view.h]).toEqual(["th-set-copy", 30]);
+      expect(v.cardView().ringAt[1]).toBeGreaterThan(30);
+      expect(v.cardScrolls.senders.asked.length - asked).toBe(0);
+    } finally { over(v); }
+  });
+}
+
+test("guard: the card closed and opened again before a report that a view is held in: nothing is asked of the list", async () => {
+  const { v, cx, s } = await atAddRule(false, 1200);
+  try {
+    press(v, cx, "enter");
+    // The reveal has run and the report hasn't come: a throw from here ends the frame there.
+    s.next = () => { throw new Error("no report"); };
+    expect(() => s.frame()).toThrow("no report");
+    v.action("settings", cx);
+    v.action("settings", cx);
+    v.setPage = "links";
+    const asked = v.cardScrolls.links.asked.length;
+    for (let n = 0; n < 4; n++) {
+      const c = draw(v, cx);
+      if (!n) c.filter((e) => e[0] === "on_size_change").map((e) => e.at(-1)).find((fn) => fn.name === "view")({ width: 400, height: 100 }, cx);
+      cx.flush(0);
+    }
+    expect([v.settingsOpen, v.cardRing, v.ringShow ?? null, v.cardScrolls.links.asked.length - asked]).toEqual([true, null, null, 0]);
+  } finally { over(v); }
+});
 
 test("guard: a first report of a view held in, with no reveal done before it, asks for none", async () => {
   const { v, cx } = await pane(fixture("--extra", "2"));
