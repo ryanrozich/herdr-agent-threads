@@ -3885,9 +3885,13 @@ export default class Threads extends View {
   // itself answers no other (linkAnswer), so it says nothing of the prompt above it: that one
   // stays too unless it was answered since (turn.v). Such rows are stepped over, not built
   // again: a loop's ticks after a prompt a limit cut off can be thousands.
-  firstChanged(turns, n, ver) {
+  // most: a caller that does not keep the turns before that many has the walk over turns with
+  // no reply end there (an answer past it, too far back for the caller). The step over rows that
+  // started by themselves has no such end: it reads one field of each, once a call, and ending
+  // it would find the search's set again at every change of a turn under them.
+  firstChanged(turns, n, ver, most = Infinity) {
     for (let safe = n - 1; ; ) {
-      while (safe > 0 && !(turns[safe - 1].done && hasReply(turns[safe - 1]))) safe--;
+      while (safe > 0 && !(turns[safe - 1].done && hasReply(turns[safe - 1]))) if (n - --safe > most) return safe;
       let i = safe - 1;
       while (i >= 0 && turns[i].self) i--;
       if (i < 0 || i === safe - 1 || !(turns[i].v > ver)) return safe;
@@ -6424,7 +6428,7 @@ export default class Threads extends View {
     // too, in every view, the outline and the Pinned view as well: the wheel counted its own
     // (listWheel). A scroll asked for or settling (busy), or one the pane asked for itself since
     // the last frame (asked), is the pane's own, and does not count.
-    if (moved && !busy && !wheeled && !asked) this.readerMoved();
+    if (moved && !busy && !wheeled && !asked) { this.readerMoved(); this.barN = (this.barN ?? 0) + 1; }
     seen();
     if (view) return;
     if (moved && !busy) this.scrolledBy(start < prevStart ? 1 : -1, now);
@@ -6441,6 +6445,9 @@ export default class Threads extends View {
   // The reader moved the list or left the view (a wheel, the rail, a pin, the outline, a search
   // step, a session switch): what a kept step or a card's scroll waits on is off.
   readerMoved() { this.readerMoves = (this.readerMoves ?? 0) + 1; }
+  // What the reader did moved nothing: a new search's selection still to come (hitsSelect) is
+  // not called off by it. before: their count until then. A move before that still does.
+  keepSelect(before) { if (this.hitsSelect?.moves === before) this.hitsSelect.moves = this.readerMoves ?? 0; }
 
   listWheel(e) {
     const dy = Number(e?.delta?.y) || 0;
@@ -7667,9 +7674,11 @@ export default class Threads extends View {
     // The trajectory action while the Trajectory shows leaves it, and leaveTraj counts that.
     const before = this.readerMoves ?? 0;
     if ((READER_ACTIONS.has(name) && !(name === "trajectory" && this.traj)) || /^(go|pick|search):/.test(name)) this.readerMoved();
-    // Enter in the search field hands the keys to the list and moves nothing: a new search's
-    // selection still to come lands after it, unless the reader had moved before it.
-    if (name === "open" && this.filtering && this.hitsSelect?.moves === before) this.hitsSelect.moves = this.readerMoves ?? 0;
+    // Enter in the search field hands the keys to the list, and the search key gives them back:
+    // a new search's selection still to come lands after either, unless the reader had moved
+    // before it. (Enter in the field also leaves the outline, or widens the list's window at
+    // Show earlier and Show later; the selection lands after those too.)
+    if (name === "filter" || (name === "open" && this.filtering)) this.keepSelect(before);
     // A key also calls off a step going on by itself (stepHit); a step sets it again.
     if (this.hits) this.hits.step = null;
     if (this.textSel && !["copy", "quote", "keys"].includes(name)) this.textSel = null;
@@ -7686,6 +7695,9 @@ export default class Threads extends View {
     }
     const steps = name === "prev" || name === "next" ? this.stepKeys(keys) : keys;
     const at = steps.indexOf(this.sel);
+    // A key with no row to act on moves nothing either (keepSelect).
+    if (name === "open" ? this.view !== "pinned" && !this.outlined() && this.sel !== "older" && this.sel !== "newer" && !keys.includes(this.sel)
+      : ["prev", "next", "first"].includes(name) && !steps.length) this.keepSelect(before);
     const go = (i) => {
       if (!steps.length) return;
       this.sel = steps[Math.max(0, Math.min(steps.length - 1, i))];
@@ -8502,10 +8514,10 @@ export default class Threads extends View {
       // A scroll the stopped render took on (the jump to the newest turn, a return to a pin)
       // is asked for again: it was taken before the list was drawn. Not after the reader's
       // wheel since that render, which dropped it (listWheel) and is the newer word, as for
-      // the landing's timed asks; and not the end under a jump made since (a key, the rail, a
+      // the landing's timed asks, or their drag of the list's own bar (stickCheck); and not the end under a jump made since (a key, the rail, a
       // pin), which would lose to it.
       const want = this.renderWant;
-      if (want && (this.wheelN ?? 0) === (want.wheels ?? 0)) {
+      if (want && (this.wheelN ?? 0) === (want.wheels ?? 0) && (this.barN ?? 0) === (want.bars ?? 0)) {
         if (want.toBottom && !this.scrollTo) this.toBottom = true;
         if (want.scrollTo && !this.scrollTo) this.scrollTo = want.scrollTo;
       }
@@ -8520,7 +8532,7 @@ export default class Threads extends View {
     this.renderOpen = true;
     this.followShared(cx);
     // Herdr asks for no render after one it stopped: the 120 ms timer asks for the next.
-    this.renderWant = { toBottom: this.toBottom, scrollTo: this.scrollTo, wheels: this.wheelN ?? 0 };
+    this.renderWant = { toBottom: this.toBottom, scrollTo: this.scrollTo, wheels: this.wheelN ?? 0, bars: this.barN ?? 0 };
     const light = this.cutUntil > now();
     this.renderAt = now();
     // One budget a draw; while rows are built over several draws (rowJob), one for them all,
@@ -9318,7 +9330,7 @@ export default class Threads extends View {
     return h_flex().id("th-search-field").mx(10).mb(8).h(30).px(8).gap(6).items_center().rounded(7)
         .border_1().border_color(this.filtering ? t.accent : t.border).bg(t.chrome)
         // A click back into a kept search: the typing is the field's again.
-        .on_mouse_down("left", (_e, cx) => { if (!this.filtering) this.readerMoved(); this.filtering = true; cx.notify(); })
+        .on_mouse_down("left", (_e, cx) => { if (!this.filtering) { const before = this.readerMoves ?? 0; this.readerMoved(); this.keepSelect(before); } this.filtering = true; cx.notify(); })
         .child(svg(ICON("search")).size(13).flex_none().text_color(t.dim))
         .child(Input.new(this.input).flex_1().min_w(0).h_full().text_size(12.5).text_color(t.foreground))
         .when(!q, (el) => el.child(this.kbd(t, "/")))
@@ -10580,6 +10592,19 @@ export default class Threads extends View {
     }
   }
 
+  // Whether the turn that answers t has changed since session version ver: t matches by that
+  // turn's reply too (threadMatches), which can gain text after its end.
+  answerChanged(turns, t, ver) { const n = t.answeredIn ?? t.answeredBy; return n != null && turns[n - 1]?.v > ver; }
+  // The first turn, from HITS_TAIL_MAX before the end on, that a finished turn changed since ver
+  // answers, or safe. No event touches an answered turn when its answer gains text after its end.
+  answeredFrom(turns, safe, was, ver) {
+    let any = false;
+    for (let i = safe; i < was && !any; i++) any = turns[i].done && turns[i].v > ver;
+    let low = safe;
+    for (let i = safe - 1; any && i >= Math.max(0, was - HITS_TAIL_MAX); i--) if (this.answerChanged(turns, turns[i], ver)) low = i;
+    return low;
+  }
+
   // Only the newest session changed (a turn came in, the running one grew or ended): the
   // matches before the first turn that can have changed (firstChanged, as keptFrom's rows: a
   // prompt a limit cut off can be answered past work that started by itself) stay, and the
@@ -10596,9 +10621,10 @@ export default class Threads extends View {
     const was = h.lens[L];
     if (turns.length < was || was < 2) return false;
     // firstChanged's walk reads each turn once at the most, and stops at the first prompt done
-    // with its reply: rows that started by themselves are read past, not checked again. A tail
+    // with its reply or past HITS_TAIL_MAX turns with none: rows that started by themselves are
+    // read past, not checked again. A tail
     // longer than HITS_TAIL_MAX: the set is found again, so the drop below never goes past it.
-    let safe = this.firstChanged(turns, was, h.vers[L]);
+    let safe = this.firstChanged(turns, was, h.vers[L], HITS_TAIL_MAX);
     if (was - safe > HITS_TAIL_MAX) return false;
     // A slice stopped earlier is cut back first. A tail still being checked again: from its
     // next turn on, the turns are not checked yet.
@@ -10606,6 +10632,7 @@ export default class Threads extends View {
     if (h.cur.tail) safe = Math.min(safe, h.cur.tail.next);
     // A turn that was open at the last check can be answered by a newer one now.
     if (h.open < safe) safe = h.open;
+    safe = this.answeredFrom(turns, safe, was, h.vers[L]);
     // The cap is on the turns to check again, the new ones too: a long read after a finished
     // session is found again newest first, not checked again oldest first.
     if (turns.length - safe > HITS_TAIL_MAX) return false;
@@ -10630,7 +10657,7 @@ export default class Threads extends View {
     if (h.back) {
       const from = Number(h.back.key.slice(h.back.key.indexOf(":") + 1)) - 2;
       let same = h.open > from;
-      for (let ti = from; same && ti > h.back.ti; ti--) same = !(turns[ti].v > h.vers[L]);
+      for (let ti = from; same && ti > h.back.ti; ti--) same = !(turns[ti].v > h.vers[L] || this.answerChanged(turns, turns[ti], h.vers[L]));
       if (!same) h.back = null;
     }
     // The tail from safe, marked with the counts as they are now, in one write. A scan still
@@ -10737,7 +10764,7 @@ export default class Threads extends View {
     this.follow = false;
     this.toBottom = false;
     this.scrollTo = { key, how: "center" };
-    if (this.renderOpen && this.renderWant) Object.assign(this.renderWant, { toBottom: false, scrollTo: this.scrollTo, wheels: this.wheelN ?? 0 });
+    if (this.renderOpen && this.renderWant) Object.assign(this.renderWant, { toBottom: false, scrollTo: this.scrollTo, wheels: this.wheelN ?? 0, bars: this.barN ?? 0 });
   }
 
   // The newest shown match among the newest session's turns from turn index from down to the
