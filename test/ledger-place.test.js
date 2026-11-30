@@ -182,6 +182,58 @@ test("opened while the session is read: once it is read, the newest turn is in v
   expect(list.shows(newest(s))).toBe(true);
 }, 20000);
 
+test("opened while the session is read, on rows that take several draws to build: once they are built, the newest turn is in view", async () => {
+  const { v, s, list } = await ledgerPane(60, false);
+  list.layout();
+  expect(list.rows.length).toBeLessThan(20);
+  list.settle();
+  expect(v.unread()).toBe(true);
+  expect(list.shows(newest(s))).toBe(true);
+}, 20000);
+
+test("the last turns come in as the read ends: once they are built, the newest turn is in view", async () => {
+  const { s, list } = await ledgerPane(5, false);
+  list.settle();
+  add(s, 5, 65);
+  s.loaded = true;
+  s.version++;
+  list.settle();
+  expect(list.shows(newest(s))).toBe(true);
+}, 20000);
+
+// Holds on main too (a pin).
+test("the list is taken to the selected row at a build's end once", async () => {
+  const { list } = await ledgerPane(60);
+  list.settle();
+  // The list's offset as Herdr keeps it, moved with no event the pane sees.
+  list.off = 40 * LEDGER_ROW;
+  list.layout();
+  list.layout();
+  expect(list.off).toBe(40 * LEDGER_ROW);
+}, 20000);
+
+// The state alone: the row a key or the timeline picks is asked for besides, and taken up as any ask.
+for (const [name, move] of [
+  ["a key", (v) => v.ledgerAction("lprev", null)],
+  ["a press on the timeline", (v, list) => v.tlPick({ key: list.rows[0].key, turn: list.rows[0].key })],
+]) {
+  test(`${name} counts as the reader's move`, async () => {
+    const { v, list } = await ledgerPane(60);
+    list.settle();
+    expect(v.tmoved).toBe(false);
+    move(v, list);
+    expect([v.tmoved, v.tback, v.tend]).toEqual([true, null, null]);
+  }, 20000);
+}
+
+test("a layout asked only to measure a row writes no place", async () => {
+  const { v } = await placed();
+  const was = v.ttop;
+  expect(typeof was).toBe("string");
+  H.lastList.draw({ start: 0, end: 1 });
+  expect(v.ttop).toBe(was);
+}, 20000);
+
 // Holds on main too (a pin): the reader's wheel is not undone when the read ends.
 test("the reader wheeled while the session was read: the row at the top stays there when the read ends", async () => {
   const { s, list } = await ledgerPane(40, false);
@@ -431,7 +483,8 @@ test("a filter pressed while the session is read: the list is not taken to the n
 // made while the rebuild runs. The rows that come in move the list as they do on main.
 for (const [name, move] of [
   ["a wheel", (_v, list) => list.wheel(-LEDGER_ROW)],
-  ["a click", (_v, list) => list.click(list.top0().key)],
+  // Not the selected row: that press opens the detail, and asks for the row.
+  ["a click", (_v, list) => list.click(list.rows[2].key)],
   ["a key", (v) => v.ledgerAction("lprev", null)],
   ["a filter press", (v) => v.ledgerFilter("input")],
   ["a press on the timeline", (v, list) => v.tlPick({ key: list.top0().key, turn: list.top0().key })],
