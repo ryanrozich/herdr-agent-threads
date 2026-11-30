@@ -109,6 +109,52 @@ held("a session read again from a shorter file, with an open turn it has no more
   expect([w.built > 0, n < 12, v.cardWaits?.size ?? 0]).toEqual([true, true, 0]);
 }));
 
+// The same key again: with it open, the draw asked for by a card's work left puts that card's
+// rows in place (spliceRows), where a build of every row would do too, at its cost.
+held("an open turn the session has no more does not make a card with work left build every row", (p) => heldClock(() => {
+  const { v, cx, s } = p;
+  feed(s, turns(6));
+  v.follow = false;
+  settleRows(v, cx);
+  v.toggle("0:5", cx);
+  settleRows(v, cx);
+  v.restart(s);
+  feed(s, turns(3));
+  s.loaded = true;
+  settleRows(v, cx);
+  expect([v.open.has("0:5"), v.findTurn("0:5") ?? null]).toEqual([true, null]);
+  const w = holdCard(v, "0:1");
+  w.on = true;
+  v.toggle("0:1", cx);
+  draw(v, cx);
+  expect([w.built > 0, v.shapeLeft > 0]).toEqual([true, true]);
+  w.on = false;
+  w.built = 0;
+  const took = [];
+  const splice = v.spliceRows;
+  v.spliceRows = function (...a) { const again = Boolean(this.againOpen); const r = splice.apply(this, a); if (again) took.push(r); return r; };
+  quiet(v, cx);
+  expect([w.built > 0, v.cardWaits?.size ?? 0]).toEqual([true, 0]);
+  expect([took.length > 0, took.includes(false)]).toEqual([true, false]);
+}));
+
+held("Show all in one open turn's code and another turn opened before the same draw: both are drawn", (p) => heldClock(() => {
+  const { v, cx, s } = p;
+  const code = Array.from({ length: 30 }, (_, i) => `const v${i} = ${i};`).join("\n");
+  feed(s, turns(4, (i) => (i === 1 ? `One.\n\n\`\`\`js\n${code}\n\`\`\`\n\nTwo.` : paras(3, `Reply ${i}`))));
+  v.follow = false;
+  settleRows(v, cx);
+  v.toggle("0:1", cx);
+  settleRows(v, cx);
+  const box = () => v.baseRows.find((r) => r.kind === "code" && r.turn?.n === 1);
+  const more = v.baseRows.find((r) => r.kind === "codeall");
+  expect([box()?.shown, more != null]).toEqual([12, true]);
+  v.click(more.key, cx);
+  v.toggle("0:3", cx);
+  settleRows(v, cx);
+  expect([box()?.all, box()?.shown, v.baseRows.some((r) => r.kind === "md" && r.turn?.n === 3)]).toEqual([true, 30, true]);
+}));
+
 // A draw Herdr stopped after a scroll that waits asked for its draw at the 2 s limit, that timer lost.
 held("a draw stopped with the timer of a scroll's 2 s limit lost asks for it again", ({ v, cx, s }) => heldClock(() => {
   feed(s, turns(4));
