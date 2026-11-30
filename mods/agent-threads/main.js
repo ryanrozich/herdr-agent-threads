@@ -2940,8 +2940,8 @@ export default class Threads extends View {
   // Side panes alone on s, past the budget: the ones that joined last stand back, newest first,
   // while the window is over; when the first one alone is still over, it lets s go (refuse).
   // The order is of joining s (sharers: the copy's holders as they came, a Retry's at the end).
-  // The first keeps it, and so does a pane that holds s as an older session: it has no refusal
-  // view to say it went (standBack).
+  // The first does not stand back, nor does a pane that holds s as an older session: it has no
+  // refusal view to say it went (standBack). Either can be trimmed (trimOlder), or s refused.
   // True when this pane no longer shows s (it stood back, or s was refused): its read stops.
   sideOver(s) {
     const all = sharers(s);
@@ -2949,14 +2949,16 @@ export default class Threads extends View {
     const back = all.slice(1).filter((p) => p.current() === s);
     while (back.length && windowBytes() > BUDGET) back.pop().standBack(s);
     if (windowBytes() <= BUDGET) return !this.sessions.includes(s);
-    // A pane that holds s as an older session has no refusal view to say it went: s keeps its
-    // newest turns that fit there (trimOlder), as for a read a /clear left behind.
+    // With a pane that holds s as an older session, s keeps its newest turns that fit (trimOlder),
+    // as for a read a /clear left behind: in every pane on it, also one whose current session it is.
     const older = sharers(s).find((p) => p.current() !== s);
     if (older) {
       older.trimOlder(s);
       if (windowBytes() <= BUDGET) return !this.sessions.includes(s);
     }
-    // Over even at what a trim leaves (one turn at the least): s goes, so the window fits.
+    // Over even at what a trim leaves (one turn at the least): s goes. A read of it that pane has
+    // out stops, or its answer would be applied to the emptied session.
+    if (all[0] !== this) all[0].restartView(s);
     all[0].refuse(s);
     return true;
   }
@@ -3245,7 +3247,8 @@ export default class Threads extends View {
     this.restart(s, true);
   }
   refuseView(s) {
-    this.refused = { file: s.file };
+    // A pane that holds s as an older session keeps its own refusal, or none.
+    if (s === this.current()) this.refused = { file: s.file };
     // What was built from the session's turns goes with them, as on a trim: the refusal view
     // draws none of it, so nothing would build it again, and the pane's estimate drops now.
     // The rows, the Trajectory's ledger and timeline, the rail, the pins' turns and the memos
@@ -3306,9 +3309,9 @@ export default class Threads extends View {
     this.readWaiting = false;
     this.readBeat = null;
     if (!s) return;
-    // What the pane last saw is its own now, not a follower's: alone on s, it does not follow
-    // what its own stopped read applied (followShared).
-    if (this.shareSeen?.s === s) this.shareSeen = this.shareMark(s);
+    // Not a follower's mark any more: alone on s, the pane does not follow what its own stopped
+    // read applied (followShared). What it saw stays, so with other panes on s new turns are noted.
+    if (this.shareSeen?.s === s) this.shareSeen = { ...this.shareSeen, follower: false };
     if (s.partial) this.restart(s, true);
     this.readStalls = (this.readStalls ?? 0) + 1;
     if (this.readStalls > 1) {
@@ -3346,6 +3349,8 @@ export default class Threads extends View {
     this.reading = false;
     this.readAgain = false;
     this.readWaiting = false;
+    // The stopped read's claim and turn go now: the read below can be refused before it claims.
+    if (this.mem) { dropRead(this.mem); releaseRead(this.mem, this.readClaim ?? s); }
     this.readClaim = null;
     this.readStalls = 0;
     this.restart(s, true);
