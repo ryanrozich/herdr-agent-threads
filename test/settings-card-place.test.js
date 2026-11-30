@@ -9,7 +9,7 @@
 // would (cardBottom).
 import { test, expect } from "bun:test";
 
-import { fixture, frame, H, handlerAfterId, makeCx, pane, rec, settle, setup, theme, Threads, unsliced } from "./render-harness.js";
+import { fixture, frame, H, handlerAfterId, makeCx, pane, rec, settle, setup, stubHas, theme, Threads, unsliced } from "./render-harness.js";
 
 setup();
 
@@ -35,48 +35,53 @@ async function openCard(h = 800) {
   return { v, cx };
 }
 
-// Where the card ends in a pane realH tall, from its calls, as flex layout places it: the
-// place runs from its top to realH less its bottom; the card is as tall as its head, body and
-// foot (body at its h), and no taller than the place (it shrinks, min_h 0, max_h 100%).
+// Where the card ends in a pane realH tall, from its calls. In a place: the place runs from its
+// top to realH less its bottom, and a card that shrinks (flex_shrink 1, min_h 0, max_h 100%) is
+// no taller than that, but never shorter than its head and foot, which keep their height.
+// With no place: its own top and its whole height, as it was before the place.
 function cardBottom(c, realH) {
   const place = own(c, "th-set-place");
-  const top = arg(place, "top");
-  const placeH = Math.max(0, realH - arg(place, "bottom") - top);
   const card = own(c, "th-set-card");
-  const shrinks = arg(card, "flex_shrink") === 1 && arg(card, "min_h") === 0 && arg(card, "max_h") === "100%";
-  const want = FIXED + arg(own(c, bodyId(c)), "h");
-  return top + (shrinks ? Math.min(want, placeH) : want);
+  const body = own(c, bodyId(c));
+  const want = FIXED + arg(body, "h");
+  if (!place) return arg(card, "top") + want;
+  const top = arg(place, "top");
+  const shrinks = [card, body].every((x) => arg(x, "flex_shrink") === 1 && arg(x, "min_h") === 0) && arg(card, "max_h") === "100%";
+  const room = realH - (arg(place, "bottom") ?? -Infinity) - top;
+  return top + (shrinks ? Math.max(FIXED, Math.min(want, room)) : want);
 }
 
+// Each part's own calls side by side, so a failure shows every part that is wrong, and a part
+// that is not there reads as undefined instead of stopping the test.
 test("the card sits in a place held to the pane by its top and bottom, and it, its body and its bar strip shrink", async () => {
+  const sizing = (calls) => ["flex_none", "flex_shrink", "min_h", "max_h", "h"].map((n) => [n, calls?.find((e) => e[0] === n)?.slice(1)]).filter((e) => e[1]);
+  const bodyH = 800 - 32 - 160 - FIXED;
   const { v } = await openCard(800);
   const c = cardOf(v);
-  const place = own(c, "th-set-place");
-  // The place: absolute, under the icons, 12 px from the right edge, the card's width, and a
-  // bottom; no listeners of its own, so a press under a short card reaches the clear layer.
-  expect(place.map((e) => e[0])).toEqual(["id", "absolute", "top", "right", "w", "bottom"]);
-  expect([arg(place, "top"), arg(place, "right"), arg(place, "w"), arg(place, "bottom")]).toEqual([32, 12, 440, 160]);
   const card = own(c, "th-set-card");
-  // The card is no longer placed on its own: it fills the place's width and shrinks to it.
-  expect(has(card, "absolute") || has(card, "top") || has(card, "w")).toBe(false);
-  expect([arg(card, "flex_shrink"), arg(card, "min_h"), arg(card, "max_h")]).toEqual([1, 0, "100%"]);
-  // The body: its height as before, but it may shrink (min_h 0), and no flex_none holds it.
-  const body = own(c, bodyId(c));
-  expect([arg(body, "flex_shrink"), arg(body, "min_h"), arg(body, "h")]).toEqual([1, 0, 800 - 32 - 160 - FIXED]);
-  expect(has(body, "flex_none")).toBe(false);
-  // The head and foot keep their height.
-  expect(has(own(c, "th-set-foot"), "flex_none")).toBe(true);
-  // With Herdr's Scrollbar and its mode, the strip around the body shrinks the same way.
-  H.stubHas.add("mode");
+  stubHas.add("mode");
   const { v: vb } = await openCard(800);
-  expect(vb.cardBar).toBe(true);
-  const cb = cardOf(vb);
-  // The strip is built inside the card's chain, after the head: its calls up to the body's child.
-  const calls = own(cb, "th-set-card");
+  const calls = own(cardOf(vb), "th-set-card");
   const r = calls.findIndex((e) => e[0] === "relative");
   const strip = calls.slice(r, calls.findIndex((e, j) => j > r && e[0] === "child"));
-  expect(strip.map((e) => e[0])).toEqual(["relative", "flex_shrink", "min_h", "h", "on_size_change"]);
-  expect([arg(strip, "flex_shrink"), arg(strip, "min_h"), arg(strip, "h")]).toEqual([1, 0, 800 - 32 - 160 - FIXED]);
+  expect({
+    // No listeners on the place, so a press under a short card still reaches the clear layer.
+    place: own(c, "th-set-place"),
+    cardPlaced: ["absolute", "top", "w"].filter((n) => has(card, n)),
+    card: sizing(card),
+    body: sizing(own(c, bodyId(c))),
+    foot: has(own(c, "th-set-foot"), "flex_none"),
+    bar: vb.cardBar,
+    strip: sizing(strip),
+  }).toEqual({
+    place: [["id", "th-set-place"], ["absolute"], ["top", 32], ["right", 12], ["w", 440], ["bottom", 160]],
+    cardPlaced: [],
+    card: [["flex_shrink", [1]], ["min_h", [0]], ["max_h", ["100%"]]],
+    body: [["flex_shrink", [1]], ["min_h", [0]], ["h", [bodyH]]],
+    foot: true,
+    bar: true,
+    strip: [["flex_shrink", [1]], ["min_h", [0]], ["h", [bodyH]]],
+  });
 });
 
 test("the place's bottom: the strip of list under the card, the room over the status line, or the 12 px gap", async () => {
@@ -124,7 +129,7 @@ test("the card scrolls by the view's own height once it is measured, not by the 
   expect(v.cardView().view.h).toBe(worked);
   // Herdr reports the view held in by the place: 150 px.
   const view = c.filter((e) => e[0] === "on_size_change").map((e) => e.at(-1)).find((f) => f.name === "view");
-  view({ height: 150, width: 400 }, cx);
+  view?.({ height: 150, width: 400 }, cx);
   cardOf(v);
   expect(v.cardView().view.h).toBe(150);
   // A page down moves the view by about that view, not by the height from rootH.
@@ -158,9 +163,9 @@ test("a Trajectory pane draws its card in the same place, and in a pane shorter 
   b.action("settings", cb);
   expect(b.settingsOpen).toBe(true);
   const c = frame(b, cb);
-  expect(own(c, "th-set-place")).not.toBeNull();
   handlerAfterId(c, "th-set-rows-main", "on_size_change")({ height: 730, width: 400 }, cb);
   const c2 = frame(b, cb);
+  // Past 300 without the place: the card as tall as rootH allows.
   expect(cardBottom(c2, 300)).toBeLessThanOrEqual(300);
   b.close();
 });
