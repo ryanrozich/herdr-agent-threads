@@ -588,6 +588,24 @@ test("a turn asked for while the rows are rebuilt, and shown: the row from befor
   expect(list.off).toBe(off);
 }, 20000);
 
+// The showing at a build's or a read's end asks again after 16 ms: not over a move made meanwhile.
+for (const [name, loaded] of [["a build's end", true], ["a read's end", false]]) {
+  test(`the reader wheels within the 16 ms after ${name}: the repeat does not take them back`, async () => {
+    const { v, cx, s, list } = await ledgerPane(60, loaded);
+    if (!loaded) { list.settle(); s.loaded = true; s.version++; }
+    // Up to the draw that ends the build, with the timers of that draw alone.
+    for (let k = 0; k < 200 && (!k || v.ledgerJob); k++) { cx.timers.splice(0); list.layout(); }
+    const held = cx.timers.splice(0).filter((x) => x.ms === 16);
+    expect([v.ledgerJob, v.unread(), held.length, list.shows(newest(s))]).toEqual([null, false, 1, true]);
+    list.wheel(-40 * LEDGER_ROW);
+    list.layout();
+    const { off } = list;
+    held[0].fn(cx);
+    list.layout();
+    expect(list.off).toBe(off);
+  }, 20000);
+}
+
 // ---- whose session was trimmed ----
 
 const second = (v, s) => {
