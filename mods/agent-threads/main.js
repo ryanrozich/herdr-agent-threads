@@ -1636,6 +1636,7 @@ export default class Threads extends View {
     this.cardOpens++;
     this.cardPlaces = {};
     this.cardViewH = {};
+    this.ringDone = null;
     this.cardSizes = {};
     this.cardSlots = {};
     // A handle keeps its place from the last opening: its mark at 0 (child 1) takes the view
@@ -9319,7 +9320,8 @@ export default class Threads extends View {
   // (rootH), and when the pane is shorter than that the place's bottom holds it in, with the
   // rows shrinking and scrolling. The head and the foot never shrink, and the place's top still
   // comes from rootH, so a pane with no room for them under that top is not covered. Its scroll
-  // works from the view's own measured height.
+  // works from the height the card asks for, or from the view's measured height when the place
+  // held it in below that.
   settingsCard(t, cx = null) {
     const close = (_e, cx) => { cx.stop_propagation(); this.closeSettings(); cx.notify(); };
     // A rules page (Link rules or Sender rules) has the head with Back, and no tabs or preview.
@@ -9368,8 +9370,16 @@ export default class Threads extends View {
     const view = (size, cx) => {
       const vh = size.height / this.zoom();
       const all = (this.cardViewH ??= {});
-      const moved = Math.abs((all[key]?.h ?? -1) - vh) > 1;
+      const was = all[key];
+      const moved = Math.abs((was?.h ?? -1) - vh) > 1;
       all[key] = { h: vh, of: bodyH };
+      // The place holds the view in from now on: a reveal just done took the view for taller
+      // than it is, so it is asked for again, once (REVEAL_WAIT, and nothing moved since).
+      const d = this.ringDone;
+      if (vh < bodyH - 1 && !(was && was.h < was.of - 1) && d?.key === key && this.cardPageKey() === key && Date.now() - d.at <= REVEAL_WAIT) {
+        this.askReveal(d.id, d.head);
+        cx.notify();
+      }
       if (moved) cx.notify();
     };
     const body = v_flex().id(id).flex_shrink(1).min_h(0).h(bodyH)
@@ -9393,7 +9403,7 @@ export default class Threads extends View {
         .rounded(8).border_1().border_color(t.border).bg(this.solidFill(t)).shadow_2xl()
         .on_click((_e, cx) => cx.stop_propagation())
         // A pointer press anywhere on the card takes the keyboard ring away.
-        .on_mouse_down("left", (_e, cx) => { if (this.cardRing) { this.cardRing = null; cx.notify(); } })
+        .on_mouse_down("left", (_e, cx) => { this.ringDone = null; if (this.cardRing) { this.cardRing = null; cx.notify(); } })
         .on_mouse_down_out((_e, cx) => { if (this.settingsOpen) { this.closeSettings(); cx.notify(); } })
         .child(head)
         // The always-drawn bar sits in a strip at the right edge, so it takes no press meant
@@ -9526,7 +9536,7 @@ export default class Threads extends View {
   // The ring moved: a scroll to it is pending (ringShow), for this page, from now. id: a
   // control to show in place of the ring's; head: the whole open rule holding it (ruleShell),
   // from its first line, as much as fits.
-  askReveal(id = null, head = false) { this.ringShow = { key: this.cardPageKey(), at: Date.now(), id, head }; }
+  askReveal(id = null, head = false) { this.ringDone = null; this.ringShow = { key: this.cardPageKey(), at: Date.now(), id, head }; }
   cardPageKey() { return this.setPage === "links" || this.setPage === "senders" ? this.setPage : "main"; }
   // After the ring moves (ringShow), the card scrolls so the control with it shows in full
   // (cardReveal), by bringing one mark into view as the keys do, from the next frame. Nothing
@@ -9551,6 +9561,8 @@ export default class Threads extends View {
     const span = fresh ? this.ringSpan(root, i, 0, want.head) : null;
     if (!span) return;
     this.ringShow = null;
+    // Until the view is next found held in (settingsCard), or the reader scrolls or presses.
+    this.ringDone = { key, at: Date.now(), id: want.id, head: want.head };
     const place = this.cardPlace(key);
     const r = cardReveal(span[0], span[1], place.y, h, place.viewH);
     if (!r) return;
@@ -9588,6 +9600,7 @@ export default class Threads extends View {
   // ScrollHandle, or before the rows have been measured.
   cardScrollBy(kind) {
     this.ringShow = null;
+    this.ringDone = null;
     const key = this.cardPageKey();
     const handle = this.cardScrolls?.[key];
     const h = this.cardBody?.key === key ? this.cardBody.h : null;
@@ -9605,6 +9618,7 @@ export default class Threads extends View {
     const dy = Number(e?.delta?.y) || 0;
     if (!dy) return;
     this.ringShow = null;
+    this.ringDone = null;
     const place = this.cardPlace(key);
     const k = `${e?.position?.x},${e?.position?.y},${dy},${e?.touch_phase}`;
     if (from === "area" && place.wheelKey === k) return;
