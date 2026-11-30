@@ -13638,6 +13638,7 @@ export default class Threads extends View {
     const shown = this.ledgerRows();
     if (key === shown[this.ledgerSel(shown)]?.key) this.toggleDetail(key);
     this.tsel = key;
+    this.tscrollTo = null;
     this.tmoved = true;
     return true;
   }
@@ -14128,8 +14129,9 @@ export default class Threads extends View {
     // After a trim (moveLedger). Kept until this list is laid out, so a draw Herdr stops asks again.
     const topTo = j >= 0 ? null : this.ttopTo;
     if (topTo) { const at = place(topTo, shown); if (at >= 0) this.tscroll.scroll_to_item(at, "top"); }
-    // A turn read with the chunk that trimmed is in the rebuilt rows only: kept until then.
-    if (goTo && (j >= 0 || !this.ledgerJob)) {
+    // A turn read with the chunk that trimmed is in the rebuilt rows only: while the moved rows
+    // are shown (their memo has no key), an ask for one waits, unless the reader moves first.
+    if (goTo && (j >= 0 || this.ledgerMemo?.key !== null)) {
       this.tscrollTo = null;
       // Now, and again once the list has its size (a timer asked for in a draw may not run
       // before the list is laid out at a new width).
@@ -14167,7 +14169,7 @@ export default class Threads extends View {
       })
       .on_scroll_wheel(() => {
         // Not covered(): the opening draws nothing over the Trajectory (timelineView).
-        if (!this.settingsOpen && !this.keysOpen) this.tmoved = true;
+        if (!this.settingsOpen && !this.keysOpen) { this.tmoved = true; this.tscrollTo = null; }
       })
       .child(v_virtual_list("th-traj-list", shown.length, LEDGER_ROW, (j) => shown[j]?.key ?? `gone:${j}`,
         (range) => {

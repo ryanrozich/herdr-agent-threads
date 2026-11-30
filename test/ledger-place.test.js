@@ -91,6 +91,7 @@ function herdrList(v, cx) {
   // The row at the view's top, as its turn and its place in it: a trim gives turns new numbers.
   const place = (r) => ({ turn: r?.turn, at: list.rows.filter((x) => x?.turn === r?.turn).indexOf(r) });
   list.top = () => place(list.rows[Math.floor(list.off / LEDGER_ROW)]);
+  list.top0 = () => list.rows[Math.floor(list.off / LEDGER_ROW)];
   list.shows = (f) => list.rows.some((r, j) => r && f(r) && j * LEDGER_ROW >= list.off && (j + 1) * LEDGER_ROW <= list.off + VIEW);
   return list;
 }
@@ -401,6 +402,35 @@ test("a turn asked for in the same step as a trim, read with it and not in the m
   v.tscrollTo = "0:52";
   list.settle();
   expect(list.shows((r) => r.turn === turn && r.kind === "trh")).toBe(true);
+}, 20000);
+
+// The reader moves while that ask waits: it is not taken up over the reader's move.
+for (const [name, move] of [["a wheel", (_v, list) => list.wheel(-LEDGER_ROW)], ["a click", (v, list) => v.ledgerClick(list.top0().key)]]) {
+  test(`a turn asked for that waits for the rebuilt rows is let go of at the reader's own move: ${name}`, async () => {
+    const { v, s, list } = await ledgerPane(60);
+    list.settle();
+    list.wheel(-list.off);
+    list.wheel(180 * LEDGER_ROW);
+    list.settle();
+    add(s, 60, 62);
+    letGo(v, s, 10);
+    v.tscrollTo = "0:52";
+    list.layout();
+    expect([Boolean(v.ledgerJob), v.tscrollTo]).toEqual([true, "0:52"]);
+    move(v, list);
+    list.layout();
+    const top = list.top();
+    list.settle();
+    expect(same(list.top(), top)).toBe(true);
+  }, 20000);
+}
+
+// The first build's partial list: an ask it has no row for is spent, and waits for nothing.
+test("an ask for a turn the newest turns alone do not hold is spent by the first draw", async () => {
+  const { v, list } = await ledgerPane(60);
+  v.tscrollTo = "0:5";
+  list.layout();
+  expect([v.ledgerShown.partial, v.tscrollTo ?? null]).toEqual([true, null]);
 }, 20000);
 
 test("a trim between a scroll and its 16 ms repeat: the repeat does not go to the turn that took the number", async () => {
