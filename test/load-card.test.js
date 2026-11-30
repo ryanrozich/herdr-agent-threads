@@ -134,8 +134,9 @@ test("a Trajectory that reads looks for the Chat that follows it: the Chat's car
   const s = await carded(chat);
   expect(budget.readerOf(s)).toBe(traj.v);
   await firstChunk(st, s);
-  await until(() => info(chat).active && info(chat).newest, "the Chat's two lines");
-  expect(info(chat).newest.text).toBe(NEWEST);
+  // Waited for at most 200 draws, so without the look the lines are compared, not timed out on.
+  for (let k = 0; k < 200 && !(info(chat).active && info(chat).newest); k++) await sleep(5);
+  expect([Boolean(info(chat).active), info(chat).newest?.text]).toEqual([true, NEWEST]);
   expect(chat.v.reading).toBeFalsy();
   expect(st.peeks).toBe(1);
   st.holdRead = false;
