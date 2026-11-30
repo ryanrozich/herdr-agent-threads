@@ -326,7 +326,6 @@ const STAYS = {
     const down = calls.slice(at).find((c) => c[0] === "on_mouse_down");
     down[2]({}, cx);
   },
-  "the first turn's key with no row to go to": (v, cx) => { expect(v.turnKeys(v.allRows())).toEqual([]); v.action("first", cx); },
 };
 for (const [how, act] of Object.entries(STAYS)) held(`${how} before a new search's match is found leaves its selection to land`, (p) => heldClock(() => {
   const { v, cx } = p;
@@ -338,6 +337,26 @@ for (const [how, act] of Object.entries(STAYS)) held(`${how} before a new search
   letScan(v);
   settleRows(v, cx);
   expect([v.hits.done, v.sel]).toEqual([true, "0:21"]);
+}));
+
+// No turn matches, so the search's rows are empty; one that matches comes in before the scan ends.
+held("the first turn's key with no row to go to, before a new search's match comes in, leaves its selection to land", ({ v, cx, s }) => heldClock(() => {
+  feed(s, zebras(10, () => false));
+  v.follow = false;
+  settleRows(v, cx);
+  holdScan(v);
+  v.sel = "0:10";
+  v.filtering = true;
+  v.action("search:zebra", cx);
+  settleRows(v, cx);
+  expect([v.turnKeys(v.allRows()), v.hitsSelect?.sel, v.sel]).toEqual([[], "0:10", "0:10"]);
+  const moves = v.readerMoves ?? 0;
+  v.action("first", cx);
+  expect((v.readerMoves ?? 0) > moves).toBe(true);
+  feed(s, replied("The zebra list."));
+  letScan(v);
+  settleRows(v, cx);
+  expect(v.sel).toBe("0:11");
 }));
 
 held("a drag of the list's bar after a draw stopped with a step's landing in it is not taken back by the next draw", ({ v, cx, s }) => heldClock(() => {
