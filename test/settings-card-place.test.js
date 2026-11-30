@@ -24,6 +24,7 @@ const own = (c, id) => {
 };
 const arg = (calls, name) => calls?.find((e) => e[0] === name)?.[1];
 const has = (calls, name) => Boolean(calls?.some((e) => e[0] === name));
+const stripId = (c) => c.find((e) => e[0] === "id" && String(e[1]).startsWith("th-set-strip-"))?.[1];
 const bodyId = (c) => c.find((e) => e[0] === "id" && String(e[1]).startsWith("th-set-body-"))?.[1];
 
 async function openCard(h = 800) {
@@ -37,8 +38,9 @@ async function openCard(h = 800) {
 
 // Where the card ends in a pane realH tall, from its calls. In a place: the place runs from its
 // top to realH less its bottom, and a card that shrinks (flex_shrink 1, min_h 0, max_h 100%) is
-// no taller than that, but never shorter than its head and foot, which keep their height.
+// no taller than that, and never shorter than its own min_h.
 // With no place: its own top and its whole height, as it was before the place.
+// The card's min_h is the head, the foot and the border, so the box is never shorter than what is in it.
 // What this small model can't show: that Herdr's layout takes these calls this way (percent
 // max_h, shrink inside an absolute column, the scroll area's own minimum); what is painted, such
 // as a head and foot running out of a card shorter than they are; that the rows really scroll;
@@ -50,9 +52,9 @@ function cardBottom(c, realH) {
   const want = FIXED + arg(body, "h");
   if (!place) return arg(card, "top") + want;
   const top = arg(place, "top");
-  const shrinks = [card, body].every((x) => arg(x, "flex_shrink") === 1 && arg(x, "min_h") === 0) && arg(card, "max_h") === "100%";
+  const shrinks = [card, body].every((x) => arg(x, "flex_shrink") === 1) && arg(body, "min_h") === 0 && arg(card, "max_h") === "100%";
   const room = realH - (arg(place, "bottom") ?? -Infinity) - top;
-  return top + (shrinks ? Math.max(FIXED, Math.min(want, room)) : want);
+  return top + (shrinks ? Math.max(arg(card, "min_h") ?? 0, Math.min(want, room)) : want);
 }
 
 // Each part's own calls side by side, so a failure shows every part that is wrong, and a part
@@ -65,9 +67,8 @@ test("the card sits in a place held to the pane by its top and bottom, and it, i
   const card = own(c, "th-set-card");
   stubHas.add("mode");
   const { v: vb } = await openCard(800);
-  const calls = own(cardOf(vb), "th-set-card");
-  const r = calls.findIndex((e) => e[0] === "relative");
-  const strip = calls.slice(r, calls.findIndex((e, j) => j > r && e[0] === "child"));
+  const cb = cardOf(vb);
+  const strip = own(cb, stripId(cb));
   expect({
     // No listeners on the place, so a press under a short card still reaches the clear layer.
     place: own(c, "th-set-place"),
@@ -80,7 +81,7 @@ test("the card sits in a place held to the pane by its top and bottom, and it, i
   }).toEqual({
     place: [["id", "th-set-place"], ["absolute"], ["top", 32], ["right", 12], ["w", 440], ["bottom", 36]],
     cardPlaced: [],
-    card: [["flex_shrink", [1]], ["min_h", [0]], ["max_h", ["100%"]]],
+    card: [["flex_shrink", [1]], ["min_h", [FIXED]], ["max_h", ["100%"]]],
     body: [["flex_shrink", [1]], ["min_h", [0]], ["h", [bodyH]]],
     foot: true,
     bar: true,
