@@ -50,6 +50,18 @@ function openPane(file, props = {}) {
   return { v, cx };
 }
 const callsOf = (st, file) => st.asked.filter((x) => x[0] === file).map((x) => x[1]);
+// A pane just opened: whether its settings read and its folder's names lookup are done (the
+// lookup adds the folder's transcripts to known, where adopt put this one before this is
+// called), and what any of its first tasks threw.
+function firstTasks(p) {
+  const errors = [];
+  for (const t of p.cx.pending) t?.catch?.((e) => errors.push(String(e)));
+  const known = p.v.known;
+  const add = known.add.bind(known);
+  let named = false;
+  known.add = (x) => { named = true; return add(x); };
+  return { errors, done: () => Boolean(named && p.v.prefsLoaded) };
+}
 // Closes a pane once its first tasks (the settings read, the folder's names for its watch) are
 // done: the harness's tasks outlive a closed pane, which Herdr's never do, and one that wakes
 // after the close finds the pane emptied.
@@ -661,18 +673,26 @@ test("a reload's copy in the same Herdr pane takes over the read its replaced co
   let first = true;
   // The replaced copy's call: Herdr stopped its task, so it never returns.
   H.extractHook = async (args) => { if (first) { first = false; return new Promise(() => {}); } return inner(args); };
+  expect.assertions(7);
   const old = openPane(file);
+  const oldTasks = firstTasks(old);
   await until(() => old.v.readWaiting, "the old copy's call");
   const s = old.v.current();
   const now = openPane(file);
+  const nowTasks = firstTasks(now);
   expect(now.v.current()).toBe(s);
   await until(() => now.v.readFollowing, "the new copy following");
+  // Herdr stops a replaced copy's tasks; here they end first, so none wakes on an emptied pane.
+  await until(() => oldTasks.done() && nowTasks.done(), "both copies' first tasks");
+  expect([oldTasks.done(), nowTasks.done()]).toEqual([true, true]);
+  expect(readerOf(s)).toBe(old.v);
   old.v.mem.pane = "p2";
   now.v.mem.pane = "p2";
   old.v.mem.beat = Date.now() - 2 * GHOST_MS;
   for (let i = 0; i < 400 && !(s.loaded && !now.v.reading); i++) { tick(now); await sleep(25); }
   expect(old.v.forgotten).toBe(true);
   expect(s.loaded).toBe(true);
+  expect([...oldTasks.errors, ...nowTasks.errors]).toEqual([]);
   expect(s.turns.length).toBe(200);
 }, 60000);
 
@@ -770,3 +790,103 @@ test("a read the watchdog stops after the pane moved to a new session lets go of
   expect(s1.loaded).toBe(true);
   expect(s1.turns.length).toBe(200);
 }, 60000);
+
+for (const turns of [1, 60]) {
+  test(`an older session of ${turns} turn${turns > 1 ? "s" : ""} still over the budget at one turn is refused, so the window is not left over it`, async () => {
+    const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
+    fakeReader({ [f1]: turns, [f2]: 3 });
+    const pin = openPane(f1, { view: "pinned" });
+    await settle(pin.v);
+    const s = pin.v.current();
+    pin.v.adopt({ kind: "found", id: "made-up-second", file: f2, live: true }, pin.cx);
+    await settle(pin.v);
+    expect(pin.v.sessions[0]).toBe(s);
+    expect(s.turns.length).toBe(turns);
+    // No room for even one turn.
+    phantom(BUDGET);
+    const traj = openPane(f1, { view: "trajectory" });
+    await until(() => traj.v.refused, "the Trajectory standing back");
+    expect(s.turns.length).toBe(0);
+    expect(pin.v.refused).toEqual({ file: f1 });
+  }, 20000);
+}
+
+// A pane on file whose first extractor call never returns.
+async function hungPane(file, props = {}) {
+  const inner = H.extractHook;
+  let first = true;
+  H.extractHook = async (args) => { if (first) { first = false; return new Promise(() => {}); } return inner(args); };
+  const p = openPane(file, props);
+  await until(() => p.v.readWaiting && p.v.readClaim, "the hung call");
+  expect(p.v.readClaim).toBe(p.v.current());
+  return p;
+}
+
+test("a read that ends, and one the watchdog stops, keep no session as the read's claim", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 5 });
+  const done = openPane(file);
+  await settle(done.v);
+  expect(done.v.readClaim).toBeFalsy();
+  const f2 = fixture("--only", "2");
+  fakeReader({ [f2]: 5 });
+  const p = await hungPane(f2);
+  Object.assign(p.v, { readStalls: 1, lastTick: Date.now(), readBeat: Date.now() - 3600000 });
+  p.v.watchRead(p.cx);
+  expect(p.v.readClaim).toBeFalsy();
+}, 20000);
+
+test("a read another pane's restart stops keeps no session as the read's claim", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 5 });
+  const p = await hungPane(file);
+  const other = openPane(file);
+  await until(() => other.v.readFollowing, "the other pane following");
+  other.v.restart(other.v.current(), true);
+  expect(p.v.reading).toBe(false);
+  expect(p.v.readClaim).toBeFalsy();
+}, 20000);
+
+test("a Retry refused before it reads keeps no session as the stopped read's claim", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 5 });
+  const p = await hungPane(file, { view: "pinned" });
+  phantom(BUDGET + 1);
+  p.v.retryRead(p.cx);
+  expect(p.v.refused).toEqual({ file });
+  expect(p.v.reading).toBe(false);
+  expect(p.v.readClaim).toBeFalsy();
+}, 20000);
+
+test("picking another transcript keeps no session as the read's claim", async () => {
+  const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
+  fakeReader({ [f1]: 5, [f2]: 3 });
+  const p = await hungPane(f1);
+  p.v.pick({ path: f2 }, p.cx);
+  expect(p.v.readClaim).toBeFalsy();
+}, 20000);
+
+for (const [what, start] of [
+  ["settings read", (p) => p.v.readPrefs(p.cx)],
+  ["folder names lookup", (p, dir) => { p.v.watched = null; p.v.watch(dir, p.cx); }],
+]) {
+  test(`a ${what} still out when a reload that failed emptied its copy stops there: no throw, no field set`, async () => {
+    const file = fixture("--only", "1");
+    fakeReader({ [file]: 5 });
+    const p = openPane(file);
+    const tasks = firstTasks(p);
+    await settle(p.v);
+    await until(tasks.done, "the first tasks");
+    const n = p.cx.pending.length;
+    start(p, p.v.watched);
+    expect(p.cx.pending.length).toBe(n + 1);
+    // The newer evaluation empties this copy; its reload failed, so Herdr stopped no task.
+    p.v.mem.gen = {};
+    releaseOlder();
+    expect(p.v.forgotten).toBe(true);
+    const [r] = await Promise.allSettled([p.cx.pending[n]]);
+    expect(r.status).toBe("fulfilled");
+    expect(Object.keys(p.v)).toEqual(expect.arrayContaining(["forgotten"]));
+    expect("known" in p.v || Boolean(p.v.prefsLoaded) || Boolean(p.v.adoptTried)).toBe(false);
+  }, 20000);
+}
