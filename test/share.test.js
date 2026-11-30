@@ -666,7 +666,7 @@ test("a reader whose pane was collected before a prune: claimRead lets the next 
   expect(readerOf(s)).toBe(b);
 });
 
-test("a reload's copy in the same Herdr pane takes over the read its replaced copy had in flight, once the old copy stops beating", async () => {
+test("a reload's copy in the same Herdr pane takes over the read its replaced copy had in flight: its 1 s timer sweeps the old copy once that stops beating", async () => {
   const file = fixture("--only", "1");
   fakeReader({ [file]: 200 }, 16000);
   const inner = H.extractHook;
@@ -890,3 +890,29 @@ for (const [what, start] of [
     expect("known" in p.v || Boolean(p.v.prefsLoaded) || Boolean(p.v.adoptTried)).toBe(false);
   }, 20000);
 }
+
+test("a settings read looking for an earlier name's file when a reload that failed empties its copy stops there: no throw, no field set", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 5 });
+  const p = openPane(file);
+  const tasks = firstTasks(p);
+  await settle(p.v);
+  await until(tasks.done, "the first tasks");
+  const path = p.v.prefsPath();
+  p.v.adoptTried = false;
+  // The copy is emptied between the two reads: as the first earlier name is asked for.
+  let at = null;
+  H.recordFiles = new Proxy(H.recordFiles, {
+    get(t, k) {
+      if (at == null && k !== path && String(k).endsWith("/settings.json")) { at = k; p.v.mem.gen = {}; releaseOlder(); }
+      return t[k];
+    },
+  });
+  const n = p.cx.pending.length;
+  p.v.readPrefs(p.cx);
+  const [r] = await Promise.allSettled([p.cx.pending[n]]);
+  expect(at).toBeTruthy();
+  expect(p.v.forgotten).toBe(true);
+  expect(r.status).toBe("fulfilled");
+  expect(Boolean(p.v.prefsLoaded)).toBe(false);
+}, 20000);
