@@ -2873,7 +2873,7 @@ export default class Threads extends View {
     this.win.reset();
     this.capKey = null;
     this.viewEndKey = null;
-    this.ttopTo = null;
+    this.dropTop();
     this.shareSeen = null;
   }
 
@@ -3120,18 +3120,31 @@ export default class Threads extends View {
     this.probeList();
     this.fitKey = null;
   }
+  // The Trajectory's place goes: its keys name turns of a list that is gone. Nothing is asked for
+  // until a list is laid out again, and a list drawn before writes no more (ledgerList).
+  dropTop() {
+    this.tcut = (this.tcut ?? 0) + 1;
+    this.ttop = null;
+    this.ttopTo = null;
+    this.tend = true;
+  }
   // dropBuilt, but for the Trajectory's list: its rows stay on screen under their new keys until
   // the rebuild the trim asks for ends (ledger), and the row at the view's top is asked for at the
   // next draw (ledgerList). The list keeps its offset in px and the rows that went were over the
   // view, so that row is above it, where one ask lands it at the top. At the list's end, Herdr
   // holds the offset to the shorter list, which is the end again. A first build has no rows to
-  // keep: they go, as before.
+  // keep: they go, as before. So do rows that no longer fill the view (a list behind the read):
+  // kept, they would hide the newest turns, or show nothing, until a whole build ends. whole goes:
+  // the timeline waits for the rebuilt rows, and then builds over draws (timelineView).
+  // tcut: the lists drawn before this trim name turns by their old numbers (ledgerList).
   moveLedger(s, si, k) {
+    this.tcut = (this.tcut ?? 0) + 1;
     const m = this.traj && this.ledgerMemo?.sessions === this.sessions ? this.ledgerMemo : null;
     this.dropBuilt();
     if (!m) return;
     const rows = movedRows(m.rows, si, k, new Set(s.turns), shiftKey);
-    this.ledgerMemo = { ...m, key: null, rows, totals: ledgerTotals(rows) };
+    if (!rows.length || rows.length * LEDGER_ROW < (this.tlistH ?? 0)) return;
+    this.ledgerMemo = { ...m, key: null, rows, totals: ledgerTotals(rows), whole: null };
     if (!this.tend) this.ttopTo ??= this.ttop ?? `${si}:1`;
   }
   // What a trim leaves holding the rows or turns from before it, besides the rows on screen
@@ -7933,6 +7946,7 @@ export default class Threads extends View {
     this.win.reset();
     this.capKey = null;
     this.viewEndKey = null;
+    this.dropTop();
     // Each session is let go of, not emptied: what still reaches it (a count's progress, a
     // read in flight) sees it whole, as before it was shared (budget.js letSession).
     if (this.mem) for (const s of this.sessions) letSession(this.mem, s, false);
@@ -13285,8 +13299,7 @@ export default class Threads extends View {
     this.tbuilt = false;
     this.tread = false;
     this.tmoved = false;
-    this.ttopTo = null;
-    this.tend = false;
+    this.dropTop();
     this.tscrollTo = this.tsel;
     // What the way back goes by (leaveTraj): whether the reader followed on the newest turn now, and the turn it opens
     // on: with nothing selected the Chat's newest, though the Trajectory shows a hidden agent turn after it as selected.
@@ -14109,19 +14122,23 @@ export default class Threads extends View {
       const head = this.turnOfRow(key);
       return list.findIndex((r) => r.key === head);
     };
+    const cut = this.tcut;
     const goTo = this.tscrollTo;
-    // After a trim (moveLedger). Kept until a list is laid out, so a draw Herdr stops asks again.
-    const topTo = goTo ? null : this.ttopTo;
-    if (topTo) { const j = place(topTo, shown); if (j >= 0) this.tscroll.scroll_to_item(j, "top"); }
-    if (goTo) {
+    const j = goTo ? place(goTo, shown) : -1;
+    // After a trim (moveLedger). Kept until this list is laid out, so a draw Herdr stops asks again.
+    const topTo = j >= 0 ? null : this.ttopTo;
+    if (topTo) { const at = place(topTo, shown); if (at >= 0) this.tscroll.scroll_to_item(at, "top"); }
+    // A turn read with the chunk that trimmed is in the rebuilt rows only: kept until then.
+    if (goTo && (j >= 0 || !this.ledgerJob)) {
       this.tscrollTo = null;
-      const j = place(goTo, shown);
       // Now, and again once the list has its size (a timer asked for in a draw may not run
       // before the list is laid out at a new width).
       if (j >= 0) {
         this.tscroll.scroll_to_item(j, "center");
         cx.timer.after(16, (cx) => {
-          // By key: rows can have come in over it since.
+          // By key: rows can have come in over it since. Not after a trim: the key then names
+          // another turn, and the trim asked for its own place.
+          if (cut !== this.tcut) return;
           const at = place(goTo, this.ledgerShown?.shown ?? []);
           if (at >= 0) this.tscroll.scroll_to_item(at, "center");
           cx.notify();
@@ -14148,11 +14165,16 @@ export default class Threads extends View {
         if (takes) this.tlBase = base;
         cx.notify();
       })
-      .on_scroll_wheel(() => { if (!this.covered()) this.tmoved = true; })
+      .on_scroll_wheel(() => {
+        // Not covered(): the opening draws nothing over the Trajectory (timelineView).
+        if (!this.settingsOpen && !this.keysOpen) this.tmoved = true;
+      })
       .child(v_virtual_list("th-traj-list", shown.length, LEDGER_ROW, (j) => shown[j]?.key ?? `gone:${j}`,
         (range) => {
-          // gpui also asks for row 0 alone, to measure the list's width.
-          if (!(range.start === 0 && range.end === 1 && shown.length > 1)) {
+          // gpui also asks for row 0 alone, to measure the list's width. A list from before a
+          // trim is laid out again when Herdr stops the next draw, or repaints with no draw
+          // between: its rows name turns by their old numbers, so it writes nothing.
+          if (cut === this.tcut && !(range.start === 0 && range.end === 1 && shown.length > 1)) {
             this.ttop = shown[range.start]?.key ?? null;
             this.tend = range.end >= shown.length;
             this.ttopTo = null;
