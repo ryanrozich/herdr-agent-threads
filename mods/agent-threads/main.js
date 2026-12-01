@@ -3600,10 +3600,12 @@ export default class Threads extends View {
   // fails is tried again after a second.
   followRemote(cx) {
     const s = this.current();
-    if (!s?.on || this.forgotten) return;
+    // Only a pane still in the window's registry follows: a pane that left, or one of a window
+    // put back to its start (a reload), starts no wait, and its loop ends.
+    const live = () => Boolean(this.mem) && windowState().panes.has(this.mem);
+    if (!s?.on || this.forgotten || !live()) return;
     const key = fileKey(s.on, s.file);
-    // The window's record, asked each time round: a window put back to its start (a reload)
-    // has none, and this loop ends.
+    // The window's record, asked each time round.
     const waits = () => (windowState().waits ??= new Map());
     const held = waits().get(key);
     if (held && held !== this && !held.forgotten && held.current() === s) return;
@@ -3612,12 +3614,12 @@ export default class Threads extends View {
     this.waitKey = key;
     cx.spawn(async (cx) => {
       try {
-        while (!this.forgotten && waits().get(key) === this && this.current() === s && this.waitKey === key) {
+        while (!this.forgotten && live() && waits().get(key) === this && this.current() === s && this.waitKey === key) {
           const m = await machineOf(s.on);
           const r = m?.ready
             ? await shOn({ on: s.on, dir: m.dir }, "core/remote.sh", ["wait", s.file, String(s.size ?? 0), String(this.waitMs ?? REMOTE_WAIT_MS)]).catch(() => null)
             : null;
-          if (this.forgotten || waits().get(key) !== this || this.current() !== s) break;
+          if (this.forgotten || !live() || waits().get(key) !== this || this.current() !== s) break;
           // Grown: read, and give the read a moment to take the new size before asking again.
           if (r?.code === 0) { this.read(cx); cx.notify(); await cx.sleep(250); } else if (r?.code !== 1) await cx.sleep(1000);
         }
