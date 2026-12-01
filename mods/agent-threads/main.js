@@ -85,7 +85,7 @@ import {
   noteSkip, skipNote,
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
-import { splitAddress, fileKey } from "./remote.js";
+import { splitAddress, fileKey, coreHash, parseHello, REMOTE_FILES, coreDir, bootArgs } from "./remote.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
@@ -721,20 +721,24 @@ function paths(claudeHome, at = null) {
   return P;
 }
 
-// One of the mod's scripts (locate.sh, core/opencode.sh) with its arguments, here or on the
-// machine at names. There the script's text goes with the call (sh -c), read once from the
-// mod's own copy, so nothing is put on the machine.
-const scriptTexts = new Map();
-async function scriptText(name) {
-  if (scriptTexts.has(name)) return scriptTexts.get(name);
-  const text = await readTextFile(SCRIPT(name)).catch(() => null);
-  if (text != null) scriptTexts.set(name, text);
-  return text;
+// The mod's scripts' texts, read once from its own folder, and their hash (coreHash), which
+// names the folder they are kept in on another machine. null while one cannot be read.
+let coreTexts = null;
+async function readCore() {
+  if (coreTexts) return coreTexts;
+  const texts = await Promise.all(REMOTE_FILES.map(async (n) => [n, await readTextFile(SCRIPT(n)).catch(() => null)]));
+  if (texts.some(([, t]) => t == null)) return null;
+  coreTexts = { texts, hash: coreHash(texts) };
+  return coreTexts;
 }
+// One of the mod's scripts (locate.sh, core/opencode.sh) with its arguments, here or on the
+// machine at names (at.dir: where its scripts are kept there, machineOf). A call that finds
+// the scripts gone there (exit 127, or the shell naming the folder) has the machine asked
+// again next time.
 async function shOn(at, name, args) {
-  const text = await scriptText(name);
-  if (text == null) throw new Error(`${name} could not be read`);
-  return exec("sh", ["-c", text, name, ...args], { on: at.on });
+  const r = await exec("sh", [`${at.dir}/${name}`, ...args], { on: at.on });
+  if (r && (r.code === 127 || String(r.stderr ?? "").includes(at.dir))) forgetMachine(at.on);
+  return r;
 }
 function runSh(at, name, args) {
   return at?.on ? shOn(at, name, args) : exec("sh", [SCRIPT(name), ...args]);
@@ -745,23 +749,40 @@ async function locate(at, ...args) {
   return r && r.code === 0 ? r.stdout.trim() : null;
 }
 
-// Another machine's home, by its name, asked once for the window and kept for MACHINE_MS
-// (panes that ask meanwhile wait for the same answer). null when the machine could not be
-// asked (not connected, or no answer), which is not kept.
+// What the window knows of another machine, by its name: hello's answer (core/remote.sh, sent
+// as text since the scripts may not be there yet) with dir, the folder the scripts are kept in
+// there, and ready, true once they are in place. A machine whose scripts are not there yet gets
+// them in one exec (remote.js BOOT), once. Asked once for the window and again after MACHINE_MS
+// or a call that found the scripts gone (forgetMachine); panes that ask meanwhile wait for the
+// same answer. null when the machine could not be asked (not connected, or no answer), which is
+// not kept, so the next look asks again.
 const MACHINE_MS = 10 * 60 * 1000;
-async function machineHome(on) {
-  const m = (windowState().machines ??= new Map());
-  const was = m.get(on);
-  if (was && Date.now() - was.at < MACHINE_MS) return was.home;
-  const ask = (async () => {
-    const r = await exec("sh", ["-c", 'printf %s "$HOME"'], { on }).catch(() => null);
-    const out = r?.code === 0 ? r.stdout.trim() : "";
-    return out.startsWith("/") ? out.replace(/\/+$/, "") || "/" : null;
-  })();
-  m.set(on, { home: ask, at: Date.now() });
-  const h = await ask;
-  if (!h && m.get(on)?.home === ask) m.delete(on);
-  return h;
+const machines = () => (windowState().machines ??= new Map());
+function forgetMachine(on) { machines().delete(on); }
+async function askMachine(on) {
+  const core = await readCore();
+  const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
+  if (!hello) return null;
+  const r = await exec("sh", ["-c", hello, "remote.sh", "hello", core.hash], { on }).catch(() => null);
+  const m = parseHello(r?.code === 0 ? r.stdout : null);
+  if (!m) return null;
+  const dir = coreDir(m.home, core.hash);
+  if (!m.ok) return { ...m, dir, ready: false };
+  if (!m.hashOk) {
+    const b = await exec("sh", bootArgs(dir, core.hash, core.texts), { on }).catch(() => null);
+    if (b?.code !== 0) return { ...m, dir, ready: false, unwritable: true };
+  }
+  return { ...m, dir, ready: true };
+}
+async function machineOf(on) {
+  const map = machines();
+  const was = map.get(on);
+  if (was && Date.now() - was.at < MACHINE_MS) return was.ask;
+  const ask = askMachine(on);
+  map.set(on, { ask, at: Date.now() });
+  const m = await ask;
+  if (!m && map.get(on)?.ask === ask) map.delete(on);
+  return m;
 }
 
 async function listFolder(at, dir) {
@@ -800,9 +821,11 @@ async function resolve(address, claudeHome, current = null) {
   const { on } = splitAddress(address);
   if (!on) return resolveOn(null, address, claudeHome, current);
   if (!terminals().some((t) => t.address === address)) return { kind: "gone" };
-  const at = await machineHome(on);
-  if (!at) return { kind: "remote", on, unreachable: true };
-  return { ...(await resolveOn({ on, home: at }, address, claudeHome, current)), on };
+  const m = await machineOf(on);
+  if (!m) return { kind: "remote", on, unreachable: true };
+  if (!m.ok) return { kind: "remote", on, missing: m.missing };
+  if (!m.ready) return { kind: "remote", on, unwritable: true };
+  return { ...(await resolveOn({ on, home: m.home, dir: m.dir }, address, claudeHome, current)), on };
 }
 async function resolveOn(at, address, claudeHome, current) {
   const term = terminals().find((t) => t.address === address);
@@ -10867,7 +10890,7 @@ export default class Threads extends View {
     const s = this.current();
     if (this.choosing) return this.chooser(t);
     if (r.kind === "resolving" && !s) return this.loading(t, "Finding the session…", null);
-    if (r.kind === "remote") return this.empty(t, "messages", "Remote sessions aren't read yet", `${this.terminal} runs on another machine. This version reads sessions on this computer only.`);
+    if (r.kind === "remote") return this.remoteEmpty(t, r);
     // Amp: why it is not read, in one line, and the README section that says more.
     if (r.kind === "unsupported" && UNREAD[r.key]) {
       const u = UNREAD[r.key];
@@ -11534,6 +11557,18 @@ export default class Threads extends View {
         ? "It is larger than the memory budget of the Threads panes in this window on its own, so this pane cannot read it. Open it in a Chat, which shows its newest turns."
         : "Read here too, it would take the Threads panes in this window past their memory budget. Close another Threads pane to make room, then Retry. A Chat shows its newest turns.",
       null, [this.retryButton(t), ...this.closeButtons(t)]);
+  }
+
+  // A pane on another machine's terminal whose session is not read: the machine needs jq, could
+  // not be reached, or would not take the mod's scripts (each with Retry, which asks it again),
+  // or the session is found and not read yet.
+  remoteEmpty(t, r) {
+    const on = r.on ?? splitAddress(this.terminal).on ?? "That machine";
+    const retry = () => [this.button(t, "th-retry", "Retry", (_e, cx) => { forgetMachine(r.on); this.resolve(cx); }, "refresh")];
+    if (r.missing?.includes("jq")) return this.empty(t, "cpu", `${on} needs jq to read sessions`, "Install jq there, then Retry.", null, retry());
+    if (r.unreachable) return this.empty(t, "cpu", `${on} can't be reached`, "Herdr could not run a command there. Check that it is connected, then Retry.", null, retry());
+    if (r.unwritable) return this.empty(t, "cpu", `${on} would not take the reader's scripts`, "They go in ~/.cache/agent-threads on that machine. Check that the folder can be written, then Retry.", null, retry());
+    return this.empty(t, "messages", "Remote sessions aren't read yet", `${this.terminal} runs on another machine. This version reads sessions on this computer only.`);
   }
 
   retryButton(t) {
