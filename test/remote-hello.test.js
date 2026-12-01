@@ -190,13 +190,13 @@ test("scripts gone from the machine (exit 127) are put back at the next look", a
   const m = fakeMachine("m1");
   claudeOn(m);
   const { v, cx } = await paneOn("m1/t4");
-  // Moved away, as a cleanup there would: the next call fails and the machine is asked again.
+  // Moved away, as a cleanup there would: the next call fails (the lookup's, or the follow's
+  // wait) and the machine is asked again, which puts them back.
   const dir = coreDir(m.root, HASH);
   expect(existsSync(dir)).toBe(true);
   renameSync(dir, `${dir}.gone`);
   v.resolve(cx);
   await settle(() => !v.resolving);
-  expect(existsSync(dir)).toBe(false);
   v.resolve(cx);
   await settle(() => !v.resolving && existsSync(join(dir, ".hash")));
   expect(boots("m1").length).toBe(2);
