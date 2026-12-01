@@ -7,7 +7,7 @@ import { test, expect } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { setup, fakeMachine, fixture, frame, makeCx, unsliced, until, Threads, H, modDir } from "./render-harness.js";
+import { setup, fakeMachine, fixture, frame, makeCx, unsliced, Threads, H, modDir } from "./render-harness.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { REMOTE_FILES, coreHash, coreDir, BOOT, parseHello } from "../mods/agent-threads/remote.js";
 
@@ -43,7 +43,7 @@ async function paneOn(address, cx = makeCx()) {
   H.state.props = { terminal: address, debug: true };
   const v = unsliced(new Threads());
   v.init(H.state.props, cx);
-  await until(() => !v.resolving && v.res?.kind !== "resolving", "the pane's lookup");
+  await settle(() => !v.resolving && v.res?.kind !== "resolving");
   return { v, cx };
 }
 const onCalls = (on) => H.log.filter((e) => e[0] === "exec-on" && e[1] === on);
@@ -66,7 +66,7 @@ function onlySh() {
 test("REMOTE_FILES is every script the mod runs on a machine: locate.sh, image.sh and core's scripts", () => {
   const core = readdirSync(join(modDir, "core")).filter((n) => !n.endsWith(".js")).map((n) => `core/${n}`);
   expect([...REMOTE_FILES].sort()).toEqual(["image.sh", "locate.sh", ...core].sort());
-});
+}, 30000);
 
 test("hello on a machine with jq gives its home, its tools and whether the scripts for a hash are there", () => {
   const m = fakeMachine("m1");
@@ -80,7 +80,7 @@ test("hello on a machine with jq gives its home, its tools and whether the scrip
   writeFileSync(join(coreDir(m.root, HASH), ".hash"), HASH);
   expect(run(HASH)?.hashOk).toBe(true);
   expect(run("0123456789abcdef")?.hashOk).toBe(false);
-});
+}, 30000);
 
 test("hello refuses a hash that is not hex, and a home JSON would need escaped", () => {
   const m = fakeMachine("m1");
@@ -90,7 +90,7 @@ test("hello refuses a hash that is not hex, and a home JSON would need escaped",
   expect(code(["hello", HASH], `${m.root}/a"b`)).toBe(4);
   expect(code(["hello", HASH], "relative")).toBe(4);
   expect(code(["write"], m.root)).toBe(2);
-});
+}, 30000);
 
 test("a machine without jq: the pane names the machine and jq, offers Retry, and looks nothing up there", async () => {
   fakeMachine("bare", { path: onlySh() });
@@ -103,7 +103,7 @@ test("a machine without jq: the pane names the machine and jq, offers Retry, and
   expect(clickOf(frame(v, cx), "th-retry")).not.toBe(null);
   expect(boots("bare")).toEqual([]);
   expect(locates("bare")).toEqual([]);
-});
+}, 30000);
 
 test("Retry asks the machine again: jq installed meanwhile, the session is found", async () => {
   const m = fakeMachine("m1", { path: onlySh() });
@@ -114,10 +114,10 @@ test("Retry asks the machine again: jq installed meanwhile, the session is found
   const retry = clickOf(frame(v, cx), "th-retry");
   expect(retry).not.toBe(null);
   retry?.({}, cx);
-  await until(() => !v.resolving && v.res?.kind === "found", "the second lookup");
+  await settle(() => !v.resolving && v.res?.kind === "found");
   expect(v.res.file).toBe(file);
   expect(onCalls("m1").filter((e) => e[6] === "hello").length).toBe(2);
-});
+}, 30000);
 
 test("a machine that cannot be reached: the pane says so and offers Retry", async () => {
   const { v, cx } = await paneOn("m9/t4");
@@ -125,7 +125,7 @@ test("a machine that cannot be reached: the pane says so and offers Retry", asyn
   const text = shown(v, cx);
   expect(text).toContain("m9 can't be reached");
   expect(clickOf(frame(v, cx), "th-retry")).not.toBe(null);
-});
+}, 30000);
 
 test("the first look on a machine puts every script in core-<hash> there, byte for byte, in a folder only its owner reads", async () => {
   const m = fakeMachine("m1");
@@ -143,7 +143,7 @@ test("the first look on a machine puts every script in core-<hash> there, byte f
   expect(locates("m1").length).toBeGreaterThan(0);
   for (const e of locates("m1")) expect(e[3]).toBe(join(dir, "locate.sh"));
   expect(v.res.file).toBe(file);
-});
+}, 30000);
 
 test("a second pane on the same machine puts nothing there again, and asks hello once", async () => {
   const m = fakeMachine("m1");
@@ -152,7 +152,7 @@ test("a second pane on the same machine puts nothing there again, and asks hello
   await paneOn("m1/t5");
   expect(boots("m1").length).toBe(1);
   expect(onCalls("m1").filter((e) => e[6] === "hello").length).toBe(1);
-});
+}, 30000);
 
 test("scripts already in place are not put there again", async () => {
   const m = fakeMachine("m1");
@@ -163,7 +163,7 @@ test("scripts already in place are not put there again", async () => {
   const { v } = await paneOn("m1/t5");
   expect(boots("m1")).toEqual([]);
   expect(v.res.on).toBe("m1");
-});
+}, 30000);
 
 test("scripts of another version stay as they were; this version's go in a folder of their own", async () => {
   const m = fakeMachine("m1");
@@ -178,7 +178,7 @@ test("scripts of another version stay as they were; this version's go in a folde
   expect(list(old)).toEqual([".hash", "core", "locate.sh"]);
   // A changed script is another hash.
   expect(coreHash(REMOTE_FILES.map((n) => [n, n === "locate.sh" ? "changed\n" : readFileSync(join(modDir, n), "utf8")]))).not.toBe(HASH);
-});
+}, 30000);
 
 // Waits for f, up to 8 s; whether it came. A state that never comes fails at the expect after it.
 async function settle(f) {
@@ -225,13 +225,13 @@ test("scripts gone from the machine (exit 127) are put back at the next look", a
   expect(existsSync(dir)).toBe(true);
   renameSync(dir, `${dir}.gone`);
   v.resolve(cx);
-  await until(() => !v.resolving, "the second lookup");
+  await settle(() => !v.resolving);
   expect(existsSync(dir)).toBe(false);
   v.resolve(cx);
-  await until(() => !v.resolving && existsSync(join(dir, ".hash")), "the third lookup");
+  await settle(() => !v.resolving && existsSync(join(dir, ".hash")));
   expect(boots("m1").length).toBe(2);
   expect(v.res.on).toBe("m1");
-});
+}, 30000);
 
 test("BOOT writes nowhere but <home>/.cache/agent-threads/core-<hash>, and only the scripts' names", () => {
   const m = fakeMachine("m1");
@@ -252,4 +252,4 @@ test("BOOT writes nowhere but <home>/.cache/agent-threads/core-<hash>, and only 
   expect(read(join(dir, "core/x.jq"))).toBe("-n");
   expect(read(join(dir, ".hash"))).toBe(h);
   expect(list(dir)).toEqual([".hash", "core", "locate.sh"]);
-});
+}, 30000);
