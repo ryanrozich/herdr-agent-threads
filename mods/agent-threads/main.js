@@ -5159,7 +5159,8 @@ export default class Threads extends View {
     const still = now - (this.sizeAt ?? 0) >= PAIR_STILL_MS && now - this.pairSeen.at >= PAIR_STILL_MS;
     if (blocked || !still) return;
     if (this.pairGive) {
-      if (ent?.probe > 0) { this.pairGiveUp(this.pairGive.g, this.pairGive.m, cx); return; }
+      // The Chat where it is now: a width given it while the give-up waited is kept.
+      if (ent?.probe > 0) { this.pairGiveUp(this.pairGive.g, m, cx); return; }
       this.pairGive = null;
     }
     if (ent?.k > 0) { this.pairTrack(ent, m, p, cx); return; }
@@ -5421,7 +5422,9 @@ export default class Threads extends View {
     if (this.pinnedPane || this.trajPane || !this.terminal || !this.weightsOk) return;
     this.rowLearn(cx);
     this.rowCloseStep(cx);
-    if (this.rowCloseFix && this.mayPx()) this.rowFixStep(cx);
+    // A fix the panes put one under the other is given up once they are side by side again:
+    // its widths were for the row it was made in (rowTrack then follows the row as it is).
+    if (this.rowCloseFix) { if (this.mayPx()) this.rowFixStep(cx); else this.rowCloseFix.paused = true; }
     // A record its Chat's pane left when it closed: none of it holds (the pane open now has
     // its own row to make).
     const kept = this.rowNow();
@@ -5690,6 +5693,7 @@ export default class Threads extends View {
   rowFixStep(cx) {
     const f = this.rowCloseFix;
     if (!f) return;
+    if (f.paused) { this.rowCloseFix = null; return; }
     const now = Date.now();
     const ids = Object.values(f.ids);
     const n = ids.every((id) => panes().some((p) => p.pane === id)) ? this.rowWidths(f.ids) : null;
