@@ -107,7 +107,8 @@ test("an image in a session on m1 shows a tile that says so, and image.sh is not
   expect(turns.map((t) => v.imgState(t))).toEqual(turns.map(() => "remote"));
   expect(words).toContain("Image on m1, not shown yet");
   expect(v.imgDue ?? []).toEqual([]);
-  expect(H.log.filter((e) => e[0] === "exec-on" && e.some((x) => String(x).endsWith("image.sh")))).toEqual([]);
+  // A run of image.sh there (its path first; the scripts' first look names it among the files it writes).
+  expect(H.log.filter((e) => e[0] === "exec-on" && String(e[3]).endsWith("/image.sh"))).toEqual([]);
 }, 40000);
 
 test("calls on m1 are read there, at most 40 ids a call, and kept under m1's key", async () => {
