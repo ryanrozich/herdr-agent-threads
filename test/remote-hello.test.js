@@ -180,6 +180,42 @@ test("scripts of another version stay as they were; this version's go in a folde
   expect(coreHash(REMOTE_FILES.map((n) => [n, n === "locate.sh" ? "changed\n" : readFileSync(join(modDir, n), "utf8")]))).not.toBe(HASH);
 });
 
+// Waits for f, up to 8 s; whether it came. A state that never comes fails at the expect after it.
+async function settle(f) {
+  for (let i = 0; i < 320; i++) { if (f()) return true; await new Promise((r) => setTimeout(r, 25)); }
+  return false;
+}
+
+test("one script gone from the machine while .hash stays is put back at the next look", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m);
+  const { v, cx } = await paneOn("m1/t4");
+  const dir = coreDir(m.root, HASH);
+  const want = readFileSync(join(modDir, "locate.sh"), "utf8");
+  renameSync(join(dir, "locate.sh"), join(dir, "locate.sh.gone"));
+  expect(existsSync(join(dir, ".hash"))).toBe(true);
+  // The lookup that finds locate.sh gone, then the one after it.
+  v.resolve(cx);
+  await settle(() => !v.resolving);
+  v.resolve(cx);
+  await settle(() => !v.resolving && existsSync(join(dir, "locate.sh")));
+  expect(existsSync(join(dir, "locate.sh")) ? readFileSync(join(dir, "locate.sh"), "utf8") === want : false).toBe(true);
+  expect(boots("m1").length).toBe(2);
+}, 30000);
+
+test("a machine lost after its hello: the next lookup says it can't be reached and offers Retry", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m);
+  const { v, cx } = await paneOn("m1/t4");
+  expect(v.res?.found?.on ?? v.res?.on).toBe("m1");
+  // The machine is gone; what the window knows of it (hello's answer) is still fresh.
+  delete H.machines.m1;
+  v.resolve(cx);
+  await settle(() => !v.resolving && v.res?.kind !== "resolving");
+  expect(v.res).toEqual({ kind: "remote", on: "m1", unreachable: true });
+  expect(clickOf(frame(v, cx), "th-retry")).not.toBe(null);
+}, 30000);
+
 test("scripts gone from the machine (exit 127) are put back at the next look", async () => {
   const m = fakeMachine("m1");
   claudeOn(m);
