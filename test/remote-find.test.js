@@ -53,7 +53,10 @@ function localLocates() {
   H.locateHook = (args) => { seen.push(args.slice(1)); return null; };
   return seen;
 }
-const remoteCalls = (verb) => H.log.filter((e) => e[0] === "exec-on" && e[5] === "locate.sh" && e[6] === verb);
+// The locate.sh calls that ran on a machine, as their arguments after the verb.
+const remoteCalls = (verb) => H.log.filter((e) => e[0] === "exec-on")
+  .map((e) => { const i = e.findIndex((x, k) => k >= 3 && String(x).endsWith("locate.sh")); return i < 0 ? null : e.slice(i + 1); })
+  .filter((c) => c && c[0] === verb).map((c) => c.slice(1));
 
 test("a Claude Code pane on m1/t4 finds its session through m1's record, read on m1", async () => {
   const m = fakeMachine("m1");
@@ -68,7 +71,7 @@ test("a Claude Code pane on m1/t4 finds its session through m1's record, read on
   // The record names it: read with { on: "m1" } at m1's home, not this computer's.
   expect(r?.via).toBe("record");
   expect(r?.tried?.find((x) => x.what === "Live session record")?.ok).toBe(true);
-  expect(remoteCalls("find").map((e) => e.slice(7))).toEqual([[join(m.root, ".claude"), ID]]);
+  expect(remoteCalls("find")).toEqual([[join(m.root, ".claude"), ID]]);
   expect(here).toEqual([]);
   // Not read yet: the pane still says so, and holds no session.
   expect(v.res.kind).toBe("remote");
@@ -91,7 +94,7 @@ test("a Codex pane on m1/t4 asks m1 which file its process has open", async () =
   fakeMachine("m1");
   const here = localLocates();
   const [v] = await panesOn(["m1/t4"], { name: "codex", argv: ["codex"], pid: PID, cwd: CWD });
-  expect(remoteCalls("codex-open").map((e) => e.slice(7))).toEqual([[String(PID)]]);
+  expect(remoteCalls("codex-open")).toEqual([[String(PID)]]);
   expect(remoteCalls("codex-dir").length).toBe(1);
   expect(v.res.found?.on).toBe("m1");
   expect(v.res.found?.kind).toBe("pending");
@@ -107,7 +110,7 @@ test("a Pi pane on m1/t4 looks in m1's Pi folder, not this computer's", async ()
   const here = localLocates();
   const [v] = await panesOn(["m1/t4"], { name: "pi", argv: ["pi"], cwd: CWD });
   expect(remoteCalls("pi-dir").length).toBe(1);
-  expect(remoteCalls("list").map((e) => e[7])).toEqual([dir]);
+  expect(remoteCalls("list").map((c) => c[0])).toEqual([dir]);
   expect(v.res.found?.on).toBe("m1");
   expect(v.res.found?.file).toBe(file);
   expect(here).toEqual([]);
@@ -131,11 +134,11 @@ test("a machine that cannot be reached leaves the pane saying the session is not
   expect(here).toEqual([]);
 });
 
-test("m1's home is asked once for the window, by every pane on m1", async () => {
+test("m1 is asked once for the window, by every pane on m1", async () => {
   const m = fakeMachine("m1");
   claudeOn(m);
   await panesOn(["m1/t4", "m1/t5"], { name: "claude", argv: ["claude"], pid: PID, cwd: CWD });
-  expect(H.log.filter((e) => e[0] === "exec-on" && e[3] === "-c" && e[4] === 'printf %s "$HOME"').length).toBe(1);
+  expect(H.log.filter((e) => e[0] === "exec-on" && e[5] === "remote.sh" && e[6] === "hello").length).toBe(1);
 });
 
 test("a pane pinned to a transcript on m1 (props transcriptOn) carries the machine", async () => {

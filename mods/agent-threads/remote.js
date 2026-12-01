@@ -62,3 +62,9 @@ export function parseHello(stdout) {
   const missing = names(j.missing);
   return { home, os: typeof j.os === "string" ? j.os : "", hashOk: j.hash_ok === true, missing, have: names(j.have), ok: !missing.includes("jq") };
 }
+
+// Stubs (the tests come first).
+export const REMOTE_FILES = [];
+export const coreDir = () => "";
+export const BOOT = "";
+export const bootArgs = () => [];
