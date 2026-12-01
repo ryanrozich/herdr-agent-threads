@@ -253,6 +253,10 @@ test("a press on a step of the turn the Trajectory followed to is a pick: sent t
   const e = state.shared["threads.turnSel"]?.[v.terminal];
   expect(e?.key).toBe(newestKey(s));
   expect(e?.auto).toBeUndefined();
+  // Sent once: the next poll sends nothing more.
+  delete state.shared["threads.turnSel"];
+  v.syncSel();
+  expect(state.shared["threads.turnSel"]?.[v.terminal]).toBeUndefined();
 }, 20000);
 
 test("at its newest, a new agent turn the Chat hides is followed too: the Trajectory lists it", async () => {

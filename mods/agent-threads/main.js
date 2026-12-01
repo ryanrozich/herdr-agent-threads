@@ -3182,7 +3182,6 @@ export default class Threads extends View {
     this.ttop = null;
     this.tend = null;
     this.tback = null;
-    this.tnewest = null;
   }
   // A trim (its keys moved, shiftKeys) builds the Trajectory's rows again from the newest turn on
   // (dropBuilt). What its reader goes back to when that ends (ledgerList): the list's end, or the row
@@ -14366,9 +14365,9 @@ export default class Threads extends View {
   // ledgerList: the Trajectory pane follows the newest turn, whether or not a Chat follows: the
   // newest turn heading of its own rows (a filter can leave a new turn none: the list follows once
   // it has one; an agent turn the Chat hides has one). tnewest: that heading's key, moved by a trim
-  // with its turn, and none after a restart (a refusal's too) or a pick (the list is gone), so their
-  // first list follows nothing. By key, so an unfinished turn read again as another object
-  // (OpenCode) is no new turn. The Trajectory in the Chat's own pane stays on the turn it opened on.
+  // with its turn. By key, so an unfinished turn read again as another object (OpenCode), or a
+  // restart that reads the same turns in again, is no new turn. The Trajectory in the Chat's own
+  // pane stays on the turn it opened on.
   followTraj(shown) {
     let j = shown.length - 1;
     while (j >= 0 && shown[j]?.kind !== "trh") j--;
