@@ -307,3 +307,26 @@ test("a detail read the Chat asked for while it waited moves the Chat's rows key
   await settleCx(cx);
   expect(v.callVer).toBe(ver + 1);
 });
+
+test("back in the Chat, the detail's want reads nothing as the session grows, and the way back reads it again", async () => {
+  const { v, cx, s, tick, reads, key } = await readPane();
+  frame(v, cx);
+  aged(v);
+  // An entry with no result yet: read again each time the session grows while the detail shows.
+  v.calls.set(key(0), { st: "ok", input: "cd /work/demo && bun test cart", whole: "cd /work/demo && bun test cart", ver: s.version });
+  v.leaveTraj();
+  for (let k = 0; k < 3; k++) {
+    s.version += 1;
+    tick();
+  }
+  expect(reads).toEqual([]);
+  // The want and its entry are kept for the way back.
+  expect(v.dwant?.key).toBe(key(0));
+  v.enterTraj();
+  v.tsel = v.ledgerRows().find((r) => r.call === "toolu_r1").key;
+  v.tdetail = true;
+  frame(v, cx);
+  aged(v);
+  tick();
+  expect(reads.map((r) => r.id)).toEqual(["toolu_r1"]);
+});
