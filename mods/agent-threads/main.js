@@ -352,6 +352,16 @@ const PAIR_KEY = "threads.pinPair";
 // terminals hold k S px); { S } otherwise, the terminals' weights kept for the next opening.
 // The Chat makes and keeps it; the Trajectory and the column read it for - and =.
 const ROW_KEY = "threads.row";
+// By terminal, { ids, n, h, apart }: the Chat and the pane beside it, their widths and height as
+// last seen side by side, and whether they were since seen one under the other (rowLearn).
+// Under 200 bytes; one with none of its panes open goes at the next write.
+const ROW_AT_KEY = "threads.rowAt";
+// What two panes of one row may differ by in height: the focused pane's border may be thicker.
+const APART_SLOP = 24;
+// Panes of one column have one width.
+const APART_ALIKE = 8;
+// An even column of n: each is h / n high less its share of the frames, headers and gaps.
+const APART_BAND = 60;
 // What a new divider takes from the weight panes' room when a pane splits (Herdr's frame gap
 // and its line, in design px, so the same at any zoom): about 8 px on the rig. The column's
 // opening beside the Trajectory counts it before keeping the terminals' 200 px.
@@ -5148,9 +5158,14 @@ export default class Threads extends View {
     if (this.pairing) { this.pairProbe(m, p, blocked, cx); return; }
     const still = now - (this.sizeAt ?? 0) >= PAIR_STILL_MS && now - this.pairSeen.at >= PAIR_STILL_MS;
     if (blocked || !still) return;
+    if (this.pairGive) {
+      // The Chat where it is now: a width given it while the give-up waited is kept.
+      if (ent?.probe > 0) { this.pairGiveUp(this.pairGive.g, m, cx); return; }
+      this.pairGive = null;
+    }
     if (ent?.k > 0) { this.pairTrack(ent, m, p, cx); return; }
     if (now - (this.firstSizeAt ?? now) < 1500 || (this.pairTries ?? 0) >= 3) return;
-    this.pairBegin(me, main, m, p, ent, cx);
+    if (this.mayPx()) this.pairBegin(me, main, m, p, ent, cx);
   }
   // The Chat at px m (where it is), and the column to a weight that lands it at its width p:
   // then the column and the other weight panes get the same px a unit of weight, p / w, and
@@ -5241,6 +5256,8 @@ export default class Threads extends View {
   // tries until the column opens again (pairTries is this pane's): a row that keeps moving
   // under the probe is not probed every half second.
   pairGiveUp(g, m, cx) {
+    // Not side by side: later, with the probe's px still kept (pairPoll).
+    if (!this.mayPx()) { this.pairGive = { g, m }; return; }
     const me = this.me();
     const main = this.mainPane();
     const rec = shared(PAIR_KEY)?.[this.terminal];
@@ -5290,6 +5307,68 @@ export default class Threads extends View {
   rowCrowded(rp) {
     const mine = new Set(Object.values(rp.ids));
     return panes().some((p) => p.tab === rp.me.tab && p.mod === MOD && !mine.has(p.pane));
+  }
+  // ---- px, and the panes the poll may send it to
+  // Herdr takes a px size along the split a pane sits in: in a column it is a height, and two of
+  // them run past the window's edge. A mod cannot read the tree, so the poll asks first (mayPx)
+  // and sends none while the panes' own sizes show one under the other; what was to be sent is
+  // kept as it was, so a later poll asks again. Keys and splits do not ask.
+  // The Chat and the Trajectory, or with no Trajectory the Chat and the column, each with its
+  // own last size: null when it is not known (not laid out, zoomed, in another tab, or measured
+  // at a width the pane no longer has).
+  rowLook() {
+    const chat = this.pinnedPane ? this.mainPane() : this.me();
+    const other = this.trajRightOpen() ?? this.pinnedPaneOpen();
+    if (!chat || !other) return null;
+    const me = this.me()?.pane;
+    const z = [chat, other].map((p) => {
+      let e = p.pane === me ? this.mem : null;
+      if (!e) for (const x of windowState().panes) if (x.pane === p.pane && (!e || (x.born ?? 0) > (e.born ?? 0))) e = x;
+      const at = p.pane === me ? this.paneW : shared(WIDTH_KEY)?.[p.pane];
+      const { w, h } = e?.size ?? {};
+      if (!Number.isFinite(h) || p.zoomed || p.tab !== chat.tab || !(Math.abs(Math.round(w) - Math.round(at)) <= 1)) return null;
+      return { w: Math.round(w) + PANE_FRAME, h: Math.round(h) };
+    });
+    const ids = [chat.pane, other.pane];
+    const v = shared(ROW_AT_KEY)?.[this.terminal];
+    const rec = Array.isArray(v?.ids) && v.n && typeof v.n === "object" && Number.isFinite(v.h) && v.h > 0 ? v : null;
+    const all = z.every(Boolean);
+    const apart = all && Math.abs(z[0].h - z[1].h) > APART_SLOP;
+    const alike = all && Math.abs(z[0].w - z[1].w) <= APART_ALIKE;
+    const mine = Boolean(rec) && ids.every((id) => rec.ids.includes(id));
+    const kept = all && mine && ids.every((id, i) => Math.abs(z[i].w - rec.n[id]) <= 1);
+    const even = alike && !kept && Boolean(rec) && [2, 3].some((n) => z.every((x) => x.h <= rec.h / n && x.h >= rec.h / n - APART_BAND));
+    return { ids, z, rec, all, apart, alike, mine, kept, even, stacked: apart || even };
+  }
+  mayPx() {
+    const l = this.rowLook();
+    return !l || !(l.stacked || (l.mine && l.rec.apart === true));
+  }
+  // At the Chat's poll, and there only: what rowAt keeps, once the sizes have been the same for
+  // a while. Seen one under the other for two still times: apart, so a window resized after that
+  // does not read as a row. Off again, for as long, by heights that agree and widths that do not:
+  // a height alone cannot tell a column in a larger window from a row.
+  rowLearn(cx) {
+    const l = this.rowLook();
+    if (!l?.all) { this.apartSeen = null; return; }
+    const sig = JSON.stringify(l.z);
+    const now = Date.now();
+    if (this.apartSeen?.sig !== sig) this.apartSeen = { sig, at: now };
+    const still = now - this.apartSeen.at;
+    if (still < PAIR_STILL_MS || this.rowCrowded({ me: this.me(), ids: [...l.ids, this.pinnedPaneOpen()?.pane] })) return;
+    const { ids, z, rec } = l;
+    const held = l.mine && rec.apart === true;
+    if ((l.stacked || held) && still < 2 * PAIR_STILL_MS) return;
+    let v;
+    if (l.stacked) v = rec && !held ? { ids, n: {}, h: rec.h, apart: true } : null;
+    else if (!l.alike || (!held && (l.kept || !l.mine))) v = { ids, n: { [ids[0]]: z[0].w, [ids[1]]: z[1].w }, h: Math.max(z[0].h, z[1].h) };
+    if (!v || (rec && JSON.stringify([v.ids, v.n, v.h, v.apart]) === JSON.stringify([rec.ids, rec.n, rec.h, rec.apart]))) return;
+    const put = () => {
+      const open = new Set(panes().map((p) => p.pane));
+      const map = Object.fromEntries(Object.entries(shared(ROW_AT_KEY) ?? {}).filter(([, e]) => Array.isArray(e?.ids) && e.ids.some((id) => open.has(id))));
+      setShared(ROW_AT_KEY, { ...map, [this.terminal]: v });
+    };
+    if (cx?.timer) cx.timer.after(0, put); else put();
   }
   rowNow() {
     return this.rowPending !== undefined ? this.rowPending : shared(ROW_KEY)?.[this.terminal] ?? null;
@@ -5341,8 +5420,11 @@ export default class Threads extends View {
   }
   rowPoll(cx) {
     if (this.pinnedPane || this.trajPane || !this.terminal || !this.weightsOk) return;
+    this.rowLearn(cx);
     this.rowCloseStep(cx);
-    this.rowFixStep(cx);
+    // A fix the panes put one under the other is given up once they are side by side again:
+    // its widths were for the row it was made in (rowTrack then follows the row as it is).
+    if (this.rowCloseFix) { if (this.mayPx()) this.rowFixStep(cx); else this.rowCloseFix.paused = true; }
     // A record its Chat's pane left when it closed: none of it holds (the pane open now has
     // its own row to make).
     const kept = this.rowNow();
@@ -5354,7 +5436,7 @@ export default class Threads extends View {
     const ent = this.rowNow();
     // The other may take this pane for its own (me() by the terminal's map) and measure its own
     // width as the Chat's: the record's widths, not a measure.
-    if (this.rowCrowded(rp)) { if (ent?.k > 0 || this.rowLand) this.rowPx(cx, "a second Threads pane", true); this.rowPlan = null; return; }
+    if (this.rowCrowded(rp)) { if ((ent?.k > 0 || this.rowLand) && this.mayPx()) this.rowPx(cx, "a second Threads pane", true); this.rowPlan = null; return; }
     const n = this.rowWidths(rp.ids);
     if (!n) return;
     const now = Date.now();
@@ -5383,7 +5465,7 @@ export default class Threads extends View {
   }
   // Measures 50 ms apart while a landing, a plan or a close is under way.
   rowTick(cx) {
-    if (this.rowTimer || !cx?.timer || !(this.rowLand || this.rowPlan || this.rowCloseDue || this.rowCloseFix)) return;
+    if (this.rowTimer || !cx?.timer || !(this.rowLand || this.rowPlan || this.rowCloseDue || (this.rowCloseFix && this.mayPx()))) return;
     this.rowTimer = true;
     cx.timer.after(50, (cx) => { this.rowTimer = false; this.rowPoll(cx); });
   }
@@ -5446,14 +5528,15 @@ export default class Threads extends View {
     run("layout.resize", { id: g.probe, weight: next });
   }
   // The landing given up: the new pane back at its px, and any held pane given a weight back
-  // at its px. The row stays at px for this opening.
+  // at its px. The row stays at px for this opening. Not side by side: no px.
   rowQuit(cx, why) {
     const g = this.rowLand;
     this.rowLand = null;
     if (!g) return;
     this.rowFell(why);
-    if (panes().some((p) => p.pane === g.probe)) run("layout.resize", { id: g.probe, px: g.t });
-    if (g.final) for (const [id, px] of Object.entries(g.held)) if (panes().some((p) => p.pane === id)) run("layout.resize", { id, px });
+    const may = this.mayPx();
+    if (may && panes().some((p) => p.pane === g.probe)) run("layout.resize", { id: g.probe, px: g.t });
+    if (may && g.final) for (const [id, px] of Object.entries(g.held)) if (panes().some((p) => p.pane === id)) run("layout.resize", { id, px });
     this.rowSave({ S: g.S }, cx);
   }
   // The row on weights and still: what moved since (ui.js rowEvent). Drags keep k, and the
@@ -5463,18 +5546,18 @@ export default class Threads extends View {
   rowTrack(ent, n, rp, cx) {
     const order = ["chat", "traj", "pin"].map((r) => rp.ids[r]).filter(Boolean);
     const same = order.length === Object.keys(ent.ids).length && order.every((id) => Object.values(ent.ids).includes(id));
-    if (!same) { this.rowPx(cx, "the row's panes changed"); return; }
+    if (!same) { if (this.mayPx()) this.rowPx(cx, "the row's panes changed"); return; }
     const { want, ...rec } = ent;
     const was = order.map((id) => rec.n[id]);
     const now = order.map((id) => n[id]);
     const ev = rowEvent(was, now);
     if (ev.kind === "same") { if (want) this.rowSave(rec, cx); return; }
-    if (ev.kind === "stale" || ev.kind === "mixed") { this.rowPx(cx, `a change the record cannot follow (${ev.kind})`); return; }
+    if (ev.kind === "stale" || ev.kind === "mixed") { if (this.mayPx()) this.rowPx(cx, `a change the record cannot follow (${ev.kind})`); return; }
     let { k, S } = rec;
     if (ev.kind === "drag") S -= ev.d / k;
     else k *= ev.f;
     this.chatMoved(ev, now[0] - was[0]);
-    if (!(S > 0)) { this.rowPx(cx, "the terminals left with no weight"); return; }
+    if (!(S > 0)) { if (this.mayPx()) this.rowPx(cx, "the terminals left with no weight"); return; }
     this.rowSave({ ...rec, k, S, n: Object.fromEntries(order.map((id, i) => [id, now[i]])) }, cx);
   }
   // Weights a key worked out from the record (want: where each pane of the row should land),
@@ -5489,7 +5572,9 @@ export default class Threads extends View {
     if (Object.entries(want.n).every(([id, px]) => Math.abs((n[id] ?? -99) - px) <= 2)) return ent;
     const order = ["chat", "traj", "pin"].map((r) => rp.ids[r]).filter((id) => id && want.n[id] > 0);
     if (rowEvent(order.map((id) => want.n[id]), order.map((id) => n[id])).kind === "scale") return { ...ent, want: undefined, n: { ...ent.n, ...want.n } };
-    this.rowPxAt(want.n, ent.S, cx, "a key's widths missed by more than 2 px");
+    if (this.mayPx()) this.rowPxAt(want.n, ent.S, cx, "a key's widths missed by more than 2 px");
+    // Not side by side: the key's widths are not asked for later, in another row.
+    else { const { want: _, ...rec } = ent; this.rowSave(rec, cx); }
     return null;
   }
   // The row's panes to px at the given widths (those still open), and no record but the
@@ -5608,6 +5693,7 @@ export default class Threads extends View {
   rowFixStep(cx) {
     const f = this.rowCloseFix;
     if (!f) return;
+    if (f.paused) { this.rowCloseFix = null; return; }
     const now = Date.now();
     const ids = Object.values(f.ids);
     const n = ids.every((id) => panes().some((p) => p.pane === id)) ? this.rowWidths(f.ids) : null;
@@ -8665,6 +8751,7 @@ export default class Threads extends View {
         const h = size.height / this.zoom();
         if (Math.abs(h - this.rootH) > 1) { this.rootH = h; cx.notify(); }
         const w = size.width / this.zoom();
+        if (this.mem) this.mem.size = { w, h };
         this.measuredWidth = size.width;
         if (!this.forcedWidth && Math.abs(w - (this.paneW ?? -9)) > 1) { this.paneW = w; this.sizeAt = Date.now(); this.fitColumn(); this.shareWidth(); cx.notify(); }
       })
@@ -13846,6 +13933,7 @@ export default class Threads extends View {
         const h = size.height / this.zoom();
         if (Math.abs(h - this.rootH) > 1) { this.rootH = h; cx.notify(); }
         const pw = size.width / this.zoom();
+        if (this.mem) this.mem.size = { w: pw, h };
         this.measuredWidth = size.width;
         // A change of 1 px counts when it takes the pane across 200 or 64 px (ledger.js trajCompact), or
         // across HEAD_ICON_MIN inside the frame, where the compact heading's list icon gives way,
