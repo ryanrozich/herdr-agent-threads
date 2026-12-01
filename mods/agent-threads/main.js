@@ -139,7 +139,7 @@ const READ_TURN_MS = 40;
 // copied) is on neither: a trim never drops it.
 const TURN_KEYED = Object.freeze([
   ["sel", "key"], ["topKey", "key"], ["winSeen", "key", { lazy: true }], ["placeBase", "key", { lazy: true }],
-  ["pinVisit", "key"], ["pinAgain", "key"], ["tsel", "key"], ["tselAuto", "key"], ["selAuto", "key", { lazy: true }], ["tscrollTo", "key", { lazy: true }], ["ttop", "key", { lazy: true }], ["tback", ["key"], { lazy: true, keep: true }],
+  ["pinVisit", "key"], ["pinAgain", "key"], ["tsel", "key"], ["tselAuto", "key"], ["selAuto", "key", { lazy: true }], ["tnewest", "key", { lazy: true }], ["tscrollTo", "key", { lazy: true }], ["ttop", "key", { lazy: true }], ["tback", ["key"], { lazy: true, keep: true }],
   ["textSel", "key", { lazy: true }], ["selecting", "key"],
   ["open", "set"], ["full", "set"], ["lineOpen", "set"], ["lineTouched", "set"], ["groupOpen", "set"], ["groupTouched", "set"],
   ["callOpen", "set"], ["callAll", "set"], ["codeDue", "set", { lazy: true }], ["liveCode", "set", { lazy: true }],
@@ -1054,9 +1054,9 @@ export default class Threads extends View {
     this.tfilter = { ...ALL_ROWS };
     // The Trajectory follows the newest turn on its own (followTraj): tfollow, false once its reader
     // is away from its newest (they moved, and no layout has shown the list's end since), at the
-    // newest otherwise; tnewest, the newest turn it has seen. selAuto and tselAuto: the turn the
-    // Chat's follow, or the Trajectory's own, selected, which the other pane takes only when at its
-    // newest (syncSel).
+    // newest otherwise; tnewest, the key of the newest turn heading it has seen. selAuto and
+    // tselAuto: the turn the Chat's follow, or the row the Trajectory's own, selected, which the
+    // other pane takes only when at its newest (syncSel).
     this.tselAuto = null;
     this.tdetail = null;
     // syncSel: this copy's own id in shared("threads.turnSel"), and whether this Chat's
@@ -13605,10 +13605,12 @@ export default class Threads extends View {
       // and the Trajectory takes the Chat's only at its newest. A reader's pick is taken.
       if (have && e.auto && (!this.trajPane || this.tfollow === false)) return false;
       if (have) {
-        this.selSent = `${key}|${e.id}`;
+        // As this pane would send it (below), so it does not send it back.
+        this.selSent = `${key}|${e.id}|${Boolean(e.auto)}`;
         if (this.trajPane) {
           if (this.turnOfRow(this.tsel) !== key) {
             this.tsel = key;
+            this.tselAuto = e.auto ? key : null;
             this.tscrollTo = key;
             // A pick in the Chat moves the list away from its newest, until a layout shows its end.
             if (!e.auto) this.tfollow = false;
@@ -13622,12 +13624,16 @@ export default class Threads extends View {
     // Sent again when another turn comes in under the same number (its id), and not before the
     // turn is read: an entry with no id is left by the other pane.
     const id = mine ? this.selIdOf(mine) : null;
-    if (!id || `${mine}|${id}` === this.selSent) return false;
-    this.selSent = `${mine}|${id}`;
-    // A turn the follow selected, or one picked since (that one is no longer the follow's).
+    if (!id) return false;
+    // A turn the follow selected, or one picked since (that one is no longer the follow's): in the
+    // Trajectory by its row, so a press on a step of the turn the follow selected is a pick. A pick
+    // of the turn the follow selected before is sent again, unmarked.
     const field = this.trajPane ? "tselAuto" : "selAuto";
-    if (this[field] !== mine) this[field] = null;
-    const auto = this[field] === mine;
+    const own = this.trajPane ? this.tsel : this.sel;
+    if (this[field] !== own) this[field] = null;
+    const auto = this[field] === own;
+    if (`${mine}|${id}|${auto}` === this.selSent) return false;
+    this.selSent = `${mine}|${id}|${auto}`;
     const keep = Object.fromEntries(Object.entries(map).filter(([k, v]) => k !== this.terminal && Date.now() - (v?.at ?? 0) < DAY_MS));
     setShared(SEL_KEY, { ...keep, [this.terminal]: { key: mine, id, by: this.selId, at: Date.now(), pane: this.trajPane ? "trajectory" : "chat", ...(auto ? { auto } : {}) } });
     return false;
@@ -14357,17 +14363,19 @@ export default class Threads extends View {
       .when(Boolean(tail), (el) => el.children(tail));
   }
 
-  // ledgerList: the Trajectory pane follows the newest turn, whether or not a Chat follows. tnewest:
-  // the newest turn it saw, none after a restart (a refusal's too) or a pick (the list is gone), so their
-  // first list follows nothing. The Trajectory in the Chat's own pane stays on the turn it opened on.
+  // ledgerList: the Trajectory pane follows the newest turn, whether or not a Chat follows: the
+  // newest turn heading of its own rows (a filter can leave a new turn none: the list follows once
+  // it has one; an agent turn the Chat hides has one). tnewest: that heading's key, moved by a trim
+  // with its turn, and none after a restart (a refusal's too) or a pick (the list is gone), so their
+  // first list follows nothing. By key, so an unfinished turn read again as another object
+  // (OpenCode) is no new turn. The Trajectory in the Chat's own pane stays on the turn it opened on.
   followTraj(shown) {
-    const key = this.newestTurn();
-    const turn = key ? this.findTurn(key) : null;
+    let j = shown.length - 1;
+    while (j >= 0 && shown[j]?.kind !== "trh") j--;
+    const key = j >= 0 ? shown[j].key : null;
     const was = this.tnewest;
-    if (!turn || turn === was) return;
-    // Its row first (a filter can leave a turn none): the list follows once it is there.
-    if (was && !shown.some((r) => r.key === key)) return;
-    this.tnewest = turn;
+    if (!key || key === was) return;
+    this.tnewest = key;
     if (!was || this.tfollow === false) return;
     this.tsel = key;
     this.tselAuto = key;

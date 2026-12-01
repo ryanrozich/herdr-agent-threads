@@ -235,6 +235,49 @@ test("with a filter that leaves a new turn no row, the list waits, and follows t
   expect(list.shows(newest(s))).toBe(true);
 }, 20000);
 
+test("a press on a step of the turn the Trajectory followed to is a pick: sent to the Chat again, unmarked", async () => {
+  const { v, s, list } = await atNewest();
+  comeIn(s);
+  list.settle();
+  v.syncSel();
+  expect(state.shared["threads.turnSel"]?.[v.terminal]).toMatchObject({ key: newestKey(s), auto: true });
+  const step = list.rows.find((r) => r?.kind === "tr" && r.turn === s.turns.at(-1));
+  expect(list.shows((r) => r === step)).toBe(true);
+  list.click(step.key);
+  list.settle();
+  expect(v.tsel).toBe(step.key);
+  v.syncSel();
+  const e = state.shared["threads.turnSel"]?.[v.terminal];
+  expect(e?.key).toBe(newestKey(s));
+  expect(e?.auto).toBeUndefined();
+}, 20000);
+
+test("at its newest, a new agent turn the Chat hides is followed too: the Trajectory lists it", async () => {
+  const { v, s, list } = await atNewest();
+  const i = s.turns.length;
+  for (const e of [{ k: "p", o: "peer", ts: ts(i), t: `note ${i + 1}` }, { k: "u", n: "Bash", id: `toolu_${i}`, ts: ts(i) }, { k: "d", ts: ts(i), ms: 1000 }]) apply(s, e);
+  s.version++;
+  list.settle();
+  expect(s.turns.at(-1).agent).toBe(true);
+  expect(v.newestTurn()).not.toBe(newestKey(s));
+  expect(v.turnOfRow(v.tsel)).toBe(newestKey(s));
+  expect(list.shows(newest(s))).toBe(true);
+}, 20000);
+
+test("at its newest, the running turn read again as another object (as OpenCode does) is no new turn: the reader's row stays selected", async () => {
+  const { v, s, list } = await atNewest();
+  const step = list.rows.find((r) => r?.kind === "tr" && r.turn === s.turns.at(-1));
+  list.click(step.key);
+  list.settle();
+  expect(v.tsel).toBe(step.key);
+  const t = s.turns.at(-1);
+  s.turns[s.turns.length - 1] = { ...t, steps: [...(t.steps ?? [])] };
+  s.version++;
+  list.settle();
+  expect(s.turns.at(-1)).not.toBe(t);
+  expect(v.tsel).toBe(step.key);
+}, 20000);
+
 // ---- (2) scrolled up, the Trajectory stays put ----
 
 test("scrolled up, a new turn with no Chat following leaves the view and the selection where they are", async () => {
