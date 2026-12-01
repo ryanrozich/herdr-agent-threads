@@ -4,7 +4,7 @@
 // calls.sh --detail. Stopped draws: Herdr's stop leaves renderOpen set, catches nothing and runs
 // no finally (stopped(), as test/stop-calls.test.js models it). Made-up calls only.
 import { test, expect } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fixture, frame, pane, setup } from "./render-harness.js";
@@ -264,4 +264,46 @@ test("a call calls.sh does not find is read once a session version, not on every
   s.version += 1;
   tick();
   expect(reads.length).toBe(2);
+});
+
+test("a call the Chat read before the transcript's last 4 MB is read whole for the detail, not with --tail", async () => {
+  const { v, cx, s, file, tick, reads, key } = await readPane();
+  // Over 4 MB of later lines: the calls are out of a tail read's reach.
+  const pad = `${JSON.stringify({ type: "user", timestamp: ts(8), message: { role: "user", content: "x".repeat(1000) } })}\n`;
+  appendFileSync(file, pad.repeat(4400));
+  frame(v, cx);
+  aged(v);
+  // As the Chat's read leaves it: a summary input and the result, no whole input.
+  v.calls.set(key(0), { st: "ok", input: "cd /work/demo && bun test cart", out: "12 pass\n0 fail", lines: 2, ver: s.version });
+  tick();
+  expect(reads).toEqual([{ id: "toolu_r1", ver: s.version, tail: false }]);
+  await settleCx(cx);
+  expect(v.calls.get(key(0))).toMatchObject({ st: "ok", whole: "cd /work/demo && bun test cart", out: "12 pass\n0 fail" });
+  // Its whole input known, a later read of an entry with no result is a tail read again.
+  v.calls.set(key(0), { ...v.calls.get(key(0)), out: null });
+  s.version += 1;
+  tick();
+  expect(reads.at(-1)).toEqual({ id: "toolu_r1", ver: s.version, tail: true });
+});
+
+test("a detail read the Chat asked for while it waited moves the Chat's rows key as it lands; one it did not ask for leaves it", async () => {
+  const { v, cx, s, tick, key } = await readPane();
+  frame(v, cx);
+  aged(v);
+  tick();
+  expect(v.calls.get(key(0)).st).toBe("wait");
+  // The Chat's rows ask for the call while the detail's read waits: no read of its own.
+  v.wantCalls(0, ["toolu_r1"]);
+  expect(v.callDue ?? []).toEqual([]);
+  const ver = v.callVer ?? 0;
+  await settleCx(cx);
+  expect(v.calls.get(key(0))).toMatchObject({ st: "ok", out: "12 pass\n0 fail" });
+  expect(v.calls.get(key(0)).chat).toBe(undefined);
+  expect(v.callVer).toBe(ver + 1);
+  // The next read of the same call, which the Chat did not ask for, leaves the key.
+  v.calls.set(key(0), { ...v.calls.get(key(0)), out: null });
+  s.version += 1;
+  tick();
+  await settleCx(cx);
+  expect(v.callVer).toBe(ver + 1);
 });
