@@ -169,6 +169,10 @@ describe("the harness's machines", () => {
   test("readTextFile on a machine that is not there fails", async () => {
     await expect(herdr.readTextFile("/x", { on: "m9" })).rejects.toThrow(/m9 is not connected/);
   });
+  test("a file given for a machine that is not there fails too, as an exec there does", async () => {
+    H.remoteFiles = { m9: { "/x": "given" } };
+    await expect(herdr.readTextFile("/x", { on: "m9" })).rejects.toThrow(/m9 is not connected/);
+  });
   test("hc get on a remote terminal answers from hcBy", async () => {
     H.hcBy = { "m1/t4": JSON.stringify({ foreground: { name: "claude", pid: 7 } }) };
     const r = await herdr.hc(["get", "m1/t4", "--json"]);
