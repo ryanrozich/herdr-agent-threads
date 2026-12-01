@@ -63,7 +63,12 @@ test("cd on a row: a command whose folder is not plain, or with nothing after it
     `cd /work/${"long-folder-name/".repeat(7)}`.slice(0, 120),
     // A cd on its own line: the row's spaces are one, so where the folder ends is not known.
     "cd /work/demo bun test",
+    // A word that starts with # starts a comment: no folder, or no command after it.
+    "cd #docs && ls", "cd /work/demo && # comment", "cd /work/demo &&#x", "cd /work/demo ; #x",
   ]) expect([text, row(text)]).toEqual([text, { dir: null, text }]);
+  // A # inside a word is the word's own.
+  expect(row("cd docs#old && ls")).toEqual({ dir: "docs#old", text: "ls" });
+  expect(row("cd /work/demo-2 && ls#x")).toEqual({ dir: "demo-2", text: "ls#x" });
 });
 
 test("cd on a row: a folder's name past CD_NAME_MAX characters is cut, and no string is half a character", () => {

@@ -120,7 +120,7 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, trim, shiftKey, tailOf, tailNote, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, tailNote, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf } from "./budget.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
@@ -139,7 +139,7 @@ const READ_TURN_MS = 40;
 // copied) is on neither: a trim never drops it.
 const TURN_KEYED = Object.freeze([
   ["sel", "key"], ["topKey", "key"], ["winSeen", "key", { lazy: true }], ["placeBase", "key", { lazy: true }],
-  ["pinVisit", "key"], ["pinAgain", "key"], ["tsel", "key"], ["tscrollTo", "key", { lazy: true }],
+  ["pinVisit", "key"], ["pinAgain", "key"], ["tsel", "key"], ["tscrollTo", "key", { lazy: true }], ["ttop", "key", { lazy: true }], ["tback", ["key"], { lazy: true, keep: true }],
   ["textSel", "key", { lazy: true }], ["selecting", "key"],
   ["open", "set"], ["full", "set"], ["lineOpen", "set"], ["lineTouched", "set"], ["groupOpen", "set"], ["groupTouched", "set"],
   ["callOpen", "set"], ["callAll", "set"], ["codeDue", "set", { lazy: true }], ["liveCode", "set", { lazy: true }],
@@ -373,6 +373,16 @@ const PAIR_KEY = "threads.pinPair";
 // terminals hold k S px); { S } otherwise, the terminals' weights kept for the next opening.
 // The Chat makes and keeps it; the Trajectory and the column read it for - and =.
 const ROW_KEY = "threads.row";
+// By terminal, { ids, n, h, apart }: the Chat and the pane beside it, their widths and height as
+// last seen side by side, and whether they were since seen one under the other (rowLearn).
+// Under 200 bytes; one with none of its panes open goes at the next write.
+const ROW_AT_KEY = "threads.rowAt";
+// What two panes of one row may differ by in height: the focused pane's border may be thicker.
+const APART_SLOP = 24;
+// Panes of one column have one width.
+const APART_ALIKE = 8;
+// An even column of n: each is h / n high less its share of the frames, headers and gaps.
+const APART_BAND = 60;
 // What a new divider takes from the weight panes' room when a pane splits (Herdr's frame gap
 // and its line, in design px, so the same at any zoom): about 8 px on the rig. The column's
 // opening beside the Trajectory counts it before keeping the terminals' 200 px.
@@ -1175,6 +1185,14 @@ export default class Threads extends View {
     this.linksVer = 0;
     this.senders = []; // compiled sender rules (settings.js parseSenders)
     this.sendersVer = 0;
+    // This pane's shapes of turns: shape() (key, memo, fast checks, those kept for other
+    // looks), pinShape() and youMd(). Off the turn, per pane: panes in one window share their
+    // turns (budget.js holdSession) and shape them at their own width and sender rules, so on
+    // the turn two panes reshaped each other's turns on every draw, and a closed pane's shapes
+    // stayed with the shared copy. Weak: a turn trimmed or let go takes its shapes with it.
+    this.shapes = new WeakMap();
+    this.pinShapes = new WeakMap();
+    this.yous = new WeakMap();
     this.prefsNotes = []; // notes on quoteKey, link rules and sender rules
     this.lastQuote = null; // the last quote press, for the debug report (never its text)
     this.remote = { key: null, repo: null, owner: null, why: "not looked up" }; // F3.3
@@ -1491,8 +1509,11 @@ export default class Threads extends View {
   readPrefs(cx) {
     cx.spawn(async (cx) => {
       let text = await readTextFile(this.prefsPath()).catch(() => null);
+      // Emptied meanwhile by a reload that failed, which stops no task (forget).
+      if (this.forgotten) return;
       // No file under this name: adopt one saved under an earlier name, once.
       if (text == null && !this.adoptTried) { this.adoptTried = true; text = await adoptPrevious(appHome(), readTextFile).catch(() => null); }
+      if (this.forgotten) return;
       // A save of ours in flight: its own change event would show the older text.
       if (this.prefsSaving) return;
       if (text === this.prefsRaw && this.prefsLoaded) return;
@@ -1659,6 +1680,7 @@ export default class Threads extends View {
     this.quietRail();
     this.cardOpens++;
     this.cardPlaces = {};
+    this.cardViewH = {};
     this.cardSizes = {};
     this.cardSlots = {};
     // A handle keeps its place from the last opening: its mark at 0 (child 1) takes the view
@@ -2686,7 +2708,11 @@ export default class Threads extends View {
     this.readWaiting = false;
     this.readBeat = Date.now();
     const gen = (this.readGen = (this.readGen ?? 0) + 1);
+    // This read, to the session's look (budget.js lookDue): a number is one pane's own.
+    const readId = {};
     if (this.mem) claimRead(this.mem, s, gen);
+    // The session this read claimed: a /clear can move the pane on before it ends (watchRead).
+    this.readClaim = s;
     const live = () => this.readGen === gen && this.current() === s;
     // A read superseded with events of its chunk applied: the session stays in the pane's sum
     // (heldBytes), so its turns are counted all at once and the pane's total published before
@@ -2814,10 +2840,9 @@ export default class Threads extends View {
             grown = used > 0;
             chunk = nextChunk(s, used, chunk, Math.min(cap, chunk * 2));
             if (!s.loaded) cx.notify();
-            // Once a session (peek holds the session peeked): another one on the list is
-            // statted and peeked again.
-            const o = this.opening;
-            if (!s.loaded && o && o.list === this.sessions && o.peek !== s) this.openPeek(s, cx);
+            // Once a session, for every pane on it (budget.js lookOf): another one on the
+            // list is statted and peeked on its own.
+            if (!s.loaded && this.lookWanted(s) && lookDue(s, readId)) this.openPeek(s, cx, readId);
             // Let the panel draw the new percentage before the next chunk.
             beat();
             await cx.sleep(0);
@@ -2828,7 +2853,7 @@ export default class Threads extends View {
           s.loaded = true;
           s.error = null;
           this.readStalls = 0;
-          if (this.openActive() && this.opening.list === this.sessions) this.openStat(s, cx);
+          if (this.lookWanted(s)) this.openStat(s, cx);
           // Following the newest turn (nothing moved the selection away): keep it on the newest.
           // Following, a read that grew the running reply keeps the view at the bottom too
           // (newestSig does not change while a reply grows; see stickCheck).
@@ -2851,6 +2876,7 @@ export default class Threads extends View {
           this.reading = false;
           this.readWaiting = false;
           this.readBeat = null;
+          this.readClaim = null;
           // What this read did is this pane's own: not followed again (followShared).
           if (this.current() === s) this.shareSeen = this.shareMark(s);
           if (this.sessions.includes(s)) this.tellSharers(s);
@@ -2874,29 +2900,39 @@ export default class Threads extends View {
     for (const p of others) p.restartView(s);
     this.restartView(s, true);
     forgetSize(s);
+    dropLook(s);
     Object.assign(s, newSession(s.id, s.file), { reason: s.reason, version: s.version + 1, partial: false, clock: s.clock, senders: s.senders });
     if (fresh) { s.loaded = false; s.error = null; s.missing = false; }
     for (const p of [this, ...others]) if (p.mem) p.mem.bytes = p.heldBytes();
   }
   // This pane's part of a restart of s: the held place and the row window go (their keys hold
   // turn numbers), and a read of s it has in flight stops (own: the pane that restarts, whose
-  // read goes on).
+  // read goes on). The read is matched by the session it claimed: after a /clear it can be of an
+  // older one. With no claim (a pick lets it go while the read is out), by the current session.
   restartView(s, own = false) {
-    if (!own && this.reading && this.current() === s && readerOf(s) === this) {
+    const ours = this.readClaim ? this.readClaim === s : this.current() === s;
+    if (!own && this.reading && ours && readerOf(s) === this) {
+      // A read of the current session asked for meanwhile (read: readAgain) waited for this one's
+      // end, which no longer starts it: the 1 s timer does (readFollowing).
+      if (this.readAgain && this.current() && this.current() !== s) this.readFollowing = true;
       this.readGen = (this.readGen ?? 0) + 1;
       this.reading = false;
       this.readAgain = false;
       this.readWaiting = false;
       this.readBeat = null;
+      this.readClaim = null;
       if (this.mem) { dropRead(this.mem); releaseRead(this.mem, s); }
     }
     // A Select view of the session holds its old reply's text: it ends, as on a refusal.
     const si = this.sessions.indexOf(s);
     if (si >= 0 && (this.selEditor?.key?.startsWith(`${si}:`) || this.selecting?.startsWith(`${si}:`))) this.endSelect();
+    // A restart drops the look (the file may be another one): its lines are empty until the next.
+    if (this.opening && this.current() === s) Object.assign(this.opening, { peek: false, mtime: null, newest: null, chart: null });
     this.dropAnchor();
     this.win.reset();
     this.capKey = null;
     this.viewEndKey = null;
+    this.dropTop();
     this.shareSeen = null;
   }
 
@@ -2957,16 +2993,27 @@ export default class Threads extends View {
   // Side panes alone on s, past the budget: the ones that joined last stand back, newest first,
   // while the window is over; when the first one alone is still over, it lets s go (refuse).
   // The order is of joining s (sharers: the copy's holders as they came, a Retry's at the end).
-  // The first keeps it, and so does a pane that holds s as an older session: it has no refusal
-  // view to say it went (standBack).
+  // The first does not stand back, nor does a pane that holds s as an older session: it has no
+  // refusal view to say it went (standBack). Either can be trimmed (trimOlder), or s refused.
   // True when this pane no longer shows s (it stood back, or s was refused): its read stops.
   sideOver(s) {
     const all = sharers(s);
     if (!all.includes(this)) all.push(this);
     const back = all.slice(1).filter((p) => p.current() === s);
     while (back.length && windowBytes() > BUDGET) back.pop().standBack(s);
-    if (windowBytes() > BUDGET) { all[0].refuse(s); return true; }
-    return !this.sessions.includes(s);
+    if (windowBytes() <= BUDGET) return !this.sessions.includes(s);
+    // With a pane that holds s as an older session, s keeps its newest turns that fit (trimOlder),
+    // as for a read a /clear left behind: in every pane on it, also one whose current session it is.
+    const older = sharers(s).find((p) => p.current() !== s);
+    if (older) {
+      older.trimOlder(s);
+      if (windowBytes() <= BUDGET) return !this.sessions.includes(s);
+    }
+    // Over even at what a trim leaves (one turn at the least): s goes. A read of it that pane has
+    // out stops, or its answer would be applied to the emptied session.
+    if (all[0] !== this) all[0].restartView(s);
+    all[0].refuse(s);
+    return true;
   }
   // This pane alone lets s go: refused, with an empty session of its own in s's place (Retry
   // takes the window's copy again), and the panes still on s read on if it is not read in full.
@@ -3010,6 +3057,7 @@ export default class Threads extends View {
     if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? `${si}:1`, how: "top" };
     this.shiftRows(s, si, k);
     this.dropBuilt();
+    this.keepTop(si);
     this.dropTexts(s);
     this.dropAnchor();
     this.win.reset();
@@ -3045,6 +3093,7 @@ export default class Threads extends View {
     if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? `${si}:1`, how: "top" };
     this.shiftRows(s, si, k);
     this.dropBuilt();
+    this.keepTop(si);
     this.dropTexts(s);
     const a = this.anchor;
     if (a && !a.end && (its(a.key) || its(a.turn) || [...(a.held?.keys() ?? [])].some(its))) this.dropAnchor();
@@ -3143,6 +3192,33 @@ export default class Threads extends View {
     this.probeList();
     this.fitKey = null;
   }
+  // The Trajectory's place goes: its keys name turns of a list that is gone. A list drawn before
+  // writes no more (ledgerList), and a trim has no place to keep until one is laid out again.
+  dropTop() {
+    this.tcut = (this.tcut ?? 0) + 1;
+    this.ttop = null;
+    this.tend = null;
+    this.tback = null;
+  }
+  // A trim (its keys moved, shiftKeys) builds the Trajectory's rows again from the newest turn on
+  // (dropBuilt). What its reader goes back to when that ends (ledgerList): the list's end, or the row
+  // at the view's top, or the first turn left of the session trimmed when that row's turn went. A
+  // place kept already stays through a second trim. tend is null with no list laid out since the
+  // reader's move or the place went: nothing is kept then.
+  // tcut: the lists drawn before this trim name turns by their old numbers (ledgerList).
+  keepTop(si) {
+    this.tcut = (this.tcut ?? 0) + 1;
+    if (!this.tback && this.tend != null) this.tback = { end: this.tend, key: this.ttop };
+    if (this.tback) this.tback.key ??= `${si}:1`;
+  }
+  // The reader moved the Trajectory's list or its selection: nothing takes them back.
+  // tmoves: a count of them, for a scroll's repeat (ledgerList).
+  trajMoved() {
+    this.tmoved = true;
+    this.tmoves = (this.tmoves ?? 0) + 1;
+    this.tback = null;
+    this.tend = null;
+  }
   // What a trim leaves holding the rows or turns from before it, besides the rows on screen
   // (shiftRows): the memos of the list as fitted and of the day bands, a build's rail and new
   // kept rows, the closed turns' rows kept per width (dropKept), the status and usage marks,
@@ -3228,7 +3304,7 @@ export default class Threads extends View {
     if (!was || was.s !== s) {
       // Marked once the jump is made: a draw Herdr stops in it makes it again.
       if (s.loaded && this.follow) this.jumpLatest(true);
-      this.shareSeen = this.shareMark(s, true);
+      this.shareSeen = this.shareMark(s, holdersOf(s) > 1);
       return true;
     }
     if (s.loaded) {
@@ -3236,10 +3312,13 @@ export default class Threads extends View {
       if ((s.turns.length !== was.n || !this.sel) && this.follow) this.jumpLatest(true);
       else if (this.follow && was.loaded && grew && this.view !== "pinned" && !this.outlined()) this.toBottom = true;
       else if (was.loaded) this.noteNew(was.sig);
+      // Its own last stat: the reader's is lost when that pane closes before it is answered.
       if (!was.loaded && cx && this.openActive() && this.opening.list === this.sessions) this.openStat(s, cx);
       this.readStalls = 0;
     }
-    this.shareSeen = this.shareMark(s, true);
+    // Alone on s now (the reader closed), the pane follows no one after this: a change it makes
+    // itself (its sender rules marked again) is not another pane's read.
+    this.shareSeen = this.shareMark(s, holdersOf(s) > 1);
     return true;
   }
   // Each counted once with every pane's view of it (budget.js sharedBytes).
@@ -3251,7 +3330,8 @@ export default class Threads extends View {
     this.restart(s, true);
   }
   refuseView(s) {
-    this.refused = { file: s.file };
+    // A pane that holds s as an older session keeps its own refusal, or none.
+    if (s === this.current()) this.refused = { file: s.file };
     // What was built from the session's turns goes with them, as on a trim: the refusal view
     // draws none of it, so nothing would build it again, and the pane's estimate drops now.
     // The rows, the Trajectory's ledger and timeline, the rail, the pins' turns and the memos
@@ -3300,15 +3380,21 @@ export default class Threads extends View {
     if (gap > TICK_GAP) { this.readBeat = at; return; }
     if (at - this.readBeat < (this.readWaiting ? EXEC_STALL : READ_STALL)) return;
     const s = this.current();
-    // The stalled read's claim on its session goes too, or a pane on it would wait for a read
-    // that never ends (followShared, the 1 s timer); by its generation, so a newer one stays.
-    if (this.mem) { dropRead(this.mem); if (s) releaseRead(this.mem, s, this.readGen); }
+    // The stalled read's claim on the session it read goes too (not the pane's current one, if a
+    // /clear moved it on), or a pane on it would wait for a read that never ends (followShared,
+    // the 1 s timer); by its generation, so a newer one stays.
+    const claimed = this.readClaim ?? s;
+    this.readClaim = null;
+    if (this.mem) { dropRead(this.mem); if (claimed) releaseRead(this.mem, claimed, this.readGen); }
     this.readGen = (this.readGen ?? 0) + 1;
     this.reading = false;
     this.readAgain = false;
     this.readWaiting = false;
     this.readBeat = null;
     if (!s) return;
+    // Not a follower's mark any more: alone on s, the pane does not follow what its own stopped
+    // read applied (followShared). What it saw stays, so with other panes on s new turns are noted.
+    if (this.shareSeen?.s === s) this.shareSeen = { ...this.shareSeen, follower: false };
     if (s.partial) this.restart(s, true);
     this.readStalls = (this.readStalls ?? 0) + 1;
     if (this.readStalls > 1) {
@@ -3346,6 +3432,9 @@ export default class Threads extends View {
     this.reading = false;
     this.readAgain = false;
     this.readWaiting = false;
+    // The stopped read's claim and turn go now: the read below can be refused before it claims.
+    if (this.mem) { dropRead(this.mem); releaseRead(this.mem, this.readClaim ?? s); }
+    this.readClaim = null;
     this.readStalls = 0;
     this.restart(s, true);
     this.read(cx);
@@ -3358,7 +3447,12 @@ export default class Threads extends View {
     const gen = (this.watchGen = (this.watchGen ?? 0) + 1);
     cx.spawn(async (cx) => {
       // Transcripts already in the folder are other sessions, not a new one of ours.
-      if (!this.watchFor) for (const p of ((await locate("names", dir)) ?? "").split("\n")) if (p) this.known.add(p);
+      if (!this.watchFor) {
+        const names = ((await locate("names", dir)) ?? "").split("\n");
+        // Emptied meanwhile by a reload that failed, which stops no task (forget).
+        if (this.forgotten) return;
+        for (const p of names) if (p) this.known.add(p);
+      }
       while (this.watchGen === gen) {
         let changed;
         try { changed = await watchFolder(dir); } catch { if (this.watched === dir) this.watched = null; return; }
@@ -4262,20 +4356,21 @@ export default class Threads extends View {
     const sig = this.closedSig(key, turn, si, cg);
     const tc = this.keptFor().rows;
     const c = tc.get(key);
-    // A turn sent back to be shaped again (shapeKey cleared) is built again too.
-    if (c && c.turn === turn && c.s === s && c.sig === sig && c.sizes && turn.shapeKey != null && c.shape === this.keptShape(turn)) {
+    // A turn sent back to be shaped again (unshape) is built again too.
+    const sh = this.shapes.get(turn);
+    if (c && c.turn === turn && c.s === s && c.sig === sig && c.sizes && sh?.key != null && c.shape === this.keptShape(turn)) {
       for (let j = 0; j < c.rows.length; j++) { this.cachedH.set(out.length, c.sizes[j]); out.push(c.rows[j]); }
       // Kept for another width than the turn's last shape: that shape is the turn's again, and
       // the newest kept, as shape() would make it.
       const look = this.shapeLook();
-      if (turn.shapeFast.look !== look) this.recallShape(turn, look);
+      if (sh.fast.look !== look) this.recallShape(turn, look);
       return;
     }
     const at = out.length;
     this.closedRows(item, out);
     // A row given an old shape for now is reshaped in place later: not kept.
     if (this.shapeStale) { tc.delete(key); return; }
-    const e = { turn, s, sig, rows: out.slice(at), sizes: null, at, shape: turn.shapeMemo };
+    const e = { turn, s, sig, rows: out.slice(at), sizes: null, at, shape: this.shapes.get(turn)?.memo };
     tc.set(key, e);
     this.cacheNew.push(e);
   }
@@ -5153,9 +5248,14 @@ export default class Threads extends View {
     if (this.pairing) { this.pairProbe(m, p, blocked, cx); return; }
     const still = now - (this.sizeAt ?? 0) >= PAIR_STILL_MS && now - this.pairSeen.at >= PAIR_STILL_MS;
     if (blocked || !still) return;
+    if (this.pairGive) {
+      // The Chat where it is now: a width given it while the give-up waited is kept.
+      if (ent?.probe > 0) { this.pairGiveUp(this.pairGive.g, m, cx); return; }
+      this.pairGive = null;
+    }
     if (ent?.k > 0) { this.pairTrack(ent, m, p, cx); return; }
     if (now - (this.firstSizeAt ?? now) < 1500 || (this.pairTries ?? 0) >= 3) return;
-    this.pairBegin(me, main, m, p, ent, cx);
+    if (this.mayPx()) this.pairBegin(me, main, m, p, ent, cx);
   }
   // The Chat at px m (where it is), and the column to a weight that lands it at its width p:
   // then the column and the other weight panes get the same px a unit of weight, p / w, and
@@ -5246,6 +5346,8 @@ export default class Threads extends View {
   // tries until the column opens again (pairTries is this pane's): a row that keeps moving
   // under the probe is not probed every half second.
   pairGiveUp(g, m, cx) {
+    // Not side by side: later, with the probe's px still kept (pairPoll).
+    if (!this.mayPx()) { this.pairGive = { g, m }; return; }
     const me = this.me();
     const main = this.mainPane();
     const rec = shared(PAIR_KEY)?.[this.terminal];
@@ -5295,6 +5397,68 @@ export default class Threads extends View {
   rowCrowded(rp) {
     const mine = new Set(Object.values(rp.ids));
     return panes().some((p) => p.tab === rp.me.tab && p.mod === MOD && !mine.has(p.pane));
+  }
+  // ---- px, and the panes the poll may send it to
+  // Herdr takes a px size along the split a pane sits in: in a column it is a height, and two of
+  // them run past the window's edge. A mod cannot read the tree, so the poll asks first (mayPx)
+  // and sends none while the panes' own sizes show one under the other; what was to be sent is
+  // kept as it was, so a later poll asks again. Keys and splits do not ask.
+  // The Chat and the Trajectory, or with no Trajectory the Chat and the column, each with its
+  // own last size: null when it is not known (not laid out, zoomed, in another tab, or measured
+  // at a width the pane no longer has).
+  rowLook() {
+    const chat = this.pinnedPane ? this.mainPane() : this.me();
+    const other = this.trajRightOpen() ?? this.pinnedPaneOpen();
+    if (!chat || !other) return null;
+    const me = this.me()?.pane;
+    const z = [chat, other].map((p) => {
+      let e = p.pane === me ? this.mem : null;
+      if (!e) for (const x of windowState().panes) if (x.pane === p.pane && (!e || (x.born ?? 0) > (e.born ?? 0))) e = x;
+      const at = p.pane === me ? this.paneW : shared(WIDTH_KEY)?.[p.pane];
+      const { w, h } = e?.size ?? {};
+      if (!Number.isFinite(h) || p.zoomed || p.tab !== chat.tab || !(Math.abs(Math.round(w) - Math.round(at)) <= 1)) return null;
+      return { w: Math.round(w) + PANE_FRAME, h: Math.round(h) };
+    });
+    const ids = [chat.pane, other.pane];
+    const v = shared(ROW_AT_KEY)?.[this.terminal];
+    const rec = Array.isArray(v?.ids) && v.n && typeof v.n === "object" && Number.isFinite(v.h) && v.h > 0 ? v : null;
+    const all = z.every(Boolean);
+    const apart = all && Math.abs(z[0].h - z[1].h) > APART_SLOP;
+    const alike = all && Math.abs(z[0].w - z[1].w) <= APART_ALIKE;
+    const mine = Boolean(rec) && ids.every((id) => rec.ids.includes(id));
+    const kept = all && mine && ids.every((id, i) => Math.abs(z[i].w - rec.n[id]) <= 1);
+    const even = alike && !kept && Boolean(rec) && [2, 3].some((n) => z.every((x) => x.h <= rec.h / n && x.h >= rec.h / n - APART_BAND));
+    return { ids, z, rec, all, apart, alike, mine, kept, even, stacked: apart || even };
+  }
+  mayPx() {
+    const l = this.rowLook();
+    return !l || !(l.stacked || (l.mine && l.rec.apart === true));
+  }
+  // At the Chat's poll, and there only: what rowAt keeps, once the sizes have been the same for
+  // a while. Seen one under the other for two still times: apart, so a window resized after that
+  // does not read as a row. Off again, for as long, by heights that agree and widths that do not:
+  // a height alone cannot tell a column in a larger window from a row.
+  rowLearn(cx) {
+    const l = this.rowLook();
+    if (!l?.all) { this.apartSeen = null; return; }
+    const sig = JSON.stringify(l.z);
+    const now = Date.now();
+    if (this.apartSeen?.sig !== sig) this.apartSeen = { sig, at: now };
+    const still = now - this.apartSeen.at;
+    if (still < PAIR_STILL_MS || this.rowCrowded({ me: this.me(), ids: [...l.ids, this.pinnedPaneOpen()?.pane] })) return;
+    const { ids, z, rec } = l;
+    const held = l.mine && rec.apart === true;
+    if ((l.stacked || held) && still < 2 * PAIR_STILL_MS) return;
+    let v;
+    if (l.stacked) v = rec && !held ? { ids, n: {}, h: rec.h, apart: true } : null;
+    else if (!l.alike || (!held && (l.kept || !l.mine))) v = { ids, n: { [ids[0]]: z[0].w, [ids[1]]: z[1].w }, h: Math.max(z[0].h, z[1].h) };
+    if (!v || (rec && JSON.stringify([v.ids, v.n, v.h, v.apart]) === JSON.stringify([rec.ids, rec.n, rec.h, rec.apart]))) return;
+    const put = () => {
+      const open = new Set(panes().map((p) => p.pane));
+      const map = Object.fromEntries(Object.entries(shared(ROW_AT_KEY) ?? {}).filter(([, e]) => Array.isArray(e?.ids) && e.ids.some((id) => open.has(id))));
+      setShared(ROW_AT_KEY, { ...map, [this.terminal]: v });
+    };
+    if (cx?.timer) cx.timer.after(0, put); else put();
   }
   rowNow() {
     return this.rowPending !== undefined ? this.rowPending : shared(ROW_KEY)?.[this.terminal] ?? null;
@@ -5346,8 +5510,11 @@ export default class Threads extends View {
   }
   rowPoll(cx) {
     if (this.pinnedPane || this.trajPane || !this.terminal || !this.weightsOk) return;
+    this.rowLearn(cx);
     this.rowCloseStep(cx);
-    this.rowFixStep(cx);
+    // A fix the panes put one under the other is given up once they are side by side again:
+    // its widths were for the row it was made in (rowTrack then follows the row as it is).
+    if (this.rowCloseFix) { if (this.mayPx()) this.rowFixStep(cx); else this.rowCloseFix.paused = true; }
     // A record its Chat's pane left when it closed: none of it holds (the pane open now has
     // its own row to make).
     const kept = this.rowNow();
@@ -5359,7 +5526,7 @@ export default class Threads extends View {
     const ent = this.rowNow();
     // The other may take this pane for its own (me() by the terminal's map) and measure its own
     // width as the Chat's: the record's widths, not a measure.
-    if (this.rowCrowded(rp)) { if (ent?.k > 0 || this.rowLand) this.rowPx(cx, "a second Threads pane", true); this.rowPlan = null; return; }
+    if (this.rowCrowded(rp)) { if ((ent?.k > 0 || this.rowLand) && this.mayPx()) this.rowPx(cx, "a second Threads pane", true); this.rowPlan = null; return; }
     const n = this.rowWidths(rp.ids);
     if (!n) return;
     const now = Date.now();
@@ -5388,7 +5555,7 @@ export default class Threads extends View {
   }
   // Measures 50 ms apart while a landing, a plan or a close is under way.
   rowTick(cx) {
-    if (this.rowTimer || !cx?.timer || !(this.rowLand || this.rowPlan || this.rowCloseDue || this.rowCloseFix)) return;
+    if (this.rowTimer || !cx?.timer || !(this.rowLand || this.rowPlan || this.rowCloseDue || (this.rowCloseFix && this.mayPx()))) return;
     this.rowTimer = true;
     cx.timer.after(50, (cx) => { this.rowTimer = false; this.rowPoll(cx); });
   }
@@ -5451,14 +5618,15 @@ export default class Threads extends View {
     run("layout.resize", { id: g.probe, weight: next });
   }
   // The landing given up: the new pane back at its px, and any held pane given a weight back
-  // at its px. The row stays at px for this opening.
+  // at its px. The row stays at px for this opening. Not side by side: no px.
   rowQuit(cx, why) {
     const g = this.rowLand;
     this.rowLand = null;
     if (!g) return;
     this.rowFell(why);
-    if (panes().some((p) => p.pane === g.probe)) run("layout.resize", { id: g.probe, px: g.t });
-    if (g.final) for (const [id, px] of Object.entries(g.held)) if (panes().some((p) => p.pane === id)) run("layout.resize", { id, px });
+    const may = this.mayPx();
+    if (may && panes().some((p) => p.pane === g.probe)) run("layout.resize", { id: g.probe, px: g.t });
+    if (may && g.final) for (const [id, px] of Object.entries(g.held)) if (panes().some((p) => p.pane === id)) run("layout.resize", { id, px });
     this.rowSave({ S: g.S }, cx);
   }
   // The row on weights and still: what moved since (ui.js rowEvent). Drags keep k, and the
@@ -5468,18 +5636,18 @@ export default class Threads extends View {
   rowTrack(ent, n, rp, cx) {
     const order = ["chat", "traj", "pin"].map((r) => rp.ids[r]).filter(Boolean);
     const same = order.length === Object.keys(ent.ids).length && order.every((id) => Object.values(ent.ids).includes(id));
-    if (!same) { this.rowPx(cx, "the row's panes changed"); return; }
+    if (!same) { if (this.mayPx()) this.rowPx(cx, "the row's panes changed"); return; }
     const { want, ...rec } = ent;
     const was = order.map((id) => rec.n[id]);
     const now = order.map((id) => n[id]);
     const ev = rowEvent(was, now);
     if (ev.kind === "same") { if (want) this.rowSave(rec, cx); return; }
-    if (ev.kind === "stale" || ev.kind === "mixed") { this.rowPx(cx, `a change the record cannot follow (${ev.kind})`); return; }
+    if (ev.kind === "stale" || ev.kind === "mixed") { if (this.mayPx()) this.rowPx(cx, `a change the record cannot follow (${ev.kind})`); return; }
     let { k, S } = rec;
     if (ev.kind === "drag") S -= ev.d / k;
     else k *= ev.f;
     this.chatMoved(ev, now[0] - was[0]);
-    if (!(S > 0)) { this.rowPx(cx, "the terminals left with no weight"); return; }
+    if (!(S > 0)) { if (this.mayPx()) this.rowPx(cx, "the terminals left with no weight"); return; }
     this.rowSave({ ...rec, k, S, n: Object.fromEntries(order.map((id, i) => [id, now[i]])) }, cx);
   }
   // Weights a key worked out from the record (want: where each pane of the row should land),
@@ -5494,7 +5662,9 @@ export default class Threads extends View {
     if (Object.entries(want.n).every(([id, px]) => Math.abs((n[id] ?? -99) - px) <= 2)) return ent;
     const order = ["chat", "traj", "pin"].map((r) => rp.ids[r]).filter((id) => id && want.n[id] > 0);
     if (rowEvent(order.map((id) => want.n[id]), order.map((id) => n[id])).kind === "scale") return { ...ent, want: undefined, n: { ...ent.n, ...want.n } };
-    this.rowPxAt(want.n, ent.S, cx, "a key's widths missed by more than 2 px");
+    if (this.mayPx()) this.rowPxAt(want.n, ent.S, cx, "a key's widths missed by more than 2 px");
+    // Not side by side: the key's widths are not asked for later, in another row.
+    else { const { want: _, ...rec } = ent; this.rowSave(rec, cx); }
     return null;
   }
   // The row's panes to px at the given widths (those still open), and no record but the
@@ -5613,6 +5783,7 @@ export default class Threads extends View {
   rowFixStep(cx) {
     const f = this.rowCloseFix;
     if (!f) return;
+    if (f.paused) { this.rowCloseFix = null; return; }
     const now = Date.now();
     const ids = Object.values(f.ids);
     const n = ids.every((id) => panes().some((p) => p.pane === id)) ? this.rowWidths(f.ids) : null;
@@ -5812,29 +5983,30 @@ export default class Threads extends View {
     this.scrollTo = { key: this.sel, how: "center" };
   }
 
-  // What a collapsed row shows: its prompt and reply lines at the pane width, kept on the
-  // turn until any of its inputs change.
+  // What a collapsed row shows: its prompt and reply lines at the pane width, kept for the
+  // turn (this.shapes) until any of its inputs change.
   shape(turn, live = false) {
     // The memo is checked field by field: building its key string for every turn on every
     // rebuild cost 3 µs a turn, 18 ms at 6,000 turns.
     const look = this.shapeLook();
     const text = this.replyText(turn);
-    let f = turn.shapeFast;
+    const e = this.shapes.get(turn);
+    let f = e?.fast;
     // Another width or text size than the shape's: the one kept for it (keepShape), if any.
     // The checks below still see whether the turn changed since.
     if (f && f.look !== look) f = this.recallShape(turn, look) ?? f;
     this.shapeStale = false;
-    if (f && turn.shapeKey === f.key && f.look === look && f.p === turn.prompt.length && f.t === text.length && f.live === live && f.tools === turn.tools
-      && f.int === Boolean(turn.interrupted) && f.by === turn.answeredBy && f.inn === turn.answeredIn && f.img === (turn.images?.length ?? 0) && f.ag === Boolean(turn.agent) && f.sv === this.sendersVer) return turn.shapeMemo;
+    if (f && e.key === f.key && f.look === look && f.p === turn.prompt.length && f.t === text.length && f.live === live && f.tools === turn.tools
+      && f.int === Boolean(turn.interrupted) && f.by === turn.answeredBy && f.inn === turn.answeredIn && f.img === (turn.images?.length ?? 0) && f.ag === Boolean(turn.agent) && f.sv === this.sendersVer) return e.memo;
     // Out of time and never shaped: no key to build (3 µs a turn, 30 ms a draw with 6,000 rows
     // waiting after renders were stopped through a whole load).
-    if (turn.shapeKey == null && (this.shapeSpent ?? 0) > this.shapeMax()) { this.shapeLeft = (this.shapeLeft ?? 0) + 1; this.shapeStale = true; return this.blankShape(); }
+    if (e?.key == null && (this.shapeSpent ?? 0) > this.shapeMax()) { this.shapeLeft = (this.shapeLeft ?? 0) + 1; this.shapeStale = true; return this.blankShape(); }
     const q = this.filterText();
     const P = this.prefs;
     const why = turn.interrupted && !answered(turn) ? `No reply · interrupted after ${plural(turn.tools, "tool call")}` : null;
     const key = `${Math.round(this.width)}|${P.textSize}|${this.chars()}|${P.truncate ? `${P.promptLines}|${P.replyLines}` : "all"}|${q}|${turn.prompt.length}|${text.length}|${why ? 1 : 0}|${live ? 1 : 0}|${turn.answeredBy}|${turn.answeredIn}|${turn.answeredBy && this.prefs.agentTurns ? 1 : 0}|${turn.images?.length ?? 0}|${turn.agent ? 1 : 0}|${this.sendersVer}`;
     const fast = { key, look, p: turn.prompt.length, t: text.length, live, tools: turn.tools, int: Boolean(turn.interrupted), by: turn.answeredBy, inn: turn.answeredIn, img: turn.images?.length ?? 0, ag: Boolean(turn.agent), sv: this.sendersVer };
-    if (turn.shapeKey === key) { turn.shapeFast = fast; this.keepShape(turn); return turn.shapeMemo; }
+    if (e && e.key === key) { e.fast = fast; this.keepShape(e); return e.memo; }
     // Out of time for this draw: the shape it had (a row never shaped yet, as when agent
     // messages are turned on, a blank one-line row), and the next frame reshapes it. A turn
     // whose shaping would take the draw past its time (shapeCost) waits too, unless it is the
@@ -5842,14 +6014,16 @@ export default class Threads extends View {
     // top of the draw's 12 ms it ran past Herdr's time.
     const spent = this.shapeSpent ?? 0;
     const cost = this.shapeCost(turn, text);
-    if (spent > this.shapeMax() || (spent > 0 && spent + cost > this.shapeMax())) { this.shapeLeft = (this.shapeLeft ?? 0) + 1; this.shapeStale = true; return turn.shapeMemo ?? this.blankShape(); }
+    if (spent > this.shapeMax() || (spent > 0 && spent + cost > this.shapeMax())) { this.shapeLeft = (this.shapeLeft ?? 0) + 1; this.shapeStale = true; return e?.memo ?? this.blankShape(); }
     const t0 = now();
     const sh = this.reshape(turn, live, q, P, why, text);
     this.shapeLearn(turn, text, now() - t0);
-    turn.shapeKey = key;
-    turn.shapeMemo = sh;
-    turn.shapeFast = fast;
-    this.keepShape(turn);
+    const n = e ?? { key: null, memo: null, fast: null, kept: null };
+    n.key = key;
+    n.memo = sh;
+    n.fast = fast;
+    if (!e) this.shapes.set(turn, n);
+    this.keepShape(n);
     this.shapeSpent = (this.shapeSpent ?? 0) + (now() - t0);
     return sh;
   }
@@ -5868,24 +6042,32 @@ export default class Threads extends View {
   // The shape a turn has for the current look, without shaping it: the last one, or one kept.
   keptShape(turn) {
     const look = this.shapeLook();
-    return turn.shapeFast?.look === look ? turn.shapeMemo : turn.shapesKept?.get(look)?.memo;
+    const e = this.shapes.get(turn);
+    return e?.fast?.look === look ? e.memo : e?.kept?.get(look)?.memo;
   }
   recallShape(turn, look) {
-    const k = turn.shapesKept?.get(look);
+    const e = this.shapes.get(turn);
+    const k = e?.kept?.get(look);
     if (!k) return null;
-    turn.shapeKey = k.key;
-    turn.shapeMemo = k.memo;
-    turn.shapeFast = k.fast;
-    this.keepShape(turn);
+    e.key = k.key;
+    e.memo = k.memo;
+    e.fast = k.fast;
+    this.keepShape(e);
     return k.fast;
   }
-  keepShape(turn) {
-    const m = (turn.shapesKept ??= new Map());
-    const look = turn.shapeFast.look;
+  // e: a turn's entry in this.shapes.
+  keepShape(e) {
+    const m = (e.kept ??= new Map());
+    const look = e.fast.look;
     m.delete(look);
-    m.set(look, { key: turn.shapeKey, memo: turn.shapeMemo, fast: turn.shapeFast });
+    m.set(look, { key: e.key, memo: e.memo, fast: e.fast });
     if (m.size > WIDTHS_KEPT) m.delete(m.keys().next().value);
   }
+  // A turn shaped again on its next draw, in this pane, as when it changed in a way shape()'s
+  // checks do not see.
+  unshape(turn) { this.shapes.delete(turn); }
+  // Whether this pane holds any shape of the turn (shape, pinShape or youMd).
+  heldShape(turn) { return this.shapes.has(turn) || this.pinShapes.has(turn) || this.yous.has(turn); }
   // What every row's shape depends on besides its turn, as one string kept while they stay.
   shapeLook() {
     const P = this.prefs;
@@ -5911,6 +6093,9 @@ export default class Threads extends View {
   // turn (its row is on screen while the pane follows), then up to SHAPE_FIRST shown turns
   // from the one at the top of the pane down (the newest when the pane has not drawn yet).
   shapeInView(status) {
+    // The Pinned view shows its pins only, shaped as its rows are built (pinRows): a shape of
+    // the running turn and the turns at the top was never drawn there.
+    if (this.view === "pinned") return;
     this.sessions.forEach((s, si) => {
       const ti = s.turns.length - 1;
       if (ti >= 0 && this.isLive(s, si, ti, status)) this.shape(s.turns[ti], true);
@@ -6011,12 +6196,13 @@ export default class Threads extends View {
     return sh;
   }
 
-  // A compact pin's lines (ui.js pinRowShape) at the pane width, kept on the turn like shape().
+  // A compact pin's lines (ui.js pinRowShape) at the pane width, kept for the turn like shape().
   pinShape(turn, live = false) {
     const why = turn.interrupted && !answered(turn) ? `No reply · interrupted after ${plural(turn.tools, "tool call")}` : null;
     const text = live ? "" : this.replyText(turn);
     const key = `${Math.round(this.width)}|${turn.prompt.length}|${text.length}|${why ? 1 : 0}|${live ? 1 : 0}|${turn.answeredIn}|${turn.errors.length}`;
-    if (turn.pinShapeKey === key) return turn.pinShapeMemo;
+    const kept = this.pinShapes.get(turn);
+    if (kept?.key === key) return kept.sh;
     const cmd = commandParts(turn);
     const prompt = cmd ? `${cmd.name} ${cmd.args}`.trim() : pinPromptText(noticeTurn(turn) ? kindWords(turn.sender) : turn.prompt.slice(0, PREVIEW_CHARS));
     let reply = "";
@@ -6031,8 +6217,7 @@ export default class Threads extends View {
     sh.tone = tone;
     sh.p = sh.prompt.length;
     sh.r = 1;
-    turn.pinShapeKey = key;
-    turn.pinShapeMemo = sh;
+    this.pinShapes.set(turn, { key, sh });
     return sh;
   }
 
@@ -8007,11 +8192,13 @@ export default class Threads extends View {
     this.win.reset();
     this.capKey = null;
     this.viewEndKey = null;
+    this.dropTop();
     // Each session is let go of, not emptied: what still reaches it (a count's progress, a
     // read in flight) sees it whole, as before it was shared (budget.js letSession).
     if (this.mem) for (const s of this.sessions) letSession(this.mem, s, false);
     this.sessions = [];
     this.shareSeen = null;
+    this.readClaim = null;
     // What the sessions held leaves the window's estimate now (budget.js).
     if (this.mem) this.mem.bytes = 0;
     this.senderHits = null;
@@ -8543,7 +8730,8 @@ export default class Threads extends View {
     // Another pane read more of the session this one shows (followShared): inside the stop
     // watch (renderOpen), and before renderWant, which keeps any jump it asks for.
     this.renderOpen = true;
-    this.followShared(cx);
+    // A throw (not a stop, which runs no catch) leaves no stop watch set, as one from frame does.
+    try { this.followShared(cx); } catch (err) { this.renderOpen = false; throw err; }
     // Herdr asks for no render after one it stopped: the 120 ms timer asks for the next.
     this.renderWant = { toBottom: this.toBottom, scrollTo: this.scrollTo, wheels: this.wheelN ?? 0 };
     const light = this.cutUntil > now();
@@ -8653,6 +8841,7 @@ export default class Threads extends View {
         const h = size.height / this.zoom();
         if (Math.abs(h - this.rootH) > 1) { this.rootH = h; cx.notify(); }
         const w = size.width / this.zoom();
+        if (this.mem) this.mem.size = { w, h };
         this.measuredWidth = size.width;
         if (!this.forcedWidth && Math.abs(w - (this.paneW ?? -9)) > 1) { this.paneW = w; this.sizeAt = Date.now(); this.fitColumn(); this.shareWidth(); cx.notify(); }
       })
@@ -9402,6 +9591,13 @@ export default class Threads extends View {
   // While it is open nothing under it reacts (covered()), and the wheel moves only the card:
   // the clear layer keeps the wheel from the list. No scrim, so the colors and the text size
   // are chosen against the real list; the border and a deep shadow mark the layer.
+  // The card sits in a place held to the pane by its top and bottom (th-set-place): the card
+  // is as tall as its rows up to the height worked out from the pane's measured height
+  // (rootH), and when the pane is shorter than that the place's bottom holds it in, with the
+  // rows shrinking and scrolling. The head and the foot never shrink, and the place's top still
+  // comes from rootH, so a pane with no room for them under that top is not covered. Its scroll
+  // works from the height the card asks for, or from the view's measured height when the place
+  // held it in below that.
   settingsCard(t, cx = null) {
     const close = (_e, cx) => { cx.stop_propagation(); this.closeSettings(); cx.notify(); };
     // A rules page (Link rules or Sender rules) has the head with Back, and no tabs or preview.
@@ -9422,22 +9618,47 @@ export default class Threads extends View {
     const key = page ?? "main";
     const rowsH = this.cardBody?.key === key ? this.cardBody.h : null;
     const bodyH = Math.min(bodyMax, rowsH ?? bodyMax);
+    // The place's bottom, from the pane's bottom: where the card ends at the most.
+    // At most the foot's space and the gap: the strip of list under the card comes from bodyH
+    // alone, so a rootH larger than the pane takes no more than this from the rows' room.
+    const inset = Math.min(this.footSpace() + CARD_GAP, Math.max(0, h - top - Math.max(room, fixed)));
+    // The view's height: what the card asks for, or less when the last report (h) was below
+    // what it asked for then (of), which is the place holding it in. A report equal to what
+    // was asked is no limit on rows that grow, and no other report need come for them.
+    const seen = this.cardViewH?.[key];
+    const viewH = seen && seen.h < seen.of - 1 ? Math.min(bodyH, seen.h) : bodyH;
     // Built top to bottom (the foot last, in place), so the controls take their places in
     // Tab's order as drawn.
     this.cardStops = [];
     const head = this.cardHead(t, page, close, pad);
     const rows = () => (page === "links" ? this.linkRulesRows(t, w) : page === "senders" ? this.senderRulesRows(t, w) : this.settingsRows(t, w));
     const place = this.cardPlace(key);
-    place.viewH = bodyH;
+    place.viewH = viewH;
     // When the rows get shorter (a rule closes), the place stays inside them, as Herdr's own
     // scroll does; a scroll to the ring is worked out from there.
-    if (rowsH != null) place.y = Math.max(0, Math.min(place.y, rowsH - bodyH));
+    if (rowsH != null) place.y = Math.max(0, Math.min(place.y, rowsH - viewH));
     const handle = this.cardScrolls?.[key] ?? null;
     const id = `th-set-body-${key}-${this.cardOpens}`;
     // Child 0 is the rows; the marks after it are what the keys bring into view (cardMarks).
     const marks = handle && rowsH ? cardMarks(rowsH) : [];
     const wheel = (from) => (e) => this.cardWheel(e, key, from);
-    const body = v_flex().id(id).flex_none().h(bodyH)
+    // Its height is bodyH, and it shrinks (to nothing at the least) when the place is shorter.
+    const view = (size, cx) => {
+      const vh = size.height / this.zoom();
+      const all = (this.cardViewH ??= {});
+      const was = all[key];
+      const moved = Math.abs((was?.h ?? -1) - vh) > 1;
+      all[key] = { h: vh, of: bodyH };
+      // The place holds the view in from now on: a reveal just done took the view for taller
+      // than it is, so it is asked for again, once (REVEAL_WAIT, and nothing moved since).
+      const d = this.ringDone;
+      if (vh < bodyH - 1 && !(was && was.h < was.of - 1) && d?.key === key && this.cardPageKey() === key && Date.now() - d.at <= REVEAL_WAIT) {
+        this.askReveal(d.id, d.head);
+        cx.notify();
+      }
+      if (moved) cx.notify();
+    };
+    const body = v_flex().id(id).flex_shrink(1).min_h(0).h(bodyH)
       .when(this.cardBar, (el) => el.overflow_y_scroll()).when(!this.cardBar, (el) => el.overflow_y_scrollbar())
       .when(Boolean(handle), (el) => el.track_scroll(handle))
       .on_scroll_wheel(wheel("area"))
@@ -9452,20 +9673,22 @@ export default class Threads extends View {
       .on_click(close)
       // The card's own scroll runs first (it is drawn over this layer); the wheel stops here.
       .on_scroll_wheel((_e, cx) => cx.stop_propagation())
-      .child(v_flex().id("th-set-card").absolute().top(top).right(CARD_GAP).w(w)
+      // The place: no listeners, so a press under a short card still reaches the layer.
+      .child(v_flex().id("th-set-place").absolute().top(top).right(CARD_GAP).w(w).bottom(inset)
+      .child(v_flex().id("th-set-card").flex_shrink(1).min_h(fixed).max_h("100%")
         .rounded(8).border_1().border_color(t.border).bg(this.solidFill(t)).shadow_2xl()
         .on_click((_e, cx) => cx.stop_propagation())
         // A pointer press anywhere on the card takes the keyboard ring away.
-        .on_mouse_down("left", (_e, cx) => { if (this.cardRing) { this.cardRing = null; cx.notify(); } })
+        .on_mouse_down("left", (_e, cx) => { this.ringDone = null; this.ringShow = null; if (this.cardRing) { this.cardRing = null; cx.notify(); } })
         .on_mouse_down_out((_e, cx) => { if (this.settingsOpen) { this.closeSettings(); cx.notify(); } })
         .child(head)
         // The always-drawn bar sits in a strip at the right edge, so it takes no press meant
         // for a row.
         .child(this.cardBar
-          ? div().relative().flex_none().h(bodyH).child(body)
+          ? v_flex().id(`th-set-strip-${key}-${this.cardOpens}`).relative().flex_shrink(1).min_h(0).h(bodyH).on_size_change(view).child(body)
             .child(div().absolute().top(0).bottom(0).right(0).w(CARD_BAR_W).child(gpuiBase.Scrollbar.vertical(id).mode("always").absolute().top(0).bottom(0).left(0).right(0)))
-          : body)
-        .child(this.cardFoot(t, pad)));
+          : body.on_size_change(view))
+        .child(this.cardFoot(t, pad))));
     this.placeRing(cx);
     this.revealRing(cx, key);
     return card;
@@ -9589,7 +9812,7 @@ export default class Threads extends View {
   // The ring moved: a scroll to it is pending (ringShow), for this page, from now. id: a
   // control to show in place of the ring's; head: the whole open rule holding it (ruleShell),
   // from its first line, as much as fits.
-  askReveal(id = null, head = false) { this.ringShow = { key: this.cardPageKey(), at: Date.now(), id, head }; }
+  askReveal(id = null, head = false) { this.ringDone = null; this.ringShow = { key: this.cardPageKey(), at: Date.now(), id, head }; }
   cardPageKey() { return this.setPage === "links" || this.setPage === "senders" ? this.setPage : "main"; }
   // After the ring moves (ringShow), the card scrolls so the control with it shows in full
   // (cardReveal), by bringing one mark into view as the keys do, from the next frame. Nothing
@@ -9614,6 +9837,8 @@ export default class Threads extends View {
     const span = fresh ? this.ringSpan(root, i, 0, want.head) : null;
     if (!span) return;
     this.ringShow = null;
+    // Until the view is next found held in (settingsCard), or the reader scrolls or presses.
+    this.ringDone = { key, at: Date.now(), id: want.id, head: want.head };
     const place = this.cardPlace(key);
     const r = cardReveal(span[0], span[1], place.y, h, place.viewH);
     if (!r) return;
@@ -9651,6 +9876,7 @@ export default class Threads extends View {
   // ScrollHandle, or before the rows have been measured.
   cardScrollBy(kind) {
     this.ringShow = null;
+    this.ringDone = null;
     const key = this.cardPageKey();
     const handle = this.cardScrolls?.[key];
     const h = this.cardBody?.key === key ? this.cardBody.h : null;
@@ -9668,6 +9894,7 @@ export default class Threads extends View {
     const dy = Number(e?.delta?.y) || 0;
     if (!dy) return;
     this.ringShow = null;
+    this.ringDone = null;
     const place = this.cardPlace(key);
     const k = `${e?.position?.x},${e?.position?.y},${dy},${e?.touch_phase}`;
     if (from === "area" && place.wheelKey === k) return;
@@ -10884,38 +11111,66 @@ export default class Threads extends View {
   // Once the first chunk is in: the file's last write (one stat) and, from a short read of its
   // end, the newest prompt a person typed. A file read in one chunk has its end already;
   // OpenCode's database and Cursor's transcripts are not read by bytes from the end.
-  openPeek(s, cx) {
+  // Asked by the pane that reads s, for every pane on it: the reader may be a Trajectory, which
+  // has no loading state. by: that read (budget.js lookDue).
+  openPeek(s, cx, by = {}) {
     this.openSwitch(s);
     const o = this.opening;
-    o.peek = s;
+    if (o && this.current() === s) o.peek = s;
+    const look = openLook(s, by);
     const h = harnessOfFile(s.file);
-    if (h === "opencode") return;
+    if (h === "opencode") { look.peeked = true; return; }
     this.openStat(s, cx);
-    if (h === "cursor" || !(s.size > CHUNK)) return;
+    if (h === "cursor" || !(s.size > CHUNK)) { look.peeked = true; return; }
     const from = Math.max(0, s.size - OPEN_PEEK);
     cx.spawn(async (cx) => {
       try {
         const t0 = now();
         const r = await exec("sh", readArgs(s.file, from, OPEN_PEEK));
-        o.peekMs = now() - t0;
-        if (this.opening !== o || this.current() !== s || o.done || r.code !== 0 || this.refusedNow()) return;
+        if (o) o.peekMs = now() - t0;
+        if (this.forgotten || lookOf(s) !== look || look.by !== by || r.code !== 0) return;
         const c = newChunk();
         for (const l of r.stdout.split("\n")) parseLine(c, l);
         const tail = newSession(s.id, s.file);
         tail.senders = s.senders;
         for (const e of c.events) apply(tail, e);
-        o.newest = newestPrompt(tail.turns);
-        cx.notify();
+        look.newest = newestPrompt(tail.turns);
+        look.peeked = true;
+        this.looked(s, cx);
       } catch {
         // No preview: the line stays empty.
       }
     });
   }
   // The file's last write, for "last active": at the first chunk, and again once it is read.
+  // Of two stats out at once (a second read, a follower's), an answer is kept unless a stat asked
+  // for after it was kept already; one that came to nothing keeps nothing and holds back none.
   openStat(s, cx) {
-    const o = this.opening;
     if (harnessOfFile(s.file) === "opencode") return;
-    listMtimes([s.file]).then((m) => { if (this.opening === o && this.current() === s && m.get(s.file)) { o.mtime = m.get(s.file); cx.notify(); } }).catch(() => {});
+    const look = openLook(s);
+    const seq = (look.statSeq = (look.statSeq ?? 0) + 1);
+    listMtimes([s.file]).then((m) => {
+      if (this.forgotten || lookOf(s) !== look || !m.get(s.file) || seq < (look.statKept ?? 0)) return;
+      look.statKept = seq;
+      look.mtime = m.get(s.file);
+      this.looked(s, cx);
+    }).catch(() => {});
+  }
+  // A loading state that shows s, in this pane or another on it.
+  lookWanted(s) { return [this, ...sharers(s)].some((p) => p.opening && !p.opening.done && p.opening.list === p.sessions && p.current() === s); }
+  // Something of s's look came in: this pane takes it, and the others on s draw again.
+  looked(s, cx) {
+    this.takeLook(s);
+    this.tellSharers(s);
+    cx.notify();
+  }
+  // What was found of s, for the loading state here.
+  takeLook(s) {
+    const o = this.opening;
+    const look = lookOf(s);
+    if (!o || !look || o.done || this.current() !== s || this.refusedNow()) return;
+    o.mtime = look.mtime ?? o.mtime;
+    o.newest = look.newest ?? o.newest;
   }
   // The last write, the newest prompt and the summed figures are one session's: another one
   // on the list (a /clear, a restart while the first still loads) has none of them until its
@@ -10933,6 +11188,7 @@ export default class Threads extends View {
   openInfo(s) {
     const o = this.opening;
     this.openSwitch(s);
+    this.takeLook(s);
     // The bar and the peaks are this session's: another one on the list (a /clear, a restart
     // while the first still loads) starts from its own.
     if (o.peakFor !== s) { o.peakFor = s; o.peak = {}; o.pct = null; }
@@ -10954,7 +11210,7 @@ export default class Threads extends View {
     const si = this.sessions.indexOf(s);
     const info = {
       offset: s.offset, size: s.size, pct: o.pct, units: h === "opencode" ? "turns" : "bytes", turns: s.turns.length, loaded: Boolean(s.loaded),
-      agent: h === "claude" ? "Claude Code" : this.agent().name, model: o.stats.model, start: s.turns[0]?.ts ?? null, active: o.mtime,
+      agent: h === "claude" ? "Claude Code" : this.agent().name, model: o.stats.model, start: startOf(s), active: o.mtime,
       working: Boolean(s.loaded && s.turns.length && this.isLive(s, si, s.turns.length - 1)),
       prompts: read ? o.stats.prompts : null, tools: read ? o.stats.tools : null, tokens: read ? o.stats.tokens : null, cachePct: read ? o.stats.cachePct : null, pins: o.stats.pins,
       newest: (s.loaded ? newestPrompt(s.turns) : null) ?? o.newest, now: Date.now(),
@@ -11588,7 +11844,8 @@ export default class Threads extends View {
     // gap), up to the bubble's limit.
     const head = r.turn.agent ? Math.ceil(this.youLabel(r.turn).length * 7.5) + 16 + 2 * ROW.BUBBLE_PX : 0;
     const sig = `${r.full ? 1 : 0}${r.all ? 1 : 0}|${this.perLine()}|${Math.round(this.width)}|${this.prefs.textSize}|${this.chars()}|${this.linksVer}|${this.repoSig()}|${src.length}|${hl ? q : ""}|${plain ? 1 : 0}|${head}`;
-    if (r.turn.youMemo?.sig === sig) return r.turn.youMemo.v;
+    const kept = this.yous.get(r.turn);
+    if (kept?.sig === sig) return kept.v;
     const c = this.youText(r);
     // Show all reads up to 200,000 characters of the prompt, and says what it leaves out.
     const max = r.full ? FULL_PROMPT_CHARS / 8 : 4000;
@@ -11627,7 +11884,7 @@ export default class Threads extends View {
     // Its rows at the width inside the bubble's padding (the line has the same padding).
     const linkH = linkMd ? YOU_LINK_GAP + YOU_LINK_LINE * linkLineRows(lk.map((p) => p.t), bw - 2 * ROW.BUBBLE_PX) : 0;
     const v = { ...m, text: c.text, more: c.more, hl, plain, parts, extra, bw, bodyH: capped ? YOU_MAX : raw, capped, long, linkMd, linkH };
-    r.turn.youMemo = { sig, v };
+    this.yous.set(r.turn, { sig, v });
     return v;
   }
 
@@ -13368,6 +13625,10 @@ export default class Threads extends View {
     }
     this.tsel = this.sel && this.findTurn(this.sel) ? this.sel : null;
     this.tscrolled = false;
+    this.tbuilt = false;
+    this.tread = false;
+    this.tmoved = false;
+    this.dropTop();
     this.tscrollTo = this.tsel;
     // What the way back goes by (leaveTraj): whether the reader followed on the newest turn now, and the turn it opens
     // on: with nothing selected the Chat's newest, though the Trajectory shows a hidden agent turn after it as selected.
@@ -13600,7 +13861,7 @@ export default class Threads extends View {
     const k = this.ledgerShown;
     if (k?.rows === L.rows && k.f === f) return k.shown;
     const shown = filterRows(L.rows, f).rows;
-    this.ledgerShown = { rows: L.rows, f, shown, partial: L.partial };
+    this.ledgerShown = { rows: L.rows, f, shown, partial: L.partial, sessions: L.sessions };
     return shown;
   }
   // The selected row, as shown: the one selected, or its turn's heading when the filter hides
@@ -13653,6 +13914,7 @@ export default class Threads extends View {
       if (!r || r.kind === "sess") return;
       this.tsel = r.key;
       this.tscrollTo = r.key;
+      this.trajMoved();
     };
     const step = (from, d) => {
       let j = from + d;
@@ -13716,10 +13978,12 @@ export default class Threads extends View {
     const shown = this.ledgerRows();
     if (key === shown[this.ledgerSel(shown)]?.key) this.toggleDetail(key);
     this.tsel = key;
+    this.trajMoved();
     return true;
   }
   ledgerFilter(key) {
     this.tfilter = toggleFilter(this.tfilter, key);
+    this.trajMoved();
   }
   // The failures counter in the heading: "1 of 2" on a failed call, else "2 failed" ("2+" when
   // some calls' results were not kept).
@@ -13784,6 +14048,7 @@ export default class Threads extends View {
         const h = size.height / this.zoom();
         if (Math.abs(h - this.rootH) > 1) { this.rootH = h; cx.notify(); }
         const pw = size.width / this.zoom();
+        if (this.mem) this.mem.size = { w: pw, h };
         this.measuredWidth = size.width;
         // A change of 1 px counts when it takes the pane across 200 or 64 px (ledger.js trajCompact), or
         // across HEAD_ICON_MIN inside the frame, where the compact heading's list icon gives way,
@@ -13895,6 +14160,7 @@ export default class Threads extends View {
     if (key === shown[this.ledgerSel(shown)]?.key) this.toggleDetail(key);
     this.tsel = key;
     this.tscrollTo = key;
+    this.trajMoved();
     return true;
   }
   // The timeline: a gutter of lane names, then the strip: each turn's number (and its length
@@ -14186,17 +14452,55 @@ export default class Threads extends View {
     const at = home();
     // The first draw shows the selected row (the newest heading when none is selected).
     if (!this.tscrolled && shown.length) { this.tscrolled = true; this.tscrollTo ??= sel; }
+    // The list grew since: the newest turns alone until the first build ends, the turns read so
+    // far until the read does. At the end of each, once, the selected row is shown again, unless
+    // the reader moved the list or the selection meanwhile.
+    const built = shown.length > 0 && !this.ledgerShown?.partial;
+    const readDone = built && !this.unread() && !this.ledgerJob;
+    if (built && (!this.tbuilt || (readDone && !this.tread))) {
+      this.tbuilt = true;
+      if (readDone) this.tread = true;
+      if (!this.tmoved) this.tscrollTo ??= sel;
+    }
+    // The row itself, or its turn's heading when the filter hides it.
+    const place = (key, list) => {
+      const at = list.findIndex((r) => r.key === key);
+      if (at >= 0) return at;
+      const head = this.turnOfRow(key);
+      return list.findIndex((r) => r.key === head);
+    };
+    const cut = this.tcut;
+    const moves = this.tmoves;
+    // The transcript these rows are of: after a pick, the one before's stay drawn while the new
+    // one's are built. Its keys name the new one's turns, so its list writes and selects nothing.
+    const src = this.ledgerShown?.sessions;
+    const ours = () => cut === this.tcut && src === this.sessions;
     const goTo = this.tscrollTo;
+    const j = goTo ? place(goTo, shown) : -1;
+    // After a trim (keepTop): the reader's place, asked for when the rebuild has ended, if nothing
+    // else is. Kept until that list is laid out, so a draw Herdr stops asks again. A row asked for
+    // and shown before then is where the reader is. "center" is the one ask that lands a row at the
+    // same place from above it and from below: the row half a view under the reader's brings theirs
+    // to the top (less than a row past it).
+    const back = j >= 0 || !this.ledgerShown?.partial ? this.tback : null;
+    if (back && j < 0) {
+      const at = back.end ? shown.length - 1 : place(back.key, shown);
+      if (at >= 0) this.tscroll.scroll_to_item(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
+    }
     if (goTo) {
       this.tscrollTo = null;
-      // The row itself, or its turn's heading when the filter hides it.
-      let j = shown.findIndex((r) => r.key === goTo);
-      if (j < 0) { const head = this.turnOfRow(goTo); j = shown.findIndex((r) => r.key === head); }
       // Now, and again once the list has its size (a timer asked for in a draw may not run
       // before the list is laid out at a new width).
       if (j >= 0) {
         this.tscroll.scroll_to_item(j, "center");
-        cx.timer.after(16, (cx) => { this.tscroll.scroll_to_item(j, "center"); cx.notify(); });
+        cx.timer.after(16, (cx) => {
+          // By key: rows can have come in over it since. Not after a trim: the key then names
+          // another turn. Nor over the reader's move since.
+          if (cut !== this.tcut || moves !== this.tmoves) return;
+          const at = place(goTo, this.ledgerShown?.shown ?? []);
+          if (at >= 0) this.tscroll.scroll_to_item(at, "center");
+          cx.notify();
+        });
       }
     }
     return div().id("th-traj-listbox").flex_1().min_h(0).min_w(0).w_full().relative().when(right, (el) => el.h_full())
@@ -14219,14 +14523,31 @@ export default class Threads extends View {
         if (takes) this.tlBase = base;
         cx.notify();
       })
+      .on_scroll_wheel(() => {
+        // Not covered(): the opening draws nothing over the Trajectory (timelineView).
+        if (this.settingsOpen || this.keysOpen) return;
+        this.trajMoved();
+      })
       .child(v_virtual_list("th-traj-list", shown.length, LEDGER_ROW, (j) => shown[j]?.key ?? `gone:${j}`,
         (range) => {
+          // gpui also asks for row 0 alone, to measure the list's width. A list from before a trim is
+          // laid out again when Herdr stops the next draw, or repaints with no draw between: its rows
+          // name turns by their old numbers, so it writes nothing.
+          if (ours() && !(range.start === 0 && range.end === 1 && shown.length > 1)) {
+            this.ttop = shown[range.start]?.key ?? null;
+            this.tend = range.end >= shown.length;
+            if (back === this.tback) this.tback = null;
+          }
           const out = [];
           for (let j = range.start; j < range.end; j++) out.push(this.ledgerRow(t, shown[j], shown[j]?.key === sel, cols, inks, folder, at));
           return out;
         })
         .track_scroll(this.tscroll)
         .on_item_click((key, cx) => {
+          // A key from before a trim of its session, or of the transcript before a pick, names another
+          // turn now: such a press is let go.
+          const turn = ours() ? null : shown.find((r) => r.key === key)?.turn;
+          if (!ours() && (!turn || this.findTurn(this.turnOfRow(key)) !== turn)) return;
           if (this.ledgerClick(key)) cx.notify();
         })
         .size_full());

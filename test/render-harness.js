@@ -156,6 +156,8 @@ export let pinWrites = 0;
 export let extractCalls = null;
 // A test's stand-in for the extractor: its answer, or null to run it.
 export let extractHook = null;
+// The same for locate.sh (its first argument names the lookup: mtimes, list, ...).
+export let locateHook = null;
 // What the pane wrote to settings.json (the viewer keeps its panel choice there). With
 // keepSettings set, a write is also what the next read finds, as on disk.
 export const settingsWrites = [];
@@ -266,6 +268,7 @@ export function reset() {
   pinWrites = 0;
   extractCalls = null;
   extractHook = null;
+  locateHook = null;
   keepSettings = false;
   settingsStale = false;
   drawBetweenAsks = false;
@@ -323,7 +326,9 @@ export function setup() {
       if (Array.isArray(sizes) && sizes.length > 10000) throw new RangeError("item_sizes may contain at most 10000 entries");
       lastList = { sizes: typeof sizes === "number" ? Array.from({ length: n }, () => sizes) : [...sizes], keys: [], draw };
       for (let i = 0; i < n; i++) { if (!(size(i) > 0)) throw new Error(`item ${keyOf(i)} has height ${size(i)}`); lastList.keys.push(keyOf(i)); }
-      draw(listWindow ? listWindow(n) : { start: 0, end: n });
+      // A window that gives no range (null) draws the list itself, after the render.
+      const range = listWindow ? listWindow(n) : { start: 0, end: n };
+      if (range) draw(range);
       return el;
     },
     TextView: { html: (id, html) => { const calls = []; views.push({ id, html, calls }); if (rec) rec.push(["TextView", id]); return viewEl(calls); }, markdown: (id, md) => { mdSources.push([id, md]); const calls = []; views.push({ id, md, calls }); if (rec) rec.push(["TextView", id]); return viewEl(calls); } }, Editor: { new: () => el }, EditorState: { new: (opts) => { const st = { opts, handlers: {}, release() {}, on(ev, f) { st.handlers[ev] = f; return true; } }; editors.push(st); return st; } },
@@ -336,6 +341,7 @@ export function setup() {
       if (extractCalls && String(args?.[0] ?? "").endsWith("core/extract.sh")) extractCalls.push([Number(args[2]), Number(args[3])]);
       // A test's stand-in for the extractor: its answer, or null to run it.
       if (extractHook && String(args?.[0] ?? "").endsWith("core/extract.sh")) { const r = await extractHook(args); if (r) return r; }
+      if (locateHook && String(args?.[0] ?? "").endsWith("locate.sh")) { const r = await locateHook(args); if (r) return r; }
       stamp("out");
       try { return execReal(cmd, args); } finally { stamp("in"); }
     },
@@ -661,6 +667,8 @@ export const H = {
   set extractCalls(x) { extractCalls = x; },
   get extractHook() { return extractHook; },
   set extractHook(x) { extractHook = x; },
+  get locateHook() { return locateHook; },
+  set locateHook(x) { locateHook = x; },
   get keepSettings() { return keepSettings; },
   set keepSettings(x) { keepSettings = x; },
   get settingsStale() { return settingsStale; },

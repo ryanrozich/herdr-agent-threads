@@ -16,7 +16,8 @@ export const cdNamed = (w) => Math.round(w) >= CD_LIST_MIN;
 
 // A leading "cd <folder> &&" or "cd <folder>;". The folder is one plain word, or whole inside
 // quotes; what the shell would work out (a variable, a command, a pattern, an escape) is none.
-const CD = /^cd\s+(?:"([^"$`\\]+)"|'([^']+)'|([^\s"'$`\\&;|<>()*?[\]{}!]+))\s*(?:&&|;)\s*(?=[^\s&;|])/;
+// A word that starts with # is a comment: neither the folder nor the command after it.
+const CD = /^cd\s+(?:"([^"$`\\]+)"|'([^']+)'|([^\s"'$`\\&;|<>()*?[\]{}!#][^\s"'$`\\&;|<>()*?[\]{}!]*))\s*(?:&&|;)\s*(?=[^\s&;|#])/;
 
 const parts = (path) => String(path).split("/").filter((x) => x && x !== ".");
 const abs = (path) => `/${parts(path).join("/")}`;
