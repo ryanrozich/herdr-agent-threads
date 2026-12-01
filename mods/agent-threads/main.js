@@ -714,9 +714,15 @@ async function readCore() {
 // machine at names (at.dir: where its scripts are kept there, machineOf). A call that finds
 // the scripts gone there (exit 127, or the shell naming the folder) has the machine asked
 // again next time.
+// A call there that cannot run (the machine went away) marks the lookup lost (at.lost, so
+// resolve() says the machine can't be reached rather than that nothing was found) and forgets
+// the machine. A script missing there (exit 127, or the shell naming the folder) has the next
+// look write the scripts again, even with .hash in place.
 async function shOn(at, name, args) {
-  const r = await exec("sh", [`${at.dir}/${name}`, ...args], { on: at.on });
-  if (r && (r.code === 127 || String(r.stderr ?? "").includes(at.dir))) forgetMachine(at.on);
+  let r;
+  try { r = await exec("sh", [`${at.dir}/${name}`, ...args], { on: at.on }); }
+  catch (e) { at.lost = true; forgetMachine(at.on); throw e; }
+  if (r && (r.code === 127 || String(r.stderr ?? "").includes(at.dir))) { rewrite().add(at.on); forgetMachine(at.on); }
   return r;
 }
 function runSh(at, name, args) {
@@ -738,6 +744,8 @@ async function locate(at, ...args) {
 const MACHINE_MS = 10 * 60 * 1000;
 const machines = () => (windowState().machines ??= new Map());
 function forgetMachine(on) { machines().delete(on); }
+// The machines whose scripts a call found missing: their next look writes them all again.
+const rewrite = () => (windowState().rewrite ??= new Set());
 async function askMachine(on) {
   const core = await readCore();
   const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
@@ -747,9 +755,10 @@ async function askMachine(on) {
   if (!m) return null;
   const dir = coreDir(m.home, core.hash);
   if (!m.ok) return { ...m, dir, ready: false };
-  if (!m.hashOk) {
+  if (!m.hashOk || rewrite().has(on)) {
     const b = await exec("sh", bootArgs(dir, core.hash, core.texts), { on }).catch(() => null);
     if (b?.code !== 0) return { ...m, dir, ready: false, unwritable: true };
+    rewrite().delete(on);
   }
   return { ...m, dir, ready: true };
 }
@@ -804,7 +813,9 @@ async function resolve(address, claudeHome, current = null) {
   if (!m) return { kind: "remote", on, unreachable: true };
   if (!m.ok) return { kind: "remote", on, missing: m.missing };
   if (!m.ready) return { kind: "remote", on, unwritable: true };
-  return { ...(await resolveOn({ on, home: m.home, dir: m.dir }, address, claudeHome, current)), on };
+  const at = { on, home: m.home, dir: m.dir };
+  const r = await resolveOn(at, address, claudeHome, current);
+  return at.lost ? { kind: "remote", on, unreachable: true } : { ...r, on };
 }
 async function resolveOn(at, address, claudeHome, current) {
   const term = terminals().find((t) => t.address === address);
@@ -851,7 +862,8 @@ async function resolveOn(at, address, claudeHome, current) {
   let via = null;
   if (live && pid) {
     const path = P.record(pid);
-    const text = await (at ? readTextFile(path, { on: at.on }) : readTextFile(path)).catch(() => null);
+    // A read there that cannot run marks the lookup lost (a missing file is null, not a failure).
+    const text = await (at ? readTextFile(path, { on: at.on }) : readTextFile(path)).catch(() => { if (at) at.lost = true; return null; });
     id = recordSession(text);
     tried.record = { what: "Live session record", detail: `${P.show(path)}${id ? ` · ${id.slice(0, 8)}` : text == null ? " missing" : " names no session"}`, ok: Boolean(id) };
     if (id) via = "record";
