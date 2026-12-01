@@ -215,13 +215,15 @@ test("at its newest, a click on another row in view selects it, and it stays sel
 
 test("with a filter that leaves a new turn no row, the list waits, and follows the next turn that has one", async () => {
   const { v, s, list } = await atNewest();
-  v.ledgerFilter("tools");
+  // Calls alone: Input and Model off.
+  v.ledgerFilter("input");
+  v.ledgerFilter("model");
   list.settle();
   list.wheel(400 * LEDGER_ROW);
   list.settle();
   const sel = v.tsel;
   const off = list.off;
-  // A turn with no call: no row under Tools.
+  // A turn with no call: no row with calls alone.
   const i = s.turns.length;
   for (const e of [{ k: "p", o: "human", ts: ts(i), t: `prompt ${i + 1}` }, { k: "t", ts: ts(i), t: `reply ${i + 1}` }, { k: "d", ts: ts(i), ms: 1000 }]) apply(s, e);
   s.version++;
