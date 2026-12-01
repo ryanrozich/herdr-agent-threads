@@ -85,7 +85,7 @@ import {
   noteSkip, skipNote,
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
-import { splitAddress, fileKey, coreHash, parseHello, REMOTE_FILES, coreDir, bootArgs } from "./remote.js";
+import { splitAddress, fileKey, sessionKeyOn, coreHash, parseHello, REMOTE_FILES, coreDir, bootArgs } from "./remote.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
@@ -1097,6 +1097,14 @@ function remoteReadArgs(file, offset, chunk) {
   const h = harnessOfFile(file);
   if (h === "opencode") return ["core/opencode.sh", "read", dbOfFile(file), idOfFile(file), String(offset), String(chunk), String(REMOTE_OUT)];
   return ["core/extract.sh", file, String(offset), String(chunk), h, "", String(REMOTE_OUT)];
+}
+// Calls on another machine: at most this many ids a calls.sh job (each result is cut to 24,576
+// characters, its input too: 40 x 2 x 24,576 is about 2 MiB before JSON escaping).
+const REMOTE_CALLS = 40;
+async function callsOn(on, args) {
+  const m = await machineOf(on);
+  if (!m?.ready) throw new Error(`${on} can't be reached`);
+  return shOn({ on, dir: m.dir }, "core/calls.sh", args);
 }
 // One chunk of session s from offset: here, or on its machine (s.on).
 function readChunk(s, offset, chunk) {
@@ -2445,7 +2453,8 @@ export default class Threads extends View {
     this.pinDueAt ??= Date.now() + 1500;
   }
 
-  sessionKey(s) { return `${harnessOfFile(s.file)}:${s.id}`; }
+  // The pins key: "claude:<id>" here, "<machine>|claude:<id>" for a session on another machine.
+  sessionKey(s) { return sessionKeyOn(s.on, harnessOfFile(s.file), s.id); }
 
   // The pins of every session in the pane, oldest turn first: { pin, s, si, turn, key, state }.
   // Their place in this order is their number (1 to 7) and digit key.
@@ -2741,7 +2750,7 @@ export default class Threads extends View {
     }
     // The window's copy of the session when another pane holds it (budget.js holdSession):
     // that pane reads it, and this one follows its turns (followShared).
-    const s = holdSession(this.mem, r.id, r.file, () => newSession(r.id, r.file, r.on ?? null));
+    const s = holdSession(this.mem, r.id, r.file, () => newSession(r.id, r.file, r.on ?? null), r.on ?? null);
     s.senders = this.senders;
     // Why the session starts is its first pane's to say: another pane may hold it as its first.
     if (cur && holdersOf(s) <= 1) s.reason = "new";
@@ -2750,7 +2759,7 @@ export default class Threads extends View {
     if (!this.sessions.includes(s)) this.sessions.push(s);
     this.res = { ...r, ...this.endState(ended) };
     this.follow = true;
-    this.known.add(r.file);
+    this.known.add(fileKey(r.on, r.file));
     this.watch(dirname(r.file), cx);
     // Another pane read it in full already: this one follows its turns, with no call of its own
     // (the next write is read by whichever pane's watch sees it first).
@@ -2776,7 +2785,7 @@ export default class Threads extends View {
     // as the guard after each chunk does.
     // A session a Chat holds is trimmed past the budget, never refused.
     if (this.mem && this.mem.kind !== "chat" && !chatHolds(s) && !s.loaded && !s.offset) {
-      const at = (w) => windowBytes(this.mem) + this.heldBytes(s) + fileBytes(s.file, w);
+      const at = (w) => windowBytes(this.mem) + this.heldBytes(s) + fileBytes(fileKey(s.on, s.file), w);
       const w = shareWeight(s, this.paneWeight());
       if (at(w) > BUDGET) {
         // The panes already on it would fit without this one: this one stands back alone.
@@ -3366,7 +3375,7 @@ export default class Threads extends View {
     this.pinMemo = null;
     this.pinMemoKey = null;
     this.pinTurns = new Set();
-    const pre = `${s.file}#`;
+    const pre = `${fileKey(s.on, s.file)}#`;
     const kept = new Set();
     if (!all) for (const t of s.turns) for (const st of t.steps ?? []) for (const id of st.ids ?? []) if (id) kept.add(id);
     for (const k of [...this.calls.keys()]) if (k.startsWith(pre) && !kept.has(k.slice(pre.length))) this.calls.delete(k);
@@ -3506,11 +3515,11 @@ export default class Threads extends View {
     this.refused = null;
     // The estimate that refused it may be of another file at that path, since replaced: it is
     // let go, and the read finds out (the guard after each chunk refuses again if it must).
-    forgetFile(s.file);
+    forgetFile(fileKey(s.on, s.file));
     // A pane that stood back (standBack) takes the window's copy again when another pane holds
     // one: it follows that copy (joined, or the read it is in) rather than start it over.
     if (this.mem && !isShared(s)) {
-      const j = holdSession(this.mem, s.id, s.file, () => s);
+      const j = holdSession(this.mem, s.id, s.file, () => s, s.on ?? null);
       if (j !== s) {
         this.sessions[this.sessions.length - 1] = s = j;
         this.shareSeen = null;
@@ -4716,7 +4725,9 @@ export default class Threads extends View {
     const file = this.sessions[si]?.file;
     return Boolean(file && st?.ids?.some(Boolean) && CALLS_READ.has(harnessOfFile(file)));
   }
-  callEntry(si, id) { return id ? this.calls.get(`${this.sessions[si]?.file}#${id}`) ?? null : null; }
+  // A call's entry, by "<file key>#<call id>" (fileKey: the machine with the path, for a session on another).
+  callKey(s, id) { return `${fileKey(s?.on, s?.file)}#${id}`; }
+  callEntry(si, id) { return id ? this.calls.get(this.callKey(this.sessions[si], id)) ?? null : null; }
   // What a group's line adds from the calls read so far: whether one failed, and while the
   // group runs, what its newest call runs.
   // What a group's line can say about its calls. Calls are read only when a group opens, so
@@ -4745,7 +4756,7 @@ export default class Threads extends View {
     const fresh = [];
     const again = [];
     for (const id of ids ?? []) {
-      const c = id ? this.calls.get(`${s.file}#${id}`) : undefined;
+      const c = id ? this.calls.get(this.callKey(s, id)) : undefined;
       if (!id || c?.st === "wait") continue;
       if (!c) fresh.push(id);
       else if (!tail && c.out == null && c.ver !== s.version) again.push(id);
@@ -4754,10 +4765,13 @@ export default class Threads extends View {
     // The request's number: a read lands only in the entries still waiting for it, not in one a
     // later request made after the entry was dropped (a refusal, then Retry).
     const tok = (this.callTok = (this.callTok ?? 0) + 1);
-    for (const id of [...fresh, ...again]) this.calls.set(`${s.file}#${id}`, { ...this.calls.get(`${s.file}#${id}`), st: "wait", tok });
-    // A call read again is recent, so only the file's end is read for it.
-    if (fresh.length) (this.callDue ??= []).push({ file: s.file, ver: s.version, ids: fresh, tail, tok });
-    if (again.length) (this.callDue ??= []).push({ file: s.file, ver: s.version, ids: again, tail: true, tok });
+    for (const id of [...fresh, ...again]) this.calls.set(this.callKey(s, id), { ...this.calls.get(this.callKey(s, id)), st: "wait", tok });
+    // A call read again is recent, so only the file's end is read for it. On another machine a
+    // job takes at most REMOTE_CALLS ids, so its output stays under the 4 MiB ceiling there.
+    const per = s.on ? REMOTE_CALLS : Number.POSITIVE_INFINITY;
+    const due = (ids, t) => { for (let i = 0; i < ids.length; i += per) (this.callDue ??= []).push({ file: s.file, on: s.on ?? null, ver: s.version, ids: ids.slice(i, i + per), tail: t, tok }); };
+    if (fresh.length) due(fresh, tail);
+    if (again.length) due(again, true);
   }
   flushCalls(cx) {
     if (this.callBusy || !this.callDue?.length) return;
@@ -4771,7 +4785,8 @@ export default class Threads extends View {
         const got = new Map();
         let ok = false;
         try {
-          const r = await exec("sh", [SCRIPT("core/calls.sh"), ...(job.tail ? ["--tail"] : []), job.file, harnessOfFile(job.file), ...job.ids]);
+          const args = [...(job.tail ? ["--tail"] : []), job.file, harnessOfFile(job.file), ...job.ids];
+          const r = job.on ? await callsOn(job.on, args) : await exec("sh", [SCRIPT("core/calls.sh"), ...args]);
           ok = r.code === 0;
           for (const l of ok ? r.stdout.split("\n") : []) {
             let x = null;
@@ -4784,7 +4799,7 @@ export default class Threads extends View {
           }
         } catch { ok = false; }
         for (const id of job.ids) {
-          const k = `${job.file}#${id}`;
+          const k = this.callKey(job, id);
           const was = this.calls.get(k);
           // Gone while it was read (a refused session lets go of its calls), or asked for again
           // since by another request: not kept.
@@ -4811,8 +4826,8 @@ export default class Threads extends View {
     for (const r of this.baseRows ?? []) if (r.live && r.turn) (r.turn.steps ?? []).forEach((st, i) => { if (st.agent) groups.add(`${r.key}:${i}`); });
     for (const g of groups) {
       const [si, n, i] = g.split(":");
-      const file = this.sessions[Number(si)]?.file;
-      for (const id of this.findTurn(`${si}:${n}`)?.steps?.[Number(i)]?.ids ?? []) if (id) keep.add(`${file}#${id}`);
+      const s = this.sessions[Number(si)];
+      for (const id of this.findTurn(`${si}:${n}`)?.steps?.[Number(i)]?.ids ?? []) if (id) keep.add(this.callKey(s, id));
     }
     for (const [k, c] of this.calls) {
       if (this.calls.size <= CALLS_MAX) break;
@@ -7004,6 +7019,8 @@ export default class Threads extends View {
     const s = this.sessions[Number(String(key).split(":")[0])];
     const sid = idOf(s?.file).replace(/[^0-9A-Za-z_-]/g, "");
     if (!s?.file || !sid) { this.imgs.set(u, { st: "err" }); return; }
+    // An image in a session on another machine is not decoded there yet: its tile says so.
+    if (s.on) { this.imgs.set(u, { st: "remote", on: s.on }); return; }
     this.imgs.set(u, { st: "wait" });
     (this.imgDue ??= []).push({ u, file: s.file, sid });
   }
@@ -7054,7 +7071,10 @@ export default class Threads extends View {
         const f = this.imgFile(turn, i);
         return div().flex_none().w(w).h(L.size).rounded(10).overflow_hidden().border_1().border_color(t.border).bg(t.background)
           .when(Boolean(f), (el) => el.child(image(f.path).size_full()))
-          .when(!f, (el) => el.flex().items_center().justify_center().child(svg(ICON("image")).size(16).text_color(t.dim)));
+          .when(!f && this.imgState(turn) !== "remote", (el) => el.flex().items_center().justify_center().child(svg(ICON("image")).size(16).text_color(t.dim)))
+          .when(!f && this.imgState(turn) === "remote", (el) => el.flex().flex_col().items_center().justify_center().gap(2).px(4)
+            .child(svg(ICON("image")).size(14).text_color(t.dim))
+            .child(div().text_size(9).text_color(t.dim).text_center().child(`Image on ${this.imgs.get(turn.imgLine).on}, not shown yet`)));
       }))
       .when(L.more > 0, (el) => el.child(div().flex_none().w(44).h(L.size).rounded(10).border_1().border_color(t.border).flex().items_center().justify_center()
         .text_size(12).text_color(t.muted).child(`+${L.more}`)));
@@ -7134,7 +7154,7 @@ export default class Threads extends View {
     const c = this.callEntry(r.si, r.id);
     return c?.out ? outLang(c.out, c.input, toolKind(r.name)) : null;
   }
-  outKey(r) { return `${this.sessions[r.si]?.file}#${r.id}`; }
+  outKey(r) { return this.callKey(this.sessions[r.si], r.id); }
   outEditorFor(r) {
     const e = this.outEds?.get(this.outKey(r));
     const c = this.callEntry(r.si, r.id);
@@ -11489,7 +11509,7 @@ export default class Threads extends View {
   // its newest turns.
   refusedView(t) {
     const s = this.current();
-    const alone = Boolean(s?.file) && fileBytes(s.file, this.paneWeight()) > BUDGET;
+    const alone = Boolean(s?.file) && fileBytes(fileKey(s.on, s.file), this.paneWeight()) > BUDGET;
     return this.empty(t, "info", "This session is too large to show in full",
       alone
         ? "It is larger than the memory budget of the Threads panes in this window on its own, so this pane cannot read it. Open it in a Chat, which shows its newest turns."
