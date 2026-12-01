@@ -13904,6 +13904,8 @@ export default class Threads extends View {
     const shown = this.ledgerRows();
     if (key === shown[this.ledgerSel(shown)]?.key) this.toggleDetail(key);
     this.tsel = key;
+    // A press is a pick, also on the row the follow selected (syncSel sends it unmarked).
+    this.tselAuto = null;
     this.trajMoved();
     return true;
   }

@@ -259,6 +259,21 @@ test("a press on a step of the turn the Trajectory followed to is a pick: sent t
   expect(state.shared["threads.turnSel"]?.[v.terminal]).toBeUndefined();
 }, 20000);
 
+test("a press on the heading the Trajectory followed to is a pick: sent to the Chat again, unmarked", async () => {
+  const { v, s, list } = await atNewest();
+  comeIn(s);
+  list.settle();
+  v.syncSel();
+  expect(state.shared["threads.turnSel"]?.[v.terminal]).toMatchObject({ key: newestKey(s), auto: true });
+  list.click(newestKey(s));
+  list.settle();
+  expect(v.tsel).toBe(newestKey(s));
+  v.syncSel();
+  const e = state.shared["threads.turnSel"]?.[v.terminal];
+  expect(e?.key).toBe(newestKey(s));
+  expect(e?.auto).toBeUndefined();
+}, 20000);
+
 test("at its newest, a new agent turn the Chat hides is followed too: the Trajectory lists it", async () => {
   const { v, s, list } = await atNewest();
   const i = s.turns.length;
