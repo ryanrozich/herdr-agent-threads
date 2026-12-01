@@ -114,8 +114,8 @@ test("Retry asks the machine again: jq installed meanwhile, the session is found
   const retry = clickOf(frame(v, cx), "th-retry");
   expect(retry).not.toBe(null);
   retry?.({}, cx);
-  await until(() => !v.resolving && v.res?.found, "the second lookup");
-  expect(v.res.found?.file).toBe(file);
+  await until(() => !v.resolving && v.res?.kind === "found", "the second lookup");
+  expect(v.res.file).toBe(file);
   expect(onCalls("m1").filter((e) => e[6] === "hello").length).toBe(2);
 });
 
@@ -142,7 +142,7 @@ test("the first look on a machine puts every script in core-<hash> there, byte f
   // The lookups run the scripts from there.
   expect(locates("m1").length).toBeGreaterThan(0);
   for (const e of locates("m1")) expect(e[3]).toBe(join(dir, "locate.sh"));
-  expect(v.res.found?.file).toBe(file);
+  expect(v.res.file).toBe(file);
 });
 
 test("a second pane on the same machine puts nothing there again, and asks hello once", async () => {
@@ -162,7 +162,7 @@ test("scripts already in place are not put there again", async () => {
   H.log = [];
   const { v } = await paneOn("m1/t5");
   expect(boots("m1")).toEqual([]);
-  expect(v.res.found?.on).toBe("m1");
+  expect(v.res.on).toBe("m1");
 });
 
 test("scripts of another version stay as they were; this version's go in a folder of their own", async () => {
@@ -194,7 +194,7 @@ test("scripts gone from the machine (exit 127) are put back at the next look", a
   v.resolve(cx);
   await until(() => !v.resolving && existsSync(join(dir, ".hash")), "the third lookup");
   expect(boots("m1").length).toBe(2);
-  expect(v.res.found?.on).toBe("m1");
+  expect(v.res.on).toBe("m1");
 });
 
 test("BOOT writes nowhere but <home>/.cache/agent-threads/core-<hash>, and only the scripts' names", () => {
