@@ -948,6 +948,17 @@ test("a Retry after a /clear lets go of the older session's claim, which the sto
   expect([p.v.reading, readerOf(s1) === p.v, windowState().lock?.e === p.v.mem]).toEqual([false, false, false]);
 }, 20000);
 
+test("a restart of the older session a /clear left stops the read of it still out: its claim and the window's read turn go", async () => {
+  const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
+  fakeReader({ [f1]: 5, [f2]: 3 });
+  const p = await hungPane(f1, { view: "pinned" });
+  const s1 = p.v.current();
+  p.v.adopt({ kind: "found", id: "made-up-second", file: f2, live: true }, p.cx);
+  expect([p.v.current() !== s1, p.v.readClaim === s1, readerOf(s1) === p.v]).toEqual([true, true, true]);
+  p.v.restartView(s1);
+  expect([p.v.reading, p.v.readClaim ?? null, readerOf(s1) === p.v, windowState().lock?.e === p.v.mem]).toEqual([false, null, false, false]);
+}, 20000);
+
 test("picking another transcript keeps no session as the read's claim", async () => {
   const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
   fakeReader({ [f1]: 5, [f2]: 3 });

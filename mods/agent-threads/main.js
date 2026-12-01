@@ -2871,9 +2871,11 @@ export default class Threads extends View {
   }
   // This pane's part of a restart of s: the held place and the row window go (their keys hold
   // turn numbers), and a read of s it has in flight stops (own: the pane that restarts, whose
-  // read goes on).
+  // read goes on). The read is matched by the session it claimed: after a /clear it can be of an
+  // older one. With no claim (a pick lets it go while the read is out), by the current session.
   restartView(s, own = false) {
-    if (!own && this.reading && this.current() === s && readerOf(s) === this) {
+    const ours = this.readClaim ? this.readClaim === s : this.current() === s;
+    if (!own && this.reading && ours && readerOf(s) === this) {
       this.readGen = (this.readGen ?? 0) + 1;
       this.reading = false;
       this.readAgain = false;
