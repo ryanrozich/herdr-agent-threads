@@ -3150,8 +3150,10 @@ export default class Threads extends View {
     if (this.tback) this.tback.key ??= `${si}:1`;
   }
   // The reader moved the Trajectory's list or its selection: nothing takes them back.
+  // tmoves: a count of them, for a scroll's repeat (ledgerList).
   trajMoved() {
     this.tmoved = true;
+    this.tmoves = (this.tmoves ?? 0) + 1;
     this.tback = null;
     this.tend = null;
   }
@@ -13556,7 +13558,7 @@ export default class Threads extends View {
     const k = this.ledgerShown;
     if (k?.rows === L.rows && k.f === f) return k.shown;
     const shown = filterRows(L.rows, f).rows;
-    this.ledgerShown = { rows: L.rows, f, shown, partial: L.partial };
+    this.ledgerShown = { rows: L.rows, f, shown, partial: L.partial, sessions: L.sessions };
     return shown;
   }
   // The selected row, as shown: the one selected, or its turn's heading when the filter hides
@@ -14133,7 +14135,6 @@ export default class Threads extends View {
     // The list grew since: the newest turns alone until the first build ends, the turns read so
     // far until the read does. At the end of each, once, the selected row is shown again, unless
     // the reader moved the list or the selection meanwhile.
-    const asked = this.tscrollTo;
     const built = shown.length > 0 && !this.ledgerShown?.partial;
     const readDone = built && !this.unread() && !this.ledgerJob;
     if (built && (!this.tbuilt || (readDone && !this.tread))) {
@@ -14149,6 +14150,11 @@ export default class Threads extends View {
       return list.findIndex((r) => r.key === head);
     };
     const cut = this.tcut;
+    const moves = this.tmoves;
+    // The transcript these rows are of: after a pick, the one before's stay drawn while the new
+    // one's are built. Its keys name the new one's turns, so its list writes and selects nothing.
+    const src = this.ledgerShown?.sessions;
+    const ours = () => cut === this.tcut && src === this.sessions;
     const goTo = this.tscrollTo;
     const j = goTo ? place(goTo, shown) : -1;
     // After a trim (keepTop): the reader's place, asked for when the rebuild has ended, if nothing
@@ -14169,8 +14175,8 @@ export default class Threads extends View {
         this.tscroll.scroll_to_item(j, "center");
         cx.timer.after(16, (cx) => {
           // By key: rows can have come in over it since. Not after a trim: the key then names
-          // another turn. Nor a build's or read's end over the reader's move since.
-          if (cut !== this.tcut || (!asked && this.tmoved)) return;
+          // another turn. Nor over the reader's move since.
+          if (cut !== this.tcut || moves !== this.tmoves) return;
           const at = place(goTo, this.ledgerShown?.shown ?? []);
           if (at >= 0) this.tscroll.scroll_to_item(at, "center");
           cx.notify();
@@ -14207,7 +14213,7 @@ export default class Threads extends View {
           // gpui also asks for row 0 alone, to measure the list's width. A list from before a trim is
           // laid out again when Herdr stops the next draw, or repaints with no draw between: its rows
           // name turns by their old numbers, so it writes nothing.
-          if (cut === this.tcut && !(range.start === 0 && range.end === 1 && shown.length > 1)) {
+          if (ours() && !(range.start === 0 && range.end === 1 && shown.length > 1)) {
             this.ttop = shown[range.start]?.key ?? null;
             this.tend = range.end >= shown.length;
             if (back === this.tback) this.tback = null;
@@ -14218,9 +14224,10 @@ export default class Threads extends View {
         })
         .track_scroll(this.tscroll)
         .on_item_click((key, cx) => {
-          // A key from before a trim of its session names another turn now: such a press is let go.
-          const turn = cut === this.tcut ? null : shown.find((r) => r.key === key)?.turn;
-          if (cut !== this.tcut && (!turn || this.findTurn(this.turnOfRow(key)) !== turn)) return;
+          // A key from before a trim of its session, or of the transcript before a pick, names another
+          // turn now: such a press is let go.
+          const turn = ours() ? null : shown.find((r) => r.key === key)?.turn;
+          if (!ours() && (!turn || this.findTurn(this.turnOfRow(key)) !== turn)) return;
           if (this.ledgerClick(key)) cx.notify();
         })
         .size_full());

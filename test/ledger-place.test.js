@@ -356,7 +356,8 @@ test("a draw Herdr stops as it asks for the reader's row after a trim: the next 
   const top = list.top();
   letGo(v, s, 10);
   // The rebuild's draws, up to the one that will end it.
-  while (!v.ledgerJob || v.ledgerJob.next > 0) list.layout();
+  for (let k = 0; k < 600 && (!v.ledgerJob || v.ledgerJob.next > 0); k++) list.layout();
+  expect(v.ledgerJob?.next).toBe(0);
   const ask = v.tscroll.scroll_to_item;
   let stops = 0;
   const STOP = new Error("stopped by Herdr");
@@ -742,4 +743,47 @@ test("the 16 ms repeat of a scroll goes to the row asked for, by its key, also w
   list.ask = null;
   for (const x of held) if (x.ms === 16) x.fn(cx);
   expect(list.ask).toEqual({ j: at, how: "center" });
+}, 20000);
+
+// A key or a press on the timeline asks for its row, and again after 16 ms: not over a wheel made
+// meanwhile.
+for (const [name, move] of [
+  ["a key", (v) => v.ledgerAction("lprev", null)],
+  ["a press on the timeline", (v, list) => v.tlPick({ key: list.rows[40].key, turn: list.rows[40].key })],
+]) {
+  test(`the reader wheels within the 16 ms after ${name}: the repeat does not take them back`, async () => {
+    const { v, cx, list } = await ledgerPane(60);
+    list.settle();
+    move(v, list);
+    cx.timers.splice(0);
+    list.layout();
+    const held = cx.timers.splice(0).filter((x) => x.ms === 16);
+    expect(held.length).toBe(1);
+    list.wheel(-120 * LEDGER_ROW);
+    list.layout();
+    const { off } = list;
+    held[0].fn(cx);
+    list.layout();
+    expect(list.off).toBe(off);
+  }, 20000);
+}
+
+// After a pick, the rows of the transcript before stay on screen while the new one's are built.
+// They name its turns: they write no place for the new one, and a press on one selects nothing.
+test("the rows of the transcript before a pick, drawn while the new one is built, write no place and select no turn", async () => {
+  const { v, cx, s, list } = await ledgerPane(60);
+  list.settle();
+  const old = list.rows;
+  v.pick({ path: s.file }, cx);
+  const s2 = newSession("00000000-0000-4000-8000-00000000000c", s.file);
+  add(s2, 0, 60);
+  s2.loaded = true;
+  v.sessions.push(s2);
+  v.res = { kind: "found", ended: null };
+  list.layout();
+  expect([Boolean(v.ledgerJob), list.rows === old]).toEqual([true, true]);
+  expect([v.ttop, v.tend]).toEqual([null, null]);
+  v.tsel = null;
+  list.click(old[30].key);
+  expect(v.tsel).toBeNull();
 }, 20000);
