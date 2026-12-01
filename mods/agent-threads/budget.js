@@ -259,6 +259,16 @@ export function pruneWindow() {
   for (const e of [...windowState().panes]) {
     if (e.ref && typeof e.ref.deref === "function" && e.ref.deref() === undefined) { leaveWindow(e); n++; }
   }
+  // A shared session whose holders all left the registry with no letSession (a reload's copies
+  // released or collected before this prune): no pane shows it, so it is emptied now rather
+  // than when a pane next opens the transcript.
+  const m = windowState().shared;
+  for (const r of [...(m?.values() ?? [])]) {
+    if (liveHolders(r).length) continue;
+    m.delete(r.key);
+    SHARE.delete(r.s);
+    try { gut(r.s); } catch (err) { failed(err); }
+  }
   return n;
 }
 // A copy that threw while emptying itself: counted, with its message, for the debug report.

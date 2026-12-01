@@ -1601,8 +1601,8 @@ test("no list row registers an event handler: Herdr throws on one inside the ite
   const ks = v.turnKeys(v.rows());
   const s = v.current();
   const [t1, t2] = [v.findTurn(ks[1]), v.findTurn(ks[3])];
-  t1.after = []; t1.answeredBy = t1.n + 1; t1.shapeKey = null;
-  t2.after = []; t2.answeredIn = t2.n + 1; t2.errors = ["cut off"]; t2.shapeKey = null;
+  t1.after = []; t1.answeredBy = t1.n + 1; v.unshape(t1);
+  t2.after = []; t2.answeredIn = t2.n + 1; t2.errors = ["cut off"]; v.unshape(t2);
   expect(s.turns.includes(t1)).toBe(true);
   v.rowsKey = null;
   // Open every turn, select one, and draw every row the list has.
@@ -2225,7 +2225,7 @@ test("long messages show in full by default: no Show more anywhere, and Shorten 
   const long = v.current().turns.find((x) => v.replyText(x).length > 400 && x.done);
   expect(long).toBeTruthy();
   long.prompt = "Please look at this. ".repeat(60);
-  long.shapeKey = null;
+  v.unshape(long);
   draw(v, cx);
   const strings = (fn) => { H.rec = []; fn(); const c = rec; H.rec = null; return c.filter((e) => e[0] === "child" && typeof e[1] === "string").map((e) => e[1]); };
   const row = () => v.rows().find((r) => r.turn === long && r.kind === "turn");
@@ -2450,7 +2450,7 @@ test("the link line is in the prompt part's measure key: a measure taken without
   const you = v.rows().find((r) => r.kind === "you");
   // Another session lands on the same part key (the session's place and the turn number): a
   // prompt of the same length, first with no match, measured at 60 px with no line.
-  const asTurn = (prompt) => ({ ...you, turn: { ...you.turn, prompt, youMemo: undefined } });
+  const asTurn = (prompt) => ({ ...you, turn: { ...you.turn, prompt } });
   const before = asTurn("Fix the rounding bug in ACMX-123 today");
   const after = asTurn("Fix the rounding bug in ACME-123 today");
   expect(before.turn.prompt.length).toBe(after.turn.prompt.length);
@@ -3747,7 +3747,7 @@ test("pasted images: tiles over the message at any width, decoded on first draw,
     v.width = w;
     expect(thumbSize(w)).toBe(size);
     expect(v.shape(two).thumbs).toBe(true);
-    expect(v.shape(two).height - v.shape({ ...two, images: [], shapeKey: null }).height).toBe(size + ROW.GAP);
+    expect(v.shape(two).height - v.shape({ ...two, images: [] }).height).toBe(size + ROW.GAP);
   }
   v.width = 380;
   // Nothing is decoded until a row with images is drawn; then one prompt at a time.
@@ -3837,7 +3837,8 @@ test("a running turn shows its pasted images, and a tile opens the viewer", asyn
   const s = v.current();
   const two = s.turns.find((t) => t.images.length === 2);
   const last = s.turns.at(-1);
-  Object.assign(last, { images: two.images, imgLine: two.imgLine, done: false, shapeKey: null });
+  Object.assign(last, { images: two.images, imgLine: two.imgLine, done: false });
+  v.unshape(last);
   s.version++;
   v.width = 380;
   v.sel = null; v.fitKey = null;
@@ -3888,7 +3889,7 @@ test("a running turn shows its pasted images, and a tile opens the viewer", asyn
   // No image tile is drawn larger under a running turn.
   expect(v.rows().some((r) => r.kind === "img")).toBe(false);
   // Once it ends it is a closed row, and its tiles stay an item of their own over it.
-  last.done = true; last.shapeKey = null; s.version++; v.fitKey = null;
+  last.done = true; v.unshape(last); s.version++; v.fitKey = null;
   rows = v.rows();
   expect(rows[at(key) - 1].kind).toBe("wtop");
   expect(rows[at(key)]).toMatchObject({ kind: "turn", split: true });
@@ -5828,7 +5829,7 @@ test("a table in a reply takes the pane's room past its step's line, as Full gav
   const turn = v.findTurn(key);
   const cells = Array.from({ length: 9 }, (_x, i) => `Column ${i} heading words`);
   turn.after = [`Plan:\n\n| ${cells.join(" | ")} |\n|${"---|".repeat(9)}\n| ${cells.map((c) => `${c} and a long value`).join(" | ")} |\n`];
-  turn.shapeKey = null;
+  v.unshape(turn);
   v.rowsKey = null;
   for (const [px, chars] of [[650, 70], [750, 90], [950, 120], [1400, 120]]) {
     at(px);
@@ -6429,7 +6430,7 @@ test("a reply longer than Herdr draws in one Markdown view opens whole: list ite
   // A made-up reply with the shape of the one that vanished: over 4,096 characters, a table of
   // prices, bold spans between two prices, and a numbered list after "These are the open choices:".
   turn.after = [readFileSync(join(root, "test/fixtures/long-reply.md"), "utf8").trim()];
-  turn.shapeKey = null;
+  v.unshape(turn);
   const key = `${v.sessions.length - 1}:${turn.n}`;
   v.open = new Set([key]);
   v.sel = key;
@@ -6489,7 +6490,7 @@ test("a 10,000-word reply with no code fence opens whole as Markdown, lands on i
   expect(long.split(/\s+/).length).toBeGreaterThanOrEqual(10000);
   expect(long).not.toContain("```");
   turn.after = [long];
-  turn.shapeKey = null;
+  v.unshape(turn);
   v.rowsKey = null;
   const calls = [];
   v.scroll = { scroll_to_bottom() {}, scroll_to_item(i, how) { calls.push([i, how]); } };
@@ -6543,7 +6544,7 @@ test("an open reply past 200,000 characters stops there and says how much is lef
   const key = keys.at(-2);
   const turn = v.findTurn(key);
   turn.after = [longProse(36000)];
-  turn.shapeKey = null;
+  v.unshape(turn);
   v.sel = key;
   v.toggle(key, cx);
   const rows = v.rows();
@@ -7318,7 +7319,7 @@ test("rows left unshaped by stopped renders: past the draw's time the rest are n
   settleRows(v, cx);
   const s = v.current();
   // As after a load whose renders were all stopped: every row built, none shaped.
-  for (const t of s.turns) { t.shapeKey = null; t.shapeMemo = null; t.shapeFast = null; }
+  for (const t of s.turns) v.unshape(t);
   v.staleRows = v.baseRows.map((r, i) => (r.kind === "turn" ? i : -1)).filter((i) => i >= 0);
   const n = v.staleRows.length;
   expect(n).toBeGreaterThan(400);
@@ -7342,7 +7343,7 @@ test("rows left unshaped by stopped renders: past the draw's time the rest are n
   expect(v.staleRows.length).toBe(n - 10);
   expect(v.shapeLeft).toBeGreaterThan(0);
   // The ten shaped are the newest ten.
-  const shaped = v.baseRows.map((r, i) => (r.kind === "turn" && !r.shape?.blank && r.turn.shapeKey != null ? i : -1)).filter((i) => i >= 0);
+  const shaped = v.baseRows.map((r, i) => (r.kind === "turn" && !r.shape?.blank && v.shapes.get(r.turn)?.key != null ? i : -1)).filter((i) => i >= 0);
   const turnRows = v.baseRows.map((r, i) => (r.kind === "turn" ? i : -1)).filter((i) => i >= 0);
   expect(shaped).toEqual(turnRows.slice(-10));
 });
@@ -7682,7 +7683,7 @@ test("a measure taken for a width the pane has left is used when the pane comes 
   const kept = rowSig(v);
   // The same rows as a build with nothing kept.
   v.keptBases = null;
-  for (const t of v.sessions[0].turns) t.shapesKept = null;
+  for (const t of v.sessions[0].turns) if (v.shapes.has(t)) v.shapes.get(t).kept = null;
   v.rowsKey = null;
   v.rowJob = null;
   settleRows(v, cx);
@@ -8334,7 +8335,7 @@ test("a drag ending on Collapse under a long reply or on the strip under it does
   const { v, cx } = await pane(fixture("--extra", "2"));
   const turn = v.sessions.at(-1).turns.at(-1);
   turn.after = [readFileSync(join(root, "test/fixtures/long-reply.md"), "utf8").trim()];
-  turn.shapeKey = null;
+  v.unshape(turn);
   const key = `${v.sessions.length - 1}:${turn.n}`;
   v.open = new Set([key]);
   v.rowsKey = null;
@@ -8617,7 +8618,7 @@ test("a settings change in a long session reshapes rows over several frames, the
   const shown = () => v.rows().filter((r) => r.kind === "turn" && !r.live);
   expect(shown().length).toBeGreaterThan(100);
   // Reshaped for Reply lines 2: the turn's shape key has the new count, and the row draws it.
-  const fresh = (r) => r.turn.shapeKey?.split("|")[4] === "2" && r.shape === r.turn.shapeMemo && !r.shape.blank;
+  const fresh = (r) => v.shapes.get(r.turn)?.key?.split("|")[4] === "2" && r.shape === v.shapes.get(r.turn).memo && !r.shape.blank;
   const realPerf = performance.now.bind(performance);
   let fake = 0;
   // Each reading of the clock moves it 0.25 ms, so a reshape costs about 0.5 ms and a frame
@@ -8681,11 +8682,11 @@ test("a settings change in a long session reshapes rows over several frames, the
     expect(shown().some((r) => r.shape.blank)).toBe(true);
     for (let k = 0; k < 400 && v.shapeLeft > 0; k++) { cx.flush(0); draw(v, cx); }
     expect(v.shapeLeft).toBe(0);
-    expect(shown().some((r) => r.shape.blank || r.shape !== r.turn.shapeMemo)).toBe(false);
+    expect(shown().some((r) => r.shape.blank || r.shape !== v.shapes.get(r.turn)?.memo)).toBe(false);
   } finally { performance.now = realPerf; Date.now = realDate; H.listWindow = null; }
   // The heights match a reshape done in one go, with no budget.
   const keep = shown().map((r) => r.shape.height);
-  for (const t of v.current().turns) { t.shapeKey = null; t.shapeMemo = null; }
+  for (const t of v.current().turns) v.unshape(t);
   v.rowsKey = null;
   v.shapeBudget = Infinity;
   expect(shown().map((r) => r.shape.height)).toEqual(keep);
@@ -9857,7 +9858,7 @@ test("a reply's table may run wider than the reading line, centred on it, up to 
     "| us-east-1 | checkout-api | 4.12.3 | 4.13.0 | Payments platform, rotation A | Drain traffic through the canary pool first |",
   ].join("\n");
   turn.after = [`Here is the plan:\n\n${table}\n\nWhich region first?`];
-  turn.shapeKey = null;
+  v.unshape(turn);
   v.rowsKey = null;
   draw(v, cx);
   const extraOf = (row) => v.tableExtra(row);
@@ -10177,7 +10178,7 @@ test("a rail click lands a tall turn level with its tick when the turn above it 
   for (const k of [prev, mid]) {
     const turn = v.findTurn(k);
     turn.prompt = Array.from({ length: 30 }, (_, i) => `line ${i + 1} of the long paste about the checkout total`).join("\n");
-    turn.shapeKey = null;
+    v.unshape(turn);
   }
   v.rowsKey = null;
   draw(v, cx);
@@ -10939,8 +10940,8 @@ test("the settings card: over the list, opens at the top with the keyboard, clos
   const bodyId = (c) => idsIn(c).find((x) => x.startsWith("th-set-body-"));
   expect(ids).not.toContain("th-top");
   // 440 px at most, 12 px from the pane's right edge, and the pane less 12 px each side when narrower.
-  expect(c[c.findIndex((e) => e[0] === "id" && e[1] === "th-set-card") + 3]).toEqual(["right", 12]);
-  expect(c[c.findIndex((e) => e[0] === "id" && e[1] === "th-set-card") + 4]).toEqual(["w", 440]);
+  expect(c[c.findIndex((e) => e[0] === "id" && e[1] === "th-set-place") + 3]).toEqual(["right", 12]);
+  expect(c[c.findIndex((e) => e[0] === "id" && e[1] === "th-set-place") + 4]).toEqual(["w", 440]);
   v.paneW = 360;
   expect(v.setCardW()).toBe(336);
   v.paneW = 573;
@@ -11283,7 +11284,7 @@ test("the card never grows when the pane shrinks, with the key hints on or off",
   onOf(cardOf(v), "th-set-rows-main", "on_size_change")({ height: 2000, width: 400 }, cx);
   const box = () => {
     const c = cardOf(v);
-    const card = c.findIndex((e) => e[0] === "id" && e[1] === "th-set-card");
+    const card = c.findIndex((e) => e[0] === "id" && e[1] === "th-set-place");
     const top = c.slice(card).find((e) => e[0] === "top")[1];
     const at = c.findIndex((e) => e[0] === "id" && String(e[1]).startsWith("th-set-body-main"));
     return { top, height: 40 + 40 + 2 + c.slice(at).find((e) => e[0] === "h")[1] };
@@ -11312,7 +11313,7 @@ test("in a very short pane the card stays inside it: the rows shrink first, then
   onOf(cardOf(v), "th-set-rows-main", "on_size_change")({ height: 2000, width: 400 }, cx);
   const box = () => {
     const c = cardOf(v);
-    const card = c.findIndex((e) => e[0] === "id" && e[1] === "th-set-card");
+    const card = c.findIndex((e) => e[0] === "id" && e[1] === "th-set-place");
     const top = c.slice(card).find((e) => e[0] === "top")[1];
     const at = c.findIndex((e) => e[0] === "id" && String(e[1]).startsWith("th-set-body-main"));
     return { top, bodyH: c.slice(at).find((e) => e[0] === "h")[1] };
@@ -14035,7 +14036,7 @@ test("an open coloured bubble draws a long hyphenated token with breaks, a plain
   const { v, cx } = await quotePane();
   const key = v.sel;
   const turn = v.findTurn(key);
-  const setPrompt = (p) => { turn.prompt = p; turn.youMemo = null; turn.shapeKey = null; };
+  const setPrompt = (p) => { turn.prompt = p; v.yous.delete(turn); v.unshape(turn); };
   const you = () => v.youMd(v.rows().find((r) => r.kind === "you" && r.turn === turn));
   setPrompt(PROMPT);
   // Blue (the default): plain text, the breaks only in what is drawn.
@@ -14120,8 +14121,8 @@ test("a pasted block keeps its long hyphenated tokens as typed, while the messag
   const { v } = await quotePane();
   const turn = v.findTurn(v.sel);
   turn.prompt = PROMPT;
-  turn.youMemo = null;
-  turn.shapeKey = null;
+  v.yous.delete(turn);
+  v.unshape(turn);
   const y = v.youMd(v.rows().find((r) => r.kind === "you" && r.turn === turn));
   expect(y.plain).toBe(true);
   const paste = y.parts.find((p) => p.paste);

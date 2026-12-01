@@ -4,7 +4,7 @@
 import { test, expect } from "bun:test";
 import {
   BUDGET, BASE_WEIGHT, VIEW_WEIGHT, PANE_WEIGHT, GHOST_MS, sessionBytes, tailOf, windowState, windowBytes, holdersOf,
-  joinWindow, holdSession, claimRead, readerOf,
+  joinWindow, holdSession, claimRead, readerOf, heldElsewhere, pruneWindow, releaseOlder,
 } from "../mods/agent-threads/budget.js";
 import { newSession } from "../mods/agent-threads/core/turns.js";
 import { fixture, H, makeCx, settle, setup, Threads, unsliced, until } from "./render-harness.js";
@@ -50,6 +50,26 @@ function openPane(file, props = {}) {
   return { v, cx };
 }
 const callsOf = (st, file) => st.asked.filter((x) => x[0] === file).map((x) => x[1]);
+// A pane just opened: whether its settings read and its folder's names lookup are done (the
+// lookup adds the folder's transcripts to known, where adopt put this one before this is
+// called), and what any of its first tasks threw.
+function firstTasks(p) {
+  const errors = [];
+  for (const t of p.cx.pending) t?.catch?.((e) => errors.push(String(e)));
+  const known = p.v.known;
+  const add = known.add.bind(known);
+  let named = false;
+  known.add = (x) => { named = true; return add(x); };
+  return { errors, done: () => Boolean(named && p.v.prefsLoaded) };
+}
+// Closes a pane once its first tasks (the settings read, the folder's names for its watch) are
+// done: the harness's tasks outlive a closed pane, which Herdr's never do, and one that wakes
+// after the close finds the pane emptied.
+async function closeQuiet(p) {
+  await until(() => p.v.prefsLoaded && p.v.watched != null, "the pane's first tasks");
+  await sleep(30);
+  p.v.close();
+}
 
 test("a Chat, a Pinned and a Trajectory pane on one transcript share one session, and the window counts it once", async () => {
   const file = fixture("--only", "1");
@@ -109,6 +129,7 @@ test("the reading pane closes mid-read: the session stays whole for the other pa
   const s = chat.v.current();
   const pin = openPane(file, { view: "pinned" });
   await until(() => pin.v.readFollowing, "the Pinned pane following");
+  await until(() => chat.v.prefsLoaded && chat.v.watched != null, "the Chat's first tasks");
   chat.v.close();
   expect(chat.v.forgotten).toBe(true);
   expect(s.file).toBe(file);
@@ -203,11 +224,11 @@ test("the last pane on a session empties it as it closes; one that closes before
   await settle(pin.v);
   const s = chat.v.current();
   const turns = s.turns;
-  chat.v.close();
+  await closeQuiet(chat);
   expect(turns.length).toBe(60);
   expect(pin.v.current()).toBe(s);
   expect(Math.abs(windowBytes() - sessionBytes(s, BASE_WEIGHT + VIEW_WEIGHT.pinned))).toBeLessThan(2);
-  pin.v.close();
+  await closeQuiet(pin);
   expect(turns.length).toBe(0);
   expect(windowState().shared.size).toBe(0);
   expect(windowBytes()).toBe(0);
@@ -337,7 +358,7 @@ async function measured(file) {
   await settle(a.v, 800);
   const s = a.v.current();
   const out = { cost: windowBytes(), view: viewOf(s, "trajectory"), n: s.turns.length };
-  a.v.close();
+  await closeQuiet(a);
   expect(windowBytes()).toBe(0);
   return out;
 }
@@ -564,4 +585,450 @@ test("a follower's first jump that a draw stops is made again on the next draw, 
   other.v.followShared = function (cx) { open = this.renderOpen; return follow.call(this, cx); };
   other.v.render(other.cx);
   expect(open).toBe(true);
+}, 20000);
+
+// ---- the leftovers of #336's reviews ---------------------------------------------------------
+
+test("side panes stand back in the order they joined the session, not the order they were made", async () => {
+  const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
+  fakeReader({ [f1]: 60, [f2]: 3 });
+  // Made first, on another session.
+  const early = openPane(f2, { view: "trajectory" });
+  await settle(early.v);
+  const pin = openPane(f1, { view: "pinned" });
+  await settle(pin.v);
+  const s = pin.v.current();
+  // Made later, but on the session before the first one comes to it.
+  const late = openPane(f1, { view: "trajectory" });
+  await settle(late.v);
+  expect(late.v.current()).toBe(s);
+  phantom(BUDGET - windowBytes() - Math.floor(viewOf(s, "trajectory") / 2));
+  early.v.adopt({ kind: "found", id: s.id, file: f1, live: true }, early.cx);
+  expect(early.v.refusedNow()).toBe(true);
+  expect(late.v.refused).toBeFalsy();
+  expect(late.v.current()).toBe(s);
+  expect(pin.v.current()).toBe(s);
+  expect(windowBytes()).toBeLessThanOrEqual(BUDGET);
+}, 20000);
+
+test("a side pane that holds the session as an older one keeps its newest turns when the window is still over after the others stand back", async () => {
+  const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
+  fakeReader({ [f1]: 60, [f2]: 3 });
+  const pin = openPane(f1, { view: "pinned" });
+  await settle(pin.v);
+  const s = pin.v.current();
+  // The agent's /clear: the Pinned pane moves on, and holds s as its older session.
+  pin.v.adopt({ kind: "found", id: "made-up-second", file: f2, live: true }, pin.cx);
+  await settle(pin.v);
+  expect(pin.v.sessions[0]).toBe(s);
+  expect(pin.v.current()).not.toBe(s);
+  // Over even without the Trajectory's view: past what the Pinned pane alone holds.
+  phantom(BUDGET - windowBytes() + Math.floor(sessionBytes(s, BASE_WEIGHT) / 3));
+  const traj = openPane(f1, { view: "trajectory" });
+  await until(() => traj.v.refused, "the Trajectory standing back");
+  expect(pin.v.sessions[0]).toBe(s);
+  expect(s.turns.length).toBeGreaterThan(0);
+  expect(tailOf(s)?.of).toBe(60);
+  expect(pin.v.refused).toBeFalsy();
+  expect(windowBytes()).toBeLessThanOrEqual(BUDGET);
+}, 20000);
+
+test("a holder no longer in the registry holds nothing, and a session whose holders all went is let go of on the next prune", () => {
+  const a = {};
+  const b = {};
+  const ea = joinWindow(a, "pinned");
+  const eb = joinWindow(b, "trajectory");
+  const make = () => newSession("s", "/x/s.jsonl");
+  const s = holdSession(ea, "s", "/x/s.jsonl", make);
+  holdSession(eb, "s", "/x/s.jsonl", make);
+  s.turns.push({ n: 1 });
+  // Both copies released by a reload before a prune, with no letSession.
+  windowState().panes.delete(ea);
+  expect(heldElsewhere(s, eb)).toBe(false);
+  windowState().panes.delete(eb);
+  expect(heldElsewhere(s, null)).toBe(false);
+  pruneWindow();
+  expect(windowState().shared.size).toBe(0);
+  expect(s.turns).toBeUndefined();
+});
+
+test("a reader whose pane was collected before a prune: claimRead lets the next pane read, and readerOf agrees", () => {
+  const ea = joinWindow({}, "chat");
+  const b = {};
+  const eb = joinWindow(b, "pinned");
+  const make = () => newSession("s", "/x/s.jsonl");
+  const s = holdSession(ea, "s", "/x/s.jsonl", make);
+  holdSession(eb, "s", "/x/s.jsonl", make);
+  expect(claimRead(ea, s, 1)).toBe(true);
+  ea.ref = { deref: () => undefined };
+  expect(readerOf(s)).toBeNull();
+  expect(claimRead(eb, s, 1)).toBe(true);
+  expect(readerOf(s)).toBe(b);
+});
+
+test("a reload's copy in the same Herdr pane takes over the read its replaced copy had in flight: its 1 s timer sweeps the old copy once that stops beating", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 200 }, 16000);
+  const inner = H.extractHook;
+  let first = true;
+  // The replaced copy's call: Herdr stopped its task, so it never returns.
+  H.extractHook = async (args) => { if (first) { first = false; return new Promise(() => {}); } return inner(args); };
+  expect.assertions(7);
+  const old = openPane(file);
+  const oldTasks = firstTasks(old);
+  await until(() => old.v.readWaiting, "the old copy's call");
+  const s = old.v.current();
+  const now = openPane(file);
+  const nowTasks = firstTasks(now);
+  expect(now.v.current()).toBe(s);
+  await until(() => now.v.readFollowing, "the new copy following");
+  // Herdr stops a replaced copy's tasks; here they end first, so none wakes on an emptied pane.
+  await until(() => oldTasks.done() && nowTasks.done(), "both copies' first tasks");
+  expect([oldTasks.done(), nowTasks.done()]).toEqual([true, true]);
+  expect(readerOf(s)).toBe(old.v);
+  old.v.mem.pane = "p2";
+  now.v.mem.pane = "p2";
+  old.v.mem.beat = Date.now() - 2 * GHOST_MS;
+  for (let i = 0; i < 400 && !(s.loaded && !now.v.reading); i++) { tick(now); await sleep(25); }
+  expect(old.v.forgotten).toBe(true);
+  expect(s.loaded).toBe(true);
+  expect([...oldTasks.errors, ...nowTasks.errors]).toEqual([]);
+  expect(s.turns.length).toBe(200);
+}, 60000);
+
+test("a hot reload with shared copies: the older module's copies let go, a copy the new panes hold stays whole, and one only old copies held is emptied", async () => {
+  const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
+  fakeReader({ [f1]: 60, [f2]: 5 });
+  const a = openPane(f1);
+  await settle(a.v);
+  const b = openPane(f1, { view: "pinned" });
+  await settle(b.v);
+  const c = openPane(f2, { view: "trajectory" });
+  await settle(c.v);
+  const s = a.v.current();
+  const other = c.v.current().turns;
+  // The Chat and the Trajectory are the older evaluation's copies.
+  a.v.mem.gen = {};
+  c.v.mem.gen = {};
+  releaseOlder();
+  expect(a.v.forgotten).toBe(true);
+  expect(c.v.forgotten).toBe(true);
+  expect(b.v.current()).toBe(s);
+  expect(s.turns.length).toBe(60);
+  expect(holdersOf(s)).toBe(1);
+  expect(other.length).toBe(0);
+  expect(windowState().shared.size).toBe(1);
+}, 20000);
+
+test("a pane left alone that noted the closed reader's last read follows nothing after: its own settings re-mark moves nothing", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 60 });
+  const chat = openPane(file);
+  await settle(chat.v);
+  const other = openPane(file);
+  await settle(other.v);
+  const s = chat.v.current();
+  other.v.follow = false;
+  other.v.sel = "0:30";
+  other.v.followShared(other.cx);
+  fakeReader({ [file]: 62 });
+  chat.v.read(chat.cx);
+  await settle(chat.v);
+  await closeQuiet(chat);
+  expect(other.v.followShared(other.cx)).toBe(true);
+  other.v.unseen = false;
+  // A change of its own (the sender rules marked again): not another pane's read.
+  s.version++;
+  expect(other.v.followShared(other.cx)).toBe(false);
+  expect(other.v.unseen).toBe(false);
+}, 20000);
+
+test("a throw from followShared in a draw leaves no stop watch set, as a throw from the frame does", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 60 });
+  const chat = openPane(file);
+  await settle(chat.v);
+  chat.v.followShared = () => { throw new Error("broken"); };
+  expect(() => chat.v.render(chat.cx)).toThrow("broken");
+  expect(chat.v.renderOpen).toBe(false);
+}, 20000);
+
+test("a read the watchdog stops leaves the pane's mark its own, not a follower's", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 60 });
+  const chat = openPane(file);
+  await settle(chat.v);
+  const other = openPane(file);
+  await settle(other.v);
+  const s = other.v.current();
+  other.v.shareSeen = other.v.shareMark(s, true);
+  Object.assign(other.v, { reading: true, readWaiting: true, readStalls: 1, lastTick: Date.now(), readBeat: Date.now() - 3600000 });
+  other.v.watchRead(other.cx);
+  expect(other.v.reading).toBe(false);
+  expect(other.v.shareSeen?.follower).toBe(false);
+}, 20000);
+
+test("a read the watchdog stops does not hide new turns from a pane that shares the session", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 60 });
+  const chat = openPane(file);
+  await settle(chat.v);
+  const other = openPane(file);
+  await settle(other.v);
+  other.v.follow = false;
+  other.v.sel = "0:30";
+  other.v.followShared(other.cx);
+  fakeReader({ [file]: 62 });
+  chat.v.read(chat.cx);
+  await settle(chat.v);
+  other.v.unseen = false;
+  Object.assign(other.v, { reading: true, readWaiting: true, readStalls: 1, lastTick: Date.now(), readBeat: Date.now() - 3600000 });
+  other.v.watchRead(other.cx);
+  expect(other.v.reading).toBe(false);
+  expect([other.v.followShared(other.cx), Boolean(other.v.unseen)]).toEqual([true, true]);
+}, 20000);
+
+test("a read the watchdog stops after the pane moved to a new session lets go of the old session's claim, and the pane following it reads on", async () => {
+  const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
+  fakeReader({ [f1]: 200, [f2]: 3 }, 16000);
+  const inner = H.extractHook;
+  let first = true;
+  H.extractHook = async (args) => { if (first) { first = false; return new Promise(() => {}); } return inner(args); };
+  const chat = openPane(f1);
+  await until(() => chat.v.readWaiting, "the Chat's call");
+  const s1 = chat.v.current();
+  const pin = openPane(f1, { view: "pinned" });
+  await until(() => pin.v.readFollowing, "the Pinned pane following");
+  // The agent's /clear while the read of s1 hangs.
+  chat.v.adopt({ kind: "found", id: "made-up-second", file: f2, live: true }, chat.cx);
+  expect(chat.v.current()).not.toBe(s1);
+  expect(readerOf(s1)).toBe(chat.v);
+  Object.assign(chat.v, { readStalls: 1, lastTick: Date.now(), readBeat: Date.now() - 3600000 });
+  chat.v.watchRead(chat.cx);
+  expect(readerOf(s1)).toBeNull();
+  for (let i = 0; i < 400 && !(s1.loaded && !pin.v.reading); i++) { tick(pin); await sleep(25); }
+  expect(s1.loaded).toBe(true);
+  expect(s1.turns.length).toBe(200);
+}, 60000);
+
+for (const turns of [1, 60]) {
+  test(`an older session of ${turns} turn${turns > 1 ? "s" : ""} still over the budget at one turn is refused, so the window is not left over it`, async () => {
+    const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
+    fakeReader({ [f1]: turns, [f2]: 3 });
+    const pin = openPane(f1, { view: "pinned" });
+    await settle(pin.v);
+    const s = pin.v.current();
+    pin.v.adopt({ kind: "found", id: "made-up-second", file: f2, live: true }, pin.cx);
+    await settle(pin.v);
+    expect(pin.v.sessions[0]).toBe(s);
+    expect(s.turns.length).toBe(turns);
+    // No room for even one turn.
+    phantom(BUDGET);
+    const traj = openPane(f1, { view: "trajectory" });
+    await until(() => traj.v.refused, "the Trajectory standing back");
+    expect(s.turns.length).toBe(0);
+    // The pane's own refusal is for its current session only.
+    expect(pin.v.refused ?? null).toBeNull();
+  }, 20000);
+}
+
+test("refusing a session a pane holds as an older one leaves that pane's refusal of its current session", async () => {
+  const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
+  fakeReader({ [f1]: 1, [f2]: 3 });
+  const pin = openPane(f1, { view: "pinned" });
+  await settle(pin.v);
+  const s = pin.v.current();
+  pin.v.adopt({ kind: "found", id: "made-up-second", file: f2, live: true }, pin.cx);
+  await settle(pin.v);
+  pin.v.refuse(pin.v.current());
+  expect(pin.v.refusedNow()).toBe(true);
+  phantom(BUDGET);
+  const traj = openPane(f1, { view: "trajectory" });
+  await until(() => traj.v.refused, "the Trajectory standing back");
+  expect(s.turns.length).toBe(0);
+  expect(pin.v.refused).toEqual({ file: f2 });
+  expect(pin.v.refusedNow()).toBe(true);
+}, 20000);
+
+test("a pane that joins a session too large for the window stops the read another pane has out: its answer is not applied to the emptied session", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 60 });
+  const pin = openPane(file, { view: "pinned" });
+  await settle(pin.v);
+  const s = pin.v.current();
+  // More was written, and the call that reads it is out.
+  fakeReader({ [file]: 70 });
+  const inner = H.extractHook;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  H.extractHook = async (args) => { await gate; return inner(args); };
+  pin.v.read(pin.cx);
+  await until(() => pin.v.readWaiting, "the call for more");
+  const other = phantom(BUDGET);
+  const traj = openPane(file, { view: "trajectory" });
+  await until(() => traj.v.refused, "the Trajectory standing back");
+  expect(s.turns.length).toBe(0);
+  const stopped = !pin.v.reading;
+  // The window has room again before the answer: the guard would not refuse what it brought.
+  windowState().panes.delete(other);
+  release();
+  await sleep(300);
+  expect([stopped, s.turns.length, s.offset]).toEqual([true, 0, 0]);
+}, 20000);
+
+// A pane on file whose first extractor call never returns.
+async function hungPane(file, props = {}) {
+  const inner = H.extractHook;
+  let first = true;
+  H.extractHook = async (args) => { if (first) { first = false; return new Promise(() => {}); } return inner(args); };
+  const p = openPane(file, props);
+  await until(() => p.v.readWaiting && p.v.readClaim, "the hung call");
+  expect(p.v.readClaim).toBe(p.v.current());
+  return p;
+}
+
+test("a read that ends, and one the watchdog stops, keep no session as the read's claim", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 5 });
+  const done = openPane(file);
+  await settle(done.v);
+  expect(done.v.readClaim).toBeFalsy();
+  const f2 = fixture("--only", "2");
+  fakeReader({ [f2]: 5 });
+  const p = await hungPane(f2);
+  Object.assign(p.v, { readStalls: 1, lastTick: Date.now(), readBeat: Date.now() - 3600000 });
+  p.v.watchRead(p.cx);
+  expect(p.v.readClaim).toBeFalsy();
+}, 20000);
+
+test("a read another pane's restart stops keeps no session as the read's claim", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 5 });
+  const p = await hungPane(file);
+  const other = openPane(file);
+  await until(() => other.v.readFollowing, "the other pane following");
+  other.v.restart(other.v.current(), true);
+  expect(p.v.reading).toBe(false);
+  expect(p.v.readClaim).toBeFalsy();
+}, 20000);
+
+test("a Retry refused before it reads keeps no session as the stopped read's claim", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 5 });
+  const p = await hungPane(file, { view: "pinned" });
+  phantom(BUDGET + 1);
+  p.v.retryRead(p.cx);
+  expect(p.v.refused).toEqual({ file });
+  expect(p.v.reading).toBe(false);
+  expect(p.v.readClaim).toBeFalsy();
+}, 20000);
+
+test("a Retry refused before it reads lets go of the stopped read's claim and of the window's read turn", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 5 });
+  const p = await hungPane(file, { view: "pinned" });
+  const s = p.v.current();
+  expect([readerOf(s) === p.v, windowState().lock?.e === p.v.mem]).toEqual([true, true]);
+  phantom(BUDGET + 1);
+  p.v.retryRead(p.cx);
+  expect(p.v.refused).toEqual({ file });
+  expect([readerOf(s) === p.v, windowState().lock?.e === p.v.mem]).toEqual([false, false]);
+}, 20000);
+
+test("a Retry after a /clear lets go of the older session's claim, which the stopped read had", async () => {
+  const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
+  fakeReader({ [f1]: 5, [f2]: 3 });
+  const p = await hungPane(f1, { view: "pinned" });
+  const s1 = p.v.current();
+  p.v.adopt({ kind: "found", id: "made-up-second", file: f2, live: true }, p.cx);
+  expect(p.v.current()).not.toBe(s1);
+  expect(readerOf(s1) === p.v).toBe(true);
+  phantom(BUDGET + 1);
+  p.v.retryRead(p.cx);
+  expect([p.v.reading, readerOf(s1) === p.v, windowState().lock?.e === p.v.mem]).toEqual([false, false, false]);
+}, 20000);
+
+test("a restart of the older session a /clear left stops the read of it still out: its claim and the window's read turn go", async () => {
+  const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
+  fakeReader({ [f1]: 5, [f2]: 3 });
+  const p = await hungPane(f1, { view: "pinned" });
+  const s1 = p.v.current();
+  p.v.adopt({ kind: "found", id: "made-up-second", file: f2, live: true }, p.cx);
+  expect([p.v.current() !== s1, p.v.readClaim === s1, readerOf(s1) === p.v]).toEqual([true, true, true]);
+  p.v.restartView(s1);
+  expect([p.v.reading, p.v.readClaim ?? null, readerOf(s1) === p.v, windowState().lock?.e === p.v.mem]).toEqual([false, null, false, false]);
+}, 20000);
+
+test("a restart of the older session a /clear left, while the new one's read waits for it: the new session is read", async () => {
+  const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
+  fakeReader({ [f1]: 5, [f2]: 3 });
+  const p = await hungPane(f1, { view: "pinned" });
+  const s1 = p.v.current();
+  p.v.adopt({ kind: "found", id: "made-up-second", file: f2, live: true }, p.cx);
+  const s2 = p.v.current();
+  expect([s2 !== s1, p.v.readAgain]).toEqual([true, true]);
+  p.v.restartView(s1);
+  // The 1 s timer's tick, as Herdr runs it.
+  for (const x of p.cx.everies.filter((e) => e.ms === 1000)) x.fn(p.cx);
+  await until(() => s2.loaded, "the new session read");
+  expect(s2.turns.length).toBe(3);
+}, 20000);
+
+test("picking another transcript keeps no session as the read's claim", async () => {
+  const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
+  fakeReader({ [f1]: 5, [f2]: 3 });
+  const p = await hungPane(f1);
+  p.v.pick({ path: f2 }, p.cx);
+  expect(p.v.readClaim).toBeFalsy();
+}, 20000);
+
+for (const [what, start] of [
+  ["settings read", (p) => p.v.readPrefs(p.cx)],
+  ["folder names lookup", (p, dir) => { p.v.watched = null; p.v.watch(dir, p.cx); }],
+]) {
+  test(`a ${what} still out when a reload that failed emptied its copy stops there: no throw, no field set`, async () => {
+    const file = fixture("--only", "1");
+    fakeReader({ [file]: 5 });
+    const p = openPane(file);
+    const tasks = firstTasks(p);
+    await settle(p.v);
+    await until(tasks.done, "the first tasks");
+    const n = p.cx.pending.length;
+    start(p, p.v.watched);
+    expect(p.cx.pending.length).toBe(n + 1);
+    // The newer evaluation empties this copy; its reload failed, so Herdr stopped no task.
+    p.v.mem.gen = {};
+    releaseOlder();
+    expect(p.v.forgotten).toBe(true);
+    const [r] = await Promise.allSettled([p.cx.pending[n]]);
+    expect(r.status).toBe("fulfilled");
+    expect(Object.keys(p.v)).toEqual(expect.arrayContaining(["forgotten"]));
+    expect("known" in p.v || Boolean(p.v.prefsLoaded) || Boolean(p.v.adoptTried)).toBe(false);
+  }, 20000);
+}
+
+test("a settings read looking for an earlier name's file when a reload that failed empties its copy stops there: no throw, no field set", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 5 });
+  const p = openPane(file);
+  const tasks = firstTasks(p);
+  await settle(p.v);
+  await until(tasks.done, "the first tasks");
+  const path = p.v.prefsPath();
+  p.v.adoptTried = false;
+  // The copy is emptied between the two reads: as the first earlier name is asked for.
+  let at = null;
+  H.recordFiles = new Proxy(H.recordFiles, {
+    get(t, k) {
+      if (at == null && k !== path && String(k).endsWith("/settings.json")) { at = k; p.v.mem.gen = {}; releaseOlder(); }
+      return t[k];
+    },
+  });
+  const n = p.cx.pending.length;
+  p.v.readPrefs(p.cx);
+  const [r] = await Promise.allSettled([p.cx.pending[n]]);
+  expect(at).toBeTruthy();
+  expect(p.v.forgotten).toBe(true);
+  expect(r.status).toBe("fulfilled");
+  expect(Boolean(p.v.prefsLoaded)).toBe(false);
 }, 20000);
