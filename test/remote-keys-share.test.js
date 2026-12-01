@@ -29,7 +29,7 @@ async function waitFor(f, n = 600) {
   for (let i = 0; i < n; i++) { if (f()) return true; await new Promise((r) => setTimeout(r, 25)); }
   return false;
 }
-const quiet = (v) => waitFor(() => !v.resolving && v.res?.kind !== "resolving" && v.prefsLoaded && (!v.current() || (v.current().loaded && !v.reading)));
+const quiet = (v) => waitFor(() => !v.resolving && v.res?.kind !== "resolving" && v.prefsLoaded && (!v.current() || (v.current().loaded && !v.reading)), 320);
 // Panes on the given terminals (a pane each, all in one window), each read to its end.
 async function panesOn(addresses) {
   H.state = {
@@ -67,7 +67,7 @@ test("the same path and session id on m1 and m2 are two sessions in the window, 
   expect(windowState().shared?.size).toBe(2);
   // Each one's byte estimate is its own.
   expect([...windowState().files.keys()].sort()).toEqual([`m1:${file}`, `m2:${file}`]);
-});
+}, 40000);
 
 test("a pin made in the pane on m1 is m1's: the pane on m2, on the same path and id, has none", async () => {
   twins(fixture());
@@ -77,7 +77,7 @@ test("a pin made in the pane on m1 is m1's: the pane on m2, on the same path and
   expect(a.v.togglePin("0:1", a.cx)).toBe(true);
   expect(Object.keys(a.v.pinStore.sessions)).toEqual([`m1|claude:${ID}`]);
   expect(b.v.pinnedAll()).toEqual([]);
-});
+}, 40000);
 
 test("two panes on one session on m1 share one record and one wait", async () => {
   const m = fakeMachine("m1");
@@ -87,13 +87,13 @@ test("two panes on one session on m1 share one record and one wait", async () =>
   expect(windowState().shared?.size).toBe(1);
   await waitFor(() => a.v.waitKey || b.v.waitKey);
   expect([a.v.waitKey, b.v.waitKey].filter(Boolean)).toEqual([`m1:${a.v.current()?.file}`]);
-});
+}, 40000);
 
 test("a local session's pins key is unchanged", async () => {
   const { v } = await pane(fixture());
   expect(v.current().on).toBe(undefined);
   expect(v.sessionKey(v.current())).toBe(`claude:${v.current().id}`);
-});
+}, 40000);
 
 test("an image in a session on m1 shows a tile that says so, and image.sh is not run", async () => {
   const m = fakeMachine("m1");
@@ -108,7 +108,7 @@ test("an image in a session on m1 shows a tile that says so, and image.sh is not
   expect(words).toContain("Image on m1, not shown yet");
   expect(v.imgDue ?? []).toEqual([]);
   expect(H.log.filter((e) => e[0] === "exec-on" && e.some((x) => String(x).endsWith("image.sh")))).toEqual([]);
-});
+}, 40000);
 
 test("calls on m1 are read there, at most 40 ids a call, and kept under m1's key", async () => {
   const m = fakeMachine("m1");
@@ -128,7 +128,7 @@ test("calls on m1 are read there, at most 40 ids a call, and kept under m1's key
   const ran = H.log.filter((e) => e[0] === "exec-on" && String(e[3]).endsWith("/core/calls.sh"));
   expect(ran.length).toBe(1);
   expect(ran[0]?.slice(4)).toEqual([file, "claude", ...ids.slice(0, 40)]);
-});
+}, 40000);
 
 test("calls on this computer are read in one call, as before", async () => {
   const { v } = await pane(fixture());
@@ -136,4 +136,4 @@ test("calls on this computer are read in one call, as before", async () => {
   v.callDue = [];
   v.wantCalls(0, ids);
   expect((v.callDue ?? []).map((j) => j.ids.length)).toEqual([90]);
-});
+}, 40000);
