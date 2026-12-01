@@ -218,7 +218,7 @@ test("the one write on another machine is remote.js BOOT, into .cache/agent-thre
   expect(inject(src)).toEqual([]);
   // BOOT changed to write anywhere under the home, or anywhere at all.
   expect(inject(src.replace('case $d in /*/.cache/agent-threads/core-"$h") ;;', 'case $d in /*) ;;')).some((x) => x.includes("file write"))).toBe(true);
-  expect(inject(src.replace("/.cache/agent-threads/core-", "/.claude/")).some((x) => x.includes("file write"))).toBe(true);
+  expect(inject(src.replace('case $d in /*/.cache/agent-threads/core-"$h")', 'case $d in /*/.claude/"$h")')).some((x) => x.includes("file write"))).toBe(true);
   // A second mkdir in remote.js.
   expect(inject(`${src}\nexport const MORE = 'mkdir -p "$HOME/x"';\n`).some((x) => x.includes("file write"))).toBe(true);
   // The same line in another file is not allowed.
