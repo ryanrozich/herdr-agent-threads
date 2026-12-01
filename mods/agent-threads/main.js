@@ -4616,7 +4616,13 @@ export default class Threads extends View {
     const again = [];
     for (const id of ids ?? []) {
       const c = id ? this.calls.get(`${s.file}#${id}`) : undefined;
-      if (!id || c?.st === "wait") continue;
+      if (!id) continue;
+      if (c?.st === "wait") {
+        // Waiting on the Trajectory detail's read, which does not move callVer: marked so its
+        // landing does, and the Chat's row drawn as "Reading…" is built again (detailRead).
+        if (c.detail && !c.chat) this.calls.set(`${s.file}#${id}`, { ...c, chat: true });
+        continue;
+      }
       if (!c) fresh.push(id);
       else if (!tail && c.out == null && c.ver !== s.version) again.push(id);
     }
@@ -4725,16 +4731,18 @@ export default class Threads extends View {
       if (!c.view) { this.calls.set(w.key, { ...c, view: callView(c, w.shell) }); cx.notify(); }
       return;
     }
-    this.detailRead(cx, w, s.version, Boolean(c) || w.tail);
+    // --tail only for an entry whose whole input is known (or a running call): a call the Chat
+    // read before the file's last part has none, and a tail read would never find it.
+    this.detailRead(cx, w, s.version, (Boolean(c) && whole) || w.tail);
   }
   // One run of calls.sh --detail for the wanted call. Its answer is one assignment to the entry,
   // kept only if no later request took the entry since (tok); the frame it asks for draws the
   // entry of the call then selected, so the order reads land in decides nothing. It asks for a
-  // frame and nothing else: callVer is the Chat's rows key, and the Chat's turns need not build
-  // again for it.
+  // frame and, unless the Chat asked for the call while it read (chat, set by wantCalls), nothing
+  // else: callVer is the Chat's rows key, and the Chat's turns need not build again for it.
   detailRead(cx, w, ver, tail) {
     const tok = (this.callTok = (this.callTok ?? 0) + 1);
-    this.calls.set(w.key, { ...this.calls.get(w.key), st: "wait", tok, waitAt: now() });
+    this.calls.set(w.key, { ...this.calls.get(w.key), st: "wait", tok, waitAt: now(), detail: true, chat: false });
     cx.spawn(async (cx) => {
       let got = null;
       let ok = false;
@@ -4750,8 +4758,11 @@ export default class Threads extends View {
       // Read with --detail: whole is known now, as null when calls.sh printed none.
       c.whole = got?.whole ?? was.whole ?? null;
       c.view = callView(c, w.shell);
+      delete c.detail;
+      delete c.chat;
       this.calls.set(w.key, c);
       this.pruneCalls();
+      if (was.chat) this.callVer = (this.callVer ?? 0) + 1;
       cx.notify();
     });
   }
