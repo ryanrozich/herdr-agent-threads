@@ -3183,6 +3183,7 @@ export default class Threads extends View {
     this.ttop = null;
     this.tend = null;
     this.tback = null;
+    this.tnewest = null;
   }
   // A trim (its keys moved, shiftKeys) builds the Trajectory's rows again from the newest turn on
   // (dropBuilt). What its reader goes back to when that ends (ledgerList): the list's end, or the row
@@ -3323,6 +3324,7 @@ export default class Threads extends View {
     // of shaped text, and the session's code editors and Select view.
     const si = this.sessions.indexOf(s);
     this.dropBuilt();
+    this.tnewest = null;
     if (si >= 0) {
       this.dropCode(`${si}:`);
       if (this.selEditor?.key?.startsWith(`${si}:`)) this.endSelect();
@@ -13547,7 +13549,6 @@ export default class Threads extends View {
     // on: with nothing selected the Chat's newest, though the Trajectory shows a hidden agent turn after it as selected.
     const newest = this.newestTurn();
     this.trajFrom = { follow: this.follow && (!this.tsel || this.tsel === newest), turn: this.tsel ?? newest };
-    this.tfollow = this.trajFrom.follow;
   }
   // Every way back to the Chat counts here once (y, Esc, its Chat button, a command): the Chat
   // scrolls to the Trajectory's turn. A reader who followed on the newest turn on the way in, follows
@@ -14358,19 +14359,18 @@ export default class Threads extends View {
       .when(Boolean(tail), (el) => el.children(tail));
   }
 
-  // ledgerList: the Trajectory follows the newest turn, whether or not a Chat follows; tnewest, the
-  // newest turn it saw. In the Chat's own pane, the way back counts the new turn as the one it
-  // opened on (leaveTraj), so a reader who followed is back at the Chat's end.
+  // ledgerList: the Trajectory pane follows the newest turn, whether or not a Chat follows. tnewest:
+  // the newest turn it saw, none after a restart, a pick or a refusal (the list is gone), so their
+  // first list follows nothing. The Trajectory in the Chat's own pane stays on the turn it opened on.
   followTraj(shown) {
     const key = this.newestTurn();
     const turn = key ? this.findTurn(key) : null;
     const was = this.tnewest;
     if (!turn || turn === was) return;
-    // Its row first: the list follows once it is there.
+    // Its row first (a filter can leave a turn none): the list follows once it is there.
     if (was && !shown.some((r) => r.key === key)) return;
     this.tnewest = turn;
-    if (!was || this.tfollow === false || !this.sessions.some((s) => s.turns.includes(was))) return;
-    if (this.trajFrom && this.turnOfRow(this.tsel) === this.trajFrom.turn) this.trajFrom.turn = key;
+    if (!was || this.tfollow === false) return;
     this.tsel = key;
     this.tselAuto = key;
     this.tscrollTo = key;
@@ -14396,7 +14396,7 @@ export default class Threads extends View {
     }
     // A new turn came in after the newest one this list had (that one is still in the session, so
     // not a pick or a restart), with the reader at the list's newest: the list shows it, selected.
-    if (readDone && this.ledgerShown?.sessions === this.sessions) this.followTraj(shown);
+    if (this.trajPane && readDone && this.ledgerShown?.sessions === this.sessions) this.followTraj(shown);
     // The row itself, or its turn's heading when the filter hides it.
     const place = (key, list) => {
       const at = list.findIndex((r) => r.key === key);

@@ -104,8 +104,7 @@ function herdrList(v, cx) {
 }
 // The Trajectory pane beside a Chat (props().view "trajectory"), one turn built a draw, before its
 // first draw. turns: how many the session has then; loaded: whether it is read whole.
-// inChat: the Trajectory in the Chat's own pane (y in a narrow Chat), the Chat following.
-async function trajPane(turns, loaded = true, inChat = false) {
+async function trajPane(turns, loaded = true) {
   const { v, cx, s } = await scripted([]);
   add(s, 0, turns);
   s.loaded = loaded;
@@ -113,9 +112,8 @@ async function trajPane(turns, loaded = true, inChat = false) {
   v.width = 700;
   v.paneW = 700;
   v.sel = null;
-  v.follow = inChat;
   v.enterTraj();
-  v.trajPane = !inChat;
+  v.trajPane = true;
   v.terminal = "t-traj";
   v.tsel = null;
   v.tscrollTo = null;
@@ -193,7 +191,41 @@ test("opened beside a following Chat, before its first layout, the Trajectory ta
   const { v, s, list } = await trajPane(40);
   fromChat(v, newestKey(s), 1000, true);
   expect(v.turnOfRow(v.tsel)).toBe(newestKey(s));
+  // The Chat's next one before the first layout: taking the first left it at its newest.
+  comeIn(s);
+  fromChat(v, newestKey(s), 2000, true);
+  expect(v.turnOfRow(v.tsel)).toBe(newestKey(s));
   list.settle();
+  expect(list.shows(newest(s))).toBe(true);
+}, 20000);
+
+test("at its newest, a click on another row in view selects it, and it stays selected over the next draws", async () => {
+  const { v, s, list } = await atNewest();
+  const before = `0:${s.turns.length - 1}`;
+  expect(list.shows((r) => r.kind === "trh" && r.key === before)).toBe(true);
+  list.click(before);
+  list.settle();
+  list.settle();
+  expect(v.tsel).toBe(before);
+}, 20000);
+
+test("with a filter that leaves a new turn no row, the list waits, and follows the next turn that has one", async () => {
+  const { v, s, list } = await atNewest();
+  v.ledgerFilter("tools");
+  list.settle();
+  list.wheel(400 * LEDGER_ROW);
+  list.settle();
+  const sel = v.tsel;
+  const off = list.off;
+  // A turn with no call: no row under Tools.
+  const i = s.turns.length;
+  for (const e of [{ k: "p", o: "human", ts: ts(i), t: `prompt ${i + 1}` }, { k: "t", ts: ts(i), t: `reply ${i + 1}` }, { k: "d", ts: ts(i), ms: 1000 }]) apply(s, e);
+  s.version++;
+  list.settle();
+  expect([v.tsel, list.off]).toEqual([sel, off]);
+  comeIn(s);
+  list.settle();
+  expect(v.turnOfRow(v.tsel)).toBe(newestKey(s));
   expect(list.shows(newest(s))).toBe(true);
 }, 20000);
 
@@ -306,17 +338,6 @@ test("a Chat scrolled up away from its newest leaves the Trajectory's own move t
   state.shared["threads.turnSel"] = { [v.terminal]: { key: "0:7", id: id("0:7"), by: "traj-copy", at: at + 2000, pane: "trajectory" } };
   expect(v.syncSel()).toBe(true);
   expect(v.sel).toBe("0:7");
-}, 20000);
-
-test("in the Chat's own pane, a Trajectory that followed a new turn goes back to the Chat at its end, following", async () => {
-  const { v, s, list } = await trajPane(40, true, true);
-  list.settle();
-  comeIn(s);
-  list.settle();
-  expect(list.shows(newest(s))).toBe(true);
-  expect(v.turnOfRow(v.tsel)).toBe(newestKey(s));
-  v.leaveTraj();
-  expect([v.traj, v.follow, v.toBottom]).toEqual([false, true, true]);
 }, 20000);
 
 // ---- the Chat's follow through its reads, each way a new turn reaches it ----
