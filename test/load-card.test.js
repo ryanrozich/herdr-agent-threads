@@ -535,3 +535,21 @@ test("two stats of a session out at once: the later one's last write stays, thou
   await sleep(30);
   expect(budget.lookOf(s).mtime).toBe(LATER);
 }, 30000);
+
+test("two stats of a session out at once, the later one failing first: the earlier one's last write is kept", async () => {
+  const file = fixture("--only", "1");
+  reader(file);
+  const chat = openPane(file);
+  const s = await carded(chat);
+  const answers = [];
+  H.locateHook = (args) => args[1] !== "mtimes" ? null : new Promise((r) => answers.push(r));
+  const was = budget.lookOf(s)?.mtime ?? null;
+  chat.v.openStat(s, chat.cx);
+  chat.v.openStat(s, chat.cx);
+  await until(() => answers.length === 2, "both stats out");
+  answers[1]({ code: 1, stdout: "", stderr: "made-up failure" });
+  await sleep(30);
+  expect(budget.lookOf(s).mtime ?? null).toBe(was);
+  answers[0]({ code: 0, stdout: `${LATER / 1000} ${file}\n`, stderr: "" });
+  await until(() => budget.lookOf(s).mtime === LATER, "the earlier stat");
+}, 30000);

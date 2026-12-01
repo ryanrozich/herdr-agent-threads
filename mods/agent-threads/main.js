@@ -10967,12 +10967,18 @@ export default class Threads extends View {
     });
   }
   // The file's last write, for "last active": at the first chunk, and again once it is read.
-  // Of two stats out at once (a second read, a follower's), the one asked for last is kept.
+  // Of two stats out at once (a second read, a follower's), an answer is kept unless a stat asked
+  // for after it was kept already; one that came to nothing keeps nothing and holds back none.
   openStat(s, cx) {
     if (harnessOfFile(s.file) === "opencode") return;
     const look = openLook(s);
     const seq = (look.statSeq = (look.statSeq ?? 0) + 1);
-    listMtimes([s.file]).then((m) => { if (!this.forgotten && lookOf(s) === look && look.statSeq === seq && m.get(s.file)) { look.mtime = m.get(s.file); this.looked(s, cx); } }).catch(() => {});
+    listMtimes([s.file]).then((m) => {
+      if (this.forgotten || lookOf(s) !== look || !m.get(s.file) || seq < (look.statKept ?? 0)) return;
+      look.statKept = seq;
+      look.mtime = m.get(s.file);
+      this.looked(s, cx);
+    }).catch(() => {});
   }
   // A loading state that shows s, in this pane or another on it.
   lookWanted(s) { return [this, ...sharers(s)].some((p) => p.opening && !p.opening.done && p.opening.list === p.sessions && p.current() === s); }
