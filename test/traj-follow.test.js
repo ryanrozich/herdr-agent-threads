@@ -5,6 +5,7 @@
 // marked so (auto), and the Trajectory takes it only at its newest; a turn picked in the Chat is
 // taken as before. Made-up sessions only; the list stand-in is the one in ledger-place.test.js.
 import { test, expect } from "bun:test";
+import * as budget from "../mods/agent-threads/budget.js";
 import { turnId } from "../mods/agent-threads/core/ids.js";
 import { apply } from "../mods/agent-threads/core/turns.js";
 import * as ledger from "../mods/agent-threads/ledger.js";
@@ -161,6 +162,9 @@ test("at its newest with no Chat following, a new turn is shown and selected in 
   list.settle();
   expect(list.shows(newest(s))).toBe(true);
   expect(v.turnOfRow(v.tsel)).toBe(newestKey(s));
+  // Sent to the Chat as the follow's own move, which a Chat scrolled up leaves.
+  v.syncSel();
+  expect(state.shared["threads.turnSel"]?.[v.terminal]).toMatchObject({ key: newestKey(s), pane: "trajectory", auto: true });
   // And the next one, the list being at the newest still.
   comeIn(s);
   list.settle();
@@ -277,6 +281,42 @@ test("at its newest, a turn picked in the Chat away from the end moves the list 
   comeIn(s);
   list.settle();
   expect([list.off, v.turnOfRow(v.tsel)]).toEqual([off, "0:5"]);
+}, 20000);
+
+test("scrolled up, a trim builds the rows again from the newest turn on: that is not the reader at the newest, and a new turn then leaves the list", async () => {
+  const { v, s, list } = await scrolledUp();
+  const top = list.top0()?.turn;
+  budget.measure(s);
+  const had = s.turns.length;
+  for (let i = 0; had - s.turns.length < 3 && i < 200; i++) {
+    const k = budget.trim(s, budget.sessionBytes(s, 1) - 1, 1);
+    if (k) v.trimmedAll(s, k);
+  }
+  expect(had - s.turns.length).toBe(3);
+  list.layout();
+  expect(v.ledgerShown?.partial).toBe(true);
+  list.settle();
+  expect(list.top0()?.turn).toBe(top);
+  comeIn(s);
+  list.settle();
+  expect(list.top0()?.turn).toBe(top);
+  expect(list.shows(newest(s))).toBe(false);
+}, 20000);
+
+test("at its newest, a restart reads the same turns in again: no new turn came, so the selection stays", async () => {
+  const { v, s, list } = await atNewest();
+  const before = `0:${s.turns.length - 1}`;
+  list.click(before);
+  list.settle();
+  expect(v.tsel).toBe(before);
+  const n = s.turns.length;
+  v.restart(s);
+  add(s, 0, n);
+  s.loaded = true;
+  s.version++;
+  list.settle();
+  expect(s.turns.length).toBe(n);
+  expect(v.tsel).toBe(before);
 }, 20000);
 
 // ---- the Chat's side ----

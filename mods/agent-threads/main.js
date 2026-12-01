@@ -14396,7 +14396,7 @@ export default class Threads extends View {
     }
     // A new turn came in after the newest one this list had (that one is still in the session, so
     // not a pick or a restart), with the reader at the list's newest: the list shows it, selected.
-    if (this.trajPane && readDone && this.ledgerShown?.sessions === this.sessions) this.followTraj(shown);
+    if (this.trajPane && readDone) this.followTraj(shown);
     // The row itself, or its turn's heading when the filter hides it.
     const place = (key, list) => {
       const at = list.findIndex((r) => r.key === key);
