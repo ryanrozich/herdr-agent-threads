@@ -14372,10 +14372,9 @@ export default class Threads extends View {
     let j = shown.length - 1;
     while (j >= 0 && shown[j]?.kind !== "trh") j--;
     const key = j >= 0 ? shown[j].key : null;
-    const was = this.tnewest;
-    if (!key || key === was) return;
+    if (!key || key === this.tnewest) return;
     this.tnewest = key;
-    if (!was || this.tfollow === false) return;
+    if (this.tfollow === false) return;
     this.tsel = key;
     this.tselAuto = key;
     this.tscrollTo = key;
