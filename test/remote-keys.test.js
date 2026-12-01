@@ -46,8 +46,8 @@ describe("fileKey", () => {
     // A local key starts with "/" (a path) or is an OpenCode "<db>#<id>" whose db is a path.
     for (const on of ["m1", "peer.test", "a/b"]) {
       for (const f of [path, "/db/opencode.db#ses_1"]) {
-        expect(fileKey(on, f).startsWith("/")).toBe(false);
-        expect(fileKey(on, f)).not.toBe(f);
+        const k = fileKey(on, f);
+        expect(typeof k === "string" && !k.startsWith("/") && k !== f).toBe(true);
       }
     }
   });
@@ -90,7 +90,7 @@ describe("coreHash", () => {
   });
   test("it is 16 hex digits, and reads text past ASCII as UTF-8", () => {
     const h = coreHash([["n", "é"]]);
-    expect(h).toMatch(/^[0-9a-f]{16}$/);
+    expect(/^[0-9a-f]{16}$/.test(String(h))).toBe(true);
     expect(h).not.toBe(coreHash([["n", "e"]]));
   });
 });
@@ -101,18 +101,18 @@ describe("parseHello", () => {
     expect(parseHello(JSON.stringify(hello))).toEqual({ home: "/home/u", os: "Linux", hashOk: true, missing: ["lsof"], have: ["jq", "perl"], ok: true });
   });
   test("a machine without jq cannot be read", () => {
-    expect(parseHello(JSON.stringify({ ...hello, missing: ["jq", "lsof"], have: [] })).ok).toBe(false);
+    expect(parseHello(JSON.stringify({ ...hello, missing: ["jq", "lsof"], have: [] }))?.ok).toBe(false);
   });
   test("a home with a slash at its end loses it, and / stays /", () => {
-    expect(parseHello(JSON.stringify({ ...hello, home: "/home/u/" })).home).toBe("/home/u");
-    expect(parseHello(JSON.stringify({ ...hello, home: "/" })).home).toBe("/");
+    expect(parseHello(JSON.stringify({ ...hello, home: "/home/u/" }))?.home).toBe("/home/u");
+    expect(parseHello(JSON.stringify({ ...hello, home: "/" }))?.home).toBe("/");
   });
   test("hash_ok is true only when it says true", () => {
-    expect(parseHello(JSON.stringify({ ...hello, hash_ok: "yes" })).hashOk).toBe(false);
+    expect(parseHello(JSON.stringify({ ...hello, hash_ok: "yes" }))?.hashOk).toBe(false);
     expect(parseHello(JSON.stringify({ home: "/h" }))).toEqual({ home: "/h", os: "", hashOk: false, missing: [], have: [], ok: true });
   });
   test("names that are not tool names are left out", () => {
-    expect(parseHello(JSON.stringify({ ...hello, missing: ["jq", 3, "a b", "$(x)", "sqlite3"] })).missing).toEqual(["jq", "sqlite3"]);
+    expect(parseHello(JSON.stringify({ ...hello, missing: ["jq", 3, "a b", "$(x)", "sqlite3"] }))?.missing).toEqual(["jq", "sqlite3"]);
   });
   test("anything else is not a hello answer", () => {
     for (const out of ["", "hc exec: failed", "[]", "null", "3", JSON.stringify({ home: "home/u" }), JSON.stringify({ home: 3 }), JSON.stringify({ os: "Linux" }), undefined, null]) {
