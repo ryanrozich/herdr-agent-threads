@@ -713,7 +713,7 @@ async function readCore() {
 // again next time.
 async function shOn(at, name, args) {
   const r = await exec("sh", [`${at.dir}/${name}`, ...args], { on: at.on });
-  if (r && (r.code === 127 || String(r.stderr ?? "").includes(at.dir))) forgetMachine(at.on);
+  if (r && (r.code === 127 || String(r.stderr ?? "").includes(at.dir))) forgetMachine(at.on, at.m);
   return r;
 }
 function runSh(at, name, args) {
@@ -734,7 +734,12 @@ async function locate(at, ...args) {
 // not kept, so the next look asks again.
 const MACHINE_MS = 10 * 60 * 1000;
 const machines = () => (windowState().machines ??= new Map());
-function forgetMachine(on) { machines().delete(on); }
+// Forgets what the window knows of a machine. With m, only when it still knows that answer: a
+// call that failed on scripts since put back (by another call's look) does not undo that look.
+function forgetMachine(on, m = null) {
+  const was = machines().get(on);
+  if (!m || !was || was.m === m) machines().delete(on);
+}
 async function askMachine(on) {
   const core = await readCore();
   const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
@@ -757,7 +762,8 @@ async function machineOf(on) {
   const ask = askMachine(on);
   map.set(on, { ask, at: Date.now() });
   const m = await ask;
-  if (!m && map.get(on)?.ask === ask) map.delete(on);
+  const rec = map.get(on);
+  if (rec?.ask === ask) { if (m) rec.m = m; else map.delete(on); }
   return m;
 }
 
@@ -801,7 +807,7 @@ async function resolve(address, claudeHome, current = null) {
   if (!m) return { kind: "remote", on, unreachable: true };
   if (!m.ok) return { kind: "remote", on, missing: m.missing };
   if (!m.ready) return { kind: "remote", on, unwritable: true };
-  return { ...(await resolveOn({ on, home: m.home, dir: m.dir }, address, claudeHome, current)), on };
+  return { ...(await resolveOn({ on, home: m.home, dir: m.dir, m }, address, claudeHome, current)), on };
 }
 async function resolveOn(at, address, claudeHome, current) {
   const term = terminals().find((t) => t.address === address);
@@ -1100,7 +1106,7 @@ async function readOn(s, offset, chunk) {
   const m = await machineOf(s.on);
   if (!m?.ready) throw new Error(`${s.on} can't be reached`);
   const [script, ...args] = remoteReadArgs(s.file, offset, chunk);
-  return shOn({ on: s.on, dir: m.dir }, script, args);
+  return shOn({ on: s.on, dir: m.dir, m }, script, args);
 }
 
 // ---- the panel --------------------------------------------------------------------------
@@ -2660,6 +2666,9 @@ export default class Threads extends View {
   status() { return this.pane()?.status ?? this.term()?.status ?? null; }
 
   resolve(cx) {
+    // A pane on another machine's terminal that is no longer in the window (it left, or the
+    // window was put back to its start) asks that machine nothing more.
+    if (splitAddress(this.terminal ?? "").on && this.mem && !windowState().panes.has(this.mem)) return;
     if (this.resolving) { this.resolveAgain = true; return; }
     this.resolving = true;
     cx.spawn(async (cx) => {
@@ -3582,7 +3591,7 @@ export default class Threads extends View {
         while (!this.forgotten && live() && waits().get(key) === this && this.current() === s && this.waitKey === key) {
           const m = await machineOf(s.on);
           const r = m?.ready
-            ? await shOn({ on: s.on, dir: m.dir }, "core/remote.sh", ["wait", s.file, String(s.size ?? 0), String(this.waitMs ?? REMOTE_WAIT_MS)]).catch(() => null)
+            ? await shOn({ on: s.on, dir: m.dir, m }, "core/remote.sh", ["wait", s.file, String(s.size ?? 0), String(this.waitMs ?? REMOTE_WAIT_MS)]).catch(() => null)
             : null;
           if (this.forgotten || !live() || waits().get(key) !== this || this.current() !== s) break;
           // Grown: read, and give the read a moment to take the new size before asking again.
