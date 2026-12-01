@@ -221,6 +221,8 @@ const HANDLERS = [
   // row does. They move nothing of the Chat's.
   ["on_click", /^th-filter-(failed|user|input|model|tools)$/, 0, PRESS],
   ["on_click", /^th-traj-timeline$/, 0, PRESS],
+  // The wheel over the Trajectory's list: it moves that list, not the Chat's.
+  ["on_scroll_wheel", /^th-traj-listbox$/, 0, WHEEL],
   ["on_mouse_down", /^th-tl-lanes$/, 0, { local_position: { x: 120, y: 24 } }],
   // The keys sheet: its close, its scrim and the sheet itself.
   ["on_click", /^th-keys(-close|-scrim)?$/, 0, PRESS],

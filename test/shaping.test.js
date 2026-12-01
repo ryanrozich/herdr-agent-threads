@@ -43,7 +43,7 @@ test("shaping: a turn whose expected cost would take the draw past its shaping t
   try {
     // 5 ms spent: 5 + 20 is past 12, so it keeps the shape it had and is left for the next draw.
     again();
-    const before = t.shapeMemo;
+    const before = v.shapes.get(t)?.memo;
     v.shapeSpent = 5;
     v.shapeLeft = 0;
     expect(v.shape(t)).toBe(before);
@@ -131,7 +131,7 @@ test("shaping: a turn left for its cost ends the pass that met it, so a draw nev
     expect(passes[0][2]).toBeGreaterThan(1000);
     // None was dropped: every row has its turn's shape at the new width.
     const look = v.shapeLook();
-    expect(v.baseRows.filter((r) => r.kind === "turn" && !(r.shape === r.turn.shapeMemo && r.turn.shapeFast?.look === look)).length).toBe(0);
+    expect(v.baseRows.filter((r) => r.kind === "turn" && !(r.shape === v.shapes.get(r.turn)?.memo && v.shapes.get(r.turn)?.fast?.look === look)).length).toBe(0);
     // Each pass looks at the rows it reshapes and the one it leaves for its cost, however many
     // wait after it, and counts each row it leaves once; all drain at about 11 a draw.
     for (const [n, d, , counted, left] of passes) {
@@ -161,8 +161,8 @@ test("shaping: a stale turn over the budget waits while the running turn reshape
     expect(v.staleRows).toEqual([]);
     // Held back for the 10 draws the running turn reshaped first, then shaped in the next.
     expect(frames.length).toBe(12);
-    expect(v.baseRows[v.baseIndex.get("0:1")].shape).toBe(t.shapeMemo);
-    expect(t.shapeFast.p).toBe(t.prompt.length);
+    expect(v.baseRows[v.baseIndex.get("0:1")].shape).toBe(v.shapes.get(t).memo);
+    expect(v.shapes.get(t).fast.p).toBe(t.prompt.length);
   } finally { v.shapeBudget = null; v.shapeRate = undefined; }
 });
 

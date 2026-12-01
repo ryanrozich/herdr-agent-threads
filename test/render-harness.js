@@ -97,6 +97,10 @@ export let herdrSettings = { font_family: "Mono" };
 export let hostPlatform = "linux";
 // updates().app.version: Herdr's version.
 export let herdrVersion = "0.1.17";
+// Herdr's commands() list: null (the default) stands for a Herdr without pane.rename, as the
+// panes look today; a list with { name: "pane.rename" } for Herdr 0.1.17 and later, whose
+// run("pane.rename") names the pane in state.panes as Herdr does (trimmed; "" unnamed).
+export let herdrCommands = null;
 // Reads of Herdr's settings, panes and terminals, for the draw-time guard.
 export const hostReads = { settings: 0, panes: 0, terminals: 0 };
 // With marks set, exec records when the script hands off ("out") and gets its answer back
@@ -109,6 +113,8 @@ export let pinWrites = 0;
 export let extractCalls = null;
 // A test's stand-in for the extractor: its answer, or null to run it.
 export let extractHook = null;
+// The same for locate.sh (its first argument names the lookup: mtimes, list, ...).
+export let locateHook = null;
 // What the pane wrote to settings.json (the viewer keeps its panel choice there). With
 // keepSettings set, a write is also what the next read finds, as on disk.
 export const settingsWrites = [];
@@ -163,7 +169,16 @@ export function herdrRest() { return {
   theme: () => theme, themes: () => [{ name: "test", colors: theme }], settings: () => { hostReads.settings++; return herdrSettings; },
   panes: () => { hostReads.panes++; return state.panes; }, terminals: () => { hostReads.terminals++; return state.terminals; }, spaces: () => [{ tabs: [{ id: "A", name: "work" }] }],
   focused: () => focusNow, props: () => state.props,
-  run: (name, args) => { log.push(["run", name, args ?? null]); if (name === "pane.focus") afterFocus(args); return null; },
+  run: (name, args) => {
+    log.push(["run", name, args ?? null]);
+    if (name === "pane.focus") afterFocus(args);
+    if (name === "pane.rename" && herdrCommands?.some((c) => c.name === "pane.rename")) {
+      const p = state.panes.find((x) => x.pane === args?.pane);
+      if (p && typeof args?.name === "string") p.name = args.name.trim() || null;
+    }
+    return null;
+  },
+  commands: () => herdrCommands,
   shared: (k) => state.shared[k], setShared: (k, v) => { state.shared[k] = v; },
   closeOverlay: (id) => { closed.push(id); return null; }, openOverlay: (spec) => { overlays.push(spec); return `ov${overlays.length}`; }, notify: (n) => { log.push(["notify", n]); return null; }, nextCommand: never,
 }; }
@@ -205,10 +220,12 @@ export function reset() {
   herdrSettings = { font_family: "Mono" };
   hostPlatform = "linux";
   herdrVersion = "0.1.17";
+  herdrCommands = null;
   marks = null;
   pinWrites = 0;
   extractCalls = null;
   extractHook = null;
+  locateHook = null;
   keepSettings = false;
   settingsStale = false;
   drawBetweenAsks = false;
@@ -266,7 +283,9 @@ export function setup() {
       if (Array.isArray(sizes) && sizes.length > 10000) throw new RangeError("item_sizes may contain at most 10000 entries");
       lastList = { sizes: typeof sizes === "number" ? Array.from({ length: n }, () => sizes) : [...sizes], keys: [], draw };
       for (let i = 0; i < n; i++) { if (!(size(i) > 0)) throw new Error(`item ${keyOf(i)} has height ${size(i)}`); lastList.keys.push(keyOf(i)); }
-      draw(listWindow ? listWindow(n) : { start: 0, end: n });
+      // A window that gives no range (null) draws the list itself, after the render.
+      const range = listWindow ? listWindow(n) : { start: 0, end: n };
+      if (range) draw(range);
       return el;
     },
     TextView: { html: (id, html) => { const calls = []; views.push({ id, html, calls }); if (rec) rec.push(["TextView", id]); return viewEl(calls); }, markdown: (id, md) => { mdSources.push([id, md]); const calls = []; views.push({ id, md, calls }); if (rec) rec.push(["TextView", id]); return viewEl(calls); } }, Editor: { new: () => el }, EditorState: { new: (opts) => { const st = { opts, handlers: {}, release() {}, on(ev, f) { st.handlers[ev] = f; return true; } }; editors.push(st); return st; } },
@@ -279,6 +298,7 @@ export function setup() {
       if (extractCalls && String(args?.[0] ?? "").endsWith("core/extract.sh")) extractCalls.push([Number(args[2]), Number(args[3])]);
       // A test's stand-in for the extractor: its answer, or null to run it.
       if (extractHook && String(args?.[0] ?? "").endsWith("core/extract.sh")) { const r = await extractHook(args); if (r) return r; }
+      if (locateHook && String(args?.[0] ?? "").endsWith("locate.sh")) { const r = await locateHook(args); if (r) return r; }
       stamp("out");
       try { return execReal(cmd, args); } finally { stamp("in"); }
     },
@@ -594,6 +614,8 @@ export const H = {
   set hostPlatform(x) { hostPlatform = x; },
   get herdrVersion() { return herdrVersion; },
   set herdrVersion(x) { herdrVersion = x; },
+  get herdrCommands() { return herdrCommands; },
+  set herdrCommands(x) { herdrCommands = x; },
   get marks() { return marks; },
   set marks(x) { marks = x; },
   get pinWrites() { return pinWrites; },
@@ -602,6 +624,8 @@ export const H = {
   set extractCalls(x) { extractCalls = x; },
   get extractHook() { return extractHook; },
   set extractHook(x) { extractHook = x; },
+  get locateHook() { return locateHook; },
+  set locateHook(x) { locateHook = x; },
   get keepSettings() { return keepSettings; },
   set keepSettings(x) { keepSettings = x; },
   get settingsStale() { return settingsStale; },
