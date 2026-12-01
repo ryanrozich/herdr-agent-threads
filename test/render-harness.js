@@ -339,11 +339,12 @@ export function setup() {
       }
       // A link the pane opens is logged, never opened.
       if (cmd === "open") { log.push(["open", ...args]); return { code: 0, stdout: "", stderr: "" }; }
-      // The extractor's calls, as [offset, bytes], while a test collects them.
-      if (extractCalls && String(args?.[0] ?? "").endsWith("core/extract.sh")) extractCalls.push([Number(args[2]), Number(args[3])]);
+      // The extractor's calls, as [offset, bytes], while a test collects them. These three stand in
+      // for this computer's scripts only: a call on a fake machine runs there, and is in the log.
+      if (extractCalls && !m && String(args?.[0] ?? "").endsWith("core/extract.sh")) extractCalls.push([Number(args[2]), Number(args[3])]);
       // A test's stand-in for the extractor: its answer, or null to run it.
-      if (extractHook && String(args?.[0] ?? "").endsWith("core/extract.sh")) { const r = await extractHook(args); if (r) return r; }
-      if (locateHook && String(args?.[0] ?? "").endsWith("locate.sh")) { const r = await locateHook(args); if (r) return r; }
+      if (extractHook && !m && String(args?.[0] ?? "").endsWith("core/extract.sh")) { const r = await extractHook(args); if (r) return r; }
+      if (locateHook && !m && String(args?.[0] ?? "").endsWith("locate.sh")) { const r = await locateHook(args); if (r) return r; }
       stamp("out");
       const where = m ? { env: machineEnv(m), cwd: opts?.cwd ?? m.root } : undefined;
       try { return execReal(cmd, args, where); } finally { stamp("in"); }
