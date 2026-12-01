@@ -138,7 +138,7 @@ const READ_TURN_MS = 40;
 // copied) is on neither: a trim never drops it.
 const TURN_KEYED = Object.freeze([
   ["sel", "key"], ["topKey", "key"], ["winSeen", "key", { lazy: true }], ["placeBase", "key", { lazy: true }],
-  ["pinVisit", "key"], ["pinAgain", "key"], ["tsel", "key"], ["tscrollTo", "key", { lazy: true }],
+  ["pinVisit", "key"], ["pinAgain", "key"], ["tsel", "key"], ["tscrollTo", "key", { lazy: true }], ["ttop", "key", { lazy: true }], ["tback", ["key"], { lazy: true, keep: true }],
   ["textSel", "key", { lazy: true }], ["selecting", "key"],
   ["open", "set"], ["full", "set"], ["lineOpen", "set"], ["lineTouched", "set"], ["groupOpen", "set"], ["groupTouched", "set"],
   ["callOpen", "set"], ["callAll", "set"], ["codeDue", "set", { lazy: true }], ["liveCode", "set", { lazy: true }],
@@ -1153,6 +1153,14 @@ export default class Threads extends View {
     this.linksVer = 0;
     this.senders = []; // compiled sender rules (settings.js parseSenders)
     this.sendersVer = 0;
+    // This pane's shapes of turns: shape() (key, memo, fast checks, those kept for other
+    // looks), pinShape() and youMd(). Off the turn, per pane: panes in one window share their
+    // turns (budget.js holdSession) and shape them at their own width and sender rules, so on
+    // the turn two panes reshaped each other's turns on every draw, and a closed pane's shapes
+    // stayed with the shared copy. Weak: a turn trimmed or let go takes its shapes with it.
+    this.shapes = new WeakMap();
+    this.pinShapes = new WeakMap();
+    this.yous = new WeakMap();
     this.prefsNotes = []; // notes on quoteKey, link rules and sender rules
     this.lastQuote = null; // the last quote press, for the debug report (never its text)
     this.remote = { key: null, repo: null, owner: null, why: "not looked up" }; // F3.3
@@ -2874,6 +2882,7 @@ export default class Threads extends View {
     this.win.reset();
     this.capKey = null;
     this.viewEndKey = null;
+    this.dropTop();
     this.shareSeen = null;
   }
 
@@ -2987,6 +2996,7 @@ export default class Threads extends View {
     if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? `${si}:1`, how: "top" };
     this.shiftRows(s, si, k);
     this.dropBuilt();
+    this.keepTop(si);
     this.dropTexts(s);
     this.dropAnchor();
     this.win.reset();
@@ -3022,6 +3032,7 @@ export default class Threads extends View {
     if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? `${si}:1`, how: "top" };
     this.shiftRows(s, si, k);
     this.dropBuilt();
+    this.keepTop(si);
     this.dropTexts(s);
     const a = this.anchor;
     if (a && !a.end && (its(a.key) || its(a.turn) || [...(a.held?.keys() ?? [])].some(its))) this.dropAnchor();
@@ -3119,6 +3130,33 @@ export default class Threads extends View {
     this.rowsLog = null;
     this.probeList();
     this.fitKey = null;
+  }
+  // The Trajectory's place goes: its keys name turns of a list that is gone. A list drawn before
+  // writes no more (ledgerList), and a trim has no place to keep until one is laid out again.
+  dropTop() {
+    this.tcut = (this.tcut ?? 0) + 1;
+    this.ttop = null;
+    this.tend = null;
+    this.tback = null;
+  }
+  // A trim (its keys moved, shiftKeys) builds the Trajectory's rows again from the newest turn on
+  // (dropBuilt). What its reader goes back to when that ends (ledgerList): the list's end, or the row
+  // at the view's top, or the first turn left of the session trimmed when that row's turn went. A
+  // place kept already stays through a second trim. tend is null with no list laid out since the
+  // reader's move or the place went: nothing is kept then.
+  // tcut: the lists drawn before this trim name turns by their old numbers (ledgerList).
+  keepTop(si) {
+    this.tcut = (this.tcut ?? 0) + 1;
+    if (!this.tback && this.tend != null) this.tback = { end: this.tend, key: this.ttop };
+    if (this.tback) this.tback.key ??= `${si}:1`;
+  }
+  // The reader moved the Trajectory's list or its selection: nothing takes them back.
+  // tmoves: a count of them, for a scroll's repeat (ledgerList).
+  trajMoved() {
+    this.tmoved = true;
+    this.tmoves = (this.tmoves ?? 0) + 1;
+    this.tback = null;
+    this.tend = null;
   }
   // What a trim leaves holding the rows or turns from before it, besides the rows on screen
   // (shiftRows): the memos of the list as fitted and of the day bands, a build's rail and new
@@ -4239,20 +4277,21 @@ export default class Threads extends View {
     const sig = this.closedSig(key, turn, si, cg);
     const tc = this.keptFor().rows;
     const c = tc.get(key);
-    // A turn sent back to be shaped again (shapeKey cleared) is built again too.
-    if (c && c.turn === turn && c.s === s && c.sig === sig && c.sizes && turn.shapeKey != null && c.shape === this.keptShape(turn)) {
+    // A turn sent back to be shaped again (unshape) is built again too.
+    const sh = this.shapes.get(turn);
+    if (c && c.turn === turn && c.s === s && c.sig === sig && c.sizes && sh?.key != null && c.shape === this.keptShape(turn)) {
       for (let j = 0; j < c.rows.length; j++) { this.cachedH.set(out.length, c.sizes[j]); out.push(c.rows[j]); }
       // Kept for another width than the turn's last shape: that shape is the turn's again, and
       // the newest kept, as shape() would make it.
       const look = this.shapeLook();
-      if (turn.shapeFast.look !== look) this.recallShape(turn, look);
+      if (sh.fast.look !== look) this.recallShape(turn, look);
       return;
     }
     const at = out.length;
     this.closedRows(item, out);
     // A row given an old shape for now is reshaped in place later: not kept.
     if (this.shapeStale) { tc.delete(key); return; }
-    const e = { turn, s, sig, rows: out.slice(at), sizes: null, at, shape: turn.shapeMemo };
+    const e = { turn, s, sig, rows: out.slice(at), sizes: null, at, shape: this.shapes.get(turn)?.memo };
     tc.set(key, e);
     this.cacheNew.push(e);
   }
@@ -5724,29 +5763,30 @@ export default class Threads extends View {
     this.scrollTo = { key: this.sel, how: "center" };
   }
 
-  // What a collapsed row shows: its prompt and reply lines at the pane width, kept on the
-  // turn until any of its inputs change.
+  // What a collapsed row shows: its prompt and reply lines at the pane width, kept for the
+  // turn (this.shapes) until any of its inputs change.
   shape(turn, live = false) {
     // The memo is checked field by field: building its key string for every turn on every
     // rebuild cost 3 µs a turn, 18 ms at 6,000 turns.
     const look = this.shapeLook();
     const text = this.replyText(turn);
-    let f = turn.shapeFast;
+    const e = this.shapes.get(turn);
+    let f = e?.fast;
     // Another width or text size than the shape's: the one kept for it (keepShape), if any.
     // The checks below still see whether the turn changed since.
     if (f && f.look !== look) f = this.recallShape(turn, look) ?? f;
     this.shapeStale = false;
-    if (f && turn.shapeKey === f.key && f.look === look && f.p === turn.prompt.length && f.t === text.length && f.live === live && f.tools === turn.tools
-      && f.int === Boolean(turn.interrupted) && f.by === turn.answeredBy && f.inn === turn.answeredIn && f.img === (turn.images?.length ?? 0) && f.ag === Boolean(turn.agent) && f.sv === this.sendersVer) return turn.shapeMemo;
+    if (f && e.key === f.key && f.look === look && f.p === turn.prompt.length && f.t === text.length && f.live === live && f.tools === turn.tools
+      && f.int === Boolean(turn.interrupted) && f.by === turn.answeredBy && f.inn === turn.answeredIn && f.img === (turn.images?.length ?? 0) && f.ag === Boolean(turn.agent) && f.sv === this.sendersVer) return e.memo;
     // Out of time and never shaped: no key to build (3 µs a turn, 30 ms a draw with 6,000 rows
     // waiting after renders were stopped through a whole load).
-    if (turn.shapeKey == null && (this.shapeSpent ?? 0) > this.shapeMax()) { this.shapeLeft = (this.shapeLeft ?? 0) + 1; this.shapeStale = true; return this.blankShape(); }
+    if (e?.key == null && (this.shapeSpent ?? 0) > this.shapeMax()) { this.shapeLeft = (this.shapeLeft ?? 0) + 1; this.shapeStale = true; return this.blankShape(); }
     const q = this.filterText();
     const P = this.prefs;
     const why = turn.interrupted && !answered(turn) ? `No reply · interrupted after ${plural(turn.tools, "tool call")}` : null;
     const key = `${Math.round(this.width)}|${P.textSize}|${this.chars()}|${P.truncate ? `${P.promptLines}|${P.replyLines}` : "all"}|${q}|${turn.prompt.length}|${text.length}|${why ? 1 : 0}|${live ? 1 : 0}|${turn.answeredBy}|${turn.answeredIn}|${turn.answeredBy && this.prefs.agentTurns ? 1 : 0}|${turn.images?.length ?? 0}|${turn.agent ? 1 : 0}|${this.sendersVer}`;
     const fast = { key, look, p: turn.prompt.length, t: text.length, live, tools: turn.tools, int: Boolean(turn.interrupted), by: turn.answeredBy, inn: turn.answeredIn, img: turn.images?.length ?? 0, ag: Boolean(turn.agent), sv: this.sendersVer };
-    if (turn.shapeKey === key) { turn.shapeFast = fast; this.keepShape(turn); return turn.shapeMemo; }
+    if (e && e.key === key) { e.fast = fast; this.keepShape(e); return e.memo; }
     // Out of time for this draw: the shape it had (a row never shaped yet, as when agent
     // messages are turned on, a blank one-line row), and the next frame reshapes it. A turn
     // whose shaping would take the draw past its time (shapeCost) waits too, unless it is the
@@ -5754,14 +5794,16 @@ export default class Threads extends View {
     // top of the draw's 12 ms it ran past Herdr's time.
     const spent = this.shapeSpent ?? 0;
     const cost = this.shapeCost(turn, text);
-    if (spent > this.shapeMax() || (spent > 0 && spent + cost > this.shapeMax())) { this.shapeLeft = (this.shapeLeft ?? 0) + 1; this.shapeStale = true; return turn.shapeMemo ?? this.blankShape(); }
+    if (spent > this.shapeMax() || (spent > 0 && spent + cost > this.shapeMax())) { this.shapeLeft = (this.shapeLeft ?? 0) + 1; this.shapeStale = true; return e?.memo ?? this.blankShape(); }
     const t0 = now();
     const sh = this.reshape(turn, live, q, P, why, text);
     this.shapeLearn(turn, text, now() - t0);
-    turn.shapeKey = key;
-    turn.shapeMemo = sh;
-    turn.shapeFast = fast;
-    this.keepShape(turn);
+    const n = e ?? { key: null, memo: null, fast: null, kept: null };
+    n.key = key;
+    n.memo = sh;
+    n.fast = fast;
+    if (!e) this.shapes.set(turn, n);
+    this.keepShape(n);
     this.shapeSpent = (this.shapeSpent ?? 0) + (now() - t0);
     return sh;
   }
@@ -5780,24 +5822,32 @@ export default class Threads extends View {
   // The shape a turn has for the current look, without shaping it: the last one, or one kept.
   keptShape(turn) {
     const look = this.shapeLook();
-    return turn.shapeFast?.look === look ? turn.shapeMemo : turn.shapesKept?.get(look)?.memo;
+    const e = this.shapes.get(turn);
+    return e?.fast?.look === look ? e.memo : e?.kept?.get(look)?.memo;
   }
   recallShape(turn, look) {
-    const k = turn.shapesKept?.get(look);
+    const e = this.shapes.get(turn);
+    const k = e?.kept?.get(look);
     if (!k) return null;
-    turn.shapeKey = k.key;
-    turn.shapeMemo = k.memo;
-    turn.shapeFast = k.fast;
-    this.keepShape(turn);
+    e.key = k.key;
+    e.memo = k.memo;
+    e.fast = k.fast;
+    this.keepShape(e);
     return k.fast;
   }
-  keepShape(turn) {
-    const m = (turn.shapesKept ??= new Map());
-    const look = turn.shapeFast.look;
+  // e: a turn's entry in this.shapes.
+  keepShape(e) {
+    const m = (e.kept ??= new Map());
+    const look = e.fast.look;
     m.delete(look);
-    m.set(look, { key: turn.shapeKey, memo: turn.shapeMemo, fast: turn.shapeFast });
+    m.set(look, { key: e.key, memo: e.memo, fast: e.fast });
     if (m.size > WIDTHS_KEPT) m.delete(m.keys().next().value);
   }
+  // A turn shaped again on its next draw, in this pane, as when it changed in a way shape()'s
+  // checks do not see.
+  unshape(turn) { this.shapes.delete(turn); }
+  // Whether this pane holds any shape of the turn (shape, pinShape or youMd).
+  heldShape(turn) { return this.shapes.has(turn) || this.pinShapes.has(turn) || this.yous.has(turn); }
   // What every row's shape depends on besides its turn, as one string kept while they stay.
   shapeLook() {
     const P = this.prefs;
@@ -5823,6 +5873,9 @@ export default class Threads extends View {
   // turn (its row is on screen while the pane follows), then up to SHAPE_FIRST shown turns
   // from the one at the top of the pane down (the newest when the pane has not drawn yet).
   shapeInView(status) {
+    // The Pinned view shows its pins only, shaped as its rows are built (pinRows): a shape of
+    // the running turn and the turns at the top was never drawn there.
+    if (this.view === "pinned") return;
     this.sessions.forEach((s, si) => {
       const ti = s.turns.length - 1;
       if (ti >= 0 && this.isLive(s, si, ti, status)) this.shape(s.turns[ti], true);
@@ -5923,12 +5976,13 @@ export default class Threads extends View {
     return sh;
   }
 
-  // A compact pin's lines (ui.js pinRowShape) at the pane width, kept on the turn like shape().
+  // A compact pin's lines (ui.js pinRowShape) at the pane width, kept for the turn like shape().
   pinShape(turn, live = false) {
     const why = turn.interrupted && !answered(turn) ? `No reply · interrupted after ${plural(turn.tools, "tool call")}` : null;
     const text = live ? "" : this.replyText(turn);
     const key = `${Math.round(this.width)}|${turn.prompt.length}|${text.length}|${why ? 1 : 0}|${live ? 1 : 0}|${turn.answeredIn}|${turn.errors.length}`;
-    if (turn.pinShapeKey === key) return turn.pinShapeMemo;
+    const kept = this.pinShapes.get(turn);
+    if (kept?.key === key) return kept.sh;
     const cmd = commandParts(turn);
     const prompt = cmd ? `${cmd.name} ${cmd.args}`.trim() : pinPromptText(noticeTurn(turn) ? kindWords(turn.sender) : turn.prompt.slice(0, PREVIEW_CHARS));
     let reply = "";
@@ -5943,8 +5997,7 @@ export default class Threads extends View {
     sh.tone = tone;
     sh.p = sh.prompt.length;
     sh.r = 1;
-    turn.pinShapeKey = key;
-    turn.pinShapeMemo = sh;
+    this.pinShapes.set(turn, { key, sh });
     return sh;
   }
 
@@ -7919,6 +7972,7 @@ export default class Threads extends View {
     this.win.reset();
     this.capKey = null;
     this.viewEndKey = null;
+    this.dropTop();
     // Each session is let go of, not emptied: what still reaches it (a count's progress, a
     // read in flight) sees it whole, as before it was shared (budget.js letSession).
     if (this.mem) for (const s of this.sessions) letSession(this.mem, s, false);
@@ -11538,7 +11592,8 @@ export default class Threads extends View {
     // gap), up to the bubble's limit.
     const head = r.turn.agent ? Math.ceil(this.youLabel(r.turn).length * 7.5) + 16 + 2 * ROW.BUBBLE_PX : 0;
     const sig = `${r.full ? 1 : 0}${r.all ? 1 : 0}|${this.perLine()}|${Math.round(this.width)}|${this.prefs.textSize}|${this.chars()}|${this.linksVer}|${this.repoSig()}|${src.length}|${hl ? q : ""}|${plain ? 1 : 0}|${head}`;
-    if (r.turn.youMemo?.sig === sig) return r.turn.youMemo.v;
+    const kept = this.yous.get(r.turn);
+    if (kept?.sig === sig) return kept.v;
     const c = this.youText(r);
     // Show all reads up to 200,000 characters of the prompt, and says what it leaves out.
     const max = r.full ? FULL_PROMPT_CHARS / 8 : 4000;
@@ -11577,7 +11632,7 @@ export default class Threads extends View {
     // Its rows at the width inside the bubble's padding (the line has the same padding).
     const linkH = linkMd ? YOU_LINK_GAP + YOU_LINK_LINE * linkLineRows(lk.map((p) => p.t), bw - 2 * ROW.BUBBLE_PX) : 0;
     const v = { ...m, text: c.text, more: c.more, hl, plain, parts, extra, bw, bodyH: capped ? YOU_MAX : raw, capped, long, linkMd, linkH };
-    r.turn.youMemo = { sig, v };
+    this.yous.set(r.turn, { sig, v });
     return v;
   }
 
@@ -13306,6 +13361,10 @@ export default class Threads extends View {
     }
     this.tsel = this.sel && this.findTurn(this.sel) ? this.sel : null;
     this.tscrolled = false;
+    this.tbuilt = false;
+    this.tread = false;
+    this.tmoved = false;
+    this.dropTop();
     this.tscrollTo = this.tsel;
     // What the way back goes by (leaveTraj): whether the reader followed on the newest turn now, and the turn it opens
     // on: with nothing selected the Chat's newest, though the Trajectory shows a hidden agent turn after it as selected.
@@ -13538,7 +13597,7 @@ export default class Threads extends View {
     const k = this.ledgerShown;
     if (k?.rows === L.rows && k.f === f) return k.shown;
     const shown = filterRows(L.rows, f).rows;
-    this.ledgerShown = { rows: L.rows, f, shown, partial: L.partial };
+    this.ledgerShown = { rows: L.rows, f, shown, partial: L.partial, sessions: L.sessions };
     return shown;
   }
   // The selected row, as shown: the one selected, or its turn's heading when the filter hides
@@ -13591,6 +13650,7 @@ export default class Threads extends View {
       if (!r || r.kind === "sess") return;
       this.tsel = r.key;
       this.tscrollTo = r.key;
+      this.trajMoved();
     };
     const step = (from, d) => {
       let j = from + d;
@@ -13643,10 +13703,12 @@ export default class Threads extends View {
     const shown = this.ledgerRows();
     if (key === shown[this.ledgerSel(shown)]?.key) this.toggleDetail(key);
     this.tsel = key;
+    this.trajMoved();
     return true;
   }
   ledgerFilter(key) {
     this.tfilter = toggleFilter(this.tfilter, key);
+    this.trajMoved();
   }
   // The failures counter in the heading: "1 of 2" on a failed call, else "2 failed" ("2+" when
   // some calls' results were not kept).
@@ -13818,6 +13880,7 @@ export default class Threads extends View {
     if (key === shown[this.ledgerSel(shown)]?.key) this.toggleDetail(key);
     this.tsel = key;
     this.tscrollTo = key;
+    this.trajMoved();
     return true;
   }
   // The timeline: a gutter of lane names, then the strip: each turn's number (and its length
@@ -14108,17 +14171,55 @@ export default class Threads extends View {
     const sel = shown[i]?.key ?? null;
     // The first draw shows the selected row (the newest heading when none is selected).
     if (!this.tscrolled && shown.length) { this.tscrolled = true; this.tscrollTo ??= sel; }
+    // The list grew since: the newest turns alone until the first build ends, the turns read so
+    // far until the read does. At the end of each, once, the selected row is shown again, unless
+    // the reader moved the list or the selection meanwhile.
+    const built = shown.length > 0 && !this.ledgerShown?.partial;
+    const readDone = built && !this.unread() && !this.ledgerJob;
+    if (built && (!this.tbuilt || (readDone && !this.tread))) {
+      this.tbuilt = true;
+      if (readDone) this.tread = true;
+      if (!this.tmoved) this.tscrollTo ??= sel;
+    }
+    // The row itself, or its turn's heading when the filter hides it.
+    const place = (key, list) => {
+      const at = list.findIndex((r) => r.key === key);
+      if (at >= 0) return at;
+      const head = this.turnOfRow(key);
+      return list.findIndex((r) => r.key === head);
+    };
+    const cut = this.tcut;
+    const moves = this.tmoves;
+    // The transcript these rows are of: after a pick, the one before's stay drawn while the new
+    // one's are built. Its keys name the new one's turns, so its list writes and selects nothing.
+    const src = this.ledgerShown?.sessions;
+    const ours = () => cut === this.tcut && src === this.sessions;
     const goTo = this.tscrollTo;
+    const j = goTo ? place(goTo, shown) : -1;
+    // After a trim (keepTop): the reader's place, asked for when the rebuild has ended, if nothing
+    // else is. Kept until that list is laid out, so a draw Herdr stops asks again. A row asked for
+    // and shown before then is where the reader is. "center" is the one ask that lands a row at the
+    // same place from above it and from below: the row half a view under the reader's brings theirs
+    // to the top (less than a row past it).
+    const back = j >= 0 || !this.ledgerShown?.partial ? this.tback : null;
+    if (back && j < 0) {
+      const at = back.end ? shown.length - 1 : place(back.key, shown);
+      if (at >= 0) this.tscroll.scroll_to_item(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
+    }
     if (goTo) {
       this.tscrollTo = null;
-      // The row itself, or its turn's heading when the filter hides it.
-      let j = shown.findIndex((r) => r.key === goTo);
-      if (j < 0) { const head = this.turnOfRow(goTo); j = shown.findIndex((r) => r.key === head); }
       // Now, and again once the list has its size (a timer asked for in a draw may not run
       // before the list is laid out at a new width).
       if (j >= 0) {
         this.tscroll.scroll_to_item(j, "center");
-        cx.timer.after(16, (cx) => { this.tscroll.scroll_to_item(j, "center"); cx.notify(); });
+        cx.timer.after(16, (cx) => {
+          // By key: rows can have come in over it since. Not after a trim: the key then names
+          // another turn. Nor over the reader's move since.
+          if (cut !== this.tcut || moves !== this.tmoves) return;
+          const at = place(goTo, this.ledgerShown?.shown ?? []);
+          if (at >= 0) this.tscroll.scroll_to_item(at, "center");
+          cx.notify();
+        });
       }
     }
     return div().id("th-traj-listbox").flex_1().min_h(0).min_w(0).w_full().relative().when(right, (el) => el.h_full())
@@ -14141,14 +14242,31 @@ export default class Threads extends View {
         if (takes) this.tlBase = base;
         cx.notify();
       })
+      .on_scroll_wheel(() => {
+        // Not covered(): the opening draws nothing over the Trajectory (timelineView).
+        if (this.settingsOpen || this.keysOpen) return;
+        this.trajMoved();
+      })
       .child(v_virtual_list("th-traj-list", shown.length, LEDGER_ROW, (j) => shown[j]?.key ?? `gone:${j}`,
         (range) => {
+          // gpui also asks for row 0 alone, to measure the list's width. A list from before a trim is
+          // laid out again when Herdr stops the next draw, or repaints with no draw between: its rows
+          // name turns by their old numbers, so it writes nothing.
+          if (ours() && !(range.start === 0 && range.end === 1 && shown.length > 1)) {
+            this.ttop = shown[range.start]?.key ?? null;
+            this.tend = range.end >= shown.length;
+            if (back === this.tback) this.tback = null;
+          }
           const out = [];
           for (let j = range.start; j < range.end; j++) out.push(this.ledgerRow(t, shown[j], shown[j]?.key === sel, cols, inks));
           return out;
         })
         .track_scroll(this.tscroll)
         .on_item_click((key, cx) => {
+          // A key from before a trim of its session, or of the transcript before a pick, names another
+          // turn now: such a press is let go.
+          const turn = ours() ? null : shown.find((r) => r.key === key)?.turn;
+          if (!ours() && (!turn || this.findTurn(this.turnOfRow(key)) !== turn)) return;
           if (this.ledgerClick(key)) cx.notify();
         })
         .size_full());

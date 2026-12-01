@@ -535,7 +535,7 @@ for (const order of ["asked", "due"]) {
       for (const k of [prev, mid]) {
         const turn = v.findTurn(k);
         turn.prompt = Array.from({ length: 30 }, (_, i) => `line ${i + 1} of the long paste about the checkout total`).join("\n");
-        turn.shapeKey = null;
+        v.unshape(turn);
       }
       v.rowsKey = null;
       draw(v, cx);

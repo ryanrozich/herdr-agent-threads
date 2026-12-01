@@ -19,7 +19,7 @@ async function longReply(n) {
   v.debug = false;
   const turn = v.sessions.at(-1).turns.at(-1);
   turn.after = [paras(n)];
-  turn.shapeKey = null;
+  v.unshape(turn);
   const key = `${v.sessions.length - 1}:${turn.n}`;
   const run = { stops: 0 };
   run.frame = () => { try { draw(v, cx); } catch (e) { if (e !== STOP) throw e; run.stops++; } };
@@ -99,7 +99,7 @@ test("a closed row's reshape that Herdr stops as it works out the height leaves 
   const T = v.sessions.at(-1).turns;
   const t = T.find((x, k) => k < T.length - 1 && v.baseRows.some((r) => r.kind === "turn" && r.turn === x && !r.live && !r.last));
   t.after = [`${(t.after ?? []).join("\n\n")}\n\nA longer made-up reply.\n\nWith more lines.\n\nAnd more.`];
-  t.shapeKey = null;
+  v.unshape(t);
   v.shapeMax = () => -1;
   v.rowsKey = null;
   for (let k = 0; k < 20 && (v.rowJob || v.rowsKey == null); k++) run.frame();
