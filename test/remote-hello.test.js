@@ -7,11 +7,19 @@ import { test, expect } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { setup, fakeMachine, fixture, frame, handlerAfterId, makeCx, unsliced, until, Threads, H, modDir } from "./render-harness.js";
+import { setup, fakeMachine, fixture, frame, makeCx, unsliced, until, Threads, H, modDir } from "./render-harness.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { REMOTE_FILES, coreHash, coreDir, BOOT, parseHello } from "../mods/agent-threads/remote.js";
 
 setup();
+
+// The click handler of the element with this id: the first on_click after it, before the next id.
+function clickOf(calls, id) {
+  const at = calls.findIndex((c) => c[0] === "id" && c[1] === id);
+  if (at < 0) return null;
+  for (let j = at + 1; j < calls.length && calls[j][0] !== "id"; j++) if (calls[j][0] === "on_click") return calls[j].at(-1);
+  return null;
+}
 
 const ID = "00000000-0000-4000-8000-000000000009";
 const CWD = "/w/shop";
@@ -92,7 +100,7 @@ test("a machine without jq: the pane names the machine and jq, offers Retry, and
   const text = shown(v, cx);
   expect(text).toContain("bare needs jq to read sessions");
   expect(text).toContain("Install jq there, then Retry.");
-  expect(handlerAfterId(frame(v, cx), "th-retry", "on_click")).not.toBe(null);
+  expect(clickOf(frame(v, cx), "th-retry")).not.toBe(null);
   expect(boots("bare")).toEqual([]);
   expect(locates("bare")).toEqual([]);
 });
@@ -103,7 +111,7 @@ test("Retry asks the machine again: jq installed meanwhile, the session is found
   const { v, cx } = await paneOn("m1/t4");
   expect(v.res.missing ?? []).toContain("jq");
   m.path = null; // jq is there now
-  const retry = handlerAfterId(frame(v, cx), "th-retry", "on_click");
+  const retry = clickOf(frame(v, cx), "th-retry");
   expect(retry).not.toBe(null);
   retry?.({}, cx);
   await until(() => !v.resolving && v.res?.found, "the second lookup");
@@ -116,7 +124,7 @@ test("a machine that cannot be reached: the pane says so and offers Retry", asyn
   expect(v.res).toEqual({ kind: "remote", on: "m9", unreachable: true });
   const text = shown(v, cx);
   expect(text).toContain("m9 can't be reached");
-  expect(handlerAfterId(frame(v, cx), "th-retry", "on_click")).not.toBe(null);
+  expect(clickOf(frame(v, cx), "th-retry")).not.toBe(null);
 });
 
 test("the first look on a machine puts every script in core-<hash> there, byte for byte, in a folder only its owner reads", async () => {
