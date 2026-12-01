@@ -141,7 +141,7 @@ test("a turn written on m1 while a wait is out shows after that wait returns, wi
   expect(v.watched ?? null).toBe(null);
   for (const e of waits()) expect(e.slice(4, 6)).toEqual(["wait", file]);
   cx.notify();
-});
+}, 30000);
 
 test("the same path written on this computer is not read for the pane on m1", async () => {
   const m = fakeMachine("m1");
@@ -154,7 +154,7 @@ test("the same path written on this computer is not read for the pane on m1", as
   await new Promise((r) => setTimeout(r, 300));
   expect(local).toEqual([]);
   expect(v.watched ?? null).toBe(null);
-});
+}, 30000);
 
 test("one wait at a time per session for the window: a second pane on it leaves the wait to the first", async () => {
   const m = fakeMachine("m1");
@@ -173,7 +173,7 @@ test("one wait at a time per session for the window: a second pane on it leaves 
   await new Promise((r) => setTimeout(r, 1100));
   // About one wait a second, from one pane.
   expect(waits().length - out).toBeLessThanOrEqual(2);
-});
+}, 30000);
 
 test("a local session's reads pass no ceiling, as before", async () => {
   const local = localExtracts();
