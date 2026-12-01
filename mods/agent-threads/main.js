@@ -2876,6 +2876,9 @@ export default class Threads extends View {
   restartView(s, own = false) {
     const ours = this.readClaim ? this.readClaim === s : this.current() === s;
     if (!own && this.reading && ours && readerOf(s) === this) {
+      // A read of the current session asked for meanwhile (read: readAgain) waited for this one's
+      // end, which no longer starts it: the 1 s timer does (readFollowing).
+      if (this.readAgain && this.current() && this.current() !== s) this.readFollowing = true;
       this.readGen = (this.readGen ?? 0) + 1;
       this.reading = false;
       this.readAgain = false;

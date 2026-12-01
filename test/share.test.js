@@ -959,6 +959,21 @@ test("a restart of the older session a /clear left stops the read of it still ou
   expect([p.v.reading, p.v.readClaim ?? null, readerOf(s1) === p.v, windowState().lock?.e === p.v.mem]).toEqual([false, null, false, false]);
 }, 20000);
 
+test("a restart of the older session a /clear left, while the new one's read waits for it: the new session is read", async () => {
+  const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
+  fakeReader({ [f1]: 5, [f2]: 3 });
+  const p = await hungPane(f1, { view: "pinned" });
+  const s1 = p.v.current();
+  p.v.adopt({ kind: "found", id: "made-up-second", file: f2, live: true }, p.cx);
+  const s2 = p.v.current();
+  expect([s2 !== s1, p.v.readAgain]).toEqual([true, true]);
+  p.v.restartView(s1);
+  // The 1 s timer's tick, as Herdr runs it.
+  for (const x of p.cx.everies.filter((e) => e.ms === 1000)) x.fn(p.cx);
+  await until(() => s2.loaded, "the new session read");
+  expect(s2.turns.length).toBe(3);
+}, 20000);
+
 test("picking another transcript keeps no session as the read's claim", async () => {
   const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
   fakeReader({ [f1]: 5, [f2]: 3 });
