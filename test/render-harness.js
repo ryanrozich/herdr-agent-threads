@@ -15,7 +15,7 @@
 // one binding has to stay; app and the mod copied into it, made once; and main.js and ui.js
 // themselves, loaded once, with their own module state.
 import { mock, expect } from "bun:test";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -172,6 +172,19 @@ export function execReal(cmd, args, { env, cwd } = {}) {
       if (e.status === 124 || e.code === "ETIMEDOUT") console.error(`exec: ${cmd} ${args.join(" ")} ran past ${EXEC_LIMIT_S} s and was killed`);
       return { code: e.status ?? 1, stdout: String(e.stdout ?? ""), stderr: String(e.stderr ?? "") };
     }
+}
+// The same, without blocking: a call on a fake machine, as Herdr's exec { on } does not block
+// the pane (the follow's wait there runs for seconds while the pane goes on).
+export function execRealAsync(cmd, args, { env, cwd } = {}) {
+  const opts = { encoding: "utf8", maxBuffer: 1 << 28, timeout: (EXEC_LIMIT_S + 2) * 1000, ...(env ? { env } : {}), ...(cwd ? { cwd } : {}) };
+  return new Promise((done) => {
+    const child = execFile(env ? PERL : "perl", ["-e", EXEC_GUARD, String(EXEC_LIMIT_S), cmd, ...args], opts, (e, stdout, stderr) => {
+      if (!e) { done({ code: 0, stdout, stderr: "" }); return; }
+      if (e.killed || e.code === 124) console.error(`exec: ${cmd} ${args.join(" ")} ran past ${EXEC_LIMIT_S} s and was killed`);
+      done({ code: typeof e.code === "number" ? e.code : 1, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
+    });
+    child.stdin?.end();
+  });
 }
 export function herdrRest() { return {
   home: () => "/home/test", appHome: () => app,
@@ -347,7 +360,7 @@ export function setup() {
       if (locateHook && !m && String(args?.[0] ?? "").endsWith("locate.sh")) { const r = await locateHook(args); if (r) return r; }
       stamp("out");
       const where = m ? { env: machineEnv(m), cwd: opts?.cwd ?? m.root } : undefined;
-      try { return execReal(cmd, args, where); } finally { stamp("in"); }
+      try { return m ? await execRealAsync(cmd, args, where) : execReal(cmd, args, where); } finally { stamp("in"); }
     },
     hc: async (args) => { log.push(["hc", ...args]); return { code: 0, stdout: hcBy[args[1]] ?? hcOut, stderr: "" }; },
     ...herdrRest(),
