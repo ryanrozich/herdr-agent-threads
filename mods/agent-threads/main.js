@@ -2678,7 +2678,7 @@ export default class Threads extends View {
   adopt(r, cx) {
     // A session on another machine is found but not read yet: the pane says so, as before,
     // and keeps what was found.
-    if (r.on && !READ_REMOTE) { this.res = { kind: "remote", on: r.on, found: r }; return; }
+    if (r.on && !READ_REMOTE && r.kind !== "remote") { this.res = { kind: "remote", on: r.on, found: r }; return; }
     const cur = this.current();
     if (r.kind === "pending") {
       // The record names a session whose transcript is not written yet: keep what is shown
