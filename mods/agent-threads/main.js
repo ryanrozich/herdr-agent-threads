@@ -4718,7 +4718,9 @@ export default class Threads extends View {
   // asked again. Nothing here runs in a draw.
   detailTick(cx) {
     const w = this.dwant;
-    if (!w || now() - w.at < DETAIL_SETTLE_MS) return;
+    // Back in the Chat (leaveTraj), the want stays, so pruneCalls keeps its entry for the way
+    // back, but nothing is read for a detail no one sees.
+    if (!this.traj || !w || now() - w.at < DETAIL_SETTLE_MS) return;
     const s = this.sessions[w.si];
     if (s?.file !== w.file) return;
     const c = this.calls.get(w.key);
