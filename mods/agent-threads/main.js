@@ -139,7 +139,7 @@ const READ_TURN_MS = 40;
 // copied) is on neither: a trim never drops it.
 const TURN_KEYED = Object.freeze([
   ["sel", "key"], ["topKey", "key"], ["winSeen", "key", { lazy: true }], ["placeBase", "key", { lazy: true }],
-  ["pinVisit", "key"], ["pinAgain", "key"], ["tsel", "key"], ["tselAuto", "key"], ["selAuto", "key"], ["tscrollTo", "key", { lazy: true }], ["ttop", "key", { lazy: true }], ["tback", ["key"], { lazy: true, keep: true }],
+  ["pinVisit", "key"], ["pinAgain", "key"], ["tsel", "key"], ["tselAuto", "key"], ["selAuto", "key", { lazy: true }], ["tscrollTo", "key", { lazy: true }], ["ttop", "key", { lazy: true }], ["tback", ["key"], { lazy: true, keep: true }],
   ["textSel", "key", { lazy: true }], ["selecting", "key"],
   ["open", "set"], ["full", "set"], ["lineOpen", "set"], ["lineTouched", "set"], ["groupOpen", "set"], ["groupTouched", "set"],
   ["callOpen", "set"], ["callAll", "set"], ["codeDue", "set", { lazy: true }], ["liveCode", "set", { lazy: true }],
@@ -1058,7 +1058,6 @@ export default class Threads extends View {
     // Chat's follow, or the Trajectory's own, selected, which the other pane takes only when at its
     // newest (syncSel).
     this.tselAuto = null;
-    this.selAuto = null;
     this.tdetail = null;
     // syncSel: this copy's own id in shared("threads.turnSel"), and whether this Chat's
     // Trajectory pane is open (the 1 s timer and openTraj set it).
@@ -3324,7 +3323,6 @@ export default class Threads extends View {
     // of shaped text, and the session's code editors and Select view.
     const si = this.sessions.indexOf(s);
     this.dropBuilt();
-    this.tnewest = null;
     if (si >= 0) {
       this.dropCode(`${si}:`);
       if (this.selEditor?.key?.startsWith(`${si}:`)) this.endSelect();
@@ -14360,7 +14358,7 @@ export default class Threads extends View {
   }
 
   // ledgerList: the Trajectory pane follows the newest turn, whether or not a Chat follows. tnewest:
-  // the newest turn it saw, none after a restart, a pick or a refusal (the list is gone), so their
+  // the newest turn it saw, none after a restart (a refusal's too) or a pick (the list is gone), so their
   // first list follows nothing. The Trajectory in the Chat's own pane stays on the turn it opened on.
   followTraj(shown) {
     const key = this.newestTurn();

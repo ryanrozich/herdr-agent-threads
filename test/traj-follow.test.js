@@ -285,16 +285,21 @@ test("at its newest, a turn picked in the Chat away from the end moves the list 
   expect([list.off, v.turnOfRow(v.tsel)]).toEqual([off, "0:5"]);
 }, 20000);
 
-test("scrolled up, a trim builds the rows again from the newest turn on: that is not the reader at the newest, and a new turn then leaves the list", async () => {
-  const { v, s, list } = await scrolledUp();
-  const top = list.top0()?.turn;
+// The oldest n turns go, as the window's guard lets them go (as in ledger-place.test.js).
+function letGo(v, s, n) {
   budget.measure(s);
   const had = s.turns.length;
-  for (let i = 0; had - s.turns.length < 3 && i < 200; i++) {
+  for (let i = 0; had - s.turns.length < n && i < 200; i++) {
     const k = budget.trim(s, budget.sessionBytes(s, 1) - 1, 1);
     if (k) v.trimmedAll(s, k);
   }
-  expect(had - s.turns.length).toBe(3);
+  expect(had - s.turns.length).toBe(n);
+}
+
+test("scrolled up, a trim builds the rows again from the newest turn on: that is not the reader at the newest, and a new turn then leaves the list", async () => {
+  const { v, s, list } = await scrolledUp();
+  const top = list.top0()?.turn;
+  letGo(v, s, 3);
   list.layout();
   expect(v.ledgerShown?.partial).toBe(true);
   list.settle();
@@ -319,6 +324,35 @@ test("at its newest, a restart reads the same turns in again: no new turn came, 
   list.settle();
   expect(s.turns.length).toBe(n);
   expect(v.tsel).toBe(before);
+}, 20000);
+
+test("a trim moves the Trajectory's own follow with its turn: sent again under its new number, it is still the follow's move", async () => {
+  const { v, s, list } = await atNewest();
+  comeIn(s);
+  list.settle();
+  v.syncSel();
+  expect(state.shared["threads.turnSel"]?.[v.terminal]).toMatchObject({ key: newestKey(s), auto: true });
+  letGo(v, s, 3);
+  list.settle();
+  v.syncSel();
+  expect(state.shared["threads.turnSel"]?.[v.terminal]).toMatchObject({ key: newestKey(s), pane: "trajectory", auto: true });
+}, 20000);
+
+test("opened while the session is read, at its newest: the selection does not move with each chunk, and the newest turn is in view once it is read", async () => {
+  const { v, s, list } = await trajPane(5, false);
+  list.settle();
+  const sel = v.tsel;
+  for (let n = 15; n <= 45; n += 10) {
+    add(s, n - 10, n);
+    s.version++;
+    list.settle();
+    expect(v.unread()).toBe(true);
+    expect(v.tsel).toBe(sel);
+  }
+  s.loaded = true;
+  s.version++;
+  list.settle();
+  expect(list.shows(newest(s))).toBe(true);
 }, 20000);
 
 // ---- the Chat's side ----
@@ -362,6 +396,20 @@ test("the Chat's follow marks the new turn it selects as its own move (auto); En
   v.syncSel();
   expect(sent(v).key).toBe(newestKey(s));
   expect(sent(v).auto).toBeUndefined();
+}, 20000);
+
+test("a following Chat whose rows were still being built marks the newest turn the build's end selects as the follow's move (auto)", async () => {
+  const { v, cx, s } = await chatPane();
+  v.followNewest();
+  // The build selectNewest found going (latestDue), which ends after the new turn came in.
+  v.latestDue = { sel: v.sel };
+  comeIn(s);
+  v.rows();
+  v.latestAfterBuild();
+  settleRows(v, cx);
+  expect([v.sel, v.follow]).toEqual([newestKey(s), true]);
+  v.syncSel();
+  expect(sent(v)).toMatchObject({ key: newestKey(s), pane: "chat", auto: true });
 }, 20000);
 
 test("a Chat scrolled up away from its newest leaves the Trajectory's own move to a new turn, and takes a turn picked there", async () => {
