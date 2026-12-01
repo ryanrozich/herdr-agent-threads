@@ -161,7 +161,7 @@ test("at its newest with no Chat following, a new turn is shown and selected in 
   comeIn(s);
   list.settle();
   expect(list.shows(newest(s))).toBe(true);
-  expect(v.turnOfRow(v.tsel)).toBe(newestKey(s));
+  expect(v.tsel).toBe(newestKey(s));
   // Sent to the Chat as the follow's own move, which a Chat scrolled up leaves.
   v.syncSel();
   expect(state.shared["threads.turnSel"]?.[v.terminal]).toMatchObject({ key: newestKey(s), pane: "trajectory", auto: true });
@@ -169,7 +169,7 @@ test("at its newest with no Chat following, a new turn is shown and selected in 
   comeIn(s);
   list.settle();
   expect(list.shows(newest(s))).toBe(true);
-  expect(v.turnOfRow(v.tsel)).toBe(newestKey(s));
+  expect(v.tsel).toBe(newestKey(s));
 }, 20000);
 
 test("at its newest, with the Chat's follow selecting the new turn too, the Trajectory shows and selects it", async () => {
@@ -195,6 +195,9 @@ test("opened beside a following Chat, before its first layout, the Trajectory ta
   const { v, s, list } = await trajPane(40);
   fromChat(v, newestKey(s), 1000, true);
   expect(v.turnOfRow(v.tsel)).toBe(newestKey(s));
+  // Taken, it is not sent back as the Trajectory's own.
+  v.syncSel();
+  expect(state.shared["threads.turnSel"]?.[v.terminal]?.by).toBe("chat-copy");
   // The Chat's next one before the first layout: taking the first left it at its newest.
   comeIn(s);
   fromChat(v, newestKey(s), 2000, true);
@@ -379,6 +382,17 @@ test("a trim moves the Trajectory's own follow with its turn: sent again under i
   list.settle();
   v.syncSel();
   expect(state.shared["threads.turnSel"]?.[v.terminal]).toMatchObject({ key: newestKey(s), pane: "trajectory", auto: true });
+}, 20000);
+
+test("at its newest, a trim with the reader on another row near the end leaves that row selected", async () => {
+  const { v, s, list } = await atNewest();
+  const before = `0:${s.turns.length - 1}`;
+  list.click(before);
+  list.settle();
+  const turn = v.findTurn(before);
+  letGo(v, s, 3);
+  list.settle();
+  expect(v.findTurn(v.tsel)).toBe(turn);
 }, 20000);
 
 test("opened while the session is read, at its newest: the selection does not move with each chunk, and the newest turn is in view once it is read", async () => {
