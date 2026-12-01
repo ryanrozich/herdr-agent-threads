@@ -170,9 +170,11 @@ export function herdrRest() { return {
   readTextFile: async (p, opts) => {
     const on = opts?.on ?? null;
     if (on == null) return recordFiles[p] ?? null;
-    if (remoteFiles[on] && Object.hasOwn(remoteFiles[on], p)) return remoteFiles[on][p];
+    // A machine that is not there refuses every read, as an exec there does; a file given for a
+    // machine that is there comes before its disk.
     const m = machines[on];
     if (!m) throw new Error(`readTextFile: machine ${on} is not connected`);
+    if (remoteFiles[on] && Object.hasOwn(remoteFiles[on], p)) return remoteFiles[on][p];
     if (!String(p).startsWith(`${m.root}/`)) return null;
     try { return readFileSync(p, "utf8"); } catch { return null; }
   },
