@@ -473,6 +473,29 @@ test("a following Chat whose rows were still being built marks the newest turn t
   expect(sent(v)).toMatchObject({ key: newestKey(s), pane: "chat", auto: true });
 }, 20000);
 
+test("a following Chat whose followed agent turn ends hidden selects the turn before it as the follow's move (auto)", async () => {
+  const { v, cx, s } = await chatPane();
+  v.shareSeen = v.shareMark(s, true);
+  // A running agent turn (shown while it runs), followed.
+  const i = s.turns.length;
+  for (const e of [{ k: "p", o: "peer", ts: ts(i), t: `note ${i + 1}` }, { k: "u", n: "Bash", id: `toolu_${i}`, ts: ts(i) }]) apply(s, e);
+  s.version++;
+  expect(v.followShared(cx)).toBe(true);
+  settleRows(v, cx);
+  expect(v.sel).toBe(newestKey(s));
+  v.syncSel();
+  expect(sent(v)).toMatchObject({ key: newestKey(s), auto: true });
+  // It ends with no reply: hidden, and the Chat goes back to the turn before it.
+  apply(s, { k: "d", ts: ts(i), ms: 1000 });
+  s.version++;
+  v.shareSeen = v.shareMark(s, true);
+  v.rows();
+  settleRows(v, cx);
+  expect([v.sel, v.follow]).toEqual([`0:${i}`, true]);
+  v.syncSel();
+  expect(sent(v)).toMatchObject({ key: `0:${i}`, pane: "chat", auto: true });
+}, 20000);
+
 test("a Chat scrolled up away from its newest leaves the Trajectory's own move to a new turn, and takes a turn picked there", async () => {
   const { v, cx, s } = await chatPane();
   v.sel = "0:4";

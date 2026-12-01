@@ -5892,7 +5892,13 @@ export default class Threads extends View {
     if (!this.sel) return;
     const keys = this.turnKeys(this.baseRows);
     if (!keys.length || keys.includes(this.sel)) return;
-    if (this.follow) { this.sel = keys[keys.length - 1]; this.toBottom = true; return; }
+    if (this.follow) {
+      // The follow's own move still (selAuto): a followed turn that ended hidden is no pick.
+      if (this.selAuto === this.sel) this.selAuto = keys[keys.length - 1];
+      this.sel = keys[keys.length - 1];
+      this.toBottom = true;
+      return;
+    }
     const [si, n] = this.sel.split(":").map(Number);
     let pick = null;
     for (const k of keys) { const [ks, kn] = k.split(":").map(Number); if (ks < si || (ks === si && kn < n)) pick = k; }
