@@ -1,6 +1,7 @@
 // agent-threads: what the Trajectory's rows and detail say about a call, as data. Pure
 // JavaScript with no Herdr imports, tested under bun (test/detail.test.js); main.js draws what
 // this returns.
+import { fmtTokens } from "./core/turns.js";
 
 // The most characters of a folder's name a row shows, its "…" among them. A list 390 px wide has
 // 33 columns for a Bash row's words: 12 for the folder and a gap leave the command 20, and 13
@@ -70,9 +71,12 @@ export function cdTip(text, own, home) {
 export const DETAIL_LINES = 60;
 export const DETAIL_LINE_CHARS = 400;
 export const DETAIL_CHARS = 4000;
-// The detail body's line, in px (12 px text), for the "$" line's rule.
-export const DETAIL_LINE_H = 18;
-// The heading (34), the tab row (32) and the button line (35) under the list or along the bottom.
+// The detail body's line, in px: Herdr's line height is 1.618 of the text size (12 px), rounded,
+// whatever the font.
+export const DETAIL_LINE_H = 19;
+// The padding over and under the body's text, both together.
+export const DETAIL_PAD_H = 16;
+// The heading (34), the tab row (32) and the button line (35).
 export const DETAIL_CHROME_H = 34 + 32 + 35;
 
 // { text, shown, total, cut }: the text to draw, how many source lines it holds, how many the
@@ -124,10 +128,29 @@ export function stepTab(tab, d) {
   return DETAIL_TABS[(i + d + DETAIL_TABS.length) % DETAIL_TABS.length];
 }
 
+// The fewest lines of text the body may have under the tabs with a button line below it, and the
+// narrowest detail whose tabs line has room for the buttons' words after the two tabs: 20 px of
+// padding, four gaps of 6, and Input, "Result 123456", Copy and Viewer, each 16 px and its
+// characters at 0.62 of 12 px.
+export const DETAIL_BODY_MIN = 8;
+export const DETAIL_WORDS_MIN = 317;
+// The narrowest detail whose heading has the call's time and start beside its title.
+export const DETAIL_FIGS_MIN = 340;
+// Where a detail h px tall and w px wide has its buttons: "line", their own line under the body;
+// where that would leave the body under DETAIL_BODY_MIN lines, "words" or (too narrow for them)
+// "icons" at the right end of the tabs line. h is the pane's doing alone (main.js detailH), so
+// where the buttons are never changes what decides it.
+export function detailButtons(h, w) {
+  if (h - DETAIL_CHROME_H - DETAIL_PAD_H >= DETAIL_BODY_MIN * DETAIL_LINE_H) return "line";
+  return w >= DETAIL_WORDS_MIN ? "words" : "icons";
+}
+
 // How many lines the Result tab's "$" line may take: two, or one where the body under the tabs
-// (the detail's height less its heading, tabs and buttons) holds fewer than six lines.
+// (the detail's height less its heading, tabs and padding, and its button line where it has one)
+// holds fewer than six lines.
 export function dollarRows(detailH) {
-  return detailH - DETAIL_CHROME_H < 6 * DETAIL_LINE_H ? 1 : 2;
+  const chrome = detailButtons(detailH, 0) === "line" ? DETAIL_CHROME_H : DETAIL_CHROME_H - 35;
+  return detailH - chrome - DETAIL_PAD_H < 6 * DETAIL_LINE_H ? 1 : 2;
 }
 // The "$" line: "$ " and the command, held to rows lines of a body w px wide (about 7.2 px a
 // mono character at 12 px), with a "…" where it is cut. The whole command is on the Input tab.
@@ -158,4 +181,20 @@ export function callHead(fields) {
   const started = String(f.get("Started") ?? "").replace(/ into the turn$/, "");
   const t = !took || took === "not recorded" ? null : took === "still running" ? took : `took ${took}`;
   return [t, /^\d/.test(started) ? `at ${started}` : null].filter(Boolean);
+}
+
+// The call's state that Result says first, as one line: that its turn was interrupted, and its
+// subagent's recorded state. null where there is neither. r is the row (ledger.js).
+export function callState(r) {
+  const sub = r?.sub?.state ? [`Subagent ${r.sub.state}`, r.sub.tokens ? `${fmtTokens(r.sub.tokens)} tok` : null] : [];
+  return [r?.interrupted ? "The turn was interrupted" : null, ...sub].filter(Boolean).join(" · ") || null;
+}
+
+// Whether the heading of a detail w px wide cuts the title, by the widest font's estimate (0.62 of
+// the size a character): the padding (24), the tag (12 and its characters), the figures, the close
+// button (24) and a gap of 8 before all but the first take the rest.
+export function titleCut(title, tag, figs, w) {
+  const text = (s, px) => String(s ?? "").length * px * 0.62;
+  const rest = figs.reduce((n, x) => n + 8 + text(x, 11.5), 24 + 12 + text(tag, 11) + 8 + 8 + 24);
+  return text(title, 12.5) > w - rest;
 }

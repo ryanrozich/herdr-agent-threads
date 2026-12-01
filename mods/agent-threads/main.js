@@ -106,7 +106,7 @@ import {
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
   BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft,
 } from "./ledger.js";
-import { cdNamed, cdRow, cdTip, callView, tabLabels, stepTab, dollarRows, dollarText, bodyState, callHead } from "./detail.js";
+import { cdNamed, cdRow, cdTip, callView, tabLabels, stepTab, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import {
   timelineHit, tlBox, tornPoints, polyRows, tlStrip, hatchLines, tlNumbers, tlBar, tlOver, tlRow, tlPathOf, tlDraw, TL_MADE,
   TL_LANES, TL_MIN_W, TL_H, TL_GUT, TL_AX, TL_TK, TL_LT, TL_LANE, TL_PT, TL_ROWS_MIN,
@@ -14353,12 +14353,9 @@ export default class Threads extends View {
   // The detail: the row's tag and title with a close button, its fields, then its whole words.
   // At the right of the ledger, width px wide (from 900 px on the right, from 700 px along the
   // bottom: ledger.js trajLayout), else under it.
-  // Whether the detail has tabs: under the list, and along the bottom. On the right from 900 px
-  // its Input and Result are sections in one scrolling body.
-  detailTabs() {
-    const shape = this.trajShape(false);
-    return shape.side === "under" || (shape.side === "right" && this.trajPane && this.trajDock === "bottom");
-  }
+  // Whether a call's detail has tabs: wherever there is a detail, by the pane's width and place.
+  // The dock prop does not say: a pane moved to the bottom by hand has none.
+  detailTabs() { return this.trajShape(false).side !== "none"; }
   // The detail's own height, from rootH: under the list as ledgerDetail sizes it, beside it the
   // list's measured height (tlistH).
   detailH(right) {
@@ -14386,9 +14383,11 @@ export default class Threads extends View {
           .when(d.code, (x) => x.font_family(this.mono())).child(String(d.text).slice(0, 4000)))));
   }
 
-  // A read call's detail: the heading line (its tag, name, time, start and close), then under the
-  // list and along the bottom two tabs, Input and Result, each a body that scrolls and a line of
-  // buttons; on the right the fields, then Input and Result as sections in one scrolling body.
+  // A read call's detail: the heading line (its tag, name, time, start and close; a narrow one
+  // leaves the time and the start to the fields), then two tabs, Input (with the call's fields,
+  // before it, or after it in a short pane) and Result, each a body that scrolls, and the buttons:
+  // a line under the body, or in a short pane at the right end of the tabs line (detailButtons).
+  // Each call's tab has a scroll area of its own id, so it starts at the top and a redraw keeps it.
   // Every text was cut when the read landed (detail.js callView); the draw cuts nothing, but
   // the $ line, a slice of at most two lines' characters.
   callDetail(t, d, r, inks, right, width) {
@@ -14399,12 +14398,15 @@ export default class Threads extends View {
     const c = this.calls.get(this.dwant.key) ?? null;
     const v = c?.view ?? null;
     const open = Boolean(r.open) || r.lk === "running" || r.lk === "noresult";
-    const tabs = this.detailTabs();
     const tab = this.dtab ?? "result";
     const h = this.detailH(right);
     const bodyW = right ? width ?? 300 : this.pw();
     const dim = (id, text) => div().id(id).text_size(11.5).text_color(t.dim).child(text);
     const textBox = (id, text, code = true) => div().id(id).text_size(12).text_color(t.foreground).when(code, (x) => x.font_family(mono)).child(text);
+    const field = ([label, value]) => h_flex().gap(12).items_start().min_w(0)
+      .child(div().flex_none().w(96).text_size(12).text_color(t.dim).child(label))
+      .child(div().flex_1().min_w(0).text_size(12).text_color(label === "Result" && value === "failed" ? t.blocked : t.foreground).child(value));
+    const openView = () => this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, name: r.tool });
     const cutLine = (id, part) => (part?.cut ? dim(id, `Showing ${part.shown} of ${part.total} lines`) : null);
     // Until the read lands, the row's own text (the reader's 120 characters) stands for the input.
     const early = c?.whole == null && c?.input == null && r.text ? String(r.text) : null;
@@ -14417,15 +14419,23 @@ export default class Threads extends View {
         v?.inputOf ? dim(`${pre}-of`, `Cut at 16,384 of ${v.inputOf.toLocaleString("en-US")} characters`) : null,
         v?.summary ? dim(`${pre}-summary`, "The summary only: Threads does not read this agent's whole input") : null].filter(Boolean);
     };
-    const resultPart = (pre, dollar) => {
+    const resultPart = (pre) => {
       const st = bodyState(c, "result", { open });
       const out = [];
+      const said = callState(r);
+      if (said) out.push(div().id(`${pre}-state-line`).flex_none().text_size(11.5).text_color(t.dim).truncate().tooltip(said).child(said));
       const cmd = v?.command ?? (this.dwant.shell ? early : null);
-      if (dollar && cmd) out.push(div().id(`${pre}-dollar`).text_size(12).font_family(mono).text_color(t.dim).child(dollarText(cmd, bodyW, dollarRows(h))));
-      if (st) out.push(dim(`${pre}-state`, st));
-      else out.push(h_flex().id(`${pre}-box`).gap(8).items_start().min_w(0)
+      if (cmd) out.push(div().id(`${pre}-dollar`).text_size(12).font_family(mono).text_color(t.dim).child(dollarText(cmd, bodyW, dollarRows(h))));
+      // An interrupted call with no result: its state line has said so, and no result is to come.
+      const over = r.interrupted && st === "No result yet";
+      if (st && !over) out.push(dim(`${pre}-state`, st));
+      else if (!st) out.push(h_flex().id(`${pre}-box`).gap(8).items_start().min_w(0)
         .when(c?.err === true, (el) => el.child(div().flex_none().w(2).h_full().bg(t.blocked)))
-        .child(div().flex_1().min_w(0).child(textBox(`${pre}-text`, v?.result?.text ?? "", true))), cutLine(`${pre}-cut`, v?.result));
+        .child(div().flex_1().min_w(0).child(textBox(`${pre}-text`, v?.result?.text ?? "", true))));
+      // The viewer shows more of it, as much as was read (calls.sh keeps 24,576 characters).
+      if (!st && v?.result?.cut) out.push(h_flex().id(`${pre}-cut`).gap(6).items_center().flex_wrap().min_w(0)
+        .child(div().text_size(11.5).text_color(t.dim).child(`Showing ${v.result.shown} of ${v.result.total} lines`))
+        .child(button(`${pre}-more`, "Open in viewer", "Open the result in the viewer (o)", openView)));
       return out.filter(Boolean);
     };
     // Copy on Result copies the output alone, never the $ line; on Input, the whole input read.
@@ -14434,46 +14444,48 @@ export default class Threads extends View {
     const button = (id, label, tip, fn) => h_flex().id(id).on_click((_e, cx) => { cx.stop_propagation(); fn(cx); cx.notify(); })
       .flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer()
       .text_size(12).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip).child(label);
-    const buttons = (which) => h_flex().id("th-traj-detail-buttons").flex_none().h(35).px(12).gap(6).items_center().when(tabs, (el) => el.border_t(1).border_color(t.border))
-      .when(copyText(which) != null && copyText(which) !== "", (el) => el.child(button("th-traj-detail-copy", "Copy", which === "input" ? "Copy the input" : "Copy the output", (cx) => cx.write_to_clipboard(String(copyText(which))))))
-      .when(which === "result" && c?.out != null && c.out !== "", (el) => el.child(button("th-traj-detail-view", "Open in viewer", "Open the result in the viewer (o)",
-        () => this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, name: r.tool }))));
+    const place = detailButtons(h, bodyW);
+    const acts = (which) => [
+      ["th-traj-detail-copy", "copy", "Copy", which === "input" ? "Copy the input" : "Copy the output", copyText(which) != null && copyText(which) !== "", (cx) => cx.write_to_clipboard(String(copyText(which)))],
+      ["th-traj-detail-view", "file-search", place === "words" ? "Viewer" : "Open in viewer", "Open the result in the viewer (o)", which === "result" && c?.out != null && c.out !== "", openView],
+    ].filter((a) => a[4]);
+    // Added to the row that holds them: the line under the body, or the tabs line.
+    const addButtons = (row, which) => acts(which).reduce((el, [id, icon, label, tip, , fn]) => el.child(place === "icons"
+      ? this.iconButton(t, id, icon, tip, (_e, cx) => { fn(cx); cx.notify(); })
+      : button(id, label, tip, fn)), row);
+    const figs = bodyW >= DETAIL_FIGS_MIN ? callHead(d.fields) : [];
     // Made inside the box's chain (head()), so its words come after the box's id.
     const head = () => h_flex().flex_none().h(34).px(12).gap(8).items_center().border_b(1).border_color(t.border)
       .child(div().flex_none().px(6).h(18).flex().items_center().rounded(4).bg(alpha(tagInk, 0.16)).text_size(11).text_color(tagInk).child(d.tag))
-      .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_semibold().when(d.code, (el) => el.font_family(mono)).child(d.title))
-      .when(tabs, (el) => el.children(callHead(d.fields).map((x, j) => div().id(`th-traj-detail-fig-${j}`).flex_none().text_size(11.5).text_color(t.dim).child(x))))
+      .child(div().id("th-traj-detail-title").flex_1().min_w(0).truncate().text_size(12.5).font_semibold().when(d.code, (el) => el.font_family(mono))
+        .when(titleCut(d.title, d.tag, figs, bodyW), (el) => el.tooltip(d.title)).child(d.title))
+      .children(figs.map((x, j) => div().id(`th-traj-detail-fig-${j}`).flex_none().text_size(11.5).text_color(t.dim).child(x)))
       .child(this.iconButton(t, "th-traj-detail-close", "x", "Close the detail (Esc)", (_e, cx) => { this.tdetail = false; cx.notify(); }));
     const box = v_flex().id("th-traj-detail").flex_none().min_h(0).bg(t.background)
       .when(right, (el) => el.w(width ?? 300).h_full().border_l(1).border_color(t.border))
       .when(!right, (el) => el.w_full().h(h).border_t(1).border_color(t.border));
-    if (tabs) {
-      const L = tabLabels(v);
-      const tabBtn = (key) => {
-        const on = tab === key;
-        return h_flex().id(`th-traj-tab-${key}`).flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer()
-          .text_size(12).text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.raised))
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => { cx.stop_propagation(); this.dtab = key; cx.notify(); })
-          .child(L[key]);
-      };
-      return box.child(head())
-        .child(h_flex().id("th-traj-tabs").flex_none().h(32).px(10).gap(6).items_center().border_b(1).border_color(t.border).child(tabBtn("input")).child(tabBtn("result")))
-        .child(v_flex().id("th-traj-detail-body").flex_1().min_h(0).overflow_y_scrollbar().px(12).py(8).gap(6)
-          .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out", true)))
-        .child(buttons(tab));
-    }
-    const field = ([label, value]) => h_flex().gap(12).items_start().min_w(0)
-      .child(div().flex_none().w(96).text_size(12).text_color(t.dim).child(label))
-      .child(div().flex_1().min_w(0).text_size(12).text_color(label === "Result" && value === "failed" ? t.blocked : t.foreground).child(value));
-    const section = (id, label) => div().id(id).pt(10).text_size(11.5).font_semibold().text_color(t.muted).child(label);
-    const n = v?.result?.total;
+    const L = tabLabels(v);
+    const tabBtn = (key) => {
+      const on = tab === key;
+      return h_flex().id(`th-traj-tab-${key}`).flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer()
+        .text_size(12).text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.raised))
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => { cx.stop_propagation(); this.dtab = key; cx.notify(); })
+        .child(L[key]);
+    };
+    const fields = (el, before) => {
+      const gap = () => div().id("th-traj-detail-fields").h(4);
+      return before ? el.children(d.fields.map(field)).child(gap()) : el.child(gap()).children(d.fields.map(field));
+    };
     return box.child(head())
-      .child(v_flex().id("th-traj-detail-body").flex_1().min_h(0).overflow_y_scrollbar().px(12).py(10).gap(6)
-        .children(d.fields.map(field))
-        .child(section("th-traj-in-label", "Input")).children(inputPart("th-traj-in"))
-        .child(section("th-traj-out-label", n ? `Result · ${n} line${n === 1 ? "" : "s"}` : "Result")).children(resultPart("th-traj-out", false))
-        .child(buttons("result")));
+      .child(h_flex().id("th-traj-tabs").flex_none().h(32).px(10).gap(6).items_center().border_b(1).border_color(t.border).child(tabBtn("input")).child(tabBtn("result"))
+        .when(place !== "line", (el) => addButtons(el.child(div().flex_1().min_w(0)), tab)))
+      .child(v_flex().id("th-traj-detail-body").flex_1().min_h(0)
+        .child(v_flex().id(`th-traj-detail-scroll:${this.dwant.key}:${tab}`).flex_1().min_h(0).overflow_y_scrollbar().px(12).py(8).gap(6)
+          .when(tab === "input" && place === "line", (el) => fields(el, true))
+          .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out"))
+          .when(tab === "input" && place !== "line", (el) => fields(el, false))))
+      .when(place === "line", (el) => el.child(addButtons(h_flex().id("th-traj-detail-buttons").flex_none().h(35).px(12).gap(6).items_center().border_t(1).border_color(t.border), tab)));
   }
 
   // The foot: the Chat's status line, with the Trajectory's numbers (ledger.js ledgerStatus).

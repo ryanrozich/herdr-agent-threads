@@ -171,7 +171,7 @@ test("cd on a row: the tooltip is the whole command for a cd to another folder a
 });
 
 // ---- slice 2: a call's Input and Result in the detail, as data ----
-const { DETAIL_LINES, DETAIL_LINE_CHARS, DETAIL_CHARS, DETAIL_CHROME_H, DETAIL_LINE_H, cutText, callView, tabLabels, stepTab, dollarRows, dollarText, bodyState, callHead } = detail;
+const { DETAIL_LINES, DETAIL_LINE_CHARS, DETAIL_CHARS, cutText, callView, tabLabels, stepTab, dollarRows, dollarText, bodyState, callHead } = detail;
 
 test("a detail's text is cut by source lines and characters, never by measuring, and says how much it has", () => {
   expect(cutText("a\nb\nc")).toEqual({ text: "a\nb\nc", shown: 3, total: 3, cut: false });
@@ -215,8 +215,9 @@ test("the tabs are Input and Result, Result with its line count, and [ and ] ste
 });
 
 test("the $ line takes two lines, or one where the body under the tabs holds fewer than six (the 291 px pane)", () => {
-  expect(dollarRows(DETAIL_CHROME_H + 6 * DETAIL_LINE_H)).toBe(2);
-  expect(dollarRows(DETAIL_CHROME_H + 6 * DETAIL_LINE_H - 1)).toBe(1);
+  // A pane this short has its buttons on the tabs line: the heading, the tabs, the padding, six lines.
+  expect(dollarRows(34 + 32 + 16 + 6 * 19)).toBe(2);
+  expect(dollarRows(34 + 32 + 16 + 6 * 19 - 1)).toBe(1);
   // Under the list the detail is 140 to 300 px tall.
   expect([dollarRows(140), dollarRows(300)]).toEqual([1, 2]);
   const cmd = `npm run lint -- ${"src/panel ".repeat(30)}`.trim();

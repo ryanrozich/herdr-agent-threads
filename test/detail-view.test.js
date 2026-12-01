@@ -85,6 +85,8 @@ test("the row's data, its compact tooltip and its detail keep the whole command"
   // Drawn: with the row selected and the detail open, the detail has all of it.
   v.tsel = r.key;
   v.tdetail = true;
+  // The detail has tabs: the whole command is on its Input tab.
+  v.dtab = "input";
   const c = frame(v, cx);
   const from = c.findIndex((e) => e[0] === "id" && e[1] === "th-traj-detail-body");
   expect(from).toBeGreaterThan(-1);
@@ -273,13 +275,34 @@ test("] and [ step the tabs, Input shows the whole input, and the tab picked sta
   frame(v, cx);
   expect(v.ledgerAction("ltabNext", cx)).toBe(true);
   let c = frame(v, cx);
-  expect(words(after(c, "th-traj-detail-body"))[0]).toBe(LINT.whole);
+  // The body's words, and those from the end of the fields on: the fields come before the input
+  // here, and after it in a short pane.
+  const at = (id) => c.findIndex((e) => e[0] === "id" && e[1] === id);
+  const parts = () => {
+    expect(at("th-traj-detail-fields")).toBeGreaterThan(at("th-traj-detail-body"));
+    expect(at("th-traj-detail-body")).toBeGreaterThan(-1);
+    return [words(c.slice(at("th-traj-detail-body"))), words(c.slice(at("th-traj-detail-fields")))];
+  };
+  const whole = (first) => {
+    const [b, end] = parts();
+    expect([b[0], end[0]]).toEqual(first);
+    expect([b.filter((x) => x === LINT.whole).length, b.filter((x) => x.includes(LINT.out.split("\n")[0]))]).toEqual([1, []]);
+  };
+  whole(["Turn", LINT.whole]);
+  const sizes = [v.tlistH, v.rootH];
+  [v.tlistH, v.rootH] = [165, 400];
+  c = frame(v, cx);
+  whole([LINT.whole, "Turn"]);
+  [v.tlistH, v.rootH] = sizes;
+  c = frame(v, cx);
   expect(words(after(c, "th-traj-detail-body")).some((x) => x.startsWith("$ "))).toBe(false);
   v.tsel = callRows(v)[1].key;
   c = frame(v, cx);
   expect(v.dtab).toBe("input");
   // Not read yet: the row's own text, and that it is reading.
-  expect(words(after(c, "th-traj-detail-body")).slice(0, 2)).toEqual(["src/cart.ts", "Reading…"]);
+  expect(parts()[0][0]).toBe("Turn");
+  expect(parts()[1].slice(0, 2)).toEqual(["src/cart.ts", "Reading…"]);
+  expect(parts()[0].filter((x) => x === "src/cart.ts").length).toBe(1);
   expect(v.ledgerAction("ltabPrev", cx)).toBe(true);
   expect(v.dtab).toBe("result");
 });
@@ -340,19 +363,6 @@ test("the $ line takes two lines in a tall detail and one in the 291 px pane's",
     const body = words(after(frame(v, cx), "th-traj-detail-body"));
     expect([rootH, body[0]]).toEqual([rootH, dollarText(cmd, v.pw(), rows)]);
   }
-});
-
-test("on the right from 900 px the detail has its fields, then Input and Result as sections, with no tabs", async () => {
-  const { v, cx } = await callDetailPane(LINT, { w: 960 });
-  const c = frame(v, cx);
-  expect(has(c, "th-traj-tabs")).toBe(false);
-  const body = words(after(c, "th-traj-detail-body"));
-  expect(body).toContain("Input");
-  expect(body).toContain("Result · 3 lines");
-  expect(body.indexOf(LINT.whole)).toBeLessThan(body.indexOf(LINT.out));
-  // No $ line: the Input is right above.
-  expect(body.some((x) => x.startsWith("$ "))).toBe(false);
-  expect(v.ledgerAction("ltabNext", cx)).toBe(false);
 });
 
 test("a turn's heading row has no call: its detail keeps today's fields and no tabs", async () => {
