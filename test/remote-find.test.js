@@ -43,7 +43,13 @@ async function panesOn(addresses, fg) {
     out.push(v);
   }
   for (const v of out) await until(() => !v.resolving && v.res?.kind !== "resolving", "the pane's lookup");
+  for (const v of out) await readDone(v);
   return out;
+}
+// Waits, up to 8 s, until the pane has read what it found: a read still going on m1 when a test
+// ends would ask m1 in the next one.
+async function readDone(v) {
+  for (let i = 0; i < 320 && v.current() && (!v.current().loaded || v.reading); i++) await new Promise((r) => setTimeout(r, 25));
 }
 
 // Every locate.sh call that ran on this computer.
@@ -151,6 +157,7 @@ test("a pane pinned to a transcript on m1 (props transcriptOn) carries the machi
   const v = unsliced(new Threads());
   v.init(H.state.props, makeCx());
   await until(() => !v.resolving && v.res?.kind !== "resolving", "the pane's lookup");
+  await readDone(v);
   expect(v.res.on).toBe("m1");
   expect(v.res.file).toBe(file);
   expect(v.res.via).toBe("props");
