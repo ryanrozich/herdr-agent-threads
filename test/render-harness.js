@@ -58,6 +58,19 @@ export let hcOut = JSON.stringify({ foreground: { name: "claude", argv: ["claude
 // hc get's answer per terminal, and session records by path, for the binding tests.
 export let hcBy = {};
 export let recordFiles = {};
+// Machines other than this one, for sessions read through exec and readTextFile with { on }.
+// machines: name -> { name, root, path }, made by fakeMachine(): root is a temp folder standing
+// in for the machine's home, and an exec on it runs for real with HOME (and the working
+// folder) set to root, and PATH to path when one is given (a machine without jq). An exec or
+// a read on a machine not here fails, as Herdr's does for a machine it cannot reach. remoteFiles:
+// on -> { path: text }, what readTextFile(path, { on }) answers ahead of the machine's own files.
+export let machines = {};
+export let remoteFiles = {};
+export function fakeMachine(name, { path } = {}) {
+  const m = { name, root: mkdtempSync(join(tmpdir(), "threads-machine-")), path: path ?? null };
+  machines[name] = m;
+  return m;
+}
 export let focusNow = null;
 // After pane.focus: the focused pane's terminal, from the panes the test set.
 function focusPane(args) { focusNow = { terminal: state.panes.find((p) => p.pane === args?.pane)?.terminal ?? null }; }
@@ -140,9 +153,11 @@ $SIG{ALRM} = sub { $late = 1; kill "KILL", -$pid; kill "KILL", $pid };
 alarm $s; waitpid($pid, 0); my $st = $?; alarm 0;
 exit 124 if $late;
 exit($st & 127 ? 128 + ($st & 127) : $st >> 8);`;
-export function execReal(cmd, args) {
-    const opts = { encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "pipe"], timeout: (EXEC_LIMIT_S + 2) * 1000 };
-    try { return { code: 0, stdout: execFileSync("perl", ["-e", EXEC_GUARD, String(EXEC_LIMIT_S), cmd, ...args], opts), stderr: "" }; }
+// perl by its full path, for an exec whose PATH is a fake machine's own (which need not hold it).
+const PERL = execFileSync("sh", ["-c", "command -v perl"], { encoding: "utf8" }).trim() || "perl";
+export function execReal(cmd, args, { env, cwd } = {}) {
+    const opts = { encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "pipe"], timeout: (EXEC_LIMIT_S + 2) * 1000, ...(env ? { env } : {}), ...(cwd ? { cwd } : {}) };
+    try { return { code: 0, stdout: execFileSync(env ? PERL : "perl", ["-e", EXEC_GUARD, String(EXEC_LIMIT_S), cmd, ...args], opts), stderr: "" }; }
     catch (e) {
       if (e.status === 124 || e.code === "ETIMEDOUT") console.error(`exec: ${cmd} ${args.join(" ")} ran past ${EXEC_LIMIT_S} s and was killed`);
       return { code: e.status ?? 1, stdout: String(e.stdout ?? ""), stderr: String(e.stderr ?? "") };
@@ -212,6 +227,8 @@ export function reset() {
   hcOut = JSON.stringify({ foreground: { name: "claude", argv: ["claude"], pid: 42 } });
   hcBy = {};
   recordFiles = {};
+  machines = {};
+  remoteFiles = {};
   focusNow = null;
   afterFocus = focusPane;
   focusCalls = 0;
@@ -598,6 +615,10 @@ export const H = {
   set hcBy(x) { hcBy = x; },
   get recordFiles() { return recordFiles; },
   set recordFiles(x) { recordFiles = x; },
+  get machines() { return machines; },
+  set machines(x) { machines = x; },
+  get remoteFiles() { return remoteFiles; },
+  set remoteFiles(x) { remoteFiles = x; },
   get focusNow() { return focusNow; },
   set focusNow(x) { focusNow = x; },
   get afterFocus() { return afterFocus; },
