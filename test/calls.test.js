@@ -71,3 +71,67 @@ test("calls.sh reads a subagent call's task name from its description, from the 
   expect(r.lines.filter((l) => l.k === "in").map((l) => l.in)).toEqual(["Review range math", "Check time zones", "Audit the tests"]);
   expect(r.lines.filter((l) => l.k === "out").every((l) => l.out.startsWith("Async agent launched successfully."))).toBe(true);
 });
+
+// --detail, for the Trajectory's detail: each call's whole input beside the 400-character
+// summary, as {"id","k":"whole","in","len"}. A shell call's command, a string input as it is,
+// else compact JSON, cut at 16,384 characters, with its whole length. Made-up calls only.
+function detailFile(lines) {
+  const dir = mkdtempSync(join(tmpdir(), "threads-calls-detail-"));
+  const file = join(dir, "t.jsonl");
+  writeFileSync(file, `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+  return file;
+}
+const wholes = (r) => r.lines.filter((l) => l.k === "whole");
+
+test("calls.sh --detail prints a Claude Code call's whole input: the command of a shell call, else compact JSON, cut at 16,384 characters", () => {
+  const long = `bun test ${"x".repeat(20000)}`;
+  const edit = { file_path: "src/cart.ts", old_string: "a\nb", new_string: "c" };
+  const file = detailFile([
+    { type: "assistant", timestamp: "2026-11-01T09:00:01.000Z", message: { content: [
+      { type: "tool_use", id: "toolu_d1", name: "Bash", input: { command: "cd /work/demo && bun test cart", description: "Run the tests" } },
+      { type: "tool_use", id: "toolu_d2", name: "Edit", input: edit },
+      { type: "tool_use", id: "toolu_d3", name: "Bash", input: { command: long } },
+    ] } },
+    { type: "user", timestamp: "2026-11-01T09:00:02.000Z", message: { content: [{ type: "tool_result", tool_use_id: "toolu_d1", content: "ok" }] } },
+  ]);
+  const r = run("--detail", file, "claude", "toolu_d1", "toolu_d2", "toolu_d3");
+  expect(r.code).toBe(0);
+  expect(wholes(r)).toEqual([
+    { id: "toolu_d1", k: "whole", in: "cd /work/demo && bun test cart", len: 30 },
+    { id: "toolu_d2", k: "whole", in: JSON.stringify(edit), len: JSON.stringify(edit).length },
+    { id: "toolu_d3", k: "whole", in: long.slice(0, 16384), len: long.length },
+  ]);
+  // The summary and the result lines are as without the flag, and no "raw" or "args" line.
+  const plain = run(file, "claude", "toolu_d1", "toolu_d2", "toolu_d3");
+  expect(r.lines.filter((l) => l.k !== "whole")).toEqual(plain.lines);
+  expect(wholes(plain)).toEqual([]);
+  expect(r.lines.some((l) => l.k === "args" || "raw" in l)).toBe(false);
+  // With --tail too, in either order.
+  expect(wholes(run("--tail", "--detail", file, "claude", "toolu_d1"))).toEqual([wholes(r)[0]]);
+  expect(wholes(run("--detail", "--tail", file, "claude", "toolu_d1"))).toEqual([wholes(r)[0]]);
+});
+
+test("calls.sh --detail reads Codex, Pi and Antigravity calls' whole input too", () => {
+  const codex = detailFile([
+    { timestamp: "2026-11-01T09:00:01.000Z", type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: "call_d1", arguments: '{"cmd":"cd /work/demo && make","yield_time_ms":1000}' } },
+    { timestamp: "2026-11-01T09:00:02.000Z", type: "response_item", payload: { type: "function_call", name: "view", call_id: "call_d2", arguments: '{"path":"a.ts","range":[1,9]}' } },
+    { timestamp: "2026-11-01T09:00:03.000Z", type: "response_item", payload: { type: "custom_tool_call", name: "apply_patch", call_id: "call_d3", input: "*** Begin Patch\n*** Add File: b.ts\n+x\n*** End Patch" } },
+  ]);
+  expect(wholes(run("--detail", codex, "codex", "call_d1", "call_d2", "call_d3")).map((l) => [l.id, l.in])).toEqual([
+    ["call_d1", "cd /work/demo && make"],
+    ["call_d2", '{"path":"a.ts","range":[1,9]}'],
+    ["call_d3", "*** Begin Patch\n*** Add File: b.ts\n+x\n*** End Patch"],
+  ]);
+  const pi = detailFile([
+    { type: "message", timestamp: "2026-11-01T09:00:01.000Z", message: { role: "assistant", content: [
+      { type: "toolCall", id: "pc_1", name: "bash", arguments: { command: "ls cart" } },
+      { type: "toolCall", id: "pc_2", name: "read", arguments: { path: "cart.ts", limit: 9 } },
+    ] } },
+  ]);
+  expect(wholes(run("--detail", pi, "pi", "pc_1", "pc_2")).map((l) => [l.id, l.in])).toEqual([["pc_1", "ls cart"], ["pc_2", '{"path":"cart.ts","limit":9}']]);
+  const agy = detailFile([
+    { type: "PLANNER_RESPONSE", step_index: 3, created_at: "2026-11-01T09:00:01.000Z", status: "DONE",
+      tool_calls: [{ name: "run_command", args: { CommandLine: "npm test", Cwd: "/work/demo" } }, { name: "view_file", args: { Path: "a.ts" } }] },
+  ]);
+  expect(wholes(run("--detail", agy, "antigravity", "s3.0", "s3.1")).map((l) => [l.id, l.in])).toEqual([["s3.0", "npm test"], ["s3.1", '{"Path":"a.ts"}']]);
+});

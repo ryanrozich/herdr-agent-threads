@@ -1,6 +1,7 @@
 // agent-threads: what the Trajectory's rows and detail say about a call, as data. Pure
 // JavaScript with no Herdr imports, tested under bun (test/detail.test.js); main.js draws what
 // this returns.
+import { fmtTokens } from "./core/turns.js";
 
 // The most characters of a folder's name a row shows, its "…" among them. A list 390 px wide has
 // 33 columns for a Bash row's words: 12 for the folder and a gap leave the command 20, and 13
@@ -61,4 +62,140 @@ export function cdRow(text, own, home, listW = Infinity) {
 // is in the row as it is.
 export function cdTip(text, own, home) {
   return cdRow(text, own, home).dir ? String(text) : null;
+}
+
+// ---- a call's Input and Result in the detail (slice 2) ----
+// What the detail shows of a text, cut once when the read lands and kept with the call's entry,
+// never in a draw: at most DETAIL_LINES source lines, each at most DETAIL_LINE_CHARS characters
+// with a "…" where it is cut, and DETAIL_CHARS in all. Lines are source lines, so no measure is
+// needed: a one-line 24 KB result costs no more than DETAIL_LINE_CHARS to lay out.
+export const DETAIL_LINES = 60;
+export const DETAIL_LINE_CHARS = 400;
+export const DETAIL_CHARS = 4000;
+// The detail body's line, in px: Herdr's line height is 1.618 of the text size (12 px), rounded,
+// whatever the font.
+export const DETAIL_LINE_H = 19;
+// The padding over and under the body's text, both together.
+export const DETAIL_PAD_H = 16;
+// The heading (34), the tab row (32) and the button line (35).
+export const DETAIL_CHROME_H = 34 + 32 + 35;
+
+// { text, shown, total, cut }: the text to draw, how many source lines it holds, how many the
+// whole text has (lines, when the reader counted more than it kept), and whether any is left out.
+export function cutText(text, lines = 0) {
+  const all = String(text ?? "").replace(/\n+$/, "").split("\n");
+  const total = Math.max(all.length, Number(lines) || 0);
+  const out = [];
+  let chars = 0;
+  let cut = false;
+  for (const line of all) {
+    if (out.length >= DETAIL_LINES || chars >= DETAIL_CHARS) { cut = true; break; }
+    const room = Math.min(DETAIL_LINE_CHARS, DETAIL_CHARS - chars);
+    const l = line.length > room ? `${line.slice(0, Math.max(0, room - 1))}…` : line;
+    if (l !== line) cut = true;
+    out.push(l);
+    chars += l.length + 1;
+  }
+  if (total > out.length) cut = true;
+  return { text: out.join("\n"), shown: out.length, total, cut };
+}
+
+// A read call's texts for the detail, made once from its cache entry (main.js callEntry) when
+// the read lands: the input (the whole one from calls.sh --detail, else the 400-character
+// summary, which summary says), the result, and for a shell call the command for the "$" line.
+export function callView(c, shell = false) {
+  if (!c) return null;
+  const whole = typeof c.whole === "string" ? c.whole : null;
+  const input = whole ?? (c.input != null ? String(c.input) : null);
+  return {
+    input: input != null ? cutText(input) : null,
+    summary: whole == null && input != null,
+    // The whole input's length past what calls.sh printed (16,384 characters), else null.
+    inputOf: whole != null && Number(c.wholeLen) > whole.length ? Number(c.wholeLen) : null,
+    result: c.out != null ? cutText(c.out, c.lines) : null,
+    command: shell && input != null ? input.replace(/\s+/g, " ").trim() : null,
+  };
+}
+
+// The tab buttons' words: Input, and Result with the result's whole line count once known.
+export function tabLabels(view) {
+  const n = view?.result?.total;
+  return { input: "Input", result: n ? `Result ${n}` : "Result" };
+}
+// The tab after or before tab: two tabs, round the ends.
+export const DETAIL_TABS = ["input", "result"];
+export function stepTab(tab, d) {
+  const i = Math.max(0, DETAIL_TABS.indexOf(tab));
+  return DETAIL_TABS[(i + d + DETAIL_TABS.length) % DETAIL_TABS.length];
+}
+
+// The fewest lines of text the body may have under the tabs with a button line below it, and the
+// narrowest detail whose tabs line has room for the buttons' words after the two tabs: 20 px of
+// padding, four gaps of 6, and Input, "Result 123456", Copy and Viewer, each 16 px and its
+// characters at 0.62 of 12 px.
+export const DETAIL_BODY_MIN = 8;
+export const DETAIL_WORDS_MIN = 317;
+// The narrowest detail whose heading has the call's time and start beside its title.
+export const DETAIL_FIGS_MIN = 340;
+// Where a detail h px tall and w px wide has its buttons: "line", their own line under the body;
+// where that would leave the body under DETAIL_BODY_MIN lines, "words" or (too narrow for them)
+// "icons" at the right end of the tabs line. h is the pane's doing alone (main.js detailH), so
+// where the buttons are never changes what decides it.
+export function detailButtons(h, w) {
+  if (h - DETAIL_CHROME_H - DETAIL_PAD_H >= DETAIL_BODY_MIN * DETAIL_LINE_H) return "line";
+  return w >= DETAIL_WORDS_MIN ? "words" : "icons";
+}
+
+// How many lines the Result tab's "$" line may take: two, or one where the body under the tabs
+// (the detail's height less its heading, tabs and padding, and its button line where it has one)
+// holds fewer than six lines.
+export function dollarRows(detailH) {
+  const chrome = detailButtons(detailH, 0) === "line" ? DETAIL_CHROME_H : DETAIL_CHROME_H - 35;
+  return detailH - chrome - DETAIL_PAD_H < 6 * DETAIL_LINE_H ? 1 : 2;
+}
+// The "$" line: "$ " and the command, held to rows lines of a body w px wide (about 7.2 px a
+// mono character at 12 px), with a "…" where it is cut. The whole command is on the Input tab.
+export function dollarText(cmd, w, rows) {
+  const per = Math.max(8, Math.floor((w - 24) / 7.2));
+  const room = per * rows - 2;
+  const c = String(cmd ?? "");
+  return `$ ${c.length > room ? `${c.slice(0, Math.max(0, room - 1))}…` : c}`;
+}
+
+// What a tab's body says while it has no text to show, from the entry's state and the row's:
+// "Reading…" (no entry yet, or a read under way), "Could not read this call" (the read failed,
+// or found nothing for a call that ended), "No result yet" (a call with no result in the
+// transcript yet), "No output" (an empty result). null when there is text to show.
+export function bodyState(c, tab, { open = false } = {}) {
+  if (!c || (c.st === "wait" && c.out == null && c.input == null)) return "Reading…";
+  if (c.st === "err") return "Could not read this call";
+  if (tab === "input") return c.whole != null || c.input != null ? null : c.st === "wait" ? "Reading…" : "No input recorded";
+  if (c.out == null) return c.st === "wait" ? "Reading…" : open || c.st === "ok" ? "No result yet" : "Could not read this call";
+  return String(c.out).trim() ? null : "No output";
+}
+
+// The heading line's figures from the detail's fields (ledger.js detailOf): how long the call
+// took, and when it started in the turn. A figure the transcript does not have is left out.
+export function callHead(fields) {
+  const f = new Map(fields ?? []);
+  const took = f.get("Took");
+  const started = String(f.get("Started") ?? "").replace(/ into the turn$/, "");
+  const t = !took || took === "not recorded" ? null : took === "still running" ? took : `took ${took}`;
+  return [t, /^\d/.test(started) ? `at ${started}` : null].filter(Boolean);
+}
+
+// The call's state that Result says first, as one line: that its turn was interrupted, and its
+// subagent's recorded state. null where there is neither. r is the row (ledger.js).
+export function callState(r) {
+  const sub = r?.sub?.state ? [`Subagent ${r.sub.state}`, r.sub.tokens ? `${fmtTokens(r.sub.tokens)} tok` : null] : [];
+  return [r?.interrupted ? "The turn was interrupted" : null, ...sub].filter(Boolean).join(" · ") || null;
+}
+
+// Whether the heading of a detail w px wide cuts the title, by the widest font's estimate (0.62 of
+// the size a character): the padding (24), the tag (12 and its characters), the figures, the close
+// button (24) and a gap of 8 before all but the first take the rest.
+export function titleCut(title, tag, figs, w) {
+  const text = (s, px) => String(s ?? "").length * px * 0.62;
+  const rest = figs.reduce((n, x) => n + 8 + text(x, 11.5), 24 + 12 + text(tag, 11) + 8 + 8 + 24);
+  return text(title, 12.5) > w - rest;
 }
