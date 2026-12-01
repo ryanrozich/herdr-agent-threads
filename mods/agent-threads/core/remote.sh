@@ -29,6 +29,6 @@ hello)
   done
   printf '{"home":"%s","os":"%s","hash_ok":%s,"missing":[%s],"have":[%s]}\n' "$home" "$os" "$ok" "$missing" "$have" ;;
 *)
-  echo "usage: remote.sh hello <hash>" >&2
+  echo "usage: remote.sh hello HASH" >&2
   exit 2 ;;
 esac
