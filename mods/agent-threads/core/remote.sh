@@ -3,10 +3,15 @@
 #   remote.sh hello <hash>    the machine's home and system, whether the mod's scripts for <hash>
 #                             are in place there, and which tools it has, as one JSON line:
 #                             {"home":..,"os":..,"hash_ok":true|false,"missing":[..],"have":[..]}
+#   remote.sh wait <file> <size> <ms>
+#                             returns once <file>'s size is not <size> (exit 0), or after <ms>
+#                             with no change (exit 1): the pane's follow of a session there. With
+#                             inotifywait it waits on the file's writes; else it looks every 250 ms.
 # hello runs before the scripts are put there, so the mod sends this file's text with the call
 # (sh -c). jq is required; perl, lsof, sqlite3, pgrep and ps are used when present. The scripts
 # are kept in $HOME/.cache/agent-threads/core-<hash>/ (put there by remote.js BOOT, not here).
 # Reads only; writes nothing. Exits 2 on a bad argument, 4 when the home cannot be written as JSON.
+size_of() { wc -c < "$1" 2> /dev/null | tr -d ' '; }
 set -u
 cmd=${1:-}
 [ $# -gt 0 ] && shift
@@ -28,7 +33,24 @@ hello)
     if command -v "$t" > /dev/null 2>&1; then have="$have${have:+,}\"$t\""; else missing="$missing${missing:+,}\"$t\""; fi
   done
   printf '{"home":"%s","os":"%s","hash_ok":%s,"missing":[%s],"have":[%s]}\n' "$home" "$os" "$ok" "$missing" "$have" ;;
+wait)
+  f=${1:-} size=${2:-} ms=${3:-}
+  case $f in /*) ;; *) echo "bad file" >&2; exit 2 ;; esac
+  case $size$ms in "" | *[!0-9]*) echo "bad size or time" >&2; exit 2 ;; esac
+  [ "$(size_of "$f")" = "$size" ] || exit 0
+  if command -v inotifywait > /dev/null 2>&1 && [ "$ms" -ge 1000 ]; then
+    inotifywait -qq -t $((ms / 1000)) -e modify -e close_write -e move_self -e delete_self "$f" 2> /dev/null || :
+    [ "$(size_of "$f")" = "$size" ] || exit 0
+    exit 1
+  fi
+  n=$((ms / 250))
+  while [ "$n" -gt 0 ]; do
+    sleep 0.25
+    [ "$(size_of "$f")" = "$size" ] || exit 0
+    n=$((n - 1))
+  done
+  exit 1 ;;
 *)
-  echo "usage: remote.sh hello HASH" >&2
+  echo "usage: remote.sh hello HASH | wait FILE SIZE MS" >&2
   exit 2 ;;
 esac

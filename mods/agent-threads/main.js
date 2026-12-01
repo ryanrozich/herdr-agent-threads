@@ -189,9 +189,6 @@ const CLEAR = "#00000000";
 const PILL_H = 28;
 const PILL_GAP = 10;
 const SCRIPT = (n) => `${appHome()}/mods/${MOD}/${n}`;
-// Whether a session on another machine is read. Off until the reads there are in place: such
-// a pane is found (resolve) and says it is not read yet.
-const READ_REMOTE = false;
 // One call's parts from calls.sh's lines (its in, out and, with --detail, whole lines), or null
 // when none is that call's.
 function callLines(stdout, id) {
@@ -1114,6 +1111,29 @@ function readArgs(file, offset, chunk) {
   if (h === "opencode") return [SCRIPT("core/opencode.sh"), "read", dbOfFile(file), idOfFile(file), String(offset), String(chunk)];
   if (h === "codex" || h === "pi" || h === "cursor" || h === "antigravity") return [SCRIPT("core/extract.sh"), file, String(offset), String(chunk), h];
   return [SCRIPT("core/extract.sh"), file, String(offset), String(chunk)];
+}
+// The output ceiling of a read on another machine (extract.sh's sixth argument, opencode.sh
+// read's fifth): Herdr brings back about 6 MiB from there, and past that the call fails whole.
+const REMOTE_OUT = 4194304;
+// How long a wait on another machine's session file runs before it is asked again
+// (followRemote), in ms. Herdr's exec there allows longer.
+const REMOTE_WAIT_MS = 25000;
+// The same on another machine, as [script, ...arguments]: the harness always named, then the
+// ceiling.
+function remoteReadArgs(file, offset, chunk) {
+  const h = harnessOfFile(file);
+  if (h === "opencode") return ["core/opencode.sh", "read", dbOfFile(file), idOfFile(file), String(offset), String(chunk), String(REMOTE_OUT)];
+  return ["core/extract.sh", file, String(offset), String(chunk), h, "", String(REMOTE_OUT)];
+}
+// One chunk of session s from offset: here, or on its machine (s.on).
+function readChunk(s, offset, chunk) {
+  return s.on ? readOn(s, offset, chunk) : exec("sh", readArgs(s.file, offset, chunk));
+}
+async function readOn(s, offset, chunk) {
+  const m = await machineOf(s.on);
+  if (!m?.ready) throw new Error(`${s.on} can't be reached`);
+  const [script, ...args] = remoteReadArgs(s.file, offset, chunk);
+  return shOn({ on: s.on, dir: m.dir }, script, args);
 }
 
 // ---- the panel --------------------------------------------------------------------------
@@ -2711,9 +2731,6 @@ export default class Threads extends View {
   }
 
   adopt(r, cx) {
-    // A session on another machine is found but not read yet: the pane says so, as before,
-    // and keeps what was found.
-    if (r.on && !READ_REMOTE && r.kind !== "remote") { this.res = { kind: "remote", on: r.on, found: r }; return; }
     const cur = this.current();
     if (r.kind === "pending") {
       // The record names a session whose transcript is not written yet: keep what is shown
@@ -2875,7 +2892,7 @@ export default class Threads extends View {
               this.readWaiting = true;
               // The window's turn stays this read's while the call is out (budget.js takeRead).
               if (this.mem) holdRead(this.mem, gen, Date.now(), true);
-              try { r = await exec("sh", readArgs(s.file, s.offset, chunk)); } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
+              try { r = await readChunk(s, s.offset, chunk); } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
               if (!live()) return;
               this.readWaiting = false;
               beat();
@@ -3544,6 +3561,10 @@ export default class Threads extends View {
   }
 
   watch(dir, cx) {
+    // A folder on another machine cannot be watched from here: the session's file is followed
+    // there instead (followRemote), and a new transcript is looked for when the terminal's turn
+    // or status changes (poll).
+    if (this.res?.on) { this.followRemote(cx); return; }
     if (!dir || this.watched === dir) return;
     this.watched = dir;
     const gen = (this.watchGen = (this.watchGen ?? 0) + 1);
@@ -3567,6 +3588,42 @@ export default class Threads extends View {
         const fresh = changed.filter((p) => p.endsWith(".jsonl") && !this.known.has(p) && (want ? p.endsWith(want) : dirname(p) === dir));
         for (const p of fresh) this.known.add(p);
         if (fresh.length) this.lookSoon(cx);
+      }
+    });
+  }
+
+  // Follows a session on another machine: one wait there at a time for the window (remote.sh
+  // wait, which returns when the file's size changes, or after REMOTE_WAIT_MS), held by the
+  // first pane that asks; a pane on the same session that asks meanwhile leaves it to that one,
+  // and takes over at its next poll once that pane has closed or moved on. A grown file is
+  // read by this pane, or, on a session another pane reads, by that reader (read()). A wait that
+  // fails is tried again after a second.
+  followRemote(cx) {
+    const s = this.current();
+    if (!s?.on || this.forgotten) return;
+    const key = fileKey(s.on, s.file);
+    // The window's record, asked each time round: a window put back to its start (a reload)
+    // has none, and this loop ends.
+    const waits = () => (windowState().waits ??= new Map());
+    const held = waits().get(key);
+    if (held && held !== this && !held.forgotten && held.current() === s) return;
+    if (held === this && this.waitKey === key) return;
+    waits().set(key, this);
+    this.waitKey = key;
+    cx.spawn(async (cx) => {
+      try {
+        while (!this.forgotten && waits().get(key) === this && this.current() === s && this.waitKey === key) {
+          const m = await machineOf(s.on);
+          const r = m?.ready
+            ? await shOn({ on: s.on, dir: m.dir }, "core/remote.sh", ["wait", s.file, String(s.size ?? 0), String(this.waitMs ?? REMOTE_WAIT_MS)]).catch(() => null)
+            : null;
+          if (this.forgotten || waits().get(key) !== this || this.current() !== s) break;
+          // Grown: read, and give the read a moment to take the new size before asking again.
+          if (r?.code === 0) { this.read(cx); cx.notify(); await cx.sleep(250); } else if (r?.code !== 1) await cx.sleep(1000);
+        }
+      } finally {
+        if (waits().get(key) === this) waits().delete(key);
+        if (this.waitKey === key) this.waitKey = null;
       }
     });
   }
@@ -3627,6 +3684,8 @@ export default class Threads extends View {
     const now = { turn: t?.turn ?? null, status: t?.status ?? null, there: Boolean(t), fg: this.pane()?.program?.key ?? null };
     const was = this.seen;
     this.seen = now;
+    // A session on another machine whose follow ended (the pane holding it closed): this one takes it.
+    if (this.res?.on && this.current()?.on && !this.waitKey) this.followRemote(cx);
     if (was.turn === null && was.status === null && was.there === undefined) return;
     // A program change (claude exited, or started again: a resume) is looked at again after
     // 1, 3 and 8 s too: a fresh claude writes its session record a moment after it starts,
@@ -11284,7 +11343,7 @@ export default class Threads extends View {
     cx.spawn(async (cx) => {
       try {
         const t0 = now();
-        const r = await exec("sh", readArgs(s.file, from, OPEN_PEEK));
+        const r = await readChunk(s, from, OPEN_PEEK);
         if (o) o.peekMs = now() - t0;
         if (this.forgotten || lookOf(s) !== look || look.by !== by || r.code !== 0) return;
         const c = newChunk();
