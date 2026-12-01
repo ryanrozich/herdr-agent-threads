@@ -516,3 +516,22 @@ test("a replaced file starts at its own first turn, whatever a trim of the old o
   for (let i = 100; i < 110; i++) for (const e of turnEvents(i)) apply(s, e);
   expect(card.read().start).toBe(T0 + 100 * 60000);
 }, 20000);
+
+// Two stats of one session out at once (a second read, a follower's): the one asked for last is
+// what the look keeps, whichever answers last.
+test("two stats of a session out at once: the later one's last write stays, though the earlier one answers after it", async () => {
+  const file = fixture("--only", "1");
+  reader(file);
+  const chat = openPane(file);
+  const s = await carded(chat);
+  const answers = [];
+  H.locateHook = (args) => args[1] !== "mtimes" ? null : new Promise((r) => answers.push((at) => r({ code: 0, stdout: `${at / 1000} ${args[2]}\n`, stderr: "" })));
+  chat.v.openStat(s, chat.cx);
+  chat.v.openStat(s, chat.cx);
+  await until(() => answers.length === 2, "both stats out");
+  answers[1](LATER);
+  await until(() => budget.lookOf(s).mtime === LATER, "the later stat");
+  answers[0](T0);
+  await sleep(30);
+  expect(budget.lookOf(s).mtime).toBe(LATER);
+}, 30000);

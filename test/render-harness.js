@@ -113,6 +113,8 @@ export let pinWrites = 0;
 export let extractCalls = null;
 // A test's stand-in for the extractor: its answer, or null to run it.
 export let extractHook = null;
+// The same for locate.sh (its first argument names the lookup: mtimes, list, ...).
+export let locateHook = null;
 // What the pane wrote to settings.json (the viewer keeps its panel choice there). With
 // keepSettings set, a write is also what the next read finds, as on disk.
 export const settingsWrites = [];
@@ -223,6 +225,7 @@ export function reset() {
   pinWrites = 0;
   extractCalls = null;
   extractHook = null;
+  locateHook = null;
   keepSettings = false;
   settingsStale = false;
   drawBetweenAsks = false;
@@ -295,6 +298,7 @@ export function setup() {
       if (extractCalls && String(args?.[0] ?? "").endsWith("core/extract.sh")) extractCalls.push([Number(args[2]), Number(args[3])]);
       // A test's stand-in for the extractor: its answer, or null to run it.
       if (extractHook && String(args?.[0] ?? "").endsWith("core/extract.sh")) { const r = await extractHook(args); if (r) return r; }
+      if (locateHook && String(args?.[0] ?? "").endsWith("locate.sh")) { const r = await locateHook(args); if (r) return r; }
       stamp("out");
       try { return execReal(cmd, args); } finally { stamp("in"); }
     },
@@ -620,6 +624,8 @@ export const H = {
   set extractCalls(x) { extractCalls = x; },
   get extractHook() { return extractHook; },
   set extractHook(x) { extractHook = x; },
+  get locateHook() { return locateHook; },
+  set locateHook(x) { locateHook = x; },
   get keepSettings() { return keepSettings; },
   set keepSettings(x) { keepSettings = x; },
   get settingsStale() { return settingsStale; },
