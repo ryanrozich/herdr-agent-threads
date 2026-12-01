@@ -23,6 +23,8 @@ async function row(n, { high = 682, learn = true } = {}) {
   let now = 1_000_000;
   const real = Date.now;
   Date.now = () => now;
+  // A setup that throws leaves no faked clock to the tests after it.
+  try {
   const inst = { p2: { x: v, c: cx } };
   const add = async (id, view, key) => {
     state.panes.push({ pane: id, tab: "A", terminal: null, mod: "agent-threads" });
@@ -83,7 +85,12 @@ async function row(n, { high = 682, learn = true } = {}) {
   t.asks = () => log.filter(([k, name]) => k === "run" && name === "layout.resize").map(([, , a]) => [a.id, a.px != null ? `${a.px} px` : "weight"]);
   t.clear = () => { H.log = []; };
   t.restore = () => { Date.now = real; };
+  t.tick = (ms) => { now += ms; };
   return t;
+  } catch (e) {
+    Date.now = real;
+    throw e;
+  }
 }
 const on = async (n, opts, fn) => { const t = await row(n, opts); try { await fn(t); } finally { t.restore(); } };
 const two = { p2: 604, p4: 364 };
@@ -556,7 +563,8 @@ test("a landing under way as the panes are put one under the other: no px", asyn
 
 test("the Trajectory put under the Chat, 10 s of polls, the window resized, 10 s more: no px, and the record stays", async () => {
   await on(two, {}, (t) => {
-    const polls = (n) => { for (let i = 0; i < n; i++) { for (const { x, c } of Object.values(t.inst)) x.poll(c); t.run(1000); } };
+    // The clock moves 1 s with no measure between, and poll() runs as the 1 s timer runs it.
+    const polls = (n) => { for (let i = 0; i < n; i++) { t.tick(1000); for (const { x, c } of Object.values(t.inst)) { x.poll(c); c.flush(0); c.timers = []; } } };
     t.all(halves);
     polls(10);
     t.all({ p2: [1174, 400], p4: [1174, 400] });
@@ -892,6 +900,37 @@ test("the pair's give-up that waited, its probe settled meanwhile: no px", async
     t.all({ p2: [604, 682], p3: [364, 682] });
     t.run(3000);
     expect(t.asks()).toEqual([]);
+  });
+});
+
+test("the pair's give-up that waited, the Chat made wider meanwhile: the Chat keeps its new width", async () => {
+  await on(pair, {}, (t) => {
+    const { x, c } = t.inst.p3;
+    state.shared["threads.pinPair"] = { t4: { S: 0.5, probe: 364 } };
+    x.pairTries = 3;
+    t.hold(() => [state.shared["threads.pinPair"], x.pairTries]);
+    t.all({ p2: [974, 321], p3: [974, 321] });
+    t.run(2000);
+    x.pairGiveUp({ p: 364, final: { k: K } }, 604, c);
+    t.run(2000);
+    expect(t.asks()).toEqual([]);
+    t.hold(() => [state.shared["threads.pinPair"], x.pairGive]);
+    t.all({ p2: [700, 682], p3: [364, 682] });
+    t.run(3000);
+    expect(t.asks()).toEqual(px({ p3: 364, p2: 700 }));
+  });
+});
+test("a close's fix that waited out a stack, then a row at other widths: the fix's old widths are not sent", async () => {
+  await on(two, {}, (t) => {
+    t.v.rowCloseFix = { ids: t.ids, targets: { p2: 604, p4: 364 }, S: 0.5, w: { p2: 1, p4: 1 }, asked: t.now(), seen: { sig: "604,364", at: t.now() }, check: { k: K } };
+    t.v.rowSeen = null;
+    t.hold(() => t.v.rowCloseFix);
+    t.all(halves);
+    t.run(3000);
+    expect(t.asks()).toEqual([]);
+    t.all({ p2: [500, 682], p4: [300, 682] });
+    t.run(3000);
+    expect(t.asks().filter(([, a]) => a === "604 px" || a === "364 px")).toEqual([]);
   });
 });
 
