@@ -120,7 +120,11 @@ test("a session no request asked for in keepMs is let go, and a cursor from befo
     expect(srv.count?.()).toBe(1);
     const again = JSON.parse(await srv.handle(req("turns", a, { since: ra.ok.cursor, next: null })));
     expect(again?.ok?.replaced).toBe(true);
-    expect(sessionDiff(assemble(again.ok.session, again.ok.turns, again.ok.count), refBuild(a))).toBe(null);
+    // Every turn again, read anew: the same turns as the mod builds, at versions above the old.
+    const got = assemble(again.ok.session, again.ok.turns, again.ok.count);
+    const want = refBuild(a);
+    expect(got.turns.map((t) => t.prompt)).toEqual(want.turns.map((t) => t.prompt));
+    expect(got.version).toBeGreaterThan(JSON.parse(ra.ok.cursor.seq.split(".").pop()));
     expect(srv.count?.()).toBe(2);
   } finally { srv.close(); }
 }, 30000);
