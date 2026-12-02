@@ -1,0 +1,145 @@
+// bun test: a remote pane read through the session server, the answers to a second review. A
+// next token the server refuses (its daemon was replaced between two pages) starts the round
+// again from page 1, in the same read. A machine that answers between two lost calls and is gone
+// after the second keeps the pane's turns, as when it is gone after the first. The session's
+// version, which keys the pane's drawn rows, moves only once a page's turns are in, so a draw
+// while a big turn's pieces are out does not keep the old turn under the new version. The server
+// is test/server-fake.js.
+import { test, expect, afterEach } from "bun:test";
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { setup, fakeMachine, fixture, makeCx, unsliced, Threads, H, root } from "./render-harness.js";
+import { fakeServers } from "./server-route.js";
+import { slug } from "../mods/agent-threads/session.js";
+import { failure } from "../mods/agent-threads/server/protocol.js";
+
+setup();
+
+const ID = "00000000-0000-4000-8000-000000000021";
+const CWD = "/w/shop";
+const PID = 99999994;
+
+let fakes = [];
+afterEach(() => { for (const f of fakes) f.close(); fakes = []; });
+function serve(on, opts) {
+  const fake = fakeServers(opts);
+  fakes.push(fake);
+  H.rpcHook = fake.hook(on);
+  return fake;
+}
+function claudeOn(m, src, id = ID) {
+  const dir = join(m.root, ".claude/projects", slug(CWD));
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(join(m.root, ".claude/sessions"), { recursive: true });
+  const file = join(dir, `${id}.jsonl`);
+  copyFileSync(src, file);
+  writeFileSync(join(m.root, ".claude/sessions", `${PID}.json`), JSON.stringify({ pid: PID, sessionId: id, cwd: CWD }));
+  return file;
+}
+async function waitFor(f, n = 400) {
+  for (let i = 0; i < n; i++) { if (f()) return true; await new Promise((r) => setTimeout(r, 25)); }
+  return false;
+}
+const quiet = (v) => waitFor(() => !v.resolving && v.res?.kind !== "resolving" && v.prefsLoaded && (!v.current() || (v.current().loaded && !v.reading)), 1200);
+async function paneOn(address) {
+  H.state = {
+    terminals: [{ address, status: "idle", name: "claude" }],
+    panes: [{ pane: "a0", tab: "A", terminal: address, program: { key: "claude", name: "Claude Code" } }, { pane: "p0", tab: "A", terminal: null, mod: "agent-threads" }],
+    props: { terminal: address, debug: true }, shared: {},
+  };
+  H.hcBy = { [address]: JSON.stringify({ foreground: { name: "claude", argv: ["claude"], pid: PID, cwd: CWD }, cwd: CWD }) };
+  const v = unsliced(new Threads());
+  v.waitMs = 1000;
+  const cx = makeCx();
+  v.init(H.state.props, cx);
+  await quiet(v);
+  return { v, cx };
+}
+const extracts = (on = "m1") => H.log.filter((e) => e[0] === "exec-on" && e[1] === on && String(e[3]).endsWith("/core/extract.sh"));
+const line = (x) => JSON.stringify({ parentUuid: null, cwd: CWD, sessionId: ID, timestamp: "2026-11-01T09:10:00.000Z", ...x });
+const reply = (i, text) => line({ type: "assistant", message: { id: `msg_${i}`, model: "stub-1", role: "assistant", type: "message", content: [{ type: "text", text }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }, uuid: `00000000-0000-4000-9000-${String(i + 1).padStart(12, "0")}` });
+
+test("a next token the server refuses starts the round again from page 1, in the same read", async () => {
+  const src = join(mkdtempSync(join(tmpdir(), "threads-srvbad-")), "big.jsonl");
+  execFileSync("bun", [join(root, "test/make-big.js"), src, "3", "dense"], { stdio: "ignore" });
+  const m = fakeMachine("m1");
+  claudeOn(m, src);
+  const fake = serve("m1", { max: 65536 });
+  const inner = H.rpcHook;
+  let refused = null;
+  // The daemon was replaced after page 1: the new one refuses the old one's next token, once.
+  H.rpcHook = async (at, req) => {
+    if (at === "m1" && req?.op === "turns" && req.next && !refused) { refused = req; return failure(req.id, "bad_cursor", "a next token from another server"); }
+    return inner(at, req);
+  };
+  const { v } = await paneOn("m1/t4");
+  const s = v.current();
+  expect(refused).not.toBe(null);
+  expect(s?.error ?? null).toBe(null);
+  expect(s?.srv).toBe(true);
+  expect(s?.loaded).toBe(true);
+  expect(s?.cursor ?? null).not.toBe(null);
+  const turns = fake.reqs.filter((r) => r.op === "turns");
+  const after = turns[turns.indexOf(refused) + 1];
+  expect(after?.next ?? null).toBe(null);
+  expect(extracts()).toEqual([]);
+}, 90000);
+
+test("a machine that answers between two lost calls and is gone after the second keeps the pane's turns", async () => {
+  const src = fixture("--only", "3");
+  const m = fakeMachine("m1");
+  claudeOn(m, src);
+  const fake = serve("m1");
+  const { v, cx } = await paneOn("m1/t4");
+  const s = v.current();
+  expect(s?.srv).toBe(true);
+  const n = s.turns.length;
+  expect(n).toBeGreaterThan(0);
+  // Each turns call now exits 7; hello still answers, until the machine is gone with the second.
+  let lost = 0;
+  H.rpcHook = async (at, req) => {
+    if (at !== "m1") return null;
+    if (req?.op === "turns") {
+      if (++lost === 2) delete H.machines.m1;
+      return { code: 7, stdout: "", stderr: "agent-threads: the session server went away\n" };
+    }
+    return fake.answer(req);
+  };
+  H.log = [];
+  v.read(cx);
+  await waitFor(() => lost >= 2 && !v.reading);
+  expect(lost).toBe(2);
+  expect(v.current()?.turns.length).toBe(n);
+  expect(String(v.current()?.error ?? "")).toContain("can't be reached");
+  H.machines.m1 = m;
+}, 60000);
+
+test("the session's version moves only once a page's turns are in, not while a big turn's pieces are out", async () => {
+  // One reply of 120,000 characters: with max 65,536 it comes as big, in pieces of 16,384.
+  const src = join(mkdtempSync(join(tmpdir(), "threads-srvver-")), `${ID}.jsonl`);
+  writeFileSync(src, `${[line({ type: "user", message: { role: "user", content: "Write it all out." }, uuid: "00000000-0000-4000-9000-000000000001" }), reply(1, "lorem ipsum ".repeat(10000))].join("\n")}\n`);
+  const m = fakeMachine("m1");
+  const file = claudeOn(m, src);
+  serve("m1", { max: 65536 });
+  const inner = H.rpcHook;
+  const { v, cx } = await paneOn("m1/t4");
+  const s = v.current();
+  expect(s?.srv).toBe(true);
+  expect(s?.turns.length).toBe(1);
+  // The agent writes one more reply into the same turn; the pane reads it, and the turn is big.
+  appendFileSync(file, `${reply(2, "and one more line.")}\n`);
+  const before = s.version;
+  const seen = [];
+  H.rpcHook = async (at, req) => {
+    if (at === "m1" && req?.op === "turn") seen.push(v.current()?.version);
+    return inner(at, req);
+  };
+  v.read(cx);
+  await waitFor(() => seen.length > 0 && !v.reading);
+  expect(seen.length).toBeGreaterThan(0);
+  expect(seen.every((x) => x === before)).toBe(true);
+  expect(v.current()?.version).toBeGreaterThan(before);
+  expect(JSON.stringify(v.current()?.turns[0] ?? null).includes("and one more line.")).toBe(true);
+}, 60000);
