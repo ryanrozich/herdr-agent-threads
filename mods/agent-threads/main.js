@@ -3202,12 +3202,15 @@ export default class Threads extends View {
       const cut = droppedOf(s);
       s.turns.length = Math.max(0, last.count - cut);
       s.open = openN.map((n) => s.turns[n - 1 - cut]).filter(Boolean);
-      // The header's own references to a turn (the running update, a guessed end) came as
-      // copies: they point at the pane's turn of that number again, as the reader's do.
-      for (const k of ["updateAt", "guess"]) {
-        const n = s[k]?.turn?.n;
-        if (Number.isInteger(n)) s[k] = s.turns[n - 1 - cut] ? { ...s[k], turn: s.turns[n - 1 - cut] } : null;
-      }
+      // The header points at its own turns (the running update, a guessed end) by number
+      // ({ $turn: n }): decoded again once the turns are in, so they are the pane's turns of
+      // that number, as the reader's are. One the budget let go of leaves its key null.
+      const byN = [];
+      s.turns.forEach((t, i) => { byN[i + cut] = t; });
+      const linked = fromWire(last.session ?? {}, byN);
+      for (const k of [...MOD_KEYS, "openN", "version"]) delete linked[k];
+      Object.assign(s, linked);
+      for (const k of ["updateAt", "guess"]) if (s[k] && typeof s[k] === "object" && !s[k].turn) s[k] = null;
       s.calls = new Map();
       s.xTurn = null;
       s.cursor = last.cursor;
