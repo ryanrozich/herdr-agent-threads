@@ -81,10 +81,11 @@ def brief:
    elif type == "string" then . else "" end)
   | tostring | .[0:400] | gsub("\\s+"; " ") | sub("^ "; "") | .[0:120];
 
-# A result's start, for its row ("o"): its first line with words in it, runs of space as one,
+# A result's start, for its row ("o"): its first line with words in it (a letter or a digit, as
+# detail.js rowWords takes it), runs of space as one,
 # in up to 80 characters, the last a "…" where the line is longer.
 def first_line:
-  if type == "string" then [split("\n")[] | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "") | select(length > 0)] | (first // null) | if . == null then null elif length > 80 then .[0:79] + "…" else . end
+  if type == "string" then [split("\n")[] | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "") | select(test("\\p{L}|\\p{N}"))] | (first // null) | if . == null then null elif length > 80 then .[0:79] + "…" else . end
   else null end;
 # Each call result in a line jq sees (a subagent's launch result) and in the short lines
 # extract.sh makes of the rest ("_x": ts, ids, err). A line with one result also has its
