@@ -143,8 +143,9 @@ while :; do
             my $o = "";
             if (@ids == 1 && /"content":(?:"|\[\{"type":"text","text":")((?:[^"\\]|\\.){0,600})/) {
               my $t = $1;
-              # Cut before its end: a character, an escape or half a surrogate pair cut there is dropped.
-              if (substr($_, $+[1], 1) ne q(")) { $t =~ s/[\xC0-\xFF][\x80-\xBF]*\z//; $t =~ s/(?<!\\)((?:\\\\)*)\\u(?:[dD][89abAB][0-9A-Fa-f]{2}|[0-9A-Fa-f]{0,3})\z/$1/ }
+              # Cut before its end: a character, an escape or half a surrogate pair cut there is dropped
+              # (the first half too, once an escape cut in the second half is gone).
+              if (substr($_, $+[1], 1) ne q(")) { $t =~ s/[\xC0-\xFF][\x80-\xBF]*\z//; 1 while $t =~ s/(?<!\\)((?:\\\\)*)\\u(?:[dD][89abAB][0-9A-Fa-f]{2}|[0-9A-Fa-f]{0,3})\z/$1/ }
               $o = qq(,"o":"$t") }
             printf qq({"type":"_x","ts":%s,"ids":[%s],"err":%s%s}\n), defined $ts ? qq("$ts") : "null", join(",", map { qq("$_") } @ids), /"is_error":true/ ? "true" : "false", $o' \
         | lines | jq -c --arg reasoning "$reasoning" -f "$here/extract.jq" > "$out"
