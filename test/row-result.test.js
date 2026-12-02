@@ -60,13 +60,15 @@ test("The Claude Code reader keeps the first line of each call's result", () => 
     "\n3 files changed\n 12 insertions(+)",
     [{ type: "text", text: "said \"hi\" twice\nmore" }],
     "",
-    // The reader looks at the first 240 bytes: a character or an escape cut there is dropped.
     `${"é".repeat(71)}${"\u{1F600}".repeat(100)}`,
-    `ab${"\u0001".repeat(60)}`,
     `${"a".repeat(200)}`,
+    // The reader looks at the first 600 characters as written: a character or an escape
+    // ("\u0001" is six) cut there is dropped.
+    `c${"\u0001".repeat(200)}`,
+    `xx${"\u{1F600}".repeat(200)}`,
   ]);
-  expect(x.map((e) => e.o ?? null)).toEqual(["/home/dev/code/acme-web", "3 files changed", "said \"hi\" twice", null, `${"é".repeat(71)}${"\u{1F600}".repeat(9)}`, `ab${"\u0001".repeat(39)}`, "a".repeat(80)]);
-  expect(x.map((e) => e.id)).toEqual([0, 1, 2, 3, 4, 5, 6].map((i) => `toolu_${i}`));
+  expect(x.map((e) => e.o ?? null)).toEqual(["/home/dev/code/acme-web", "3 files changed", "said \"hi\" twice", null, `${"é".repeat(71)}${"\u{1F600}".repeat(9)}`, "a".repeat(80), `c${"\u0001".repeat(79)}`, `xx${"\u{1F600}".repeat(78)}`]);
+  expect(x.map((e) => e.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7].map((i) => `toolu_${i}`));
 });
 
 // The row as drawn: "Bash", then the words with the arrow.
@@ -87,8 +89,8 @@ test("The Trajectory row of a call with a result shows the arrow, and one still 
     { k: "u", n: "Bash", id: "toolu_1", in: "ls -d ~/code/acme-web", ts: at(1) },
     { k: "x", id: "toolu_1", ts: at(1.5), f: false, o: "/home/dev/code/acme-web" },
     { k: "t", t: "There." }, { k: "d", ms: 9000, ts: at(9) }]);
-  expect(done?.slice(0, 2)).toEqual(["Bash", "ls -d ~/code/acme-web → /home/dev/code/acme-web"]);
+  expect(done?.filter((w) => w === "Bash" || w.startsWith("ls "))).toEqual(["Bash", "ls -d ~/code/acme-web → /home/dev/code/acme-web"]);
   const running = await rowWordsDrawn([{ k: "p", o: "human", t: "Where is it?", ts: at(0) },
     { k: "u", n: "Bash", id: "toolu_1", in: "ls -d ~/code/acme-web", ts: at(1) }]);
-  expect(running?.slice(0, 2)).toEqual(["Bash", "ls -d ~/code/acme-web"]);
+  expect(running?.filter((w) => w === "Bash" || w.startsWith("ls "))).toEqual(["Bash", "ls -d ~/code/acme-web"]);
 });
