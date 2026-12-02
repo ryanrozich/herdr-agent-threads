@@ -34,6 +34,8 @@ test("A path cut keeps its end", () => {
   expect(words("/x/a-very-long-file-name.tsx", null, 10)).toBe("…-name.tsx");
   // A result that is a path, too.
   expect(words("ls -d ~/code/acme-web", "/home/dev/code/acme-web", 34)).toBe("ls -d ~/code/acme-web → …/acme-web");
+  // A link is cut at a "/" of its path, never inside its "//".
+  expect(words("gh pr create --fill", "https://github.com/acme/acme-web/pull/482", 61)).toBe("gh pr create --fill → …/acme/acme-web/pull/482");
   // Any other text keeps its start.
   expect(words("bun run build --filter acme-web --out dist/storefront", null, 20)).toBe("bun run build --fil…");
 });
@@ -50,6 +52,9 @@ test("The arrow shows only with some result text", () => {
   // No result text: no arrow.
   expect([words("ls", null, 40), words("ls", " \n\n  ", 40), words("ls", "", 40)]).toEqual(["ls", "ls", "ls"]);
   expect(words("", "done", 10)).toBe("→ done");
+  // A line with no words in it (a bare "…", a rule) is no result text: the next line with words is.
+  expect([words("ls", "…", 40), words("ls", "---", 40)]).toEqual(["ls", "ls"]);
+  expect(words("cat notes", "…\n3 files", 40)).toBe("cat notes → 3 files");
 });
 
 test("A call with no result yet shows its input alone", () => {
