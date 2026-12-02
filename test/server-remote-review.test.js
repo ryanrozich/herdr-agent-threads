@@ -69,8 +69,11 @@ test("a next token the server refuses starts the round again from page 1, in the
   const fake = serve("m1", { max: 65536 });
   const inner = H.rpcHook;
   let refused = null;
+  // Every turns request, the refused one included (the fake never sees that one).
+  const asked = [];
   // The daemon was replaced after page 1: the new one refuses the old one's next token, once.
   H.rpcHook = async (at, req) => {
+    if (at === "m1" && req?.op === "turns") asked.push(req);
     if (at === "m1" && req?.op === "turns" && req.next && !refused) { refused = req; return failure(req.id, "bad_cursor", "a next token from another server"); }
     return inner(at, req);
   };
@@ -81,9 +84,13 @@ test("a next token the server refuses starts the round again from page 1, in the
   expect(s?.srv).toBe(true);
   expect(s?.loaded).toBe(true);
   expect(s?.cursor ?? null).not.toBe(null);
-  const turns = fake.reqs.filter((r) => r.op === "turns");
-  const after = turns[turns.indexOf(refused) + 1];
-  expect(after?.next ?? null).toBe(null);
+  // The request right after the refused one starts the round again from page 1.
+  const at = asked.indexOf(refused);
+  expect(at).toBeGreaterThan(0);
+  const after = asked[at + 1];
+  expect(after).toBeDefined();
+  expect(after.next).toBe(null);
+  expect(fake.reqs.includes(refused)).toBe(false);
   expect(extracts()).toEqual([]);
 }, 90000);
 
