@@ -36,8 +36,11 @@ async function detailPane([, w, trajPane, dock], { cmd = "acme-cli --help", out 
   v.rootH = rootH;
   v.tlistH = 526;
   v.tdetail = true;
-  v.tsel = v.ledgerRows().find((r) => r.tool).key;
-  frame(v, cx);
+  // Selected twice, a frame apart: a Trajectory pane's first frame follows the newest row.
+  for (let k = 0; k < 2; k++) {
+    v.tsel = v.ledgerRows().find((r) => r.tool).key;
+    frame(v, cx);
+  }
   const e = { st: "ok", input: cmd, whole: cmd, wholeLen: cmd.length, out, lines: out.split("\n").length, err: false };
   v.calls.set(v.dwant.key, { ...e, view: callView(e, true) });
   return { v, cx };
