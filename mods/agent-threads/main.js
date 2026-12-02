@@ -822,24 +822,29 @@ const SERVER_START_MS = 3000;
 // Starts machine on's session server as a background Herdr terminal running core/rpc.sh
 // --daemon (node on server/daemon.js, in the foreground: the terminal lives as long as the
 // server, which ends after its idle time, and --rm then removes the terminal). Herdr's exec ends
-// whatever a call leaves running, a terminal it keeps. A terminal already listed by that name
-// (another window starting it) is waited for, not started again, and so is a start Herdr refuses
-// because the name is taken. True once a hello answers, within SERVER_START_MS; false when the
-// start fails or nothing answers in time. One start per machine at a time in a window.
+// whatever a call leaves running, a terminal it keeps. A terminal listed by that name (another
+// window starting it) is waited for, not started again, and so is a start Herdr refuses because
+// the name is taken. One that has just ended stays listed a moment longer: once the list drops
+// it, the server is started. True once a hello answers, within SERVER_START_MS; false when the
+// start fails or nothing answers in time. One start per machine at a time in a window. A Herdr
+// mod has no setTimeout, so the hellos themselves (each one an exec) pace the wait.
 function startServer(on, dir, hash) {
   const starts = (windowState().serverStarts ??= new Map());
   if (starts.has(on)) return starts.get(on);
-  const p = startServerNow(on, dir, hash).finally(() => starts.delete(on));
+  const p = startServerNow(on, dir, hash).catch(() => false).finally(() => starts.delete(on));
   starts.set(on, p);
   return p;
 }
 async function startServerNow(on, dir, hash) {
-  const listed = terminals().some((t) => t.name === serverName(hash) && String(t.address ?? "").startsWith(`${on}/`));
-  if (!listed && !(await runServer(on, dir, hash))) return false;
+  const listed = () => terminals().some((t) => t.name === serverName(hash) && String(t.address ?? "").startsWith(`${on}/`));
+  let ran = false;
   for (const until = Date.now() + SERVER_START_MS; Date.now() < until;) {
+    if (!ran && !listed()) {
+      ran = true;
+      if (!(await runServer(on, dir, hash))) return false;
+    }
     const h = await helloOnce(on, dir, hash);
     if (h.code !== 7) return Boolean(h.h);
-    await new Promise((res) => setTimeout(res, 100));
   }
   return false;
 }
