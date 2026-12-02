@@ -1187,6 +1187,9 @@ const REMOTE_DB_MS = 3000;
 const SERVER_PULL_MS = 2000;
 // A read whose session server stopped answering (read()).
 const LOST = Symbol("lost");
+// How many times a big turn that changed between two of its pieces is fetched again from the
+// start before the read gives up (serverTurn).
+const TURN_RESTARTS = 4;
 // The same on another machine, as [script, ...arguments]: the harness always named, then the
 // ceiling.
 function remoteReadArgs(file, offset, chunk) {
@@ -2996,18 +2999,38 @@ export default class Threads extends View {
           // A session on a machine whose session server answers is read through it (serverPull),
           // in place of the chunks below. A session that changes reader (its server lost, or come
           // back) starts over from the top: neither reader can go on from the other's state.
+          // A session read through a server that was lost since (its machine forgotten): the
+          // machine is asked first. One that cannot be reached keeps the turns the pane has and
+          // says so, where slice 1's reader would start over and fail with nothing to show.
+          if (s.on && s.srv && !serverOn(s.on)) {
+            const m = await machineOf(s.on).catch(() => null);
+            if (!live()) return;
+            if (!m?.ready) throw new Error(`${s.on} can't be reached`);
+          }
           const srv = Boolean(s.on && serverOn(s.on));
           const moved = Boolean(s.srv) !== srv && (s.srv || s.offset || s.turns.length);
           s.srv = srv;
           if (moved) this.restart(s, true);
           if (srv) {
             let got;
-            try { got = await this.serverPull(s, cx, { gen, live, beat, readId }); } catch (e) {
-              if (!live() || serverOn(s.on)) throw e;
-              got = LOST;
+            for (let tried = false; ; tried = true) {
+              try { got = await this.serverPull(s, cx, { gen, live, beat, readId }); } catch (e) {
+                if (!live() || serverOn(s.on)) throw e;
+                got = LOST;
+              }
+              if (got !== LOST || tried) break;
+              // Lost while it read (a call that could not run, or no daemon reached): the machine
+              // is asked again at once. Gone, the pane keeps its turns and its cursor, and goes on
+              // from them once it answers. A server answers again (a new daemon): the same read
+              // through it, which sends every turn again when it is another server.
+              forgetMachine(s.on);
+              const m = await machineOf(s.on).catch(() => null);
+              if (!live()) return;
+              if (!m?.ready) throw new Error(`${s.on} can't be reached`);
+              if (!m.server) break;
             }
             if (got === null) return;
-            // Lost while it read (the server stopped answering): slice 1's reader, from the top.
+            // The machine answers but its server does not: slice 1's reader, from the top.
             if (got === LOST) { this.restart(s, true); s.srv = false; } else grew = got;
           }
           while (!s.srv && chunk && live()) {
@@ -3207,6 +3230,19 @@ export default class Threads extends View {
         }
         next = r.next ?? null;
         last = r;
+        // The window's guard after each page, as slice 1's reader runs it after each chunk: a
+        // session past the budget keeps its newest turns (or is let go) before the next page
+        // comes, not once every page of the round is in.
+        if (next) {
+          while (this.mem && !measure(s, now() + SLICE_MS)) {
+            beat();
+            await cx.sleep(0);
+            if (!live()) return null;
+            beat();
+          }
+          if (this.guard(s)) return null;
+          if (this.mem) dropRead(this.mem, gen);
+        }
       } while (next && live());
       if (!live()) return null;
       const cut = droppedOf(s);
@@ -3243,11 +3279,23 @@ export default class Threads extends View {
       beat();
     }
   }
-  // One turn sent in pieces (turn), from char 0 until the whole of it is here.
+  // One turn sent in pieces (turn), from char 0 until the whole of it is here. Each later piece
+  // names the version the first one gave (tv), so the server cuts it from the same text; one
+  // that comes back of another version (the server no longer had that text) or from another
+  // place starts the turn over from char 0, at most TURN_RESTARTS times.
   async serverTurn(s, addr, n) {
     let json = "";
+    let tv = null;
+    let restarts = 0;
     for (;;) {
-      const r = await rpcOn(s.on, "turn", { ...addr, n, at: json.length });
+      const r = await rpcOn(s.on, "turn", { ...addr, n, at: json.length, ...(json && tv != null ? { tv } : {}) });
+      if (json && ((r.tv ?? null) !== tv || r.at !== json.length)) {
+        if (++restarts > TURN_RESTARTS) throw new Error(`Turn ${n} kept changing while it was read`);
+        json = "";
+        tv = null;
+        continue;
+      }
+      if (!json) tv = r.tv ?? null;
       json += r.json ?? "";
       if (json.length >= r.of || !r.json) break;
     }
