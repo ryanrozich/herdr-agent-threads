@@ -10,7 +10,8 @@
 # hello runs before the scripts are put there, so the mod sends this file's text with the call
 # (sh -c). jq is required; perl, lsof, sqlite3, pgrep and ps are used when present. The scripts
 # are kept in $HOME/.cache/agent-threads/core-<hash>/ (put there by remote.js BOOT, not here).
-# Reads only; writes nothing. Exits 2 on a bad argument, 4 when the home cannot be written as JSON.
+# Reads only; writes nothing. Exits 2 on a bad argument, 3 when wait's file is not there, 4 when
+# the home cannot be written as JSON.
 size_of() { wc -c < "$1" 2> /dev/null | tr -d ' '; }
 set -u
 cmd=${1:-}
@@ -37,6 +38,7 @@ wait)
   f=${1:-} size=${2:-} ms=${3:-}
   case $f in /*) ;; *) echo "bad file" >&2; exit 2 ;; esac
   case $size$ms in "" | *[!0-9]*) echo "bad size or time" >&2; exit 2 ;; esac
+  [ -f "$f" ] || { echo "no file" >&2; exit 3; }
   [ "$(size_of "$f")" = "$size" ] || exit 0
   if command -v inotifywait > /dev/null 2>&1 && [ "$ms" -ge 1000 ]; then
     inotifywait -qq -t $((ms / 1000)) -e modify -e close_write -e move_self -e delete_self "$f" 2> /dev/null || :
