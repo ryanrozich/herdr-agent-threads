@@ -711,9 +711,15 @@ async function readCore() {
 // machine at names (at.dir: where its scripts are kept there, machineOf). A call that finds
 // the scripts gone there (exit 127, or the shell naming the folder) has the machine asked
 // again next time.
+// A call there that cannot run (the machine went away) marks the lookup lost (at.lost, so
+// resolve() says the machine can't be reached rather than that nothing was found) and forgets
+// the machine. A script missing there (exit 127, or the shell naming the folder) has the next
+// look write the scripts again, even with .hash in place.
 async function shOn(at, name, args) {
-  const r = await exec("sh", [`${at.dir}/${name}`, ...args], { on: at.on });
-  if (r && (r.code === 127 || String(r.stderr ?? "").includes(at.dir))) forgetMachine(at.on, at.m);
+  let r;
+  try { r = await exec("sh", [`${at.dir}/${name}`, ...args], { on: at.on }); }
+  catch (e) { at.lost = true; forgetMachine(at.on, at.m); throw e; }
+  if (r && (r.code === 127 || String(r.stderr ?? "").includes(at.dir)) && forgetMachine(at.on, at.m)) rewrite().add(at.on);
   return r;
 }
 function runSh(at, name, args) {
@@ -734,12 +740,17 @@ async function locate(at, ...args) {
 // not kept, so the next look asks again.
 const MACHINE_MS = 10 * 60 * 1000;
 const machines = () => (windowState().machines ??= new Map());
-// Forgets what the window knows of a machine. With m, only when it still knows that answer: a
-// call that failed on scripts since put back (by another call's look) does not undo that look.
+// Forgets what the window knows of a machine, and says whether it did. With m, only when it still
+// knows that answer: a call that failed on scripts since put back (by another call's look) does
+// not undo that look, nor have the next one write them again.
 function forgetMachine(on, m = null) {
   const was = machines().get(on);
-  if (!m || !was || was.m === m) machines().delete(on);
+  if (m && was && was.m !== m) return false;
+  machines().delete(on);
+  return true;
 }
+// The machines whose scripts a call found missing: their next look writes them all again.
+const rewrite = () => (windowState().rewrite ??= new Set());
 async function askMachine(on) {
   const core = await readCore();
   const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
@@ -749,9 +760,10 @@ async function askMachine(on) {
   if (!m) return null;
   const dir = coreDir(m.home, core.hash);
   if (!m.ok) return { ...m, dir, ready: false };
-  if (!m.hashOk) {
+  if (!m.hashOk || rewrite().has(on)) {
     const b = await exec("sh", bootArgs(dir, core.hash, core.texts), { on }).catch(() => null);
     if (b?.code !== 0) return { ...m, dir, ready: false, unwritable: true };
+    rewrite().delete(on);
   }
   return { ...m, dir, ready: true };
 }
@@ -807,7 +819,9 @@ async function resolve(address, claudeHome, current = null) {
   if (!m) return { kind: "remote", on, unreachable: true };
   if (!m.ok) return { kind: "remote", on, missing: m.missing };
   if (!m.ready) return { kind: "remote", on, unwritable: true };
-  return { ...(await resolveOn({ on, home: m.home, dir: m.dir, m }, address, claudeHome, current)), on };
+  const at = { on, home: m.home, dir: m.dir, m };
+  const r = await resolveOn(at, address, claudeHome, current);
+  return at.lost ? { kind: "remote", on, unreachable: true } : { ...r, on };
 }
 async function resolveOn(at, address, claudeHome, current) {
   const term = terminals().find((t) => t.address === address);
@@ -854,7 +868,8 @@ async function resolveOn(at, address, claudeHome, current) {
   let via = null;
   if (live && pid) {
     const path = P.record(pid);
-    const text = await (at ? readTextFile(path, { on: at.on }) : readTextFile(path)).catch(() => null);
+    // A read there that cannot run marks the lookup lost (a missing file is null, not a failure).
+    const text = await (at ? readTextFile(path, { on: at.on }) : readTextFile(path)).catch(() => { if (at) at.lost = true; return null; });
     id = recordSession(text);
     tried.record = { what: "Live session record", detail: `${P.show(path)}${id ? ` · ${id.slice(0, 8)}` : text == null ? " missing" : " names no session"}`, ok: Boolean(id) };
     if (id) via = "record";
@@ -1091,6 +1106,8 @@ const REMOTE_OUT = 4194304;
 // How long a wait on another machine's session file runs before it is asked again
 // (followRemote), in ms. Herdr's exec there allows longer.
 const REMOTE_WAIT_MS = 25000;
+// How often a remote OpenCode session (a database row, with no file to wait on) is read again.
+const REMOTE_DB_MS = 3000;
 // The same on another machine, as [script, ...arguments]: the harness always named, then the
 // ceiling.
 function remoteReadArgs(file, offset, chunk) {
@@ -1110,11 +1127,16 @@ async function callsOn(on, args) {
 function readChunk(s, offset, chunk) {
   return s.on ? readOn(s, offset, chunk) : exec("sh", readArgs(s.file, offset, chunk));
 }
+// Where calls on machine on run: its name, home, the scripts' folder there and the answer that
+// folder came from; throws when the machine can't be reached or has no scripts in place.
+async function atOf(on) {
+  const m = await machineOf(on);
+  if (!m?.ready) throw new Error(`${on} can't be reached`);
+  return { on, home: m.home, dir: m.dir, m };
+}
 async function readOn(s, offset, chunk) {
-  const m = await machineOf(s.on);
-  if (!m?.ready) throw new Error(`${s.on} can't be reached`);
   const [script, ...args] = remoteReadArgs(s.file, offset, chunk);
-  return shOn({ on: s.on, dir: m.dir, m }, script, args);
+  return shOn(await atOf(s.on), script, args);
 }
 
 // ---- the panel --------------------------------------------------------------------------
@@ -3599,7 +3621,10 @@ export default class Threads extends View {
       try {
         while (!this.forgotten && live() && waits().get(key) === this && this.current() === s && this.waitKey === key) {
           const m = await machineOf(s.on);
-          const r = m?.ready
+          // An OpenCode session is a row in a database, not a file to wait on: read again after a while.
+          const db = harnessOfFile(s.file) === "opencode";
+          if (db) await cx.sleep(REMOTE_DB_MS);
+          const r = db ? { code: 0 } : m?.ready
             ? await shOn({ on: s.on, dir: m.dir, m }, "core/remote.sh", ["wait", s.file, String(s.size ?? 0), String(this.waitMs ?? REMOTE_WAIT_MS)]).catch(() => null)
             : null;
           if (this.forgotten || !live() || waits().get(key) !== this || this.current() !== s) break;
@@ -11253,7 +11278,7 @@ export default class Threads extends View {
     if (harnessOfFile(s.file) === "opencode") return;
     const look = openLook(s);
     const seq = (look.statSeq = (look.statSeq ?? 0) + 1);
-    listMtimes(s.on ? { on: s.on } : null, [s.file]).then((m) => {
+    (s.on ? atOf(s.on) : Promise.resolve(null)).then((at) => listMtimes(at, [s.file])).then((m) => {
       if (this.forgotten || lookOf(s) !== look || !m.get(s.file) || seq < (look.statKept ?? 0)) return;
       look.statKept = seq;
       look.mtime = m.get(s.file);
