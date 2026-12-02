@@ -101,6 +101,19 @@ export let hcOut = JSON.stringify({ foreground: { name: "claude", argv: ["claude
 // hc get's answer per terminal, and session records by path, for the binding tests.
 export let hcBy = {};
 export let recordFiles = {};
+// Machines other than this one, for sessions read through exec and readTextFile with { on }.
+// machines: name -> { name, root, path }, made by fakeMachine(): root is a temp folder standing
+// in for the machine's home, and an exec on it runs for real with HOME (and the working
+// folder) set to root, and PATH to path when one is given (a machine without jq). An exec or
+// a read on a machine not here fails, as Herdr's does for a machine it cannot reach. remoteFiles:
+// on -> { path: text }, what readTextFile(path, { on }) answers ahead of the machine's own files.
+export let machines = {};
+export let remoteFiles = {};
+export function fakeMachine(name, { path } = {}) {
+  const m = { name, root: mkdtempSync(join(tmpdir(), "threads-machine-")), path: path ?? null };
+  machines[name] = m;
+  return m;
+}
 export let focusNow = null;
 // After pane.focus: the focused pane's terminal, from the panes the test set.
 function focusPane(args) { focusNow = { terminal: state.panes.find((p) => p.pane === args?.pane)?.terminal ?? null }; }
@@ -183,9 +196,11 @@ $SIG{ALRM} = sub { $late = 1; kill "KILL", -$pid; kill "KILL", $pid };
 alarm $s; waitpid($pid, 0); my $st = $?; alarm 0;
 exit 124 if $late;
 exit($st & 127 ? 128 + ($st & 127) : $st >> 8);`;
-export function execReal(cmd, args) {
-    const opts = { encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "pipe"], timeout: (EXEC_LIMIT_S + 2) * 1000 };
-    try { return { code: 0, stdout: execFileSync("perl", ["-e", EXEC_GUARD, String(EXEC_LIMIT_S), cmd, ...args], opts), stderr: "" }; }
+// perl by its full path, for an exec whose PATH is a fake machine's own (which need not hold it).
+const PERL = execFileSync("sh", ["-c", "command -v perl"], { encoding: "utf8" }).trim() || "perl";
+export function execReal(cmd, args, { env, cwd } = {}) {
+    const opts = { encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "pipe"], timeout: (EXEC_LIMIT_S + 2) * 1000, ...(env ? { env } : {}), ...(cwd ? { cwd } : {}) };
+    try { return { code: 0, stdout: execFileSync(env ? PERL : "perl", ["-e", EXEC_GUARD, String(EXEC_LIMIT_S), cmd, ...args], opts), stderr: "" }; }
     catch (e) {
       if (e.status === 124 || e.code === "ETIMEDOUT") console.error(`exec: ${cmd} ${args.join(" ")} ran past ${EXEC_LIMIT_S} s and was killed`);
       return { code: e.status ?? 1, stdout: String(e.stdout ?? ""), stderr: String(e.stderr ?? "") };
@@ -195,7 +210,17 @@ export function herdrRest() { return {
   home: () => "/home/test", appHome: () => app,
   window: () => ({ platform: hostPlatform, titlebar: "system", buttons: false, maximized: false, fullscreen: false, active: true }),
   updates: () => ({ app: { version: herdrVersion } }),
-  readTextFile: async (p) => recordFiles[p] ?? null,
+  readTextFile: async (p, opts) => {
+    const on = opts?.on ?? null;
+    if (on == null) return recordFiles[p] ?? null;
+    // A machine that is not there refuses every read, as an exec there does; a file given for a
+    // machine that is there comes before its disk.
+    const m = machines[on];
+    if (!m) throw new Error(`readTextFile: machine ${on} is not connected`);
+    if (remoteFiles[on] && Object.hasOwn(remoteFiles[on], p)) return remoteFiles[on][p];
+    if (!String(p).startsWith(`${m.root}/`)) return null;
+    try { return readFileSync(p, "utf8"); } catch { return null; }
+  },
   writeTextFile: async (p, text, expected) => {
     if (p.endsWith("settings.json")) {
       if (settingsStale && (recordFiles[p] ?? null) !== (expected ?? null)) throw new Error("stale snapshot");
@@ -255,6 +280,8 @@ export function reset() {
   hcOut = JSON.stringify({ foreground: { name: "claude", argv: ["claude"], pid: 42 } });
   hcBy = {};
   recordFiles = {};
+  machines = {};
+  remoteFiles = {};
   focusNow = null;
   afterFocus = focusPane;
   focusCalls = 0;
@@ -334,7 +361,15 @@ export function setup() {
     TextView: { html: (id, html) => { const calls = []; views.push({ id, html, calls }); if (rec) rec.push(["TextView", id]); return viewEl(calls); }, markdown: (id, md) => { mdSources.push([id, md]); const calls = []; views.push({ id, md, calls }); if (rec) rec.push(["TextView", id]); return viewEl(calls); } }, Editor: { new: () => el }, EditorState: { new: (opts) => { const st = { opts, handlers: {}, release() {}, on(ev, f) { st.handlers[ev] = f; return true; } }; editors.push(st); return st; } },
   }));
   mock.module("herdr", () => ({
-    exec: async (cmd, args) => {
+    exec: async (cmd, args, opts) => {
+      // An exec on another machine is logged as ["exec-on", machine, cmd, ...args], and runs on
+      // its fake machine (see machines), or fails when there is none.
+      const on = opts?.on ?? null;
+      const m = on == null ? null : machines[on];
+      if (on != null) {
+        log.push(["exec-on", on, cmd, ...(args ?? [])]);
+        if (!m) throw new Error(`hc exec: machine ${on} is not connected`);
+      }
       // A link the pane opens is logged, never opened.
       if (cmd === "open") { log.push(["open", ...args]); return { code: 0, stdout: "", stderr: "" }; }
       // The extractor's calls, as [offset, bytes], while a test collects them.
@@ -343,7 +378,8 @@ export function setup() {
       if (extractHook && String(args?.[0] ?? "").endsWith("core/extract.sh")) { const r = await extractHook(args); if (r) return r; }
       if (locateHook && String(args?.[0] ?? "").endsWith("locate.sh")) { const r = await locateHook(args); if (r) return r; }
       stamp("out");
-      try { return execReal(cmd, args); } finally { stamp("in"); }
+      const where = m ? { env: { ...process.env, HOME: m.root, ...(m.path ? { PATH: m.path } : {}) }, cwd: opts?.cwd ?? m.root } : undefined;
+      try { return execReal(cmd, args, where); } finally { stamp("in"); }
     },
     hc: async (args) => { log.push(["hc", ...args]); return { code: 0, stdout: hcBy[args[1]] ?? hcOut, stderr: "" }; },
     ...herdrRest(),
@@ -641,6 +677,10 @@ export const H = {
   set hcBy(x) { hcBy = x; },
   get recordFiles() { return recordFiles; },
   set recordFiles(x) { recordFiles = x; },
+  get machines() { return machines; },
+  set machines(x) { machines = x; },
+  get remoteFiles() { return remoteFiles; },
+  set remoteFiles(x) { remoteFiles = x; },
   get focusNow() { return focusNow; },
   set focusNow(x) { focusNow = x; },
   get afterFocus() { return afterFocus; },
