@@ -425,6 +425,9 @@ test("the undo notice and the Jump to latest pill take the click: it stops on th
   H.listWindow = (n) => ({ start: 0, end: n - 1 }); // the list's end off screen
   let pill;
   try {
+    // A reader up from the end: a pane opened follows, on its way to an end this list never shows.
+    frame(p.v, p.cx);
+    Object.assign(p.v, { follow: false, toBottom: false, pinningUntil: 0 });
     frame(p.v, p.cx);
     expect(p.v.pillShown()).toBe(true);
     pill = ownOf(frame(p.v, p.cx), "th-latest-pill");

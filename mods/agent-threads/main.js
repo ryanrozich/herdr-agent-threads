@@ -15658,11 +15658,11 @@ export default class Threads extends View {
   // The Jump to latest pill: it floats at the bottom centre of the list while the end of the
   // list is off screen, in the list's own view (not the outline or the Pinned view). A down
   // arrow leads its label, and a dot leads both while something new came in below the screen.
-  // Not while the list follows on its way to the end (toBottom, then pinningUntil until a layout
-  // shows the end): the frame a write comes in still has the old offset, and the end lands after it.
+  // Not while the list is on its way to the end (pinningUntil, from the frame that asks for the
+  // end until a layout shows it): a following list's frame a write comes in still has the old
+  // offset, and the end lands after it.
   pillShown() {
-    const landing = this.follow && (this.toBottom || Date.now() < (this.pinningUntil ?? 0));
-    return this.bottomShown === false && !landing && this.view !== "pinned" && !this.pinnedPane && !this.outlined();
+    return this.bottomShown === false && !(Date.now() < (this.pinningUntil ?? 0)) && this.view !== "pinned" && !this.pinnedPane && !this.outlined();
   }
   pillView(t) {
     const dot = this.unseen === true;
