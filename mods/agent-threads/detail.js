@@ -64,6 +64,63 @@ export function cdTip(text, own, home) {
   return cdRow(text, own, home).dir ? String(text) : null;
 }
 
+// ---- a call's row: its input, an arrow and the start of its result ----
+// The row's words are fitted to the columns the row has for them (rowCols), worked out from the
+// list's width: the input takes its room first and shows whole when it fits; the result has the
+// rest, up to the duration column. A 12 px monospace character is ROW_CH px wide, so a 600 px list
+// (the detail under it, or a pane beside a terminal) has 47 columns for a Bash row's words after
+// the start, the mark, the duration and the bar, and the list beside the detail in a 1,000 px pane
+// (700 px) has 61.
+export const ROW_CH = 7.2;
+// The fewest columns a cut result is shown in, its "…" among them; a shorter result that fits
+// whole shows in fewer ("ok"). With less room the row has no arrow.
+export const ROW_RESULT_MIN = 8;
+// The row's fixed parts, in px: its padding, the mark and its gap, the duration and its gap, the
+// start and its gap, the bar and its gap, and the gap after the tool's name (main.js ledgerRow).
+const ROW_FIXED = 20 + 16 + 8 + 52 + 8;
+const ROW_START = 40 + 8;
+const ROW_BAR = 64 + 8;
+// The columns a call's row has for its words in a list listW px wide: cols is the list's columns
+// (ledgerCols), tool the tool's name, dir a cd's folder before the words, status the state text
+// after them (11.5 px, proportional). Infinity for a width not known.
+export function rowCols(listW, cols = {}, tool = "", dir = "", status = "") {
+  if (!Number.isFinite(listW)) return Infinity;
+  let px = listW - ROW_FIXED - (cols.start ? ROW_START : 0) - (cols.bar ? ROW_BAR : 0);
+  px -= [...String(tool ?? "")].length * ROW_CH + 6;
+  if (dir) px -= [...dir].length * ROW_CH + 6;
+  if (status) px -= Math.ceil([...status].length * 11.5 * 0.62) + 8;
+  return Math.max(0, Math.floor(px / ROW_CH + 1e-6));
+}
+// A path is one word with a "/" in it. Cut, it keeps its end, from a "/" on where that fits
+// ("…/src/cart/totals.ts"; never inside a link's "//"), else its last characters; any other text
+// keeps its start.
+const isPath = (s) => s.includes("/") && !/\s/.test(s);
+function cutTo(s, n) {
+  const a = [...s];
+  if (a.length <= n) return s;
+  if (n <= 1) return n === 1 ? "…" : "";
+  if (!isPath(s)) return `${a.slice(0, n - 1).join("").trimEnd()}…`;
+  for (let k = 1; k < a.length; k++) {
+    if (a[k] !== "/" || a[k - 1] === "/" || a[k + 1] === "/") continue;
+    if (a.length - k <= n - 1) return `…${a.slice(k).join("")}`;
+  }
+  return `…${a.slice(a.length - (n - 1)).join("")}`;
+}
+// The row's words in cols columns: the input (one line, as the row holds it), then " → " and the
+// result's first line with words in it (a letter or a digit: a bare "…" is none), in the columns
+// the input leaves. The arrow shows only with
+// some result text: with no result, an empty one, or less room than ROW_RESULT_MIN for one that
+// does not fit whole, the input stands alone, cut to the columns where it has to be.
+export function rowWords(input, out, cols = Infinity) {
+  const head = String(out ?? "").slice(0, 2000).split("\n").map((l) => l.replace(/\s+/g, " ").trim()).find((l) => /[\p{L}\p{N}]/u.test(l));
+  const text = String(input ?? "");
+  if (head) {
+    const rest = cols - [...text].length - (text ? 3 : 2);
+    if (rest >= Math.min([...head].length, ROW_RESULT_MIN)) return `${text ? `${text} ` : ""}→ ${cutTo(head, rest)}`;
+  }
+  return cutTo(text, cols);
+}
+
 // ---- a call's Input and Result in the detail (slice 2) ----
 // What the detail shows of a text, cut once when the read lands and kept with the call's entry,
 // never in a draw: at most DETAIL_LINES source lines, each at most DETAIL_LINE_CHARS characters

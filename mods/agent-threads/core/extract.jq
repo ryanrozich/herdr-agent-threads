@@ -81,11 +81,21 @@ def brief:
    elif type == "string" then . else "" end)
   | tostring | .[0:400] | gsub("\\s+"; " ") | sub("^ "; "") | .[0:120];
 
+# A result's start, for its row ("o"): its first line with words in it (a letter or a digit, as
+# detail.js rowWords takes it), runs of space as one,
+# in up to 80 characters, the last a "…" where the line is longer.
+def first_line:
+  if type == "string" then [split("\n")[] | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "") | select(test("\\p{L}|\\p{N}"))] | (first // null) | if . == null then null elif length > 80 then .[0:79] + "…" else . end
+  else null end;
 # Each call result in a line jq sees (a subagent's launch result) and in the short lines
-# extract.sh makes of the rest ("_x": ts, ids, err).
+# extract.sh makes of the rest ("_x": ts, ids, err). A line with one result also has its
+# first line (first_line), as extract.sh's short line has.
 def results($l; $c):
-  $c[]? | select(type == "object" and .type == "tool_result" and (.tool_use_id | type) == "string")
-  | {k: "x", id: .tool_use_id, ts: $l.timestamp, f: (.is_error == true)};
+  ([$c[]? | select(type == "object" and .type == "tool_result")] | length) as $n
+  | $c[]? | select(type == "object" and .type == "tool_result" and (.tool_use_id | type) == "string")
+  | (if $n != 1 then null
+     else .content | if type == "string" then . elif type == "array" and (.[0] | type) == "object" and .[0].type == "text" then .[0].text else null end | first_line end) as $o
+  | {k: "x", id: .tool_use_id, ts: $l.timestamp, f: (.is_error == true)} + (if $o != null then {o: $o} else {} end);
 # In a subagent's own transcript (THREADS_SIDECHAIN=1, the ATIF export only), the result of
 # a subagent it started has no toolUseResult: the started one's id is only a line of the
 # result text, "agentId: <id>", in the footer Claude Code puts after what the subagent said.
@@ -106,9 +116,10 @@ def side_launch($c):
 # A short result line: one call, or several with one error flag between them (which of them
 # failed is not known then).
 def short_results:
-  .ts as $ts | (.err == true) as $err | (.ids // []) as $ids
+  .ts as $ts | (.err == true) as $err | (.ids // []) as $ids | (.o | first_line) as $o
   | $ids[] | select(type == "string")
-  | {k: "x", id: ., ts: $ts, f: (if ($ids | length) == 1 then $err elif $err then null else false end)};
+  | {k: "x", id: ., ts: $ts, f: (if ($ids | length) == 1 then $err elif $err then null else false end)}
+  + (if $o != null and ($ids | length) == 1 then {o: $o} else {} end);
 
 # A task notification's task id, status, and the usage block's time and tokens.
 def notice($t):
