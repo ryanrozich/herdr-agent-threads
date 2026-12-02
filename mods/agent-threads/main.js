@@ -848,9 +848,12 @@ async function startServerNow(on, dir, hash) {
   }
   return false;
 }
+// Herdr-core's refusal of a name a live terminal on the machine has: its error kind name_taken,
+// or its message "a live terminal is already named <name>".
+const NAME_TAKEN = /\bname_taken\b|\balready named\b/i;
 async function runServer(on, dir, hash) {
   const r = await hc(["run", "--on", on, "--bg", "--no-parent", "--rm", "--name", serverName(hash), "--json", "sh", `${dir}/core/rpc.sh`, "--daemon"]).catch(() => null);
-  return r?.code === 0 || /\btaken\b|\bin use\b|\bexists\b|\bunique\b/i.test(String(r?.stderr ?? ""));
+  return r?.code === 0 || NAME_TAKEN.test(String(r?.stderr ?? ""));
 }
 // Whether sessions on machine on are read through its session server: its hello answered, and
 // no call since found it gone.
