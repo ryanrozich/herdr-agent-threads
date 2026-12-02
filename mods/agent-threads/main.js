@@ -13664,7 +13664,7 @@ export default class Threads extends View {
     const stack = this.stacked();
     this.pairPx(5000, !stack);
     const chat = this.pinPx(me, back, !stack);
-    if (stack) this.rowForget(cx);
+    if (stack) this.rowForget(null);
     const px = trajColumn(chat, this.keptTrajWidth() ?? TRAJ_COL);
     this.splitAsk = { before: panes().map((p) => p.pane), px, chat, back: null, map: TRAJ_MAP_KEY, until: Date.now() + 4000, stack };
     // The widths the new pane passes through on its way (settleTraj) are not the owner's.
