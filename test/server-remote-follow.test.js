@@ -3,7 +3,8 @@
 // in place of slice 1's remote.sh wait: a change it reports is read with turns since the pane's
 // cursor, a new transcript in the folder is looked up (/clear), and a status or turn change
 // Herdr reports for the terminal sends turns at once, without waiting for the follow to return.
-// The server is test/server-fake.js (test/server-route.js), whose follow returns only when the test wakes it.
+// The server is test/server-fake.js (test/server-route.js), whose follow returns only when the test wakes it;
+// a follow woken by the real server's watcher is in test/server-remote-real.test.js.
 import { test, expect, afterEach } from "bun:test";
 import { appendFileSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -61,29 +62,6 @@ const waits = () => execsOn().filter((e) => String(e[3]).endsWith("/core/remote.
 function moreLines(n) {
   return readFileSync(fixture("--only", String(n)), "utf8").split("\n").filter(Boolean).map((l) => l.replaceAll("00000000-0000-4000-9000-0000000000", "00000000-0000-4000-9000-0000000001"));
 }
-
-test("a turn written on m1 shows after one follow returns, with no remote.sh wait and no folder watched here", async () => {
-  const m = fakeMachine("m1");
-  const file = claudeOn(m, fixture("--only", "1"));
-  const fake = serve("m1");
-  const { v } = await paneOn("m1/t4");
-  const before = v.current()?.turns.length ?? 0;
-  expect(v.current()?.srv).toBe(true);
-  expect(await waitFor(() => fake.held === 1)).toBe(true);
-  const follows = rpcs().filter((r) => r.op === "follow");
-  expect(follows.length).toBe(1);
-  expect(follows[0].cursor).toEqual(v.current().cursor);
-  expect(follows[0].file).toBe(file);
-  appendFileSync(file, `${moreLines(1).join("\n")}\n`);
-  expect(fake.wake("change")).toBe(1);
-  expect(await waitFor(() => (v.current()?.turns.length ?? 0) > before && !v.reading)).toBe(true);
-  expect(v.current()?.turns.length).toBe(before + 1);
-  expect(waits()).toEqual([]);
-  expect(v.watched ?? null).toBe(null);
-  // The read after it asked for the turns since the cursor it had.
-  const since = rpcs().filter((r) => r.op === "turns" && r.since);
-  expect(since.length).toBeGreaterThan(0);
-}, 60000);
 
 test("a status change in Herdr sends turns at once, while the follow is still out", async () => {
   const m = fakeMachine("m1");

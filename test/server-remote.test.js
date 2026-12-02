@@ -3,7 +3,7 @@
 // for a turn too large for one reply) instead of extract.sh, opens a step group with calls, and
 // shows the same turns as a pane reading the same transcript here. A machine whose server does
 // not answer (no Node, another protocol version, a server lost mid-session) is read by slice 1's
-// reader, with nothing new said. The server is test/server-fake.js (test/server-route.js) through rpcHook,; the real one is in
+// reader, with nothing new said. The server is test/server-fake.js (test/server-route.js) through rpcHook; the real one is in
 // test/server-remote-real.test.js.
 import { test, expect, afterEach } from "bun:test";
 import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -86,25 +86,6 @@ function big(mb, mode = "real") {
   execFileSync("bun", [join(root, "test/make-big.js"), file, String(mb), mode], { stdio: "ignore" });
   return file;
 }
-
-test("a pane on m1 with a session server reads the session through it: the same session as a pane here, and no extract.sh on m1", async () => {
-  const src = fixture("--agents", "--subagents", "--latest");
-  const want = await localOf(src);
-  const m = fakeMachine("m1");
-  claudeOn(m, src);
-  const fake = serve("m1");
-  const { v } = await paneOn("m1/t4");
-  const s = v.current();
-  expect(s?.on).toBe("m1");
-  expect(s?.loaded).toBe(true);
-  expect(s?.srv).toBe(true);
-  expect(s?.turns.length).toBe(want.turns.length);
-  expect(differs(s, want)).toBe(null);
-  expect(rpcs().map((r) => r.op)).toContain("hello");
-  expect(rpcs().filter((r) => r.op === "turns").length).toBeGreaterThan(0);
-  expect(fake.reqs.some((r) => r.op === "turns" && r.file === s.file && r.harness === "claude")).toBe(true);
-  expect(extracts()).toEqual([]);
-}, 60000);
 
 test("a 9 MiB session on m1 comes in more than one page of turns and gives the same session and rows as a pane here", async () => {
   const src = big(9, "dense");
