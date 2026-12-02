@@ -198,12 +198,18 @@ export async function pullAll(ask, addr, { max, since = null } = {}) {
     pages.push(r);
     for (const t of r.ok.turns) {
       if (!t.big) { wire.push(t); continue; }
+      // Every piece after the first names the first one's version (tv), and must come back of
+      // it and move on, so a test never joins two versions of a turn.
       let json = "";
       let of = 1;
+      let tv = null;
       while (json.length < of) {
-        const p = await ask({ op: "turn", ...addr, n: t.n, at: json.length });
+        const p = await ask({ op: "turn", ...addr, n: t.n, at: json.length, ...(tv != null ? { tv } : {}) });
         if (!p?.ok) return { error: p?.error ?? "no reply", pages };
         pages.push(p);
+        if (tv != null && p.ok.tv !== tv) return { error: `turn ${t.n} came back of version ${p.ok.tv}, not ${tv}`, pages };
+        if (!p.ok.json && json.length < p.ok.of) return { error: `turn ${t.n} made no progress at ${json.length}`, pages };
+        tv ??= p.ok.tv;
         json += p.ok.json;
         of = p.ok.of;
       }

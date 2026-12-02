@@ -82,7 +82,9 @@ test("a big turn that changes between two pieces is still joined from one versio
   // The agent writes one more reply into the same turn, and the server reads it.
   appendFileSync(file, `${answer(21, "and one more line.")}\n`);
   const after = await S.ask({ op: "open", ...claude(file) });
-  expect(after?.ok?.loaded).toBe(true);
+  // The append was read: the cursor is past the first one, at the file's new end.
+  expect(after?.ok?.cursor?.offset).toBeGreaterThan(first.ok.cursor.offset);
+  expect(after?.ok?.cursor?.seq).not.toBe(first.ok.cursor.seq);
   let json = p1.ok.json;
   let of = p1.ok.of;
   while (json.length < of) {
