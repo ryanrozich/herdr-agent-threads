@@ -4899,6 +4899,9 @@ export default class Threads extends View {
     if (this.splitAsk) return true;
     // The row on weights goes to px where it is (the split takes its room from the terminals).
     if (fit.T != null) this.rowPx(cx, null);
+    // One under the other: the row's record says nothing of the panes the split leaves, and its
+    // widths would be heights. Dropped, with no px, so no later poll sends them.
+    if (stack) this.rowForget(cx);
     // With the Trajectory open, the px the Chat gives so the terminals keep their 200 px come
     // back to it when the column closes (autoPinned, with the Chat's width from before).
     const was = back ?? this.chatAt(Math.round(this.pw()) + PANE_FRAME);
@@ -5470,6 +5473,14 @@ export default class Threads extends View {
   // half the pane it splits off, Herdr's own, and the row is not landed on weights.
   stacked() {
     return !this.mayPx();
+  }
+  // The row's record and any landing dropped with no px: only the terminals' S is kept, for the
+  // next landing's first weight.
+  rowForget(cx) {
+    const ent = this.rowNow();
+    this.rowLand = null;
+    this.rowPlan = null;
+    if (ent?.k > 0) this.rowSave({ S: ent.S ?? null }, cx);
   }
   // At the Chat's poll, and there only: what rowAt keeps, once the sizes have been the same for
   // a while. Seen one under the other for two still times: apart, so a window resized after that
@@ -13653,6 +13664,7 @@ export default class Threads extends View {
     const stack = this.stacked();
     this.pairPx(5000, !stack);
     const chat = this.pinPx(me, back, !stack);
+    if (stack) this.rowForget(cx);
     const px = trajColumn(chat, this.keptTrajWidth() ?? TRAJ_COL);
     this.splitAsk = { before: panes().map((p) => p.pane), px, chat, back: null, map: TRAJ_MAP_KEY, until: Date.now() + 4000, stack };
     // The widths the new pane passes through on its way (settleTraj) are not the owner's.
