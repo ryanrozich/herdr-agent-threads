@@ -10,14 +10,17 @@
 // to /tmp/agent-threads-<uid>/<h>-<hash>.sock, h from the home, refused when that folder is a
 // link or another user's.
 import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { createServer as listen } from "node:net";
+import { connect, createServer as listen } from "node:net";
 import { fileURLToPath } from "node:url";
 import { createServer } from "./index.js";
 
 export const IDLE_MS = 600000;
 const SOCK_MAX = 100;
-// A lock folder with no pid yet younger than this is a daemon starting up, not a dead one.
+// A lock folder younger than this is a daemon starting up (its socket not listening yet), not a
+// dead one.
 const LOCK_YOUNG_MS = 2000;
+// How long the socket of the daemon named in the lock has to take a connection.
+const ANSWER_MS = 2000;
 
 // The hash of the core-<hash> folder this file runs from, else "dev" (the repo).
 export function hashOf(url) {
@@ -123,12 +126,30 @@ function lockAge() {
   try { return Date.now() - statSync(paths().lock).mtimeMs; } catch { return Number.POSITIVE_INFINITY; }
 }
 
-// Takes the lock: true when held, "other" when a live daemon (or one starting) has it.
-function takeLock() {
+// Whether a daemon listens on the socket: false only when the connection is refused or there is
+// no socket, so a daemon slow to accept is not taken for a dead one.
+function answers(sock) {
+  return new Promise((resolve) => {
+    const c = connect(sock);
+    const done = (ok) => { clearTimeout(t); c.destroy(); resolve(ok); };
+    const t = setTimeout(() => done(true), ANSWER_MS);
+    c.once("connect", () => done(true));
+    c.once("error", (e) => done(e.code !== "ECONNREFUSED" && e.code !== "ENOENT"));
+  });
+}
+
+// Takes the lock: true when held, "other" when a live daemon (or one starting) has it. A pid is
+// not enough: a daemon ended with no time to clean up (SIGKILL, a power loss) leaves its lock, and
+// after a reboot or once pids wrap, its pid can be any other process's. So a lock past
+// LOCK_YOUNG_MS whose socket does not answer is a dead daemon's, whatever its pid.
+async function takeLock() {
   for (let i = 0; i < 2; i++) {
     if (writePid()) return true;
     const pid = lockOwner();
-    if (pid ? alive(pid) : lockAge() < LOCK_YOUNG_MS) return "other";
+    if (!pid || alive(pid)) {
+      if (lockAge() < LOCK_YOUNG_MS) return "other";
+      if (pid && (await answers(paths().sock))) return "other";
+    }
     // A dead daemon's lock (only daemons make it): its files go, and the lock is taken again.
     dropOwn();
   }
@@ -139,9 +160,9 @@ export function isMain(url) {
   try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(url)); } catch { return false; }
 }
 
-function main() {
+async function main() {
   if (!ownDir()) { process.stderr.write("agent-threads: the run folder is a link or not ours\n"); process.exit(7); }
-  const got = takeLock();
+  const got = await takeLock();
   if (got === "other") process.exit(0);
   if (!got) { process.stderr.write("agent-threads: could not take the lock\n"); process.exit(7); }
   dropOwn(["sock"]);
