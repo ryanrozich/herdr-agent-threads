@@ -223,3 +223,43 @@ test("core/rpc.sh with no daemon exits 7 and starts none; --daemon runs the serv
   expect(exit).toBe(0);
   expect(existsSync(p.sock)).toBe(false);
 }, 30000);
+
+// Found on the test Herdr, ending the server's terminal by hand: the window still listed it for
+// a moment after it ended, so the restart waited on a server no one was starting.
+test("a server terminal still listed by its name after it ended is started again once the list drops it", async () => {
+  const m = serverMachine("m1");
+  claudeOn(m, fixture("--only", "3"));
+  // Nothing runs under the name; the window drops the ended terminal 300 ms after the first hello.
+  const later = (async () => {
+    await waitFor(() => rpcs().some((r) => r.op === "hello"), 800);
+    await sleep(300);
+    H.state.terminals = H.state.terminals.filter((t) => t.name !== NAME);
+  })();
+  const { v } = await paneOn("m1/t4", [{ address: "m1/t9", status: null, name: NAME }]);
+  await later;
+  expect(hcRuns().length).toBe(1);
+  expect(v.current()?.srv).toBe(true);
+  expect(windowState().machines?.get("m1")?.m?.serverPid).toBe(H.terminalStarts[0]?.pid);
+  expect(extracts()).toEqual([]);
+}, 60000);
+
+// A Herdr mod has no setTimeout or setInterval (the app's AGENTS.md; cx.timer is the timer), so
+// a wait that uses one throws in Herdr though it passes here. Seen on the test Herdr: the start's
+// wait for the server's first answer threw, and the restart after a server ended came only with
+// the pane's next call. Every file main.js loads, followed through its relative imports.
+test("no file the mod's window loads calls setTimeout or setInterval", () => {
+  const seen = new Set();
+  const calls = [];
+  const visit = (rel) => {
+    if (seen.has(rel)) return;
+    seen.add(rel);
+    const text = readFileSync(join(modDir, rel), "utf8");
+    const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
+    for (const m of code.matchAll(/\b(setTimeout|setInterval)\s*\(/g)) calls.push(`${rel}: ${m[1]}`);
+    for (const m of text.matchAll(/\bfrom\s+"(\.{1,2}\/[^"]+)"/g)) visit(join(rel, "..", m[1]).replace(/^\.\//, ""));
+  };
+  visit("main.js");
+  expect(seen.has("server/protocol.js")).toBe(true);
+  expect(seen.has("server/daemon.js")).toBe(false);
+  expect(calls).toEqual([]);
+});
