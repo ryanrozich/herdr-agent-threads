@@ -91,8 +91,7 @@
       "in": "tests/login.spec.ts",
       "at": 1793524392000,
       "rt": 1793524394000,
-      "f": false,
-      "o": "…"
+      "f": false
      },
      {
       "in": "bun test login",
@@ -239,8 +238,7 @@
       "in": "bun run e2e",
       "at": 1793524470000,
       "rt": 1793524472000,
-      "f": false,
-      "o": "…"
+      "f": false
      }
     ]
    }
@@ -309,15 +307,13 @@
       "in": "waitForURL",
       "at": 1793524557000,
       "rt": 1793524559000,
-      "f": false,
-      "o": "…"
+      "f": false
      },
      {
       "in": "src/auth/flow.ts",
       "at": 1793524563000,
       "rt": 1793524565000,
-      "f": false,
-      "o": "…"
+      "f": false
      }
     ]
    }

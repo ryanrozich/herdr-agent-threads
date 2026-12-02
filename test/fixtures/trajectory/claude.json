@@ -65,8 +65,7 @@
       "result": {
        "call": "toolu_000002_Read",
        "end": 1793524394000,
-       "failed": false,
-       "out": "…"
+       "failed": false
       },
       "start": 1793524392000,
       "end": 1793524394000
@@ -175,8 +174,7 @@
       "result": {
        "call": "toolu_000007_Bash",
        "end": 1793524472000,
-       "failed": false,
-       "out": "…"
+       "failed": false
       },
       "start": 1793524470000,
       "end": 1793524472000
@@ -214,8 +212,7 @@
       "result": {
        "call": "toolu_000008_Grep",
        "end": 1793524559000,
-       "failed": false,
-       "out": "…"
+       "failed": false
       },
       "start": 1793524557000,
       "end": 1793524559000
@@ -228,8 +225,7 @@
       "result": {
        "call": "toolu_000009_Read",
        "end": 1793524565000,
-       "failed": false,
-       "out": "…"
+       "failed": false
       },
       "start": 1793524563000,
       "end": 1793524565000
