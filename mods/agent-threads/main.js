@@ -795,13 +795,23 @@ async function askMachine(on) {
 // place: server true, or false with why (serverWhy): "no node" (exit 5), "old node" (exit 6),
 // "no daemon" (exit 7, or another failure), "version" (an answer of another protocol, or of
 // another mod version's server). The pane says nothing of it either way: without a server,
-// slice 1's reader runs as before.
+// slice 1's reader runs as before. Asked twice: a machine whose exec ends what a call leaves
+// running (Herdr's exec does, the daemon rpc.js starts included) answers with another server
+// each time, so no cursor would hold from one call to the next; that one is "no daemon" too.
 const SERVER_WHY = { 5: "no node", 6: "old node", 7: "no daemon" };
 async function helloServer(on, dir, hash) {
-  const r = await exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], { on }).catch(() => null);
-  if (r?.code !== 0) return { server: false, serverWhy: SERVER_WHY[r?.code] ?? "no daemon" };
-  const h = parseServerHello(r.stdout, hash);
-  if (!h.ok) return { server: false, serverWhy: "version" };
+  const ask = async () => {
+    const r = await exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], { on }).catch(() => null);
+    if (r?.code !== 0) return { why: SERVER_WHY[r?.code] ?? "no daemon" };
+    const h = parseServerHello(r.stdout, hash);
+    return h.ok ? { h } : { why: "version" };
+  };
+  const one = await ask();
+  if (!one.h) return { server: false, serverWhy: one.why };
+  const two = await ask();
+  if (!two.h) return { server: false, serverWhy: two.why };
+  if (two.h.pid !== one.h.pid || two.h.gen !== one.h.gen) return { server: false, serverWhy: "no daemon" };
+  const h = two.h;
   return { server: true, serverWhy: null, serverGen: h.gen, serverPid: h.pid, serverNode: h.node };
 }
 // Whether sessions on machine on are read through its session server: its hello answered, and
