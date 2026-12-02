@@ -45,7 +45,7 @@ test("assembles turns from the fixture", () => {
   // result came and whether it failed.
   const ms = (t) => Date.parse(`2026-11-01T09:13:${t}.000Z`);
   expect(fix.steps).toEqual([{ k: "text", t: "Let me look at the test first.", cut: false, at: ms("08") }, { k: "group", calls: ["Read", "Bash", "Edit"], ids: ["toolu_000002_Read", "toolu_000003_Bash", "toolu_000004_Edit"], count: 3,
-    info: [{ in: "tests/login.spec.ts", at: ms(12), rt: ms(14), f: false, o: "…" }, { in: "bun test login", at: ms(18), rt: ms(20), f: false, o: "1 fail" }, { in: "tests/login.spec.ts", at: ms(24), rt: ms(26), f: false, o: "ok" }] }]);
+    info: [{ in: "tests/login.spec.ts", at: ms(12), rt: ms(14), f: false }, { in: "bun test login", at: ms(18), rt: ms(20), f: false, o: "1 fail" }, { in: "tests/login.spec.ts", at: ms(24), rt: ms(26), f: false, o: "ok" }] }]);
   expect(reply(fix)).toStartWith("The test raced the redirect.");
   expect(reply(fix)).not.toContain("Let me look");
   expect(reply(fix)).not.toContain("background build");

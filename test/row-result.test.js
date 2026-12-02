@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { frameTree, scripted, setup } from "./render-harness.js";
 import * as detail from "../mods/agent-threads/detail.js";
+import * as turns from "../mods/agent-threads/core/turns.js";
 
 setup();
 
@@ -102,10 +103,23 @@ test("The Claude Code reader keeps the first line of each call's result", () => 
     // goes too, so the line stays JSON and the result keeps its time and failure mark.
     `${"a".repeat(593)}\u{E000}${"b".repeat(50)}`,
     "x".repeat(80),
+    // The row's rule: a line with no letter or digit (a rule, a bare "…") does not hide the next.
+    "---\n3 files changed",
+    "…",
+    // An emoji near the end: 80 characters with the "…", more than 80 UTF-16 units.
+    `${"a".repeat(78)}\u{1F600}bb`,
   ]);
   // A first line longer than 80 characters ends in "…" within them, so a wide row shows it as cut.
-  expect(x.map((e) => e.o ?? null)).toEqual(["/home/dev/code/acme-web", "3 files changed", "said \"hi\" twice", null, `${"é".repeat(71)}${"\u{1F600}".repeat(8)}…`, `${"a".repeat(79)}…`, `c${"\u0001".repeat(78)}…`, `xx${"\u{1F600}".repeat(77)}…`, `${"a".repeat(79)}…`, "x".repeat(80)]);
-  expect(x.map((e) => e.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => `toolu_${i}`));
+  expect(x.map((e) => e.o ?? null)).toEqual(["/home/dev/code/acme-web", "3 files changed", "said \"hi\" twice", null, `${"é".repeat(71)}${"\u{1F600}".repeat(8)}…`, `${"a".repeat(79)}…`, `c${"\u0001".repeat(78)}…`, `xx${"\u{1F600}".repeat(77)}…`, `${"a".repeat(79)}…`, "x".repeat(80), "3 files changed", null, `${"a".repeat(78)}\u{1F600}…`]);
+  expect(x.map((e) => e.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((i) => `toolu_${i}`));
+});
+test("The call's record keeps the reader's whole line, its \"…\" with it", () => {
+  const s = turns.newSession("s", "s.jsonl");
+  const o = `${"a".repeat(78)}\u{1F600}…`;
+  for (const e of [{ k: "p", o: "human", t: "Run it", ts: "2026-11-01T09:00:00Z" }, { k: "u", n: "Bash", id: "toolu_1", in: "step 1", ts: "2026-11-01T09:00:01Z" },
+    { k: "x", id: "toolu_1", ts: "2026-11-01T09:00:02Z", f: false, o }]) turns.apply(s, e);
+  const info = s.turns.at(-1)?.steps?.find((g) => g.k === "group")?.info?.[0];
+  expect(info?.o ?? null).toBe(o);
 });
 
 // The row as drawn: the tool's name, then the words fitted to the list's width.
