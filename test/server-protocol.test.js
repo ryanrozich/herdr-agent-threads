@@ -173,6 +173,13 @@ test("the wire form keeps Maps, Sets, a Float32Array, an array's own keys, final
   expect(back.inf).toBe(-Infinity);
   expect(back.$odd).toEqual({ $map: 1 });
   expect(back.list).toEqual([1, undefined, 2]);
+  // A turn the header points at (s.guess.turn) goes by its number, back to the same turn.
+  const s = { version: 3, turns: [turn], open: [turn], guess: { turn, ms: 5 } };
+  const h = JSON.parse(JSON.stringify(wireSession(s)));
+  expect(h.guess.turn).toEqual({ $turn: 1 });
+  expect(h.openN).toEqual([1]);
+  const turns = [fromWire(JSON.parse(JSON.stringify(toWire(turn))))];
+  expect(fromWire(h, turns).guess.turn).toBe(turns[0]);
 });
 
 test("a cursor from another gen gives replaced: true and every turn", async () => {
@@ -200,11 +207,7 @@ test("turns since the last cursor gives only the turns an append changed, and th
   expect(more.wire.length).toBeGreaterThan(0);
   expect(more.wire.length).toBeLessThan(all.turns.length);
   // The client's merge: the old turns, the new ones by number, cut to count.
-  const turns = [...first.session.turns];
-  for (const w of more.wire) { const t = fromWire(w); turns[t.n - 1] = t; }
-  turns.length = more.count;
-  const merged = { ...assemble(more.header, [], 0), turns, open: (more.header.openN ?? []).map((n) => turns[n - 1]) };
-  expect(sessionDiff(merged, all)).toBe(null);
+  expect(sessionDiff(assemble(more.header, more.wire, more.count, first.session.turns), all)).toBe(null);
 });
 
 test("the read loop's chunk sizes are main.js's", async () => {
