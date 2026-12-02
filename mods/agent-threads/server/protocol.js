@@ -16,8 +16,6 @@ export const MAX_IDS = 20;
 export const WAIT_MAX = 25000;
 export const WAIT_DEFAULT = 20000;
 export const MAX_MIN = 65536;
-// A turn whose wire JSON is over max minus this is sent as { n, big: true } and fetched with turn.
-export const BIG_ROOM = 4096;
 
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
@@ -67,6 +65,7 @@ export function check(req) {
     case "turn":
       if (!isInt(req.n) || req.n < 1) return bad("n must be an integer >= 1");
       if ("at" in req && req.at != null && !(isInt(req.at) && req.at >= 0)) return bad("at must be an integer >= 0");
+      if ("tv" in req && req.tv != null && !(isInt(req.tv) && req.tv >= 0)) return bad("tv must be an integer >= 0");
       return null;
     case "calls":
       if (!Array.isArray(req.ids) || !req.ids.length || !req.ids.every((x) => isStr(x) && x)) return bad("ids must be a list of call ids");

@@ -7,7 +7,7 @@
 // their old v. fake.log holds every request.
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { CAP, BIG_ROOM, OPS, V, check, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, utf8Length, wireSession, callOf } from "../mods/agent-threads/server/protocol.js";
+import { CAP, OPS, V, check, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, utf8Length, wireSession, callOf } from "../mods/agent-threads/server/protocol.js";
 import { modDir, refBuild } from "./server-harness.js";
 
 export function fakeServer(file, harness = "claude", { db = null, oid = null, hash = "fake", gen = "fake-0001", pid = 4242 } = {}) {
@@ -30,14 +30,15 @@ export function fakeServer(file, harness = "claude", { db = null, oid = null, ha
       const since = req.since == null || repl ? null : parseSeq(req.since.seq).version;
       const v1 = t ? t.version : s.version;
       const ok = { session: wireSession(s), count: s.turns.length, turns: [], next: null, cursor: t ? { head: s.head ?? null, offset: s.offset, seq: `${gen}.${v1}` } : cursorOf(s, gen), ...state(), replaced: repl };
-      let used = utf8Length(JSON.stringify(reply(req.id, ok))) + 64;
+      const base = utf8Length(JSON.stringify(reply(req.id, ok))) + 64;
+      let used = base;
       let n = t ? t.n : 1;
       for (; n <= s.turns.length; n++) {
         const turn = s.turns[n - 1];
         if (since != null && !(turn.v > since)) continue;
         let w = toWire(turn);
         let size = utf8Length(JSON.stringify(w)) + 1;
-        if (size > max - BIG_ROOM) { w = { n, big: true }; size = 30; }
+        if (base + size > max) { w = { n, big: true }; size = 30; }
         if (used + size > max && ok.turns.length) break;
         ok.turns.push(w);
         used += size;

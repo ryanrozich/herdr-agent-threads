@@ -10,7 +10,7 @@ import { execFile } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apply, newSession, nextChunk, noteSkip, parseChunk, readCap, replaced, rewindTail } from "../core/turns.js";
-import { BIG_ROOM, CAP, V, WAIT_DEFAULT, OPS, callOf, check, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
+import { CAP, V, WAIT_DEFAULT, OPS, callOf, check, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
 import { watchSession, watchFolder } from "./watch.js";
 
 // The read loop's chunk sizes, as main.js has them (test/server-protocol.test.js compares).
@@ -23,6 +23,14 @@ const ERR_CHARS = 2000;
 const READ_ERR_CHARS = 200;
 // How long a session's watchers stay after its last follow returned.
 const WATCH_KEEP_MS = 30000;
+// Sessions no request asked for in KEEP_MS are let go, and past IDLE_KEEP sessions unused for
+// ACTIVE_MS the oldest go first; one with a follow out or a read going stays. A cursor from
+// before is answered as replaced (retired below).
+const KEEP_MS = 600000;
+const ACTIVE_MS = 60000;
+const IDLE_KEEP = 4;
+// The big turns kept as text per session, so every piece of one comes from one version of it.
+const SNAPS = 2;
 
 const CORE = join(dirname(fileURLToPath(import.meta.url)), "..", "core");
 const script = (name) => join(CORE, name);
@@ -108,7 +116,9 @@ function freshSession(file, harness) {
   return s;
 }
 
-// The page of turns a turns request gets: [n, big] markers for turns too large for one reply.
+// The page of turns a turns request gets: { n, big } markers for turns too large for one reply.
+// base is the reply's bytes with no turns (the header, the newline, room for the next token),
+// so a turn goes as big when it does not fit beside the header, however large that is.
 function pageOf(s, from, since, max, base) {
   const parts = [];
   let used = base;
@@ -118,7 +128,7 @@ function pageOf(s, from, since, max, base) {
     if (!t || (since != null && !(t.v > since))) continue;
     let json = JSON.stringify(toWire(t));
     let size = Buffer.byteLength(json) + 1;
-    if (size > max - BIG_ROOM) { json = JSON.stringify({ n: t.n, big: true }); size = Buffer.byteLength(json) + 1; }
+    if (base + size > max) { json = JSON.stringify({ n: t.n, big: true }); size = Buffer.byteLength(json) + 1; }
     if (used + size > max && parts.length) break;
     parts.push(json);
     used += size;
@@ -134,9 +144,12 @@ function withList(id, ok, key, parts) {
   return line.replace(JSON.stringify(mark), () => list);
 }
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env } = {}) {
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
   const sessions = new Map();
+  // The version each session let go of had, by file: one asked for again starts above it, so a
+  // cursor or next token from before is stale.
+  const retired = new Map();
   const timers = new Set();
   let closed = false;
 
@@ -151,10 +164,27 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   function entryOf(req) {
     let e = sessions.get(req.file);
     if (!e) {
-      e = { file: req.file, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, s: freshSession(req.file, req.harness), base: 0, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null };
+      const s = freshSession(req.file, req.harness);
+      s.version = retired.has(req.file) ? retired.get(req.file) + 1 : 0;
+      e = { file: req.file, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), used: 0 };
       sessions.set(req.file, e);
     }
+    e.used = now();
+    sweep(e);
     return e;
+  }
+  // Lets go of the sessions no request wants (see KEEP_MS), never cur, the one being asked for.
+  function sweep(cur) {
+    const t = now();
+    const active = Math.min(ACTIVE_MS, keepMs);
+    const idle = [...sessions.values()].filter((e) => e !== cur && !e.follows.size && !e.reading && t - e.used >= active).sort((a, b) => a.used - b.used);
+    idle.forEach((e, i) => { if (t - e.used >= keepMs || idle.length - i > IDLE_KEEP) forget(e); });
+  }
+  function forget(e) {
+    if (e.watch) { e.watch(); e.watch = null; }
+    cancel(e.keep);
+    sessions.delete(e.file);
+    retired.set(e.file, e.s.version);
   }
 
   // Starts the session over from the top (a replaced file), as main.js restart: the version goes
@@ -240,9 +270,21 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!e.s.loaded && !e.reading) await pulled(e, WAIT_DEFAULT);
     const s = e.s;
     if (req.n > s.turns.length) return JSON.stringify(failure(req.id, "bad_request", `turn ${req.n} is past the last, ${s.turns.length}`));
-    const all = JSON.stringify(toWire(s.turns[req.n - 1]));
+    // A later piece (at past 0, with the tv the first piece gave) is cut from the text that piece
+    // was, kept in e.snaps, even when the turn changed since; the first piece, or one whose text
+    // is no longer kept, from the turn as it is now, with its version as tv.
+    const t = s.turns[req.n - 1];
+    const key = (v) => `${req.n}.${v}`;
+    const old = (req.at ?? 0) > 0 && req.tv != null ? e.snaps.get(key(req.tv)) : undefined;
+    const tv = old === undefined ? t.v : req.tv;
+    const all = old ?? JSON.stringify(toWire(t));
+    if (old === undefined) {
+      e.snaps.delete(key(tv));
+      e.snaps.set(key(tv), all);
+      while (e.snaps.size > SNAPS) e.snaps.delete(e.snaps.keys().next().value);
+    }
     const at = Math.min(req.at ?? 0, all.length);
-    const room = CAP - 1 - Buffer.byteLength(JSON.stringify(reply(req.id, { n: req.n, json: "", at, of: all.length })));
+    const room = CAP - 1 - Buffer.byteLength(JSON.stringify(reply(req.id, { n: req.n, json: "", at, of: all.length, tv })));
     // As many chars as fit once escaped; never half a surrogate pair.
     let len = Math.min(all.length - at, room);
     let line = "";
@@ -251,7 +293,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         const c = all.charCodeAt(at + len - 1);
         if (c >= 0xd800 && c <= 0xdbff) len--;
       }
-      line = JSON.stringify(reply(req.id, { n: req.n, json: all.slice(at, at + len), at, of: all.length }));
+      line = JSON.stringify(reply(req.id, { n: req.n, json: all.slice(at, at + len), at, of: all.length, tv }));
       const size = Buffer.byteLength(line) + 1;
       if (size <= CAP || len <= 1) break;
       len = Math.max(1, Math.floor(len * (CAP - 1024) / size));
@@ -377,5 +419,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // Whether a follow waits (the daemon does not idle out meanwhile).
   const waiting = () => [...sessions.values()].some((e) => e.follows.size > 0);
 
-  return { handle, close, waiting, gen: GEN, sleep };
+  // How many sessions it holds now.
+  const count = () => sessions.size;
+
+  return { handle, close, waiting, count, gen: GEN, sleep };
 }
