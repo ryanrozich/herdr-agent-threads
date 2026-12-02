@@ -191,9 +191,10 @@ test("a server gone mid-session (exit 7) is started again once, and the pane kee
   expect(v.current()?.srv).toBe(true);
   const first = H.terminalStarts[0]?.pid;
   const n0 = v.current().turns.length;
-  // The server ends (its idle time, or a person ending the terminal).
+  // The server ends (its idle time, or a person ending the terminal). The pane's waiting follow
+  // may meet that at once and start the next one, so only the first's end is waited for.
   process.kill(first, "SIGTERM");
-  expect(await waitFor(() => !alive(first) && !m.terms?.size, 200)).toBe(true);
+  expect(await waitFor(() => !alive(first), 200)).toBe(true);
   appendFileSync(file, `${moreLines(4).join("\n")}\n`);
   v.read(cx);
   expect(await waitFor(() => H.terminalStarts.length === 2 && v.current()?.turns.length > n0 && !v.reading, 800)).toBe(true);
