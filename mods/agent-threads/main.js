@@ -4897,10 +4897,11 @@ export default class Threads extends View {
   detailWant(r) {
     const s = r?.call ? this.sessions[r.si] : null;
     if (!s?.file || !CALLS_READ.has(harnessOfFile(s.file))) return null;
-    const key = `${s.file}#${r.call}`;
+    // Kept by machine too (callKey), and read on that machine (on).
+    const key = this.callKey(s, r.call);
     const w = this.dwant;
     if (w?.key === key) return w;
-    return { key, file: s.file, id: r.call, si: r.si, at: now(), shell: toolKind(r.tool) === "command", tail: r.lk === "running" };
+    return { key, file: s.file, on: s.on ?? null, id: r.call, si: r.si, at: now(), shell: toolKind(r.tool) === "command", tail: r.lk === "running" };
   }
   // From the 120 ms timer: reads the wanted call once its selection is DETAIL_SETTLE_MS old and
   // its entry has no result, no whole input or no cut texts. An entry with a result is final at
@@ -4913,7 +4914,7 @@ export default class Threads extends View {
     // back, but nothing is read for a detail no one sees.
     if (!this.traj || !w || now() - w.at < DETAIL_SETTLE_MS) return;
     const s = this.sessions[w.si];
-    if (s?.file !== w.file) return;
+    if (s?.file !== w.file || (s?.on ?? null) !== (w.on ?? null)) return;
     const c = this.calls.get(w.key);
     if (c?.st === "wait" && now() - (c.waitAt ?? 0) < DETAIL_WAIT_MS) return;
     // whole: the entry was read with --detail (whole is then a string, or null when none came).
@@ -4940,7 +4941,8 @@ export default class Threads extends View {
       let got = null;
       let ok = false;
       try {
-        const r = await exec("sh", [SCRIPT("core/calls.sh"), ...(tail ? ["--tail"] : []), "--detail", w.file, harnessOfFile(w.file), w.id]);
+        const args = [...(tail ? ["--tail"] : []), "--detail", w.file, harnessOfFile(w.file), w.id];
+        const r = w.on ? await callsOn(w.on, args) : await exec("sh", [SCRIPT("core/calls.sh"), ...args]);
         ok = r.code === 0;
         if (ok) got = callLines(r.stdout, w.id);
       } catch { ok = false; }
