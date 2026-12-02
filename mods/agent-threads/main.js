@@ -106,7 +106,7 @@ import {
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
   BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft,
 } from "./ledger.js";
-import { cdNamed, cdRow, cdTip, callView, tabLabels, stepTab, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
+import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, stepTab, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import {
   timelineHit, tlBox, tornPoints, polyRows, tlStrip, hatchLines, tlNumbers, tlBar, tlOver, tlRow, tlPathOf, tlDraw, TL_MADE,
   TL_LANES, TL_MIN_W, TL_H, TL_GUT, TL_AX, TL_TK, TL_LT, TL_LANE, TL_PT, TL_ROWS_MIN,
@@ -14631,6 +14631,16 @@ export default class Threads extends View {
         .size_full());
   }
 
+  // The result a call's row shows the first line of (detail.js rowWords, fitted to the list's
+  // width by rowCols): the one the reader kept
+  // (Claude Code's), else the result read for the detail, for a call that has ended. A subagent's
+  // row has its state there instead.
+  rowOut(r) {
+    if (!r.call || r.sub || r.open || r.reading) return null;
+    if (r.out) return r.out;
+    const file = this.sessions?.[r.si]?.file;
+    return file ? this.calls?.get(`${file}#${r.call}`)?.out ?? null : null;
+  }
   // folder and at: the session's folder and the home folder, for a shell call's cd (cdRow).
   ledgerRow(t, r, on, cols, inks, folder = null, at = null) {
     if (!r) return div().h(LEDGER_ROW);
@@ -14649,11 +14659,14 @@ export default class Threads extends View {
     // rw (rowW): the list's width along the bottom, elsewhere the pane's (the list's under 900 px), never the window's.
     const cd = r.tool && !r.sub && toolKind(r.tool) === "command" ? cdRow(r.text, folder, at, rw) : null;
     const tip = cd ? cdTip(r.text, folder, at) : null;
+    const subText = r.sub?.state && !r.failed ? [r.sub.state, r.sub.tokens ? `${fmtTokens(r.sub.tokens)} tok` : null].filter(Boolean).join(" · ") : "";
+    // The columns the words have: the list's width less the row's other parts (detail.js rowCols).
+    const room = r.tool ? rowCols(this.trajShape().listW, cols, r.tool, cd?.dir, [subText, r.status].filter(Boolean).join("   ")) : Infinity;
     const words = r.tool
       ? h_flex().flex_1().min_w(0).gap(6).items_center()
         .child(div().flex_none().font_family(mono).text_size(12).text_color(t.foreground).child(r.tool))
         .when(Boolean(cd?.dir), (el) => el.child(div().flex_none().font_family(mono).text_size(12).text_color(t.dim).child(cd.dir)))
-        .child(div().flex_1().min_w(0).truncate().font_family(mono).text_size(12).text_color(k.faint ? t.dim : t.muted).child((cd ? cd.text : r.text) || " "))
+        .child(div().flex_1().min_w(0).truncate().font_family(mono).text_size(12).text_color(k.faint ? t.dim : t.muted).child(rowWords(cd ? cd.text : r.text, this.rowOut(r), room) || " "))
       : div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t[k.tone] ?? t.foreground)
         .child(r.sender ? `${r.sender} · ${r.text}` : r.text);
     return h_flex().id(r.key).h(LEDGER_ROW).px(10).gap(8).items_center().cursor_pointer()
@@ -14662,8 +14675,7 @@ export default class Threads extends View {
       .when(cols.start, (el) => el.child(div().flex_none().w(40).font_family(mono).text_size(11.5).text_color(t.dim).child(start)))
       .child(this.ledgerMark(t, k, ink))
       .child(words)
-      .when(Boolean(r.sub?.state) && !r.failed, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim)
-        .child([r.sub.state, r.sub.tokens ? `${fmtTokens(r.sub.tokens)} tok` : null].filter(Boolean).join(" · "))))
+      .when(Boolean(subText), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(subText)))
       .when(Boolean(r.status), (el) => el.child(div().flex_none().text_size(11.5)
         .text_color(r.failed ? t.foreground : r.lk === "running" ? t.working : t.dim).child(r.status)))
       .child(div().flex_none().w(52).font_family(mono).text_size(11.5).text_color(t.muted).text_right().child(dur))
