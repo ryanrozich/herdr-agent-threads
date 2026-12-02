@@ -134,9 +134,11 @@ export function parseNext(tok) {
 //                    references (a final no longer in steps travels whole in its place)
 //   NaN, Infinity    { $num: "NaN" | "Infinity" | "-Infinity" }
 //   undefined        dropped from an object (as JSON does); in an array { $u: 1 }
+//   one of the session's turns inside its header (s.guess.turn)   { $turn: n }, given back
+//                    as that turn by fromWire(x, turns)
 // A plain object key that starts with "$" gets one more "$" in front, taken off again by
 // fromWire, so a marker key never meets one from a transcript.
-const MARKS = new Set(["$map", "$set", "$f32", "$arr", "$steps", "$num", "$u"]);
+const MARKS = new Set(["$map", "$set", "$f32", "$arr", "$steps", "$num", "$u", "$turn"]);
 
 function wireNum(x) {
   if (Number.isFinite(x)) return x;
@@ -147,33 +149,35 @@ function ownExtra(a) {
   for (const k of Object.keys(a)) if (!(String(k >>> 0) === k && k >>> 0 !== 4294967295)) keys.push(k);
   return keys;
 }
-function wireObject(x) {
+function wireObject(x, refs) {
   const out = {};
   for (const k of Object.keys(x)) {
     const v = x[k];
     if (v === undefined) continue;
     const key = k.startsWith("$") ? `$${k}` : k;
     if (k === "finals" && Array.isArray(v) && Array.isArray(x.steps)) {
-      out[key] = { $steps: v.map((f) => { const i = x.steps.indexOf(f); return i >= 0 ? i : toWire(f); }) };
-    } else out[key] = toWire(v);
+      out[key] = { $steps: v.map((f) => { const i = x.steps.indexOf(f); return i >= 0 ? i : toWire(f, refs); }) };
+    } else out[key] = toWire(v, refs);
   }
   return out;
 }
-export function toWire(x) {
+// refs: a Map of objects to send as { $turn: n } (wireSession's turns).
+export function toWire(x, refs = null) {
   if (typeof x === "number") return wireNum(x);
   if (x === null || typeof x !== "object") return typeof x === "function" ? undefined : x;
+  if (refs instanceof Map && refs.has(x)) return { $turn: refs.get(x) };
   if (Array.isArray(x)) {
-    const list = x.map((v) => (v === undefined ? { $u: 1 } : toWire(v)));
+    const list = x.map((v) => (v === undefined ? { $u: 1 } : toWire(v, refs)));
     const extra = ownExtra(x);
     if (!extra.length) return list;
     const p = {};
-    for (const k of extra) if (x[k] !== undefined) p[k.startsWith("$") ? `$${k}` : k] = toWire(x[k]);
+    for (const k of extra) if (x[k] !== undefined) p[k.startsWith("$") ? `$${k}` : k] = toWire(x[k], refs);
     return { $arr: list, $p: p };
   }
-  if (x instanceof Map) return { $map: [...x].map(([k, v]) => [toWire(k), toWire(v)]) };
-  if (x instanceof Set) return { $set: [...x].map(toWire) };
+  if (x instanceof Map) return { $map: [...x].map(([k, v]) => [toWire(k, refs), toWire(v, refs)]) };
+  if (x instanceof Set) return { $set: [...x].map((v) => toWire(v, refs)) };
   if (typeof Float32Array !== "undefined" && x instanceof Float32Array) return { $f32: Array.from(x, wireNum) };
-  return wireObject(x);
+  return wireObject(x, refs);
 }
 
 function markOf(x) {
@@ -182,18 +186,21 @@ function markOf(x) {
   if (keys.length === 2 && "$arr" in x && "$p" in x) return "$arr";
   return null;
 }
-export function fromWire(x) {
+// turns: the session's turns, for a header's { $turn: n } (kept as it is without them).
+export function fromWire(x, turns = null) {
+  const W = (y) => fromWire(y, turns);
   if (x === null || typeof x !== "object") return x;
-  if (Array.isArray(x)) return x.map(fromWire);
+  if (Array.isArray(x)) return x.map(W);
   switch (markOf(x)) {
-    case "$map": return new Map(x.$map.map(([k, v]) => [fromWire(k), fromWire(v)]));
-    case "$set": return new Set(x.$set.map(fromWire));
-    case "$f32": return Float32Array.from(x.$f32.map(fromWire));
+    case "$map": return new Map(x.$map.map(([k, v]) => [W(k), W(v)]));
+    case "$set": return new Set(x.$set.map(W));
+    case "$f32": return Float32Array.from(x.$f32.map(W));
     case "$num": return Number(x.$num);
     case "$u": return undefined;
+    case "$turn": return turns ? turns[x.$turn - 1] : x;
     case "$arr": {
-      const a = x.$arr.map(fromWire);
-      for (const k of Object.keys(x.$p)) a[k.startsWith("$$") ? k.slice(1) : k] = fromWire(x.$p[k]);
+      const a = x.$arr.map(W);
+      for (const k of Object.keys(x.$p)) a[k.startsWith("$$") ? k.slice(1) : k] = W(x.$p[k]);
       return a;
     }
     case "$steps": return x; // only inside an object with steps: rebuilt there
@@ -203,21 +210,23 @@ export function fromWire(x) {
     const key = k.startsWith("$$") ? k.slice(1) : k;
     const v = x[k];
     if (key === "finals" && v && typeof v === "object" && markOf(v) === "$steps") continue;
-    out[key] = fromWire(v);
+    out[key] = W(v);
   }
   if (x.finals && typeof x.finals === "object" && markOf(x.finals) === "$steps") {
     const steps = Array.isArray(out.steps) ? out.steps : [];
-    out.finals = x.finals.$steps.map((i) => (typeof i === "number" ? steps[i] : fromWire(i)));
+    out.finals = x.finals.$steps.map((i) => (typeof i === "number" ? steps[i] : W(i)));
   }
   return out;
 }
 
 // The session header: every own key of s but DROP, in wire form, plus openN, the numbers of
-// the open turns.
+// the open turns. A turn of s inside it goes as { $turn: n }: decode it with
+// fromWire(header, turns) once the turns are in.
 export function wireSession(s) {
   const h = {};
   for (const k of Object.keys(s)) if (!DROP.includes(k)) h[k] = s[k];
-  const out = toWire(h);
+  const refs = new Map((s.turns ?? []).map((t) => [t, t?.n]));
+  const out = toWire(h, refs);
   out.openN = (s.open ?? []).map((t) => t?.n).filter((n) => isInt(n));
   return out;
 }

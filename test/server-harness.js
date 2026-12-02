@@ -122,15 +122,16 @@ export function sessionDiff(a, b) {
 }
 export const sameSession = (a, b) => sessionDiff(a, b) === null;
 
-// A session as a client puts it together from a header and turns in wire form (the turns a
-// list in turn order, or by number).
-export function assemble(header, wireTurns, count = wireTurns.length) {
-  const h = fromWire(header);
-  const openN = h.openN ?? [];
-  delete h.openN;
-  const turns = [];
+// A session as a client puts it together from a header and turns in wire form, on top of the
+// turns it has (have): turns by number, cut to count, then the header, whose { $turn: n } are
+// those turns.
+export function assemble(header, wireTurns, count = wireTurns.length, have = []) {
+  const turns = [...have];
   for (const w of wireTurns) { const t = fromWire(w); turns[t.n - 1] = t; }
   turns.length = count;
+  const h = fromWire(header, turns);
+  const openN = h.openN ?? [];
+  delete h.openN;
   return { ...h, turns, open: openN.map((n) => turns[n - 1]) };
 }
 
