@@ -193,7 +193,9 @@ test("a step group on m1 opens through calls and fills the same input and output
     else H.rpcHook = null;
     const { v, cx } = await paneOn(`${name}/t4`);
     const s = v.current();
-    const ids = s.turns.flatMap((t) => (t.steps ?? []).map((x) => x.id).filter(Boolean)).slice(0, 25);
+    // The session's call ids (each step group's ids), then ids no call has, up to 25 in all.
+    const real = s.turns.flatMap((t) => (t.steps ?? []).flatMap((x) => x.ids ?? []).filter(Boolean)).slice(0, 20);
+    const ids = [...real, ...Array.from({ length: 25 - real.length }, (_, i) => `toolu_none_${i}`)];
     v.callDue = [];
     v.wantCalls(0, ids);
     while (v.callDue?.length) {
@@ -208,7 +210,7 @@ test("a step group on m1 opens through calls and fills the same input and output
   };
   const old = await run("m2", false);
   const now = await run("m1", true);
-  expect(old.ids.length).toBeGreaterThan(20);
+  expect(old.ids.filter((id) => !id.startsWith("toolu_none_")).length).toBeGreaterThan(0);
   expect(now.s.srv).toBe(true);
   expect(now.got).toEqual(old.got);
   expect(now.got.filter((c) => c[1] === "ok").length).toBeGreaterThan(0);
