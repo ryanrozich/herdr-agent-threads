@@ -1127,6 +1127,8 @@ const REMOTE_OUT = 4194304;
 // How long a wait on another machine's session file runs before it is asked again
 // (followRemote), in ms. Herdr's exec there allows longer.
 const REMOTE_WAIT_MS = 25000;
+// How often a remote OpenCode session (a database row, with no file to wait on) is read again.
+const REMOTE_DB_MS = 3000;
 // The same on another machine, as [script, ...arguments]: the harness always named, then the
 // ceiling.
 function remoteReadArgs(file, offset, chunk) {
@@ -1138,11 +1140,16 @@ function remoteReadArgs(file, offset, chunk) {
 function readChunk(s, offset, chunk) {
   return s.on ? readOn(s, offset, chunk) : exec("sh", readArgs(s.file, offset, chunk));
 }
+// Where calls on machine on run: its name, home, the scripts' folder there and the answer that
+// folder came from; throws when the machine can't be reached or has no scripts in place.
+async function atOf(on) {
+  const m = await machineOf(on);
+  if (!m?.ready) throw new Error(`${on} can't be reached`);
+  return { on, home: m.home, dir: m.dir, m };
+}
 async function readOn(s, offset, chunk) {
-  const m = await machineOf(s.on);
-  if (!m?.ready) throw new Error(`${s.on} can't be reached`);
   const [script, ...args] = remoteReadArgs(s.file, offset, chunk);
-  return shOn({ on: s.on, dir: m.dir, m }, script, args);
+  return shOn(await atOf(s.on), script, args);
 }
 
 // ---- the panel --------------------------------------------------------------------------
@@ -3628,7 +3635,10 @@ export default class Threads extends View {
       try {
         while (!this.forgotten && live() && waits().get(key) === this && this.current() === s && this.waitKey === key) {
           const m = await machineOf(s.on);
-          const r = m?.ready
+          // An OpenCode session is a row in a database, not a file to wait on: read again after a while.
+          const db = harnessOfFile(s.file) === "opencode";
+          if (db) await cx.sleep(REMOTE_DB_MS);
+          const r = db ? { code: 0 } : m?.ready
             ? await shOn({ on: s.on, dir: m.dir, m }, "core/remote.sh", ["wait", s.file, String(s.size ?? 0), String(this.waitMs ?? REMOTE_WAIT_MS)]).catch(() => null)
             : null;
           if (this.forgotten || !live() || waits().get(key) !== this || this.current() !== s) break;
@@ -11380,7 +11390,7 @@ export default class Threads extends View {
     if (harnessOfFile(s.file) === "opencode") return;
     const look = openLook(s);
     const seq = (look.statSeq = (look.statSeq ?? 0) + 1);
-    listMtimes(s.on ? { on: s.on } : null, [s.file]).then((m) => {
+    (s.on ? atOf(s.on) : Promise.resolve(null)).then((at) => listMtimes(at, [s.file])).then((m) => {
       if (this.forgotten || lookOf(s) !== look || !m.get(s.file) || seq < (look.statKept ?? 0)) return;
       look.statKept = seq;
       look.mtime = m.get(s.file);
