@@ -63,9 +63,12 @@ function onlySh() {
   return bin;
 }
 
-test("REMOTE_FILES is every script the mod runs on a machine: locate.sh, image.sh and core's scripts", () => {
+test("REMOTE_FILES is every script the mod runs on a machine: locate.sh, image.sh, core's scripts, the session server and the turns code it runs", () => {
   const core = readdirSync(join(modDir, "core")).filter((n) => !n.endsWith(".js")).map((n) => `core/${n}`);
-  expect([...REMOTE_FILES].sort()).toEqual(["image.sh", "locate.sh", ...core].sort());
+  const server = readdirSync(join(modDir, "server")).filter((n) => n.endsWith(".js")).map((n) => `server/${n}`);
+  expect(core).toContain("core/rpc.sh");
+  expect(server.length).toBe(6);
+  expect([...REMOTE_FILES].sort()).toEqual(["image.sh", "locate.sh", ...core, "core/turns.js", "core/burn.js", ...server].sort());
 }, 30000);
 
 test("hello on a machine with jq gives its home, its tools and whether the scripts for a hash are there", () => {
@@ -136,8 +139,8 @@ test("the first look on a machine puts every script in core-<hash> there, byte f
   for (const n of REMOTE_FILES) expect(read(join(dir, n)), n).toBe(readFileSync(join(modDir, n), "utf8"));
   expect(read(join(dir, ".hash"))).toBe(HASH);
   expect(mode(dir)).toBe(0o700);
-  // Nothing else: the scripts, the hash, and core/.
-  expect(list(dir)).toEqual([".hash", "core", "image.sh", "locate.sh"]);
+  // Nothing else: the scripts, the hash, core/ and server/.
+  expect(list(dir)).toEqual([".hash", "core", "image.sh", "locate.sh", "server"]);
   expect(list(join(m.root, ".cache/agent-threads"))).toEqual([`core-${HASH}`]);
   // The lookups run the scripts from there.
   expect(locates("m1").length).toBeGreaterThan(0);
@@ -244,12 +247,28 @@ test("BOOT writes nowhere but <home>/.cache/agent-threads/core-<hash>, and only 
   expect(boot(join(m.root, ".cache/agent-threads", `core-${h}`), h, "../../x.sh", "a")).toBe(2);
   expect(boot(join(m.root, ".cache/agent-threads", `core-${h}`), h, "core/a/b.sh", "a")).toBe(2);
   expect(boot(join(m.root, ".cache/agent-threads", `core-${h}`), h, "notes.txt", "a")).toBe(2);
+  expect(boot(join(m.root, ".cache/agent-threads", `core-${h}`), h, "server/a/b.js", "a")).toBe(2);
+  expect(boot(join(m.root, ".cache/agent-threads", `core-${h}`), h, "server/x.sh", "a")).toBe(2);
+  expect(boot(join(m.root, ".cache/agent-threads", `core-${h}`), h, "main.js", "a")).toBe(2);
   expect(existsSync(join(m.root, "x"))).toBe(false);
   // The names it takes, with texts kept exactly, a newline at the end and a % included.
-  expect(boot(join(m.root, ".cache/agent-threads", `core-${h}`), h, "locate.sh", "a %s\n\n", "core/x.jq", "-n")).toBe(0);
+  expect(boot(join(m.root, ".cache/agent-threads", `core-${h}`), h, "locate.sh", "a %s\n\n", "core/x.jq", "-n", "core/t.js", "export {};\n", "server/s.js", "// s\n")).toBe(0);
   const dir = join(m.root, ".cache/agent-threads", `core-${h}`);
   expect(read(join(dir, "locate.sh"))).toBe("a %s\n\n");
   expect(read(join(dir, "core/x.jq"))).toBe("-n");
+  expect(read(join(dir, "core/t.js"))).toBe("export {};\n");
+  expect(read(join(dir, "server/s.js"))).toBe("// s\n");
   expect(read(join(dir, ".hash"))).toBe(h);
-  expect(list(dir)).toEqual([".hash", "core", "locate.sh"]);
+  expect(list(dir)).toEqual([".hash", "core", "locate.sh", "server"]);
 }, 30000);
+
+test("every file BOOT sends fits one argument (Linux takes 128 KiB), and all of them 1 MiB", () => {
+  let total = 0;
+  for (const n of REMOTE_FILES) {
+    const bytes = Buffer.byteLength(readFileSync(join(modDir, n), "utf8"));
+    expect(bytes, n).toBeLessThan(120000);
+    total += bytes;
+  }
+  expect(total).toBeLessThan(1048576);
+  expect(REMOTE_FILES).toContain("server/rpc.js");
+});
