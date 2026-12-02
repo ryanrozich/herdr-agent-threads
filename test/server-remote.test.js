@@ -163,6 +163,30 @@ test("a hello that answers another protocol version leaves the pane on slice 1's
   expect(v.current()?.turns.length).toBe(want.turns.length);
 }, 60000);
 
+// Herdr's exec ends every process a call leaves behind, the daemon rpc.js starts included, so on
+// such a machine each call meets a new server (another pid) and no cursor holds from one call to
+// the next. The probe asks twice and takes that server for none.
+test("a server whose daemon does not outlive a call (a new pid at each hello) leaves the pane on slice 1's reader", async () => {
+  const src = fixture("--only", "3");
+  const want = await localOf(src);
+  const m = fakeMachine("m1");
+  claudeOn(m, src);
+  const fake = serve("m1");
+  const inner = H.rpcHook;
+  let n = 0;
+  H.rpcHook = async (at, req) => {
+    const r = await inner(at, req);
+    if (at === "m1" && req?.op === "hello" && r?.ok) r.ok = { ...r.ok, pid: 5000 + ++n, gen: `fresh-${n}` };
+    return r;
+  };
+  const { v } = await paneOn("m1/t4");
+  expect(fake.reqs.filter((r) => r.op === "hello").length).toBe(2);
+  expect(v.current()?.srv ?? false).toBe(false);
+  expect(fake.reqs.filter((r) => r.op !== "hello")).toEqual([]);
+  expect(extracts().length).toBeGreaterThan(0);
+  expect(v.current()?.turns.length).toBe(want.turns.length);
+}, 60000);
+
 test("a step group on m1 opens through calls and fills the same input and output as slice 1's calls.sh there", async () => {
   const src = fixture();
   const run = async (name, server) => {
