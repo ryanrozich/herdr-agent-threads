@@ -11,19 +11,45 @@ import * as detail from "../mods/agent-threads/detail.js";
 
 setup();
 
-const words = (input, out) => detail.rowWords?.(input, out) ?? null;
-const IN = detail.ROW_INPUT_MAX ?? null;
-const OUT = detail.ROW_RESULT_MAX ?? null;
+const words = (input, out, cols) => detail.rowWords?.(input, out, cols) ?? null;
+const cols = (...a) => detail.rowCols?.(...a) ?? null;
+const P = "/home/dev/code/acme-web/src/cart/totals.ts";
+const R = "export function orderTotal(cart) {";
 
-test("A call's row reads its input, an arrow and its result, each cut to a set length", () => {
-  expect(words("ls -d ~/code/acme-web", "/home/dev/code/acme-web")).toBe("ls -d ~/code/acme-web → /home/dev/code/acme-web");
-  expect([IN, OUT]).toEqual([24, 24]);
-  const long = words("bun run build --filter acme-web --out dist/storefront", "Built dist/storefront in 4.1s (212 files, 1.8 MB)");
-  expect(long).toBe(`${"bun run build --filter acme-web".slice(0, 23)}… → ${"Built dist/storefront in 4.1s".slice(0, 23)}…`);
-  const [a, b] = long.split(" → ");
-  expect([[...a].length, [...b].length]).toEqual([24, 24]);
-  // Just at the length: nothing is cut.
-  expect(words("x".repeat(24), "y".repeat(24))).toBe(`${"x".repeat(24)} → ${"y".repeat(24)}`);
+test("A call's row gives its input its room first, whole when it fits, and the result the rest", () => {
+  // The columns a row has for its words, from the list's width: 600 px with the start and the bar,
+  // the list beside the detail in a 1,000 px pane (700), and 420 px with the start alone.
+  expect([cols(600, { start: true, bar: true }, "Bash"), cols(700, { start: true, bar: true }, "Edit"), cols(420, { start: true }, "Edit"), cols(Number.NaN, {}, "Bash")])
+    .toEqual([47, 61, 32, Infinity]);
+  expect(words(P, R, 60)).toBe(`${P} → export functio…`);
+  expect(words(P, R, 79)).toBe(`${P} → ${R}`);
+  expect(words(P, R)).toBe(`${P} → ${R}`);
+  expect(words("ls -d ~/code/acme-web", "/home/dev/code/acme-web", 60)).toBe("ls -d ~/code/acme-web → /home/dev/code/acme-web");
+});
+
+test("A path cut keeps its end", () => {
+  expect(words(P, null, 24)).toBe("…/src/cart/totals.ts");
+  expect(words(P, null, 12)).toBe("…/totals.ts");
+  // A name longer than the room keeps its last characters.
+  expect(words("/x/a-very-long-file-name.tsx", null, 10)).toBe("…-name.tsx");
+  // A result that is a path, too.
+  expect(words("ls -d ~/code/acme-web", "/home/dev/code/acme-web", 34)).toBe("ls -d ~/code/acme-web → …/acme-web");
+  // Any other text keeps its start.
+  expect(words("bun run build --filter acme-web --out dist/storefront", null, 20)).toBe("bun run build --fil…");
+});
+
+test("The arrow shows only with some result text", () => {
+  // No room for the result: the input alone, with no arrow.
+  expect(words(P, R, 47)).toBe(P);
+  expect(words(P, R, 52)).toBe(P);
+  expect(words(P, R, 53)).toBe(`${P} → export…`);
+  const cmd = "bun run build --filter acme-web --out dist/storefront --sourcemap";
+  expect(words(cmd, "Built dist/storefront in 4.1s", 47)).toBe(`${cmd.slice(0, 46).trimEnd()}…`);
+  // A short result shows whole in fewer columns than a cut one needs.
+  expect(words("x".repeat(40), "ok", 45)).toBe(`${"x".repeat(40)} → ok`);
+  // No result text: no arrow.
+  expect([words("ls", null, 40), words("ls", " \n\n  ", 40), words("ls", "", 40)]).toEqual(["ls", "ls", "ls"]);
+  expect(words("", "done", 10)).toBe("→ done");
 });
 
 test("A call with no result yet shows its input alone", () => {
@@ -71,26 +97,35 @@ test("The Claude Code reader keeps the first line of each call's result", () => 
   expect(x.map((e) => e.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7].map((i) => `toolu_${i}`));
 });
 
-// The row as drawn: "Bash", then the words with the arrow.
-async function rowWordsDrawn(events) {
+// The row as drawn: the tool's name, then the words fitted to the list's width.
+async function rowWordsDrawn(events, w = 600) {
   const { v, cx } = await scripted(events);
   v.debug = false;
   v.res = { ...v.res, cwd: "/work/demo" };
-  v.width = 600;
-  v.paneW = 600;
+  v.width = w;
+  v.paneW = w;
   v.enterTraj();
   v.rootH = 720;
   const row = v.ledgerRows().find((r) => r.tool);
   return frameTree(v, cx)(row.key);
 }
 const at = (s) => new Date(Date.UTC(2026, 10, 1, 9, 0) + s * 1000).toISOString();
+const ask = { k: "p", o: "human", t: "Where is it?", ts: at(0) };
+const end = [{ k: "t", t: "There." }, { k: "d", ms: 9000, ts: at(9) }];
 test("The Trajectory row of a call with a result shows the arrow, and one still running does not", async () => {
-  const done = await rowWordsDrawn([{ k: "p", o: "human", t: "Where is it?", ts: at(0) },
-    { k: "u", n: "Bash", id: "toolu_1", in: "ls -d ~/code/acme-web", ts: at(1) },
-    { k: "x", id: "toolu_1", ts: at(1.5), f: false, o: "/home/dev/code/acme-web" },
-    { k: "t", t: "There." }, { k: "d", ms: 9000, ts: at(9) }]);
+  const done = await rowWordsDrawn([ask, { k: "u", n: "Bash", id: "toolu_1", in: "ls -d ~/code/acme-web", ts: at(1) },
+    { k: "x", id: "toolu_1", ts: at(1.5), f: false, o: "/home/dev/code/acme-web" }, ...end]);
   expect(done?.filter((w) => w === "Bash" || w.startsWith("ls "))).toEqual(["Bash", "ls -d ~/code/acme-web → /home/dev/code/acme-web"]);
-  const running = await rowWordsDrawn([{ k: "p", o: "human", t: "Where is it?", ts: at(0) },
-    { k: "u", n: "Bash", id: "toolu_1", in: "ls -d ~/code/acme-web", ts: at(1) }]);
+  const running = await rowWordsDrawn([ask, { k: "u", n: "Bash", id: "toolu_1", in: "ls -d ~/code/acme-web", ts: at(1) }]);
   expect(running?.filter((w) => w === "Bash" || w.startsWith("ls "))).toEqual(["Bash", "ls -d ~/code/acme-web"]);
+});
+test("The Trajectory row fits its words to the list: the whole path first, then the result in the rest", async () => {
+  const edit = [ask, { k: "u", n: "Edit", id: "toolu_1", in: P, ts: at(1) }, { k: "x", id: "toolu_1", ts: at(1.5), f: false, o: R }, ...end];
+  const shown = async (w) => (await rowWordsDrawn(edit, w))?.find((s) => s.includes("totals.ts")) ?? null;
+  // 1,000 px: the list beside the detail is 700 px, 61 columns.
+  expect(await shown(1000)).toBe(`${P} → export function…`);
+  // 600 px, 47 columns: the path fits, the result has no room, so no arrow.
+  expect(await shown(600)).toBe(P);
+  // 420 px, 32 columns: the path is cut and keeps its end.
+  expect(await shown(420)).toBe("…/acme-web/src/cart/totals.ts");
 });
