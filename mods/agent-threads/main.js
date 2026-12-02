@@ -14876,13 +14876,13 @@ export default class Threads extends View {
 
   // The result a call's row shows the first line of (detail.js rowWords, fitted to the list's
   // width by rowCols): the one the reader kept
-  // (Claude Code's), else the result read for the detail, for a call that has ended. A subagent's
-  // row has its state there instead.
+  // (Claude Code's), else the result read for the detail, for a call that has ended, under the
+  // key of the session's machine (callKey). A subagent's row has its state there instead.
   rowOut(r) {
     if (!r.call || r.sub || r.open || r.reading) return null;
     if (r.out) return r.out;
-    const file = this.sessions?.[r.si]?.file;
-    return file ? this.calls?.get(`${file}#${r.call}`)?.out ?? null : null;
+    const s = this.sessions?.[r.si];
+    return s?.file ? this.calls?.get(this.callKey(s, r.call))?.out ?? null : null;
   }
   // folder and at: the session's folder and the home folder, for a shell call's cd (cdRow).
   ledgerRow(t, r, on, cols, inks, folder = null, at = null) {
