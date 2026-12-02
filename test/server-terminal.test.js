@@ -10,7 +10,7 @@ import { test, expect, afterAll } from "bun:test";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setup, fakeMachine, startOn, fixture, makeCx, unsliced, pane, Threads, H, modDir } from "./render-harness.js";
+import { setup, fakeMachine, startOn, nameTaken, fixture, makeCx, unsliced, pane, Threads, H, modDir } from "./render-harness.js";
 import { daemonEnv, daemonPaths, rpcRun, sessionDiff, sleep, startDaemon, stopDaemons } from "./server-harness.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { windowState } from "../mods/agent-threads/budget.js";
@@ -149,6 +149,27 @@ test("a server terminal already listed by its name on m1 is waited for, not star
   expect(hcRuns()).toEqual([]);
   expect(v.current()?.srv).toBe(true);
   expect(windowState().machines?.get("m1")?.m?.serverPid).toBe(started?.child.pid);
+}, 60000);
+
+// Two windows racing to start m1's server, the other window's terminal not yet in this one's
+// list: Herdr refuses this window's start with its name_taken error, and the pane waits for the
+// other window's server instead of dropping to slice 1's reader.
+test("a start Herdr refuses because another window's terminal took the name meets that window's server", async () => {
+  const m = serverMachine("m1");
+  claudeOn(m, fixture("--only", "3"));
+  const dir = coreDir(m.root, HASH);
+  let started = null;
+  H.hcRunHook = (_on, args) => {
+    started ??= startOn(m, NAME, ["sh", `${dir}/core/rpc.sh`, "--daemon"]);
+    return { code: 1, stdout: "", stderr: nameTaken(args[args.indexOf("--name") + 1]) };
+  };
+  const { v } = await paneOn("m1/t4");
+  expect(H.terminalStarts.length).toBe(1);
+  expect(v.current()?.srv).toBe(true);
+  const rec = windowState().machines?.get("m1")?.m;
+  expect(rec?.server).toBe(true);
+  expect(rec?.serverPid).toBe(started?.child.pid);
+  expect(extracts()).toEqual([]);
 }, 60000);
 
 test("a start Herdr refuses leaves the pane on slice 1's reader at once, with the same turns", async () => {

@@ -172,10 +172,15 @@ async function hcRun(args) {
   const m = start.on == null ? null : machines[start.on];
   if (!m) return { code: 1, stdout: "", stderr: `hc: machine ${start.on} is not connected\n` };
   if (!m.server) return { code: 1, stdout: "", stderr: "hc: this fake machine starts no program\n" };
-  if (start.name && m.terms?.has(start.name)) return { code: 1, stdout: "", stderr: `hc: the name ${start.name} is taken\n` };
+  if (start.name && m.terms?.has(start.name)) return { code: 1, stdout: "", stderr: nameTaken(start.name) };
   const { address, child } = startOn(m, start.name, argv);
   start.pid = child.pid;
   return { code: 0, stdout: `${JSON.stringify({ address, agent: argv[0], cwd: m.root, name: start.name, state: "live", turn: 0 })}\n`, stderr: "" };
+}
+// Herdr-core's refusal of a terminal name a live terminal on the machine already has (its error
+// kind, message and hint, as herdr-core 0.1.19 has them).
+export function nameTaken(name) {
+  return `${JSON.stringify({ error: { kind: "name_taken", message: `a live terminal is already named ${name}`, hint: "pick another name, or kill the one holding it" } })}\n`;
 }
 // A PATH for fakeMachine with every program of this one's PATH but node: each linked into one
 // temp folder, so jq, perl and sh stay and core/rpc.sh finds no node (exit 5).
