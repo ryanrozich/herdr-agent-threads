@@ -163,9 +163,8 @@ test("a hello that answers another protocol version leaves the pane on slice 1's
   expect(v.current()?.turns.length).toBe(want.turns.length);
 }, 60000);
 
-// Herdr's exec ends every process a call leaves behind, the daemon rpc.js starts included, so on
-// such a machine each call meets a new server (another pid) and no cursor holds from one call to
-// the next. The probe asks twice and takes that server for none.
+// A server that meets each call as a new one (another pid) holds no cursor from one call to the
+// next. The probe asks twice and takes that server for none.
 test("a server whose daemon does not outlive a call (a new pid at each hello) leaves the pane on slice 1's reader", async () => {
   const src = fixture("--only", "3");
   const want = await localOf(src);

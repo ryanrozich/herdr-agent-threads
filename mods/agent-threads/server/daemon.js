@@ -1,7 +1,8 @@
-// agent-threads session server on a Unix socket: `node server/daemon.js`, started by rpc.js when
-// no daemon answers. One daemon per mod version (the hash of its core-<hash> folder), held to one
-// by a lock folder with its pid; it serves each connection a reply line per request line, and
-// exits after THREADS_SERVER_IDLE_MS (10 minutes) with no request and no follow waiting.
+// agent-threads session server on a Unix socket: `node server/daemon.js`, started by the mod as a
+// background terminal (core/rpc.sh --daemon). One daemon per mod version (the hash of its
+// core-<hash> folder), held to one by a lock folder with its pid; it serves each connection a
+// reply line per request line, and exits after THREADS_SERVER_IDLE_MS (10 minutes) with no
+// request and no follow waiting.
 //
 // It writes only in its run folder: the folder itself, the lock and pid, and the socket
 // (ownDir, writePid, dropOwn, each from paths(), test/server-readonly.test.js). The folder is

@@ -795,24 +795,57 @@ async function askMachine(on) {
 // place: server true, or false with why (serverWhy): "no node" (exit 5), "old node" (exit 6),
 // "no daemon" (exit 7, or another failure), "version" (an answer of another protocol, or of
 // another mod version's server). The pane says nothing of it either way: without a server,
-// slice 1's reader runs as before. Asked twice: a machine whose exec ends what a call leaves
-// running (Herdr's exec does, the daemon rpc.js starts included) answers with another server
-// each time, so no cursor would hold from one call to the next; that one is "no daemon" too.
+// slice 1's reader runs as before. With none running (exit 7), the mod starts one as a terminal
+// there (startServer) and asks again. Asked twice: a server that does not outlive a call (a new
+// pid each time) holds no cursor from one call to the next, so it is "no daemon" too.
 const SERVER_WHY = { 5: "no node", 6: "old node", 7: "no daemon" };
+async function helloOnce(on, dir, hash) {
+  const r = await exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], { on }).catch(() => null);
+  if (r?.code !== 0) return { why: SERVER_WHY[r?.code] ?? "no daemon", code: r?.code ?? null };
+  const h = parseServerHello(r.stdout, hash);
+  return h.ok ? { h } : { why: "version" };
+}
 async function helloServer(on, dir, hash) {
-  const ask = async () => {
-    const r = await exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], { on }).catch(() => null);
-    if (r?.code !== 0) return { why: SERVER_WHY[r?.code] ?? "no daemon" };
-    const h = parseServerHello(r.stdout, hash);
-    return h.ok ? { h } : { why: "version" };
-  };
-  const one = await ask();
+  let one = await helloOnce(on, dir, hash);
+  if (one.code === 7 && (await startServer(on, dir, hash))) one = await helloOnce(on, dir, hash);
   if (!one.h) return { server: false, serverWhy: one.why };
-  const two = await ask();
+  const two = await helloOnce(on, dir, hash);
   if (!two.h) return { server: false, serverWhy: two.why };
   if (two.h.pid !== one.h.pid || two.h.gen !== one.h.gen) return { server: false, serverWhy: "no daemon" };
   const h = two.h;
   return { server: true, serverWhy: null, serverGen: h.gen, serverPid: h.pid, serverNode: h.node };
+}
+// The session server's terminal on a machine: one name per mod version, which Herdr keeps
+// unique among a machine's live terminals, so it is also the one-server lock.
+const serverName = (hash) => `agent-threads-server-${String(hash).slice(0, 8)}`;
+const SERVER_START_MS = 3000;
+// Starts machine on's session server as a background Herdr terminal running core/rpc.sh
+// --daemon (node on server/daemon.js, in the foreground: the terminal lives as long as the
+// server, which ends after its idle time, and --rm then removes the terminal). Herdr's exec ends
+// whatever a call leaves running, a terminal it keeps. A terminal already listed by that name
+// (another window starting it) is waited for, not started again, and so is a start Herdr refuses
+// because the name is taken. True once a hello answers, within SERVER_START_MS; false when the
+// start fails or nothing answers in time. One start per machine at a time in a window.
+function startServer(on, dir, hash) {
+  const starts = (windowState().serverStarts ??= new Map());
+  if (starts.has(on)) return starts.get(on);
+  const p = startServerNow(on, dir, hash).finally(() => starts.delete(on));
+  starts.set(on, p);
+  return p;
+}
+async function startServerNow(on, dir, hash) {
+  const listed = terminals().some((t) => t.name === serverName(hash) && String(t.address ?? "").startsWith(`${on}/`));
+  if (!listed && !(await runServer(on, dir, hash))) return false;
+  for (const until = Date.now() + SERVER_START_MS; Date.now() < until;) {
+    const h = await helloOnce(on, dir, hash);
+    if (h.code !== 7) return Boolean(h.h);
+    await new Promise((res) => setTimeout(res, 100));
+  }
+  return false;
+}
+async function runServer(on, dir, hash) {
+  const r = await hc(["run", "--on", on, "--bg", "--no-parent", "--rm", "--name", serverName(hash), "--json", "sh", `${dir}/core/rpc.sh`, "--daemon"]).catch(() => null);
+  return r?.code === 0 || /\btaken\b|\bin use\b|\bexists\b|\bunique\b/i.test(String(r?.stderr ?? ""));
 }
 // Whether sessions on machine on are read through its session server: its hello answered, and
 // no call since found it gone.
@@ -825,7 +858,12 @@ function serverOn(on) {
 // throws with its code and leaves the server on.
 async function rpcOn(on, op, fields) {
   const at = await atOf(on);
-  const r = await shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields))]);
+  const send = () => shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields))]);
+  let r = await send();
+  // No server running there any more (its idle time ran out, or its terminal was ended): one
+  // is started again as a terminal and the request sent once more.
+  const hash = r?.code === 7 && at.m?.server ? (await readCore())?.hash : null;
+  if (hash && (await startServer(on, at.dir, hash))) r = await send();
   let j = null;
   if (r?.code === 0) { try { j = JSON.parse(String(r.stdout).trim()); } catch { j = null; } }
   if (!j || typeof j !== "object" || j.v !== SERVER_V || !(j.ok || j.error)) {

@@ -1,5 +1,5 @@
 // bun test: the session server's daemon and its thin client (core/rpc.sh, server/rpc.js). The
-// first call starts the daemon, two at once leave one, it goes after its idle time and takes its
+// first call finds none and starts it as the mod does (rpcRun), two starts at once leave one, it goes after its idle time and takes its
 // socket and lock with it, the socket sits in a 0700 folder (or under /tmp when the path would
 // be too long), a machine with no node gets exit 5, and the daemon serves the same session the
 // mod builds. Each test's daemon has its own HOME and is stopped after the file (stopDaemons).
@@ -34,7 +34,7 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { 
 const uid = process.getuid();
 const FIXTURE = join(root, "test/fixtures/session.jsonl");
 
-test("rpc.sh with no daemon starts one and prints its one reply line", async () => {
+test("rpc.sh with a daemon started for it prints its one reply line", async () => {
   const h = home();
   const r = await rpcRun(daemonEnv(h), { op: "hello" });
   expect(r.code).toBe(0);
@@ -51,7 +51,7 @@ test("rpc.sh with no daemon starts one and prints its one reply line", async () 
   expect(again.reply?.ok?.gen).toBe(r.reply?.ok?.gen);
 }, 30000);
 
-test("two rpc.sh calls at once leave one daemon: the same pid and gen", async () => {
+test("two rpc.sh calls at once, each starting a daemon, leave one daemon: the same pid and gen", async () => {
   const h = home();
   const [a, b] = await Promise.all([rpcRun(daemonEnv(h), { op: "hello", id: "a" }), rpcRun(daemonEnv(h), { op: "hello", id: "b" })]);
   expect(a.code).toBe(0);

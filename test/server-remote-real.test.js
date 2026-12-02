@@ -1,6 +1,6 @@
 // bun test: sessions on another machine through the real session server (slice 2, phase 1):
-// server/daemon.js started on demand by core/rpc.sh on each fake machine (fakeMachine's server
-// option), with its socket under the machine's home and a 2 s idle time. A pane there reads the
+// server/daemon.js started by the mod as a terminal (hc run) on each fake machine (fakeMachine's
+// server option), with its socket under the machine's home and a 2 s idle time. A pane there reads the
 // same session as a pane here, follows a turn written there through the server's own watcher,
 // opens step groups through calls, and two windows share the one server a machine runs.
 import { test, expect, afterAll } from "bun:test";
