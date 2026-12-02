@@ -14812,9 +14812,14 @@ export default class Threads extends View {
     const tab = this.dtab ?? "result";
     const h = this.detailH(right);
     const bodyW = right ? width ?? 300 : this.pw();
-    const dim = (id, text) => div().id(id).text_size(11.5).text_color(t.dim).child(text);
-    const textBox = (id, text, code = true) => div().id(id).text_size(12).text_color(t.foreground).when(code, (x) => x.font_family(mono)).child(text);
-    const field = ([label, value]) => h_flex().gap(12).items_start().min_w(0)
+    // The body scrolls down and sideways: a text keeps its lines (each source line is one line,
+    // as wide as it is), and what is around it (the fields, the states, the $ line, the cut line
+    // with Open in viewer) keeps the detail's width less its padding, so it stays in view while
+    // the lines run past the edge.
+    const inner = Math.max(0, bodyW - 24);
+    const dim = (id, text) => div().id(id).w(inner).text_size(11.5).text_color(t.dim).child(text);
+    const textBox = (id, text) => div().id(id).flex_none().self_start().whitespace_nowrap().text_size(12).text_color(t.foreground).font_family(mono).child(text);
+    const field = ([label, value]) => h_flex().w(inner).gap(12).items_start()
       .child(div().flex_none().w(96).text_size(12).text_color(t.dim).child(label))
       .child(div().flex_1().min_w(0).text_size(12).text_color(label === "Result" && value === "failed" ? t.blocked : t.foreground).child(value));
     const openView = () => this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, name: r.tool });
@@ -14823,9 +14828,9 @@ export default class Threads extends View {
     const early = c?.whole == null && c?.input == null && r.text ? String(r.text) : null;
     const inputPart = (pre) => {
       const st = bodyState(c, "input", { open });
-      if (st && early) return [textBox(`${pre}-text`, early, true), dim(`${pre}-state`, st)];
+      if (st && early) return [textBox(`${pre}-text`, early), dim(`${pre}-state`, st)];
       if (st) return [dim(`${pre}-state`, st)];
-      return [textBox(`${pre}-text`, v?.input?.text ?? String(c?.whole ?? c?.input ?? ""), true),
+      return [textBox(`${pre}-text`, v?.input?.text ?? String(c?.whole ?? c?.input ?? "")),
         cutLine(`${pre}-cut`, v?.input),
         v?.inputOf ? dim(`${pre}-of`, `Cut at 16,384 of ${v.inputOf.toLocaleString("en-US")} characters`) : null,
         v?.summary ? dim(`${pre}-summary`, "The summary only: Threads does not read this agent's whole input") : null].filter(Boolean);
@@ -14834,17 +14839,17 @@ export default class Threads extends View {
       const st = bodyState(c, "result", { open });
       const out = [];
       const said = callState(r);
-      if (said) out.push(div().id(`${pre}-state-line`).flex_none().text_size(11.5).text_color(t.dim).truncate().tooltip(said).child(said));
+      if (said) out.push(div().id(`${pre}-state-line`).w(inner).flex_none().text_size(11.5).text_color(t.dim).truncate().tooltip(said).child(said));
       const cmd = v?.command ?? (this.dwant.shell ? early : null);
-      if (cmd) out.push(div().id(`${pre}-dollar`).text_size(12).font_family(mono).text_color(t.dim).child(dollarText(cmd, bodyW, dollarRows(h))));
+      if (cmd) out.push(div().id(`${pre}-dollar`).w(inner).text_size(12).font_family(mono).text_color(t.dim).child(dollarText(cmd, bodyW, dollarRows(h))));
       // An interrupted call with no result: its state line has said so, and no result is to come.
       const over = r.interrupted && st === "No result yet";
       if (st && !over) out.push(dim(`${pre}-state`, st));
-      else if (!st) out.push(h_flex().id(`${pre}-box`).gap(8).items_start().min_w(0)
+      else if (!st) out.push(h_flex().id(`${pre}-box`).flex_none().self_start().gap(8).items_start()
         .when(c?.err === true, (el) => el.child(div().flex_none().w(2).h_full().bg(t.blocked)))
-        .child(div().flex_1().min_w(0).child(textBox(`${pre}-text`, v?.result?.text ?? "", true))));
+        .child(textBox(`${pre}-text`, v?.result?.text ?? "")));
       // The viewer shows more of it, as much as was read (calls.sh keeps 24,576 characters).
-      if (!st && v?.result?.cut) out.push(h_flex().id(`${pre}-cut`).gap(6).items_center().flex_wrap().min_w(0)
+      if (!st && v?.result?.cut) out.push(h_flex().id(`${pre}-cut`).w(inner).gap(6).items_center().flex_wrap().min_w(0)
         .child(div().text_size(11.5).text_color(t.dim).child(`Showing ${v.result.shown} of ${v.result.total} lines`))
         .child(button(`${pre}-more`, "Open in viewer", "Open the result in the viewer (o)", openView)));
       return out.filter(Boolean);
@@ -14885,14 +14890,14 @@ export default class Threads extends View {
         .child(L[key]);
     };
     const fields = (el, before) => {
-      const gap = () => div().id("th-traj-detail-fields").h(4);
+      const gap = () => div().id("th-traj-detail-fields").w(inner).h(4);
       return before ? el.children(d.fields.map(field)).child(gap()) : el.child(gap()).children(d.fields.map(field));
     };
     return box.child(head())
       .child(h_flex().id("th-traj-tabs").flex_none().h(32).px(10).gap(6).items_center().border_b(1).border_color(t.border).child(tabBtn("input")).child(tabBtn("result"))
         .when(place !== "line", (el) => addButtons(el.child(div().flex_1().min_w(0)), tab)))
       .child(v_flex().id("th-traj-detail-body").flex_1().min_h(0)
-        .child(v_flex().id(`th-traj-detail-scroll:${this.dwant.key}:${tab}`).flex_1().min_h(0).overflow_y_scrollbar().px(12).py(8).gap(6)
+        .child(v_flex().id(`th-traj-detail-scroll:${this.dwant.key}:${tab}`).flex_1().min_h(0).overflow_scrollbar().px(12).py(8).gap(6)
           .when(tab === "input" && place === "line", (el) => fields(el, true))
           .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out"))
           .when(tab === "input" && place !== "line", (el) => fields(el, false))))
