@@ -64,6 +64,25 @@ export function cdTip(text, own, home) {
   return cdRow(text, own, home).dir ? String(text) : null;
 }
 
+// ---- a call's row: its input, an arrow and the start of its result ----
+// The most characters of each, its "…" among them. A list 600 px wide (the detail under it, or a
+// pane beside a terminal) has about 47 columns for a Bash row's words, after the start, the mark,
+// the time and the bar: 24 of input and the arrow leave 20 for the result, which the row cuts at
+// its edge. From a 640 px list on (the right dock's list in a 1,000 px pane is 700) both show in
+// full. Under 420 px the input keeps its 24 and the result shows as far as the row has room.
+export const ROW_INPUT_MAX = 24;
+export const ROW_RESULT_MAX = 24;
+const cutTo = (s, n) => { const a = [...s]; return a.length > n ? `${a.slice(0, n - 1).join("")}…` : s; };
+// The row's words: the input (one line, as the row holds it), then " → " and the result's first
+// line with words in it, each cut to its most. While there is no result (or an empty one) the
+// input stands alone, uncut, as far as the row has room.
+export function rowWords(input, out) {
+  const head = String(out ?? "").slice(0, 2000).split("\n").map((l) => l.replace(/\s+/g, " ").trim()).find(Boolean);
+  const text = String(input ?? "");
+  if (!head) return text;
+  return `${text ? `${cutTo(text, ROW_INPUT_MAX)} ` : ""}→ ${cutTo(head, ROW_RESULT_MAX)}`;
+}
+
 // ---- a call's Input and Result in the detail (slice 2) ----
 // What the detail shows of a text, cut once when the read lands and kept with the call's entry,
 // never in a draw: at most DETAIL_LINES source lines, each at most DETAIL_LINE_CHARS characters

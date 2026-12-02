@@ -131,13 +131,21 @@ while :; do
       # patterns only match a line's own keys. extract.jq drops the same lines again if one
       # gets through. perl is as fast as grep here; awk took 60 times as long.
       # Every other result line becomes a short "_x" line: its time, its calls' ids and whether
-      # it says is_error, so a call's result time is known without jq parsing its text.
+      # it says is_error, so a call's result time is known without jq parsing its text. A line
+      # with one call keeps the first 240 bytes of its result's text as it is written ("o", still
+      # JSON-escaped), for the row's first line (extract.jq).
       head -c "$used" "$tmp" \
         | LC_ALL=C grep -E -v '^\{"type":"([^uasc]|u[^s]|a[^gst]|ag[^e]|s[^y]|c[^u])|"attachment":\{"type":"([^q]|q[^u])' \
         | LC_ALL=C perl -ne 'if (index($_, q("type":"tool_result")) < 0 || index($_, q("agentId":")) != -1) { print; next }
             my @ids = /"tool_use_id":"([0-9A-Za-z_.:|-]{1,200})"/g; next unless @ids;
             my ($ts) = /"timestamp":"(\d{4}-\d\d-\d\dT[0-9:.]{1,20}Z?)"/;
-            printf qq({"type":"_x","ts":%s,"ids":[%s],"err":%s}\n), defined $ts ? qq("$ts") : "null", join(",", map { qq("$_") } @ids), /"is_error":true/ ? "true" : "false"' \
+            my $o = "";
+            if (@ids == 1 && /"content":(?:"|\[\{"type":"text","text":")((?:[^"\\]|\\.){0,240})/) {
+              my $t = $1;
+              # Cut at 240 bytes: a character, an escape or half a surrogate pair cut there is dropped.
+              if (length($t) >= 240) { $t =~ s/[\xC0-\xFF][\x80-\xBF]*\z//; $t =~ s/(?<!\\)((?:\\\\)*)\\u(?:[dD][89abAB][0-9A-Fa-f]{2}|[0-9A-Fa-f]{0,3})\z/$1/ }
+              $o = qq(,"o":"$t") }
+            printf qq({"type":"_x","ts":%s,"ids":[%s],"err":%s%s}\n), defined $ts ? qq("$ts") : "null", join(",", map { qq("$_") } @ids), /"is_error":true/ ? "true" : "false", $o' \
         | lines | jq -c --arg reasoning "$reasoning" -f "$here/extract.jq" > "$out"
     fi
   else

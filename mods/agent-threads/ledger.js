@@ -312,6 +312,8 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       r.tool = String(c.tool ?? "tool");
       r.call = c.call ?? null;
       r.text = String(c.input ?? "").replace(/\s+/g, " ").trim();
+      // The first line of its result, where the reader kept one (detail.js rowWords).
+      if (c.result?.out) r.out = c.result.out;
       // A failed call: its result says so, or, for a subagent, its run ended failed (the
       // launch itself succeeds). A run stopped or killed is not a failure.
       const failed = c.result?.failed === true || c.subagent?.state === "failed";

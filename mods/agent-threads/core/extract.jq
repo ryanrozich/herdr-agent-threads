@@ -105,10 +105,16 @@ def side_launch($c):
   end;
 # A short result line: one call, or several with one error flag between them (which of them
 # failed is not known then).
+# A one-call line's "o" (extract.sh) is the start of its result: its first line with words in
+# it, runs of space as one, in up to 80 characters.
+def first_line:
+  if type == "string" then [split("\n")[] | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "") | select(length > 0)] | (first // null) | if . then .[0:80] else null end
+  else null end;
 def short_results:
-  .ts as $ts | (.err == true) as $err | (.ids // []) as $ids
+  .ts as $ts | (.err == true) as $err | (.ids // []) as $ids | (.o | first_line) as $o
   | $ids[] | select(type == "string")
-  | {k: "x", id: ., ts: $ts, f: (if ($ids | length) == 1 then $err elif $err then null else false end)};
+  | {k: "x", id: ., ts: $ts, f: (if ($ids | length) == 1 then $err elif $err then null else false end)}
+  + (if $o != null and ($ids | length) == 1 then {o: $o} else {} end);
 
 # A task notification's task id, status, and the usage block's time and tokens.
 def notice($t):
