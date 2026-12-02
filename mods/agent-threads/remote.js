@@ -32,21 +32,42 @@ export function sessionKeyOn(on, harness, id) {
 // folder the scripts are put in there, so a changed script gives a new folder. texts is a
 // list of [name, text] (or an object of name: text); the pairs are taken sorted by name, and
 // each name and text is ended with a NUL, so moving bytes from one to the next changes it.
-const FNV_OFFSET = 0xcbf29ce484222325n;
-const FNV_PRIME = 0x100000001b3n;
-const MASK = 0xffffffffffffffffn;
+// Herdr's runtime has neither TextEncoder nor (to be safe) BigInt, so the hash is kept as two
+// 32-bit halves and the text is walked as UTF-8 by hand: a lone surrogate counts as U+FFFD, as
+// TextEncoder has it. Times the prime 2^40 + 0x1b3: the low half times 0x1b3, its carry, and the
+// low half shifted 8 into the high half (2^40 is 2^8 past it).
+function utf8(str, each) {
+  for (let i = 0; i < str.length; i++) {
+    let c = str.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+      const d = str.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i++; }
+    }
+    if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd;
+    if (c < 0x80) each(c);
+    else if (c < 0x800) { each(0xc0 | (c >> 6)); each(0x80 | (c & 63)); }
+    else if (c < 0x10000) { each(0xe0 | (c >> 12)); each(0x80 | ((c >> 6) & 63)); each(0x80 | (c & 63)); }
+    else { each(0xf0 | (c >> 18)); each(0x80 | ((c >> 12) & 63)); each(0x80 | ((c >> 6) & 63)); each(0x80 | (c & 63)); }
+  }
+}
 export function coreHash(texts) {
   const pairs = (Array.isArray(texts) ? texts : Object.entries(texts ?? {})).map(([n, t]) => [String(n), String(t ?? "")]);
   pairs.sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0));
-  const enc = new TextEncoder();
-  let h = FNV_OFFSET;
+  let hi = 0xcbf29ce4;
+  let lo = 0x84222325;
+  const times = () => {
+    const p = lo * 0x1b3;
+    const carry = Math.floor(p / 0x100000000);
+    hi = (Math.imul(hi, 0x1b3) + carry + (lo << 8)) >>> 0;
+    lo = p >>> 0;
+  };
   for (const [name, text] of pairs) {
     for (const part of [name, text]) {
-      for (const b of enc.encode(part)) h = ((h ^ BigInt(b)) * FNV_PRIME) & MASK;
-      h = (h * FNV_PRIME) & MASK; // the NUL that ends it (0 xor h is h)
+      utf8(part, (b) => { lo = (lo ^ b) >>> 0; times(); });
+      times(); // the NUL that ends it (0 xor h is h)
     }
   }
-  return h.toString(16).padStart(16, "0");
+  return hi.toString(16).padStart(8, "0") + lo.toString(16).padStart(8, "0");
 }
 
 // What `remote.sh hello <hash>` printed, as { home, os, hashOk, missing, have }, or null when
