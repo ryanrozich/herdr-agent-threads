@@ -78,10 +78,11 @@ function xEvents(results) {
   const base = { isSidechain: false, userType: "external", cwd: "/work/acme-web", sessionId: "00000000-0000-4000-8000-000000000042", version: "2.1.316" };
   const lines = [JSON.stringify({ ...base, type: "user", message: { role: "user", content: "Run it" }, uuid: "u0", timestamp: "2026-11-01T09:00:00Z" })];
   results.forEach((content, i) => {
-    lines.push(JSON.stringify({ ...base, type: "assistant", message: { id: `m${i}`, role: "assistant", type: "message", model: "claude-opus-5-5", content: [{ type: "tool_use", id: `toolu_${i}`, name: "Bash", input: { command: `step ${i}` } }], stop_reason: "tool_use", usage: { input_tokens: 1, output_tokens: 1 } }, uuid: `a${i}`, timestamp: `2026-11-01T09:00:0${i + 1}Z` }));
-    lines.push(JSON.stringify({ ...base, type: "user", message: { role: "user", content: [{ tool_use_id: `toolu_${i}`, type: "tool_result", content }] }, toolUseResult: { stdout: "x" }, uuid: `r${i}`, timestamp: `2026-11-01T09:00:0${i + 1}Z` }));
+    lines.push(JSON.stringify({ ...base, type: "assistant", message: { id: `m${i}`, role: "assistant", type: "message", model: "claude-opus-5-5", content: [{ type: "tool_use", id: `toolu_${i}`, name: "Bash", input: { command: `step ${i}` } }], stop_reason: "tool_use", usage: { input_tokens: 1, output_tokens: 1 } }, uuid: `a${i}`, timestamp: `2026-11-01T09:00:${String(i + 1).padStart(2, "0")}Z` }));
+    lines.push(JSON.stringify({ ...base, type: "user", message: { role: "user", content: [{ tool_use_id: `toolu_${i}`, type: "tool_result", content }] }, toolUseResult: { stdout: "x" }, uuid: `r${i}`, timestamp: `2026-11-01T09:00:${String(i + 1).padStart(2, "0")}Z` }));
   });
-  writeFileSync(file, `${lines.join("\n")}\n`);
+  // U+E000 in a result stands for an emoji written as its JSON escape pair, as some writers do.
+  writeFileSync(file, `${lines.join("\n").replaceAll("\u{E000}", "\\ud83d\\ude00")}\n`);
   const out = execFileSync("sh", [extractor, file, "0", String(1 << 20), "claude"], { encoding: "utf8" });
   return out.trim().split("\n").map((l) => JSON.parse(l)).filter((e) => e.k === "x");
 }
@@ -97,9 +98,14 @@ test("The Claude Code reader keeps the first line of each call's result", () => 
     // ("\u0001" is six) cut there is dropped.
     `c${"\u0001".repeat(200)}`,
     `xx${"\u{1F600}".repeat(200)}`,
+    // An escape pair cut after its first half's escape and part of the second: the first half
+    // goes too, so the line stays JSON and the result keeps its time and failure mark.
+    `${"a".repeat(593)}\u{E000}${"b".repeat(50)}`,
+    "x".repeat(80),
   ]);
-  expect(x.map((e) => e.o ?? null)).toEqual(["/home/dev/code/acme-web", "3 files changed", "said \"hi\" twice", null, `${"é".repeat(71)}${"\u{1F600}".repeat(9)}`, "a".repeat(80), `c${"\u0001".repeat(79)}`, `xx${"\u{1F600}".repeat(78)}`]);
-  expect(x.map((e) => e.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7].map((i) => `toolu_${i}`));
+  // A first line longer than 80 characters ends in "…" within them, so a wide row shows it as cut.
+  expect(x.map((e) => e.o ?? null)).toEqual(["/home/dev/code/acme-web", "3 files changed", "said \"hi\" twice", null, `${"é".repeat(71)}${"\u{1F600}".repeat(8)}…`, `${"a".repeat(79)}…`, `c${"\u0001".repeat(78)}…`, `xx${"\u{1F600}".repeat(77)}…`, `${"a".repeat(79)}…`, "x".repeat(80)]);
+  expect(x.map((e) => e.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => `toolu_${i}`));
 });
 
 // The row as drawn: the tool's name, then the words fitted to the list's width.
