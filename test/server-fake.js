@@ -47,10 +47,13 @@ export function fakeServer(file, harness = "claude", { db = null, oid = null, ha
     },
     turn: (req) => {
       if (req.n > s.turns.length) return failure(req.id, "bad_request", "past the last turn");
-      const all = JSON.stringify(toWire(s.turns[req.n - 1]));
+      // No snapshot of a turn here: a turn that changed between two pieces comes with its new
+      // tv, and the client starts it over.
+      const t = s.turns[req.n - 1];
+      const all = JSON.stringify(toWire(t));
       const at = Math.min(req.at ?? 0, all.length);
       const json = all.slice(at, at + Math.floor((CAP - 1024) / 6));
-      return reply(req.id, { n: req.n, json, at, of: all.length });
+      return reply(req.id, { n: req.n, json, at, of: all.length, tv: t.v });
     },
     calls: (req, detail = false) => {
       const ids = detail ? [callOf(req)] : req.ids;

@@ -1,0 +1,166 @@
+// bun test: the session server's limits. A turn that fits beside a large header but not under
+// max less a fixed room comes as big rather than failing the page; a big turn's pieces all come
+// from one version of it, even when the turn changes between two pieces; sessions no request
+// asked for in a while are let go, and a cursor from before that is answered with every turn
+// again; and a lock left with a pid now held by another process is taken over.
+import { afterAll, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createServer } from "../mods/agent-threads/server/index.js";
+import { assemble, daemonEnv, daemonPaths, pullAll, refBuild, root, rpcRun, serve, sessionDiff, sleep, stopDaemons } from "./server-harness.js";
+
+const S = serve();
+const homes = [];
+const shortRoots = [];
+afterAll(async () => {
+  await S.close();
+  await stopDaemons(homes);
+  for (const d of shortRoots) rmSync(d, { recursive: true, force: true });
+});
+
+const FIXTURE = join(root, "test/fixtures/session.jsonl");
+const claude = (file) => ({ file, harness: "claude" });
+const SID = "00000000-0000-4000-8000-000000000041";
+const at = (i) => `2026-11-01T09:${String(10 + Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`;
+const prompt = (text) => JSON.stringify({ parentUuid: null, cwd: "/w/shop", sessionId: SID, type: "user", message: { role: "user", content: text }, uuid: "00000000-0000-4000-9000-000000000001", timestamp: at(0) });
+const answer = (i, text) => JSON.stringify({ parentUuid: null, cwd: "/w/shop", sessionId: SID, type: "assistant", message: { id: `msg_${i}`, model: "stub-1", role: "assistant", type: "message", content: [{ type: "text", text }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }, uuid: `00000000-0000-4000-9000-${String(i + 1).padStart(12, "0")}`, timestamp: at(i) });
+
+// A session with a title of 6,000 characters (so its header is over 6 KB) and one turn whose
+// reply is len characters.
+function titled(len) {
+  const file = join(mkdtempSync(join(tmpdir(), "threads-srv-titled-")), `${SID}.jsonl`);
+  const title = JSON.stringify({ type: "custom-title", customTitle: "Shop checkout ".repeat(430).slice(0, 6000), sessionId: SID });
+  writeFileSync(file, `${[title, prompt("Write it out."), answer(1, "lorem ipsum ".repeat(Math.ceil(len / 12)).slice(0, len))].join("\n")}\n`);
+  return file;
+}
+// The bytes of the first turn's JSON in a turns reply with the default max, and of the rest of
+// the line (the header, the newline).
+async function sizes(file) {
+  const r = await S.ask({ op: "turns", ...claude(file), since: null, next: null });
+  const turn = Buffer.byteLength(JSON.stringify(r.ok.turns[0]));
+  return { turn, rest: r.$bytes - turn };
+}
+
+test("a turn just under max less 4 KiB beside a header over 4 KiB comes as big, and the page is under max", async () => {
+  const MAX = 65536;
+  // The turn's JSON aimed at 300 bytes under MAX - 4096 (sent whole before the fix), by the
+  // bytes each reply character adds.
+  const want = MAX - 4096 - 300;
+  const a = await sizes(titled(20000));
+  const b = await sizes(titled(40000));
+  const per = (b.turn - a.turn) / 20000;
+  let len = Math.round(20000 + (want - a.turn) / per);
+  let got = await sizes(titled(len));
+  len = Math.round(len + (want - got.turn) / per);
+  const file = titled(len);
+  got = await sizes(file);
+  // The case: the turn fits under MAX - 4096, and not beside the header.
+  expect(got.turn + 1).toBeLessThanOrEqual(MAX - 4096);
+  expect(got.rest + got.turn).toBeGreaterThan(MAX);
+  const r = await S.ask({ op: "turns", ...claude(file), since: null, next: null, max: MAX });
+  expect(r?.error ?? null).toBe(null);
+  expect(r?.ok?.turns?.[0]).toEqual({ n: 1, big: true });
+  expect(r.$bytes).toBeLessThanOrEqual(MAX);
+  const all = await pullAll(S.ask, claude(file), { max: MAX });
+  expect(all.error ?? null).toBe(null);
+  expect(sessionDiff(all.session, refBuild(file))).toBe(null);
+}, 60000);
+
+test("a big turn that changes between two pieces is still joined from one version of it", async () => {
+  // 20 replies of 64,000 characters in one turn: over 1 MiB, so turn takes two pieces.
+  const file = join(mkdtempSync(join(tmpdir(), "threads-srv-moving-")), `${SID}.jsonl`);
+  const lines = [prompt("Write it all out.")];
+  for (let i = 1; i <= 20; i++) lines.push(answer(i, `part ${i} `.padEnd(64000, "lorem ipsum ")));
+  writeFileSync(file, `${lines.join("\n")}\n`);
+  const first = await S.ask({ op: "turns", ...claude(file), since: null, next: null });
+  expect(first?.ok?.turns?.[0]).toEqual({ n: 1, big: true });
+  const p1 = await S.ask({ op: "turn", ...claude(file), n: 1, at: 0 });
+  expect(typeof p1?.ok?.tv).toBe("number");
+  expect(p1.ok.json.length).toBeLessThan(p1.ok.of);
+  // The agent writes one more reply into the same turn, and the server reads it.
+  appendFileSync(file, `${answer(21, "and one more line.")}\n`);
+  const after = await S.ask({ op: "open", ...claude(file) });
+  expect(after?.ok?.loaded).toBe(true);
+  let json = p1.ok.json;
+  let of = p1.ok.of;
+  while (json.length < of) {
+    const p = await S.ask({ op: "turn", ...claude(file), n: 1, at: json.length, tv: p1.ok.tv });
+    expect(p?.ok?.tv).toBe(p1.ok.tv);
+    json += p?.ok?.json ?? "";
+    of = p?.ok?.of ?? 0;
+    if (!p?.ok?.json) break;
+  }
+  let parsed = null;
+  try { parsed = JSON.parse(json); } catch { parsed = null; }
+  expect(parsed === null).toBe(false);
+  expect(parsed?.v).toBe(p1.ok.tv);
+  expect(json.includes("and one more line.")).toBe(false);
+}, 60000);
+
+// A copy of the fixture in a folder of its own.
+function copy() {
+  const file = join(mkdtempSync(join(tmpdir(), "threads-srv-keep-")), `${SID}.jsonl`);
+  copyFileSync(FIXTURE, file);
+  return file;
+}
+const req = (op, file, extra = {}) => ({ v: 1, id: 1, op, ...claude(file), ...extra });
+
+test("a session no request asked for in keepMs is let go, and a cursor from before it gets every turn again", async () => {
+  const srv = createServer({ keepMs: 100 });
+  try {
+    const a = copy();
+    const b = copy();
+    const ra = JSON.parse(await srv.handle(req("turns", a, { since: null, next: null })));
+    expect(ra?.ok?.turns?.length).toBeGreaterThan(0);
+    await srv.handle(req("open", b));
+    await sleep(300);
+    await srv.handle(req("open", b));
+    expect(srv.count?.()).toBe(1);
+    const again = JSON.parse(await srv.handle(req("turns", a, { since: ra.ok.cursor, next: null })));
+    expect(again?.ok?.replaced).toBe(true);
+    expect(sessionDiff(assemble(again.ok.session, again.ok.turns, again.ok.count), refBuild(a))).toBe(null);
+    expect(srv.count?.()).toBe(2);
+  } finally { srv.close(); }
+}, 30000);
+
+test("past four sessions idle for over a minute, the oldest are let go first", async () => {
+  let clock = Date.parse("2026-11-01T09:00:00Z");
+  const srv = createServer({ now: () => clock });
+  try {
+    const files = Array.from({ length: 7 }, copy);
+    const cursors = [];
+    for (const f of files.slice(0, 6)) { cursors.push(JSON.parse(await srv.handle(req("open", f))).ok.cursor); clock += 1000; }
+    expect(srv.count?.()).toBe(6);
+    clock += 2 * 60000;
+    await srv.handle(req("open", files[6]));
+    expect(srv.count?.()).toBe(5);
+    // The oldest went: asked again, it starts over (replaced); the newest of the six did not.
+    expect(JSON.parse(await srv.handle(req("turns", files[5], { since: cursors[5], next: null }))).ok.replaced).toBe(false);
+    expect(JSON.parse(await srv.handle(req("turns", files[0], { since: cursors[0], next: null }))).ok.replaced).toBe(true);
+  } finally { srv.close(); }
+}, 30000);
+
+test("a lock whose pid is now another live process, with no socket answering, is taken over", async () => {
+  const h = mkdtempSync("/tmp/atd-");
+  shortRoots.push(h);
+  homes.push(h);
+  const p = await daemonPaths(h);
+  expect(p).not.toBe(null);
+  // A process of this test's own, standing in for whatever took the dead daemon's pid.
+  const other = spawn("sleep", ["60"], { stdio: "ignore" });
+  try {
+    mkdirSync(p.lock, { recursive: true, mode: 0o700 });
+    writeFileSync(p.pid, String(other.pid));
+    const old = new Date(Date.now() - 60000);
+    utimesSync(p.lock, old, old);
+    const r = await rpcRun(daemonEnv(h), { op: "hello" });
+    expect(r.code).toBe(0);
+    expect(typeof r.reply?.ok?.pid).toBe("number");
+    expect(r.reply?.ok?.pid).not.toBe(other.pid);
+  } finally {
+    await stopDaemons([h]);
+    other.kill();
+  }
+}, 30000);
