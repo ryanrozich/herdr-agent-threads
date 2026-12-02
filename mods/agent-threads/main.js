@@ -4885,7 +4885,9 @@ export default class Threads extends View {
     // opening has no room to land with: the row stays at px.
     const back = this.splitAsk ? null : this.rowCancelClose(cx, "the column opened during a close");
     const want = pinColumn(this.pw(), this.keptPinWidth());
-    const fit = traj ? this.rowPinFit(me, traj, want) : this.pinKeep(me, want);
+    // The Trajectory under the Chat: the column splits off it with no px (stacked).
+    const stack = this.stacked();
+    const fit = stack ? { chat: null, col: want } : traj ? this.rowPinFit(me, traj, want) : this.pinKeep(me, want);
     const px = fit?.col ?? null;
     if (!me || !px) {
       if (auto) return false;
@@ -4903,7 +4905,7 @@ export default class Threads extends View {
     this.pinChatBack = traj && fit.chat != null && fit.chat < was ? { px: was } : null;
     // The Chat's px: the fit's, else the close's target (its measure may be the close's), else
     // the width a close last sent it back to when it is within 3 px of that (chatAt).
-    this.pinPx(me, fit.chat ?? back ?? (this.chatHome ? this.chatAt(Math.round(this.pw()) + PANE_FRAME) : null));
+    this.pinPx(me, fit.chat ?? back ?? (this.chatHome ? this.chatAt(Math.round(this.pw()) + PANE_FRAME) : null), !stack);
     // The row as this pane knew it: the column's first weight lands at its width (pairBegin).
     if (fit.R > 0 && !traj) {
       const put = () => setShared(PAIR_KEY, { ...(shared(PAIR_KEY) ?? {}), [this.terminal]: { S: fit.S, R: fit.R } });
@@ -4913,7 +4915,7 @@ export default class Threads extends View {
     // With the row's room known, the column goes on weights with the others once it holds its
     // px (rowPlan, from settleSplit).
     const row = fit.T != null ? { T: fit.T, S: fit.S, m: fit.m, chat: fit.chat ?? fit.m, traj: fit.traj, trajPane: traj.pane } : null;
-    this.splitAsk = { before: panes().map((p) => p.pane), px, back: auto ? me.pane : null, until: Date.now() + 4000, row };
+    this.splitAsk = { before: panes().map((p) => p.pane), px, back: auto ? me.pane : null, until: Date.now() + 4000, row, stack };
     run("pane.split", { pane: traj ? traj.pane : me.pane, direction: "right", mod: MOD, props: { ...(props() ?? {}), view: "pinned" } });
     return true;
   }
@@ -4940,9 +4942,9 @@ export default class Threads extends View {
   // so at a weight this pane would lose half its room. A px of its own still applying
   // (sizeTo), or the width a probe under way keeps, is the width it keeps, not a weight's
   // trial width. Returns that px.
-  pinPx(me, at = null) {
+  pinPx(me, at = null, send = true) {
     const px = at ?? this.weighAfter?.px ?? this.weighing?.n0 ?? Math.round(this.pw()) + PANE_FRAME;
-    run("layout.resize", { id: me.pane, px });
+    if (send) run("layout.resize", { id: me.pane, px });
     this.weighing = null;
     this.weighAfter = null;
     this.weightNow = null;
@@ -4957,7 +4959,11 @@ export default class Threads extends View {
     if (!a) return;
     if (a.made) { this.settleTraj(a, cx); return; }
     const made = panes().find((p) => p.mod === MOD && !a.before.includes(p.pane));
-    if (made && a.map === TRAJ_MAP_KEY) {
+    if (made && a.map === TRAJ_MAP_KEY && a.stack) {
+      // Split off a Chat that is one under the column: the halves the split gave, no probe.
+      this.splitAsk = null;
+      remember(this.terminal, made.pane, a.map);
+    } else if (made && a.map === TRAJ_MAP_KEY) {
       remember(this.terminal, made.pane, a.map);
       this.splitAsk = { ...a, made: made.pane, probeAt: Date.now(), seen: null };
       // The width it takes to measure the room is not the owner's: held from the probe's start
@@ -4968,7 +4974,7 @@ export default class Threads extends View {
     } else if (made) {
       this.splitAsk = null;
       remember(this.terminal, made.pane, a.map ?? PIN_MAP_KEY);
-      run("layout.resize", { id: made.pane, px: a.px });
+      if (!a.stack) run("layout.resize", { id: made.pane, px: a.px });
       if (a.back) run("pane.focus", { pane: a.back });
       // Split off the Trajectory with the row's room known: the column onto a weight once it
       // holds its px, the Chat and the Trajectory held where they are. Its weights share the
@@ -5004,6 +5010,8 @@ export default class Threads extends View {
     this.splitAsk = null;
     // The probe's width may be measured after this: held until the fitted width is in.
     this.holdTrajWidth(TRAJ_W_HOLD);
+    // Put under the Chat while it was measured: no px, which would be heights, and no landing.
+    if (this.stacked()) return;
     // Not measured in time: the width asked for, as before.
     if (!a.seen) { run("layout.resize", { id: a.made, px: a.px }); return; }
     const me = this.me();
@@ -5144,6 +5152,9 @@ export default class Threads extends View {
     else if (trajOpen) { col = trajOpen; main = this.me(); traj = true; }
     else { col = this.pinnedPaneOpen(); main = this.me(); }
     if (!col || !main) return false;
+    // One under the other: a px or a weight here would be a height. Nothing, and in the Chat or
+    // the column a notice.
+    if (this.stacked()) { if (!this.trajPane) this.say("- and = set widths of panes side by side: these are one under the other", "info", cx); return true; }
     const w = shared(WIDTH_KEY) ?? {};
     // Herdr's px size for a pane is its measured width plus the pane's 1 px frame each side.
     const next = columnResize(w[col.pane] + PANE_FRAME, w[main.pane] + PANE_FRAME, d, traj ? TRAJ_MAX : 640, mainMin);
@@ -5422,12 +5433,12 @@ export default class Threads extends View {
   // Herdr takes a px size along the split a pane sits in: in a column it is a height, and two of
   // them run past the window's edge. A mod cannot read the tree, so the poll asks first (mayPx)
   // and sends none while the panes' own sizes show one under the other; what was to be sent is
-  // kept as it was, so a later poll asks again. Keys and splits do not ask.
+  // kept as it was, so a later poll asks again. Keys and splits ask too (stacked).
   // The Chat and the Trajectory, or with no Trajectory the Chat and the column, each with its
   // own last size: null when it is not known (not laid out, zoomed, in another tab, or measured
   // at a width the pane no longer has).
   rowLook() {
-    const chat = this.pinnedPane ? this.mainPane() : this.me();
+    const chat = this.pinnedPane || this.trajPane ? this.mainPane() : this.me();
     const other = this.trajRightOpen() ?? this.pinnedPaneOpen();
     if (!chat || !other) return null;
     const me = this.me()?.pane;
@@ -5453,6 +5464,12 @@ export default class Threads extends View {
   mayPx() {
     const l = this.rowLook();
     return !l || !(l.stacked || (l.mine && l.rec.apart === true));
+  }
+  // For w, - and =, y and v: the Chat and its neighbour one under the other, as the poll asks
+  // (mayPx). Then a key sends nothing and says why, and a split sends no px: the new pane takes
+  // half the pane it splits off, Herdr's own, and the row is not landed on weights.
+  stacked() {
+    return !this.mayPx();
   }
   // At the Chat's poll, and there only: what rowAt keeps, once the sizes have been the same for
   // a while. Seen one under the other for two still times: apart, so a window resized after that
@@ -9115,6 +9132,7 @@ export default class Threads extends View {
   fitToReading(cx) {
     const main = this.pinnedPane ? this.mainPane() : this.me();
     if (!main) return false;
+    if (this.stacked()) { this.say("w sets widths of panes side by side: these are one under the other", "fold-horizontal", cx); return true; }
     // w sets the Chat's px: the row on weights goes to px for the Trajectory's life.
     this.rowPx(cx, "w");
     const px = this.readingPx();
@@ -13631,10 +13649,12 @@ export default class Threads extends View {
     // A close's weights under way: the panes it left to px at their targets first, the Chat
     // at its own.
     const back = this.rowCancelClose(null);
-    this.pairPx(5000);
-    const chat = this.pinPx(me, back);
+    // The Chat and the column one under the other: neither gets a px (stacked).
+    const stack = this.stacked();
+    this.pairPx(5000, !stack);
+    const chat = this.pinPx(me, back, !stack);
     const px = trajColumn(chat, this.keptTrajWidth() ?? TRAJ_COL);
-    this.splitAsk = { before: panes().map((p) => p.pane), px, chat, back: null, map: TRAJ_MAP_KEY, until: Date.now() + 4000 };
+    this.splitAsk = { before: panes().map((p) => p.pane), px, chat, back: null, map: TRAJ_MAP_KEY, until: Date.now() + 4000, stack };
     // The widths the new pane passes through on its way (settleTraj) are not the owner's.
     this.holdTrajWidth(5000);
     this.trajOpen = true;
