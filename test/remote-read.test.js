@@ -175,6 +175,28 @@ test("one wait at a time per session for the window: a second pane on it leaves 
   expect(waits().length - out).toBeLessThanOrEqual(2);
 }, 30000);
 
+test("the loading card's last write of a session on m1 is asked of m1, with the scripts' folder there", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m, fixture("--only", "1"));
+  const { v, cx } = await paneOn("m1/t4", (v) => { v.waitMs = 1000; });
+  const s = v.current();
+  expect(s?.loaded).toBe(true);
+  // What the loading card does as a chunk comes in: ask for the file's last write.
+  const before = H.log.length;
+  v.openStat(s, cx);
+  await new Promise((r) => setTimeout(r, 300));
+  const ran = H.log.slice(before).filter((e) => e[0] === "exec-on" && e[1] === "m1" && e[2] === "sh");
+  expect(ran.filter((e) => String(e[3]).startsWith("undefined/"))).toEqual([]);
+  expect(ran.some((e) => /\/\.cache\/agent-threads\/core-[0-9a-f]{16}\/locate\.sh$/.test(String(e[3])) && e[4] === "mtimes")).toBe(true);
+}, 30000);
+
+test("remote.sh wait on a file that is not there is a failure (exit 3), not a change", () => {
+  const dir = mkdtempSync(join(tmpdir(), "threads-wait-"));
+  let code = 0;
+  try { execFileSync("sh", [join(modDir, "core/remote.sh"), "wait", join(dir, "none.jsonl"), "10", "300"], { stdio: "ignore" }); } catch (e) { code = e.status; }
+  expect(code).toBe(3);
+});
+
 test("a local session's reads pass no ceiling, as before", async () => {
   const local = localExtracts();
   const { v } = await pane(fixture("--only", "1"));
