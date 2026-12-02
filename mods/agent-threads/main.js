@@ -107,7 +107,7 @@ import {
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
   BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft,
 } from "./ledger.js";
-import { cdNamed, cdRow, cdTip } from "./detail.js";
+import { cdNamed, cdRow, cdTip, callView, tabLabels, stepTab, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import {
   timelineHit, tlBox, tornPoints, polyRows, tlStrip, hatchLines, tlNumbers, tlBar, tlOver, tlRow, tlPathOf, tlDraw, TL_MADE,
   TL_LANES, TL_MIN_W, TL_H, TL_GUT, TL_AX, TL_TK, TL_LT, TL_LANE, TL_PT, TL_ROWS_MIN,
@@ -177,6 +177,12 @@ const CALL_H = 20;
 const CALLS_MAX = 800;
 // The agents whose calls calls.sh reads.
 const CALLS_READ = new Set(["claude", "codex", "pi", "opencode", "antigravity"]);
+// The Trajectory detail's read (detailTick): a selection this long settled starts it, and a read
+// marked waiting this long with no answer is asked again.
+const DETAIL_SETTLE_MS = 150;
+const DETAIL_WAIT_MS = 10000;
+// calls.sh --detail prints no whole input for these: their Input tab shows the summary.
+const NO_WHOLE = new Set(["opencode"]);
 // A clear colour, for what a hover reveals.
 const CLEAR = "#00000000";
 // The Jump to latest pill's height and its gap over the footer.
@@ -186,6 +192,21 @@ const SCRIPT = (n) => `${appHome()}/mods/${MOD}/${n}`;
 // Whether a session on another machine is read. Off until the reads there are in place: such
 // a pane is found (resolve) and says it is not read yet.
 const READ_REMOTE = false;
+// One call's parts from calls.sh's lines (its in, out and, with --detail, whole lines), or null
+// when none is that call's.
+function callLines(stdout, id) {
+  let c = null;
+  for (const l of String(stdout ?? "").split("\n")) {
+    let x = null;
+    try { x = JSON.parse(l); } catch { continue; }
+    if (!x || x.id !== id) continue;
+    c ??= {};
+    if (x.k === "in") Object.assign(c, { input: String(x.in ?? ""), inTs: x.ts ?? null });
+    if (x.k === "out") Object.assign(c, { out: String(x.out ?? ""), err: x.err === true, lines: Number(x.lines) || 0, outTs: x.ts ?? null, ms: Number.isFinite(x.ms) ? x.ms : null });
+    if (x.k === "whole") Object.assign(c, { whole: String(x.in ?? ""), wholeLen: Number(x.len) || 0 });
+  }
+  return c;
+}
 // An agent's mark on its tile (MARKS in harness.js), size px square, or null for an agent
 // with none. A one-colour mark is drawn white; a full-colour one as it is.
 function mark(key, size) {
@@ -1342,6 +1363,8 @@ export default class Threads extends View {
       if (this.stickyDue) { this.stickyDue = false; cx.notify(); }
       // Another pane read more of the session this one shows: draw it.
       if (this.shareDue) { this.shareDue = false; cx.notify(); }
+      // The Trajectory detail's call, once its selection has settled (detailTick).
+      this.detailTick(cx);
     });
     // The running turn's clock, once a second while one is shown.
     cx.timer.every(1000, (cx) => {
@@ -4688,7 +4711,13 @@ export default class Threads extends View {
     const again = [];
     for (const id of ids ?? []) {
       const c = id ? this.calls.get(`${s.file}#${id}`) : undefined;
-      if (!id || c?.st === "wait") continue;
+      if (!id) continue;
+      if (c?.st === "wait") {
+        // Waiting on the Trajectory detail's read, which does not move callVer: marked so its
+        // landing does, and the Chat's row drawn as "Reading…" is built again (detailRead).
+        if (c.detail && !c.chat) this.calls.set(`${s.file}#${id}`, { ...c, chat: true });
+        continue;
+      }
       if (!c) fresh.push(id);
       else if (!tail && c.out == null && c.ver !== s.version) again.push(id);
     }
@@ -4696,7 +4725,7 @@ export default class Threads extends View {
     // The request's number: a read lands only in the entries still waiting for it, not in one a
     // later request made after the entry was dropped (a refusal, then Retry).
     const tok = (this.callTok = (this.callTok ?? 0) + 1);
-    for (const id of [...fresh, ...again]) this.calls.set(`${s.file}#${id}`, { ...this.calls.get(`${s.file}#${id}`), st: "wait", tok });
+    for (const id of [...fresh, ...again]) this.calls.set(`${s.file}#${id}`, { ...this.calls.get(`${s.file}#${id}`), st: "wait", tok, waitAt: now() });
     // A call read again is recent, so only the file's end is read for it.
     if (fresh.length) (this.callDue ??= []).push({ file: s.file, ver: s.version, ids: fresh, tail, tok });
     if (again.length) (this.callDue ??= []).push({ file: s.file, ver: s.version, ids: again, tail: true, tok });
@@ -4733,7 +4762,8 @@ export default class Threads extends View {
           if (!was || was.tok !== job.tok) continue;
           const c = got.get(id);
           // A tail read that misses a call's input keeps the input read before.
-          if (c || was?.input != null) this.calls.set(k, { ...was, ...c, st: "ok", ver: job.ver });
+          // The detail's cut texts (view) were of the entry before: made again (detailTick).
+          if (c || was?.input != null) this.calls.set(k, { ...was, ...c, st: "ok", ver: job.ver, view: null });
           else this.calls.set(k, { st: ok ? "none" : "err", ver: job.ver });
         }
         this.pruneCalls();
@@ -4749,6 +4779,8 @@ export default class Threads extends View {
   pruneCalls() {
     if (this.calls.size <= CALLS_MAX) return;
     const keep = new Set();
+    // The call the Trajectory's detail shows.
+    if (this.dwant) keep.add(this.dwant.key);
     const groups = new Set(this.groupOpen);
     for (const r of this.baseRows ?? []) if (r.live && r.turn) (r.turn.steps ?? []).forEach((st, i) => { if (st.agent) groups.add(`${r.key}:${i}`); });
     for (const g of groups) {
@@ -4761,6 +4793,77 @@ export default class Threads extends View {
       if (!keep.has(k) && c.st !== "wait") this.calls.delete(k);
     }
   }
+  // ---- the Trajectory detail's read of its call ----
+  // The call the detail shows, stored by the frame that draws it (trajFrame) as one plain
+  // assignment: its key (file and call id) and when that key first came, or null when no call's
+  // detail shows. The 120 ms timer set up in init acts on it (detailTick); no timer is asked for
+  // at a selection or in a draw, so a stopped draw leaves at most the old want.
+  detailWant(r) {
+    const s = r?.call ? this.sessions[r.si] : null;
+    if (!s?.file || !CALLS_READ.has(harnessOfFile(s.file))) return null;
+    const key = `${s.file}#${r.call}`;
+    const w = this.dwant;
+    if (w?.key === key) return w;
+    return { key, file: s.file, id: r.call, si: r.si, at: now(), shell: toolKind(r.tool) === "command", tail: r.lk === "running" };
+  }
+  // From the 120 ms timer: reads the wanted call once its selection is DETAIL_SETTLE_MS old and
+  // its entry has no result, no whole input or no cut texts. An entry with a result is final at
+  // any session version; one with none is read again (with --tail) when the version moves, and
+  // what it has stays on screen meanwhile. A read marked waiting over DETAIL_WAIT_MS is lost and
+  // asked again. Nothing here runs in a draw.
+  detailTick(cx) {
+    const w = this.dwant;
+    // Back in the Chat (leaveTraj), the want stays, so pruneCalls keeps its entry for the way
+    // back, but nothing is read for a detail no one sees.
+    if (!this.traj || !w || now() - w.at < DETAIL_SETTLE_MS) return;
+    const s = this.sessions[w.si];
+    if (s?.file !== w.file) return;
+    const c = this.calls.get(w.key);
+    if (c?.st === "wait" && now() - (c.waitAt ?? 0) < DETAIL_WAIT_MS) return;
+    // whole: the entry was read with --detail (whole is then a string, or null when none came).
+    const whole = NO_WHOLE.has(harnessOfFile(w.file)) || c?.whole !== undefined;
+    // A read that found nothing, or failed, waits for the session to move before another.
+    const settled = c && c.st !== "wait" && (c.st !== "ok" ? c.ver === s.version : whole && (c.out != null || c.ver === s.version));
+    if (settled) {
+      if (!c.view) { this.calls.set(w.key, { ...c, view: callView(c, w.shell) }); cx.notify(); }
+      return;
+    }
+    // --tail only for an entry whose whole input is known (or a running call): a call the Chat
+    // read before the file's last part has none, and a tail read would never find it.
+    this.detailRead(cx, w, s.version, (Boolean(c) && whole) || w.tail);
+  }
+  // One run of calls.sh --detail for the wanted call. Its answer is one assignment to the entry,
+  // kept only if no later request took the entry since (tok); the frame it asks for draws the
+  // entry of the call then selected, so the order reads land in decides nothing. It asks for a
+  // frame and, unless the Chat asked for the call while it read (chat, set by wantCalls), nothing
+  // else: callVer is the Chat's rows key, and the Chat's turns need not build again for it.
+  detailRead(cx, w, ver, tail) {
+    const tok = (this.callTok = (this.callTok ?? 0) + 1);
+    this.calls.set(w.key, { ...this.calls.get(w.key), st: "wait", tok, waitAt: now(), detail: true, chat: false });
+    cx.spawn(async (cx) => {
+      let got = null;
+      let ok = false;
+      try {
+        const r = await exec("sh", [SCRIPT("core/calls.sh"), ...(tail ? ["--tail"] : []), "--detail", w.file, harnessOfFile(w.file), w.id]);
+        ok = r.code === 0;
+        if (ok) got = callLines(r.stdout, w.id);
+      } catch { ok = false; }
+      const was = this.calls.get(w.key);
+      if (!was || was.tok !== tok) return;
+      // A read that finds nothing new keeps what the entry had.
+      const c = got || was.input != null ? { ...was, ...got, st: "ok", ver } : { st: ok ? "none" : "err", ver };
+      // Read with --detail: whole is known now, as null when calls.sh printed none.
+      c.whole = got?.whole ?? was.whole ?? null;
+      c.view = callView(c, w.shell);
+      delete c.detail;
+      delete c.chat;
+      this.calls.set(w.key, c);
+      this.pruneCalls();
+      if (was.chat) this.callVer = (this.callVer ?? 0) + 1;
+      cx.notify();
+    });
+  }
+
   // A call row's click: its output box opens or closes (level 3).
   toggleCall(c) {
     if (this.callOpen.has(c)) { this.callOpen.delete(c); this.callAll.delete(c); } else this.callOpen.add(c);
@@ -13522,6 +13625,8 @@ export default class Threads extends View {
   footerHints() {
     if (this.traj) {
       const detail = this.trajShape(false).side !== "none" ? [["↵", "detail"]] : [];
+      // A call's detail: its tabs and the viewer.
+      if (this.detailOpen() && this.dwant) detail.push(...(this.detailTabs() ? [["[ ]", "tab"]] : []), ["o", "viewer"]);
       return fitHints([["↑↓", "move"], ...detail, ["f", "next failure"], ["m", "user message"], ["y", "chat"], ["?", "keys"]], this.pw());
     }
     const narrow = this.narrow();
@@ -13596,10 +13701,20 @@ export default class Threads extends View {
       listH: this.tlistH != null ? Math.round(this.tlistH) : null, rowsLeft: rowsLeft(this.tlistH),
       rows: shown.length, sel: shown[i]?.key ?? null, fails: this.failCount(L, shown, i), filter: this.tfilter,
       detail: this.detailOpen() && shown[i] ? detailOf(shown[i]) : null,
+      call: this.dwant ? this.callReport() : null,
       heads: L.totals.heads.slice(-5).map((h) => ({ n: h.n, total: headParts(h, w).total, stale: h.stale, lastAt: h.lastAt })),
       status: ledgerStatus(L.totals, w, L.going).map((g) => g.text),
       timeline: this.tlReport(),
     };
+  }
+  // The debug report's traj.call: the detail's call, its read and what its tabs say.
+  callReport() {
+    const w = this.dwant;
+    const c = this.calls.get(w.key);
+    const v = c?.view;
+    return { id: w.id, st: c?.st ?? null, tabs: this.detailTabs(), tab: this.dtab ?? "result", labels: tabLabels(v),
+      input: v?.input ? { shown: v.input.shown, total: v.input.total, cut: v.input.cut, summary: v.summary, of: v.inputOf } : null,
+      result: v?.result ? { shown: v.result.shown, total: v.result.total, cut: v.result.cut } : null };
   }
   // y or the Trajectory button in the Chat: the Trajectory pane beside it, split off to the
   // right from TRAJ_SPLIT_MIN px wide, or focused when it is open already. Narrower, the
@@ -13980,6 +14095,17 @@ export default class Threads extends View {
       case "luser": if (held) return false; seek((r) => r.lk === "you", 1); return true;
       case "luserBack": if (held) return false; seek((r) => r.lk === "you", -1); return true;
       case "ldetail": return this.toggleDetail(shown[i]?.key ?? null);
+      // The detail's tabs and viewer, while it shows a call that was read.
+      case "ltabNext": case "ltabPrev": {
+        if (!this.detailTabs() || !this.dwant) return false;
+        this.dtab = stepTab(this.dtab ?? "result", name === "ltabNext" ? 1 : -1);
+        return true;
+      }
+      case "lview": {
+        const r = shown[i];
+        if (!this.detailOpen() || !this.dwant || !r?.call) return false;
+        return this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, name: r.tool });
+      }
       case "timeline": return this.toggleTimeline();
       case "trajectory": return this.openTraj();
       case "escape":
@@ -14061,7 +14187,9 @@ export default class Threads extends View {
     const right = shape.side === "right";
     // The folder a shell row's cd is held against (detail.js cdRow), looked up once a frame.
     const list = this.ledgerList(t, shown, i, cols, inks, cx, right, this.workFolder());
-    const panel = detail ? this.ledgerDetail(t, detail, inks, right, shape.detailW) : null;
+    // The call the detail shows, for its read (detailWant); null with the detail closed.
+    this.dwant = detail ? this.detailWant(selRow) : null;
+    const panel = detail ? this.ledgerDetail(t, detail, inks, right, shape.detailW, selRow) : null;
     // The timeline, across the whole pane above the list and the detail. Whether this frame
     // has it, for the list's size callback (tlBase).
     const tlOn = this.tlShown();
@@ -14732,7 +14860,16 @@ export default class Threads extends View {
   // The detail: the row's tag and title with a close button, its fields, then its whole words.
   // At the right of the ledger, width px wide (from 900 px on the right, from 700 px along the
   // bottom: ledger.js trajLayout), else under it.
-  ledgerDetail(t, d, inks, right, width = 300) {
+  // Whether a call's detail has tabs: wherever there is a detail, by the pane's width and place.
+  // The dock prop does not say: a pane moved to the bottom by hand has none.
+  detailTabs() { return this.trajShape(false).side !== "none"; }
+  // The detail's own height, from rootH: under the list as ledgerDetail sizes it, beside it the
+  // list's measured height (tlistH).
+  detailH(right) {
+    return right ? this.tlistH ?? Math.max(140, (this.rootH || 600) - 120) : Math.max(140, Math.min(300, Math.round((this.rootH || 600) * 0.42)));
+  }
+  ledgerDetail(t, d, inks, right, width = 300, r = null) {
+    if (r?.call && this.dwant?.key) return this.callDetail(t, d, r, inks, right, width);
     const k = d.kind ? LEDGER_KINDS[d.kind] : null;
     const ink = k ? inks[k.ink] ?? t.dim : t.muted;
     const tagInk = d.kind === "failed" ? t.blocked : ink;
@@ -14751,6 +14888,111 @@ export default class Threads extends View {
         .children(d.fields.map(field))
         .when(Boolean(d.text), (el) => el.child(div().pt(8).text_size(12).text_color(t.foreground)
           .when(d.code, (x) => x.font_family(this.mono())).child(String(d.text).slice(0, 4000)))));
+  }
+
+  // A read call's detail: the heading line (its tag, name, time, start and close; a narrow one
+  // leaves the time and the start to the fields), then two tabs, Input (with the call's fields,
+  // before it, or after it in a short pane) and Result, each a body that scrolls, and the buttons:
+  // a line under the body, or in a short pane at the right end of the tabs line (detailButtons).
+  // Each call's tab has a scroll area of its own id, so it starts at the top and a redraw keeps it.
+  // Every text was cut when the read landed (detail.js callView); the draw cuts nothing, but
+  // the $ line, a slice of at most two lines' characters.
+  callDetail(t, d, r, inks, right, width) {
+    const mono = this.mono();
+    const k = d.kind ? LEDGER_KINDS[d.kind] : null;
+    const ink = k ? inks[k.ink] ?? t.dim : t.muted;
+    const tagInk = d.kind === "failed" ? t.blocked : ink;
+    const c = this.calls.get(this.dwant.key) ?? null;
+    const v = c?.view ?? null;
+    const open = Boolean(r.open) || r.lk === "running" || r.lk === "noresult";
+    const tab = this.dtab ?? "result";
+    const h = this.detailH(right);
+    const bodyW = right ? width ?? 300 : this.pw();
+    const dim = (id, text) => div().id(id).text_size(11.5).text_color(t.dim).child(text);
+    const textBox = (id, text, code = true) => div().id(id).text_size(12).text_color(t.foreground).when(code, (x) => x.font_family(mono)).child(text);
+    const field = ([label, value]) => h_flex().gap(12).items_start().min_w(0)
+      .child(div().flex_none().w(96).text_size(12).text_color(t.dim).child(label))
+      .child(div().flex_1().min_w(0).text_size(12).text_color(label === "Result" && value === "failed" ? t.blocked : t.foreground).child(value));
+    const openView = () => this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, name: r.tool });
+    const cutLine = (id, part) => (part?.cut ? dim(id, `Showing ${part.shown} of ${part.total} lines`) : null);
+    // Until the read lands, the row's own text (the reader's 120 characters) stands for the input.
+    const early = c?.whole == null && c?.input == null && r.text ? String(r.text) : null;
+    const inputPart = (pre) => {
+      const st = bodyState(c, "input", { open });
+      if (st && early) return [textBox(`${pre}-text`, early, true), dim(`${pre}-state`, st)];
+      if (st) return [dim(`${pre}-state`, st)];
+      return [textBox(`${pre}-text`, v?.input?.text ?? String(c?.whole ?? c?.input ?? ""), true),
+        cutLine(`${pre}-cut`, v?.input),
+        v?.inputOf ? dim(`${pre}-of`, `Cut at 16,384 of ${v.inputOf.toLocaleString("en-US")} characters`) : null,
+        v?.summary ? dim(`${pre}-summary`, "The summary only: Threads does not read this agent's whole input") : null].filter(Boolean);
+    };
+    const resultPart = (pre) => {
+      const st = bodyState(c, "result", { open });
+      const out = [];
+      const said = callState(r);
+      if (said) out.push(div().id(`${pre}-state-line`).flex_none().text_size(11.5).text_color(t.dim).truncate().tooltip(said).child(said));
+      const cmd = v?.command ?? (this.dwant.shell ? early : null);
+      if (cmd) out.push(div().id(`${pre}-dollar`).text_size(12).font_family(mono).text_color(t.dim).child(dollarText(cmd, bodyW, dollarRows(h))));
+      // An interrupted call with no result: its state line has said so, and no result is to come.
+      const over = r.interrupted && st === "No result yet";
+      if (st && !over) out.push(dim(`${pre}-state`, st));
+      else if (!st) out.push(h_flex().id(`${pre}-box`).gap(8).items_start().min_w(0)
+        .when(c?.err === true, (el) => el.child(div().flex_none().w(2).h_full().bg(t.blocked)))
+        .child(div().flex_1().min_w(0).child(textBox(`${pre}-text`, v?.result?.text ?? "", true))));
+      // The viewer shows more of it, as much as was read (calls.sh keeps 24,576 characters).
+      if (!st && v?.result?.cut) out.push(h_flex().id(`${pre}-cut`).gap(6).items_center().flex_wrap().min_w(0)
+        .child(div().text_size(11.5).text_color(t.dim).child(`Showing ${v.result.shown} of ${v.result.total} lines`))
+        .child(button(`${pre}-more`, "Open in viewer", "Open the result in the viewer (o)", openView)));
+      return out.filter(Boolean);
+    };
+    // Copy on Result copies the output alone, never the $ line; on Input, the whole input read.
+    const copyText = (which) => (which === "input" ? c?.whole ?? c?.input : c?.out);
+    // The click right after the id, where test/render-harness.js handlerAfterId finds it.
+    const button = (id, label, tip, fn) => h_flex().id(id).on_click((_e, cx) => { cx.stop_propagation(); fn(cx); cx.notify(); })
+      .flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer()
+      .text_size(12).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip).child(label);
+    const place = detailButtons(h, bodyW);
+    const acts = (which) => [
+      ["th-traj-detail-copy", "copy", "Copy", which === "input" ? "Copy the input" : "Copy the output", copyText(which) != null && copyText(which) !== "", (cx) => cx.write_to_clipboard(String(copyText(which)))],
+      ["th-traj-detail-view", "file-search", place === "words" ? "Viewer" : "Open in viewer", "Open the result in the viewer (o)", which === "result" && c?.out != null && c.out !== "", openView],
+    ].filter((a) => a[4]);
+    // Added to the row that holds them: the line under the body, or the tabs line.
+    const addButtons = (row, which) => acts(which).reduce((el, [id, icon, label, tip, , fn]) => el.child(place === "icons"
+      ? this.iconButton(t, id, icon, tip, (_e, cx) => { fn(cx); cx.notify(); })
+      : button(id, label, tip, fn)), row);
+    const figs = bodyW >= DETAIL_FIGS_MIN ? callHead(d.fields) : [];
+    // Made inside the box's chain (head()), so its words come after the box's id.
+    const head = () => h_flex().flex_none().h(34).px(12).gap(8).items_center().border_b(1).border_color(t.border)
+      .child(div().flex_none().px(6).h(18).flex().items_center().rounded(4).bg(alpha(tagInk, 0.16)).text_size(11).text_color(tagInk).child(d.tag))
+      .child(div().id("th-traj-detail-title").flex_1().min_w(0).truncate().text_size(12.5).font_semibold().when(d.code, (el) => el.font_family(mono))
+        .when(titleCut(d.title, d.tag, figs, bodyW), (el) => el.tooltip(d.title)).child(d.title))
+      .children(figs.map((x, j) => div().id(`th-traj-detail-fig-${j}`).flex_none().text_size(11.5).text_color(t.dim).child(x)))
+      .child(this.iconButton(t, "th-traj-detail-close", "x", "Close the detail (Esc)", (_e, cx) => { this.tdetail = false; cx.notify(); }));
+    const box = v_flex().id("th-traj-detail").flex_none().min_h(0).bg(t.background)
+      .when(right, (el) => el.w(width ?? 300).h_full().border_l(1).border_color(t.border))
+      .when(!right, (el) => el.w_full().h(h).border_t(1).border_color(t.border));
+    const L = tabLabels(v);
+    const tabBtn = (key) => {
+      const on = tab === key;
+      return h_flex().id(`th-traj-tab-${key}`).flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer()
+        .text_size(12).text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.raised))
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => { cx.stop_propagation(); this.dtab = key; cx.notify(); })
+        .child(L[key]);
+    };
+    const fields = (el, before) => {
+      const gap = () => div().id("th-traj-detail-fields").h(4);
+      return before ? el.children(d.fields.map(field)).child(gap()) : el.child(gap()).children(d.fields.map(field));
+    };
+    return box.child(head())
+      .child(h_flex().id("th-traj-tabs").flex_none().h(32).px(10).gap(6).items_center().border_b(1).border_color(t.border).child(tabBtn("input")).child(tabBtn("result"))
+        .when(place !== "line", (el) => addButtons(el.child(div().flex_1().min_w(0)), tab)))
+      .child(v_flex().id("th-traj-detail-body").flex_1().min_h(0)
+        .child(v_flex().id(`th-traj-detail-scroll:${this.dwant.key}:${tab}`).flex_1().min_h(0).overflow_y_scrollbar().px(12).py(8).gap(6)
+          .when(tab === "input" && place === "line", (el) => fields(el, true))
+          .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out"))
+          .when(tab === "input" && place !== "line", (el) => fields(el, false))))
+      .when(place === "line", (el) => el.child(addButtons(h_flex().id("th-traj-detail-buttons").flex_none().h(35).px(12).gap(6).items_center().border_t(1).border_color(t.border), tab)));
   }
 
   // The foot: the Chat's status line, with the Trajectory's numbers (ledger.js ledgerStatus).
@@ -14800,7 +15042,7 @@ export default class Threads extends View {
     const row = ([keys, what]) => h_flex().gap(8).items_start().min_w(0)
       .child(h_flex().flex_none().w(col).gap(3).flex_wrap().children(keys.map((k) => this.kbd(t, k))))
       .child(div().flex_1().min_w(0).text_size(12).text_color(t.foreground).child(what));
-    const groups = keySheet(this.quoteKey, { outline: !this.pinnedPane, ledger: this.traj, inPane: this.traj && !this.trajPane, bottom: this.trajPane && this.trajDock === "bottom", timeline: this.tlCan() });
+    const groups = keySheet(this.quoteKey, { outline: !this.pinnedPane, ledger: this.traj, call: this.traj && this.detailOpen() && this.dwant ? (this.detailTabs() ? "tabs" : true) : false, inPane: this.traj && !this.trajPane, bottom: this.trajPane && this.trajDock === "bottom", timeline: this.tlCan() });
     const sheetH = this.keySheetH(groups);
     // Taller than its room: the list scrolls, and where Herdr has Scrollbar and its mode the bar
     // is drawn all the time, in a strip at the right edge, so the sheet shows there is more.

@@ -2,7 +2,7 @@
 // split, the keys, the scripts' hash, the hello answer), and the render harness's stand-in for
 // a machine: exec and readTextFile given { on }.
 import { test, expect, describe } from "bun:test";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { setup, fakeMachine, H } from "./render-harness.js";
@@ -93,6 +93,43 @@ describe("coreHash", () => {
     expect(/^[0-9a-f]{16}$/.test(String(h))).toBe(true);
     expect(h).not.toBe(coreHash([["n", "e"]]));
   });
+  // Herdr's runtime has no TextEncoder (bun does), so the mod must not need one, nor BigInt.
+  // The same FNV-1a 64 worked out here with both, for the hash the mod must still give.
+  const ref = (pairs) => {
+    const enc = new TextEncoder();
+    let h = 0xcbf29ce484222325n;
+    for (const [n, t] of [...pairs].sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0))) {
+      for (const part of [n, t]) {
+        for (const b of enc.encode(part)) h = ((h ^ BigInt(b)) * 0x100000001b3n) & 0xffffffffffffffffn;
+        h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
+      }
+    }
+    return h.toString(16).padStart(16, "0");
+  };
+  const texts = [
+    [["a", "1"], ["b", "2"]],
+    [["n", "é ü ß"], ["m", "日本語"]],
+    [["emoji", "a 🙂 b 👩‍💻"]],
+    [["lone", "x\ud800y\udc00z"]],
+    [["long", "#!/bin/sh\n".repeat(5000) + "ok"]],
+    [["ctl", "\u0000\u0001\u007f\u0080\u07ff\u0800\uffff"]],
+  ];
+  test("with no TextEncoder in the runtime, it gives the same hash as with one", () => {
+    const want = texts.map(ref);
+    const was = globalThis.TextEncoder;
+    let got;
+    try {
+      delete globalThis.TextEncoder;
+      got = texts.map((t) => { try { return coreHash(t); } catch { return null; } });
+    } finally {
+      globalThis.TextEncoder = was;
+    }
+    expect(got).toEqual(want);
+  });
+  test("the mod's file names neither TextEncoder nor BigInt", () => {
+    const src = readFileSync(new URL("../mods/agent-threads/remote.js", import.meta.url), "utf8").replace(/\/\/.*$/gm, "");
+    expect(/TextEncoder|BigInt|\b0x[0-9a-f]+n\b/i.test(src)).toBe(false);
+  });
 });
 
 describe("parseHello", () => {
@@ -167,6 +204,10 @@ describe("the harness's machines", () => {
     expect(await herdr.readTextFile(f)).toBe("here");
   });
   test("readTextFile on a machine that is not there fails", async () => {
+    await expect(herdr.readTextFile("/x", { on: "m9" })).rejects.toThrow(/m9 is not connected/);
+  });
+  test("a file given for a machine that is not there fails too, as an exec there does", async () => {
+    H.remoteFiles = { m9: { "/x": "given" } };
     await expect(herdr.readTextFile("/x", { on: "m9" })).rejects.toThrow(/m9 is not connected/);
   });
   test("hc get on a remote terminal answers from hcBy", async () => {
