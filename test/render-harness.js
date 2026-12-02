@@ -45,6 +45,49 @@ export const el = new Proxy(() => {}, {
   },
   apply() { return el; },
 });
+// el is one object for every element, so rec has the order things were made in, not the order
+// they are drawn in: a list of children put in another order looks the same. While frameTree
+// draws, each div, v_flex and h_flex is a node of its own that keeps its id and its children in
+// the order it was given them; its calls still go to el.
+let nodes = null;
+function node() {
+  const kids = [];
+  const own = { id: null, kids };
+  const p = new Proxy(() => {}, {
+    has: (_t, name) => name in el,
+    get(_t, name) {
+      if (name === NODE) return own;
+      if (name === "when") return (cond, fn) => { if (cond) fn(p); return p; };
+      if (name === "hover") return (fn) => { fn(p); return p; };
+      const f = el[name];
+      if (f === undefined) return undefined;
+      return (...args) => {
+        f(...args);
+        if (name === "id") own.id = args[0];
+        if (name === "child") kids.push(args[0]);
+        if (name === "children") kids.push(...args[0]);
+        return p;
+      };
+    },
+    apply: () => p,
+  });
+  nodes.push(p);
+  return p;
+}
+const NODE = Symbol("node");
+const made = () => (nodes ? node() : el);
+// One frame drawn as nodes; the answer gives the drawn words, top to bottom, of the one node whose
+// id starts with the prefix, or null where there is not exactly one.
+export function frameTree(v, cx) {
+  nodes = [];
+  const all = nodes;
+  try { v.render(cx); } finally { nodes = null; }
+  const text = (x) => (typeof x === "string" ? [x] : x?.[NODE] ? x[NODE].kids.flatMap(text) : []);
+  return (prefix) => {
+    const hit = all.filter((p) => String(p[NODE].id ?? "").startsWith(prefix));
+    return hit.length === 1 ? text(hit[0]) : null;
+  };
+}
 export const theme = {
   background: "#1e1e1e", foreground: "#e6e6e6", muted: "#a0a0a0", dim: "#777777", border: "#333333", raised: "#262626",
   chrome: "#202020", hover: "#2c2c2c", selected: "#2a2d3a", accent: "#4f8cff", popover: "#2a2a2a", working: "#d7a000",
@@ -290,7 +333,7 @@ export function paintKit(on) {
     return b;
   };
   mock.module("gpui-kit", () => ({
-    View: class {}, div: () => el, svg: (p) => { if (rec) rec.push(["svg", p]); return el; }, image: () => el,
+    View: class {}, div: made, svg: (p) => { if (rec) rec.push(["svg", p]); return el; }, image: () => el,
     PathBuilder: on ? { fill: () => builder("fill"), stroke: (w) => builder("stroke", w) } : undefined,
     Background: on ? { linear_gradient: (...a) => ({ gradient: a }), stop: (...a) => ({ stop: a }) } : undefined,
   }));
@@ -307,7 +350,7 @@ export function setup() {
   reset();
   paintKit(false);
   mock.module("gpui-base", () => ({
-    v_flex: () => el, h_flex: () => el,
+    v_flex: made, h_flex: made,
     InputState: { new: () => { const st = { handlers: {}, text: "", on(ev, f) { st.handlers[ev] = f; return true; }, value: () => st.text, set_value(x) { st.text = x; }, focus() {} }; return st; } },
     Input: { new: () => el }, Scrollbar: { vertical: () => el },
     Popup: { new: (id) => { if (rec) rec.push(["Popup", id]); return el; } },
