@@ -154,3 +154,12 @@ test("the Trajectory detail of a call on m1 is kept under m1's key and read ther
   expect(ran.map((e) => e.slice(4))).toEqual([["--detail", file, "claude", "toolu_x"]]);
   expect(v.calls.get(`m1:${file}#toolu_x`)?.st).toBe("none");
 }, 40000);
+
+test("a call's Trajectory row on m1 shows the result read for its detail, kept under m1's key", async () => {
+  const m = fakeMachine("m1");
+  const file = claudeOn(m, fixture());
+  const [{ v }] = await panesOn(["m1/t4"]);
+  const si = v.sessions.indexOf(v.current());
+  v.calls.set(`m1:${file}#toolu_x`, { st: "done", out: "3 files" });
+  expect(v.rowOut({ call: "toolu_x", si })).toBe("3 files");
+}, 40000);
