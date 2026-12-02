@@ -128,8 +128,9 @@ test("a turn picked just after a scroll down to the end stays picked when a turn
   const { file, prompt, rest } = session();
   const { v, cx, sim } = await atTheEnd(file);
   nudge(v, cx, sim, 40);
-  // Up and down again (Up from the newest turn selects the one before it).
-  v.action("prev", cx);
+  // A press on the turn before the newest, in the next frame, well inside the second after the
+  // wheel: no scroll of the pane's own goes with it.
+  v.click("0:954", cx);
   probeFrame(v, cx);
   const pick = v.sel;
   expect(pick).toBe("0:954");
