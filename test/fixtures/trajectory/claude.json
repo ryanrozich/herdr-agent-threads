@@ -65,7 +65,8 @@
       "result": {
        "call": "toolu_000002_Read",
        "end": 1793524394000,
-       "failed": false
+       "failed": false,
+       "out": "…"
       },
       "start": 1793524392000,
       "end": 1793524394000
@@ -78,7 +79,8 @@
       "result": {
        "call": "toolu_000003_Bash",
        "end": 1793524400000,
-       "failed": true
+       "failed": true,
+       "out": "1 fail"
       },
       "start": 1793524398000,
       "end": 1793524400000
@@ -91,7 +93,8 @@
       "result": {
        "call": "toolu_000004_Edit",
        "end": 1793524406000,
-       "failed": false
+       "failed": false,
+       "out": "ok"
       },
       "start": 1793524404000,
       "end": 1793524406000
@@ -172,7 +175,8 @@
       "result": {
        "call": "toolu_000007_Bash",
        "end": 1793524472000,
-       "failed": false
+       "failed": false,
+       "out": "…"
       },
       "start": 1793524470000,
       "end": 1793524472000
@@ -210,7 +214,8 @@
       "result": {
        "call": "toolu_000008_Grep",
        "end": 1793524559000,
-       "failed": false
+       "failed": false,
+       "out": "…"
       },
       "start": 1793524557000,
       "end": 1793524559000
@@ -223,7 +228,8 @@
       "result": {
        "call": "toolu_000009_Read",
        "end": 1793524565000,
-       "failed": false
+       "failed": false,
+       "out": "…"
       },
       "start": 1793524563000,
       "end": 1793524565000
@@ -272,7 +278,8 @@
       "result": {
        "call": "toolu_000011_Edit",
        "end": 1793524616000,
-       "failed": false
+       "failed": false,
+       "out": "ok"
       },
       "start": 1793524614000,
       "end": 1793524616000
@@ -321,7 +328,8 @@
       "result": {
        "call": "toolu_000013_Bash",
        "end": 1793524656000,
-       "failed": false
+       "failed": false,
+       "out": "3 files changed"
       },
       "start": 1793524654000,
       "end": 1793524656000
@@ -339,7 +347,8 @@
       "result": {
        "call": "toolu_000014_Agent",
        "end": 1793524662000,
-       "failed": false
+       "failed": false,
+       "out": "Async agent launched successfully. agentId: a0000000000000014"
       },
       "start": 1793524660000,
       "end": 1793524662000,
@@ -359,7 +368,8 @@
       "result": {
        "call": "toolu_000015_Agent",
        "end": 1793524668000,
-       "failed": false
+       "failed": false,
+       "out": "Async agent launched successfully. agentId: a0000000000000015"
       },
       "start": 1793524666000,
       "end": 1793524668000,
@@ -379,7 +389,8 @@
       "result": {
        "call": "toolu_000016_Agent",
        "end": 1793524674000,
-       "failed": false
+       "failed": false,
+       "out": "Async agent launched successfully. agentId: a0000000000000016"
       },
       "start": 1793524672000,
       "end": 1793524674000,
@@ -404,7 +415,8 @@
       "result": {
        "call": "toolu_000017_Bash",
        "end": 1793524680000,
-       "failed": false
+       "failed": false,
+       "out": "12 pass"
       },
       "start": 1793524678000,
       "end": 1793524680000
