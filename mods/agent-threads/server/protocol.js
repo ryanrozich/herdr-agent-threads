@@ -1,0 +1,232 @@
+// agent-threads session server, protocol v1: the message checks, the wire form of a session and
+// its turns, and the cursor. Pure: no imports and no Node APIs (no Buffer, TextEncoder or BigInt),
+// so the mod's main.js can import it inside Herdr as the server imports it under Node.
+//
+// One JSON message per line. A request is { id, op, v: 1, ...fields }; a reply is
+// { id, v: 1, ok: {...} } or { id, v: 1, error: { code, message } }. No reply line is over CAP
+// UTF-8 bytes, its newline included.
+
+export const V = 1;
+export const CAP = 1048576;
+export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow"];
+export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal"];
+export const HARNESSES = ["claude", "codex", "opencode", "pi", "cursor", "antigravity"];
+// The bounds of the fields that take a number.
+export const MAX_IDS = 20;
+export const WAIT_MAX = 25000;
+export const WAIT_DEFAULT = 20000;
+export const MAX_MIN = 65536;
+// A turn whose wire JSON is over max minus this is sent as { n, big: true } and fetched with turn.
+export const BIG_ROOM = 4096;
+
+// Session keys the header leaves out: the turns go in their own list, the rest is the reader's
+// working state, or the pane's own.
+export const DROP = ["turns", "calls", "open", "seg", "pendingCmd", "pendingSelf", "xTurn", "id", "file", "on", "senders", "reason", "partial"];
+// What the client keeps of its own and never takes from a header.
+export const MOD_KEYS = ["id", "file", "on", "senders", "reason", "partial", "loaded", "error", "missing"];
+
+const isInt = (x) => Number.isInteger(x);
+const isStr = (x) => typeof x === "string";
+const bad = (message) => ({ code: "bad_request", message });
+
+// A cursor as the client sends it back: { head: string|null, offset: integer >= 0, seq: string }.
+export function isCursor(c) {
+  return Boolean(c) && typeof c === "object" && !Array.isArray(c) && (c.head === null || isStr(c.head)) && isInt(c.offset) && c.offset >= 0 && isStr(c.seq);
+}
+
+function address(req) {
+  if (!isStr(req.file) || !req.file) return bad("file must be a non-empty string");
+  if (!HARNESSES.includes(req.harness)) return bad(`harness must be one of ${HARNESSES.join(", ")}`);
+  for (const k of ["db", "oid"]) if (k in req && req[k] != null && !isStr(req[k])) return bad(`${k} must be a string`);
+  if (req.harness === "opencode" && (!isStr(req.db) || !isStr(req.oid))) return bad("an opencode session needs db and oid");
+  return null;
+}
+function waitMs(req, required = false) {
+  if (!("wait_ms" in req) || req.wait_ms == null) return required ? bad("wait_ms is required") : null;
+  return isInt(req.wait_ms) && req.wait_ms >= 0 && req.wait_ms <= WAIT_MAX ? null : bad(`wait_ms must be an integer 0..${WAIT_MAX}`);
+}
+
+// null when req is a well formed request, else { code, message }. The id is checked first, so a
+// reply can always carry it back (null when the request has none).
+export function check(req) {
+  if (!req || typeof req !== "object" || Array.isArray(req)) return bad("a request is a JSON object");
+  if (!isStr(req.id) && !(typeof req.id === "number" && Number.isFinite(req.id))) return bad("id must be a string or a number");
+  if (req.v !== V) return { code: "bad_version", message: `this server speaks v ${V}` };
+  if (!OPS.includes(req.op)) return { code: "unknown_op", message: `unknown op ${JSON.stringify(String(req.op)).slice(0, 80)}` };
+  if (req.op === "hello") return "hash" in req && req.hash != null && !isStr(req.hash) ? bad("hash must be a string") : null;
+  const a = address(req);
+  if (a) return a;
+  switch (req.op) {
+    case "open": return waitMs(req);
+    case "turns": {
+      if (req.since != null && !isCursor(req.since)) return bad("since must be a cursor or null");
+      if (req.next != null && !isStr(req.next)) return bad("next must be a string or null");
+      if ("max" in req && req.max != null && !(isInt(req.max) && req.max >= MAX_MIN && req.max <= CAP)) return bad(`max must be an integer ${MAX_MIN}..${CAP}`);
+      return waitMs(req);
+    }
+    case "turn":
+      if (!isInt(req.n) || req.n < 1) return bad("n must be an integer >= 1");
+      if ("at" in req && req.at != null && !(isInt(req.at) && req.at >= 0)) return bad("at must be an integer >= 0");
+      return null;
+    case "calls":
+      if (!Array.isArray(req.ids) || !req.ids.length || !req.ids.every((x) => isStr(x) && x)) return bad("ids must be a list of call ids");
+      if (req.ids.length > MAX_IDS) return bad(`at most ${MAX_IDS} ids`);
+      return "tail" in req && req.tail != null && typeof req.tail !== "boolean" ? bad("tail must be a boolean") : null;
+    case "detail":
+      if (!isStr(callOf(req)) || !callOf(req)) return bad("call (or a string id) must name the call");
+      return "tail" in req && req.tail != null && typeof req.tail !== "boolean" ? bad("tail must be a boolean") : null;
+    case "follow":
+      if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
+      return waitMs(req, true);
+  }
+  return null;
+}
+
+// detail names its call in `id`, the request's own id: so detail's call id travels as `call`
+// when a client builds it with rpcReq, and as `id` only in a hand-written request. See callOf.
+export const callOf = (req) => (isStr(req.call) ? req.call : req.id);
+
+export const reply = (id, ok) => ({ id: id ?? null, v: V, ok });
+export const failure = (id, code, message) => ({ id: id ?? null, v: V, error: { code, message: String(message ?? "") } });
+
+// UTF-8 bytes of a string, by hand (no TextEncoder in Herdr): a lone surrogate counts 3, as
+// U+FFFD would.
+export function utf8Length(str) {
+  let n = 0;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length && str.charCodeAt(i + 1) >= 0xdc00 && str.charCodeAt(i + 1) <= 0xdfff) { n += 4; i++; }
+    else n += 3;
+  }
+  return n;
+}
+
+// The cursor's seq and the next-page token. A gen holds no dot (base36 and a hyphen).
+export const seqOf = (gen, version) => `${gen}.${version}`;
+export function parseSeq(seq) {
+  if (!isStr(seq)) return null;
+  const i = seq.lastIndexOf(".");
+  const version = Number(seq.slice(i + 1));
+  if (i <= 0 || !isInt(version) || version < 0 || seq.slice(i + 1) !== String(version)) return null;
+  return { gen: seq.slice(0, i), version };
+}
+export const cursorOf = (s, gen) => ({ head: s.head ?? null, offset: s.offset ?? 0, seq: seqOf(gen, s.version ?? 0) });
+export const nextToken = (gen, version, n) => `${gen}.${version}.${n}`;
+export function parseNext(tok) {
+  if (!isStr(tok)) return null;
+  const i = tok.lastIndexOf(".");
+  const n = Number(tok.slice(i + 1));
+  const s = i > 0 ? parseSeq(tok.slice(0, i)) : null;
+  if (!s || !isInt(n) || n < 1 || tok.slice(i + 1) !== String(n)) return null;
+  return { ...s, n };
+}
+
+// The wire form. JSON.stringify loses parts of a turn and a session, so these are encoded, and
+// nothing else:
+//   a Map            { $map: [[k, v], ...] }
+//   a Set            { $set: [...] }
+//   a Float32Array   { $f32: [...] }     (the loading chart's buckets, core/burn.js)
+//   an array with own keys that are not indexes (turn.after.marked, after.note,
+//                    latestParts.marked)   { $arr: [...], $p: { key: value } }
+//   turn.finals      { $steps: [i, ...] }: the same objects as turn.steps[i], rebuilt as
+//                    references (a final no longer in steps travels whole in its place)
+//   NaN, Infinity    { $num: "NaN" | "Infinity" | "-Infinity" }
+//   undefined        dropped from an object (as JSON does); in an array { $u: 1 }
+//   one of the session's turns inside its header (s.guess.turn)   { $turn: n }, given back
+//                    as that turn by fromWire(x, turns)
+// A plain object key that starts with "$" gets one more "$" in front, taken off again by
+// fromWire, so a marker key never meets one from a transcript.
+const MARKS = new Set(["$map", "$set", "$f32", "$arr", "$steps", "$num", "$u", "$turn"]);
+
+function wireNum(x) {
+  if (Number.isFinite(x)) return x;
+  return { $num: Number.isNaN(x) ? "NaN" : x > 0 ? "Infinity" : "-Infinity" };
+}
+function ownExtra(a) {
+  const keys = [];
+  for (const k of Object.keys(a)) if (!(String(k >>> 0) === k && k >>> 0 !== 4294967295)) keys.push(k);
+  return keys;
+}
+function wireObject(x, refs) {
+  const out = {};
+  for (const k of Object.keys(x)) {
+    const v = x[k];
+    if (v === undefined) continue;
+    const key = k.startsWith("$") ? `$${k}` : k;
+    if (k === "finals" && Array.isArray(v) && Array.isArray(x.steps)) {
+      out[key] = { $steps: v.map((f) => { const i = x.steps.indexOf(f); return i >= 0 ? i : toWire(f, refs); }) };
+    } else out[key] = toWire(v, refs);
+  }
+  return out;
+}
+// refs: a Map of objects to send as { $turn: n } (wireSession's turns).
+export function toWire(x, refs = null) {
+  if (typeof x === "number") return wireNum(x);
+  if (x === null || typeof x !== "object") return typeof x === "function" ? undefined : x;
+  if (refs instanceof Map && refs.has(x)) return { $turn: refs.get(x) };
+  if (Array.isArray(x)) {
+    const list = x.map((v) => (v === undefined ? { $u: 1 } : toWire(v, refs)));
+    const extra = ownExtra(x);
+    if (!extra.length) return list;
+    const p = {};
+    for (const k of extra) if (x[k] !== undefined) p[k.startsWith("$") ? `$${k}` : k] = toWire(x[k], refs);
+    return { $arr: list, $p: p };
+  }
+  if (x instanceof Map) return { $map: [...x].map(([k, v]) => [toWire(k, refs), toWire(v, refs)]) };
+  if (x instanceof Set) return { $set: [...x].map((v) => toWire(v, refs)) };
+  if (typeof Float32Array !== "undefined" && x instanceof Float32Array) return { $f32: Array.from(x, wireNum) };
+  return wireObject(x, refs);
+}
+
+function markOf(x) {
+  const keys = Object.keys(x);
+  if (keys.length === 1 && MARKS.has(keys[0])) return keys[0];
+  if (keys.length === 2 && "$arr" in x && "$p" in x) return "$arr";
+  return null;
+}
+// turns: the session's turns, for a header's { $turn: n } (kept as it is without them).
+export function fromWire(x, turns = null) {
+  const W = (y) => fromWire(y, turns);
+  if (x === null || typeof x !== "object") return x;
+  if (Array.isArray(x)) return x.map(W);
+  switch (markOf(x)) {
+    case "$map": return new Map(x.$map.map(([k, v]) => [W(k), W(v)]));
+    case "$set": return new Set(x.$set.map(W));
+    case "$f32": return Float32Array.from(x.$f32.map(W));
+    case "$num": return Number(x.$num);
+    case "$u": return undefined;
+    case "$turn": return turns ? turns[x.$turn - 1] : x;
+    case "$arr": {
+      const a = x.$arr.map(W);
+      for (const k of Object.keys(x.$p)) a[k.startsWith("$$") ? k.slice(1) : k] = W(x.$p[k]);
+      return a;
+    }
+    case "$steps": return x; // only inside an object with steps: rebuilt there
+  }
+  const out = {};
+  for (const k of Object.keys(x)) {
+    const key = k.startsWith("$$") ? k.slice(1) : k;
+    const v = x[k];
+    if (key === "finals" && v && typeof v === "object" && markOf(v) === "$steps") continue;
+    out[key] = W(v);
+  }
+  if (x.finals && typeof x.finals === "object" && markOf(x.finals) === "$steps") {
+    const steps = Array.isArray(out.steps) ? out.steps : [];
+    out.finals = x.finals.$steps.map((i) => (typeof i === "number" ? steps[i] : W(i)));
+  }
+  return out;
+}
+
+// The session header: every own key of s but DROP, in wire form, plus openN, the numbers of
+// the open turns. A turn of s inside it goes as { $turn: n }: decode it with
+// fromWire(header, turns) once the turns are in.
+export function wireSession(s) {
+  const h = {};
+  for (const k of Object.keys(s)) if (!DROP.includes(k)) h[k] = s[k];
+  const refs = new Map((s.turns ?? []).map((t) => [t, t?.n]));
+  const out = toWire(h, refs);
+  out.openN = (s.open ?? []).map((t) => t?.n).filter((n) => isInt(n));
+  return out;
+}

@@ -30,7 +30,7 @@ const IMAGE_SH_WRITES = [
 
 // The mod's one write on another machine (remote.js BOOT): the reader's scripts, into
 // <home>/.cache/agent-threads/core-<hash>/ there and nowhere else. This exact line, in remote.js.
-const REMOTE_BOOT = `export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[!0-9a-f]*) exit 2 ;; esac; case $d in /*/.cache/agent-threads/core-"$h") ;; *) exit 2 ;; esac; case $d in *..* | *[[:cntrl:]]*) exit 2 ;; esac; umask 077; mkdir -p "$d/core" || exit 3; while [ $# -ge 2 ]; do case $1 in locate.sh | image.sh | core/*.sh | core/*.jq | core/*.pl | core/*.sql) ;; *) exit 2 ;; esac; case $1 in *..* | core/*/*) exit 2 ;; esac; printf %s "$2" > "$d/$1.$$" && mv -f "$d/$1.$$" "$d/$1" || exit 3; shift 2; done; printf %s "$h" > "$d/.hash.$$" && mv -f "$d/.hash.$$" "$d/.hash"';`;
+const REMOTE_BOOT = `export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[!0-9a-f]*) exit 2 ;; esac; case $d in /*/.cache/agent-threads/core-"$h") ;; *) exit 2 ;; esac; case $d in *..* | *[[:cntrl:]]*) exit 2 ;; esac; umask 077; mkdir -p "$d/core" "$d/server" || exit 3; while [ $# -ge 2 ]; do case $1 in locate.sh | image.sh | core/*.sh | core/*.jq | core/*.pl | core/*.sql | core/*.js | server/*.js) ;; *) exit 2 ;; esac; case $1 in *..* | core/*/* | server/*/*) exit 2 ;; esac; printf %s "$2" > "$d/$1.$$" && mv -f "$d/$1.$$" "$d/$1" || exit 3; shift 2; done; printf %s "$h" > "$d/.hash.$$" && mv -f "$d/.hash.$$" "$d/.hash"';`;
 
 const root = join(import.meta.dir, "..");
 const mod = join(root, "mods/agent-threads");
@@ -68,8 +68,9 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
   }
   // RECIPE's command list names no quote command.
   if (existsSync(recipe) && /agent-threads\.(quote|debugQuote)\b/.test(readFileSync(recipe, "utf8").replace(/`agent-threads\.debugQuote`[^\n]*debug/g, ""))) out.push("RECIPE.md names a quote command");
-  // Every script in the mod, its core/ folder included.
-  const files = readdirSync(modDir, { recursive: true }).filter((f) => /\.(js|sh|jq)$/.test(f)).map((f) => join(modDir, f));
+  // Every script in the mod, its core/ folder included. server/ never runs in Herdr: the session
+  // server's own check is test/server-readonly.test.js.
+  const files = readdirSync(modDir, { recursive: true }).filter((f) => /\.(js|sh|jq)$/.test(f) && !/^server\//.test(f)).map((f) => join(modDir, f));
   files.push(installSh);
   for (const file of files) {
     const name = file.split("/").pop();

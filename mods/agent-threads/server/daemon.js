@@ -1,0 +1,193 @@
+// agent-threads session server on a Unix socket: `node server/daemon.js`, started by rpc.js when
+// no daemon answers. One daemon per mod version (the hash of its core-<hash> folder), held to one
+// by a lock folder with its pid; it serves each connection a reply line per request line, and
+// exits after THREADS_SERVER_IDLE_MS (10 minutes) with no request and no follow waiting.
+//
+// It writes only in its run folder: the folder itself, the lock and pid, and the socket
+// (ownDir, writePid, dropOwn, each from paths(), test/server-readonly.test.js). The folder is
+// $XDG_RUNTIME_DIR when it is set, absolute, ours and mode 0700, else ~/.cache/agent-threads/run
+// (0700). A socket path over 100 bytes (macOS takes 104, and its temp folders are long) moves
+// to /tmp/agent-threads-<uid>/<h>-<hash>.sock, h from the home, refused when that folder is a
+// link or another user's.
+import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createServer as listen } from "node:net";
+import { fileURLToPath } from "node:url";
+import { createServer } from "./index.js";
+
+export const IDLE_MS = 600000;
+const SOCK_MAX = 100;
+// A lock folder with no pid yet younger than this is a daemon starting up, not a dead one.
+const LOCK_YOUNG_MS = 2000;
+
+// The hash of the core-<hash> folder this file runs from, else "dev" (the repo).
+export function hashOf(url) {
+  const m = /\/core-([0-9a-f]+)\/server\/[a-z]+\.js$/.exec(fileURLToPath(url));
+  return m ? m[1] : "dev";
+}
+export const HASH = hashOf(import.meta.url);
+
+// remote.js coreHash, copied (remote.js is not put on machines): a 64-bit FNV-1a over [name,
+// text] pairs, sorted by name, each part ended with a NUL, as two 32-bit halves.
+function utf8(str, each) {
+  for (let i = 0; i < str.length; i++) {
+    let c = str.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+      const d = str.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i++; }
+    }
+    if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd;
+    if (c < 0x80) each(c);
+    else if (c < 0x800) { each(0xc0 | (c >> 6)); each(0x80 | (c & 63)); }
+    else if (c < 0x10000) { each(0xe0 | (c >> 12)); each(0x80 | ((c >> 6) & 63)); each(0x80 | (c & 63)); }
+    else { each(0xf0 | (c >> 18)); each(0x80 | ((c >> 12) & 63)); each(0x80 | ((c >> 6) & 63)); each(0x80 | (c & 63)); }
+  }
+}
+export function fnvHash(texts) {
+  const pairs = (Array.isArray(texts) ? texts : Object.entries(texts ?? {})).map(([n, t]) => [String(n), String(t ?? "")]);
+  pairs.sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0));
+  let hi = 0xcbf29ce4;
+  let lo = 0x84222325;
+  const times = () => {
+    const p = lo * 0x1b3;
+    const carry = Math.floor(p / 0x100000000);
+    hi = (Math.imul(hi, 0x1b3) + carry + (lo << 8)) >>> 0;
+    lo = p >>> 0;
+  };
+  for (const [name, text] of pairs) {
+    for (const part of [name, text]) {
+      utf8(part, (b) => { lo = (lo ^ b) >>> 0; times(); });
+      times();
+    }
+  }
+  return hi.toString(16).padStart(8, "0") + lo.toString(16).padStart(8, "0");
+}
+
+const uid = () => (typeof process.getuid === "function" ? process.getuid() : 0);
+// A folder that is ours: a real folder (not a link), owned by this user, mode 0700.
+function ours(dir, needMode = true) {
+  try {
+    const st = lstatSync(dir);
+    return st.isDirectory() && !st.isSymbolicLink() && st.uid === uid() && (!needMode || (st.mode & 0o777) === 0o700);
+  } catch { return false; }
+}
+
+// The folder the socket goes in, and its path; env and hash for tests (rpc.js and stopDaemons).
+export function runDir({ env = process.env, hash = HASH } = {}) {
+  const xdg = env.XDG_RUNTIME_DIR;
+  const home = env.HOME ?? "";
+  let dir = xdg?.startsWith("/") && ours(xdg) ? xdg : `${home === "/" ? "" : home}/.cache/agent-threads/run`;
+  let sock = `${dir}/agent-threads-${hash}.sock`;
+  if (Buffer.byteLength(sock) > SOCK_MAX) {
+    dir = `/tmp/agent-threads-${uid()}`;
+    sock = `${dir}/${fnvHash([["home", home]]).slice(0, 8)}-${hash}.sock`;
+  }
+  return { dir, sock };
+}
+export function paths(opts) {
+  const { dir, sock } = runDir(opts);
+  return { dir, sock, lock: `${sock}.lock`, pid: `${sock}.lock/pid` };
+}
+
+// The run folder, made 0700; false when it is a link or another user's.
+function ownDir() {
+  const p = paths();
+  try { mkdirSync(p.dir, { recursive: true, mode: 0o700 }); } catch {}
+  if (!ours(p.dir, false)) return false;
+  if (!ours(p.dir)) { try { chmodSync(p.dir, 0o700); } catch { return false; } }
+  return ours(p.dir);
+}
+// The lock: its folder made at once (atomic), then this daemon's pid in it. false when it was
+// already there.
+function writePid() {
+  const p = paths();
+  try { mkdirSync(p.lock, { mode: 0o700 }); } catch (e) { if (e.code === "EEXIST") return false; throw e; }
+  writeFileSync(p.pid, String(process.pid), { mode: 0o600 });
+  return true;
+}
+// Removes this daemon's own files, those named in which: "sock", "pid", "lock".
+function dropOwn(which = ["sock", "pid", "lock"]) {
+  const p = paths();
+  if (which.includes("sock")) { try { unlinkSync(p.sock); } catch {} }
+  if (which.includes("pid")) { try { unlinkSync(p.pid); } catch {} }
+  if (which.includes("lock")) { try { rmdirSync(p.lock); } catch {} }
+}
+
+const alive = (pid) => {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; }
+};
+function lockOwner() {
+  const p = paths();
+  try { return Number(readFileSync(p.pid, "utf8").trim()) || null; } catch { return null; }
+}
+function lockAge() {
+  try { return Date.now() - statSync(paths().lock).mtimeMs; } catch { return Number.POSITIVE_INFINITY; }
+}
+
+// Takes the lock: true when held, "other" when a live daemon (or one starting) has it.
+function takeLock() {
+  for (let i = 0; i < 2; i++) {
+    if (writePid()) return true;
+    const pid = lockOwner();
+    if (pid ? alive(pid) : lockAge() < LOCK_YOUNG_MS) return "other";
+    // A dead daemon's lock (only daemons make it): its files go, and the lock is taken again.
+    dropOwn();
+  }
+  return false;
+}
+
+export function isMain(url) {
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(url)); } catch { return false; }
+}
+
+function main() {
+  if (!ownDir()) { process.stderr.write("agent-threads: the run folder is a link or not ours\n"); process.exit(7); }
+  const got = takeLock();
+  if (got === "other") process.exit(0);
+  if (!got) { process.stderr.write("agent-threads: could not take the lock\n"); process.exit(7); }
+  dropOwn(["sock"]);
+  const idleMs = Number(process.env.THREADS_SERVER_IDLE_MS) > 0 ? Number(process.env.THREADS_SERVER_IDLE_MS) : IDLE_MS;
+  const server = createServer({ hash: HASH });
+  let inflight = 0;
+  let idle = null;
+  let quitting = false;
+  const quit = (code = 0) => {
+    if (quitting) return;
+    quitting = true;
+    server.close();
+    // Only while the lock is still this daemon's.
+    if (lockOwner() === process.pid) dropOwn();
+    process.exit(code);
+  };
+  const arm = () => {
+    if (idle) clearTimeout(idle);
+    idle = null;
+    if (inflight === 0 && !server.waiting()) idle = setTimeout(() => { if (inflight === 0 && !server.waiting()) quit(0); else arm(); }, idleMs);
+  };
+  const sock = listen((conn) => {
+    let buf = "";
+    conn.setEncoding("utf8");
+    conn.on("error", () => {});
+    conn.on("data", (d) => {
+      buf += d;
+      let i = buf.indexOf("\n");
+      while (i >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        i = buf.indexOf("\n");
+        if (!line.trim()) continue;
+        inflight++;
+        arm();
+        server.handle(line).then((out) => {
+          if (!conn.destroyed) conn.write(`${out}\n`);
+          inflight--;
+          arm();
+        });
+      }
+    });
+  });
+  sock.on("error", (e) => { process.stderr.write(`agent-threads: ${e.message}\n`); quit(7); });
+  sock.listen(paths().sock, () => arm());
+  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => quit(0));
+}
+
+if (isMain(import.meta.url)) main();
