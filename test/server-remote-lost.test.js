@@ -90,9 +90,15 @@ test("a big turn that changes between two pieces is fetched again from the start
   expect(s?.srv).toBe(true);
   expect(s?.turns.length).toBe(1);
   expect(JSON.stringify(s?.turns[0] ?? null).includes("and one more line 99.")).toBe(true);
-  // Fetched again from char 0 once the turn moved on.
-  const asked = fake.reqs.filter((r) => r.op === "turn").map((r) => r.at);
-  expect(asked.indexOf(0, 1)).toBeGreaterThan(0);
+  // Fetched again from char 0 right after the piece that showed the turn moved on, in the same
+  // read: one turns request from no cursor, not a second read after a failed one.
+  const asked = fake.reqs.filter((r) => r.op === "turn" || r.op === "turns");
+  const second = asked.filter((r) => r.op === "turn")[1];
+  const after = asked[asked.indexOf(second) + 1];
+  expect(second?.at).toBeGreaterThan(0);
+  expect(after?.op).toBe("turn");
+  expect(after?.at).toBe(0);
+  expect(asked.filter((r) => r.op === "turns" && !r.since).length).toBe(1);
 }, 60000);
 
 test("the window's guard runs after each page of turns, not only after the last", async () => {
