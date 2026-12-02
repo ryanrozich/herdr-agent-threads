@@ -130,6 +130,53 @@ export function fakeMachine(name, { path, server } = {}) {
   machines[name] = m;
   return m;
 }
+// Herdr's exec ends every process a call leaves behind (seen with herdr-core 0.1.17 and 0.1.18):
+// after a core/rpc.sh exec on a machine with a server, a daemon that call left running (the pid
+// in its lock) is killed, unless it is a terminal's program (startOn), which Herdr keeps alive.
+async function endLeftovers(m, script) {
+  const hash = /\/core-([0-9a-f]+)\/core\/rpc\.sh$/.exec(script)?.[1];
+  const d = hash ? await import("../mods/agent-threads/server/daemon.js").catch(() => null) : null;
+  const p = d?.paths?.({ env: { HOME: m.root }, hash });
+  if (!p) return;
+  let pid = null;
+  try { pid = Number(readFileSync(p.pid, "utf8").trim()) || null; } catch { pid = null; }
+  if (!pid || [...(m.terms?.values() ?? [])].some((c) => c.pid === pid)) return;
+  try { process.kill(pid, "SIGKILL"); } catch { /* gone already */ }
+}
+// A terminal on fake machine m running argv for real, kept by name while it runs (m.terms), as
+// Herdr's core keeps a terminal alive across calls; it goes from the list when its program
+// ends (hc run --rm). Its address, as hc run --json gives it.
+export function startOn(m, name, argv) {
+  m.terms ??= new Map();
+  m.seq = (m.seq ?? 0) + 1;
+  const address = `${m.name}/s${m.seq}`;
+  const key = name ?? address;
+  const child = spawn(argv[0], argv.slice(1), { env: machineEnv(m), cwd: m.root, stdio: "ignore" });
+  child.on("error", () => {});
+  m.terms.set(key, child);
+  child.on("exit", () => { if (m.terms.get(key) === child) m.terms.delete(key); });
+  return { address, child };
+}
+const RUN_VALUES = new Set(["--on", "--name", "--cwd", "--label", "--parent", "--timeout"]);
+// hc run [flags] argv...: on a fake machine with a server, the program starts as a terminal
+// there (startOn); a name a live terminal there has is refused, as the core refuses it. A
+// machine without a server, or one not here, refuses the start.
+async function hcRun(args) {
+  const flags = {};
+  let i = 1;
+  for (; i < args.length && String(args[i]).startsWith("--"); i++) flags[args[i].slice(2)] = RUN_VALUES.has(args[i]) ? args[++i] : true;
+  const argv = args.slice(i);
+  const start = { on: flags.on ?? null, name: flags.name ?? null, flags, argv, pid: null };
+  terminalStarts.push(start);
+  if (hcRunHook) { const r = await hcRunHook(start.on, args); if (r) return r; }
+  const m = start.on == null ? null : machines[start.on];
+  if (!m) return { code: 1, stdout: "", stderr: `hc: machine ${start.on} is not connected\n` };
+  if (!m.server) return { code: 1, stdout: "", stderr: "hc: this fake machine starts no program\n" };
+  if (start.name && m.terms?.has(start.name)) return { code: 1, stdout: "", stderr: `hc: the name ${start.name} is taken\n` };
+  const { address, child } = startOn(m, start.name, argv);
+  start.pid = child.pid;
+  return { code: 0, stdout: `${JSON.stringify({ address, agent: argv[0], cwd: m.root, name: start.name, state: "live", turn: 0 })}\n`, stderr: "" };
+}
 // A PATH for fakeMachine with every program of this one's PATH but node: each linked into one
 // temp folder, so jq, perl and sh stay and core/rpc.sh finds no node (exit 5).
 export function noNode() {
@@ -206,6 +253,11 @@ export let locateHook = null;
 // core/rpc.sh there, answering a reply object (sent as its one line), an exec result
 // ({ code, stdout, stderr }), or null to run it as the machine would (test/server-fake.js).
 export let rpcHook = null;
+// hc run as Herdr's core answers it for a fake machine (hcRun): every call is kept in
+// terminalStarts as { on, name, flags, argv, pid }, and hcRunHook (on, args), when set, answers
+// first with an exec result, or null to go on.
+export let hcRunHook = null;
+export const terminalStarts = [];
 // What the pane wrote to settings.json (the viewer keeps its panel choice there). With
 // keepSettings set, a write is also what the next read finds, as on disk.
 export const settingsWrites = [];
@@ -347,6 +399,8 @@ export function reset() {
   extractHook = null;
   locateHook = null;
   rpcHook = null;
+  hcRunHook = null;
+  terminalStarts.length = 0;
   keepSettings = false;
   settingsStale = false;
   drawBetweenAsks = false;
@@ -438,9 +492,16 @@ export function setup() {
       }
       stamp("out");
       const where = m ? { env: machineEnv(m), cwd: opts?.cwd ?? m.root } : undefined;
-      try { return m ? await execRealAsync(cmd, args, where) : execReal(cmd, args, where); } finally { stamp("in"); }
+      try { return m ? await execRealAsync(cmd, args, where) : execReal(cmd, args, where); } finally {
+        stamp("in");
+        if (m?.server && String(args?.[0] ?? "").endsWith("/core/rpc.sh")) await endLeftovers(m, args[0]);
+      }
     },
-    hc: async (args) => { log.push(["hc", ...args]); return { code: 0, stdout: hcBy[args[1]] ?? hcOut, stderr: "" }; },
+    hc: async (args) => {
+      log.push(["hc", ...args]);
+      if (args[0] === "run") return hcRun(args);
+      return { code: 0, stdout: hcBy[args[1]] ?? hcOut, stderr: "" };
+    },
     ...herdrRest(),
   }));
 }
@@ -770,6 +831,9 @@ export const H = {
   set locateHook(x) { locateHook = x; },
   get rpcHook() { return rpcHook; },
   set rpcHook(x) { rpcHook = x; },
+  get hcRunHook() { return hcRunHook; },
+  set hcRunHook(x) { hcRunHook = x; },
+  get terminalStarts() { return terminalStarts; },
   get keepSettings() { return keepSettings; },
   set keepSettings(x) { keepSettings = x; },
   get settingsStale() { return settingsStale; },

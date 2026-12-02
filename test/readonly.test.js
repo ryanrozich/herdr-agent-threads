@@ -2,7 +2,8 @@
 // quoteToTerminal() in main.js pastes a quote into the bound terminal with Herdr's
 // terminal.paste (a bracketed paste) and never presses Enter or sends anything. The scan
 // fails on any other terminal.* command, a second paste call site, a submit inside that
-// function, hc asked for anything but `get`, git run for anything but `remote get-url`,
+// function, hc asked for anything but `get` (or the one `run` that starts the session server
+// as a terminal on another machine, SERVER_RUN), git run for anything but `remote get-url`,
 // a quote case in action() (which would make it a mod command), a quote command in
 // RECIPE.md, or a write under the Claude home.
 import { test, expect } from "bun:test";
@@ -31,6 +32,12 @@ const IMAGE_SH_WRITES = [
 // The mod's one write on another machine (remote.js BOOT): the reader's scripts, into
 // <home>/.cache/agent-threads/core-<hash>/ there and nowhere else. This exact line, in remote.js.
 const REMOTE_BOOT = `export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[!0-9a-f]*) exit 2 ;; esac; case $d in /*/.cache/agent-threads/core-"$h") ;; *) exit 2 ;; esac; case $d in *..* | *[[:cntrl:]]*) exit 2 ;; esac; umask 077; mkdir -p "$d/core" "$d/server" || exit 3; while [ $# -ge 2 ]; do case $1 in locate.sh | image.sh | core/*.sh | core/*.jq | core/*.pl | core/*.sql | core/*.js | server/*.js) ;; *) exit 2 ;; esac; case $1 in *..* | core/*/* | server/*/*) exit 2 ;; esac; printf %s "$2" > "$d/$1.$$" && mv -f "$d/$1.$$" "$d/$1" || exit 3; shift 2; done; printf %s "$h" > "$d/.hash.$$" && mv -f "$d/.hash.$$" "$d/.hash"';`;
+
+// The mod's one hc other than get: the session server started as a background terminal on a
+// machine (main.js startServer), Herdr's exec ending whatever a call leaves running. It runs the
+// mod's own core/rpc.sh --daemon (node on server/daemon.js) there and nothing else; no agent,
+// no typing. This exact line, in main.js.
+const SERVER_RUN = '  const r = await hc(["run", "--on", on, "--bg", "--no-parent", "--rm", "--name", serverName(hash), "--json", "sh", `${dir}/core/rpc.sh`, "--daemon"]).catch(() => null);';
 
 const root = join(import.meta.dir, "..");
 const mod = join(root, "mods/agent-threads");
@@ -85,7 +92,7 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
         else out.push(`${at} terminal command ${m[1]}`);
       }
       if (/\b(send_keys|sendKeys|send_text|type_text)\b/.test(line)) out.push(`${at} typing call`);
-      for (const m of line.matchAll(/\bhc\(\s*\[\s*["'`]([a-z_-]+)["'`]/g)) if (m[1] !== "get") out.push(`${at} hc ${m[1]}`);
+      for (const m of line.matchAll(/\bhc\(\s*\[\s*["'`]([a-z_-]+)["'`]/g)) if (m[1] !== "get" && !(name === "main.js" && raw === SERVER_RUN)) out.push(`${at} hc ${m[1]}`);
       if (/exec\(\s*["'`](hc|herdr-app|osascript|tmux)["'`]/.test(line)) out.push(`${at} exec of a controller`);
       for (const m of line.matchAll(/(?<![\w.$])exec\(\s*["'`]([^"'`]+)["'`]/g)) {
         if (m[1] === "git") { if (!/exec\("git", \["-C", cwd, "remote", "get-url", "origin"\]\)/.test(line)) out.push(`${at} git other than remote get-url`); }
@@ -227,4 +234,22 @@ test("the one write on another machine is remote.js BOOT, into .cache/agent-thre
   writeFileSync(file, src);
   writeFileSync(join(dir, "main.js"), `${readFileSync(join(mod, "main.js"), "utf8")}\n${REMOTE_BOOT}\n`);
   expect(violations(dir, join(root, "install.sh")).some((x) => x.startsWith("main.js") && x.includes("file write"))).toBe(true);
+});
+
+test("the one hc other than get is main.js starting the session server as a terminal, in this exact form", () => {
+  const dir = mkdtempSync(join(tmpdir(), "threads-ro-"));
+  cpSync(mod, dir, { recursive: true });
+  const main = join(dir, "main.js");
+  const src = readFileSync(join(mod, "main.js"), "utf8");
+  expect(src.split("\n").filter((l) => l === SERVER_RUN).length).toBe(1);
+  const inject = (text) => { writeFileSync(main, text); return violations(dir, join(root, "install.sh")).filter((x) => x.startsWith("main.js")); };
+  expect(inject(src)).toEqual([]);
+  // Another program in that terminal, a name of its own, or the run without --rm.
+  expect(inject(src.replace(SERVER_RUN, SERVER_RUN.replace('"sh", `${dir}/core/rpc.sh`, "--daemon"', '"claude"'))).some((x) => x.includes("hc run"))).toBe(true);
+  expect(inject(src.replace(SERVER_RUN, SERVER_RUN.replace("serverName(hash)", "name"))).some((x) => x.includes("hc run"))).toBe(true);
+  expect(inject(src.replace(SERVER_RUN, SERVER_RUN.replace('"--rm", ', ""))).some((x) => x.includes("hc run"))).toBe(true);
+  // The same line in another file is not allowed.
+  writeFileSync(main, src);
+  writeFileSync(join(dir, "remote.js"), `${readFileSync(join(mod, "remote.js"), "utf8")}\n${SERVER_RUN}\n`);
+  expect(violations(dir, join(root, "install.sh")).some((x) => x.startsWith("remote.js") && x.includes("hc run"))).toBe(true);
 });

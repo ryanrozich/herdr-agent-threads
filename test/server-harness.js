@@ -241,8 +241,29 @@ export function daemonEnv(home, idleMs = 2000) {
   return env;
 }
 
-// core/rpc.sh with one request: { code, stdout, stderr, reply (parsed, or null) }.
-export function rpcRun(env, req, { node } = {}) {
+// The daemon as the mod starts it on a machine, a terminal's program: `sh core/rpc.sh --daemon`,
+// in the foreground of the process returned (sh hands over to node, so its pid is the daemon's).
+export function startDaemon(env) {
+  const p = spawn("sh", [rpcSh, "--daemon"], { env, stdio: "ignore" });
+  p.on("error", () => {});
+  return p;
+}
+// core/rpc.sh with one request: { code, stdout, stderr, reply (parsed, or null) }. As the mod
+// does, a call that finds no daemon (exit 7) starts one (startDaemon) and asks again until it
+// answers, for up to 3 s or until that daemon exits with an error; start: false only asks.
+export async function rpcRun(env, req, { node, start = true } = {}) {
+  let r = await rpcOnce(env, req, node);
+  if (r.code !== 7 || !start || node) return r;
+  const d = startDaemon(env);
+  let failed = false;
+  d.on("exit", (code) => { failed = code !== 0; });
+  for (const until = Date.now() + 3000; r.code === 7 && !failed && Date.now() < until;) {
+    await new Promise((res) => setTimeout(res, 50));
+    r = await rpcOnce(env, req, node);
+  }
+  return r;
+}
+function rpcOnce(env, req, node) {
   const line = typeof req === "string" ? req : JSON.stringify({ v: 1, id: 1, ...req });
   return new Promise((resolve) => {
     let out = "";
