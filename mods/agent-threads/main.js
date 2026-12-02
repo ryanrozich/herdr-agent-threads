@@ -1119,9 +1119,7 @@ function remoteReadArgs(file, offset, chunk) {
 // characters, its input too: 40 x 2 x 24,576 is about 2 MiB before JSON escaping).
 const REMOTE_CALLS = 40;
 async function callsOn(on, args) {
-  const m = await machineOf(on);
-  if (!m?.ready) throw new Error(`${on} can't be reached`);
-  return shOn({ on, dir: m.dir }, "core/calls.sh", args);
+  return shOn(await atOf(on), "core/calls.sh", args);
 }
 // One chunk of session s from offset: here, or on its machine (s.on).
 function readChunk(s, offset, chunk) {
