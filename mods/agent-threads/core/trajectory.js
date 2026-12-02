@@ -75,7 +75,7 @@ export function trajectory(s, turn, id = null) {
       const info = st.info?.[i] ?? null;
       const end = at(info?.rt);
       const cell = { kind: "tool", tool: name, call: id, input: info?.in ?? null,
-        result: id ? { call: id, end, failed: info?.f ?? null } : null, start: at(info?.at), end };
+        result: id ? { call: id, end, failed: info?.f ?? null, ...(info?.o ? { out: info.o } : {}) } : null, start: at(info?.at), end };
       if (st.agent) {
         const a = id ? s.agents?.get(id) : null;
         cell.subagent = { agent: a ? agentId(s, a) : null, state: a?.st ?? null, tokens: a?.tok ?? null, ms: a?.ms ?? null, steps: null };
