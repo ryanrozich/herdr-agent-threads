@@ -81,9 +81,9 @@ const rpcs = (on = "m1") => H.log.filter((e) => e[0] === "exec-on" && e[1] === o
 const extracts = (on = "m1") => H.log.filter((e) => e[0] === "exec-on" && e[1] === on && String(e[3]).endsWith("/core/extract.sh"));
 const rowKeys = (v) => v.rows().map((r) => r.key);
 const words = (v, cx) => { v.debug = false; return frame(v, cx).filter((e) => e[0] === "child" && typeof e[1] === "string").map((e) => e[1]); };
-function big(mb) {
+function big(mb, mode = "real") {
   const file = join(mkdtempSync(join(tmpdir(), "threads-srvbig-")), "big.jsonl");
-  execFileSync("bun", [join(root, "test/make-big.js"), file, String(mb)], { stdio: "ignore" });
+  execFileSync("bun", [join(root, "test/make-big.js"), file, String(mb), mode], { stdio: "ignore" });
   return file;
 }
 
@@ -107,7 +107,7 @@ test("a pane on m1 with a session server reads the session through it: the same 
 }, 60000);
 
 test("a 9 MiB session on m1 comes in more than one page of turns and gives the same session and rows as a pane here", async () => {
-  const src = big(9);
+  const src = big(9, "dense");
   const here = await pane(src);
   const want = here.v.current();
   const rows = rowKeys(here.v);
@@ -115,7 +115,7 @@ test("a 9 MiB session on m1 comes in more than one page of turns and gives the s
   H.log = [];
   const m = fakeMachine("m1");
   claudeOn(m, src);
-  serve("m1", { max: 262144 });
+  serve("m1", { max: 65536 });
   const { v } = await paneOn("m1/t4");
   const pages = rpcs().filter((r) => r.op === "turns");
   expect(pages.filter((r) => r.next).length).toBeGreaterThan(0);

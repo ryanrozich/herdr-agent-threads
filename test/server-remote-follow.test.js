@@ -97,6 +97,8 @@ test("a status change in Herdr sends turns at once, while the follow is still ou
   // A lookup is out already, so the change's own lookup waits for it and reads nothing: only
   // the poll's turns can read the new turn.
   v.resolving = true;
+  // The first poll only takes note of the terminal's turn and status; the next sees the change.
+  v.poll(cx);
   H.state.terminals[0].status = "working";
   v.poll(cx);
   expect(await waitFor(() => rpcs().slice(at).some((r) => r.op === "turns"))).toBe(true);
