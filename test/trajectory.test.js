@@ -87,7 +87,9 @@ for (const [name, read] of AGENTS) {
         expect(c.start === null || Number.isFinite(c.start)).toBe(true);
         expect(c.end === null || Number.isFinite(c.end)).toBe(true);
         if (c.kind === "tool" && c.call) {
-          expect(c.result).toEqual({ call: c.call, end: c.end, failed: c.result.failed });
+          // out: the first line of its result, where the reader keeps one (Claude Code's).
+          expect(c.result).toEqual({ call: c.call, end: c.end, failed: c.result.failed, ...("out" in c.result ? { out: c.result.out } : {}) });
+          expect("out" in c.result ? typeof c.result.out === "string" && c.result.out.length > 0 && c.result.out.length <= 80 : true).toBe(true);
           expect([true, false, null]).toContain(c.result.failed);
         }
         if (c.kind === "tool") expect(c.input === null || (typeof c.input === "string" && c.input.length <= 120)).toBe(true);

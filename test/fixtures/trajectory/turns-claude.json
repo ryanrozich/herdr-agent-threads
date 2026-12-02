@@ -97,13 +97,15 @@
       "in": "bun test login",
       "at": 1793524398000,
       "rt": 1793524400000,
-      "f": true
+      "f": true,
+      "o": "1 fail"
      },
      {
       "in": "tests/login.spec.ts",
       "at": 1793524404000,
       "rt": 1793524406000,
-      "f": false
+      "f": false,
+      "o": "ok"
      }
     ]
    }
@@ -389,7 +391,8 @@
       "in": "README.md",
       "at": 1793524614000,
       "rt": 1793524616000,
-      "f": false
+      "f": false,
+      "o": "ok"
      }
     ]
    }
@@ -464,7 +467,8 @@
       "in": "git diff --stat",
       "at": 1793524654000,
       "rt": 1793524656000,
-      "f": false
+      "f": false,
+      "o": "3 files changed"
      }
     ]
    },
@@ -487,19 +491,22 @@
       "in": "Review range math",
       "at": 1793524660000,
       "rt": 1793524662000,
-      "f": false
+      "f": false,
+      "o": "Async agent launched successfully. agentId: a0000000000000014"
      },
      {
       "in": "Check time zones",
       "at": 1793524666000,
       "rt": 1793524668000,
-      "f": false
+      "f": false,
+      "o": "Async agent launched successfully. agentId: a0000000000000015"
      },
      {
       "in": "Audit the tests",
       "at": 1793524672000,
       "rt": 1793524674000,
-      "f": false
+      "f": false,
+      "o": "Async agent launched successfully. agentId: a0000000000000016"
      }
     ]
    },
@@ -517,7 +524,8 @@
       "in": "bun test calendar",
       "at": 1793524678000,
       "rt": 1793524680000,
-      "f": false
+      "f": false,
+      "o": "12 pass"
      }
     ]
    }

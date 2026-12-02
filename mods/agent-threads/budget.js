@@ -61,7 +61,7 @@ export function turnBytes(t) {
     fixed += st.calls.length * PER_CALL;
     text += many(st.calls) + many(st.ids);
     strings += count(st.calls) + count(st.ids);
-    if (st.info) for (const i of st.info) if (i) { fixed += PER_INFO; text += chars(i.in); }
+    if (st.info) for (const i of st.info) if (i) { fixed += PER_INFO; text += chars(i.in) + chars(i.o); }
   }
   return [text, fixed + strings * STR];
 }
