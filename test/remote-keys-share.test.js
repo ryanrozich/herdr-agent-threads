@@ -138,3 +138,19 @@ test("calls on this computer are read in one call, as before", async () => {
   v.wantCalls(0, ids);
   expect((v.callDue ?? []).map((j) => j.ids.length)).toEqual([90]);
 }, 40000);
+
+test("the Trajectory detail of a call on m1 is kept under m1's key and read there", async () => {
+  const m = fakeMachine("m1");
+  const file = claudeOn(m, fixture());
+  const [{ v, cx }] = await panesOn(["m1/t4"]);
+  const s = v.current();
+  const si = v.sessions.indexOf(s);
+  const w = v.detailWant({ call: "toolu_x", si, tool: "Bash", lk: "done" });
+  expect([w?.key, w?.on]).toEqual([`m1:${file}#toolu_x`, "m1"]);
+  const before = cx.pending.length;
+  v.detailRead(cx, w, s.version, false);
+  await Promise.all(cx.pending.slice(before));
+  const ran = H.log.filter((e) => e[0] === "exec-on" && e[1] === "m1" && String(e[3]).endsWith("/core/calls.sh"));
+  expect(ran.map((e) => e.slice(4))).toEqual([["--detail", file, "claude", "toolu_x"]]);
+  expect(v.calls.get(`m1:${file}#toolu_x`)?.st).toBe("none");
+}, 40000);
