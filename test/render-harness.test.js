@@ -12,6 +12,8 @@ const DEFAULTS = {
   hcOut: JSON.stringify({ foreground: { name: "claude", argv: ["claude"], pid: 42 } }),
   hcBy: {},
   recordFiles: {},
+  machines: {},
+  remoteFiles: {},
   focusNow: null,
   focusCalls: 0,
   listWindow: null,
