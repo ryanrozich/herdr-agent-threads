@@ -85,6 +85,7 @@ import {
   noteSkip, skipNote,
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
+import { splitAddress, fileKey } from "./remote.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
@@ -188,6 +189,9 @@ const CLEAR = "#00000000";
 const PILL_H = 28;
 const PILL_GAP = 10;
 const SCRIPT = (n) => `${appHome()}/mods/${MOD}/${n}`;
+// Whether a session on another machine is read. Off until the reads there are in place: such
+// a pane is found (resolve) and says it is not read yet.
+const READ_REMOTE = false;
 // One call's parts from calls.sh's lines (its in, out and, with --detail, whole lines), or null
 // when none is that call's.
 function callLines(stdout, id) {
@@ -709,31 +713,71 @@ function remember(terminal, pane, key = MAP_KEY, extra = null) {
 
 // ---- finding the session ----------------------------------------------------------------
 
-function paths(claudeHome) {
-  const P = claudePaths(home(), claudeHome);
+// at: where the session is, { on, home } for another machine (its name and home there), or
+// null for this computer. A test pane's claudeHome is this computer's, so it is not used there.
+function paths(claudeHome, at = null) {
+  const P = claudePaths(at?.home ?? home(), at ? null : claudeHome);
   P.show = (p) => p.replace(P.root, claudeHome ? "claude-home" : "~/.claude");
   return P;
 }
 
-async function locate(...args) {
-  const r = await exec("sh", [SCRIPT("locate.sh"), ...args]).catch(() => null);
+// One of the mod's scripts (locate.sh, core/opencode.sh) with its arguments, here or on the
+// machine at names. There the script's text goes with the call (sh -c), read once from the
+// mod's own copy, so nothing is put on the machine.
+const scriptTexts = new Map();
+async function scriptText(name) {
+  if (scriptTexts.has(name)) return scriptTexts.get(name);
+  const text = await readTextFile(SCRIPT(name)).catch(() => null);
+  if (text != null) scriptTexts.set(name, text);
+  return text;
+}
+async function shOn(at, name, args) {
+  const text = await scriptText(name);
+  if (text == null) throw new Error(`${name} could not be read`);
+  return exec("sh", ["-c", text, name, ...args], { on: at.on });
+}
+function runSh(at, name, args) {
+  return at?.on ? shOn(at, name, args) : exec("sh", [SCRIPT(name), ...args]);
+}
+
+async function locate(at, ...args) {
+  const r = await runSh(at, "locate.sh", args).catch(() => null);
   return r && r.code === 0 ? r.stdout.trim() : null;
 }
 
-async function listFolder(dir) {
-  const out = await locate("list", dir);
+// Another machine's home, by its name, asked once for the window and kept for MACHINE_MS
+// (panes that ask meanwhile wait for the same answer). null when the machine could not be
+// asked (not connected, or no answer), which is not kept.
+const MACHINE_MS = 10 * 60 * 1000;
+async function machineHome(on) {
+  const m = (windowState().machines ??= new Map());
+  const was = m.get(on);
+  if (was && Date.now() - was.at < MACHINE_MS) return was.home;
+  const ask = (async () => {
+    const r = await exec("sh", ["-c", 'printf %s "$HOME"'], { on }).catch(() => null);
+    const out = r?.code === 0 ? r.stdout.trim() : "";
+    return out.startsWith("/") ? out.replace(/\/+$/, "") || "/" : null;
+  })();
+  m.set(on, { home: ask, at: Date.now() });
+  const h = await ask;
+  if (!h && m.get(on)?.home === ask) m.delete(on);
+  return h;
+}
+
+async function listFolder(at, dir) {
+  const out = await locate(at, "list", dir);
   return (out ?? "").split("\n").filter(Boolean).map((l) => {
     const [mtime, size, ...rest] = l.split(" ");
     return { mtime: Number(mtime) * 1000, size: Number(size), path: rest.join(" ") };
   });
 }
 
-// A Codex session file's first line never changes: its folder, start and origin, by path.
+// A Codex session file's first line never changes: its folder, start and origin, by fileKey.
 const codexMeta = new Map();
 
 // The last write of each file, in ms, by path (locate.sh mtimes).
-async function listMtimes(files) {
-  const out = await locate("mtimes", ...files);
+async function listMtimes(at, files) {
+  const out = await locate(at, "mtimes", ...files);
   const m = new Map();
   for (const l of (out ?? "").split("\n")) {
     const at = l.indexOf(" ");
@@ -742,20 +786,29 @@ async function listMtimes(files) {
   return m;
 }
 
-async function heldIds(root, pid) {
-  const out = await locate("held", root, String(pid ?? ""));
+async function heldIds(at, root, pid) {
+  const out = await locate(at, "held", root, String(pid ?? ""));
   return new Set((out ?? "").split("\n").filter(Boolean));
 }
 
 // Terminal -> transcript, in this order:
 // foreground pid -> <claude home>/sessions/<pid>.json, then --resume/--session-id in argv,
 // then the transcripts for the folder (a guess, with up to five to choose from).
+// A terminal on another machine ("m1/t4") is looked up the same way on that machine, and what
+// is found carries its name (on).
 async function resolve(address, claudeHome, current = null) {
-  if (address.includes("/")) return { kind: "remote" };
+  const { on } = splitAddress(address);
+  if (!on) return resolveOn(null, address, claudeHome, current);
+  if (!terminals().some((t) => t.address === address)) return { kind: "gone" };
+  const at = await machineHome(on);
+  if (!at) return { kind: "remote", on, unreachable: true };
+  return { ...(await resolveOn({ on, home: at }, address, claudeHome, current)), on };
+}
+async function resolveOn(at, address, claudeHome, current) {
   const term = terminals().find((t) => t.address === address);
   if (!term) return { kind: "gone" };
   const pane = panes().find((p) => p.terminal === address);
-  const P = paths(claudeHome);
+  const P = paths(claudeHome, at);
   const tried = {};
   let info = {};
   try { info = JSON.parse((await hc(["get", address, "--json"])).stdout); } catch { /* keep going */ }
@@ -780,11 +833,11 @@ async function resolve(address, claudeHome, current = null) {
   const cwds = [...new Set([fg.cwd, pane?.cwd, term.cwd, info.cwd].filter(Boolean)
     .flatMap((c) => [c, c.replace(/^\/private(?=\/(tmp|var|etc)\/)/, "")]))];
   const harness = harnessOf(fg, pane);
-  if (harness === "codex") return resolveCodex({ argv, pid, cwd, cwds, cmd }, current);
-  if (harness === "pi") return resolvePi({ argv, pid, cwd, cwds, cmd }, current);
-  if (harness === "cursor") return resolveCursor({ argv, pid, cwd, cwds, cmd }, current);
-  if (harness === "opencode") return resolveOpenCode({ argv, pid, cwd, cwds, cmd, title: info.title ?? pane?.title ?? term.title }, current);
-  if (harness === "antigravity") return resolveAntigravity({ argv, pid, cwd, cmd });
+  if (harness === "codex") return resolveCodex(at, { argv, pid, cwd, cwds, cmd }, current);
+  if (harness === "pi") return resolvePi(at, { argv, pid, cwd, cwds, cmd }, current);
+  if (harness === "cursor") return resolveCursor(at, { argv, pid, cwd, cwds, cmd }, current);
+  if (harness === "opencode") return resolveOpenCode(at, { argv, pid, cwd, cwds, cmd, title: info.title ?? pane?.title ?? term.title }, current);
+  if (harness === "antigravity") return resolveAntigravity(at, { argv, pid, cwd, cmd });
   const who = { claude, live, pid, cwd };
   tried.program = { what: "Program in pane", detail: `${claude ? `claude${version ? ` ${version}` : ""}` : cmd || "?"}${pid ? ` · pid ${pid}` : ""}`, ok: claude };
   const fromArgv = argvSession(argv);
@@ -796,7 +849,7 @@ async function resolve(address, claudeHome, current = null) {
   let via = null;
   if (live && pid) {
     const path = P.record(pid);
-    const text = await readTextFile(path).catch(() => null);
+    const text = await (at ? readTextFile(path, { on: at.on }) : readTextFile(path)).catch(() => null);
     id = recordSession(text);
     tried.record = { what: "Live session record", detail: `${P.show(path)}${id ? ` · ${id.slice(0, 8)}` : text == null ? " missing" : " names no session"}`, ok: Boolean(id) };
     if (id) via = "record";
@@ -807,13 +860,13 @@ async function resolve(address, claudeHome, current = null) {
   // claude attach <id|name>: a background session (claude --bg), whose own record names it.
   const attach = claudeAttach(argv);
   if (!id && attach && cmd === "claude") {
-    const sid = await locate("claude-bg", P.sessions, attach);
+    const sid = await locate(at, "claude-bg", P.sessions, attach);
     tried.attach = { what: "Background session it attached to", detail: sid ? sid.slice(0, 8) : `no claude --bg session ${attach}`, ok: Boolean(sid) };
     if (sid) { id = sid; via = "attach"; }
   }
   const order = () => ["program", "argv", "record", "attach", "file", "newest"].map((k) => tried[k]).filter(Boolean);
   if (id) {
-    const file = await locate("find", P.root, id);
+    const file = await locate(at, "find", P.root, id);
     if (file) return { kind: "found", id, file, via, ...who, guess: false, tried: order() };
     tried.file = { what: "Transcript for that id", detail: `${id.slice(0, 8)}….jsonl not written yet`, ok: false };
     // A fresh claude writes its transcript with the first prompt.
@@ -822,10 +875,10 @@ async function resolve(address, claudeHome, current = null) {
   let choices = [];
   if (cwd) {
     let dir = null;
-    for (const c of cwds) if (!dir) dir = await locate("folder", P.projects, slug(c));
-    for (const c of cwds) if (!dir) dir = await locate("folder", P.projects, slug(c), JSON.stringify(c).slice(1, -1));
-    const files = dir ? await listFolder(dir) : [];
-    choices = candidates(files, files.length ? await heldIds(P.root, pid) : new Set(), 5);
+    for (const c of cwds) if (!dir) dir = await locate(at, "folder", P.projects, slug(c));
+    for (const c of cwds) if (!dir) dir = await locate(at, "folder", P.projects, slug(c), JSON.stringify(c).slice(1, -1));
+    const files = dir ? await listFolder(at, dir) : [];
+    choices = candidates(files, files.length ? await heldIds(at, P.root, pid) : new Set(), 5);
     tried.newest = {
       what: "Newest transcript in project folder", ok: choices.length === 1,
       detail: !choices.length ? `none for ${tilde(cwd)}`
@@ -844,33 +897,34 @@ async function resolve(address, claudeHome, current = null) {
 // Plain codex runs the session in Codex's app-server daemon, which holds the file instead
 // (pickCodexDaemon). Codex writes no file until the first prompt, so a process with none is
 // waiting for one.
-async function resolveCodex({ argv, pid, cwd, cwds, cmd }, current) {
+async function resolveCodex(at, { argv, pid, cwd, cwds, cmd }, current) {
   const who = { harness: "codex", claude: false, live: true, pid, cwd };
   const program = { what: "Program in pane", detail: `${cmd}${pid ? ` · pid ${pid}` : ""}`, ok: true };
-  const open = pid ? await locate("codex-open", String(pid)) : null;
+  const open = pid ? await locate(at, "codex-open", String(pid)) : null;
   const openStep = { what: "Session file the process has open", detail: open ? idOf(open).slice(0, 8) : "none", ok: Boolean(open) };
   if (open) return { kind: "found", id: idOf(open), file: open, via: "open file", ...who, guess: false, tried: [program, openStep] };
   const named = codexArgvSession(argv);
   if (named) {
-    const file = await locate("codex-find", named);
+    const file = await locate(at, "codex-find", named);
     if (file) return { kind: "found", id: named, file, via: "argv", ...who, guess: false, tried: [program, openStep] };
   }
   // The files Codex's app servers hold; each one's first line is read once (codexMeta).
-  const paths = ((await locate("codex-held")) ?? "").split("\n").filter(Boolean);
-  const fresh = paths.filter((p) => !codexMeta.has(p));
+  const paths = ((await locate(at, "codex-held")) ?? "").split("\n").filter(Boolean);
+  const metaKey = (p) => fileKey(at?.on, p);
+  const fresh = paths.filter((p) => !codexMeta.has(metaKey(p)));
   if (fresh.length) {
-    for (const l of ((await locate("codex-meta", ...fresh)) ?? "").split("\n")) {
-      try { const m = JSON.parse(l); codexMeta.set(m.path, m); } catch { /* not a line */ }
+    for (const l of ((await locate(at, "codex-meta", ...fresh)) ?? "").split("\n")) {
+      try { const m = JSON.parse(l); codexMeta.set(metaKey(m.path), m); } catch { /* not a line */ }
     }
     if (codexMeta.size > 500) for (const k of [...codexMeta.keys()].slice(0, 250)) codexMeta.delete(k);
   }
-  const mtimes = paths.length ? await listMtimes(paths) : new Map();
-  const held = paths.map((p) => codexMeta.get(p)).filter(Boolean).map((m) => ({ ...m, mtime: mtimes.get(m.path) ?? m.mtime }));
-  const age = pid ? etimeMs(await locate("etime", String(pid))) : null;
+  const mtimes = paths.length ? await listMtimes(at, paths) : new Map();
+  const held = paths.map((p) => codexMeta.get(metaKey(p))).filter(Boolean).map((m) => ({ ...m, mtime: mtimes.get(m.path) ?? m.mtime }));
+  const age = pid ? etimeMs(await locate(at, "etime", String(pid))) : null;
   const where = cwds ?? [cwd].filter(Boolean);
   const resumed = (argv ?? []).includes("resume");
   const near = held.some((f) => where.includes(f.cwd));
-  const peers = near && pid && cwd ? Number(await locate("codex-peers", String(pid), cwd)) || 0 : 0;
+  const peers = near && pid && cwd ? Number(await locate(at, "codex-peers", String(pid), cwd)) || 0 : 0;
   const pick = pickCodexDaemon(held, where, age == null ? null : Date.now() - age, { peers, current, resumed });
   const daemonStep = {
     what: "Session file the Codex daemon has open",
@@ -880,17 +934,17 @@ async function resolveCodex({ argv, pid, cwd, cwds, cmd }, current) {
   const tried = [program, openStep, daemonStep];
   const choices = pick.choices.map((x) => ({ mtime: x.mtime, size: null, path: x.path }));
   if (pick.file) return { kind: "found", id: idOf(pick.file), file: pick.file, via: "daemon", ...who, guess: pick.guess, choices, tried };
-  const watch = await locate("codex-dir");
+  const watch = await locate(at, "codex-dir");
   return { kind: "pending", id: null, via: null, ...who, tried, watch };
 }
 
 // OpenCode records no process for a session, so the terminal title, its folder and its start time
 // decide (pickOpenCode).
-async function resolveOpenCode({ argv, pid, cwd, cwds, cmd, title }, current) {
+async function resolveOpenCode(at, { argv, pid, cwd, cwds, cmd, title }, current) {
   const who = { harness: "opencode", claude: false, live: true, pid, cwd };
   const program = { what: "Program in pane", detail: `${cmd}${pid ? ` · pid ${pid}` : ""}`, ok: true };
   const script = async (...args) => {
-    const r = await exec("sh", [SCRIPT("core/opencode.sh"), ...args]).catch(() => null);
+    const r = await runSh(at, "core/opencode.sh", args).catch(() => null);
     return r && r.code === 0 ? r.stdout.trim() : null;
   };
   const db = await script("db");
@@ -905,7 +959,7 @@ async function resolveOpenCode({ argv, pid, cwd, cwds, cmd, title }, current) {
   }
   const lines = (await script("sessions", db, ...cwds)) ?? "";
   const list = lines.split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  const age = pid ? etimeMs(await locate("etime", String(pid))) : null;
+  const age = pid ? etimeMs(await locate(at, "etime", String(pid))) : null;
   const peers = pid && cwd ? Number(await script("peers", String(pid), cwd)) || 0 : 0;
   const file = (id) => `${db}#${id}`;
   const pick = pickOpenCode(list, age == null ? null : Date.now() - age, peers, opencodeArgv(argv), current, title);
@@ -924,10 +978,10 @@ async function resolveOpenCode({ argv, pid, cwd, cwds, cmd, title }, current) {
 // directory, the process's start time and the command line decide, as for OpenCode
 // (pickOpenCode). Pi writes only the session it is on, so a file's last write is when its last
 // turn ran.
-async function resolvePi({ argv, pid, cwd, cwds, cmd }, current) {
+async function resolvePi(at, { argv, pid, cwd, cwds, cmd }, current) {
   const who = { harness: "pi", claude: false, live: true, pid, cwd };
   const program = { what: "Program in pane", detail: `${cmd}${pid ? ` · pid ${pid}` : ""}`, ok: true };
-  const root = (await locate("pi-dir")) ?? `${home()}/.pi/agent/sessions`;
+  const root = (await locate(at, "pi-dir")) ?? `${at?.home ?? home()}/.pi/agent/sessions`;
   const named = piArgv(argv);
   // --session <path>: that file. One not written yet reads as missing until it is.
   if (named.path)
@@ -937,19 +991,19 @@ async function resolvePi({ argv, pid, cwd, cwds, cmd }, current) {
   for (const c of cwds) {
     if (files.length) break;
     dir = piFolder(root, c);
-    files = (await listFolder(dir)).filter((f) => harnessOfFile(f.path) === "pi");
+    files = (await listFolder(at, dir)).filter((f) => harnessOfFile(f.path) === "pi");
   }
   const list = files.map((f) => ({ id: idOfFile(f.path), path: f.path, created: piStartMs(f.path) ?? f.mtime, updated: f.mtime, busy: f.mtime }));
   const byId = named.id ? list.find((x) => x.id === named.id || x.id.startsWith(named.id)) : null;
-  const age = pid ? etimeMs(await locate("etime", String(pid))) : null;
-  const peers = pid && cwd ? Number(await locate("pi-peers", String(pid), cwd)) || 0 : 0;
+  const age = pid ? etimeMs(await locate(at, "etime", String(pid))) : null;
+  const peers = pid && cwd ? Number(await locate(at, "pi-peers", String(pid), cwd)) || 0 : 0;
   const pick = pickOpenCode(list, age == null ? null : Date.now() - age, peers, { id: byId?.id ?? null, cont: named.cont }, current, null);
   const step = {
     what: "Sessions in this folder since the process started",
     detail: !pick.id ? "none yet" : `${pick.id.slice(0, 8)}${peers ? ` · ${plural(peers + 1, "Pi terminal")} here` : ""}`,
     ok: Boolean(pick.id),
   };
-  const choices = await Promise.all(pick.choices.map(async (x) => ({ mtime: x.updated, size: null, path: x.path, label: (await locate("pi-label", x.path)) || null })));
+  const choices = await Promise.all(pick.choices.map(async (x) => ({ mtime: x.updated, size: null, path: x.path, label: (await locate(at, "pi-label", x.path)) || null })));
   const found = pick.id && list.find((x) => x.id === pick.id);
   // A fresh Pi writes its file with the first reply; the folder may not exist before then.
   if (!found) return { kind: "pending", id: null, via: null, ...who, tried: [program, step], watch: files.length ? dir : root, choices };
@@ -959,19 +1013,19 @@ async function resolvePi({ argv, pid, cwd, cwds, cmd }, current) {
 // A Cursor process keeps its chat's store open, and the store's path names the chat id; its
 // transcript is written with the first reply, under Cursor's data folder (cursorRoots). Without that, --resume <id>,
 // else the folder's newest transcript since the process started, as for Pi.
-async function resolveCursor({ argv, pid, cwd, cwds, cmd }, current) {
+async function resolveCursor(at, { argv, pid, cwd, cwds, cmd }, current) {
   const who = { harness: "cursor", claude: false, live: true, pid, cwd };
   const program = { what: "Program in pane", detail: `${cmd}${pid ? ` · pid ${pid}` : ""}`, ok: true };
-  const store = pid ? cursorStore(await locate("cursor-open", String(pid))) : null;
+  const store = pid ? cursorStore(await locate(at, "cursor-open", String(pid))) : null;
   const openStep = { what: "Chat the process has open", detail: store ? store.id.slice(0, 8) : "none", ok: Boolean(store) };
   // The transcripts' folder first: a newer Cursor keeps the store elsewhere (cursorRoots).
-  const roots = cursorRoots((await locate("cursor-dir")) ?? `${home()}/.cursor`, store);
+  const roots = cursorRoots((await locate(at, "cursor-dir")) ?? `${at?.home ?? home()}/.cursor`, store);
   const data = roots[0];
   const named = cursorArgv(argv);
   const id = store?.id ?? named.id;
   if (id) {
     let file = null;
-    for (const r of roots) if (!file) file = await locate("cursor-find", r, id);
+    for (const r of roots) if (!file) file = await locate(at, "cursor-find", r, id);
     const via = store ? "open file" : "argv";
     if (file) return { kind: "found", id, file, via, ...who, guess: false, tried: [program, openStep] };
     if (store) return { kind: "pending", id, via, ...who, tried: [program, openStep], watch: `${data}/projects` };
@@ -981,22 +1035,22 @@ async function resolveCursor({ argv, pid, cwd, cwds, cmd }, current) {
   for (const c of cwds) {
     if (files.length) break;
     dir = cursorFolder(data, c);
-    const out = await locate("cursor-list", dir);
+    const out = await locate(at, "cursor-list", dir);
     files = (out ?? "").split("\n").filter(Boolean).map((l) => {
       const [mtime, size, ...rest] = l.split(" ");
       return { mtime: Number(mtime) * 1000, size: Number(size), path: rest.join(" ") };
     });
   }
   const list = files.map((f) => ({ id: idOfFile(f.path), path: f.path, created: f.mtime, updated: f.mtime, busy: f.mtime }));
-  const age = pid ? etimeMs(await locate("etime", String(pid))) : null;
-  const peers = pid && cwd ? Number(await locate("cursor-peers", String(pid), cwd)) || 0 : 0;
+  const age = pid ? etimeMs(await locate(at, "etime", String(pid))) : null;
+  const peers = pid && cwd ? Number(await locate(at, "cursor-peers", String(pid), cwd)) || 0 : 0;
   const pick = pickOpenCode(list, age == null ? null : Date.now() - age, peers, { id: null, cont: named.cont }, current, null);
   const step = {
     what: "Chats in this folder since the process started",
     detail: !pick.id ? "none yet" : `${pick.id.slice(0, 8)}${peers ? ` · ${plural(peers + 1, "Cursor terminal")} here` : ""}`,
     ok: Boolean(pick.id),
   };
-  const choices = await Promise.all(pick.choices.map(async (x) => ({ mtime: x.updated, size: null, path: x.path, label: (await locate("cursor-label", x.path)) || null })));
+  const choices = await Promise.all(pick.choices.map(async (x) => ({ mtime: x.updated, size: null, path: x.path, label: (await locate(at, "cursor-label", x.path)) || null })));
   const found = pick.id && list.find((x) => x.id === pick.id);
   if (!found) return { kind: "pending", id: null, via: null, ...who, tried: [program, openStep, step], watch: files.length ? dir : `${data}/projects`, choices };
   return { kind: "found", id: found.id, file: found.path, via: pick.via, ...who, guess: pick.guess, choices, tried: [program, openStep, step] };
@@ -1004,17 +1058,17 @@ async function resolveCursor({ argv, pid, cwd, cwds, cmd }, current) {
 
 // An agy process keeps its conversation's folder open (<data>/brain/<id>), which names it
 // exactly; its transcript is written with the first prompt. Else --conversation <id>.
-async function resolveAntigravity({ argv, pid, cwd, cmd }) {
+async function resolveAntigravity(at, { argv, pid, cwd, cmd }) {
   const who = { harness: "antigravity", claude: false, live: true, pid, cwd };
   const program = { what: "Program in pane", detail: `${cmd}${pid ? ` · pid ${pid}` : ""}`, ok: true };
-  const brain = pid ? agyBrain(await locate("agy-open", String(pid))) : null;
+  const brain = pid ? agyBrain(await locate(at, "agy-open", String(pid))) : null;
   const openStep = { what: "Conversation the process has open", detail: brain ? brain.id.slice(0, 8) : "none yet", ok: Boolean(brain) };
-  const data = brain?.data ?? (await locate("agy-dir")) ?? `${home()}/.gemini/antigravity-cli`;
+  const data = brain?.data ?? (await locate(at, "agy-dir")) ?? `${at?.home ?? home()}/.gemini/antigravity-cli`;
   const id = brain?.id ?? agyArgv(argv).id;
   if (!id) return { kind: "pending", id: null, via: null, ...who, tried: [program, openStep], watch: `${data}/brain` };
   const file = agyFile(data, id);
   const via = brain ? "open file" : "argv";
-  const written = (await listFolder(dirname(file))).some((f) => f.path.endsWith("/transcript_full.jsonl"));
+  const written = (await listFolder(at, dirname(file))).some((f) => f.path.endsWith("/transcript_full.jsonl"));
   if (!written) return { kind: "pending", id, via, ...who, tried: [program, openStep], watch: `${data}/brain` };
   return { kind: "found", id, file, via, ...who, guess: false, tried: [program, openStep] };
 }
@@ -1049,6 +1103,8 @@ export default class Threads extends View {
     }
     this.terminal = p?.terminal ?? null;
     this.pinned = p?.transcript ?? null;
+    // props().transcriptOn: the machine the pinned transcript is on (null: this computer).
+    this.pinnedOn = typeof p?.transcriptOn === "string" && p.transcriptOn ? p.transcriptOn : null;
     this.pinnedVia = "props";
     this.claudeHome = typeof p?.claudeHome === "string" && p.claudeHome.startsWith("/") ? p.claudeHome.replace(/\/+$/, "") : null;
     this.debug = Boolean(p?.debug);
@@ -2609,7 +2665,8 @@ export default class Threads extends View {
   pinnedResult() {
     if (!this.term()) return { kind: "gone" };
     const harness = harnessOfFile(this.pinned);
-    return { kind: "found", id: idOf(this.pinned), file: this.pinned, via: this.pinnedVia, harness, claude: harness === "claude", live: true, pid: null, guess: false, tried: [] };
+    const r = { kind: "found", id: idOf(this.pinned), file: this.pinned, via: this.pinnedVia, harness, claude: harness === "claude", live: true, pid: null, guess: false, tried: [] };
+    return this.pinnedOn ? { ...r, on: this.pinnedOn } : r;
   }
 
   // Keeps the time a session ended while it stays ended.
@@ -2619,6 +2676,9 @@ export default class Threads extends View {
   }
 
   adopt(r, cx) {
+    // A session on another machine is found but not read yet: the pane says so, as before,
+    // and keeps what was found.
+    if (r.on && !READ_REMOTE && r.kind !== "remote") { this.res = { kind: "remote", on: r.on, found: r }; return; }
     const cur = this.current();
     if (r.kind === "pending") {
       // The record names a session whose transcript is not written yet: keep what is shown
@@ -2655,7 +2715,7 @@ export default class Threads extends View {
     }
     // The window's copy of the session when another pane holds it (budget.js holdSession):
     // that pane reads it, and this one follows its turns (followShared).
-    const s = holdSession(this.mem, r.id, r.file, () => newSession(r.id, r.file));
+    const s = holdSession(this.mem, r.id, r.file, () => newSession(r.id, r.file, r.on ?? null));
     s.senders = this.senders;
     // Why the session starts is its first pane's to say: another pane may hold it as its first.
     if (cur && holdersOf(s) <= 1) s.reason = "new";
@@ -2907,7 +2967,7 @@ export default class Threads extends View {
     this.restartView(s, true);
     forgetSize(s);
     dropLook(s);
-    Object.assign(s, newSession(s.id, s.file), { reason: s.reason, version: s.version + 1, partial: false, clock: s.clock, senders: s.senders });
+    Object.assign(s, newSession(s.id, s.file, s.on ?? null), { reason: s.reason, version: s.version + 1, partial: false, clock: s.clock, senders: s.senders });
     if (fresh) { s.loaded = false; s.error = null; s.missing = false; }
     for (const p of [this, ...others]) if (p.mem) p.mem.bytes = p.heldBytes();
   }
@@ -3031,7 +3091,7 @@ export default class Threads extends View {
     this.refuseView(s);
     this.restartView(s);
     if (this.mem) letSession(this.mem, s, false);
-    const own = newSession(s.id, s.file);
+    const own = newSession(s.id, s.file, s.on ?? null);
     Object.assign(own, { senders: s.senders, reason: s.reason, clock: s.clock ? {} : null });
     this.sessions[i] = own;
     for (const p of sharers(s)) p.readFollowing = true;
@@ -3455,7 +3515,7 @@ export default class Threads extends View {
     cx.spawn(async (cx) => {
       // Transcripts already in the folder are other sessions, not a new one of ours.
       if (!this.watchFor) {
-        const names = ((await locate("names", dir)) ?? "").split("\n");
+        const names = ((await locate(null, "names", dir)) ?? "").split("\n");
         // Emptied meanwhile by a reload that failed, which stops no task (forget).
         if (this.forgotten) return;
         for (const p of names) if (p) this.known.add(p);
@@ -8247,6 +8307,7 @@ export default class Threads extends View {
     this.endSelect();
     this.resolveGen = (this.resolveGen ?? 0) + 1;
     this.pinned = c.path;
+    this.pinnedOn = this.res.on ?? this.res.found?.on ?? null;
     this.pinnedVia = "picked";
     this.choosing = false;
     this.dropAnchor();
@@ -11211,7 +11272,7 @@ export default class Threads extends View {
     if (harnessOfFile(s.file) === "opencode") return;
     const look = openLook(s);
     const seq = (look.statSeq = (look.statSeq ?? 0) + 1);
-    listMtimes([s.file]).then((m) => {
+    listMtimes(s.on ? { on: s.on } : null, [s.file]).then((m) => {
       if (this.forgotten || lookOf(s) !== look || !m.get(s.file) || seq < (look.statKept ?? 0)) return;
       look.statKept = seq;
       look.mtime = m.get(s.file);

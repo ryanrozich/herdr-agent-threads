@@ -16,7 +16,7 @@
 // themselves, loaded once, with their own module state.
 import { mock, expect } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -109,8 +109,18 @@ export let recordFiles = {};
 // on -> { path: text }, what readTextFile(path, { on }) answers ahead of the machine's own files.
 export let machines = {};
 export let remoteFiles = {};
+// A fake machine's environment: this one's, with HOME at its root, no agent's own folder set,
+// and THREADS_CODEX_DAEMONS naming a pid no process has, so locate.sh's codex-held looks at no
+// process of this computer's.
+const AGENT_DIRS = /^(PI_CODING_AGENT_|CODEX_HOME$|CLAUDE_CONFIG_DIR$|CURSOR_|OPENCODE_)/;
+export function machineEnv(m) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !AGENT_DIRS.test(k)));
+  return { ...env, HOME: m.root, THREADS_CODEX_DAEMONS: "99999998", ...(m.path ? { PATH: m.path } : {}) };
+}
+const readMod = (p) => { try { return readFileSync(p, "utf8"); } catch { return null; } };
 export function fakeMachine(name, { path } = {}) {
-  const m = { name, root: mkdtempSync(join(tmpdir(), "threads-machine-")), path: path ?? null };
+  // The real path (macOS's temp folder is under a link), as the scripts print it (pwd -P).
+  const m = { name, root: realpathSync(mkdtempSync(join(tmpdir(), "threads-machine-"))), path: path ?? null };
   machines[name] = m;
   return m;
 }
@@ -212,7 +222,9 @@ export function herdrRest() { return {
   updates: () => ({ app: { version: herdrVersion } }),
   readTextFile: async (p, opts) => {
     const on = opts?.on ?? null;
-    if (on == null) return recordFiles[p] ?? null;
+    // The mod's own scripts, which it reads to send to another machine, are read from the copy
+    // in app (as Herdr reads them from the mod's folder).
+    if (on == null) return recordFiles[p] ?? (String(p).startsWith(`${app}/mods/`) ? readMod(p) : null);
     // A machine that is not there refuses every read, as an exec there does; a file given for a
     // machine that is there comes before its disk.
     const m = machines[on];
@@ -378,7 +390,7 @@ export function setup() {
       if (extractHook && String(args?.[0] ?? "").endsWith("core/extract.sh")) { const r = await extractHook(args); if (r) return r; }
       if (locateHook && String(args?.[0] ?? "").endsWith("locate.sh")) { const r = await locateHook(args); if (r) return r; }
       stamp("out");
-      const where = m ? { env: { ...process.env, HOME: m.root, ...(m.path ? { PATH: m.path } : {}) }, cwd: opts?.cwd ?? m.root } : undefined;
+      const where = m ? { env: machineEnv(m), cwd: opts?.cwd ?? m.root } : undefined;
       try { return execReal(cmd, args, where); } finally { stamp("in"); }
     },
     hc: async (args) => { log.push(["hc", ...args]); return { code: 0, stdout: hcBy[args[1]] ?? hcOut, stderr: "" }; },

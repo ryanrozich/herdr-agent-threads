@@ -50,8 +50,10 @@ import { burnCopy, sessionPrompt, sessionTokens } from "./burn.js";
 
 const OWN_ROW = new Set(["human", "peer", "scheduled", "sdk"]);
 
-export function newSession(id, file) {
+// on: the machine the file is on, for a session on another machine (absent for this computer's).
+export function newSession(id, file, on = null) {
   return {
+    ...(on ? { on } : {}),
     id, file, offset: 0, size: null, head: null, title: null, agentName: null, turns: [], seg: null, startedAt: null,
     open: [], pendingCmd: null, pendingSelf: null, clearAt: null, followActive: false, followSince: null, version: 0,
     ctx: null, settled: 0, anchor: null, clock: null, since: null, guess: null,
