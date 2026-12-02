@@ -149,8 +149,8 @@ for (const key of ["-", "="]) {
   }
   test(`${key} in the Chat, the Pinned column under it: no pane gets a size, and the pair stays`, async () => {
     await on(pair, {}, (t) => {
-      const was = JSON.stringify(state.shared["threads.pinPair"]);
       stack(t, { p2: [974, 321], p3: [974, 321] });
+      const was = JSON.stringify(state.shared["threads.pinPair"]);
       t.v.key(keyEv(key), t.cx);
       expect(t.asks()).toEqual([]);
       expect(JSON.stringify(state.shared["threads.pinPair"])).toBe(was);
@@ -205,15 +205,27 @@ test("v with the Trajectory under the Chat (the owner's run): the column splits 
     expect([state.shared["threads.pinnedByTerminal"]?.t4?.pane, t.v.splitAsk, t.v.pinChatBack, t.v.rowPlan]).toEqual(["p3", null, null, null]);
   });
 });
-test("v with the Trajectory under the Chat, then the window higher: still no px from the split", async () => {
+// The column beside the Trajectory makes it narrower than the Chat at the same height: that no
+// longer reads as one under the other, so the row's old record must not be there to send.
+test("v with the Trajectory under the Chat, the Trajectory then half as wide and the window higher: no px, and the row's record is dropped", async () => {
   await on(two, {}, (t) => {
     stack(t);
     t.v.key(keyEv("v"), t.cx);
     made("p3");
     t.v.settleSplit(t.cx);
-    t.all({ p2: [974, 470], p4: [487, 470], p3: [485, 470] });
-    t.run(3000);
-    expect(t.asks().filter(([, x]) => x !== "weight")).toEqual([]);
+    t.run(100);
+    expect(t.record()).toEqual({ S: 0.5 });
+    t.all({ p2: [974, 470], p4: [487, 470] });
+    t.run(5000);
+    expect(t.asks()).toEqual([]);
+  });
+});
+test("y with the Pinned column under the Chat: the pair's record is dropped with no px", async () => {
+  await on(pair, {}, (t) => {
+    stack(t, { p2: [974, 321], p3: [974, 321] });
+    t.v.key(keyEv("y"), t.cx);
+    expect(state.shared["threads.pinPair"]?.t4?.k).toBeUndefined();
+    expect(t.asks()).toEqual([]);
   });
 });
 test("y with the Pinned column under the Chat: the Trajectory splits off the Chat at Herdr's halves, no px and no room probe", async () => {
