@@ -92,22 +92,27 @@ export function rowCols(listW, cols = {}, tool = "", dir = "", status = "") {
   return Math.max(0, Math.floor(px / ROW_CH + 1e-6));
 }
 // A path is one word with a "/" in it. Cut, it keeps its end, from a "/" on where that fits
-// ("…/src/cart/totals.ts"), else its last characters; any other text keeps its start.
+// ("…/src/cart/totals.ts"; never inside a link's "//"), else its last characters; any other text
+// keeps its start.
 const isPath = (s) => s.includes("/") && !/\s/.test(s);
 function cutTo(s, n) {
   const a = [...s];
   if (a.length <= n) return s;
   if (n <= 1) return n === 1 ? "…" : "";
   if (!isPath(s)) return `${a.slice(0, n - 1).join("").trimEnd()}…`;
-  for (let k = 1; k < a.length; k++) if (a[k] === "/" && a.length - k <= n - 1) return `…${a.slice(k).join("")}`;
+  for (let k = 1; k < a.length; k++) {
+    if (a[k] !== "/" || a[k - 1] === "/" || a[k + 1] === "/") continue;
+    if (a.length - k <= n - 1) return `…${a.slice(k).join("")}`;
+  }
   return `…${a.slice(a.length - (n - 1)).join("")}`;
 }
 // The row's words in cols columns: the input (one line, as the row holds it), then " → " and the
-// result's first line with words in it, in the columns the input leaves. The arrow shows only with
+// result's first line with words in it (a letter or a digit: a bare "…" is none), in the columns
+// the input leaves. The arrow shows only with
 // some result text: with no result, an empty one, or less room than ROW_RESULT_MIN for one that
 // does not fit whole, the input stands alone, cut to the columns where it has to be.
 export function rowWords(input, out, cols = Infinity) {
-  const head = String(out ?? "").slice(0, 2000).split("\n").map((l) => l.replace(/\s+/g, " ").trim()).find(Boolean);
+  const head = String(out ?? "").slice(0, 2000).split("\n").map((l) => l.replace(/\s+/g, " ").trim()).find((l) => /[\p{L}\p{N}]/u.test(l));
   const text = String(input ?? "");
   if (head) {
     const rest = cols - [...text].length - (text ? 3 : 2);
