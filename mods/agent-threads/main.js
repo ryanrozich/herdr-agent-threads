@@ -6902,7 +6902,10 @@ export default class Threads extends View {
     const down = now - (this.downAt ?? 0) < 1000;
     let step = null;
     if (this.follow && !this.bottomShown) step = up ? "unstick" : same ? null : "repin";
-    else if (!this.follow && this.bottomShown && prevShown === false && !busy && down) step = "restick";
+    // Back at the end by scrolling down: the frame that brings the end on screen, or a wheel down
+    // since the last frame with the end on screen, which a scroll up too small to take the end
+    // off screen comes back by. Not a later frame with no wheel: a turn picked there stays picked.
+    else if (!this.follow && this.bottomShown && (prevShown === false || wheeled) && !busy && down) step = "restick";
     if (step) { this.stickStep = step; this.stickyDue = true; }
   }
   // A wheel or trackpad scroll up stops following at once, so a reply that comes in during the
@@ -15655,8 +15658,11 @@ export default class Threads extends View {
   // The Jump to latest pill: it floats at the bottom centre of the list while the end of the
   // list is off screen, in the list's own view (not the outline or the Pinned view). A down
   // arrow leads its label, and a dot leads both while something new came in below the screen.
+  // Not while the list follows on its way to the end (toBottom, then pinningUntil until a layout
+  // shows the end): the frame a write comes in still has the old offset, and the end lands after it.
   pillShown() {
-    return this.bottomShown === false && this.view !== "pinned" && !this.pinnedPane && !this.outlined();
+    const landing = this.follow && (this.toBottom || Date.now() < (this.pinningUntil ?? 0));
+    return this.bottomShown === false && !landing && this.view !== "pinned" && !this.pinnedPane && !this.outlined();
   }
   pillView(t) {
     const dot = this.unseen === true;
