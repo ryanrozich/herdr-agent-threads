@@ -111,3 +111,20 @@ export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[!0-9a-f]*) exit 2 ;; 
 
 // The exec arguments that put texts ([name, text] pairs) in dir.
 export const bootArgs = (dir, hash, texts) => ["-c", BOOT, "sh", dir, hash, ...texts.flat()];
+
+// The mod's session server on a machine (server/, run through core/rpc.sh), protocol version 1.
+// A request is one JSON line { id, op, v, ...fields }; rpcReq makes one with an id of its own.
+export const SERVER_V = 1;
+let rpcId = 0;
+export const rpcReq = (op, fields = {}) => ({ id: ++rpcId, op, v: SERVER_V, ...fields });
+// What hello printed: { ok: true, gen, node, pid } when it is this protocol's answer from the
+// server of this mod's scripts (hash), else { ok: false, why }.
+export function parseServerHello(stdout, hash) {
+  let j;
+  try { j = JSON.parse(String(stdout ?? "").trim()); } catch { return { ok: false, why: "not JSON" }; }
+  const ok = j?.ok;
+  if (!j || j.v !== SERVER_V || !ok || typeof ok !== "object") return { ok: false, why: "version" };
+  if (ok.server !== "agent-threads" || ok.v !== SERVER_V) return { ok: false, why: "version" };
+  if (ok.hash !== hash) return { ok: false, why: "hash" };
+  return { ok: true, gen: typeof ok.gen === "string" ? ok.gen : null, node: typeof ok.node === "string" ? ok.node : null, pid: Number.isInteger(ok.pid) ? ok.pid : null };
+}

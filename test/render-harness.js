@@ -16,7 +16,7 @@
 // themselves, loaded once, with their own module state.
 import { mock, expect } from "bun:test";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -113,16 +113,37 @@ export let remoteFiles = {};
 // and THREADS_CODEX_DAEMONS naming a pid no process has, so locate.sh's codex-held looks at no
 // process of this computer's.
 const AGENT_DIRS = /^(PI_CODING_AGENT_|CODEX_HOME$|CLAUDE_CONFIG_DIR$|CURSOR_|OPENCODE_)/;
+// It has no XDG_RUNTIME_DIR, so a session server started there (server/daemon.js) keeps its
+// socket under the machine's own home, one server per fake machine, and that server stops after
+// 2 s with no request (THREADS_SERVER_IDLE_MS).
 export function machineEnv(m) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !AGENT_DIRS.test(k)));
-  return { ...env, HOME: m.root, THREADS_CODEX_DAEMONS: "99999998", ...(m.path ? { PATH: m.path } : {}) };
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !AGENT_DIRS.test(k) && k !== "XDG_RUNTIME_DIR"));
+  return { ...env, HOME: m.root, THREADS_CODEX_DAEMONS: "99999998", THREADS_SERVER_IDLE_MS: "2000", ...(m.path ? { PATH: m.path } : {}) };
 }
 const readMod = (p) => { try { return readFileSync(p, "utf8"); } catch { return null; } };
-export function fakeMachine(name, { path } = {}) {
+// server: whether the machine runs the mod's session server (core/rpc.sh) for real. Off (the
+// default), a call of core/rpc.sh there answers as a machine without Node does (exit 5), so a
+// test of slice 1's reader starts no server; rpcHook can still answer for it.
+export function fakeMachine(name, { path, server } = {}) {
   // The real path (macOS's temp folder is under a link), as the scripts print it (pwd -P).
-  const m = { name, root: realpathSync(mkdtempSync(join(tmpdir(), "threads-machine-"))), path: path ?? null };
+  const m = { name, root: realpathSync(mkdtempSync(join(tmpdir(), "threads-machine-"))), path: path ?? null, server: Boolean(server) };
   machines[name] = m;
   return m;
+}
+// A PATH for fakeMachine with every program of this one's PATH but node: each linked into one
+// temp folder, so jq, perl and sh stay and core/rpc.sh finds no node (exit 5).
+export function noNode() {
+  const bin = join(mkdtempSync(join(tmpdir(), "threads-nonode-")), "bin");
+  mkdirSync(bin);
+  for (const dir of String(process.env.PATH ?? "").split(":")) {
+    let names = [];
+    try { names = readdirSync(dir); } catch { continue; }
+    for (const n of names) {
+      if (n === "node" || n === "nodejs" || existsSync(join(bin, n))) continue;
+      try { symlinkSync(join(dir, n), join(bin, n)); } catch { /* a name taken meanwhile */ }
+    }
+  }
+  return bin;
 }
 export let focusNow = null;
 // After pane.focus: the focused pane's terminal, from the panes the test set.
@@ -181,6 +202,10 @@ export let extractCalls = null;
 export let extractHook = null;
 // The same for locate.sh (its first argument names the lookup: mtimes, list, ...).
 export let locateHook = null;
+// A test's stand-in for the session server on a fake machine: (on, request) for each run of
+// core/rpc.sh there, answering a reply object (sent as its one line), an exec result
+// ({ code, stdout, stderr }), or null to run it as the machine would (test/server-fake.js).
+export let rpcHook = null;
 // What the pane wrote to settings.json (the viewer keeps its panel choice there). With
 // keepSettings set, a write is also what the next read finds, as on disk.
 export const settingsWrites = [];
@@ -321,6 +346,7 @@ export function reset() {
   extractCalls = null;
   extractHook = null;
   locateHook = null;
+  rpcHook = null;
   keepSettings = false;
   settingsStale = false;
   drawBetweenAsks = false;
@@ -403,6 +429,13 @@ export function setup() {
       // A test's stand-in for the extractor: its answer, or null to run it.
       if (extractHook && !m && String(args?.[0] ?? "").endsWith("core/extract.sh")) { const r = await extractHook(args); if (r) return r; }
       if (locateHook && !m && String(args?.[0] ?? "").endsWith("locate.sh")) { const r = await locateHook(args); if (r) return r; }
+      if (m && String(args?.[0] ?? "").endsWith("/core/rpc.sh")) {
+        let req = null;
+        try { req = JSON.parse(args[1]); } catch { /* sent as it is */ }
+        const r = rpcHook ? await rpcHook(on, req) : null;
+        if (r) return "code" in r && !("v" in r) ? r : { code: 0, stdout: `${JSON.stringify(r)}\n`, stderr: "" };
+        if (!m.server) return { code: 5, stdout: "", stderr: "no node\n" };
+      }
       stamp("out");
       const where = m ? { env: machineEnv(m), cwd: opts?.cwd ?? m.root } : undefined;
       try { return m ? await execRealAsync(cmd, args, where) : execReal(cmd, args, where); } finally { stamp("in"); }
@@ -735,6 +768,8 @@ export const H = {
   set extractHook(x) { extractHook = x; },
   get locateHook() { return locateHook; },
   set locateHook(x) { locateHook = x; },
+  get rpcHook() { return rpcHook; },
+  set rpcHook(x) { rpcHook = x; },
   get keepSettings() { return keepSettings; },
   set keepSettings(x) { keepSettings = x; },
   get settingsStale() { return settingsStale; },

@@ -82,10 +82,13 @@ import {
 import {
   newSession, apply, rewindTail, newChunk, parseLine, nextChunk, readCap, replaced, reply, hasReply, answered, updatesText, stats, segments, threadMatches, remarkSenders, ruleSender, typedTurn, RULE_TEXT,
   fmtTokens, fmtDuration, fmtClock, fmtTime, fmtBytes, shortModel, fmtPct, cacheLine, cachePct, commandParts, fmtCount, turnSums, sumsStats,
-  noteSkip, skipNote,
+  noteSkip, skipNote, markTurn,
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
-import { splitAddress, fileKey, sessionKeyOn, coreHash, parseHello, REMOTE_FILES, coreDir, bootArgs } from "./remote.js";
+import { splitAddress, fileKey, sessionKeyOn, coreHash, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello } from "./remote.js";
+// The session server's wire form (server/protocol.js: pure, no imports), for sessions read
+// through the server on another machine.
+import { fromWire, MOD_KEYS } from "./server/protocol.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
@@ -786,7 +789,47 @@ async function askMachine(on) {
     if (b?.code !== 0) return { ...m, dir, ready: false, unwritable: true };
     rewrite().delete(on);
   }
-  return { ...m, dir, ready: true };
+  return { ...m, dir, ready: true, ...(await helloServer(on, dir, core.hash)) };
+}
+// Whether the machine's session server answers (core/rpc.sh hello), once its scripts are in
+// place: server true, or false with why (serverWhy): "no node" (exit 5), "old node" (exit 6),
+// "no daemon" (exit 7, or another failure), "version" (an answer of another protocol, or of
+// another mod version's server). The pane says nothing of it either way: without a server,
+// slice 1's reader runs as before.
+const SERVER_WHY = { 5: "no node", 6: "old node", 7: "no daemon" };
+async function helloServer(on, dir, hash) {
+  const r = await exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], { on }).catch(() => null);
+  if (r?.code !== 0) return { server: false, serverWhy: SERVER_WHY[r?.code] ?? "no daemon" };
+  const h = parseServerHello(r.stdout, hash);
+  if (!h.ok) return { server: false, serverWhy: "version" };
+  return { server: true, serverWhy: null, serverGen: h.gen, serverPid: h.pid, serverNode: h.node };
+}
+// Whether sessions on machine on are read through its session server: its hello answered, and
+// no call since found it gone.
+function serverOn(on) {
+  return machines().get(on)?.m?.server === true;
+}
+// One request to machine on's session server (core/rpc.sh): its ok, or a throw. A call that
+// does not give a reply line (an exit other than 0, or a line that is not this protocol's) has
+// the machine read by slice 1's reader until its next look (serverOn false); an error reply
+// throws with its code and leaves the server on.
+async function rpcOn(on, op, fields) {
+  const at = await atOf(on);
+  const r = await shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields))]);
+  let j = null;
+  if (r?.code === 0) { try { j = JSON.parse(String(r.stdout).trim()); } catch { j = null; } }
+  if (!j || typeof j !== "object" || j.v !== SERVER_V || !(j.ok || j.error)) {
+    if (at.m) at.m.server = false;
+    throw new Error(`The session server on ${on} did not answer (exit ${r?.code}): ${clean(r?.stderr) || "no message"}`);
+  }
+  if (j.error) throw Object.assign(new Error(`The session server on ${on} said ${j.error.code}: ${j.error.message}`), { code: j.error.code });
+  return j.ok;
+}
+// A session's address in a request to the server: its file, harness, and for OpenCode its
+// database and id.
+function serverAddr(file) {
+  const harness = harnessOfFile(file);
+  return harness === "opencode" ? { file, harness, db: dbOfFile(file), oid: idOfFile(file) } : { file, harness };
 }
 async function machineOf(on) {
   const map = machines();
@@ -1129,6 +1172,11 @@ const REMOTE_OUT = 4194304;
 const REMOTE_WAIT_MS = 25000;
 // How often a remote OpenCode session (a database row, with no file to wait on) is read again.
 const REMOTE_DB_MS = 3000;
+// How long a turns request to a session server waits for the server's read to end, in ms: a
+// large file answers with what it has so far, and the loading percentage moves (serverPull).
+const SERVER_PULL_MS = 2000;
+// A read whose session server stopped answering (read()).
+const LOST = Symbol("lost");
 // The same on another machine, as [script, ...arguments]: the harness always named, then the
 // ceiling.
 function remoteReadArgs(file, offset, chunk) {
@@ -1140,7 +1188,42 @@ function remoteReadArgs(file, offset, chunk) {
 // characters, its input too: 40 x 2 x 24,576 is about 2 MiB before JSON escaping).
 const REMOTE_CALLS = 40;
 async function callsOn(on, args) {
+  if (serverOn(on)) {
+    try { return await serverCalls(on, args); } catch (e) { if (serverOn(on)) throw e; }
+  }
   return shOn(await atOf(on), "core/calls.sh", args);
+}
+// The same through the machine's session server, as calls.sh's exec result: calls.sh's
+// arguments ([--tail] [--detail] file harness ids...) as calls (20 ids a request) or detail
+// (--detail, one id), each id the server could not fit in a reply asked again on its own, and
+// the stdouts joined.
+const SERVER_IDS = 20;
+async function serverCalls(on, args) {
+  const tail = args.includes("--tail");
+  const detail = args.includes("--detail");
+  const [file, harness, ...ids] = args.filter((a) => a !== "--tail" && a !== "--detail");
+  const outs = [];
+  let stderr = "";
+  if (detail) {
+    // The call's id goes as call: id is the request's own (server/protocol.js callOf).
+    const r = await rpcOn(on, "detail", { file, harness, call: ids[0], tail });
+    return { code: r.code, stdout: r.stdout, stderr: r.stderr ?? "" };
+  }
+  let todo = ids;
+  let per = SERVER_IDS;
+  while (todo.length) {
+    const ask = todo.slice(0, per);
+    const r = await rpcOn(on, "calls", { file, harness, ids: ask, tail });
+    if (r.code !== 0) return { code: r.code, stdout: [...outs, r.stdout].join("\n"), stderr: r.stderr ?? "" };
+    if (r.stdout) outs.push(r.stdout.replace(/\n$/, ""));
+    stderr = r.stderr || stderr;
+    // The ids left out are asked again, one a request once a request fitted none of them; an id
+    // left out of a request of one fits in no reply, and is not asked again.
+    const rest = Array.isArray(r.rest) && ask.length > 1 ? r.rest.filter((id) => ask.includes(id)) : [];
+    if (rest.length === ask.length) per = 1;
+    todo = [...rest, ...todo.slice(ask.length)];
+  }
+  return { code: 0, stdout: outs.join("\n"), stderr };
 }
 // One chunk of session s from offset: here, or on its machine (s.on).
 function readChunk(s, offset, chunk) {
@@ -2900,7 +2983,24 @@ export default class Threads extends View {
           const wasLoaded = s.loaded;
           const before = this.newestSig();
           let grew = false;
-          while (chunk && live()) {
+          // A session on a machine whose session server answers is read through it (serverPull),
+          // in place of the chunks below. A session that changes reader (its server lost, or come
+          // back) starts over from the top: neither reader can go on from the other's state.
+          const srv = Boolean(s.on && serverOn(s.on));
+          const moved = Boolean(s.srv) !== srv && (s.srv || s.offset || s.turns.length);
+          s.srv = srv;
+          if (moved) this.restart(s, true);
+          if (srv) {
+            let got;
+            try { got = await this.serverPull(s, cx, { gen, live, beat, readId }); } catch (e) {
+              if (!live() || serverOn(s.on)) throw e;
+              got = LOST;
+            }
+            if (got === null) return;
+            // Lost while it read (the server stopped answering): slice 1's reader, from the top.
+            if (got === LOST) { this.restart(s, true); s.srv = false; } else grew = got;
+          }
+          while (!s.srv && chunk && live()) {
             let c;
             let r;
             // One read at a time in the window (budget.js): its chunk's output, lines and events
@@ -3033,6 +3133,114 @@ export default class Threads extends View {
     });
   }
 
+  // Reads session s through its machine's session server (protocol v1, turns): every turn
+  // changed since the pane's cursor (s.cursor; all of them with none), page by page, a turn too
+  // large for one reply fetched in pieces (turn). The session's header and each turn take the
+  // place of what the pane held, the sender rules marked here (markTurn), and the cursor taken
+  // after the last page. Asked again while the server has not read the whole file (its offset
+  // and size show as the loading percentage). io: the read's gen, live, beat and readId
+  // (read()). Whether any turn came; null when it stopped (superseded, or the window's guard).
+  async serverPull(s, cx, io) {
+    const { gen, live, beat, readId } = io;
+    const addr = serverAddr(s.file);
+    let grew = false;
+    for (;;) {
+      let next = null;
+      let page = 0;
+      let last = null;
+      let openN = [];
+      do {
+        // One read at a time in the window (budget.js), held while the call is out.
+        while (this.mem && !takeRead(this.mem, gen)) {
+          this.readWaiting = true;
+          beat();
+          await cx.sleep(READ_TURN_MS);
+          if (!live()) return null;
+        }
+        this.readWaiting = true;
+        if (this.mem) holdRead(this.mem, gen, Date.now(), true);
+        let r;
+        try { r = await rpcOn(s.on, "turns", { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }); } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
+        if (!live()) return null;
+        this.readWaiting = false;
+        beat();
+        page++;
+        // The file was replaced, or the server is another one: it sends every turn again.
+        if (r.replaced && page === 1 && s.cursor) this.restart(s);
+        // The pane's versions are the server's plus vbase. One moved on here since the last
+        // reply (a trim, new sender rules) moves vbase on, so the server's next ones land above it.
+        if (s.version > (s.srvV ?? 0) + (s.vbase ?? 0)) s.vbase = s.version - (s.srvV ?? 0);
+        const vbase = s.vbase ?? 0;
+        const head = fromWire(r.session ?? {});
+        openN = Array.isArray(head.openN) ? head.openN : [];
+        delete head.openN;
+        for (const k of MOD_KEYS) delete head[k];
+        Object.assign(s, head);
+        s.srvV = head.version ?? 0;
+        s.version = s.srvV + vbase;
+        // The turns the window's budget let go of (budget.js trim) are not taken back, and
+        // the rest keep their numbers less those, as trim gave them.
+        const cut = droppedOf(s);
+        for (const w of r.turns ?? []) {
+          if (w.n <= cut) continue;
+          const t = w?.big ? await this.serverTurn(s, addr, w.n) : fromWire(w);
+          if (!live()) return null;
+          t.v += vbase;
+          if (cut) {
+            t.n -= cut;
+            if (t.answeredIn) t.answeredIn = Math.max(0, t.answeredIn - cut) || null;
+            if (t.answeredBy) t.answeredBy = Math.max(0, t.answeredBy - cut) || null;
+          }
+          markTurn(t, s.senders);
+          s.turns[t.n - 1] = t;
+          grew = true;
+        }
+        next = r.next ?? null;
+        last = r;
+      } while (next && live());
+      if (!live()) return null;
+      const cut = droppedOf(s);
+      s.turns.length = Math.max(0, last.count - cut);
+      s.open = openN.map((n) => s.turns[n - 1 - cut]).filter(Boolean);
+      // The header's own references to a turn (the running update, a guessed end) came as
+      // copies: they point at the pane's turn of that number again, as the reader's do.
+      for (const k of ["updateAt", "guess"]) {
+        const n = s[k]?.turn?.n;
+        if (Number.isInteger(n)) s[k] = s.turns[n - 1 - cut] ? { ...s[k], turn: s.turns[n - 1 - cut] } : null;
+      }
+      s.calls = new Map();
+      s.xTurn = null;
+      s.cursor = last.cursor;
+      s.missing = Boolean(last.missing);
+      while (this.mem && !measure(s, now() + SLICE_MS)) {
+        beat();
+        await cx.sleep(0);
+        if (!live()) return null;
+        beat();
+      }
+      if (this.guard(s)) return null;
+      if (this.mem) dropRead(this.mem, gen);
+      this.tellSharers(s);
+      if (last.loaded || last.missing) return grew;
+      cx.notify();
+      if (this.lookWanted(s) && lookDue(s, readId)) this.openPeek(s, cx, readId);
+      beat();
+      await cx.sleep(0);
+      if (!live()) return null;
+      beat();
+    }
+  }
+  // One turn sent in pieces (turn), from char 0 until the whole of it is here.
+  async serverTurn(s, addr, n) {
+    let json = "";
+    for (;;) {
+      const r = await rpcOn(s.on, "turn", { ...addr, n, at: json.length });
+      json += r.json ?? "";
+      if (json.length >= r.of || !r.json) break;
+    }
+    return fromWire(JSON.parse(json));
+  }
+
   // Starts a session over from the top (a replaced file, an interrupted read, Retry).
   // fresh (an interrupted read, Retry): also shown as not loaded, with no error, so the
   // progress shows again.
@@ -3046,6 +3254,9 @@ export default class Threads extends View {
     forgetSize(s);
     dropLook(s);
     Object.assign(s, newSession(s.id, s.file, s.on ?? null), { reason: s.reason, version: s.version + 1, partial: false, clock: s.clock, senders: s.senders });
+    // Read through a session server: its turns are asked for again from none, with versions
+    // above this one (serverPull).
+    if (s.srv || s.cursor) Object.assign(s, { cursor: null, vbase: s.version, srvV: 0 });
     if (fresh) { s.loaded = false; s.error = null; s.missing = false; }
     for (const p of [this, ...others]) if (p.mem) p.mem.bytes = p.heldBytes();
   }
@@ -3641,6 +3852,28 @@ export default class Threads extends View {
     cx.spawn(async (cx) => {
       try {
         while (!this.forgotten && live() && waits().get(key) === this && this.current() === s && this.waitKey === key) {
+          // Read through the machine's session server: its follow, a long poll that returns at a
+          // change (read with turns since the cursor), a new transcript in the folder (looked up,
+          // as /clear), the file gone, or after the wait. One that fails waits a second, and the
+          // next round runs slice 1's wait once the server is lost (serverOn false).
+          if (serverOn(s.on)) {
+            // Not read through it yet (its first read is out, or the server came back since slice
+            // 1's reader took over): the read sets the cursor first.
+            if (!s.srv && s.loaded && !this.reading) this.read(cx);
+            if (!s.srv || !s.cursor) { await cx.sleep(250); continue; }
+            const f = await rpcOn(s.on, "follow", { ...serverAddr(s.file), cursor: s.cursor, wait_ms: this.waitMs ?? REMOTE_WAIT_MS }).catch(() => null);
+            if (this.forgotten || !live() || waits().get(key) !== this || this.current() !== s) break;
+            if (!f) await cx.sleep(1000);
+            else if (f.woke === "new") this.lookSoon(cx);
+            else if (f.woke !== "timeout" || f.replaced) {
+              // The read takes the new cursor before the next follow is sent with it.
+              this.read(cx);
+              cx.notify();
+              await cx.sleep(250);
+              while (this.reading && !this.forgotten && this.current() === s) await cx.sleep(50);
+            }
+            continue;
+          }
           const m = await machineOf(s.on);
           // An OpenCode session is a row in a database, not a file to wait on: read again after a while.
           const db = harnessOfFile(s.file) === "opencode";
@@ -3722,7 +3955,12 @@ export default class Threads extends View {
     // 1, 3 and 8 s too: a fresh claude writes its session record a moment after it starts,
     // and a decoy or an idle claude reports no turn or status change that would look again.
     if (now.fg !== was.fg || now.there !== was.there) this.lookSoon(cx);
-    else if (now.turn !== was.turn || now.status !== was.status) this.resolve(cx);
+    else if (now.turn !== was.turn || now.status !== was.status) {
+      // Read through a session server: the turns since the cursor are asked for at once,
+      // beside the follow still out, rather than when it returns.
+      if (this.current()?.srv) this.read(cx);
+      this.resolve(cx);
+    }
     else if (this.lookPolled()) this.resolve(cx);
   }
 
