@@ -67,7 +67,7 @@ export function fnvHash(texts) {
 
 const uid = () => (typeof process.getuid === "function" ? process.getuid() : 0);
 // A folder that is ours: a real folder (not a link), owned by this user, mode 0700.
-function ours(dir, needMode = true) {
+export function ours(dir, needMode = true) {
   try {
     const st = lstatSync(dir);
     return st.isDirectory() && !st.isSymbolicLink() && st.uid === uid() && (!needMode || (st.mode & 0o777) === 0o700);
@@ -142,10 +142,18 @@ function answers(sock) {
 // not enough: a daemon ended with no time to clean up (SIGKILL, a power loss) leaves its lock, and
 // after a reboot or once pids wrap, its pid can be any other process's. So a lock past
 // LOCK_YOUNG_MS whose socket does not answer is a dead daemon's, whatever its pid.
+// A young lock with no pid yet is a daemon between its mkdir and its pid write, or one that died
+// there: it is waited on until it names a pid or is no longer young, so the second is taken over
+// within the client's 3 s rather than left to block every start.
 async function takeLock() {
   for (let i = 0; i < 2; i++) {
     if (writePid()) return true;
-    const pid = lockOwner();
+    let pid = lockOwner();
+    const until = Date.now() + LOCK_YOUNG_MS + 200;
+    while (!pid && lockAge() < LOCK_YOUNG_MS && Date.now() < until) {
+      await new Promise((r) => setTimeout(r, 50));
+      pid = lockOwner();
+    }
     if (!pid || alive(pid)) {
       if (lockAge() < LOCK_YOUNG_MS) return "other";
       if (pid && (await answers(paths().sock))) return "other";

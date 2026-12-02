@@ -1187,6 +1187,9 @@ const REMOTE_DB_MS = 3000;
 const SERVER_PULL_MS = 2000;
 // A read whose session server stopped answering (read()).
 const LOST = Symbol("lost");
+// How many times a round of turns pages starts again from page 1 when the server refuses its
+// next token (serverPull).
+const ROUND_RESTARTS = 2;
 // How many times a big turn that changed between two of its pieces is fetched again from the
 // start before the read gives up (serverTurn).
 const TURN_RESTARTS = 4;
@@ -3018,16 +3021,17 @@ export default class Threads extends View {
                 if (!live() || serverOn(s.on)) throw e;
                 got = LOST;
               }
-              if (got !== LOST || tried) break;
+              if (got !== LOST) break;
               // Lost while it read (a call that could not run, or no daemon reached): the machine
-              // is asked again at once. Gone, the pane keeps its turns and its cursor, and goes on
-              // from them once it answers. A server answers again (a new daemon): the same read
-              // through it, which sends every turn again when it is another server.
+              // is asked again at once, after the second loss too. Gone, the pane keeps its turns
+              // and its cursor, and goes on from them once it answers. A server answers again (a
+              // new daemon): the same read through it once, which sends every turn again when it
+              // is another server.
               forgetMachine(s.on);
               const m = await machineOf(s.on).catch(() => null);
               if (!live()) return;
               if (!m?.ready) throw new Error(`${s.on} can't be reached`);
-              if (!m.server) break;
+              if (!m.server || tried) break;
             }
             if (got === null) return;
             // The machine answers but its server does not: slice 1's reader, from the top.
@@ -3177,11 +3181,13 @@ export default class Threads extends View {
     const { gen, live, beat, readId } = io;
     const addr = serverAddr(s.file);
     let grew = false;
+    let rounds = 0;
     for (;;) {
       let next = null;
       let page = 0;
       let last = null;
       let openN = [];
+      let again = false;
       do {
         // One read at a time in the window (budget.js), held while the call is out.
         while (this.mem && !takeRead(this.mem, gen)) {
@@ -3193,8 +3199,15 @@ export default class Threads extends View {
         this.readWaiting = true;
         if (this.mem) holdRead(this.mem, gen, Date.now(), true);
         let r;
-        try { r = await rpcOn(s.on, "turns", { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }); } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
+        try { r = await rpcOn(s.on, "turns", { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }); } catch (e) {
+          // A next token the server refuses (its daemon was replaced between two pages, or the
+          // session read again from the top): the round starts again from page 1, at most
+          // ROUND_RESTARTS times.
+          if (e?.code !== "bad_cursor" || !next || ++rounds > ROUND_RESTARTS) throw e;
+          r = null;
+        } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
         if (!live()) return null;
+        if (!r) { again = true; break; }
         this.readWaiting = false;
         beat();
         page++;
@@ -3208,9 +3221,13 @@ export default class Threads extends View {
         openN = Array.isArray(head.openN) ? head.openN : [];
         delete head.openN;
         for (const k of MOD_KEYS) delete head[k];
+        // The version keys the pane's drawn rows: it moves once this page's turns are in (below),
+        // not before a big turn's pieces are fetched, so a draw meanwhile keeps nothing old under
+        // the new version.
+        const shown = s.version;
         Object.assign(s, head);
         s.srvV = head.version ?? 0;
-        s.version = s.srvV + vbase;
+        s.version = shown;
         // The turns the window's budget let go of (budget.js trim) are not taken back, and
         // the rest keep their numbers less those, as trim gave them.
         const cut = droppedOf(s);
@@ -3228,6 +3245,7 @@ export default class Threads extends View {
           s.turns[t.n - 1] = t;
           grew = true;
         }
+        s.version = Math.max(s.version, s.srvV + vbase);
         next = r.next ?? null;
         last = r;
         // The window's guard after each page, as slice 1's reader runs it after each chunk: a
@@ -3245,6 +3263,10 @@ export default class Threads extends View {
         }
       } while (next && live());
       if (!live()) return null;
+      if (again) {
+        if (this.mem) dropRead(this.mem, gen);
+        continue;
+      }
       const cut = droppedOf(s);
       s.turns.length = Math.max(0, last.count - cut);
       s.open = openN.map((n) => s.turns[n - 1 - cut]).filter(Boolean);

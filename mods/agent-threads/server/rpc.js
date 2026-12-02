@@ -33,8 +33,12 @@ async function main() {
   if (args.length !== 1 || !args[0].trim() || args[0].includes("\n")) fail(2, "usage: rpc.js '<one JSON request>' | --stdio");
   const net = await import("node:net");
   const { spawn } = await import("node:child_process");
-  const { paths } = await import(pathToFileURL(join(here, "daemon.js")).href);
-  const { sock } = paths();
+  const { lstatSync } = await import("node:fs");
+  const { ours, paths } = await import(pathToFileURL(join(here, "daemon.js")).href);
+  const { dir, sock } = paths();
+  // The socket only in a run folder that is ours (a real folder, this user's); one not made yet
+  // is the daemon's to make, and it refuses one that is not. Its mode is the daemon's to fix.
+  const safe = () => { try { lstatSync(dir); } catch { return true; } return ours(dir, false); };
   const started = Date.now();
   let spawned = false;
   const connect = () => new Promise((resolve, reject) => {
@@ -44,6 +48,7 @@ async function main() {
   });
   let conn = null;
   while (!conn) {
+    if (!safe()) fail(7, "the run folder is a link or not ours");
     try { conn = await connect(); }
     catch (e) {
       if (e.code !== "ENOENT" && e.code !== "ECONNREFUSED") fail(7, `cannot reach the session server: ${e.code ?? e.message}`);

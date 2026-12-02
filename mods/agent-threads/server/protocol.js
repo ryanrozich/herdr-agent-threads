@@ -16,6 +16,8 @@ export const MAX_IDS = 20;
 export const WAIT_MAX = 25000;
 export const WAIT_DEFAULT = 20000;
 export const MAX_MIN = 65536;
+// The longest string id sent back, in UTF-8 bytes; a longer one is refused with a null id.
+export const MAX_ID = 256;
 
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
@@ -49,8 +51,9 @@ function waitMs(req, required = false) {
 export function check(req) {
   if (!req || typeof req !== "object" || Array.isArray(req)) return bad("a request is a JSON object");
   if (!isStr(req.id) && !(typeof req.id === "number" && Number.isFinite(req.id))) return bad("id must be a string or a number");
+  if (isStr(req.id) && utf8Length(req.id) > MAX_ID) return bad(`id must be at most ${MAX_ID} bytes`);
   if (req.v !== V) return { code: "bad_version", message: `this server speaks v ${V}` };
-  if (!OPS.includes(req.op)) return { code: "unknown_op", message: `unknown op ${JSON.stringify(String(req.op)).slice(0, 80)}` };
+  if (!OPS.includes(req.op)) return { code: "unknown_op", message: isStr(req.op) ? `unknown op ${JSON.stringify(req.op).slice(0, 80)}` : "op must be a string" };
   if (req.op === "hello") return "hash" in req && req.hash != null && !isStr(req.hash) ? bad("hash must be a string") : null;
   const a = address(req);
   if (a) return a;
@@ -85,6 +88,8 @@ export function check(req) {
 // when a client builds it with rpcReq, and as `id` only in a hand-written request. See callOf.
 export const callOf = (req) => (isStr(req.call) ? req.call : req.id);
 
+// The id a reply carries: the request's, or null for none or one over MAX_ID.
+export const idOf = (req) => (req && typeof req === "object" && ((isStr(req.id) && utf8Length(req.id) <= MAX_ID) || (typeof req.id === "number" && Number.isFinite(req.id))) ? req.id : null);
 export const reply = (id, ok) => ({ id: id ?? null, v: V, ok });
 export const failure = (id, code, message) => ({ id: id ?? null, v: V, error: { code, message: String(message ?? "") } });
 
@@ -173,8 +178,10 @@ export function toWire(x, refs = null) {
     for (const k of extra) if (x[k] !== undefined) p[k.startsWith("$") ? `$${k}` : k] = toWire(x[k], refs);
     return { $arr: list, $p: p };
   }
-  if (x instanceof Map) return { $map: [...x].map(([k, v]) => [toWire(k, refs), toWire(v, refs)]) };
-  if (x instanceof Set) return { $set: [...x].map((v) => toWire(v, refs)) };
+  // undefined inside a Map or a Set goes as { $u: 1 }, as in an array.
+  const item = (v) => (v === undefined ? { $u: 1 } : toWire(v, refs));
+  if (x instanceof Map) return { $map: [...x].map(([k, v]) => [item(k), item(v)]) };
+  if (x instanceof Set) return { $set: [...x].map(item) };
   if (typeof Float32Array !== "undefined" && x instanceof Float32Array) return { $f32: Array.from(x, wireNum) };
   return wireObject(x, refs);
 }

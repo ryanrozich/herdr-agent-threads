@@ -10,7 +10,7 @@ import { execFile } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apply, newSession, nextChunk, noteSkip, parseChunk, readCap, replaced, rewindTail } from "../core/turns.js";
-import { CAP, V, WAIT_DEFAULT, OPS, callOf, check, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
+import { CAP, V, WAIT_DEFAULT, OPS, callOf, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
 import { watchSession, watchFolder } from "./watch.js";
 
 // The read loop's chunk sizes, as main.js has them (test/server-protocol.test.js compares).
@@ -21,6 +21,8 @@ const MAX_BUFFER = 256 * 1024 * 1024;
 // calls.sh's stderr in a reply, and an extractor's in an error message.
 const ERR_CHARS = 2000;
 const READ_ERR_CHARS = 200;
+// How long one extractor call may run (a 16 MiB chunk takes about 1.5 s).
+const RUN_MS = 120000;
 // How long a session's watchers stay after its last follow returned.
 const WATCH_KEEP_MS = 30000;
 // Sessions no request asked for in KEEP_MS are let go, and past IDLE_KEEP sessions unused for
@@ -42,12 +44,21 @@ class ReadFailed extends Error {
   }
 }
 
-function run(args, env) {
+// An extractor that runs past ms is ended, with every process it started (its own process
+// group), and gives exit 124, so a stalled read fails and lets go of its session.
+function run(args, env, ms = RUN_MS) {
   return new Promise((resolve) => {
-    execFile("sh", args, { encoding: "utf8", maxBuffer: MAX_BUFFER, env }, (err, stdout, stderr) => {
+    let timer = null;
+    let settled = false;
+    const done = (r) => { if (settled) return; settled = true; clearTimeout(timer); resolve(r); };
+    const child = execFile("sh", args, { encoding: "utf8", maxBuffer: MAX_BUFFER, env, detached: true }, (err, stdout, stderr) => {
       const code = err ? (typeof err.code === "number" ? err.code : 1) : 0;
-      resolve({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") || (err && typeof err.code !== "number" ? String(err.message) : "") });
+      done({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") || (err && typeof err.code !== "number" ? String(err.message) : "") });
     });
+    timer = setTimeout(() => {
+      try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} }
+      done({ code: 124, stdout: "", stderr: `the extractor ran past ${ms} ms` });
+    }, ms);
   });
 }
 
@@ -70,7 +81,7 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}
   while (chunk) {
     let c;
     try {
-      const r = await run(readArgs(e, s.offset, chunk), e.env);
+      const r = await run(readArgs(e, s.offset, chunk), e.env, e.runMs);
       if (r.code !== 0) throw new ReadFailed(r.code, r.stderr);
       c = parseChunk(r.stdout);
     } catch (err) {
@@ -144,7 +155,15 @@ function withList(id, ok, key, parts) {
   return line.replace(JSON.stringify(mark), () => list);
 }
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS } = {}) {
+// Starts the session over from the top (a replaced file), as main.js restart: the version goes
+// on up, so a cursor from before it is replaced, and it is not loaded until that read ends.
+export function restartSession(e) {
+  const s = e.s;
+  Object.assign(s, newSession(s.id, s.file), { version: s.version + 1, clock: s.clock, senders: null, loaded: false });
+  e.base = s.version;
+}
+
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, runMs = RUN_MS } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
   const sessions = new Map();
   // The version each session let go of had, by file: one asked for again starts above it, so a
@@ -166,7 +185,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!e) {
       const s = freshSession(req.file, req.harness);
       s.version = retired.has(req.file) ? retired.get(req.file) + 1 : 0;
-      e = { file: req.file, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), used: 0 };
+      e = { file: req.file, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), used: 0 };
       sessions.set(req.file, e);
     }
     e.used = now();
@@ -187,14 +206,6 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     retired.set(e.file, e.s.version);
   }
 
-  // Starts the session over from the top (a replaced file), as main.js restart: the version goes
-  // on up, and a cursor from before it is replaced.
-  function restart(e) {
-    const s = e.s;
-    Object.assign(s, newSession(s.id, s.file), { version: s.version + 1, clock: s.clock, senders: null });
-    e.base = s.version;
-  }
-
   // Reads what is new, once at a time: a pull asked for while one runs runs again after it.
   function pull(e) {
     if (e.reading) { e.again = true; return e.reading; }
@@ -202,7 +213,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       try {
         do {
           e.again = false;
-          await readTo(e, { now, restart, onChunk: () => wake(e) });
+          await readTo(e, { now, restart: restartSession, onChunk: () => wake(e) });
         } while (e.again && !closed);
       } finally {
         e.reading = null;
@@ -306,22 +317,22 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   async function calls(req, detail) {
     const ids = detail ? [callOf(req)] : req.ids;
     const args = [script("calls.sh"), ...(req.tail ? ["--tail"] : []), ...(detail ? ["--detail"] : []), req.file, req.harness, ...ids];
-    const r = await run(args, env);
+    const r = await run(args, env, runMs);
     const ok = { code: r.code, stdout: r.stdout, stderr: r.stderr.slice(0, ERR_CHARS), rest: [] };
     let line = JSON.stringify(reply(req.id, ok));
     if (Buffer.byteLength(line) + 1 <= CAP) return line;
     const lines = r.stdout.split("\n").filter(Boolean);
-    const idOf = (l) => { try { return String(JSON.parse(l).id); } catch { return null; } };
+    const lineId = (l) => { try { return String(JSON.parse(l).id); } catch { return null; } };
     let used = Buffer.byteLength(JSON.stringify(reply(req.id, { ...ok, stdout: "", rest: ids }))) + 1;
     const kept = [];
     const rest = new Set();
     for (const l of lines) {
       const size = Buffer.byteLength(JSON.stringify(l)) - 2 + 2;
-      if (rest.size || used + size > CAP) { rest.add(idOf(l)); continue; }
+      if (rest.size || used + size > CAP) { rest.add(lineId(l)); continue; }
       kept.push(l);
       used += size;
     }
-    const out = kept.filter((l) => !rest.has(idOf(l)));
+    const out = kept.filter((l) => !rest.has(lineId(l)));
     ok.stdout = out.length ? `${out.join("\n")}\n` : "";
     ok.rest = ids.filter((id) => rest.has(id));
     line = JSON.stringify(reply(req.id, ok));
@@ -389,7 +400,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (typeof input === "string") {
       try { req = JSON.parse(input); } catch { return JSON.stringify(failure(null, "bad_json", "the line is not JSON")); }
     }
-    const id = req && typeof req === "object" && (typeof req.id === "string" || (typeof req.id === "number" && Number.isFinite(req.id))) ? req.id : null;
+    const id = idOf(req);
     const bad = check(req);
     if (bad) return JSON.stringify(failure(id, bad.code, bad.message));
     try {

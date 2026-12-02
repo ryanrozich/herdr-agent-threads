@@ -68,9 +68,10 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
   }
   // RECIPE's command list names no quote command.
   if (existsSync(recipe) && /agent-threads\.(quote|debugQuote)\b/.test(readFileSync(recipe, "utf8").replace(/`agent-threads\.debugQuote`[^\n]*debug/g, ""))) out.push("RECIPE.md names a quote command");
-  // Every script in the mod, its core/ folder included. server/ never runs in Herdr: the session
-  // server's own check is test/server-readonly.test.js.
-  const files = readdirSync(modDir, { recursive: true }).filter((f) => /\.(js|sh|jq)$/.test(f) && !/^server\//.test(f)).map((f) => join(modDir, f));
+  // Every script in the mod, its core/ folder included. server/ runs under Node, not in Herdr
+  // (the session server's own check is test/server-readonly.test.js), all but protocol.js,
+  // which main.js imports, so it is checked here too.
+  const files = readdirSync(modDir, { recursive: true }).filter((f) => /\.(js|sh|jq)$/.test(f) && (!/^server\//.test(f) || f === "server/protocol.js")).map((f) => join(modDir, f));
   files.push(installSh);
   for (const file of files) {
     const name = file.split("/").pop();

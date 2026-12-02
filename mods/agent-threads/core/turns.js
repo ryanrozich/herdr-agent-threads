@@ -813,6 +813,9 @@ export function noteSkip(s, bytes) {
   const key = t ? "skipped" : "skippedHead";
   at[key] = { lines: (at[key]?.lines ?? 0) + 1, bytes: (at[key]?.bytes ?? 0) + bytes };
   s.version++;
+  // The turn changed: it takes the version, as apply stamps one, so a view or a server that
+  // keeps a turn until its version moves sees the note.
+  if (t) t.v = s.version;
 }
 
 // The note for skipped lines: "A line of 300 MB was left out here, too long to read". In
