@@ -77,9 +77,11 @@ test("a big turn that changes between two pieces is fetched again from the start
   const fake = serve("m1", { max: 65536 });
   const inner = H.rpcHook;
   let pieces = 0;
-  // The agent writes one more reply into the turn as the pane asks for its second piece.
+  // The agent writes 100 more replies into the turn as the pane asks for its second piece: its
+  // version (v, at the start of its JSON) goes from one digit to three, so every later char moves.
+  const more = Array.from({ length: 100 }, (_, i) => reply(i + 2, `and one more line ${i}.`));
   H.rpcHook = async (at, req) => {
-    if (at === "m1" && req?.op === "turn" && ++pieces === 2) appendFileSync(file, `${reply(2, "and one more line.")}\n`);
+    if (at === "m1" && req?.op === "turn" && ++pieces === 2) appendFileSync(file, `${more.join("\n")}\n`);
     return inner(at, req);
   };
   const { v } = await paneOn("m1/t4");
@@ -87,7 +89,7 @@ test("a big turn that changes between two pieces is fetched again from the start
   expect(s?.error ?? null).toBe(null);
   expect(s?.srv).toBe(true);
   expect(s?.turns.length).toBe(1);
-  expect(JSON.stringify(s?.turns[0] ?? null).includes("and one more line.")).toBe(true);
+  expect(JSON.stringify(s?.turns[0] ?? null).includes("and one more line 99.")).toBe(true);
   // Fetched again from char 0 once the turn moved on.
   const asked = fake.reqs.filter((r) => r.op === "turn").map((r) => r.at);
   expect(asked.indexOf(0, 1)).toBeGreaterThan(0);
