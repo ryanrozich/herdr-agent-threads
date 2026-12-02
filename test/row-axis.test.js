@@ -1,7 +1,8 @@
 // bun test: the poll sends no px size to the Chat, the Trajectory or the Pinned column while their
 // own sizes show that they are one under the other (the Trajectory dropped under the Chat, say). A
 // px size has no axis in Herdr: sent to a pane that sits in a column it is a height, and two of
-// them run past the window's bottom edge. What the mod follows, and what a key sends, is as before.
+// them run past the window's bottom edge. What the mod follows is as before; the keys and the
+// splits are stack-keys.test.js.
 // The figures are from a run of Herdr 0.1.18: Chat 604 and Trajectory 364 (Herdr px), 682 high
 // inside their frames; then both 974 wide and 321 high.
 import { test, expect } from "bun:test";
@@ -687,13 +688,13 @@ test("with a terminal under the column, the Trajectory's split ends on its px", 
     expect(t.asks()[0]).toEqual(["p4", "360 px"]);
   });
 });
-test("known gap: w with the Trajectory under the Chat sends what it did", async () => {
+test("w with the Trajectory under the Chat sends nothing (stack-keys.test.js)", async () => {
   await on(two, {}, (t) => {
     t.all(halves);
     t.run(300);
     t.clear();
     t.v.key(keyEv("w"), t.cx);
-    expect(t.asks().slice(0, 2)).toEqual(px({ p2: 974, p4: 974 }));
+    expect(t.asks()).toEqual([]);
   });
 });
 
@@ -739,9 +740,8 @@ test("one under the other after the landing's first weight, the Chat still at it
     expect(pxs(t)).toEqual([]);
   });
 });
-// The cost: a drop within about 0.4 to 1.5 s of the opening makes the Trajectory's width its height
-// (and the Chat's too when the Chat had to give width), as before the guard.
-test("known gap: one under the other while the Trajectory's room is measured sends the fit's px", async () => {
+// A drop within about 0.4 to 1.5 s of the opening: the fit sends nothing (stack-keys.test.js).
+test("one under the other while the Trajectory's room is measured: the fit sends no px", async () => {
   await on(two, {}, (t) => {
     four();
     state.shared["threads.row"] = { t4: { S: 0.5 } };
@@ -749,7 +749,7 @@ test("known gap: one under the other while the Trajectory's room is measured sen
     t.all(halves);
     t.clear();
     t.v.settleTraj({ made: "p4", px: 364, chat: 604, seen: { w: 972, at: 0 }, probeAt: t.now() - 9000, until: t.now() + 4000 }, t.cx);
-    expect(pxs(t)).toEqual(px({ p4: 364 }));
+    expect(pxs(t)).toEqual([]);
   });
 });
 test("landed in a row of four, then one under the other: no px, and the record stays", async () => {
