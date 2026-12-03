@@ -12,7 +12,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setup, fixture, paneWith, localMachine, ownOf, wsSockets, wsLog, app, theme, H } from "./render-harness.js";
+import { setup, fixture, paneWith, localMachine, ownOf, wsSockets, wsLog, wsOpts, app, theme, H } from "./render-harness.js";
 import { refBuild } from "./server-harness.js";
 
 setup();
@@ -108,9 +108,12 @@ test("on, with a server that cannot start: the pane reads with the local reader,
   expect(wsSockets.length).toBe(0);
 }, 60000);
 
-test("on: every request's reply is read before its write's promise settles", async () => {
+test("on: every request's reply is read while its write's promise has not settled", async () => {
   localMachine();
   switchOn();
+  // Each request's write settles only once its reply has been read (wsOpts.afterReply), however
+  // long the server takes: a link that waited for a write before reading would get no reply.
+  wsOpts.afterReply = true;
   const file = fixture("--only", "3");
   const { v } = await localPane(file);
   expect(await waitFor(() => onServer(v))).toBe(true);
@@ -118,13 +121,17 @@ test("on: every request's reply is read before its write's promise settles", asy
   const reqs = wsLog.filter((e) => e.kind === "write" && msg(e).id != null).map((e) => ({ id: msg(e).id, op: msg(e).op, sock: e.sock }));
   expect(reqs.map((r) => r.op)).toContain("hello");
   expect(reqs.map((r) => r.op)).toContain("turns");
+  expect(reqs.map((r) => r.op)).toContain("subscribe");
   const at = (kind, id, sock) => wsLog.find((e) => e.kind === kind && e.sock === sock && msg(e).id === id)?.t ?? Number.POSITIVE_INFINITY;
-  // Judged once every write's promise has settled (60 ms after it): the subscribe may have just
-  // gone out when the pane counts as following, and on a busy machine neither its reply nor its
-  // settling is there yet.
-  expect(await waitFor(() => reqs.every((r) => at("settled", r.id, r.sock) < Number.POSITIVE_INFINITY), 5000)).toBe(true);
-  const late = reqs.filter((r) => !(at("read", r.id, r.sock) < at("settled", r.id, r.sock)));
-  expect(late).toEqual([]);
+  // The subscribe may have just gone out when the pane counts as following: every reply is in
+  // once each write has settled.
+  expect(await waitFor(() => reqs.every((r) => at("settled", r.id, r.sock) < Number.POSITIVE_INFINITY), 10000)).toBe(true);
+  expect(reqs.filter((r) => !(at("read", r.id, r.sock) <= at("settled", r.id, r.sock)))).toEqual([]);
+  // And it follows: an appended turn comes through the same link.
+  appendFileSync(file, turnText(300));
+  expect(await waitFor(() => settled(v) && v.current().turns.length === expected(file).length)).toBe(true);
+  expect(turnsOf(v.current())).toEqual(expected(file));
+  expect(wsSockets.length).toBe(1);
 }, 60000);
 
 test("on: 20 appends while the pane is too busy to read do not close the connection, and come in batches", async () => {
@@ -281,6 +288,48 @@ test("on: falling back to the local reader keeps the pane's turns shown until th
   expect(v.current().error ?? null).toBeNull();
   expect(turnsOf(v.current())).toEqual(expected(file));
 }, 60000);
+
+test("on: a server that answers again after a fallback takes the pane back with its turns shown throughout", async () => {
+  localMachine();
+  switchOn();
+  const file = fixture("--only", "3");
+  const { v, cx } = await localPane(file);
+  expect(await waitFor(() => onServer(v))).toBe(true);
+  // The server ends and cannot start again: the pane falls back to the local reader.
+  H.hcRunHook = (on) => (on == null ? { code: 1, stdout: "", stderr: "hc: refused\n" } : null);
+  for (const child of H.local.terms.values()) child.kill("SIGTERM");
+  expect(await waitFor(() => settled(v) && v.current().srv === false, 30000)).toBe(true);
+  const shown = turnsOf(v.current());
+  expect(shown).toEqual(expected(file));
+  // It can start again, and the time before a link that went down is opened again has passed.
+  H.hcRunHook = null;
+  globalThis.__agentThreadsWindow.ws.downAt = 0;
+  let least = shown.length;
+  let card = false;
+  const look = () => {
+    const s = v.current();
+    least = Math.min(least, s.turns.length);
+    if (!s.loaded) card = true;
+    return onServer(v, 2);
+  };
+  // On a busy machine the server can take longer to start than the link waits, and the link
+  // goes down again: the wait is passed once more, and the pane reads again.
+  const again = () => {
+    const link = globalThis.__agentThreadsWindow.ws;
+    if (link?.state === "down" && !v.reading) { link.downAt = 0; v.read(cx); }
+    return look();
+  };
+  v.read(cx);
+  expect(await waitFor(again, 60000)).toBe(true);
+  expect(least).toBe(shown.length);
+  expect(card).toBe(false);
+  expect(v.current().error ?? null).toBeNull();
+  expect(turnsOf(v.current())).toEqual(expected(file));
+  // And it follows through the server from there.
+  appendFileSync(file, turnText(400));
+  expect(await waitFor(() => settled(v) && v.current().turns.length === expected(file).length)).toBe(true);
+  expect(turnsOf(v.current())).toEqual(expected(file));
+}, 90000);
 
 test("on: a fallback read that finds the transcript gone keeps the pane's turns and marks it missing", async () => {
   localMachine();

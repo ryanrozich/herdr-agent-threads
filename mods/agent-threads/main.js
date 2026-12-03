@@ -153,6 +153,7 @@ const TURN_KEYED = Object.freeze([
   ["scrollTo", ["key", "or", "head"], { lazy: true }], ["openWait", ["key"], { lazy: true }], ["pinResume", ["key", "part"]],
   ["outlineBack", ["sel", "top"]], ["flash", ["key"], { lazy: true }], ["railGrow", ["key"], { lazy: true }], ["selEditor", ["key"]],
   ["latestDue", ["sel"], { lazy: true, keep: true }], ["trajFrom", ["turn"], { lazy: true, keep: true }],
+  ["findLand", ["sel"], { lazy: true, keep: true }],
   ["renderWant", { scrollTo: ["key", "or", "head"] }, { lazy: true }],
 ]);
 // Fields keyed by turn that a trim does not move: it starts them over (guard, dropAnchor,
@@ -167,6 +168,7 @@ const TURN_KEYED_RESET = Object.freeze([
   "codeInfo", "landed", "diagramOpened", "outputOpened", "drawingRow", "drawError", "lastRange",
   "stickyShown", "stickyNow", "buildRail", "railMemo", "dayOfRows", "stickRows", "staleRows", "buildStale", "hoverPin", "unpinDown", "railHover", "railQuiet", "railHeld",
   "dayAbove", "railSeen", "focusedEd", "ledgerShown", "ledgerJob", "tlFails", "shareSeen",
+  "find", "found", "matchMemo",
 ]);
 
 const ICON = (n) => `mods/${MOD}/${n}.svg`;
@@ -283,6 +285,9 @@ const BAND_MARK = 100;
 // One slice of a rows build: past this, buildRows stops at the next turn and the next frame
 // goes on (buildStep).
 const BUILD_MS = 10;
+// One slice of a search's count (findStep): past this it stops at the next turn and the next
+// frame goes on. A draw has the rows' slice too, and Herdr gives a draw 50 ms.
+const FIND_MS = 4;
 // The timeline's build from nothing, a draw (timeline.js tlBuildGo): at 5,600 turns the whole
 // build took 26 ms on the test machine, and it grows with the turns, so it goes on over draws.
 const TL_BUILD_MS = 8;
@@ -2853,10 +2858,11 @@ export default class Threads extends View {
     this.follow = false;
     this.toBottom = false; // a jump to the newest turn still waiting would take this frame
     const q = this.filterText();
-    const hidden = (q && !threadMatches(s.turns, turn, q)) || !isShown(turn, { agentTurns: this.prefs.agentTurns, live: p.state === "live", turns: s.turns });
+    const miss = Boolean(q && !this.hitOf(s, turn, q));
+    const hidden = miss || !isShown(turn, { agentTurns: this.prefs.agentTurns, live: p.state === "live", turns: s.turns });
     this.pinVisit = hidden ? key : null;
     // The note above the turn can be out of view when the place is further down.
-    if (hidden) this.say(visitNote(Boolean(q && !threadMatches(s.turns, turn, q))), "pin", cx, 3000);
+    if (hidden) this.say(visitNote(miss), "pin", cx, 3000);
     // A return puts the turn's head at the top of the pane, so the message under it matches
     // the pin's line. A second press of the same number, before the view moves, goes on to
     // the place the person left, under a line that says the turn starts above.
@@ -3143,8 +3149,14 @@ export default class Threads extends View {
           // reads the file again into a copy (shadow), and the pane keeps what it shows until the
           // copy is whole (shadowIn). s.srv stays set until then, so a read cut short does it again.
           let shadow = moved && !srv && !s.on && s.srv && s.turns.length ? this.shadowOf(s) : null;
+          // The other way (the link is up again after a fallback), with the session whole: the
+          // pane keeps its turns, and the server's take their places as they come, asked for
+          // from no cursor with versions above these (serverPull, which leaves the count alone
+          // until the server has read the whole file: srvKeep).
+          const kept = moved && srv && !s.on && !s.srv && s.loaded && s.turns.length > 0;
           if (!shadow) s.srv = srv;
-          if (moved && !shadow) this.restart(s, true);
+          if (kept) Object.assign(s, { cursor: null, vbase: s.version, srvV: 0, srvKeep: true });
+          else if (moved && !shadow) this.restart(s, true);
           if (srv) {
             let got;
             for (let tried = false; ; tried = true) {
@@ -3449,7 +3461,10 @@ export default class Threads extends View {
         continue;
       }
       const cut = droppedOf(s);
-      s.turns.length = Math.max(0, last.count - cut);
+      // A pane taken back from the local reader with its turns (read: srvKeep) keeps the ones
+      // past the server's count until the server has read the whole file.
+      if (!s.srvKeep || last.loaded) s.turns.length = Math.max(0, last.count - cut);
+      if (last.loaded) delete s.srvKeep;
       s.open = openN.map((n) => s.turns[n - 1 - cut]).filter(Boolean);
       // The header points at its own turns (the running update, a guessed end) by number
       // ({ $turn: n }): decoded again once the turns are in, so they are the pane's turns of
@@ -3859,6 +3874,10 @@ export default class Threads extends View {
   // After trim() let go of k turns of session si: every field on TURN_KEYED names the same turn
   // under its new number, and a key of a turn that went is dropped (budget.js shiftKey).
   shiftKeys(si, k) {
+    // A search's count holds keys by their old numbers: it starts over (findStep).
+    this.find = null;
+    this.found = null;
+    this.matchMemo = null;
     const sh = (x) => shiftKey(x, si, k);
     const props = (v, how, opt) => {
       const out = { ...v };
@@ -4983,7 +5002,7 @@ export default class Threads extends View {
         // Agent turns while they are hidden: skipped, and counted in the header instead.
         const visit = key === this.pinVisit;
         const off = !shown(turn, ti);
-        const miss = q && !threadMatches(s.turns, turn, q);
+        const miss = q && !this.hitOf(s, turn, q);
         if (!off && (agentRail || !turn.agent || ti === liveTi)) rail.push({ key, turn, day: turn.day ?? dayKey(turn.ts), live: ti === liveTi, miss: Boolean(miss) });
         if (off && !visit) continue;
         if (miss && !visit) { unmatched++; continue; }
@@ -8823,10 +8842,24 @@ export default class Threads extends View {
       // field already says it is the first mention or the newest, and nothing wraps.
       case "olderMatch":
       case "newerMatch": {
+        // A step is the reader's: a new search's own move to its newest match is called off.
+        this.findLand = null;
         const mk = this.matchKeys(keys);
-        if (!mk.length) return false;
+        const d = name === "olderMatch" ? -1 : 1;
         const i = mk.indexOf(this.sel);
-        const j = i < 0 ? mk.length - 1 : i + (name === "olderMatch" ? -1 : 1);
+        // A search still being counted (newest first) has not reached every match: from a
+        // match it has not counted yet, the step is to the next match in the list that way,
+        // not to the newest. It looks for FIND_MS, as a slice of the count does; past that the
+        // selection stays, and the next press goes on from what is kept by turn (hitOf).
+        if (i < 0 && at >= 0 && this.matchesNow(this.sel)) {
+          const until = now() + FIND_MS;
+          let j = at + d;
+          for (let looked = 0; j >= 0 && j < keys.length && !this.matchesNow(keys[j]); j += d) if (looked++ && now() > until) return true;
+          if (j >= 0 && j < keys.length) { go(j); this.follow = false; }
+          return true;
+        }
+        if (!mk.length) return false;
+        const j = i < 0 ? mk.length - 1 : i + d;
         if (j < 0 || j >= mk.length) return true;
         go(keys.indexOf(mk[j]));
         // A step never follows, even onto the last row: a match streaming in must not move
@@ -9604,6 +9637,7 @@ export default class Threads extends View {
       // render may have lost: left set, they never asked again, and a rows build never went on.
       this.buildNext = false;
       this.shapeNext = false;
+      this.findNext = false;
       this.probeNext = false;
       // So are the sender count's next draw and a held column's draw once the pane is still.
       this.countNext = false;
@@ -9700,6 +9734,14 @@ export default class Threads extends View {
     if (this.rowJob && !this.buildNext) {
       this.buildNext = true;
       cx.timer.after(0, (cx) => { this.buildNext = false; cx.notify(); });
+    }
+    // A search still being counted: this draw's slice of it (findStep, once a draw, whether or
+    // not the field is drawn), and the next frame goes on. Its newest match still to be gone
+    // to waits on the rows, which ask for their own frames above.
+    if (this.filterText()) this.findStep();
+    if (this.filterText() && !this.searchDone() && !this.findNext) {
+      this.findNext = true;
+      cx.timer.after(0, (cx) => { this.findNext = false; cx.notify(); });
     }
     if ((this.shapeLeft > 0 || this.staleRows?.length) && !this.shapeNext) {
       this.shapeNext = true;
@@ -10455,16 +10497,17 @@ export default class Threads extends View {
     if (n != null) return !n ? "turn #" : this.jumpKey(n) ? `turn ${n}` : `no turn ${n}`;
     const q = this.filterText();
     if (!q) return null;
-    const status = this.status();
-    let hit = 0, hiddenHit = 0;
+    // The matches so far, while the session is still being looked through (findStep): a count
+    // that is not the whole one says so, and never that there is no match or which is first.
+    const f = this.findNow();
+    if (!f.done) {
+      const some = this.view === "pinned" ? this.matchKeys().length : f.hit;
+      return some ? `Searching… ${some.toLocaleString()} so far` : "Searching…";
+    }
     // The Pinned view shows every pin, agent message or not, and nothing else: the matches
     // are the pins the search matches.
-    if (this.view === "pinned") hit = this.matchKeys().length;
-    else this.sessions.forEach((s, si) => s.turns.forEach((t, ti) => {
-      const on = isShown(t, { agentTurns: this.prefs.agentTurns, live: this.isLive(s, si, ti, status), turns: s.turns });
-      const m = threadMatches(s.turns, t, q);
-      if (on) { if (m) hit++; } else if (m) hiddenHit++;
-    }));
+    const hit = this.view === "pinned" ? this.matchKeys().length : f.hit;
+    const hiddenHit = this.view === "pinned" ? 0 : f.hidden;
     const hidden = hiddenHit ? ` · ${hiddenHit} hidden` : "";
     if (!hit) return `No matches${hidden}`;
     const { at, n: all } = this.matchPlace();
@@ -11493,14 +11536,125 @@ export default class Threads extends View {
   filterText() { return jumpTarget(this.query) == null ? this.query.trim() : ""; }
   // The keys of the turns the search matches, oldest first, from the list's turn keys: a
   // pin's visit can show a turn that does not match, which is not a match to step to.
-  matchKeys(keys = this.turnKeys(this.allRows())) {
+  // No call walks the session: the matches are the search's set (findStep), which is counted in
+  // slices across draws, so while it is counted these are the matches found so far.
+  matchKeys(keys = null) {
     const q = this.filterText();
     if (!q) return [];
-    return keys.filter((k) => {
-      const s = this.sessions[Number(k.split(":")[0])];
-      const t = this.findTurn(k);
-      return Boolean(s && t && threadMatches(s.turns, t, q));
-    });
+    const f = this.findNow();
+    const rows = keys ? null : this.allRows();
+    const m = this.matchMemo;
+    if (rows && m && m.f === f && m.n === f.set.size && m.rows === rows && m.ver === (this.baseVer ?? 0)) return m.keys;
+    const out = (keys ?? this.turnKeys(rows)).filter((k) => f.set.has(k));
+    if (rows) this.matchMemo = { f, n: f.set.size, rows, ver: this.baseVer ?? 0, keys: out };
+    return out;
+  }
+  // Whether a turn matches the search, kept by turn: threadMatches reads the turn's prompt and
+  // reply and the reply of the row that answers it, and joins and lowers them each time. What it
+  // read is named by the versions of the turn, of the row before it and of the one with its
+  // answer (turn.v, which the reader moves on with each event that may change a turn).
+  hitOf(s, turn, q) {
+    const memo = (this.hitMemo ??= new WeakMap());
+    const n = turn.answeredIn ?? turn.answeredBy ?? 0;
+    const st = `${turn.v ?? 0}.${n}.${n ? (s.turns[n - 1]?.v ?? 0) : 0}.${s.turns[turn.n - 2]?.v ?? 0}.${this.sendersVer ?? 0}`;
+    const e = memo.get(turn);
+    if (e && e.q === q && e.st === st) return e.m;
+    const m = threadMatches(s.turns, turn, q);
+    memo.set(turn, { q, st, m });
+    return m;
+  }
+  // Whether the turn of a key matches the search, counted yet or not.
+  matchesNow(key) {
+    const q = this.filterText();
+    const t = q && key ? this.findTurn(key) : null;
+    const s = t ? this.sessions[Number(key.split(":")[0])] : null;
+    return Boolean(s && this.hitOf(s, t, q));
+  }
+  // The search's count is whole: every turn has been looked at for the text in the field.
+  searchDone() { return !this.filterText() || Boolean(this.find?.done && this.find.key === this.findKey().key); }
+  // The count to show and step by: the one under way once it is whole; until then the last whole
+  // one for the same text, when there is one (a turn came in: the count is taken again from what
+  // is kept by turn, and the field keeps its numbers for those few frames), else what is found so far.
+  findNow() {
+    const f = this.findStep();
+    if (f.done) return f;
+    const was = this.found;
+    return was && was.q === f.q && was.rest === f.rest ? was : f;
+  }
+  // What a count is of: the text, what decides which turns are shown and their senders' names
+  // (rest), and each session as it is now.
+  findKey() {
+    const q = this.filterText();
+    const rest = `${this.prefs.agentTurns ? 1 : 0}|${this.sendersVer ?? 0}|${this.sessions.map((s) => s.id).join(",")}`;
+    return { q, rest, key: `${q}|${rest}|${this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}`).join(",")}` };
+  }
+  // One slice of the search's count: which turns match (set, by key), how many of those are
+  // shown (hit) and how many are hidden agent messages (hidden), and the newest shown match.
+  // From the newest turn back, so the match a new search goes to is found first. A slice ends
+  // at a turn once FIND_MS has passed, and the next draw goes on: one walk of a long session
+  // took a draw past Herdr's time, and each draw made three or four. A draw runs one slice,
+  // however often it asks; a key or a click runs one each time it asks.
+  findStep() {
+    const { q, rest, key } = this.findKey();
+    let f = this.find;
+    if (!f || f.key !== key) f = this.find = { key, q, rest, si: this.sessions.length - 1, ti: null, set: new Set(), hit: 0, hidden: 0, newest: null, done: false, frame: null };
+    // Its newest match may still wait for the rows to hold it (landFind).
+    if (f.done) { if (this.findLand) this.landFind(); return f; }
+    if (this.renderOpen && f.frame === this.renders) return f;
+    f.frame = this.renderOpen ? this.renders : null;
+    const until = now() + FIND_MS;
+    const agentTurns = this.prefs.agentTurns;
+    let looked = 0;
+    for (; f.si >= 0; f.si--, f.ti = null) {
+      const s = this.sessions[f.si];
+      if (f.ti == null) f.ti = s.turns.length - 1;
+      for (; f.ti >= 0; f.ti--) {
+        if (looked++ && now() > until) { this.landFind(); return f; }
+        const t = s.turns[f.ti];
+        if (!this.hitOf(s, t, q)) continue;
+        const k = `${f.si}:${t.n}`;
+        f.set.add(k);
+        if (isShown(t, { agentTurns, live: this.isLive(s, f.si, f.ti), turns: s.turns })) { f.hit++; f.newest ??= k; } else f.hidden++;
+      }
+    }
+    f.done = true;
+    this.found = f;
+    this.landFind();
+    return f;
+  }
+  // A new search goes to its newest match (setQuery) once that is known, which is in the
+  // search's first slice unless the newest turns hold none. Not when the reader has moved the
+  // list or the selection since, and not before the rows have the match: a selection the list
+  // does not hold would be dropped.
+  landFind() {
+    const L = this.findLand;
+    if (!L) return;
+    const q = this.filterText();
+    const f = this.find;
+    if (!q || L.moves !== (this.readerMoves ?? 0) || L.sel !== this.sel) { this.findLand = null; return; }
+    if (!f || f.q !== q) return;
+    // The selection is on a match: it stays.
+    if (this.sel && f.set.has(this.sel)) { this.findLand = null; return; }
+    if (L.at == null) {
+      const t = this.sel ? this.findTurn(this.sel) : null;
+      const s = this.sel ? this.sessions[Number(this.sel.split(":")[0])] : null;
+      L.at = Boolean(s && t && this.hitOf(s, t, q) && this.baseIndex?.has(this.sel));
+      if (L.at) { this.findLand = null; return; }
+    }
+    // The Pinned view lists pins alone: its newest match is the last pin the search matches.
+    let key = f.newest;
+    if (this.view === "pinned") {
+      if (!f.done) return;
+      // Not matchKeys: it asks for the count, which asks for this.
+      const mk = this.turnKeys(this.allRows()).filter((k) => f.set.has(k));
+      key = mk.length ? mk[mk.length - 1] : null;
+    }
+    if (!key) { if (f.done) this.findLand = null; return; }
+    if (!this.baseIndex?.has(key) && (this.rowJob || this.rowsKey == null)) return;
+    this.findLand = null;
+    this.sel = key;
+    this.follow = false;
+    this.scrollTo = { key, how: "center" };
   }
   // Where the selection is among the matches, counted from the newest: { at (1 for the
   // newest, 0 when no match is selected), n }.
@@ -11522,15 +11676,17 @@ export default class Threads extends View {
     this.query = text ?? "";
     const n = jumpTarget(this.query);
     // A search starts at its newest match: the selection moves there unless it is on a match.
+    // The newest match is known once the search's count has reached it (findStep, newest
+    // first): at once on most sessions, in a later frame when the newest turns hold none.
     if (n == null && this.filterText()) {
-      const mk = this.matchKeys();
-      if (mk.length && !mk.includes(this.sel)) {
-        this.sel = mk[mk.length - 1];
-        this.follow = false;
-        this.scrollTo = { key: this.sel, how: "center" };
-      }
+      this.findLand = { moves: this.readerMoves ?? 0, sel: this.sel, at: null };
+      // The rows for the new text, one slice of them: the match is gone to once they hold it.
+      this.allRows();
+      this.findStep();
+      this.landFind();
       return;
     }
+    this.findLand = null;
     const key = n ? this.jumpKey(n) : null;
     if (!key) return;
     if (cx && this.findTurn(key)?.agent && !this.prefs.agentTurns && !this.turnKeys(this.allRows()).includes(key)) this.setAgents(true, cx);
