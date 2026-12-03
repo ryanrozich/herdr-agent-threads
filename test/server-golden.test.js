@@ -1,0 +1,73 @@
+// bun test: the session server's protocol against its golden file (test/fixtures/protocol/
+// v1.golden, written by test/make-golden.js). The file's requests, sent again to a new server,
+// get the file's replies line for line; the file is what make-golden.js writes today; it has a
+// reply for every op and an error of every code a request alone can cause; and docs/protocol.md
+// names every op, code, agent and limit the server has. A change to the protocol fails here
+// until the golden file and the document are changed with it.
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { CAP, CODES, HARNESSES, MAX_ID, MAX_IDS, MAX_MIN, OPS, V, WAIT_DEFAULT, WAIT_MAX, check, utf8Length } from "../mods/agent-threads/server/protocol.js";
+import { GOLDEN, TRANSCRIPT, format, parse, readGolden, run, toWireLine } from "./make-golden.js";
+
+const root = join(import.meta.dir, "..");
+const DOC = readFileSync(join(root, "docs/protocol.md"), "utf8");
+// The codes no request line causes by itself: an extractor that stops, and a fault in the server.
+const NOT_IN_GOLDEN = ["read_failed", "internal"];
+const parsed = (line) => { try { return JSON.parse(line); } catch { return null; } };
+
+test("the golden file's requests get the golden file's replies", async () => {
+  const golden = readGolden();
+  expect(golden.length).toBeGreaterThan(15);
+  const got = await run(golden);
+  for (let i = 0; i < golden.length; i++) {
+    expect(`${golden[i].note}\n${got[i].reply}`).toBe(`${golden[i].note}\n${golden[i].reply}`);
+  }
+});
+
+test("the golden file is what make-golden.js writes", async () => {
+  expect(format(await run())).toBe(readFileSync(GOLDEN, "utf8"));
+});
+
+test("the golden file has a reply for every op and an error of every code a request can cause", () => {
+  const golden = readGolden();
+  const okOps = new Set();
+  const codes = new Set();
+  for (const g of golden) {
+    const req = parsed(g.request);
+    const rep = parsed(g.reply);
+    expect(rep).not.toBe(null);
+    expect(rep.v).toBe(V);
+    if (rep.ok) okOps.add(req.op);
+    else codes.add(rep.error.code);
+    // A reply carries its request's id, or null when the request had none it could give back.
+    expect(rep.id).toBe(req && (typeof req.id === "string" || typeof req.id === "number") ? req.id : null);
+    // The request check alone says which requests are refused before any op runs.
+    const refused = req ? check(JSON.parse(toWireLine(g.request))) : { code: "bad_json" };
+    if (refused) expect(rep.error?.code).toBe(refused.code);
+  }
+  expect([...okOps].sort()).toEqual([...OPS].sort());
+  expect([...codes].sort()).toEqual(CODES.filter((c) => !NOT_IN_GOLDEN.includes(c)).sort());
+});
+
+test("no golden reply is over the reply limit, and none holds a path of this machine", () => {
+  const text = readFileSync(GOLDEN, "utf8");
+  for (const g of parse(text)) expect(utf8Length(toWireLine(g.reply)) + 1).toBeLessThanOrEqual(CAP);
+  expect(text.includes(TRANSCRIPT)).toBe(false);
+  expect(text.includes(root)).toBe(false);
+});
+
+test("docs/protocol.md names every op, error code, agent and limit of the server", () => {
+  for (const op of OPS) expect(DOC).toContain(`### \`${op}\``);
+  for (const code of CODES) expect(DOC).toContain(`| \`${code}\` |`);
+  for (const h of HARNESSES) expect(DOC).toContain(`\`${h}\``);
+  const num = (n) => n.toLocaleString("en-US");
+  for (const n of [CAP, MAX_IDS, WAIT_MAX, WAIT_DEFAULT, MAX_MIN, MAX_ID]) expect(DOC).toContain(num(n));
+  expect(DOC).toContain(`"v": ${V}`);
+  expect(DOC).toContain("test/fixtures/protocol/v1.golden");
+});
+
+test("docs/protocol.md has a section for no op the server lacks", () => {
+  const ops = [...DOC.matchAll(/^### `([a-z_.]+)`$/gm)].map((m) => m[1]);
+  expect(ops.sort()).toEqual([...OPS].sort());
+});
