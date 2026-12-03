@@ -49,6 +49,9 @@ export class WsLink {
     this.resting = false;
     this.held = [];
     this.heldSock = null;
+    // For the debug report: every push held so far, and the last rest's count and end.
+    this.heldAll = 0;
+    this.lastRest = null;
   }
 
   // Opens the connection once; ready() then resolves to whether it is up.
@@ -111,6 +114,7 @@ export class WsLink {
       if (this.resting) {
         if (this.heldSock !== sock) { this.held = []; this.heldSock = sock; }
         this.held.push(m);
+        this.heldAll++;
         return;
       }
       // Read: acknowledged at once, so the server may send the next.
@@ -144,6 +148,7 @@ export class WsLink {
     const sock = this.heldSock;
     this.held = [];
     this.heldSock = null;
+    this.lastRest = { held: held.length, at: Date.now() };
     if (!held.length || !sock || sock !== this.sock) return;
     for (const m of held) this.give(m);
     this.put(sock, { v: V, op: "ack", upto: held[held.length - 1].push });

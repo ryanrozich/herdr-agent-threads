@@ -112,6 +112,9 @@ test("while the window rests, pushes are held and not acknowledged, so the serve
   link.rest(false);
   expect(got).toEqual([1, 2, 3]);
   expect(acks(sock)).toEqual([1, 3]);
+  // For the debug report.
+  expect(link.heldAll).toBe(2);
+  expect(link.lastRest.held).toBe(2);
   // Waking again changes nothing.
   link.rest(false);
   expect(acks(sock)).toEqual([1, 3]);

@@ -1651,6 +1651,7 @@ export default class Threads extends View {
     const rest = !windowShown();
     if (rest === this.resting) return rest;
     this.resting = rest;
+    if (rest) this.rests = (this.rests ?? 0) + 1;
     this.wsRest(rest);
     if (!rest) this.wake(cx);
     return rest;
@@ -1660,6 +1661,7 @@ export default class Threads extends View {
   // watch or a follow reported while resting), the looks the clock skipped, and a draw.
   wake(cx) {
     if (this.forgotten) return;
+    this.wokeAt = Date.now();
     if (this.current() && !this.reading) this.read(cx);
     if (this.lookDue) { this.lookDue = false; this.lookSoon(cx); }
     this.poll(cx);
@@ -1689,6 +1691,9 @@ export default class Threads extends View {
       header: this.headerText(), state: this.agentStateNow()?.word ?? null, unseen: this.unseen, bottomShown: this.bottomShown, pill: this.pillShown(), follow: Boolean(this.follow), range: this.lastRange ?? null, keysOpen: this.keysOpen,
       res: { kind: this.res.kind, guess: Boolean(this.res.guess), ended: this.res.ended ?? null, endedAt: this.res.endedAt ?? null, choices: this.res.choices?.length ?? 0, pendingId: this.res.pendingId ?? null, via: this.res.via ?? null },
       banners: this.bannerTitles(),
+      // The window's rests (restCheck): how many this pane took, when it last woke, and what the
+      // window's server link held (every push held so far, and the last rest's).
+      rest: { n: this.rests ?? 0, wokeAt: this.wokeAt ?? null, link: windowState().ws ? { held: windowState().ws.heldAll, last: windowState().ws.lastRest } : null },
       tried: (this.res.tried ?? []).map((x) => `${x.ok ? "ok" : "no"} ${x.what}: ${x.detail}`),
       sessions: this.sessions.map((x) => ({ id: x.id.slice(-4), turns: x.turns.length, loaded: Boolean(x.loaded), clearAt: x.clearAt, error: x.error ?? null, skipped: x.skipped ?? null, tail: tailOf(x) })),
       // The memory guard (budget.js): this pane's estimate and the window's, in MiB.
