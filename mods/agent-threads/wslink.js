@@ -185,6 +185,9 @@ export class WsLink {
     const r = await this.request("subscribe", { ...sub.addr, cursor: sub.cursor() ?? null, credits: CREDITS }, (ok) => { if (mine()) sub.id = ok.sub; }).catch(() => null);
     if (r && !mine()) this.request("unsubscribe", { sub: r.sub }).catch(() => {});
   }
+  // Whether the server holds key's subscription now: up, and the subscribe was answered with an
+  // id on this socket. One still out, or one the server refused, is not followed.
+  following(key) { return this.up && this.subs.get(key)?.id != null; }
   unsubscribe(key) {
     const sub = this.subs.get(key);
     if (!sub) return;

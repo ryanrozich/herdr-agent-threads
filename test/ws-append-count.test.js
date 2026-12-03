@@ -7,7 +7,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
-import { setup, fixture, paneWith, localMachine, wsLog, app, H } from "./render-harness.js";
+import { setup, fixture, paneWith, localMachine, wsLog, wsSockets, app, H, state } from "./render-harness.js";
 
 setup();
 
@@ -143,6 +143,109 @@ test("a push that ends where the pane already is starts no read, asks nothing an
   expect(v.reading).toBe(false);
   await sleep(150);
   expect(asked()).toBe(asks);
+}, 60000);
+
+// A pane on this computer's server, loaded and with its subscribe answered.
+async function followed() {
+  localMachine();
+  H.recordFiles[SETTINGS] = `${JSON.stringify({ serverLocal: true })}\n`;
+  const file = fixture("--only", "3");
+  const { v, cx } = await paneWith(file, (_cx, v) => { v.wsBackoff = [20, 40, 80]; }, 0);
+  views.push(v);
+  expect(await waitFor(() => settled(v) && v.current()?.srv === true && v.wsPushing())).toBe(true);
+  // Past the first push, so a change heard of now is not taken to be that push's.
+  await sleep(650);
+  expect(await waitFor(() => settled(v))).toBe(true);
+  const asked = () => wsLog.filter((e) => e.kind === "write" && msg(e).op === "turns").length;
+  return { v, cx, file, s: v.current(), link: globalThis.__agentThreadsWindow.ws, asked };
+}
+
+test("a turn or status change in the terminal asks nothing while the server pushes, and asks once no push came for it", async () => {
+  const { v, cx, asked } = await followed();
+  v.poll(cx);
+  await sleep(100);
+  expect(await waitFor(() => settled(v))).toBe(true);
+  const asks = asked();
+  state.terminals[0].status = "working";
+  v.poll(cx);
+  await sleep(150);
+  expect(asked()).toBe(asks);
+  expect(v.wsOwed).toBeTruthy();
+  // The wait ran out with no push (the server read nothing new, or could not): the pane asks.
+  cx.flush(500);
+  expect(v.wsOwed).toBeNull();
+  expect(await waitFor(() => asked() === asks + 1)).toBe(true);
+  expect(await waitFor(() => settled(v))).toBe(true);
+}, 60000);
+
+test("a push that comes while the pane waits ends the wait: nothing is asked when the wait's time is up", async () => {
+  const { v, cx, file, s, asked } = await followed();
+  const asks = asked();
+  const want = s.version;
+  v.fileWritten(cx);
+  expect(v.wsOwed).toBeTruthy();
+  appendFileSync(file, promptLine());
+  expect(await waitFor(() => settled(v) && s.version > want)).toBe(true);
+  expect(v.wsOwed).toBeNull();
+  cx.flush(500);
+  await sleep(150);
+  expect(asked()).toBe(asks);
+  // A change heard of just after a push is that push's: no wait is started.
+  v.fileWritten(cx);
+  expect(v.wsOwed).toBeNull();
+}, 60000);
+
+test("a server that stops answering: the watcher's change has the pane ask once the wait is up", async () => {
+  const { v, cx, file, asked } = await followed();
+  const asks = asked();
+  const sock = wsSockets.at(-1);
+  sock.hold(true);
+  appendFileSync(file, promptLine());
+  v.fileWritten(cx);
+  await sleep(200);
+  expect(asked()).toBe(asks);
+  cx.flush(500);
+  expect(await waitFor(() => asked() === asks + 1)).toBe(true);
+  expect(v.reading).toBe(true);
+  sock.hold(false);
+  expect(await waitFor(() => settled(v))).toBe(true);
+}, 60000);
+
+test("not followed by pushes, the watcher's change is read at once: a subscribe not answered, a link not up, an OpenCode session", async () => {
+  const { v, cx, s, link, asked } = await followed();
+  // The server never answered the subscribe (or refused it): no id, so no push can come.
+  const sub = link.subs.get(v);
+  const id = sub.id;
+  sub.id = null;
+  expect(v.wsPushing()).toBe(false);
+  let asks = asked();
+  v.fileWritten(cx);
+  expect(v.wsOwed ?? null).toBeNull();
+  expect(await waitFor(() => asked() === asks + 1)).toBe(true);
+  expect(await waitFor(() => settled(v))).toBe(true);
+  sub.id = id;
+  expect(v.wsPushing()).toBe(true);
+  // The link is connecting again.
+  link.state = "retrying";
+  expect(v.wsPushing()).toBe(false);
+  link.state = "up";
+  // The server watches no file for an OpenCode session: it reads the database on a timer.
+  const file = s.file;
+  s.file = "/tmp/acme/opencode.db#ses_1";
+  expect(v.wsPushing()).toBe(false);
+  s.file = file;
+  // A status change reads at once too, when no push will bring it.
+  sub.id = null;
+  v.poll(cx);
+  await sleep(100);
+  expect(await waitFor(() => settled(v))).toBe(true);
+  asks = asked();
+  state.terminals[0].status = "working";
+  v.poll(cx);
+  expect(v.reading).toBe(true);
+  expect(await waitFor(() => asked() > asks)).toBe(true);
+  expect(await waitFor(() => settled(v))).toBe(true);
+  sub.id = id;
 }, 60000);
 
 test("one appended write, with the local reader: counted for comparison", async () => {

@@ -651,6 +651,9 @@ const LATEST_NOTE = 20;
 const base = (p) => (p ?? "").split("/").pop().replace(/^-/, "");
 const dirname = (p) => p.slice(0, p.lastIndexOf("/"));
 const idOf = (p) => idOfFile(p);
+// How long a pane followed by this computer's server waits for the push of a change it heard
+// of before it asks for the turns itself (wsAwait).
+const WS_OWED_MS = 500;
 const POLL_MS = 3000; // how often a pane on Codex, OpenCode, Pi, Cursor or Antigravity looks for a new session
 const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? "" : "s"}`;
 const tilde = (p) => (p?.startsWith(home()) ? `~${p.slice(home().length)}` : p ?? "");
@@ -2994,7 +2997,9 @@ export default class Threads extends View {
       case "same":
         this.res = { ...r, ...this.endState(ended) };
         this.watch(dirname(r.file), cx); // re-arms the watch if it stopped
-        this.read(cx);
+        // Looked up again and still this session: read on, unless the server's pushes bring it.
+        if (cur.loaded && !cur.missing) this.changed(cx);
+        else this.read(cx);
         return;
       case "keep":
         // A guess never replaces a session we were told about.
@@ -3510,6 +3515,9 @@ export default class Threads extends View {
   }
   wsPushed(s, p, cx) {
     if (this.forgotten || this.current() !== s) return;
+    // The server spoke of this session: a change the pane waited on (wsAwait) is answered.
+    this.wsOwed = null;
+    this.wsPushAt = Date.now();
     if (p.kind === "new") { this.lookSoon(cx); return; }
     const turns = p.kind === "appended" || p.kind === "updated";
     // A push that ends where the pane already is (a read already out brought the same turns)
@@ -3526,19 +3534,37 @@ export default class Threads extends View {
     const c = parseSeq(cursor?.seq);
     return Boolean(b && c && c.gen === b.gen && c.version <= b.version && (cursor.head ?? null) === (s.cursor.head ?? null) && !s.missing);
   }
-  // Whether this computer's server follows the pane's session for it now: subscribed, on a
-  // link that is up. The server watches the file itself, and each change comes as a push.
+  // Whether this computer's server follows the pane's session for it now, so each change comes
+  // as a push: the link is up and the server answered this pane's subscribe (a subscribe still
+  // out, or one the server refused, is not a follow). Never an OpenCode session: the server
+  // watches no file for one, it reads the database again on a timer (server/watch.js DB_MS).
   wsPushing() {
     const s = this.current();
-    return Boolean(s && !s.on && s.srv && this.wsSubbed === s && windowState().ws?.up === true);
+    if (!s || s.on || !s.srv || this.wsSubbed !== s || harnessOfFile(s.file) === "opencode") return false;
+    return windowState().ws?.following(this) === true;
   }
-  // Herdr's folder watcher saw the session's file change. Read through this computer's server
-  // and followed by its pushes, the pane asks nothing: the same change comes as a push, and a
-  // read here would ask the server for the turns the push already holds.
-  fileWritten(cx) {
-    if (this.wsPushing()) return;
-    this.read(cx);
+  // The pane heard of a change (the folder watcher, or the terminal's turn or status). Not
+  // followed by pushes, it reads at once. Followed, it asks nothing, since the same change comes
+  // as a push, but it waits for that push no longer than WS_OWED_MS: a server that could not
+  // read the session, lost its watcher, or stopped answering sends none, and the read then asks
+  // for the turns, which shows the server's error or ends as a stalled read (watchRead). A push
+  // read in the last WS_OWED_MS is taken to be this change's.
+  changed(cx) {
+    if (!this.wsPushing()) { this.read(cx); return; }
+    this.wsAwait(cx);
   }
+  wsAwait(cx) {
+    const s = this.current();
+    if (this.wsOwed?.s === s || Date.now() - (this.wsPushAt ?? 0) < WS_OWED_MS) return;
+    const owed = (this.wsOwed = { s });
+    cx.timer.after(WS_OWED_MS, (cx) => {
+      if (this.wsOwed !== owed) return;
+      this.wsOwed = null;
+      if (!this.forgotten && this.current() === s && s.srv) this.read(cx);
+    });
+  }
+  // Herdr's folder watcher saw the session's file change.
+  fileWritten(cx) { this.changed(cx); }
   // The last push, as the first page of a read, when it holds every turn changed since the
   // pane's cursor: sent from that cursor or an earlier one, by the same server, on the same file,
   // and made at that cursor or a later one. A push read late (it waited while a read already out
@@ -4317,8 +4343,8 @@ export default class Threads extends View {
     else if (now.turn !== was.turn || now.status !== was.status) {
       // Read through a session server: the turns since the cursor are asked for at once,
       // beside the follow still out, rather than when it returns.
-      // One this computer's server pushes needs no asking: the push brings the turns.
-      if (this.current()?.srv && !this.wsPushing()) this.read(cx);
+      // One this computer's server pushes needs no asking: the push brings the turns (changed).
+      if (this.current()?.srv) this.changed(cx);
       this.resolve(cx);
     }
     else if (this.lookPolled()) this.resolve(cx);
