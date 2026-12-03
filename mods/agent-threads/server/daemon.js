@@ -10,7 +10,8 @@
 // 127.0.0.1 only, for the mod on the same computer (another machine's panes read over exec and
 // never use it); `core/rpc.sh --ws` prints that file. The folder is
 // $XDG_RUNTIME_DIR when it is set, absolute, ours and mode 0700, else ~/.cache/agent-threads/run
-// (0700). A socket path over 100 bytes (macOS takes 104, and its temp folders are long) moves
+// (0700); core/rpc.sh, which starts the daemon and every client, leaves XDG_RUNTIME_DIR out, so
+// both ends agree when the terminal's environment and the app's differ. A socket path over 100 bytes (macOS takes 104, and its temp folders are long) moves
 // to /tmp/agent-threads-<uid>/<h>-<hash>.sock, h from the home, refused when that folder is a
 // link or another user's.
 import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
