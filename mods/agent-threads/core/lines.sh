@@ -57,7 +57,7 @@ prefilter() {
       if (!match(h, /^[{]"timestamp":"[^"\\]*","ordinal":[0-9]+/)) next
       o = substr(h, 1, RLENGTH)
       sub(/.*:/, "", o)
-      if (o + 0 >= from + 0) print
+      if (!(o + 0 < from + 0)) print
     }'
   else
     cat
