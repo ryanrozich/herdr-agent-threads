@@ -6,7 +6,8 @@
 # A request goes through the server's long-lived client (server/follow.js) when it is up, which
 # costs no Node start: the line is left in its box as q.<n>, n is written to the box's pipe, and
 # the reply, one line, is read from a pipe made here, r.<n>. This script writes nowhere but that box.
-# Without the client, or when it cannot send the request, server/rpc.js sends it as before.
+# Without the client (its pid must be a follow.js on that box), when it cannot send the request,
+# or when its reply is cut short, server/rpc.js sends it as before.
 # THREADS_FOLLOW=off always sends it that way.
 node=${THREADS_NODE:-node}
 command -v "$node" > /dev/null 2>&1 || { echo "no node" >&2; exit 5; }
@@ -24,21 +25,42 @@ if [ -n "$one" ] && [ "${THREADS_FOLLOW:-on}" != off ]; then
   case $pid in "" | *[!0-9]*) pid= ;; esac
   n=$$
   umask 077
-  if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null && [ -p "$box/in" ] && mkfifo "$box/r.$n" 2> /dev/null; then
+  # A pid alone is not enough: a client ended with no time to clean up leaves its box, and after
+  # a reboot its pid can be any other process's. So the pid must be a follow.js on this box.
+  if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null && [ -p "$box/in" ]; then
+    case $(ps -ww -o args= -p "$pid" 2> /dev/null) in *"follow.js $box "*) ;; *) pid= ;; esac
+  else
+    pid=
+  fi
+  if [ -n "$pid" ] && mkfifo "$box/r.$n" 2> /dev/null; then
     # The reply's pipe is held open here, so it is read whatever becomes of its name.
     exec 3<> "$box/r.$n"
-    trap 'rm -f "$box/r.$n" "$box/q.$n"; exit 7' HUP INT TERM
     printf '%s\n' "$1" > "$box/q.$n"
-    # Ends the wait below if the client goes away before it answers.
-    ( while kill -0 "$pid" 2> /dev/null; do sleep 1; done; echo "!" >&3 ) > /dev/null 2>&1 < /dev/null &
+    # Ends the wait below if the client goes away before it answers, and clears up after this
+    # shell if it was ended with no time to (its reader then ends on the "!").
+    (
+      while kill -0 "$pid" 2> /dev/null && kill -0 "$n" 2> /dev/null; do sleep 1; done
+      echo "!" >&3
+      kill -0 "$n" 2> /dev/null && exit 0
+      rm -f "$box/r.$n" "$box/q.$n"
+    ) > /dev/null 2>&1 < /dev/null &
     w=$!
+    # The reply is read by a job, so a signal ends the wait at once. Only a whole reply is
+    # printed: one cut short ends with the "!" above, and the request then goes the old way.
+    (
+      out=$(head -n 1 <&3)
+      case $out in "{"*"}") printf '%s\n' "$out" ;; *) exit 9 ;; esac
+    ) &
+    j=$!
+    trap 'kill "$w" "$j" 2> /dev/null; echo "!" >&3; rm -f "$box/r.$n" "$box/q.$n"; exit 7' HUP INT TERM
     printf '%s\n' "$n" 1<> "$box/in"
-    out=$(head -n 1 <&3)
+    wait "$j"
+    rc=$?
     kill "$w" 2> /dev/null
     exec 3>&-
     rm -f "$box/r.$n" "$box/q.$n"
     trap - HUP INT TERM
-    case $out in "{"*) printf '%s\n' "$out"; exit 0 ;; esac
+    [ "$rc" = 0 ] && exit 0
   fi
 fi
 exec "$node" "$here/../server/rpc.js" "$@"

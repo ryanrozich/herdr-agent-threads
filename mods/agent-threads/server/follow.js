@@ -9,7 +9,7 @@
 // core/rpc.sh and removed here once read; `r.<n>`, the named pipe core/rpc.sh made for the reply.
 // Each request goes to the daemon with an id of this client's own, since two windows count
 // their ids alike, and its reply goes back with the id it came with. A request that cannot be
-// sent (bad JSON, no connection) or whose connection is lost is answered "!", and core/rpc.sh
+// sent (bad JSON, no connection, an id the server would refuse) or whose connection is lost is answered "!", and core/rpc.sh
 // then sends it the old way (server/rpc.js), which also tells the mod when no daemon answers.
 // A lost connection is opened again after BACKOFF_MS; after GIVE_UP_MS without one, or once the
 // daemon that started it is gone, the client removes its box and exits.
@@ -19,6 +19,7 @@ import { constants, mkdirSync, openSync, readFileSync, rmSync, unlinkSync, write
 import { Socket, connect } from "node:net";
 import { dirname } from "node:path";
 import { isMain, ours } from "./daemon.js";
+import { idOf } from "./protocol.js";
 
 export const BACKOFF_MS = [100, 250, 500, 1000, 2000, 5000];
 export const GIVE_UP_MS = 30000;
@@ -76,6 +77,14 @@ export function withId(line, id) {
   return line.replace(/^\{"id":[0-9]+,/, `{"id":${JSON.stringify(own)},`);
 }
 
+// The request as it goes to the daemon, with this client's id k. A detail that names its call in
+// its id (protocol.js callOf) keeps that name as `call`, which the server reads first.
+export function outgoing(req, k) {
+  const out = { ...req, id: k };
+  if (req.op === "detail" && typeof req.call !== "string") out.call = req.id;
+  return out;
+}
+
 function main() {
   const [box, sock] = process.argv.slice(2);
   if (!box?.startsWith("/") || !sock?.startsWith("/")) { process.stderr.write("usage: follow.js <box> <socket>\n"); process.exit(2); }
@@ -121,10 +130,13 @@ function main() {
     const text = takeReq(box, n);
     let req = null;
     try { req = JSON.parse(text); } catch { req = null; }
-    if (!conn || !req || typeof req !== "object" || Array.isArray(req)) { answer(box, n, "!"); return; }
+    // A request whose id the server would refuse (none, or not one it sends back) is not sent
+    // from here, since it would go with an id that passes: it goes the old way and gets the
+    // server's own refusal.
+    if (!conn || !req || typeof req !== "object" || Array.isArray(req) || idOf(req) === null) { answer(box, n, "!"); return; }
     const k = ++seq;
     pending.set(k, { n, id: req.id });
-    conn.write(`${JSON.stringify({ ...req, id: k })}\n`);
+    conn.write(`${JSON.stringify(outgoing(req, k))}\n`);
   };
   const inbox = new Socket({ fd, readable: true, writable: false });
   let buf = "";

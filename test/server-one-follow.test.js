@@ -2,14 +2,17 @@
 // requests through. With it up a request starts no Node (the client's node is a program that
 // only fails, and the reply still comes); requests at once with the same id each get their own
 // reply; without the client, or once it is gone, a request goes the old way (server/rpc.js);
-// the box goes with the daemon.
+// the box goes with the daemon. A box left behind, a reply cut short and a request ended by a
+// signal neither hang nor leave anything; a client that ends is started again; and a request
+// answers the same through the client as without it.
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { followBox } from "../mods/agent-threads/server/daemon.js";
-import { withId } from "../mods/agent-threads/server/follow.js";
-import { bigFixture, daemonEnv, daemonPaths, rpcRun, sleep, stopDaemons } from "./server-harness.js";
+import { outgoing, withId } from "../mods/agent-threads/server/follow.js";
+import { bigFixture, daemonEnv, daemonPaths, rpcRun, rpcSh, sleep, stopDaemons } from "./server-harness.js";
 
 const homes = [];
 afterAll(() => stopDaemons(homes));
@@ -61,16 +64,147 @@ test("requests at once with the same id each get their own reply", async () => {
   });
 }, 30000);
 
-test("a request with no id, and one that is not JSON, answer as they do without the client", async () => {
+test("a request the server refuses for its id, and one that is not JSON, answer as they do without the client", async () => {
   const h = home();
   const { env } = await up(h);
-  const none = await rpcRun(env, '{"v":1,"op":"hello"}', { node: NO_NODE, start: false });
-  expect(none.reply?.id).toBe(null);
-  expect(none.reply?.ok?.server).toBe("agent-threads");
+  const off = { ...env, THREADS_FOLLOW: "off" };
+  // No id, an id that is not a string or a number, and one too long: the server's own refusal.
+  for (const line of ['{"v":1,"op":"hello"}', '{"v":1,"op":"hello","id":{"a":1}}', JSON.stringify({ v: 1, op: "hello", id: "x".repeat(300) })]) {
+    const box = await rpcRun(env, line, { start: false });
+    const old = await rpcRun(off, line, { start: false });
+    expect(box.code).toBe(0);
+    expect(box.reply?.error?.code).toBe("bad_request");
+    expect(box.reply).toEqual(old.reply);
+  }
   // Not JSON: the client does not send it, and server/rpc.js does, as before.
   const bad = await rpcRun(env, "{nope", { start: false });
   expect(bad.code).toBe(0);
   expect(bad.reply?.error?.code).toBe("bad_json");
+}, 30000);
+
+test("a detail that names its call in its id answers as it does without the client", async () => {
+  const h = home();
+  const { env } = await up(h);
+  const off = { ...env, THREADS_FOLLOW: "off" };
+  const file = bigFixture(1);
+  for (const id of ["toolu_x", 5]) {
+    const line = JSON.stringify({ v: 1, op: "detail", id, file, harness: "claude" });
+    const box = await rpcRun(env, line, { node: NO_NODE, start: false });
+    const old = await rpcRun(off, line, { start: false });
+    expect(box.code).toBe(0);
+    expect(box.reply?.id).toBe(id);
+    expect(box.reply).toEqual(old.reply);
+  }
+  expect(Boolean((await rpcRun(env, JSON.stringify({ v: 1, op: "detail", id: "toolu_x", file, harness: "claude" }), { node: NO_NODE, start: false })).reply?.ok)).toBe(true);
+  expect(outgoing({ op: "detail", id: "c", call: "d" }, 3)).toEqual({ op: "detail", id: 3, call: "d" });
+  expect(outgoing({ op: "detail", id: "c" }, 3)).toEqual({ op: "detail", id: 3, call: "c" });
+  expect(outgoing({ op: "hello", id: "c" }, 3)).toEqual({ op: "hello", id: 3 });
+}, 30000);
+
+// A box whose pid is a live process that is not the client: left by a client that had no time to
+// clean up, its pid since given to another process.
+test("a box left behind, its pid now another process's, is not waited on", async () => {
+  const h = home();
+  const box = boxOf(h);
+  mkdirSync(box, { recursive: true });
+  execFileSync("mkfifo", [join(box, "in")]);
+  const other = spawn("sleep", ["30"], { stdio: "ignore" });
+  try {
+    writeFileSync(join(box, "pid"), String(other.pid));
+    const t0 = Date.now();
+    const r = await rpcRun(daemonEnv(h, 20000), { op: "hello" }, { start: false });
+    expect(r.code).toBe(7);
+    expect(r.stdout).toBe("");
+    expect(Date.now() - t0).toBeLessThan(5000);
+    expect(readdirSync(box).sort()).toEqual(["in", "pid"]);
+  } finally { other.kill("SIGKILL"); }
+}, 30000);
+
+// A stand-in client: it takes one request, writes the start of a reply larger than it finishes,
+// and ends. core/rpc.sh sees it gone, and must not print what it got.
+const CUT_SHORT = `
+const fs = require("node:fs");
+const box = process.argv[2];
+fs.mkdirSync(box, { recursive: true });
+require("node:child_process").execFileSync("mkfifo", [box + "/in"]);
+const fd = fs.openSync(box + "/in", fs.constants.O_RDWR);
+fs.writeFileSync(box + "/pid", String(process.pid));
+const b = Buffer.alloc(32);
+const n = b.toString("utf8", 0, fs.readSync(fd, b)).trim();
+const out = fs.openSync(box + "/r." + n, "w");
+fs.writeSync(out, '{"id":1,"v":1,"ok":{"turns":[');
+process.exit(0);
+`;
+test("a reply cut short by the client going away is not printed, and the request goes the old way", async () => {
+  const h = home();
+  const box = boxOf(h);
+  const dir = mkdtempSync(join(tmpdir(), "threads-cut-"));
+  writeFileSync(join(dir, "follow.js"), CUT_SHORT);
+  const fake = spawn("node", [join(dir, "follow.js"), box, "x"], { stdio: "ignore" });
+  for (let i = 0; i < 100 && !pidIn(box); i++) await sleep(50);
+  expect(pidIn(box)).toBe(fake.pid);
+  const t0 = Date.now();
+  // No daemon answers, so the old way ends 7, which is what makes the mod start the server.
+  const r = await rpcRun(daemonEnv(h, 20000), { op: "hello" }, { start: false });
+  expect(r.stdout).toBe("");
+  expect(r.code).toBe(7);
+  // The stand-in ends only once it has taken the request, so the request went to it.
+  expect(fake.exitCode).toBe(0);
+  expect(Date.now() - t0).toBeLessThan(6000);
+  expect(readdirSync(box).sort()).toEqual(["in", "pid"]);
+}, 30000);
+
+// A request that waits: a follow at the end of a session nothing writes to.
+async function waiting(env) {
+  const file = bigFixture(1);
+  const turns = await rpcRun(env, { op: "turns", file, harness: "claude", since: null, next: null }, { start: false });
+  const line = JSON.stringify({ v: 1, id: 1, op: "follow", file, harness: "claude", cursor: turns.reply.ok.cursor, wait_ms: 20000 });
+  const p = spawn("sh", [rpcSh, line], { env, stdio: "ignore" });
+  const done = new Promise((res) => p.on("exit", (code, sig) => res({ code, sig, at: Date.now() })));
+  return { p, done };
+}
+const inBox = (box) => readdirSync(box).sort();
+
+test("a request ended by a signal ends at once and leaves nothing in the box", async () => {
+  const h = home();
+  const { env, box } = await up(h);
+  const { p, done } = await waiting(env);
+  for (let i = 0; i < 100 && inBox(box).length < 3; i++) await sleep(20);
+  expect(inBox(box)).toContain(`r.${p.pid}`);
+  const t0 = Date.now();
+  p.kill("SIGTERM");
+  const end = await done;
+  expect(end.code).toBe(7);
+  expect(end.at - t0).toBeLessThan(2000);
+  expect(inBox(box)).toEqual(["in", "pid"]);
+  // The next request is answered as before.
+  expect((await rpcRun(env, { op: "hello" }, { node: NO_NODE, start: false })).code).toBe(0);
+}, 30000);
+
+test("a request killed outright has its pipe cleared from the box by its own watcher", async () => {
+  const h = home();
+  const { env, box } = await up(h);
+  const { p, done } = await waiting(env);
+  for (let i = 0; i < 100 && inBox(box).length < 3; i++) await sleep(20);
+  expect(inBox(box)).toContain(`r.${p.pid}`);
+  p.kill("SIGKILL");
+  await done;
+  for (let i = 0; i < 80 && inBox(box).length > 2; i++) await sleep(50);
+  expect(inBox(box)).toEqual(["in", "pid"]);
+}, 30000);
+
+test("a client that ends while the daemon lives is started again", async () => {
+  const h = home();
+  const { env, box, daemon } = await up(h);
+  const first = pidIn(box);
+  process.kill(first, "SIGKILL");
+  for (let i = 0; i < 100 && (pidIn(box) === first || !pidIn(box)); i++) await sleep(50);
+  const second = pidIn(box);
+  expect(second).not.toBe(first);
+  expect(alive(second)).toBe(true);
+  const r = await rpcRun(env, { op: "hello", id: "again" }, { node: NO_NODE, start: false });
+  expect(r.code).toBe(0);
+  expect(r.reply?.ok?.pid).toBe(daemon);
 }, 30000);
 
 // Larger than a pipe holds at once, so the reply is written as the shell reads it.
