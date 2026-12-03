@@ -13,7 +13,8 @@ import { tmpdir } from "node:os";
 import { setup, fakeMachine, fixture, makeCx, unsliced, Threads, H, root } from "./render-harness.js";
 import { fakeServers } from "./server-route.js";
 import { slug } from "../mods/agent-threads/session.js";
-import { failure } from "../mods/agent-threads/server/protocol.js";
+import { check, failure } from "../mods/agent-threads/server/protocol.js";
+import { droppedOf, measure, trim } from "../mods/agent-threads/budget.js";
 
 setup();
 
@@ -148,5 +149,67 @@ test("the session's version moves only once a page's turns are in, not while a b
   expect(seen.length).toBeGreaterThan(0);
   expect(seen.every((x) => x === before)).toBe(true);
   expect(v.current()?.version).toBeGreaterThan(before);
+  expect(JSON.stringify(v.current()?.turns[0] ?? null).includes("and one more line.")).toBe(true);
+}, 60000);
+
+test("a call's detail and its step group in an OpenCode session on m1 go to the server with the session's database and id", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m, fixture("--only", "2"));
+  const fake = serve("m1");
+  const { v, cx } = await paneOn("m1/t4");
+  expect(v.current()?.srv).toBe(true);
+  // An OpenCode session is "<database>#<session id>"; the server reads it by db and oid.
+  const oc = "/w/oc/opencode.db#ses_000000000000000000000001";
+  const asked = [];
+  H.rpcHook = async (at, req) => {
+    if (at === "m1" && (req?.op === "detail" || req?.op === "calls")) {
+      asked.push(req);
+      return check(req) ? failure(req.id, check(req).code, check(req).message) : failure(req.id, "read_failed", "no such session here");
+    }
+    return fake.answer(req);
+  };
+  let before = cx.pending.length;
+  v.detailRead(cx, { key: `m1:${oc}#call_1`, file: oc, on: "m1", id: "call_1" }, 1, false);
+  await Promise.all(cx.pending.slice(before));
+  v.callDue = [{ file: oc, on: "m1", ver: 1, ids: ["call_2", "call_3"], tail: false, tok: 1 }];
+  v.callBusy = false;
+  before = cx.pending.length;
+  v.flushCalls(cx);
+  cx.flush(0);
+  await Promise.all(cx.pending.slice(before));
+  expect(asked.map((r) => [r.op, r.harness, r.db ?? null, r.oid ?? null])).toEqual([
+    ["detail", "opencode", "/w/oc/opencode.db", "ses_000000000000000000000001"],
+    ["calls", "opencode", "/w/oc/opencode.db", "ses_000000000000000000000001"],
+  ]);
+  expect(asked.map((r) => check(r))).toEqual([null, null]);
+}, 60000);
+
+test("a big turn whose pieces are out while the window trims the session lands under its number less the turns trimmed", async () => {
+  // Turn 1 small, turn 2 one reply of 120,000 characters: with max 65,536 it comes as big.
+  const src = join(mkdtempSync(join(tmpdir(), "threads-srvcut-")), `${ID}.jsonl`);
+  const user = (i, text) => line({ type: "user", message: { role: "user", content: text }, uuid: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}` });
+  writeFileSync(src, `${[user(1, "First, a short one."), reply(1, "Short."), user(2, "Write it all out."), reply(2, "lorem ipsum ".repeat(10000))].join("\n")}\n`);
+  const m = fakeMachine("m1");
+  const file = claudeOn(m, src);
+  serve("m1", { max: 65536 });
+  const inner = H.rpcHook;
+  const { v, cx } = await paneOn("m1/t4");
+  const s = v.current();
+  expect(s?.srv).toBe(true);
+  expect(s?.turns.length).toBe(2);
+  // The agent writes one more reply into turn 2; while its pieces are out, the window's budget
+  // lets turn 1 go (another pane joined the session past the budget: budget.js trim).
+  appendFileSync(file, `${reply(3, "and one more line.")}\n`);
+  let trimmed = 0;
+  H.rpcHook = async (at, req) => {
+    if (at === "m1" && req?.op === "turn" && !trimmed) { measure(v.current()); trimmed = trim(v.current(), 0, 1); }
+    return inner(at, req);
+  };
+  v.read(cx);
+  await waitFor(() => trimmed > 0 && !v.reading);
+  expect(trimmed).toBe(1);
+  expect(droppedOf(v.current())).toBe(1);
+  expect(v.current()?.turns.length).toBe(1);
+  expect(v.current()?.turns[0]?.n).toBe(1);
   expect(JSON.stringify(v.current()?.turns[0] ?? null).includes("and one more line.")).toBe(true);
 }, 60000);
