@@ -1,25 +1,55 @@
-// bun test: the Herdr versions whose divider drag is checked to keep weight units (ui.js
-// WEIGHT_HERDR), on the render harness (test/render-harness.js). Herdr 0.1.18's drag_to,
-// layout.resize, split and close code is the same as 0.1.17's, so on 0.1.18 the Pinned pair
-// goes on weights as on 0.1.16 and 0.1.17. The pair's and the row's other tests are in
-// render.test.js ("the version gate", "on a listed Herdr version the Pinned pair ...").
+// bun test: which Herdr versions take weights (ui.js weightHerdr, WEIGHT_HERDR_FROM,
+// WEIGHT_HERDR_BAD), on the render harness (test/render-harness.js). Every version from the
+// first checked one up is trusted, a later release not yet seen too, unless the known-bad list
+// names it; an older one stays at px. The pair's and the row's other tests are in
+// render.test.js ("the version gate", "on Herdr ... the Pinned pair ...").
 import { test, expect, spyOn } from "bun:test";
-import { WEIGHT_HERDR, weightHerdr } from "../mods/agent-threads/ui.js";
+import { WEIGHT_HERDR_FROM, WEIGHT_HERDR_BAD, herdrVersion, herdrVersionOrder, weightHerdr } from "../mods/agent-threads/ui.js";
 import { draw, H, keyEv, log, makeCx, pinPane, settle, setup, state, Threads } from "./render-harness.js";
 
 setup();
 
-test("Herdr 0.1.18 to 0.1.20 are on the weights list, after 0.1.16 and 0.1.17, matched exactly", () => {
-  expect(WEIGHT_HERDR).toEqual(["0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20"]);
-  expect(["0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20"].map(weightHerdr)).toEqual(Array(5).fill(true));
-  expect(["0.1.21", "v0.1.20", "0.1.20-dev", "0.1.18.1", null].map(weightHerdr)).toEqual(Array(5).fill(false));
+test("weights start at Herdr 0.1.16 and no released version is on the known-bad list", () => {
+  expect(WEIGHT_HERDR_FROM).toBe("0.1.16");
+  expect(WEIGHT_HERDR_BAD).toEqual([]);
+});
+
+test("every Herdr version from 0.1.16 up takes weights, one not yet released too, and an older one does not", () => {
+  expect(["0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21", "0.1.100", "0.2.0", "0.10.0", "1.0.0", "2.3.4"].map(weightHerdr)).toEqual(Array(11).fill(true));
+  expect(["0.1.15", "0.1.9", "0.1.2", "0.0.99", "0.0.160"].map(weightHerdr)).toEqual(Array(5).fill(false));
+});
+
+test("a pre-release counts as before its release: one of 0.1.16 stays at px, one of a later version takes weights", () => {
+  expect(["0.1.16-rc.1", "0.1.16-dev", "0.1.15-rc.9"].map(weightHerdr)).toEqual([false, false, false]);
+  expect(["0.1.17-dev", "0.1.21-rc.1", "0.2.0-alpha", "0.1.16+build.7", "0.1.17-dev+abc"].map(weightHerdr)).toEqual(Array(5).fill(true));
+});
+
+test("what is not three numbers with an optional pre-release stays at px", () => {
+  expect(["v0.1.19", "0.1.18.1", "0.1", "1", "", "0.1.x", "0.1.19-", "0.1.19 ", "latest", null, undefined, 19, {}].map(weightHerdr)).toEqual(Array(13).fill(false));
+});
+
+test("versions order by number, then pre-release before release, then the pre-release ids", () => {
+  const sorted = ["0.1.9", "0.1.10-alpha", "0.1.10-alpha.1", "0.1.10-alpha.beta", "0.1.10-beta", "0.1.10-beta.2", "0.1.10-beta.11", "0.1.10-rc.1", "0.1.10", "0.2.0", "0.10.0", "1.0.0"];
+  const mixed = [...sorted].reverse();
+  [mixed[2], mixed[7]] = [mixed[7], mixed[2]];
+  expect(mixed.sort((a, b) => herdrVersionOrder(herdrVersion(a), herdrVersion(b)))).toEqual(sorted);
+  expect(herdrVersionOrder(herdrVersion("0.1.16+a"), herdrVersion("0.1.16+b"))).toBe(0);
+  expect(herdrVersion("0.1.16.1")).toBe(null);
+});
+
+test("a version on the known-bad list stays at px, that version alone, whatever its build", () => {
+  WEIGHT_HERDR_BAD.push("0.1.99", "not a version");
+  try {
+    expect(["0.1.99", "0.1.99+build.3"].map(weightHerdr)).toEqual([false, false]);
+    expect(["0.1.98", "0.1.100", "0.1.99-rc.1", "0.2.0"].map(weightHerdr)).toEqual(Array(4).fill(true));
+  } finally { WEIGHT_HERDR_BAD.length = 0; }
 });
 
 // Herdr's row as drag_to and sized() lay it out: px panes take their px, weight panes share
 // the rest by weight; each layout.resize in the log is applied. Widths are Herdr px (the
 // measured width and the 2 px frame). A drag between two weight panes trades weight between
-// those two alone, their sum held (drag_to's weight branch, the same at 0.1.16, 0.1.17 and
-// 0.1.18); beside a px pane only that pane's px is set.
+// those two alone, their sum held (drag_to's weight branch, the same from 0.1.16 to
+// 0.1.20); beside a px pane only that pane's px is set.
 function herdrRow(total, sizes) {
   const row = { total, order: Object.keys(sizes), size: { ...sizes }, seen: 0 };
   row.widths = () => {
@@ -97,9 +127,9 @@ async function pairOn(version) {
   return t;
 }
 
-test("on Herdr 0.1.18 the Chat and its Pinned column go on weights, with no px line in the debug log, and their divider moves only the two of them", async () => {
+for (const version of ["0.1.18", "0.1.20", "0.1.21", "0.2.0"]) test(`on Herdr ${version} the Chat and its Pinned column go on weights, with no px line in the debug log, and their divider moves only the two of them`, async () => {
   const said = spyOn(console, "log");
-  const t = await pairOn("0.1.18");
+  const t = await pairOn(version);
   try {
     t.run(4000);
     expect([t.v.weightsOk, t.w.weightsOk]).toEqual([true, true]);
@@ -112,4 +142,16 @@ test("on Herdr 0.1.18 the Chat and its Pinned column go on weights, with no px l
     expect([now.p1 - was.p1, now.p2 - was.p2, now.p3 - was.p3]).toEqual([0, -60, 60]);
     expect([t.row.size.p2.weight > 0, t.row.size.p3.weight > 0, state.shared["threads.pinPair"]?.t4?.k > 0]).toEqual([true, true, true]);
   } finally { t.restore(); said.mockRestore(); }
+});
+
+test("on a known-bad Herdr version the Chat and its Pinned column stay at px and the debug log says so", async () => {
+  const said = spyOn(console, "log");
+  WEIGHT_HERDR_BAD.push("0.1.99");
+  const t = await pairOn("0.1.99");
+  try {
+    t.run(4000);
+    expect([t.v.weightsOk, t.w.weightsOk]).toEqual([false, false]);
+    expect([t.row.size.p2.px > 0, t.row.size.p2.weight == null, state.shared["threads.pinPair"]?.t4?.k ?? null]).toEqual([true, true, null]);
+    expect(said.mock.calls.some((c) => String(c[0]).includes('Herdr "0.1.99"') && String(c[0]).includes("stay at px"))).toBe(true);
+  } finally { t.restore(); WEIGHT_HERDR_BAD.length = 0; said.mockRestore(); }
 });

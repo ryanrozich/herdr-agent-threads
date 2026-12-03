@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync, utim
 import { tmpdir } from "node:os";
 import { stats, segments, reply, fmtTime as fmtTimeForTest, sessionStats as sessionStatsForTest, ruleSender, newSession as newSessionForTest } from "../mods/agent-threads/core/turns.js";
 import { join } from "node:path";
-import { pinRowHeight, senderLabel, stripLayout, railDay, railSwell, RAIL, linkLineRows, cardMarks, cardReveal, statusGroups as statusGroupsForTest, keepingWeight, weightLine, weightFor, weightNear, REWRAP_PAUSE_MS, weightHerdr as weightHerdrOf } from "../mods/agent-threads/ui.js";
+import { WEIGHT_HERDR_BAD, pinRowHeight, senderLabel, stripLayout, railDay, railSwell, RAIL, linkLineRows, cardMarks, cardReveal, statusGroups as statusGroupsForTest, keepingWeight, weightLine, weightFor, weightNear, REWRAP_PAUSE_MS, weightHerdr as weightHerdrOf } from "../mods/agent-threads/ui.js";
 import { turnId, turnIds } from "../mods/agent-threads/pins.js";
 import { trajInks, TRAJ_INKS, sessionHasEnds, laneOf, rowTimes, detailOf, trajLayout, COMPACT_PAD as COMPACT_PAD_T } from "../mods/agent-threads/ledger.js";
 
@@ -18928,11 +18928,13 @@ test("= in the Chat, then the window resized before the row is still: the Trajec
     expect([Math.abs(t.row.widths().p2 - now.p2) <= 2, t.row.widths().p2, now.p2, Math.round(722 * f)]).toEqual([true, t.row.widths().p2, now.p2, Math.round(722 * f)]);
   } finally { t.restore(); }
 }, 30000);
-// The version gate (ui.js weightHerdr) for the row: on a version it does not list, the row
-// with the Trajectory open never goes on weights. The Trajectory's split still takes its room
+const BAD_HERDR = "0.1.99";
+// The version gate (ui.js weightHerdr) for the row: on a version older than the first checked
+// one, on the known-bad list or not readable, the row with the Trajectory open never goes on
+// weights. The Trajectory's split still takes its room
 // by the fixed ROOM_WEIGHT (1000), as before the row: no record is in it, and it is measured.
 const rowWeightAsks = () => log.filter(([k, n, a]) => k === "run" && n === "layout.resize" && (a.id === "p3" || a.id === "p4") && a.weight != null && a.weight !== 1000);
-for (const [name, version] of [["an unlisted version", "0.1.21"], ["a version that cannot be read", null], ["a garbled version", "0.1.17.1"]]) {
+for (const [name, version] of [["a version older than the first checked one", "0.1.15"], ["a version on the known-bad list", BAD_HERDR], ["a version that cannot be read", null], ["a garbled version", "0.1.17.1"]]) {
   test(`on ${name} the row with the Trajectory open stays at px through both openings, a drag, a key and a close, and asks no weight for the Trajectory or the column`, async () => {
     await withHerdr(version, async (said) => {
       H.log = [];
@@ -18957,13 +18959,13 @@ test("the Herdr version changing under the row on weights puts every pane back t
     try {
       expect(rowRec().k).toBeGreaterThan(0);
       const was = t.row.widths();
-      H.herdrVersion = "0.1.21";
+      H.herdrVersion = BAD_HERDR;
       t.run(2000);
       const now = t.row.widths();
       expect(allPx(t, ["p2", "p4", "p3"])).toBe(true);
       expect(["p2", "p4", "p3"].every((id) => Math.abs(now[id] - was[id]) <= 1)).toBe(true);
       expect(rowRec()?.k ?? null).toBe(null);
-      expect(t.v.rowFalls?.map((f) => f.why)).toEqual(['Herdr "0.1.21" is not one whose drag keeps weight units']);
+      expect(t.v.rowFalls?.map((f) => f.why)).toEqual([`Herdr "${BAD_HERDR}" is not one whose drag keeps weight units`]);
       const from = log.length;
       rowKey(t, "p2", "=");
       t.run(3000);
@@ -18977,8 +18979,8 @@ for (const [name, after] of [
   ["a window resize", (t) => { t.row.total = Math.round(t.row.total * 1.2); t.run(2000); }],
   ["y", (t) => { t.close("p4"); t.run(2000); t.inst.p2.x.key(keyEv("y"), t.cx); t.row.apply(); t.run(2000); }],
 ]) {
-  test(`Herdr pull request 1365's drag, then ${name}, on an unlisted version: the row with the Trajectory open stays at px, no weight for the Trajectory or the column, no pane collapses`, async () => {
-    await withHerdr("0.1.21", async () => {
+  test(`Herdr pull request 1365's drag, then ${name}, on a known-bad version: the row with the Trajectory open stays at px, no weight for the Trajectory or the column, no pane collapses`, async () => {
+    await withHerdr(BAD_HERDR, async () => {
       H.log = [];
       const t = await threeOpen("traj");
       try {
@@ -19162,21 +19164,26 @@ test("the Trajectory's landing under a window being resized goes back to its px 
 });
 
 
-// The Herdr version gate (ui.js weightHerdr): only on a version whose drag is checked to keep
-// weight units does the pair go on weights.
+// The Herdr version gate (ui.js weightHerdr): the pair goes on weights on every version from
+// the first checked one up, except one the known-bad list names. BAD_HERDR stands for a
+// later release found to break the weights: it is on the list for the length of a withHerdr.
 const pairWeightAsks = () => log.filter(([k, n, a]) => k === "run" && n === "layout.resize" && a.id === "p3" && a.weight != null);
 const withHerdr = async (version, fn) => {
   const was = herdrVersion;
   const said = spyOn(console, "log");
   H.herdrVersion = version;
-  try { await fn(said); } finally { H.herdrVersion = was; said.mockRestore(); }
+  WEIGHT_HERDR_BAD.push(BAD_HERDR);
+  try { await fn(said); } finally { WEIGHT_HERDR_BAD.pop(); H.herdrVersion = was; said.mockRestore(); }
 };
-test("the version gate: only a listed Herdr version, exactly as written, takes weights", () => {
-  expect(["0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20"].map(weightHerdrOf)).toEqual(Array(5).fill(true));
-  expect(["0.1.15", "0.1.21", "0.2.0", "v0.1.17", "0.1.17-dev", "0.1", "", null, undefined, 17, {}].map(weightHerdrOf)).toEqual(Array(11).fill(false));
+test("the version gate: a Herdr version from the first checked one up takes weights, unless the known-bad list names it", () => {
+  expect(["0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21", "0.1.100", "0.2.0", "1.0.0", "0.1.17-dev", "0.1.16+build.5"].map(weightHerdrOf)).toEqual(Array(11).fill(true));
+  expect(["0.1.15", "0.1.9", "0.0.99", "0.1.16-rc.1", "v0.1.17", "0.1.17.1", "0.1", "", " 0.1.17", null, undefined, 17, {}].map(weightHerdrOf)).toEqual(Array(13).fill(false));
+  expect(weightHerdrOf(BAD_HERDR)).toBe(true);
+  WEIGHT_HERDR_BAD.push(BAD_HERDR);
+  try { expect([BAD_HERDR, `${BAD_HERDR}+build.2`, "0.1.98", "0.1.100", `${BAD_HERDR}-rc.1`].map(weightHerdrOf)).toEqual([false, false, true, true, true]); } finally { WEIGHT_HERDR_BAD.pop(); }
 });
-test("on a listed Herdr version the Pinned pair goes on weights", async () => {
-  await withHerdr("0.1.16", async () => {
+for (const version of ["0.1.16", "0.1.21", "0.2.0"]) test(`on Herdr ${version} the Pinned pair goes on weights`, async () => {
+  await withHerdr(version, async () => {
     const t = await pairPanes();
     try {
       t.run(4000);
@@ -19184,7 +19191,7 @@ test("on a listed Herdr version the Pinned pair goes on weights", async () => {
     } finally { t.restore(); }
   });
 });
-for (const [name, version] of [["an unlisted version", "0.1.21"], ["a version that cannot be read", null], ["a garbled version", "v0.1.17-dev"]]) {
+for (const [name, version] of [["a version older than the first checked one", "0.1.15"], ["a version on the known-bad list", BAD_HERDR], ["a version that cannot be read", null], ["a garbled version", "v0.1.17-dev"]]) {
   test(`on ${name} the Pinned pair stays at px through an opening, a drag, a key and a close, says so once in the debug log, and asks no weight for the column`, async () => {
     await withHerdr(version, async (said) => {
       const t = await pairPanes();
@@ -19219,7 +19226,7 @@ test("the Herdr version changing under a pair on weights puts it back to px wher
       t.run(4000);
       expect(state.shared["threads.pinPair"]?.t4?.k).toBeGreaterThan(0);
       const was = t.row.widths();
-      H.herdrVersion = "0.1.21";
+      H.herdrVersion = BAD_HERDR;
       t.run(3000);
       const now = t.row.widths();
       expect([t.row.size.p2.px, t.row.size.p3.px]).toEqual([now.p2, now.p3]);
@@ -19228,11 +19235,11 @@ test("the Herdr version changing under a pair on weights puts it back to px wher
       const from = log.length;
       t.run(4000);
       expect(log.slice(from).some(([k, n, a]) => k === "run" && n === "layout.resize" && a.weight != null)).toBe(false);
-      expect(said.mock.calls.some((c) => String(c[0]).includes('Herdr "0.1.21"'))).toBe(true);
+      expect(said.mock.calls.some((c) => String(c[0]).includes(`Herdr "${BAD_HERDR}"`))).toBe(true);
     } finally { t.restore(); }
   });
 });
-// Herdr pull request 1365's drag (row.drag1365) on a version the gate does not list: no weight
+// Herdr pull request 1365's drag (row.drag1365) on a version the known-bad list names: no weight
 // is sent for the column, from a record or otherwise, and no pane collapses.
 const no1365Collapse = (t) => Object.values(t.row.widths()).every((px) => px >= 150);
 for (const [name, after] of [
@@ -19241,8 +19248,8 @@ for (const [name, after] of [
   ["a window resize", (t) => { t.row.total = Math.round(t.row.total * 1.2); t.run(2000); }],
   ["y", (t) => { t.v.openTraj(); t.row.apply(); t.run(2000); }],
 ]) {
-  test(`Herdr pull request 1365's drag, then ${name}, on an unlisted version: the pair stays at px, no weight for the column, no pane collapses`, async () => {
-    await withHerdr("0.1.21", async () => {
+  test(`Herdr pull request 1365's drag, then ${name}, on a known-bad version: the pair stays at px, no weight for the column, no pane collapses`, async () => {
+    await withHerdr(BAD_HERDR, async () => {
       const t = await pairPanes();
       try {
         t.run(4000);

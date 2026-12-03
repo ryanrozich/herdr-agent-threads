@@ -3056,23 +3056,52 @@ export const keepingWeight = (p1, p2, n0) => weightFor(weightLine(p1, p2), n0);
 // and "divider" (the divider between them dragged: their sum held) keep k; "scale" (both
 // grew or shrank by one factor: the window, or a pane opened or closed in the row) changes k
 // by that factor; "stale" is anything else, more than one change between measures.
-// The Herdr versions whose divider drag keeps the units of every weight in the row, so a
-// record of px per weight (k) and the terminals' weights (S) still holds after a drag. Only
-// on these do the pair (and the row) go on weights; any other version, or one that cannot be
-// read, stays at px as before. Before a version is added, check in its source that drag_to
-// (src/window.rs; move_divider, if Herdr PR 1365 is in it) changes only the two panes beside
-// the divider and leaves every other weight in the row as it was: 1365 sets each other
-// visible weight pane's weight to its width in px, which puts a stored k out by hundreds.
-// 0.1.18 (tag v0.1.18) has drag_to, layout.resize, the splits and the close's weight move
-// as 0.1.17 has them, and no move_divider: 1365 is not in it. 0.1.19 (tag v0.1.19) moves
-// drag_to's choice of what a drag sets into resizable_divider with the same three cases and
-// the same weight sums, and refuses only a size a layout option binds (no Threads pane has
-// one); layout.resize, the splits and the close are as 0.1.18 has them, and no move_divider.
-// 0.1.20 (tag v0.1.20): resizable_divider, drag_to and layout.resize are the same text as 0.1.19's.
-export const WEIGHT_HERDR = ["0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20"];
-// Whether this Herdr's version (updates().app.version) is one WEIGHT_HERDR lists, exactly.
+// Which Herdr versions take weights. A Herdr whose divider drag keeps the units of every
+// weight in the row lets a record of px per weight (k) and the terminals' weights (S) hold
+// after a drag, so the pair (and the row) go on weights there. A drag on px panes moves the
+// wrong edge, so px is the worse default: every version from WEIGHT_HERDR_FROM up is trusted,
+// one not yet released too, unless WEIGHT_HERDR_BAD names it. A version below
+// WEIGHT_HERDR_FROM, or one that cannot be read as a version, stays at px as before.
+// Checked in Herdr's source: 0.1.16 to 0.1.20 (tags v0.1.16 to v0.1.20). In each, drag_to
+// (src/window.rs; resizable_divider from 0.1.19) changes only the two panes beside the
+// divider and leaves every other weight in the row as it was, and there is no move_divider.
+// What would make a version bad: Herdr pull request 1365 sets each other visible weight
+// pane's weight to its width in px on a drag, which puts a stored k out by hundreds. When a
+// release has that (or any drag that rewrites weights outside the two panes beside the
+// divider), add its version to WEIGHT_HERDR_BAD, exactly as updates().app.version gives it.
+export const WEIGHT_HERDR_FROM = "0.1.16";
+export const WEIGHT_HERDR_BAD = [];
+// A version as [major, minor, patch, pre-release ids or null], or null when it is not three
+// numbers with an optional -pre-release and +build (the build is dropped). A leading "v", a
+// fourth number and anything else is not a version.
+export function herdrVersion(version) {
+  const m = typeof version === "string" ? /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?$/.exec(version) : null;
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] ? m[4].split(".") : null] : null;
+}
+// Two parsed versions in order, below zero when a is the older: by the three numbers (as
+// numbers, so 0.1.9 is before 0.1.10), then a pre-release before its release (0.1.16-rc.1 is
+// before 0.1.16), then the pre-release ids left to right, a number before a word, numbers by
+// value, words by text, and the shorter list first.
+export function herdrVersionOrder(a, b) {
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  const [p, q] = [a[3], b[3]];
+  if (!p || !q) return p ? -1 : q ? 1 : 0;
+  for (let i = 0; i < Math.min(p.length, q.length); i++) {
+    const [x, y] = [p[i], q[i]];
+    if (x === y) continue;
+    const [nx, ny] = [/^\d+$/.test(x), /^\d+$/.test(y)];
+    if (nx && ny) return Number(x) - Number(y);
+    if (nx !== ny) return nx ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return p.length - q.length;
+}
+// Whether this Herdr's version (updates().app.version) takes weights: at or after
+// WEIGHT_HERDR_FROM and not the same version as one WEIGHT_HERDR_BAD names.
 export function weightHerdr(version) {
-  return typeof version === "string" && WEIGHT_HERDR.includes(version);
+  const v = herdrVersion(version);
+  if (!v || herdrVersionOrder(v, herdrVersion(WEIGHT_HERDR_FROM)) < 0) return false;
+  return !WEIGHT_HERDR_BAD.some((bad) => { const b = herdrVersion(bad); return b != null && herdrVersionOrder(v, b) === 0; });
 }
 
 export function pairEvent(was, now) {

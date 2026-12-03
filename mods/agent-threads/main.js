@@ -5777,7 +5777,7 @@ export default class Threads extends View {
   }
   // Whether the pair and the row may go on weights on this Herdr (ui.js weightHerdr), read
   // when the pane starts and again whenever the version read differs from the last. A version
-  // not listed (or none) keeps them at px, with one line in the debug log for each version
+  // older than the first checked one, on the known-bad list or not readable keeps them at px, with one line in the debug log for each version
   // seen; a pair or a row already on weights, or a probe or landing under way, goes back to
   // px where it is.
   weightsGate(cx) {
