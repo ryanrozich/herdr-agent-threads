@@ -97,7 +97,7 @@ import {
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, linkify, escapeMd,
   quoteText, inReply, atLeast, foreground, canQuote, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, over, bubbleStyle, bubbleValue, BUBBLES,
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
-  REWRAP_PAUSE_MS, keySheet, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
+  REWRAP_PAUSE_MS, keySheet, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
 import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, TO_CHAT } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
@@ -1679,7 +1679,11 @@ export default class Threads extends View {
       statusLine: this.statusShown() ? this.statusGroupsShown().map((g) => g.text) : null,
       keyboard: this.keyboardAt(), lastFocus: this.lastFocus, lastBarHit: this.lastBarHit ?? null, barGeom: this.barGeom(),
       toast: this.toast?.text ?? null,
-      railJumpAt: this.railJumpAt ?? null, railShown: this.railShown(), listH: this.listH, railCard: (() => { const k = this.railHover && this.railShown() ? this.railTicks().ticks.find((x) => x.key === this.railHover) : null; return k ? this.railCard(k) : null; })(),
+      railJumpAt: this.railJumpAt ?? null, railShown: this.railShown(), listH: this.listH,
+      // Where the pane has the list (listOff) and where Herdr says it is (listPos; null on a Herdr
+      // with no read), and the same for the Trajectory's list (tpos).
+      scroll: { off: Math.round((this.listOff ?? 0) * 10) / 10, pos: this.listPos ?? null, tpos: this.tpos ?? null, tasks: this.tasks ?? 0, tmoves: this.tmoves ?? 0, tend: this.tend ?? null, tfollow: this.tfollow ?? null },
+      railCard: (() => { const k = this.railHover && this.railShown() ? this.railTicks().ticks.find((x) => x.key === this.railHover) : null; return k ? this.railCard(k) : null; })(),
       contrast: this.contrastList(),
       // Each theme's selected-turn fill and text-selection colour, for the highlight check.
       textSel: this.textSel ?? null, press: { moved: Math.round(this.pressMoved ?? 0), count: this.pressCount ?? 1 },
@@ -3892,11 +3896,15 @@ export default class Threads extends View {
   }
   // The Trajectory's place goes: its keys name turns of a list that is gone. A list drawn before
   // writes no more (ledgerList), and a trim has no place to keep until one is laid out again.
+  // Nor does the read of where the list was (trajRead), which holds that list's rows.
   dropTop() {
     this.tcut = (this.tcut ?? 0) + 1;
     this.ttop = null;
     this.tend = null;
+    this.tatEnd = false;
     this.tback = null;
+    this.tposLast = null;
+    this.tpos = null;
   }
   // A trim (its keys moved, shiftKeys) builds the Trajectory's rows again from the newest turn on
   // (dropBuilt). What its reader goes back to when that ends (ledgerList): the list's end, or the row
@@ -3917,13 +3925,41 @@ export default class Threads extends View {
     this.tmoves = (this.tmoves ?? 0) + 1;
     this.tback = null;
     this.tend = null;
+    this.tatEnd = false;
+  }
+  // Every scroll the pane asks of the Trajectory's list, counted (tasks), so a move of the list
+  // that no ask made is known for the reader's (trajRead). Row j, or the end. An ask for a row
+  // may take the list off its end (tatEnd), until a layout shows the end again.
+  tAsk(j, how) {
+    this.tasks = (this.tasks ?? 0) + 1;
+    if (j === "end") this.tscroll.scroll_to_bottom();
+    else { this.tatEnd = false; this.tscroll.scroll_to_item(j, how); }
+  }
+  // Where Herdr has the Trajectory's list (scrollPos, Herdr 0.1.18 and later), read at each
+  // layout of its rows. The list moved with the same rows in a list of the same height, and no
+  // ask of the pane's in this layout or the one before (the read may come before or after the
+  // ask is taken), is the reader's move: a drag of a scrollbar, or any way the pane has no
+  // handler for. The wheel counts its own (ledgerList). The height is Herdr's own, from the same
+  // read (view): Herdr holds the offset to a taller list before the pane hears of the height
+  // (tlistH). tpos: the read, or null. tposLast holds the rows: dropBuilt and dropTop let them go.
+  trajRead(shown) {
+    const pos = scrollPos(this.tscroll);
+    const last = this.tposLast;
+    const asks = this.tasks ?? 0;
+    this.tposLast = pos && { off: pos.off, shown, view: pos.view, asks, before: last?.asks ?? asks };
+    this.tpos = pos;
+    if (!pos || !last || last.shown !== shown || Math.abs(last.view - pos.view) >= 1) return;
+    if (asks !== last.asks || last.asks !== last.before) return;
+    if (Math.abs(pos.off - last.off) >= 1) this.trajMoved();
   }
   // What a trim leaves holding the rows or turns from before it, besides the rows on screen
   // (shiftRows): the memos of the list as fitted and of the day bands, a build's rail and new
   // kept rows, the closed turns' rows kept per width (dropKept), the status and usage marks,
   // the rail's reply, and the Trajectory's ledger and timeline (its rows, a build of them, the
   // model and what it painted: the Trajectory shows its waiting line until they are built
-  // again). Each is made again from the rows or the session on the next frame. The
+  // again), and the rows its last read of the scroll was of (trajRead: a refused session draws
+  // no list to replace them). Each is made again from the rows or the session on the next
+  // frame. The
   // rail's ticks (railMemo) are read by handlers between frames: they go when the next frame
   // makes them again from the moved railTurns. The day pill's band (stickyNow, a day row,
   // which holds no turn) stays, so the pill does not go for a frame.
@@ -3945,6 +3981,8 @@ export default class Threads extends View {
     this.ledgerMemo = null;
     this.ledgerShown = null;
     this.ledgerJob = null;
+    this.tposLast = null;
+    this.tpos = null;
     this.tlModel = null;
     this.tlJob = null;
     this.tlKeep = null;
@@ -7299,13 +7337,29 @@ export default class Threads extends View {
     if (this.view !== "pinned" && this.newestSig() !== before) this.unseen = "pending";
   }
 
-  // The list's scroll offset (listOff, in the list's px), which Herdr gives no read of: the
-  // pane's own scroll since the last layout, then the rows this layout draws (ui.js
-  // listOffset). A wheel moves it too (listWheel).
+  // The list's scroll offset (listOff, in the list's px): the pane's own scroll since the last
+  // layout, then the rows this layout draws (ui.js listOffset). From where Herdr has the list
+  // (scrollPos, Herdr 0.1.18 and later), else from the offset worked out at the layout before,
+  // which a wheel moves too (listWheel) and which nothing else the reader does reaches. Read in
+  // the layout, the offset may already have the ask in it: the ask and the hold to the rows drawn
+  // leave an offset that has them as it is, so it comes out the same either way. listPos: the
+  // read, or null.
   trackOff(slots, range) {
     const ask = this.scrollAsk;
     this.scrollAsk = null;
-    this.listOff = listOffset(this.slotPre(slots), this.listOff ?? 0, this.listH, ask, range.start, range.end);
+    const pos = scrollPos(this.scroll);
+    this.listPos = pos;
+    // With the read, the height is Herdr's too (view): the list is laid out at a new height, its
+    // offset held to it, before the pane's size callback gives listH.
+    this.listOff = listOffset(this.slotPre(slots), pos ? pos.off : (this.listOff ?? 0), pos ? pos.view : this.listH, ask, range.start, range.end);
+  }
+  // Whether the list's end is on screen, by Herdr's read (listPos), within the 1 px Herdr's own
+  // check allows: rows drawn past the bottom edge (two past the first that crosses it) are not.
+  // All three of Herdr's numbers, from the one layout: not the pane's listH, which is a size
+  // callback behind the offset, nor its own sum of the rows' heights, which is not Herdr's
+  // content where Herdr snaps each row to a device px (a fractional scale).
+  offAtEnd() {
+    return Boolean(this.listPos?.end);
   }
   // The rows' tops in a list's heights, and its end: made once for each set of heights.
   slotPre(slots) {
@@ -7503,8 +7557,9 @@ export default class Threads extends View {
     if (this.rowsMemo?.[0]?.kind === "spacer") return;
     this.readerMoved();
     // The list has moved by it (trackOff): delta is in the window's px, the offset in the
-    // list's, which Herdr scales by zoom.
-    this.listOff = (this.listOff ?? 0) - dy / this.zoom();
+    // list's, which Herdr scales by zoom. Where Herdr gives the offset, it has moved already.
+    const pos = scrollPos(this.scroll);
+    this.listOff = pos ? pos.off : (this.listOff ?? 0) - dy / this.zoom();
     this.wheelN = (this.wheelN ?? 0) + 1;
     // A step's ask that it drops is not owed to the next step (the landing, render).
     this.stepDue = null;
@@ -11989,7 +12044,16 @@ export default class Threads extends View {
         .border_b_1().border_color(sticky ? t.border : t.background)
         .when(Boolean(sticky), (el) => el.child(div().id("th-sticky-day").child(this.dayPill(t, sticky))))))
       .child(div().id("threads-listbox").flex_1().min_h(0).w_full().relative()
-        .on_size_change((size, cx) => { const h = size.height / this.zoom(); if (Math.abs(h - this.listH) > 1) { this.listH = h; cx.notify(); } })
+        .on_size_change((size, cx) => {
+          const h = size.height / this.zoom();
+          if (Math.abs(h - this.listH) <= 1) return;
+          // Following at the end, a shorter list keeps the end: Herdr keeps the offset from the
+          // top, so the rows at the bottom would go out of view. By follow, not by the end on
+          // screen: the layout at the new height may come before this, with the end already off.
+          if (h < this.listH && this.follow && this.view !== "pinned" && !this.outlined() && !this.scrollTo) this.toBottom = true;
+          this.listH = h;
+          cx.notify();
+        })
         .on_scroll_wheel((e) => { if (!this.covered()) this.listWheel(e); })
         .child(h_flex().size_full().justify_center().child(div().h_full().w_full()
           .child(v_virtual_list(this.listGen ? `threads-list-${this.listGen}` : "threads-list", rows.length, slots, (i) => rows[i]?.key ?? `gone:${i}`,
@@ -13246,7 +13310,9 @@ export default class Threads extends View {
       const prevShown = this.bottomShown;
       // Under a window that stops short of the session's end, its Show later item is no end.
       // Nor is capList's note of the later items it left out.
-      this.bottomShown = range.end >= rows.length && rows[rows.length - 1]?.key !== "newer" && rows[rows.length - 1]?.key !== "capped-later";
+      // Where Herdr gives the offset (listPos), the end is on screen only with the offset there.
+      this.bottomShown = range.end >= rows.length && rows[rows.length - 1]?.key !== "newer" && rows[rows.length - 1]?.key !== "capped-later"
+        && (!this.listPos || this.offAtEnd());
       // The Jump to latest pill comes and goes with the end of the list.
       if (prevShown !== this.bottomShown) this.stickyDue = true;
       // The rail brightens the turns on screen: redraw when the first or last one changes.
@@ -15529,20 +15595,20 @@ export default class Threads extends View {
     const back = j >= 0 || !this.ledgerShown?.partial ? this.tback : null;
     if (back && j < 0) {
       const at = back.end ? shown.length - 1 : place(back.key, shown);
-      if (at >= 0) this.tscroll.scroll_to_item(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
+      if (at >= 0) this.tAsk(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
     }
     if (goTo) {
       this.tscrollTo = null;
       // Now, and again once the list has its size (a timer asked for in a draw may not run
       // before the list is laid out at a new width).
       if (j >= 0) {
-        this.tscroll.scroll_to_item(j, "center");
+        this.tAsk(j, "center");
         cx.timer.after(16, (cx) => {
           // By key: rows can have come in over it since. Not after a trim: the key then names
           // another turn. Nor over the reader's move since.
           if (cut !== this.tcut || moves !== this.tmoves) return;
           const at = place(goTo, this.ledgerShown?.shown ?? []);
-          if (at >= 0) this.tscroll.scroll_to_item(at, "center");
+          if (at >= 0) this.tAsk(at, "center");
           cx.notify();
         });
       }
@@ -15562,7 +15628,20 @@ export default class Threads extends View {
         this.tlSeen = { slot, base };
         const flips = last?.slot === slot && last.base !== base && this.tlFits(base) !== this.tlFits(this.tlBase);
         const takes = flips || Math.abs(base - (this.tlBase ?? -9)) >= 1;
+        // Whether the detail came or went since the last size: its opening under the list makes
+        // the list shorter, and asks for the selected row itself.
+        const detail = this.detailOpen();
+        const opened = this.tdetailSized !== undefined && detail !== this.tdetailSized;
+        this.tdetailSized = detail;
         if (!takes && Math.abs(h - (this.tlistH ?? -9)) < 1) return;
+        // At the list's end, a shorter list keeps the end (Herdr keeps the offset from the top,
+        // so the newest rows would go out of view). At the end by tatEnd (its end in view at a
+        // layout, and since then no move of the reader's and no ask of the pane's for a row),
+        // not by tend: the layout at the new height may come before this, with the end already
+        // off. Nor by tfollow, which stays on while the pane shows an older row (the detail
+        // opened under the list on the selected one). Not when the detail opens under it: that
+        // asks for the selected row, which wins.
+        if (h < (this.tlistH ?? 0) - 1 && this.tatEnd === true && !opened && !this.tscrollTo) this.tAsk("end");
         this.tlistH = h;
         if (takes) this.tlBase = base;
         cx.notify();
@@ -15578,8 +15657,13 @@ export default class Threads extends View {
           // laid out again when Herdr stops the next draw, or repaints with no draw between: its rows
           // name turns by their old numbers, so it writes nothing.
           if (ours() && !(range.start === 0 && range.end === 1 && shown.length > 1)) {
+            this.trajRead(shown);
             this.ttop = shown[range.start]?.key ?? null;
-            this.tend = range.end >= shown.length;
+            // Where Herdr gives the offset (tpos), the end is in view only with the offset there:
+            // the rows drawn go on two past the bottom edge.
+            this.tend = range.end >= shown.length && (!this.tpos || this.tpos.end);
+            // Kept through a layout with the end off (tatEnd), for a list made shorter.
+            if (this.tend) this.tatEnd = true;
             // The end of a whole list in view: the reader is at the newest (followTraj), until they
             // move. Not of a list still built from the newest turn on: its end is always near.
             if (this.tend && built) this.tfollow = true;
