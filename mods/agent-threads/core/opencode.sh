@@ -6,13 +6,14 @@
 #                                                   2.x rows also carry "busy", when its last turn began
 #   opencode.sh server-dir <port>                   the folder a local opencode server on that port runs in
 #   opencode.sh peers <pid> <folder>                how many other opencode terminals run there
-#   opencode.sh read <db> <session> <turn> <max>    extractor events, as extract.sh prints them
+#   opencode.sh read <db> <session> <turn> <max> [limit]  extractor events, as extract.sh prints them
 #   opencode.sh calls <db> <session> <call id>...   those calls' input and output, as calls.sh prints them
 # OpenCode 2.x keeps sessions in session_v2 and session_message, and 1.x in session, message and
 # part. The tables decide which: 2.x copies 1.x sessions into its own tables and stops writing
 # the old ones. 1.19 already has an empty session_message, so it takes both.
 # read works in turns, not bytes: <turn> is how many of the session's prompts are settled, and
-# <max> is how many it may read, cut down when the output would pass 6 MiB. OpenCode rewrites a
+# <max> is how many it may read, cut down when the output would pass 6 MiB (or [limit] bytes, as
+# extract.sh's sixth argument: 4194304 for a session on another machine). OpenCode rewrites a
 # running turn in place, so a read also returns the turns after the last finished one, each
 # time, and "rewind":true tells the pane to drop what it had of them. A {"k":"settle"} event
 # follows the finished turns.
@@ -70,9 +71,10 @@ peers)
   done
   printf '%s\n' "$n" ;;
 read)
-  db=$1 sid=$2 off=$3 max=$4
+  db=$1 sid=$2 off=$3 max=$4 limit=${5:-6291456}
   case $sid in "" | *[!0-9A-Za-z_-]*) echo "bad session id" >&2; exit 2 ;; esac
   case $off$max in "" | *[!0-9]*) echo "bad offset" >&2; exit 2 ;; esac
+  case $limit in "" | *[!0-9]*) echo "bad limit" >&2; exit 2 ;; esac
   [ -f "$db" ] || { echo '{"k":"missing"}'; exit 0; }
   prev=0
   [ "$off" -eq 0 ] || prev=$((off - 1))
@@ -96,7 +98,7 @@ read)
   while :; do
     ev=$(sqlite3 -readonly -batch -noheader -cmd ".timeout 3000" -cmd ".parameter set :sid '$sid'" \
       -cmd ".parameter set :off $off" -cmd ".parameter set :win $win" "$db" < "$here/$sql")
-    [ "${#ev}" -gt 6291456 ] && [ "$win" -gt 1 ] || break
+    [ "${#ev}" -gt "$limit" ] && [ "$win" -gt 1 ] || break
     win=$((win / 2))
   done
   printf '%s\n' "$ev" ;;

@@ -1,8 +1,7 @@
 // bun test: sessions on another machine, part 1. A pane on a terminal "m1/t4" finds its
 // session on m1 (a fake machine: a temp folder standing in for its home, test/render-harness.js),
 // the way it finds one here: every lookup runs there, with { on: "m1" }, and what it finds
-// carries the machine's name. The pane does not read it yet: it still says the session is not
-// read, and keeps what it found in res.found.
+// carries the machine's name.
 import { test, expect } from "bun:test";
 import { mkdirSync, copyFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -44,7 +43,13 @@ async function panesOn(addresses, fg) {
     out.push(v);
   }
   for (const v of out) await until(() => !v.resolving && v.res?.kind !== "resolving", "the pane's lookup");
+  for (const v of out) await readDone(v);
   return out;
+}
+// Waits, up to 8 s, until the pane has read what it found: a read still going on m1 when a test
+// ends would ask m1 in the next one.
+async function readDone(v) {
+  for (let i = 0; i < 320 && v.current() && (!v.current().loaded || v.reading); i++) await new Promise((r) => setTimeout(r, 25));
 }
 
 // Every locate.sh call that ran on this computer.
@@ -63,7 +68,7 @@ test("a Claude Code pane on m1/t4 finds its session through m1's record, read on
   const file = claudeOn(m);
   const here = localLocates();
   const [v] = await panesOn(["m1/t4"], { name: "claude", argv: ["claude"], pid: PID, cwd: CWD });
-  const r = v.res.found;
+  const r = v.res;
   expect(r?.kind).toBe("found");
   expect(r?.on).toBe("m1");
   expect(r?.file).toBe(file);
@@ -73,9 +78,9 @@ test("a Claude Code pane on m1/t4 finds its session through m1's record, read on
   expect(r?.tried?.find((x) => x.what === "Live session record")?.ok).toBe(true);
   expect(remoteCalls("find")).toEqual([[join(m.root, ".claude"), ID]]);
   expect(here).toEqual([]);
-  // Not read yet: the pane still says so, and holds no session.
-  expect(v.res.kind).toBe("remote");
-  expect(v.sessions).toEqual([]);
+  // The pane holds the session, on m1.
+  expect(v.current()?.on).toBe("m1");
+  expect(v.current()?.file).toBe(file);
 });
 
 test("a Claude Code pane on m1/t4 with no record there guesses from m1's project folder", async () => {
@@ -83,9 +88,9 @@ test("a Claude Code pane on m1/t4 with no record there guesses from m1's project
   const file = claudeOn(m);
   const here = localLocates();
   const [v] = await panesOn(["m1/t4"], { name: "claude", argv: ["claude"], pid: PID + 1, cwd: CWD });
-  expect(v.res.found?.on).toBe("m1");
-  expect(v.res.found?.file).toBe(file);
-  expect(v.res.found?.via).toBe("cwd");
+  expect(v.res.on).toBe("m1");
+  expect(v.res.file).toBe(file);
+  expect(v.res.via).toBe("cwd");
   expect(remoteCalls("folder").length).toBeGreaterThan(0);
   expect(here).toEqual([]);
 });
@@ -96,8 +101,8 @@ test("a Codex pane on m1/t4 asks m1 which file its process has open", async () =
   const [v] = await panesOn(["m1/t4"], { name: "codex", argv: ["codex"], pid: PID, cwd: CWD });
   expect(remoteCalls("codex-open")).toEqual([[String(PID)]]);
   expect(remoteCalls("codex-dir").length).toBe(1);
-  expect(v.res.found?.on).toBe("m1");
-  expect(v.res.found?.kind).toBe("pending");
+  expect(v.res.on).toBe("m1");
+  expect(v.res.kind).toBe("pending");
   expect(here).toEqual([]);
 });
 
@@ -111,8 +116,8 @@ test("a Pi pane on m1/t4 looks in m1's Pi folder, not this computer's", async ()
   const [v] = await panesOn(["m1/t4"], { name: "pi", argv: ["pi"], cwd: CWD });
   expect(remoteCalls("pi-dir").length).toBe(1);
   expect(remoteCalls("list").map((c) => c[0])).toEqual([dir]);
-  expect(v.res.found?.on).toBe("m1");
-  expect(v.res.found?.file).toBe(file);
+  expect(v.res.on).toBe("m1");
+  expect(v.res.file).toBe(file);
   expect(here).toEqual([]);
 });
 
@@ -122,8 +127,8 @@ test("the same transcript path on two machines gives two results, one for each m
   // m2 has the same home, so the same path: a clone of m1.
   H.machines.m2 = { ...m, name: "m2" };
   const [a, b] = await panesOn(["m1/t4", "m2/t4"], { name: "claude", argv: ["claude"], pid: PID, cwd: CWD });
-  expect([a.res.found?.file, b.res.found?.file]).toEqual([file, file]);
-  expect([a.res.found?.on, b.res.found?.on]).toEqual(["m1", "m2"]);
+  expect([a.res.file, b.res.file]).toEqual([file, file]);
+  expect([a.res.on, b.res.on]).toEqual(["m1", "m2"]);
 });
 
 test("a machine that cannot be reached leaves the pane saying the session is not read", async () => {
@@ -152,9 +157,10 @@ test("a pane pinned to a transcript on m1 (props transcriptOn) carries the machi
   const v = unsliced(new Threads());
   v.init(H.state.props, makeCx());
   await until(() => !v.resolving && v.res?.kind !== "resolving", "the pane's lookup");
-  expect(v.res.found?.on).toBe("m1");
-  expect(v.res.found?.file).toBe(file);
-  expect(v.res.found?.via).toBe("props");
+  await readDone(v);
+  expect(v.res.on).toBe("m1");
+  expect(v.res.file).toBe(file);
+  expect(v.res.via).toBe("props");
 });
 
 test("a local pane's lookups still run here, with no machine", async () => {

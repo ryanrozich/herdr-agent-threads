@@ -1,9 +1,11 @@
 #!/bin/sh
 # agent-threads: read one chunk of a Claude Code, Codex, Pi, Cursor or Antigravity transcript from a
 # byte offset.
-# Usage: extract.sh <file> <offset> <max-bytes> [claude|codex|pi|cursor|antigravity] [reasoning]
+# Usage: extract.sh <file> <offset> <max-bytes> [claude|codex|pi|cursor|antigravity] [reasoning] [limit]
 # A fifth argument "reasoning" (the ATIF export only, never the pane) keeps the model's
 # reasoning for Claude Code and Codex: its text, or a mark that it was withheld.
+# A sixth sets the output ceiling in bytes (6291456 when absent or empty): a session on another
+# machine is read with 4194304, so its output stays well inside what Herdr brings back from there.
 # Prints {"k":"file","size":N,"head":"<first uuid>"}, {"k":"chunk","used":N} (bytes of
 # whole lines read), then extract.jq's events. Reads only the bytes between offset and
 # offset+max-bytes, so a 700 MB transcript is never loaded at once. A cut-off last line is
@@ -26,7 +28,8 @@ here=$(dirname "$0")
 threads_core=$here
 # shellcheck source=lines.sh
 . "$here/lines.sh"
-limit=6291456
+limit=${6:-6291456}
+case $limit in "" | *[!0-9]*) echo "bad limit" >&2; exit 2 ;; esac
 # A line longer than this (64 MB, as the ATIF export) is skipped, not read: reading a 300 MB
 # line whole took chunks of 128 and 512 MB and jq held it (about 1.3 GB at its peak). A line
 # just under it costs one read of about 2 s. The chunk line counts the bytes skipped, for the
