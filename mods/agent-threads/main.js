@@ -152,6 +152,7 @@ const TURN_KEYED = Object.freeze([
   ["scrollTo", ["key", "or", "head"], { lazy: true }], ["openWait", ["key"], { lazy: true }], ["pinResume", ["key", "part"]],
   ["outlineBack", ["sel", "top"]], ["flash", ["key"], { lazy: true }], ["railGrow", ["key"], { lazy: true }], ["selEditor", ["key"]],
   ["latestDue", ["sel"], { lazy: true, keep: true }], ["trajFrom", ["turn"], { lazy: true, keep: true }],
+  ["findLand", ["sel"], { lazy: true, keep: true }],
   ["renderWant", { scrollTo: ["key", "or", "head"] }, { lazy: true }],
 ]);
 // Fields keyed by turn that a trim does not move: it starts them over (guard, dropAnchor,
@@ -8581,9 +8582,21 @@ export default class Threads extends View {
         // A step is the reader's: a new search's own move to its newest match is called off.
         this.findLand = null;
         const mk = this.matchKeys(keys);
-        if (!mk.length) return false;
+        const d = name === "olderMatch" ? -1 : 1;
         const i = mk.indexOf(this.sel);
-        const j = i < 0 ? mk.length - 1 : i + (name === "olderMatch" ? -1 : 1);
+        // A search still being counted (newest first) has not reached every match: from a
+        // match it has not counted yet, the step is to the next match in the list that way,
+        // not to the newest. It looks for FIND_MS, as a slice of the count does; past that the
+        // selection stays, and the next press goes on from what is kept by turn (hitOf).
+        if (i < 0 && at >= 0 && this.matchesNow(this.sel)) {
+          const until = now() + FIND_MS;
+          let j = at + d;
+          for (let looked = 0; j >= 0 && j < keys.length && !this.matchesNow(keys[j]); j += d) if (looked++ && now() > until) return true;
+          if (j >= 0 && j < keys.length) { go(j); this.follow = false; }
+          return true;
+        }
+        if (!mk.length) return false;
+        const j = i < 0 ? mk.length - 1 : i + d;
         if (j < 0 || j >= mk.length) return true;
         go(keys.indexOf(mk[j]));
         // A step never follows, even onto the last row: a match streaming in must not move
@@ -11278,6 +11291,13 @@ export default class Threads extends View {
     const m = threadMatches(s.turns, turn, q);
     memo.set(turn, { q, st, m });
     return m;
+  }
+  // Whether the turn of a key matches the search, counted yet or not.
+  matchesNow(key) {
+    const q = this.filterText();
+    const t = q && key ? this.findTurn(key) : null;
+    const s = t ? this.sessions[Number(key.split(":")[0])] : null;
+    return Boolean(s && this.hitOf(s, t, q));
   }
   // The search's count is whole: every turn has been looked at for the text in the field.
   searchDone() { return !this.filterText() || Boolean(this.find?.done && this.find.key === this.findKey().key); }
