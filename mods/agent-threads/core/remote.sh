@@ -37,7 +37,7 @@ hello)
   done
   node=${THREADS_NODE:-node}
   if command -v "$node" > /dev/null 2>&1 \
-    && "$node" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)' > /dev/null 2>&1; then
+    && "$node" -e 'process.exit(Number(process.versions.node.split(".")[0]) < 18 ? 1 : 0)' > /dev/null 2>&1; then
     have="$have${have:+,}\"node\""
   else
     missing="$missing${missing:+,}\"node\""

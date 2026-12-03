@@ -20,7 +20,7 @@ threads_pick() {
   if [ "${THREADS_NOJQ:-}" != 1 ] && command -v jq > /dev/null 2>&1; then
     threads_jq=jq
   elif command -v "$threads_node" > /dev/null 2>&1 \
-    && "$threads_node" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)' 2> /dev/null; then
+    && "$threads_node" -e 'process.exit(Number(process.versions.node.split(".")[0]) < 18 ? 1 : 0)' 2> /dev/null; then
     threads_jq=node
   else
     threads_jq=
