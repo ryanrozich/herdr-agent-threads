@@ -39,7 +39,7 @@ export const STEPS = [
   ["calls with no ids: bad_request", req("calls-2", "calls", { ...addr, ids: [] })],
   ["detail: one call in full, named by call", req("detail-1", "detail", { ...addr, call: "toolu_000002_Read" })],
   ["follow from the cursor just given, no wait: timeout", (r) => req("follow-1", "follow", { ...addr, cursor: r["turns-1"].ok.cursor, wait_ms: 0 })],
-  ["follow from a cursor of another server run: change, replaced", req("follow-2", "follow", { ...addr, cursor: { head: null, offset: 0, seq: "other.0" }, wait_ms: 5000 })],
+  ["follow from a cursor of another server run: change, replaced", req("follow-2", "follow", { ...addr, cursor: { head: null, offset: 0, seq: "other.0" }, wait_ms: 25000 })],
   ["follow with no wait_ms: bad_request", (r) => req("follow-3", "follow", { ...addr, cursor: r["turns-1"].ok.cursor })],
   ["a line that is not JSON: bad_json, with a null id", "{not json"],
   ["a request with no id: bad_request, with a null id", j({ v: 1, op: "hello" })],

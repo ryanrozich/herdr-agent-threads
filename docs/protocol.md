@@ -103,7 +103,7 @@ Answers the header and a page of turns.
 
 | Request field | Value |
 | --- | --- |
-| `since` | A cursor or `null`. With a cursor, only the turns changed since it. With `null`, or a stale cursor, every turn. |
+| `since` | A cursor or `null`. With a cursor, only the turns changed since it. With `null`, or a stale cursor, every turn. Send the same `since` with every page of one pull: a later page sent without it holds every turn from its place on. |
 | `next` | `null` for the first page, else the `next` of the page before. |
 | `max` | Optional. The reply's limit in bytes, an integer from 65,536 to 1,048,576. |
 | `wait_ms` | Optional, as in `open`. Used on the first page only. |
@@ -123,10 +123,12 @@ Answers one turn as text, in pieces that fit a reply.
 | Request field | Value |
 | --- | --- |
 | `n` | The turn's number, from 1. |
-| `at` | Optional. The character to start from, 0 when not given. |
+| `at` | Optional. The place in the text to start from, 0 when not given. |
 | `tv` | Optional. The `tv` the first piece gave, sent with every later piece. |
 
-Reply: `n`, `json` (a piece of the turn's JSON text), `at` (where the piece starts), `of` (the whole text's length in characters) and `tv` (the turn's version this text is of).
+Reply: `n`, `json` (a piece of the turn's JSON text), `at` (where the piece starts), `of` (the whole text's length) and `tv` (the turn's version this text is of).
+
+`at` and `of` count UTF-16 code units, as a JavaScript string's `length` does, not bytes or code points: a character outside the Basic Multilingual Plane counts 2. No piece ends inside such a pair.
 
 Join the pieces until their lengths add up to `of`, then parse the text as one wire-form turn. Every later piece must come back with the same `tv` as the first. When it does not, the server no longer has that version's text: start the turn over from `at` 0.
 

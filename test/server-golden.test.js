@@ -14,6 +14,9 @@ const root = join(import.meta.dir, "..");
 const DOC = readFileSync(join(root, "docs/protocol.md"), "utf8");
 // The codes no request line causes by itself: an extractor that stops, and a fault in the server.
 const NOT_IN_GOLDEN = ["read_failed", "internal"];
+// A run starts about ten extractor and calls.sh processes, which a busy machine can hold past
+// bun's 5 s; its one request that waits (follow on a stale cursor) gives the read WAIT_MAX.
+const RUN_MS = 60000;
 const parsed = (line) => { try { return JSON.parse(line); } catch { return null; } };
 
 test("the golden file's requests get the golden file's replies", async () => {
@@ -23,11 +26,11 @@ test("the golden file's requests get the golden file's replies", async () => {
   for (let i = 0; i < golden.length; i++) {
     expect(`${golden[i].note}\n${got[i].reply}`).toBe(`${golden[i].note}\n${golden[i].reply}`);
   }
-});
+}, RUN_MS);
 
 test("the golden file is what make-golden.js writes", async () => {
   expect(format(await run())).toBe(readFileSync(GOLDEN, "utf8"));
-});
+}, RUN_MS);
 
 test("the golden file has a reply for every op and an error of every code a request can cause", () => {
   const golden = readGolden();
@@ -62,7 +65,8 @@ test("docs/protocol.md names every op, error code, agent and limit of the server
   for (const code of CODES) expect(DOC).toContain(`| \`${code}\` |`);
   for (const h of HARNESSES) expect(DOC).toContain(`\`${h}\``);
   const num = (n) => n.toLocaleString("en-US");
-  for (const n of [CAP, MAX_IDS, WAIT_MAX, WAIT_DEFAULT, MAX_MIN, MAX_ID]) expect(DOC).toContain(num(n));
+  // As a number of its own: 20 is not found in 20,000 or in a year.
+  for (const n of [CAP, MAX_IDS, WAIT_MAX, WAIT_DEFAULT, MAX_MIN, MAX_ID]) expect(DOC).toMatch(new RegExp(`(?<![\\d,.])${num(n)}(?![\\d,]|\\.\\d)`));
   expect(DOC).toContain(`"v": ${V}`);
   expect(DOC).toContain("test/fixtures/protocol/v1.golden");
 });

@@ -59,7 +59,7 @@
 < {"id":"follow-1","v":1,"ok":{"woke":"timeout","cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5517,"seq":"golden.12"},"count":2,"fresh":[],"replaced":false}}
 
 # follow from a cursor of another server run: change, replaced
-> {"id":"follow-2","v":1,"op":"follow","file":"$FILE","harness":"claude","cursor":{"head":null,"offset":0,"seq":"other.0"},"wait_ms":5000}
+> {"id":"follow-2","v":1,"op":"follow","file":"$FILE","harness":"claude","cursor":{"head":null,"offset":0,"seq":"other.0"},"wait_ms":25000}
 < {"id":"follow-2","v":1,"ok":{"woke":"change","cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5517,"seq":"golden.12"},"count":2,"fresh":[],"replaced":true}}
 
 # follow with no wait_ms: bad_request
