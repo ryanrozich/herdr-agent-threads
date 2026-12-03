@@ -28,6 +28,10 @@ const IMAGE_SH_WRITES = [
   /^echo "\$old" \| while IFS= read -r f; do rm -f "\$f"; done$/,
 ];
 
+// The mod's one write on another machine (remote.js BOOT): the reader's scripts, into
+// <home>/.cache/agent-threads/core-<hash>/ there and nowhere else. This exact line, in remote.js.
+const REMOTE_BOOT = `export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[!0-9a-f]*) exit 2 ;; esac; case $d in /*/.cache/agent-threads/core-"$h") ;; *) exit 2 ;; esac; case $d in *..* | *[[:cntrl:]]*) exit 2 ;; esac; umask 077; mkdir -p "$d/core" || exit 3; while [ $# -ge 2 ]; do case $1 in locate.sh | image.sh | core/*.sh | core/*.jq | core/*.pl | core/*.sql) ;; *) exit 2 ;; esac; case $1 in *..* | core/*/*) exit 2 ;; esac; printf %s "$2" > "$d/$1.$$" && mv -f "$d/$1.$$" "$d/$1" || exit 3; shift 2; done; printf %s "$h" > "$d/.hash.$$" && mv -f "$d/.hash.$$" "$d/.hash"';`;
+
 const root = join(import.meta.dir, "..");
 const mod = join(root, "mods/agent-threads");
 
@@ -88,7 +92,8 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
         else if (m[1] !== "sh") out.push(`${at} exec of ${m[1]}`);
       }
       if (/\bhc\s+(send|type|run|kill|label|write|paste|keys)\b/.test(line)) out.push(`${at} hc write verb in a shell`);
-      if (/\b(writeFile|appendFile|mkdir|rmSync|unlink|fs\/promises)\b/.test(line) && !name.endsWith(".sh")) out.push(`${at} file write`);
+      const remoteBoot = name === "remote.js" && raw === REMOTE_BOOT;
+      if (/\b(writeFile|appendFile|mkdir|rmSync|unlink|fs\/promises)\b/.test(line) && !name.endsWith(".sh") && !remoteBoot) out.push(`${at} file write`);
       // writeTextFile only in settings.js, and only to the settings file and pins.json.
       if (/\bwriteTextFile\b/.test(line) && !name.endsWith(".sh")) {
         const allowed = name === "settings.js" && (/^import \{ writeTextFile \} from "herdr";$/.test(line.trim()) || /^return writeTextFile\((settingsPath|pinsPath)\(appHome\), /.test(line.trim()));
@@ -201,4 +206,23 @@ test("the check catches an injected terminal.send", () => {
   writeFileSync(st, readFileSync(join(mod, "settings.js"), "utf8"));
   writeFileSync(join(dir, "core/extract.sh"), `${readFileSync(join(mod, "core/extract.sh"), "utf8")}\necho x > "$HOME/.claude/sessions/1.json"\n`);
   expect(violations(dir, join(root, "install.sh")).some((x) => x.includes("writes"))).toBe(true);
+});
+
+test("the one write on another machine is remote.js BOOT, into .cache/agent-threads/core-<hash> there, as allowed", () => {
+  const dir = mkdtempSync(join(tmpdir(), "threads-ro-"));
+  cpSync(mod, dir, { recursive: true });
+  const file = join(dir, "remote.js");
+  const src = readFileSync(join(mod, "remote.js"), "utf8");
+  expect(src.split("\n").filter((l) => l === REMOTE_BOOT).length).toBe(1);
+  const inject = (text) => { writeFileSync(file, text); return violations(dir, join(root, "install.sh")).filter((x) => x.startsWith("remote.js")); };
+  expect(inject(src)).toEqual([]);
+  // BOOT changed to write anywhere under the home, or anywhere at all.
+  expect(inject(src.replace('case $d in /*/.cache/agent-threads/core-"$h") ;;', 'case $d in /*) ;;')).some((x) => x.includes("file write"))).toBe(true);
+  expect(inject(src.replace('case $d in /*/.cache/agent-threads/core-"$h")', 'case $d in /*/.claude/"$h")')).some((x) => x.includes("file write"))).toBe(true);
+  // A second mkdir in remote.js.
+  expect(inject(`${src}\nexport const MORE = 'mkdir -p "$HOME/x"';\n`).some((x) => x.includes("file write"))).toBe(true);
+  // The same line in another file is not allowed.
+  writeFileSync(file, src);
+  writeFileSync(join(dir, "main.js"), `${readFileSync(join(mod, "main.js"), "utf8")}\n${REMOTE_BOOT}\n`);
+  expect(violations(dir, join(root, "install.sh")).some((x) => x.startsWith("main.js") && x.includes("file write"))).toBe(true);
 });
