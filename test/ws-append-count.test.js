@@ -153,8 +153,7 @@ async function followed() {
   const { v, cx } = await paneWith(file, (_cx, v) => { v.wsBackoff = [20, 40, 80]; }, 0);
   views.push(v);
   expect(await waitFor(() => settled(v) && v.current()?.srv === true && v.wsPushing())).toBe(true);
-  // Past the first push, so a change heard of now is not taken to be that push's.
-  await sleep(650);
+  await sleep(300);
   expect(await waitFor(() => settled(v))).toBe(true);
   const asked = () => wsLog.filter((e) => e.kind === "write" && msg(e).op === "turns").length;
   return { v, cx, file, s: v.current(), link: globalThis.__agentThreadsWindow.ws, asked };
@@ -190,9 +189,63 @@ test("a push that comes while the pane waits ends the wait: nothing is asked whe
   cx.flush(500);
   await sleep(150);
   expect(asked()).toBe(asks);
-  // A change heard of just after a push is that push's: no wait is started.
+}, 60000);
+
+test("a change heard of just after a push is waited on too, and asked for when no push comes for it", async () => {
+  const { v, cx, file, s, asked } = await followed();
+  const want = s.version;
+  appendFileSync(file, promptLine());
+  expect(await waitFor(() => settled(v) && s.version > want)).toBe(true);
+  const asks = asked();
+  // A second write the server's watcher missed: only the pane's own watcher tells of it.
   v.fileWritten(cx);
+  expect(v.wsOwed).toBeTruthy();
+  expect(v.reading).toBe(false);
+  cx.flush(500);
   expect(v.wsOwed).toBeNull();
+  expect(await waitFor(() => asked() === asks + 1)).toBe(true);
+  expect(await waitFor(() => settled(v))).toBe(true);
+}, 60000);
+
+test("a run of writes whose pushes come before the watcher's calls asks once, after the last", async () => {
+  const { v, cx, file, s, asked } = await followed();
+  const asks = asked();
+  appendFileSync(file, promptLine());
+  for (let k = 1; k <= 4; k++) {
+    const want = s.version;
+    appendFileSync(file, replyLine(k));
+    expect(await waitFor(() => settled(v) && s.version > want)).toBe(true);
+    // The push of this write ended the wait the write before it left.
+    expect(v.wsOwed).toBeNull();
+    v.fileWritten(cx);
+    expect(v.wsOwed).toBeTruthy();
+  }
+  expect(cx.timers.filter((x) => x.ms === 500).length).toBe(4);
+  cx.flush(500);
+  expect(await waitFor(() => asked() === asks + 1)).toBe(true);
+  expect(await waitFor(() => settled(v))).toBe(true);
+  await sleep(150);
+  expect(asked()).toBe(asks + 1);
+}, 60000);
+
+test("a late push that ends where the pane already is leaves the wait for a later write standing", async () => {
+  const { v, cx, file, s, asked } = await followed();
+  const want = s.version;
+  appendFileSync(file, promptLine());
+  expect(await waitFor(() => settled(v) && s.version > want)).toBe(true);
+  await sleep(200);
+  const push = msg(wsLog.filter((e) => e.kind === "read" && msg(e).push != null && msg(e).ok?.turns).at(-1));
+  const asks = asked();
+  v.fileWritten(cx);
+  const owed = v.wsOwed;
+  expect(owed).toBeTruthy();
+  // The push of the earlier write once more: it brings nothing, so it answers nothing.
+  v.wsPushed(s, push, cx);
+  expect(v.wsOwed).toBe(owed);
+  cx.flush(500);
+  expect(v.wsOwed).toBeNull();
+  expect(await waitFor(() => asked() === asks + 1)).toBe(true);
+  expect(await waitFor(() => settled(v))).toBe(true);
 }, 60000);
 
 test("a server that stops answering: the watcher's change has the pane ask once the wait is up", async () => {

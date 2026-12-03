@@ -3515,14 +3515,14 @@ export default class Threads extends View {
   }
   wsPushed(s, p, cx) {
     if (this.forgotten || this.current() !== s) return;
-    // The server spoke of this session: a change the pane waited on (wsAwait) is answered.
-    this.wsOwed = null;
-    this.wsPushAt = Date.now();
-    if (p.kind === "new") { this.lookSoon(cx); return; }
     const turns = p.kind === "appended" || p.kind === "updated";
     // A push that ends where the pane already is (a read already out brought the same turns)
-    // has nothing for it: no read, and no draw.
-    if (turns && !this.reading && this.wsBehind(s, p.ok?.cursor)) return;
+    // has nothing for it: no read, and no draw. It answers no wait either (wsAwait): the change
+    // the pane waits on is a later one, whose own push may never come.
+    const old = turns && this.wsBehind(s, p.ok?.cursor);
+    if (!old) this.wsOwed = null;
+    if (p.kind === "new") { this.lookSoon(cx); return; }
+    if (old && !this.reading) return;
     this.wsPush = turns ? { since: p.since, ok: p.ok, file: s.file } : null;
     // The read draws when it ends (and while a long one runs): no draw of its own here.
     this.read(cx);
@@ -3547,15 +3547,16 @@ export default class Threads extends View {
   // followed by pushes, it reads at once. Followed, it asks nothing, since the same change comes
   // as a push, but it waits for that push no longer than WS_OWED_MS: a server that could not
   // read the session, lost its watcher, or stopped answering sends none, and the read then asks
-  // for the turns, which shows the server's error or ends as a stalled read (watchRead). A push
-  // read in the last WS_OWED_MS is taken to be this change's.
+  // for the turns, which shows the server's error or ends as a stalled read (watchRead). A
+  // change heard of just after a push waits too, since nothing says that push was this change's:
+  // the next push that brings turns ends the wait, so a run of writes asks once, after its last.
   changed(cx) {
     if (!this.wsPushing()) { this.read(cx); return; }
     this.wsAwait(cx);
   }
   wsAwait(cx) {
     const s = this.current();
-    if (this.wsOwed?.s === s || Date.now() - (this.wsPushAt ?? 0) < WS_OWED_MS) return;
+    if (this.wsOwed?.s === s) return;
     const owed = (this.wsOwed = { s });
     cx.timer.after(WS_OWED_MS, (cx) => {
       if (this.wsOwed !== owed) return;
