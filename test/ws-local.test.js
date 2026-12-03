@@ -10,7 +10,7 @@
 // closes it, a write's promise settles 60 ms late, and nothing reconnects by itself. The
 // server is the real one (server/daemon.js), run in a home of the test's own (localMachine).
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, copyFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setup, fixture, paneWith, localMachine, ownOf, wsSockets, wsLog, app, theme, H } from "./render-harness.js";
 import { refBuild } from "./server-harness.js";
@@ -302,20 +302,29 @@ test("on: a fallback read that finds the transcript gone keeps the pane's turns 
 test("on: a transcript that comes back after a fallback read found it gone is read again from its start", async () => {
   localMachine();
   switchOn();
+  // The newest prompt is still open: its reply is written after the transcript comes back.
+  const [prompt, ...reply] = turnText(300).trimEnd().split("\n");
   const file = fixture("--only", "3");
+  appendFileSync(file, `${prompt}\n`);
   const { v, cx } = await localPane(file);
   expect(await waitFor(() => onServer(v))).toBe(true);
   const shown = turnsOf(v.current());
+  const held = readFileSync(file, "utf8");
   H.hcRunHook = (on) => (on == null ? { code: 1, stdout: "", stderr: "hc: refused\n" } : null);
   for (const child of H.local.terms.values()) child.kill("SIGTERM");
   rmSync(file);
   expect(await waitFor(() => settled(v) && v.current().missing === true, 30000)).toBe(true);
   expect(turnsOf(v.current())).toEqual(shown);
-  // Another transcript at the same path, then one more turn: the pane shows what it holds.
-  copyFileSync(fixture("--only", "2"), file);
-  appendFileSync(file, turnText(300));
+  // The same transcript comes back, and the open prompt's reply is written.
+  writeFileSync(file, held);
+  appendFileSync(file, `${reply.join("\n")}\n`);
   v.read(cx);
-  expect(await waitFor(() => settled(v) && !v.current().missing && turnsOf(v.current()).length === expected(file).length, 30000)).toBe(true);
+  expect(await waitFor(() => settled(v) && !v.current().missing && v.current().srv === false, 30000)).toBe(true);
+  expect(await waitFor(() => settled(v) && JSON.stringify(turnsOf(v.current())) === JSON.stringify(expected(file)), 5000)).toBe(true);
   expect(turnsOf(v.current())).toEqual(expected(file));
+  // The reply is the prompt's own, not a background update.
+  const ref = refBuild(file, "claude").turns.at(-1);
+  const last = v.current().turns.at(-1);
+  expect([last?.latest ?? null, last?.updates?.length ?? 0]).toEqual([ref?.latest ?? null, ref?.updates?.length ?? 0]);
   expect(v.current().error ?? null).toBeNull();
 }, 60000);
