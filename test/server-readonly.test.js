@@ -1,5 +1,6 @@
 // bun test: the session server only reads transcripts. No server/*.js line writes a file, makes
-// or removes a folder, or renames, except in daemon.js's ownDir, writePid and dropOwn, which take
+// or removes a folder, or renames, except in daemon.js's ownDir, writePid, writeWs (the
+// WebSocket's port and token, in the lock folder) and dropOwn, which take
 // every path from paths() (built from runDir(): the run folder) and name no other. core/rpc.sh
 // writes nothing. test/readonly.test.js leaves server/ to this file, since none of it runs in
 // Herdr.
@@ -9,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const mod = join(import.meta.dir, "../mods/agent-threads");
-const ALLOWED = ["ownDir", "writePid", "dropOwn"];
+const ALLOWED = ["ownDir", "writePid", "writeWs", "dropOwn"];
 const WRITES = /\b(writeFile|writeFileSync|appendFile|appendFileSync|mkdir|mkdirSync|mkdtemp|mkdtempSync|rm|rmSync|rmdir|rmdirSync|unlink|unlinkSync|rename|renameSync|copyFile|copyFileSync|symlink|symlinkSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|createWriteStream|fs\/promises|cp|cpSync)\b/;
 
 // [name, first line, last line] of every top-level function in a file.
@@ -65,7 +66,7 @@ test("ownDir, writePid and dropOwn take every path from paths(), which is built 
     for (const l of body) {
       expect(/process\.env|homedir|HOME|tmpdir|"\/|`\//.test(l) ? `${name}: ${l.trim()}` : null).toBe(null);
       // Every path a write takes is one of p's.
-      if (WRITES.test(l)) expect(/\((p\.(dir|sock|lock|pid))[,)]/.test(l) ? null : `${name}: ${l.trim()}`).toBe(null);
+      if (WRITES.test(l)) expect(/\((p\.(dir|sock|lock|pid|ws))[,)]/.test(l) ? null : `${name}: ${l.trim()}`).toBe(null);
     }
   }
   const paths = fns.find(([n]) => n === "paths");
