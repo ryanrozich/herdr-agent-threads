@@ -281,3 +281,21 @@ test("on: falling back to the local reader keeps the pane's turns shown until th
   expect(v.current().error ?? null).toBeNull();
   expect(turnsOf(v.current())).toEqual(expected(file));
 }, 60000);
+
+test("on: a fallback read that finds the transcript gone keeps the pane's turns and marks it missing", async () => {
+  localMachine();
+  switchOn();
+  const file = fixture("--only", "3");
+  const { v } = await localPane(file);
+  expect(await waitFor(() => onServer(v))).toBe(true);
+  const shown = turnsOf(v.current());
+  expect(shown.length).toBeGreaterThan(0);
+  // The server cannot come back, and the transcript is gone by the time the local reader reads.
+  H.hcRunHook = (on) => (on == null ? { code: 1, stdout: "", stderr: "hc: refused\n" } : null);
+  for (const child of H.local.terms.values()) child.kill("SIGTERM");
+  rmSync(file);
+  expect(await waitFor(() => settled(v) && v.current().srv === false, 30000)).toBe(true);
+  expect(v.current().missing).toBe(true);
+  expect(v.current().error ?? null).toBeNull();
+  expect(turnsOf(v.current())).toEqual(shown);
+}, 60000);
