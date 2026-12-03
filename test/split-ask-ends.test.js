@@ -2,28 +2,51 @@
 // poll ends it (settleSplit), and so does the next press, so a split that failed or was
 // dropped never leaves the key dead when no poll ran after the ask's time passed.
 import { test, expect } from "bun:test";
-import { fixture, H, keyEv, log, pane, pinPane, setup, state } from "./render-harness.js";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fakeMachine, fixture, H, keyEv, log, makeCx, pane, pinPane, setup, state, Threads, unsliced } from "./render-harness.js";
+import { slug } from "../mods/agent-threads/session.js";
 
 setup();
 
 const splits = () => log.filter(([, n]) => n === "pane.split").map((x) => x[2]);
 
-// A Chat 700 px wide that knows its own pane, on a terminal here or on another machine.
-async function chat(terminal = "t4") {
+// A Chat 700 px wide that knows its own pane, on a terminal here.
+async function chat() {
   const { v, cx } = await pane(fixture("--extra", "2"));
-  if (terminal !== "t4") {
-    state.terminals[0].address = terminal;
-    state.panes[0].terminal = terminal;
-    state.props = { ...state.props, terminal };
-    v.terminal = terminal;
-  }
-  state.shared["threads.byTerminal"] = { [terminal]: { pane: "p2" } };
+  return ready(v, cx, "t4", "p2");
+}
+function ready(v, cx, terminal, id) {
+  state.shared["threads.byTerminal"] = { [terminal]: { pane: id } };
   v.width = 700;
   v.paneW = 700;
   // The fixture's pins would open the Pinned column by themselves.
   v.pinAutoDone = true;
   H.log = [];
   return { v, cx };
+}
+// The same Chat on a session on machine m1: found there, read there, and past its opening.
+const ID = "00000000-0000-4000-8000-000000000009";
+const CWD = "/w/shop";
+const PID = 99999997;
+async function chatOn(address) {
+  const m = fakeMachine(address.split("/")[0]);
+  const dir = join(m.root, ".claude/projects", slug(CWD));
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(join(m.root, ".claude/sessions"), { recursive: true });
+  copyFileSync(fixture("--extra", "2"), join(dir, `${ID}.jsonl`));
+  writeFileSync(join(m.root, ".claude/sessions", `${PID}.json`), JSON.stringify({ pid: PID, sessionId: ID, cwd: CWD }));
+  H.state = {
+    terminals: [{ address, status: "idle", name: "claude" }],
+    panes: [{ pane: "a0", tab: "A", terminal: address, program: { key: "claude", name: "Claude Code" } }, { pane: "p0", tab: "A", terminal: null, mod: "agent-threads" }],
+    props: { terminal: address }, shared: {},
+  };
+  H.hcBy = { [address]: JSON.stringify({ foreground: { name: "claude", argv: ["claude"], pid: PID, cwd: CWD }, cwd: CWD }) };
+  const v = unsliced(new Threads());
+  const cx = makeCx();
+  v.init(H.state.props, cx);
+  for (let i = 0; i < 1200 && !(v.prefsLoaded && v.current()?.loaded && !v.reading && !v.resolving); i++) await new Promise((r) => setTimeout(r, 25));
+  return ready(v, cx, address, "p0");
 }
 // The clock moved on by ms for fn, with no poll and no timer run in between.
 function later(ms, fn) {
@@ -33,24 +56,69 @@ function later(ms, fn) {
   try { return fn(); } finally { Date.now = real; }
 }
 
-for (const terminal of ["t4", "m1/t4"]) {
-  test(`y asks again once a split that never came is past its time, with no poll in between (${terminal})`, async () => {
-    const { v, cx } = await chat(terminal);
+test("y asks again once a split that never came is past its time, with no poll in between", async () => {
+  const { v, cx } = await chat();
+  v.key(keyEv("y"), cx);
+  expect(splits().length).toBe(1);
+  expect(v.splitAsk).not.toBe(null);
+  // Pressed again at once: the ask is under way, so no second split.
+  v.key(keyEv("y"), cx);
+  expect(splits().length).toBe(1);
+  // The split never made a pane, and nothing polled. Past its 4 s, y asks again.
+  later(4100, () => v.key(keyEv("y"), cx));
+  expect(splits().length).toBe(2);
+  expect(splits()[1]).toMatchObject({ pane: "p2", direction: "right", props: { terminal: "t4", view: "trajectory" } });
+  // And again after that one's time: no press is ever the last.
+  later(8300, () => v.key(keyEv("y"), cx));
+  expect(splits().length).toBe(3);
+});
+
+test("on a session read on another machine, y splits, and asks again once that split is past its time", async () => {
+  const { v, cx } = await chatOn("m1/t4");
+  // The session is the one on m1, read there, and the opening's loading state is over.
+  expect(v.res).toMatchObject({ kind: "found", on: "m1" });
+  expect(v.current()?.on).toBe("m1");
+  expect(v.current()?.loaded).toBe(true);
+  expect(v.openActive()).toBe(false);
+  v.key(keyEv("y"), cx);
+  expect(splits().length).toBe(1);
+  expect(splits()[0]).toMatchObject({ pane: "p0", direction: "right", props: { terminal: "m1/t4", view: "trajectory" } });
+  v.key(keyEv("y"), cx);
+  expect(splits().length).toBe(1);
+  later(4100, () => v.key(keyEv("y"), cx));
+  expect(splits().length).toBe(2);
+}, 60000);
+
+test("an ask ended by a press that cannot split again leaves the Chat on a weight, as the poll's ending does", async () => {
+  const { v, cx } = await chat();
+  v.key(keyEv("y"), cx);
+  expect(splits().length).toBe(1);
+  // The ask put the Chat at a px width.
+  expect(log.filter(([, n, a]) => n === "layout.resize" && a.id === "p2" && a.px != null).length).toBe(1);
+  // The pane is narrow by the next press: the Trajectory shows in the Chat's pane, no split.
+  v.width = 400;
+  v.paneW = 400;
+  H.log = [];
+  later(4100, () => {
     v.key(keyEv("y"), cx);
-    expect(splits().length).toBe(1);
-    expect(v.splitAsk).not.toBe(null);
-    // Pressed again at once: the ask is under way, so no second split.
-    v.key(keyEv("y"), cx);
-    expect(splits().length).toBe(1);
-    // The split never made a pane, and nothing polled. Past its 4 s, y asks again.
-    later(4100, () => v.key(keyEv("y"), cx));
-    expect(splits().length).toBe(2);
-    expect(splits()[1]).toMatchObject({ pane: "p2", direction: "right", props: { terminal, view: "trajectory" } });
-    // And again after that one's time: no press is ever the last.
-    later(8300, () => v.key(keyEv("y"), cx));
-    expect(splits().length).toBe(3);
+    expect(v.splitAsk).toBe(null);
+    expect(v.traj).toBe(true);
+    expect(splits()).toEqual([]);
+    v.poll(cx);
   });
-}
+  const sent = log.filter(([, n, a]) => n === "layout.resize" && a.id === "p2");
+  expect(sent.length).toBe(1);
+  expect(sent[0][2].weight).toBeGreaterThan(0);
+});
+
+test("an ask ended by a press that splits again keeps the Chat at its px width", async () => {
+  const { v, cx } = await chat();
+  v.key(keyEv("y"), cx);
+  H.log = [];
+  later(4100, () => { v.key(keyEv("y"), cx); v.poll(cx); });
+  expect(splits().length).toBe(1);
+  expect(log.filter(([, n, a]) => n === "layout.resize" && a.id === "p2" && a.weight != null)).toEqual([]);
+});
 
 test("y goes to a Trajectory pane that came with no poll since, and does not split a second one", async () => {
   const { v, cx } = await chat();

@@ -5525,12 +5525,14 @@ export default class Threads extends View {
   // poll: with none run since the ask's time passed, the press would be dropped, and with none
   // running at all every later press would be. So the ask ends here too: its pane has come
   // (settled as the poll settles it), or its time is up with no pane (the split failed or was
-  // dropped) and the press asks again.
+  // dropped) and the press asks again. The ask had put this pane at a px width (pinPx): when
+  // the press does not split again (no room now), the next poll sends it back to a weight, as
+  // the poll's own ending of the ask does. A press that splits again holds that off (toWeight).
   splitBusy(cx) {
     const a = this.splitAsk;
     if (!a) return false;
     if (a.made || panes().some((p) => p.mod === MOD && !a.before.includes(p.pane))) this.settleSplit(cx);
-    else if (Date.now() > a.until) this.splitAsk = null;
+    else if (Date.now() > a.until) { this.splitAsk = null; this.weighAt = Date.now(); }
     return Boolean(this.splitAsk);
   }
 
