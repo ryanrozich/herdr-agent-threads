@@ -9,7 +9,7 @@
 export const V = 1;
 export const CAP = 1048576;
 export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow"];
-export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal"];
+export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token"];
 export const HARNESSES = ["claude", "codex", "opencode", "pi", "cursor", "antigravity"];
 // The bounds of the fields that take a number.
 export const MAX_IDS = 20;
@@ -81,6 +81,29 @@ export function check(req) {
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
       return waitMs(req, true);
   }
+  return null;
+}
+
+// The WebSocket's own ops (server/ws.js), on top of OPS: subscribe { file, harness, cursor,
+// credits? } answers { sub } and from then on pushes the session's changes, { v, push: seq, sub,
+// kind, since, ok } with kind appended or updated (ok: what turns { since } would answer),
+// replaced, new (ok.fresh: transcripts new in the folder) or ended (the file is gone); at most
+// `credits` pushes go out that the client has not acknowledged with ack { upto: seq }, which
+// has no reply; unsubscribe { sub } ends one. The first message on a connection is hello with
+// the token (bad_token otherwise).
+export const WS_OPS = ["subscribe", "unsubscribe", "ack"];
+export const CREDITS = 4;
+export const CREDITS_MAX = 6;
+export function checkWs(req) {
+  if (!req || typeof req !== "object" || Array.isArray(req)) return bad("a request is a JSON object");
+  if (req.v !== V) return { code: "bad_version", message: `this server speaks v ${V}` };
+  if (req.op === "ack") return isInt(req.upto) && req.upto >= 0 ? null : bad("upto must be an integer >= 0");
+  if (!isStr(req.id) && !(typeof req.id === "number" && Number.isFinite(req.id))) return bad("id must be a string or a number");
+  if (req.op === "unsubscribe") return isInt(req.sub) ? null : bad("sub must be an integer");
+  const a = address(req);
+  if (a) return a;
+  if (req.cursor != null && !isCursor(req.cursor)) return bad("cursor must be a cursor or null");
+  if ("credits" in req && req.credits != null && !(isInt(req.credits) && req.credits >= 1 && req.credits <= CREDITS_MAX)) return bad(`credits must be an integer 1..${CREDITS_MAX}`);
   return null;
 }
 

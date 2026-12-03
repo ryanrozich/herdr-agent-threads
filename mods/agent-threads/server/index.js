@@ -33,6 +33,10 @@ const ACTIVE_MS = 60000;
 const IDLE_KEEP = 4;
 // The big turns kept as text per session, so every piece of one comes from one version of it.
 const SNAPS = 2;
+// A push's room for its own fields beside the turns reply it carries, and the start of that
+// reply's line, which the push leaves out (subscribe).
+const PUSH_ROOM = 1024;
+const PUSH_PREFIX = '{"id":null,"v":1,"ok":';
 
 const CORE = join(dirname(fileURLToPath(import.meta.url)), "..", "core");
 const script = (name) => join(CORE, name);
@@ -171,6 +175,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   const retired = new Map();
   const timers = new Set();
   let closed = false;
+  let subs = 0;
 
   const later = (ms, fn) => {
     const t = setTimeout(() => { timers.delete(t); fn(); }, ms);
@@ -251,7 +256,6 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
 
   async function turns(req) {
     const e = entryOf(req);
-    const max = req.max ?? CAP;
     let from = 1;
     let version = null;
     if (req.next != null) {
@@ -261,6 +265,11 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       from = t.n;
       version = t.version;
     } else await pulled(e, req.wait_ms ?? WAIT_DEFAULT);
+    return page(e, req, req.max ?? CAP, from, version);
+  }
+  // A turns reply line for the session as it is now, from turn `from` on, the turns changed
+  // since req.since; version: the one page 1 had, for a later page. Also a push's body.
+  function page(e, req, max, from, version) {
     const s = e.s;
     const repl = req.since != null && stale(e, req.since);
     const since = req.since == null || repl ? null : parseSeq(req.since.seq).version;
@@ -269,9 +278,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     const cursor = version == null ? cursorOf(s, GEN) : { head: s.head ?? null, offset: s.offset, seq: `${GEN}.${v1}` };
     const ok = { session: wireSession(s), count: s.turns.length, next: null, cursor, ...state(e), replaced: repl };
     const base = Buffer.byteLength(withList(req.id, ok, "turns", [])) + 1 + 64;
-    const page = pageOf(s, from, since, max, base);
-    ok.next = page.next ? nextToken(GEN, v1, page.next) : null;
-    const line = withList(req.id, ok, "turns", page.parts);
+    const pg = pageOf(s, from, since, max, base);
+    ok.next = pg.next ? nextToken(GEN, v1, pg.next) : null;
+    const line = withList(req.id, ok, "turns", pg.parts);
     if (Buffer.byteLength(line) + 1 > max) return JSON.stringify(failure(req.id, "internal", "the session header alone is over the reply limit"));
     return line;
   }
@@ -395,6 +404,59 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     });
   }
 
+  // A subscription, for a WebSocket connection (server/ws.js): the session's watchers stay on
+  // while it lasts (it counts as a follow), and notify() is called whenever it may have
+  // something to send. The connection calls take() when it has credit: the next event, made of
+  // everything since the last one taken (so what happened while it had none is one event), or
+  // null. Events: new (transcripts new in the folder), replaced (the subscriber's cursor is
+  // stale), ended (the file is gone), and appended or updated, whose ok is what turns { since }
+  // answers, as JSON text. close() ends it.
+  function subscribe(req, notify) {
+    const e = entryOf(req);
+    watchOn(e);
+    const sub = { id: ++subs, since: req.cursor ?? null, count: null, told: new Set(e.fresh), missing: Boolean(e.s.missing), done: false };
+    sub.check = () => { if (!sub.done && !closed && !e.reading) notify(); };
+    e.follows.add(sub);
+    pull(e).then(sub.check, sub.check);
+    const take = () => {
+      if (sub.done || e.reading) return null;
+      e.used = now();
+      const s = e.s;
+      const fresh = e.fresh.filter((p) => !sub.told.has(p));
+      if (fresh.length) {
+        for (const p of fresh) sub.told.add(p);
+        return { kind: "new", since: sub.since, ok: JSON.stringify({ fresh, cursor: cursorOf(s, GEN) }) };
+      }
+      if (sub.since && stale(e, sub.since)) {
+        const since = sub.since;
+        sub.since = cursorOf(s, GEN);
+        sub.count = s.turns.length;
+        return { kind: "replaced", since, ok: JSON.stringify({ cursor: sub.since, count: s.turns.length }) };
+      }
+      if (s.missing) {
+        if (sub.missing) return null;
+        sub.missing = true;
+        return { kind: "ended", since: sub.since, ok: JSON.stringify({ cursor: cursorOf(s, GEN), missing: true }) };
+      }
+      sub.missing = false;
+      if (sub.since && s.version <= parseSeq(sub.since.seq).version) return null;
+      const since = sub.since;
+      const line = page(e, { id: null, since }, CAP - PUSH_ROOM, 1, null);
+      if (!line.startsWith(PUSH_PREFIX)) return null;
+      const grew = sub.count == null || s.turns.length > sub.count;
+      sub.count = s.turns.length;
+      sub.since = cursorOf(s, GEN);
+      return { kind: grew ? "appended" : "updated", since, ok: line.slice(PUSH_PREFIX.length, -1) };
+    };
+    const close = () => {
+      if (sub.done) return;
+      sub.done = true;
+      e.follows.delete(sub);
+      watchDone(e);
+    };
+    return { id: sub.id, take, close };
+  }
+
   async function handle(input) {
     let req = input;
     if (typeof input === "string") {
@@ -433,5 +495,5 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // How many sessions it holds now.
   const count = () => sessions.size;
 
-  return { handle, close, waiting, count, gen: GEN, sleep };
+  return { handle, close, waiting, count, subscribe, gen: GEN, sleep };
 }
