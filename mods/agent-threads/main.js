@@ -3282,12 +3282,12 @@ export default class Threads extends View {
           // The copy is whole: it takes the place of what the pane showed.
           if (shadow?.missing) {
             // The transcript is gone: the pane keeps the turns it shows and says so, as the
-            // local reader does without a copy, and reads with the local reader from here.
+            // local reader does without a copy. s.srv stays set, so the next read makes a copy
+            // from the top again: the local reader cannot go on from the server's state.
+            // wsFollow below does nothing while the link is down.
             forgetSize(shadow);
             shadow = null;
-            Object.assign(s, { missing: true, srv: false, cursor: null });
-            delete s.vbase;
-            delete s.srvV;
+            s.missing = true;
           } else if (shadow) {
             this.shadowIn(s, shadow);
             shadow = null;
