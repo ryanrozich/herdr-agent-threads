@@ -9,10 +9,10 @@ import { draw, H, keyEv, log, makeCx, pinPane, settle, setup, state, Threads } f
 
 setup();
 
-test("Herdr 0.1.18 and 0.1.19 are on the weights list, after 0.1.16 and 0.1.17, matched exactly", () => {
-  expect(WEIGHT_HERDR).toEqual(["0.1.16", "0.1.17", "0.1.18", "0.1.19"]);
-  expect(["0.1.16", "0.1.17", "0.1.18", "0.1.19"].map(weightHerdr)).toEqual([true, true, true, true]);
-  expect(["0.1.20", "v0.1.19", "0.1.19-dev", "0.1.18.1", null].map(weightHerdr)).toEqual(Array(5).fill(false));
+test("Herdr 0.1.18 to 0.1.20 are on the weights list, after 0.1.16 and 0.1.17, matched exactly", () => {
+  expect(WEIGHT_HERDR).toEqual(["0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20"]);
+  expect(["0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20"].map(weightHerdr)).toEqual(Array(5).fill(true));
+  expect(["0.1.21", "v0.1.20", "0.1.20-dev", "0.1.18.1", null].map(weightHerdr)).toEqual(Array(5).fill(false));
 });
 
 // Herdr's row as drag_to and sized() lay it out: px panes take their px, weight panes share
