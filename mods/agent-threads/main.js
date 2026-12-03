@@ -1892,6 +1892,7 @@ export default class Threads extends View {
     // reader (read decides, and starts over when the reader changes).
     const wasLocal = this.serverLocal === true;
     this.serverLocal = x.serverLocal;
+    if (wasLocal && !this.serverLocal) this.wsLetGo();
     if (cx && wasLocal !== this.serverLocal && this.current() && !this.current().on) this.read(cx);
     this.trajNotes = x.trajNotes;
     this.linkNotes = x.linkNotes;
@@ -3121,10 +3122,15 @@ export default class Threads extends View {
           // This computer's sessions: through its own server only with the beta switch on.
           const srv = s.on ? serverOn(s.on) : this.serverLocal === true && (await this.wsUp(cx));
           if (!live()) return;
-          if (!s.on && !srv && this.wsSubbed) { windowState().ws?.unsubscribe(this); this.wsSubbed = null; }
+          if (!s.on && !srv && this.serverLocal !== true) this.wsLetGo();
+          else if (!s.on && !srv && this.wsSubbed) { windowState().ws?.unsubscribe(this); this.wsSubbed = null; }
           const moved = Boolean(s.srv) !== srv && (s.srv || s.offset || s.turns.length);
-          s.srv = srv;
-          if (moved) this.restart(s, true);
+          // Back from this computer's server to the local reader, with turns shown: the reader
+          // reads the file again into a copy (shadow), and the pane keeps what it shows until the
+          // copy is whole (shadowIn). s.srv stays set until then, so a read cut short does it again.
+          let shadow = moved && !srv && !s.on && s.srv && s.turns.length ? this.shadowOf(s) : null;
+          if (!shadow) s.srv = srv;
+          if (moved && !shadow) this.restart(s, true);
           if (srv) {
             let got;
             for (let tried = false; ; tried = true) {
@@ -3136,7 +3142,7 @@ export default class Threads extends View {
               // This computer's link dropped: once it is back (connected again, its server
               // started again if need be), the same read once more; down, the local reader.
               if (!s.on) {
-                const back = !tried && (await this.wsUp(cx));
+                const back = !tried && this.serverLocal === true && (await this.wsUp(cx));
                 if (!live()) return;
                 if (!back) break;
                 continue;
@@ -3153,10 +3159,14 @@ export default class Threads extends View {
               if (!m.server || tried) break;
             }
             if (got === null) return;
-            // The machine answers but its server does not: slice 1's reader, from the top.
-            if (got === LOST) { this.restart(s, true); s.srv = false; } else grew = got;
+            // The machine answers but its server does not: slice 1's reader, from the top. This
+            // computer's link down: the local reader, into a copy while the turns stay shown.
+            if (got === LOST && !s.on && s.turns.length) shadow = this.shadowOf(s);
+            else if (got === LOST) { this.restart(s, true); s.srv = false; } else grew = got;
           }
-          while (!s.srv && chunk && live()) {
+          while ((shadow || !s.srv) && chunk && live()) {
+            // The session this chunk is read into: the shadow while there is one.
+            const rd = shadow ?? s;
             let c;
             let r;
             // One read at a time in the window (budget.js): its chunk's output, lines and events
@@ -3174,7 +3184,7 @@ export default class Threads extends View {
               this.readWaiting = true;
               // The window's turn stays this read's while the call is out (budget.js takeRead).
               if (this.mem) holdRead(this.mem, gen, Date.now(), true);
-              try { r = await readChunk(s, s.offset, chunk); } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
+              try { r = await readChunk(rd, rd.offset, chunk); } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
               if (!live()) return;
               this.readWaiting = false;
               beat();
@@ -3189,43 +3199,43 @@ export default class Threads extends View {
               continue;
             }
             retried = false;
-            if (c.missing) { s.missing = true; break; }
-            s.missing = false;
-            if (replaced(s, c)) {
+            if (c.missing) { rd.missing = true; break; }
+            rd.missing = false;
+            if (replaced(rd, c)) {
               // Transcripts only grow. A shorter file, or one that starts differently, was
               // replaced: read it again from the top.
-              this.restart(s);
+              if (shadow) { forgetSize(shadow); shadow = this.shadowOf(s); } else this.restart(s);
               chunk = CHUNK;
               cap = READ_CHUNK;
               grown = false;
               continue;
             }
-            if (c.head && !s.head) s.head = c.head;
-            s.size = c.size;
-            // From here until the offset moves, s holds part of this chunk.
-            s.partial = true;
-            if (c.rewind) rewindTail(s);
+            if (c.head && !rd.head) rd.head = c.head;
+            rd.size = c.size;
+            // From here until the offset moves, rd holds part of this chunk.
+            rd.partial = true;
+            if (c.rewind) rewindTail(rd);
             // No perl on this machine: the reader fell back to jq's raw read (core/lines.sh).
             if (c.noPerl) this.noPerl = true;
             // A line too long to read (extract.sh's line_max) was skipped: counted for the debug report,
             // and noted in the list after the turn it fell in (noteSkip).
-            if (c.skipped) { s.skipped = { lines: (s.skipped?.lines ?? 0) + 1, bytes: (s.skipped?.bytes ?? 0) + c.skipped }; noteSkip(s, c.skipped); }
+            if (c.skipped) { rd.skipped = { lines: (rd.skipped?.lines ?? 0) + 1, bytes: (rd.skipped?.bytes ?? 0) + c.skipped }; noteSkip(rd, c.skipped); }
             // Once read in full, a prompt or end of turn that turns up was seen as it happened.
-            if (s.clock && s.loaded) {
+            if (rd.clock && rd.loaded) {
               const at = Date.now();
               for (const e of c.events) if (e.k === "p" || e.k === "d" || e.k === "i") e.at = at;
             }
-            if (!(await sliced(c.events, (e) => apply(s, e), cx))) { counted(); return; }
+            if (!(await sliced(c.events, (e) => apply(rd, e), cx))) { counted(); return; }
             if (c.events.length) grew = true;
-            s.offset += c.used;
-            s.partial = false;
+            rd.offset += c.used;
+            rd.partial = false;
             // The chunk is applied: its output and events go now, before anything waits.
             const { cut, used } = c;
             c = null;
             r = null;
             // The chunk's turns measured in slices, then the window's guard (budget.js), still
             // in this read's turn: no other read starts until this one's estimate is counted.
-            while (this.mem && !measure(s, now() + SLICE_MS)) {
+            while (this.mem && !measure(rd, now() + SLICE_MS)) {
               beat();
               await cx.sleep(0);
               // Superseded (a /clear, a retry) with the chunk applied: counted, and it applies
@@ -3233,12 +3243,24 @@ export default class Threads extends View {
               if (!live()) { counted(); return; }
               beat();
             }
-            if (this.guard(s)) return;
+            // The shadow is counted with the window: past the budget it is let go, and the
+            // session is read from the top as it was before (restart), its turns gone meanwhile.
+            if (shadow && this.mem && windowBytes() + sessionBytes(shadow, shareWeight(s, this.paneWeight())) > BUDGET) {
+              forgetSize(shadow);
+              shadow = null;
+              this.restart(s, true);
+              s.srv = false;
+              chunk = CHUNK;
+              cap = READ_CHUNK;
+              grown = false;
+              continue;
+            }
+            if (!shadow && this.guard(s)) return;
             if (this.mem) dropRead(this.mem, gen);
-            this.tellSharers(s);
-            if (s.offset < s.size) cap = readCap(cap, cut, chunk, CHUNK);
+            if (!shadow) this.tellSharers(s);
+            if (rd.offset < rd.size) cap = readCap(cap, cut, chunk, CHUNK);
             grown = used > 0;
-            chunk = nextChunk(s, used, chunk, Math.min(cap, chunk * 2));
+            chunk = nextChunk(rd, used, chunk, Math.min(cap, chunk * 2));
             if (!s.loaded) cx.notify();
             // Once a session, for every pane on it (budget.js lookOf): another one on the
             // list is statted and peeked on its own.
@@ -3250,6 +3272,12 @@ export default class Threads extends View {
             beat();
           }
           if (!live()) return;
+          // The copy is whole: it takes the place of what the pane showed.
+          if (shadow) {
+            this.shadowIn(s, shadow);
+            shadow = null;
+            if (this.guard(s)) return;
+          }
           s.loaded = true;
           s.error = null;
           this.readStalls = 0;
@@ -3426,7 +3454,21 @@ export default class Threads extends View {
     }
   }
   // Whether this computer's link is up, opened for the window first if need be (localLink).
-  wsUp(cx) { return localLink(cx, this, this.wsBackoff ?? WS_BACKOFF).ready(); }
+  // With the beta switch off, never: no link is opened, and no server started here.
+  wsUp(cx) { return this.serverLocal === true ? localLink(cx, this, this.wsBackoff ?? WS_BACKOFF).ready() : Promise.resolve(false); }
+  // The beta switch turned off: this pane no longer follows through the link, and once no pane
+  // does, the window lets it go. Left open, a link with nothing to follow would see the server
+  // end after its idle time, and reconnecting would start the server here again, switch off.
+  wsLetGo() {
+    this.wsSubbed = null;
+    const w = windowState();
+    const link = w.ws;
+    if (!link) return;
+    link.unsubscribe(this);
+    if (link.subs.size) return;
+    w.ws = null;
+    link.close();
+  }
   // Follows session s by this computer's server's pushes (one subscription per pane): a change
   // is read with turns since the cursor, or with the push itself when it covers the cursor
   // (wsTake); a new transcript in the folder is looked up (/clear); the link going down has the
@@ -3450,14 +3492,19 @@ export default class Threads extends View {
     cx.notify();
   }
   // The last push, as the first page of a read, when it holds every turn changed since the
-  // pane's cursor: sent from that cursor or an earlier one, by the same server, on the same file.
+  // pane's cursor: sent from that cursor or an earlier one, by the same server, on the same file,
+  // and made at that cursor or a later one. A push read late (it waited while a read already out
+  // brought the pane past it) is older than the pane: its turns and count would take it back.
   wsTake(s) {
     const p = this.wsPush;
     this.wsPush = null;
     if (!p || s.on || p.file !== s.file || !p.ok) return null;
     const a = parseSeq(p.since?.seq);
     const b = parseSeq(s.cursor?.seq);
-    if (!a || !b || a.gen !== b.gen || a.version > b.version || (p.since.head ?? null) !== (s.cursor.head ?? null)) return null;
+    const c = parseSeq(p.ok.cursor?.seq);
+    if (!a || !b || !c || a.gen !== b.gen || c.gen !== b.gen || a.version > b.version || c.version < b.version) return null;
+    const head = s.cursor.head ?? null;
+    if ((p.since.head ?? null) !== head || (p.ok.cursor.head ?? null) !== head) return null;
     return p.ok;
   }
   // One turn sent in pieces (turn), from char 0 until the whole of it is here. Each later piece
@@ -3500,6 +3547,26 @@ export default class Threads extends View {
     // above this one (serverPull).
     if (s.srv || s.cursor) Object.assign(s, { cursor: null, vbase: s.version, srvV: 0 });
     if (fresh) { s.loaded = false; s.error = null; s.missing = false; }
+    for (const p of [this, ...others]) if (p.mem) p.mem.bytes = p.heldBytes();
+  }
+  // A copy of session s to read again from the top into, while s keeps its turns (read: back
+  // from this computer's server to the local reader). Its versions start above s's.
+  shadowOf(s) {
+    return Object.assign(newSession(s.id, s.file, s.on ?? null), { reason: s.reason, version: s.version + 1, partial: false, clock: s.clock, senders: s.senders });
+  }
+  // The shadow read in full takes the place of s, as a restart would leave it once read: every
+  // pane on s drops its held place and rows (their keys hold turn numbers), and s is read with
+  // the local reader from here.
+  shadowIn(s, t) {
+    const others = sharers(s).filter((p) => p !== this);
+    for (const p of others) p.restartView(s);
+    this.restartView(s, true);
+    forgetSize(s);
+    forgetSize(t);
+    const version = Math.max(s.version, t.version) + 1;
+    Object.assign(s, t, { reason: s.reason, version, partial: false, clock: s.clock, senders: s.senders, srv: false, cursor: null });
+    delete s.vbase;
+    delete s.srvV;
     for (const p of [this, ...others]) if (p.mem) p.mem.bytes = p.heldBytes();
   }
   // This pane's part of a restart of s: the held place and the row window go (their keys hold
@@ -8737,6 +8804,7 @@ export default class Threads extends View {
       case "statusLine": this.changePrefs({ statusLine: !this.prefs.statusLine }, cx); return true;
       case "serverLocal": {
         this.serverLocal = this.serverLocal !== true;
+        if (!this.serverLocal) this.wsLetGo();
         this.changePrefs({}, cx, { serverLocal: this.serverLocal });
         if (this.current() && !this.current().on) this.read(cx);
         return true;
