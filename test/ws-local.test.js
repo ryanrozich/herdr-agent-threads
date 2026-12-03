@@ -10,7 +10,7 @@
 // closes it, a write's promise settles 60 ms late, and nothing reconnects by itself. The
 // server is the real one (server/daemon.js), run in a home of the test's own (localMachine).
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { setup, fixture, paneWith, localMachine, ownOf, wsSockets, wsLog, app, theme, H } from "./render-harness.js";
 import { refBuild } from "./server-harness.js";
@@ -294,8 +294,28 @@ test("on: a fallback read that finds the transcript gone keeps the pane's turns 
   H.hcRunHook = (on) => (on == null ? { code: 1, stdout: "", stderr: "hc: refused\n" } : null);
   for (const child of H.local.terms.values()) child.kill("SIGTERM");
   rmSync(file);
-  expect(await waitFor(() => settled(v) && v.current().srv === false, 30000)).toBe(true);
-  expect(v.current().missing).toBe(true);
+  expect(await waitFor(() => settled(v) && v.current().missing === true, 30000)).toBe(true);
   expect(v.current().error ?? null).toBeNull();
   expect(turnsOf(v.current())).toEqual(shown);
+}, 60000);
+
+test("on: a transcript that comes back after a fallback read found it gone is read again from its start", async () => {
+  localMachine();
+  switchOn();
+  const file = fixture("--only", "3");
+  const { v, cx } = await localPane(file);
+  expect(await waitFor(() => onServer(v))).toBe(true);
+  const shown = turnsOf(v.current());
+  H.hcRunHook = (on) => (on == null ? { code: 1, stdout: "", stderr: "hc: refused\n" } : null);
+  for (const child of H.local.terms.values()) child.kill("SIGTERM");
+  rmSync(file);
+  expect(await waitFor(() => settled(v) && v.current().missing === true, 30000)).toBe(true);
+  expect(turnsOf(v.current())).toEqual(shown);
+  // Another transcript at the same path, then one more turn: the pane shows what it holds.
+  copyFileSync(fixture("--only", "2"), file);
+  appendFileSync(file, turnText(300));
+  v.read(cx);
+  expect(await waitFor(() => settled(v) && !v.current().missing && turnsOf(v.current()).length === expected(file).length, 30000)).toBe(true);
+  expect(turnsOf(v.current())).toEqual(expected(file));
+  expect(v.current().error ?? null).toBeNull();
 }, 60000);
