@@ -1278,6 +1278,8 @@ const REMOTE_DB_MS = 3000;
 const SERVER_PULL_MS = 2000;
 // A read whose session server stopped answering (read()).
 const LOST = Symbol("lost");
+// What wsTake answers for a push that ends where the pane already is: nothing to read.
+const SAME = Symbol("same");
 // How many times a round of turns pages starts again from page 1 when the server refuses its
 // next token (serverPull).
 const ROUND_RESTARTS = 2;
@@ -3372,6 +3374,13 @@ export default class Threads extends View {
           r = null;
         } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
         if (!live()) return null;
+        // The push held nothing the pane lacks: no page, and nothing asked of the server.
+        if (r === SAME) {
+          this.readWaiting = false;
+          beat();
+          if (this.mem) dropRead(this.mem, gen);
+          return grew;
+        }
         if (!r) { again = true; break; }
         this.readWaiting = false;
         beat();
@@ -3502,9 +3511,33 @@ export default class Threads extends View {
   wsPushed(s, p, cx) {
     if (this.forgotten || this.current() !== s) return;
     if (p.kind === "new") { this.lookSoon(cx); return; }
-    this.wsPush = p.kind === "appended" || p.kind === "updated" ? { since: p.since, ok: p.ok, file: s.file } : null;
+    const turns = p.kind === "appended" || p.kind === "updated";
+    // A push that ends where the pane already is (a read already out brought the same turns)
+    // has nothing for it: no read, and no draw.
+    if (turns && !this.reading && this.wsBehind(s, p.ok?.cursor)) return;
+    this.wsPush = turns ? { since: p.since, ok: p.ok, file: s.file } : null;
+    // The read draws when it ends (and while a long one runs): no draw of its own here.
     this.read(cx);
-    cx.notify();
+  }
+  // Whether cursor (a push's last) is of the pane's own file as this server read it, and no
+  // newer than the pane's cursor: every turn it could bring is here already.
+  wsBehind(s, cursor) {
+    const b = parseSeq(s.cursor?.seq);
+    const c = parseSeq(cursor?.seq);
+    return Boolean(b && c && c.gen === b.gen && c.version <= b.version && (cursor.head ?? null) === (s.cursor.head ?? null) && !s.missing);
+  }
+  // Whether this computer's server follows the pane's session for it now: subscribed, on a
+  // link that is up. The server watches the file itself, and each change comes as a push.
+  wsPushing() {
+    const s = this.current();
+    return Boolean(s && !s.on && s.srv && this.wsSubbed === s && windowState().ws?.up === true);
+  }
+  // Herdr's folder watcher saw the session's file change. Read through this computer's server
+  // and followed by its pushes, the pane asks nothing: the same change comes as a push, and a
+  // read here would ask the server for the turns the push already holds.
+  fileWritten(cx) {
+    if (this.wsPushing()) return;
+    this.read(cx);
   }
   // The last push, as the first page of a read, when it holds every turn changed since the
   // pane's cursor: sent from that cursor or an earlier one, by the same server, on the same file,
@@ -3514,6 +3547,8 @@ export default class Threads extends View {
     const p = this.wsPush;
     this.wsPush = null;
     if (!p || s.on || p.file !== s.file || !p.ok) return null;
+    // It ends where the pane is: the read that was out brought its turns already.
+    if (s.loaded && this.wsBehind(s, p.ok.cursor)) return SAME;
     const a = parseSeq(p.since?.seq);
     const b = parseSeq(s.cursor?.seq);
     const c = parseSeq(p.ok.cursor?.seq);
@@ -4142,7 +4177,7 @@ export default class Threads extends View {
         try { changed = await watchFolder(dir); } catch { if (this.watched === dir) this.watched = null; return; }
         if (this.watchGen !== gen) return;
         const file = this.current()?.file;
-        if (fileChanged(file, changed)) this.read(cx);
+        if (fileChanged(file, changed)) this.fileWritten(cx);
         // A transcript appearing here may be ours after /clear, or the one a fresh claude
         // just started writing.
         const want = this.watchFor ? `/${this.watchFor}.jsonl` : null;
@@ -4282,7 +4317,8 @@ export default class Threads extends View {
     else if (now.turn !== was.turn || now.status !== was.status) {
       // Read through a session server: the turns since the cursor are asked for at once,
       // beside the follow still out, rather than when it returns.
-      if (this.current()?.srv) this.read(cx);
+      // One this computer's server pushes needs no asking: the push brings the turns.
+      if (this.current()?.srv && !this.wsPushing()) this.read(cx);
       this.resolve(cx);
     }
     else if (this.lookPolled()) this.resolve(cx);
