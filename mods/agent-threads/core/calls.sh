@@ -47,11 +47,21 @@ fi
 case $file in /*) ;; *) file=./$file ;; esac
 [ -f "$file" ] || { echo "no transcript" >&2; exit 3; }
 ids=$(printf '%s ' "$@")
-# lines (lines.sh) gives jq each line as a JSON string, so no character is split.
+# lines (lines.sh) gives jq each line as a JSON string, so no character is split. jqp runs the
+# same programs under Node on a machine without jq (server/nojq.js).
 # shellcheck disable=SC2034 # read by lines.sh
 threads_core=$(dirname "$0")
 # shellcheck source=lines.sh
 . "$threads_core/lines.sh"
+# The lines that name one of the ids, before jq parses anything. Without perl, lines.sh's
+# prefilter stands in.
+pick_ids() {
+  if [ -n "$threads_perl" ]; then
+    IDS=$ids perl -ne 'BEGIN { $re = join "|", map { quotemeta } split " ", $ENV{IDS}; $re = qr/$re/ } print if /$re/ && length($_) <= ($ENV{THREADS_LINE_MAX} || 9e18)'
+  else
+    IDS=$ids prefilter pick-ids
+  fi
+}
 # A result's first 24 KB for the panel. For the ATIF export (THREADS_WHOLE=1) the whole of
 # it up to 4,194,304 characters, and past that a marker with its whole length.
 # The whole input for --detail: its text cut at 16,384 characters, and its whole length.
@@ -64,7 +74,7 @@ case $harness in
     # not grep: macOS grep takes about 4 s a pattern over a 600 MB transcript, perl 0.25 s
     # for any number of them.
     if [ -n "$tail" ]; then tail -c 4194304 -- "$file"; else cat -- "$file"; fi |
-      IDS=$ids perl -ne 'BEGIN { $re = join "|", map { quotemeta } split " ", $ENV{IDS}; $re = qr/$re/ } print if /$re/ && length($_) <= ($ENV{THREADS_LINE_MAX} || 9e18)' | lines | jq -c --arg ids "$ids" "$whole$outcap"'
+      pick_ids | lines | jqp calls-claude -c --arg ids "$ids" "$whole$outcap"'
       def text: if type == "string" then . elif type == "array" then (map(select(type == "object" and .type == "text") | .text) | join("\n")) else "" end;
       ($ids | split(" ") | map(select(. != ""))) as $want
       | (fromjson? // empty) | select(type == "object" and (.type == "assistant" or .type == "user")) | . as $l
@@ -89,7 +99,7 @@ case $harness in
     # its history, so only response_item lines count. A call failed when its script failed, it
     # was aborted, or a command it ran (a chunk line of its exec tool) exited with a code.
     if [ -n "$tail" ]; then tail -c 4194304 -- "$file"; else cat -- "$file"; fi |
-      IDS=$ids perl -ne 'BEGIN { $re = join "|", map { quotemeta } split " ", $ENV{IDS}; $re = qr/$re/ } print if /$re/ && length($_) <= ($ENV{THREADS_LINE_MAX} || 9e18)' | lines | jq -c --arg ids "$ids" "$whole$outcap"'
+      pick_ids | lines | jqp calls-codex -c --arg ids "$ids" "$whole$outcap"'
       def argv: if type == "array" then (if .[2] != null and (.[1] | tostring | test("^-l?c$")) then .[2] else map(tostring) | join(" ") end) else . end;
       def firstline: tostring | split("\n") | map(select(test("\\S"))) | (.[0] // "");
       def input:
@@ -143,7 +153,7 @@ case $harness in
     # outcome: true when a tool threw, and when the bash tool's command exited with a code
     # other than 0. A result with no isError leaves err null: unknown, not false.
     if [ -n "$tail" ]; then tail -c 4194304 -- "$file"; else cat -- "$file"; fi |
-      IDS=$ids perl -ne 'BEGIN { $re = join "|", map { quotemeta } split " ", $ENV{IDS}; $re = qr/$re/ } print if /$re/ && length($_) <= ($ENV{THREADS_LINE_MAX} || 9e18)' | lines | jq -c --arg ids "$ids" "$whole$outcap"'
+      pick_ids | lines | jqp calls-pi -c --arg ids "$ids" "$whole$outcap"'
       def text: if type == "string" then . elif type == "array" then (map(select(type == "object" and .type == "text") | .text) | join("\n")) else "" end;
       ($ids | split(" ") | map(select(. != ""))) as $want
       | (fromjson? // empty) | select(type == "object" and .type == "message") | . as $l | ($l.message // {}) as $m
@@ -172,7 +182,7 @@ case $harness in
     # other status leaves err null: a DONE step does not say whether its command exited 0, so
     # unknown, not false. A step rewritten under its step_index prints a line each time; the
     # last one is the result (atif.js and the pane read the last whole).
-    lines < "$file" | jq -c --arg ids "$ids" "$whole$outcap"'
+    lines < "$file" | jqp calls-agy -c --arg ids "$ids" "$whole$outcap"'
       def head($k): [.[] | select(startswith($k + " At: ")) | .[($k | length) + 5:]];
       def st: .status // "" | tostring | ascii_upcase;
       ($ids | split(" ") | map(select(. != "") | match("^s([0-9]+)\\.([0-9]+)$") | .captures | {id: "s\(.[0].string).\(.[1].string)", s: (.[0].string | tonumber), i: (.[1].string | tonumber)})) as $want
