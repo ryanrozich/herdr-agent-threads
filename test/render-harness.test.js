@@ -140,7 +140,8 @@ describe("a save queued for later", () => {
   });
 
   test("leak check, part 5: the pane made before the test has no save queued, and no pins record was written", () => {
-    expect(queuedPane.pinDueAt).toBeNull();
+    // The hook also closes the panes made before it (closeLastPanes), which empties their fields.
+    expect(queuedPane.pinDueAt ?? null).toBeNull();
     expect(H.recordFiles).toEqual({});
     expect(H.pinWrites).toBe(0);
   });

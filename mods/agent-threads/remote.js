@@ -85,15 +85,17 @@ export function parseHello(stdout) {
 }
 
 // The files the mod runs on a machine, by their path in the mod's folder: locate.sh, every
-// script in core/ (not the .js, which run here), and image.sh (not run there yet, but kept in
-// the hash so a later part needs no new folder). test/remote-hello.test.js checks the list
-// against the folder.
+// script in core/, image.sh (not run there yet, but kept in the hash so a later part needs no new
+// folder), and the session server, whose .js run there under Node: server/ and the two core/
+// files it imports (core/turns.js, core/burn.js; the mod's other core/*.js run here only).
+// test/remote-hello.test.js checks the list against the folders.
 export const REMOTE_FILES = [
   "locate.sh", "image.sh",
-  "core/calls.sh", "core/ends.pl", "core/extract-agy.jq", "core/extract-codex.jq", "core/extract-cursor.jq",
+  "core/burn.js", "core/calls.sh", "core/ends.pl", "core/extract-agy.jq", "core/extract-codex.jq", "core/extract-cursor.jq",
   "core/extract-pi.jq", "core/extract.jq", "core/extract.sh", "core/lines.pl", "core/lines.sh",
   "core/opencode-calls-v2.sql", "core/opencode-calls.sql", "core/opencode-read-v2.sql", "core/opencode-read.sql",
-  "core/opencode.sh", "core/remote.sh",
+  "core/opencode.sh", "core/remote.sh", "core/rpc.sh", "core/turns.js",
+  "server/daemon.js", "server/index.js", "server/protocol.js", "server/rpc.js", "server/serve.js", "server/watch.js",
 ];
 
 // Where the scripts for hash are kept on a machine whose home is home.
@@ -101,10 +103,28 @@ export const coreDir = (home, hash) => `${home === "/" ? "" : home}/.cache/agent
 
 // Puts the scripts on a machine, in one exec with no input: sh -c BOOT sh <dir> <hash> <name>
 // <text> .... It writes only inside <dir>, which must be <home>/.cache/agent-threads/core-<hash>,
-// and only the names in REMOTE_FILES' form: the folder made with mode 700, each file through a
-// temp name and a rename, and .hash last, so a folder with .hash is whole. The mod's one write on
-// another machine; test/readonly.test.js allows exactly this line.
-export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[!0-9a-f]*) exit 2 ;; esac; case $d in /*/.cache/agent-threads/core-"$h") ;; *) exit 2 ;; esac; case $d in *..* | *[[:cntrl:]]*) exit 2 ;; esac; umask 077; mkdir -p "$d/core" || exit 3; while [ $# -ge 2 ]; do case $1 in locate.sh | image.sh | core/*.sh | core/*.jq | core/*.pl | core/*.sql) ;; *) exit 2 ;; esac; case $1 in *..* | core/*/*) exit 2 ;; esac; printf %s "$2" > "$d/$1.$$" && mv -f "$d/$1.$$" "$d/$1" || exit 3; shift 2; done; printf %s "$h" > "$d/.hash.$$" && mv -f "$d/.hash.$$" "$d/.hash"';
+// and only the names in REMOTE_FILES' form (core/ and server/ one level deep): the folder made
+// with mode 700, each file through a temp name and a rename, and .hash last, so a folder with
+// .hash is whole. The mod's one write on another machine; test/readonly.test.js allows exactly
+// this line.
+export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[!0-9a-f]*) exit 2 ;; esac; case $d in /*/.cache/agent-threads/core-"$h") ;; *) exit 2 ;; esac; case $d in *..* | *[[:cntrl:]]*) exit 2 ;; esac; umask 077; mkdir -p "$d/core" "$d/server" || exit 3; while [ $# -ge 2 ]; do case $1 in locate.sh | image.sh | core/*.sh | core/*.jq | core/*.pl | core/*.sql | core/*.js | server/*.js) ;; *) exit 2 ;; esac; case $1 in *..* | core/*/* | server/*/*) exit 2 ;; esac; printf %s "$2" > "$d/$1.$$" && mv -f "$d/$1.$$" "$d/$1" || exit 3; shift 2; done; printf %s "$h" > "$d/.hash.$$" && mv -f "$d/.hash.$$" "$d/.hash"';
 
 // The exec arguments that put texts ([name, text] pairs) in dir.
 export const bootArgs = (dir, hash, texts) => ["-c", BOOT, "sh", dir, hash, ...texts.flat()];
+
+// The mod's session server on a machine (server/, run through core/rpc.sh), protocol version 1.
+// A request is one JSON line { id, op, v, ...fields }; rpcReq makes one with an id of its own.
+export const SERVER_V = 1;
+let rpcId = 0;
+export const rpcReq = (op, fields = {}) => ({ id: ++rpcId, op, v: SERVER_V, ...fields });
+// What hello printed: { ok: true, gen, node, pid } when it is this protocol's answer from the
+// server of this mod's scripts (hash), else { ok: false, why }.
+export function parseServerHello(stdout, hash) {
+  let j;
+  try { j = JSON.parse(String(stdout ?? "").trim()); } catch { return { ok: false, why: "not JSON" }; }
+  const ok = j?.ok;
+  if (!j || j.v !== SERVER_V || !ok || typeof ok !== "object") return { ok: false, why: "version" };
+  if (ok.server !== "agent-threads" || ok.v !== SERVER_V) return { ok: false, why: "version" };
+  if (ok.hash !== hash) return { ok: false, why: "hash" };
+  return { ok: true, gen: typeof ok.gen === "string" ? ok.gen : null, node: typeof ok.node === "string" ? ok.node : null, pid: Number.isInteger(ok.pid) ? ok.pid : null };
+}
