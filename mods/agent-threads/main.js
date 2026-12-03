@@ -98,7 +98,7 @@ import {
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
   REWRAP_PAUSE_MS, keySheet, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
-import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep } from "./ui.js";
+import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
 import { BURN } from "./core/burn.js";
 import { hash } from "./core/ids.js";
@@ -8782,20 +8782,14 @@ export default class Threads extends View {
     return false;
   }
 
-  // Commands for this mod reach every shown copy; the focused Threads pane takes them,
-  // or the only one when none has focus.
+  // Commands for this mod (keys.json, Herdr's command palette) reach every shown copy; one
+  // takes each (ui.js commandTaker).
   commands(cx) {
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
-        const me = this.me();
-        const threads = panes().filter((p) => p.mod === MOD);
-        const focusedOne = threads.find((p) => p.focused);
         const sideIds = new Set([PIN_MAP_KEY, TRAJ_MAP_KEY].flatMap((k) => Object.values(shared(k) ?? {})).map((v) => v.pane));
-        const mains = threads.filter((p) => !sideIds.has(p.pane));
-        if (focusedOne ? me?.pane === focusedOne.pane : threads.length === 1 || !me || (mains.length === 1 && !this.sideKey() && mains[0].pane === me.pane)) {
-          this.command(c, cx);
-        }
+        if (commandTaker({ panes: panes(), me: this.me(), byTerminal: shared(MAP_KEY), sideIds, side: Boolean(this.sideKey()) })) this.command(c, cx);
       }
     });
   }

@@ -1,5 +1,6 @@
 // agent-threads: small pure helpers for drawing (no Herdr imports), tested under bun.
 
+import { MOD } from "./name.js";
 import { harnessOf } from "./harness.js";
 import { fmtTokens, fmtPct, fmtDuration, fmtTime, shortModel, fmtBytes, hasReply } from "./core/turns.js";
 
@@ -3508,4 +3509,24 @@ export function nameStep(current, mark, want, at = Date.now()) {
   // Not drawn yet: the name from before the write, read back soon after it.
   if (cur === (mark.was ?? null) && at - (mark.at ?? 0) < SETTLE_MS) return { write: null, mark: undefined };
   return { write: null, mark: { left: true } };
+}
+
+// ---- mod commands (keys.json, Herdr's command palette) ----
+// Herdr delivers "agent-threads.<name>" to every shown copy of the mod, so each copy asks
+// whether it is the one to act: the focused Threads pane; with no Threads pane focused, the
+// Chat that follows the focused terminal (the palette gives the keyboard back to the pane it
+// was opened from, often the agent's own terminal); otherwise the only Threads pane, or the
+// only Chat when the others are side panes. panes is panes(), me this copy's pane, byTerminal
+// shared("threads.byTerminal"), sideIds the Pinned and Trajectory panes, side whether this
+// copy is one of them.
+export function commandTaker({ panes, me, byTerminal, sideIds, side }) {
+  const threads = panes.filter((p) => p.mod === MOD);
+  const focusedOne = threads.find((p) => p.focused);
+  if (focusedOne) return me?.pane === focusedOne.pane;
+  const term = panes.find((p) => p.focused && p.terminal);
+  const follows = term ? byTerminal?.[term.terminal]?.pane : null;
+  if (follows && threads.some((p) => p.pane === follows && !sideIds.has(p.pane))) return me?.pane === follows;
+  if (threads.length === 1 || !me) return true;
+  const mains = threads.filter((p) => !sideIds.has(p.pane));
+  return !side && mains.length === 1 && mains[0].pane === me.pane;
 }
