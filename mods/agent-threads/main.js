@@ -88,7 +88,8 @@ import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, ca
 import { splitAddress, fileKey, sessionKeyOn, coreHash, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
-import { fromWire, MOD_KEYS } from "./server/protocol.js";
+import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
+import { WsLink, BACKOFF as WS_BACKOFF } from "./wslink.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
@@ -437,6 +438,7 @@ const CARD_SECTIONS = [
   ["Layout", ["railSide", "keyHints", "statusLine"]],
   ["Links and keys", ["linkRules", "quoteKey"]],
   ["File", ["file"]],
+  ["Beta", ["serverLocal"]],
 ];
 // Functions that each build a part of the card's rows, returned by one kid of a column
 // (cardCol), so each is a part of its own.
@@ -741,7 +743,7 @@ async function readCore() {
 // look write the scripts again, even with .hash in place.
 async function shOn(at, name, args) {
   let r;
-  try { r = await exec("sh", [`${at.dir}/${name}`, ...args], { on: at.on }); }
+  try { r = await exec("sh", [`${at.dir}/${name}`, ...args], onOpt(at.on)); }
   catch (e) { at.lost = true; forgetMachine(at.on, at.m); throw e; }
   if (r && (r.code === 127 || String(r.stderr ?? "").includes(at.dir)) && forgetMachine(at.on, at.m)) rewrite().add(at.on);
   return r;
@@ -755,6 +757,8 @@ async function locate(at, ...args) {
   return r && r.code === 0 ? r.stdout.trim() : null;
 }
 
+// An exec's options for machine on: none for this computer (null, its own session server).
+const onOpt = (on) => (on ? { on } : undefined);
 // What the window knows of another machine, by its name: hello's answer (core/remote.sh, sent
 // as text since the scripts may not be there yet) with dir, the folder the scripts are kept in
 // there, and ready, true once they are in place. A machine whose scripts are not there yet gets
@@ -779,13 +783,13 @@ async function askMachine(on) {
   const core = await readCore();
   const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
   if (!hello) return null;
-  const r = await exec("sh", ["-c", hello, "remote.sh", "hello", core.hash], { on }).catch(() => null);
+  const r = await exec("sh", ["-c", hello, "remote.sh", "hello", core.hash], onOpt(on)).catch(() => null);
   const m = parseHello(r?.code === 0 ? r.stdout : null);
   if (!m) return null;
   const dir = coreDir(m.home, core.hash);
   if (!m.ok) return { ...m, dir, ready: false };
   if (!m.hashOk || rewrite().has(on)) {
-    const b = await exec("sh", bootArgs(dir, core.hash, core.texts), { on }).catch(() => null);
+    const b = await exec("sh", bootArgs(dir, core.hash, core.texts), onOpt(on)).catch(() => null);
     if (b?.code !== 0) return { ...m, dir, ready: false, unwritable: true };
     rewrite().delete(on);
   }
@@ -800,7 +804,7 @@ async function askMachine(on) {
 // pid each time) holds no cursor from one call to the next, so it is "no daemon" too.
 const SERVER_WHY = { 5: "no node", 6: "old node", 7: "no daemon" };
 async function helloOnce(on, dir, hash) {
-  const r = await exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], { on }).catch(() => null);
+  const r = await exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], onOpt(on)).catch(() => null);
   if (r?.code !== 0) return { why: SERVER_WHY[r?.code] ?? "no daemon", code: r?.code ?? null };
   const h = parseServerHello(r.stdout, hash);
   return h.ok ? { h } : { why: "version" };
@@ -836,7 +840,8 @@ function startServer(on, dir, hash) {
   return p;
 }
 async function startServerNow(on, dir, hash) {
-  const listed = () => terminals().some((t) => t.name === serverName(hash) && String(t.address ?? "").startsWith(`${on}/`));
+  const here = (t) => (on ? String(t.address ?? "").startsWith(`${on}/`) : !String(t.address ?? "").includes("/"));
+  const listed = () => terminals().some((t) => t.name === serverName(hash) && here(t));
   let ran = false;
   for (const until = Date.now() + SERVER_START_MS; Date.now() < until;) {
     if (!ran && !listed()) {
@@ -852,7 +857,7 @@ async function startServerNow(on, dir, hash) {
 // or its message "a live terminal is already named <name>".
 const NAME_TAKEN = /\bname_taken\b|\balready named\b/i;
 async function runServer(on, dir, hash) {
-  const r = await hc(["run", "--on", on, "--bg", "--no-parent", "--rm", "--name", serverName(hash), "--json", "sh", `${dir}/core/rpc.sh`, "--daemon"]).catch(() => null);
+  const r = await hc(["run", ...(on ? ["--on", on] : []), "--bg", "--no-parent", "--rm", "--name", serverName(hash), "--json", "sh", `${dir}/core/rpc.sh`, "--daemon"]).catch(() => null);
   return r?.code === 0 || NAME_TAKEN.test(String(r?.stderr ?? ""));
 }
 // Whether sessions on machine on are read through its session server: its hello answered, and
@@ -865,6 +870,7 @@ function serverOn(on) {
 // the machine read by slice 1's reader until its next look (serverOn false); an error reply
 // throws with its code and leaves the server on.
 async function rpcOn(on, op, fields) {
+  if (!on) return localLinkOf().request(op, fields);
   const at = await atOf(on);
   const send = () => shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields))]);
   let r = await send();
@@ -881,6 +887,45 @@ async function rpcOn(on, op, fields) {
   if (j.error) throw Object.assign(new Error(`The session server on ${on} said ${j.error.code}: ${j.error.message}`), { code: j.error.code });
   return j.ok;
 }
+// This computer's session server, over its WebSocket (wslink.js), for local panes while the
+// settings card's beta switch is on (serverLocal). One link for the window: the server is
+// started here as a terminal, as on another machine (machineOf(null), startServer), its port and
+// token read with core/rpc.sh --ws, and the link opened. A link that went down is not opened
+// again for WS_RETRY_MS (or until the switch is turned off and on), and its panes read with the
+// local reader meanwhile. With the switch off nothing here runs.
+const WS_RETRY_MS = MACHINE_MS;
+function localLinkOf() {
+  return windowState().ws ?? { request: () => Promise.reject(Object.assign(new Error("No connection to this computer's session server"), { lost: true })), up: false };
+}
+// The link runs its reader on the cx of the pane that opened it (owner): when that pane closes,
+// the link is let go and its other panes open a new one on theirs (forget).
+function localLink(cx, owner, backoff = WS_BACKOFF) {
+  const w = windowState();
+  if (w.ws && !(w.ws.state === "down" && Date.now() - (w.ws.downAt ?? 0) > WS_RETRY_MS)) return w.ws;
+  w.ws = new WsLink({ info: localWsInfo, connect: wsConnect, sleep: (ms) => cx.sleep(ms), spawn: (fn) => cx.spawn(() => fn()), backoff });
+  w.ws.owner = owner;
+  w.ws.start();
+  return w.ws;
+}
+// The server's host, port and token, asked of this computer afresh (its server started when
+// none answers): null when there is none.
+async function localWsInfo() {
+  forgetMachine(null);
+  const m = await machineOf(null).catch(() => null);
+  if (!m?.ready || !m.server) return null;
+  const r = await shOn({ on: null, dir: m.dir, m }, "core/rpc.sh", ["--ws"]).catch(() => null);
+  let j = null;
+  if (r?.code === 0) { try { j = JSON.parse(String(r.stdout).trim()); } catch { j = null; } }
+  return j && j.host === "127.0.0.1" && Number.isInteger(j.port) && typeof j.token === "string" ? j : null;
+}
+// gpui-kit's WebSocket, loaded only once a link is opened: a Herdr without it refuses, and the
+// pane reads with the local reader.
+async function wsConnect(url) {
+  const { WebSocket } = await import("websocket");
+  return WebSocket.connect(url);
+}
+// Whether sessions on machine on (this computer: null) are read through its session server now.
+const srvUp = (on) => (on ? serverOn(on) : windowState().ws?.up === true);
 // A session's address in a request to the server: its file, harness, and for OpenCode its
 // database and id.
 function serverAddr(file) {
@@ -1766,6 +1811,16 @@ export default class Threads extends View {
     const mem = this.mem;
     if (mem) leaveWindow(mem);
     for (const s of this.sessions ?? []) if (!heldElsewhere(s, mem)) gut(s);
+    try {
+      const w = windowState();
+      const link = w.ws;
+      if (link?.owner === this) {
+        w.ws = null;
+        const others = [...link.subs.entries()].filter(([k]) => k !== this).map(([, sub]) => sub);
+        link.close();
+        for (const sub of others) sub.lost();
+      } else link?.unsubscribe(this);
+    } catch { /* no link */ }
     try { this.dropKept(); this.dropCode(); this.endSelect(); } catch { /* half-made pane */ }
     for (const k of Object.keys(this)) delete this[k];
     this.forgotten = true;
@@ -1833,6 +1888,11 @@ export default class Threads extends View {
     if (this.quoteKey !== quoteWas && this.fieldFocused !== "quote") { this.quoteDraft = null; this.setQuoteField(this.quoteKey); }
     this.prefsNotes = x.notes;
     this.trajPrefs = x.trajectory;
+    // The beta switch: a local session is read again, through the server or with the local
+    // reader (read decides, and starts over when the reader changes).
+    const wasLocal = this.serverLocal === true;
+    this.serverLocal = x.serverLocal;
+    if (cx && wasLocal !== this.serverLocal && this.current() && !this.current().on) this.read(cx);
     this.trajNotes = x.trajNotes;
     this.linkNotes = x.linkNotes;
     this.senderNotes = x.senderNotes;
@@ -3058,7 +3118,10 @@ export default class Threads extends View {
             if (!live()) return;
             if (!m?.ready) throw new Error(`${s.on} can't be reached`);
           }
-          const srv = Boolean(s.on && serverOn(s.on));
+          // This computer's sessions: through its own server only with the beta switch on.
+          const srv = s.on ? serverOn(s.on) : this.serverLocal === true && (await this.wsUp(cx));
+          if (!live()) return;
+          if (!s.on && !srv && this.wsSubbed) { windowState().ws?.unsubscribe(this); this.wsSubbed = null; }
           const moved = Boolean(s.srv) !== srv && (s.srv || s.offset || s.turns.length);
           s.srv = srv;
           if (moved) this.restart(s, true);
@@ -3066,10 +3129,18 @@ export default class Threads extends View {
             let got;
             for (let tried = false; ; tried = true) {
               try { got = await this.serverPull(s, cx, { gen, live, beat, readId }); } catch (e) {
-                if (!live() || serverOn(s.on)) throw e;
+                if (!live() || srvUp(s.on)) throw e;
                 got = LOST;
               }
               if (got !== LOST) break;
+              // This computer's link dropped: once it is back (connected again, its server
+              // started again if need be), the same read once more; down, the local reader.
+              if (!s.on) {
+                const back = !tried && (await this.wsUp(cx));
+                if (!live()) return;
+                if (!back) break;
+                continue;
+              }
               // Lost while it read (a call that could not run, or no daemon reached): the machine
               // is asked again at once, after the second loss too. Gone, the pane keeps its turns
               // and its cursor, and goes on from them once it answers. A server answers again (a
@@ -3191,6 +3262,8 @@ export default class Threads extends View {
           else if (wasLoaded) this.noteNew(before);
           this.shareSeen = this.shareMark(s);
           this.tellSharers(s);
+          // Read through this computer's server: its pushes follow the session from here.
+          if (s.srv && !s.on) this.wsFollow(s, cx);
         } while (this.readAgain && live());
       } catch (e) {
         if (this.readGen === gen) {
@@ -3247,7 +3320,8 @@ export default class Threads extends View {
         this.readWaiting = true;
         if (this.mem) holdRead(this.mem, gen, Date.now(), true);
         let r;
-        try { r = await rpcOn(s.on, "turns", { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }); } catch (e) {
+        // A push this computer's server sent (wsTake) stands for the first page.
+        try { r = (page === 0 && !next && this.wsTake(s)) || (await rpcOn(s.on, "turns", { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS })); } catch (e) {
           // A next token the server refuses (its daemon was replaced between two pages, or the
           // session read again from the top): the round starts again from page 1, at most
           // ROUND_RESTARTS times.
@@ -3350,6 +3424,41 @@ export default class Threads extends View {
       if (!live()) return null;
       beat();
     }
+  }
+  // Whether this computer's link is up, opened for the window first if need be (localLink).
+  wsUp(cx) { return localLink(cx, this, this.wsBackoff ?? WS_BACKOFF).ready(); }
+  // Follows session s by this computer's server's pushes (one subscription per pane): a change
+  // is read with turns since the cursor, or with the push itself when it covers the cursor
+  // (wsTake); a new transcript in the folder is looked up (/clear); the link going down has the
+  // pane read again, with the local reader.
+  wsFollow(s, cx) {
+    const link = windowState().ws;
+    if (!link?.up || this.wsSubbed === s) return;
+    this.wsSubbed = s;
+    link.subscribe(this, {
+      addr: serverAddr(s.file),
+      cursor: () => (this.current() === s ? (s.cursor ?? null) : null),
+      push: (p) => this.wsPushed(s, p, cx),
+      lost: () => { if (this.wsSubbed === s) this.wsSubbed = null; if (!this.forgotten && this.current() === s && s.srv) { this.read(cx); cx.notify(); } },
+    });
+  }
+  wsPushed(s, p, cx) {
+    if (this.forgotten || this.current() !== s) return;
+    if (p.kind === "new") { this.lookSoon(cx); return; }
+    this.wsPush = p.kind === "appended" || p.kind === "updated" ? { since: p.since, ok: p.ok, file: s.file } : null;
+    this.read(cx);
+    cx.notify();
+  }
+  // The last push, as the first page of a read, when it holds every turn changed since the
+  // pane's cursor: sent from that cursor or an earlier one, by the same server, on the same file.
+  wsTake(s) {
+    const p = this.wsPush;
+    this.wsPush = null;
+    if (!p || s.on || p.file !== s.file || !p.ok) return null;
+    const a = parseSeq(p.since?.seq);
+    const b = parseSeq(s.cursor?.seq);
+    if (!a || !b || a.gen !== b.gen || a.version > b.version || (p.since.head ?? null) !== (s.cursor.head ?? null)) return null;
+    return p.ok;
   }
   // One turn sent in pieces (turn), from char 0 until the whole of it is here. Each later piece
   // names the version the first one gave (tv), so the server cuts it from the same text; one
@@ -8626,6 +8735,12 @@ export default class Threads extends View {
       case "fit": return this.fitToReading(cx);
       case "keyHints": this.changePrefs({ keyHints: !this.prefs.keyHints }, cx); return true;
       case "statusLine": this.changePrefs({ statusLine: !this.prefs.statusLine }, cx); return true;
+      case "serverLocal": {
+        this.serverLocal = this.serverLocal !== true;
+        this.changePrefs({}, cx, { serverLocal: this.serverLocal });
+        if (this.current() && !this.current().on) this.read(cx);
+        return true;
+      }
       case "alwaysTime": this.changePrefs({ alwaysShowTime: !this.prefs.alwaysShowTime }, cx); return true;
       case "railSide:left": case "railSide:right": this.railHover = null; this.changePrefs({ railSide: name.slice(9) }, cx); return true;
       case "truncate": this.changePrefs({ truncate: !this.prefs.truncate }, cx); return true;
@@ -10667,6 +10782,7 @@ export default class Threads extends View {
         t, "th-set-quote", null, { field: { input: this.quoteInput, name: "quote" } })))
         .when(Boolean(qn), (el) => el.child(note(qn, this.quoteDraft != null && this.quoteDraft !== this.quoteKey ? t.muted : t.blocked)))],
       file: () => [this.fileRow(t, w), this.prefsError ? note(this.prefsError, t.blocked) : null],
+      serverLocal: () => [sw("th-set-server", "Read this computer's sessions through the server", this.serverLocal === true, "serverLocal")],
     };
     return [...CARD_SECTIONS.map(([name, keys]) => () => group(name, keys.map((k) => () => rows[k]()))), () => this.resetRow(t)];
   }

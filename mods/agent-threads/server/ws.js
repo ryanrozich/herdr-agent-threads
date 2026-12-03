@@ -1,0 +1,200 @@
+// agent-threads session server: its WebSocket, for the mod on this computer (a Herdr mod has
+// gpui-kit's WebSocket client, and no Unix socket). listenWs(server) listens on 127.0.0.1 only,
+// on a port the system picks, and resolves to { host, port, token, close }; daemon.js writes the
+// port and token to a 0600 file in its lock folder, which `core/rpc.sh --ws` prints for the mod.
+//
+// One JSON message per WebSocket text message, as protocol.js has them. The first message on a
+// connection is hello with the token; anything else, or another token, gets bad_token and the
+// connection is closed. Then every op of OPS, answered by id, and the WebSocket's own
+// (protocol.js WS_OPS): subscribe, unsubscribe, and ack, which has no reply. A connection
+// sends at most `credits` pushes (the last subscribe's, CREDITS by default) that it has not had
+// acknowledged: gpui-kit closes a connection at its ninth unread message, and a pane can be
+// too busy to read for a while. What changes meanwhile waits in the session, and goes as one
+// push once there is credit (index.js subscribe).
+//
+// The WebSocket itself is written here (RFC 6455, text frames, no extensions), since Node has
+// no server for it built in: the handshake, masked frames from the client, fragments, ping, and
+// close. A message over WS_MAX (gpui-kit's own limit) closes the connection. Nothing here
+// writes a file.
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createServer as httpServer } from "node:http";
+import { CREDITS, V, WS_OPS, checkWs, failure, idOf, reply } from "./protocol.js";
+
+const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+export const WS_MAX = 8 * 1024 * 1024;
+export const HOST = "127.0.0.1";
+// How long a connection may go without a good hello.
+const HELLO_MS = 5000;
+
+// A frame from the server: final, unmasked.
+function frame(op, payload) {
+  const n = payload.length;
+  let head;
+  if (n < 126) head = Buffer.from([0x80 | op, n]);
+  else if (n < 65536) { head = Buffer.alloc(4); head[0] = 0x80 | op; head[1] = 126; head.writeUInt16BE(n, 2); }
+  else { head = Buffer.alloc(10); head[0] = 0x80 | op; head[1] = 127; head.writeUInt32BE(Math.floor(n / 0x100000000), 2); head.writeUInt32BE(n >>> 0, 6); }
+  return Buffer.concat([head, payload]);
+}
+
+// Reads the client's frames from socket (after head, what came with the handshake): each whole
+// text message to onText; close, a bad frame or one too large to onEnd(code).
+function readFrames(socket, head, onText, onEnd, onPing) {
+  let buf = head?.length ? Buffer.from(head) : Buffer.alloc(0);
+  let parts = [];
+  let partLen = 0;
+  let open = false;
+  const parse = () => {
+    for (;;) {
+      if (buf.length < 2) return;
+      const fin = (buf[0] & 0x80) !== 0;
+      const op = buf[0] & 0x0f;
+      const masked = (buf[1] & 0x80) !== 0;
+      let len = buf[1] & 0x7f;
+      let at = 2;
+      if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); at = 4; }
+      else if (len === 127) {
+        if (buf.length < 10) return;
+        if (buf.readUInt32BE(2) !== 0) { onEnd(1009); return; }
+        len = buf.readUInt32BE(6);
+        at = 10;
+      }
+      // A client's frames are masked (RFC 6455 5.1).
+      if (!masked) { onEnd(1002); return; }
+      if (len > WS_MAX || partLen + len > WS_MAX) { onEnd(1009); return; }
+      if (buf.length < at + 4 + len) return;
+      const mask = buf.subarray(at, at + 4);
+      const data = Buffer.from(buf.subarray(at + 4, at + 4 + len));
+      for (let i = 0; i < data.length; i++) data[i] ^= mask[i & 3];
+      buf = buf.subarray(at + 4 + len);
+      if (op === 0x8) { onEnd(1000); return; }
+      if (op === 0x9) { onPing(data); continue; }
+      if (op === 0xa) continue;
+      if (op === 0x1 || op === 0x2 || (op === 0x0 && open)) {
+        if (op !== 0x0) { parts = []; partLen = 0; open = true; }
+        parts.push(data);
+        partLen += data.length;
+        if (fin) {
+          const text = Buffer.concat(parts).toString("utf8");
+          parts = [];
+          partLen = 0;
+          open = false;
+          onText(text);
+        }
+        continue;
+      }
+      onEnd(1002);
+      return;
+    }
+  };
+  socket.on("data", (d) => { buf = buf.length ? Buffer.concat([buf, d]) : d; parse(); });
+  parse();
+}
+
+// One connection: hello first, then requests, subscriptions and their pushes.
+function serveConn(socket, head, server, tokenOk, track) {
+  let authed = false;
+  let ended = false;
+  const subs = new Map();
+  let seq = 0;
+  let acked = 0;
+  let credits = CREDITS;
+  let flushing = false;
+  const write = (text) => { if (!ended) socket.write(frame(0x1, Buffer.from(text, "utf8"))); };
+  const end = (code = 1000) => {
+    if (ended) return;
+    ended = true;
+    clearTimeout(helloTimer);
+    for (const s of subs.values()) s.close();
+    subs.clear();
+    const p = Buffer.alloc(2);
+    p.writeUInt16BE(code, 0);
+    try { socket.end(frame(0x8, p)); } catch { /* gone */ }
+    setTimeout(() => { try { socket.destroy(); } catch { /* gone */ } }, 1000).unref?.();
+  };
+  const helloTimer = setTimeout(() => end(1008), HELLO_MS);
+  helloTimer.unref?.();
+  socket.on("error", () => end(1011));
+  socket.on("close", () => end(1000));
+  // Every subscription's next event, while the connection has credit.
+  const pushAll = () => {
+    for (let any = true; any && !ended && seq - acked < credits;) {
+      any = false;
+      for (const [id, sub] of subs) {
+        if (seq - acked >= credits) break;
+        const ev = sub.take();
+        if (!ev) continue;
+        seq++;
+        write(`{"v":${V},"push":${seq},"sub":${id},"kind":${JSON.stringify(ev.kind)},"since":${JSON.stringify(ev.since ?? null)},"ok":${ev.ok}}`);
+        any = true;
+      }
+    }
+  };
+  // Changes that come together go as one push.
+  const flush = () => {
+    if (flushing || ended) return;
+    flushing = true;
+    setImmediate(() => { flushing = false; pushAll(); });
+  };
+  const onText = (text) => {
+    if (ended) return;
+    let req = null;
+    try { req = JSON.parse(text); } catch { req = null; }
+    if (!authed) {
+      if (req?.op !== "hello" || !tokenOk(req.token)) {
+        write(JSON.stringify(failure(idOf(req), "bad_token", "the first message must be hello with this server's token")));
+        end(1008);
+        return;
+      }
+      authed = true;
+      clearTimeout(helloTimer);
+    }
+    if (!req) { write(JSON.stringify(failure(null, "bad_json", "the message is not JSON"))); return; }
+    if (WS_OPS.includes(req.op)) {
+      const bad = checkWs(req);
+      if (bad) { if (req.op !== "ack") write(JSON.stringify(failure(idOf(req), bad.code, bad.message))); return; }
+      if (req.op === "ack") { acked = Math.min(seq, Math.max(acked, req.upto)); pushAll(); return; }
+      if (req.op === "unsubscribe") { subs.get(req.sub)?.close(); subs.delete(req.sub); write(JSON.stringify(reply(req.id, { sub: req.sub }))); return; }
+      if (req.credits) credits = req.credits;
+      let sub;
+      try { sub = server.subscribe(req, flush); } catch (err) { write(JSON.stringify(failure(idOf(req), "internal", String(err?.message ?? err).slice(0, 200)))); return; }
+      subs.set(sub.id, sub);
+      write(JSON.stringify(reply(req.id, { sub: sub.id, credits })));
+      flush();
+      return;
+    }
+    const { token: _token, ...rest } = req;
+    track(server.handle(rest).then(write));
+  };
+  readFrames(socket, head, onText, end, (data) => { if (!ended) socket.write(frame(0xa, data)); });
+}
+
+// Listens on HOST, on a port the system picks. track(promise): each request while it runs (the
+// daemon does not idle out meanwhile).
+export function listenWs(server, { token = randomBytes(24).toString("hex"), track = (p) => p } = {}) {
+  const want = Buffer.from(token, "utf8");
+  const tokenOk = (t) => {
+    if (typeof t !== "string") return false;
+    const got = Buffer.from(t, "utf8");
+    return got.length === want.length && timingSafeEqual(got, want);
+  };
+  const http = httpServer((_req, res) => { res.writeHead(426, { "Content-Type": "text/plain" }); res.end("WebSocket only\n"); });
+  http.on("upgrade", (req, socket, head) => {
+    socket.on("error", () => {});
+    const key = req.headers["sec-websocket-key"];
+    if (String(req.headers.upgrade ?? "").toLowerCase() !== "websocket" || typeof key !== "string" || req.headers["sec-websocket-version"] !== "13") {
+      socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    const accept = createHash("sha1").update(key + GUID).digest("base64");
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    socket.setNoDelay(true);
+    serveConn(socket, head, server, tokenOk, track);
+  });
+  return new Promise((resolve, reject) => {
+    http.once("error", reject);
+    http.listen(0, HOST, () => {
+      const { port } = http.address();
+      resolve({ host: HOST, port, token, close: () => http.close() });
+    });
+  });
+}
