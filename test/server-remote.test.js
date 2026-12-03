@@ -31,7 +31,15 @@ function differs(a, b) {
 }
 
 let fakes = [];
-afterEach(() => { for (const f of fakes) f.close(); fakes = []; });
+// Each pane a test made is closed before its fake servers: a live one would send its follow
+// again, to the next test's fake.
+let views = [];
+afterEach(() => {
+  for (const v of views) { try { v.close(); } catch { /* closed already */ } }
+  views = [];
+  for (const f of fakes) f.close();
+  fakes = [];
+});
 function serve(on, opts) {
   const fake = fakeServers(opts);
   fakes.push(fake);
@@ -56,6 +64,7 @@ async function paneOn(address, prep) {
   };
   H.hcBy = { [address]: JSON.stringify({ foreground: { name: "claude", argv: ["claude"], pid: PID, cwd: CWD }, cwd: CWD }) };
   const v = unsliced(new Threads());
+  views.push(v);
   v.waitMs = 1000;
   const cx = makeCx();
   prep?.(v);

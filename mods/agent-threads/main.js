@@ -1264,18 +1264,20 @@ async function serverCalls(on, args) {
   const tail = args.includes("--tail");
   const detail = args.includes("--detail");
   const [file, harness, ...ids] = args.filter((a) => a !== "--tail" && a !== "--detail");
+  // The session's address as every request names it: an OpenCode session by its database and id.
+  const addr = { ...serverAddr(file), harness };
   const outs = [];
   let stderr = "";
   if (detail) {
     // The call's id goes as call: id is the request's own (server/protocol.js callOf).
-    const r = await rpcOn(on, "detail", { file, harness, call: ids[0], tail });
+    const r = await rpcOn(on, "detail", { ...addr, call: ids[0], tail });
     return { code: r.code, stdout: r.stdout, stderr: r.stderr ?? "" };
   }
   let todo = ids;
   let per = SERVER_IDS;
   while (todo.length) {
     const ask = todo.slice(0, per);
-    const r = await rpcOn(on, "calls", { file, harness, ids: ask, tail });
+    const r = await rpcOn(on, "calls", { ...addr, ids: ask, tail });
     if (r.code !== 0) return { code: r.code, stdout: [...outs, r.stdout].join("\n"), stderr: r.stderr ?? "" };
     if (r.stdout) outs.push(r.stdout.replace(/\n$/, ""));
     stderr = r.stderr || stderr;
@@ -3275,12 +3277,14 @@ export default class Threads extends View {
         s.srvV = head.version ?? 0;
         s.version = shown;
         // The turns the window's budget let go of (budget.js trim) are not taken back, and
-        // the rest keep their numbers less those, as trim gave them.
-        const cut = droppedOf(s);
+        // the rest keep their numbers less those, as trim gave them. Counted again after a big
+        // turn's pieces: another pane joining the session meanwhile can trim it (joined).
         for (const w of r.turns ?? []) {
-          if (w.n <= cut) continue;
+          if (w.n <= droppedOf(s)) continue;
           const t = w?.big ? await this.serverTurn(s, addr, w.n) : fromWire(w);
           if (!live()) return null;
+          const cut = droppedOf(s);
+          if (w.n <= cut) continue;
           t.v += vbase;
           if (cut) {
             t.n -= cut;
