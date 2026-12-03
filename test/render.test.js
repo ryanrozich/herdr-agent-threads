@@ -19166,13 +19166,14 @@ test("the Trajectory's landing under a window being resized goes back to its px 
 
 // The Herdr version gate (ui.js weightHerdr): the pair goes on weights on every version from
 // the first checked one up, except one the known-bad list names. BAD_HERDR stands for a
-// later release found to break the weights: it is on the list for the length of a withHerdr.
+// later release found to break the weights: its range (up to 0.1.100, as if fixed there) is
+// on the list for the length of a withHerdr.
 const pairWeightAsks = () => log.filter(([k, n, a]) => k === "run" && n === "layout.resize" && a.id === "p3" && a.weight != null);
 const withHerdr = async (version, fn) => {
   const was = herdrVersion;
   const said = spyOn(console, "log");
   H.herdrVersion = version;
-  WEIGHT_HERDR_BAD.push(BAD_HERDR);
+  WEIGHT_HERDR_BAD.push([BAD_HERDR, "0.1.100"]);
   try { await fn(said); } finally { WEIGHT_HERDR_BAD.pop(); H.herdrVersion = was; said.mockRestore(); }
 };
 test("the version gate: a Herdr version from the first checked one up takes weights, unless the known-bad list names it", () => {
@@ -19180,9 +19181,11 @@ test("the version gate: a Herdr version from the first checked one up takes weig
   expect(["0.1.15", "0.1.9", "0.0.99", "0.1.16-rc.1", "v0.1.17", "0.1.17.1", "0.1", "", " 0.1.17", null, undefined, 17, {}].map(weightHerdrOf)).toEqual(Array(13).fill(false));
   expect(weightHerdrOf(BAD_HERDR)).toBe(true);
   WEIGHT_HERDR_BAD.push(BAD_HERDR);
-  try { expect([BAD_HERDR, `${BAD_HERDR}+build.2`, "0.1.98", "0.1.100", `${BAD_HERDR}-rc.1`].map(weightHerdrOf)).toEqual([false, false, true, true, true]); } finally { WEIGHT_HERDR_BAD.pop(); }
+  try { expect([BAD_HERDR, `${BAD_HERDR}+build.2`, "0.1.98", "0.1.100", `${BAD_HERDR}-rc.1`, "0.2.0"].map(weightHerdrOf)).toEqual([false, false, true, false, false, false]); } finally { WEIGHT_HERDR_BAD.pop(); }
 });
-for (const version of ["0.1.16", "0.1.21", "0.2.0"]) test(`on Herdr ${version} the Pinned pair goes on weights`, async () => {
+// "0.1.21" and "0.2.0" are version strings no checked Herdr has, and the harness drags as
+// 0.1.16 to 0.1.20 do whatever the string: those cases show the gate alone.
+for (const version of ["0.1.16", "0.1.21", "0.2.0"]) test(`given the Herdr version string ${version} the Pinned pair goes on weights`, async () => {
   await withHerdr(version, async () => {
     const t = await pairPanes();
     try {

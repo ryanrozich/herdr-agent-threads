@@ -3060,7 +3060,7 @@ export const keepingWeight = (p1, p2, n0) => weightFor(weightLine(p1, p2), n0);
 // weight in the row lets a record of px per weight (k) and the terminals' weights (S) hold
 // after a drag, so the pair (and the row) go on weights there. A drag on px panes moves the
 // wrong edge, so px is the worse default: every version from WEIGHT_HERDR_FROM up is trusted,
-// one not yet released too, unless WEIGHT_HERDR_BAD names it. A version below
+// one not yet released too, unless a range in WEIGHT_HERDR_BAD holds it. A version below
 // WEIGHT_HERDR_FROM, or one that cannot be read as a version, stays at px as before.
 // Checked in Herdr's source: 0.1.16 to 0.1.20 (tags v0.1.16 to v0.1.20). In each, drag_to
 // (src/window.rs; resizable_divider from 0.1.19) changes only the two panes beside the
@@ -3068,20 +3068,31 @@ export const keepingWeight = (p1, p2, n0) => weightFor(weightLine(p1, p2), n0);
 // What would make a version bad: Herdr pull request 1365 sets each other visible weight
 // pane's weight to its width in px on a drag, which puts a stored k out by hundreds. When a
 // release has that (or any drag that rewrites weights outside the two panes beside the
-// divider), add its version to WEIGHT_HERDR_BAD, exactly as updates().app.version gives it.
+// divider), add an entry to WEIGHT_HERDR_BAD. An entry is a range, since drag code stays in
+// every release after the one that first ships it: [from] is that version and every later
+// one, with no end, and [from, fixed] ends just before the first version checked to drag
+// correctly again. A bare "from" string is the same as [from]. The range starts at the
+// pre-releases of from (a release candidate may already carry the drag) and ends before the
+// pre-releases of fixed are trusted (only fixed itself and later are). An entry whose from
+// cannot be read is skipped, and a fixed that cannot be read is no end.
 export const WEIGHT_HERDR_FROM = "0.1.16";
 export const WEIGHT_HERDR_BAD = [];
 // A version as [major, minor, patch, pre-release ids or null], or null when it is not three
 // numbers with an optional -pre-release and +build (the build is dropped). A leading "v", a
-// fourth number and anything else is not a version.
+// fourth number, a number with a leading zero ("0.01.16", or "01" as a pre-release id) and
+// anything else is not a version.
+const VERSION_NUM = "(0|[1-9]\\d*)";
+const VERSION_ID = "(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)";
+const VERSION_RE = new RegExp(`^${VERSION_NUM}\\.${VERSION_NUM}\\.${VERSION_NUM}(?:-(${VERSION_ID}(?:\\.${VERSION_ID})*))?(?:\\+[0-9A-Za-z.-]+)?$`);
 export function herdrVersion(version) {
-  const m = typeof version === "string" ? /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?$/.exec(version) : null;
+  const m = typeof version === "string" ? VERSION_RE.exec(version) : null;
   return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] ? m[4].split(".") : null] : null;
 }
 // Two parsed versions in order, below zero when a is the older: by the three numbers (as
 // numbers, so 0.1.9 is before 0.1.10), then a pre-release before its release (0.1.16-rc.1 is
 // before 0.1.16), then the pre-release ids left to right, a number before a word, numbers by
-// value, words by text, and the shorter list first.
+// value, words by text, and the shorter list first. An empty list of ids is before every
+// pre-release of its version.
 export function herdrVersionOrder(a, b) {
   for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] - b[i];
   const [p, q] = [a[3], b[3]];
@@ -3097,11 +3108,16 @@ export function herdrVersionOrder(a, b) {
   return p.length - q.length;
 }
 // Whether this Herdr's version (updates().app.version) takes weights: at or after
-// WEIGHT_HERDR_FROM and not the same version as one WEIGHT_HERDR_BAD names.
+// WEIGHT_HERDR_FROM and in no range WEIGHT_HERDR_BAD names.
 export function weightHerdr(version) {
   const v = herdrVersion(version);
   if (!v || herdrVersionOrder(v, herdrVersion(WEIGHT_HERDR_FROM)) < 0) return false;
-  return !WEIGHT_HERDR_BAD.some((bad) => { const b = herdrVersion(bad); return b != null && herdrVersionOrder(v, b) === 0; });
+  return !WEIGHT_HERDR_BAD.some((bad) => {
+    const [from, fixed] = Array.isArray(bad) ? bad : [bad];
+    const [lo, hi] = [herdrVersion(from), herdrVersion(fixed)];
+    if (!lo || herdrVersionOrder(v, [lo[0], lo[1], lo[2], lo[3] ?? []]) < 0) return false;
+    return !hi || herdrVersionOrder(v, hi) < 0;
+  });
 }
 
 export function pairEvent(was, now) {

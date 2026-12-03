@@ -37,19 +37,55 @@ test("versions order by number, then pre-release before release, then the pre-re
   expect(herdrVersion("0.1.16.1")).toBe(null);
 });
 
-test("a version on the known-bad list stays at px, that version alone, whatever its build", () => {
-  WEIGHT_HERDR_BAD.push("0.1.99", "not a version");
-  try {
-    expect(["0.1.99", "0.1.99+build.3"].map(weightHerdr)).toEqual([false, false]);
-    expect(["0.1.98", "0.1.100", "0.1.99-rc.1", "0.2.0"].map(weightHerdr)).toEqual(Array(4).fill(true));
-  } finally { WEIGHT_HERDR_BAD.length = 0; }
+test("a number with a leading zero is not a version, so two versions equal in order are the same version", () => {
+  expect(["0.01.16", "00.1.16", "0.1.016", "0.1.22-01", "0.1.22-01.a", "0.1.22-rc.01"].map(herdrVersion)).toEqual(Array(6).fill(null));
+  expect(["0.01.17", "0.1.017", "0.1.22-01.a"].map(weightHerdr)).toEqual([false, false, false]);
+  expect(herdrVersion("0.1.22-0.1a.0a1.x-1")).toEqual([0, 1, 22, ["0", "1a", "0a1", "x-1"]]);
+  expect(herdrVersionOrder(herdrVersion("0.1.22-1.a"), herdrVersion("0.1.22-1.b"))).toBeLessThan(0);
+  expect(weightHerdr("0.1.22-0a.1")).toBe(true);
+});
+
+const withBad = (entries, fn) => {
+  WEIGHT_HERDR_BAD.push(...entries);
+  try { fn(); } finally { WEIGHT_HERDR_BAD.length = 0; }
+};
+
+test("a known-bad version keeps px on itself, its pre-releases and builds, and every later release, since the drag stays in later releases", () => {
+  for (const entry of ["0.1.22", ["0.1.22"]]) withBad([entry, "not a version"], () => {
+    expect(["0.1.22", "0.1.22+build.3", "0.1.22-rc.1", "0.1.22-dev", "0.1.23", "0.1.23-rc.1", "0.1.100", "0.2.0", "1.0.0"].map(weightHerdr)).toEqual(Array(9).fill(false));
+    expect(["0.1.16", "0.1.20", "0.1.21", "0.1.21+build.9", "0.1.21-rc.1"].map(weightHerdr)).toEqual(Array(5).fill(true));
+  });
+});
+
+test("a known-bad range ends at the first fixed version: that version and later take weights, its pre-releases do not", () => {
+  withBad([["0.1.22", "0.1.25"]], () => {
+    expect(["0.1.22-rc.1", "0.1.22", "0.1.23", "0.1.24", "0.1.24+b", "0.1.25-rc.1", "0.1.25-dev"].map(weightHerdr)).toEqual(Array(7).fill(false));
+    expect(["0.1.21", "0.1.25", "0.1.25+b", "0.1.26-dev", "0.1.26", "0.2.0"].map(weightHerdr)).toEqual(Array(6).fill(true));
+  });
+});
+
+test("a known-bad range that starts at a pre-release starts there, and one whose end cannot be read has no end", () => {
+  withBad([["0.1.22-rc.2", "0.1.23"]], () => {
+    expect(["0.1.22-rc.1", "0.1.22-rc.2", "0.1.22-rc.3", "0.1.22", "0.1.23"].map(weightHerdr)).toEqual([true, false, false, false, true]);
+  });
+  withBad([["0.1.22", "v0.1.23"], ["bad", "0.1.20"]], () => {
+    expect(["0.1.21", "0.1.22", "0.1.23", "0.3.0"].map(weightHerdr)).toEqual([true, false, false, false]);
+  });
+});
+
+test("two known-bad ranges leave the versions between them on weights", () => {
+  withBad([["0.1.22", "0.1.23"], ["0.2.0", "0.2.2"]], () => {
+    expect(["0.1.21", "0.1.22", "0.1.23", "0.1.30", "0.2.0-rc.1", "0.2.0", "0.2.1", "0.2.2", "0.3.0"].map(weightHerdr)).toEqual([true, false, true, true, false, false, false, true, true]);
+  });
 });
 
 // Herdr's row as drag_to and sized() lay it out: px panes take their px, weight panes share
 // the rest by weight; each layout.resize in the log is applied. Widths are Herdr px (the
 // measured width and the 2 px frame). A drag between two weight panes trades weight between
 // those two alone, their sum held (drag_to's weight branch, the same from 0.1.16 to
-// 0.1.20); beside a px pane only that pane's px is set.
+// 0.1.20); beside a px pane only that pane's px is set. This is the only drag the harness
+// has, whatever version string is set: a test on it shows what the mod does with a version
+// string, not how that Herdr drags.
 function herdrRow(total, sizes) {
   const row = { total, order: Object.keys(sizes), size: { ...sizes }, seen: 0 };
   row.widths = () => {
@@ -127,7 +163,10 @@ async function pairOn(version) {
   return t;
 }
 
-for (const version of ["0.1.18", "0.1.20", "0.1.21", "0.2.0"]) test(`on Herdr ${version} the Chat and its Pinned column go on weights, with no px line in the debug log, and their divider moves only the two of them`, async () => {
+// 0.1.18 and 0.1.20 are versions whose drag was read in Herdr's source. "0.1.21" and "0.2.0"
+// are version strings no checked Herdr has: those two cases show only that the gate lets a
+// newer string through to the same path, under the harness's 0.1.16 to 0.1.20 drag.
+for (const [version, what] of [["0.1.18", "on Herdr 0.1.18"], ["0.1.20", "on Herdr 0.1.20"], ["0.1.21", "given the version string 0.1.21 and the 0.1.20 drag"], ["0.2.0", "given the version string 0.2.0 and the 0.1.20 drag"]]) test(`${what} the Chat and its Pinned column go on weights, with no px line in the debug log, and their divider moves only the two of them`, async () => {
   const said = spyOn(console, "log");
   const t = await pairOn(version);
   try {
