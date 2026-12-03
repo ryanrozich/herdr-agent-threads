@@ -8,6 +8,7 @@
 // nothing. The same registry lets one read run at a time (takeRead) and lets a new copy of the
 // mod release what the copies it replaces still hold (releaseOlder).
 import { carryIds } from "./core/ids.js";
+import { fileKey } from "./remote.js";
 
 const MiB = 1024 * 1024;
 // All Threads panes of a window together, in estimated VM bytes (sessionBytes). 256 MiB VM, less
@@ -285,9 +286,10 @@ export function noteFile(s) {
   const m = META.get(s);
   if (!m || !s.file) return;
   const f = windowState().files;
-  const was = f.get(s.file);
+  const k = fileKey(s.on, s.file);
+  const was = f.get(k);
   const now = [m.text + m.gone[0], m.fixed + m.gone[1]];
-  if (!was || s.loaded || now[1] > was[1]) { f.delete(s.file); f.set(s.file, now); }
+  if (!was || s.loaded || now[1] > was[1]) { f.delete(k); f.set(k, now); }
   if (f.size > 64) f.delete(f.keys().next().value);
 }
 export function forgetFile(file) { windowState().files.delete(file); }
@@ -394,11 +396,12 @@ function records() {
 const liveHolders = (r) => { const p = windowState().panes; return [...r.holders].filter((h) => p.has(h)); };
 const weightOf = (r) => BASE_WEIGHT + liveHolders(r).reduce((n, h) => n + (VIEW_WEIGHT[h.kind] ?? VIEW_WEIGHT.chat), 0);
 // The session for (id, file) in the window: the one another pane holds, or make()'s, now held by
-// entry e too. With no entry (a pane outside the registry), make()'s, unshared.
-export function holdSession(e, id, file, make) {
+// entry e too. With no entry (a pane outside the registry), make()'s, unshared. on: the machine
+// the file is on (null here), so the same path and id on two machines are two sessions.
+export function holdSession(e, id, file, make, on = null) {
   if (!e) return make();
   const m = records();
-  const key = `${id}\n${file}`;
+  const key = `${id}\n${fileKey(on, file)}`;
   let r = m.get(key);
   if (r) for (const h of [...r.holders]) if (!windowState().panes.has(h)) r.holders.delete(h);
   if (!r?.holders.size) {
