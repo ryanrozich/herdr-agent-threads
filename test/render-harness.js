@@ -549,8 +549,17 @@ export async function pinsIdle(capMs = 2000) {
 // clean and are not made to wait on the same stuck pane.
 globalThis.__threadsHarnessEachTest = async (capMs) => {
   for (const v of pinPanes) v.pinDueAt = null;
-  try { await pinsIdle(capMs); } finally { pinPanes.clear(); reset(); }
+  try { await pinsIdle(capMs); } finally { pinPanes.clear(); closeLastPanes(); reset(); }
 };
+// The last test's panes are closed: one still reading or following would otherwise go on into
+// this test, against its machines, its hooks and its window (a machine's server state, a file's
+// estimate), as the same machine names and session ids come back.
+function closeLastPanes() {
+  for (const e of [...(globalThis.__agentThreadsWindow?.panes ?? [])]) {
+    const p = typeof e.ref?.deref === "function" ? e.ref.deref() : e.ref;
+    try { if (typeof p?.close === "function") p.close(); } catch { /* a stand-in that throws */ }
+  }
+}
 export const { thumbSize, tileRow, bubbleMax, ROW, columnWidth, railLook, rowHeight, MD_MAX, alpha: alphaForTest, dayKey } = await import("../mods/agent-threads/ui.js");
 
 export function fixture(...flags) {
