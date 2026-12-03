@@ -10,7 +10,7 @@ Agent Threads needs the [Herdr](https://herdr.dev) app (built on 0.1.12), `jq`, 
 
 `Cmd-Shift-T` in an agent's terminal opens the pane to its right, at the width of a reading line and its margins (573 px at the default text size). Every terminal can have its own pane, and each pane follows only its own session.
 
-On Herdr 0.1.18 and later, the command palette has an **Agent Threads** group: Open for this agent, Open Trajectory, Open Pinned, Search this session, Jump to latest, Show or hide the outline, Show or hide agent messages, Copy selected reply, Pin or unpin selected turn, Show keys and Settings. Open for this agent works with no Threads pane open, like `Cmd-Shift-T`. The others act on the focused Threads pane, or on the pane of the focused agent's terminal, or on the only Threads pane; with no Threads pane open, or with two and a terminal focused that neither follows, they do nothing. Older Herdr versions leave the group out.
+On Herdr 0.1.18 and later, the command palette has an **Agent Threads** group: Open for this agent, Open Trajectory, Open Pinned, Search this session, Jump to latest, Show or hide the outline, Show or hide agent messages, Copy selected reply, Pin or unpin selected turn, Show keys and Settings. Open for this agent works with no Threads pane open, like `Cmd-Shift-T`. The others act on the focused Threads pane, or on the pane of the focused agent's terminal, or on the only Threads pane. With the Trajectory pane focused, Open Pinned, Search this session, the outline and agent messages act on its Chat, and the copy and the pin do nothing, as their keys do there; with no Threads pane open, or with two and a terminal focused that neither follows, they do nothing. Older Herdr versions leave the group out.
 
 ## In the pane
 

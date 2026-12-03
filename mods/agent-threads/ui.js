@@ -3516,12 +3516,21 @@ export function nameStep(current, mark, want, at = Date.now()) {
 // whether it is the one to act: the focused Threads pane; with no Threads pane focused, the
 // Chat that follows the focused terminal (the palette gives the keyboard back to the pane it
 // was opened from, often the agent's own terminal); otherwise the only Threads pane, or the
-// only Chat when the others are side panes. panes is panes(), me this copy's pane, byTerminal
-// shared("threads.byTerminal"), sideIds the Pinned and Trajectory panes, side whether this
-// copy is one of them.
-export function commandTaker({ panes, me, byTerminal, sideIds, side }) {
+// only Chat when the others are side panes. A focused Trajectory pane has no use for the
+// Chat's views (TO_CHAT: Pinned, the search, the outline, agent messages), so those go to the
+// Chat of its terminal. Pin and copy stay with the Trajectory, which leaves them alone: its
+// selection is not the Chat's. panes is panes(), me this copy's pane, byTerminal
+// shared("threads.byTerminal"), trajByTerminal shared("threads.trajByTerminal"), sideIds the
+// Pinned and Trajectory panes, side whether this copy is one of them, name the command.
+export const TO_CHAT = new Set(["pinned", "filter", "outline", "agents"]);
+export function commandTaker({ panes, me, byTerminal, trajByTerminal, sideIds, side, name }) {
   const threads = panes.filter((p) => p.mod === MOD);
   const focusedOne = threads.find((p) => p.focused);
+  const trajOf = focusedOne ? Object.entries(trajByTerminal ?? {}).find(([, v]) => v?.pane === focusedOne.pane)?.[0] : null;
+  if (trajOf && TO_CHAT.has(String(name ?? "").split(":")[0])) {
+    const owner = byTerminal?.[trajOf]?.pane;
+    if (owner && threads.some((p) => p.pane === owner)) return me?.pane === owner;
+  }
   if (focusedOne) return me?.pane === focusedOne.pane;
   const term = panes.find((p) => p.focused && p.terminal);
   const follows = term ? byTerminal?.[term.terminal]?.pane : null;

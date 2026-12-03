@@ -60,10 +60,10 @@ const chat = (pane, terminal, focused = false) => ({ pane, mod: MOD, tab: "A", t
 const term = (pane, terminal, focused = false) => ({ pane, tab: "A", terminal, focused });
 // The copies' view of the window: the panes, which Chat follows which terminal (threads.byTerminal),
 // and the side panes (Pinned and Trajectory, threads.pinnedByTerminal and threads.trajByTerminal).
-function takers(panes, { side = [] } = {}) {
+function takers(panes, { side = [], traj = {}, name } = {}) {
   const byTerminal = Object.fromEntries(panes.filter((p) => p.follows).map((p) => [p.follows, { pane: p.pane }]));
   const sideIds = new Set(side);
-  return panes.filter((p) => p.mod === MOD).filter((me) => commandTaker({ panes, me, byTerminal, sideIds, side: sideIds.has(me.pane) })).map((p) => p.pane);
+  return panes.filter((p) => p.mod === MOD).filter((me) => commandTaker({ panes, me, byTerminal, trajByTerminal: traj, sideIds, side: sideIds.has(me.pane), name })).map((p) => p.pane);
 }
 
 test("a focused Threads pane takes the command, and no other copy does", () => {
@@ -87,4 +87,14 @@ test("with one Threads pane, it takes the command whatever has focus", () => {
 test("with the focused terminal's Chat and its Trajectory open, the Chat takes it, not the Trajectory", () => {
   const panes = [term("p1", "t1", true), chat("p2", "t1"), { pane: "p6", mod: MOD, tab: "A", terminal: null }];
   expect(takers(panes, { side: ["p6"] })).toEqual(["p2"]);
+});
+
+// The Trajectory pane acts on its own moves and views only (ledgerAction), so with it focused
+// the Chat's views go to the Chat of its terminal. Pin and copy stay, and do nothing there:
+// the Trajectory's selection is not the Chat's (docs/usage.md).
+test("with the Trajectory focused, the Chat's views go to its Chat and every other command stays", () => {
+  const panes = [term("p1", "t1"), chat("p2", "t1"), { pane: "p6", mod: MOD, tab: "A", terminal: null, focused: true }, term("p3", "t3"), chat("p4", "t3")];
+  const o = { side: ["p6"], traj: { t1: { pane: "p6" } } };
+  for (const name of ["next", "latest", "trajectory", "settings", "keys", "copy", "pin"]) expect([name, takers(panes, { ...o, name })]).toEqual([name, ["p6"]]);
+  for (const name of ["pinned", "filter", "outline", "outline:on", "agents"]) expect([name, takers(panes, { ...o, name })]).toEqual([name, ["p2"]]);
 });

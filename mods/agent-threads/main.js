@@ -8789,7 +8789,7 @@ export default class Threads extends View {
       for (;;) {
         const c = await nextCommand();
         const sideIds = new Set([PIN_MAP_KEY, TRAJ_MAP_KEY].flatMap((k) => Object.values(shared(k) ?? {})).map((v) => v.pane));
-        if (commandTaker({ panes: panes(), me: this.me(), byTerminal: shared(MAP_KEY), sideIds, side: Boolean(this.sideKey()) })) this.command(c, cx);
+        if (commandTaker({ panes: panes(), me: this.me(), byTerminal: shared(MAP_KEY), trajByTerminal: shared(TRAJ_MAP_KEY), sideIds, side: Boolean(this.sideKey()), name: c })) this.command(c, cx);
       }
     });
   }
