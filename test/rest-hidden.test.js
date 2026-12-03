@@ -12,7 +12,7 @@ import { slug } from "../mods/agent-threads/session.js";
 
 setup();
 
-const tickAll = (v, cx, ms) => { for (const x of cx.everies) if (x.ms === ms) x.fn(cx); };
+const tickAll = (cx, ms) => { for (const x of cx.everies) if (x.ms === ms) x.fn(cx); };
 async function waitFor(f, n = 400) {
   for (let i = 0; i < n; i++) { if (f()) return true; await new Promise((r) => setTimeout(r, 25)); }
   return false;
@@ -37,19 +37,19 @@ test("a pane in a hidden window reads nothing on its working timer, and reads wh
   H.state.terminals[0].status = "working";
   const before = v.current().turns.length;
   H.windowVisible = false;
-  tickAll(v, cx, 1000);
+  tickAll(cx, 1000);
   expect(v.resting).toBe(true);
   appendFileSync(file, `${moreLines(1).join("\n")}\n`);
   let reads = 0;
   const read = v.read.bind(v);
   v.read = (...a) => { reads++; return read(...a); };
-  tickAll(v, cx, 5000);
-  tickAll(v, cx, 1000);
+  tickAll(cx, 5000);
+  tickAll(cx, 1000);
   await quiet(v);
   expect(reads).toBe(0);
   expect(v.current().turns.length).toBe(before);
   H.windowVisible = true;
-  tickAll(v, cx, 1000);
+  tickAll(cx, 1000);
   expect(v.resting).toBe(false);
   expect(reads).toBe(1);
   await quiet(v);
@@ -63,8 +63,8 @@ test("on a Herdr whose window() says nothing of being on screen, a pane never re
   let reads = 0;
   const read = v.read.bind(v);
   v.read = (...a) => { reads++; return read(...a); };
-  tickAll(v, cx, 1000);
-  tickAll(v, cx, 5000);
+  tickAll(cx, 1000);
+  tickAll(cx, 5000);
   expect(v.resting).toBe(false);
   expect(reads).toBe(1);
   await quiet(v);
@@ -81,17 +81,17 @@ test("while the window is hidden, the draw timers ask for no draw and the pane l
   let polls = 0;
   v.poll = () => { polls++; };
   H.windowVisible = false;
-  tickAll(v, cx, 1000);
+  tickAll(cx, 1000);
   const beat = v.mem.beat;
   await new Promise((r) => setTimeout(r, 5));
-  tickAll(v, cx, 120);
-  tickAll(v, cx, 1000);
+  tickAll(cx, 120);
+  tickAll(cx, 1000);
   expect(notes).toBe(0);
   expect(polls).toBe(0);
   expect(v.mem.beat).toBeGreaterThan(beat);
   // On screen again: one draw, and the looks it skipped.
   H.windowVisible = true;
-  tickAll(v, cx, 1000);
+  tickAll(cx, 1000);
   expect(notes).toBeGreaterThan(0);
   expect(polls).toBeGreaterThan(0);
   await quiet(v);
@@ -102,7 +102,7 @@ test("a render while the window is hidden tells the window's server link to rest
   const calls = [];
   v.wsRest = (on) => calls.push(on);
   H.windowVisible = false;
-  tickAll(v, cx, 1000);
+  tickAll(cx, 1000);
   H.windowVisible = true;
   v.render(cx);
   expect(calls).toEqual([true, false]);
@@ -149,7 +149,7 @@ test("a pane on another machine sends no follow while the window is hidden, and 
   const before = v.current().turns.length;
   const follows = () => H.log.filter((e) => e[0] === "exec-on" && String(e[3]).endsWith("/core/rpc.sh") && JSON.parse(e[4]).op === "follow").length;
   H.windowVisible = false;
-  tickAll(v, cx, 1000);
+  tickAll(cx, 1000);
   appendFileSync(file, `${moreLines(1).join("\n")}\n`);
   const sent = follows();
   expect(fake.wake("change")).toBe(1);
@@ -159,7 +159,7 @@ test("a pane on another machine sends no follow while the window is hidden, and 
   expect(follows()).toBe(sent);
   expect(v.current().turns.length).toBe(before);
   H.windowVisible = true;
-  tickAll(v, cx, 1000);
+  tickAll(cx, 1000);
   expect(await waitFor(() => v.current().turns.length > before)).toBe(true);
   expect(await waitFor(() => fake.held === 1)).toBe(true);
 });
