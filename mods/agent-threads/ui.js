@@ -3079,11 +3079,12 @@ export const WEIGHT_HERDR_FROM = "0.1.16";
 export const WEIGHT_HERDR_BAD = [];
 // A version as [major, minor, patch, pre-release ids or null], or null when it is not three
 // numbers with an optional -pre-release and +build (the build is dropped). A leading "v", a
-// fourth number, a number with a leading zero ("0.01.16", or "01" as a pre-release id) and
-// anything else is not a version.
+// fourth number, a number with a leading zero ("0.01.16", or "01" as a pre-release id), an
+// empty build id ("+", "+build." or "+build..7") and anything else is not a version.
 const VERSION_NUM = "(0|[1-9]\\d*)";
 const VERSION_ID = "(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)";
-const VERSION_RE = new RegExp(`^${VERSION_NUM}\\.${VERSION_NUM}\\.${VERSION_NUM}(?:-(${VERSION_ID}(?:\\.${VERSION_ID})*))?(?:\\+[0-9A-Za-z.-]+)?$`);
+const VERSION_BUILD = "[0-9A-Za-z-]+";
+const VERSION_RE = new RegExp(`^${VERSION_NUM}\\.${VERSION_NUM}\\.${VERSION_NUM}(?:-(${VERSION_ID}(?:\\.${VERSION_ID})*))?(?:\\+${VERSION_BUILD}(?:\\.${VERSION_BUILD})*)?$`);
 export function herdrVersion(version) {
   const m = typeof version === "string" ? VERSION_RE.exec(version) : null;
   return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] ? m[4].split(".") : null] : null;

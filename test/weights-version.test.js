@@ -37,6 +37,15 @@ test("versions order by number, then pre-release before release, then the pre-re
   expect(herdrVersion("0.1.16.1")).toBe(null);
 });
 
+test("a build with an empty id is not a version, and a build of ids between single dots is", () => {
+  const bad = ["0.1.20+", "0.1.20+.", "0.1.20+build.", "0.1.20+.build", "0.1.20+build..7", "0.1.20-rc.1+a..b", "0.1.20+a+b", "0.1.20+a_b"];
+  expect(bad.map(herdrVersion)).toEqual(Array(bad.length).fill(null));
+  expect(bad.map(weightHerdr)).toEqual(Array(bad.length).fill(false));
+  const good = ["0.1.20+build.7", "0.1.20+001", "0.1.20+a-b.-.0", "0.1.20-rc.1+exp.sha.5114f85"];
+  expect(good.map((x) => herdrVersion(x)?.slice(0, 3))).toEqual(Array(good.length).fill([0, 1, 20]));
+  expect(good.map(weightHerdr)).toEqual(Array(good.length).fill(true));
+});
+
 test("a number with a leading zero is not a version, so two versions equal in order are the same version", () => {
   expect(["0.01.16", "00.1.16", "0.1.016", "0.1.22-01", "0.1.22-01.a", "0.1.22-rc.01"].map(herdrVersion)).toEqual(Array(6).fill(null));
   expect(["0.01.17", "0.1.017", "0.1.22-01.a"].map(weightHerdr)).toEqual([false, false, false]);
