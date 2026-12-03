@@ -10210,6 +10210,8 @@ export default class Threads extends View {
       const m = this.turnMatches(s, t, q);
       if (on) { if (m) hit++; } else if (m) hiddenHit++;
     }));
+    // The first result of a server's search is still out: the matches its pages brought so far.
+    if (this.searchPending(q)) return hit ? `Searching… ${hit.toLocaleString()} so far` : "Searching…";
     const hidden = hiddenHit ? ` · ${hiddenHit} hidden` : "";
     if (!hit) return `No matches${hidden}`;
     const { at, n: all } = this.matchPlace();
@@ -11234,13 +11236,23 @@ export default class Threads extends View {
   }
 
   // Whether the search matches a turn. A session read through its machine's session server is
-  // searched there (askSearch): its result is used once it is in, for exactly this query and
-  // this state of the session. Until then, and for every other session, the pane's own search.
+  // searched there (askSearch), and the pane draws from what the server found (search.js
+  // view): the whole result, the one for the session's state a moment ago with the newer turns
+  // looked at here, or the matches so far while the first result is out. With no server, a
+  // session read here, or a search the server did not answer, the pane's own search.
   turnMatches(s, t, q) {
     if (!q) return true;
-    const set = s.srv && s.on && this.srvSearch ? this.srvSearch.get(s.file, q, searchStamp(s)) : null;
+    const view = this.searchView(s, q);
     // The server's numbers are the whole session's; the pane's start after the turns it let go of.
-    return turnMatch(set, t, q, () => threadMatches(s.turns, t, q), droppedOf(s));
+    return turnMatch(view?.set ?? null, t, q, () => threadMatches(s.turns, t, q), droppedOf(s), view?.upTo ?? null);
+  }
+  // What the server has for a search of this session, or null (search.js view).
+  searchView(s, q) {
+    return this.srvSearch && s.srv && s.on && s.loaded && serverOn(s.on) ? this.srvSearch.view(s.file, q, searchStamp(s)) : null;
+  }
+  // Whether a session's first result for the search is still out: the field then says so.
+  searchPending(q) {
+    return Boolean(q && this.srvSearch && this.sessions.some((s) => this.searchView(s, q)?.pending));
   }
   // Asks each server-read session's server for the search's matches, and draws again when a
   // result comes in. A server that does not answer, or one without the method, leaves the
@@ -11258,10 +11270,14 @@ export default class Threads extends View {
       // Every turn the pane has seen, the ones it let go of included: a server that has read
       // fewer has not read the whole session yet, and its result is not kept.
       const need = s.turns.length + droppedOf(s);
+      // Started here, not in the task: the next draw already has the search as out.
+      // A search the server refuses is not a lost server: rpcOn turns it off only when no
+      // reply line came.
+      const asked = search.fetch(s.file, q, stamp, (fields) => rpcOn(on, "search", { ...addr, ...fields }), need);
       cx.spawn(async (cx) => {
-        // A search the server refuses is not a lost server: rpcOn turns it off only when no
-        // reply line came.
-        if (await search.fetch(s.file, q, stamp, (fields) => rpcOn(on, "search", { ...addr, ...fields }), need)) cx.notify();
+        await asked;
+        // In or not, the list is drawn again: from the result, or by the pane's own search.
+        cx.notify();
         // The session moved on while the search was out (a live one does, at each write): it
         // is asked once more for the state it has now, no sooner than the gap between asks.
         if (searchStamp(s) === stamp || !this.sessions.includes(s) || this.filterText() !== q) return;

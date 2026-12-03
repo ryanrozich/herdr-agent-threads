@@ -1089,6 +1089,20 @@ export function matchPlace(turns, turn, q) {
   return null;
 }
 
+// How many of a session's oldest turns a search need not look at again: none of them changed
+// after version v (a turn's v is the version it last changed at), and none has its answer on
+// a later turn, where it could have changed. Every turn after them is searched again, since a
+// row's match can come from the rows before it (matchPlace's question).
+export function searchHead(turns, v) {
+  let lo = turns.length;
+  for (let i = 0; i < turns.length; i++) if (!turns[i] || !(turns[i].v <= v)) { lo = i; break; }
+  for (let i = 0; i < lo; i++) {
+    const n = turns[i].answeredIn ?? turns[i].answeredBy;
+    if (n && n > lo) return i;
+  }
+  return lo;
+}
+
 // The largest call left for this read, after a call that asked for chunk. A call the
 // extractor cut (its output came to more than 6 MiB, so it read the call again at half size,
 // and its chunk line says so) means text dense enough to be cut again: the rest of the read

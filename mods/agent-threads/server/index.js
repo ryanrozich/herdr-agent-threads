@@ -9,7 +9,7 @@
 import { execFile } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { apply, matchPlace, newSession, nextChunk, noteSkip, parseChunk, readCap, replaced, rewindTail } from "../core/turns.js";
+import { apply, matchPlace, searchHead, newSession, nextChunk, noteSkip, parseChunk, readCap, replaced, rewindTail } from "../core/turns.js";
 import { CAP, V, WAIT_DEFAULT, OPS, SEARCH_V, SEARCH_PAGE, callOf, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
 import { watchSession, watchFolder } from "./watch.js";
 
@@ -420,9 +420,14 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!live()) return gone();
     const limit = req.limit ?? SEARCH_PAGE;
     const matches = [];
-    let n = req.after ?? 0;
     let s = e.s;
     const version = s.version;
+    // The state the scan starts from: a later search with it as since looks at what changed.
+    const cursor = cursorOf(s, GEN);
+    // A first page with a since this server can go on from leaves out the turns that did not
+    // change after it; a later page goes on from after.
+    const from = req.after ? req.after : req.since != null && !stale(e, req.since) ? searchHead(s.turns, parseSeq(req.since.seq).version) : 0;
+    let n = from;
     for (let looked = 0; n < s.turns.length && matches.length < limit; ) {
       const t = s.turns[n++];
       const place = t ? matchPlace(s.turns, t, req.q) : null;
@@ -435,8 +440,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       }
     }
     // changed: the session moved on while this page was scanned, so its matches can be from
-    // two states of it; the client asks again from the top when that matters to it.
-    return JSON.stringify(reply(req.id, { sv: SEARCH_V, q: req.q, matches, count: matches.length, scanned: n, turns: s.turns.length, next: n < s.turns.length ? n : null, cursor: cursorOf(s, GEN), changed: s.version !== version, ...state(e) }));
+    // two states of it; a search with since set to this page's cursor looks at the difference.
+    return JSON.stringify(reply(req.id, { sv: SEARCH_V, q: req.q, matches, count: matches.length, from, scanned: n, turns: s.turns.length, next: n < s.turns.length ? n : null, cursor, changed: s.version !== version, ...state(e) }));
   }
 
   async function handle(input) {

@@ -4,10 +4,10 @@
 // older scan; a scan lets other requests run between its slices; and the pane falls back to
 // its own search whenever the server has no result for it.
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { threadMatches } from "../mods/agent-threads/core/turns.js";
+import { searchHead, threadMatches } from "../mods/agent-threads/core/turns.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { CODES, OPS, SEARCH_V, MAX_Q, SEARCH_PAGE_MAX, check } from "../mods/agent-threads/server/protocol.js";
 import { ServerSearch, turnMatch } from "../mods/agent-threads/search.js";
@@ -313,4 +313,145 @@ test("a turn is matched by the server's result when there is one, and by the pan
   expect(turnMatch(new Set([504]), turn, "cart", own4, 500)).toBe(true);
   expect(turnMatch(new Set([4]), turn, "cart", own4, 500)).toBe(false);
   expect(local).toBe(1);
+});
+
+// Turns from to to, as session() writes them, to add to a session's file.
+const more = (from, to) => {
+  const out = [];
+  for (let i = from; i <= to; i++) out.push(prompt(i, i % 3 === 0 ? `Fix the cart total, step ${i}.` : `Tidy the checkout page, step ${i}.`), answer(i, i % 5 === 0 ? `Done. The Refund path is covered, step ${i}.` : `Done, step ${i}.`));
+  return `${out.join("\n")}\n`;
+};
+
+test("a search with since looks only at what changed after that cursor, and says how many turns it left out", async () => {
+  const file = session(30);
+  const srv = server();
+  const first = await ask(srv, "search", { ...addr(file), q: "cart", stream: "pane-10", seq: 1 });
+  expect(first.ok.from).toBe(0);
+  expect(first.ok.changed).toBe(false);
+  expect(first.ok.matches.length).toBe(10);
+  appendFileSync(file, more(31, 36));
+  const next = await ask(srv, "search", { ...addr(file), q: "cart", stream: "pane-10", seq: 2, since: first.ok.cursor });
+  expect(next.ok.turns).toBe(36);
+  // The 30 turns of the first search did not change, save the last, which was still the newest.
+  expect(next.ok.from).toBeGreaterThanOrEqual(29);
+  expect(next.ok.from).toBeLessThanOrEqual(30);
+  expect(next.ok.scanned).toBe(36);
+  expect(next.ok.matches.every((m) => m.n > next.ok.from)).toBe(true);
+  // The kept matches up to from, with the reply's, are the whole session's.
+  const whole = [...first.ok.matches.map((m) => m.n).filter((n) => n <= next.ok.from), ...next.ok.matches.map((m) => m.n)];
+  expect(whole).toEqual(own(refBuild(file), "cart"));
+  expect(whole.length).toBe(12);
+  // Nothing changed since: nothing is looked at.
+  const same = await ask(srv, "search", { ...addr(file), q: "cart", stream: "pane-10", seq: 3, since: next.ok.cursor });
+  expect(same.ok.from).toBe(36);
+  expect(same.ok.matches).toEqual([]);
+  expect(same.ok.next).toBeNull();
+  // A cursor from another server, or one that is no cursor, is not gone on from.
+  const other = await ask(srv, "search", { ...addr(file), q: "cart", stream: "pane-10", seq: 4, since: { ...next.ok.cursor, seq: "g-other.3" } });
+  expect(other.ok.from).toBe(0);
+  expect(other.ok.matches.length).toBe(12);
+  expect(check({ id: 1, v: 1, op: "search", file, harness: "claude", q: "cart", stream: "p", seq: 1, since: "x" })?.code).toBe("bad_request");
+});
+
+test("the turns a search leaves out end before the first that changed, and before one answered on a turn after it", () => {
+  const turns = [{ n: 1, v: 1 }, { n: 2, v: 2 }, { n: 3, v: 2 }, { n: 4, v: 5 }, { n: 5, v: 2 }];
+  expect(searchHead(turns, 5)).toBe(5);
+  expect(searchHead(turns, 2)).toBe(3);
+  expect(searchHead(turns, 0)).toBe(0);
+  // Turn 2's answer is on turn 4, which changed: turn 2 is looked at again.
+  turns[1].answeredIn = 4;
+  expect(searchHead(turns, 2)).toBe(1);
+  // An answer on a turn that did not change keeps its row out.
+  turns[1].answeredIn = 3;
+  expect(searchHead(turns, 2)).toBe(3);
+  // A turn with no version counts as changed.
+  expect(searchHead([{ n: 1, v: 1 }, { n: 2 }], 9)).toBe(1);
+});
+
+test("the pane keeps a result up with what changed, without a search of the whole session", async () => {
+  const file = session(30);
+  const srv = server();
+  const search = new ServerSearch({ stream: "pane-11", gap: 0 });
+  const sent = [];
+  const replies = [];
+  const send = async (fields) => { sent.push(fields); const ok = await sender(srv, file)(fields); replies.push(ok); return ok; };
+  expect(await search.fetch(file, "cart", "30.0.1", send, 30)).toBe(true);
+  expect(sent[0].since).toBeUndefined();
+  appendFileSync(file, more(31, 36));
+  // The session's state a moment ago: its matches are drawn from, and it covers 30 turns.
+  const stale = search.view(file, "cart", "36.0.2");
+  expect(stale.pending).toBe(false);
+  expect(stale.upTo).toBe(30);
+  expect(stale.set.size).toBe(10);
+  expect(search.get(file, "cart", "36.0.2")).toBeNull();
+  expect(await search.fetch(file, "cart", "36.0.2", send, 36)).toBe(true);
+  expect(sent[1].since).toEqual(replies[0].cursor);
+  expect(replies[1].from).toBeGreaterThanOrEqual(29);
+  expect(replies[1].scanned - replies[1].from).toBeLessThanOrEqual(7);
+  expect([...search.get(file, "cart", "36.0.2")].sort((a, b) => a - b)).toEqual(own(refBuild(file), "cart"));
+  expect(search.view(file, "cart", "36.0.2")).toEqual({ set: search.get(file, "cart", "36.0.2"), upTo: null, pending: false });
+});
+
+test("a session written while it is scanned still gets a whole result: what changed under the scan is asked next", async () => {
+  const file = session(30);
+  const st = sliced();
+  // In the scan's fifth pause the session grows by three turns, and the server reads them.
+  st.at.set(5, async () => {
+    appendFileSync(file, more(31, 33));
+    await ask(st.srv, "turns", { ...addr(file), since: null, next: null });
+  });
+  const search = new ServerSearch({ stream: "pane-12" });
+  const replies = [];
+  const base = sender(st.srv, file);
+  const send = async (fields) => { const ok = await base(fields); replies.push({ since: fields.since ?? null, ...ok }); return ok; };
+  expect(await search.fetch(file, "cart", "30.0.1", send, 30)).toBe(true);
+  expect(replies.length).toBe(2);
+  expect(replies[0].changed).toBe(true);
+  expect(replies[1].since).toEqual(replies[0].cursor);
+  expect(replies[1].changed).toBe(false);
+  expect(replies[1].from).toBeGreaterThan(0);
+  expect([...search.get(file, "cart", "30.0.1")].sort((a, b) => a - b)).toEqual(own(refBuild(file), "cart"));
+  expect(search.get(file, "cart", "30.0.1").has(33)).toBe(true);
+});
+
+test("while the first result is out the pane has the matches so far, and after a failure none", async () => {
+  const search = new ServerSearch({ stream: "pane-13", gap: 0 });
+  expect(search.view("f", "cart", "9.0.1")).toBeNull();
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const cursor = { head: "h", offset: 10, seq: "g.1" };
+  const send = async ({ after }) => {
+    if (!after) return { sv: 1, matches: [{ n: 2 }, { n: 3 }], next: 4, turns: 9, loaded: true, changed: false, from: 0, cursor };
+    await held;
+    return { sv: 1, matches: [{ n: 8 }], next: null, turns: 9, loaded: true, changed: false, from: 4, cursor };
+  };
+  const job = search.fetch("f", "cart", "9.0.1", send, 9);
+  // Started with the call, before any reply: the search is out, with nothing yet.
+  expect(search.view("f", "cart", "9.0.1")).toEqual({ set: new Set(), upTo: null, pending: true });
+  await new Promise((r) => setTimeout(r, 5));
+  expect([...search.view("f", "cart", "9.0.1").set]).toEqual([2, 3]);
+  expect(search.view("f", "cart", "9.0.1").pending).toBe(true);
+  expect(search.view("f", "other", "9.0.1")).toBeNull();
+  release();
+  expect(await job).toBe(true);
+  expect(search.view("f", "cart", "9.0.1")).toEqual({ set: new Set([2, 3, 8]), upTo: null, pending: false });
+  // The next state's search fails: the older result goes too, and the pane searches by itself.
+  expect(await search.fetch("f", "cart", "10.0.2", async () => { throw new Error("no server"); }, 10)).toBe(false);
+  expect(search.view("f", "cart", "10.0.2")).toBeNull();
+  // A reply that leaves turns out for a search that kept none is no result.
+  expect(await search.fetch("f", "cart", "10.0.2", async () => ({ sv: 1, matches: [], next: null, turns: 10, loaded: true, from: 6, cursor }), 10)).toBe(false);
+});
+
+test("a turn after the ones a result covers is looked at by the pane itself", () => {
+  let local = 0;
+  const own4 = () => { local++; return true; };
+  const set = new Set([3]);
+  expect(turnMatch(set, { n: 3, prompt: "" }, "cart", own4, 0, 30)).toBe(true);
+  expect(turnMatch(set, { n: 30, prompt: "" }, "cart", own4, 0, 30)).toBe(false);
+  expect(local).toBe(0);
+  expect(turnMatch(set, { n: 31, prompt: "" }, "cart", own4, 0, 30)).toBe(true);
+  expect(local).toBe(1);
+  // With 20 turns let go of, the pane's turn 11 is the session's turn 31.
+  expect(turnMatch(set, { n: 11, prompt: "" }, "cart", own4, 20, 30)).toBe(true);
+  expect(local).toBe(2);
 });

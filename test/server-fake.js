@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { CAP, OPS, V, check, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, utf8Length, wireSession, callOf } from "../mods/agent-threads/server/protocol.js";
 import { SEARCH_V, SEARCH_PAGE } from "../mods/agent-threads/server/protocol.js";
-import { matchPlace } from "../mods/agent-threads/core/turns.js";
+import { matchPlace, searchHead } from "../mods/agent-threads/core/turns.js";
 import { modDir, refBuild } from "./server-harness.js";
 
 export function fakeServer(file, harness = "claude", { db = null, oid = null, hash = "fake", gen = "fake-0001", pid = 4242 } = {}) {
@@ -71,12 +71,13 @@ export function fakeServer(file, harness = "claude", { db = null, oid = null, ha
       const limit = req.limit ?? SEARCH_PAGE;
       const st = { turns: s.turns.length, loaded: true, changed: false, ...(api.searchState ?? {}) };
       const matches = [];
-      let n = req.after ?? 0;
+      const from = req.after ? req.after : req.since != null && !stale(req.since) ? searchHead(s.turns, parseSeq(req.since.seq).version) : 0;
+      let n = from;
       while (n < st.turns && matches.length < limit) {
         const place = matchPlace(s.turns, s.turns[n++], req.q);
         if (place) matches.push({ n, in: place });
       }
-      return reply(req.id, { sv: SEARCH_V, q: req.q, matches, count: matches.length, scanned: n, turns: st.turns, next: n < st.turns ? n : null, cursor: cursorOf(s, gen), changed: st.changed, loaded: st.loaded, missing: Boolean(s.missing) });
+      return reply(req.id, { sv: SEARCH_V, q: req.q, matches, count: matches.length, from, scanned: n, turns: st.turns, next: n < st.turns ? n : null, cursor: cursorOf(s, gen), changed: st.changed, loaded: st.loaded, missing: Boolean(s.missing) });
     },
     follow: (req) => {
       const done = (woke, fresh = []) => reply(req.id, { woke, cursor: cursorOf(s, gen), count: s.turns.length, fresh, replaced: stale(req.cursor) });

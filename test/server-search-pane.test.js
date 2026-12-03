@@ -176,3 +176,77 @@ test("a session read here is never asked of a server", async () => {
   expect(searches(fake).length).toBe(0);
   expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
 }, 60000);
+
+test("while the server's first result is out the field says Searching, with the matches so far, and the pane does not search by itself", async () => {
+  const { v, cx, fake, s } = await remotePane(30);
+  // Pages of 3 matches, and the second page held until the test lets it go.
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const hook = H.rpcHook;
+  H.rpcHook = async (at, req) => {
+    if (req?.op !== "search") return hook(at, req);
+    if (req.after) await held;
+    return hook(at, { ...req, limit: 3 });
+  };
+  v.setQuery("cart", cx);
+  // Out from the keystroke on: nothing is matched by the pane's own search.
+  expect(v.searchPending("cart")).toBe(true);
+  expect(v.filterCount()).toBe("Searching…");
+  expect(shown(v, s, "cart")).toEqual([]);
+  expect(await waitFor(() => v.searchView(s, "cart")?.set.size === 3)).toBe(true);
+  expect(searches(fake).length).toBe(1);
+  expect(v.filterCount()).toBe("Searching… 3 so far");
+  expect(shown(v, s, "cart").length).toBe(3);
+  expect(result(v, s, "cart")).toBeNull();
+  release();
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  expect(v.searchPending("cart")).toBe(false);
+  expect(v.filterCount().startsWith("Searching")).toBe(false);
+  expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
+  expect(searches(fake).length).toBe(4);
+}, 60000);
+
+test("a session that grew keeps its result while the next one is out: the new turns are looked at here, and the server is asked only for what changed", async () => {
+  const { v, cx, fake, file, s } = await remotePane(30);
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  const kept = result(v, s, "cart");
+  // The next search is held, so the pane is seen between the read and the result.
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const hook = H.rpcHook;
+  H.rpcHook = async (at, req) => { if (req?.op === "search") await held; return hook(at, req); };
+  appendFileSync(file, lines(31, 33));
+  v.srvSearch.gap = 0;
+  v.read(cx);
+  expect(await waitFor(() => s.turns.length === 33 && !v.reading)).toBe(true);
+  expect(result(v, s, "cart")).toBeNull();
+  const view = v.searchView(s, "cart");
+  expect(view.set).toBe(kept);
+  expect(view.upTo).toBe(30);
+  expect(view.pending).toBe(false);
+  expect(v.filterCount().startsWith("Searching")).toBe(false);
+  expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
+  expect(shown(v, s, "cart").length).toBe(11);
+  release();
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  const last = searches(fake).at(-1);
+  expect(last.since).toBeTruthy();
+  expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
+}, 60000);
+
+test("a server lost while a result is out takes the pane from Searching to its own search", async () => {
+  const { v, cx, fake, s } = await remotePane(30);
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const hook = H.rpcHook;
+  H.rpcHook = async (at, req) => { if (req?.op === "search") { await held; fake.down = 7; } return hook(at, req); };
+  v.setQuery("cart", cx);
+  expect(v.filterCount()).toBe("Searching…");
+  release();
+  await settled(v);
+  expect(await waitFor(() => !v.searchPending("cart"))).toBe(true);
+  expect(result(v, s, "cart")).toBeNull();
+  expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
+  expect(v.filterCount().startsWith("Searching")).toBe(false);
+}, 60000);
