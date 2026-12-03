@@ -882,8 +882,9 @@ async function rpcOn(on, op, fields) {
   if (j.error) throw Object.assign(new Error(`The session server on ${on} said ${j.error.code}: ${j.error.message}`), { code: j.error.code });
   return j.ok;
 }
-// The state of a session a server's search result is for: its turns and its version.
-const searchStamp = (s) => `${s.turns.length}.${s.version ?? 0}`;
+// The state of a session a server's search result is for: its turns, the oldest turns the
+// window's budget let go of, and its version.
+const searchStamp = (s) => `${s.turns.length}.${droppedOf(s)}.${s.version ?? 0}`;
 // A session's address in a request to the server: its file, harness, and for OpenCode its
 // database and id.
 function serverAddr(file) {
@@ -11238,7 +11239,8 @@ export default class Threads extends View {
   turnMatches(s, t, q) {
     if (!q) return true;
     const set = s.srv && s.on && this.srvSearch ? this.srvSearch.get(s.file, q, searchStamp(s)) : null;
-    return turnMatch(set, t, q, () => threadMatches(s.turns, t, q));
+    // The server's numbers are the whole session's; the pane's start after the turns it let go of.
+    return turnMatch(set, t, q, () => threadMatches(s.turns, t, q), droppedOf(s));
   }
   // Asks each server-read session's server for the search's matches, and draws again when a
   // result comes in. A server that does not answer, or one without the method, leaves the
@@ -11253,10 +11255,18 @@ export default class Threads extends View {
       if (!search.wants(s.file, q, stamp)) continue;
       const addr = serverAddr(s.file);
       const on = s.on;
+      // Every turn the pane has seen, the ones it let go of included: a server that has read
+      // fewer has not read the whole session yet, and its result is not kept.
+      const need = s.turns.length + droppedOf(s);
       cx.spawn(async (cx) => {
         // A search the server refuses is not a lost server: rpcOn turns it off only when no
         // reply line came.
-        if (await search.fetch(s.file, q, stamp, (fields) => rpcOn(on, "search", { ...addr, ...fields }))) cx.notify();
+        if (await search.fetch(s.file, q, stamp, (fields) => rpcOn(on, "search", { ...addr, ...fields }), need)) cx.notify();
+        // The session moved on while the search was out (a live one does, at each write): it
+        // is asked once more for the state it has now, no sooner than the gap between asks.
+        if (searchStamp(s) === stamp || !this.sessions.includes(s) || this.filterText() !== q) return;
+        await cx.sleep(search.wait(s.file));
+        if (this.sessions.includes(s) && this.filterText() === q) this.askSearch(cx);
       });
     }
   }

@@ -168,7 +168,7 @@ export function restartSession(e) {
   e.base = s.version;
 }
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, runMs = RUN_MS, searchSlice = SEARCH_SLICE } = {}) {
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, runMs = RUN_MS, searchSlice = SEARCH_SLICE, searchBreath } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
   const sessions = new Map();
   // The version each session let go of had, by file: one asked for again starts above it, so a
@@ -403,7 +403,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // search: the newest seq of each stream (file and stream name). A scan looks at searchSlice
   // turns, then lets every other request run, and stops once its stream has a newer seq.
   const streams = new Map();
-  const breath = () => new Promise((r) => setImmediate(r));
+  // The pause between two slices: one turn of the loop (a test passes its own, to act in it).
+  const breath = searchBreath ?? (() => new Promise((r) => setImmediate(r)));
   async function search(req) {
     const key = `${req.file}\u0000${req.stream}`;
     const newest = streams.get(key);

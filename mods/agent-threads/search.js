@@ -4,9 +4,17 @@
 //
 // get(key, q, stamp) gives the matching turn numbers as a Set, or null while there is none for
 // exactly that query and that state of the session: the pane then searches by itself, as it
-// does with no server. fetch(key, q, stamp, send) asks the server, page by page, and resolves
-// true once a new result is in. A newer fetch for the same key takes the older one's place:
-// its higher seq ends the older scan on the server, and the older fetch resolves false.
+// does with no server. The numbers are the whole session's: a pane that let go of its oldest
+// turns adds how many went to its own turn's number (turnMatch's off).
+//
+// fetch(key, q, stamp, send, need) asks the server, page by page, and resolves true once a
+// new result is in. need is how many turns of the session the pane has seen: a reply from a
+// server that has not read the whole session, that has read fewer turns than that, or whose
+// session changed under the scan is no result, since it would hide the matches it never
+// looked at. A fetch for another query takes the running one's place: its higher seq ends the
+// older scan on the server, and the older fetch resolves false. A fetch for the same query and
+// a newer state waits for the running one (wants is false), and the caller asks again after it
+// (wait says how long until then).
 
 // The search method's version this client speaks.
 export const SEARCH_SV = 1;
@@ -44,12 +52,17 @@ export class ServerSearch {
     if (!q || this.get(key, q, stamp)) return false;
     const e = this.byKey.get(key);
     if (!e) return true;
-    if (e.job && e.job.q === q && e.job.stamp === stamp) return false;
+    if (e.job && e.job.q === q) return false;
     return e.asked !== q || this.now() - e.at >= this.gap;
+  }
+  // How long until a search of this session may be asked again for the same query, in ms.
+  wait(key) {
+    const e = this.byKey.get(key);
+    return e ? Math.max(0, this.gap - (this.now() - e.at)) : 0;
   }
   // send(fields) sends one search request and resolves to its ok, or throws (an error's code
   // on the thrown value). Resolves true when the result for (q, stamp) is now kept.
-  async fetch(key, q, stamp, send) {
+  async fetch(key, q, stamp, send, need = 0) {
     if (!this.wants(key, q, stamp)) return false;
     const e = this.entry(key);
     const job = { q, stamp, seq: ++this.seq };
@@ -63,6 +76,8 @@ export class ServerSearch {
         const ok = await send({ q, stream: this.stream, seq: job.seq, after, sv: SEARCH_SV });
         if (e.job !== job) return false;
         if (!ok || ok.sv !== SEARCH_SV || !Array.isArray(ok.matches)) return false;
+        // A scan of part of the session, or of two states of it, is not the session's result.
+        if (ok.loaded !== true || ok.changed || !(ok.turns >= need)) return false;
         for (const m of ok.matches) if (Number.isInteger(m?.n)) set.add(m.n);
         if (ok.next == null) {
           e.q = q; e.stamp = stamp; e.set = set;
@@ -85,8 +100,10 @@ export class ServerSearch {
 // Whether the search matches a turn: by the server's result when there is one, else by the
 // pane's own code (local, the fallback). A sender's name is the pane's own (its sender rules),
 // so it is looked at here either way.
-export function turnMatch(set, turn, q, local) {
+// off is how many of the session's oldest turns the pane let go of (budget.js droppedOf): the
+// pane numbers the rest again from 1, and the server's numbers are the whole session's.
+export function turnMatch(set, turn, q, local, off = 0) {
   if (!q) return true;
   if (!set) return local();
-  return set.has(turn.n) || Boolean(turn.sender?.name?.toLowerCase().includes(q.toLowerCase()));
+  return set.has(turn.n + off) || Boolean(turn.sender?.name?.toLowerCase().includes(q.toLowerCase()));
 }

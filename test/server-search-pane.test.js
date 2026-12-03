@@ -1,0 +1,178 @@
+// bun test: a pane through a search done by its machine's session server (main.js turnMatches,
+// askSearch and searchStamp, with mods/agent-threads/search.js). The server is
+// test/server-fake.js behind rpcHook. A pane that let go of its oldest turns reads the
+// server's numbers as the whole session's; a result that does not cover the session, a server
+// lost during a search and a session read here all leave the pane on its own search.
+import { test, expect, afterEach } from "bun:test";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setup, fakeMachine, makeCx, unsliced, Threads, H } from "./render-harness.js";
+import { fakeServers } from "./server-route.js";
+import { slug } from "../mods/agent-threads/session.js";
+import { threadMatches } from "../mods/agent-threads/core/turns.js";
+import { droppedOf, measure, sessionBytes, trim } from "../mods/agent-threads/budget.js";
+
+setup();
+
+const ID = "00000000-0000-4000-8000-000000000057";
+const CWD = "/w/shop";
+const PID = 99999996;
+const at = (i) => `2026-11-01T09:${String(Math.floor(i / 60) % 60).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`;
+const uuid = (i) => `00000000-0000-4000-9000-${String(i).padStart(12, "0")}`;
+const prompt = (i, text) => JSON.stringify({ parentUuid: null, cwd: CWD, sessionId: ID, type: "user", message: { role: "user", content: text }, uuid: uuid(i), timestamp: at(i) });
+const answer = (i, text) => JSON.stringify({ parentUuid: null, cwd: CWD, sessionId: ID, type: "assistant", message: { id: `msg_${i}`, model: "stub-1", role: "assistant", type: "message", content: [{ type: "text", text }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 5 } }, uuid: uuid(100000 + i), timestamp: at(i) });
+// Turns from to to: every third prompt names the cart.
+const lines = (from, to) => {
+  const out = [];
+  for (let i = from; i <= to; i++) out.push(prompt(i, i % 3 === 0 ? `Fix the cart total, step ${i}.` : `Tidy the checkout page, step ${i}.`), answer(i, `Done, step ${i}.`));
+  return `${out.join("\n")}\n`;
+};
+
+let fakes = [];
+let views = [];
+afterEach(() => {
+  for (const v of views) { try { v.close(); } catch { /* closed already */ } }
+  views = [];
+  for (const f of fakes) f.close();
+  fakes = [];
+});
+async function waitFor(f, n = 400) {
+  for (let i = 0; i < n; i++) { if (f()) return true; await new Promise((r) => setTimeout(r, 25)); }
+  return false;
+}
+// A pane on machine m1, on a session of n turns there, read through the fake server.
+async function remotePane(n = 30) {
+  const m = fakeMachine("m1");
+  const dir = join(m.root, ".claude/projects", slug(CWD));
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(join(m.root, ".claude/sessions"), { recursive: true });
+  const file = join(dir, `${ID}.jsonl`);
+  writeFileSync(file, lines(1, n));
+  writeFileSync(join(m.root, ".claude/sessions", `${PID}.json`), JSON.stringify({ pid: PID, sessionId: ID, cwd: CWD }));
+  const fake = fakeServers();
+  fakes.push(fake);
+  H.rpcHook = fake.hook("m1");
+  const address = "m1/t4";
+  H.state = {
+    terminals: [{ address, status: "idle", name: "claude" }],
+    panes: [{ pane: "a0", tab: "A", terminal: address, program: { key: "claude", name: "Claude Code" } }, { pane: "p0", tab: "A", terminal: null, mod: "agent-threads" }],
+    props: { terminal: address, debug: true }, shared: {},
+  };
+  H.hcBy = { [address]: JSON.stringify({ foreground: { name: "claude", argv: ["claude"], pid: PID, cwd: CWD }, cwd: CWD }) };
+  const v = unsliced(new Threads());
+  views.push(v);
+  v.waitMs = 1000;
+  const cx = makeCx();
+  v.init(H.state.props, cx);
+  await waitFor(() => !v.resolving && v.res?.kind !== "resolving" && v.prefsLoaded && v.current()?.loaded && !v.reading, 1200);
+  return { v, cx, fake, file, s: v.current() };
+}
+const searches = (fake) => fake.reqs.filter((r) => r.op === "search");
+// The stamp main.js keeps a result under (searchStamp).
+const stamp = (s) => `${s.turns.length}.${droppedOf(s)}.${s.version ?? 0}`;
+const result = (v, s, q) => v.srvSearch?.get(s.file, q, stamp(s)) ?? null;
+const settled = (v) => Promise.all(v.srvSearch ? [...v.srvSearch.byKey.values()].map((e) => e.job) : []).then(() => waitFor(() => ![...(v.srvSearch?.byKey.values() ?? [])].some((e) => e.job), 200));
+// The prompts of the turns the pane's search shows.
+const shown = (v, s, q) => s.turns.filter((t) => v.turnMatches(s, t, q)).map((t) => t.prompt);
+const own = (s, q) => s.turns.filter((t) => threadMatches(s.turns, t, q)).map((t) => t.prompt);
+
+test("a pane on another machine asks its server for a search, and uses the result", async () => {
+  const { v, cx, fake, s } = await remotePane(30);
+  expect(s.srv).toBe(true);
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  expect(searches(fake).length).toBe(1);
+  expect(searches(fake)[0].q).toBe("cart");
+  expect([...result(v, s, "cart")]).toEqual([3, 6, 9, 12, 15, 18, 21, 24, 27, 30]);
+  expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
+  expect(shown(v, s, "cart").length).toBe(10);
+  // The result in hand is not asked for again.
+  v.askSearch(cx);
+  expect(searches(fake).length).toBe(1);
+}, 60000);
+
+test("a pane that let go of its oldest turns reads the server's numbers as the whole session's", async () => {
+  const { v, cx, s } = await remotePane(30);
+  measure(s);
+  const k = trim(s, Math.floor(sessionBytes(s, 1) / 2), 1);
+  expect(k).toBeGreaterThan(3);
+  expect(k).toBeLessThan(27);
+  expect(droppedOf(s)).toBe(k);
+  expect(s.turns[0].n).toBe(1);
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  // The server answers for all 30 turns; the pane shows the ones it still holds, by its own
+  // numbers, and they are the ones its own search finds.
+  expect(result(v, s, "cart").size).toBe(10);
+  const want = own(s, "cart");
+  expect(want.length).toBeGreaterThan(0);
+  expect(shown(v, s, "cart")).toEqual(want);
+  for (const p of shown(v, s, "cart")) expect(p).toContain("cart");
+  // One turn alone, the session's last: its number there is 30, and under 30 here.
+  v.setQuery("step 30.", cx);
+  expect(await waitFor(() => result(v, s, "step 30."))).toBe(true);
+  expect([...result(v, s, "step 30.")]).toEqual([30]);
+  expect(shown(v, s, "step 30.")).toEqual(["Fix the cart total, step 30."]);
+}, 60000);
+
+test("a server that has not read the whole session leaves the pane on its own search", async () => {
+  const { v, cx, fake, file, s } = await remotePane(30);
+  // The machine's server was replaced and has read 9 of the 30 turns when it answers.
+  fake.answer({ id: 0, v: 1, op: "open", file, harness: "claude" });
+  fake.fakes.get(file).searchState = { loaded: false, turns: 9 };
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => searches(fake).length === 1)).toBe(true);
+  await settled(v);
+  expect(result(v, s, "cart")).toBeNull();
+  // Every match is shown, the ones past the server's ninth turn included.
+  expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
+  expect(shown(v, s, "cart").length).toBe(10);
+  // Read fewer turns than the pane holds, though it says it is done: no result either.
+  fake.fakes.get(file).searchState = { loaded: true, turns: 9 };
+  v.setQuery("checkout", cx);
+  expect(await waitFor(() => searches(fake).length === 2)).toBe(true);
+  await settled(v);
+  expect(result(v, s, "checkout")).toBeNull();
+  expect(shown(v, s, "checkout").length).toBe(20);
+}, 60000);
+
+test("a server lost during a search leaves the pane on its own search, and it is not asked again", async () => {
+  const { v, cx, fake, s } = await remotePane(30);
+  fake.down = 7;
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => searches(fake).length >= 1)).toBe(true);
+  await settled(v);
+  expect(result(v, s, "cart")).toBeNull();
+  expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
+  expect(shown(v, s, "cart").length).toBe(10);
+  const sent = searches(fake).length;
+  v.setQuery("checkout", cx);
+  await settled(v);
+  expect(searches(fake).length).toBe(sent);
+  expect(shown(v, s, "checkout").length).toBe(20);
+}, 60000);
+
+test("a session that grew is searched again for its new state after the next read", async () => {
+  const { v, cx, fake, file, s } = await remotePane(30);
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  const before = stamp(s);
+  appendFileSync(file, lines(31, 33));
+  v.srvSearch.gap = 0;
+  v.read(cx);
+  expect(await waitFor(() => s.turns.length === 33 && !v.reading)).toBe(true);
+  expect(stamp(s)).not.toBe(before);
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  expect(searches(fake).length).toBe(2);
+  expect(result(v, s, "cart").has(33)).toBe(true);
+  expect(shown(v, s, "cart").length).toBe(11);
+}, 60000);
+
+test("a session read here is never asked of a server", async () => {
+  const { v, cx, fake, s } = await remotePane(30);
+  s.srv = false;
+  v.setQuery("cart", cx);
+  await new Promise((r) => setTimeout(r, 50));
+  expect(searches(fake).length).toBe(0);
+  expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
+}, 60000);

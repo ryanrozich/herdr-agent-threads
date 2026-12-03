@@ -107,6 +107,14 @@ test("matches come in pages of limit, and after goes on from the last page", asy
   expect(pages).toBeGreaterThanOrEqual(4);
 });
 
+// A server whose scans pause after every turn, with the test's own pause between two slices:
+// at(k) runs in the k-th pause of the scans, so a test acts while a scan is among its slices.
+function sliced() {
+  const st = { pauses: 0, at: new Map() };
+  st.srv = server({ searchSlice: 1, searchBreath: async () => { const k = ++st.pauses; await st.at.get(k)?.(); await new Promise((r) => setImmediate(r)); } });
+  return st;
+}
+
 test("a newer search on a stream ends the older one, and an older one that comes late is refused", async () => {
   const file = session(60);
   const srv = server({ searchSlice: 1 });
@@ -127,17 +135,56 @@ test("a newer search on a stream ends the older one, and an older one that comes
   expect(again.ok.matches.map((m) => m.n)).toEqual([35, 40, 45, 50, 55, 60]);
 });
 
+test("a scan already among its slices ends when a newer search comes on its stream", async () => {
+  const file = session(60);
+  const st = sliced();
+  await ask(st.srv, "open", addr(file));
+  let second;
+  // In the scan's tenth pause, with 50 turns still to look at, the stream's next search comes.
+  st.at.set(10, () => { second = ask(st.srv, "search", { ...addr(file), q: "nothing here", stream: "pane-3b", seq: 2, limit: 1 }); });
+  const first = await ask(st.srv, "search", { ...addr(file), q: "cart", stream: "pane-3b", seq: 1 });
+  expect(first.error?.code).toBe("cancelled");
+  // It ended at that pause, not at the session's end.
+  expect(st.pauses).toBe(10);
+  expect((await second).ok.count).toBe(0);
+});
+
 test("a scan lets other requests run between its slices", async () => {
   const file = session(60);
-  const srv = server({ searchSlice: 1 });
-  await ask(srv, "open", addr(file));
-  const order = [];
-  const scan = ask(srv, "search", { ...addr(file), q: "cart", stream: "pane-5", seq: 1 }).then((r) => { order.push("search"); return r; });
-  const hello = ask(srv, "hello", {}).then((r) => { order.push("hello"); return r; });
-  const [r] = await Promise.all([scan, hello]);
-  expect(order).toEqual(["hello", "search"]);
+  const st = sliced();
+  await ask(st.srv, "open", addr(file));
+  let done = false;
+  let helloAt = null;
+  // A request sent in the scan's tenth pause is answered there, with the scan still out.
+  st.at.set(10, async () => { const h = await ask(st.srv, "hello", {}); helloAt = h.ok && !done ? st.pauses : null; });
+  const r = await ask(st.srv, "search", { ...addr(file), q: "cart", stream: "pane-5", seq: 1 }).then((x) => { done = true; return x; });
+  expect(helloAt).toBe(10);
+  // One pause after each slice of one turn: no slice is the whole session.
+  expect(st.pauses).toBe(60);
   expect(r.ok.count).toBe(20);
 });
+
+test("a scan pauses once for each slice of its turns", async () => {
+  const file = session(60);
+  let pauses = 0;
+  const srv = server({ searchSlice: 25, searchBreath: async () => { pauses++; } });
+  const r = await ask(srv, "search", { ...addr(file), q: "cart", stream: "pane-5b", seq: 1 });
+  expect(pauses).toBe(2);
+  expect(r.ok.count).toBe(20);
+});
+
+test("a search of a session the server has not read to its end says so: loaded is false and turns is what it has", async () => {
+  const file = session(3000);
+  const srv = server();
+  // No wait for the read: the reply covers what is read so far, and says it is not all.
+  const r = await ask(srv, "search", { ...addr(file), q: "cart", stream: "pane-5c", seq: 1, wait_ms: 0 });
+  expect(r.ok.loaded).toBe(false);
+  expect(r.ok.turns).toBeLessThan(3000);
+  const whole = await ask(srv, "search", { ...addr(file), q: "cart", stream: "pane-5c", seq: 2 });
+  expect(whole.ok.loaded).toBe(true);
+  expect(whole.ok.turns).toBe(3000);
+  expect(whole.ok.count).toBe(1000);
+}, 30000);
 
 // The pane's side.
 const sender = (srv, file) => async (fields) => {
@@ -175,17 +222,61 @@ test("the pane reads every page of a search", async () => {
   expect([...search.get(file, "step", "30.1")]).toEqual(own(ref, "step"));
 });
 
-test("a newer query takes an older one's place in the pane, and on the server", async () => {
+test("a newer query takes an older one's place in the pane, and on the server, while the older scan is among its slices", async () => {
   const file = session(60);
-  const srv = server({ searchSlice: 1 });
-  await ask(srv, "open", addr(file));
+  const st = sliced();
+  await ask(st.srv, "open", addr(file));
   const search = new ServerSearch({ stream: "pane-8" });
-  const older = search.fetch(file, "cart", "60.1", sender(srv, file));
-  const newer = search.fetch(file, "refund", "60.1", sender(srv, file));
-  expect(await older).toBe(false);
+  const codes = [];
+  const send = sender(st.srv, file);
+  const noting = async (fields) => { try { return await send(fields); } catch (e) { codes.push(e.code); throw e; } };
+  let newer;
+  st.at.set(10, () => { newer = search.fetch(file, "nothing here", "60.0.1", send, 60); });
+  expect(await search.fetch(file, "cart", "60.0.1", noting, 60)).toBe(false);
+  // The server ended the older scan itself, in the pause the newer one came in.
+  expect(codes).toEqual(["cancelled"]);
   expect(await newer).toBe(true);
-  expect(search.get(file, "cart", "60.1")).toBeNull();
-  expect(search.get(file, "refund", "60.1").size).toBe(12);
+  expect(search.get(file, "cart", "60.0.1")).toBeNull();
+  expect(search.get(file, "nothing here", "60.0.1").size).toBe(0);
+});
+
+test("a reply that does not cover the whole session is no result for the pane", async () => {
+  const page = (over) => async () => ({ sv: 1, matches: [{ n: 2, in: "turn" }], next: null, turns: 9, loaded: true, changed: false, ...over });
+  let t = 0;
+  const search = new ServerSearch({ stream: "pane-8b", now: () => (t += 5000) });
+  // The server has not read the session to its end.
+  expect(await search.fetch("f", "cart", "9.0.1", page({ loaded: false }), 9)).toBe(false);
+  // It has read fewer turns than the pane holds.
+  expect(await search.fetch("f", "cart", "9.0.1", page({ turns: 3 }), 9)).toBe(false);
+  // The session was read again, or moved on, under the scan.
+  expect(await search.fetch("f", "cart", "9.0.1", page({ changed: true }), 9)).toBe(false);
+  expect(search.get("f", "cart", "9.0.1")).toBeNull();
+  // The whole of it, or more than the pane has yet, is a result.
+  expect(await search.fetch("f", "cart", "9.0.1", page({ turns: 11 }), 9)).toBe(true);
+  expect([...search.get("f", "cart", "9.0.1")]).toEqual([2]);
+});
+
+test("a search of the same query for a newer state waits for the one running, then may be asked", async () => {
+  let t = 1000;
+  const search = new ServerSearch({ stream: "pane-8c", now: () => t });
+  let release;
+  const held = new Promise((r) => { release = r; });
+  let sent = 0;
+  const send = async () => { sent++; await held; return { sv: 1, matches: [], next: null, turns: 4, loaded: true }; };
+  const first = search.fetch("f", "cart", "4.0.1", send, 4);
+  // The session moved on: the running search is not thrown away for it.
+  expect(search.wants("f", "cart", "5.0.2")).toBe(false);
+  expect(await search.fetch("f", "cart", "5.0.2", send, 5)).toBe(false);
+  expect(sent).toBe(1);
+  release();
+  expect(await first).toBe(true);
+  expect(search.get("f", "cart", "4.0.1")).not.toBeNull();
+  // Then the newer state is asked for, once the gap between asks has passed.
+  expect(search.wait("f")).toBe(1000);
+  expect(search.wants("f", "cart", "5.0.2")).toBe(false);
+  t += search.wait("f");
+  expect(search.wait("f")).toBe(0);
+  expect(search.wants("f", "cart", "5.0.2")).toBe(true);
 });
 
 test("with no answer from the server the pane has no result, and does not ask again at once", async () => {
@@ -202,7 +293,7 @@ test("with no answer from the server the pane has no result, and does not ask ag
   expect(sent).toBe(2);
   // A reply of another version of the method is no result either.
   t += 1000;
-  expect(await search.fetch("f", "cart", "3.1", async () => ({ sv: 2, matches: [{ n: 1 }], next: null }))).toBe(false);
+  expect(await search.fetch("f", "cart", "3.1", async () => ({ sv: 2, matches: [{ n: 1 }], next: null, turns: 3, loaded: true }))).toBe(false);
   expect(search.get("f", "cart", "3.1")).toBeNull();
 });
 
@@ -218,4 +309,8 @@ test("a turn is matched by the server's result when there is one, and by the pan
   // A sender's name is the pane's own, so it matches beside the server's result.
   expect(turnMatch(new Set(), turn, "review", own4)).toBe(true);
   expect(turnMatch(new Set(), turn, "", own4)).toBe(true);
+  // A pane that let go of its oldest 500 turns holds the session's turn 504 as its turn 4.
+  expect(turnMatch(new Set([504]), turn, "cart", own4, 500)).toBe(true);
+  expect(turnMatch(new Set([4]), turn, "cart", own4, 500)).toBe(false);
+  expect(local).toBe(1);
 });
