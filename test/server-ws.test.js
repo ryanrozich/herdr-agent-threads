@@ -159,3 +159,24 @@ test("subscribe sends at most `credits` unacknowledged pushes, and merges what c
   expect(pushes().length).toBeLessThan(10);
   expect(c.closed).toBe(false);
 }, 30000);
+
+test("the daemon still idles out once its last WebSocket subscription ends, when its idle check came while it was held", async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "threads-ws-")));
+  homes.push(home);
+  const env = daemonEnv(home, 1500);
+  startDaemon(env);
+  const p = await daemonPaths(home);
+  const wsFile = `${p.lock}/ws.json`;
+  expect(await until(() => existsSync(wsFile))).toBe(true);
+  const info = JSON.parse(readFileSync(wsFile, "utf8"));
+  const c = await wsOpen(info.port);
+  expect((await ask(c, { id: 1, v: 1, op: "hello", token: info.token }))?.ok?.v).toBe(1);
+  const sub = await ask(c, { id: 2, v: 1, op: "subscribe", file: transcript(), harness: "claude", cursor: null, credits: 4 });
+  expect(sub?.ok?.sub != null).toBe(true);
+  // Past the idle time while the subscription holds the daemon: its idle check finds it held.
+  await sleep(2500);
+  expect(existsSync(p.lock)).toBe(true);
+  expect((await ask(c, { id: 3, v: 1, op: "unsubscribe", sub: sub?.ok?.sub }))?.ok?.sub).toBe(sub?.ok?.sub);
+  // Nothing else is asked: the daemon ends on its own within its idle time and lets its lock go.
+  expect(await until(() => !existsSync(p.lock), 5000)).toBe(true);
+}, 30000);
