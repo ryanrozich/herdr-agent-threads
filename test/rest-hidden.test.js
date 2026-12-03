@@ -106,8 +106,31 @@ test("a render while the window is hidden tells the window's server link to rest
   tickAll(cx, 1000);
   H.windowVisible = true;
   v.render(cx);
-  expect(calls).toEqual([true, false]);
+  // Not inside the draw: the link's held pushes and its ack go out from the timer the draw set.
+  expect(calls).toEqual([true]);
   expect(v.resting).toBe(false);
+  for (const t of cx.timers.splice(0)) t.fn(cx);
+  expect(calls).toEqual([true, false]);
+  await quiet(v);
+});
+
+test("a link opened resting, by a pane that never rested itself, is woken at the next tick with the window on screen", async () => {
+  const { v, cx } = await pane(copyOf(fixture("--only", "2")));
+  const w = windowState();
+  const was = w.ws;
+  const calls = [];
+  // As localLink leaves it when it is opened in a hidden window before any pane's tick.
+  w.ws = { up: true, resting: true, subs: new Map(), rest(on) { this.resting = on; calls.push(on); }, subscribe() {}, unsubscribe() {}, close() {} };
+  try {
+    expect(v.resting).toBe(false);
+    H.windowVisible = true;
+    tickAll(cx, 1000);
+    expect(calls).toEqual([false]);
+    expect(w.ws.resting).toBe(false);
+    // Once: a link that is awake is not told again.
+    tickAll(cx, 1000);
+    expect(calls).toEqual([false]);
+  } finally { w.ws = was; }
   await quiet(v);
 });
 
@@ -123,7 +146,7 @@ afterEach(() => {
   for (const f of fakes) f.close();
   fakes = [];
 });
-test("a pane on another machine sends no follow while the window is hidden, and reads and follows again once it is on screen", async () => {
+async function remotePane() {
   const m = fakeMachine("m1");
   const dir = join(m.root, ".claude/projects", slug(CWD));
   mkdirSync(dir, { recursive: true });
@@ -147,6 +170,10 @@ test("a pane on another machine sends no follow while the window is hidden, and 
   const cx = makeCx();
   v.init(H.state.props, cx);
   expect(await waitFor(() => fake.held === 1)).toBe(true);
+  return { v, cx, fake, file, dir };
+}
+test("a pane on another machine sends no follow while the window is hidden, and reads and follows again once it is on screen", async () => {
+  const { v, cx, fake, file } = await remotePane();
   const before = v.current().turns.length;
   const follows = () => H.log.filter((e) => e[0] === "exec-on" && String(e[3]).endsWith("/core/rpc.sh") && JSON.parse(e[4]).op === "follow").length;
   H.windowVisible = false;
@@ -163,6 +190,21 @@ test("a pane on another machine sends no follow while the window is hidden, and 
   tickAll(cx, 1000);
   expect(await waitFor(() => v.current().turns.length > before)).toBe(true);
   expect(await waitFor(() => fake.held === 1)).toBe(true);
+});
+
+test("a new transcript a follow reports once the window is hidden is looked up when it is on screen again", async () => {
+  const { v, cx, fake, dir } = await remotePane();
+  let looks = 0;
+  v.lookSoon = () => { looks++; };
+  H.windowVisible = false;
+  tickAll(cx, 1000);
+  // The server names a new transcript once (its follow empties the list it answers with).
+  expect(fake.wake("new", [join(dir, "00000000-0000-4000-8000-0000000000ad.jsonl")])).toBe(1);
+  await new Promise((r) => setTimeout(r, 300));
+  expect(looks).toBe(0);
+  H.windowVisible = true;
+  tickAll(cx, 1000);
+  expect(looks).toBe(1);
 });
 
 // Review of the first version: two paths that still worked while the window rested.

@@ -1649,7 +1649,12 @@ export default class Threads extends View {
   // timer, which keeps running while the window is hidden, and woken early by a draw (render).
   restCheck(cx) {
     const rest = !windowShown();
-    if (rest === this.resting) return rest;
+    if (rest === this.resting) {
+      // A link opened while the window was hidden, by a pane that had not rested yet (localLink),
+      // rests with no pane to wake it: the window is on screen, so it is woken here.
+      if (!rest && windowState().ws?.resting) this.wsRest(false);
+      return rest;
+    }
     this.resting = rest;
     if (rest) this.rests = (this.rests ?? 0) + 1;
     this.wsRest(rest);
@@ -4242,8 +4247,9 @@ export default class Threads extends View {
             if (!s.srv || !s.cursor) { await cx.sleep(250); continue; }
             const f = await rpcOn(s.on, "follow", { ...serverAddr(s.file), cursor: s.cursor, wait_ms: this.waitMs ?? REMOTE_WAIT_MS }).catch(() => null);
             if (this.forgotten || !live() || waits().get(key) !== this || this.current() !== s) break;
-            // A change reported once the window rests is read on waking.
-            if (this.resting) continue;
+            // A change reported once the window rests is read on waking, and a new transcript,
+            // which the server names once, is looked up then (lookDue, as watchChanged).
+            if (this.resting) { if (f?.woke === "new") this.lookDue = true; continue; }
             if (!f) await cx.sleep(1000);
             else if (f.woke === "new") this.lookSoon(cx);
             else if (f.woke !== "timeout" || f.replaced) {
@@ -9588,8 +9594,12 @@ export default class Threads extends View {
     // A copy a reload replaced, still drawn because the reload failed (forget).
     if (this.forgotten) return div().size_full().p(16).text_size(13).child("Agent Threads was updated. Close this pane and open it again.");
     // A draw while resting means the window may be on screen again: wake at once, not at the
-    // next tick (the reads and the draw it asks for run outside this draw).
-    if (this.resting && windowShown()) { this.resting = false; this.wsRest(false); cx.timer.after(0, (cx) => this.wake(cx)); }
+    // next tick. The link's held pushes and its ack, the reads and the draw they ask for all run
+    // outside this draw; a tick that found the window hidden again meanwhile leaves them resting.
+    if (this.resting && windowShown()) {
+      this.resting = false;
+      cx.timer.after(0, (cx) => { if (this.resting) return; this.wsRest(false); this.wake(cx); });
+    }
     if (this.drawingRow) this.rowCut(this.drawingRow);
     // A placement's lift (letGo) is for the one layout that lands it, gone before anything in
     // this frame builds the list's heights.
