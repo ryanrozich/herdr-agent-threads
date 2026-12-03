@@ -28,6 +28,9 @@ test("every palette entry passes Herdr's check, in one Agent Threads group, with
     expect(p.group).toBe("Agent Threads");
     if (p.words != null) expect(typeof p.words).toBe("string");
     if (p.command === "mod.open") expect(p.args).toEqual({ name: MOD });
+    // An app command with arguments it takes (pane.split: direction, pane, argv, mod, props),
+    // its required one given, and no target argument that is not a string.
+    else if (p.command === "pane.split") expect(p.args).toEqual({ direction: "right", mod: MOD, props: { open: "inspector" } });
     else {
       expect(p.command.startsWith(`${MOD}.`)).toBe(true);
       expect(p.command.slice(MOD.length + 1).trim().length).toBeGreaterThan(0);
@@ -39,12 +42,13 @@ test("every palette entry passes Herdr's check, in one Agent Threads group, with
   }
 });
 
-test("the palette opens Agent Threads for the focused agent with mod.open, which needs no pane open", () => {
-  expect(palette.find((p) => p.command === "mod.open")?.title).toBe("Open for this agent");
+test("the palette opens the Chat for the focused agent with mod.open, which needs no pane open", () => {
+  expect(palette.find((p) => p.command === "mod.open")?.title).toBe("Open Chat");
 });
 
-test("the palette names the Trajectory, Pinned, search, jump to latest, the outline and settings", () => {
-  for (const c of ["trajectory", "pinned", "filter", "latest", "outline", "settings"]) expect(modCommands).toContain(c);
+test("the palette names the Chat, the Inspector and Pinned first, then search, jump to latest, the outline and settings", () => {
+  expect(palette.slice(0, 3).map((p) => p.title)).toEqual(["Open Chat", "Open Inspector", "Open Pinned"]);
+  for (const c of ["pinned", "filter", "latest", "outline", "settings"]) expect(modCommands).toContain(c);
 });
 
 test("every mod command in the palette acts on a Chat with a session", async () => {

@@ -3,8 +3,8 @@
   "title": "Agent Threads",
   "overlay": { "kind": "popup", "width": 2, "height": 2 },
   "palette": [
-    {"title": "Open for this agent", "command": "mod.open", "group": "Agent Threads", "words": "chat threads transcript session", "args": {"name": "agent-threads"}},
-    {"title": "Open Trajectory", "command": "agent-threads.trajectory", "group": "Agent Threads", "words": "timeline ledger calls tools"},
+    {"title": "Open Chat", "command": "mod.open", "group": "Agent Threads", "words": "threads transcript session agent conversation", "args": {"name": "agent-threads"}},
+    {"title": "Open Inspector", "command": "pane.split", "group": "Agent Threads", "words": "trajectory timeline ledger calls tools devtools", "args": {"direction": "right", "mod": "agent-threads", "props": {"open": "inspector"}}},
     {"title": "Open Pinned", "command": "agent-threads.pinned", "group": "Agent Threads", "words": "pins column"},
     {"title": "Search this session", "command": "agent-threads.filter", "group": "Agent Threads", "words": "find filter"},
     {"title": "Jump to latest", "command": "agent-threads.latest", "group": "Agent Threads", "words": "newest end bottom follow"},
