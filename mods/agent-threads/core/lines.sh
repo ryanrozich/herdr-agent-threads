@@ -33,12 +33,29 @@ jqp() {
   threads_pick
   if [ "$threads_jq" = node ]; then nojq "$jqp_name" "$@"; else jq "$@"; fi
 }
+# prefilter <name> <arguments>... stands in for one of the perl line filters (the ones in
+# extract.sh and calls.sh, each beside its call) on a machine without perl: Node 18 or later
+# runs the same filter from server/nojq.js. With neither, the lines go on as they are and jq
+# does all the work: slower, and a Codex call then has no result time or failed mark.
+prefilter() {
+  if [ -z "${threads_pre+set}" ]; then
+    if command -v "$threads_node" > /dev/null 2>&1 \
+      && "$threads_node" -e 'process.exit(Number(process.versions.node.split(".")[0]) < 18 ? 1 : 0)' 2> /dev/null; then
+      threads_pre=node
+    else
+      threads_pre=
+    fi
+  fi
+  if [ "$threads_pre" = node ]; then nojq "$@"; else cat; fi
+}
 if command -v perl > /dev/null 2>&1; then
+  threads_perl=1
   lines() { perl "$threads_core/lines.pl"; }
   whole() { perl "$threads_core/ends.pl" whole "$1" "$2"; }
   line_end() { perl "$threads_core/ends.pl" next "$1" "$2"; }
   lines_note=
 else
+  threads_perl=
   lines() { jqp raw -R .; }
   whole() {
     n=$(wc -c < "$1" | tr -d ' ')

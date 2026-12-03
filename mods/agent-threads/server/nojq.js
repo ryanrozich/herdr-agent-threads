@@ -953,8 +953,110 @@ const OTHER = {
   }),
 };
 
+// The line filters extract.sh and calls.sh run in perl before jq, for a machine without perl.
+// They work on bytes, as perl does under LC_ALL=C: a line is read as Latin-1, so every byte is
+// one character and goes out as the same byte. The input is read a piece at a time, since a
+// transcript can be larger than one string may be.
+function eachByteLine(onLine) {
+  const buf = Buffer.alloc(1 << 20);
+  let carry = [];
+  for (;;) {
+    let n;
+    try { n = fs.readSync(0, buf, 0, buf.length, null); } catch (e) {
+      if (e.code === "EAGAIN") continue;
+      if (e.code === "EOF") break;
+      throw e;
+    }
+    if (n === 0) break;
+    let from = 0;
+    for (let nl = buf.indexOf(10, 0); nl !== -1 && nl < n; nl = buf.indexOf(10, from)) {
+      carry.push(Buffer.from(buf.subarray(from, nl + 1)));
+      onLine((carry.length === 1 ? carry[0] : Buffer.concat(carry)).toString("latin1"));
+      carry = [];
+      from = nl + 1;
+    }
+    if (from < n) carry.push(Buffer.from(buf.subarray(from, n)));
+  }
+  if (carry.length) onLine(Buffer.concat(carry).toString("latin1"));
+}
+const X_ID = /"tool_use_id":"([0-9A-Za-z_.:|-]{1,200})"/g;
+const X_TS = /"timestamp":"(\d{4}-\d\d-\d\dT[0-9:.]{1,20}Z?)"/;
+const X_TEXT = /"content":(?:"|\[\{"type":"text","text":")((?:[^"\\]|\\[^\n]){0,600})/;
+const X_HALF = /(?<!\\)((?:\\\\)*)\\u(?:[dD][89abAB][0-9A-Fa-f]{2}|[0-9A-Fa-f]{0,3})$/;
+const CODEX_OUT = /"type":"(?:function_call_output|custom_tool_call_output)"/;
+const CODEX_ID = /"call_id":"([0-9A-Za-z_.:|-]{1,200})"/;
+const CODEX_TS = /^\{"timestamp":"([^"\\]{1,40})"/;
+const CODEX_ORD = /^\{"timestamp":"[^"\\]{0,40}","ordinal":(\d+)/;
+const CODEX_FAIL = /\\"exit_code\\":-?[1-9]|"exit_code":-?[1-9]|\\"success\\":false|(?:^|\\n|")(?:Script failed|aborted|Process exited with code [1-9]|Exit code: [1-9])|tool failed/;
+const CODEX_DROP = /"type":"(?:session_meta|world_state|token_usage_record|Reasoning|CommandExecution|FileChange|McpToolCall|DynamicToolCall|Extension|SubAgentActivity|CollabAgentToolCall|ImageView|WebSearch|FunctionCallOutput|ContextCompaction)"/;
+const BYTES = {
+  // extract.sh, Claude Code: a result line becomes a short "_x" line (its time, its calls'
+  // ids, is_error, and for one call the first 600 characters of its text as written).
+  "pre-claude": () => (l) => {
+    if (!l.includes('"type":"tool_result"') || l.includes('"agentId":"')) return l;
+    const ids = [...l.matchAll(X_ID)].map((m) => m[1]);
+    if (!ids.length) return "";
+    const ts = X_TS.exec(l);
+    let o = "";
+    const m = ids.length === 1 ? X_TEXT.exec(l) : null;
+    if (m) {
+      let t = m[1];
+      // Cut before its end: a character, an escape or half a surrogate pair cut there is dropped.
+      if (l[m.index + m[0].length] !== '"') {
+        t = t.replace(/[\xC0-\xFF][\x80-\xBF]*$/, "");
+        while (X_HALF.test(t)) t = t.replace(X_HALF, "$1");
+      }
+      o = `,"o":"${t}"`;
+    }
+    return `{"type":"_x","ts":${ts ? `"${ts[1]}"` : "null"},"ids":[${ids.map((i) => `"${i}"`).join(",")}],"err":${l.includes('"is_error":true')}${o}}\n`;
+  },
+  // extract.sh, Codex: a call's output line becomes a short "_x" line, and the lines the
+  // reader has no use for are dropped. The first argument keeps reasoning lines when it is
+  // neither empty nor 0, as perl reads it.
+  "pre-codex": (args, env) => {
+    const keep = args[0] !== undefined && args[0] !== "" && args[0] !== "0";
+    const from = /^\d+$/.test(env.THREADS_FROM_ORDINAL ?? "") ? Number(env.THREADS_FROM_ORDINAL) : null;
+    return (l) => {
+      if (from !== null) {
+        const m = CODEX_ORD.exec(l);
+        if (!m || Number(m[1]) < from) return "";
+      }
+      if (CODEX_OUT.test(l)) {
+        const id = CODEX_ID.exec(l);
+        if (!id) return "";
+        const ts = CODEX_TS.exec(l);
+        const f = CODEX_FAIL.test(l.slice(0, 4096) + l.slice(-1024));
+        return `{"type":"_x","timestamp":${ts ? `"${ts[1]}"` : "null"},"payload":{"call_id":"${id[1]}","f":${f}}}\n`;
+      }
+      return CODEX_DROP.test(l) || (!keep && l.includes('"type":"reasoning"')) ? "" : l;
+    };
+  },
+  // calls.sh: the lines that name one of the ids in IDS, and are no longer than
+  // THREADS_LINE_MAX bytes when that is set.
+  "pick-ids": (_args, env) => {
+    const ids = (env.IDS ?? "").split(/\s+/).filter(Boolean);
+    const max = Number(env.THREADS_LINE_MAX) || 9e18;
+    return (l) => ((!ids.length || ids.some((i) => l.includes(i))) && l.length <= max ? l : "");
+  },
+};
+function runBytes(name, args, env) {
+  const f = BYTES[name](args, env);
+  let out = [];
+  let size = 0;
+  const flush = () => { if (size) fs.writeSync(1, Buffer.from(out.join(""), "latin1")); out = []; size = 0; };
+  eachByteLine((l) => {
+    const r = f(l);
+    if (r === "") return;
+    out.push(r);
+    size += r.length;
+    if (size > 1 << 20) flush();
+  });
+  flush();
+}
+
 function main() {
   const [name, ...argv] = process.argv.slice(2);
+  if (BYTES[name]) return runBytes(name, argv, process.env);
   const { named, rest } = argsOf(argv);
   const needsStdin = PER_LINE[name] || ["raw", "session-ids", "pi-name", "pi-first", "cursor-title"].includes(name);
   if (!PER_LINE[name] && !OTHER[name]) { process.stderr.write(`nojq: no program ${name}\n`); process.exit(2); }
@@ -970,5 +1072,5 @@ function main() {
   if (out.length) process.stdout.write(`${out.join("\n")}\n`);
 }
 
-module.exports = { runLines, OTHER, PER_LINE };
+module.exports = { runLines, OTHER, PER_LINE, BYTES };
 if (require.main === module) main();
