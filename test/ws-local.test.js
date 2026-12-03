@@ -119,6 +119,10 @@ test("on: every request's reply is read before its write's promise settles", asy
   expect(reqs.map((r) => r.op)).toContain("hello");
   expect(reqs.map((r) => r.op)).toContain("turns");
   const at = (kind, id, sock) => wsLog.find((e) => e.kind === kind && e.sock === sock && msg(e).id === id)?.t ?? Number.POSITIVE_INFINITY;
+  // Judged once every write's promise has settled (60 ms after it): the subscribe may have just
+  // gone out when the pane counts as following, and on a busy machine neither its reply nor its
+  // settling is there yet.
+  expect(await waitFor(() => reqs.every((r) => at("settled", r.id, r.sock) < Number.POSITIVE_INFINITY), 5000)).toBe(true);
   const late = reqs.filter((r) => !(at("read", r.id, r.sock) < at("settled", r.id, r.sock)));
   expect(late).toEqual([]);
 }, 60000);
