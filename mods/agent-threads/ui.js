@@ -2744,7 +2744,8 @@ export class RowWindow {
   }
 }
 // The line on screen is kept across a re-wrap (main.js takeAnchor and holdPlace) from the
-// list's scroll offset, which Herdr's v_virtual_list keeps in px and gives no read of. pre
+// list's scroll offset, which Herdr's v_virtual_list keeps in px. Herdr 0.1.16 and 0.1.17 give
+// no read of it; from 0.1.18 the pane reads it (scrollPos) and works it out from there. pre
 // is the rows' tops (pre[i]) and the list's end (pre[n]), in the layout's heights.
 // listOffset: the offset after a layout, from the one before (off), as Herdr works it out
 // (gpui-component's virtual_list.rs). ask is the pane's scroll since the last layout, which
@@ -2781,6 +2782,26 @@ export function listOffset(pre, off, H, ask, start, end) {
     o = Math.max(lo, Math.min(o, hi));
   }
   return o;
+}
+// Where Herdr has a list scrolled, from its handle (Herdr 0.1.18 and later: offset(),
+// viewport_size() and content_size(), in the px a script writes, so at any zoom in the same
+// units as the item sizes the pane gives the list). off is how far down it is, view the height
+// on screen, content the list's whole height, and end whether the list is at its end, as
+// Herdr's own guide gives it (within 1 px). null on a Herdr with no read (0.1.16, 0.1.17), on a
+// read that throws or gives no numbers, and before the list's first layout, when all three are
+// 0. That is when the pane goes on working out the offset itself (listOffset).
+export function scrollPos(h) {
+  if (typeof h?.offset !== "function" || typeof h.viewport_size !== "function" || typeof h.content_size !== "function") return null;
+  try {
+    const off = Number(h.offset()?.y);
+    const view = Number(h.viewport_size()?.height);
+    const content = Number(h.content_size()?.height);
+    if (!Number.isFinite(off) || !Number.isFinite(view) || !Number.isFinite(content)) return null;
+    if (view <= 0 && content <= 0) return null;
+    return { off: Math.max(0, off), view, content, end: off + view >= content - 1 };
+  } catch {
+    return null;
+  }
 }
 // The row at the top edge for offset off, the last whose top is at or above it, and the share
 // of its height above the edge.
