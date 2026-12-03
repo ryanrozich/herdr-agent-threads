@@ -6,7 +6,7 @@
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { commandTaker } from "../mods/agent-threads/ui.js";
+import { commandTaker, TO_CHAT } from "../mods/agent-threads/ui.js";
 import { pinPane, setup } from "./render-harness.js";
 
 setup();
@@ -60,10 +60,10 @@ const chat = (pane, terminal, focused = false) => ({ pane, mod: MOD, tab: "A", t
 const term = (pane, terminal, focused = false) => ({ pane, tab: "A", terminal, focused });
 // The copies' view of the window: the panes, which Chat follows which terminal (threads.byTerminal),
 // and the side panes (Pinned and Trajectory, threads.pinnedByTerminal and threads.trajByTerminal).
-function takers(panes, { side = [], traj = {}, name } = {}) {
+function takers(panes, { side = [], traj = {}, pinned = {}, name } = {}) {
   const byTerminal = Object.fromEntries(panes.filter((p) => p.follows).map((p) => [p.follows, { pane: p.pane }]));
   const sideIds = new Set(side);
-  return panes.filter((p) => p.mod === MOD).filter((me) => commandTaker({ panes, me, byTerminal, trajByTerminal: traj, sideIds, side: sideIds.has(me.pane), name })).map((p) => p.pane);
+  return panes.filter((p) => p.mod === MOD).filter((me) => commandTaker({ panes, me, byTerminal, trajByTerminal: traj, pinnedByTerminal: pinned, sideIds, side: sideIds.has(me.pane), name })).map((p) => p.pane);
 }
 
 test("a focused Threads pane takes the command, and no other copy does", () => {
@@ -97,4 +97,46 @@ test("with the Trajectory focused, the Chat's views go to its Chat and every oth
   const o = { side: ["p6"], traj: { t1: { pane: "p6" } } };
   for (const name of ["next", "latest", "trajectory", "settings", "keys", "copy", "pin"]) expect([name, takers(panes, { ...o, name })]).toEqual([name, ["p6"]]);
   for (const name of ["pinned", "filter", "outline", "outline:on", "agents"]) expect([name, takers(panes, { ...o, name })]).toEqual([name, ["p2"]]);
+});
+
+// Narrower than the split's least width, the Trajectory shows in the Chat's own pane, so the
+// Chat is the focused pane and takes every command itself. Its views leave the Trajectory
+// first, as its Chat button does: the search field and the outline are not drawn there.
+test("with the Trajectory shown in the Chat's own pane, each of the Chat's views goes back to the Chat and acts", async () => {
+  for (const c of TO_CHAT) {
+    const { v, cx } = await pinPane("--extra", "6");
+    v.debug = true;
+    v.command("trajectory", cx);
+    expect([c, v.traj, Boolean(v.trajPane)]).toEqual([c, true, false]);
+    const before = { outline: v.outlined(), agents: Boolean(v.prefs.agentTurns) };
+    v.command(c, cx);
+    expect([c, v.lastCommand?.acted, v.traj]).toEqual([c, true, false]);
+    if (c === "filter") expect(v.filtering).toBe(true);
+    if (c === "outline") expect(v.outlined()).toBe(!before.outline);
+    if (c === "agents") expect(Boolean(v.prefs.agentTurns)).toBe(!before.agents);
+  }
+});
+
+test("with the Trajectory shown in the Chat's own pane, its own moves and views stay in it", async () => {
+  for (const c of ["next", "latest", "settings", "keys"]) {
+    const { v, cx } = await pinPane("--extra", "6");
+    v.debug = true;
+    v.command("trajectory", cx);
+    v.command(c, cx);
+    expect([c, v.traj]).toEqual([c, true]);
+  }
+});
+
+// The Pinned column has no Trajectory of its own (action "trajectory" is false there), so
+// with it focused the command goes to the Chat of its terminal, which opens it.
+test("with the Pinned pane focused, Open Trajectory goes to its Chat and every other command stays", () => {
+  const panes = [term("p1", "t1"), chat("p2", "t1"), { pane: "p7", mod: MOD, tab: "A", terminal: null, focused: true }, term("p3", "t3"), chat("p4", "t3")];
+  const o = { side: ["p7"], pinned: { t1: { pane: "p7" } } };
+  expect(takers(panes, { ...o, name: "trajectory" })).toEqual(["p2"]);
+  for (const name of ["next", "latest", "pinned", "filter", "outline", "agents", "settings", "keys", "copy", "pin"]) expect([name, takers(panes, { ...o, name })]).toEqual([name, ["p7"]]);
+});
+
+test("with the Pinned pane focused and its Chat closed, the Pinned pane keeps Open Trajectory", () => {
+  const panes = [term("p1", "t1"), { pane: "p7", mod: MOD, tab: "A", terminal: null, focused: true }, term("p3", "t3"), chat("p4", "t3")];
+  expect(takers(panes, { side: ["p7"], pinned: { t1: { pane: "p7" } }, name: "trajectory" })).toEqual(["p7"]);
 });
