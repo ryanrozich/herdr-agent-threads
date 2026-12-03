@@ -326,3 +326,49 @@ test("clearing the search field ends a search that is between pages", async () =
   expect(result(v, s, "cart")).toBeNull();
   expect(file).toBeTruthy();
 }, 60000);
+
+// A search request held until hold() is called; every other request is answered at once.
+function holdSearch(fake) {
+  const real = fake.answer;
+  let hold;
+  const held = new Promise((r) => { hold = r; });
+  let first = true;
+  fake.answer = async (req) => {
+    if (req?.op !== "search") return real(req);
+    const r = await real(req);
+    if (first) { first = false; await held; }
+    return r;
+  };
+  H.rpcHook = fake.hook("m1");
+  return hold;
+}
+
+test("closing the pane while a search is out ends it quietly: the search's task does not throw and nothing more is asked", async () => {
+  const { v, cx, fake } = await remotePane(30);
+  const hold = holdSearch(fake);
+  const from = cx.pending.length;
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => searches(fake).length === 1)).toBe(true);
+  const tasks = cx.pending.slice(from);
+  expect(tasks.length).toBeGreaterThan(0);
+  v.close();
+  hold();
+  const ends = await Promise.allSettled(tasks);
+  expect(ends.filter((e) => e.status === "rejected").map((e) => String(e.reason))).toEqual([]);
+  await new Promise((r) => setTimeout(r, 50));
+  expect(searches(fake).length).toBe(1);
+}, 60000);
+
+test("a query cleared and typed again at once is asked of the server again", async () => {
+  const { v, cx, fake, s } = await remotePane(30);
+  const hold = holdSearch(fake);
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => searches(fake).length === 1)).toBe(true);
+  v.setQuery("", cx);
+  // Inside the gap between asks (1 s): the search that was stopped does not count as asked.
+  v.setQuery("cart", cx);
+  hold();
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  expect(searches(fake).length).toBe(2);
+  expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
+}, 60000);

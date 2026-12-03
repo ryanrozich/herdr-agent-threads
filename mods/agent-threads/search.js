@@ -146,7 +146,14 @@ export class ServerSearch {
       }
     }
   }
-  stop() { for (const e of this.byKey.values()) e.job = null; }
+  // A search that was stopped does not count as asked: the same query typed again is sent.
+  stop() {
+    for (const e of this.byKey.values()) {
+      if (!e.job) continue;
+      e.job = null;
+      e.asked = null;
+    }
+  }
   drop(key) { this.byKey.delete(key); }
   clear() { this.byKey.clear(); }
 }

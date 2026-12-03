@@ -11300,9 +11300,10 @@ export default class Threads extends View {
         cx.notify();
         // The session moved on while the search was out (a live one does, at each write): it
         // is asked once more for the state it has now, no sooner than the gap between asks.
-        if (searchStamp(s) === stamp || !this.sessions.includes(s) || this.filterText() !== q) return;
+        // A pane closed meanwhile (forget) has no sessions left, and its session no turns.
+        if (this.forgotten || !this.sessions.includes(s) || searchStamp(s) === stamp || this.filterText() !== q) return;
         await cx.sleep(search.wait(s.file));
-        if (this.sessions.includes(s) && this.filterText() === q) this.askSearch(cx);
+        if (!this.forgotten && this.sessions.includes(s) && this.filterText() === q) this.askSearch(cx);
       });
     }
   }

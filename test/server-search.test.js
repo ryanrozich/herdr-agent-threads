@@ -490,3 +490,23 @@ test("stop ends a search between pages: no further page is asked and no result i
   st.stop();
   expect(st.get("f", "cart", "s1")).not.toBeNull();
 });
+
+test("a stopped search does not count as asked: the same query is sent again inside the gap", async () => {
+  const search = new ServerSearch({ stream: "t", now: () => 0, gap: 1000 });
+  let release;
+  const sent = [];
+  const send = (f) => { sent.push(f); return new Promise((r) => { release = () => r({ sv: 1, matches: [{ n: 2 }], turns: 3, loaded: true, changed: false, next: null }); }); };
+  const one = search.fetch("f", "cart", "s1", send, 3);
+  expect(search.wants("f", "cart", "s1")).toBe(false);
+  search.stop();
+  expect(search.wants("f", "cart", "s1")).toBe(true);
+  const first = release;
+  const two = search.fetch("f", "cart", "s1", send, 3);
+  first();
+  expect(await one).toBe(false);
+  expect(search.get("f", "cart", "s1")).toBeNull();
+  release();
+  expect(await two).toBe(true);
+  expect(sent.map((f) => f.seq)).toEqual([1, 2]);
+  expect([...search.get("f", "cart", "s1")]).toEqual([2]);
+});
