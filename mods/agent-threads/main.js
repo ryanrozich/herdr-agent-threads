@@ -14254,6 +14254,9 @@ export default class Threads extends View {
     // An ask past its time ends at the press (splitBusy): a pane it made is in the map for the
     // line below, and one that never came no longer holds y.
     this.splitBusy(null);
+    // The ask's room probe ended at this press with no room: its pane is closing and the
+    // Trajectory is in this pane (settleTraj). Nothing more to focus or split.
+    if (this.traj) return true;
     // TRD-24 PR 3: y does nothing while a dock move for this terminal is under way.
     const open = this.trajPaneOpen();
     if (open) { run("pane.focus", { pane: open.pane }); return true; }

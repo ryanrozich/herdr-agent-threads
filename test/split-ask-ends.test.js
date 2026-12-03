@@ -135,6 +135,26 @@ test("y goes to a Trajectory pane that came with no poll since, and does not spl
   expect(v.splitAsk).toBe(null);
 });
 
+test("y whose press ends the room probe with no room leaves the keyboard in the Chat, on the Trajectory there", async () => {
+  const { v, cx } = await chat();
+  v.key(keyEv("y"), cx);
+  // The pane came and measures a room of 20 px: too little for a Trajectory beside the Chat
+  // and the tab's two terminals.
+  state.panes.push({ pane: "p3", tab: "A", terminal: null, mod: "agent-threads" }, { pane: "a9", tab: "A", terminal: "t9" });
+  state.shared["threads.width"] = { p3: 20 };
+  v.key(keyEv("y"), cx);
+  expect(v.splitAsk?.made).toBe("p3");
+  H.log = [];
+  // No poll since. The next press ends the probe: the pane closes and the Trajectory shows here.
+  later(2000, () => v.key(keyEv("y"), cx));
+  expect(v.splitAsk).toBe(null);
+  expect(v.traj).toBe(true);
+  expect(log.filter(([, n]) => n === "pane.close").map((x) => x[2])).toEqual([{ pane: "p3" }]);
+  // The closing pane is still listed and in the map: it gets no focus, and no second split.
+  expect(log.filter(([, n]) => n === "pane.focus").map((x) => x[2])).toEqual([{ pane: "p2" }]);
+  expect(splits()).toEqual([]);
+});
+
 test("v asks again once the Pinned column's split that never came is past its time, with no poll in between", async () => {
   const { v, cx } = await pinPane("--extra", "2");
   state.shared["threads.byTerminal"] = { t4: { pane: "p2" } };
