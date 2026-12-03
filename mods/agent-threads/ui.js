@@ -3064,8 +3064,11 @@ export const keepingWeight = (p1, p2, n0) => weightFor(weightLine(p1, p2), n0);
 // the divider and leaves every other weight in the row as it was: 1365 sets each other
 // visible weight pane's weight to its width in px, which puts a stored k out by hundreds.
 // 0.1.18 (tag v0.1.18) has drag_to, layout.resize, the splits and the close's weight move
-// as 0.1.17 has them, and no move_divider: 1365 is not in it.
-export const WEIGHT_HERDR = ["0.1.16", "0.1.17", "0.1.18"];
+// as 0.1.17 has them, and no move_divider: 1365 is not in it. 0.1.19 (tag v0.1.19) moves
+// drag_to's choice of what a drag sets into resizable_divider with the same three cases and
+// the same weight sums, and refuses only a size a layout option binds (no Threads pane has
+// one); layout.resize, the splits and the close are as 0.1.18 has them, and no move_divider.
+export const WEIGHT_HERDR = ["0.1.16", "0.1.17", "0.1.18", "0.1.19"];
 // Whether this Herdr's version (updates().app.version) is one WEIGHT_HERDR lists, exactly.
 export function weightHerdr(version) {
   return typeof version === "string" && WEIGHT_HERDR.includes(version);
