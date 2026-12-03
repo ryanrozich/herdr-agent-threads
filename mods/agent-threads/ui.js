@@ -2745,7 +2745,8 @@ export class RowWindow {
   }
 }
 // The line on screen is kept across a re-wrap (main.js takeAnchor and holdPlace) from the
-// list's scroll offset, which Herdr's v_virtual_list keeps in px and gives no read of. pre
+// list's scroll offset, which Herdr's v_virtual_list keeps in px. Herdr 0.1.16 and 0.1.17 give
+// no read of it; from 0.1.18 the pane reads it (scrollPos) and works it out from there. pre
 // is the rows' tops (pre[i]) and the list's end (pre[n]), in the layout's heights.
 // listOffset: the offset after a layout, from the one before (off), as Herdr works it out
 // (gpui-component's virtual_list.rs). ask is the pane's scroll since the last layout, which
@@ -2782,6 +2783,26 @@ export function listOffset(pre, off, H, ask, start, end) {
     o = Math.max(lo, Math.min(o, hi));
   }
   return o;
+}
+// Where Herdr has a list scrolled, from its handle (Herdr 0.1.18 and later: offset(),
+// viewport_size() and content_size(), in the px a script writes, so at any zoom in the same
+// units as the item sizes the pane gives the list). off is how far down it is, view the height
+// on screen, content the list's whole height, and end whether the list is at its end, as
+// Herdr's own guide gives it (within 1 px). null on a Herdr with no read (0.1.16, 0.1.17), on a
+// read that throws or gives no numbers, and before the list's first layout, when all three are
+// 0. That is when the pane goes on working out the offset itself (listOffset).
+export function scrollPos(h) {
+  if (typeof h?.offset !== "function" || typeof h.viewport_size !== "function" || typeof h.content_size !== "function") return null;
+  try {
+    const off = Number(h.offset()?.y);
+    const view = Number(h.viewport_size()?.height);
+    const content = Number(h.content_size()?.height);
+    if (!Number.isFinite(off) || !Number.isFinite(view) || !Number.isFinite(content)) return null;
+    if (view <= 0 && content <= 0) return null;
+    return { off: Math.max(0, off), view, content, end: off + view >= content - 1 };
+  } catch {
+    return null;
+  }
 }
 // The row at the top edge for offset off, the last whose top is at or above it, and the share
 // of its height above the edge.
@@ -3057,23 +3078,69 @@ export const keepingWeight = (p1, p2, n0) => weightFor(weightLine(p1, p2), n0);
 // and "divider" (the divider between them dragged: their sum held) keep k; "scale" (both
 // grew or shrank by one factor: the window, or a pane opened or closed in the row) changes k
 // by that factor; "stale" is anything else, more than one change between measures.
-// The Herdr versions whose divider drag keeps the units of every weight in the row, so a
-// record of px per weight (k) and the terminals' weights (S) still holds after a drag. Only
-// on these do the pair (and the row) go on weights; any other version, or one that cannot be
-// read, stays at px as before. Before a version is added, check in its source that drag_to
-// (src/window.rs; move_divider, if Herdr PR 1365 is in it) changes only the two panes beside
-// the divider and leaves every other weight in the row as it was: 1365 sets each other
-// visible weight pane's weight to its width in px, which puts a stored k out by hundreds.
-// 0.1.18 (tag v0.1.18) has drag_to, layout.resize, the splits and the close's weight move
-// as 0.1.17 has them, and no move_divider: 1365 is not in it. 0.1.19 (tag v0.1.19) moves
-// drag_to's choice of what a drag sets into resizable_divider with the same three cases and
-// the same weight sums, and refuses only a size a layout option binds (no Threads pane has
-// one); layout.resize, the splits and the close are as 0.1.18 has them, and no move_divider.
-// 0.1.20 (tag v0.1.20): resizable_divider, drag_to and layout.resize are the same text as 0.1.19's.
-export const WEIGHT_HERDR = ["0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20"];
-// Whether this Herdr's version (updates().app.version) is one WEIGHT_HERDR lists, exactly.
+// Which Herdr versions take weights. A Herdr whose divider drag keeps the units of every
+// weight in the row lets a record of px per weight (k) and the terminals' weights (S) hold
+// after a drag, so the pair (and the row) go on weights there. A drag on px panes moves the
+// wrong edge, so px is the worse default: every version from WEIGHT_HERDR_FROM up is trusted,
+// one not yet released too, unless a range in WEIGHT_HERDR_BAD holds it. A version below
+// WEIGHT_HERDR_FROM, or one that cannot be read as a version, stays at px as before.
+// Checked in Herdr's source: 0.1.16 to 0.1.20 (tags v0.1.16 to v0.1.20). In each, drag_to
+// (src/window.rs; resizable_divider from 0.1.19) changes only the two panes beside the
+// divider and leaves every other weight in the row as it was, and there is no move_divider.
+// What would make a version bad: Herdr pull request 1365 sets each other visible weight
+// pane's weight to its width in px on a drag, which puts a stored k out by hundreds. When a
+// release has that (or any drag that rewrites weights outside the two panes beside the
+// divider), add an entry to WEIGHT_HERDR_BAD. An entry is a range, since drag code stays in
+// every release after the one that first ships it: [from] is that version and every later
+// one, with no end, and [from, fixed] ends just before the first version checked to drag
+// correctly again. A bare "from" string is the same as [from]. The range starts at the
+// pre-releases of from (a release candidate may already carry the drag) and ends before the
+// pre-releases of fixed are trusted (only fixed itself and later are). An entry whose from
+// cannot be read is skipped, and a fixed that cannot be read is no end.
+export const WEIGHT_HERDR_FROM = "0.1.16";
+export const WEIGHT_HERDR_BAD = [];
+// A version as [major, minor, patch, pre-release ids or null], or null when it is not three
+// numbers with an optional -pre-release and +build (the build is dropped). A leading "v", a
+// fourth number, a number with a leading zero ("0.01.16", or "01" as a pre-release id), an
+// empty build id ("+", "+build." or "+build..7") and anything else is not a version.
+const VERSION_NUM = "(0|[1-9]\\d*)";
+const VERSION_ID = "(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)";
+const VERSION_BUILD = "[0-9A-Za-z-]+";
+const VERSION_RE = new RegExp(`^${VERSION_NUM}\\.${VERSION_NUM}\\.${VERSION_NUM}(?:-(${VERSION_ID}(?:\\.${VERSION_ID})*))?(?:\\+${VERSION_BUILD}(?:\\.${VERSION_BUILD})*)?$`);
+export function herdrVersion(version) {
+  const m = typeof version === "string" ? VERSION_RE.exec(version) : null;
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] ? m[4].split(".") : null] : null;
+}
+// Two parsed versions in order, below zero when a is the older: by the three numbers (as
+// numbers, so 0.1.9 is before 0.1.10), then a pre-release before its release (0.1.16-rc.1 is
+// before 0.1.16), then the pre-release ids left to right, a number before a word, numbers by
+// value, words by text, and the shorter list first. An empty list of ids is before every
+// pre-release of its version.
+export function herdrVersionOrder(a, b) {
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  const [p, q] = [a[3], b[3]];
+  if (!p || !q) return p ? -1 : q ? 1 : 0;
+  for (let i = 0; i < Math.min(p.length, q.length); i++) {
+    const [x, y] = [p[i], q[i]];
+    if (x === y) continue;
+    const [nx, ny] = [/^\d+$/.test(x), /^\d+$/.test(y)];
+    if (nx && ny) return Number(x) - Number(y);
+    if (nx !== ny) return nx ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return p.length - q.length;
+}
+// Whether this Herdr's version (updates().app.version) takes weights: at or after
+// WEIGHT_HERDR_FROM and in no range WEIGHT_HERDR_BAD names.
 export function weightHerdr(version) {
-  return typeof version === "string" && WEIGHT_HERDR.includes(version);
+  const v = herdrVersion(version);
+  if (!v || herdrVersionOrder(v, herdrVersion(WEIGHT_HERDR_FROM)) < 0) return false;
+  return !WEIGHT_HERDR_BAD.some((bad) => {
+    const [from, fixed] = Array.isArray(bad) ? bad : [bad];
+    const [lo, hi] = [herdrVersion(from), herdrVersion(fixed)];
+    if (!lo || herdrVersionOrder(v, [lo[0], lo[1], lo[2], lo[3] ?? []]) < 0) return false;
+    return !hi || herdrVersionOrder(v, hi) < 0;
+  });
 }
 
 export function pairEvent(was, now) {
