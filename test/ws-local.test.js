@@ -1,0 +1,183 @@
+// bun test: this computer's sessions read through its own session server over a WebSocket
+// (slice 2, phase 4), behind the settings card's beta switch "Read this computer's sessions
+// through the server" (serverLocal in settings.json, off by default). Off, a local pane reads
+// as it always has and opens no WebSocket. On, the mod starts the server here as a background
+// terminal (as it does on another machine), reads its port and token (core/rpc.sh --ws),
+// connects once for the window, and a local pane reads its session through it (turns) and
+// follows it by the server's pushes (subscribe). A server that cannot start, or a connection
+// that drops and cannot come back, leaves the pane on the reader it always had.
+// The WebSocket is the harness's stand-in for gpui-kit's, as measured: a ninth unread message
+// closes it, a write's promise settles 60 ms late, and nothing reconnects by itself. The
+// server is the real one (server/daemon.js), run in a home of the test's own (localMachine).
+import { afterEach, expect, test } from "bun:test";
+import { appendFileSync } from "node:fs";
+import { join } from "node:path";
+import { setup, fixture, paneWith, localMachine, ownOf, wsSockets, wsLog, app, theme, H } from "./render-harness.js";
+import { refBuild } from "./server-harness.js";
+
+setup();
+
+const SETTINGS = join(app, "data/agent-threads/settings.json");
+const LABEL = "Read this computer's sessions through the server";
+
+let views = [];
+afterEach(async () => {
+  for (const v of views) { try { v.close(); } catch { /* closed already */ } }
+  views = [];
+  try { globalThis.__agentThreadsWindow?.ws?.close?.(); } catch { /* none */ }
+  // The servers this test started here: each is a terminal's program (hcRun), ended by its pid.
+  for (const child of H.local?.terms?.values() ?? []) { try { child.kill("SIGTERM"); } catch { /* gone */ } }
+  for (let i = 0; i < 40 && H.local?.terms?.size; i++) await sleep(50);
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(f, ms = 15000) {
+  for (const end = Date.now() + ms; Date.now() < end;) { if (f()) return true; await sleep(25); }
+  return Boolean(f());
+}
+const msg = (e) => { try { return JSON.parse(e.data); } catch { return {}; } };
+const written = (op) => wsLog.filter((e) => e.kind === "write" && msg(e).op === op);
+const turnsOf = (s) => (s?.turns ?? []).map((t) => [t.n, t.prompt, t.tools, t.after?.length ?? 0]);
+// What the reader makes of the file now (test/server-harness.js refBuild, the read loop over
+// the same extractor), to hold a pane's turns against.
+const expected = (file) => turnsOf(refBuild(file, "claude"));
+// One whole turn (a prompt, its reply, its end) with ids of its own, made up.
+function turnText(k) {
+  const at = new Date(Date.UTC(2026, 10, 6, 11, k, 0)).toISOString();
+  const lines = [
+    { type: "user", uuid: `wl-u-${k}`, timestamp: at, sessionId: "s", origin: { kind: "human" }, promptSource: "typed", message: { role: "user", content: `Price the cart line ${k}` } },
+    { type: "assistant", uuid: `wl-a-${k}`, timestamp: at, sessionId: "s", message: { id: `wl-m-${k}`, role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: `Line ${k} costs 4.20.` }], usage: { input_tokens: 3, output_tokens: 9 } } },
+    { type: "system", subtype: "turn_duration", durationMs: 900, uuid: `wl-d-${k}`, timestamp: at, sessionId: "s" },
+  ];
+  return `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`;
+}
+
+// The beta switch on in settings.json, as the card writes it.
+const switchOn = () => { H.recordFiles[SETTINGS] = `${JSON.stringify({ serverLocal: true })}\n`; };
+// A local pane on file, with a short reconnect schedule.
+async function localPane(file, prep) {
+  const { v, cx } = await paneWith(file, (cx, v) => { v.wsBackoff = [20, 40, 80, 160, 320, 640]; prep?.(cx, v); }, 0);
+  views.push(v);
+  return { v, cx };
+}
+const settled = (v) => Boolean(v.prefsLoaded && v.current()?.loaded && !v.reading && !v.resolving);
+// Read through the server and following it: loaded, read through it, and subscribed.
+const onServer = (v, subs = 1) => settled(v) && v.current()?.srv === true && written("subscribe").length >= subs;
+
+test("off by default: the card has the beta switch, off, and a local pane reads as before with no WebSocket", async () => {
+  localMachine();
+  const file = fixture("--only", "3");
+  const { v, cx } = await localPane(file);
+  expect(await waitFor(() => settled(v))).toBe(true);
+  expect(turnsOf(v.current())).toEqual(expected(file));
+  expect(v.current().srv ?? false).toBe(false);
+  expect(v.current().error ?? null).toBeNull();
+  expect(wsSockets.length).toBe(0);
+  expect(wsLog).toEqual([]);
+  expect(H.log.filter((e) => e[0] === "exec-local")).toEqual([]);
+  expect(H.terminalStarts).toEqual([]);
+  // The card: a Beta section with the switch, off.
+  v.width = 545; v.paneW = 573; v.rootH = 700;
+  v.action("settings", cx);
+  H.rec = [];
+  v.settingsCard(theme);
+  const card = H.rec;
+  H.rec = null;
+  const strs = card.filter((e) => e[0] === "child" && typeof e[1] === "string").map((e) => e[1]);
+  expect(strs).toContain("Beta");
+  expect(strs).toContain(LABEL);
+  expect(strs.indexOf(LABEL)).toBeGreaterThan(strs.indexOf("Beta"));
+  const own = ownOf(card, "th-set-server");
+  expect(own.length > 0).toBe(true);
+  expect(own.some((e) => e[0] === "justify_end")).toBe(false);
+}, 60000);
+
+test("on, with a server that cannot start: the pane reads with the local reader, as before", async () => {
+  localMachine();
+  switchOn();
+  // Herdr refuses to start the server's terminal here.
+  H.hcRunHook = (on) => (on == null ? { code: 1, stdout: "", stderr: "hc: refused\n" } : null);
+  const file = fixture("--only", "3");
+  const { v } = await localPane(file);
+  expect(await waitFor(() => settled(v) && H.terminalStarts.some((s) => s.on == null))).toBe(true);
+  expect(H.terminalStarts.filter((s) => s.on == null).map((s) => s.argv.slice(-1))).toEqual([["--daemon"]]);
+  expect(await waitFor(() => settled(v))).toBe(true);
+  expect(v.current().srv ?? false).toBe(false);
+  expect(v.current().error ?? null).toBeNull();
+  expect(turnsOf(v.current())).toEqual(expected(file));
+  expect(wsSockets.length).toBe(0);
+}, 60000);
+
+test("on: every request's reply is read before its write's promise settles", async () => {
+  localMachine();
+  switchOn();
+  const file = fixture("--only", "3");
+  const { v } = await localPane(file);
+  expect(await waitFor(() => onServer(v))).toBe(true);
+  expect(turnsOf(v.current())).toEqual(expected(file));
+  const reqs = wsLog.filter((e) => e.kind === "write" && msg(e).id != null).map((e) => ({ id: msg(e).id, op: msg(e).op, sock: e.sock }));
+  expect(reqs.map((r) => r.op)).toContain("hello");
+  expect(reqs.map((r) => r.op)).toContain("turns");
+  const at = (kind, id, sock) => wsLog.find((e) => e.kind === kind && e.sock === sock && msg(e).id === id)?.t ?? Number.POSITIVE_INFINITY;
+  const late = reqs.filter((r) => !(at("read", r.id, r.sock) < at("settled", r.id, r.sock)));
+  expect(late).toEqual([]);
+}, 60000);
+
+test("on: 20 appends while the pane is too busy to read do not close the connection, and come in batches", async () => {
+  localMachine();
+  switchOn();
+  const file = fixture("--only", "2");
+  const { v } = await localPane(file);
+  expect(await waitFor(() => onServer(v))).toBe(true);
+  const before = v.current().turns.length;
+  const sock = wsSockets[0];
+  sock.hold(true);
+  for (let k = 0; k < 20; k++) { appendFileSync(file, turnText(k)); await sleep(40); }
+  await sleep(1500);
+  expect(sock.closed).toBe(false);
+  expect(sock.peak).toBeLessThanOrEqual(8);
+  sock.hold(false);
+  expect(await waitFor(() => settled(v) && v.current().turns.length === before + 20)).toBe(true);
+  expect(sock.closed).toBe(false);
+  expect(wsSockets.length).toBe(1);
+  const pushes = wsLog.filter((e) => e.kind === "read" && msg(e).push != null);
+  expect(pushes.length).toBeGreaterThan(0);
+  expect(pushes.length).toBeLessThan(20);
+  expect(turnsOf(v.current())).toEqual(expected(file));
+}, 60000);
+
+test("on: a server that restarts is connected to again, and no turn written meanwhile is lost", async () => {
+  localMachine();
+  switchOn();
+  const file = fixture("--only", "2");
+  const { v } = await localPane(file);
+  expect(await waitFor(() => onServer(v))).toBe(true);
+  const before = v.current().turns.length;
+  // The server ends (its terminal's program), and three turns are written while it is down.
+  for (const child of H.local.terms.values()) child.kill("SIGTERM");
+  await waitFor(() => wsSockets[0]?.closed, 5000);
+  for (let k = 0; k < 3; k++) appendFileSync(file, turnText(100 + k));
+  expect(await waitFor(() => wsSockets.length >= 2 && onServer(v, 2) && v.current().turns.length === before + 3, 30000)).toBe(true);
+  expect(v.current().error ?? null).toBeNull();
+  expect(turnsOf(v.current())).toEqual(expected(file));
+  expect(H.terminalStarts.filter((s) => s.on == null).length).toBe(2);
+}, 60000);
+
+test("on: a connection that drops and cannot come back leaves the pane on the local reader, its turns whole", async () => {
+  localMachine();
+  switchOn();
+  const file = fixture("--only", "3");
+  const { v, cx } = await localPane(file);
+  expect(await waitFor(() => onServer(v))).toBe(true);
+  // From now on Herdr refuses to start the server again, and the running one ends.
+  H.hcRunHook = (on) => (on == null ? { code: 1, stdout: "", stderr: "hc: refused\n" } : null);
+  for (const child of H.local.terms.values()) child.kill("SIGTERM");
+  expect(await waitFor(() => settled(v) && v.current().srv === false, 30000)).toBe(true);
+  expect(v.current().error ?? null).toBeNull();
+  expect(turnsOf(v.current())).toEqual(expected(file));
+  // The local reader goes on from there.
+  appendFileSync(file, turnText(200));
+  v.read(cx);
+  expect(await waitFor(() => settled(v) && v.current().turns.length === expected(file).length)).toBe(true);
+  expect(turnsOf(v.current())).toEqual(expected(file));
+}, 60000);
