@@ -51,20 +51,30 @@ async function wrapSession(n) {
   }
   return scripted(ev);
 }
-// The Chat's list stand-in, with Herdr's read when read is set: the offset after the last layout.
+// The Chat's list stand-in, with Herdr's read when read is set: the offset after the last layout,
+// and the view's and the content's heights as Herdr has them (render-harness.js simList: sim.view
+// and sim.snap make them differ from the pane's own listH and sum of row heights).
 function chatList(v, read) {
   const sim = simList(v);
   if (read) {
     v.scroll.offset = () => ({ x: 0, y: sim.off });
-    v.scroll.viewport_size = () => ({ width: 600, height: v.listH });
-    v.scroll.content_size = () => ({ width: 600, height: Math.max(v.listH, (H.lastList?.sizes ?? []).reduce((x, y) => x + y, 0)) });
+    v.scroll.viewport_size = () => ({ width: 600, height: sim.height() });
+    v.scroll.content_size = () => ({ width: 600, height: Math.max(sim.height(), sim.content()) });
   }
   // A wheel whose move in the list is not its delta: a mouse wheel's notches, which Herdr turns
   // into px its own way. The list moves first, then the pane hears of the delta.
   sim.notch = (dy, px) => {
-    const room = Math.max(0, H.lastList.sizes.reduce((x, y) => x + y, 0) - v.listH);
+    const room = Math.max(0, sim.content() - sim.height());
     sim.off = Math.max(0, Math.min(sim.off - px, room));
     v.listWheel({ delta: { y: dy * v.zoom() } });
+  };
+  // The list gets h px high as Herdr does it: the list is laid out at the new height (and its
+  // offset held to it) in the frame before the pane's size callback gives it the height.
+  sim.resize = (cx, h) => {
+    sim.view = h;
+    probeFrame(v, cx);
+    chatHeight(v, cx, h);
+    sim.view = null;
   };
   return sim;
 }
@@ -147,6 +157,60 @@ for (const read of [true, false]) {
       settleList(v, cx, sim);
       expect(sim.last().end).toBe(true);
       expect(sim.off).toBe(Math.max(0, H.lastList.sizes.reduce((x, y) => x + y, 0) - 300));
+      expect(v.follow).toBe(true);
+    } finally { H.listWindow = null; }
+  });
+}
+
+test("with Herdr's read, a Chat that is following goes on following when its pane gets taller", async () => {
+  const { v, cx } = await wrapSession(120);
+  v.debug = false;
+  v.listH = 300;
+  const sim = chatList(v, true);
+  try {
+    openAt(v, cx, sim, 650);
+    const before = sim.off;
+    // Herdr lays the list out 300 px taller, its offset held to the taller view, and only then
+    // tells the pane the height.
+    sim.resize(cx, 600);
+    expect(sim.off).toBe(before - 300);
+    expect(v.listH).toBe(600);
+    expect(v.bottomShown).toBe(true);
+    expect(v.follow).toBe(true);
+    settleList(v, cx, sim);
+    expect(sim.last().end).toBe(true);
+    expect(v.bottomShown).toBe(true);
+    expect(v.follow).toBe(true);
+  } finally { H.listWindow = null; }
+});
+
+// Herdr snaps each row's height to a device px after the zoom (window.pixel_snap: halves toward
+// zero), so at a fractional scale its content is not the pane's own sum of the heights it gave.
+const snapAt = (scale) => (x) => { const d = x * scale; const r = Math.floor(d); return (d - r > 0.5 ? r + 1 : r) / scale; };
+for (const scale of [1.5, 1.25]) {
+  test(`with Herdr's read, the end is told by Herdr's content, whose rows are snapped at a scale of ${scale}`, async () => {
+    const { v, cx } = await wrapSession(120);
+    v.debug = false;
+    v.listH = 600;
+    const sim = chatList(v, true);
+    sim.snap = snapAt(scale);
+    try {
+      openAt(v, cx, sim, 650);
+      // Herdr's content and the pane's sum are well over the 1 px of the end's test apart.
+      const own = H.lastList.sizes.reduce((x, y) => x + y, 0);
+      expect(Math.abs(sim.content() - own)).toBeGreaterThan(2);
+      expect(sim.off).toBeCloseTo(sim.content() - 600, 6);
+      expect(v.bottomShown).toBe(true);
+      expect(v.follow).toBe(true);
+      // 20 px up is off the end, whichever way the two sums differ.
+      sim.wheel(20);
+      probeFrame(v, cx);
+      expect(v.bottomShown).toBe(false);
+      expect(v.follow).toBe(false);
+      sim.wheel(-40);
+      probeFrame(v, cx);
+      probeFrame(v, cx);
+      expect(v.bottomShown).toBe(true);
       expect(v.follow).toBe(true);
     } finally { H.listWindow = null; }
   });
@@ -350,5 +414,60 @@ test("at its end, the detail opened under the Trajectory shows the selected row,
     list.settle();
     expect(list.shows((r) => r.key === row.key)).toBe(true);
     expect(list.shows((r) => r === list.rows[list.rows.length - 1])).toBe(false);
+  } finally { H.listWindow = null; }
+}, 20000);
+
+test("after the detail opened under the Trajectory on an older row, a list made shorter again stays on that row", async () => {
+  const { v, list } = await trajPane(40, true);
+  try {
+    const at = Math.floor(list.off / LEDGER_ROW) + 1;
+    const row = list.rows[at];
+    v.tsel = row.key;
+    list.settle();
+    expect(v.toggleDetail(row.key)).toBe(true);
+    list.layout();
+    list.resize(9 * LEDGER_ROW);
+    list.settle();
+    // The selected row is in view and the end is not, with no move of the reader's: the list
+    // still follows the newest turn, and is not at its end.
+    expect(list.shows((r) => r.key === row.key)).toBe(true);
+    expect(v.tend).toBe(false);
+    expect(v.tfollow).toBe(true);
+    const off = list.off;
+    list.resize(7 * LEDGER_ROW);
+    list.settle();
+    expect(list.off).toBe(off);
+    expect(list.shows((r) => r.key === row.key)).toBe(true);
+    expect(list.shows((r) => r === list.rows[list.rows.length - 1])).toBe(false);
+  } finally { H.listWindow = null; }
+}, 20000);
+
+test("with Herdr's read, a taller Trajectory at its end is not taken for the reader's move", async () => {
+  const { v, s, list } = await trajPane(40, true);
+  try {
+    expect(list.shows(newest(s))).toBe(true);
+    const moves = v.tmoves ?? 0;
+    const off = list.off;
+    // Herdr holds the offset to the taller view before the pane hears of the height.
+    list.resize(30 * LEDGER_ROW);
+    expect(list.off).toBe(off - 10 * LEDGER_ROW);
+    list.settle();
+    expect(v.tmoves ?? 0).toBe(moves);
+    expect(v.tfollow).toBe(true);
+    expect(v.tend).toBe(true);
+    comeIn(s);
+    list.settle();
+    expect(list.shows(newest(s))).toBe(true);
+  } finally { H.listWindow = null; }
+}, 20000);
+
+test("a session the memory guard refuses leaves the Trajectory's read holding none of its rows", async () => {
+  const { v, s, list } = await trajPane(40, true);
+  try {
+    expect(v.tposLast?.shown === list.rows).toBe(true);
+    expect(v.tpos).not.toBe(null);
+    v.refuseView(s);
+    expect(v.tposLast ?? null).toBe(null);
+    expect(v.tpos ?? null).toBe(null);
   } finally { H.listWindow = null; }
 }, 20000);
