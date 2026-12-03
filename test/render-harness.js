@@ -819,9 +819,16 @@ export function heldClock(fn) {
 export function simList(v) {
   const sim = { off: 0, ask: null, frames: [], asks: 0 };
   v.scroll = { scroll_to_item(i, how) { sim.ask = { i, how }; sim.asks++; }, scroll_to_bottom() { sim.ask = { end: true }; sim.asks++; } };
-  const room = (s) => Math.max(0, s.reduce((x, y) => x + y, 0) - v.listH);
+  // What Herdr has, where a test makes it differ from what the pane believes: the height the
+  // list is laid out at (sim.view; the pane's listH is a size callback behind it), and each row's
+  // height as Herdr snaps it to a device px (sim.snap). By default both are the pane's own.
+  sim.height = () => sim.view ?? v.listH;
+  sim.sizes = () => (sim.snap ? lastList.sizes.map(sim.snap) : lastList.sizes);
+  sim.content = () => sim.sizes().reduce((x, y) => x + y, 0);
+  const room = () => Math.max(0, sim.content() - sim.height());
   listWindow = (n) => {
-    const s = lastList.sizes;
+    const s = sim.sizes();
+    const H = sim.height();
     const pre = [0];
     for (const x of s) pre.push(pre[pre.length - 1] + x);
     let off = sim.off;
@@ -832,17 +839,17 @@ export function simList(v) {
     if (a && ai >= 0 && ai < n) {
       const top = pre[ai];
       const bot = pre[ai + 1];
-      if (a.how === "center") off = (top + bot - v.listH) / 2;
+      if (a.how === "center") off = (top + bot - H) / 2;
       else if (top < off) off = top;
-      else if (bot > off + v.listH) off = bot - v.listH;
+      else if (bot > off + H) off = bot - H;
     }
-    off = Math.max(0, Math.min(off, room(s)));
+    off = Math.max(0, Math.min(off, room()));
     sim.off = off;
     // The rows drawn: from the first whose bottom is past the top edge, to two past the first
     // whose bottom is past the bottom edge, or to the end.
     const past = (edge) => { let k = 0; while (k < n && pre[k + 1] <= edge) k++; return k; };
     const start = Math.min(past(off), n - 1);
-    const pe = past(off + v.listH);
+    const pe = past(off + H);
     const end = Math.max(start + 1, pe === n ? n : Math.min(pe + 2, n));
     sim.frames.push({ key: lastList.keys[start], into: off - pre[start], share: (off - pre[start]) / s[start], end: end >= n, off, sizes: s, keys: lastList.keys, lift: v.anchorLift ?? 0, held: Boolean(v.anchor && !v.anchor.end) });
     return { start, end };
@@ -850,7 +857,7 @@ export function simList(v) {
   // phase: the event's touch_phase, as gpui gives it ("started", "moved", "ended"); none by
   // default.
   sim.wheel = (dy, phase) => {
-    sim.off = Math.max(0, Math.min(sim.off - dy, room(lastList.sizes)));
+    sim.off = Math.max(0, Math.min(sim.off - dy, room()));
     v.listWheel({ delta: { y: dy * v.zoom() }, ...(phase ? { touch_phase: phase } : {}) });
   };
   sim.last = () => sim.frames[sim.frames.length - 1];
