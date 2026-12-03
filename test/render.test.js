@@ -7550,10 +7550,29 @@ test("where Herdr reports the button's release, a held column takes the pane's w
     size(440);
     draw(v, cx);
     expect(v.widthHeld).toBe(true);
-    frameOf().find((x) => x[0] === "on_window_mouse_up").at(-1)({}, cx);
-    size(300);
+    // The clock is held here, so the time a frame takes to render cannot move a case across
+    // the grace.
+    const now = Date.now;
+    let clock = now();
+    Date.now = () => clock;
+    try {
+      frameOf().find((x) => x[0] === "on_window_mouse_up").at(-1)({}, cx);
+      clock += RELEASE_GRACE_MS;
+      size(300);
+      expect(v.widthHeld).toBe(false);
+      expect(v.width).toBeCloseTo(col(300), 6);
+      // One past the grace is a new resize: the column is held again.
+      settleRows(v, cx);
+      v.rewrapMs = 400;
+      clock = v.dragUpAt + RELEASE_GRACE_MS + 1;
+      size(280);
+      draw(v, cx);
+      expect(v.widthHeld).toBe(true);
+      expect(v.width).toBeCloseTo(col(300), 6);
+    } finally { Date.now = now; }
+    v.sizeAt = Date.now() - REWRAP_PAUSE_MS - 50;
+    draw(v, cx);
     expect(v.widthHeld).toBe(false);
-    expect(v.width).toBeCloseTo(col(300), 6);
     // A release with nothing held asks for no draw.
     const asked = [];
     frameOf().find((x) => x[0] === "on_window_mouse_up").at(-1)({}, { ...cx, notify: () => asked.push(1) });
