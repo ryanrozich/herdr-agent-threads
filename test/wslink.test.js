@@ -27,6 +27,7 @@ function stand() {
     };
     const sock = {
       writes: [],
+      give,
       read() {
         if (q.length) return Promise.resolve(q.shift());
         if (closed) return Promise.reject(new Error("closed"));
@@ -74,5 +75,65 @@ test("a pane that lets go of its subscription while the link is still restoring 
   const idA = link.subs.get("A").id;
   link.unsubscribe("A");
   expect(await waitFor(() => s.socks[1].writes.some((m) => m.op === "unsubscribe" && m.sub === idA))).toBe(true);
+  link.close();
+});
+
+// A push as the server sends it (server/ws.js pushAll).
+const pushMsg = (seq, sub, kind = "appended") => ({ v: V, push: seq, sub, kind, since: null, ok: {} });
+const linkOn = (s) => new WsLink({
+  info: async () => ({ host: "127.0.0.1", port: 1, token: "t" }),
+  connect: s.connect,
+  sleep: () => tick(),
+  spawn: (f) => { Promise.resolve().then(f); },
+  backoff: [0, 0, 0],
+});
+const acks = (sock) => sock.writes.filter((m) => m.op === "ack").map((m) => m.upto);
+
+test("while the window rests, pushes are held and not acknowledged, so the server stops at its credits; on waking the pane gets them in order and one ack", async () => {
+  const s = stand();
+  const link = linkOn(s);
+  expect(await link.start()).toBe(true);
+  const got = [];
+  link.subscribe("A", { ...sub("a.jsonl"), push: (m) => got.push(m.push) });
+  expect(await waitFor(() => link.subs.get("A")?.id != null)).toBe(true);
+  const id = link.subs.get("A").id;
+  const sock = s.socks[0];
+  sock.give(pushMsg(1, id));
+  expect(await waitFor(() => got.length === 1)).toBe(true);
+  expect(acks(sock)).toEqual([1]);
+  link.rest(true);
+  sock.give(pushMsg(2, id));
+  sock.give(pushMsg(3, id));
+  for (let i = 0; i < 20; i++) await tick();
+  // Read (gpui-kit closes a connection at its ninth unread message), but neither given to the
+  // pane nor acknowledged.
+  expect(got).toEqual([1]);
+  expect(acks(sock)).toEqual([1]);
+  link.rest(false);
+  expect(got).toEqual([1, 2, 3]);
+  expect(acks(sock)).toEqual([1, 3]);
+  // Waking again changes nothing.
+  link.rest(false);
+  expect(acks(sock)).toEqual([1, 3]);
+  link.close();
+});
+
+test("pushes held from a connection that dropped while the window rested are not acknowledged on the next one", async () => {
+  const s = stand();
+  const link = linkOn(s);
+  expect(await link.start()).toBe(true);
+  const got = [];
+  link.subscribe("A", { ...sub("a.jsonl"), push: (m) => got.push(m.push) });
+  expect(await waitFor(() => link.subs.get("A")?.id != null)).toBe(true);
+  link.rest(true);
+  s.socks[0].give(pushMsg(1, link.subs.get("A").id));
+  for (let i = 0; i < 20; i++) await tick();
+  s.socks[0].close();
+  // The subscription is sent again with the pane's cursor on the next connection, which
+  // carries everything since: the held push is stale.
+  expect(await waitFor(() => s.socks.length === 2 && link.subs.get("A")?.id != null && link.up)).toBe(true);
+  link.rest(false);
+  expect(got).toEqual([]);
+  expect(acks(s.socks[1])).toEqual([]);
   link.close();
 });

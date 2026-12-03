@@ -62,6 +62,10 @@ const cardKeys = keyInstaller(CARD_BINDINGS);
 import * as gpuiKit from "gpui-kit";
 // window() (the platform) is read from the namespace, so a Herdr without it still loads the mod.
 import * as herdrNs from "herdr";
+// Whether Herdr's window is on screen: window().visible (Herdr 0.1.18 and later) is false while
+// it is minimized, hidden, fully covered, on another desktop or on a sleeping display. A Herdr
+// without the field, or without window(), counts as on screen, so the panes never rest there.
+const windowShown = () => { try { return herdrNs.window?.()?.visible !== false; } catch { return true; } };
 // Read at each use, not once at load, so the render tests can stand in a Herdr that paints
 // (test/render-harness.js paintKit).
 const paintKit = () => (gpuiKit.PathBuilder?.fill && gpuiKit.Background?.linear_gradient ? gpuiKit : null);
@@ -904,6 +908,8 @@ function localLink(cx, owner, backoff = WS_BACKOFF) {
   if (w.ws && !(w.ws.state === "down" && Date.now() - (w.ws.downAt ?? 0) > WS_RETRY_MS)) return w.ws;
   w.ws = new WsLink({ info: localWsInfo, connect: wsConnect, sleep: (ms) => cx.sleep(ms), spawn: (fn) => cx.spawn(() => fn()), backoff });
   w.ws.owner = owner;
+  // Opened while the window rests: its pushes are held from the first (Threads restCheck).
+  w.ws.rest(!windowShown());
   w.ws.start();
   return w.ws;
 }
@@ -1511,6 +1517,8 @@ export default class Threads extends View {
     this.rulesPending = { links: null, senders: null };
     this.lastFocus = null;
     this.quoteKey = "q"; // settings.json quoteKey
+    // The window is not on screen (restCheck): no draws, reads or follows until it is.
+    this.resting = false;
     this.build = undefined; // a stand-in for build.js in tests; undefined reads build.js (built)
     this.links = []; // compiled link rules (settings.js parseLinks)
     this.linksVer = 0;
@@ -1576,7 +1584,8 @@ export default class Threads extends View {
     // While the agent works, re-read every few seconds in case a folder event is missed.
     // While a session id has no transcript yet, look for it. Idle panes do nothing here.
     cx.timer.every(5000, (cx) => {
-      if (this.forgotten) return;
+      // Resting: what this would read is read once the window is on screen again (wake).
+      if (this.forgotten || this.resting) return;
       if (this.status() === "working") { this.read(cx); cx.notify(); }
       if (this.res.kind === "pending" || this.res.pendingId) this.resolve(cx);
       // No folder watch for the settings (the folder could not be watched): read it here.
@@ -1584,7 +1593,8 @@ export default class Threads extends View {
     });
     // The sticky day: redraw once the top of the pane moved into another day.
     cx.timer.every(120, (cx) => {
-      if (this.forgotten) return;
+      // Resting: nothing here but draws.
+      if (this.forgotten || this.resting) return;
       // A render Herdr stopped left renderOpen set (no timer runs during a render), and
       // Herdr asks for no render after it: ask for one. This timer was set up here, outside
       // any render, since a timer asked for inside a stopped render may never run.
@@ -1607,6 +1617,12 @@ export default class Threads extends View {
       // (budget.js sweepGhosts), unless this timer itself was held up (a sleep).
       if (this.mem) { const at = Date.now(); if (this.lastTick == null || at - this.lastTick <= TICK_GAP) sweepGhosts(this.mem, at); this.mem.beat = at; pruneWindow(); }
       this.watchRead(cx);
+      // While the window is not on screen, only the beat above, a read already under way and a
+      // pin save that is due go on.
+      if (this.restCheck(cx)) {
+        if (this.pinDueAt != null && Date.now() >= this.pinDueAt) this.savePins(cx);
+        return;
+      }
       // This pane left a read to another pane on its session, which has stopped reading it (it
       // closed, or moved to another session) before the end: this one goes on from its offset.
       const fc = this.current();
@@ -1626,6 +1642,27 @@ export default class Threads extends View {
       if (this.today !== today) { const was = this.today; this.today = today; if (was) cx.notify(); }
       if (this.debug) this.report();
     });
+  }
+
+  // Whether the window is off screen now, and the change when it moved: resting tells the
+  // window's server link to hold its pushes; waking catches up (wake). Run from the clock's
+  // timer, which keeps running while the window is hidden, and woken early by a draw (render).
+  restCheck(cx) {
+    const rest = !windowShown();
+    if (rest === this.resting) return rest;
+    this.resting = rest;
+    this.wsRest(rest);
+    if (!rest) this.wake(cx);
+    return rest;
+  }
+  wsRest(on) { windowState().ws?.rest(on); }
+  // On screen again: one read from where the pane was (what was written meanwhile, a change a
+  // watch or a follow reported while resting), the looks the clock skipped, and a draw.
+  wake(cx) {
+    if (this.forgotten) return;
+    if (this.current() && !this.reading) this.read(cx);
+    this.poll(cx);
+    cx.notify();
   }
 
   // props().debug (tests only): what the pane shows, as data, in shared("threads.debug")
@@ -4142,7 +4179,8 @@ export default class Threads extends View {
         try { changed = await watchFolder(dir); } catch { if (this.watched === dir) this.watched = null; return; }
         if (this.watchGen !== gen) return;
         const file = this.current()?.file;
-        if (fileChanged(file, changed)) this.read(cx);
+        // Resting: read once the window is on screen again (wake).
+        if (fileChanged(file, changed) && !this.resting) this.read(cx);
         // A transcript appearing here may be ours after /clear, or the one a fresh claude
         // just started writing.
         const want = this.watchFor ? `/${this.watchFor}.jsonl` : null;
@@ -4176,6 +4214,9 @@ export default class Threads extends View {
     cx.spawn(async (cx) => {
       try {
         while (!this.forgotten && live() && waits().get(key) === this && this.current() === s && this.waitKey === key) {
+          // While the window rests, no follow goes out, so nothing crosses the network; the pane
+          // reads once it is on screen again (wake), and follows from there.
+          if (this.resting) { await cx.sleep(1000); continue; }
           // Read through the machine's session server: its follow, a long poll that returns at a
           // change (read with turns since the cursor), a new transcript in the folder (looked up,
           // as /clear), the file gone, or after the wait. One that fails waits a second, and the
@@ -4187,6 +4228,8 @@ export default class Threads extends View {
             if (!s.srv || !s.cursor) { await cx.sleep(250); continue; }
             const f = await rpcOn(s.on, "follow", { ...serverAddr(s.file), cursor: s.cursor, wait_ms: this.waitMs ?? REMOTE_WAIT_MS }).catch(() => null);
             if (this.forgotten || !live() || waits().get(key) !== this || this.current() !== s) break;
+            // A change reported once the window rests is read on waking.
+            if (this.resting) continue;
             if (!f) await cx.sleep(1000);
             else if (f.woke === "new") this.lookSoon(cx);
             else if (f.woke !== "timeout" || f.replaced) {
@@ -4206,6 +4249,7 @@ export default class Threads extends View {
             ? await shOn({ on: s.on, dir: m.dir, m }, "core/remote.sh", ["wait", s.file, String(s.size ?? 0), String(this.waitMs ?? REMOTE_WAIT_MS)]).catch(() => null)
             : null;
           if (this.forgotten || !live() || waits().get(key) !== this || this.current() !== s) break;
+          if (this.resting) continue;
           // Grown: read, and give the read a moment to take the new size before asking again.
           if (r?.code === 0) { this.read(cx); cx.notify(); await cx.sleep(250); } else if (r?.code !== 1) await cx.sleep(1000);
         }
@@ -9529,6 +9573,9 @@ export default class Threads extends View {
   render(cx) {
     // A copy a reload replaced, still drawn because the reload failed (forget).
     if (this.forgotten) return div().size_full().p(16).text_size(13).child("Agent Threads was updated. Close this pane and open it again.");
+    // A draw while resting means the window may be on screen again: wake at once, not at the
+    // next tick (the reads and the draw it asks for run outside this draw).
+    if (this.resting && windowShown()) { this.resting = false; this.wsRest(false); cx.timer.after(0, (cx) => this.wake(cx)); }
     if (this.drawingRow) this.rowCut(this.drawingRow);
     // A placement's lift (letGo) is for the one layout that lands it, gone before anything in
     // this frame builds the list's heights.

@@ -325,6 +325,9 @@ export let lastList = null;
 export let herdrSettings = { font_family: "Mono" };
 // What Herdr's window() reports as the platform (round 6 face).
 export let hostPlatform = "linux";
+// What Herdr's window() reports as visible (Herdr 0.1.18 and later): undefined (the default)
+// leaves the field out, as an older Herdr does; true or false stands in a newer one.
+export let windowVisible = undefined;
 // updates().app.version: Herdr's version.
 export let herdrVersion = "0.1.17";
 // Herdr's commands() list: null (the default) stands for a Herdr without pane.rename, as the
@@ -404,7 +407,7 @@ export function execRealAsync(cmd, args, { env, cwd } = {}) {
 }
 export function herdrRest() { return {
   home: () => "/home/test", appHome: () => app,
-  window: () => ({ platform: hostPlatform, titlebar: "system", buttons: false, maximized: false, fullscreen: false, active: true }),
+  window: () => ({ platform: hostPlatform, titlebar: "system", buttons: false, maximized: false, fullscreen: false, active: true, ...(windowVisible === undefined ? {} : { visible: windowVisible }) }),
   updates: () => ({ app: { version: herdrVersion } }),
   readTextFile: async (p, opts) => {
     const on = opts?.on ?? null;
@@ -491,6 +494,7 @@ export function reset() {
   lastList = null;
   herdrSettings = { font_family: "Mono" };
   hostPlatform = "linux";
+  windowVisible = undefined;
   herdrVersion = "0.1.17";
   herdrCommands = null;
   marks = null;
@@ -938,6 +942,8 @@ export const H = {
   set herdrSettings(x) { herdrSettings = x; },
   get hostPlatform() { return hostPlatform; },
   set hostPlatform(x) { hostPlatform = x; },
+  get windowVisible() { return windowVisible; },
+  set windowVisible(x) { windowVisible = x; },
   get herdrVersion() { return herdrVersion; },
   set herdrVersion(x) { herdrVersion = x; },
   get herdrCommands() { return herdrCommands; },
