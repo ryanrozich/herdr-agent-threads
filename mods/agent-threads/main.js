@@ -8415,14 +8415,14 @@ export default class Threads extends View {
     cx.spawn(async (cx) => {
       // Checked at the press: the terminal, its pane in this tab, and what runs in it now.
       const term = this.term();
-      const remote = t4.includes("/");
       const pane = focusTarget(panes(), t4, this.me()?.tab ?? null);
       let info = {};
-      if (term && !remote) { try { info = JSON.parse((await hc(["get", t4, "--json"])).stdout); } catch { /* checked below */ } }
+      // hc get takes a remote terminal's machine/t address as it takes a local one.
+      if (term) { try { info = JSON.parse((await hc(["get", t4, "--json"])).stdout); } catch { /* checked below */ } }
       const p = this.pane();
       const me = this.me();
       const gate = canQuote({
-        panelOpen: this.settingsOpen || this.choosing, remote, exists: Boolean(this.term()), ended: this.res.ended,
+        panelOpen: this.settingsOpen || this.choosing, exists: Boolean(this.term()), ended: this.res.ended,
         pane: Boolean(pane), moved: Boolean(me && p && p.tab !== me.tab), fg: foreground(info, p), status: this.status(),
       });
       const base = { source: q.source, how: q.how ?? null, lines: out.lines, capped: out.capped, cut: out.cut, chars: out.text.length, gate: gate.ok ? (gate.busy ? "busy" : "ok") : gate.why };
@@ -8435,7 +8435,7 @@ export default class Threads extends View {
           blocked: `${agent.short} is waiting on a prompt in ${t4}. Quote copied.`, shell: `${t4} is at a shell. Quote copied.`,
           other: `${t4} is not running ${agent.cmd}. Quote copied.`, closed: `${t4} is closed. Quote copied.`,
           exited: `${agent.cmd} exited in ${t4}. Quote copied.`, moved: `${t4} is in another tab. Quote copied.`,
-          remote: "Remote terminal. Quote copied.", nopane: "No terminal for this pane. Quote copied.",
+          nopane: "No terminal for this pane. Quote copied.",
         }[gate.why] ?? "Quote copied.";
         record({ ...base, pasted: false, toast: why });
         this.say(why, "alert", cx, 3000);
@@ -8816,11 +8816,12 @@ export default class Threads extends View {
   }
 
   // The icons of the strip under a reply, from the left edge of the list (ui.js actsLayout):
-  // copy, and quote when a pane shows a terminal on this computer and the turn has a reply.
+  // copy, and quote when a pane shows the terminal (here or on another machine) and the turn
+  // has a reply.
   // Select only on a Herdr whose formatted reply cannot be selected. s and t are keys.
   acts(turn) {
     const pane = Boolean(this.pane());
-    const quote = pane && !this.terminal.includes("/") && Boolean(turn && this.replyText(turn));
+    const quote = pane && Boolean(turn && this.replyText(turn));
     return actsLayout({ quote, select: !this.replySelectable() });
   }
   barGeom(turn = this.sel ? this.findTurn(this.sel) : null) { return this.acts(turn); }
@@ -14649,9 +14650,9 @@ export default class Threads extends View {
     return this.inkMemo;
   }
 
-  // Whether the quote key can act on this pane at all: a pane shows a terminal on this
-  // computer (the rest is checked at the press).
-  quotable() { return Boolean(this.pane()) && !this.terminal.includes("/"); }
+  // Whether the quote key can act on this pane at all: a pane shows its terminal, here or on
+  // another machine (the rest is checked at the press).
+  quotable() { return Boolean(this.pane()); }
 
   // The Select view's hint line.
   selectHint() {
