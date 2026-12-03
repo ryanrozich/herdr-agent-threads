@@ -221,6 +221,11 @@ export const WS_WRITE_MS = 60;
 export const WS_MAX = 8 * 1024 * 1024;
 export const wsSockets = [];
 export const wsLog = [];
+// afterReply: a request's write (a message with an id) settles only once its reply has been
+// handed to a read, however long the server takes, so a caller that waited for the write before
+// reading would never get its reply. Off (each write settles WS_WRITE_MS later) after setup().
+export const wsOpts = { afterReply: false };
+const wsId = (data) => { try { return JSON.parse(data).id ?? null; } catch { return null; } };
 function wsConnect(url) {
   const n = wsSockets.length;
   wsLog.push({ t: performance.now(), kind: "connect", data: url, sock: n });
@@ -230,6 +235,14 @@ function wsConnect(url) {
     const queue = [];
     const waiters = [];
     const sock = { closed: false, why: null, peak: 0, held: false };
+    // The writes waiting for their reply (wsOpts.afterReply), by request id.
+    const unsettled = new Map();
+    const took = (data) => {
+      wsLog.push({ t: performance.now(), kind: "read", data, sock: n });
+      const id = wsId(data);
+      const settle = id == null ? null : unsettled.get(id);
+      if (settle) { unsettled.delete(id); setTimeout(settle, 0); }
+    };
     const kill = (why) => {
       if (sock.closed) return;
       sock.closed = true;
@@ -241,12 +254,12 @@ function wsConnect(url) {
     const hand = () => {
       while (!sock.held && queue.length && waiters.length) {
         const data = queue.shift();
-        wsLog.push({ t: performance.now(), kind: "read", data, sock: n });
+        took(data);
         waiters.shift().resolve(data);
       }
     };
     sock.read = () => {
-      if (!sock.held && queue.length) { const data = queue.shift(); wsLog.push({ t: performance.now(), kind: "read", data, sock: n }); return Promise.resolve(data); }
+      if (!sock.held && queue.length) { const data = queue.shift(); took(data); return Promise.resolve(data); }
       if (sock.closed) return Promise.reject(new Error("WebSocket connection is closed"));
       return new Promise((res, rej) => waiters.push({ resolve: res, reject: rej }));
     };
@@ -254,7 +267,12 @@ function wsConnect(url) {
       if (sock.closed) throw new Error("WebSocket connection is closed");
       wsLog.push({ t: performance.now(), kind: "write", data, sock: n });
       real.send(data);
-      return new Promise((res) => setTimeout(() => { wsLog.push({ t: performance.now(), kind: "settled", data, sock: n }); res(); }, WS_WRITE_MS));
+      return new Promise((res) => {
+        const settle = () => { wsLog.push({ t: performance.now(), kind: "settled", data, sock: n }); res(); };
+        const id = wsOpts.afterReply ? wsId(data) : null;
+        if (id == null) setTimeout(settle, WS_WRITE_MS);
+        else unsettled.set(id, settle);
+      });
     };
     sock.close = () => { kill("closed by the mod"); return Promise.resolve(); };
     sock.hold = (on) => { sock.held = Boolean(on); hand(); };
@@ -484,6 +502,7 @@ export function reset() {
   wsCloseAll();
   wsSockets.length = 0;
   wsLog.length = 0;
+  wsOpts.afterReply = false;
   focusNow = null;
   afterFocus = focusPane;
   focusCalls = 0;

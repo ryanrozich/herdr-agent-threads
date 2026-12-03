@@ -3136,8 +3136,14 @@ export default class Threads extends View {
           // reads the file again into a copy (shadow), and the pane keeps what it shows until the
           // copy is whole (shadowIn). s.srv stays set until then, so a read cut short does it again.
           let shadow = moved && !srv && !s.on && s.srv && s.turns.length ? this.shadowOf(s) : null;
+          // The other way (the link is up again after a fallback), with the session whole: the
+          // pane keeps its turns, and the server's take their places as they come, asked for
+          // from no cursor with versions above these (serverPull, which leaves the count alone
+          // until the server has read the whole file: srvKeep).
+          const kept = moved && srv && !s.on && !s.srv && s.loaded && s.turns.length > 0;
           if (!shadow) s.srv = srv;
-          if (moved && !shadow) this.restart(s, true);
+          if (kept) Object.assign(s, { cursor: null, vbase: s.version, srvV: 0, srvKeep: true });
+          else if (moved && !shadow) this.restart(s, true);
           if (srv) {
             let got;
             for (let tried = false; ; tried = true) {
@@ -3435,7 +3441,10 @@ export default class Threads extends View {
         continue;
       }
       const cut = droppedOf(s);
-      s.turns.length = Math.max(0, last.count - cut);
+      // A pane taken back from the local reader with its turns (read: srvKeep) keeps the ones
+      // past the server's count until the server has read the whole file.
+      if (!s.srvKeep || last.loaded) s.turns.length = Math.max(0, last.count - cut);
+      if (last.loaded) delete s.srvKeep;
       s.open = openN.map((n) => s.turns[n - 1 - cut]).filter(Boolean);
       // The header points at its own turns (the running update, a guessed end) by number
       // ({ $turn: n }): decoded again once the turns are in, so they are the pane's turns of
