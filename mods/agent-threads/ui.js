@@ -1,5 +1,6 @@
 // agent-threads: small pure helpers for drawing (no Herdr imports), tested under bun.
 
+import { MOD } from "./name.js";
 import { harnessOf } from "./harness.js";
 import { fmtTokens, fmtPct, fmtDuration, fmtTime, shortModel, fmtBytes, hasReply } from "./core/turns.js";
 
@@ -3064,8 +3065,12 @@ export const keepingWeight = (p1, p2, n0) => weightFor(weightLine(p1, p2), n0);
 // the divider and leaves every other weight in the row as it was: 1365 sets each other
 // visible weight pane's weight to its width in px, which puts a stored k out by hundreds.
 // 0.1.18 (tag v0.1.18) has drag_to, layout.resize, the splits and the close's weight move
-// as 0.1.17 has them, and no move_divider: 1365 is not in it.
-export const WEIGHT_HERDR = ["0.1.16", "0.1.17", "0.1.18"];
+// as 0.1.17 has them, and no move_divider: 1365 is not in it. 0.1.19 (tag v0.1.19) moves
+// drag_to's choice of what a drag sets into resizable_divider with the same three cases and
+// the same weight sums, and refuses only a size a layout option binds (no Threads pane has
+// one); layout.resize, the splits and the close are as 0.1.18 has them, and no move_divider.
+// 0.1.20 (tag v0.1.20): resizable_divider, drag_to and layout.resize are the same text as 0.1.19's.
+export const WEIGHT_HERDR = ["0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20"];
 // Whether this Herdr's version (updates().app.version) is one WEIGHT_HERDR lists, exactly.
 export function weightHerdr(version) {
   return typeof version === "string" && WEIGHT_HERDR.includes(version);
@@ -3508,4 +3513,39 @@ export function nameStep(current, mark, want, at = Date.now()) {
   // Not drawn yet: the name from before the write, read back soon after it.
   if (cur === (mark.was ?? null) && at - (mark.at ?? 0) < SETTLE_MS) return { write: null, mark: undefined };
   return { write: null, mark: { left: true } };
+}
+
+// ---- mod commands (keys.json, Herdr's command palette) ----
+// Herdr delivers "agent-threads.<name>" to every shown copy of the mod, so each copy asks
+// whether it is the one to act: the focused Threads pane; with no Threads pane focused, the
+// Chat that follows the focused terminal (the palette gives the keyboard back to the pane it
+// was opened from, often the agent's own terminal); otherwise the only Threads pane, or the
+// only Chat when the others are side panes. A focused Trajectory pane has no use for the
+// Chat's views (TO_CHAT: Pinned, the search, the outline, agent messages), so those go to the
+// Chat of its terminal. Pin and copy stay with the Trajectory, which leaves them alone: its
+// selection is not the Chat's. The Trajectory shown in the Chat's own pane is not in
+// trajByTerminal: there the Chat is the focused pane, and its command() sends the same views
+// back to the Chat. A focused Pinned pane has no Trajectory of its own, so "trajectory" goes
+// to the Chat of its terminal. panes is panes(), me this copy's pane, byTerminal
+// shared("threads.byTerminal"), trajByTerminal shared("threads.trajByTerminal"),
+// pinnedByTerminal shared("threads.pinnedByTerminal"), sideIds the Pinned and Trajectory
+// panes, side whether this copy is one of them, name the command.
+export const TO_CHAT = new Set(["pinned", "filter", "outline", "agents"]);
+export function commandTaker({ panes, me, byTerminal, trajByTerminal, pinnedByTerminal, sideIds, side, name }) {
+  const threads = panes.filter((p) => p.mod === MOD);
+  const focusedOne = threads.find((p) => p.focused);
+  const base = String(name ?? "").split(":")[0];
+  const sideOf = (map) => (focusedOne ? Object.entries(map ?? {}).find(([, v]) => v?.pane === focusedOne.pane)?.[0] : null);
+  const chatOf = TO_CHAT.has(base) ? sideOf(trajByTerminal) : base === "trajectory" ? sideOf(pinnedByTerminal) : null;
+  if (chatOf) {
+    const owner = byTerminal?.[chatOf]?.pane;
+    if (owner && owner !== focusedOne.pane && threads.some((p) => p.pane === owner)) return me?.pane === owner;
+  }
+  if (focusedOne) return me?.pane === focusedOne.pane;
+  const term = panes.find((p) => p.focused && p.terminal);
+  const follows = term ? byTerminal?.[term.terminal]?.pane : null;
+  if (follows && threads.some((p) => p.pane === follows && !sideIds.has(p.pane))) return me?.pane === follows;
+  if (threads.length === 1 || !me) return true;
+  const mains = threads.filter((p) => !sideIds.has(p.pane));
+  return !side && mains.length === 1 && mains[0].pane === me.pane;
 }
