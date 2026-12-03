@@ -239,6 +239,8 @@ test("on, then off: the window lets its connection go, and no server is started 
   const { v, cx } = await localPane(file);
   expect(await waitFor(() => onServer(v))).toBe(true);
   expect(H.terminalStarts.filter((s) => s.on == null).length).toBe(1);
+  // The card's switch, written to settings.json as on disk.
+  H.keepSettings = true;
   v.action("serverLocal", cx);
   expect(await waitFor(() => settled(v) && v.current().srv === false)).toBe(true);
   expect(v.serverLocal).toBe(false);
