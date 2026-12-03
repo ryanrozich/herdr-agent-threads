@@ -2,7 +2,8 @@
 // background terminal (core/rpc.sh --daemon). One daemon per mod version (the hash of its
 // core-<hash> folder), held to one by a lock folder with its pid; it serves each connection a
 // reply line per request line, and exits after THREADS_SERVER_IDLE_MS (10 minutes) with no
-// request and no follow waiting.
+// request and no follow waiting. Once it listens it starts one long-lived client of its own
+// socket (follow.js), which core/rpc.sh sends requests through; it ends with the daemon.
 //
 // It writes only in its run folder: the folder itself, the lock and pid, and the socket
 // (ownDir, writePid, dropOwn, each from paths(), test/server-readonly.test.js). The folder is
@@ -11,6 +12,7 @@
 // to /tmp/agent-threads-<uid>/<h>-<hash>.sock, h from the home, refused when that folder is a
 // link or another user's.
 import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { connect, createServer as listen } from "node:net";
 import { fileURLToPath } from "node:url";
 import { createServer } from "./index.js";
@@ -90,6 +92,13 @@ export function runDir({ env = process.env, hash = HASH } = {}) {
 export function paths(opts) {
   const { dir, sock } = runDir(opts);
   return { dir, sock, lock: `${sock}.lock`, pid: `${sock}.lock/pid` };
+}
+
+// The box of the daemon's long-lived client (follow.js), where core/rpc.sh leaves a request: a
+// folder under the home whatever the run folder is, so a shell finds it with no Node.
+export function followBox({ env = process.env, hash = HASH } = {}) {
+  const home = env.HOME ?? "";
+  return `${home === "/" ? "" : home}/.cache/agent-threads/run/follow-${hash}`;
 }
 
 // The run folder, made 0700; false when it is a link or another user's.
@@ -180,9 +189,11 @@ async function main() {
   let inflight = 0;
   let idle = null;
   let quitting = false;
+  let follow = null;
   const quit = (code = 0) => {
     if (quitting) return;
     quitting = true;
+    try { follow?.kill(); } catch {}
     server.close();
     // Only while the lock is still this daemon's.
     if (lockOwner() === process.pid) dropOwn();
@@ -216,7 +227,14 @@ async function main() {
     });
   });
   sock.on("error", (e) => { process.stderr.write(`agent-threads: ${e.message}\n`); quit(7); });
-  sock.listen(paths().sock, () => arm());
+  sock.listen(paths().sock, () => {
+    arm();
+    // The long-lived client, one per daemon (follow.js): requests from other machines reach the
+    // socket through it, with no Node start each. Without it they come one process each, as before.
+    if (process.env.THREADS_FOLLOW === "off" || quitting) return;
+    follow = spawn(process.execPath, [fileURLToPath(new URL("./follow.js", import.meta.url)), followBox(), paths().sock], { stdio: "ignore" });
+    follow.on("error", () => {});
+  });
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => quit(0));
 }
 
