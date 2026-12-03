@@ -205,3 +205,77 @@ test("on, with Herdr's terminals given an XDG_RUNTIME_DIR the window's own calls
     rmSync(xdg, { recursive: true, force: true });
   }
 }, 60000);
+
+test("on: a push older than the pane's cursor is not taken, so the pane keeps its newest turn", async () => {
+  localMachine();
+  switchOn();
+  const file = fixture("--only", "2");
+  const { v, cx } = await localPane(file);
+  expect(await waitFor(() => onServer(v))).toBe(true);
+  const before = v.current().turns.length;
+  // One turn written: its push brings the pane from its cursor to the next.
+  appendFileSync(file, turnText(300));
+  expect(await waitFor(() => settled(v) && v.current().turns.length === before + 1)).toBe(true);
+  const pushes = wsLog.filter((e) => e.kind === "read" && msg(e).push != null && msg(e).ok);
+  expect(pushes.length).toBeGreaterThan(0);
+  const old = msg(pushes.at(-1));
+  // A second turn: the pane moves on past that push.
+  appendFileSync(file, turnText(301));
+  expect(await waitFor(() => settled(v) && v.current().turns.length === before + 2)).toBe(true);
+  expect(turnsOf(v.current())).toEqual(expected(file));
+  // The older push read late (it waited in a read already out): the pane is not taken back.
+  v.wsPush = { since: old.since, ok: old.ok, file: v.current().file };
+  v.read(cx);
+  await sleep(300);
+  expect(await waitFor(() => settled(v))).toBe(true);
+  expect(v.current().turns.length).toBe(before + 2);
+  expect(turnsOf(v.current())).toEqual(expected(file));
+}, 60000);
+
+test("on, then off: the window lets its connection go, and no server is started again here", async () => {
+  localMachine();
+  switchOn();
+  const file = fixture("--only", "3");
+  const { v, cx } = await localPane(file);
+  expect(await waitFor(() => onServer(v))).toBe(true);
+  expect(H.terminalStarts.filter((s) => s.on == null).length).toBe(1);
+  v.action("serverLocal", cx);
+  expect(await waitFor(() => settled(v) && v.current().srv === false)).toBe(true);
+  expect(v.serverLocal).toBe(false);
+  // The server ends (as it does after its idle time once nothing follows through it).
+  for (const child of H.local.terms.values()) child.kill("SIGTERM");
+  await waitFor(() => wsSockets[0]?.closed, 5000);
+  await sleep(1500);
+  expect(wsSockets[0].closed).toBe(true);
+  expect(wsSockets.length).toBe(1);
+  expect(H.terminalStarts.filter((s) => s.on == null).length).toBe(1);
+  expect(globalThis.__agentThreadsWindow?.ws ?? null).toBeNull();
+  expect(turnsOf(v.current())).toEqual(expected(file));
+}, 60000);
+
+test("on: falling back to the local reader keeps the pane's turns shown until the reader has read the file again", async () => {
+  localMachine();
+  switchOn();
+  const file = fixture("--only", "3");
+  const { v } = await localPane(file);
+  expect(await waitFor(() => onServer(v))).toBe(true);
+  const shown = turnsOf(v.current());
+  expect(shown.length).toBeGreaterThan(0);
+  // The local reader takes a while for each chunk, and the server cannot come back.
+  H.extractHook = async () => { await sleep(150); return null; };
+  H.hcRunHook = (on) => (on == null ? { code: 1, stdout: "", stderr: "hc: refused\n" } : null);
+  let least = shown.length;
+  let card = false;
+  const look = () => {
+    const s = v.current();
+    least = Math.min(least, s.turns.length);
+    if (!s.loaded && s.turns.length === 0) card = true;
+    return settled(v) && s.srv === false;
+  };
+  for (const child of H.local.terms.values()) child.kill("SIGTERM");
+  expect(await waitFor(look, 30000)).toBe(true);
+  expect(least).toBe(shown.length);
+  expect(card).toBe(false);
+  expect(v.current().error ?? null).toBeNull();
+  expect(turnsOf(v.current())).toEqual(expected(file));
+}, 60000);
