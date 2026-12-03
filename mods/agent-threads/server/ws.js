@@ -104,8 +104,11 @@ function serveConn(socket, head, server, tokenOk, track) {
     if (ended) return;
     ended = true;
     clearTimeout(helloTimer);
+    const held = subs.size > 0;
     for (const s of subs.values()) s.close();
     subs.clear();
+    // The daemon looks again at whether it is idle: its idle check may have come while these held it.
+    if (held) track(Promise.resolve());
     const p = Buffer.alloc(2);
     p.writeUInt16BE(code, 0);
     try { socket.end(frame(0x8, p)); } catch { /* gone */ }
@@ -153,7 +156,14 @@ function serveConn(socket, head, server, tokenOk, track) {
       const bad = checkWs(req);
       if (bad) { if (req.op !== "ack") write(JSON.stringify(failure(idOf(req), bad.code, bad.message))); return; }
       if (req.op === "ack") { acked = Math.min(seq, Math.max(acked, req.upto)); pushAll(); return; }
-      if (req.op === "unsubscribe") { subs.get(req.sub)?.close(); subs.delete(req.sub); write(JSON.stringify(reply(req.id, { sub: req.sub }))); return; }
+      if (req.op === "unsubscribe") {
+        subs.get(req.sub)?.close();
+        subs.delete(req.sub);
+        write(JSON.stringify(reply(req.id, { sub: req.sub })));
+        // As in end(): the daemon looks again at whether it is idle.
+        track(Promise.resolve());
+        return;
+      }
       if (req.credits) credits = req.credits;
       let sub;
       try { sub = server.subscribe(req, flush); } catch (err) { write(JSON.stringify(failure(idOf(req), "internal", String(err?.message ?? err).slice(0, 200)))); return; }

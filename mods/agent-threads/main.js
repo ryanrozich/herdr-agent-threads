@@ -3119,8 +3119,15 @@ export default class Threads extends View {
             if (!live()) return;
             if (!m?.ready) throw new Error(`${s.on} can't be reached`);
           }
+          // Waiting on this computer's link (opened, or connected again on its schedule, about
+          // 18 s at most) is a wait like the extractor's, not a stalled read (watchRead).
+          const linkUp = async () => {
+            this.readWaiting = true;
+            beat();
+            try { return await this.wsUp(cx); } finally { if (live()) { this.readWaiting = false; beat(); } }
+          };
           // This computer's sessions: through its own server only with the beta switch on.
-          const srv = s.on ? serverOn(s.on) : this.serverLocal === true && (await this.wsUp(cx));
+          const srv = s.on ? serverOn(s.on) : this.serverLocal === true && (await linkUp());
           if (!live()) return;
           if (!s.on && !srv && this.serverLocal !== true) this.wsLetGo();
           else if (!s.on && !srv && this.wsSubbed) { windowState().ws?.unsubscribe(this); this.wsSubbed = null; }
@@ -3142,7 +3149,7 @@ export default class Threads extends View {
               // This computer's link dropped: once it is back (connected again, its server
               // started again if need be), the same read once more; down, the local reader.
               if (!s.on) {
-                const back = !tried && this.serverLocal === true && (await this.wsUp(cx));
+                const back = !tried && this.serverLocal === true && (await linkUp());
                 if (!live()) return;
                 if (!back) break;
                 continue;
@@ -3273,7 +3280,15 @@ export default class Threads extends View {
           }
           if (!live()) return;
           // The copy is whole: it takes the place of what the pane showed.
-          if (shadow) {
+          if (shadow?.missing) {
+            // The transcript is gone: the pane keeps the turns it shows and says so, as the
+            // local reader does without a copy, and reads with the local reader from here.
+            forgetSize(shadow);
+            shadow = null;
+            Object.assign(s, { missing: true, srv: false, cursor: null });
+            delete s.vbase;
+            delete s.srvV;
+          } else if (shadow) {
             this.shadowIn(s, shadow);
             shadow = null;
             if (this.guard(s)) return;

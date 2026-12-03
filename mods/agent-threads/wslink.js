@@ -189,7 +189,9 @@ export class WsLink {
     const sub = this.subs.get(key);
     if (!sub) return;
     this.subs.delete(key);
-    if (sub.id != null && this.up) this.request("unsubscribe", { sub: sub.id }).catch(() => {});
+    // An id is on the current socket (drop clears them), so the server hears it while the link
+    // restores the other subscriptions too.
+    if (sub.id != null) this.request("unsubscribe", { sub: sub.id }).catch(() => {});
   }
 
   // Closes it for good (the window let it go).
