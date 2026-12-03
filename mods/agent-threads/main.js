@@ -9354,6 +9354,7 @@ export default class Threads extends View {
       // render may have lost: left set, they never asked again, and a rows build never went on.
       this.buildNext = false;
       this.shapeNext = false;
+      this.findNext = false;
       this.probeNext = false;
       // So are the sender count's next draw and a held column's draw once the pane is still.
       this.countNext = false;
