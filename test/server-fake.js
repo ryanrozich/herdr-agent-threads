@@ -12,7 +12,7 @@ import { SEARCH_V, SEARCH_PAGE } from "../mods/agent-threads/server/protocol.js"
 import { matchPlace, searchHead } from "../mods/agent-threads/core/turns.js";
 import { modDir, refBuild } from "./server-harness.js";
 
-export function fakeServer(file, harness = "claude", { db = null, oid = null, hash = "fake", gen = "fake-0001", pid = 4242 } = {}) {
+export function fakeServer(file, harness = "claude", { db = null, oid = null, hash = "fake", gen = "fake-0001", pid = 4242, methods = { search: SEARCH_V } } = {}) {
   let s = refBuild(file, harness, { db, oid });
   const follows = new Set();
   const log = [];
@@ -22,7 +22,7 @@ export function fakeServer(file, harness = "claude", { db = null, oid = null, ha
   };
   const state = () => ({ loaded: true, missing: Boolean(s.missing) });
   const ops = {
-    hello: (req) => reply(req.id, { server: "agent-threads", v: V, hash, gen, node: process.versions.node, pid, cap: CAP, ops: OPS }),
+    hello: (req) => reply(req.id, { server: "agent-threads", v: V, hash, gen, node: process.versions.node, pid, cap: CAP, ops: OPS, ...(methods ? { methods } : {}) }),
     open: (req) => reply(req.id, { session: wireSession(s), count: s.turns.length, ...state(), offset: s.offset, size: s.size ?? null, cursor: cursorOf(s, gen) }),
     turns: (req) => {
       const max = req.max ?? CAP;

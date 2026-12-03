@@ -11,6 +11,7 @@ import { searchHead, threadMatches } from "../mods/agent-threads/core/turns.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { CODES, OPS, SEARCH_V, MAX_Q, SEARCH_PAGE_MAX, check } from "../mods/agent-threads/server/protocol.js";
 import { ServerSearch, turnMatch } from "../mods/agent-threads/search.js";
+import { helloMethods, parseServerHello } from "../mods/agent-threads/remote.js";
 import { refBuild } from "./server-harness.js";
 
 const dirs = [];
@@ -454,4 +455,38 @@ test("a turn after the ones a result covers is looked at by the pane itself", ()
   // With 20 turns let go of, the pane's turn 11 is the session's turn 31.
   expect(turnMatch(set, { n: 11, prompt: "" }, "cart", own4, 20, 30)).toBe(true);
   expect(local).toBe(2);
+});
+
+test("hello's methods are read by name and whole number, and a hello without the map names none", () => {
+  expect(helloMethods({ search: 1, ledger: 2 })).toEqual({ search: 1, ledger: 2 });
+  expect(helloMethods({ search: "1", x: 0, y: 1.5, z: null, w: { rev: 1 } })).toEqual({});
+  expect(helloMethods(undefined)).toEqual({});
+  expect(helloMethods(["search"])).toEqual({});
+  const line = (ok) => JSON.stringify({ id: 1, v: 1, ok: { server: "agent-threads", v: 1, hash: "h", gen: "g", node: "22.12.0", pid: 7, ...ok } });
+  expect(parseServerHello(line({ methods: { search: 1 } }), "h").methods).toEqual({ search: 1 });
+  expect(parseServerHello(line({}), "h")).toMatchObject({ ok: true, methods: {} });
+});
+
+test("stop ends a search between pages: no further page is asked and no result is kept", async () => {
+  const st = new ServerSearch({ stream: "t", now: () => 0, gap: 0 });
+  const sent = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const send = async (f) => {
+    sent.push(f);
+    if (sent.length === 1) await gate;
+    return { sv: 1, matches: [{ n: sent.length, in: "turn" }], turns: 10, loaded: true, changed: false, next: sent.length < 3 ? sent.length : null };
+  };
+  const job = st.fetch("f", "cart", "s1", send, 10);
+  st.stop();
+  release();
+  expect(await job).toBe(false);
+  expect(sent.length).toBe(1);
+  expect(st.get("f", "cart", "s1")).toBeNull();
+  // The same search asked again runs to its end.
+  expect(await st.fetch("f", "cart", "s1", send, 10)).toBe(true);
+  expect([...st.get("f", "cart", "s1")]).toEqual([2, 3]);
+  // A result in hand outlives a stop.
+  st.stop();
+  expect(st.get("f", "cart", "s1")).not.toBeNull();
 });

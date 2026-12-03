@@ -41,7 +41,7 @@ async function waitFor(f, n = 400) {
   return false;
 }
 // A pane on machine m1, on a session of n turns there, read through the fake server.
-async function remotePane(n = 30) {
+async function remotePane(n = 30, { methods, refuse } = {}) {
   const m = fakeMachine("m1");
   const dir = join(m.root, ".claude/projects", slug(CWD));
   mkdirSync(dir, { recursive: true });
@@ -50,6 +50,8 @@ async function remotePane(n = 30) {
   writeFileSync(file, lines(1, n));
   writeFileSync(join(m.root, ".claude/sessions", `${PID}.json`), JSON.stringify({ pid: PID, sessionId: ID, cwd: CWD }));
   const fake = fakeServers();
+  if (methods !== undefined) fake.methods = methods;
+  if (refuse) fake.refuse = refuse;
   fakes.push(fake);
   H.rpcHook = fake.hook("m1");
   const address = "m1/t4";
@@ -249,4 +251,78 @@ test("a server lost while a result is out takes the pane from Searching to its o
   expect(result(v, s, "cart")).toBeNull();
   expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
   expect(v.filterCount().startsWith("Searching")).toBe(false);
+}, 60000);
+
+test("a server whose hello names no search is never asked, and the pane searches by itself", async () => {
+  // A server from before the method: no methods map in its hello.
+  const { v, cx, fake, s } = await remotePane(30, { methods: null });
+  expect(s.srv).toBe(true);
+  v.setQuery("cart", cx);
+  await new Promise((r) => setTimeout(r, 50));
+  expect(searches(fake).length).toBe(0);
+  expect(v.srvSearch ?? null).toBeNull();
+  expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
+  expect(shown(v, s, "cart").length).toBe(10);
+}, 60000);
+
+test("a server whose search is another version is never asked", async () => {
+  const { v, cx, fake, s } = await remotePane(30, { methods: { search: 2 } });
+  v.setQuery("cart", cx);
+  await new Promise((r) => setTimeout(r, 50));
+  expect(searches(fake).length).toBe(0);
+  expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
+}, 60000);
+
+test("a server that refuses the search its hello named is asked once, and the session stays read through it", async () => {
+  const { v, cx, fake, s } = await remotePane(30, { refuse: { search: "unknown_op" } });
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => searches(fake).length === 1)).toBe(true);
+  await settled(v);
+  expect(result(v, s, "cart")).toBeNull();
+  expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
+  // Another query, and the gap between asks gone: still not asked, and the server is still on.
+  v.srvSearch.gap = 0;
+  v.setQuery("checkout", cx);
+  v.askSearch(cx);
+  await new Promise((r) => setTimeout(r, 50));
+  expect(searches(fake).length).toBe(1);
+  expect(shown(v, s, "checkout").length).toBe(20);
+  expect(s.srv).toBe(true);
+}, 60000);
+
+test("a search the server cancels is not a server without search: the next query is asked", async () => {
+  const { v, cx, fake, s } = await remotePane(30, { refuse: { search: "cancelled" } });
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => searches(fake).length === 1)).toBe(true);
+  await settled(v);
+  expect(result(v, s, "cart")).toBeNull();
+  fake.refuse = null;
+  v.setQuery("checkout", cx);
+  expect(await waitFor(() => result(v, s, "checkout"))).toBe(true);
+  expect(shown(v, s, "checkout").length).toBe(20);
+}, 60000);
+
+test("clearing the search field ends a search that is between pages", async () => {
+  const { v, cx, fake, file, s } = await remotePane(30);
+  // Pages of 2 matches, so "cart" (10 matches) takes several requests; the first is held.
+  const real = fake.answer;
+  let hold;
+  const held = new Promise((r) => { hold = r; });
+  let first = true;
+  fake.answer = async (req) => {
+    if (req?.op !== "search") return real(req);
+    const r = await real({ ...req, limit: 2 });
+    if (first) { first = false; await held; }
+    return r;
+  };
+  H.rpcHook = fake.hook("m1");
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => searches(fake).length === 1)).toBe(true);
+  v.setQuery("", cx);
+  hold();
+  await new Promise((r) => setTimeout(r, 100));
+  // No second page was asked for, and no result was kept.
+  expect(searches(fake).length).toBe(1);
+  expect(result(v, s, "cart")).toBeNull();
+  expect(file).toBeTruthy();
 }, 60000);

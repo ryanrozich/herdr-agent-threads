@@ -85,7 +85,7 @@ import {
   noteSkip, skipNote, markTurn,
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
-import { ServerSearch, turnMatch } from "./search.js";
+import { ServerSearch, turnMatch, SEARCH_SV, NO_METHOD } from "./search.js";
 import { splitAddress, fileKey, sessionKeyOn, coreHash, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
@@ -814,7 +814,7 @@ async function helloServer(on, dir, hash) {
   if (!two.h) return { server: false, serverWhy: two.why };
   if (two.h.pid !== one.h.pid || two.h.gen !== one.h.gen) return { server: false, serverWhy: "no daemon" };
   const h = two.h;
-  return { server: true, serverWhy: null, serverGen: h.gen, serverPid: h.pid, serverNode: h.node };
+  return { server: true, serverWhy: null, serverGen: h.gen, serverPid: h.pid, serverNode: h.node, serverMethods: h.methods };
 }
 // The session server's terminal on a machine: one name per mod version, which Herdr keeps
 // unique among a machine's live terminals, so it is also the one-server lock.
@@ -860,6 +860,18 @@ async function runServer(on, dir, hash) {
 // no call since found it gone.
 function serverOn(on) {
   return machines().get(on)?.m?.server === true;
+}
+// Whether machine on's session server has a method at the version this pane speaks: its hello
+// named it (helloMethods), and no reply since said otherwise (serverLacks).
+function serverHas(on, method, sv) {
+  const m = machines().get(on)?.m;
+  return m?.server === true && m.serverMethods?.[method] === sv;
+}
+// A server that refused a method its hello named: the pane stops asking it for that method,
+// until the machine's next hello.
+function serverLacks(on, method) {
+  const m = machines().get(on)?.m;
+  if (m?.serverMethods) m.serverMethods = { ...m.serverMethods, [method]: null };
 }
 // One request to machine on's session server (core/rpc.sh): its ok, or a throw. A call that
 // does not give a reply line (an exit other than 0, or a line that is not this protocol's) has
@@ -1751,6 +1763,7 @@ export default class Threads extends View {
       this.watchGen = (this.watchGen ?? 0) + 1;
       this.lookGen = (this.lookGen ?? 0) + 1;
       this.prefsGen = (this.prefsGen ?? 0) + 1;
+      this.srvSearch?.stop();
       this.dropCode();
       this.endSelect();
     } finally {
@@ -11255,13 +11268,15 @@ export default class Threads extends View {
     return Boolean(q && this.srvSearch && this.sessions.some((s) => this.searchView(s, q)?.pending));
   }
   // Asks each server-read session's server for the search's matches, and draws again when a
-  // result comes in. A server that does not answer, or one without the method, leaves the
-  // pane's own search in place.
+  // result comes in. A server that does not answer, one whose hello does not name search at
+  // this pane's version, and one that refuses it leave the pane's own search in place. With no
+  // search left to show, the searches still out stop at the page they are on.
   askSearch(cx) {
     const q = this.filterText();
+    if (!q) this.srvSearch?.stop();
     if (!q || !cx) return;
     for (const s of this.sessions) {
-      if (!(s.srv && s.on && s.loaded && serverOn(s.on))) continue;
+      if (!(s.srv && s.on && s.loaded && serverHas(s.on, "search", SEARCH_SV))) continue;
       const search = (this.srvSearch ??= new ServerSearch());
       const stamp = searchStamp(s);
       if (!search.wants(s.file, q, stamp)) continue;
@@ -11273,7 +11288,12 @@ export default class Threads extends View {
       // Started here, not in the task: the next draw already has the search as out.
       // A search the server refuses is not a lost server: rpcOn turns it off only when no
       // reply line came.
-      const asked = search.fetch(s.file, q, stamp, (fields) => rpcOn(on, "search", { ...addr, ...fields }), need);
+      const send = (fields) => rpcOn(on, "search", { ...addr, ...fields }).catch((e) => {
+        // The server has no search after all, or not this version of it: not asked again.
+        if (NO_METHOD.includes(e?.code)) serverLacks(on, "search");
+        throw e;
+      });
+      const asked = search.fetch(s.file, q, stamp, send, need);
       cx.spawn(async (cx) => {
         await asked;
         // In or not, the list is drawn again: from the result, or by the pane's own search.

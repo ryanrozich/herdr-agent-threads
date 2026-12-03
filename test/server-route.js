@@ -9,15 +9,17 @@
 // srv.wake(woke, fresh) reads each transcript again and ends the follows held (server-fake.js
 // holds a follow until it is woken or its wait runs out). Set srv.down = 7 for a server that
 // can no longer be reached (every call exits 7), and srv.helloV = 2 for a server of another
-// protocol version. max, when set, is the reply size the server keeps under when a request
+// protocol version. srv.methods is the methods map its hello names (null for a server from
+// before the map), and srv.refuse = { search: "unknown_op" } has it refuse an op with that
+// error code. max, when set, is the reply size the server keeps under when a request
 // names none (the client never does), so a test can page a small session, and a quarter of it
 // the most of a turn one turn reply carries.
-import { CAP, OPS, V, failure } from "../mods/agent-threads/server/protocol.js";
+import { CAP, OPS, SEARCH_V, V, failure } from "../mods/agent-threads/server/protocol.js";
 import { fakeServer } from "./server-fake.js";
 
 export function fakeServers({ max = null, gen = "fake-0001", pid = 4242 } = {}) {
   const fakes = new Map();
-  const srv = { reqs: [], down: 0, helloV: V, gen, pid, fakes };
+  const srv = { reqs: [], down: 0, helloV: V, gen, pid, fakes, methods: { search: SEARCH_V }, refuse: null };
   const of = (req) => {
     let f = fakes.get(req.file);
     if (!f) fakes.set(req.file, (f = fakeServer(req.file, req.harness, { db: req.db ?? null, oid: req.oid ?? null, gen, pid })));
@@ -26,7 +28,8 @@ export function fakeServers({ max = null, gen = "fake-0001", pid = 4242 } = {}) 
   srv.answer = async (req) => {
     srv.reqs.push(req);
     if (srv.down) return { code: srv.down, stdout: "", stderr: "agent-threads: the session server could not be reached\n" };
-    if (req?.op === "hello" && req.v === V) return { id: req.id, v: srv.helloV, ok: { server: "agent-threads", v: srv.helloV, hash: req.hash, gen, node: process.versions.node, pid, cap: CAP, ops: OPS } };
+    if (req?.op === "hello" && req.v === V) return { id: req.id, v: srv.helloV, ok: { server: "agent-threads", v: srv.helloV, hash: req.hash, gen, node: process.versions.node, pid, cap: CAP, ops: OPS, ...(srv.methods ? { methods: srv.methods } : {}) } };
+    if (srv.refuse?.[req?.op]) return failure(req.id ?? null, srv.refuse[req.op], `this server refuses ${req.op}`);
     if (!req?.file) return failure(req?.id ?? null, "bad_request", "file must be a non-empty string");
     const f = of(req);
     // The transcript as it is now, as the real server's watcher would have read it.

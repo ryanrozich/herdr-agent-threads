@@ -25,9 +25,16 @@
 // running one's place: its higher seq ends the older scan on the server, and the older fetch
 // resolves false. A fetch for the same query and a newer state waits for the running one
 // (wants is false), and the caller asks again after it (wait says how long until then).
+//
+// stop() ends every search still out: each asks for no further page (the server does one page
+// per request, so a searcher that stops asking has cancelled) and resolves false. The results
+// in hand stay.
 
 // The search method's version this client speaks.
 export const SEARCH_SV = 1;
+// The error codes that say the server has no search this client can use: an op it does not
+// know, or another version of the method. The caller then stops asking that server.
+export const NO_METHOD = ["unknown_op", "bad_version"];
 // The most pages one search reads (a page holds up to the server's page of matches).
 const MAX_PAGES = 1000;
 // The most times one fetch asks for what changed under its own scan.
@@ -139,6 +146,7 @@ export class ServerSearch {
       }
     }
   }
+  stop() { for (const e of this.byKey.values()) e.job = null; }
   drop(key) { this.byKey.delete(key); }
   clear() { this.byKey.clear(); }
 }

@@ -126,5 +126,14 @@ export function parseServerHello(stdout, hash) {
   if (!j || j.v !== SERVER_V || !ok || typeof ok !== "object") return { ok: false, why: "version" };
   if (ok.server !== "agent-threads" || ok.v !== SERVER_V) return { ok: false, why: "version" };
   if (ok.hash !== hash) return { ok: false, why: "hash" };
-  return { ok: true, gen: typeof ok.gen === "string" ? ok.gen : null, node: typeof ok.node === "string" ? ok.node : null, pid: Number.isInteger(ok.pid) ? ok.pid : null };
+  return { ok: true, gen: typeof ok.gen === "string" ? ok.gen : null, node: typeof ok.node === "string" ? ok.node : null, pid: Number.isInteger(ok.pid) ? ok.pid : null, methods: helloMethods(ok.methods) };
+}
+// The methods a server's hello names beyond its first ops, each with its own version
+// ({ search: 1 }): the ones with a whole number, by name. A hello without the map (a server
+// from before it) names none, so the pane asks for none of them.
+export function helloMethods(m) {
+  const out = {};
+  if (!m || typeof m !== "object" || Array.isArray(m)) return out;
+  for (const k of Object.keys(m)) if (Number.isInteger(m[k]) && m[k] >= 1) out[k] = m[k];
+  return out;
 }
