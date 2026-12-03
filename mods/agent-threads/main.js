@@ -5436,6 +5436,8 @@ export default class Threads extends View {
       if (main) run("pane.focus", { pane: main.pane });
       return true;
     }
+    // An ask past its time ends at the press (splitBusy), before anything below reads it.
+    this.splitBusy(cx);
     const open = this.pinnedPaneOpen();
     if (open) { if (!auto) run("pane.focus", { pane: open.pane }); return true; }
     if (this.view === "pinned") { if (!auto) this.setView("all"); return true; }
@@ -5516,6 +5518,20 @@ export default class Threads extends View {
     this.weighAfter = null;
     this.weightNow = null;
     return px;
+  }
+
+  // Whether a split asked for (the Pinned column's, the Trajectory's) is still under way, as v
+  // and y ask at a press. The poll ends an ask (settleSplit), but a press must not wait on a
+  // poll: with none run since the ask's time passed, the press would be dropped, and with none
+  // running at all every later press would be. So the ask ends here too: its pane has come
+  // (settled as the poll settles it), or its time is up with no pane (the split failed or was
+  // dropped) and the press asks again.
+  splitBusy(cx) {
+    const a = this.splitAsk;
+    if (!a) return false;
+    if (a.made || panes().some((p) => p.mod === MOD && !a.before.includes(p.pane))) this.settleSplit(cx);
+    else if (Date.now() > a.until) this.splitAsk = null;
+    return Boolean(this.splitAsk);
   }
 
   // Once the split has applied: the new pane goes in the Pinned map and gets the column's
@@ -14233,6 +14249,9 @@ export default class Threads extends View {
       return true;
     }
     if (this.traj) { this.leaveTraj(); return true; }
+    // An ask past its time ends at the press (splitBusy): a pane it made is in the map for the
+    // line below, and one that never came no longer holds y.
+    this.splitBusy(null);
     // TRD-24 PR 3: y does nothing while a dock move for this terminal is under way.
     const open = this.trajPaneOpen();
     if (open) { run("pane.focus", { pane: open.pane }); return true; }
