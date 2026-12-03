@@ -12048,13 +12048,13 @@ export default class Threads extends View {
       null, [this.retryButton(t), ...this.closeButtons(t)]);
   }
 
-  // A pane on another machine's terminal whose session is not read: the machine needs jq, could
-  // not be reached, or would not take the mod's scripts (each with Retry, which asks it again),
-  // or the session is found and not read yet.
+  // A pane on another machine's terminal whose session is not read: the machine needs Node.js
+  // or jq, could not be reached, or would not take the mod's scripts (each with Retry, which
+  // asks it again), or the session is found and not read yet.
   remoteEmpty(t, r) {
     const on = r.on ?? splitAddress(this.terminal).on ?? "That machine";
     const retry = () => [this.button(t, "th-retry", "Retry", (_e, cx) => { forgetMachine(r.on); this.resolve(cx); }, "refresh")];
-    if (r.missing?.includes("jq")) return this.empty(t, "cpu", `${on} needs jq to read sessions`, "Install jq there, then Retry.", null, retry());
+    if (r.missing?.includes("jq")) return this.empty(t, "cpu", `${on} needs Node.js or jq to read sessions`, "Install either one there, then Retry.", null, retry());
     if (r.unreachable) return this.empty(t, "cpu", `${on} can't be reached`, "Herdr could not run a command there. Check that it is connected, then Retry.", null, retry());
     if (r.unwritable) return this.empty(t, "cpu", `${on} would not take the reader's scripts`, "They go in ~/.cache/agent-threads on that machine. Check that the folder can be written, then Retry.", null, retry());
     return this.empty(t, "messages", "Remote sessions aren't read yet", `${this.terminal} runs on another machine. This version reads sessions on this computer only.`);
