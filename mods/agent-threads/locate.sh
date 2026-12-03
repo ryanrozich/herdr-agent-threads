@@ -79,7 +79,7 @@ held)
     pid=$(basename "$f" .json)
     [ "$pid" = "$own" ] && continue
     ps -p "$pid" >/dev/null 2>&1 || continue
-    if [ "$threads_jq" = node ]; then printf '%s\n' "$f"; else jq -r '.sessionId // empty' "$f" 2>/dev/null; fi
+    if [ "$threads_jq" = node ]; then printf '%s\0' "$f"; else jq -r '.sessionId // empty' "$f" 2>/dev/null; fi
   done | if [ "$threads_jq" = node ]; then nojq session-ids 2>/dev/null; else cat; fi
   exit 0 ;;
 codex-dir)

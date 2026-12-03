@@ -878,7 +878,8 @@ const OTHER = {
   // extract.sh's Codex agent name line: {k: "an", t: $t[0:80]}.
   an: ({ named }) => [JSON.stringify({ k: "an", t: slice(named.t ?? "", 0, 80) })],
   // locate.sh held: each record's sessionId (paths on stdin), as jq -r '.sessionId // empty'.
-  "session-ids": ({ stdin }) => inputLines(stdin).flatMap((f) => {
+  // Its paths come NUL-separated, so a folder name with a newline stays one path.
+  "session-ids": ({ stdin }) => stdin.split("\0").filter((f) => f !== "").flatMap((f) => {
     const t = readText(f);
     if (t === null) return [];
     let vs;
@@ -897,6 +898,7 @@ const OTHER = {
     try { st = fs.statSync(f); } catch { return []; }
     if (!st.isFile()) return [];
     const line = firstLineOfFile(f);
+    if (line === null) return [];
     let v;
     try { v = JSON.parse(line); } catch { return []; }
     const r = opt(() => {
@@ -910,6 +912,7 @@ const OTHER = {
   }),
   // locate.sh claude-bg: each live-able bg record as pid, session id and name, tab separated.
   "claude-bg": ({ rest }) => rest.flatMap((f) => {
+    try { if (!fs.statSync(f).isFile()) return []; } catch { return []; }
     const t = readText(f);
     if (t === null) return [];
     let vs;

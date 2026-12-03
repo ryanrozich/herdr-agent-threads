@@ -18,7 +18,8 @@ const J = (x) => JSON.stringify(x);
 // Output lines as comparable values: JSON parsed and written again, other text as it is.
 const values = (out) => out.split("\n").filter((l) => l !== "").map((l) => { try { return J(JSON.parse(l)); } catch { return l; } });
 function run(cmd, args, input, env = {}) {
-  const r = spawnSync(cmd, args, { input, encoding: "utf8", env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 });
+  // THREADS_NOJQ is 0 unless a run sets it, so the jq side stays jq under THREADS_NOJQ=1 bun test.
+  const r = spawnSync(cmd, args, { input, encoding: "utf8", env: { ...process.env, THREADS_NOJQ: "0", ...env }, maxBuffer: 64 * 1024 * 1024 });
   return { out: r.stdout ?? "", err: r.stderr ?? "", code: r.status };
 }
 // jq's input: each line as a JSON string (core/lines.pl).
@@ -302,10 +303,21 @@ test("locate.sh's lookups that read JSON find the same through Node: held sessio
   expect(cmp(["claude-bg", join(claude, "sessions"), "live"])).toContain("live-1");
   expect(cmp(["pi-label", pi])).toContain("Pi name");
   expect(cmp(["pi-label", pi2])).toContain("a string prompt");
+  // A folder name with a newline stays one path; a pipe among the records is passed over, not
+  // waited on; a Codex file that cannot be opened gives no row.
+  const odd = join(home, "odd\nname");
+  mkdirSync(join(odd, "sessions"), { recursive: true });
+  writeFileSync(join(odd, "sessions", `${process.pid}.json`), J({ sessionId: "live-2", kind: "bg", pid: process.pid }));
+  expect(cmp(["held", odd, ""])).toContain("live-2");
+  execFileSync("mkfifo", [join(odd, "sessions", "2.json")]);
+  expect(cmp(["claude-bg", join(odd, "sessions"), "live"])).toContain("live-2");
+  const shut = join(home, "rollout-c.jsonl");
+  writeFileSync(shut, `${J({ payload: { cwd: "/x" } })}\n`, { mode: 0o000 });
+  if (spawnSync("sh", ["-c", `[ -r "$1" ]`, "sh", shut]).status !== 0) expect(cmp(["codex-meta", shut])).toBe("");
 });
 
 test("lines.sh picks jq when it is there, Node 18 or later when it is not, and neither otherwise", () => {
-  const pick = (env) => run("sh", ["-c", `threads_core=${core}; . ${core}/lines.sh; threads_pick; echo "[$threads_jq]"`], "", env).out.trim();
+  const pick = (env) => run("sh", ["-c", 'threads_core=$1; . "$threads_core/lines.sh"; threads_pick; echo "[$threads_jq]"', "sh", core], "", env).out.trim();
   expect(pick({})).toBe(hasJq ? "[jq]" : "[node]");
   expect(pick({ THREADS_NOJQ: "1" })).toBe("[node]");
   expect(pick({ THREADS_NOJQ: "1", THREADS_NODE: "/nonexistent/node" })).toBe("[]");
