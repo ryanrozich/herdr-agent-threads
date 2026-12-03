@@ -16,7 +16,7 @@
 // themselves, loaded once, with their own module state.
 import { mock, expect } from "bun:test";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -113,16 +113,89 @@ export let remoteFiles = {};
 // and THREADS_CODEX_DAEMONS naming a pid no process has, so locate.sh's codex-held looks at no
 // process of this computer's.
 const AGENT_DIRS = /^(PI_CODING_AGENT_|CODEX_HOME$|CLAUDE_CONFIG_DIR$|CURSOR_|OPENCODE_)/;
+// It has no XDG_RUNTIME_DIR, so a session server started there (server/daemon.js) keeps its
+// socket under the machine's own home, one server per fake machine, and that server stops after
+// 2 s with no request (THREADS_SERVER_IDLE_MS).
 export function machineEnv(m) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !AGENT_DIRS.test(k)));
-  return { ...env, HOME: m.root, THREADS_CODEX_DAEMONS: "99999998", ...(m.path ? { PATH: m.path } : {}) };
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !AGENT_DIRS.test(k) && k !== "XDG_RUNTIME_DIR"));
+  return { ...env, HOME: m.root, THREADS_CODEX_DAEMONS: "99999998", THREADS_SERVER_IDLE_MS: "2000", ...(m.path ? { PATH: m.path } : {}) };
 }
 const readMod = (p) => { try { return readFileSync(p, "utf8"); } catch { return null; } };
-export function fakeMachine(name, { path } = {}) {
+// server: whether the machine runs the mod's session server (core/rpc.sh) for real. Off (the
+// default), a call of core/rpc.sh there answers as a machine without Node does (exit 5), so a
+// test of slice 1's reader starts no server; rpcHook can still answer for it.
+export function fakeMachine(name, { path, server } = {}) {
   // The real path (macOS's temp folder is under a link), as the scripts print it (pwd -P).
-  const m = { name, root: realpathSync(mkdtempSync(join(tmpdir(), "threads-machine-"))), path: path ?? null };
+  const m = { name, root: realpathSync(mkdtempSync(join(tmpdir(), "threads-machine-"))), path: path ?? null, server: Boolean(server) };
   machines[name] = m;
   return m;
+}
+// Herdr's exec ends every process a call leaves behind (seen with herdr-core 0.1.17 and 0.1.18):
+// after a core/rpc.sh exec on a machine with a server, a daemon that call left running (the pid
+// in its lock) is killed, unless it is a terminal's program (startOn), which Herdr keeps alive.
+async function endLeftovers(m, script) {
+  const hash = /\/core-([0-9a-f]+)\/core\/rpc\.sh$/.exec(script)?.[1];
+  const d = hash ? await import("../mods/agent-threads/server/daemon.js").catch(() => null) : null;
+  const p = d?.paths?.({ env: { HOME: m.root }, hash });
+  if (!p) return;
+  let pid = null;
+  try { pid = Number(readFileSync(p.pid, "utf8").trim()) || null; } catch { pid = null; }
+  if (!pid || [...(m.terms?.values() ?? [])].some((c) => c.pid === pid)) return;
+  try { process.kill(pid, "SIGKILL"); } catch { /* gone already */ }
+}
+// A terminal on fake machine m running argv for real, kept by name while it runs (m.terms), as
+// Herdr's core keeps a terminal alive across calls; it goes from the list when its program
+// ends (hc run --rm). Its address, as hc run --json gives it.
+export function startOn(m, name, argv) {
+  m.terms ??= new Map();
+  m.seq = (m.seq ?? 0) + 1;
+  const address = `${m.name}/s${m.seq}`;
+  const key = name ?? address;
+  const child = spawn(argv[0], argv.slice(1), { env: machineEnv(m), cwd: m.root, stdio: "ignore" });
+  child.on("error", () => {});
+  m.terms.set(key, child);
+  child.on("exit", () => { if (m.terms.get(key) === child) m.terms.delete(key); });
+  return { address, child };
+}
+const RUN_VALUES = new Set(["--on", "--name", "--cwd", "--label", "--parent", "--timeout"]);
+// hc run [flags] argv...: on a fake machine with a server, the program starts as a terminal
+// there (startOn); a name a live terminal there has is refused, as the core refuses it. A
+// machine without a server, or one not here, refuses the start.
+async function hcRun(args) {
+  const flags = {};
+  let i = 1;
+  for (; i < args.length && String(args[i]).startsWith("--"); i++) flags[args[i].slice(2)] = RUN_VALUES.has(args[i]) ? args[++i] : true;
+  const argv = args.slice(i);
+  const start = { on: flags.on ?? null, name: flags.name ?? null, flags, argv, pid: null };
+  terminalStarts.push(start);
+  if (hcRunHook) { const r = await hcRunHook(start.on, args); if (r) return r; }
+  const m = start.on == null ? null : machines[start.on];
+  if (!m) return { code: 1, stdout: "", stderr: `hc: machine ${start.on} is not connected\n` };
+  if (!m.server) return { code: 1, stdout: "", stderr: "hc: this fake machine starts no program\n" };
+  if (start.name && m.terms?.has(start.name)) return { code: 1, stdout: "", stderr: nameTaken(start.name) };
+  const { address, child } = startOn(m, start.name, argv);
+  start.pid = child.pid;
+  return { code: 0, stdout: `${JSON.stringify({ address, agent: argv[0], cwd: m.root, name: start.name, state: "live", turn: 0 })}\n`, stderr: "" };
+}
+// Herdr-core's refusal of a terminal name a live terminal on the machine already has (its error
+// kind, message and hint, as herdr-core 0.1.19 has them).
+export function nameTaken(name) {
+  return `${JSON.stringify({ error: { kind: "name_taken", message: `a live terminal is already named ${name}`, hint: "pick another name, or kill the one holding it" } })}\n`;
+}
+// A PATH for fakeMachine with every program of this one's PATH but node: each linked into one
+// temp folder, so jq, perl and sh stay and core/rpc.sh finds no node (exit 5).
+export function noNode() {
+  const bin = join(mkdtempSync(join(tmpdir(), "threads-nonode-")), "bin");
+  mkdirSync(bin);
+  for (const dir of String(process.env.PATH ?? "").split(":")) {
+    let names = [];
+    try { names = readdirSync(dir); } catch { continue; }
+    for (const n of names) {
+      if (n === "node" || n === "nodejs" || existsSync(join(bin, n))) continue;
+      try { symlinkSync(join(dir, n), join(bin, n)); } catch { /* a name taken meanwhile */ }
+    }
+  }
+  return bin;
 }
 export let focusNow = null;
 // After pane.focus: the focused pane's terminal, from the panes the test set.
@@ -181,6 +254,15 @@ export let extractCalls = null;
 export let extractHook = null;
 // The same for locate.sh (its first argument names the lookup: mtimes, list, ...).
 export let locateHook = null;
+// A test's stand-in for the session server on a fake machine: (on, request) for each run of
+// core/rpc.sh there, answering a reply object (sent as its one line), an exec result
+// ({ code, stdout, stderr }), or null to run it as the machine would (test/server-fake.js).
+export let rpcHook = null;
+// hc run as Herdr's core answers it for a fake machine (hcRun): every call is kept in
+// terminalStarts as { on, name, flags, argv, pid }, and hcRunHook (on, args), when set, answers
+// first with an exec result, or null to go on.
+export let hcRunHook = null;
+export const terminalStarts = [];
 // What the pane wrote to settings.json (the viewer keeps its panel choice there). With
 // keepSettings set, a write is also what the next read finds, as on disk.
 export const settingsWrites = [];
@@ -321,6 +403,9 @@ export function reset() {
   extractCalls = null;
   extractHook = null;
   locateHook = null;
+  rpcHook = null;
+  hcRunHook = null;
+  terminalStarts.length = 0;
   keepSettings = false;
   settingsStale = false;
   drawBetweenAsks = false;
@@ -403,11 +488,25 @@ export function setup() {
       // A test's stand-in for the extractor: its answer, or null to run it.
       if (extractHook && !m && String(args?.[0] ?? "").endsWith("core/extract.sh")) { const r = await extractHook(args); if (r) return r; }
       if (locateHook && !m && String(args?.[0] ?? "").endsWith("locate.sh")) { const r = await locateHook(args); if (r) return r; }
+      if (m && String(args?.[0] ?? "").endsWith("/core/rpc.sh")) {
+        let req = null;
+        try { req = JSON.parse(args[1]); } catch { /* sent as it is */ }
+        const r = rpcHook ? await rpcHook(on, req) : null;
+        if (r) return "code" in r && !("v" in r) ? r : { code: 0, stdout: `${JSON.stringify(r)}\n`, stderr: "" };
+        if (!m.server) return { code: 5, stdout: "", stderr: "no node\n" };
+      }
       stamp("out");
       const where = m ? { env: machineEnv(m), cwd: opts?.cwd ?? m.root } : undefined;
-      try { return m ? await execRealAsync(cmd, args, where) : execReal(cmd, args, where); } finally { stamp("in"); }
+      try { return m ? await execRealAsync(cmd, args, where) : execReal(cmd, args, where); } finally {
+        stamp("in");
+        if (m?.server && String(args?.[0] ?? "").endsWith("/core/rpc.sh")) await endLeftovers(m, args[0]);
+      }
     },
-    hc: async (args) => { log.push(["hc", ...args]); return { code: 0, stdout: hcBy[args[1]] ?? hcOut, stderr: "" }; },
+    hc: async (args) => {
+      log.push(["hc", ...args]);
+      if (args[0] === "run") return hcRun(args);
+      return { code: 0, stdout: hcBy[args[1]] ?? hcOut, stderr: "" };
+    },
     ...herdrRest(),
   }));
 }
@@ -450,8 +549,17 @@ export async function pinsIdle(capMs = 2000) {
 // clean and are not made to wait on the same stuck pane.
 globalThis.__threadsHarnessEachTest = async (capMs) => {
   for (const v of pinPanes) v.pinDueAt = null;
-  try { await pinsIdle(capMs); } finally { pinPanes.clear(); reset(); }
+  try { await pinsIdle(capMs); } finally { pinPanes.clear(); closeLastPanes(); reset(); }
 };
+// The last test's panes are closed: one still reading or following would otherwise go on into
+// this test, against its machines, its hooks and its window (a machine's server state, a file's
+// estimate), as the same machine names and session ids come back.
+function closeLastPanes() {
+  for (const e of [...(globalThis.__agentThreadsWindow?.panes ?? [])]) {
+    const p = typeof e.ref?.deref === "function" ? e.ref.deref() : e.ref;
+    try { if (typeof p?.close === "function") p.close(); } catch { /* a stand-in that throws */ }
+  }
+}
 export const { thumbSize, tileRow, bubbleMax, ROW, columnWidth, railLook, rowHeight, MD_MAX, alpha: alphaForTest, dayKey } = await import("../mods/agent-threads/ui.js");
 
 export function fixture(...flags) {
@@ -735,6 +843,11 @@ export const H = {
   set extractHook(x) { extractHook = x; },
   get locateHook() { return locateHook; },
   set locateHook(x) { locateHook = x; },
+  get rpcHook() { return rpcHook; },
+  set rpcHook(x) { rpcHook = x; },
+  get hcRunHook() { return hcRunHook; },
+  set hcRunHook(x) { hcRunHook = x; },
+  get terminalStarts() { return terminalStarts; },
   get keepSettings() { return keepSettings; },
   set keepSettings(x) { keepSettings = x; },
   get settingsStale() { return settingsStale; },
