@@ -99,7 +99,7 @@ import {
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
   REWRAP_PAUSE_MS, keySheet, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
-import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep } from "./ui.js";
+import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, TO_CHAT } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
 import { BURN } from "./core/burn.js";
 import { hash } from "./core/ids.js";
@@ -9013,20 +9013,14 @@ export default class Threads extends View {
     return false;
   }
 
-  // Commands for this mod reach every shown copy; the focused Threads pane takes them,
-  // or the only one when none has focus.
+  // Commands for this mod (keys.json, Herdr's command palette) reach every shown copy; one
+  // takes each (ui.js commandTaker).
   commands(cx) {
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
-        const me = this.me();
-        const threads = panes().filter((p) => p.mod === MOD);
-        const focusedOne = threads.find((p) => p.focused);
         const sideIds = new Set([PIN_MAP_KEY, TRAJ_MAP_KEY].flatMap((k) => Object.values(shared(k) ?? {})).map((v) => v.pane));
-        const mains = threads.filter((p) => !sideIds.has(p.pane));
-        if (focusedOne ? me?.pane === focusedOne.pane : threads.length === 1 || !me || (mains.length === 1 && !this.sideKey() && mains[0].pane === me.pane)) {
-          this.command(c, cx);
-        }
+        if (commandTaker({ panes: panes(), me: this.me(), byTerminal: shared(MAP_KEY), trajByTerminal: shared(TRAJ_MAP_KEY), pinnedByTerminal: shared(PIN_MAP_KEY), sideIds, side: Boolean(this.sideKey()), name: c })) this.command(c, cx);
       }
     });
   }
@@ -9034,8 +9028,11 @@ export default class Threads extends View {
   // A command bound in keys.json (next, previous and the like) is a key by another road: like
   // key(), it wins over a press's pending open (OPEN_WAIT_MS).
   // In the Trajectory, the list's commands move through the ledger instead (LEDGER_CMD).
+  // Shown in the Chat's own pane, the Chat's views (ui.js TO_CHAT) go back to the Chat first,
+  // as its Chat button does: beside the Chat, commandTaker sends them to the Chat's pane.
   command(name, cx) {
     this.openWait = null;
+    if (this.traj && !this.trajPane && TO_CHAT.has(String(name).split(":")[0])) this.leaveTraj();
     const acted = this.traj ? this.ledgerAction(LEDGER_CMD[name] ?? name, cx) : this.action(name, cx);
     // props().debug: the last command's own name (the part before any colon, so a search's
     // text never reaches the report) and whether it acted, for test/herdr-still.sh: Herdr

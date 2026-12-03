@@ -15971,10 +15971,10 @@ test("in the Trajectory, a bound command the ledger does not mean does nothing: 
   v.enterTraj();
   const pins = v.pinnedList().length;
   H.log = [];
-  for (const name of ["pin", "copy", "outline", "agents", "jump", "pinned"]) {
-    expect(v.ledgerAction(name, cx)).toBe(false);
-    v.command(name, cx);
-  }
+  // The ledger means none of these. As commands, the Chat's views (outline, agents, pinned and
+  // the search) go back to the Chat first (test/palette.test.js); pin, copy and jump do nothing.
+  for (const name of ["pin", "copy", "outline", "agents", "jump", "pinned"]) expect(v.ledgerAction(name, cx)).toBe(false);
+  for (const name of ["pin", "copy", "jump"]) v.command(name, cx);
   expect(v.pinnedList().length).toBe(pins);
   expect(cx.clip).toBe(null);
   expect(v.traj).toBe(true);
