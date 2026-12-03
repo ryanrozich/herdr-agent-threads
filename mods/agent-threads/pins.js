@@ -6,6 +6,9 @@
 //     { "id": "1794000000|abc|1", "n": 7, "text": "first 80 characters of the prompt", "at": 1794000000000,
 //       "seen": { "len": 1200, "fu": 0 }, "anchor": ["md", "0.2"] } ] } } }
 //
+// A session on another machine is keyed "<machine>|claude:<session id>" (remote.js sessionKeyOn),
+// so the same session id on two machines keeps two sets of pins.
+//
 // A turn's number can change when the way rows are built changes, so a pin keeps a
 // fingerprint: the prompt's time in seconds, a hash of its text, and a count for repeats.
 
