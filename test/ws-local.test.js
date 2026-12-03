@@ -10,7 +10,7 @@
 // closes it, a write's promise settles 60 ms late, and nothing reconnects by itself. The
 // server is the real one (server/daemon.js), run in a home of the test's own (localMachine).
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { setup, fixture, paneWith, localMachine, ownOf, wsSockets, wsLog, app, theme, H } from "./render-harness.js";
 import { refBuild } from "./server-harness.js";
@@ -180,4 +180,24 @@ test("on: a connection that drops and cannot come back leaves the pane on the lo
   v.read(cx);
   expect(await waitFor(() => settled(v) && v.current().turns.length === expected(file).length)).toBe(true);
   expect(turnsOf(v.current())).toEqual(expected(file));
+}, 60000);
+
+test("on, with Herdr's terminals given an XDG_RUNTIME_DIR the window's own calls do not have: the pane still reads through the server", async () => {
+  // As on macOS: the core gives the server's terminal an XDG_RUNTIME_DIR, while the app's own
+  // calls (hello, --ws) have none. A short folder, so the socket path stays under 100 bytes.
+  const xdg = realpathSync(mkdtempSync("/tmp/thx-"));
+  try {
+    localMachine({ termEnv: { XDG_RUNTIME_DIR: xdg } });
+    switchOn();
+    const file = fixture("--only", "3");
+    const { v } = await localPane(file);
+    expect(await waitFor(() => onServer(v), 20000)).toBe(true);
+    expect(turnsOf(v.current())).toEqual(expected(file));
+    expect(H.terminalStarts.filter((s) => s.on == null).length).toBe(1);
+    expect(wsSockets.length).toBe(1);
+  } finally {
+    for (const child of H.local?.terms?.values() ?? []) { try { child.kill("SIGTERM"); } catch { /* gone */ } }
+    for (let i = 0; i < 40 && H.local?.terms?.size; i++) await sleep(50);
+    rmSync(xdg, { recursive: true, force: true });
+  }
 }, 60000);

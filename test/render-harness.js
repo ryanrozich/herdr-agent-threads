@@ -151,7 +151,9 @@ export function startOn(m, name, argv) {
   m.seq = (m.seq ?? 0) + 1;
   const address = m.name ? `${m.name}/s${m.seq}` : `s${m.seq}`;
   const key = name ?? address;
-  const child = spawn(argv[0], argv.slice(1), { env: machineEnv(m), cwd: m.root, stdio: "ignore" });
+  // A terminal's environment is the core's, which can differ from the window's own calls (on
+  // macOS, Herdr gives its terminals an XDG_RUNTIME_DIR the app itself does not have): termEnv.
+  const child = spawn(argv[0], argv.slice(1), { env: { ...machineEnv(m), ...(m.termEnv ?? {}) }, cwd: m.root, stdio: "ignore" });
   child.on("error", () => {});
   m.terms.set(key, child);
   child.on("exit", () => { if (m.terms.get(key) === child) m.terms.delete(key); });
@@ -188,10 +190,11 @@ export function nameTaken(name) {
 // mod's calls that put its scripts in place here and talk to the server (sh -c hello, sh -c
 // BOOT, core/rpc.sh) run with that home (machineEnv), and hc run with no --on starts the
 // server there as a terminal (hcRun). Unset (the default), those calls fail at once, so no test
-// writes in the home of the person running it.
+// writes in the home of the person running it. termEnv: what a terminal started here has in its
+// environment on top of the window's (startOn).
 export let local = null;
-export function localMachine({ server = true } = {}) {
-  local = { name: null, root: realpathSync(mkdtempSync(join(tmpdir(), "threads-local-"))), path: null, server: Boolean(server) };
+export function localMachine({ server = true, termEnv = null } = {}) {
+  local = { name: null, root: realpathSync(mkdtempSync(join(tmpdir(), "threads-local-"))), path: null, server: Boolean(server), termEnv };
   return local;
 }
 // Whether a call of this computer's is one of the session server's (see local).
