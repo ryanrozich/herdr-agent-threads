@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { setup, pane, fakeMachine, fixture, makeCx, unsliced, Threads, H, app } from "./render-harness.js";
 import { fakeServers } from "./server-route.js";
 import { slug } from "../mods/agent-threads/session.js";
+import { windowState } from "../mods/agent-threads/budget.js";
 
 setup();
 
@@ -162,4 +163,60 @@ test("a pane on another machine sends no follow while the window is hidden, and 
   tickAll(cx, 1000);
   expect(await waitFor(() => v.current().turns.length > before)).toBe(true);
   expect(await waitFor(() => fake.held === 1)).toBe(true);
+});
+
+// Review of the first version: two paths that still worked while the window rested.
+test("the server link going down while the window is hidden clears the pane's subscription at once, and the pane reads only once it is on screen", async () => {
+  const { v, cx } = await pane(copyOf(fixture("--only", "2")));
+  const s = v.current();
+  s.srv = true;
+  let sub = null;
+  const w = windowState();
+  const was = w.ws;
+  w.ws = { up: true, subs: new Map(), subscribe: (_key, x) => { sub = x; }, unsubscribe() {}, rest() {}, close() {} };
+  try {
+    v.wsFollow(s, cx);
+    expect(v.wsSubbed).toBe(s);
+    H.windowVisible = false;
+    tickAll(cx, 1000);
+    let reads = 0;
+    v.read = () => { reads++; };
+    sub.lost();
+    expect(v.wsSubbed).toBe(null);
+    expect(reads).toBe(0);
+    H.windowVisible = true;
+    tickAll(cx, 1000);
+    expect(reads).toBe(1);
+    // On screen, a lost link is read at once, as before.
+    v.wsSubbed = s;
+    sub.lost();
+    expect(reads).toBe(2);
+  } finally { w.ws = was; }
+});
+
+test("a new transcript in the folder while the window is hidden is looked up only once it is on screen, and is not forgotten", async () => {
+  const file = copyOf(fixture("--only", "2"));
+  const { v, cx } = await pane(file);
+  const dir = file.slice(0, file.lastIndexOf("/"));
+  let looks = 0;
+  v.lookSoon = () => { looks++; };
+  H.windowVisible = false;
+  tickAll(cx, 1000);
+  const fresh = join(dir, "00000000-0000-4000-8000-0000000000aa.jsonl");
+  v.watchChanged([fresh], dir, cx);
+  expect(looks).toBe(0);
+  expect(v.known.has(fresh)).toBe(true);
+  H.windowVisible = true;
+  tickAll(cx, 1000);
+  expect(looks).toBe(1);
+  // Once, not at every waking.
+  H.windowVisible = false;
+  tickAll(cx, 1000);
+  H.windowVisible = true;
+  tickAll(cx, 1000);
+  expect(looks).toBe(1);
+  // On screen, at once, as before.
+  v.watchChanged([join(dir, "00000000-0000-4000-8000-0000000000ab.jsonl")], dir, cx);
+  expect(looks).toBe(2);
+  await quiet(v);
 });

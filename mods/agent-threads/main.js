@@ -1661,6 +1661,7 @@ export default class Threads extends View {
   wake(cx) {
     if (this.forgotten) return;
     if (this.current() && !this.reading) this.read(cx);
+    if (this.lookDue) { this.lookDue = false; this.lookSoon(cx); }
     this.poll(cx);
     cx.notify();
   }
@@ -3533,7 +3534,8 @@ export default class Threads extends View {
       addr: serverAddr(s.file),
       cursor: () => (this.current() === s ? (s.cursor ?? null) : null),
       push: (p) => this.wsPushed(s, p, cx),
-      lost: () => { if (this.wsSubbed === s) this.wsSubbed = null; if (!this.forgotten && this.current() === s && s.srv) { this.read(cx); cx.notify(); } },
+      // Resting: the subscription is let go at once, and the read waits for the window (wake).
+      lost: () => { if (this.wsSubbed === s) this.wsSubbed = null; if (!this.forgotten && !this.resting && this.current() === s && s.srv) { this.read(cx); cx.notify(); } },
     });
   }
   wsPushed(s, p, cx) {
@@ -4178,17 +4180,24 @@ export default class Threads extends View {
         let changed;
         try { changed = await watchFolder(dir); } catch { if (this.watched === dir) this.watched = null; return; }
         if (this.watchGen !== gen) return;
-        const file = this.current()?.file;
-        // Resting: read once the window is on screen again (wake).
-        if (fileChanged(file, changed) && !this.resting) this.read(cx);
-        // A transcript appearing here may be ours after /clear, or the one a fresh claude
-        // just started writing.
-        const want = this.watchFor ? `/${this.watchFor}.jsonl` : null;
-        const fresh = changed.filter((p) => p.endsWith(".jsonl") && !this.known.has(p) && (want ? p.endsWith(want) : dirname(p) === dir));
-        for (const p of fresh) this.known.add(p);
-        if (fresh.length) this.lookSoon(cx);
+        this.watchChanged(changed, dir, cx);
       }
     });
+  }
+  // What a folder event asks for: a read of the session's file, and a look for a transcript
+  // new in the folder. While the window rests both wait for it (wake): the read is wake's own,
+  // and the look is kept in lookDue, since the new path is known from now on.
+  watchChanged(changed, dir, cx) {
+    const file = this.current()?.file;
+    if (fileChanged(file, changed) && !this.resting) this.read(cx);
+    // A transcript appearing here may be ours after /clear, or the one a fresh claude
+    // just started writing.
+    const want = this.watchFor ? `/${this.watchFor}.jsonl` : null;
+    const fresh = changed.filter((p) => p.endsWith(".jsonl") && !this.known.has(p) && (want ? p.endsWith(want) : dirname(p) === dir));
+    for (const p of fresh) this.known.add(p);
+    if (!fresh.length) return;
+    if (this.resting) this.lookDue = true;
+    else this.lookSoon(cx);
   }
 
   // Follows a session on another machine: one wait there at a time for the window (remote.sh
