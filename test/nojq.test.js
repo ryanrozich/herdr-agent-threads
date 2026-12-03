@@ -154,9 +154,9 @@ test("extract-codex.jq and its Node copy give the same events", () => {
   same("an", ["-cn", "--arg", "t", "😀".repeat(90), '{k: "an", t: $t[0:80]}'], "");
 });
 
-const CLIP = "/var/folders/ab/cd/T/pi-clipboard-12345678-1234-1234-1234-123456789abc.png";
+const CLIP = "/var/folders/ab/cd/T/pi-clipboard-00000000-0000-4000-8000-000000000077.png";
 const PI = [
-  { type: "message", id: "e1", timestamp: TS, message: { role: "user", content: [{ type: "text", text: `look ${CLIP}and this /tmp/pi-clipboard-12345678-1234-1234-1234-123456789abc.JPG` }, { type: "image", mimeType: "image/gif" }] } },
+  { type: "message", id: "e1", timestamp: TS, message: { role: "user", content: [{ type: "text", text: `look ${CLIP}and this /tmp/pi-clipboard-00000000-0000-4000-8000-000000000077.JPG` }, { type: "image", mimeType: "image/gif" }] } },
   { type: "message", id: "e2", timestamp: TS, message: { role: "user", content: "plain prompt" } },
   { type: "message", id: 3, timestamp: TS, message: { role: "user", content: [{ type: "image", mimeType: "image/png" }] } },
   { type: "message", id: "e4", timestamp: TS, message: { role: "user", content: "" } },

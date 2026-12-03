@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck disable=SC2154 # threads_jq is set by threads_pick, in core/lines.sh
 # agent-threads: read-only lookups for finding a terminal's Claude Code, Codex, Pi, Cursor or
 # Antigravity transcript.
 #   locate.sh find <claude-home> <id>                the transcript for a session id (real path)
