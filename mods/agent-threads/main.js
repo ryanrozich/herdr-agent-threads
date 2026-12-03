@@ -85,6 +85,7 @@ import {
   noteSkip, skipNote, markTurn,
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
+import { ServerSearch, turnMatch } from "./search.js";
 import { splitAddress, fileKey, sessionKeyOn, coreHash, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
@@ -881,6 +882,8 @@ async function rpcOn(on, op, fields) {
   if (j.error) throw Object.assign(new Error(`The session server on ${on} said ${j.error.code}: ${j.error.message}`), { code: j.error.code });
   return j.ok;
 }
+// The state of a session a server's search result is for: its turns and its version.
+const searchStamp = (s) => `${s.turns.length}.${s.version ?? 0}`;
 // A session's address in a request to the server: its file, harness, and for OpenCode its
 // database and id.
 function serverAddr(file) {
@@ -2787,10 +2790,10 @@ export default class Threads extends View {
     this.follow = false;
     this.toBottom = false; // a jump to the newest turn still waiting would take this frame
     const q = this.filterText();
-    const hidden = (q && !threadMatches(s.turns, turn, q)) || !isShown(turn, { agentTurns: this.prefs.agentTurns, live: p.state === "live", turns: s.turns });
+    const hidden = (q && !this.turnMatches(s, turn, q)) || !isShown(turn, { agentTurns: this.prefs.agentTurns, live: p.state === "live", turns: s.turns });
     this.pinVisit = hidden ? key : null;
     // The note above the turn can be out of view when the place is further down.
-    if (hidden) this.say(visitNote(Boolean(q && !threadMatches(s.turns, turn, q))), "pin", cx, 3000);
+    if (hidden) this.say(visitNote(Boolean(q && !this.turnMatches(s, turn, q))), "pin", cx, 3000);
     // A return puts the turn's head at the top of the pane, so the message under it matches
     // the pin's line. A second press of the same number, before the view moves, goes on to
     // the place the person left, under a line that says the turn starts above.
@@ -3084,6 +3087,8 @@ export default class Threads extends View {
             if (got === null) return;
             // The machine answers but its server does not: slice 1's reader, from the top.
             if (got === LOST) { this.restart(s, true); s.srv = false; } else grew = got;
+            // The session moved on: an open search is asked of the server again.
+            if (s.srv && this.query) this.askSearch(cx);
           }
           while (!s.srv && chunk && live()) {
             let c;
@@ -4729,7 +4734,7 @@ export default class Threads extends View {
         // Agent turns while they are hidden: skipped, and counted in the header instead.
         const visit = key === this.pinVisit;
         const off = !shown(turn, ti);
-        const miss = q && !threadMatches(s.turns, turn, q);
+        const miss = q && !this.turnMatches(s, turn, q);
         if (!off && (agentRail || !turn.agent || ti === liveTi)) rail.push({ key, turn, day: turn.day ?? dayKey(turn.ts), live: ti === liveTi, miss: Boolean(miss) });
         if (off && !visit) continue;
         if (miss && !visit) { unmatched++; continue; }
@@ -10201,7 +10206,7 @@ export default class Threads extends View {
     if (this.view === "pinned") hit = this.matchKeys().length;
     else this.sessions.forEach((s, si) => s.turns.forEach((t, ti) => {
       const on = isShown(t, { agentTurns: this.prefs.agentTurns, live: this.isLive(s, si, ti, status), turns: s.turns });
-      const m = threadMatches(s.turns, t, q);
+      const m = this.turnMatches(s, t, q);
       if (on) { if (m) hit++; } else if (m) hiddenHit++;
     }));
     const hidden = hiddenHit ? ` · ${hiddenHit} hidden` : "";
@@ -11227,6 +11232,35 @@ export default class Threads extends View {
     return out;
   }
 
+  // Whether the search matches a turn. A session read through its machine's session server is
+  // searched there (askSearch): its result is used once it is in, for exactly this query and
+  // this state of the session. Until then, and for every other session, the pane's own search.
+  turnMatches(s, t, q) {
+    if (!q) return true;
+    const set = s.srv && s.on && this.srvSearch ? this.srvSearch.get(s.file, q, searchStamp(s)) : null;
+    return turnMatch(set, t, q, () => threadMatches(s.turns, t, q));
+  }
+  // Asks each server-read session's server for the search's matches, and draws again when a
+  // result comes in. A server that does not answer, or one without the method, leaves the
+  // pane's own search in place.
+  askSearch(cx) {
+    const q = this.filterText();
+    if (!q || !cx) return;
+    for (const s of this.sessions) {
+      if (!(s.srv && s.on && s.loaded && serverOn(s.on))) continue;
+      const search = (this.srvSearch ??= new ServerSearch());
+      const stamp = searchStamp(s);
+      if (!search.wants(s.file, q, stamp)) continue;
+      const addr = serverAddr(s.file);
+      const on = s.on;
+      cx.spawn(async (cx) => {
+        // A search the server refuses is not a lost server: rpcOn turns it off only when no
+        // reply line came.
+        if (await search.fetch(s.file, q, stamp, (fields) => rpcOn(on, "search", { ...addr, ...fields }))) cx.notify();
+      });
+    }
+  }
+
   // The text the list is filtered by: none while the field holds a "#12" jump.
   filterText() { return jumpTarget(this.query) == null ? this.query.trim() : ""; }
   // The keys of the turns the search matches, oldest first, from the list's turn keys: a
@@ -11237,7 +11271,7 @@ export default class Threads extends View {
     return keys.filter((k) => {
       const s = this.sessions[Number(k.split(":")[0])];
       const t = this.findTurn(k);
-      return Boolean(s && t && threadMatches(s.turns, t, q));
+      return Boolean(s && t && this.turnMatches(s, t, q));
     });
   }
   // Where the selection is among the matches, counted from the newest: { at (1 for the
@@ -11258,6 +11292,7 @@ export default class Threads extends View {
   // turn turns agent messages on first.
   setQuery(text, cx) {
     this.query = text ?? "";
+    this.askSearch(cx);
     const n = jumpTarget(this.query);
     // A search starts at its newest match: the selection moves there unless it is on a match.
     if (n == null && this.filterText()) {

@@ -9,8 +9,8 @@
 import { execFile } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { apply, newSession, nextChunk, noteSkip, parseChunk, readCap, replaced, rewindTail } from "../core/turns.js";
-import { CAP, V, WAIT_DEFAULT, OPS, callOf, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
+import { apply, matchPlace, newSession, nextChunk, noteSkip, parseChunk, readCap, replaced, rewindTail } from "../core/turns.js";
+import { CAP, V, WAIT_DEFAULT, OPS, SEARCH_V, SEARCH_PAGE, callOf, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
 import { watchSession, watchFolder } from "./watch.js";
 
 // The read loop's chunk sizes, as main.js has them (test/server-protocol.test.js compares).
@@ -33,6 +33,11 @@ const ACTIVE_MS = 60000;
 const IDLE_KEEP = 4;
 // The big turns kept as text per session, so every piece of one comes from one version of it.
 const SNAPS = 2;
+// The search streams whose newest seq is remembered; past it the oldest is let go.
+const STREAMS = 256;
+
+// How many turns a search looks at before it lets the server's other requests run.
+export const SEARCH_SLICE = 200;
 
 const CORE = join(dirname(fileURLToPath(import.meta.url)), "..", "core");
 const script = (name) => join(CORE, name);
@@ -163,7 +168,7 @@ export function restartSession(e) {
   e.base = s.version;
 }
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, runMs = RUN_MS } = {}) {
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, runMs = RUN_MS, searchSlice = SEARCH_SLICE } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
   const sessions = new Map();
   // The version each session let go of had, by file: one asked for again starts above it, so a
@@ -395,6 +400,44 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     });
   }
 
+  // search: the newest seq of each stream (file and stream name). A scan looks at searchSlice
+  // turns, then lets every other request run, and stops once its stream has a newer seq.
+  const streams = new Map();
+  const breath = () => new Promise((r) => setImmediate(r));
+  async function search(req) {
+    const key = `${req.file}\u0000${req.stream}`;
+    const newest = streams.get(key);
+    const gone = () => JSON.stringify(failure(req.id, "cancelled", "a newer search took this one's place"));
+    if (newest != null && newest > req.seq) return gone();
+    streams.delete(key);
+    streams.set(key, req.seq);
+    while (streams.size > STREAMS) streams.delete(streams.keys().next().value);
+    const live = () => !closed && (streams.get(key) ?? req.seq) === req.seq;
+    const e = entryOf(req);
+    // The first page reads what is new on disk first, as turns does; a later page goes on from it.
+    if (!e.s.loaded || !req.after) await pulled(e, req.wait_ms ?? WAIT_DEFAULT);
+    if (!live()) return gone();
+    const limit = req.limit ?? SEARCH_PAGE;
+    const matches = [];
+    let n = req.after ?? 0;
+    let s = e.s;
+    const version = s.version;
+    for (let looked = 0; n < s.turns.length && matches.length < limit; ) {
+      const t = s.turns[n++];
+      const place = t ? matchPlace(s.turns, t, req.q) : null;
+      if (place) matches.push({ n, in: place });
+      if (++looked % searchSlice === 0) {
+        await breath();
+        if (!live()) return gone();
+        e.used = now();
+        s = e.s;
+      }
+    }
+    // changed: the session moved on while this page was scanned, so its matches can be from
+    // two states of it; the client asks again from the top when that matters to it.
+    return JSON.stringify(reply(req.id, { sv: SEARCH_V, q: req.q, matches, count: matches.length, scanned: n, turns: s.turns.length, next: n < s.turns.length ? n : null, cursor: cursorOf(s, GEN), changed: s.version !== version, ...state(e) }));
+  }
+
   async function handle(input) {
     let req = input;
     if (typeof input === "string") {
@@ -405,13 +448,14 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (bad) return JSON.stringify(failure(id, bad.code, bad.message));
     try {
       switch (req.op) {
-        case "hello": return JSON.stringify(reply(id, { server: "agent-threads", v: V, hash, gen: GEN, node: process.versions.node, pid: process.pid, cap: CAP, ops: OPS }));
+        case "hello": return JSON.stringify(reply(id, { server: "agent-threads", v: V, hash, gen: GEN, node: process.versions.node, pid: process.pid, cap: CAP, ops: OPS, methods: { search: SEARCH_V } }));
         case "open": return await open(req);
         case "turns": return await turns(req);
         case "turn": return await turn(req);
         case "calls": return await calls(req, false);
         case "detail": return await calls(req, true);
         case "follow": return await follow(req);
+        case "search": return await search(req);
       }
     } catch (err) {
       if (err instanceof ReadFailed) return JSON.stringify(failure(id, "read_failed", err.message));
