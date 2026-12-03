@@ -36,7 +36,10 @@ jqp() {
 # prefilter <name> <arguments>... stands in for one of the perl line filters (the ones in
 # extract.sh and calls.sh, each beside its call) on a machine without perl: Node 18 or later
 # runs the same filter from server/nojq.js. With neither, the lines go on as they are and jq
-# does all the work: slower, and a Codex call then has no result time or failed mark.
+# does all the work: slower (about 4 MB a second where results are most of the bytes), and a
+# Codex call then has no result time or failed mark. The one thing a filter does that jq
+# cannot do after it is the Codex read from an ordinal (THREADS_FROM_ORDINAL, extract.sh): awk
+# keeps the same lines there, by the ordinal in each line's first 120 bytes.
 prefilter() {
   if [ -z "${threads_pre+set}" ]; then
     if command -v "$threads_node" > /dev/null 2>&1 \
@@ -46,7 +49,19 @@ prefilter() {
       threads_pre=
     fi
   fi
-  if [ "$threads_pre" = node ]; then nojq "$@"; else cat; fi
+  if [ "$threads_pre" = node ]; then
+    nojq "$@"
+  elif [ "$1" = pre-codex ] && case ${THREADS_FROM_ORDINAL:-} in "" | *[!0-9]*) false ;; esac; then
+    LC_ALL=C awk -v from="$THREADS_FROM_ORDINAL" '{
+      h = substr($0, 1, 120)
+      if (!match(h, /^[{]"timestamp":"[^"\\]*","ordinal":[0-9]+/)) next
+      o = substr(h, 1, RLENGTH)
+      sub(/.*:/, "", o)
+      if (o + 0 >= from + 0) print
+    }'
+  else
+    cat
+  fi
 }
 if command -v perl > /dev/null 2>&1; then
   threads_perl=1

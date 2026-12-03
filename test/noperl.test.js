@@ -109,15 +109,60 @@ test("without perl, Node reads the same events from a Codex session, with reason
   }
 });
 
-test("with neither perl nor Node, jq still shows a Claude Code and a Codex session's prompts and replies", () => {
-  const texts = (ev) => ev.filter((e) => e.k === "p" || e.k === "t").map((e) => [e.k, e.t]);
-  for (const [f, harness] of [[fixture, "claude"], [claudeSession(), "claude"], [codexSession(), "codex"]]) {
-    const withPerl = sh("extract.sh", [f, "0", "8000000", harness]);
-    const got = sh("extract.sh", [f, "0", "8000000", harness], { PATH: noPerlNoNode });
-    expect(texts(withPerl).length).toBeGreaterThan(1);
-    expect(texts(got)).toEqual(texts(withPerl));
-    expect(got.find((e) => e.k === "chunk").used).toBe(withPerl.find((e) => e.k === "chunk").used);
+// With neither, jq reads the lines whole. Every event must still be the same as with perl,
+// but for two things only the filter makes: a Codex call's result event (its time and failed
+// mark), and, for a Claude Code line with more than one result, the one failed mark the
+// filter gives the whole line (jq then has each result's own).
+test("with neither perl nor Node, jq reads the same events but a Codex call's result and a shared failed mark", () => {
+  const same = (ev, harness) => plain(ev)
+    .filter((e) => !(harness === "codex" && e.k === "x"))
+    .map((e) => (e.k === "x" ? { ...e, f: undefined } : e));
+  for (const [f, harness, args, env] of [
+    [fixture, "claude", [], {}], [claudeSession(), "claude", [], {}], [claudeSession(), "claude", ["reasoning"], {}],
+    [codexSession(), "codex", [], {}], [codexSession(), "codex", ["reasoning"], {}], [codexSession(), "codex", [], { THREADS_FROM_ORDINAL: "5" }],
+  ]) {
+    const withPerl = sh("extract.sh", [f, "0", "8000000", harness, ...args], env);
+    const got = sh("extract.sh", [f, "0", "8000000", harness, ...args], { ...env, PATH: noPerlNoNode });
+    expect(withPerl.filter((e) => e.k === "p" || e.k === "t").length).toBeGreaterThan(env.THREADS_FROM_ORDINAL ? 0 : 1);
+    expect(withPerl.some((e) => e.k === "u")).toBe(true);
+    expect(got.find((e) => e.k === "chunk").noperl).toBe(true);
+    expect(same(got, harness)).toEqual(same(withPerl, harness));
+    if (harness === "claude") {
+      // A result alone on its line has the same failed mark on every path.
+      const alone = (ev) => ev.filter((e) => e.k === "x" && ["toolu_a", "toolu_b", "toolu_e"].includes(e.id)).map((e) => [e.id, e.f]);
+      expect(alone(got)).toEqual(alone(withPerl));
+    }
   }
+});
+
+// A subagent's rollout starts with a copy of its parent's history, and the ATIF export reads
+// from the subagent's own first line (THREADS_FROM_ORDINAL). jq cannot tell the lines apart
+// after the fact, so the last stand-in keeps the same lines by their ordinal.
+test("with neither perl nor Node, a Codex read from an ordinal leaves out the lines before it", () => {
+  const f = join(tmp, "codex-sub.jsonl");
+  const line = (n, type, payload) => JSON.stringify({ timestamp: `2026-01-02T03:00:0${n}Z`, ordinal: n, type, payload });
+  const prompt = (n, text) => line(n, "event_msg", { type: "item_completed", turn_id: `t${n}`, item: { type: "UserMessage", content: [{ type: "input_text", text }] } });
+  const reply = (n, text) => line(n, "response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text }] });
+  writeFileSync(f, `${[
+    line(0, "session_meta", { id: "s2", cwd: "/tmp/threads-demo" }),
+    prompt(1, "Parent prompt"),
+    line(2, "response_item", { type: "function_call", name: "shell", call_id: "call_1", arguments: JSON.stringify({ cmd: "ls" }) }),
+    reply(3, "Parent reply"),
+    JSON.stringify({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "No ordinal" }] } }),
+    prompt(5, "Own prompt"),
+    line(6, "response_item", { type: "function_call", name: "shell", call_id: "call_2", arguments: JSON.stringify({ cmd: "pwd" }) }),
+    reply(12, "Done."),
+  ].join("\n")}\n`);
+  const shown = (ev) => ev.filter((e) => e.k === "p" || e.k === "t" || e.k === "u").map((e) => [e.k, e.t ?? e.id]);
+  for (const from of ["5", "6", "12", "13", "0"]) {
+    const withPerl = sh("extract.sh", [f, "0", "8000000", "codex"], { THREADS_FROM_ORDINAL: from });
+    const got = sh("extract.sh", [f, "0", "8000000", "codex"], { THREADS_FROM_ORDINAL: from, PATH: noPerlNoNode });
+    expect(shown(got)).toEqual(shown(withPerl));
+    if (from === "5") expect(shown(got)).toEqual([["p", "Own prompt"], ["u", "call_2"], ["t", "Done."]]);
+  }
+  // A value that is not a number is no ordinal: the whole file, as with perl.
+  const all = sh("extract.sh", [f, "0", "8000000", "codex"], { THREADS_FROM_ORDINAL: "x", PATH: noPerlNoNode });
+  expect(shown(all).length).toBe(7);
 });
 
 test("without perl, a call's input and output are read the same", () => {
