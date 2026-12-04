@@ -7,10 +7,11 @@
 // same extractors run as child processes, and nothing of the budget: the server only reads
 // transcripts and writes nothing.
 import { execFile } from "node:child_process";
+import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apply, newSession, nextChunk, noteSkip, parseChunk, readCap, replaced, rewindTail } from "../core/turns.js";
-import { CAP, V, WAIT_DEFAULT, OPS, callOf, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
+import { CAP, V, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, OPS, callOf, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
 import { watchSession, watchFolder } from "./watch.js";
 
 // The read loop's chunk sizes, as main.js has them (test/server-protocol.test.js compares).
@@ -37,6 +38,18 @@ const SNAPS = 2;
 // reply's line, which the push leaves out (subscribe).
 const PUSH_ROOM = 1024;
 const PUSH_PREFIX = '{"id":null,"v":1,"ok":';
+
+// turns { from: "end" } on a file the server has not read to its end: a file over TAIL_MIN
+// bytes has its last TAIL_SPANS[0] bytes read at once, beside the read from the top, and the
+// next span when those hold fewer than TAIL_TURNS prompts. A smaller file is one read anyway.
+export const TAIL_MIN = 8 * 1024 * 1024;
+export const TAIL_SPANS = [2 * 1024 * 1024, 16 * 1024 * 1024];
+const TAIL_TURNS = 2;
+// OpenCode's database and Cursor's transcripts are not read by bytes from the end (as the
+// pane's own look at a file's end, main.js openPeek).
+const TAIL_HARNESSES = new Set(["claude", "codex", "pi", "antigravity"]);
+// Room in a page from the end for its rest and tail fields, which are filled after the turns.
+const END_ROOM = 320;
 
 const CORE = join(dirname(fileURLToPath(import.meta.url)), "..", "core");
 const script = (name) => join(CORE, name);
@@ -77,7 +90,8 @@ function readArgs(e, offset, chunk) {
 // main.js:2903): parse, missing stops, a replaced file starts over, head, size, rewind, skipped,
 // times stamped once loaded (Cursor), apply, offset. No budget, no slicing: the session is
 // whole between two awaits. onChunk runs after each applied chunk.
-export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}) {
+// keep: which events are applied (all of them without it; the tail read's, below).
+export async function readTo(e, { now = Date.now, onChunk = null, restart, keep = null } = {}) {
   const s = e.s;
   let chunk = CHUNK;
   let cap = READ_CHUNK;
@@ -112,7 +126,7 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}
       const at = now();
       for (const ev of c.events) if (ev.k === "p" || ev.k === "d" || ev.k === "i") ev.at = at;
     }
-    for (const ev of c.events) apply(s, ev);
+    for (const ev of c.events) if (!keep || keep(ev)) apply(s, ev);
     s.offset += c.used;
     if (s.offset < s.size) cap = readCap(cap, c.cut, chunk, CHUNK);
     chunk = nextChunk(s, c.used, chunk, Math.min(cap, chunk * 2));
@@ -134,14 +148,14 @@ function freshSession(file, harness) {
 // The page of turns a turns request gets: { n, big } markers for turns too large for one reply.
 // base is the reply's bytes with no turns (the header, the newline, room for the next token),
 // so a turn goes as big when it does not fit beside the header, however large that is.
-function pageOf(s, from, since, max, base) {
+function pageOf(s, from, since, max, base, summary = false) {
   const parts = [];
   let used = base;
   let n = from;
   for (; n <= s.turns.length; n++) {
     const t = s.turns[n - 1];
     if (!t || (since != null && !(t.v > since))) continue;
-    let json = JSON.stringify(toWire(t));
+    let json = JSON.stringify(summary ? summaryOf(t) : toWire(t));
     let size = Buffer.byteLength(json) + 1;
     if (base + size > max) { json = JSON.stringify({ n: t.n, big: true }); size = Buffer.byteLength(json) + 1; }
     if (used + size > max && parts.length) break;
@@ -149,6 +163,72 @@ function pageOf(s, from, since, max, base) {
     used += size;
   }
   return { parts, next: n <= s.turns.length ? n : null };
+}
+
+// About the characters a turn's JSON takes, without making it: every string's length and a
+// few for each key, number and bracket. Kept by the turn's version, so a session's sizes are
+// added up once and then only for the turns that changed. finals are steps already counted.
+const SIZES = new WeakMap();
+function weigh(x) {
+  if (typeof x === "string") return x.length + 2;
+  if (x === null || typeof x !== "object") return 6;
+  if (Array.isArray(x)) { let n = 2; for (const v of x) n += weigh(v) + 1; return n; }
+  if (x instanceof Map) { let n = 12; for (const [k, v] of x) n += weigh(k) + weigh(v) + 4; return n; }
+  if (x instanceof Set) { let n = 12; for (const v of x) n += weigh(v) + 1; return n; }
+  if (ArrayBuffer.isView(x)) return 12 + x.length * 8;
+  let n = 2;
+  for (const k of Object.keys(x)) if (k !== "finals") n += k.length + 4 + weigh(x[k]);
+  return n;
+}
+export function sizeOf(t) {
+  const had = SIZES.get(t);
+  if (had && had.v === t.v) return had.size;
+  const size = weigh(t);
+  SIZES.set(t, { v: t.v, size });
+  return size;
+}
+// A turn with no reply text and no steps: its number, version, times, the start of its prompt,
+// its size (sizeOf), how many tool calls it made, and which of FLAGS it has.
+const FLAGS = ["agent", "cmd", "done", "interrupted", "self"];
+export function summaryOf(t) {
+  const flags = FLAGS.filter((k) => t[k]);
+  if (t.errors?.length) flags.push("errors");
+  return { n: t.n, v: t.v, ts: Number.isFinite(t.ts) ? t.ts : null, end: Number.isFinite(t.endTs) ? t.endTs : null, prompt: String(t.prompt ?? "").slice(0, PROMPT_START), size: sizeOf(t), tools: t.tools ?? 0, flags };
+}
+// What a page from the end leaves out, the turns before number `first`: how many, their sizes
+// added up, and the first and last of their times.
+function restOf(list, first) {
+  let size = 0;
+  let start = null;
+  let last = null;
+  for (let i = 0; i < first - 1; i++) {
+    const t = list[i];
+    if (!t) continue;
+    size += sizeOf(t);
+    if (start === null && Number.isFinite(t.ts)) start = t.ts;
+    const at = Number.isFinite(t.endTs) ? t.endTs : t.ts;
+    if (Number.isFinite(at)) last = at;
+  }
+  return { count: Math.max(0, first - 1), size, first: start, last };
+}
+// The page of a list's turns that ends at number `last`, newest first until `limit` turns or
+// the reply is full, given back oldest first. first: the number of its oldest turn (last + 1
+// with none). A turn too large for one reply goes as { n, big }, as in pageOf.
+function endPageOf(list, last, limit, max, base, summary) {
+  const parts = [];
+  let used = base;
+  let n = Math.min(last, list.length);
+  for (; n >= 1 && parts.length < limit; n--) {
+    const t = list[n - 1];
+    if (!t) continue;
+    let json = JSON.stringify(summary ? summaryOf(t) : toWire(t));
+    let size = Buffer.byteLength(json) + 1;
+    if (base + size > max) { json = JSON.stringify({ n: t.n, big: true }); size = Buffer.byteLength(json) + 1; }
+    if (used + size > max && parts.length) break;
+    parts.push(json);
+    used += size;
+  }
+  return { parts: parts.reverse(), first: n + 1 };
 }
 
 // A reply line with the turns' JSON put in as it is, so no turn is stringified twice.
@@ -190,7 +270,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!e) {
       const s = freshSession(req.file, req.harness);
       s.version = retired.has(req.file) ? retired.get(req.file) + 1 : 0;
-      e = { file: req.file, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), used: 0 };
+      e = { file: req.file, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), used: 0, tail: null };
       sessions.set(req.file, e);
     }
     e.used = now();
@@ -256,6 +336,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
 
   async function turns(req) {
     const e = entryOf(req);
+    const end = req.from === "end";
     let from = 1;
     let version = null;
     if (req.next != null) {
@@ -264,8 +345,84 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       if (t.version < e.base) return JSON.stringify(failure(req.id, "bad_cursor", "the session was read again from the top while it was paged"));
       from = t.n;
       version = t.version;
+    } else if (end) {
+      const tail = await newest(e, req.wait_ms);
+      if (tail) return tailPage(e, req, tail);
     } else await pulled(e, req.wait_ms ?? WAIT_DEFAULT);
+    // A page from the end ends before its token's turn, the oldest of the page that gave it.
+    if (end) return endPage(e, req, req.next != null ? from - 1 : e.s.turns.length, version);
     return page(e, req, req.max ?? CAP, from, version);
+  }
+  // For turns { from: "end" } with no token. A session read to its end, or a small file, or
+  // one not read by bytes: null once the read from the top ends or the wait runs out, and the
+  // page is made of the session as it is. A large file not yet read: its tail, read at once
+  // while the read from the top goes on, unless that read ends first.
+  async function newest(e, wait) {
+    const tail = !e.s.loaded && TAIL_HARNESSES.has(e.harness) ? tailOf(e) : null;
+    if (!tail) { await pulled(e, wait ?? WAIT_DEFAULT); return null; }
+    const got = await Promise.race([pull(e).then(() => null), tail]);
+    if (e.s.loaded || e.s.missing) return null;
+    if (!got) await pulled(e, wait ?? WAIT_DEFAULT);
+    return got;
+  }
+  // The file's last bytes as a session of their own, read once per size of the file: { size,
+  // from, s }, or null for a small or missing file or a read that failed. Events before the
+  // tail's first prompt are left out, since they belong to a turn that began before it.
+  function tailOf(e) {
+    let size;
+    try { size = statSync(e.file).size; } catch { return null; }
+    if (!(size > TAIL_MIN)) return null;
+    if (e.tail?.size === size) return e.tail.read;
+    const read = (async () => {
+      for (const span of TAIL_SPANS) {
+        const from = Math.max(0, size - span);
+        const te = { file: e.file, harness: e.harness, env: e.env, runMs: e.runMs, s: freshSession(e.file, e.harness) };
+        te.s.offset = from;
+        let begun = from === 0;
+        const keep = (ev) => begun || (begun = ev.k === "p" && !ev.cmd);
+        // A file replaced while its tail is read has no tail to show (the throw ends the read,
+        // caught below): the read from the top sees the new file.
+        await readTo(te, { now, keep, restart: () => { throw new Error("replaced"); } });
+        if (te.s.missing) return null;
+        if (te.s.turns.length >= TAIL_TURNS || from === 0 || span === TAIL_SPANS[TAIL_SPANS.length - 1]) return { size, from, s: te.s };
+      }
+      return null;
+    })().catch(() => null);
+    e.tail = { size, read };
+    return read;
+  }
+  // A page of a tail's turns. Their numbers count from the tail's first turn, since how many
+  // turns come before it is not known yet: count is null, and tail says where in the file the
+  // tail starts, the file's size then, and how many turns the tail holds. A client shows them
+  // and asks again once the session is loaded.
+  function tailPage(e, req, tail) {
+    const s = e.s;
+    const ok = { session: wireSession(s), count: null, next: null, cursor: cursorOf(s, GEN), ...state(e), replaced: false, from: "end",
+      tail: { at: tail.from, size: tail.size, turns: tail.s.turns.length }, rest: { count: null, size: null, bytes: tail.from, first: s.startedAt ?? null, last: null } };
+    const max = req.max ?? CAP;
+    const base = Buffer.byteLength(withList(req.id, ok, "turns", [])) + 1 + END_ROOM;
+    const pg = endPageOf(tail.s.turns, tail.s.turns.length, req.limit ?? LIMIT_DEFAULT, max, base, req.summary === true);
+    const line = withList(req.id, ok, "turns", pg.parts);
+    if (Buffer.byteLength(line) + 1 > max) return JSON.stringify(failure(req.id, "internal", "the session header alone is over the reply limit"));
+    return line;
+  }
+  // A page from the end of the session as it is now: the turns up to number `last`, oldest
+  // first, a next token for the page before them (null at turn 1), and rest, what the page
+  // leaves out (restOf). version: the one the first page had, for a later page.
+  function endPage(e, req, last, version) {
+    const s = e.s;
+    if (s.loaded) e.tail = null;
+    const v1 = version ?? s.version;
+    const cursor = version == null ? cursorOf(s, GEN) : { head: s.head ?? null, offset: s.offset, seq: `${GEN}.${v1}` };
+    const ok = { session: wireSession(s), count: s.turns.length, next: null, cursor, ...state(e), replaced: false, from: "end", tail: null, rest: null };
+    const max = req.max ?? CAP;
+    const base = Buffer.byteLength(withList(req.id, ok, "turns", [])) + 1 + 64 + END_ROOM;
+    const pg = endPageOf(s.turns, last, req.limit ?? LIMIT_DEFAULT, max, base, req.summary === true);
+    ok.next = pg.first > 1 ? nextToken(GEN, v1, pg.first) : null;
+    ok.rest = restOf(s.turns, pg.first);
+    const line = withList(req.id, ok, "turns", pg.parts);
+    if (Buffer.byteLength(line) + 1 > max) return JSON.stringify(failure(req.id, "internal", "the session header alone is over the reply limit"));
+    return line;
   }
   // A turns reply line for the session as it is now, from turn `from` on, the turns changed
   // since req.since; version: the one page 1 had, for a later page. Also a push's body.
@@ -278,7 +435,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     const cursor = version == null ? cursorOf(s, GEN) : { head: s.head ?? null, offset: s.offset, seq: `${GEN}.${v1}` };
     const ok = { session: wireSession(s), count: s.turns.length, next: null, cursor, ...state(e), replaced: repl };
     const base = Buffer.byteLength(withList(req.id, ok, "turns", [])) + 1 + 64;
-    const pg = pageOf(s, from, since, max, base);
+    const pg = pageOf(s, from, since, max, base, req.summary === true);
     ok.next = pg.next ? nextToken(GEN, v1, pg.next) : null;
     const line = withList(req.id, ok, "turns", pg.parts);
     if (Buffer.byteLength(line) + 1 > max) return JSON.stringify(failure(req.id, "internal", "the session header alone is over the reply limit"));
