@@ -73,6 +73,8 @@ export function check(req) {
       if (req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= LIMIT_MAX)) return bad(`limit must be an integer 1..${LIMIT_MAX}`);
       if (req.limit != null && req.from !== "end") return bad('limit goes with from: "end"');
       if (req.summary != null && typeof req.summary !== "boolean") return bad("summary must be a boolean");
+      if (req.after != null && !(isInt(req.after) && req.after >= 0)) return bad("after must be an integer >= 0");
+      if (req.after != null && (req.from !== "end" || req.next != null)) return bad('after goes with from: "end" and no next');
       return waitMs(req);
     }
     case "turn":

@@ -40,11 +40,12 @@ const PUSH_ROOM = 1024;
 const PUSH_PREFIX = '{"id":null,"v":1,"ok":';
 
 // turns { from: "end" } on a file the server has not read to its end: a file over TAIL_MIN
-// bytes has its last TAIL_SPANS[0] bytes read at once, beside the read from the top, and the
-// next span when those hold fewer than TAIL_TURNS prompts. A smaller file is one read anyway.
+// bytes has its last TAIL_SPAN bytes read once, beside the read from the top, and after that
+// only what the file gains. A smaller file is one read anyway. TAIL_POLL: how often a request
+// that waits for more than the tail it has looks at the file's size.
 export const TAIL_MIN = 8 * 1024 * 1024;
-export const TAIL_SPANS = [2 * 1024 * 1024, 16 * 1024 * 1024];
-const TAIL_TURNS = 2;
+export const TAIL_SPAN = 2 * 1024 * 1024;
+const TAIL_POLL = 500;
 // OpenCode's database and Cursor's transcripts are not read by bytes from the end (as the
 // pane's own look at a file's end, main.js openPeek).
 const TAIL_HARNESSES = new Set(["claude", "codex", "pi", "antigravity"]);
@@ -90,8 +91,7 @@ function readArgs(e, offset, chunk) {
 // main.js:2903): parse, missing stops, a replaced file starts over, head, size, rewind, skipped,
 // times stamped once loaded (Cursor), apply, offset. No budget, no slicing: the session is
 // whole between two awaits. onChunk runs after each applied chunk.
-// keep: which events are applied (all of them without it; the tail read's, below).
-export async function readTo(e, { now = Date.now, onChunk = null, restart, keep = null } = {}) {
+export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}) {
   const s = e.s;
   let chunk = CHUNK;
   let cap = READ_CHUNK;
@@ -126,7 +126,7 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart, keep 
       const at = now();
       for (const ev of c.events) if (ev.k === "p" || ev.k === "d" || ev.k === "i") ev.at = at;
     }
-    for (const ev of c.events) if (!keep || keep(ev)) apply(s, ev);
+    for (const ev of c.events) apply(s, ev);
     s.offset += c.used;
     if (s.offset < s.size) cap = readCap(cap, c.cut, chunk, CHUNK);
     chunk = nextChunk(s, c.used, chunk, Math.min(cap, chunk * 2));
@@ -214,16 +214,19 @@ function restOf(list, first) {
 // The page of a list's turns that ends at number `last`, newest first until `limit` turns or
 // the reply is full, given back oldest first. first: the number of its oldest turn (last + 1
 // with none). A turn too large for one reply goes as { n, big }, as in pageOf.
-function endPageOf(list, last, limit, max, base, summary) {
+// low: the lowest number taken. shift: added to every number sent (a tail's turns, tailPage).
+function endPageOf(list, last, limit, max, base, summary, low = 1, shift = 0) {
   const parts = [];
   let used = base;
   let n = Math.min(last, list.length);
-  for (; n >= 1 && parts.length < limit; n--) {
+  for (; n >= low && parts.length < limit; n--) {
     const t = list[n - 1];
     if (!t) continue;
-    let json = JSON.stringify(summary ? summaryOf(t) : toWire(t));
+    const w = summary ? summaryOf(t) : toWire(t);
+    if (shift) for (const k of ["n", "answeredBy", "answeredIn"]) if (typeof w[k] === "number") w[k] += shift;
+    let json = JSON.stringify(w);
     let size = Buffer.byteLength(json) + 1;
-    if (base + size > max) { json = JSON.stringify({ n: t.n, big: true }); size = Buffer.byteLength(json) + 1; }
+    if (base + size > max) { json = JSON.stringify({ n: t.n + shift, big: true }); size = Buffer.byteLength(json) + 1; }
     if (used + size > max && parts.length) break;
     parts.push(json);
     used += size;
@@ -245,9 +248,11 @@ export function restartSession(e) {
   const s = e.s;
   Object.assign(s, newSession(s.id, s.file), { version: s.version + 1, clock: s.clock, senders: null, loaded: false });
   e.base = s.version;
+  // The old file's tail is not the new file's.
+  if (e.tail) e.tail = null;
 }
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, runMs = RUN_MS } = {}) {
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, runMs = RUN_MS, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
   const sessions = new Map();
   // The version each session let go of had, by file: one asked for again starts above it, so a
@@ -270,7 +275,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!e) {
       const s = freshSession(req.file, req.harness);
       s.version = retired.has(req.file) ? retired.get(req.file) + 1 : 0;
-      e = { file: req.file, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), used: 0, tail: null };
+      e = { file: req.file, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), used: 0, tail: null, failed: false };
       sessions.set(req.file, e);
     }
     e.used = now();
@@ -287,6 +292,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   function forget(e) {
     if (e.watch) { e.watch(); e.watch = null; }
     cancel(e.keep);
+    e.tail = null;
     sessions.delete(e.file);
     retired.set(e.file, e.s.version);
   }
@@ -298,8 +304,15 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       try {
         do {
           e.again = false;
-          await readTo(e, { now, restart: restartSession, onChunk: () => wake(e) });
+          await readTo(e, { now, restart: restartSession, onChunk: () => { e.failed = false; wake(e); } });
+          // Read to its end: the tail has nothing the session lacks (tailOf).
+          e.failed = false;
+          if (e.s.loaded) e.tail = null;
         } while (e.again && !closed);
+      } catch (err) {
+        // Kept until a read gets somewhere again, for a request the tail would answer (newest).
+        e.failed = true;
+        throw err;
       } finally {
         e.reading = null;
         wake(e);
@@ -346,65 +359,95 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       from = t.n;
       version = t.version;
     } else if (end) {
-      const tail = await newest(e, req.wait_ms);
+      const tail = await newest(e, req);
       if (tail) return tailPage(e, req, tail);
+      if (!e.s.loaded && !e.s.missing) return notYet(e, req);
     } else await pulled(e, req.wait_ms ?? WAIT_DEFAULT);
     // A page from the end ends before its token's turn, the oldest of the page that gave it.
     if (end) return endPage(e, req, req.next != null ? from - 1 : e.s.turns.length, version);
     return page(e, req, req.max ?? CAP, from, version);
   }
-  // For turns { from: "end" } with no token. A session read to its end, or a small file, or
-  // one not read by bytes: null once the read from the top ends or the wait runs out, and the
-  // page is made of the session as it is. A large file not yet read: its tail, read at once
-  // while the read from the top goes on, unless that read ends first.
-  async function newest(e, wait) {
-    const tail = !e.s.loaded && TAIL_HARNESSES.has(e.harness) ? tailOf(e) : null;
-    if (!tail) { await pulled(e, wait ?? WAIT_DEFAULT); return null; }
-    const got = await Promise.race([pull(e).then(() => null), tail]);
-    if (e.s.loaded || e.s.missing) return null;
-    if (!got) await pulled(e, wait ?? WAIT_DEFAULT);
-    return got;
+  // For turns { from: "end" } with no token, within wait_ms: null once the session is read to
+  // its end or the file is gone (the page is made of the session), and null when the wait runs
+  // out with nothing to show (notYet). For a large file not yet read, its tail (tailOf) as
+  // soon as that is read, while the read from the top goes on. A request that names the tail
+  // it has (after, that tail's size) waits for a tail read past it, or for the whole session.
+  // A read from the top that fails is this request's error too: while the last one failed and
+  // none has got anywhere since, the tail does not answer in its place.
+  async function newest(e, req) {
+    const until = now() + (req.wait_ms ?? WAIT_DEFAULT);
+    for (;;) {
+      if (e.s.loaded || e.s.missing) return null;
+      const top = pull(e);
+      const tl = tailOf(e);
+      const ready = Boolean(tl?.ready) && !e.failed;
+      // A tail that is reading what the file gained answers once that is in.
+      if (ready && !tl.reading && (req.after == null || tl.s.offset > req.after)) return tl;
+      const left = until - now();
+      if (left <= 0) return ready ? tl : null;
+      let t = null;
+      const timer = new Promise((r) => { t = later(tl?.ready ? Math.min(left, TAIL_POLL) : left, r); });
+      try { await Promise.race([top, timer, ...(tl?.reading ? [tl.reading] : [])]); } finally { cancel(t); }
+    }
   }
-  // The file's last bytes as a session of their own, read once per size of the file: { size,
-  // from, s }, or null for a small or missing file or a read that failed. Events before the
-  // tail's first prompt are left out, since they belong to a turn that began before it.
+  // The file's last bytes as a session of their own, for a file over tailMin not read to its
+  // end: read once from tailSpan before the end, then only what the file has gained since, one
+  // read at a time. null for a small or missing file, a harness not read by bytes, or a tail
+  // read that failed (the read from the top then answers). Its first turn stands for the turn
+  // that began before the tail: it has no prompt, and takes what the tail holds of that turn
+  // (its steps, a notification for it), as the row above would in the whole session.
   function tailOf(e) {
+    if (e.s.loaded || !TAIL_HARNESSES.has(e.harness)) return null;
     let size;
     try { size = statSync(e.file).size; } catch { return null; }
-    if (!(size > TAIL_MIN)) return null;
-    if (e.tail?.size === size) return e.tail.read;
-    const read = (async () => {
-      for (const span of TAIL_SPANS) {
-        const from = Math.max(0, size - span);
-        const te = { file: e.file, harness: e.harness, env: e.env, runMs: e.runMs, s: freshSession(e.file, e.harness) };
-        te.s.offset = from;
-        let begun = from === 0;
-        const keep = (ev) => begun || (begun = ev.k === "p" && !ev.cmd);
-        // A file replaced while its tail is read has no tail to show (the throw ends the read,
-        // caught below): the read from the top sees the new file.
-        await readTo(te, { now, keep, restart: () => { throw new Error("replaced"); } });
-        if (te.s.missing) return null;
-        if (te.s.turns.length >= TAIL_TURNS || from === 0 || span === TAIL_SPANS[TAIL_SPANS.length - 1]) return { size, from, s: te.s };
-      }
-      return null;
-    })().catch(() => null);
-    e.tail = { size, read };
-    return read;
+    let tl = e.tail;
+    if (!tl) {
+      if (!(size > tailMin)) return null;
+      const s = freshSession(e.file, e.harness);
+      s.offset = size - tailSpan;
+      apply(s, { k: "p", o: "human", t: "", ts: null });
+      tl = e.tail = { from: s.offset, s, seed: s.version, ready: false, dead: false, reading: null };
+    }
+    if (tl.dead) return null;
+    if (!tl.reading && (!tl.ready || size > tl.s.offset)) {
+      const te = { file: e.file, harness: e.harness, env: e.env, runMs: e.runMs, s: tl.s };
+      // A file replaced while its tail is read has no tail to show, and a tail the session let
+      // go of (read to its end, forgotten, the server closed) stops at its next chunk.
+      const stop = (why) => { throw new Error(why); };
+      tl.reading = readTo(te, { now, restart: () => stop("replaced"), onChunk: () => { if (closed || e.tail !== tl) stop("let go"); } })
+        .then(() => { if (tl.s.missing) stop("missing"); tl.ready = true; })
+        .catch(() => { tl.dead = true; })
+        .finally(() => { tl.reading = null; });
+    }
+    return tl;
   }
-  // A page of a tail's turns. Their numbers count from the tail's first turn, since how many
-  // turns come before it is not known yet: count is null, and tail says where in the file the
-  // tail starts, the file's size then, and how many turns the tail holds. A client shows them
-  // and asks again once the session is loaded.
-  function tailPage(e, req, tail) {
+  // A page of a tail's turns, the newest `limit`. How many turns come before the tail is not
+  // known yet, so they are numbered back from the newest (-1, then -2), numbers no turn
+  // request takes, and count is null. tail: where in the file the tail starts, how far it is
+  // read, how many turns it holds, and partial when the only one is the turn that began before
+  // the tail (no prompt, its newest part). A client shows them, and asks again with after.
+  function tailPage(e, req, tl) {
     const s = e.s;
+    const all = tl.s.turns;
+    // Turn 1 is the one from before the tail: sent only when it is all there is.
+    const partial = all.length === 1 && all[0].v > tl.seed;
+    const low = all.length > 1 ? 2 : partial ? 1 : 2;
     const ok = { session: wireSession(s), count: null, next: null, cursor: cursorOf(s, GEN), ...state(e), replaced: false, from: "end",
-      tail: { at: tail.from, size: tail.size, turns: tail.s.turns.length }, rest: { count: null, size: null, bytes: tail.from, first: s.startedAt ?? null, last: null } };
+      tail: { at: tl.from, size: tl.s.offset, turns: all.length - low + 1, partial }, rest: { count: null, size: null, bytes: tl.from, first: s.startedAt ?? null, last: null } };
     const max = req.max ?? CAP;
     const base = Buffer.byteLength(withList(req.id, ok, "turns", [])) + 1 + END_ROOM;
-    const pg = endPageOf(tail.s.turns, tail.s.turns.length, req.limit ?? LIMIT_DEFAULT, max, base, req.summary === true);
+    const pg = endPageOf(all, all.length, req.limit ?? LIMIT_DEFAULT, max, base, req.summary === true, low, -(all.length + 1));
     const line = withList(req.id, ok, "turns", pg.parts);
     if (Buffer.byteLength(line) + 1 > max) return JSON.stringify(failure(req.id, "internal", "the session header alone is over the reply limit"));
     return line;
+  }
+  // The answer from the end while the session is not read to its end and no tail is ready (a
+  // small file, a harness not read by bytes, a wait that ran out): no turns, since the newest
+  // read so far are from the middle of the file. count and rest are null, as nothing is known.
+  function notYet(e, req) {
+    const s = e.s;
+    const ok = { session: wireSession(s), count: null, next: null, cursor: cursorOf(s, GEN), ...state(e), replaced: false, from: "end", tail: null, rest: null };
+    return withList(req.id, ok, "turns", []);
   }
   // A page from the end of the session as it is now: the turns up to number `last`, oldest
   // first, a next token for the page before them (null at turn 1), and rest, what the page
@@ -649,8 +692,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // Whether a follow waits (the daemon does not idle out meanwhile).
   const waiting = () => [...sessions.values()].some((e) => e.follows.size > 0);
 
-  // How many sessions it holds now.
+  // How many sessions it holds now, and how many of them hold a tail.
   const count = () => sessions.size;
+  const tails = () => [...sessions.values()].filter((e) => e.tail).length;
 
-  return { handle, close, waiting, count, subscribe, gen: GEN, sleep };
+  return { handle, close, waiting, count, tails, subscribe, gen: GEN, sleep };
 }
