@@ -8451,7 +8451,8 @@ export default class Threads extends View {
       if (term) {
         try {
           const got = JSON.parse((await hc(["get", t4, "--json"])).stdout);
-          answered = Boolean(got?.foreground && typeof got.foreground === "object");
+          const fg = got?.foreground;
+          answered = Boolean(fg && typeof fg === "object" && (fg.name || fg.argv?.length));
           info = got ?? {};
         } catch { /* checked below */ }
       }
@@ -8459,11 +8460,12 @@ export default class Threads extends View {
       if (Date.now() - at > QUOTE_WAIT) { copyOnly("noanswer", cx); return; }
       const p = this.pane();
       const me = this.me();
-      // A remote terminal with no answer is refused: the pane's last agent report (which
+      // A remote terminal with no answer, or one that names no program, is refused, and what
+      // runs there is told from the answer alone: the pane's last agent report (which
       // foreground() falls back on) can be stale when the machine is slow or out of reach.
       const gate = canQuote({
         panelOpen: this.settingsOpen || this.choosing, exists: Boolean(this.term()), ended: this.res.ended,
-        pane: Boolean(pane), moved: Boolean(me && p && p.tab !== me.tab), answered: answered || !remote, fg: foreground(info, p), status: this.status(),
+        pane: Boolean(pane), moved: Boolean(me && p && p.tab !== me.tab), answered: answered || !remote, fg: foreground(info, remote ? null : p), status: this.status(),
       });
       if (!gate.ok) {
         if (gate.why === "panel") { this.quoting = null; record({ ...base("panel"), pasted: false }); return; }
@@ -8474,7 +8476,7 @@ export default class Threads extends View {
       const pasted = (r) => {
         const folds = out.text.length > 800 || (out.text.match(/\n/g) ?? []).length > 2;
         let text;
-        if (!r.pasted) text = `Could not focus ${t4}. Quote copied.`;
+        if (!r.pasted) text = r.focusOk ? `Could not paste into ${t4}. Quote copied.` : `Could not focus ${t4}. Quote copied.`;
         else if (gate.busy) text = `Quoted${from} into ${t4} · ${this.agent().short} will queue it`;
         else if (out.cut === "lines") text = `Quoted the first ${out.lines - 1} lines${from} into ${t4}`;
         else if (out.cut === "chars") text = `Quoted the start${from} into ${t4} · cut at 2,000 characters`;
@@ -8505,11 +8507,18 @@ export default class Threads extends View {
     this.clipAtPress = null;
     run("pane.focus", { pane });
     let tries = 0;
+    // A look or a paste that throws (also in a retry, from its timer) ends as not pasted, so
+    // the press always ends and the quote key works again.
     const step = (cx) => {
-      const ok = focused()?.terminal === this.terminal;
-      if (!ok && ++tries <= 3) { cx.timer.after(40, step); return; }
-      if (ok) run("terminal.paste");
-      done({ focusOk: ok, pasted: ok, tries });
+      let ok = false;
+      let pasted = false;
+      try {
+        ok = focused()?.terminal === this.terminal;
+        if (!ok && ++tries <= 3) { cx.timer.after(40, step); return; }
+        if (ok) run("terminal.paste");
+        pasted = ok;
+      } catch { /* told as not pasted */ }
+      done({ focusOk: ok, pasted, tries });
     };
     step(cx);
   }

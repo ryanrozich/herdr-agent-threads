@@ -25,7 +25,7 @@ async function remoteQuotePane() {
 }
 
 test("a machine that does not say what runs in its terminal gets no paste, whatever the pane last reported", async () => {
-  for (const [what, answer] of [["no answer", ""], ["an answer with no foreground", "{}"], ["an answer that is no object", "null"]]) {
+  for (const [what, answer] of [["no answer", ""], ["an answer with no foreground", "{}"], ["an answer that is no object", "null"], ["a foreground that names no program", '{"foreground":{}}'], ["a foreground with only a pid", '{"foreground":{"pid":7}}']]) {
     const { v, cx } = await remoteQuotePane();
     // The agent's last report still stands on the pane, as it does when the link drops.
     state.panes[0].app = "claude-code";
@@ -124,5 +124,31 @@ test("an answer just inside the wait is pasted once, as the agent's paste, thoug
   expect(writes()).toEqual(["clipboard", 'pane.focus {"pane":"p1"}', "terminal.paste"]);
   expect(v.lastQuote).toMatchObject({ gate: "ok", pasted: true });
   // Settled: the next press is a quote again.
+  expect(v.quoting).toBe(null);
+});
+
+test("what runs in a remote terminal is told from its machine's answer alone: a shell there gets no paste though the pane last reported an agent", async () => {
+  const { v, cx } = await remoteQuotePane();
+  state.panes[0].app = "claude-code";
+  H.hcOut = JSON.stringify({ foreground: { name: "zsh", argv: ["-zsh"] } });
+  v.quote(cx, "button");
+  await settleCx(cx);
+  cx.flush();
+  expect(writes()).toEqual(["clipboard"]);
+  expect(v.lastQuote).toMatchObject({ gate: "shell", pasted: false });
+  expect(v.toast.text).toBe("mac/t4 is at a shell. Quote copied.");
+});
+
+test("a look at the focus that throws in a retry ends the press: the quote is copied, and the next press is a quote again", async () => {
+  const { v, cx } = await remoteQuotePane();
+  // Focus is elsewhere on the first look, and the second look throws.
+  H.afterFocus = () => { H.focusNow = { terminal: "t9" }; };
+  v.quote(cx, "button");
+  await settleCx(cx);
+  H.focusNow = { get terminal() { throw new Error("gone"); } };
+  cx.flush(40);
+  expect(writes()).toEqual(["clipboard", 'pane.focus {"pane":"p1"}']);
+  expect(v.lastQuote).toMatchObject({ gate: "ok", pasted: false });
+  expect(v.toast.text).toBe("Could not focus mac/t4. Quote copied.");
   expect(v.quoting).toBe(null);
 });
