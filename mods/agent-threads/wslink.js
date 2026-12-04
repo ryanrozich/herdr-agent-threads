@@ -16,6 +16,13 @@
 //   sent again with its pane's cursor, so nothing written meanwhile is lost. Once the schedule
 //   runs out the link is down, and each subscriber hears lost(): its pane reads with the local
 //   reader again.
+// - While the window rests (rest(true): Herdr says it is not on screen), pushes are still read,
+//   since a read must always be waiting, but they are held, neither given to their panes nor
+//   acknowledged. The server sends no more once its credits are used, and a subscription's next
+//   push carries everything since the last one it sent (server/index.js take), so on waking
+//   (rest(false)) the held pushes go to their panes in order, one ack goes out, and the rest of
+//   what changed meanwhile comes as one push. Held pushes of a connection that dropped are
+//   stale: the subscriptions are sent again with each pane's cursor.
 // No timer functions here: the module loads in Herdr (test/server-terminal.test.js).
 import { CREDITS, V } from "./server/protocol.js";
 
@@ -38,6 +45,13 @@ export class WsLink {
     this.subs = new Map();
     this.waiters = [];
     this.downAt = null;
+    // While the window rests: the pushes read and held, and the socket they came on.
+    this.resting = false;
+    this.held = [];
+    this.heldSock = null;
+    // For the debug report: every push held so far, and the last rest's count and end.
+    this.heldAll = 0;
+    this.lastRest = null;
   }
 
   // Opens the connection once; ready() then resolves to whether it is up.
@@ -97,10 +111,15 @@ export class WsLink {
     try { m = JSON.parse(typeof text === "string" ? text : String(text)); } catch { return; }
     if (!m || typeof m !== "object") return;
     if (m.push != null) {
+      if (this.resting) {
+        if (this.heldSock !== sock) { this.held = []; this.heldSock = sock; }
+        this.held.push(m);
+        this.heldAll++;
+        return;
+      }
       // Read: acknowledged at once, so the server may send the next.
       this.put(sock, { v: V, op: "ack", upto: m.push });
-      const sub = [...this.subs.values()].find((x) => x.id === m.sub);
-      if (sub) { try { sub.push(m); } catch { /* the pane's */ } }
+      this.give(m);
       return;
     }
     const p = m.id != null ? this.pending.get(m.id) : null;
@@ -114,6 +133,25 @@ export class WsLink {
       p.resolve(m.ok);
     }
     this.pump();
+  }
+  give(m) {
+    const sub = [...this.subs.values()].find((x) => x.id === m.sub);
+    if (sub) { try { sub.push(m); } catch { /* the pane's */ } }
+  }
+  // The window rests (true) or is on screen again (false).
+  rest(on) {
+    on = Boolean(on);
+    if (on === this.resting) return;
+    this.resting = on;
+    if (on) return;
+    const held = this.held;
+    const sock = this.heldSock;
+    this.held = [];
+    this.heldSock = null;
+    this.lastRest = { held: held.length, at: Date.now() };
+    if (!held.length || !sock || sock !== this.sock) return;
+    for (const m of held) this.give(m);
+    this.put(sock, { v: V, op: "ack", upto: held[held.length - 1].push });
   }
   // A write, never awaited; false when the socket refuses it (closed).
   put(sock, msg) {
@@ -202,6 +240,8 @@ export class WsLink {
     const sock = this.sock;
     this.state = "down";
     this.subs.clear();
+    this.held = [];
+    this.heldSock = null;
     if (sock) this.drop(sock, false);
     for (const w of this.waiters.splice(0)) w(false);
   }
