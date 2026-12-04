@@ -335,8 +335,43 @@ test("in the Inspector alone, y goes to the terminal; once a Chat is open beside
   v.key(keyEv("y"), cx);
   expect(runs("pane.focus")).toEqual([{ pane: "p1" }]);
   chatOpens();
-  v.command("inspector", cx);
+  v.command("trajectory", cx);
   expect(runs("pane.focus")).toEqual([{ pane: "p1" }, { pane: "p2" }]);
+  expect(runs("pane.close")).toEqual([]);
+});
+
+// ---- the key on the focused Inspector closes it ----
+
+test("the inspector command on the focused Inspector pane closes it and goes to the terminal, or to its Chat", async () => {
+  const alone = await inspector(true);
+  alone.v.command("inspector", alone.cx);
+  expect([runs("pane.focus"), runs("pane.close")]).toEqual([[{ pane: "p1" }], [{ pane: "p9" }]]);
+  expect(alone.v.lastCommand).toEqual({ n: 1, name: "inspector", acted: true });
+  // A second press before the pane is gone closes nothing twice.
+  alone.v.command("inspector", alone.cx);
+  expect(runs("pane.close")).toEqual([{ pane: "p9" }]);
+  const beside = await inspector(false);
+  log.length = 0;
+  chatOpens();
+  beside.v.command("inspector", beside.cx);
+  expect([runs("pane.focus"), runs("pane.close")]).toEqual([[{ pane: "p2" }], [{ pane: "p9" }]]);
+});
+
+test("the inspector command on an Inspector pane that is not focused closes nothing, and with an argument it is no close", async () => {
+  const { v, cx } = await inspector(true);
+  H.state.panes.find((p) => p.pane === "p9").focused = false;
+  v.command("inspector", cx);
+  H.state.panes.find((p) => p.pane === "p9").focused = true;
+  v.command("inspector:x", cx);
+  expect(runs("pane.close")).toEqual([]);
+});
+
+test("in the Chat the inspector command still opens the Inspector, and in the Chat's own pane it goes back", async () => {
+  const { v, cx } = await pinPane("--extra", "3");
+  v.command("inspector", cx);
+  expect(v.traj).toBe(true);
+  v.command("inspector", cx);
+  expect([v.traj, runs("pane.close")]).toEqual([false, []]);
 });
 
 test("a Chat opened later beside an Inspector that was alone goes to it with y, and neither splits a second one", async () => {

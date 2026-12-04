@@ -9246,10 +9246,16 @@ export default class Threads extends View {
   // Shown in the Chat's own pane, the Chat's views (ui.js TO_CHAT) go back to the Chat first,
   // as its Chat button does: beside the Chat, commandTaker sends them to the Chat's pane.
   // "inspector" is the Inspector's command, and "trajectory", its name before, the same one
-  // (ui.js commandName).
+  // (ui.js commandName), but for one case: on the focused Inspector pane "inspector" closes
+  // the pane, as the key that opens DevTools closes them (closeInspector). y, and
+  // "trajectory", go to the Chat from there as before.
   command(asked, cx) {
     const name = commandName(asked);
     this.openWait = null;
+    if (String(asked) === "inspector" && this.trajPane && this.me()?.focused && this.closeInspector(cx)) {
+      if (this.debug) this.lastCommand = { n: (this.lastCommand?.n ?? 0) + 1, name: "inspector", acted: true };
+      return;
+    }
     if (this.traj && !this.trajPane && TO_CHAT.has(String(name).split(":")[0])) this.leaveTraj();
     const acted = this.traj ? this.ledgerAction(LEDGER_CMD[name] ?? name, cx) : this.action(name, cx);
     // props().debug: the last command's own name (the part before any colon, so a search's
@@ -14847,6 +14853,20 @@ export default class Threads extends View {
     // The selected turn goes with it (syncSel), so the new pane opens on it.
     this.selSent = null;
     run("pane.split", { pane: me.pane, direction: "right", mod: MOD, props: { ...this.splitProps(), view: "trajectory" } });
+    return true;
+  }
+  // The Inspector's pane closes itself (the "inspector" command on it, keys.json's
+  // cmd-alt-i): the keyboard goes to its Chat, or to the terminal when it has none, and the
+  // Chat takes its width back as after any close of the pane (trajGiveBack).
+  closeInspector(cx) {
+    const me = this.me();
+    if (!me) return false;
+    if (this.closing) return true;
+    const main = this.mainPane();
+    if (main) run("pane.focus", { pane: main.pane });
+    else this.focusTerminal(cx);
+    this.closing = true;
+    run("pane.close", { pane: me.pane });
     return true;
   }
   // The props a pane split off this one starts from: this pane's, without the opener's own.
