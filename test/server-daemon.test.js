@@ -5,7 +5,7 @@
 // mod builds. Each test's daemon has its own HOME and is stopped after the file (stopDaemons).
 import { afterAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { coreHash } from "../mods/agent-threads/remote.js";
@@ -84,7 +84,10 @@ test("a HOME long enough to pass 100 bytes puts the socket under /tmp/agent-thre
   expect(p?.sock.startsWith(`/tmp/agent-threads-${uid}/`)).toBe(true);
   expect(existsSync(p.sock)).toBe(true);
   expect(statSync(`/tmp/agent-threads-${uid}`).mode & 0o777).toBe(0o700);
-  expect(existsSync(join(h, ".cache/agent-threads/run"))).toBe(false);
+  // The home's run folder holds no socket or lock: at most the box of the daemon's long-lived
+  // client (server/follow.js), which is under the home whatever the run folder is.
+  const run = join(h, ".cache/agent-threads/run");
+  expect(existsSync(run) ? readdirSync(run).filter((f) => f !== "follow-dev") : []).toEqual([]);
 }, 30000);
 
 test("with a short HOME the socket is in ~/.cache/agent-threads/run, a folder of mode 0700", async () => {

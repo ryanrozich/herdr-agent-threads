@@ -2,7 +2,9 @@
 // background terminal (core/rpc.sh --daemon). One daemon per mod version (the hash of its
 // core-<hash> folder), held to one by a lock folder with its pid; it serves each connection a
 // reply line per request line, and exits after THREADS_SERVER_IDLE_MS (10 minutes) with no
-// request and no follow waiting.
+// request and no follow waiting. Once it listens it starts one long-lived client of its own
+// socket (follow.js), which core/rpc.sh sends requests through; it ends with the daemon, and is
+// started again if it ends before.
 //
 // It writes only in its run folder: the folder itself, the lock and pid, the socket, and the
 // WebSocket's port and token, a 0600 file in the lock folder (ownDir, writePid, writeWs,
@@ -15,6 +17,7 @@
 // to /tmp/agent-threads-<uid>/<h>-<hash>.sock, h from the home, refused when that folder is a
 // link or another user's.
 import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { connect, createServer as listen } from "node:net";
 import { fileURLToPath } from "node:url";
 import { createServer } from "./index.js";
@@ -27,6 +30,11 @@ const SOCK_MAX = 100;
 const LOCK_YOUNG_MS = 2000;
 // How long the socket of the daemon named in the lock has to take a connection.
 const ANSWER_MS = 2000;
+// The long-lived client is started again this long after it ends; one that ended sooner than
+// FOLLOW_SHORT_MS failed, and after FOLLOW_TRIES of those in a row it is not started again.
+const FOLLOW_AGAIN_MS = 500;
+const FOLLOW_SHORT_MS = 5000;
+const FOLLOW_TRIES = 5;
 
 // The hash of the core-<hash> folder this file runs from, else "dev" (the repo).
 export function hashOf(url) {
@@ -95,6 +103,13 @@ export function runDir({ env = process.env, hash = HASH } = {}) {
 export function paths(opts) {
   const { dir, sock } = runDir(opts);
   return { dir, sock, lock: `${sock}.lock`, pid: `${sock}.lock/pid`, ws: `${sock}.lock/ws.json` };
+}
+
+// The box of the daemon's long-lived client (follow.js), where core/rpc.sh leaves a request: a
+// folder under the home whatever the run folder is, so a shell finds it with no Node.
+export function followBox({ env = process.env, hash = HASH } = {}) {
+  const home = env.HOME ?? "";
+  return `${home === "/" ? "" : home}/.cache/agent-threads/run/follow-${hash}`;
 }
 
 // The run folder, made 0700; false when it is a link or another user's.
@@ -197,9 +212,11 @@ async function main() {
   let inflight = 0;
   let idle = null;
   let quitting = false;
+  let follow = null;
   const quit = (code = 0) => {
     if (quitting) return;
     quitting = true;
+    try { follow?.kill(); } catch {}
     server.close();
     // Only while the lock is still this daemon's.
     if (lockOwner() === process.pid) dropOwn();
@@ -209,6 +226,29 @@ async function main() {
     if (idle) clearTimeout(idle);
     idle = null;
     if (inflight === 0 && !server.waiting()) idle = setTimeout(() => { if (inflight === 0 && !server.waiting()) quit(0); else arm(); }, idleMs);
+  };
+  // The long-lived client, one at a time (follow.js): requests from other machines reach the
+  // socket through it, with no Node start each. Without it they come one process each, as before.
+  // One that ends while the daemon lives is started again after FOLLOW_AGAIN_MS; after
+  // FOLLOW_TRIES in a row that each ended within FOLLOW_SHORT_MS it is left off, and said so.
+  let followFails = 0;
+  const startFollow = () => {
+    if (process.env.THREADS_FOLLOW === "off" || quitting) return;
+    const at = Date.now();
+    const c = spawn(process.execPath, [fileURLToPath(new URL("./follow.js", import.meta.url)), followBox(), paths().sock], { stdio: "ignore" });
+    let over = false;
+    const ended = () => {
+      if (over) return;
+      over = true;
+      if (quitting || follow !== c) return;
+      follow = null;
+      followFails = Date.now() - at < FOLLOW_SHORT_MS ? followFails + 1 : 0;
+      if (followFails >= FOLLOW_TRIES) { process.stderr.write("agent-threads: the long-lived client keeps ending, so each request starts its own process\n"); return; }
+      setTimeout(startFollow, FOLLOW_AGAIN_MS);
+    };
+    follow = c;
+    c.on("error", ended);
+    c.once("exit", ended);
   };
   const sock = listen((conn) => {
     let buf = "";
@@ -233,7 +273,10 @@ async function main() {
     });
   });
   sock.on("error", (e) => { process.stderr.write(`agent-threads: ${e.message}\n`); quit(7); });
-  sock.listen(paths().sock, () => arm());
+  sock.listen(paths().sock, () => {
+    arm();
+    startFollow();
+  });
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => quit(0));
   // The WebSocket for the mod here; without it the Unix socket still serves.
   const track = (p) => {
