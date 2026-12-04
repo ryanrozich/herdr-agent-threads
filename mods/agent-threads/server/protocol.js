@@ -8,7 +8,7 @@
 
 export const V = 1;
 export const CAP = 1048576;
-export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow"];
+export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "image"];
 export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token"];
 export const HARNESSES = ["claude", "codex", "opencode", "pi", "cursor", "antigravity"];
 // The bounds of the fields that take a number.
@@ -18,6 +18,9 @@ export const WAIT_DEFAULT = 20000;
 export const MAX_MIN = 65536;
 // The longest string id sent back, in UTF-8 bytes; a longer one is refused with a null id.
 export const MAX_ID = 256;
+// An image request's page, in bytes of the image before base64 (server/image.js keeps to them).
+export const IMAGE_PAGE_MIN = 3072;
+export const IMAGE_PAGE_MAX = 720000;
 
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
@@ -77,6 +80,13 @@ export function check(req) {
     case "detail":
       if (!isStr(callOf(req)) || !callOf(req)) return bad("call (or a string id) must name the call");
       return "tail" in req && req.tail != null && typeof req.tail !== "boolean" ? bad("tail must be a boolean") : null;
+    case "image":
+      // u: the prompt's line (a turn's imgLine); i: which of its images; at: the byte to start at.
+      if (!isStr(req.u) || !/^[0-9A-Za-z_-]{1,200}$/.test(req.u)) return bad("u must name the prompt's line");
+      if (!isInt(req.i) || req.i < 0) return bad("i must be an integer >= 0");
+      if ("at" in req && req.at != null && !(isInt(req.at) && req.at >= 0)) return bad("at must be an integer >= 0");
+      if ("max" in req && req.max != null && !(isInt(req.max) && req.max >= IMAGE_PAGE_MIN && req.max <= IMAGE_PAGE_MAX)) return bad(`max must be an integer ${IMAGE_PAGE_MIN}..${IMAGE_PAGE_MAX}`);
+      return null;
     case "follow":
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
       return waitMs(req, true);

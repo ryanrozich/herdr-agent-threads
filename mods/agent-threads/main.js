@@ -114,7 +114,7 @@ import {
   noteSkip, skipNote, markTurn,
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
-import { splitAddress, fileKey, sessionKeyOn, coreHash, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello } from "./remote.js";
+import { splitAddress, fileKey, sessionKeyOn, coreHash, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
@@ -252,6 +252,14 @@ function mark(key, size) {
 // Pasted images, decoded by image.sh into the mod's data folder (kept across installs, never
 // in the repo, trimmed to 200 MB). image() takes paths from the app home.
 const IMG_DIR = `data/${MOD}/images`;
+// A session on another machine: the agents whose images its session server gives
+// (server/image.js), and how long a load that failed waits before it is tried again: 30 s, then
+// twice as long each time, IMG_TRIES tries in all. After the last the tile keeps its note until
+// the pane is opened again.
+const IMG_SERVED = ["claude", "codex", "pi"];
+const IMG_RETRY_MS = 30000;
+const IMG_TRIES = 5;
+const imgWait = (tries) => IMG_RETRY_MS * 2 ** Math.max(0, (tries ?? 1) - 1);
 // Bytes per extractor call. A 6.7 MB busy transcript reads in 4 calls, so the header's
 // percentage moves, and each call's parse and apply run in slices (read()).
 // A read's first extractor call takes CHUNK, so the first figures (and the opening's newest
@@ -4495,6 +4503,7 @@ export default class Threads extends View {
           // While the window rests, no follow goes out, so nothing crosses the network; the pane
           // reads once it is on screen again (wake), and follows from there.
           if (this.resting) { await cx.sleep(1000); continue; }
+          this.srvSeen(cx, s.on, serverOn(s.on));
           // Read through the machine's session server: its follow, a long poll that returns at a
           // change (read with turns since the cursor), a new transcript in the folder (looked up,
           // as /clear), the file gone, or after the wait. One that fails waits a second, and the
@@ -8103,45 +8112,113 @@ export default class Threads extends View {
     const u = turn.imgLine;
     if (!u || !turn.images?.length) return;
     this.imgs ??= new Map();
-    if (this.imgs.has(u)) return;
+    // A prompt on another machine is asked for again once its session server answers, and
+    // one with an image that may still load (imgAgain) once its wait is over.
+    const was = this.imgs.get(u);
+    if (was && !(was.st === "remote" && serverOn(was.on)) && !this.imgAgain(was)) return;
     const s = this.sessions[Number(String(key).split(":")[0])];
     const sid = idOf(s?.file).replace(/[^0-9A-Za-z_-]/g, "");
     if (!s?.file || !sid) { this.imgs.set(u, { st: "err" }); return; }
-    // An image in a session on another machine is not decoded there yet: its tile says so.
-    if (s.on) { this.imgs.set(u, { st: "remote", on: s.on }); return; }
+    if (s.on) {
+      // A session on another machine: its images come through that machine's session server
+      // into this computer's cache. With no server there (no Node), the tile says where it is.
+      if (!serverOn(s.on) || !IMG_SERVED.includes(harnessOfFile(s.file))) { this.imgs.set(u, { st: "remote", on: s.on }); return; }
+      // The images a try before this one loaded stay on their tiles meanwhile.
+      this.imgs.set(u, { st: "wait", on: s.on, ...(was?.files?.length ? { files: was.files } : {}) });
+      (this.imgDueOn ??= []).push({ u, file: s.file, sid, on: s.on, n: turn.images.length, tries: was?.tries ?? 0 });
+      return;
+    }
     this.imgs.set(u, { st: "wait" });
     (this.imgDue ??= []).push({ u, file: s.file, sid });
   }
 
+  // Whether a remote prompt with an image that did not load (all of them: st "fail"; some:
+  // miss) is asked for again now: its machine's server answers, its wait is over, and it has
+  // tries left.
+  imgAgain(e) {
+    return (e.st === "fail" || e.miss?.length > 0) && (e.tries ?? 0) < IMG_TRIES && serverOn(e.on) && Date.now() - e.at >= imgWait(e.tries);
+  }
+
+  // The follow loop saw machine on's session server answering (up) or not. The first time it
+  // answers after it did not, a pane with a tile that waits on it draws ("not shown yet", or an
+  // image to try again whose wait ended while the machine was silent), so the tile's images
+  // are asked for again: a finished session draws nothing by itself.
+  srvSeen(cx, on, up) {
+    const back = up && this.srvLost === on;
+    this.srvLost = up ? null : on;
+    const waits = (e) => e.on === on && (e.st === "remote" || ((e.st === "fail" || e.miss?.length > 0) && (e.tries ?? 0) < IMG_TRIES));
+    if (!back || ![...(this.imgs?.values() ?? [])].some(waits)) return;
+    this.imgVer = (this.imgVer ?? 0) + 1;
+    cx.notify();
+  }
+
+  // A remote prompt's images (job.on): the ones already in the cache, then each other one
+  // page by page from the machine's session server (remote.js fetchImages). What the pane
+  // keeps of it:
+  //   ok      at least one image is here (files); miss names the ones to try again
+  //   err     none is here and none will be (the tile is the plain icon, as on this computer)
+  //   fail    none is here, and they are tried again (at, tries)
+  //   remote  the machine stopped answering: asked again once its server answers
+  async remoteImages(job) {
+    const root = `${appHome()}/${IMG_DIR}`;
+    const dir = imageFolder(job.on, job.sid);
+    // One token for the pane, so a load tried again writes over the part its last try left.
+    this.imgToken ??= Math.random().toString(36).slice(2, 10) || "0";
+    const token = this.imgToken;
+    const addr = serverAddr(job.file);
+    const r = await fetchImages({
+      u: job.u, count: job.n,
+      have: () => exec("sh", [SCRIPT("imagecache.sh"), "have", root, dir, job.u, String(job.n)]),
+      // A machine a call before this one found gone is not asked: rpcOn would wait out the
+      // exec's time once for each prompt in the queue.
+      ask: (i, at) => (serverOn(job.on) ? rpcOn(job.on, "image", { ...addr, u: job.u, i, at }) : Promise.reject(new Error(`No session server on ${job.on}`))),
+      put: (name, at, of, args) => exec("sh", [SCRIPT("imagecache.sh"), "part", root, dir, name, token, String(at), String(of), ...args]),
+    });
+    const files = r.files.map((x) => (x.gone ? x : { i: x.i, path: `${IMG_DIR}/${dir}/${x.file}`, w: x.w, h: x.h }));
+    if (!r.fail.length) return { st: files.length ? "ok" : "err", files, on: job.on };
+    if (r.lost && !files.length) return { st: "remote", on: job.on };
+    return { st: files.length ? "ok" : "fail", files, miss: r.fail, on: job.on, at: Date.now(), tries: (job.tries ?? 0) + (r.lost ? 0 : 1) };
+  }
+
+  // A local prompt's images, decoded by image.sh into the cache.
+  async localImages(job) {
+    const r = await exec("sh", [SCRIPT("image.sh"), job.file, job.u, `${appHome()}/${IMG_DIR}`, job.sid, harnessOfFile(job.file)]);
+    if (r.code !== 0) return { st: "err" };
+    // A Pi paste whose temp file is gone: the card says so instead of showing an image.
+    const files = imageLines(r.stdout).filter((x) => x.file || x.gone).map((x) => (x.gone ? x : { i: x.i, path: `${IMG_DIR}/${job.sid}/${x.file}`, w: x.w, h: x.h }));
+    return files.length ? { st: "ok", files } : { st: "err" };
+  }
+
+  // Two queues, one prompt at a time each: this computer's (image.sh) and the other machines'
+  // (the session server), so a slow or silent machine never holds up a local prompt's images.
   flushImages(cx) {
-    if (this.imgBusy || !this.imgDue?.length) return;
+    this.imgLane(cx, "imgDue", "imgBusy");
+    this.imgLane(cx, "imgDueOn", "imgBusyOn");
+  }
+
+  imgLane(cx, due, busy) {
+    if (this[busy] || !this[due]?.length) return;
     // The timer is asked for before the decode is marked as running, as in flushCalls: a render
     // Herdr stopped between the two left the mark with no timer to clear it.
     this.after(cx, 0, (cx) => {
-      const job = this.imgDue.shift();
-      if (!job) { this.imgBusy = false; return; }
+      const job = this[due].shift();
+      if (!job) { this[busy] = false; return; }
       cx.spawn(async (cx) => {
-        let files = null;
-        try {
-          const r = await exec("sh", [SCRIPT("image.sh"), job.file, job.u, `${appHome()}/${IMG_DIR}`, job.sid, harnessOfFile(job.file)]);
-          if (r.code === 0) {
-            const lines = r.stdout.split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } })
-              .filter((x) => x && Number.isInteger(x.i));
-            // A Pi paste whose temp file is gone: the card says so instead of showing an image.
-            files = [...lines.filter((x) => /^[0-9A-Za-z_-]+-\d+\.(png|jpg|gif|webp)$/.test(String(x.file)))
-              .map((x) => ({ i: x.i, path: `${IMG_DIR}/${job.sid}/${x.file}`, w: Number(x.w) || 0, h: Number(x.h) || 0 })),
-            ...lines.filter((x) => x.gone === true).map((x) => ({ i: x.i, gone: true }))];
-          }
-        } catch { files = null; }
-        // Closed while image.sh ran (forget), as in flushCalls.
+        let e;
+        try { e = job.on ? await this.remoteImages(job) : await this.localImages(job); }
+        catch { e = job.on ? { st: "fail", on: job.on, at: Date.now(), tries: (job.tries ?? 0) + 1 } : { st: "err" }; }
+        // Closed while the load ran (forget), as in flushCalls.
         if (this.forgotten) return;
-        this.imgs.set(job.u, files?.length ? { st: "ok", files } : { st: "err" });
-        this.imgBusy = false;
+        this.imgs.set(job.u, e);
+        this[busy] = false;
         this.imgVer = (this.imgVer ?? 0) + 1;
+        // An image to try again: the pane draws when its wait is over, so the try does not
+        // depend on something else drawing it (a finished session draws nothing by itself).
+        if (e.at && (e.tries ?? 0) < IMG_TRIES) this.after(cx, imgWait(e.tries) + 50, (cx) => { this.imgVer = (this.imgVer ?? 0) + 1; cx.notify(); });
         cx.notify();
       });
     });
-    this.imgBusy = true;
+    this[busy] = true;
   }
 
   // The decoded file for a turn's image i ({path, w, h}), or null; whether its file is gone;
@@ -8149,6 +8226,16 @@ export default class Threads extends View {
   imgFile(turn, i) { return this.imgs?.get(turn.imgLine)?.files?.find((f) => f.i === i && !f.gone) ?? null; }
   imgGone(turn, i) { return Boolean(this.imgs?.get(turn.imgLine)?.files?.some((f) => f.i === i && f.gone)); }
   imgState(turn) { return this.imgs?.get(turn.imgLine)?.st ?? "wait"; }
+  // What the tile of image i says while it has no image, for a prompt on another machine, or
+  // null: while it loads, when it could not be loaded (and may be tried again), and when the
+  // machine has no session server. An image that will never load has the plain icon.
+  imgNote(turn, i) {
+    const e = this.imgs?.get(turn.imgLine);
+    if (!e?.on || e.files?.some((f) => f.i === i)) return null;
+    if (e.st === "wait") return `Loading from ${e.on}`;
+    if (e.st === "fail" || e.miss?.includes(i)) return `Image on ${e.on} could not be loaded`;
+    return e.st === "remote" ? `Image on ${e.on}, not shown yet` : null;
+  }
 
   // The tiles over a message (ui.js tileRow): the images that fit, then "+N". Each opens the
   // review at its image.
@@ -8159,12 +8246,13 @@ export default class Threads extends View {
     return h_flex().h(L.size).gap(TILE_GAP).justify_end().items_center().min_w(0)
       .children(L.tiles.map(({ i, w }) => {
         const f = this.imgFile(turn, i);
+        const note = f ? null : this.imgNote(turn, i);
         return div().flex_none().w(w).h(L.size).rounded(10).overflow_hidden().border_1().border_color(t.border).bg(t.background)
           .when(Boolean(f), (el) => el.child(image(f.path).size_full()))
-          .when(!f && this.imgState(turn) !== "remote", (el) => el.flex().items_center().justify_center().child(svg(ICON("image")).size(16).text_color(t.dim)))
-          .when(!f && this.imgState(turn) === "remote", (el) => el.flex().flex_col().items_center().justify_center().gap(2).px(4)
+          .when(!f && !note, (el) => el.flex().items_center().justify_center().child(svg(ICON("image")).size(16).text_color(t.dim)))
+          .when(!f && Boolean(note), (el) => el.flex().flex_col().items_center().justify_center().gap(2).px(4)
             .child(svg(ICON("image")).size(14).text_color(t.dim))
-            .child(div().text_size(9).text_color(t.dim).text_center().child(`Image on ${this.imgs.get(turn.imgLine).on}, not shown yet`)));
+            .child(div().text_size(9).text_color(t.dim).text_center().child(note)));
       }))
       .when(L.more > 0, (el) => el.child(div().flex_none().w(44).h(L.size).rounded(10).border_1().border_color(t.border).flex().items_center().justify_center()
         .text_size(12).text_color(t.muted).child(`+${L.more}`)));
