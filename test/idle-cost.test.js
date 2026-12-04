@@ -3,7 +3,7 @@
 // whose 120 ms timer has stopped still does that timer's work when there is some.
 // THREADS_IDLE_BENCH=1 prints the counts as a table.
 import { test, expect } from "bun:test";
-import { setup, pane, fixture, H, hostReads } from "./render-harness.js";
+import { setup, pane, fixture, H, hostReads, keyEv } from "./render-harness.js";
 import { idleRun, table } from "./idle-bench.js";
 
 setup();
@@ -66,10 +66,90 @@ test("a draw Herdr stopped in an idle pane is asked for again", async () => {
   expect(r.v.renderCuts).toBe(1);
 }, 60000);
 
-test("the day pill of a scroll is taken down although nothing else happens", async () => {
-  const r = await idleRun({ seconds: 20, at: [[10100, (v, cx) => { v.scrollSeenAt = Date.now(); cx.notify(); }]] });
+// A wheel over the list as Herdr sends it: the handler runs, and no draw is asked for.
+const wheel = (v, cx) => v.listWheel({ delta: { y: 30 } }, cx);
+// The list's own drawing pass for a scrolled frame, which no draw of the pane comes with.
+const listPass = (cx, start, end) => H.lastList.draw({ start, end }, cx);
+// Each second of the clock's phase: the 1 s clock is at most that far away.
+const PHASES = [10050, 10250, 10450, 10650, 10850, 10990];
+
+test("the day pill of a wheel scroll in an idle pane is taken down although nothing else happens", async () => {
+  const r = await idleRun({ seconds: 20, turns: 40, at: [[10100, (v, cx) => { wheel(v, cx); expect(v.scrollSeenAt).toBeGreaterThan(0); }]] });
   expect(r.v.scrollSeenAt).toBe(0);
-  expect(r.askedAt.some((t) => t >= 10100 + 1500 && t <= 10100 + 1500 + 250)).toBe(true);
+  expect(r.askedAt.some((t) => t >= 10100 + 1500 && t <= 10100 + 1500 + 130)).toBe(true);
+  expect(r.live).toEqual([1000, 5000]);
+}, 60000);
+
+test("a wheel scroll in an idle pane starts the 120 ms timer, and what the list's pass asks is drawn within 130 ms", async () => {
+  for (const off of PHASES) {
+    let live = null;
+    const r = await idleRun({ seconds: 20, turns: 40, at: [[off, (v, cx) => { wheel(v, cx); live = cx.live(); v.stickyDue = true; }]] });
+    expect(live).toEqual([120, 1000, 5000]);
+    expect(r.askedAt[0] - off).toBeLessThanOrEqual(130);
+  }
+}, 120000);
+
+test("a scroll with no wheel (the list's bar) in an idle pane is drawn within 130 ms", async () => {
+  for (const off of PHASES) {
+    const r = await idleRun({ seconds: 20, turns: 40, at: [[off, (v, cx) => {
+      v.stickyDue = false;
+      listPass(cx, 3, 6);
+      // The rows on screen changed: the rail's highlight is owed a draw.
+      expect(v.stickyDue).toBe(true);
+    }]] });
+    expect(r.askedAt[0] - off).toBeLessThanOrEqual(130);
+    expect(r.live).toEqual([1000, 5000]);
+  }
+}, 120000);
+
+test("the list's pass in an idle pane that changes nothing starts no timer", async () => {
+  let live = null;
+  await idleRun({ seconds: 20, turns: 40, at: [[10100, (v, cx) => {
+    listPass(cx, 3, 6);
+    // That one's draw is done and its timer gone; the same rows laid out again owe nothing.
+    v.stickyDue = false;
+    v.fastStop();
+    listPass(cx, 3, 6);
+    expect(v.stickyDue).toBe(false);
+    live = cx.live();
+  }]] });
+  expect(live).toEqual([1000, 5000]);
+}, 60000);
+
+test("a key or a click in an idle pane starts the 120 ms timer before the draw it asks for", async () => {
+  const live = [];
+  await idleRun({ seconds: 20, at: [
+    [10100, (v, cx) => { v.key(keyEv("j"), cx); live.push(cx.live()); }],
+    [15100, (v, cx) => { expect(cx.live()).toEqual([1000, 5000]); v.click("no-such-row", cx); live.push(cx.live()); }],
+  ] });
+  expect(live).toEqual([[120, 1000, 5000], [120, 1000, 5000]]);
+}, 60000);
+
+test("a draw Herdr stopped whose own 120 ms timer never runs is asked for again within a second and a quarter", async () => {
+  for (const off of PHASES) {
+    // The first draw after the idle time: it starts the timer, and the stop takes both.
+    const dead = { timer: { every: () => ({ cancel() {}, is_done: () => false }) } };
+    const r = await idleRun({ seconds: 20, at: [[off, (v) => { v.fastWake(dead); v.renderOpen = true; v.renderAt = performance.now(); }]] });
+    expect(r.askedAt[0] - off).toBeLessThanOrEqual(1250);
+    expect(r.v.renderOpen).toBe(false);
+    // A timer that runs took the dead one's place, did its 3 s and stopped.
+    expect(r.fires["every 120 ms"]).toBeGreaterThan(10);
+    expect(r.live).toEqual([1000, 5000]);
+  }
+}, 120000);
+
+test("a 120 ms timer Herdr refused to make is made at the next need", async () => {
+  let threw = null;
+  const r = await idleRun({ seconds: 30, at: [[10100, (v) => {
+    const said = console.log;
+    console.log = () => {};
+    try { v.fastWake({ timer: { every: () => { throw new RangeError("too many tasks"); } } }); } catch (e) { threw = e; } finally { console.log = said; }
+    expect(v.fast).toBe(null);
+    v.shareDue = true;
+  }]] });
+  expect(threw).toBe(null);
+  expect(r.askedAt[0]).toBeLessThanOrEqual(10100 + 1000 + 250);
+  expect(r.v.shareDue).toBe(false);
 }, 60000);
 
 test("one tick of the clock reads Herdr's pane list once, and code outside a tick or a draw reads it at each call", async () => {
@@ -86,4 +166,36 @@ test("one tick of the clock reads Herdr's pane list once, and code outside a tic
   const draw = reads() - before;
   expect(draw).toBeGreaterThan(0);
   expect(draw).toBeLessThanOrEqual(3);
+});
+
+test("a scope a stopped draw left open answers nothing from its memo once Herdr's 50 ms stop has passed", async () => {
+  const { v, cx } = await pane(fixture("--only", "2"));
+  const realDate = Date.now;
+  let t = realDate.call(Date);
+  Date.now = () => t;
+  let late = null;
+  let early = null;
+  try {
+    const inner = v.renderIn.bind(v);
+    // Still inside the draw's scope, as code is that runs after a stop (Herdr's stop runs no
+    // finally, so the scope never closes).
+    v.renderIn = (cx) => {
+      const out = inner(cx);
+      const was = H.state.panes;
+      H.state.panes = [{ pane: "p9", tab: "A", terminal: "t4", program: { key: "claude", name: "Claude Code" } }, was[1]];
+      t += 30;
+      early = v.pane()?.pane;
+      t += 20;
+      late = v.pane()?.pane;
+      H.state.panes = was;
+      return out;
+    };
+    v.render(cx);
+  } finally {
+    Date.now = realDate;
+    delete v.renderIn;
+  }
+  // 30 ms into a draw the first answer stands; at 50 ms, when Herdr stops a draw, it does not.
+  expect(early).toBe("p1");
+  expect(late).toBe("p9");
 });

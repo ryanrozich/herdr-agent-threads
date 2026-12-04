@@ -91,11 +91,14 @@ import {
 // (hostScope) the first answer stands for the rest. Outside one (a key, a click, an awaited
 // step) every call asks Herdr, as before. The first call of a draw still asks Herdr, which is
 // how Herdr learns the pane draws from the list. A scope a stop left open (Herdr's stop runs no
-// finally) ends at the next scope, or HOST_MEMO_MS after it began.
-const HOST_MEMO_MS = 100;
+// finally) ends HOST_MEMO_MS after it began: sooner than the 50 ms at which Herdr stops a draw,
+// its shortest stop, so no code that runs after a stop is answered from the stopped scope.
+const HOST_MEMO_MS = 40;
 let hostMemo = null;
-const hostNow = () => globalThis.performance?.now?.() ?? Date.now();
-const memoOpen = () => { const m = hostMemo; return m && hostNow() - m.at <= HOST_MEMO_MS && hostNow() >= m.at ? m : null; };
+// By the wall clock: a few ms either way are nothing to it, and a clock that went back ends
+// the scope (the next call asks Herdr).
+const hostNow = () => Date.now();
+const memoOpen = () => { const m = hostMemo; if (!m) return null; const age = hostNow() - m.at; return age >= 0 && age <= HOST_MEMO_MS ? m : null; };
 const panes = () => { const m = memoOpen(); return m ? (m.panes ??= hostPanes()) : hostPanes(); };
 const terminals = () => { const m = memoOpen(); return m ? (m.terminals ??= hostTerminals()) : hostTerminals(); };
 const settings = () => { const m = memoOpen(); if (!m) return hostSettings(); if (m.settings === undefined) m.settings = hostSettings() ?? null; return m.settings; };
@@ -293,14 +296,15 @@ const CUT_MS = 5000;
 // for the rows to be built and shaped before it goes ahead with the heights it has.
 const CUT_WATCH_MS = 250;
 // The 120 ms timer (fastTick) runs while the pane has something for it, and FAST_IDLE_MS after:
-// a draw, a write to the session, a scroll, a draw another pane or the list asked for, a
-// stopped draw to ask again, a Trajectory detail to read. Then it is cancelled, and the next of
-// those starts it again (fastWake). The 1 s clock starts it too, for work no draw brought, and
-// starts another when the one it has went FAST_DEAD_MS with no run (asked for in a draw Herdr
-// stopped, it may never run). On a Herdr whose timers give no handle to cancel, it never stops.
+// a draw, a write to the session, a key, a click, a scroll, a draw another pane or the list
+// asked for, a stopped draw to ask again, a Trajectory detail to read. Then it is cancelled, and
+// the next of those starts it again (fastWake). The 1 s clock starts it too, for work that came
+// with none of those, and starts another when the one it has went FAST_DEAD_MS with no run
+// (asked for in a draw Herdr stopped, it may never run). On a Herdr whose timers give no handle
+// to cancel, it never stops.
 const FAST_MS = 120;
 const FAST_IDLE_MS = 3000;
-const FAST_DEAD_MS = 1000;
+const FAST_DEAD_MS = 3 * FAST_MS;
 // What a draw should cost. Reshaping and building rows share what the rest of the last draw
 // left of it, each down to its floor, so a machine where the rest of a draw is slow does
 // less of both per frame and stays clear of Herdr's 50 ms stop.
@@ -1675,11 +1679,7 @@ export default class Threads extends View {
     // A render Herdr stopped left renderOpen set (no timer runs during a render), and
     // Herdr asks for no render after it: ask for one. This timer is started outside any render
     // where it can be, since a timer asked for inside a stopped render may never run (fastWatch).
-    if (this.renderOpen && now() - (this.renderAt ?? 0) >= CUT_WATCH_MS && now() - (this.cutPokeAt ?? 0) >= CUT_WATCH_MS) {
-      this.cutPokeAt = now();
-      cx.notify();
-      asked = true;
-    }
+    if (this.cutPoke(cx)) asked = true;
     // The day pill goes DAY_PILL_MS after the last scroll.
     if (this.scrollSeenAt && Date.now() - this.scrollSeenAt >= DAY_PILL_MS) { this.scrollSeenAt = 0; this.stickyDue = true; }
     if (this.stickyDue) { this.stickyDue = false; cx.notify(); asked = true; }
@@ -1688,6 +1688,14 @@ export default class Threads extends View {
     // The Trajectory detail's call, once its selection has settled (detailTick).
     this.detailTick(cx);
     return asked;
+  }
+  // A draw Herdr stopped is asked for again. From the 120 ms timer, and from the 1 s clock too
+  // (fastWatch), since the timer in hand may be one the stopped draw asked for.
+  cutPoke(cx) {
+    if (!this.renderOpen || now() - (this.renderAt ?? 0) < CUT_WATCH_MS || now() - (this.cutPokeAt ?? 0) < CUT_WATCH_MS) return false;
+    this.cutPokeAt = now();
+    cx.notify();
+    return true;
   }
   // Whether the 120 ms timer has work waiting: a draw to ask for, a day pill to take down, a
   // stopped draw, or a Trajectory detail still settling or being read.
@@ -1699,16 +1707,26 @@ export default class Threads extends View {
   // Something happened in the pane: the 120 ms timer runs from now, for FAST_IDLE_MS at least.
   fastWake(cx) {
     this.fastAt = now();
+    // One in hand that has missed its runs (asked for in a draw Herdr stopped) is let go of.
+    if (this.fast && now() - (this.fastBeat ?? 0) > FAST_DEAD_MS) this.fastStop();
     if (this.fast || this.forgotten) return;
-    const mine = (this.fast = { h: null });
+    // Kept only once Herdr has made it: a call Herdr refused (too many tasks), or a stop
+    // before it answered, leaves none in hand, and the next need asks again.
+    const mine = { h: null };
+    try {
+      mine.h = cx.timer.every(FAST_MS, (cx) => hostScope(() => {
+        // One this pane let go of, or never took (a stop just after Herdr made it).
+        if (this.fast !== mine) { mine.h?.cancel?.(); return; }
+        this.fastBeat = now();
+        if (this.fastTick(cx) || this.fastBusy()) { this.fastAt = now(); return; }
+        if (this.forgotten || this.resting || now() - this.fastAt >= FAST_IDLE_MS) this.fastStop();
+      })) ?? null;
+    } catch (e) {
+      console.log(`agent-threads: the 120 ms timer could not be started: ${e?.message ?? e}`);
+      return;
+    }
+    this.fast = mine;
     this.fastBeat = now();
-    mine.h = cx.timer.every(FAST_MS, (cx) => hostScope(() => {
-      // One this pane let go of whose handle could not cancel it.
-      if (this.fast !== mine) { mine.h?.cancel?.(); return; }
-      this.fastBeat = now();
-      if (this.fastTick(cx) || this.fastBusy()) { this.fastAt = now(); return; }
-      if (this.forgotten || this.resting || now() - this.fastAt >= FAST_IDLE_MS) this.fastStop();
-    })) ?? null;
   }
   // The timer is cancelled where Herdr gave a handle that can; where it gave none, it runs on
   // as it always has.
@@ -1718,11 +1736,13 @@ export default class Threads extends View {
     this.fast = null;
     f.h.cancel();
   }
-  // From the 1 s clock: the 120 ms timer is started for work that came with no draw (another
-  // pane's read, a stopped draw), and started again when the one in hand has not run.
+  // From the 1 s clock: the 120 ms timer is started for work that came with nothing that
+  // starts it (another pane's read), and started again when the one in hand has missed its
+  // runs. A stopped draw is asked for again from here as well, whatever the timer does.
   fastWatch(cx) {
-    if (this.fast && now() - (this.fastBeat ?? 0) > FAST_DEAD_MS && typeof this.fast.h?.cancel === "function") this.fastStop();
+    if (this.fast && now() - (this.fastBeat ?? 0) > FAST_DEAD_MS) this.fastStop();
     if (!this.fast && this.fastBusy()) this.fastWake(cx);
+    this.cutPoke(cx);
   }
 
   // Whether the window is off screen now, and the change when it moved: resting tells the
@@ -7768,9 +7788,12 @@ export default class Threads extends View {
   // step, a session switch): what a kept step or a card's scroll waits on is off.
   readerMoved() { this.readerMoves = (this.readerMoves ?? 0) + 1; }
 
-  listWheel(e) {
+  listWheel(e, cx) {
     const dy = Number(e?.delta?.y) || 0;
     if (!dy || this.openActive()) return;
+    // A wheel asks for no draw: the 120 ms timer draws what the scroll changes (the day pill,
+    // the sticky day, the rail), so it runs from here.
+    if (cx?.timer) this.fastWake(cx);
     // A list that fits the pane (the spacer above it) does not scroll at all.
     if (this.rowsMemo?.[0]?.kind === "spacer") return;
     this.readerMoved();
@@ -8655,6 +8678,9 @@ export default class Threads extends View {
   }
 
   click(key, cx) {
+    // Started here, outside the draw this asks for: a timer asked for in a draw Herdr stops
+    // may never run (fastWake).
+    if (cx?.timer) this.fastWake(cx);
     // The release that sent this click ends the press: a move after it is no drag (notePointer).
     // Left set, the pointer going on more than DRAG_SLOP within OPEN_WAIT_MS read as a drag and
     // dropped the pending open, so a click on a closed pin or turn showed only its row.
@@ -8933,6 +8959,8 @@ export default class Threads extends View {
     return "elsewhere";
   }
   key(e, cx) {
+    // As at a click: the 120 ms timer is started outside the draw the key asks for.
+    if (cx?.timer) this.fastWake(cx);
     // Any key wins over a press's pending open (OPEN_WAIT_MS): j, Enter or Esc pressed just
     // after a click acts on its own, and the turn is not opened behind it.
     this.openWait = null;
@@ -12275,6 +12303,9 @@ export default class Threads extends View {
         .on_size_change((size, cx) => {
           const h = size.height / this.zoom();
           if (Math.abs(h - this.listH) <= 1) return;
+          // The draw of a new size is the likeliest to be stopped: the 120 ms timer that asks
+          // for it again is started here, outside that draw.
+          if (cx?.timer) this.fastWake(cx);
           // Following at the end, a shorter list keeps the end: Herdr keeps the offset from the
           // top, so the rows at the bottom would go out of view. By follow, not by the end on
           // screen: the layout at the new height may come before this, with the end already off.
@@ -12282,10 +12313,10 @@ export default class Threads extends View {
           this.listH = h;
           cx.notify();
         })
-        .on_scroll_wheel((e) => { if (!this.covered()) this.listWheel(e); })
+        .on_scroll_wheel((e, cx) => { if (!this.covered()) this.listWheel(e, cx); })
         .child(h_flex().size_full().justify_center().child(div().h_full().w_full()
           .child(v_virtual_list(this.listGen ? `threads-list-${this.listGen}` : "threads-list", rows.length, slots, (i) => rows[i]?.key ?? `gone:${i}`,
-            (range) => this.listItems(t, rows, slots, range, focusedPanel, dim))
+            (range, cx) => this.listItems(t, rows, slots, range, focusedPanel, dim, cx))
             .track_scroll(this.scroll)
             .on_item_click((key, cx) => this.click(key, cx))
             .size_full())))
@@ -13524,7 +13555,7 @@ export default class Threads extends View {
   // The list's items for the range on screen. An error thrown here blanks the whole list
   // until it scrolls or resizes, and Herdr reports nothing, so each item is drawn on its own:
   // one that fails shows as a short error row, and the error is kept for the owner.
-  listItems(t, rows, slots, range, focusedPanel, dim) {
+  listItems(t, rows, slots, range, focusedPanel, dim, cx) {
     if (this.drawingRow) this.rowCut(this.drawingRow);
     // gpui also asks for item 0 alone, to measure the list's width. That is not the top of
     // the pane, and taking it as the top would move a pin's place to the first row.
@@ -13567,6 +13598,10 @@ export default class Threads extends View {
       try { this.stickCheck(rows, prevShown, range.start); } catch (e) { this.drawFailed(e, null); }
       if (this.unseen && this.bottomShown) { if (this.unseen === true) this.stickyDue = true; this.unseen = false; }
       else if (this.unseen === "pending") { this.unseen = true; this.stickyDue = true; }
+      // This pass owes the pane a draw and may have come with none (a scroll by the list's own
+      // bar): the 120 ms timer asks for it, so it runs from here. Only then: a pass that
+      // changes nothing starts no timer, however often Herdr lays the list out.
+      if (this.stickyDue && cx?.timer) this.fastWake(cx);
     }
     const out = [];
     for (let i = range.start; i < range.end; i++) {
