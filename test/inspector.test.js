@@ -109,6 +109,8 @@ test("openerSelf: a pane Herdr restored is the one the Inspector's map names as 
   const more = [term("p1", "t1"), threads("p9"), term("p3", "t3"), threads("p7")];
   expect(openerSelf({ panes: more, focused: "p1", ...two })).toBe(null);
   expect(openerSelf({ panes: more, focused: "p7", ...two })).toEqual({ pane: "p7", terminal: "t3" });
+  // The focused one is held by a live copy already: this copy is not it, and waits for its own.
+  expect(openerSelf({ panes: more, focused: "p7", ...two, held: new Set(["p7"]) })).toBe(null);
   // An Inspector the Chat split off (not alone) is never an opener's.
   expect(openerSelf({ panes, focused: "p9", ...maps, trajByTerminal: { t1: { pane: "p9" } } })).toBe(null);
 });
@@ -221,6 +223,26 @@ test("a pane Herdr restored takes its terminal from the Inspector's map, once a 
   cx.flush(300);
   expect([v.launcher, v.trajPane, v.alone, v.terminal, v.myPane]).toEqual([false, true, true, "t4", "p9"]);
   expect(runs("pane.close")).toEqual([]);
+});
+
+test("a second restored opener does not take the focused pane the first one became", () => {
+  const two = { t4: { pane: "p9", alone: true }, t5: { pane: "p8", alone: true } };
+  const world = { focus: "p9", after: [term("p5", "t5"), threads("p8")], shared: { "threads.trajByTerminal": two } };
+  const a = opener(world);
+  a.cx.flush(0);
+  expect([a.v.launcher, a.v.terminal, a.v.myPane]).toEqual([false, "t4", "p9"]);
+  // The second copy starts in the same window, with the first one's pane still focused.
+  const b = new Threads();
+  const cx = makeCx();
+  b.init(H.state.props, cx);
+  cx.flush(0);
+  b.opener.at -= 2000;
+  cx.flush(500);
+  expect([b.launcher, b.myPane ?? null]).toEqual([true, null]);
+  H.focusNow = { pane: "p8", terminal: null };
+  for (const p of H.state.panes) p.focused = p.pane === "p8";
+  cx.flush(500);
+  expect([b.launcher, b.terminal, b.myPane]).toEqual([false, "t5", "p8"]);
 });
 
 test("an opener that cannot tell which pane it is waits, says so after a moment, and takes its pane once focused", () => {

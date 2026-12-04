@@ -1424,6 +1424,9 @@ export default class Threads extends View {
         this.myPane = self.pane;
         remember(plan.terminal, self.pane, TRAJ_MAP_KEY, { alone: true });
         this.start({ ...p, terminal: plan.terminal, view: "trajectory", alone: true }, cx);
+        // Its pane in the window's registry now (findSelf skips a pane already known), so
+        // another opener's copy does not take this pane too (openerSelf, held).
+        if (this.mem) this.mem.pane = self.pane;
         cx.notify();
         return;
       }

@@ -3637,7 +3637,8 @@ export function commandTaker({ panes, me, byTerminal, trajByTerminal, pinnedByTe
 // openerSelf: this copy's pane. A pane no map names is fresh from the split: the focused one,
 // or the only one. A pane threads.trajByTerminal names with alone is one this opener became
 // before (Herdr restored it, or reloaded the mod): the focused one, or the only one when no
-// fresh pane is listed and no live copy holds it (held: the panes of the window's copies). With
+// fresh pane is listed, and in both cases only when no live copy holds it (held: the panes of
+// the window's copies). With
 // two or more and none focused it cannot tell them apart: null, and it asks again.
 export function openerSelf({ panes, focused, byTerminal, trajByTerminal, pinnedByTerminal, held = new Set() }) {
   const threads = panes.filter((p) => p.mod === MOD);
@@ -3645,7 +3646,7 @@ export function openerSelf({ panes, focused, byTerminal, trajByTerminal, pinnedB
   const fresh = threads.filter((p) => !claimed.has(p.pane));
   const kept = Object.entries(trajByTerminal ?? {}).filter(([, v]) => v?.alone && threads.some((p) => p.pane === v.pane)).map(([terminal, v]) => ({ pane: v.pane, terminal }));
   if (fresh.some((p) => p.pane === focused)) return { pane: focused, terminal: null };
-  const mine = kept.find((k) => k.pane === focused);
+  const mine = kept.find((k) => k.pane === focused && !held.has(k.pane));
   if (mine) return mine;
   if (fresh.length === 1) return { pane: fresh[0].pane, terminal: null };
   const free = kept.filter((k) => !held.has(k.pane));
