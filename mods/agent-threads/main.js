@@ -11717,6 +11717,8 @@ export default class Threads extends View {
   // pane's own search in place.
   askSearch(cx) {
     const q = this.filterText();
+    // The field moved on: a search still reading its pages for other words reads no more.
+    if (this.srvSearch) for (const s of this.sessions) this.srvSearch.leave(s.file, q);
     if (!q || !cx) return;
     for (const s of this.sessions) {
       if (!(s.srv && s.on && s.loaded && serverOn(s.on))) continue;
@@ -11833,7 +11835,9 @@ export default class Threads extends View {
       }
     }
     f.done = true;
-    this.found = f;
+    // Not while a server's first result is out: that count is of its pages so far, and would
+    // stand in for the whole one while the result's own count is under way.
+    if (!this.searchPending(q)) this.found = f;
     this.landFind();
     return f;
   }

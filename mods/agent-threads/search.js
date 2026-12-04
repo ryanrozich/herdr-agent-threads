@@ -25,6 +25,8 @@
 // running one's place: its higher seq ends the older scan on the server, and the older fetch
 // resolves false. A fetch for the same query and a newer state waits for the running one
 // (wants is false), and the caller asks again after it (wait says how long until then).
+// leave(key, q) ends a running search for any other query, as when the field goes back to
+// words whose result is kept, or is cleared.
 
 // The search method's version this client speaks.
 export const SEARCH_SV = 1;
@@ -138,6 +140,12 @@ export class ServerSearch {
         if (!done && e.q === q) Object.assign(e, { q: null, stamp: null, set: null, cursor: null, turns: 0 });
       }
     }
+  }
+  // Ends a running search for another query (the field moved on, or was cleared): it asks for
+  // no further page and keeps no result, and what is kept for the session stays.
+  leave(key, q) {
+    const e = this.byKey.get(key);
+    if (e?.job && e.job.q !== q) e.job = null;
   }
   drop(key) { this.byKey.delete(key); }
   clear() { this.byKey.clear(); }
