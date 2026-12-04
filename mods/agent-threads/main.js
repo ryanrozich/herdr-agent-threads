@@ -2073,7 +2073,7 @@ export default class Threads extends View {
           // the pane already, and may write over this text before then.
           this.prefsMerged = true;
         } catch (e) {
-          if (this.forgotten) return;
+          if (this.forgotten) return closedSave();
           this.prefsRaw = text;
           this.prefsError = `Could not save settings.json: ${clean(String(e?.message ?? e))}`;
           this.prefsMerged = false;
