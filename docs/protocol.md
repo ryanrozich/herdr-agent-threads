@@ -150,8 +150,9 @@ Reads the session and answers its header with no turns.
 | Request field | Value |
 | --- | --- |
 | `wait_ms` | Optional. How long to wait for the read, an integer from 0 to 25,000. 20,000 when not given. |
+| `senders` | Optional. The client's sender rules, a list (see "Sender rules"). When it is not given, or `null`, the session's rules stay as they are. |
 
-Reply: `session` (the header, see "The wire form"), `count` (how many turns it has), `loaded` (the read reached the end of the file), `missing` (the file is not there), `offset` and `size` (bytes read and the file's bytes, `size` null before the first read), and `cursor`.
+Reply: `session` (the header, see "The wire form"), `count` (how many turns it has), `loaded` (the read reached the end of the file), `missing` (the file is not there), `offset` and `size` (bytes read and the file's bytes, `size` null before the first read), and `cursor`. An open that sent `senders` also gets `senders`, `{ "rules": 1, "notes": [] }`: how many of the rules run, and a note for each one that does not.
 
 When the read is not done within `wait_ms`, the reply is what the server has so far, with `loaded: false`. Ask again, or `follow`. A request with a `deadline_ms` also gets `partial: true` in that case.
 
@@ -357,6 +358,47 @@ Every row has these fields:
 | `ts`, `t0` | When the turn started, in milliseconds since 1970, or `null`. | `span` | Milliseconds from the start to the turn's last recorded event, or `null`. | `total` | Milliseconds the turn took, for a turn that ended or was interrupted, else `null`. | `tokens` | The turn's tokens. | `calls`, `fails` | Its calls, and how many failed. | `cnt` | Its rows by lane: `steps`, `input`, `model`, `tools`, `failed`, `user` and `agent`. | `failKeys`, `userKeys` | The keys of its failed calls and of the user's messages. | `going` | The turn is running (the request said `going` and this is the newest turn). | `timed` | Its steps have times. When `false` every step's `start` and `dur` is `null`. | `interrupted` | The turn was interrupted. | `agent` | The prompt came from another agent, not the user. | `stale`, `lastAt` | The turn has no end and is not running, and when its last event was recorded (milliseconds since 1970, else `null`). | `reading` | The session is still being read and this is the last turn read so far. | `partial` | The turn has calls the reader did not keep, so `fails` is a least count. | `dropped` | How many of its texts the reader dropped. A step (`tr`) also has:
 | Row field | Value |
 | `lk` | The kind of step: `you`, `agent` or `context` (lane `input`), `text` or `reply` (lane `model`), `tool`, `failed`, `running`, `noresult`, `subagent` or `more` (lane `tools`), or `stop`. | `text` | The row's words: the prompt's outline, a text's first line, a call's input. | `tool` | The tool's name for a call, else `null`. | `status` | A word for the call's outcome (`failed`, `running`, `no result`, `results not kept`), else `null`. | `start` | Milliseconds from the turn's start, or `null`. | `dur` | Milliseconds the step took, or `null`. | `startQ`, `durQ` | The start, or the time taken, is not recorded. | `failed` | The call failed. | `call` | For a call: its id, for `calls` and `detail`. | `out` | For a call: the first line of its result, when the reader kept one. | `sub` | For a subagent call: `{ "state", "tokens" }`. | `sender` | For a prompt from another agent: its name, else `null`. | `notice` | `true` for a turn that started by itself (a task notification, a goal). | `open` | `true` for a call with no result yet. | `noResult` | `true` for a subagent whose outcome was not recorded. | `lastAt`, `interrupted` | For a call with no result in a turn that is not running: the turn's last recorded event, and whether the turn was interrupted. | `reading` | `true` for a call with no end yet in a session still being read. The fields from `call` on are there only when they apply. A row too large for a reply comes as `{ "kind", "key", "n", "big": true }`.
+### `senders.check`
+
+Counts the typed turns one sender rule matches, so a client that shows a rule's count does not walk the turns itself. The rule is tried alone: the session's own rules are not read and nothing is marked.
+
+| Request field | Value |
+| --- | --- |
+| `rule` | One rule, as in a `senders` list (see "Sender rules"). Its `on` is not read. |
+| `from` | Optional. The turn's number to start from, 1 when not given. |
+| `max` | Optional. The most turns to read in this request, an integer from 1 to 10,000. 10,000 when not given. |
+| `wait_ms` | Optional, as in `open`. Used only while the session is not read to its end. |
+
+Reply: `hits` (the typed turns the rule matches), `of` (the typed turns read), `last` (the number of the newest turn that matches, or `null`), `next` (the turn to go on from, or `null` when the last turn was read), `count`, `loaded`, `missing` and `cursor`.
+
+One request reads at most `max` turns and stops after about 25 ms of matching, since a rule can take many steps on a prompt. When `next` is not `null`, ask again with `from` set to it, add up `hits` and `of`, and keep the last `last` that is not `null`. A reply with `loaded: false` counted only the turns read so far, also when its `next` is `null`: drop what was added up and count again from the start once an `open` or a count answers `loaded: true`.
+
+A rule that would not run (no prefix or pattern, both, a pattern that is refused) answers `bad_request`, with the reason in the message.
+
+## Sender rules
+
+A sender rule marks a prompt typed in the terminal as a message from another agent, and names the sender. A client sends its rules as the list the mod keeps under `senders` in its settings file:
+
+```json
+[{ "name": "Relay", "prefix": "[{name}] " }, { "pattern": "^From (?<sender>[a-z-]+): ", "on": false }]
+```
+
+| Field | Value |
+| --- | --- |
+| `prefix` | Text at the prompt's start with one `{name}` in it, which is the sender. A rule has a `prefix` or a `pattern`, not both. |
+| `pattern` | A JavaScript regular expression with a group named `sender`. |
+| `name` | Optional. The rule's name, which a marked turn carries as `ruleLabel`. |
+| `on` | Optional boolean. `false` keeps the rule from marking. |
+| `example` | Optional. Not used by the server. |
+
+A field of a rule that is `null` is read as not given, as in the settings file. A list of over 64 rules, an entry that is not an object, a text field that is not a string or is over 1,024 characters, or an `on` that is not a boolean answers `bad_request`, and the session's rules stay as they were. A rule of the right form that cannot run (a prefix with no `{name}`, a pattern that could take too long, a rule past the 20th) is left out and named in the reply's `notes`, as the mod's settings card names it. The code that reads the rules is the mod's own (`core/senders.js`), so a prompt is marked the same by both.
+
+A turn a rule matches has `sender` set to `{ "kind": "peer", "name": "relay", "rule": 1, "ruleLabel": "Relay" }` (`rule` is the rule's place in the list, from 1) and `agent` set to `true`. A turn no rule matches keeps `{ "kind": "you" }`.
+
+The rules belong to the session, not to the client or its connection: the last `open` that sent `senders` sets them for every client of that session, and they last for the server's run, also after the server let go of the session and read it again. Sending `[]` takes the marks off. When the rules change, each turn whose sender changes takes the session's next version, so a client that holds a cursor gets those turns from `turns`, `follow` or its subscription like any other change. Sending the same list again changes nothing. An `open` waits for the marking and the read together at most `wait_ms`: turns still to be marked when it answers are marked after it, and come as changes too.
+
+A session that no `open` sent `senders` for is not marked, and its replies are what they were before this field existed.
+
 ## The WebSocket
 
 The machine's daemon also listens on a WebSocket, for a client on the same computer that cannot open a Unix socket (a Herdr mod is one). It carries every op above, one JSON message per text message, and three ops of its own that push a session's changes to the client, so the client does not ask with `follow`.
@@ -490,3 +532,4 @@ These are planned as additions. Until they land a client cannot rely on them:
 - The ledger has no pushes: a client asks again when the session's `seq` moves.
 - The ledger lists one session. A reader that joins several sessions gives each row its session's place itself.
 - A session is named by its path and agent in every request, not by an id the server gives.
+- Sender rules are one list for a session. Two clients that send different rules for the same session each undo the other's marks.
