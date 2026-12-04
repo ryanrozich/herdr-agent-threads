@@ -370,3 +370,29 @@ test("a search for other words ends the one still reading its pages, and a clear
   await new Promise((r) => setTimeout(r, 100));
   expect(searches(fake).filter((r) => r.q === "step").length).toBe(2);
 }, 60000);
+
+test("while the rows are still built for a new search, the field's total is the search's own, not the old rows'", async () => {
+  const { v, cx, s } = await remotePane(60);
+  v.width = 900;
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  for (let k = 0; k < 50; k++) { draw(v, cx); cx.flush(0); if (!v.rowJob) break; }
+  expect(whole(v)).toBe("1 of 20 · newest first");
+  // The rows a turn or two a draw, as on a long session: the count is whole (a lookup in the
+  // server's result) many draws before the rows are.
+  v.buildMax = () => 0;
+  v.setQuery("checkout", cx);
+  expect(await waitFor(() => result(v, s, "checkout"))).toBe(true);
+  const said = new Set();
+  let building = 0;
+  for (let k = 0; k < 400; k++) {
+    draw(v, cx);
+    cx.flush(0);
+    if (v.rowJob) building++;
+    said.add(v.filterCount());
+    if (!v.rowJob && v.searchDone() && !v.findLand) break;
+  }
+  expect(building).toBeGreaterThan(3);
+  expect([...said].filter((x) => !x.startsWith("Searching") && x !== "40 matches" && !x.includes(" of 40"))).toEqual([]);
+  expect(whole(v)).toBe("1 of 40 · newest first");
+}, 60000);

@@ -5604,6 +5604,8 @@ export default class Threads extends View {
             got.set(x.id, c);
           }
         } catch { ok = false; }
+        // The pane was let go of while the read was out (forget): it has no calls to keep.
+        if (this.forgotten) return;
         for (const id of job.ids) {
           const k = this.callKey(job, id);
           const was = this.calls.get(k);
@@ -10661,7 +10663,11 @@ export default class Threads extends View {
     const hiddenHit = this.view === "pinned" ? 0 : f.hidden;
     const hidden = hiddenHit ? ` · ${hiddenHit} hidden` : "";
     if (!hit) return `No matches${hidden}`;
-    const { at, n: all } = this.matchPlace();
+    let { at, n: all } = this.matchPlace();
+    // The rows are still being built for this text (a count from a server's result is whole
+    // many draws before they are): the place among them is not known yet, and the total is the
+    // count's own, not what the rows of the text before happen to hold.
+    if (this.view !== "pinned" && this.rowJob && all !== hit) { at = 0; all = hit; }
     const tight = this.pw() < 420;
     if (!at) return `${all.toLocaleString()} ${all === 1 ? "match" : "matches"}${hidden}`;
     const end = all === 1 ? "only mention" : at === all ? "first mention" : "newest first";
