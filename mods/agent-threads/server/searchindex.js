@@ -9,19 +9,37 @@
 // 23), is found by trying once (probe), and the server then only scans.
 //
 // A row per turn: rowid is the turn's number, and its text is every text matchPlace looks at
-// for that turn (core/turns.js searchTexts), lower-cased as the scan lower-cases. The index
-// keeps no text (contentless); the rows table has a hash of each row's text, so a later
-// server compares a turn with its row and writes only the rows that differ. A turn whose text
+// for that turn (core/turns.js searchTexts), lower-cased as the scan lower-cases. The rows
+// table has a hash of each row's text, so a later server compares a turn with its row and
+// writes only the rows that differ. A turn whose text
 // is over rowMax characters is not indexed and is always looked at directly (big), so one
 // write never holds the server long. An index can name a turn that does not match (SQLite
 // folds a few letters the scan does not) and never leaves one out, so index.js checks each
 // turn it names with matchPlace: the result is the scan's.
 //
-// Disk: the folder holds at most capBytes (2 GiB) of index files. Before a build the size is
-// estimated from the text (EST bytes per character) and a session that would not fit gets no
-// index; during a build the folder is measured every CHECK_SLICES slices, the indexes least
-// recently used go first, and a build that still does not fit is dropped. A file not used in
-// maxAgeMs (14 days), or one of another index version, is removed when an index opens.
+// The file is as private as the transcript. FTS5 keeps every three characters of a row with
+// their place, so the turns' text can be read back from it (no copy of the text as such is
+// stored, but that is no protection). So: the folder is 0700 and each file 0600, never beside
+// a transcript; an index goes when its session file is gone (at once in the server that reads
+// the session, else the next time the folder is tidied), when it was not used in maxAgeMs (14
+// days), and when the index is turned off (capBytes 0: THREADS_SEARCH_INDEX=0).
+//
+// When it writes: only for a search. A search starts the first build and, later, one pass
+// over the turns that changed since the last; a read of new lines writes nothing, so a turn
+// that is still growing costs nothing until someone searches. A pass works in slices and
+// waits between them (pause) until the server answers no request, so a search is not slowed
+// by a build.
+//
+// Disk: the folder is kept to capBytes (2 GiB) of index files. Before a build the size is
+// guessed from the text (EST bytes per character; text of ids and hashes takes several times
+// that) and a session that would not fit gets no index. The folder is then measured every
+// CHECK_SLICES slices and when a pass that wrote ends: the indexes least recently used go
+// first, and an index that still does not fit is dropped. Between two measures it can pass
+// the size by what CHECK_SLICES slices write (a few MB). The folder is tidied when an index
+// opens and once an hour while a server reads sessions: files of an older index version,
+// unused ones and ones whose session is gone are removed then. Every daemon (one per mod
+// version) shares the folder, so a file another one has open is never removed (peek); it
+// counts toward the size while it is there.
 import { createHash } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, readdirSync, statSync, unlinkSync, utimesSync } from "node:fs";
 import { homedir } from "node:os";
@@ -41,7 +59,7 @@ export const ROW_MAX = 262144;
 export const SLICE_CHARS = 65536;
 // Index bytes per character of text, for the estimate before a build (measured 2.8 to 3.4).
 export const EST = 3.5;
-const CHECK_SLICES = 32;
+const CHECK_SLICES = 8;
 const TOUCH_MS = 3600000;
 const NAME = /^([0-9a-f]{32})\.v(\d+)\.sqlite(-wal|-shm|-journal)?$/;
 
@@ -124,6 +142,35 @@ function touch(dir, name) {
   try { const t = new Date(); utimesSync(join(dir, name), t, t); chmodSync(join(dir, name), 0o600); } catch {}
 }
 
+// Whether the folder is there and this user's own (not a link): nothing is removed from another.
+function isOwn(dir) {
+  try {
+    const st = lstatSync(dir);
+    return st.isDirectory() && !st.isSymbolicLink() && (typeof process.getuid !== "function" || st.uid === process.getuid());
+  } catch { return false; }
+}
+// The one place an index's file is opened.
+function openDb(Db, dir, name) {
+  return new Db(join(dir, name));
+}
+// What an index's file says without taking it: { held: true } when a server has it open (its
+// lock refuses the read), else { meta } with its meta rows, or {} for a file SQLite cannot read.
+function peek(Db, dir, name) {
+  let db = null;
+  try {
+    db = openDb(Db, dir, name);
+    db.exec("PRAGMA busy_timeout = 0");
+    return { meta: Object.fromEntries(db.prepare("SELECT k, v FROM meta").all().map((r) => [r.k, r.v])) };
+  } catch (err) {
+    return /locked|busy/i.test(String(err?.message)) ? { held: true } : {};
+  } finally { try { db?.close(); } catch {} }
+}
+// Whether the session file an index was made for (meta's file) is gone.
+function lost(file) {
+  if (typeof file !== "string" || !file.startsWith("/")) return false;
+  try { statSync(file); return false; } catch (err) { return err?.code === "ENOENT" || err?.code === "ENOTDIR"; }
+}
+
 // Every index in the folder: { name, bytes, used, v }, by its files that match NAME.
 export function listIndexes(dir) {
   const out = new Map();
@@ -143,23 +190,39 @@ export function listIndexes(dir) {
   return [...out.values()];
 }
 
-// Removes indexes of another version and ones unused for maxAgeMs, then the least recently
-// used until the folder is within cap; never one named in keep (open in this server). Returns
-// the bytes left, keep's included.
-export function tidy(dir, { cap = CAP_BYTES, maxAgeMs = MAX_AGE_MS, now = Date.now(), keep = [] } = {}) {
+// Removes indexes of an older version, ones unused for maxAgeMs and (sessions true) ones whose
+// session file is gone, then the least recently used until the folder is within cap. Never one
+// named in keep (open in this server), and, given Db, never one another server has open (a
+// newer version's is left to that version's server). Returns the bytes left, kept ones included.
+export function tidy(dir, { cap = CAP_BYTES, maxAgeMs = MAX_AGE_MS, now = Date.now(), keep = [], Db = null, sessions = false } = {}) {
+  if (!isOwn(dir)) return 0;
   let all = listIndexes(dir);
-  const gone = (g) => { dropFiles(dir, g.name); all = all.filter((x) => x !== g); };
-  for (const g of [...all]) if (!keep.includes(g.name) && (g.v !== INDEX_V || now - g.used > maxAgeMs)) gone(g);
+  const seen = new Map();
+  const look = (g) => {
+    if (!seen.has(g.name)) seen.set(g.name, Db ? peek(Db, dir, g.name) : {});
+    return seen.get(g.name);
+  };
+  const gone = (g) => {
+    if (keep.includes(g.name) || look(g).held) return;
+    dropFiles(dir, g.name);
+    all = all.filter((x) => x !== g);
+  };
+  for (const g of [...all]) {
+    if (g.v < INDEX_V || now - g.used > maxAgeMs) gone(g);
+    else if (sessions && g.v === INDEX_V && !keep.includes(g.name) && lost(look(g).meta?.file)) gone(g);
+  }
   const total = () => all.reduce((sum, g) => sum + g.bytes, 0);
   for (const g of [...all].sort((a, b) => a.used - b.used)) {
     if (total() <= cap) break;
-    if (!keep.includes(g.name)) gone(g);
+    gone(g);
   }
   return total();
 }
 
 // The indexes of one server. dir null (or no usable SQLite) means none: every call is then a
-// no-op and cover() is 0. pause is the wait between two slices of a build.
+// no-op and cover() is 0. pause is the wait between two slices of a build (index.js passes one
+// that also waits until no request is being answered). capBytes 0 turns the index off: nothing
+// is built and the folder's files are removed.
 export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes = CAP_BYTES, maxAgeMs = MAX_AGE_MS, rowMax = ROW_MAX, sliceChars = SLICE_CHARS, now = Date.now, pause = () => new Promise((r) => setImmediate(r)), sqlite = probe } = {}) {
   // By session entry: { name, db, base, version, rows, big, ready, running, used, st }.
   const open = new Map();
@@ -167,8 +230,27 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
   const off = new WeakMap();
   let closed = false;
   let building = 0;
+  // node:sqlite's DatabaseSync once a probe gave it, and when the folder was last tidied.
+  let DbOf = null;
+  let tidied = Number.NEGATIVE_INFINITY;
 
   const names = () => [...open.values()].map((ix) => ix.name);
+  // The session file an index is for: the one whose loss makes the index go.
+  const fileOf = (e) => (e.harness === "opencode" ? e.db : e.file) ?? "";
+  // Measures the folder, letting go of what it may: whether it is within its size.
+  const fits = () => tidy(dir, { cap: capBytes, maxAgeMs, now: now(), keep: names(), Db: DbOf }) <= capBytes;
+  // Tidies the folder at most once in TOUCH_MS, and only when it has an index (so a machine
+  // that never had one does not load SQLite for this).
+  function keepHouse() {
+    const t = now();
+    if (t - tidied < TOUCH_MS) return;
+    tidied = t;
+    if (!isOwn(dir) || !listIndexes(dir).length) return;
+    sqlite().then((Db) => {
+      DbOf = Db ?? null;
+      if (!closed) tidy(dir, { cap: capBytes, maxAgeMs, now: now(), keep: names(), Db: DbOf, sessions: true });
+    }, () => {});
+  }
 
   function shut(e, { remove = false, why = null } = {}) {
     const ix = open.get(e);
@@ -186,10 +268,12 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
   function start(e, Db) {
     if (!ownFolder(dir)) { off.set(e, "folder"); return null; }
     const name = nameOf(e);
-    tidy(dir, { cap: capBytes, maxAgeMs, now: now(), keep: [...names(), name] });
+    DbOf = Db;
+    tidied = now();
+    tidy(dir, { cap: capBytes, maxAgeMs, now: now(), keep: [...names(), name], Db, sessions: true });
     const head = e.s.head ?? "";
     const make = () => {
-      const db = new Db(join(dir, name));
+      const db = openDb(Db, dir, name);
       try {
         // One server at a time: another that has the file open keeps it, and this one scans.
         db.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 0");
@@ -200,6 +284,7 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
           const put = db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)");
           put.run("v", String(INDEX_V));
           put.run("head", head);
+          put.run("file", fileOf(e));
         } else if (meta.v !== String(INDEX_V) || meta.head !== head) { db.close(); return null; }
         return db;
       } catch (err) { try { db.close(); } catch {} throw err; }
@@ -213,7 +298,7 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
       if (!db) throw new Error("the index could not be made");
       touch(dir, name);
       const ix = {
-        name, db, base: e.base, version: -1, rows: 0, wrote: 0, ready: false, running: false, dead: false, used: now(),
+        name, db, base: e.base, version: -1, rows: 0, wrote: 0, slices: 0, ready: false, running: false, dead: false, used: now(),
         big: new Set(db.prepare("SELECT n FROM rows WHERE h IS NULL").all().map((r) => Number(r.n))),
         st: {
           get: db.prepare("SELECT h FROM rows WHERE n = ?"),
@@ -250,42 +335,45 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
     return big ? 0 : text.length;
   }
 
-  // Brings the index up to the session: every turn from the first that may have changed since
-  // the last pass, in slices. A row written in a pass is from the session at or after the
-  // pass's start (version V), so once it ends the rows before searchHead(turns, V) are current.
+  // One pass: brings the index up to the session as it is when the pass starts, writing every
+  // turn from the first that may have changed since the last pass, in slices. A row written in
+  // a pass is from the session at or after the pass's start (version V), so once it ends the
+  // rows before searchHead(turns, V) are current. What changes after that waits for the next
+  // search to ask for a pass.
   async function build(e, ix) {
     ix.running = true;
     building++;
     try {
       const live = () => !closed && !ix.dead && open.get(e) === ix && ix.base === e.base;
-      while (live() && e.s.version !== ix.version) {
-        const V = e.s.version;
-        let i = Math.min(ix.rows, searchHead(e.s.turns, ix.version));
-        let chars = 0;
-        let slices = 0;
-        ix.db.exec("BEGIN");
-        while (i < e.s.turns.length) {
-          chars += writeRow(ix, e.s.turns, ++i);
-          if (chars < sliceChars) continue;
-          ix.db.exec("COMMIT");
-          chars = 0;
-          if (++slices % CHECK_SLICES === 0 && tidy(dir, { cap: capBytes, maxAgeMs, now: now(), keep: names() }) > capBytes) return shut(e, { remove: true, why: "disk" });
-          await pause();
-          if (!live()) return;
-          i = Math.min(i, e.s.turns.length);
-          ix.db.exec("BEGIN");
-        }
-        // Rows of turns the session no longer has (a first pass over an older server's file).
-        if (!ix.ready) {
-          for (const r of ix.st.past.all(i)) { if (r.h != null) ix.st.del.run(Number(r.n)); ix.big.delete(Number(r.n)); }
-          ix.st.cut.run(i);
-        }
+      // The search that asked for this pass is answered before anything is written.
+      await pause();
+      if (!live() || e.s.version === ix.version) return;
+      const V = e.s.version;
+      const before = ix.wrote;
+      let i = Math.min(ix.rows, searchHead(e.s.turns, ix.version));
+      let chars = 0;
+      ix.db.exec("BEGIN");
+      while (i < e.s.turns.length) {
+        chars += writeRow(ix, e.s.turns, ++i);
+        if (chars < sliceChars) continue;
         ix.db.exec("COMMIT");
-        ix.rows = i;
-        ix.version = V;
-        ix.ready = true;
+        chars = 0;
+        if (++ix.slices % CHECK_SLICES === 0 && !fits()) return shut(e, { remove: true, why: "disk" });
         await pause();
+        if (!live()) return;
+        i = Math.min(i, e.s.turns.length);
+        ix.db.exec("BEGIN");
       }
+      // Rows of turns the session no longer has (a first pass over an older server's file).
+      if (!ix.ready) {
+        for (const r of ix.st.past.all(i)) { if (r.h != null) ix.st.del.run(Number(r.n)); ix.big.delete(Number(r.n)); }
+        ix.st.cut.run(i);
+      }
+      ix.db.exec("COMMIT");
+      ix.rows = i;
+      ix.version = V;
+      ix.ready = true;
+      if (ix.wrote !== before && !fits()) shut(e, { remove: true, why: "disk" });
     } catch {
       shut(e, { remove: true, why: "error" });
     } finally {
@@ -294,20 +382,24 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
     }
   }
 
-  // Called when a session was searched (begin true) or read: a search starts the index of a
-  // session that is due one, and either brings a started one up to date, in the background.
-  // So a long session nobody searches costs nothing.
+  // Called when a session was searched (begin true) or read. A search starts the index of a
+  // session that is due one, or one pass over what changed since the last, in the background.
+  // A read writes nothing: it only lets go of an index whose session file was replaced or is
+  // gone. So a long session nobody searches costs nothing, and neither does a turn that grows.
   function poke(e, begin = true) {
-    if (closed || !dir || off.has(e)) return;
+    if (closed || !dir) return;
+    keepHouse();
     const s = e.s;
     let ix = open.get(e);
-    // The session was read again from its top (its file was replaced): the index goes.
-    if (ix && ix.base !== e.base) { shut(e, { remove: true }); ix = null; }
+    // The session was read again from its top (its file was replaced), or its file is gone:
+    // the index goes, and its file with it.
+    if (ix && (ix.base !== e.base || s.missing)) { shut(e, { remove: true }); ix = null; }
+    if (off.has(e) || !begin) return;
     if (ix) {
       if (!ix.running && s.loaded && s.version !== ix.version) build(e, ix);
       return;
     }
-    if (!begin || !s.loaded || s.missing || !((s.size ?? 0) >= minBytes) || e.starting) return;
+    if (!(capBytes > 0) || !s.loaded || s.missing || !((s.size ?? 0) >= minBytes) || e.starting) return;
     e.starting = true;
     sqlite().then((Db) => {
       e.starting = false;
@@ -360,5 +452,9 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
     return { off: off.get(e) ?? null, open: Boolean(ix), ready: Boolean(ix?.ready), running: Boolean(ix?.running), rows: ix?.rows ?? 0, wrote: ix?.wrote ?? 0, big: ix ? [...ix.big] : [], name: ix?.name ?? null, cover: cover(e) };
   }
 
-  return { poke, cover, candidates, forget: (e) => shut(e), close, stateOf, busy: () => building > 0, enabled: Boolean(dir) };
+  // The server lets go of the session: the index is closed, and stays for a later server
+  // unless the session file is gone.
+  const forget = (e) => shut(e, { remove: Boolean(e.s?.missing) });
+
+  return { poke, cover, candidates, forget, close, stateOf, busy: () => building > 0, enabled: Boolean(dir) };
 }

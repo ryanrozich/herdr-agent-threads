@@ -322,7 +322,13 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   let images = null;
   // The search index of a long session (searchindex.js). Only a server given a folder for it
   // keeps one (the daemon); without, and whenever an index is not there, a search scans.
-  const index = createSearchIndex({ now, ...(searchIndex ?? {}) });
+  // A build waits between its slices until no request is being answered (active: every op
+  // but a follow, which only waits), so a search or a read is not slowed by one.
+  let active = 0;
+  const resting = [];
+  const rest = () => { if (active === 0 || closed) for (const r of resting.splice(0)) r(); };
+  const quiet = () => new Promise((r) => setImmediate(() => { if (active === 0 || closed) r(); else resting.push(r); }));
+  const index = createSearchIndex({ now, pause: quiet, ...(searchIndex ?? {}) });
 
   const later = (ms, fn) => {
     const t = setTimeout(() => { timers.delete(t); fn(); }, ms);
@@ -1281,6 +1287,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       flights.get(id).add(ctl);
       const timer = req.deadline_ms != null && !SELF_TIMED.includes(req.op) ? later(req.deadline_ms, () => ctl.abort("timeout")) : null;
       const ended = new Promise((r) => signal.addEventListener("abort", () => r(null), { once: true }));
+      // A search index's build waits while this is answered (quiet above): a follow only waits.
+      const counts = req.op !== "follow";
+      if (counts) active++;
       const work = (async () => {
         switch (req.op) {
           case "open": return open(req, signal);
@@ -1310,6 +1319,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         return JSON.stringify(failure(id, "internal", String(err?.message ?? err).slice(0, READ_ERR_CHARS), v));
       } finally {
         cancel(timer);
+        if (counts) { active--; rest(); }
         const list = flights.get(id);
         list?.delete(ctl);
         if (list && !list.size) flights.delete(id);
@@ -1329,6 +1339,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     closed = true;
     for (const e of sessions.values()) { for (const f of [...e.follows]) f.check(); if (e.watch) { e.watch(); e.watch = null; } }
     index.close();
+    rest();
     for (const t of timers) clearTimeout(t);
     timers.clear();
   }

@@ -3,9 +3,12 @@
 // background; a search is answered from it once it is ready and by the scan until then, and
 // its matches are the scan's own. It follows the session as it grows, is made again when the
 // session file is replaced, is left alone where SQLite cannot hold one, and keeps its folder
-// within a size. Small synthetic sessions, with the size it starts at forced low.
+// within a size. It writes only for a search and stands back for requests, goes when its
+// session file does, and leaves another server's open index alone. The last test runs it
+// under Node, as the daemon does. Small synthetic sessions, with the size it starts at forced low.
 import { afterAll, expect, test } from "bun:test";
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { matchPlace, searchTexts } from "../mods/agent-threads/core/turns.js";
@@ -322,14 +325,22 @@ test("the folder lets go of old versions, of indexes unused for two weeks, then 
   put(`${id("c")}.v${INDEX_V}.sqlite`, 300, 2);
   put(`${id("d")}.v${INDEX_V}.sqlite`, 50, 15);
   put(`${id("e")}.v${INDEX_V + 1}.sqlite`, 50, 0);
+  put(`${id("0")}.v${INDEX_V - 1}.sqlite`, 50, 0);
   put(`${id("f")}.v${INDEX_V}.sqlite`, 300, 30);
   put("notes.txt", 5000, 40);
-  // Unused for two weeks (d), another version (e); f is old but open in this server.
-  expect(tidy(dir, { cap: 100000, now, keep: [`${id("f")}.v${INDEX_V}.sqlite`] })).toBe(1400);
-  expect(readdirSync(dir).sort()).toEqual([`${id("a")}.v${INDEX_V}.sqlite`, `${id("a")}.v${INDEX_V}.sqlite-wal`, `${id("b")}.v${INDEX_V}.sqlite`, `${id("c")}.v${INDEX_V}.sqlite`, `${id("f")}.v${INDEX_V}.sqlite`, "notes.txt"]);
+  // Unused for two weeks (d), an older version (0); f is old but open in this server, and a
+  // newer version's (e) is left to the server of that version.
+  const E = `${id("e")}.v${INDEX_V + 1}.sqlite`;
+  expect(tidy(dir, { cap: 100000, now, keep: [`${id("f")}.v${INDEX_V}.sqlite`] })).toBe(1450);
+  expect(readdirSync(dir).sort()).toEqual([`${id("a")}.v${INDEX_V}.sqlite`, `${id("a")}.v${INDEX_V}.sqlite-wal`, `${id("b")}.v${INDEX_V}.sqlite`, `${id("c")}.v${INDEX_V}.sqlite`, E, `${id("f")}.v${INDEX_V}.sqlite`, "notes.txt"].sort());
   // Over its size: the least recently used go (b, then c), never the open one, never a file that is not an index.
-  expect(tidy(dir, { cap: 900, now, keep: [`${id("f")}.v${INDEX_V}.sqlite`] })).toBe(800);
-  expect(readdirSync(dir).sort()).toEqual([`${id("a")}.v${INDEX_V}.sqlite`, `${id("a")}.v${INDEX_V}.sqlite-wal`, `${id("f")}.v${INDEX_V}.sqlite`, "notes.txt"]);
+  expect(tidy(dir, { cap: 900, now, keep: [`${id("f")}.v${INDEX_V}.sqlite`, E] })).toBe(850);
+  expect(readdirSync(dir).sort()).toEqual([`${id("a")}.v${INDEX_V}.sqlite`, `${id("a")}.v${INDEX_V}.sqlite-wal`, E, `${id("f")}.v${INDEX_V}.sqlite`, "notes.txt"].sort());
+  // A folder that is a link is not tidied.
+  const link = join(temp("link"), "search");
+  symlinkSync(dir, link);
+  expect(tidy(link, { cap: 0, now })).toBe(0);
+  expect(readdirSync(dir).length).toBe(5);
 });
 
 test("the cache folder is the user's own, by XDG_CACHE_HOME or the home", () => {
@@ -354,3 +365,186 @@ test("a query on many turns is handed back to the scan after the index's first a
   const paged = await all(srv, file, "step", 30);
   expect([paged.ns, paged.pages]).toEqual([got.ns, (await all(scan, file, "step", 30)).pages]);
 });
+
+test("a build stands back while a request is answered, so a search during one is not slowed", async () => {
+  const file = session(400);
+  const seen = [];
+  let srv = null;
+  const searchBreath = () => {
+    const st = srv.searchIndexOf(file);
+    seen.push([st.running, st.wrote]);
+    return new Promise((r) => setImmediate(r));
+  };
+  srv = server({ searchIndex: { dir: join(temp("cache"), "search"), minBytes: 1, sliceChars: 300 }, searchSlice: 20, searchBreath });
+  // The first search starts the build; the second runs while it is under way.
+  await all(srv, file, "nothing here");
+  seen.length = 0;
+  await all(srv, file, "nothing here");
+  expect(seen.length).toBeGreaterThan(10);
+  expect(seen.every(([running]) => running)).toBe(true);
+  // Not one row was written from the search's first slice to its last.
+  expect([...new Set(seen.map(([, wrote]) => wrote))].length).toBe(1);
+  expect(seen[0][1]).toBeLessThan(400);
+  // And it ends once the server is quiet.
+  expect((await ready(srv, file)).rows).toBe(400);
+});
+
+test("a read of new lines writes nothing to the index, and the next search brings it up to date", async () => {
+  const file = session(60);
+  const srv = server({ searchIndex: { dir: join(temp("cache"), "search"), minBytes: 1 } });
+  const made = await ready(srv, file);
+  for (let i = 61; i <= 66; i++) {
+    appendFileSync(file, `${lines(i, i).join("\n")}\n`);
+    expect((await ask(srv, "open", { ...addr(file) })).ok.count).toBe(i);
+    await srv.sleep(10);
+    expect(srv.searchIndexOf(file)).toMatchObject({ wrote: made.wrote, running: false, rows: 60 });
+  }
+  // The new turns are found at once (the scan has them), and the index has them after.
+  expect((await all(srv, file, "step 66.")).ns).toEqual([66]);
+  const st = await ready(srv, file);
+  expect(st.rows).toBe(66);
+  expect(st.wrote).toBeLessThanOrEqual(made.wrote + 8);
+});
+
+// Text of ids and hashes: an index of it takes several times what the guess before a build allows.
+function dense(n) {
+  let x = 20261204;
+  const word = () => { x = (Math.imul(x, 1103515245) + 12345) >>> 0; return x.toString(36).padStart(7, "0"); };
+  const out = [];
+  for (let i = 1; i <= n; i++) {
+    out.push(prompt(i, Array.from({ length: 70 }, word).join(" ")));
+    out.push(answer(i, `Done, step ${i}.`));
+  }
+  const file = join(temp("session"), `${SID}.jsonl`);
+  writeFileSync(file, `${out.join("\n")}\n`);
+  return file;
+}
+
+test("an index that turns out larger than the folder's size is dropped, though the guess said it would fit", async () => {
+  const file = dense(150);
+  const scan = server();
+  // How large it is, with room for it.
+  const roomy = join(temp("cache"), "search");
+  const big = server({ searchIndex: { dir: roomy, minBytes: 1 } });
+  await ready(big, file);
+  big.close();
+  const bytes = listIndexes(roomy)[0].bytes;
+  // The guess: 3.5 bytes for each character of text (150 turns of about 550).
+  const guess = 150 * 560 * 3.5;
+  expect(bytes).toBeGreaterThan(guess * 1.5);
+  const dir = join(temp("cache"), "search");
+  const srv = server({ searchIndex: { dir, minBytes: 1, capBytes: Math.round(guess * 1.2) }, gen: "g-index-7" });
+  expect((await all(srv, file, "step 15")).ns).toEqual((await all(scan, file, "step 15")).ns);
+  for (let i = 0; i < 400 && !srv.searchIndexOf(file).off; i++) await srv.sleep(5);
+  expect(srv.searchIndexOf(file)).toMatchObject({ off: "disk", open: false, cover: 0 });
+  expect(readdirSync(dir)).toEqual([]);
+  expect((await all(srv, file, "step 15")).ns).toEqual((await all(scan, file, "step 15")).ns);
+});
+
+test("an index another server has open is never removed to make room: the one that does not fit is dropped", async () => {
+  const dir = join(temp("cache"), "search");
+  const a = session(60);
+  const b = session(60, 3);
+  const first = server({ searchIndex: { dir, minBytes: 1 } });
+  const made = await ready(first, a);
+  const held = listIndexes(dir).reduce((sum, g) => sum + g.bytes, 0);
+  // A second server (another mod version's daemon) whose folder is full with the first one's index.
+  const second = server({ searchIndex: { dir, minBytes: 1, capBytes: held }, gen: "g-index-8" });
+  await all(second, b, "cart");
+  for (let i = 0; i < 400 && !second.searchIndexOf(b).off; i++) await second.sleep(5);
+  expect(second.searchIndexOf(b)).toMatchObject({ off: "disk", open: false });
+  expect(listIndexes(dir).map((g) => g.name)).toEqual([made.name]);
+  expect(first.searchIndexOf(a).cover).toBe(60);
+  expect((await all(first, a, "step 50.")).ns).toEqual([50]);
+  // Once the first lets go of it, it is the least recently used and makes room.
+  first.close();
+  const third = server({ searchIndex: { dir, minBytes: 1, capBytes: held }, gen: "g-index-9" });
+  const st = await ready(third, b);
+  expect(listIndexes(dir).map((g) => g.name)).toEqual([st.name]);
+});
+
+test("an index goes when its session file is gone, in the server that reads it and in a later one", async () => {
+  const dir = join(temp("cache"), "search");
+  const a = session(40);
+  const b = session(40, 4);
+  const c = session(10, 5);
+  const srv = server({ searchIndex: { dir, minBytes: 1 } });
+  await ready(srv, a);
+  const kept = await ready(srv, b);
+  expect(listIndexes(dir).length).toBe(2);
+  rmSync(a);
+  expect((await ask(srv, "open", { ...addr(a) })).ok.missing).toBe(true);
+  expect(srv.searchIndexOf(a)).toMatchObject({ open: false, cover: 0 });
+  expect(readdirSync(dir).filter((n) => !n.startsWith(kept.name))).toEqual([]);
+  // b's file goes while no server runs: the next server tidies the folder on its first read.
+  srv.close();
+  rmSync(b);
+  const later = server({ searchIndex: { dir, minBytes: 50 * 1024 * 1024 }, gen: "g-index-10" });
+  await ask(later, "open", { ...addr(c) });
+  await later.sleep(40);
+  expect(readdirSync(dir)).toEqual([]);
+});
+
+test("with the index turned off nothing is built, and the files of an earlier one are removed", async () => {
+  const dir = join(temp("cache"), "search");
+  const file = session(40);
+  const first = server({ searchIndex: { dir, minBytes: 1 } });
+  await ready(first, file);
+  first.close();
+  expect(listIndexes(dir).length).toBe(1);
+  const srv = server({ searchIndex: { dir, minBytes: 1, capBytes: 0 }, gen: "g-index-11" });
+  expect((await all(srv, file, "cart")).ns.length).toBe(13);
+  await srv.sleep(40);
+  expect(srv.searchIndexOf(file)).toMatchObject({ open: false, cover: 0 });
+  expect(readdirSync(dir)).toEqual([]);
+});
+
+// The daemon runs under Node, whose node:sqlite is not Bun's. The same server, under the node
+// on the PATH: the probe, the matches, the lock between two processes and the handover on close.
+test("under Node the index gives the scan's matches, a second process leaves a held index alone, and a later one reuses it", async () => {
+  const helper = join(import.meta.dir, "search-index-node.js");
+  const run = (...args) => {
+    const r = spawnSync("node", [helper, ...args], { encoding: "utf8", timeout: 60000 });
+    // The warning Node prints on loading node:sqlite is kept off stderr.
+    expect(r.stderr).not.toMatch(/sqlite/i);
+    return JSON.parse(r.stdout.trim().split("\n").at(-1));
+  };
+  const which = spawnSync("node", ["--version"], { encoding: "utf8" });
+  if (which.status !== 0) return console.warn("no node on the PATH: the index was not run under Node");
+  const [major, minor] = which.stdout.trim().slice(1).split(".").map(Number);
+  // Node before 22.16, and 23, have no FTS5 with the trigram tokenizer: that daemon only scans.
+  const should = (major === 22 && minor >= 16) || major >= 24;
+  const can = run("probe").can;
+  if (should) expect(can).toBe(true);
+  if (!can) return console.warn(`node ${which.stdout.trim()} cannot hold the index: only its probe was run`);
+  const dir = join(temp("cache"), "search");
+  const a = session(120);
+  const b = session(60, 6);
+  // A process that builds the index and holds it open.
+  const holder = spawn("node", [helper, "hold", dir, a], { stdio: ["pipe", "pipe", "pipe"] });
+  let err = "";
+  holder.stderr.on("data", (d) => { err += d; });
+  const ended = new Promise((r) => holder.on("exit", r));
+  try {
+    const first = JSON.parse(await new Promise((resolve, reject) => {
+      let buf = "";
+      holder.stdout.on("data", (d) => { buf += d; if (buf.includes("\n")) resolve(buf.slice(0, buf.indexOf("\n"))); });
+      holder.on("exit", () => reject(new Error(`the holder ended: ${err}`)));
+    }));
+    expect(first).toMatchObject({ off: null, ready: true, rows: 120, wrote: 120, cover: 120, turns: 120, differ: [], there: true });
+    const held = listIndexes(dir).reduce((sum, g) => sum + g.bytes, 0);
+    // A second process: the same session is the holder's (it scans), and another session's
+    // index does not fit beside it, so that one is dropped and the holder's file stays.
+    expect(run("build", dir, a)).toMatchObject({ off: "open", ready: false, cover: 0, differ: [] });
+    expect(run("build", dir, b, String(held))).toMatchObject({ off: "disk", ready: false, differ: [] });
+    expect(listIndexes(dir).map((g) => g.name)).toEqual([first.name]);
+    holder.stdin.write("\n");
+    expect(await ended).toBe(0);
+    expect(err).not.toMatch(/sqlite/i);
+    // Closed: one file, no write-ahead log beside it, and the next process writes no row.
+    expect(readdirSync(dir)).toEqual([first.name]);
+    expect(run("build", dir, a)).toMatchObject({ off: null, ready: true, rows: 120, wrote: 0, cover: 120, differ: [], name: first.name });
+  } finally {
+    holder.kill();
+  }
+}, 120000);
