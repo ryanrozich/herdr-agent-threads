@@ -72,7 +72,8 @@ export function coreHash(texts) {
 
 // What `remote.sh hello <hash>` printed, as { home, os, hashOk, missing, have }, or null when
 // it is not that answer. home must be an absolute path; missing and have keep only names.
-// ok says whether sessions can be read there: jq is the one tool that is required.
+// ok says whether sessions can be read there: jq is the one tool that is required, and Node 18
+// or later does in its place (core/lines.sh then runs the jq programs under Node).
 const names = (x) => (Array.isArray(x) ? x.filter((n) => typeof n === "string" && /^[A-Za-z0-9_.+-]+$/.test(n)) : []);
 export function parseHello(stdout) {
   let j;
@@ -81,7 +82,7 @@ export function parseHello(stdout) {
   if (typeof j.home !== "string" || !j.home.startsWith("/")) return null;
   const home = j.home.replace(/\/+$/, "") || "/";
   const missing = names(j.missing);
-  return { home, os: typeof j.os === "string" ? j.os : "", hashOk: j.hash_ok === true, missing, have: names(j.have), ok: !missing.includes("jq") };
+  return { home, os: typeof j.os === "string" ? j.os : "", hashOk: j.hash_ok === true, missing, have: names(j.have), ok: !missing.includes("jq") || names(j.have).includes("node") };
 }
 
 // The files the mod runs on a machine, by their path in the mod's folder: locate.sh, every
@@ -95,7 +96,7 @@ export const REMOTE_FILES = [
   "core/extract-pi.jq", "core/extract.jq", "core/extract.sh", "core/lines.pl", "core/lines.sh",
   "core/opencode-calls-v2.sql", "core/opencode-calls.sql", "core/opencode-read-v2.sql", "core/opencode-read.sql",
   "core/opencode.sh", "core/remote.sh", "core/rpc.sh", "core/turns.js",
-  "server/daemon.js", "server/index.js", "server/protocol.js", "server/rpc.js", "server/serve.js", "server/watch.js",
+  "server/daemon.js", "server/index.js", "server/nojq.js", "server/protocol.js", "server/rpc.js", "server/serve.js", "server/watch.js", "server/ws.js",
 ];
 
 // Where the scripts for hash are kept on a machine whose home is home.
