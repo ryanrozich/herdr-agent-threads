@@ -3,6 +3,7 @@
 // (Herdr's terminals() list, and hc get); the mod reads its session with exec and
 // readTextFile given { on: machine }. Local behaviour and every local key are unchanged: each
 // function here gives what the mod used before when the machine is null.
+import { capsOf } from "./server/protocol.js";
 
 // "m1/t4" -> { on: "m1", term: "t4" }; "t4" -> { on: null, term: "t4" }. It splits at the last
 // slash, so a machine name with dots or slashes in it ("peer.test", "a/b") stays whole. An
@@ -113,13 +114,16 @@ export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[!0-9a-f]*) exit 2 ;; 
 // The exec arguments that put texts ([name, text] pairs) in dir.
 export const bootArgs = (dir, hash, texts) => ["-c", BOOT, "sh", dir, hash, ...texts.flat()];
 
-// The mod's session server on a machine (server/, run through core/rpc.sh), protocol version 1.
+// The mod's session server on a machine (server/, run through core/rpc.sh), protocol version 1
+// (the server also speaks 2, for other clients; the mod stays on 1).
 // A request is one JSON line { id, op, v, ...fields }; rpcReq makes one with an id of its own.
 export const SERVER_V = 1;
 let rpcId = 0;
 export const rpcReq = (op, fields = {}) => ({ id: ++rpcId, op, v: SERVER_V, ...fields });
-// What hello printed: { ok: true, gen, node, pid } when it is this protocol's answer from the
-// server of this mod's scripts (hash), else { ok: false, why }.
+// What hello printed: { ok: true, gen, node, pid, caps } when it is this protocol's answer from
+// the server of this mod's scripts (hash), else { ok: false, why }. caps: what the server can
+// do, by op name (hello's capabilities; for a server from before them, its ops list as
+// revision 1), so the mod sends an op only when the server has it.
 export function parseServerHello(stdout, hash) {
   let j;
   try { j = JSON.parse(String(stdout ?? "").trim()); } catch { return { ok: false, why: "not JSON" }; }
@@ -127,7 +131,7 @@ export function parseServerHello(stdout, hash) {
   if (!j || j.v !== SERVER_V || !ok || typeof ok !== "object") return { ok: false, why: "version" };
   if (ok.server !== "agent-threads" || ok.v !== SERVER_V) return { ok: false, why: "version" };
   if (ok.hash !== hash) return { ok: false, why: "hash" };
-  return { ok: true, gen: typeof ok.gen === "string" ? ok.gen : null, node: typeof ok.node === "string" ? ok.node : null, pid: Number.isInteger(ok.pid) ? ok.pid : null };
+  return { ok: true, gen: typeof ok.gen === "string" ? ok.gen : null, node: typeof ok.node === "string" ? ok.node : null, pid: Number.isInteger(ok.pid) ? ok.pid : null, caps: capsOf(ok) };
 }
 
 // ---- pasted images of a session on another machine ----

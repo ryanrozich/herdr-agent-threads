@@ -36,6 +36,8 @@ const req = (id, op, fields = {}) => j({ id, v: 1, op, ...fields });
 export const STEPS = [
   ["hello: the server, the version, the reply limit and the ops", req("hello-1", "hello")],
   ["hello with the client's hash", req("hello-2", "hello", { hash: "0123abcd" })],
+  ["hello naming every version the client speaks: the highest shared one is picked", j({ id: "hello-3", op: "hello", versions: [1, 2, 3], client: "golden" })],
+  ["hello naming no version the server speaks: bad_version, with the versions it has", j({ id: "hello-4", op: "hello", versions: [9] })],
   ["open: the session's header, its count of turns and a cursor", req("open-1", "open", { ...addr, wait_ms: 20000 })],
   ["turns: every turn from the top", req("turns-1", "turns", { ...addr, since: null, next: null })],
   ["turns since the cursor just given: nothing new", (r) => req("turns-2", "turns", { ...addr, since: r["turns-1"].ok.cursor, next: null, wait_ms: 0 })],
@@ -57,7 +59,15 @@ export const STEPS = [
   ["image with no i: bad_request", req("image-4", "image", { ...addr, u: "00000000-0000-4000-9000-000000000007" })],
   ["a line that is not JSON: bad_json, with a null id", "{not json"],
   ["a request with no id: bad_request, with a null id", j({ v: 1, op: "hello" })],
-  ["a version the server does not speak: bad_version", j({ id: "v-1", v: 2, op: "hello" })],
+  ["a version the server does not speak: bad_version", j({ id: "v-1", v: 9, op: "hello" })],
+  ["version 2: a field the op does not have is refused by name", j({ id: "v2-1", v: 2, op: "turns", ...addr, sinse: null, next: null })],
+  ["version 2: the same request without it, answered as version 2", (r) => j({ id: "v2-2", v: 2, op: "turns", ...addr, since: r["turns-1"].ok.cursor, next: null, wait_ms: 0 })],
+  ["version 2: detail with no call: bad_request", j({ id: "v2-3", v: 2, op: "detail", ...addr })],
+  ["cancel naming a request that is not in flight: found false", req("cancel-1", "cancel", { target: "turns-1" })],
+  ["cancel with no target: bad_request", req("cancel-2", "cancel")],
+  ["a deadline on a read that is done: no partial", req("open-4", "open", { ...addr, deadline_ms: 20000 })],
+  ["follow with a deadline shorter than its wait: timeout at the deadline", (r) => req("follow-4", "follow", { ...addr, cursor: r["turns-1"].ok.cursor, wait_ms: 25000, deadline_ms: 50 })],
+  ["a deadline out of range: bad_request", req("open-5", "open", { ...addr, deadline_ms: 0 })],
   ["an op the server does not have: unknown_op", req("op-1", "dance")],
   ["an agent the server does not read: bad_request", req("open-2", "open", { file: "$FILE", harness: "amp" })],
   ["an opencode session with no db and oid: bad_request", req("open-3", "open", { file: "$FILE", harness: "opencode" })],
@@ -77,6 +87,8 @@ export const WS_STEPS = [
   ["unsubscribe: the subscription ends", req("ws-unsub-1", "unsubscribe", { sub: 1 })],
   ["unsubscribe with no number: bad_request", req("ws-unsub-2", "unsubscribe")],
   ["an op the server does not have: unknown_op", req("ws-op-1", "dance")],
+  ["version 2 over the WebSocket: a subscribe field it does not have is refused by name", j({ id: "ws-v2-1", v: 2, op: "subscribe", ...addr, cursor: null, credit: 2 })],
+  ["cancel over the WebSocket", req("ws-cancel-1", "cancel", { target: "ws-open-1" })],
 ];
 
 const esc = (s) => j(s).slice(1, -1);
