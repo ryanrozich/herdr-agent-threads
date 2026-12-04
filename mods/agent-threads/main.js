@@ -1377,11 +1377,11 @@ export default class Threads extends View {
     if (p.output) { this.initOutput(p, cx); return; }
     if (p.overlay) {
       this.launcher = true;
-      cx.timer.after(0, (cx) => {
+      this.after(cx, 0, (cx) => {
         const record = launch();
         if (!record) return closeOverlay(p.overlay);
         let tries = 0;
-        const again = (cx) => { if (record() || ++tries > 20) closeOverlay(p.overlay); else cx.timer.after(100, again); };
+        const again = (cx) => { if (record() || ++tries > 20) closeOverlay(p.overlay); else this.after(cx, 100, again); };
         again(cx);
       });
       return;
@@ -1843,11 +1843,20 @@ export default class Threads extends View {
     return this.contrastMemo;
   }
 
+  // A timer of this pane's. Herdr stops no timer and no task when a pane closes or a reload
+  // replaces it, and forget() empties the pane's fields, so one that runs after that does
+  // nothing: it would read fields that are gone, or write the window's shared maps under no
+  // terminal. Every one-shot timer here is asked for through this (test/closed-pane.test.js).
+  // A closed gallery or output viewer keeps its fields and is marked closed instead. The
+  // launcher is not: its timers hold no view state, and they finish the launch's record.
+  after(cx, ms, fn) { cx.timer.after(ms, (cx) => { if (!this.forgotten && !this.closed) fn(cx); }); }
+
   close() {
     if (this.forgotten) return;
     // The launcher, the gallery and the output viewer (overlays) return from init() before any
     // of this exists.
     if (this.outv?.st) this.outv.st.release();
+    if (this.gal || this.outv) this.closed = true;
     if (this.launcher || this.gal || this.outv) return;
     // Whatever throws here, the pane still leaves the window and empties its sessions.
     try {
@@ -1901,7 +1910,7 @@ export default class Threads extends View {
     const gen = (this.prefsGen = (this.prefsGen ?? 0) + 1);
     cx.spawn(async (cx) => {
       while (this.prefsGen === gen) {
-        try { await watchFolder(dir); } catch { this.prefsPoll = true; return; }
+        try { await watchFolder(dir); } catch { if (!this.forgotten) this.prefsPoll = true; return; }
         if (this.prefsGen !== gen) return;
         this.readPrefs(cx);
         this.readPins(cx);
@@ -2021,17 +2030,34 @@ export default class Threads extends View {
     const next = parseSettings(JSON.stringify({ ...this.prefs, ...patch, look: LOOK })).values;
     this.setPrefs(next);
     this.prefsSaving = (this.prefsSaving ?? 0) + 1;
+    const home = appHome();
+    const path = this.prefsPath();
     // Not written: the pane shows the file as it is, and the card says why.
     const refuse = (text, why) => { this.rulesPending = { links: null, senders: null }; this.prefsMerged = false; this.applyPrefs(text); this.prefsError = why; };
+    // The pane closed while this save waited its turn or ran (forget empties its fields, the
+    // text it last read with them): the change still reaches the file, on top of what the file
+    // holds now, and nothing is kept in the pane.
+    const closedSave = async () => {
+      for (let tries = 0; tries < 3; tries++) {
+        const text = await readTextFile(path).catch(() => null);
+        if (!writable(text) || fits?.(text)) return;
+        try { await saveSettings(home, { ...parseSettings(text).values, ...patch }, text, extra); return; }
+        catch { /* another save got there first: read it again */ }
+      }
+    };
     const chain = (this.prefsChain ?? Promise.resolve()).then(async () => {
+      if (this.forgotten) return closedSave();
       const why = writable(this.prefsRaw) ? fits?.(this.prefsRaw) : null;
       if (why) { refuse(this.prefsRaw, why); return; }
       try {
         await saveSettings(appHome(), next, this.prefsRaw, extra);
+        if (this.forgotten) return;
         this.prefsRaw = settingsText(next, this.prefsRaw, extra);
         this.prefsError = null;
       } catch {
+        if (this.forgotten) return closedSave();
         const text = await readTextFile(this.prefsPath()).catch(() => null);
+        if (this.forgotten) return closedSave();
         // The file holds a hand edit that does not parse: leave it, keep the change in the
         // pane only, and say so.
         if (!writable(text)) { this.prefsRaw = text; this.prefsError = NOT_SAVED; this.prefsMerged = false; return; }
@@ -2040,12 +2066,14 @@ export default class Threads extends View {
         const merged = { ...parseSettings(text).values, ...patch };
         try {
           await saveSettings(appHome(), merged, text, extra);
+          if (this.forgotten) return;
           this.prefsRaw = settingsText(merged, text, extra);
           this.prefsError = null;
           // Applied when the queue is done (below): a save queued behind this one is live in
           // the pane already, and may write over this text before then.
           this.prefsMerged = true;
         } catch (e) {
+          if (this.forgotten) return closedSave();
           this.prefsRaw = text;
           this.prefsError = `Could not save settings.json: ${clean(String(e?.message ?? e))}`;
           this.prefsMerged = false;
@@ -2055,6 +2083,7 @@ export default class Threads extends View {
     this.prefsChain = chain;
     cx.spawn(async (cx) => {
       await chain;
+      if (this.forgotten) return;
       this.prefsSaving--;
       if (!this.prefsSaving) {
         // A save written on top of a changed file, with none after it failed or refused: the
@@ -2309,7 +2338,7 @@ export default class Threads extends View {
       return why;
     };
     const chain = this.changePrefs({}, cx, { [kind]: raw }, fits);
-    chain.then(() => { if (this.rulesPending[kind] === raw) this.rulesPending[kind] = null; });
+    chain.then(() => { if (!this.forgotten && this.rulesPending[kind] === raw) this.rulesPending[kind] = null; });
     return chain;
   }
   // The list changed, here or in the file: the open rule and the Undo line follow their
@@ -2477,7 +2506,7 @@ export default class Threads extends View {
     if (k === "pattern" || k === "url" || k === "example" || k === "prefix") { e.touched = true; e.typeOpen = false; }
     this.ruleCheck();
     const gen = ++e.gen;
-    cx.timer.after(REASON_PAUSE, (cx) => { if (this.ruleEdit === e && e.gen === gen) { this.ruleShow(k); cx.notify(); } });
+    this.after(cx, REASON_PAUSE, (cx) => { if (this.ruleEdit === e && e.gen === gen) { this.ruleShow(k); cx.notify(); } });
   }
   // Shows the fault of a field that can have one (Finds and Opens, or Starts with and
   // Pattern), if it has one; an empty field waits for Keep rule.
@@ -3002,14 +3031,15 @@ export default class Threads extends View {
           // the loop runs again for the picked file.
           const gen = this.resolveGen ?? 0;
           const r = this.pinned ? this.pinnedResult() : await resolve(this.terminal, this.claudeHome, this.current()?.id ?? null);
+          // Closed meanwhile (forget): no session is adopted into a pane that is gone.
+          if (this.forgotten) return;
           if (gen !== (this.resolveGen ?? 0)) { this.resolveAgain = true; continue; }
           this.adopt(r, cx);
         } while (this.resolveAgain);
       } catch (e) {
-        this.res = { kind: "error", error: String(e?.message ?? e) };
+        if (!this.forgotten) this.res = { kind: "error", error: String(e?.message ?? e) };
       } finally {
-        this.resolving = false;
-        cx.notify();
+        if (!this.forgotten) { this.resolving = false; cx.notify(); }
       }
     });
   }
@@ -3626,7 +3656,7 @@ export default class Threads extends View {
     const s = this.current();
     if (this.wsOwed?.s === s) return;
     const owed = (this.wsOwed = { s });
-    cx.timer.after(WS_OWED_MS, (cx) => {
+    this.after(cx, WS_OWED_MS, (cx) => {
       if (this.wsOwed !== owed) return;
       this.wsOwed = null;
       if (!this.forgotten && this.current() === s && s.srv) this.read(cx);
@@ -4404,7 +4434,7 @@ export default class Threads extends View {
   lookSoon(cx) {
     this.resolve(cx);
     const gen = (this.lookGen = (this.lookGen ?? 0) + 1);
-    for (const ms of [1000, 3000, 8000]) cx.timer.after(ms, (cx) => { if (this.lookGen === gen) this.resolve(cx); });
+    for (const ms of [1000, 3000, 8000]) this.after(cx, ms, (cx) => { if (this.lookGen === gen) this.resolve(cx); });
   }
 
   // Remembers which pane is this one while the terminal still exists to find it by (see
@@ -4420,14 +4450,14 @@ export default class Threads extends View {
     // A bottom Trajectory pane says so in its entry, so the Chat leaves it out of its row.
     const dock = this.trajPane && this.trajDock === "bottom" ? "bottom" : null;
     const was = shared(key)?.[this.terminal];
-    if (was?.pane !== mine || (was?.dock ?? null) !== dock) cx.timer.after(0, () => remember(this.terminal, mine, key, dock ? { dock } : {}));
+    if (was?.pane !== mine || (was?.dock ?? null) !== dock) this.after(cx, 0, () => remember(this.terminal, mine, key, dock ? { dock } : {}));
   }
 
   // Live data changed: a new turn or status in the terminal means look again.
   react(cx) {
     // When Herdr focuses this pane (a click, pane.focus, the launcher), take the keyboard.
     const mine = Boolean(this.me()?.focused);
-    if (mine && !this.wasMine && !this.filtering) cx.timer.after(0, () => { if (!this.editorFocused) this.h.focus(); });
+    if (mine && !this.wasMine && !this.filtering) this.after(cx, 0, () => { if (!this.editorFocused) this.h.focus(); });
     this.wasMine = mine;
     this.poll(cx);
   }
@@ -5576,7 +5606,7 @@ export default class Threads extends View {
     // The timer is asked for before the read is marked as running: a render Herdr stopped
     // between the two (its stop falls at any call) left the mark with no timer to clear it, and
     // no call was read again in the pane. The mark is a plain store, where no stop falls.
-    cx.timer.after(0, (cx) => {
+    this.after(cx, 0, (cx) => {
       const job = this.callDue.shift();
       if (!job) { this.callBusy = false; return; }
       cx.spawn(async (cx) => {
@@ -5596,6 +5626,9 @@ export default class Threads extends View {
             got.set(x.id, c);
           }
         } catch { ok = false; }
+        // The pane closed, or a reload replaced it, while calls.sh ran (forget): its calls are
+        // gone, and so is the mark this read would clear.
+        if (this.forgotten) return;
         for (const id of job.ids) {
           const k = this.callKey(job, id);
           const was = this.calls.get(k);
@@ -5692,6 +5725,8 @@ export default class Threads extends View {
         ok = r.code === 0;
         if (ok) got = callLines(r.stdout, w.id);
       } catch { ok = false; }
+      // Closed meanwhile (forget), as in flushCalls.
+      if (this.forgotten) return;
       const was = this.calls.get(w.key);
       if (!was || was.tok !== tok) return;
       // A read that finds nothing new keeps what the entry had.
@@ -5853,7 +5888,7 @@ export default class Threads extends View {
     // The row as this pane knew it: the column's first weight lands at its width (pairBegin).
     if (fit.R > 0 && !traj) {
       const put = () => setShared(PAIR_KEY, { ...(shared(PAIR_KEY) ?? {}), [this.terminal]: { S: fit.S, R: fit.R } });
-      if (cx?.timer) cx.timer.after(0, put);
+      if (cx?.timer) this.after(cx, 0, put);
       else put();
     }
     // With the row's room known, the column goes on weights with the others once it holds its
@@ -5964,7 +5999,7 @@ export default class Threads extends View {
     if (Number.isFinite(w) && a.seen?.w !== w) a.seen = { w, at };
     const still = a.seen && at - a.seen.at >= ROOM_STILL && at - a.probeAt >= ROOM_FIRST;
     if (!still && !late) {
-      if (cx?.timer && !this.roomTimer) { this.roomTimer = true; cx.timer.after(50, (cx) => { this.roomTimer = false; this.settleSplit(cx); }); }
+      if (cx?.timer && !this.roomTimer) { this.roomTimer = true; this.after(cx, 50, (cx) => { this.roomTimer = false; this.settleSplit(cx); }); }
       return;
     }
     this.splitAsk = null;
@@ -6277,7 +6312,7 @@ export default class Threads extends View {
     // record's writes (poll runs in render).
     const hold = Date.now() + 4000;
     const put = () => setShared(PIN_W_KEY, { ...(shared(PIN_W_KEY) ?? {}), hold });
-    if (cx?.timer) cx.timer.after(0, put);
+    if (cx?.timer) this.after(cx, 0, put);
     else put();
     const S = ent?.S > 0 ? ent.S : 0.5;
     const d = ent?.R > 0 ? ent.R - m - p : 0;
@@ -6463,7 +6498,7 @@ export default class Threads extends View {
       const map = Object.fromEntries(Object.entries(shared(ROW_AT_KEY) ?? {}).filter(([, e]) => Array.isArray(e?.ids) && e.ids.some((id) => open.has(id))));
       setShared(ROW_AT_KEY, { ...map, [this.terminal]: v });
     };
-    if (cx?.timer) cx.timer.after(0, put); else put();
+    if (cx?.timer) this.after(cx, 0, put); else put();
   }
   rowNow() {
     return this.rowPending !== undefined ? this.rowPending : shared(ROW_KEY)?.[this.terminal] ?? null;
@@ -6478,7 +6513,7 @@ export default class Threads extends View {
       setShared(ROW_KEY, map);
       this.rowPending = undefined;
     };
-    if (cx?.timer) cx.timer.after(0, put);
+    if (cx?.timer) this.after(cx, 0, put);
     else put();
   }
   // A pane of a landing closed: the landing given up (rowQuit), the new pane and any held pane
@@ -6556,13 +6591,13 @@ export default class Threads extends View {
   rowWake(ms, cx) {
     if (this.rowWoken || !cx?.timer) return;
     this.rowWoken = true;
-    cx.timer.after(Math.max(0, ms) + 10, (cx) => { this.rowWoken = false; this.rowPoll(cx); });
+    this.after(cx, Math.max(0, ms) + 10, (cx) => { this.rowWoken = false; this.rowPoll(cx); });
   }
   // Measures 50 ms apart while a landing, a plan or a close is under way.
   rowTick(cx) {
     if (this.rowTimer || !cx?.timer || !(this.rowLand || this.rowPlan || this.rowCloseDue || (this.rowCloseFix && this.mayPx()))) return;
     this.rowTimer = true;
-    cx.timer.after(50, (cx) => { this.rowTimer = false; this.rowPoll(cx); });
+    this.after(cx, 50, (cx) => { this.rowTimer = false; this.rowPoll(cx); });
   }
   // The new pane's first weight: the line through the room the weights share (Rr) and the
   // terminals' weights (S) puts it at t with S t / (Rr - t). The Trajectory's room probe
@@ -6580,7 +6615,7 @@ export default class Threads extends View {
       if (plan.probe === rp.ids.traj) this.holdTrajWidth(4000);
       else setShared(PIN_W_KEY, { ...(shared(PIN_W_KEY) ?? {}), hold: Date.now() + 4000 });
     };
-    if (cx?.timer) cx.timer.after(0, hold);
+    if (cx?.timer) this.after(cx, 0, hold);
     else hold();
     run("layout.resize", { id: plan.probe, weight: w });
   }
@@ -6827,7 +6862,7 @@ export default class Threads extends View {
     if (f.ids.traj) { this.rowSave({ k, S: f.S, ids: f.ids, n: at }, cx); return; }
     const v = { k, m: at[f.ids.chat], p: at[f.ids.pin], S: f.S };
     const put = () => setShared(PAIR_KEY, { ...(shared(PAIR_KEY) ?? {}), [this.terminal]: v });
-    if (cx?.timer) cx.timer.after(0, put);
+    if (cx?.timer) this.after(cx, 0, put);
     else put();
   }
   // The pair on weights and both widths still: what moved since, and k to match (ui.js
@@ -6881,12 +6916,12 @@ export default class Threads extends View {
       if (!mine || !panes().some((p) => p.pane === mine)) return;
       setShared(PAIR_KEY, { ...(shared(PAIR_KEY) ?? {}), [this.terminal]: fn(shared(PAIR_KEY)?.[this.terminal] ?? {}) });
     };
-    if (cx?.timer) cx.timer.after(0, put);
+    if (cx?.timer) this.after(cx, 0, put);
     else put();
   }
   pairSave(v, cx) {
     const put = () => setShared(PAIR_KEY, { ...(shared(PAIR_KEY) ?? {}), [this.terminal]: v });
-    if (cx?.timer) cx.timer.after(0, put);
+    if (cx?.timer) this.after(cx, 0, put);
     else put();
   }
 
@@ -6927,7 +6962,7 @@ export default class Threads extends View {
         if (back && ent.ids.chat) targets[ent.ids.chat] = this.chatHome = back.px;
         if (this.rowClose(ent.ids.pin, targets, cx)) this.weighAt = null;
       } else if (pair?.k > 0 && pair.m > 0) { this.weighAt = null; this.pairClose(pair); }
-      if (pair) cx?.timer?.after(0, () => { const map = { ...(shared(PAIR_KEY) ?? {}) }; delete map[this.terminal]; setShared(PAIR_KEY, map); });
+      if (pair && cx?.timer) this.after(cx, 0, () => { const map = { ...(shared(PAIR_KEY) ?? {}) }; delete map[this.terminal]; setShared(PAIR_KEY, map); });
     }
     this.pinColOpen = open;
     if (this.pinAutoDone || !this.width || !this.current()?.loaded || !this.pinsRead) return;
@@ -7633,7 +7668,7 @@ export default class Threads extends View {
     const p = anchorPlan(pre, want, Math.min(this.listOff ?? 0, room), this.listH);
     if (!p) return;
     if (p.end) { this.askEnd(); return; }
-    if (p.lift || p.slot) { this.anchorLift = p.lift; this.anchorSlot = p.slot ?? null; this.fitKey = null; cx.timer.after(0, (cx) => cx.notify()); }
+    if (p.lift || p.slot) { this.anchorLift = p.lift; this.anchorSlot = p.slot ?? null; this.fitKey = null; this.after(cx, 0, (cx) => cx.notify()); }
     this.ownAsk(p.j, p.how);
   }
 
@@ -7852,7 +7887,7 @@ export default class Threads extends View {
     this.follow = false;
     const gen = (this.openGen = (this.openGen ?? 0) + 1);
     this.openWait = { key, gen, filtering: Boolean(this.filtering) };
-    cx.timer.after(OPEN_WAIT_MS, (cx) => {
+    this.after(cx, OPEN_WAIT_MS, (cx) => {
       const w = this.openWait;
       if (w?.gen !== gen) return;
       this.openWait = null;
@@ -7969,7 +8004,7 @@ export default class Threads extends View {
     if (this.imgBusy || !this.imgDue?.length) return;
     // The timer is asked for before the decode is marked as running, as in flushCalls: a render
     // Herdr stopped between the two left the mark with no timer to clear it.
-    cx.timer.after(0, (cx) => {
+    this.after(cx, 0, (cx) => {
       const job = this.imgDue.shift();
       if (!job) { this.imgBusy = false; return; }
       cx.spawn(async (cx) => {
@@ -7985,6 +8020,8 @@ export default class Threads extends View {
             ...lines.filter((x) => x.gone === true).map((x) => ({ i: x.i, gone: true }))];
           }
         } catch { files = null; }
+        // Closed while image.sh ran (forget), as in flushCalls.
+        if (this.forgotten) return;
         this.imgs.set(job.u, files?.length ? { st: "ok", files } : { st: "err" });
         this.imgBusy = false;
         this.imgVer = (this.imgVer ?? 0) + 1;
@@ -8042,7 +8079,7 @@ export default class Threads extends View {
     if (!this.codeDue?.size || this.codeTick) return;
     // The timer is asked for before it is marked as asked for, as in flushCalls: a render Herdr
     // stopped between the two left the mark with no timer to clear it.
-    cx.timer.after(0, (cx) => {
+    this.after(cx, 0, (cx) => {
       this.codeTick = false;
       const keys = [...this.codeDue];
       this.codeDue.clear();
@@ -8117,7 +8154,7 @@ export default class Threads extends View {
     if (!missing || this.outNext) return;
     // The timer is asked for before it is marked as asked for, as in flushCalls: a render Herdr
     // stopped between the two left the mark with no timer to clear it.
-    cx.timer.after(0, (cx) => {
+    this.after(cx, 0, (cx) => {
       this.outNext = false;
       // A refusal since the timer was asked for let go of the editors: none is made again.
       if (this.outEds !== eds || this.refusedNow()) return;
@@ -8200,7 +8237,7 @@ export default class Threads extends View {
     this.clipAtPress = null;
     const at = quiet ? Date.now() + Math.random() : this.say(label, "check", cx);
     this.copied = { id, at };
-    if (quiet) cx.timer.after(2000, (cx) => { if (this.copied?.at === at) { this.copied = null; cx.notify(); } });
+    if (quiet) this.after(cx, 2000, (cx) => { if (this.copied?.at === at) { this.copied = null; cx.notify(); } });
     return true;
   }
 
@@ -8208,7 +8245,7 @@ export default class Threads extends View {
   say(text, icon, cx, ms = 2000) {
     const at = Date.now() + Math.random();
     this.toast = { text, icon, at };
-    cx.timer.after(ms, (cx) => {
+    this.after(cx, ms, (cx) => {
       if (this.copied?.at === at) this.copied = null;
       if (this.toast?.at === at) this.toast = null;
       cx.notify();
@@ -8268,7 +8305,7 @@ export default class Threads extends View {
   // After ⌘C in Select view, once the editor's copy has run: when the clipboard holds text
   // from this reply or another turn on screen, a toast says q quotes it. Never the text itself in the record.
   sawCopy(key, cx) {
-    cx.timer.after(60, (cx) => {
+    this.after(cx, 60, (cx) => {
       if (this.selecting !== key) return;
       const turn = this.findTurn(key);
       const clip = readClip(cx);
@@ -8365,7 +8402,7 @@ export default class Threads extends View {
       if (clip !== this.toldPart) { this.toldPart = clip; this.sawCopy(this.selecting, cx); }
       return;
     }
-    cx.timer.after(60, (cx) => {
+    this.after(cx, 60, (cx) => {
       const part = this.copiedPart(cx);
       if (!part || part.text === this.toldPart) return;
       this.toldPart = part.text;
@@ -8419,6 +8456,8 @@ export default class Threads extends View {
       const pane = focusTarget(panes(), t4, this.me()?.tab ?? null);
       let info = {};
       if (term && !remote) { try { info = JSON.parse((await hc(["get", t4, "--json"])).stdout); } catch { /* checked below */ } }
+      // Closed while the terminal was asked (forget): nothing is pasted for a pane that is gone.
+      if (this.forgotten) return;
       const p = this.pane();
       const me = this.me();
       const gate = canQuote({
@@ -8475,7 +8514,7 @@ export default class Threads extends View {
     let tries = 0;
     const step = (cx) => {
       const ok = focused()?.terminal === this.terminal;
-      if (!ok && ++tries <= 3) { cx.timer.after(40, step); return; }
+      if (!ok && ++tries <= 3) { this.after(cx, 40, step); return; }
       if (ok) run("terminal.paste");
       done({ focusOk: ok, pasted: ok, tries });
     };
@@ -8497,6 +8536,7 @@ export default class Threads extends View {
     this.repoLooking = true;
     cx.spawn(async (cx) => {
       const r = await exec("git", ["-C", cwd, "remote", "get-url", "origin"]).catch(() => null);
+      if (this.forgotten) return;
       this.repoLooking = false;
       const p = r && r.code === 0 ? parseRemote(r.stdout) : null;
       this.remote = { key, repo: p?.repo ?? null, owner: p?.owner ?? null, host: p?.host ?? null, why: p ? `origin on ${p.host}` : r?.code === 0 ? "origin is not a repo URL" : "no git remote origin" };
@@ -9219,6 +9259,8 @@ export default class Threads extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
+        // A closed pane takes no command, and waits for none again (forget).
+        if (this.forgotten) return;
         const sideIds = new Set([PIN_MAP_KEY, TRAJ_MAP_KEY].flatMap((k) => Object.values(shared(k) ?? {})).map((v) => v.pane));
         if (commandTaker({ panes: panes(), me: this.me(), byTerminal: shared(MAP_KEY), trajByTerminal: shared(TRAJ_MAP_KEY), pinnedByTerminal: shared(PIN_MAP_KEY), sideIds, side: Boolean(this.sideKey()), name: c })) this.command(c, cx);
       }
@@ -9346,13 +9388,14 @@ export default class Threads extends View {
     // j, k and Space step the images as before.
     this.galScroll = gpuiBase.ScrollHandle?.new?.() ?? null;
     this.h = cx.focus_handle();
-    cx.timer.after(0, () => this.h.focus());
+    this.after(cx, 0, () => this.h.focus());
     // "agent-threads.galleryNext", galleryPrev, galleryClose, galleryReply (show or hide the
     // panel), galleryCopy, galleryDown and galleryUp (for key bindings, and for a window no
     // keys reach). Other commands are the panes'.
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
+        if (this.closed) return;
         const act = { galleryNext: "next", galleryPrev: "prev", galleryClose: "close", galleryReply: "panel", galleryCopy: "copy", galleryDown: "down", galleryUp: "up" }[c];
         if (act) this.galleryAct(act, cx);
       }
@@ -9408,7 +9451,7 @@ export default class Threads extends View {
     const o = p.output ?? {};
     // The viewer takes the keyboard, so Esc closes it.
     this.h = cx.focus_handle();
-    cx.timer.after(0, () => this.h.focus());
+    this.after(cx, 0, () => this.h.focus());
     this.outv = { overlay: p.overlay ?? null, title: String(o.title ?? ""), cmd: String(o.cmd ?? ""), text: String(o.text ?? ""),
       lines: Number(o.lines) || 0, total: Number(o.total) || 0, st: null, note: String(o.note ?? ""), wrap: o.wrap !== false, numbers: o.numbers !== false };
     try {
@@ -9497,11 +9540,11 @@ export default class Threads extends View {
     const paints = g.paints;
     const second = (tries) => (cx) => {
       if (this.gal !== g || g.asks !== ask) return;
-      if (g.paints === paints && tries < 6) { cx.timer.after(30, second(tries + 1)); return; }
+      if (g.paints === paints && tries < 6) { this.after(cx, 30, second(tries + 1)); return; }
       this.galScroll.scroll_to_item(steps[1]);
       cx.notify();
     };
-    cx.timer.after(30, second(0));
+    this.after(cx, 30, second(0));
   }
   // The wheel or trackpad moved the reply: the panel's estimate of where the view is follows,
   // so j and k go on from there.
@@ -9541,7 +9584,7 @@ export default class Threads extends View {
     try { cx.write_to_clipboard(text); } catch (e) { console.log(`agent-threads: clipboard write failed: ${e?.message ?? e}`); return; }
     const at = (this.gal.copied = (this.gal.copied | 0) + 1);
     cx.notify();
-    cx.timer.after(1500, (cx) => { if (this.gal.copied === at) { this.gal.copied = 0; cx.notify(); } });
+    this.after(cx, 1500, (cx) => { if (this.gal.copied === at) { this.gal.copied = 0; cx.notify(); } });
   }
   // The stage a shade off the pane colour (darker in a dark theme, a little darker in a light
   // one), so a white screenshot keeps its edge; the image gets a thin ring too.
@@ -9697,7 +9740,7 @@ export default class Threads extends View {
     const at = (g.codeAt = (g.codeAt | 0) + 1);
     g.codeCopied = k;
     cx.notify();
-    cx.timer.after(1500, (cx) => { if (this.gal === g && g.codeAt === at) { g.codeCopied = null; cx.notify(); } });
+    this.after(cx, 1500, (cx) => { if (this.gal === g && g.codeAt === at) { g.codeCopied = null; cx.notify(); } });
   }
   // The person's message in its bubble on the right (an agent's outlined, on the left), as
   // plain text in the bubble's ink. A line with an [Image #N] label is drawn a word at a
@@ -9764,7 +9807,7 @@ export default class Threads extends View {
     // outside this draw; a tick that found the window hidden again meanwhile leaves them resting.
     if (this.resting && windowShown()) {
       this.resting = false;
-      cx.timer.after(0, (cx) => { if (this.resting) return; this.wsRest(false); this.wake(cx); });
+      this.after(cx, 0, (cx) => { if (this.resting) return; this.wsRest(false); this.wake(cx); });
     }
     if (this.drawingRow) this.rowCut(this.drawingRow);
     // A placement's lift (letGo) is for the one layout that lands it, gone before anything in
@@ -9857,7 +9900,7 @@ export default class Threads extends View {
     // A column held through a drag (fitColumn): a draw once the pane has been still.
     if (this.widthHeld && !this.holdNext) {
       this.holdNext = true;
-      cx.timer.after(Math.max(0, REWRAP_PAUSE_MS - (Date.now() - (this.sizeAt ?? 0))) + 5, (cx) => { this.holdNext = false; cx.notify(); });
+      this.after(cx, Math.max(0, REWRAP_PAUSE_MS - (Date.now() - (this.sizeAt ?? 0))) + 5, (cx) => { this.holdNext = false; cx.notify(); });
     }
     this.react(cx);
     // Here and not in rows(): the timing report changes the selection for a moment.
@@ -9874,7 +9917,7 @@ export default class Threads extends View {
     // A rows build left for later slices (buildStep): the next frame goes on with it.
     if (this.rowJob && !this.buildNext) {
       this.buildNext = true;
-      cx.timer.after(0, (cx) => { this.buildNext = false; cx.notify(); });
+      this.after(cx, 0, (cx) => { this.buildNext = false; cx.notify(); });
     }
     // A search still being counted: this draw's slice of it (findStep, once a draw, whether or
     // not the field is drawn), and the next frame goes on. Its newest match still to be gone
@@ -9882,11 +9925,11 @@ export default class Threads extends View {
     if (this.filterText()) this.findStep();
     if (this.filterText() && !this.searchDone() && !this.findNext) {
       this.findNext = true;
-      cx.timer.after(0, (cx) => { this.findNext = false; cx.notify(); });
+      this.after(cx, 0, (cx) => { this.findNext = false; cx.notify(); });
     }
     if ((this.shapeLeft > 0 || this.staleRows?.length) && !this.shapeNext) {
       this.shapeNext = true;
-      cx.timer.after(this.light ? Math.max(0, this.cutUntil - now()) : 0, (cx) => {
+      this.after(cx, this.light ? Math.max(0, this.cutUntil - now()) : 0, (cx) => {
         this.shapeNext = false;
         // Closed rows are reshaped where they are; interim texts and estimates left out of
         // time are in open turns, which a rebuild brings back.
@@ -9947,7 +9990,7 @@ export default class Threads extends View {
       this.senderHitsLeft = false;
       if (!this.countNext) {
         this.countNext = true;
-        cx.timer.after(0, (cx) => { this.countNext = false; cx.notify(); });
+        this.after(cx, 0, (cx) => { this.countNext = false; cx.notify(); });
       }
     }
     return root;
@@ -10924,7 +10967,7 @@ export default class Threads extends View {
     if (!r) return;
     place.y = r.y;
     const go = () => handle.scroll_to_item(1 + r.mark);
-    if (cx?.timer) cx.timer.after(0, (cx) => { go(); cx.notify(); });
+    if (cx?.timer) this.after(cx, 0, (cx) => { go(); cx.notify(); });
     else go();
   }
   // The ring's control was not drawn this time (a press or a file change took it away, and no
@@ -10945,7 +10988,7 @@ export default class Threads extends View {
     this.cardRing = stops[i]?.id ?? [...stops].reverse().find((s) => !s.field)?.id ?? null;
     this.askReveal();
     this.ringIds = ids;
-    cx?.timer.after(0, (cx) => cx.notify());
+    if (cx?.timer) this.after(cx, 0, (cx) => cx.notify());
   }
   setCardW() { return Math.max(200, Math.min(CARD_W, this.pw() - 2 * CARD_GAP)); }
   // Where the card's view is on a page (y, from the top of its rows), as the keys left it and
@@ -11984,7 +12027,7 @@ export default class Threads extends View {
     // ask for a frame, but one that never reports would not, so ask here too.
     if (this.probeLeft > 0 && !this.probeNext) {
       this.probeNext = true;
-      cx.timer.after(16, (cx) => { this.probeNext = false; cx.notify(); });
+      this.after(cx, 16, (cx) => { this.probeNext = false; cx.notify(); });
     }
     this.flushCode(cx);
     this.flushImages(cx);
@@ -12047,7 +12090,7 @@ export default class Threads extends View {
       this.downAt = 0;
       const holds = this.holds ?? 0;
       const wheels = this.wheelN ?? 0;
-      cx.timer.after(16, (cx) => {
+      this.after(cx, 16, (cx) => {
         if ((this.holds ?? 0) !== holds) return; // a highlight started meanwhile (holdForSelect)
         if ((this.wheelN ?? 0) !== wheels) return; // the reader's wheel since (listWheel)
         // A newer scroll since, waiting or landed (a jump, a pin, latest again): it has its own.
@@ -12058,7 +12101,7 @@ export default class Threads extends View {
     } else if (this.scrollTo?.until && due.length && Date.now() < this.scrollTo.until) {
       // A return waits for the card's parts to be measured: estimates can be off by 100 px,
       // and the list keeps its offset in px, so it would land away from the place.
-      cx.timer.after(60, (cx) => cx.notify());
+      this.after(cx, 60, (cx) => cx.notify());
     } else if (this.scrollTo) {
       // A pin's place can be gone (the reply changed): the next best item, then the card.
       const st = this.scrollTo;
@@ -12082,7 +12125,7 @@ export default class Threads extends View {
       // A jump held while it waited (the held ask above) has its turn on screen already, at
       // the top or the centre: the first ask, which only brings an item below the view into
       // it, would show a third place between the held one and the landing, so it is left out.
-      const first = (ms, fn) => { if (!st.held) cx.timer.after(ms, fn); };
+      const first = (ms, fn) => { if (!st.held) this.after(cx, ms, fn); };
       // A jump the person asked for (a rail tick or card, a pin return, #n in the search, Go to
       // that reply) flashes the turn it lands on, after the scroll (a second press's follow-up
       // scroll flashes instead).
@@ -12096,7 +12139,7 @@ export default class Threads extends View {
         this.pinResume = { key: st.head, part: rows[i].key };
         this.scrollTo = { key: `resume:${st.head}`, how: "land", or: [rows[i].key], until: Date.now() + 400, flash: st.flash };
         i = -1;
-        cx.timer.after(0, (cx) => cx.notify());
+        this.after(cx, 0, (cx) => cx.notify());
       }
       // A turn's head at the top of the pane, with the note above it when the search hides
       // the turn. It lands like a place, so a head already on screen still goes to the top.
@@ -12112,7 +12155,7 @@ export default class Threads extends View {
         // A return to a turn the search hides: its note shows above its head (landTop).
         const top = this.landTop(rows, i, how);
         first(16, (cx) => { ask(j, "top"); cx.notify(); });
-        cx.timer.after(48, (cx) => { ask(top, "top"); cx.notify(); });
+        this.after(cx, 48, (cx) => { ask(top, "top"); cx.notify(); });
       } else if (i >= 0 && how === "land") {
         // scroll_to_item only brings an item to the nearest edge, so a place below the view
         // would land at the bottom. An item a pane further down first, then the place, which
@@ -12136,15 +12179,15 @@ export default class Threads extends View {
         // Herdr can stop this draw between the two asks, and after a wheel or a newer jump the next
         // draw does not land this one again (renderWant). So the lift's own callback asks for an end
         // too, before it puts the lift on: with no lift left to take off, that end does nothing.
-        cx.timer.after(48, (cx) => {
+        this.after(cx, 48, (cx) => {
           if (lift > 0 && still()) {
-            cx.timer.after(72, (cx) => { if (!(this.landLift > 0) || this.liftN > landN) return; this.landLift = 0; this.fitKey = null; cx.notify(); });
+            this.after(cx, 72, (cx) => { if (!(this.landLift > 0) || this.liftN > landN) return; this.landLift = 0; this.fitKey = null; cx.notify(); });
             this.landLift = lift; this.liftN = landN; this.fitKey = null;
           }
           ask(p.j, p.how);
           cx.notify();
         });
-        if (lift > 0) cx.timer.after(120, (cx) => { if ((this.liftN ?? 0) > landN) return; this.landLift = 0; this.fitKey = null; cx.notify(); });
+        if (lift > 0) this.after(cx, 120, (cx) => { if ((this.liftN ?? 0) > landN) return; this.landLift = 0; this.fitKey = null; cx.notify(); });
       } else if (i >= 0) {
         const top = lead(i);
         // A key held down can repeat before the ask below, which a newer jump drops, every time.
@@ -12154,7 +12197,7 @@ export default class Threads extends View {
           this.stepDue = landN;
         }
         first(16, (cx) => { if (still()) this.stepDue = null; ask(i, how); cx.notify(); });
-        if (top !== i) cx.timer.after(48, (cx) => { ask(top, how); cx.notify(); });
+        if (top !== i) this.after(cx, 48, (cx) => { ask(top, how); cx.notify(); });
       }
     }
     // The cut this frame lays out (capSpan).
@@ -12257,7 +12300,7 @@ export default class Threads extends View {
     const o = this.opening;
     if (o.tick) return;
     o.tick = true;
-    cx.timer.after(Math.max(0, OPEN_QUIET_MS - (Date.now() - o.at)) + 10, (cx) => { o.tick = false; cx.notify(); });
+    this.after(cx, Math.max(0, OPEN_QUIET_MS - (Date.now() - o.at)) + 10, (cx) => { o.tick = false; cx.notify(); });
   }
   // The list, built and shaped, drawn at its end under the loading state until what it shows is
   // measured (openReady); then shown in the same frame, nothing on screen left to move.
@@ -12267,7 +12310,7 @@ export default class Threads extends View {
     this.openDrew = true;
     this.follow = true;
     if (!this.bottomShown) this.toBottom = true;
-    if (!o.next) { o.next = true; cx.timer.after(16, (cx) => { o.next = false; cx.notify(); }); }
+    if (!o.next) { o.next = true; this.after(cx, 16, (cx) => { o.next = false; cx.notify(); }); }
     const quiet = !o.painted && Date.now() - o.at < OPEN_QUIET_MS;
     if (!quiet) o.painted = true;
     return v_flex().id("th-open").flex_1().min_h(0).relative()
@@ -15260,7 +15303,7 @@ export default class Threads extends View {
     // A rows build left for later slices (ledger): the next frame goes on with it.
     if (this.ledgerJob && !this.buildNext) {
       this.buildNext = true;
-      cx.timer.after(0, (cx) => { this.buildNext = false; cx.notify(); });
+      this.after(cx, 0, (cx) => { this.buildNext = false; cx.notify(); });
     }
     const shown = this.ledgerRows();
     const i = this.ledgerSel(shown);
@@ -15321,7 +15364,7 @@ export default class Threads extends View {
     // A timeline build left for later draws (timelineView): the next draw goes on with it.
     if (this.tlJob && !this.tlNext) {
       this.tlNext = true;
-      cx.timer.after(0, (cx) => { this.tlNext = false; cx.notify(); });
+      this.after(cx, 0, (cx) => { this.tlNext = false; cx.notify(); });
     }
     return root;
   }
@@ -15761,7 +15804,7 @@ export default class Threads extends View {
       // before the list is laid out at a new width).
       if (j >= 0) {
         this.tAsk(j, "center");
-        cx.timer.after(16, (cx) => {
+        this.after(cx, 16, (cx) => {
           // By key: rows can have come in over it since. Not after a trim: the key then names
           // another turn. Nor over the reader's move since.
           if (cut !== this.tcut || moves !== this.tmoves) return;
@@ -16489,7 +16532,7 @@ export default class Threads extends View {
           // The card stays 200 ms after the pointer leaves its tick, so it can cross to the
           // card (whose own hover then keeps it); another tick's hover cancels the wait.
           const leave = (this.railLeave = {});
-          cx.timer.after(RAIL.CARD_KEEP_MS, (cx) => {
+          this.after(cx, RAIL.CARD_KEEP_MS, (cx) => {
             if (this.railLeave !== leave) return;
             this.railLeave = null;
             if (this.railHover === k.key && !this.railCardOn) { this.railHover = null; cx.notify(); }
@@ -16541,9 +16584,9 @@ export default class Threads extends View {
     if (!key) return;
     const n = (this.flashN ?? 0) + 1;
     this.flashN = n;
-    cx.timer.after(FLASH.AFTER, (cx) => { if (this.flashN === n) { this.flash = { key, on: true, n }; cx.notify(); } });
-    cx.timer.after(FLASH.AFTER + 40, (cx) => { if (this.flashN === n && this.flash) { this.flash = { ...this.flash, on: false }; this.railGrowEnd(key); cx.notify(); } });
-    cx.timer.after(FLASH.AFTER + 40 + FLASH.FADE + 60, (cx) => { if (this.flashN === n) { this.flash = null; if (this.railGrow?.key === key && !this.railGrow.on) this.railGrow = null; cx.notify(); } });
+    this.after(cx, FLASH.AFTER, (cx) => { if (this.flashN === n) { this.flash = { key, on: true, n }; cx.notify(); } });
+    this.after(cx, FLASH.AFTER + 40, (cx) => { if (this.flashN === n && this.flash) { this.flash = { ...this.flash, on: false }; this.railGrowEnd(key); cx.notify(); } });
+    this.after(cx, FLASH.AFTER + 40 + FLASH.FADE + 60, (cx) => { if (this.flashN === n) { this.flash = null; if (this.railGrow?.key === key && !this.railGrow.on) this.railGrow = null; cx.notify(); } });
   }
   // The owner's experiment, 17 Nov: "If you clicked it, the line would briefly extend, then
   // flash, and they would all fade out together so you see which one you clicked on." A
@@ -16552,11 +16595,11 @@ export default class Threads extends View {
   // If no flash comes (the jump found nothing), RAIL.GROW_KEEP_MS shrinks it anyway.
   railGrowStart(key, cx) {
     const g = (this.railGrow = { key, on: true });
-    cx.timer.after(RAIL.GROW_KEEP_MS, (cx) => {
+    this.after(cx, RAIL.GROW_KEEP_MS, (cx) => {
       if (this.railGrow !== g) return;
       this.railGrow = { key, on: false };
       cx.notify();
-      cx.timer.after(FLASH.FADE + 60, (cx) => { if (this.railGrow?.key === key && !this.railGrow.on) { this.railGrow = null; cx.notify(); } });
+      this.after(cx, FLASH.FADE + 60, (cx) => { if (this.railGrow?.key === key && !this.railGrow.on) { this.railGrow = null; cx.notify(); } });
     });
   }
   // A click on a tick: its card closes, the tick grows, and the turn comes up level with it.
