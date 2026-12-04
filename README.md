@@ -14,7 +14,7 @@ cd herdr-agent-threads
 ./install.sh
 ```
 
-Then add the chord to `~/.config/herdr-app/keys.json`:
+`./install.sh` also adds the mod's keys to `~/.config/herdr-app/keys.json`, where nothing of yours has that chord or does the same already. It never changes a key of yours, saves the file as it was beside it first, and prints what it did (`./install.sh --no-keys` leaves the file alone). After a copy made another way, add them yourself:
 
 ```json
 {
@@ -26,7 +26,7 @@ Then add the chord to `~/.config/herdr-app/keys.json`:
 }
 ```
 
-`Cmd-Shift-T` opens the Chat and `Cmd-Option-I` the Inspector. The same lines are in [keys.json](keys.json).
+`Cmd-Shift-T` opens the Chat and `Cmd-Option-I` the Inspector. The same lines are in [keys.json](keys.json). Without the keys, Open Chat and Open Inspector in Herdr's command palette do the same.
 
 Some agents need a few more command-line tools. [Install in detail](docs/usage.md#install-in-detail) lists them.
 

@@ -105,7 +105,7 @@ import {
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, linkify, escapeMd,
   quoteText, inReply, atLeast, foreground, canQuote, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, over, bubbleStyle, bubbleValue, BUBBLES,
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
-  REWRAP_PAUSE_MS, keySheet, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
+  REWRAP_PAUSE_MS, keySheet, modKeys, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
 import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, commandName, openerSelf, openerPlan, aloneColumn, TO_CHAT } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
@@ -2167,6 +2167,7 @@ export default class Threads extends View {
   setSettings(open) {
     if (!open) { this.closeSettings(); return true; }
     this.settingsOpen = true;
+    this.readModKeys();
     this.filtering = false;
     this.keysOpen = false;
     this.detailsOpen = false;
@@ -9227,7 +9228,7 @@ export default class Threads extends View {
       case "agents:on": this.setAgents(true, cx); return true;
       case "agents:off": this.setAgents(false, cx); return true;
       case "settings": if (!this.settingsOpen) cardKeys.ask(cx, "open"); return this.setSettings(!this.settingsOpen);
-      case "keys": this.keysOpen = !this.keysOpen; if (this.keysOpen) { this.closeSettings(); this.detailsOpen = false; this.quietRail(); } return true;
+      case "keys": this.keysOpen = !this.keysOpen; if (this.keysOpen) { this.readModKeys(); this.closeSettings(); this.detailsOpen = false; this.quietRail(); } return true;
       // Every control on the settings card back to its default; link rules, sender rules and the quote key stay.
       case "resetSettings": this.changePrefs(Object.fromEntries(CARD_KEYS.map((k) => [k, DEFAULTS[k]])), cx); this.fitColumn(); return true;
       // The card's keys as commands (for key bindings, and for a window no keys reach).
@@ -11256,7 +11257,9 @@ export default class Threads extends View {
       file: () => [this.fileRow(t, w), this.prefsError ? note(this.prefsError, t.blocked) : null],
       serverLocal: () => [sw("th-set-server", "Read this computer's sessions through the server", this.serverLocal === true, "serverLocal")],
     };
-    return [...CARD_SECTIONS.map(([name, keys]) => () => group(name, keys.map((k) => () => rows[k]()))), () => this.resetRow(t)];
+    // A key Herdr's keys.json is known not to have (readModKeys): one line each, at the top.
+    const unset = (this.modKeys ?? []).filter((k) => k.hint).map((k) => () => note(k.hint));
+    return [...unset, ...CARD_SECTIONS.map(([name, keys]) => () => group(name, keys.map((k) => () => rows[k]()))), () => this.resetRow(t)];
   }
 
   // A row that opens a rules page: its name, how many rules the file holds (or None), how
@@ -13054,6 +13057,16 @@ export default class Threads extends View {
   }
   readFont(el) { const f = this.readFace(); return f ? el.font_family(f) : el; }
   platform() { return herdrNs.window?.()?.platform ?? null; }
+  // Whether Herdr's keys.json has the keys that reach the mod from anywhere (ui.js modKeys), read
+  // when the key sheet or the settings card opens: keys() reads the file each time. On a Herdr
+  // with no keys() the mod cannot tell, and says how to do the same from the command palette.
+  readModKeys() {
+    let list = null;
+    try { const all = herdrNs.keys?.(); if (Array.isArray(all)) list = all; } catch { /* cannot tell */ }
+    const os = this.platform();
+    this.modKeys = modKeys(list, { mac: os !== "linux" && os !== "windows" });
+    return this.modKeys;
+  }
   // Markdown for TextView: dollar signs escaped (escapeDollars), and split into blocks short
   // enough for Herdr to draw (mdChunks). Kept for the MD_MEMO texts used last, as they are
   // redrawn often: the probe walks every turn, and a memo cleared when full made a long reply
@@ -16325,7 +16338,7 @@ export default class Threads extends View {
     const row = ([keys, what]) => h_flex().gap(8).items_start().min_w(0)
       .child(h_flex().flex_none().w(col).gap(3).flex_wrap().children(keys.map((k) => this.kbd(t, k))))
       .child(div().flex_1().min_w(0).text_size(12).text_color(t.foreground).child(what));
-    const groups = keySheet(this.quoteKey, { outline: !this.pinnedPane, ledger: this.traj, call: this.traj && this.detailOpen() && this.dwant ? (this.detailTabs() ? "tabs" : true) : false, inPane: this.traj && !this.trajPane, bottom: this.trajPane && this.trajDock === "bottom", timeline: this.tlCan() });
+    const groups = keySheet(this.quoteKey, { outline: !this.pinnedPane, ledger: this.traj, call: this.traj && this.detailOpen() && this.dwant ? (this.detailTabs() ? "tabs" : true) : false, inPane: this.traj && !this.trajPane, bottom: this.trajPane && this.trajDock === "bottom", timeline: this.tlCan(), herdr: this.modKeys ?? this.readModKeys() });
     const sheetH = this.keySheetH(groups);
     // Taller than its room: the list scrolls, and where Herdr has Scrollbar and its mode the bar
     // is drawn all the time, in a strip at the right edge, so the sheet shows there is more.

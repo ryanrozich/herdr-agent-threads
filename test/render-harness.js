@@ -352,6 +352,8 @@ export let herdrVersion = "0.1.17";
 // panes look today; a list with { name: "pane.rename" } for Herdr 0.1.17 and later, whose
 // run("pane.rename") names the pane in state.panes as Herdr does (trimmed; "" unnamed).
 export let herdrCommands = null;
+// keys(): Herdr's key bindings as { section, keys, action }, or null for a Herdr with no keys().
+export let herdrKeys = null;
 // Reads of Herdr's settings, panes and terminals, for the draw-time guard.
 export const hostReads = { settings: 0, panes: 0, terminals: 0 };
 // With marks set, exec records when the script hands off ("out") and gets its answer back
@@ -466,6 +468,7 @@ export function herdrRest() { return {
     return null;
   },
   commands: () => herdrCommands,
+  keys: () => herdrKeys,
   shared: (k) => state.shared[k], setShared: (k, v) => { state.shared[k] = v; },
   closeOverlay: (id) => { closed.push(id); return null; }, openOverlay: (spec) => { overlays.push(spec); return `ov${overlays.length}`; }, notify: (n) => { log.push(["notify", n]); return null; }, nextCommand: never,
 }; }
@@ -516,6 +519,7 @@ export function reset() {
   windowVisible = undefined;
   herdrVersion = "0.1.17";
   herdrCommands = null;
+  herdrKeys = null;
   marks = null;
   pinWrites = 0;
   extractCalls = null;
@@ -974,6 +978,8 @@ export const H = {
   set herdrVersion(x) { herdrVersion = x; },
   get herdrCommands() { return herdrCommands; },
   set herdrCommands(x) { herdrCommands = x; },
+  get herdrKeys() { return herdrKeys; },
+  set herdrKeys(x) { herdrKeys = x; },
   get marks() { return marks; },
   set marks(x) { marks = x; },
   get pinWrites() { return pinWrites; },

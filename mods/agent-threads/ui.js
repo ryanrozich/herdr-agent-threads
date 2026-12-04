@@ -114,7 +114,13 @@ export function keyInstaller(bindings) {
 // timeline: the pane is wide enough for the timeline (TRD-23), which b shows and hides.
 // call: the detail shows a call, whose result o opens in the viewer; "tabs" where it has tabs,
 // which [ and ] step.
-export function keySheet(quoteKey = "q", { outline = true, ledger = false, call = false, inPane = false, bottom = false, timeline = false } = {}) {
+// herdr: the keys that reach the mod from anywhere (modKeys), as a last group. Left out, the
+// sheet has no such group.
+export function keySheet(quoteKey = "q", { outline = true, ledger = false, call = false, inPane = false, bottom = false, timeline = false, herdr = null } = {}) {
+  const groups = paneKeys(quoteKey, { outline, ledger, call, inPane, bottom, timeline });
+  return herdr?.length ? [...groups, ["From anywhere in Herdr", herdr.map((k) => [k.keys, k.row])]] : groups;
+}
+function paneKeys(quoteKey, { outline, ledger, call, inPane, bottom, timeline }) {
   const pin = (k) => quoteKey !== k;
   if (ledger) return [
     ["Inspector", [
@@ -3636,6 +3642,59 @@ export function commandTaker({ panes, me, byTerminal, trajByTerminal, pinnedByTe
   if (threads.length === 1 || !me) return true;
   const mains = threads.filter((p) => !sideIds.has(p.pane));
   return !side && mains.length === 1 && mains[0].pane === me.pane;
+}
+
+// ---- the keys that reach the mod from anywhere (Herdr's keys.json) ----
+// Herdr reads keys from the person's own keys.json only: a mod cannot bring any, so the two
+// below work once that file has them (./install.sh adds them; a copy from the herdr.dev
+// listing has none until they are added). keys() (Herdr's every binding, as { section, keys,
+// action }, an action with arguments as JSON text) says whether each is there.
+// title: the command palette's entry for the same thing (mod.json), which needs no key.
+// chord: the key this repo's keys.json gives it.
+export const MOD_KEYS = [
+  { id: "chat", title: "Open Chat", does: "Open the Chat", chord: "cmd-shift-t" },
+  { id: "inspector", title: "Open Inspector", does: "Open or close the Inspector", chord: "cmd-alt-i" },
+];
+// Which of MOD_KEYS a binding's action is, or null. A key of the mod's own section
+// ("mod:<name>") works only while the mod has the keyboard, so it is none of them.
+export function modKeyOf({ section, action } = {}, name = MOD) {
+  if (typeof action !== "string" || String(section ?? "").startsWith("mod:")) return null;
+  let command = action;
+  let args = {};
+  if (action.startsWith("{")) {
+    try { const o = JSON.parse(action); command = String(o?.command ?? ""); args = o?.args ?? {}; } catch { return null; }
+  } else if (action.includes(":")) {
+    const at = action.indexOf(":");
+    command = action.slice(0, at);
+    args = { name: action.slice(at + 1) };
+  }
+  if (command === "mod.open" && args?.name === name) return "chat";
+  if (command === "pane.split" && args?.mod === name && args?.props?.open === "inspector") return "inspector";
+  return null;
+}
+// A chord as the key sheet shows it: "cmd-alt-i" is "Cmd Opt I" on a Mac and "Super Alt I"
+// elsewhere, where Herdr's cmd is the Super key.
+export function chordLabel(chord, mac = true) {
+  const words = { cmd: mac ? "Cmd" : "Super", alt: mac ? "Opt" : "Alt", ctrl: "Ctrl", shift: "Shift", fn: "Fn", escape: "Esc" };
+  const one = (s) => {
+    const parts = s === "-" ? ["-"] : s.endsWith("-") ? [...s.slice(0, -2).split("-"), "-"] : s.split("-");
+    return parts.map((w) => words[w] ?? (w.length === 1 ? w.toUpperCase() : `${w[0].toUpperCase()}${w.slice(1)}`)).join(" ");
+  };
+  return String(chord ?? "").toLowerCase().split(" ").filter(Boolean).map(one).join(", ");
+}
+// Each of MOD_KEYS as it stands. list: keys(), or null on a Herdr with no keys(), where the
+// mod cannot tell.
+// keys: the chords bound to it, as the sheet's chips (none when it has none, or cannot tell).
+// row: the sheet's row. hint: one line for the settings card when it is known to have no key.
+export function modKeys(list, { name = MOD, mac = true } = {}) {
+  const known = Array.isArray(list);
+  return MOD_KEYS.map((k) => {
+    const keys = known ? [...new Set(list.filter((b) => modKeyOf(b, name) === k.id).map((b) => chordLabel(b.keys, mac)))] : [];
+    const palette = `"${k.title}" in the command palette`;
+    if (keys.length) return { ...k, known, keys, row: k.does, hint: null };
+    if (!known) return { ...k, known, keys: [chordLabel(k.chord, mac)], row: `${k.does}, or ${palette}`, hint: null };
+    return { ...k, known, keys: [], row: `${k.does}: no key is set. Use ${palette}`, hint: `No key is set to ${k.does[0].toLowerCase()}${k.does.slice(1)}. Use ${palette}, or add the key to Herdr's keys.json.` };
+  });
 }
 
 // ---- the pane opener (keys.json and the palette's "Open Inspector") ----
