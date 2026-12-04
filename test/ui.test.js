@@ -282,6 +282,12 @@ test("toastStyle: each tone takes the theme's own colour, a popover that already
   const s = toastStyle(low, "info");
   expect(ratio(s.ink, s.fill)).toBeGreaterThanOrEqual(TOAST.TEXT);
   expect(contrast(s.fill, low.background)).toBeLessThan(TOAST.FILL);
+  // A theme whose text only just reads on its background takes no step: the fill is the
+  // background, not a popover the text reads worse on (3.99:1 here), and the edge still shows.
+  const edgy = { ...w, background: "#fefefe", foreground: "#767676", popover: "#f0f0f0" };
+  expect(contrast(edgy.foreground, edgy.popover)).toBeLessThan(TOAST.TEXT);
+  expect(toastStyle(edgy, "info").fill).toBe("#fefefe");
+  expect(ratio(toastStyle(edgy, "info").edge, edgy.background)).toBeGreaterThanOrEqual(TOAST.EDGE);
   // Colours that do not parse: the old look.
   expect(toastStyle({ ...dark, background: "var(--bg)" }, "notice")).toEqual({ fill: dark.popover, edge: dark.border, mark: dark.muted, ink: dark.foreground });
   expect(toastStyle(undefined, "notice")).toEqual({ fill: undefined, edge: undefined, mark: undefined, ink: undefined });

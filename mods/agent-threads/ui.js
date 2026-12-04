@@ -3390,15 +3390,16 @@ export function toastStyle(t, tone = "info") {
   const fg = t?.foreground;
   if (ratio(bg, fg) == null) return { fill: t?.popover ?? t?.raised, edge: t?.border, mark: t?.muted, ink: fg };
   const pop = over(t.popover ?? t.raised, bg);
-  const plain = { fill: pop };
+  // The furthest fill the text still reads on: the background itself when no step does.
+  let best = bg;
   let fill = (ratio(pop, bg) ?? 1) >= TOAST.FILL && (ratio(fg, pop) ?? 0) >= TOAST.TEXT ? pop : null;
   for (let k = 0.01; fill == null && k <= 0.6; k += 0.01) {
     const m = mix(bg, fg, k);
     if (ratio(fg, m) < TOAST.TEXT) break;
-    plain.fill = m;
+    best = m;
     if (ratio(m, bg) >= TOAST.FILL) fill = m;
   }
-  fill ??= plain.fill ?? bg;
+  fill ??= best;
   const hue = t?.[TOAST_TONES[tone] ?? TOAST_TONES.info] ?? t?.accent ?? fg;
   // The tone's colour as it reads on `on` at TOAST.EDGE, else stepped toward the foreground.
   const reads = (on) => {
