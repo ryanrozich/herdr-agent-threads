@@ -23,8 +23,10 @@ export const GEN = "golden";
 export const HASH = "golden";
 // The WebSocket's token, which a daemon makes at random for each run.
 export const TOKEN = "golden-token";
-// How long a WebSocket step waits for the messages its request brings.
+// How long a WebSocket step waits for the messages its request brings, and how long a
+// connection is listened to after its last step, for a message nothing asked for.
 const WS_WAIT = 30000;
+const WS_AFTER = 150;
 
 const addr = { file: "$FILE", harness: "claude" };
 const j = (x) => JSON.stringify(x);
@@ -121,6 +123,13 @@ export async function run(steps = null) {
   let server = createServer({ hash: HASH, gen: GEN });
   let ws = null;
   let client = null;
+  // A message the connection's steps did not account for goes on its last step as one more
+  // push line, so it fails the replay and shows in the file.
+  const drain = async () => {
+    const last = out[out.length - 1];
+    if (!client || !last || last.conn) return;
+    for (let text = await client.next(WS_AFTER); text != null; text = await client.next(WS_AFTER)) last.pushes.push(toGoldenLine(text));
+  };
   try {
     let onWs = false;
     for (const st of list) {
@@ -131,6 +140,7 @@ export async function run(steps = null) {
           ws = await listenWs(server, { token: TOKEN });
           onWs = true;
         }
+        await drain();
         client?.close();
         client = await wsClient(ws.port);
         out.push({ note: st.note, conn: true });
@@ -158,6 +168,7 @@ export async function run(steps = null) {
       }
       out.push(pair);
     }
+    await drain();
   } finally {
     client?.close();
     ws?.close();
