@@ -272,6 +272,31 @@ test("going says the newest turn is running, as the core's going does", async ()
   }
 });
 
+test("going is taken only for a newest turn that can be running: not one that ended, and not the last turn read of a session still being read", async () => {
+  // The staged session's newest turn has its end: going changes nothing.
+  const { ask } = server();
+  const ended = await ask({ op: "ledger", ...ADDR, going: true });
+  expect(ended.ok.rows).toEqual(REF.rows.map(plain));
+  expect(ended.ok.rows.findLast((x) => x.kind === "trh").going).toBe(false);
+  // A long session asked for with no wait: the reply comes while it is read, and the last turn
+  // read so far is not the session's newest, so it is not the one that is running.
+  const file = staged("--extra", "3000", "--open");
+  const fresh = server({ ledgerTurns: 100000 });
+  let part = null;
+  for (let i = 0; i < 100000 && !part; i++) {
+    const r = await fresh.ask({ op: "ledger", file, harness: "claude", going: true, wait_ms: 0, limit: 50 });
+    expect(r.error).toBe(undefined);
+    if (r.ok.loaded) break;
+    if (r.ok.rows.some((x) => x.kind === "trh")) part = r.ok;
+  }
+  expect(part?.loaded).toBe(false);
+  expect(part.rows.filter((x) => x.kind === "trh").map((x) => x.going)).not.toContain(true);
+  expect(part.rows.filter((x) => x.lk === "running")).toEqual([]);
+  // Read to its end, its newest turn is open and going is taken.
+  const whole = await fresh.ask({ op: "ledger", file, harness: "claude", going: true, limit: 50 });
+  expect([whole.ok.loaded, whole.ok.rows.findLast((x) => x.kind === "trh").going]).toEqual([true, true]);
+}, 120000);
+
 test("the session's agent decides a call with no result time: Claude Code's has no result", async () => {
   const file = join(mkdtempSync(join(tmpdir(), "threads-srv-ledger-")), "killed.jsonl");
   const id = "00000000-0000-4000-8000-000000000041";
