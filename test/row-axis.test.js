@@ -1240,3 +1240,19 @@ test("the column closed from beside the Trajectory: the close's weights, as befo
     expect(t.asks().length).toBeGreaterThan(0);
   });
 });
+// The Trajectory closed while the column was off the row leaves the Chat and the column, a pair:
+// seen side by side, the column is off the row no more, and its close is a pair's close again.
+for (const [name, sizes, want] of [
+  ["beside the Chat", { p2: [604, 682], p3: [364, 682] }, null],
+  ["under the Chat", { p2: [974, 321], p3: [974, 321] }, "p3"],
+  ["under a terminal, the Chat beside them", { p2: [700, 682], p3: [560, 321] }, "p3"],
+]) {
+  test(`a column last seen off the row, then with no Trajectory ${name}: ${want ? "still off" : "off no more"}`, async () => {
+    await on(pair, {}, (t) => {
+      t.all(sizes);
+      t.v.pinOff = "p3";
+      t.run(2000);
+      expect(t.v.pinOff).toBe(want);
+    });
+  });
+}

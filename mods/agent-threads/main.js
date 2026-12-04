@@ -6522,9 +6522,13 @@ export default class Threads extends View {
   rowLearn(cx) {
     const l = this.rowLook();
     // The column seen at another height than the row (off), for its close (leftApart): the
-    // row's record was not followed while it was there.
-    const pin = this.trajRightOpen() ? this.pinnedPaneOpen()?.pane : null;
-    if (pin && l?.all) this.pinOff = l.off ? pin : null;
+    // row's record was not followed while it was there. Off again once it is seen beside the
+    // others: the Trajectory, or with that closed the Chat (the pair, not apart).
+    const pin = this.pinnedPaneOpen()?.pane;
+    if (pin && l?.all) {
+      if (this.trajRightOpen()) this.pinOff = l.off ? pin : null;
+      else if (!l.stacked && !(l.mine && l.rec.apart === true)) this.pinOff = null;
+    }
     if (!l?.all) { this.apartSeen = null; return; }
     const sig = JSON.stringify(l.z);
     const now = Date.now();
