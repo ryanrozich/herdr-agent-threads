@@ -18,6 +18,7 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync,
 import { connect, createServer as listen } from "node:net";
 import { fileURLToPath } from "node:url";
 import { createServer } from "./index.js";
+import { CAP_BYTES, MIN_BYTES, cacheDir } from "./searchindex.js";
 import { listenWs } from "./ws.js";
 
 export const IDLE_MS = 600000;
@@ -193,7 +194,12 @@ async function main() {
   if (!got) { process.stderr.write("agent-threads: could not take the lock\n"); process.exit(7); }
   dropOwn(["sock"]);
   const idleMs = Number(process.env.THREADS_SERVER_IDLE_MS) > 0 ? Number(process.env.THREADS_SERVER_IDLE_MS) : IDLE_MS;
-  const server = createServer({ hash: HASH });
+  // The search index of a long session (searchindex.js): THREADS_SEARCH_INDEX=0 turns it off,
+  // THREADS_SEARCH_INDEX_MIN_MB is the session size it starts at and THREADS_SEARCH_INDEX_MAX_MB
+  // the most its folder holds.
+  const mb = (name, fallback) => (Number(process.env[name]) > 0 ? Number(process.env[name]) * 1048576 : fallback);
+  const searchIndex = process.env.THREADS_SEARCH_INDEX === "0" ? null : { dir: cacheDir(), minBytes: mb("THREADS_SEARCH_INDEX_MIN_MB", MIN_BYTES), capBytes: mb("THREADS_SEARCH_INDEX_MAX_MB", CAP_BYTES) };
+  const server = createServer({ hash: HASH, searchIndex });
   let inflight = 0;
   let idle = null;
   let quitting = false;
@@ -208,7 +214,8 @@ async function main() {
   const arm = () => {
     if (idle) clearTimeout(idle);
     idle = null;
-    if (inflight === 0 && !server.waiting()) idle = setTimeout(() => { if (inflight === 0 && !server.waiting()) quit(0); else arm(); }, idleMs);
+    // Armed while an index is built too (no request ends when it does), and checked again then.
+    if (inflight === 0) idle = setTimeout(() => { if (inflight === 0 && !server.waiting()) quit(0); else arm(); }, idleMs);
   };
   const sock = listen((conn) => {
     let buf = "";
