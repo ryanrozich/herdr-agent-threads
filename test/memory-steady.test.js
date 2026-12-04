@@ -15,11 +15,13 @@
 // objects a round or more. Only the Chat and the Trajectory shown in the Chat's pane are used:
 // not the Pinned pane, the Trajectory's own pane, the server link, a reload or a session that
 // grows until the window's guard trims it.
-import { test, expect } from "bun:test";
+import { afterEach, test, expect } from "bun:test";
 import { heapStats } from "bun:jsc";
 import { H, closed, editors, heldClock, mdSources, overlays, scripted, scrollHandles, setup, views } from "./render-harness.js";
 
 setup();
+// The 30-row list window a test here sets must not reach a test in another file.
+afterEach(() => { H.listWindow = null; });
 
 const ts = (i) => new Date(Date.UTC(2026, 10, 1, 9) + i * 60000).toISOString();
 const turnOf = (i) => [
