@@ -152,6 +152,26 @@ test("a 120 ms timer Herdr refused to make is made at the next need", async () =
   expect(r.v.shareDue).toBe(false);
 }, 60000);
 
+test("a Trajectory detail not yet read is work for the 120 ms timer past its settle time, and a read one is not", async () => {
+  const r = await idleRun({ seconds: 5 });
+  const v = r.v;
+  const s = v.sessions[0];
+  v.traj = true;
+  v.dwant = { key: "call-1", si: 0, file: s.file, on: s.on ?? null, at: -1e9 };
+  // No entry yet (the timer that would have read it was never made): still work.
+  v.calls.delete("call-1");
+  expect(v.fastBusy()).toBe(true);
+  v.calls.set("call-1", { st: "wait", waitAt: 0 });
+  expect(v.fastBusy()).toBe(true);
+  // Read and shown: the timer may stop.
+  v.calls.set("call-1", { st: "ok", whole: null, out: "done", ver: s.version, view: {} });
+  expect(v.fastBusy()).toBe(false);
+  // Another session took the place: nothing to read for this want.
+  v.calls.delete("call-1");
+  v.dwant = { ...v.dwant, file: "/elsewhere.jsonl" };
+  expect(v.fastBusy()).toBe(false);
+}, 60000);
+
 test("one tick of the clock reads Herdr's pane list once, and code outside a tick or a draw reads it at each call", async () => {
   const { v, cx } = await pane(fixture("--only", "2"));
   const p0 = hostReads.panes;

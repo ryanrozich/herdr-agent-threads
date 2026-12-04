@@ -1702,7 +1702,17 @@ export default class Threads extends View {
   fastBusy() {
     if (this.renderOpen || this.scrollSeenAt || this.stickyDue || this.shareDue) return true;
     const w = this.traj ? this.dwant : null;
-    return Boolean(w) && (now() - w.at < DETAIL_SETTLE_MS + FAST_MS || this.calls.get(w.key)?.st === "wait");
+    if (!w) return false;
+    if (now() - w.at < DETAIL_SETTLE_MS + FAST_MS) return true;
+    // Past the settle time, the detail is work until detailTick has read it and made its view
+    // (the same test as there), so a timer Herdr refused to make is asked for again for it.
+    const s = this.sessions[w.si];
+    if (s?.file !== w.file || (s?.on ?? null) !== (w.on ?? null)) return false;
+    const c = this.calls.get(w.key);
+    if (!c || c.st === "wait") return true;
+    const whole = NO_WHOLE.has(harnessOfFile(w.file)) || c.whole !== undefined;
+    const settled = c.st !== "ok" ? c.ver === s.version : whole && (c.out != null || c.ver === s.version);
+    return !settled || !c.view;
   }
   // Something happened in the pane: the 120 ms timer runs from now, for FAST_IDLE_MS at least.
   fastWake(cx) {
