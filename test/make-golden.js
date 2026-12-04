@@ -1,0 +1,206 @@
+// The session server's golden file, test/fixtures/protocol/v1.golden: every request line this
+// script sends to one server, in order, and the reply line each got. `bun test/make-golden.js`
+// writes it again; test/server-golden.test.js replays it and fails on any difference, so a
+// change to the protocol shows as a diff of that file (docs/protocol.md).
+//
+// The file's lines: "# " a note, "> " a request line as sent, "< " its reply line (none for a
+// message that has no reply), "! " a push that followed it, and "= " the start of a WebSocket
+// connection: the requests before the first "= " go to the server as lines (stdio and the Unix
+// socket carry the same), those after it go over the server's WebSocket (server/ws.js), each
+// "= " on a connection of its own. Three values differ by machine and are written as names:
+// $FILE (the transcript's path, in requests and replies), $NODE and $PID (hello's node and pid).
+import { readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createServer } from "../mods/agent-threads/server/index.js";
+import { listenWs } from "../mods/agent-threads/server/ws.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+export const GOLDEN = join(here, "fixtures/protocol/v1.golden");
+export const TRANSCRIPT = join(here, "fixtures/protocol/session.jsonl");
+// The server's run id and the mod's hash, fixed so cursors and next tokens are the same each run.
+export const GEN = "golden";
+export const HASH = "golden";
+// The WebSocket's token, which a daemon makes at random for each run.
+export const TOKEN = "golden-token";
+// How long a WebSocket step waits for the messages its request brings, and how long a
+// connection is listened to after its last step, for a message nothing asked for.
+const WS_WAIT = 30000;
+const WS_AFTER = 150;
+
+const addr = { file: "$FILE", harness: "claude" };
+const j = (x) => JSON.stringify(x);
+const req = (id, op, fields = {}) => j({ id, v: 1, op, ...fields });
+// The steps: [note, request line], the line a string or a function of the replies so far (by
+// request id), for a request that sends back a cursor it was given.
+export const STEPS = [
+  ["hello: the server, the version, the reply limit and the ops", req("hello-1", "hello")],
+  ["hello with the client's hash", req("hello-2", "hello", { hash: "0123abcd" })],
+  ["open: the session's header, its count of turns and a cursor", req("open-1", "open", { ...addr, wait_ms: 20000 })],
+  ["turns: every turn from the top", req("turns-1", "turns", { ...addr, since: null, next: null })],
+  ["turns since the cursor just given: nothing new", (r) => req("turns-2", "turns", { ...addr, since: r["turns-1"].ok.cursor, next: null, wait_ms: 0 })],
+  ["turns since a cursor of another server run: every turn again, replaced", req("turns-3", "turns", { ...addr, since: { head: null, offset: 0, seq: "other.0" }, next: null, wait_ms: 0 })],
+  ["turns with a next token of another server run: bad_cursor", req("turns-4", "turns", { ...addr, since: null, next: "other.0.1" })],
+  ["turns with a max under the least: bad_request", req("turns-5", "turns", { ...addr, max: 100 })],
+  ["turns from the end, the newest one: a token for the page before it and what it leaves out", req("turns-6", "turns", { ...addr, from: "end", limit: 1 })],
+  ["turns from the end with that token: the page before", (r) => req("turns-7", "turns", { ...addr, from: "end", limit: 1, next: r["turns-6"].ok.next })],
+  ["turns as summaries: no reply text and no steps", req("turns-8", "turns", { ...addr, since: null, next: null, summary: true })],
+  ["turns from the start by name: bad_request", req("turns-9", "turns", { ...addr, from: "start" })],
+  ["turn: one turn's JSON as text, from character 0", req("turn-1", "turn", { ...addr, n: 1 })],
+  ["turn: a later piece of the same version", (r) => req("turn-2", "turn", { ...addr, n: 1, at: 200, tv: r["turn-1"].ok.tv })],
+  ["turn past the last: bad_request", req("turn-3", "turn", { ...addr, n: 99 })],
+  ["calls: the results of a list of calls", req("calls-1", "calls", { ...addr, ids: ["toolu_000002_Read"] })],
+  ["calls with no ids: bad_request", req("calls-2", "calls", { ...addr, ids: [] })],
+  ["detail: one call in full, named by call", req("detail-1", "detail", { ...addr, call: "toolu_000002_Read" })],
+  ["follow from the cursor just given, no wait: timeout", (r) => req("follow-1", "follow", { ...addr, cursor: r["turns-1"].ok.cursor, wait_ms: 0 })],
+  ["follow from a cursor of another server run: change, replaced", req("follow-2", "follow", { ...addr, cursor: { head: null, offset: 0, seq: "other.0" }, wait_ms: 25000 })],
+  ["follow with no wait_ms: bad_request", (r) => req("follow-3", "follow", { ...addr, cursor: r["turns-1"].ok.cursor })],
+  ["a line that is not JSON: bad_json, with a null id", "{not json"],
+  ["a request with no id: bad_request, with a null id", j({ v: 1, op: "hello" })],
+  ["a version the server does not speak: bad_version", j({ id: "v-1", v: 2, op: "hello" })],
+  ["an op the server does not have: unknown_op", req("op-1", "dance")],
+  ["an agent the server does not read: bad_request", req("open-2", "open", { file: "$FILE", harness: "amp" })],
+  ["an opencode session with no db and oid: bad_request", req("open-3", "open", { file: "$FILE", harness: "opencode" })],
+];
+// The WebSocket's steps, on a second new server: ["=", note] starts a connection, and the others
+// are [note, message, pushes], pushes the count of pushes the message brings (0 when left out).
+export const WS_STEPS = [
+  ["=", "a WebSocket connection whose first message has no token"],
+  ["hello with no token: bad_token, and the server closes the connection", req("ws-hello-1", "hello")],
+  ["=", "a WebSocket connection that says hello with the token"],
+  ["hello with the token: as hello on a line", req("ws-hello-2", "hello", { token: TOKEN })],
+  ["any op of a line, answered by id: open", req("ws-open-1", "open", { ...addr, wait_ms: 20000 })],
+  ["subscribe with no cursor: the subscription's number and the credits, then a push of every turn", req("ws-sub-1", "subscribe", { ...addr, cursor: null }), 1],
+  ["subscribe with more credits than the most: bad_request", req("ws-sub-2", "subscribe", { ...addr, cursor: null, credits: 7 })],
+  ["subscribe to an agent the server does not read: bad_request", req("ws-sub-3", "subscribe", { file: "$FILE", harness: "amp", cursor: null })],
+  ["ack: push 1 was read. It has no reply", j({ v: 1, op: "ack", upto: 1 })],
+  ["unsubscribe: the subscription ends", req("ws-unsub-1", "unsubscribe", { sub: 1 })],
+  ["unsubscribe with no number: bad_request", req("ws-unsub-2", "unsubscribe")],
+  ["an op the server does not have: unknown_op", req("ws-op-1", "dance")],
+];
+
+const esc = (s) => j(s).slice(1, -1);
+// A golden line as it goes on the wire, and a wire line as the golden file has it.
+export const toWireLine = (line, file = TRANSCRIPT) => line.split("$FILE").join(esc(file));
+export function toGoldenLine(line, file = TRANSCRIPT) {
+  return line.split(esc(file)).join("$FILE")
+    .replace(`"node":${j(process.versions.node)}`, '"node":"$NODE"')
+    .replace(`"pid":${process.pid},`, '"pid":"$PID",');
+}
+
+// A WebSocket client (Bun's) on the port: next(ms) is its next message as text, or null when
+// none comes in time or the connection is closed first.
+function wsClient(port) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
+    const got = [];
+    const waiters = [];
+    let closed = false;
+    const wake = () => { for (const w of waiters.splice(0)) w(); };
+    ws.onmessage = (ev) => { got.push(String(ev.data)); wake(); };
+    ws.onclose = () => { closed = true; wake(); };
+    ws.onerror = () => reject(new Error("no WebSocket connection"));
+    ws.onopen = () => resolve({
+      send: (text) => ws.send(text),
+      close: () => { try { ws.close(); } catch { /* closed */ } },
+      async next(ms) {
+        for (const end = Date.now() + ms; !got.length && !closed && Date.now() < end;) {
+          await new Promise((r) => { const t = setTimeout(r, Math.max(1, end - Date.now())); waiters.push(() => { clearTimeout(t); r(); }); });
+        }
+        return got.length ? got.shift() : null;
+      },
+    });
+  });
+}
+
+// Sends the lines to one new server, in order, and then the WebSocket's messages to another:
+// [{ note, request, reply, pushes, conn }], all as golden lines; conn is true for the start of a
+// WebSocket connection, which has a note only. steps: a golden file's (readGolden), else STEPS
+// and WS_STEPS.
+export async function run(steps = null) {
+  const list = steps ?? [
+    ...STEPS.map(([note, request]) => ({ note, request })),
+    ...WS_STEPS.map(([a, b, n]) => (a === "=" ? { note: b, conn: true } : { note: a, request: b, ws: true, pushes: Array(n ?? 0) })),
+  ];
+  const replies = {};
+  const out = [];
+  let server = createServer({ hash: HASH, gen: GEN });
+  let ws = null;
+  let client = null;
+  // A message the connection's steps did not account for goes on its last step as one more
+  // push line, so it fails the replay and shows in the file.
+  const drain = async () => {
+    const last = out[out.length - 1];
+    if (!client || !last || last.conn) return;
+    for (let text = await client.next(WS_AFTER); text != null; text = await client.next(WS_AFTER)) last.pushes.push(toGoldenLine(text));
+  };
+  try {
+    let onWs = false;
+    for (const st of list) {
+      if (st.conn) {
+        if (!onWs) {
+          server.close();
+          server = createServer({ hash: HASH, gen: GEN });
+          ws = await listenWs(server, { token: TOKEN });
+          onWs = true;
+        }
+        await drain();
+        client?.close();
+        client = await wsClient(ws.port);
+        out.push({ note: st.note, conn: true });
+        continue;
+      }
+      const request = typeof st.request === "function" ? st.request(replies) : st.request;
+      if (!onWs) {
+        const reply = toGoldenLine(await server.handle(toWireLine(request)));
+        try { const p = JSON.parse(reply); if (p.id != null) replies[p.id] = p; } catch {}
+        out.push({ note: st.note, request, reply, pushes: [] });
+        continue;
+      }
+      // Only ack has no reply, and a message that is not JSON has one (bad_json).
+      let op = null;
+      try { op = JSON.parse(request).op; } catch {}
+      client.send(toWireLine(request));
+      const pair = { note: st.note, request, reply: null, pushes: [], ws: true };
+      const want = (op === "ack" ? 0 : 1) + (st.pushes?.length ?? 0);
+      for (let i = 0; i < want; i++) {
+        const text = await client.next(WS_WAIT);
+        if (text == null) break;
+        const line = toGoldenLine(text);
+        if (/^\{"v":\d+,"push":/.test(line)) pair.pushes.push(line);
+        else pair.reply = line;
+      }
+      out.push(pair);
+    }
+    await drain();
+  } finally {
+    client?.close();
+    ws?.close();
+    server.close();
+  }
+  return out;
+}
+
+const block = (p) => (p.conn ? `= ${p.note}\n` : `# ${p.note}\n> ${p.request}\n${p.reply == null ? "" : `< ${p.reply}\n`}${p.pushes.map((x) => `! ${x}\n`).join("")}`);
+export const format = (pairs) => pairs.map(block).join("\n");
+export function parse(text) {
+  const out = [];
+  let note = "";
+  let ws = false;
+  for (const line of text.split("\n")) {
+    const last = out[out.length - 1];
+    if (line.startsWith("# ")) note = line.slice(2);
+    else if (line.startsWith("= ")) { ws = true; out.push({ note: line.slice(2), conn: true }); }
+    else if (line.startsWith("> ")) out.push({ note, request: line.slice(2), reply: null, pushes: [], ws });
+    else if (line.startsWith("< ") && last && !last.conn) last.reply = line.slice(2);
+    else if (line.startsWith("! ") && last && !last.conn) last.pushes.push(line.slice(2));
+  }
+  return out;
+}
+export const readGolden = () => parse(readFileSync(GOLDEN, "utf8"));
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const pairs = await run();
+  writeFileSync(GOLDEN, format(pairs));
+  console.log(`${GOLDEN}: ${pairs.filter((p) => !p.conn).length} requests`);
+}
