@@ -11908,6 +11908,9 @@ export default class Threads extends View {
   // Sets the filter field's text. "#12" selects turn 12 and scrolls to it; a hidden agent
   // turn turns agent messages on first.
   setQuery(text, cx) {
+    // Other text in the field is another search: its count is taken afresh, and none is held
+    // from before (heldCount), the same words typed again after a clear included.
+    if ((text ?? "") !== this.query) { this.held = null; this.heldOver = null; }
     this.query = text ?? "";
     const n = jumpTarget(this.query);
     // A search starts at its newest match: the selection moves there unless it is on a match.

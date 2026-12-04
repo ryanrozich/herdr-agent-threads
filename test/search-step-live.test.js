@@ -144,3 +144,16 @@ test("the newer step before the rows hold the match that came in leaves the plac
   expect(r.frames()).toBe("1 of 10 · newest first · 1 new");
   expect(r.press("newerMatch")).toEqual([a, "1 of 11 · newest first"]);
 });
+
+test("the same words typed again after the field was cleared are counted afresh", async () => {
+  const r = await searched();
+  r.press("olderMatch");
+  r.add(true);
+  r.add(true);
+  expect(r.frames()).toBe("2 of 10 · newest first · 2 new");
+  // Cleared as the field's own button clears it, then the same words again.
+  r.v.query = "";
+  r.frames();
+  r.v.setQuery("settings", r.cx);
+  expect(r.frames()).toBe("4 of 12 · newest first");
+});
