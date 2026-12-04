@@ -176,6 +176,11 @@ test("a later prompt too long to read whole that may show the same words is told
   const t0 = performance.now();
   expect(hiddenRepeat(Array.from({ length: 300 }, () => you(`look at this log\n${big}`)), needle)).toBe(false);
   expect(performance.now() - t0).toBeLessThan(500);
+  // One very long line that holds the words 50 times is looked at once, not once for each.
+  const line = you(`look\n${"x".repeat(60000)}${" run the tests".repeat(50)}`);
+  const t1 = performance.now();
+  expect(hiddenRepeat(Array.from({ length: 300 }, () => line), needle)).toBe(false);
+  expect(performance.now() - t1).toBeLessThan(500);
 });
 
 test("later turns that say the same are counted, typed ones only", () => {

@@ -28,6 +28,9 @@ const HEAD_LINES = 20;
 // how many places it may stand there before the answer is taken as yes.
 const TAIL = 64000;
 const TAIL_HITS = 50;
+// How far into a line of that rest the needle may start and still be the line's start, after a
+// mark or an indent.
+const NEAR = 200;
 // The rows kept from where a slice stopped, to tell on the next slice whether the history moved.
 const ANCHOR = 8;
 // Rows that all read the same (blank ones) cannot tell whether the history moved, so a slice
@@ -146,11 +149,14 @@ export function hiddenRepeat(later, needle, own = null) {
   if (!needle?.text) return false;
   const inTail = (tail) => {
     let hits = 0;
-    for (let i = tail.indexOf(needle.text); i >= 0; i = tail.indexOf(needle.text, i + 1)) {
+    for (let i = tail.indexOf(needle.text); i >= 0;) {
       if (++hits > TAIL_HITS) return true;
+      // Each line is looked at once, and only its start: the needle starts a row or is not one.
       const a = tail.lastIndexOf("\n", i) + 1;
       const b = tail.indexOf("\n", i);
-      if (rowShows(`  ${tail.slice(a, b < 0 ? Math.min(tail.length, i + 400) : Math.min(b, i + 400))}`, needle)) return true;
+      const end = b < 0 ? tail.length : b;
+      if (i - a <= NEAR && rowShows(`  ${tail.slice(a, Math.min(end, i + 400))}`, needle)) return true;
+      i = tail.indexOf(needle.text, end);
     }
     return false;
   };
