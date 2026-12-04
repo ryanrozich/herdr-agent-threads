@@ -104,3 +104,25 @@ test("an answer that comes late pastes nothing and leaves focus where it is: the
   expect(writes()).toEqual(["clipboard"]);
   expect(slow.v.toast.text).toBe("mac/t4 did not answer. Quote copied.");
 });
+
+test("an answer just inside the wait is pasted once, as the agent's paste, though the wait runs out while focus is still moving", async () => {
+  const { v, cx } = await remoteQuotePane();
+  // Focus reaches the terminal only on the second look, after the wait's timer has run.
+  H.afterFocus = () => {};
+  const ready = () => { H.focusNow = { terminal: "mac/t4" }; };
+  v.quote(cx, "button");
+  await settleCx(cx);
+  expect(writes()).toEqual(["clipboard", 'pane.focus {"pane":"p1"}']);
+  // The wait runs out with the paste on its way: nothing more is copied, and no toast says "did not answer".
+  const wait = cx.timers.filter((x) => x.ms === 2500);
+  cx.timers = cx.timers.filter((x) => x.ms !== 2500);
+  for (const x of wait) x.fn(cx);
+  expect(writes()).toEqual(["clipboard", 'pane.focus {"pane":"p1"}']);
+  expect(v.toast.text).toBe("Checking mac/t4 …");
+  ready();
+  cx.flush(40);
+  expect(writes()).toEqual(["clipboard", 'pane.focus {"pane":"p1"}', "terminal.paste"]);
+  expect(v.lastQuote).toMatchObject({ gate: "ok", pasted: true });
+  // Settled: the next press is a quote again.
+  expect(v.quoting).toBe(null);
+});
