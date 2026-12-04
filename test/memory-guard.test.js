@@ -273,6 +273,33 @@ test("a subagent still running when its turn goes is known when it ends, and its
   expect(s.agentIds.has("agent-slow")).toBe(false);
 });
 
+test("a subagent that ended after its turn went is let go by a trim of turns that launched nothing", () => {
+  const plain = (s, i) => { for (const e of turnEvents(i)) if (e.k !== "r" && e.k !== "n" && e.n !== "Agent") apply(s, e); };
+  const s = newSession("00000000-0000-4000-8000-00000000000b", "/tmp/threads-demo/f.jsonl");
+  apply(s, { k: "p", o: "human", ts: ts(0), t: "watch the cart test" });
+  apply(s, { k: "u", n: "Agent", id: "toolu_slow", ts: ts(0), in: "watch the cart test" });
+  apply(s, { k: "r", id: "toolu_slow", a: "agent-slow", st: "async_launched" });
+  apply(s, { k: "d", ts: ts(0), ms: 1000 });
+  for (let i = 1; i < 40; i++) plain(s, i);
+  expect(cut(s)).toBeGreaterThan(20);
+  expect(s.agents.size).toBe(0);
+  expect(s.agentIds.get("agent-slow")).toMatchObject({ st: "running" });
+  apply(s, { k: "n", a: "agent-slow", st: "completed" });
+  for (let i = 40; i < 80; i++) plain(s, i);
+  // No call record is left to drop, and the ended subagent's own record still goes.
+  const before = s.agentIds;
+  expect(cut(s)).toBeGreaterThan(20);
+  expect(s.agentIds.size).toBe(0);
+  expect(s.agentIds).not.toBe(before);
+  // A trim that drops no record leaves the map as it is.
+  apply(s, { k: "n", a: "watch-1", st: "completed" });
+  for (let i = 80; i < 120; i++) plain(s, i);
+  const kept = s.agentIds;
+  expect(cut(s)).toBeGreaterThan(20);
+  expect(s.agentIds).toBe(kept);
+  expect([...s.agentIds.keys()]).toEqual(["watch-1"]);
+});
+
 test("a trim keeps no record that no held turn names, and only the newest of those still running", () => {
   // Launches no step lists (a wake-up's calls are counted, not kept): 300 ended and 300 running.
   const s = launched(40, (s, i) => {

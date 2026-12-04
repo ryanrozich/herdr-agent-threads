@@ -189,17 +189,19 @@ export function trim(s, bytes, w) {
 // by the map itself.
 export const AGENTS_WAITING = 200;
 function dropAgents(s) {
-  if (!s.agents?.size) return;
-  const named = new Set();
-  for (const t of s.turns) {
-    for (const g of Array.isArray(t.wakes) ? [t, ...t.wakes] : [t]) {
-      for (const st of g?.steps ?? []) if (st.ids) for (const id of st.ids) if (id) named.add(id);
+  if (!s.agents?.size && !s.agentIds?.size) return;
+  if (s.agents?.size) {
+    const named = new Set();
+    for (const t of s.turns) {
+      for (const g of Array.isArray(t.wakes) ? [t, ...t.wakes] : [t]) {
+        for (const st of g?.steps ?? []) if (st.ids) for (const id of st.ids) if (id) named.add(id);
+      }
     }
+    for (const id of [...s.agents.keys()]) if (!named.has(id)) s.agents.delete(id);
   }
-  let n = 0;
-  for (const id of [...s.agents.keys()]) if (!named.has(id)) { s.agents.delete(id); n++; }
-  if (!n || !s.agentIds) return;
-  const held = new Set(s.agents.values());
+  if (!s.agentIds?.size) return;
+  // Also when no call's record went: one kept while it ran has ended since.
+  const held = new Set(s.agents?.values() ?? []);
   const all = [...s.agentIds];
   let waiting = 0;
   const keep = new Set();
@@ -207,7 +209,7 @@ function dropAgents(s) {
     const a = all[i][1];
     if (!a.id || held.has(a) || (a.st === "running" && ++waiting <= AGENTS_WAITING)) keep.add(all[i]);
   }
-  s.agentIds = new Map(all.filter((e) => keep.has(e)));
+  if (keep.size < all.length) s.agentIds = new Map(all.filter((e) => keep.has(e)));
 }
 // A pane's key for a row, part or turn after trim(s) let go of k turns of session si: the
 // turn's "si:n" in it (a turn's key, or the first two numbers after a part's prefix, as
