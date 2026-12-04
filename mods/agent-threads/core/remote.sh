@@ -8,7 +8,9 @@
 #                             with no change (exit 1): the pane's follow of a session there. With
 #                             inotifywait it waits on the file's writes; else it looks every 250 ms.
 # hello runs before the scripts are put there, so the mod sends this file's text with the call
-# (sh -c). jq is required; perl, lsof, sqlite3, pgrep and ps are used when present. The scripts
+# (sh -c). jq, or Node 18 or later in its place (server/nojq.js runs the jq programs), is
+# required; perl, lsof, sqlite3, pgrep and ps are used when present. Node is in "have" only when
+# it runs and is 18 or later (THREADS_NODE names another node, as core/rpc.sh takes it). The scripts
 # are kept in $HOME/.cache/agent-threads/core-<hash>/ (put there by remote.js BOOT, not here).
 # Reads only; writes nothing. Exits 2 on a bad argument, 3 when wait's file is not there, 4 when
 # the home cannot be written as JSON.
@@ -33,6 +35,13 @@ hello)
   for t in jq perl lsof sqlite3 pgrep ps; do
     if command -v "$t" > /dev/null 2>&1; then have="$have${have:+,}\"$t\""; else missing="$missing${missing:+,}\"$t\""; fi
   done
+  node=${THREADS_NODE:-node}
+  if command -v "$node" > /dev/null 2>&1 \
+    && "$node" -e 'process.exit(Number(process.versions.node.split(".")[0]) < 18 ? 1 : 0)' > /dev/null 2>&1; then
+    have="$have${have:+,}\"node\""
+  else
+    missing="$missing${missing:+,}\"node\""
+  fi
   printf '{"home":"%s","os":"%s","hash_ok":%s,"missing":[%s],"have":[%s]}\n' "$home" "$os" "$ok" "$missing" "$have" ;;
 wait)
   f=${1:-} size=${2:-} ms=${3:-}

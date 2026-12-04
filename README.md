@@ -6,7 +6,7 @@ Long agent sessions are hard to look back through. The answer you got an hour ag
 
 ## Install
 
-You need the [Herdr](https://herdr.dev) app and `jq`.
+You need the [Herdr](https://herdr.dev) app and `jq`. Another computer you reach through Herdr can have Node.js 18 or later in place of jq.
 
 ```sh
 git clone https://github.com/ryanrozich/herdr-agent-threads

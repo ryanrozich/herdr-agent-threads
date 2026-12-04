@@ -729,6 +729,30 @@ test("a trim keeps the Select view on its turn, so its rows show that turn's rep
   expect(b.v.rows().some((r) => r.kind === "seltext")).toBe(false);
 }, 30000);
 
+test("a trim while a new search still owes its move to the newest match keeps that move: what it holds of the selection moves with the turn", async () => {
+  const { v, cx, trimNow } = await trimmedLater();
+  v.sel = "0:59";
+  // A clock on which each slice of the search's count looks at one turn: the newest turns
+  // hold no match, so the move to the newest match is still owed when the trim comes.
+  const real = performance.now;
+  let T = real.call(performance);
+  performance.now = () => (T += 5);
+  try { v.setQuery("prompt 58", cx); } finally { performance.now = real; }
+  expect(v.sel).toBe("0:59");
+  expect(v.findLand?.sel).toBe("0:59");
+  expect(v.searchDone()).toBe(false);
+  const { k, at } = trimNow();
+  expect(k).toBeLessThan(58);
+  expect(v.sel).toBe(at(59));
+  // The selection it was made on is the same turn under its new number, so the reader has
+  // not moved, and the search still goes to its newest match.
+  expect(v.findLand?.sel).toBe(at(59));
+  for (let n = 0; n < 200 && (v.findLand || !v.searchDone()); n++) { v.rows(); v.findStep(); }
+  expect(v.searchDone()).toBe(true);
+  expect(v.findLand).toBeNull();
+  expect(v.sel).toBe(at(58));
+}, 30000);
+
 test("every field of a pane that holds a turn's key, walked through Maps, Sets, arrays and nested objects after a session's worth of use, is on TURN_KEYED or TURN_KEYED_RESET, and every name on them is the pane's", async () => {
   const { v, cx } = await trimmedLater();
   const { moved, reset } = v.turnKeyed();
