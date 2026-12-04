@@ -124,7 +124,7 @@ import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
   rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, isShown, agentReplied, countLabel,
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, linkify, escapeMd,
-  quoteText, inReply, atLeast, foreground, canQuote, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, over, bubbleStyle, bubbleValue, BUBBLES,
+  quoteText, inReply, atLeast, foreground, canQuote, QUOTE_WAIT, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, over, bubbleStyle, bubbleValue, BUBBLES,
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
   REWRAP_PAUSE_MS, resizing, keySheet, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
@@ -1587,6 +1587,7 @@ export default class Threads extends View {
     this.pinShapes = new WeakMap();
     this.yous = new WeakMap();
     this.prefsNotes = []; // notes on quoteKey, link rules and sender rules
+    this.quoting = null; // the quote press still being checked, one at a time
     this.lastQuote = null; // the last quote press, for the debug report (never its text)
     this.remote = { key: null, repo: null, owner: null, why: "not looked up" }; // F3.3
     this.pinStore = parsePins(null).store; // pins.json, read below and watched
@@ -8616,7 +8617,7 @@ export default class Threads extends View {
 
   // A quote press (the quote key, the Quote button, or debugQuote in tests). Returns false
   // when it did nothing, so the key can reach Herdr. Key repeat is ignored by the caller,
-  // and a second press within 1 s does nothing.
+  // and a second press within 1 s, or while the last one is still being checked, does nothing.
   quote(cx, via, button = null) {
     if (this.settingsOpen || this.choosing) return false;
     // The turn a press is for (a button's, the one in Select view, the selected one), and the
@@ -8624,7 +8625,8 @@ export default class Threads extends View {
     const target = button ?? this.selecting ?? this.sel;
     const key = button ?? this.selecting ?? this.copiedPart(cx)?.key ?? this.sel;
     const at = Date.now();
-    if (this.quoteAt && at - this.quoteAt < 1000) return true;
+    // One quote at a time: while a press waits on hc get, the next press does nothing.
+    if (this.quoting || (this.quoteAt && at - this.quoteAt < 1000)) return true;
     this.quoteAt = at;
     // Select view: a mod cannot read the editor's selection or make it copy (EditorState has
     // no selection; window.dispatch_action and cx.bind_keys reach only the shell's own named
@@ -8650,42 +8652,71 @@ export default class Threads extends View {
       return true;
     }
     const t4 = this.terminal;
+    const remote = t4.includes("/");
+    const mine = { at };
+    this.quoting = mine;
+    const base = (gate) => ({ source: q.source, how: q.how ?? null, lines: out.lines, capped: out.capped, cut: out.cut, chars: out.text.length, gate });
+    // The end of a press that pastes nothing: the quote is copied and the toast says why.
+    const copyOnly = (why, cx) => {
+      this.quoting = null;
+      cx.write_to_clipboard(out.text);
+      this.clipAtPress = null;
+      const agent = this.agent();
+      const text = {
+        blocked: `${agent.short} is waiting on a prompt in ${t4}. Quote copied.`, shell: `${t4} is at a shell. Quote copied.`,
+        other: `${t4} is not running ${agent.cmd}. Quote copied.`, closed: `${t4} is closed. Quote copied.`,
+        exited: `${agent.cmd} exited in ${t4}. Quote copied.`, moved: `${t4} is in another tab. Quote copied.`,
+        nopane: "No terminal for this pane. Quote copied.", noanswer: `${t4} did not answer. Quote copied.`,
+      }[why] ?? "Quote copied.";
+      record({ ...base(why), pasted: false, toast: text });
+      this.say(text, "alert", cx, 3000);
+      cx.notify();
+    };
+    // hc get for a terminal on another machine crosses the link to it, and Herdr lets the
+    // call run up to 30 s. So the press shows it is checking, and the wait ends at
+    // QUOTE_WAIT: an answer after that pastes nothing and moves no focus.
+    if (remote) this.say(`Checking ${t4} …`, "quote", cx, QUOTE_WAIT + 500);
+    // Once the checks have passed and the paste is on its way (mine.pasting), the wait is over:
+    // ending it then would put the plain quote on the clipboard under the paste.
+    cx.timer.after(QUOTE_WAIT, (cx) => { if (this.quoting === mine && !mine.pasting) copyOnly("noanswer", cx); });
     cx.spawn(async (cx) => {
       // Checked at the press: the terminal, its pane in this tab, and what runs in it now.
       const term = this.term();
-      const remote = t4.includes("/");
       const pane = focusTarget(panes(), t4, this.me()?.tab ?? null);
       let info = {};
-      if (term && !remote) { try { info = JSON.parse((await hc(["get", t4, "--json"])).stdout); } catch { /* checked below */ } }
+      let answered = false;
+      // hc get takes a remote terminal's machine/t address as it takes a local one.
+      if (term) {
+        try {
+          const got = JSON.parse((await hc(["get", t4, "--json"])).stdout);
+          const fg = got?.foreground;
+          answered = Boolean(fg && typeof fg === "object" && (fg.name || fg.argv?.length));
+          info = got ?? {};
+        } catch { /* checked below */ }
+      }
       // Closed while the terminal was asked (forget): nothing is pasted for a pane that is gone.
       if (this.forgotten) return;
+      if (this.quoting !== mine) return;
+      if (Date.now() - at > QUOTE_WAIT) { copyOnly("noanswer", cx); return; }
       const p = this.pane();
       const me = this.me();
+      // A remote terminal with no answer, or one that names no program, is refused, and what
+      // runs there is told from the answer alone: the pane's last agent report (which
+      // foreground() falls back on) can be stale when the machine is slow or out of reach.
       const gate = canQuote({
-        panelOpen: this.settingsOpen || this.choosing, remote, exists: Boolean(this.term()), ended: this.res.ended,
-        pane: Boolean(pane), moved: Boolean(me && p && p.tab !== me.tab), fg: foreground(info, p), status: this.status(),
+        panelOpen: this.settingsOpen || this.choosing, exists: Boolean(this.term()), ended: this.res.ended,
+        pane: Boolean(pane), moved: Boolean(me && p && p.tab !== me.tab), answered: answered || !remote, fg: foreground(info, remote ? null : p), status: this.status(),
       });
-      const base = { source: q.source, how: q.how ?? null, lines: out.lines, capped: out.capped, cut: out.cut, chars: out.text.length, gate: gate.ok ? (gate.busy ? "busy" : "ok") : gate.why };
       if (!gate.ok) {
-        if (gate.why === "panel") { record({ ...base, pasted: false }); return; }
-        cx.write_to_clipboard(out.text);
-        this.clipAtPress = null;
-        const agent = this.agent();
-        const why = {
-          blocked: `${agent.short} is waiting on a prompt in ${t4}. Quote copied.`, shell: `${t4} is at a shell. Quote copied.`,
-          other: `${t4} is not running ${agent.cmd}. Quote copied.`, closed: `${t4} is closed. Quote copied.`,
-          exited: `${agent.cmd} exited in ${t4}. Quote copied.`, moved: `${t4} is in another tab. Quote copied.`,
-          remote: "Remote terminal. Quote copied.", nopane: "No terminal for this pane. Quote copied.",
-        }[gate.why] ?? "Quote copied.";
-        record({ ...base, pasted: false, toast: why });
-        this.say(why, "alert", cx, 3000);
-        cx.notify();
+        if (gate.why === "panel") { this.quoting = null; record({ ...base("panel"), pasted: false }); return; }
+        copyOnly(gate.why, cx);
         return;
       }
-      this.quoteToTerminal(quotePaste(this.agent().key, out.text), pane.pane, cx, (r) => {
+      mine.pasting = true;
+      const pasted = (r) => {
         const folds = out.text.length > 800 || (out.text.match(/\n/g) ?? []).length > 2;
         let text;
-        if (!r.pasted) text = `Could not focus ${t4}. Quote copied.`;
+        if (!r.pasted) text = r.focusOk ? `Could not paste into ${t4}. Quote copied.` : `Could not focus ${t4}. Quote copied.`;
         else if (gate.busy) text = `Quoted${from} into ${t4} · ${this.agent().short} will queue it`;
         else if (out.cut === "lines") text = `Quoted the first ${out.lines - 1} lines${from} into ${t4}`;
         else if (out.cut === "chars") text = `Quoted the start${from} into ${t4} · cut at 2,000 characters`;
@@ -8694,10 +8725,13 @@ export default class Threads extends View {
         // Claude Code folds a long paste, and a second paste opens it.
         if (r.pasted && folds && this.agent().key === "claude") text += " · ⌘V again shows it in full";
         if (r.pasted && !this.quotedOnce) { this.quotedOnce = true; text += " · focus is in the terminal"; }
-        record({ ...base, focusOk: r.focusOk, tries: r.tries, pasted: r.pasted, folds, key: k, toast: text });
+        this.quoting = null;
+        record({ ...base(gate.busy ? "busy" : "ok"), focusOk: r.focusOk, tries: r.tries, pasted: r.pasted, folds, key: k, toast: text });
         this.say(text, r.pasted ? "quote" : "alert", cx, gate.busy || !r.pasted ? 3000 : 2500);
         cx.notify();
-      });
+      };
+      // A paste that throws must not leave the quote key dead in this pane.
+      try { this.quoteToTerminal(quotePaste(this.agent().key, out.text), pane.pane, cx, pasted); } catch (e) { this.quoting = null; throw e; }
     });
     return true;
   }
@@ -8713,11 +8747,18 @@ export default class Threads extends View {
     this.clipAtPress = null;
     run("pane.focus", { pane });
     let tries = 0;
+    // A look or a paste that throws (also in a retry, from its timer) ends as not pasted, so
+    // the press always ends and the quote key works again.
     const step = (cx) => {
-      const ok = focused()?.terminal === this.terminal;
-      if (!ok && ++tries <= 3) { this.after(cx, 40, step); return; }
-      if (ok) run("terminal.paste");
-      done({ focusOk: ok, pasted: ok, tries });
+      let ok = false;
+      let pasted = false;
+      try {
+        ok = focused()?.terminal === this.terminal;
+        if (!ok && ++tries <= 3) { this.after(cx, 40, step); return; }
+        if (ok) run("terminal.paste");
+        pasted = ok;
+      } catch { /* told as not pasted */ }
+      done({ focusOk: ok, pasted, tries });
     };
     step(cx);
   }
@@ -9132,11 +9173,12 @@ export default class Threads extends View {
   }
 
   // The icons of the strip under a reply, from the left edge of the list (ui.js actsLayout):
-  // copy, and quote when a pane shows a terminal on this computer and the turn has a reply.
+  // copy, and quote when a pane shows the terminal (here or on another machine) and the turn
+  // has a reply.
   // Select only on a Herdr whose formatted reply cannot be selected. s and t are keys.
   acts(turn) {
     const pane = Boolean(this.pane());
-    const quote = pane && !this.terminal.includes("/") && Boolean(turn && this.replyText(turn));
+    const quote = pane && Boolean(turn && this.replyText(turn));
     return actsLayout({ quote, select: !this.replySelectable() });
   }
   barGeom(turn = this.sel ? this.findTurn(this.sel) : null) { return this.acts(turn); }
@@ -15005,9 +15047,9 @@ export default class Threads extends View {
     return this.inkMemo;
   }
 
-  // Whether the quote key can act on this pane at all: a pane shows a terminal on this
-  // computer (the rest is checked at the press).
-  quotable() { return Boolean(this.pane()) && !this.terminal.includes("/"); }
+  // Whether the quote key can act on this pane at all: a pane shows its terminal, here or on
+  // another machine (the rest is checked at the press).
+  quotable() { return Boolean(this.pane()); }
 
   // The Select view's hint line.
   selectHint() {

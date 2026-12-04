@@ -271,7 +271,12 @@ test("canQuote: every refusal, and the idle and busy cases", () => {
   expect(why({ ended: "exited" })).toBe("exited");
   expect(why({ pane: false })).toBe("nopane");
   expect(why({ moved: true })).toBe("moved");
-  expect(why({ remote: true })).toBe("remote");
+  // A terminal on another machine is checked the same way, not refused for being there.
+  expect(canQuote({ ...ok, remote: true })).toEqual({ ok: true, busy: false });
+  // A terminal whose machine did not answer hc get is refused, whatever its pane reports.
+  expect(why({ answered: false })).toBe("noanswer");
+  expect(canQuote({ ...ok, answered: true })).toEqual({ ok: true, busy: false });
+  expect(why({ remote: true, fg: { claude: false, shell: true } })).toBe("shell");
   expect(why({ panelOpen: true })).toBe("panel");
 });
 
