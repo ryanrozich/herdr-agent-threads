@@ -112,7 +112,7 @@ import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergeDirty, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime } from "./pins.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
 import { MOD } from "./name.js";
-import { needleOf, laterRepeats, hiddenRepeat, newSearch, searchSlice, rowCells, typed, rowReader, scrollOf, linesTo, JUMP_MS, JUMP_SLICE_MS } from "./termjump.js";
+import { needleOf, laterRepeats, hiddenRepeat, newSearch, searchSlice, rowCells, typed, rowReader, scrollOf, linesTo, jumpTold, TOLD_MS, JUMP_MS, JUMP_SLICE_MS } from "./termjump.js";
 import {
   LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, ledgerTurn, headParts, ledgerTotals, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN,
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
@@ -8634,35 +8634,45 @@ export default class Threads extends View {
   // all that happens when the turn is the newest (the terminal is left at its input), the
   // prompt was not typed in the terminal (another agent's message shows inside its wrapper, or
   // not at all), the terminal is on the alternate screen (panes()[i].scroll is null there) or
-  // Herdr has no terminalRows. A search that ends without the row says why, and so does a turn
-  // whose words a long later prompt may show again (hiddenRepeat). lastJump says which,
-  // for the debug report.
+  // Herdr has no terminalRows. Whenever a turn other than the newest is not scrolled to on a
+  // Herdr that could, the toast says why (termjump.js jumpTold): the program draws the full
+  // screen itself (Claude Code 2.1.336 does by default), the prompt is no longer in the rows
+  // the terminal keeps, the turn was not typed there, the search stopped at its bound, the
+  // history moved, or a long later prompt may show the same words (hiddenRepeat). lastJump
+  // says which, for the debug report.
   showTurn(key, paneId, said, cx) {
     const turn = this.findTurn(key);
     const [si, n] = String(key).split(":").map(Number);
     const note = (result, more = {}) => { this.lastJump = { turn: turn?.n ?? null, result, ...more }; };
+    // Why the terminal stays where it is, after what the focus said (jumpTold; nothing for
+    // the newest turn or an older Herdr).
+    const stay = (why, more = {}, total = null) => {
+      note(why, more);
+      const tell = jumpTold(why, turn?.n, total);
+      if (tell) this.say(`${said} · ${tell}`, "square-terminal", cx, TOLD_MS);
+    };
     if (!turn) return note("turn");
     const later = [...this.sessions[si].turns.slice(n), ...this.sessions.slice(si + 1).flatMap((x) => x.turns)];
     if (!later.length) return note("newest");
-    if (!typed(turn)) return note("sender");
     const host = rowReader(herdrNs);
     if (!host) return note("herdr");
+    if (!typed(turn)) return stay("sender");
     const terminal = this.terminal;
-    const where = () => { try { return scrollOf(panes().find((p) => (paneId ? p.pane === paneId : p.terminal === terminal))); } catch { return null; } };
-    const sc = where();
-    if (!sc) return note("screen");
+    const mine = () => { try { return panes().find((p) => (paneId ? p.pane === paneId : p.terminal === terminal)) ?? null; } catch { return null; } };
+    const where = () => scrollOf(mine());
+    const shown = mine();
+    // A null scroll report is the alternate screen. None at all: Herdr has no view of the
+    // terminal to read (it shows in a tab not drawn yet).
+    const sc = scrollOf(shown);
+    if (!sc) return stay(shown && shown.scroll === null ? "screen" : "view");
     const read = (from, count) => host(terminal, from, count);
     let cols = 0;
     try { cols = rowCells(read(Math.max(0, sc.total - 1), 1)?.rows?.[0]); } catch { return note("herdr"); }
     const needle = needleOf(turn.prompt, cols || 80);
-    if (!needle) return note("prompt");
+    if (!needle) return stay("prompt");
     // A later prompt too long to read whole may show these words again: which row is this
     // turn's cannot be told, so the terminal stays where it is.
-    if (hiddenRepeat(later, needle, turn.prompt)) {
-      note("unsure");
-      this.say(`${said} · #${turn.n} cannot be told from a later prompt`, "square-terminal", cx);
-      return;
-    }
+    if (hiddenRepeat(later, needle, turn.prompt)) return stay("unsure");
     const s = newSearch(needle, laterRepeats(later, needle, turn.prompt), sc.total);
     const job = { s, at: now(), slices: 0 };
     this.termJump = job;
@@ -8676,18 +8686,12 @@ export default class Threads extends View {
         const sliceMs = this.jumpSliceMs ?? JUMP_SLICE_MS;
         job.slices++;
         searchSlice(s, read, () => now() - t0 >= sliceMs);
-        if (!s.done && now() - job.at < max) { cx.timer.after(0, step); return; }
+        if (!s.done && now() - job.at < max) { this.after(cx, 0, step); return; }
       }
       this.termJump = null;
-      const stats = { reads: s.reads, slices: job.slices };
+      const stats = { reads: s.reads, slices: job.slices, ms: Math.round(now() - job.at), total: sc.total };
       const at = where();
-      if (s.row == null || !at || s.row >= at.total) {
-        const why = s.row != null ? (at ? "moved" : "screen") : (s.why ?? "bound");
-        note(why, stats);
-        const tell = { none: `#${turn.n} is not in its history`, bound: `#${turn.n} is further back than Threads looks`, moved: `its history moved, press t again` }[why];
-        if (tell) this.say(`${said} · ${tell}`, "square-terminal", cx);
-        return;
-      }
+      if (s.row == null || !at || s.row >= at.total) return stay(s.row != null ? (at ? "moved" : "screen") : (s.why ?? "bound"), stats, sc.total);
       const lines = linesTo(s.row, at);
       if (lines !== 0) run("terminal.scroll", { terminal: this.terminal, lines });
       note("shown", { row: s.row, lines, ...stats });
