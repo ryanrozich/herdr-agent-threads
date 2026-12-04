@@ -17,7 +17,7 @@
 // grows until the window's guard trims it.
 import { test, expect } from "bun:test";
 import { heapStats } from "bun:jsc";
-import { H, closed, editors, heldClock, keyBinds, mdSources, overlays, scripted, scrollHandles, setup, views } from "./render-harness.js";
+import { H, closed, editors, heldClock, mdSources, overlays, scripted, scrollHandles, setup, views } from "./render-harness.js";
 
 setup();
 
@@ -119,7 +119,8 @@ async function usedPane({ varied = false } = {}) {
     // What the harness itself keeps of what a pane drew and started is not the pane's.
     cx.pending = [];
     H.log = [];
-    for (const l of [mdSources, overlays, closed, views, editors, scrollHandles, keyBinds]) l.length = 0;
+    // (keyBinds is left alone: it is filled once for the whole run and another file reads it.)
+    for (const l of [mdSources, overlays, closed, views, editors, scrollHandles]) l.length = 0;
     return { traj, back: v.traj !== true };
   });
   win(1e9);
