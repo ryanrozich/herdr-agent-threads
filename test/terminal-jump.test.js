@@ -6,9 +6,9 @@
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { setup, pane, fixture, keyEv, H, draw } from "./render-harness.js";
+import { setup, pane, fixture, keyEv, H, draw, withoutRows } from "./render-harness.js";
 import {
-  needleOf, rowShows, rowText, laterRepeats, newSearch, searchSlice, rowReader, scrollOf, linesTo, ROWS_PER_READ, MAX_READS,
+  needleOf, rowShows, rowText, rowCells, typed, laterRepeats, newSearch, searchSlice, rowReader, scrollOf, linesTo, ROWS_PER_READ, MAX_READS,
 } from "../mods/agent-threads/termjump.js";
 
 setup();
@@ -47,7 +47,15 @@ test("the needle is the start of the prompt's first line, cut between words to f
 test("a row shows a prompt after the program's mark; a short prompt must be the whole row", () => {
   const long = needleOf("fix the failing test in checkout", 80);
   expect(rowShows("> fix the failing test in checkout", long)).toBe(true);
-  expect(rowShows("❯ fix the failing test in checkout and more", long)).toBe(true);
+  // The needle is the prompt's whole line, so a row that says more is another prompt, or a reply.
+  expect(rowShows("❯ fix the failing test in checkout and more", long)).toBe(false);
+  expect(rowShows("  fix the failing test in checkout once the build is green", long)).toBe(false);
+  expect(rowShows("      continue;", needleOf("continue", 80))).toBe(false);
+  expect(rowShows("> continue", needleOf("continue", 80))).toBe(true);
+  // A prompt longer than a row: the row holds its start and goes on.
+  const cut = needleOf("please look at the checkout flow and tell me why the total is wrong on the last step", 80);
+  expect(cut.whole).toBe(false);
+  expect(rowShows("> please look at the checkout flow and tell me why the total is wrong on", cut)).toBe(true);
   expect(rowShows("│ > fix the failing test in checkout        │", long)).toBe(true);
   expect(rowShows("  fix the failing test in checkout", long)).toBe(true);
   expect(rowShows("● I will fix the failing test in checkout", long)).toBe(false);
@@ -100,8 +108,28 @@ test("a slice gives up its turn when its time is spent and the next one goes on 
   let slices = 0;
   while (!s.done && slices < 50) { searchSlice(s, sc.read, () => true); slices++; }
   expect(s.row).toBe(0);
-  expect(slices).toBe(sc.calls.length);
-  expect(sc.calls.map(([from]) => from)).toEqual([473, 345, 217, 89, 0]);
+  expect(slices).toBe(5);
+  // Each slice after the first reads again the 8 rows the last one stopped at, then goes on.
+  expect(sc.calls).toEqual([[473, 128], [473, 8], [345, 128], [345, 8], [217, 128], [217, 8], [89, 128], [89, 8], [0, 89]]);
+  expect(s.reads).toBe(sc.calls.length);
+});
+
+test("a history that moved between two slices ends the search, and no newer copy is taken", () => {
+  // A full history: the same prompt three times, and 100 old rows drop out as 100 new ones
+  // come in between the first slice and the second, so every row's number moves down by 100.
+  const text = "> run it again";
+  let lines = [...filler(300), text, ...filler(200, "a"), text, ...filler(100, "b"), text, ...filler(20, "c")];
+  const s = newSearch(needleOf("run it again", COLS), 2, lines.length);
+  const read = (from, count) => screen(lines).read(from, count);
+  searchSlice(s, read, () => true);
+  expect(s.done).toBe(false);
+  lines = [...lines.slice(100), ...filler(100, "new")];
+  while (!s.done) searchSlice(s, read, () => true);
+  expect([s.row, s.why]).toEqual([null, "moved"]);
+  // A history that did not move is searched to the oldest copy.
+  const still = newSearch(needleOf("run it again", COLS), 2, lines.length);
+  while (!still.done) searchSlice(still, read, () => true);
+  expect(still.row).toBe(lines.indexOf(text));
 });
 
 test("later turns that say the same are counted, typed ones only", () => {
@@ -111,8 +139,56 @@ test("later turns that say the same are counted, typed ones only", () => {
   const short = needleOf("go on", COLS);
   expect(laterRepeats([you("go on"), you("go on with the rest"), you("  go on  "), { prompt: "go on", sender: { kind: "agent" } }, you("stop")], short)).toBe(2);
   const needle = needleOf("run the tests", COLS);
-  expect(laterRepeats([you("run the tests"), you("run the tests again\nplease"), you("now run the tests")], needle)).toBe(2);
+  // A needle that is its whole line is not the start of a longer prompt's row.
+  expect(laterRepeats([you("run the tests"), you("run the tests again\nplease"), you("now run the tests")], needle)).toBe(1);
   expect(laterRepeats([], needle)).toBe(0);
+  // A prompt a sender rule names was typed in the terminal too; an hc message was not.
+  const ruled = { prompt: "run the tests", sender: { kind: "peer", name: "planner", rule: 1 } };
+  expect([typed(ruled), typed(you("x")), typed({ prompt: "x", sender: { kind: "hc", name: "seat-a" } }), typed({ prompt: "x", sender: { kind: "peer", name: "helper-a" } }), typed({ prompt: "x", sender: { kind: "scheduled" } })]).toEqual([true, true, false, false, false]);
+  expect(laterRepeats([ruled, { prompt: "run the tests", sender: { kind: "hc", name: "seat-a" } }], needle)).toBe(1);
+  // A later prompt's other lines show on rows of their own, and so do this prompt's own.
+  expect(laterRepeats([you("two things:\nrun the tests\nthen push")], needle)).toBe(1);
+  expect(laterRepeats([you("two things:\nrun the tests again and paste the output")], needle)).toBe(0);
+  expect(laterRepeats([], needle, "run the tests\nrun the tests\nand say what failed")).toBe(1);
+});
+
+test("a later prompt's second line that says the same is passed over", () => {
+  const needle = needleOf("run the tests again", COLS);
+  const lines = ["> run the tests again", ...filler(50), "> two things:", "  run the tests again", "  and paste the output", ...filler(20)];
+  const later = [{ prompt: "two things:\nrun the tests again\nand paste the output", sender: { kind: "you" } }];
+  expect(searchSlice(newSearch(needle, laterRepeats(later, needle), lines.length), screen(lines).read).row).toBe(0);
+  // One that only starts the same is not the prompt's row at all.
+  const longer = ["> run the tests again", ...filler(50), "> two things:", "  run the tests again and paste the output", ...filler(20)];
+  const more = [{ prompt: "two things:\nrun the tests again and paste the output", sender: { kind: "you" } }];
+  expect(searchSlice(newSearch(needle, laterRepeats(more, needle), longer.length), screen(longer).read).row).toBe(0);
+});
+
+test("only the start of a prompt is looked at, however much was pasted under it", () => {
+  // 300 later prompts of about 280 KB each. Every line of every one was worked through in the
+  // key's own frame (seconds); now the first 2,000 characters of each are.
+  const big = Array.from({ length: 4000 }, (_, i) => `2026-01-01 12:00:00 ERROR line ${i} something went wrong in the module`).join("\n");
+  const one = { prompt: `look at this log\n${big}`, sender: { kind: "you" } };
+  const later = Array.from({ length: 300 }, () => one);
+  const needle = needleOf("run the tests again", COLS);
+  const t0 = performance.now();
+  expect(laterRepeats(later, needle)).toBe(0);
+  expect(needleOf(`${" \n".repeat(50)}look at this log\n${big}`, COLS)).toEqual({ text: "look at this log", whole: true });
+  expect(performance.now() - t0).toBeLessThan(250);
+  // A line past the part looked at is not counted.
+  expect(laterRepeats([{ prompt: `look\n${"x".repeat(2100)}\nrun the tests again`, sender: { kind: "you" } }], needle)).toBe(0);
+});
+
+test("a prompt in wide characters is cut by the cells it takes, so its first row holds the needle", () => {
+  const prompt = "请帮我看一下结账流程为什么最后一步的总金额不对然后告诉我应该怎么修复这个问题以及需要改哪些文件谢谢你";
+  const n = needleOf(prompt, COLS);
+  // 48 cells at most: 24 characters of two cells each.
+  expect([n.whole, [...n.text].length]).toEqual([false, 24]);
+  // Herdr gives a wide character as one cell marked wide: an 80 column row holds 39 after "> ".
+  const cells = (text) => ({ cells: [...text].map((ch) => ({ text: ch === " " ? "" : ch, wide: ch.codePointAt(0) > 0x2e80 })), wrapped: true });
+  const first = cells(`> ${prompt.slice(0, 39)}`);
+  expect(rowCells(first)).toBe(80);
+  expect(rowShows(rowText(first), n)).toBe(true);
+  expect(needleOf("继续", COLS)).toEqual({ text: "继续", whole: true });
 });
 
 test("the view moves so the row is one under its top, and no further than the history's end", () => {
@@ -207,20 +283,32 @@ test("on the alternate screen t is the plain focus", async () => {
 });
 
 test("on a Herdr before 0.1.19 t is the plain focus", async () => {
-  // No scroll report and no terminalRows.
+  // No terminalRows in Herdr's module at all, and no scroll report.
   let { v, cx } = await jumpPane();
-  delete H.state.panes[0].scroll;
-  H.termRows = null;
-  v.sel = "0:2";
-  v.key(keyEv("t"), cx);
-  expect([ran("pane.focus").length, ran("terminal.scroll").length, v.toast.text]).toEqual([1, 0, "Focused t4 · Claude Code"]);
-  // A scroll report but a terminalRows that cannot be called.
+  try {
+    withoutRows();
+    delete H.state.panes[0].scroll;
+    v.sel = "0:2";
+    v.key(keyEv("t"), cx);
+    expect([ran("pane.focus").length, ran("terminal.scroll").length, v.toast.text]).toEqual([1, 0, "Focused t4 · Claude Code"]);
+    expect(v.lastJump.result).toBe("herdr");
+    // The same with a scroll report: what is missing is asked for before the report is.
+    H.state.panes[0].scroll = { total: 400, offset: 360, len: 40, from_bottom: 0 };
+    H.log = [];
+    v.key(keyEv("t"), cx);
+    expect([ran("pane.focus").length, ran("terminal.scroll").length, v.toast.text, v.lastJump.result]).toEqual([1, 0, "Focused t4 · Claude Code", "herdr"]);
+  } finally { setup(); }
+  // A terminalRows that is there and throws, and one that gives null (no view of the terminal).
   ({ v, cx } = await jumpPane());
   H.termRows = null;
   v.sel = "0:2";
   v.key(keyEv("t"), cx);
-  expect([ran("pane.focus").length, ran("terminal.scroll").length, v.toast.text]).toEqual([1, 0, "Focused t4 · Claude Code"]);
-  expect(v.lastJump.result).toBe("herdr");
+  expect([ran("pane.focus").length, ran("terminal.scroll").length, v.toast.text, v.lastJump.result]).toEqual([1, 0, "Focused t4 · Claude Code", "herdr"]);
+  ({ v, cx } = await jumpPane());
+  H.termRows = () => null;
+  v.sel = "0:2";
+  v.key(keyEv("t"), cx);
+  expect([ran("terminal.scroll").length, v.toast.text, v.lastJump.result]).toEqual([0, "Focused t4 · Claude Code", "view"]);
 });
 
 test("a prompt the history no longer holds leaves the terminal where it is, and says so", async () => {
@@ -286,6 +374,105 @@ test("a search that runs out of time gives up without scrolling", async () => {
   expect(v.termJump).toBe(null);
   expect(ran("terminal.scroll")).toEqual([]);
   expect(v.lastJump.result).toBe("bound");
+  // The prompt may well be there, further back: the toast does not say it is gone.
+  expect(v.toast.text).toBe("Focused t4 · Claude Code · #1 is further back than Threads looks");
+});
+
+test("a timer that fires after the search's time reads no more rows and does not scroll", async () => {
+  const { v, cx } = await jumpPane(6, { gap: 400 });
+  v.jumpSliceMs = 0;
+  v.sel = "0:1";
+  v.key(keyEv("t"), cx);
+  expect(v.termJump).not.toBe(null);
+  const reads = H.log.filter((e) => e[0] === "rows").length;
+  v.jumpMaxMs = 0;
+  cx.flush(0);
+  expect(v.termJump).toBe(null);
+  expect(H.log.filter((e) => e[0] === "rows").length).toBe(reads);
+  expect(ran("terminal.scroll")).toEqual([]);
+  expect(v.lastJump.result).toBe("bound");
+});
+
+test("a history that moves under a sliced search leaves the terminal where it is, and says so", async () => {
+  const { v, cx, lines } = await jumpPane(6, { gap: 400 });
+  v.jumpSliceMs = 0;
+  v.sel = "0:1";
+  v.key(keyEv("t"), cx);
+  const moved = [...lines.slice(100), ...filler(100, "new")];
+  H.termRows = (_t, from, count) => screen(moved).read(from, count);
+  for (let i = 0; i < 40 && v.termJump; i++) cx.flush(0, 1);
+  expect(ran("terminal.scroll")).toEqual([]);
+  expect(v.lastJump.result).toBe("moved");
+  expect(v.toast.text).toBe("Focused t4 · Claude Code · its history moved, press t again");
+});
+
+// The same pane with its own lines in the terminal: line(t) is a turn's prompt row, extra(t)
+// rows after its reply.
+async function shownAs(edit, line = (t) => `> ${String(t.prompt).split("\n")[0]}`, extra = () => []) {
+  const { v, cx, turns } = await jumpPane();
+  edit(turns);
+  const lines = [];
+  const at = [];
+  for (const t of turns) { at.push(lines.length); lines.push(line(t), ...filler(30, `reply ${t.n}`), ...extra(t)); }
+  H.termRows = (_t, from, count) => screen(lines).read(from, count);
+  H.state.panes[0].scroll = { total: lines.length, offset: lines.length - 40, len: 40, from_bottom: 0 };
+  return { v, cx, at };
+}
+
+test("a later reply that starts with the prompt's words is not taken for the prompt", async () => {
+  const { v, cx, at } = await shownAs((turns) => { turns[1].prompt = "run the tests"; }, undefined,
+    (t) => (t.n === 4 ? ["  run the tests again once the build is green", "      run the tests;"] : []));
+  v.sel = "0:2";
+  v.key(keyEv("t"), cx);
+  expect(v.lastJump).toMatchObject({ result: "shown", row: at[1] });
+  expect(v.toast.text).toBe("Focused t4 · Claude Code · at #2");
+});
+
+test("a prompt a sender rule names, typed twice, goes to its own row", async () => {
+  const { v, cx, at } = await shownAs((turns) => {
+    for (const i of [1, 4]) { turns[i].prompt = "From planner: status please"; turns[i].sender = { kind: "peer", name: "planner", rule: 1 }; }
+  });
+  v.sel = "0:2";
+  v.key(keyEv("t"), cx);
+  expect(v.lastJump).toMatchObject({ result: "shown", row: at[1] });
+  v.sel = "0:5";
+  v.key(keyEv("t"), cx);
+  expect(v.lastJump).toMatchObject({ result: "shown", row: at[4] });
+});
+
+test("a message another agent sent is only focused: no rows are read and nothing is said of its history", async () => {
+  for (const sender of [{ kind: "hc", name: "seat-a" }, { kind: "peer", name: "helper-a" }, { kind: "scheduled" }, { kind: "sdk" }]) {
+    const { v, cx } = await shownAs((turns) => { turns[1].prompt = "check the build on the branch"; turns[1].sender = sender; },
+      (t) => (t.n === 2 ? `> <hc from="seat-a">${t.prompt}</hc>` : `> ${String(t.prompt).split("\n")[0]}`));
+    H.log = [];
+    v.sel = "0:2";
+    v.key(keyEv("t"), cx);
+    expect(ran("pane.focus")).toEqual([{ pane: "p1" }]);
+    expect(H.log.filter((e) => e[0] === "rows")).toEqual([]);
+    expect(ran("terminal.scroll")).toEqual([]);
+    expect(v.toast.text).toBe("Focused t4 · Claude Code");
+    expect(v.lastJump).toMatchObject({ turn: 2, result: "sender" });
+  }
+});
+
+test("in the Trajectory, t and the palette's entry show the turn of the selected row", async () => {
+  const { v, cx, at } = await jumpPane();
+  v.traj = true;
+  v.tsel = "tr:0:3:1";
+  v.command("focus", cx);
+  expect(ran("pane.focus")).toEqual([{ pane: "p1" }]);
+  expect(ran("terminal.scroll").length).toBe(1);
+  expect(v.lastJump).toMatchObject({ turn: 3, result: "shown", row: at[2] });
+  expect(v.toast.text).toBe("Focused t4 · Claude Code · at #3");
+  H.log = [];
+  v.tsel = "0:2";
+  v.key(keyEv("t"), cx);
+  expect(v.lastJump).toMatchObject({ turn: 2, result: "shown", row: at[1] });
+  // No row picked: the Trajectory is at its newest turn, and the terminal stays at its input.
+  H.log = [];
+  v.tsel = null;
+  v.key(keyEv("t"), cx);
+  expect([ran("pane.focus").length, ran("terminal.scroll").length, v.toast.text]).toEqual([1, 0, "Focused t4 · Claude Code"]);
 });
 
 test("a click on the agent's state only focuses the terminal, whatever turn is selected", async () => {

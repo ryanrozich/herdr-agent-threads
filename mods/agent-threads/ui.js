@@ -125,7 +125,7 @@ export function keySheet(quoteKey = "q", { outline = true, ledger = false, call 
     ]],
     ["Pane", [
       ...(inPane || bottom ? [] : [[["-", "="], "Make the Trajectory pane narrower or wider"]]),
-      [["t"], "Focus the terminal"], [[","], "Settings"], [["?"], "Show or hide this sheet"],
+      [["t"], "Show the turn in the terminal"], [[","], "Settings"], [["?"], "Show or hide this sheet"],
     ]],
   ];
   return [

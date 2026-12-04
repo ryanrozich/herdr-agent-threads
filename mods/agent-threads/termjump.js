@@ -16,16 +16,38 @@ export const ROWS_PER_READ = 128;
 export const MAX_READS = 160;
 export const JUMP_MS = 1500;
 export const JUMP_SLICE_MS = 6;
-// A needle shorter than this is too common to trust at the start of any row ("yes", "go on"):
-// it must be the row's whole text, after a prompt mark.
+// A needle shorter than this is too common to trust without a prompt mark before it ("yes",
+// "go on").
 const SHORT = 8;
-// The longest needle: enough to tell prompts apart, short enough to sit on one row.
+// The longest needle, in cells: enough to tell prompts apart, short enough to sit on one row.
 const LONG = 48;
+// How much of a prompt is looked at for its lines: a pasted log of any size costs no more.
+const HEAD = 2000;
+const HEAD_LINES = 20;
+// The rows kept from where a slice stopped, to tell on the next slice whether the history moved.
+const ANCHOR = 8;
 // Marks a program draws before what was typed, and the edges of a box around it.
 const MARK = /^[\s>❯›»▌▏│┃|]+/u;
 const EDGE = /[\s│┃|]+$/u;
 
 const flat = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+
+// Whether a character takes two cells (CJK, Hangul, full-width forms, emoji), near enough to
+// keep a needle inside one row.
+const wide = (cp) => cp >= 0x1100 && (cp <= 0x115f || (cp >= 0x2e80 && cp <= 0xa4cf) || (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff)
+  || (cp >= 0xfe30 && cp <= 0xfe4f) || (cp >= 0xff00 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x1f300 && cp <= 0x1faff) || (cp >= 0x20000 && cp <= 0x3fffd));
+// The start of `line` that fits `cap` cells, in characters.
+function fits(line, cap) {
+  let cells = 0;
+  let i = 0;
+  while (i < line.length) {
+    const cp = line.codePointAt(i);
+    cells += wide(cp) ? 2 : 1;
+    if (cells > cap) break;
+    i += cp > 0xffff ? 2 : 1;
+  }
+  return i;
+}
 
 // A row's text as it shows: each cell's text, an empty cell as a space.
 export function rowText(row) {
@@ -33,57 +55,103 @@ export function rowText(row) {
   for (const c of row?.cells ?? []) out += c?.text ? c.text : " ";
   return out;
 }
+// A row's width in cells: Herdr leaves out the second cell of a wide character.
+export function rowCells(row) {
+  let n = 0;
+  for (const c of row?.cells ?? []) n += c?.wide ? 2 : 1;
+  return n;
+}
 
-// What to look for: the start of the prompt's first line with text, without any mark of its
-// own (a quote starts "> "), cut to what one row of `cols` cells holds beside the program's
-// mark. A cut inside a word goes back to the word's start, since a program that wraps a long
-// prompt breaks it between words. whole: the needle is that entire line.
+// A turn whose prompt was typed in the terminal, so the terminal shows it as written: a
+// person's own, and one a sender rule names (core/turns.js ruleSender). A message another
+// agent sent (hc, a peer, a schedule, the SDK) shows inside its wrapper, or not at all.
+export const typed = (turn) => turn?.sender?.kind === "you" || turn?.sender?.rule != null;
+
+// A prompt's lines as rows would show them: the first line with text, without any mark of its
+// own (a quote starts "> "), and the lines after it. Only the prompt's first HEAD characters
+// and HEAD_LINES lines are looked at.
+function promptLines(prompt) {
+  const p = String(prompt ?? "");
+  let a = 0;
+  while (a < p.length && p.charCodeAt(a) <= 32) a++;
+  const lines = p.slice(a, a + HEAD).split("\n", HEAD_LINES);
+  let first = "";
+  let i = 0;
+  while (i < lines.length && !first) first = flat(lines[i++]).replace(MARK, "");
+  const rest = [];
+  for (; i < lines.length; i++) { const l = flat(lines[i]); if (l) rest.push(l); }
+  return { first, rest };
+}
+
+// What to look for: the start of the prompt's first line with text, cut to what one row of
+// `cols` cells holds beside the program's mark. A cut inside a word goes back to the word's
+// start, since a program that wraps a long prompt breaks it between words. whole: the needle
+// is that entire line, so the row has nothing after it.
 export function needleOf(prompt, cols = 80) {
-  const line = String(prompt ?? "").split("\n").map((l) => flat(l).replace(MARK, "")).find(Boolean) ?? "";
+  const line = promptLines(prompt).first;
   if (!line) return null;
   const cap = Math.max(SHORT, Math.min(LONG, (Number(cols) || 80) - 8));
-  if (line.length <= cap) return { text: line, whole: true };
-  let text = line.slice(0, cap);
+  const end = fits(line, cap);
+  if (end >= line.length) return { text: line, whole: true };
+  let text = line.slice(0, end);
   const sp = text.lastIndexOf(" ");
-  if (line[cap] !== " " && sp >= SHORT) text = text.slice(0, sp);
+  if (line[end] !== " " && sp >= SHORT) text = text.slice(0, sp);
   return { text: text.trimEnd(), whole: false };
 }
 
-// Whether a row shows the prompt. A long needle only has to start the row, after any mark. A
-// short one has to be the whole row and stand after a mark, so a reply's "yes" is not taken
-// for the prompt "yes".
+// Whether a row shows the prompt: the needle starts the row, after any prompt mark. A needle
+// that is its whole line has to be the whole row, so a reply's "run the tests again once it
+// is green" or a code line "continue;" is not taken for the prompt "run the tests" or
+// "continue". A short one must also stand after a mark, so a reply's "yes" is not the prompt
+// "yes". A longer one may stand after spaces alone, for a program that draws no mark.
 export function rowShows(text, needle) {
   if (!needle?.text) return false;
   const row = flat(text);
   const body = row.replace(MARK, "");
-  if (needle.text.length >= SHORT) return body.startsWith(needle.text);
-  return body.length < row.length && body.replace(EDGE, "") === needle.text;
+  if (needle.text.length < SHORT && body.length === row.length) return false;
+  return needle.whole ? body.replace(EDGE, "") === needle.text : body.startsWith(needle.text);
 }
 
-// How many of the turns after this one would show on a matching row too: the matches to pass
-// over, coming from the newest row. Only prompts a person typed count, as only those are sure
-// to be on the screen as typed.
-export function laterRepeats(later, needle) {
+// How many rows newer than this turn's prompt row would match too: the matches to pass over,
+// coming from the newest row. Those are the lines of the later typed prompts (the first after
+// the program's mark, the others indented), and the lines of this turn's own prompt (`own`)
+// under its first.
+export function laterRepeats(later, needle, own = null) {
   let n = 0;
+  const under = (rest) => { for (const l of rest) if (rowShows(`  ${l}`, needle)) n++; };
+  if (own != null) under(promptLines(own).rest);
   for (const t of later ?? []) {
-    if (t?.sender?.kind !== "you") continue;
-    const first = String(t.prompt ?? "").split("\n").map((l) => flat(l).replace(MARK, "")).find(Boolean) ?? "";
+    if (!typed(t)) continue;
+    const { first, rest } = promptLines(t.prompt);
     if (first && rowShows(`> ${first}`, needle)) n++;
+    under(rest);
   }
   return n;
 }
 
 // A search from row `total` (one past the newest) back to the oldest kept row.
 export function newSearch(needle, skip, total) {
-  return { needle, skip: Math.max(0, skip | 0), hi: Math.max(0, Math.floor(Number(total) || 0)), reads: 0, row: null, done: false, why: null };
+  return { needle, skip: Math.max(0, skip | 0), hi: Math.max(0, Math.floor(Number(total) || 0)), reads: 0, row: null, done: false, why: null, anchor: null };
 }
 
 // One slice: reads back from where the last one stopped until the row is found, the history
 // is used up, the reads run out, or `spent()` says the slice has had its time. read(from,
 // count) answers Herdr's terminalRows shape, or null when the terminal has no view.
 // Afterwards s.done says the search is over, with s.row the row found (or null and s.why:
-// "none", "bound" or "view").
+// "none", "bound", "view" or "moved").
+// Row numbers hold only while the history does: once it is full, new output drops the oldest
+// rows and every number moves down. So a slice that stops keeps the rows it stopped at, and
+// the next one reads them again first. When they differ the search ends as "moved", since the
+// rows already passed can no longer be counted.
 export function searchSlice(s, read, spent = () => false) {
+  if (!s.done && s.anchor) {
+    let got = null;
+    try { got = read(s.hi, s.anchor.length); } catch { got = null; }
+    s.reads++;
+    if (!got || !Array.isArray(got.rows)) { s.done = true; s.why = "view"; }
+    else if (got.rows.length < s.anchor.length || s.anchor.some((t, i) => rowText(got.rows[i]) !== t)) { s.done = true; s.why = "moved"; }
+    s.anchor = null;
+  }
   while (!s.done) {
     if (s.hi <= 0) { s.done = true; s.why = "none"; break; }
     if (s.reads >= MAX_READS) { s.done = true; s.why = "bound"; break; }
@@ -100,7 +168,7 @@ export function searchSlice(s, read, spent = () => false) {
       return s;
     }
     s.hi = from;
-    if (spent()) break;
+    if (from > 0 && spent()) { s.anchor = got.rows.slice(0, ANCHOR).map(rowText); break; }
   }
   return s;
 }

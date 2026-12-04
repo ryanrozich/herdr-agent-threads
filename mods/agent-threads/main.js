@@ -112,7 +112,7 @@ import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergeDirty, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime } from "./pins.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
 import { MOD } from "./name.js";
-import { needleOf, laterRepeats, newSearch, searchSlice, rowText, rowShows, rowReader, scrollOf, linesTo, JUMP_MS, JUMP_SLICE_MS } from "./termjump.js";
+import { needleOf, laterRepeats, newSearch, searchSlice, rowCells, typed, rowReader, scrollOf, linesTo, JUMP_MS, JUMP_SLICE_MS } from "./termjump.js";
 import {
   LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, ledgerTurn, headParts, ledgerTotals, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN,
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
@@ -8592,8 +8592,10 @@ export default class Threads extends View {
   // sent to the program. The search is bounded (MAX_READS calls of 128 rows, JUMP_MS in all) and
   // runs in slices of JUMP_SLICE_MS, so a long history never holds a frame. The focus above stays
   // all that happens when the turn is the newest (the terminal is left at its input), the
-  // terminal is on the alternate screen (panes()[i].scroll is null there), Herdr has no
-  // terminalRows, or the prompt is not in the history. lastJump says which, for the debug report.
+  // prompt was not typed in the terminal (another agent's message shows inside its wrapper, or
+  // not at all), the terminal is on the alternate screen (panes()[i].scroll is null there) or
+  // Herdr has no terminalRows. A search that ends without the row says why. lastJump says which,
+  // for the debug report.
   showTurn(key, paneId, said, cx) {
     const turn = this.findTurn(key);
     const [si, n] = String(key).split(":").map(Number);
@@ -8601,6 +8603,7 @@ export default class Threads extends View {
     if (!turn) return note("turn");
     const later = [...this.sessions[si].turns.slice(n), ...this.sessions.slice(si + 1).flatMap((x) => x.turns)];
     if (!later.length) return note("newest");
+    if (!typed(turn)) return note("sender");
     const host = rowReader(herdrNs);
     if (!host) return note("herdr");
     const terminal = this.terminal;
@@ -8609,30 +8612,32 @@ export default class Threads extends View {
     if (!sc) return note("screen");
     const read = (from, count) => host(terminal, from, count);
     let cols = 0;
-    try { cols = read(Math.max(0, sc.total - 1), 1)?.rows?.[0]?.cells?.length ?? 0; } catch { return note("herdr"); }
+    try { cols = rowCells(read(Math.max(0, sc.total - 1), 1)?.rows?.[0]); } catch { return note("herdr"); }
     const needle = needleOf(turn.prompt, cols || 80);
     if (!needle) return note("prompt");
-    const s = newSearch(needle, laterRepeats(later, needle), sc.total);
+    const s = newSearch(needle, laterRepeats(later, needle, turn.prompt), sc.total);
     const job = { s, at: now(), slices: 0 };
     this.termJump = job;
     const step = (cx) => {
       if (this.termJump !== job) return;
-      const t0 = now();
-      const sliceMs = this.jumpSliceMs ?? JUMP_SLICE_MS;
-      job.slices++;
-      searchSlice(s, read, () => now() - t0 >= sliceMs);
-      if (!s.done && now() - job.at < (this.jumpMaxMs ?? JUMP_MS)) { cx.timer.after(0, step); return; }
+      const max = this.jumpMaxMs ?? JUMP_MS;
+      // A timer that fired late does not read on: past its time the search only ends.
+      if (job.slices > 0 && now() - job.at >= max) { s.done = true; s.why = "bound"; }
+      if (!s.done) {
+        const t0 = now();
+        const sliceMs = this.jumpSliceMs ?? JUMP_SLICE_MS;
+        job.slices++;
+        searchSlice(s, read, () => now() - t0 >= sliceMs);
+        if (!s.done && now() - job.at < max) { cx.timer.after(0, step); return; }
+      }
       this.termJump = null;
       const stats = { reads: s.reads, slices: job.slices };
       const at = where();
-      // The row is read once more when the search took more than one slice: output since then
-      // can have pushed old rows out of the history, which moves every row's number.
-      let there = s.row != null && at != null && s.row < at.total;
-      if (there && job.slices > 1) { try { there = rowShows(rowText(read(s.row, 1)?.rows?.[0]), needle); } catch { there = false; } }
-      if (!there) {
-        const why = s.row != null ? "moved" : (s.why ?? "bound");
+      if (s.row == null || !at || s.row >= at.total) {
+        const why = s.row != null ? (at ? "moved" : "screen") : (s.why ?? "bound");
         note(why, stats);
-        if (why === "none" || why === "bound") this.say(`${said} · #${turn.n} is not in its history`, "square-terminal", cx);
+        const tell = { none: `#${turn.n} is not in its history`, bound: `#${turn.n} is further back than Threads looks`, moved: `its history moved, press t again` }[why];
+        if (tell) this.say(`${said} · ${tell}`, "square-terminal", cx);
         return;
       }
       const lines = linesTo(s.row, at);
@@ -9134,7 +9139,8 @@ export default class Threads extends View {
       // t and the palette's entry: the terminal, at the selected turn where Herdr can show it.
       // "terminal" (the state at the top left) only focuses it, since that click is for the
       // program's input, at the history's end.
-      case "focus": this.focusTerminal(cx, this.openActive() ? null : this.sel); return true;
+      // In the Trajectory the turn is the selected row's.
+      case "focus": this.focusTerminal(cx, this.openActive() ? null : this.traj ? this.turnOfRow(this.tsel) : this.sel); return true;
       case "terminal": this.focusTerminal(cx); return true;
       // i: the Turn card with the selected turn's numbers and what they mean, or closed again.
       // It opens nothing in the list.
@@ -15266,8 +15272,7 @@ export default class Threads extends View {
         return false;
       // The few of the Chat's actions the Trajectory means. Any other (a bound pin, copy, the
       // outline) would act on the Chat's selection, which the Trajectory does not show.
-      case "focus": return this.action("terminal", cx);
-      case "settings": case "keys": return this.action(name, cx);
+      case "focus": case "settings": case "keys": return this.action(name, cx);
       // - and = step the Trajectory pane on the right; shown in the Chat's own pane there is
       // none to step, and a bottom pane's width is the row's.
       case "narrower": case "wider": return this.trajPane && this.trajDock !== "bottom" ? this.action(name, cx) : false;
