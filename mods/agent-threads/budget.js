@@ -166,7 +166,7 @@ export function trim(s, bytes, w) {
     if (b) b[2] = t.v;
   }
   if (s.calls) for (const [id, c] of s.calls) if (dropped.has(c.turn)) s.calls.delete(id);
-  dropAgents(s, went);
+  dropAgents(s);
   s.open = s.open.filter((t) => !dropped.has(t));
   for (const key of ["updateAt", "guess"]) if (dropped.has(s[key]?.turn)) s[key] = null;
   if (dropped.has(s.xTurn)) s.xTurn = null;
@@ -177,25 +177,37 @@ export function trim(s, bytes, w) {
   m.dropped += k;
   return k;
 }
-// The subagents the turns that went launched (turns.js "r", kept by call id in s.agents and by
-// agent id in s.agentIds): their records go with their turns, or a session that launches
-// subagents for days would keep one for every launch it ever made, counted by no estimate.
-// agentIds is made anew, since core/trajectory.js keeps a lookup by the map itself. A record
-// no launch has named (a background command's notification) stays, under turns.js's own cap.
-function dropAgents(s, went) {
+// The subagent records a trim leaves (turns.js "r", kept by call id in s.agents and by agent id
+// in s.agentIds): the ones a call of a turn still held names, or a session that launches
+// subagents for days would keep one for every launch it ever made, counted by no estimate. Read
+// from the turns that stay, not the ones that went, so a launch no step lists (a wake-up's
+// calls, a call past a step's limit) goes too, and a subagent a later turn sent on stays.
+// A record no launch has named (a background command's notification) stays, under turns.js's
+// own cap. One still running whose turn went stays until it ends, so its notification is still
+// known for a subagent's (turns.js noteAt): the newest AGENTS_WAITING of them, and it goes at
+// the first trim after it ends. agentIds is made anew, since core/trajectory.js keeps a lookup
+// by the map itself.
+export const AGENTS_WAITING = 200;
+function dropAgents(s) {
   if (!s.agents?.size) return;
-  const gone = new Set();
-  for (const t of went) {
-    for (const g of [t, ...(Array.isArray(t.wakes) ? t.wakes : [])]) {
-      for (const st of g?.steps ?? []) {
-        for (const id of st.ids ?? []) {
-          const a = id ? s.agents.get(id) : null;
-          if (a) { gone.add(a); s.agents.delete(id); }
-        }
-      }
+  const named = new Set();
+  for (const t of s.turns) {
+    for (const g of Array.isArray(t.wakes) ? [t, ...t.wakes] : [t]) {
+      for (const st of g?.steps ?? []) if (st.ids) for (const id of st.ids) if (id) named.add(id);
     }
   }
-  if (gone.size && s.agentIds) s.agentIds = new Map([...s.agentIds].filter(([, a]) => !gone.has(a)));
+  let n = 0;
+  for (const id of [...s.agents.keys()]) if (!named.has(id)) { s.agents.delete(id); n++; }
+  if (!n || !s.agentIds) return;
+  const held = new Set(s.agents.values());
+  const all = [...s.agentIds];
+  let waiting = 0;
+  const keep = new Set();
+  for (let i = all.length - 1; i >= 0; i--) {
+    const a = all[i][1];
+    if (!a.id || held.has(a) || (a.st === "running" && ++waiting <= AGENTS_WAITING)) keep.add(all[i]);
+  }
+  s.agentIds = new Map(all.filter((e) => keep.has(e)));
 }
 // A pane's key for a row, part or turn after trim(s) let go of k turns of session si: the
 // turn's "si:n" in it (a turn's key, or the first two numbers after a part's prefix, as

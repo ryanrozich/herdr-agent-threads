@@ -178,7 +178,10 @@ function level(samples, least) {
   // 2% over is the turns' own spread: a sample falls where its trim left the session.
   expect(most(late, "est")).toBeLessThanOrEqual(most(early, "est") * 1.02);
   expect(most(late, "weight")).toBeLessThanOrEqual(most(early, "weight") * 1.02);
-  expect(most(late, "objects")).toBeLessThanOrEqual(most(early, "objects") * 1.02);
+  // The heap's count is not the panes' alone: the engine makes some thousand objects of its own
+  // at a moment that moves from run to run (seen: 1,300 in one run of five, 4% of the heap here),
+  // so it is held to 10%. The two readings above are exact and carry the 2% bound.
+  expect(most(late, "objects")).toBeLessThanOrEqual(most(early, "objects") * 1.1);
   // One record under its call and one under its agent for each turn still held, and no more.
   expect(most(late, "agents")).toBeLessThanOrEqual(most(early, "agents") * 1.02);
   for (const x of samples) expect(x.agents).toBeLessThanOrEqual(2 * x.turns);
@@ -222,6 +225,72 @@ test("a trim lets go of the subagent records of the turns that went, and keeps t
   expect(s.agentIds).not.toBe(before);
   // A kept turn's subagent is still found by its call, with its state.
   expect(s.agents.get(`toolu_${k}_agent`)).toMatchObject({ st: "completed", ms: 1200, tok: 900 });
+});
+
+// A session of n short turns, each with one settled subagent, cut to about its newest quarter.
+function cut(s) { const m = measure(s); return trim(s, Math.floor((m.text + 4 * m.fixed) / 4), 4); }
+function launched(n, each = () => {}) {
+  const s = newSession("00000000-0000-4000-8000-00000000000b", "/tmp/threads-demo/f.jsonl");
+  for (let i = 0; i < n; i++) { for (const e of turnEvents(i)) apply(s, e); each(s, i); }
+  return s;
+}
+
+test("a subagent sent on from a later turn keeps its record when the turn that launched it goes", () => {
+  // The turn numbered 2 launches agent-shared, and the newest turn sends it on with another call.
+  const s = launched(40, (s, i) => {
+    if (i !== 1 && i !== 39) return;
+    apply(s, { k: "u", n: "Agent", id: `toolu_${i}_again`, ts: ts(i), in: "go on with the cart test" });
+    apply(s, { k: "r", id: `toolu_${i}_again`, a: "agent-shared", st: "async_launched" });
+  });
+  expect(s.agents.get("toolu_39_again")).toBe(s.agents.get("toolu_1_again"));
+  expect(cut(s)).toBeGreaterThan(20);
+  expect(s.agents.has("toolu_1_again")).toBe(false);
+  // Its notification still reaches the record the kept turn's row reads.
+  expect(s.agentIds.get("agent-shared")).toBe(s.agents.get("toolu_39_again"));
+  apply(s, { k: "n", a: "agent-shared", st: "completed", ms: 900, tok: 70 });
+  expect(s.agents.get("toolu_39_again")).toMatchObject({ st: "completed", ms: 900, tok: 70 });
+});
+
+test("a subagent still running when its turn goes is known when it ends, and its record goes at the next trim", () => {
+  // The turn numbered 3 launches a subagent that does not end for a long while.
+  const s = launched(40, (s, i) => {
+    if (i !== 2) return;
+    apply(s, { k: "u", n: "Agent", id: "toolu_slow", ts: ts(i), in: "watch the cart test" });
+    apply(s, { k: "r", id: "toolu_slow", a: "agent-slow", st: "async_launched" });
+  });
+  expect(cut(s)).toBeGreaterThan(20);
+  expect(s.agents.has("toolu_slow")).toBe(false);
+  expect(s.agentIds.get("agent-slow")).toMatchObject({ st: "running", id: "toolu_slow" });
+  // A row is open when the subagent ends: its notification is the subagent's, not one more
+  // background update of that row (turns.js noteAt), as it was before the trim.
+  apply(s, { k: "p", o: "human", ts: ts(41), t: "and the checkout page" });
+  apply(s, { k: "n", a: "agent-slow", st: "completed", ms: 5000, tok: 10 });
+  apply(s, { k: "p", o: "task-notification", ts: ts(41), t: "agent-slow is back" });
+  expect(s.turns.at(-1).followups).toBe(0);
+  // Ended, and no turn held names it: the next trim lets it go.
+  for (let i = 41; i < 80; i++) for (const e of turnEvents(i)) apply(s, e);
+  expect(cut(s)).toBeGreaterThan(20);
+  expect(s.agentIds.has("agent-slow")).toBe(false);
+});
+
+test("a trim keeps no record that no held turn names, and only the newest of those still running", () => {
+  // Launches no step lists (a wake-up's calls are counted, not kept): 300 ended and 300 running.
+  const s = launched(40, (s, i) => {
+    if (i !== 0) return;
+    for (let j = 0; j < 300; j++) {
+      apply(s, { k: "r", id: `toolu_done_${j}`, a: `agent-done-${j}`, st: "completed" });
+      apply(s, { k: "r", id: `toolu_run_${j}`, a: `agent-run-${j}`, st: "async_launched" });
+    }
+  });
+  expect(s.agents.size).toBe(640);
+  const k = cut(s);
+  expect(s.agents.size).toBe(40 - k);
+  const kept = [...s.agentIds.keys()];
+  expect(kept.some((a) => a.startsWith("agent-done-"))).toBe(false);
+  const running = kept.filter((a) => a.startsWith("agent-run-"));
+  expect(running.length).toBe(200);
+  expect(running.at(-1)).toBe("agent-run-299");
+  expect(kept.length).toBe(40 - k + 200);
 });
 
 // ---- the settings card's memory line ------------------------------------------------------------
