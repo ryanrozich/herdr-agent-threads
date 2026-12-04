@@ -23,13 +23,21 @@
 //   (rest(false)) the held pushes go to their panes in order, one ack goes out, and the rest of
 //   what changed meanwhile comes as one push. Held pushes of a connection that dropped are
 //   stale: the subscriptions are sent again with each pane's cursor.
+// - hello's reply says what the server can do (its capabilities, each op by name; a server from
+//   before them has an ops list only). cancel(owner) ends the requests a pane has out when it
+//   closes: those not sent yet fail here, and those sent are named to the server with cancel,
+//   when it has that op, so they stop taking one of the IN_FLIGHT places. A cancel has a reply
+//   of its own, so it takes one of those places itself until it is answered, and waits for one
+//   when all are taken: the server never owes more than IN_FLIGHT replies. A server without
+//   the op is sent nothing, and the requests end by themselves as before.
 // No timer functions here: the module loads in Herdr (test/server-terminal.test.js).
-import { CREDITS, V } from "./server/protocol.js";
+import { CREDITS, V, capsOf } from "./server/protocol.js";
 
 export const BACKOFF = [250, 1000, 2000, 5000, 10000];
 export const IN_FLIGHT = 3;
 
 const lostError = () => Object.assign(new Error("The connection to this computer's session server was lost"), { lost: true });
+const cancelledError = () => Object.assign(new Error("The request was cancelled"), { code: "cancelled", retry: "no" });
 
 export class WsLink {
   constructor({ info, connect, sleep, spawn, backoff = BACKOFF }) {
@@ -52,7 +60,14 @@ export class WsLink {
     // For the debug report: every push held so far, and the last rest's count and end.
     this.heldAll = 0;
     this.lastRest = null;
+    // What the server said it can do, by op name (hello's capabilities, else its ops list as
+    // revision 1): of the connection that is up, null before the first hello.
+    this.caps = null;
   }
+
+  // Whether the server has op: only an op its hello listed is ever sent beyond the ones every
+  // server has had.
+  can(op) { return Boolean(this.caps && Object.hasOwn(this.caps, op)); }
 
   // Opens the connection once; ready() then resolves to whether it is up.
   start() {
@@ -91,7 +106,10 @@ export class WsLink {
     this.sock = sock;
     this.spawn(() => this.reader(sock));
     const h = await this.request("hello", { token: info.token }).catch(() => null);
-    if (h?.v === V && this.sock === sock) return true;
+    if (h?.v === V && this.sock === sock) {
+      this.caps = capsOf(h);
+      return true;
+    }
     this.drop(sock, false);
     return false;
   }
@@ -126,7 +144,7 @@ export class WsLink {
     if (!p) return;
     this.pending.delete(m.id);
     this.out--;
-    if (m.error) p.reject(Object.assign(new Error(`This computer's session server said ${m.error.code}: ${m.error.message}`), { code: m.error.code }));
+    if (m.error) p.reject(Object.assign(new Error(`This computer's session server said ${m.error.code}: ${m.error.message}`), { code: m.error.code, retry: m.error.retry ?? null }));
     else {
       // Before any later message is read: a subscribe's id, so its first push finds it.
       try { p.onOk?.(m.ok); } catch { /* the caller's */ }
@@ -162,19 +180,45 @@ export class WsLink {
     } catch { return false; }
   }
 
-  // One request: its ok, or a throw (an error reply, with its code; a lost connection, lost).
-  // onOk(ok) runs as the reply is read, before the next message is.
-  request(op, fields = {}, onOk = null) {
+  // One request: its ok, or a throw (an error reply, with its code and retry; a lost
+  // connection, lost). onOk(ok) runs as the reply is read, before the next message is. owner:
+  // whose request it is (a pane), for cancel.
+  request(op, fields = {}, onOk = null, owner = null) {
     if (!this.sock || this.state === "down") return Promise.reject(lostError());
     return new Promise((resolve, reject) => {
-      this.queue.push({ msg: { id: ++this.ids, op, v: V, ...fields }, resolve, reject, onOk, sock: this.sock });
+      this.queue.push({ msg: { id: ++this.ids, op, v: V, ...fields }, resolve, reject, onOk, owner, sock: this.sock });
       this.pump();
     });
+  }
+  // Ends owner's requests: one not sent yet fails here with the code cancelled; one already
+  // sent is named to the server, which answers it cancelled (a server with no cancel op is
+  // told nothing, and the request ends when it would have). How many it ended or named.
+  cancel(owner) {
+    if (owner == null) return 0;
+    let n = 0;
+    const waiting = this.queue.filter((q) => q.owner === owner);
+    this.queue = this.queue.filter((q) => q.owner !== owner);
+    for (const q of waiting) { q.reject(cancelledError()); n++; }
+    if (!this.sock || !this.can("cancel")) return n;
+    const named = [];
+    for (const q of this.pending.values()) {
+      if (q.owner !== owner || q.sock !== this.sock || q.cancelling) continue;
+      q.cancelling = true;
+      // The server answers a cancel too, so it goes out as a request does, in one of the
+      // IN_FLIGHT places and ahead of what waits: more replies than that are never owed.
+      named.push({ msg: { id: ++this.ids, op: "cancel", v: V, target: q.msg.id }, resolve() {}, reject() {}, onOk: null, owner: null, sock: this.sock, target: q.msg.id });
+      n++;
+    }
+    this.queue.unshift(...named);
+    this.pump();
+    return n;
   }
   pump() {
     while (this.out < IN_FLIGHT && this.queue.length) {
       const q = this.queue.shift();
       if (q.sock !== this.sock) { q.reject(lostError()); continue; }
+      // A cancel whose request was answered while it waited for a place has nothing to end.
+      if (q.target != null && !this.pending.has(q.target)) continue;
       this.pending.set(q.msg.id, q);
       this.out++;
       if (!this.put(q.sock, q.msg)) { this.drop(q.sock, true); return; }
