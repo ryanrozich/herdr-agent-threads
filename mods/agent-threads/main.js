@@ -2,7 +2,9 @@
 // and the agent's final reply, with tool calls hidden. Read-only toward the agent, with one
 // exception (RECIPE.md, How it behaves): quoteToTerminal() pastes a quote of a reply into the
 // bound terminal's input as a bracketed paste (Herdr's terminal.paste, the ⌘V command),
-// never followed by Enter or any other submit. Nothing else types into a terminal. The
+// never followed by Enter or any other submit. Nothing else types into a terminal. The t key
+// reads the terminal's rows (terminalRows) and moves Herdr's view of its history to the
+// selected turn (terminal.scroll {lines}, in showTurn() only), which sends the program nothing. The
 // other commands it runs are pane.split (to open itself, and the Pinned column beside it),
 // layout.resize (to give that column its width, a pane Cmd-Shift-T opened the reading width, then a weight that keeps that width), pane.focus (the Terminal button, v
 // between the two panes, back to Threads after the column opens, and before the quote's paste) and pane.close (its own pane, the Pinned column once its Threads pane is gone, and a Trajectory split the row has no room for). The only programs
@@ -133,6 +135,7 @@ import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergeDirty, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime } from "./pins.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
 import { MOD } from "./name.js";
+import { needleOf, laterRepeats, hiddenRepeat, newSearch, searchSlice, rowCells, typed, rowReader, scrollOf, linesTo, JUMP_MS, JUMP_SLICE_MS } from "./termjump.js";
 import {
   LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, ledgerTurn, headParts, ledgerTotals, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN,
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
@@ -1836,7 +1839,7 @@ export default class Threads extends View {
       settingsPath: tilde(this.prefsPath()), settingsPoll: Boolean(this.prefsPoll),
       footer: this.footerHints().map(([k, l]) => `${k} ${l}`),
       statusLine: this.statusShown() ? this.statusGroupsShown().map((g) => g.text) : null,
-      keyboard: this.keyboardAt(), lastFocus: this.lastFocus, lastBarHit: this.lastBarHit ?? null, barGeom: this.barGeom(),
+      keyboard: this.keyboardAt(), lastFocus: this.lastFocus, lastJump: this.lastJump ?? null, lastBarHit: this.lastBarHit ?? null, barGeom: this.barGeom(),
       toast: this.toast?.text ?? null,
       railJumpAt: this.railJumpAt ?? null, railShown: this.railShown(), listH: this.listH,
       // Where the pane has the list (listOff) and where Herdr says it is (listPos; null on a Herdr
@@ -8708,8 +8711,9 @@ export default class Threads extends View {
 
   // Focuses the terminal this pane reads, by its pane id: pane.focus {terminal} prefers the
   // first layout block that shows the terminal, which can be another pane than the one
-  // beside Threads. Says what it did. It cannot scroll the terminal to a turn.
-  focusTerminal(cx) {
+  // beside Threads. Says what it did. With a turn's key (the t key, the palette's entry), the
+  // terminal's view then goes to that turn (showTurn).
+  focusTerminal(cx, turnKey = null) {
     const at = Date.now();
     const term = this.term();
     if (!term) {
@@ -8729,6 +8733,77 @@ export default class Threads extends View {
     }
     this.lastFocus = { args, terminal: this.terminal, at, myTab, targetTab: target?.tab ?? null, text };
     if (cx) this.say(text, "square-terminal", cx);
+    this.termJump = null;
+    if (cx && turnKey) this.showTurn(turnKey, target?.pane ?? null, text, cx);
+  }
+
+  // Moves the terminal's view to the row that shows a turn's prompt (termjump.js), on Herdr
+  // 0.1.19 and later. It only reads rows and scrolls Herdr's view of the history: nothing is
+  // sent to the program. The search is bounded (MAX_READS calls of 128 rows, JUMP_MS in all) and
+  // runs in slices of JUMP_SLICE_MS, so a long history never holds a frame. The focus above stays
+  // all that happens when the turn is the newest (the terminal is left at its input), the
+  // prompt was not typed in the terminal (another agent's message shows inside its wrapper, or
+  // not at all), the terminal is on the alternate screen (panes()[i].scroll is null there) or
+  // Herdr has no terminalRows. A search that ends without the row says why, and so does a turn
+  // whose words a long later prompt may show again (hiddenRepeat). lastJump says which,
+  // for the debug report.
+  showTurn(key, paneId, said, cx) {
+    const turn = this.findTurn(key);
+    const [si, n] = String(key).split(":").map(Number);
+    const note = (result, more = {}) => { this.lastJump = { turn: turn?.n ?? null, result, ...more }; };
+    if (!turn) return note("turn");
+    const later = [...this.sessions[si].turns.slice(n), ...this.sessions.slice(si + 1).flatMap((x) => x.turns)];
+    if (!later.length) return note("newest");
+    if (!typed(turn)) return note("sender");
+    const host = rowReader(herdrNs);
+    if (!host) return note("herdr");
+    const terminal = this.terminal;
+    const where = () => { try { return scrollOf(panes().find((p) => (paneId ? p.pane === paneId : p.terminal === terminal))); } catch { return null; } };
+    const sc = where();
+    if (!sc) return note("screen");
+    const read = (from, count) => host(terminal, from, count);
+    let cols = 0;
+    try { cols = rowCells(read(Math.max(0, sc.total - 1), 1)?.rows?.[0]); } catch { return note("herdr"); }
+    const needle = needleOf(turn.prompt, cols || 80);
+    if (!needle) return note("prompt");
+    // A later prompt too long to read whole may show these words again: which row is this
+    // turn's cannot be told, so the terminal stays where it is.
+    if (hiddenRepeat(later, needle, turn.prompt)) {
+      note("unsure");
+      this.say(`${said} · #${turn.n} cannot be told from a later prompt`, "square-terminal", cx);
+      return;
+    }
+    const s = newSearch(needle, laterRepeats(later, needle, turn.prompt), sc.total);
+    const job = { s, at: now(), slices: 0 };
+    this.termJump = job;
+    const step = (cx) => {
+      if (this.termJump !== job) return;
+      const max = this.jumpMaxMs ?? JUMP_MS;
+      // A timer that fired late does not read on: past its time the search only ends.
+      if (job.slices > 0 && now() - job.at >= max) { s.done = true; s.why = "bound"; }
+      if (!s.done) {
+        const t0 = now();
+        const sliceMs = this.jumpSliceMs ?? JUMP_SLICE_MS;
+        job.slices++;
+        searchSlice(s, read, () => now() - t0 >= sliceMs);
+        if (!s.done && now() - job.at < max) { cx.timer.after(0, step); return; }
+      }
+      this.termJump = null;
+      const stats = { reads: s.reads, slices: job.slices };
+      const at = where();
+      if (s.row == null || !at || s.row >= at.total) {
+        const why = s.row != null ? (at ? "moved" : "screen") : (s.why ?? "bound");
+        note(why, stats);
+        const tell = { none: `#${turn.n} is not in its history`, bound: `#${turn.n} is further back than Threads looks`, moved: `its history moved, press t again` }[why];
+        if (tell) this.say(`${said} · ${tell}`, "square-terminal", cx);
+        return;
+      }
+      const lines = linesTo(s.row, at);
+      if (lines !== 0) run("terminal.scroll", { terminal: this.terminal, lines });
+      note("shown", { row: s.row, lines, ...stats });
+      this.say(`${said} · at #${turn.n}`, "square-terminal", cx);
+    };
+    step(cx);
   }
 
   click(key, cx) {
@@ -9060,7 +9135,7 @@ export default class Threads extends View {
     const name = keyAction(e, this.filtering, this.quoteKey);
     // While the opening shows the loading state, the list's keys wait: only the settings card,
     // the keys sheet and Esc act.
-    if (this.openActive() && name && !["settings", "keys", "escape", "focus"].includes(name)) return;
+    if (this.openActive() && name && !["settings", "keys", "escape", "focus", "terminal"].includes(name)) return;
     // While the Select view's or a code block's editor has the keyboard, its keys are its
     // own (moving the turn selection would leave the text being selected).
     // Esc, s and the quote key still act, and pin keys, which those read-only editors have
@@ -9224,7 +9299,12 @@ export default class Threads extends View {
         if (this.sel && this.findTurn(this.sel)) this.toggleSelect(this.sel, cx);
         return true;
       }
-      case "focus": this.focusTerminal(cx); return true;
+      // t and the palette's entry: the terminal, at the selected turn where Herdr can show it.
+      // "terminal" (the state at the top left) only focuses it, since that click is for the
+      // program's input, at the history's end.
+      // In the Trajectory the turn is the selected row's.
+      case "focus": this.focusTerminal(cx, this.openActive() ? null : this.traj ? this.turnOfRow(this.tsel) : this.sel); return true;
+      case "terminal": this.focusTerminal(cx); return true;
       // i: the Turn card with the selected turn's numbers and what they mean, or closed again.
       // It opens nothing in the list.
       case "legend": {
@@ -10483,7 +10563,7 @@ export default class Threads extends View {
   }
   stateClick(cx) {
     cx.stop_propagation();
-    this.action("focus", cx);
+    this.action("terminal", cx);
     cx.notify();
   }
 

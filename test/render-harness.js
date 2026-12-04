@@ -352,6 +352,12 @@ export let herdrVersion = "0.1.17";
 // panes look today; a list with { name: "pane.rename" } for Herdr 0.1.17 and later, whose
 // run("pane.rename") names the pane in state.panes as Herdr does (trimmed; "" unnamed).
 export let herdrCommands = null;
+// Herdr's terminalRows (0.1.19 and later), as a test gives it: (terminal, from, count) ->
+// { total, rows } or null. With none set the call throws. withoutRows() is a Herdr before
+// 0.1.19, whose module has no terminalRows at all, until the next setup().
+export let termRows = null;
+let herdrStandIn = null;
+export function withoutRows() { mock.module("herdr", () => ({ ...herdrStandIn(), terminalRows: undefined })); }
 // Reads of Herdr's settings, panes and terminals, for the draw-time guard.
 export const hostReads = { settings: 0, panes: 0, terminals: 0 };
 // With marks set, exec records when the script hands off ("out") and gets its answer back
@@ -466,6 +472,11 @@ export function herdrRest() { return {
     return null;
   },
   commands: () => herdrCommands,
+  terminalRows: (terminal, from, count) => {
+    if (!termRows) throw new TypeError("terminalRows is not a function");
+    log.push(["rows", terminal, from, count]);
+    return termRows(terminal, from, count);
+  },
   shared: (k) => state.shared[k], setShared: (k, v) => { state.shared[k] = v; },
   closeOverlay: (id) => { closed.push(id); return null; }, openOverlay: (spec) => { overlays.push(spec); return `ov${overlays.length}`; }, notify: (n) => { log.push(["notify", n]); return null; }, nextCommand: never,
 }; }
@@ -516,6 +527,7 @@ export function reset() {
   windowVisible = undefined;
   herdrVersion = "0.1.17";
   herdrCommands = null;
+  termRows = null;
   marks = null;
   pinWrites = 0;
   extractCalls = null;
@@ -589,7 +601,7 @@ export function setup() {
     TextView: { html: (id, html) => { const calls = []; views.push({ id, html, calls }); if (rec) rec.push(["TextView", id]); return viewEl(calls); }, markdown: (id, md) => { mdSources.push([id, md]); const calls = []; views.push({ id, md, calls }); if (rec) rec.push(["TextView", id]); return viewEl(calls); } }, Editor: { new: () => el }, EditorState: { new: (opts) => { const st = { opts, handlers: {}, release() {}, on(ev, f) { st.handlers[ev] = f; return true; } }; editors.push(st); return st; } },
   }));
   mock.module("websocket", () => ({ WebSocket: { connect: (url) => wsConnect(url) } }));
-  mock.module("herdr", () => ({
+  herdrStandIn = () => ({
     exec: async (cmd, args, opts) => {
       // An exec on another machine is logged as ["exec-on", machine, cmd, ...args], and runs on
       // its fake machine (see machines), or fails when there is none.
@@ -638,7 +650,8 @@ export function setup() {
       return { code: 0, stdout: hcBy[args[1]] ?? hcOut, stderr: "" };
     },
     ...herdrRest(),
-  }));
+  });
+  mock.module("herdr", herdrStandIn);
 }
 setup();
 // Before every test, in every file: test/preload.js runs this hook (a hook registered here
@@ -983,6 +996,8 @@ export const H = {
   set windowVisible(x) { windowVisible = x; },
   get herdrVersion() { return herdrVersion; },
   set herdrVersion(x) { herdrVersion = x; },
+  get termRows() { return termRows; },
+  set termRows(x) { termRows = x; },
   get herdrCommands() { return herdrCommands; },
   set herdrCommands(x) { herdrCommands = x; },
   get marks() { return marks; },
