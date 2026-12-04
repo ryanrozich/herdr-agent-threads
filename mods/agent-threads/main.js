@@ -5617,6 +5617,8 @@ export default class Threads extends View {
             got.set(x.id, c);
           }
         } catch { ok = false; }
+        // The pane was let go of while the read was out (forget): it has no calls to keep.
+        if (this.forgotten) return;
         for (const id of job.ids) {
           const k = this.callKey(job, id);
           const was = this.calls.get(k);
@@ -10674,7 +10676,11 @@ export default class Threads extends View {
     const hiddenHit = this.view === "pinned" ? 0 : f.hidden;
     const hidden = hiddenHit ? ` · ${hiddenHit} hidden` : "";
     if (!hit) return `No matches${hidden}`;
-    const { at, n: all } = this.matchPlace();
+    let { at, n: all } = this.matchPlace();
+    // The rows are still being built for this text (a count from a server's result is whole
+    // many draws before they are): the place among them is not known yet, and the total is the
+    // count's own, not what the rows of the text before happen to hold.
+    if (this.view !== "pinned" && this.rowJob && all !== hit) { at = 0; all = hit; }
     const tight = this.pw() < 420;
     if (!at) return `${all.toLocaleString()} ${all === 1 ? "match" : "matches"}${hidden}`;
     const end = all === 1 ? "only mention" : at === all ? "first mention" : "newest first";
@@ -11727,11 +11733,11 @@ export default class Threads extends View {
   }
   // Asks each server-read session's server for the search's matches, and draws again when a
   // result comes in. A server that does not answer, one whose hello does not name search at
-  // this pane's version, and one that refuses it leave the pane's own search in place. With no
-  // search left to show, the searches still out stop at the page they are on.
+  // this pane's version, and one that refuses it leave the pane's own search in place.
   askSearch(cx) {
     const q = this.filterText();
-    if (!q) this.srvSearch?.stop();
+    // The field moved on: a search still reading its pages for other words reads no more.
+    if (this.srvSearch) for (const s of this.sessions) this.srvSearch.leave(s.file, q);
     if (!q || !cx) return;
     for (const s of this.sessions) {
       if (!(s.srv && s.on && s.loaded && serverHas(s.on, "search", SEARCH_SV))) continue;
@@ -11854,7 +11860,9 @@ export default class Threads extends View {
       }
     }
     f.done = true;
-    this.found = f;
+    // Not while a server's first result is out: that count is of its pages so far, and would
+    // stand in for the whole one while the result's own count is under way.
+    if (!this.searchPending(q)) this.found = f;
     this.landFind();
     return f;
   }

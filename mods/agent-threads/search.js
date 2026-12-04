@@ -25,9 +25,10 @@
 // running one's place: its higher seq ends the older scan on the server, and the older fetch
 // resolves false. A fetch for the same query and a newer state waits for the running one
 // (wants is false), and the caller asks again after it (wait says how long until then).
-//
-// stop() ends every search still out: each asks for no further page (the server does one page
-// per request, so a searcher that stops asking has cancelled) and resolves false. The results
+// leave(key, q) ends a running search for any other query, as when the field goes back to
+// words whose result is kept, or is cleared. stop() ends every search still out, as when the
+// pane closes. Either way the search asks for no further page (the server does one page per
+// request, so a searcher that stops asking has cancelled) and resolves false, and the results
 // in hand stay.
 
 // The search method's version this client speaks.
@@ -153,6 +154,15 @@ export class ServerSearch {
       e.job = null;
       e.asked = null;
     }
+  }
+  // Ends a running search for another query (the field moved on, or was cleared): it asks for
+  // no further page and keeps no result, and what is kept for the session stays. As after
+  // stop, it does not count as asked.
+  leave(key, q) {
+    const e = this.byKey.get(key);
+    if (!e?.job || e.job.q === q) return;
+    e.job = null;
+    e.asked = null;
   }
   drop(key) { this.byKey.delete(key); }
   clear() { this.byKey.clear(); }

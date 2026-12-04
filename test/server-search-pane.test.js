@@ -76,6 +76,9 @@ const result = (v, s, q) => v.srvSearch?.get(s.file, q, stamp(s)) ?? null;
 const settled = (v) => Promise.all(v.srvSearch ? [...v.srvSearch.byKey.values()].map((e) => e.job) : []).then(() => waitFor(() => ![...(v.srvSearch?.byKey.values() ?? [])].some((e) => e.job), 200));
 // The prompts of the turns the pane's search shows.
 const shown = (v, s, q) => s.turns.filter((t) => v.turnMatches(s, t, q)).map((t) => t.prompt);
+// The field's count once it is whole: the count runs a slice (4 ms) a call, and a slow runner
+// can need more than one for 30 turns.
+const whole = (v) => { let c = v.filterCount(); for (let i = 0; i < 500 && c.startsWith("Searching"); i++) c = v.filterCount(); return c; };
 const own = (s, q) => s.turns.filter((t) => threadMatches(s.turns, t, q)).map((t) => t.prompt);
 
 test("a pane on another machine asks its server for a search, and uses the result", async () => {
@@ -203,7 +206,7 @@ test("while the server's first result is out the field says Searching, with the 
   release();
   expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
   expect(v.searchPending("cart")).toBe(false);
-  expect(v.filterCount().startsWith("Searching")).toBe(false);
+  expect(whole(v).startsWith("Searching")).toBe(false);
   expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
   expect(searches(fake).length).toBe(4);
 }, 60000);
@@ -227,7 +230,7 @@ test("a session that grew keeps its result while the next one is out: the new tu
   expect(view.set).toBe(kept);
   expect(view.upTo).toBe(30);
   expect(view.pending).toBe(false);
-  expect(v.filterCount().startsWith("Searching")).toBe(false);
+  expect(whole(v).startsWith("Searching")).toBe(false);
   expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
   expect(shown(v, s, "cart").length).toBe(11);
   release();
@@ -250,7 +253,7 @@ test("a server lost while a result is out takes the pane from Searching to its o
   expect(await waitFor(() => !v.searchPending("cart"))).toBe(true);
   expect(result(v, s, "cart")).toBeNull();
   expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
-  expect(v.filterCount().startsWith("Searching")).toBe(false);
+  expect(whole(v).startsWith("Searching")).toBe(false);
 }, 60000);
 
 test("a server whose hello names no search is never asked, and the pane searches by itself", async () => {
@@ -398,8 +401,8 @@ test("a new search goes to its newest match once the server's whole result is in
   expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
   expect(await waitFor(() => { draw(v, cx); return v.sel === "0:30"; }, 80)).toBe(true);
   // The count is the whole result's, with the keys the pane's own search gives.
+  expect(whole(v)).toBe("1 of 10 · newest first");
   expect(v.matchKeys()).toEqual(s.turns.filter((t) => threadMatches(s.turns, t, "cart")).map((t) => `0:${t.n}`));
-  expect(v.filterCount()).toBe("1 of 10 · newest first");
 }, 60000);
 
 test("an answer the pane kept for a turn does not stand in for the server's result", async () => {
@@ -416,5 +419,102 @@ test("an answer the pane kept for a turn does not stand in for the server's resu
   v.askSearch(cx);
   expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
   expect(s.turns.filter((t) => v.hitOf(s, t, "cart")).map((t) => t.n)).toEqual([18, 21, 24, 27, 30]);
+  whole(v);
   expect(v.findStep().hit).toBe(5);
+}, 60000);
+
+test("a count taken while the server's first result was out is not shown as the whole count once the result is in", async () => {
+  const { v, cx, s } = await remotePane(30);
+  // The first page held: the count of the matches so far is whole, and holds none.
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const hook = H.rpcHook;
+  H.rpcHook = async (at, req) => {
+    if (req?.op === "search") await held;
+    return hook(at, req);
+  };
+  v.setQuery("cart", cx);
+  expect(v.filterCount()).toBe("Searching…");
+  expect(v.findStep().done).toBe(true);
+  release();
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  // The count of the result, a turn a slice as on a long session: until it is whole the field
+  // says it is searching, never that there is no match.
+  const real = performance.now;
+  let T = real.call(performance);
+  performance.now = () => (T += 100);
+  const said = [];
+  try {
+    for (let i = 0; i < 40 && !said.at(-1)?.includes(" of "); i++) said.push(v.filterCount());
+  } finally { performance.now = real; }
+  expect(said.filter((x) => !x.startsWith("Searching") && !x.includes(" of 10") && x !== "10 matches")).toEqual([]);
+  expect(said.length).toBeGreaterThan(5);
+  expect(said.at(-1)).toContain("of 10");
+}, 60000);
+
+test("a search for other words ends the one still reading its pages, and a cleared field ends it too", async () => {
+  const { v, cx, fake, s } = await remotePane(30);
+  v.setQuery("checkout", cx);
+  expect(await waitFor(() => result(v, s, "checkout"))).toBe(true);
+  // Pages of 3 matches for the cart, the second held until the test lets it go.
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const hook = H.rpcHook;
+  H.rpcHook = async (at, req) => {
+    if (req?.op !== "search") return hook(at, req);
+    if (req.q === "cart" && req.after) await held;
+    return hook(at, { ...req, limit: 3 });
+  };
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => v.searchView(s, "cart")?.set.size === 3)).toBe(true);
+  // Back to the words whose result is in hand: the cart's search reads no further page, and
+  // the result in hand stays.
+  v.setQuery("checkout", cx);
+  release();
+  await settled(v);
+  await new Promise((r) => setTimeout(r, 100));
+  expect(searches(fake).filter((r) => r.q === "cart").length).toBe(2);
+  expect(result(v, s, "checkout")).not.toBeNull();
+  expect(shown(v, s, "checkout")).toEqual(own(s, "checkout"));
+  // A cleared field ends a running search as well.
+  let release2;
+  const held2 = new Promise((r) => { release2 = r; });
+  H.rpcHook = async (at, req) => {
+    if (req?.op !== "search") return hook(at, req);
+    if (req.q === "step" && req.after) await held2;
+    return hook(at, { ...req, limit: 3 });
+  };
+  v.setQuery("step", cx);
+  expect(await waitFor(() => v.searchView(s, "step")?.set.size === 3)).toBe(true);
+  v.setQuery("", cx);
+  release2();
+  await settled(v);
+  await new Promise((r) => setTimeout(r, 100));
+  expect(searches(fake).filter((r) => r.q === "step").length).toBe(2);
+}, 60000);
+
+test("while the rows are still built for a new search, the field's total is the search's own, not the old rows'", async () => {
+  const { v, cx, s } = await remotePane(60);
+  v.width = 900;
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  for (let k = 0; k < 50; k++) { draw(v, cx); cx.flush(0); if (!v.rowJob) break; }
+  expect(whole(v)).toBe("1 of 20 · newest first");
+  // The rows a turn or two a draw, as on a long session: the count is whole (a lookup in the
+  // server's result) many draws before the rows are.
+  v.buildMax = () => 0;
+  v.setQuery("checkout", cx);
+  expect(await waitFor(() => result(v, s, "checkout"))).toBe(true);
+  const said = new Set();
+  let building = 0;
+  for (let k = 0; k < 400; k++) {
+    draw(v, cx);
+    cx.flush(0);
+    if (v.rowJob) building++;
+    said.add(v.filterCount());
+    if (!v.rowJob && v.searchDone() && !v.findLand) break;
+  }
+  expect(building).toBeGreaterThan(3);
+  expect([...said].filter((x) => !x.startsWith("Searching") && x !== "40 matches" && !x.includes(" of 40"))).toEqual([]);
+  expect(whole(v)).toBe("1 of 40 · newest first");
 }, 60000);
