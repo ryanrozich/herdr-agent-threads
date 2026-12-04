@@ -12753,7 +12753,9 @@ export default class Threads extends View {
       this.heldOver = cur;
       return h;
     }
-    this.held = cur.done ? cur : null;
+    // Not a count taken while a server's first result is out (searchPending): it is of the
+    // pages so far, and held it would stay the numbering once the whole result is in.
+    this.held = cur.done && !this.searchPending(cur.q) ? cur : null;
     this.heldOver = null;
     return cur;
   }

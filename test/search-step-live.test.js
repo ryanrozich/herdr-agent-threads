@@ -157,3 +157,25 @@ test("the same words typed again after the field was cleared are counted afresh"
   r.v.setQuery("settings", r.cx);
   expect(r.frames()).toBe("4 of 12 · newest first");
 });
+
+// With the session server's search (the try branch has both): a count taken while a server's
+// first result is still out is of the pages that have come so far.
+test("a count taken while a server's first result is out is not held as the numbering", async () => {
+  const r = await searched();
+  const v = r.v;
+  const whole = v.findNow();
+  expect(whole.set.size).toBe(10);
+  v.held = null;
+  v.heldOver = null;
+  let out = true;
+  v.searchPending = () => out;
+  // Two pages in: the count is whole for what it has, and the selection is on one of its matches.
+  const part = { ...whole, set: new Set(["0:40", "0:36"]), hit: 2 };
+  expect(v.heldCount(part)).toBe(part);
+  expect(v.held).toBe(null);
+  // The result is in: its count is the numbering, not the two matches from before.
+  out = false;
+  expect(v.heldCount(whole)).toBe(whole);
+  expect(v.held).toBe(whole);
+  expect(r.frames()).toBe("1 of 10 · newest first");
+});
