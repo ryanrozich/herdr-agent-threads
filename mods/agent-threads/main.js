@@ -7992,12 +7992,14 @@ export default class Threads extends View {
   }
 
   // The follow loop saw machine on's session server answering (up) or not. The first time it
-  // answers after it did not, a pane with a tile that waits on it ("not shown yet") draws, so
-  // the tile's images are asked for again: a finished session draws nothing by itself.
+  // answers after it did not, a pane with a tile that waits on it draws ("not shown yet", or an
+  // image to try again whose wait ended while the machine was silent), so the tile's images
+  // are asked for again: a finished session draws nothing by itself.
   srvSeen(cx, on, up) {
     const back = up && this.srvLost === on;
     this.srvLost = up ? null : on;
-    if (!back || ![...(this.imgs?.values() ?? [])].some((e) => e.st === "remote" && e.on === on)) return;
+    const waits = (e) => e.on === on && (e.st === "remote" || ((e.st === "fail" || e.miss?.length > 0) && (e.tries ?? 0) < IMG_TRIES));
+    if (!back || ![...(this.imgs?.values() ?? [])].some(waits)) return;
     this.imgVer = (this.imgVer ?? 0) + 1;
     cx.notify();
   }

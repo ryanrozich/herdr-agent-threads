@@ -593,6 +593,16 @@ test("a machine that stops answering is asked once, not once for every image of 
   v.srvSeen(cx, "m7", false);
   v.srvSeen(cx, "m7", true);
   expect(v.imgVer).toBe(ver + 1);
+  // A prompt with one image here and one still to try draws too, and one out of tries does not.
+  const part = (tries) => { v.imgs.clear(); v.imgs.set("p", { st: "ok", on: "m6", files: [{ i: 0, path: "x", w: 1, h: 1 }], miss: [1], at: Date.now(), tries }); };
+  part(0);
+  v.srvSeen(cx, "m6", false);
+  v.srvSeen(cx, "m6", true);
+  expect(v.imgVer).toBe(ver + 2);
+  part(5);
+  v.srvSeen(cx, "m6", false);
+  v.srvSeen(cx, "m6", true);
+  expect(v.imgVer).toBe(ver + 2);
 }, 60000);
 
 test("an image that keeps failing is asked for a few times, each wait longer than the last, and then left", async () => {
