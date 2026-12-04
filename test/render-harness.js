@@ -149,9 +149,11 @@ async function endLeftovers(m, script) {
 export function startOn(m, name, argv) {
   m.terms ??= new Map();
   m.seq = (m.seq ?? 0) + 1;
-  const address = `${m.name}/s${m.seq}`;
+  const address = m.name ? `${m.name}/s${m.seq}` : `s${m.seq}`;
   const key = name ?? address;
-  const child = spawn(argv[0], argv.slice(1), { env: machineEnv(m), cwd: m.root, stdio: "ignore" });
+  // A terminal's environment is the core's, which can differ from the window's own calls (on
+  // macOS, Herdr gives its terminals an XDG_RUNTIME_DIR the app itself does not have): termEnv.
+  const child = spawn(argv[0], argv.slice(1), { env: { ...machineEnv(m), ...(m.termEnv ?? {}) }, cwd: m.root, stdio: "ignore" });
   child.on("error", () => {});
   m.terms.set(key, child);
   child.on("exit", () => { if (m.terms.get(key) === child) m.terms.delete(key); });
@@ -160,7 +162,8 @@ export function startOn(m, name, argv) {
 const RUN_VALUES = new Set(["--on", "--name", "--cwd", "--label", "--parent", "--timeout"]);
 // hc run [flags] argv...: on a fake machine with a server, the program starts as a terminal
 // there (startOn); a name a live terminal there has is refused, as the core refuses it. A
-// machine without a server, or one not here, refuses the start.
+// machine without a server, or one not here, refuses the start. With no --on, the start is on
+// this computer: local (localMachine) when a test made one, else refused.
 async function hcRun(args) {
   const flags = {};
   let i = 1;
@@ -169,7 +172,7 @@ async function hcRun(args) {
   const start = { on: flags.on ?? null, name: flags.name ?? null, flags, argv, pid: null };
   terminalStarts.push(start);
   if (hcRunHook) { const r = await hcRunHook(start.on, args); if (r) return r; }
-  const m = start.on == null ? null : machines[start.on];
+  const m = start.on == null ? local : machines[start.on];
   if (!m) return { code: 1, stdout: "", stderr: `hc: machine ${start.on} is not connected\n` };
   if (!m.server) return { code: 1, stdout: "", stderr: "hc: this fake machine starts no program\n" };
   if (start.name && m.terms?.has(start.name)) return { code: 1, stdout: "", stderr: nameTaken(start.name) };
@@ -182,6 +185,112 @@ async function hcRun(args) {
 export function nameTaken(name) {
   return `${JSON.stringify({ error: { kind: "name_taken", message: `a live terminal is already named ${name}`, hint: "pick another name, or kill the one holding it" } })}\n`;
 }
+// This computer, for a test of its own session server (test/ws-local.test.js): a machine as
+// fakeMachine makes one, with no name, whose root stands in for this computer's home. Set, the
+// mod's calls that put its scripts in place here and talk to the server (sh -c hello, sh -c
+// BOOT, core/rpc.sh) run with that home (machineEnv), and hc run with no --on starts the
+// server there as a terminal (hcRun). Unset (the default), those calls fail at once, so no test
+// writes in the home of the person running it. termEnv: what a terminal started here has in its
+// environment on top of the window's (startOn).
+export let local = null;
+export function localMachine({ server = true, termEnv = null } = {}) {
+  local = { name: null, root: realpathSync(mkdtempSync(join(tmpdir(), "threads-local-"))), path: null, server: Boolean(server), termEnv };
+  return local;
+}
+// Whether a call of this computer's is one of the session server's (see local).
+function localServerCall(cmd, args) {
+  if (cmd !== "sh" || !Array.isArray(args)) return false;
+  if (String(args[0] ?? "").endsWith("/core/rpc.sh")) return true;
+  return args[0] === "-c" && (args[2] === "remote.sh" || String(args[1] ?? "").startsWith("d=$1 h=$2;"));
+}
+
+// The WebSocket a Herdr mod gets (import { WebSocket } from "websocket"), as measured on Herdr
+// 0.1.18 with a probe mod: connect(url) gives { read, write, close }. A read waits for the next
+// message; up to WS_UNREAD messages that come with no read waiting are kept, and one more closes
+// the connection. A message over WS_MAX closes it too. A write sends at once, but its promise
+// settles only WS_WRITE_MS later. Once closed (the server went away, or either side closed it),
+// every waiting read rejects with "WebSocket connection is closed", a write throws, and nothing
+// connects again by itself. This stand-in carries each message over a real WebSocket (Bun's)
+// to the real server. hold(true) on a socket stands for a pane too busy to take its messages:
+// they wait unread, as if no read were waiting, until hold(false).
+// wsSockets: every socket connect gave, in order. wsLog: { t, kind, data, sock } for each
+// connect, write, settled (a write's promise settling), read (a message handed to a read) and
+// closed, with t from performance.now().
+export const WS_UNREAD = 8;
+export const WS_WRITE_MS = 60;
+export const WS_MAX = 8 * 1024 * 1024;
+export const wsSockets = [];
+export const wsLog = [];
+// afterReply: a request's write (a message with an id) settles only once its reply has been
+// handed to a read, however long the server takes, so a caller that waited for the write before
+// reading would never get its reply. Off (each write settles WS_WRITE_MS later) after setup().
+export const wsOpts = { afterReply: false };
+const wsId = (data) => { try { return JSON.parse(data).id ?? null; } catch { return null; } };
+function wsConnect(url) {
+  const n = wsSockets.length;
+  wsLog.push({ t: performance.now(), kind: "connect", data: url, sock: n });
+  return new Promise((resolve, reject) => {
+    let real;
+    try { real = new WebSocket(url); } catch (e) { reject(e); return; }
+    const queue = [];
+    const waiters = [];
+    const sock = { closed: false, why: null, peak: 0, held: false };
+    // The writes waiting for their reply (wsOpts.afterReply), by request id.
+    const unsettled = new Map();
+    const took = (data) => {
+      wsLog.push({ t: performance.now(), kind: "read", data, sock: n });
+      const id = wsId(data);
+      const settle = id == null ? null : unsettled.get(id);
+      if (settle) { unsettled.delete(id); setTimeout(settle, 0); }
+    };
+    const kill = (why) => {
+      if (sock.closed) return;
+      sock.closed = true;
+      sock.why = why;
+      wsLog.push({ t: performance.now(), kind: "closed", data: why, sock: n });
+      for (const w of waiters.splice(0)) w.reject(new Error("WebSocket connection is closed"));
+      try { real.close(); } catch { /* closed already */ }
+    };
+    const hand = () => {
+      while (!sock.held && queue.length && waiters.length) {
+        const data = queue.shift();
+        took(data);
+        waiters.shift().resolve(data);
+      }
+    };
+    sock.read = () => {
+      if (!sock.held && queue.length) { const data = queue.shift(); took(data); return Promise.resolve(data); }
+      if (sock.closed) return Promise.reject(new Error("WebSocket connection is closed"));
+      return new Promise((res, rej) => waiters.push({ resolve: res, reject: rej }));
+    };
+    sock.write = (data) => {
+      if (sock.closed) throw new Error("WebSocket connection is closed");
+      wsLog.push({ t: performance.now(), kind: "write", data, sock: n });
+      real.send(data);
+      return new Promise((res) => {
+        const settle = () => { wsLog.push({ t: performance.now(), kind: "settled", data, sock: n }); res(); };
+        const id = wsOpts.afterReply ? wsId(data) : null;
+        if (id == null) setTimeout(settle, WS_WRITE_MS);
+        else unsettled.set(id, settle);
+      });
+    };
+    sock.close = () => { kill("closed by the mod"); return Promise.resolve(); };
+    sock.hold = (on) => { sock.held = Boolean(on); hand(); };
+    real.onmessage = (ev) => {
+      if (sock.closed) return;
+      const data = typeof ev.data === "string" ? ev.data : Buffer.from(ev.data).toString("utf8");
+      if (Buffer.byteLength(data) > WS_MAX) { kill("a message over 8 MiB"); return; }
+      if (!sock.held && waiters.length) { queue.push(data); hand(); return; }
+      if (queue.length >= WS_UNREAD) { kill("a ninth unread message"); return; }
+      queue.push(data);
+      sock.peak = Math.max(sock.peak, queue.length);
+    };
+    real.onopen = () => { wsSockets.push(sock); resolve(sock); };
+    real.onerror = () => { if (!wsSockets.includes(sock)) reject(new Error("WebSocket connect failed")); };
+    real.onclose = () => { if (wsSockets.includes(sock)) kill("the server closed it"); else reject(new Error("WebSocket connect failed")); };
+  });
+}
+function wsCloseAll() { for (const s of wsSockets) { try { s.close(); } catch { /* closed */ } } }
 // A PATH for fakeMachine with every program of this one's PATH but node: each linked into one
 // temp folder, so jq, perl and sh stay and core/rpc.sh finds no node (exit 5).
 export function noNode() {
@@ -234,6 +343,9 @@ export let lastList = null;
 export let herdrSettings = { font_family: "Mono" };
 // What Herdr's window() reports as the platform (round 6 face).
 export let hostPlatform = "linux";
+// What Herdr's window() reports as visible (Herdr 0.1.18 and later): undefined (the default)
+// leaves the field out, as an older Herdr does; true or false stands in a newer one.
+export let windowVisible = undefined;
 // updates().app.version: Herdr's version.
 export let herdrVersion = "0.1.17";
 // Herdr's commands() list: null (the default) stands for a Herdr without pane.rename, as the
@@ -313,7 +425,7 @@ export function execRealAsync(cmd, args, { env, cwd } = {}) {
 }
 export function herdrRest() { return {
   home: () => "/home/test", appHome: () => app,
-  window: () => ({ platform: hostPlatform, titlebar: "system", buttons: false, maximized: false, fullscreen: false, active: true }),
+  window: () => ({ platform: hostPlatform, titlebar: "system", buttons: false, maximized: false, fullscreen: false, active: true, ...(windowVisible === undefined ? {} : { visible: windowVisible }) }),
   updates: () => ({ app: { version: herdrVersion } }),
   readTextFile: async (p, opts) => {
     const on = opts?.on ?? null;
@@ -389,6 +501,11 @@ export function reset() {
   recordFiles = {};
   machines = {};
   remoteFiles = {};
+  local = null;
+  wsCloseAll();
+  wsSockets.length = 0;
+  wsLog.length = 0;
+  wsOpts.afterReply = false;
   focusNow = null;
   afterFocus = focusPane;
   focusCalls = 0;
@@ -396,6 +513,7 @@ export function reset() {
   lastList = null;
   herdrSettings = { font_family: "Mono" };
   hostPlatform = "linux";
+  windowVisible = undefined;
   herdrVersion = "0.1.17";
   herdrCommands = null;
   marks = null;
@@ -470,6 +588,7 @@ export function setup() {
     },
     TextView: { html: (id, html) => { const calls = []; views.push({ id, html, calls }); if (rec) rec.push(["TextView", id]); return viewEl(calls); }, markdown: (id, md) => { mdSources.push([id, md]); const calls = []; views.push({ id, md, calls }); if (rec) rec.push(["TextView", id]); return viewEl(calls); } }, Editor: { new: () => el }, EditorState: { new: (opts) => { const st = { opts, handlers: {}, release() {}, on(ev, f) { st.handlers[ev] = f; return true; } }; editors.push(st); return st; } },
   }));
+  mock.module("websocket", () => ({ WebSocket: { connect: (url) => wsConnect(url) } }));
   mock.module("herdr", () => ({
     exec: async (cmd, args, opts) => {
       // An exec on another machine is logged as ["exec-on", machine, cmd, ...args], and runs on
@@ -488,6 +607,17 @@ export function setup() {
       // A test's stand-in for the extractor: its answer, or null to run it.
       if (extractHook && !m && String(args?.[0] ?? "").endsWith("core/extract.sh")) { const r = await extractHook(args); if (r) return r; }
       if (locateHook && !m && String(args?.[0] ?? "").endsWith("locate.sh")) { const r = await locateHook(args); if (r) return r; }
+      // The session server's calls on this computer (see local): logged as ["exec-local",
+      // cmd, first arg, the request or the -c script's name], run with local's home.
+      if (!m && localServerCall(cmd, args)) {
+        const rpc = String(args[0]).endsWith("/core/rpc.sh");
+        log.push(["exec-local", cmd, rpc ? args[0] : "-c", rpc ? (args[1] ?? null) : args[2]]);
+        if (!local) return { code: 127, stdout: "", stderr: "this test runs no session server on this computer\n" };
+        if (rpc && !local.server) return { code: 5, stdout: "", stderr: "no node\n" };
+        try { return await execRealAsync(cmd, args, { env: machineEnv(local), cwd: local.root }); } finally {
+          if (rpc && local.server) await endLeftovers(local, args[0]);
+        }
+      }
       if (m && String(args?.[0] ?? "").endsWith("/core/rpc.sh")) {
         let req = null;
         try { req = JSON.parse(args[1]); } catch { /* sent as it is */ }
@@ -693,9 +823,16 @@ export function heldClock(fn) {
 export function simList(v) {
   const sim = { off: 0, ask: null, frames: [], asks: 0 };
   v.scroll = { scroll_to_item(i, how) { sim.ask = { i, how }; sim.asks++; }, scroll_to_bottom() { sim.ask = { end: true }; sim.asks++; } };
-  const room = (s) => Math.max(0, s.reduce((x, y) => x + y, 0) - v.listH);
+  // What Herdr has, where a test makes it differ from what the pane believes: the height the
+  // list is laid out at (sim.view; the pane's listH is a size callback behind it), and each row's
+  // height as Herdr snaps it to a device px (sim.snap). By default both are the pane's own.
+  sim.height = () => sim.view ?? v.listH;
+  sim.sizes = () => (sim.snap ? lastList.sizes.map(sim.snap) : lastList.sizes);
+  sim.content = () => sim.sizes().reduce((x, y) => x + y, 0);
+  const room = () => Math.max(0, sim.content() - sim.height());
   listWindow = (n) => {
-    const s = lastList.sizes;
+    const s = sim.sizes();
+    const H = sim.height();
     const pre = [0];
     for (const x of s) pre.push(pre[pre.length - 1] + x);
     let off = sim.off;
@@ -706,17 +843,17 @@ export function simList(v) {
     if (a && ai >= 0 && ai < n) {
       const top = pre[ai];
       const bot = pre[ai + 1];
-      if (a.how === "center") off = (top + bot - v.listH) / 2;
+      if (a.how === "center") off = (top + bot - H) / 2;
       else if (top < off) off = top;
-      else if (bot > off + v.listH) off = bot - v.listH;
+      else if (bot > off + H) off = bot - H;
     }
-    off = Math.max(0, Math.min(off, room(s)));
+    off = Math.max(0, Math.min(off, room()));
     sim.off = off;
     // The rows drawn: from the first whose bottom is past the top edge, to two past the first
     // whose bottom is past the bottom edge, or to the end.
     const past = (edge) => { let k = 0; while (k < n && pre[k + 1] <= edge) k++; return k; };
     const start = Math.min(past(off), n - 1);
-    const pe = past(off + v.listH);
+    const pe = past(off + H);
     const end = Math.max(start + 1, pe === n ? n : Math.min(pe + 2, n));
     sim.frames.push({ key: lastList.keys[start], into: off - pre[start], share: (off - pre[start]) / s[start], end: end >= n, off, sizes: s, keys: lastList.keys, lift: v.anchorLift ?? 0, held: Boolean(v.anchor && !v.anchor.end) });
     return { start, end };
@@ -724,7 +861,7 @@ export function simList(v) {
   // phase: the event's touch_phase, as gpui gives it ("started", "moved", "ended"); none by
   // default.
   sim.wheel = (dy, phase) => {
-    sim.off = Math.max(0, Math.min(sim.off - dy, room(lastList.sizes)));
+    sim.off = Math.max(0, Math.min(sim.off - dy, room()));
     v.listWheel({ delta: { y: dy * v.zoom() }, ...(phase ? { touch_phase: phase } : {}) });
   };
   sim.last = () => sim.frames[sim.frames.length - 1];
@@ -813,6 +950,8 @@ export const H = {
   set recordFiles(x) { recordFiles = x; },
   get machines() { return machines; },
   set machines(x) { machines = x; },
+  get local() { return local; },
+  set local(x) { local = x; },
   get remoteFiles() { return remoteFiles; },
   set remoteFiles(x) { remoteFiles = x; },
   get focusNow() { return focusNow; },
@@ -829,6 +968,8 @@ export const H = {
   set herdrSettings(x) { herdrSettings = x; },
   get hostPlatform() { return hostPlatform; },
   set hostPlatform(x) { hostPlatform = x; },
+  get windowVisible() { return windowVisible; },
+  set windowVisible(x) { windowVisible = x; },
   get herdrVersion() { return herdrVersion; },
   set herdrVersion(x) { herdrVersion = x; },
   get herdrCommands() { return herdrCommands; },

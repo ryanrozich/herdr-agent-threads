@@ -6,6 +6,7 @@
 # reasoning for Claude Code and Codex: its text, or a mark that it was withheld.
 # A sixth sets the output ceiling in bytes (6291456 when absent or empty): a session on another
 # machine is read with 4194304, so its output stays well inside what Herdr brings back from there.
+# The jq programs run under Node on a machine without jq (jqp, lines.sh).
 # Prints {"k":"file","size":N,"head":"<first uuid>"}, {"k":"chunk","used":N} (bytes of
 # whole lines read), then extract.jq's events. Reads only the bytes between offset and
 # offset+max-bytes, so a 700 MB transcript is never loaded at once. A cut-off last line is
@@ -90,19 +91,19 @@ while :; do
   fi
   if [ "$used" -gt 0 ]; then
     if [ "$harness" = cursor ]; then
-      tail -c +$((pre + 1)) "$tmp" | head -c "$used" | lines | jq -c -f "$here/extract-cursor.jq" > "$out"
+      tail -c +$((pre + 1)) "$tmp" | head -c "$used" | lines | jqp extract-cursor -c -f "$here/extract-cursor.jq" > "$out"
     elif [ "$harness" = pi ]; then
       # Tool results and system prompts (with every tool's schema) are most of a Pi file. A
       # quote inside a string is escaped, so these patterns only match a message's own role.
       head -c "$used" "$tmp" \
         | LC_ALL=C grep -E -v '"role":"(toolResult|system|bashExecution)"' \
-        | lines | jq -c -f "$here/extract-pi.jq" > "$out"
+        | lines | jqp extract-pi -c -f "$here/extract-pi.jq" > "$out"
     elif [ "$harness" = antigravity ]; then
       # Tool output (GENERIC steps) is most of an Antigravity file. A quote inside a string is
       # escaped, so this pattern only matches a step's own type.
       head -c "$used" "$tmp" \
         | LC_ALL=C grep -v -F '"type":"GENERIC"' \
-        | lines | jq -c -f "$here/extract-agy.jq" > "$out"
+        | lines | jqp extract-agy -c -f "$here/extract-agy.jq" > "$out"
     elif [ "$harness" = codex ]; then
       # Tool output, reasoning and finished commands are most of a Codex file. A quote inside
       # a string is escaped, so these patterns only match a line's own type. extract-codex.jq
@@ -114,9 +115,9 @@ while :; do
       # subagent_history_start_ordinal), as Harbor does; the panel never sets it.
       # A subagent's thread names it in session_meta, near the start of the first line.
       nick=$(head -c 4096 "$file" | LC_ALL=C grep -m 1 -o '"agent_nickname":"[^"\\]*"' | head -n 1 | cut -d '"' -f 4) || nick=""
-      { [ -z "$nick" ] || jq -cn --arg t "$nick" '{k: "an", t: $t[0:80]}'
+      { [ -z "$nick" ] || jqp an -cn --arg t "$nick" '{k: "an", t: $t[0:80]}'
       head -c "$used" "$tmp" \
-        | LC_ALL=C perl -ne 'BEGIN { $keep = shift @ARGV; $from = $ENV{THREADS_FROM_ORDINAL}; $from = undef unless defined $from && $from =~ /^\d+$/ }
+        | if [ -z "$threads_perl" ]; then prefilter pre-codex "$reasoning"; else LC_ALL=C perl -ne 'BEGIN { $keep = shift @ARGV; $from = $ENV{THREADS_FROM_ORDINAL}; $from = undef unless defined $from && $from =~ /^\d+$/ }
             next if defined $from && (!/^\{"timestamp":"[^"\\]{0,40}","ordinal":(\d+)/ || $1 < $from);
             if (/"type":"(?:function_call_output|custom_tool_call_output)"/) {
               my ($id) = /"call_id":"([0-9A-Za-z_.:|-]{1,200})"/; next unless defined $id;
@@ -124,8 +125,8 @@ while :; do
               my $w = substr($_, 0, 4096) . substr($_, -1024);
               my $f = $w =~ /\\"exit_code\\":-?[1-9]|"exit_code":-?[1-9]|\\"success\\":false|(?:^|\\n|")(?:Script failed|aborted|Process exited with code [1-9]|Exit code: [1-9])|tool failed/ ? "true" : "false";
               printf qq({"type":"_x","timestamp":%s,"payload":{"call_id":"%s","f":%s}}\n), defined $ts ? qq("$ts") : "null", $id, $f; next }
-            print unless /"type":"(?:session_meta|world_state|token_usage_record|Reasoning|CommandExecution|FileChange|McpToolCall|DynamicToolCall|Extension|SubAgentActivity|CollabAgentToolCall|ImageView|WebSearch|FunctionCallOutput|ContextCompaction)"/ || (!$keep && /"type":"reasoning"/)' "$reasoning" \
-        | lines | jq -c --arg reasoning "$reasoning" -f "$here/extract-codex.jq"; } > "$out"
+            print unless /"type":"(?:session_meta|world_state|token_usage_record|Reasoning|CommandExecution|FileChange|McpToolCall|DynamicToolCall|Extension|SubAgentActivity|CollabAgentToolCall|ImageView|WebSearch|FunctionCallOutput|ContextCompaction)"/ || (!$keep && /"type":"reasoning"/)' "$reasoning"; fi \
+        | lines | jqp extract-codex -c --arg reasoning "$reasoning" -f "$here/extract-codex.jq"; } > "$out"
     else
       # Bookkeeping lines start with {"type":"<name>" and are most of the bytes; drop every
       # type except user, assistant, attachment, system, custom-title and agent-name, every attachment but
@@ -140,7 +141,7 @@ while :; do
       # (extract.jq), the same line jq gets from a whole result line.
       head -c "$used" "$tmp" \
         | LC_ALL=C grep -E -v '^\{"type":"([^uasc]|u[^s]|a[^gst]|ag[^e]|s[^y]|c[^u])|"attachment":\{"type":"([^q]|q[^u])' \
-        | LC_ALL=C perl -ne 'if (index($_, q("type":"tool_result")) < 0 || index($_, q("agentId":")) != -1) { print; next }
+        | if [ -z "$threads_perl" ]; then prefilter pre-claude; else LC_ALL=C perl -ne 'if (index($_, q("type":"tool_result")) < 0 || index($_, q("agentId":")) != -1) { print; next }
             my @ids = /"tool_use_id":"([0-9A-Za-z_.:|-]{1,200})"/g; next unless @ids;
             my ($ts) = /"timestamp":"(\d{4}-\d\d-\d\dT[0-9:.]{1,20}Z?)"/;
             my $o = "";
@@ -150,8 +151,8 @@ while :; do
               # (the first half too, once an escape cut in the second half is gone).
               if (substr($_, $+[1], 1) ne q(")) { $t =~ s/[\xC0-\xFF][\x80-\xBF]*\z//; 1 while $t =~ s/(?<!\\)((?:\\\\)*)\\u(?:[dD][89abAB][0-9A-Fa-f]{2}|[0-9A-Fa-f]{0,3})\z/$1/ }
               $o = qq(,"o":"$t") }
-            printf qq({"type":"_x","ts":%s,"ids":[%s],"err":%s%s}\n), defined $ts ? qq("$ts") : "null", join(",", map { qq("$_") } @ids), /"is_error":true/ ? "true" : "false", $o' \
-        | lines | jq -c --arg reasoning "$reasoning" -f "$here/extract.jq" > "$out"
+            printf qq({"type":"_x","ts":%s,"ids":[%s],"err":%s%s}\n), defined $ts ? qq("$ts") : "null", join(",", map { qq("$_") } @ids), /"is_error":true/ ? "true" : "false", $o'; fi \
+        | lines | jqp extract -c --arg reasoning "$reasoning" -f "$here/extract.jq" > "$out"
     fi
   else
     : > "$out"

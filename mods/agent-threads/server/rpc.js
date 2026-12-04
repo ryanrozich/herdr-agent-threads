@@ -3,7 +3,9 @@
 // exits. It starts no daemon: Herdr's exec ends whatever a call leaves running, so with none
 // answering it exits 7 and the mod starts the server as a terminal (core/rpc.sh --daemon).
 // `node server/rpc.js --stdio` serves stdio in this process instead (serve.js), for ssh and
-// other hosts; nothing uses it yet.
+// other hosts; nothing uses it yet. `node server/rpc.js --ws` prints the daemon's WebSocket
+// host, port and token (its 0600 file, daemon.js writeWs) for the mod on this computer, and
+// exits 7 when there is none or the file is not this user's own, 0600.
 // Exit codes, as core/rpc.sh documents them: 0 a reply line was printed (an error reply too),
 // 2 bad usage, 6 Node older than 22.12, 7 no daemon answers (or it went away before replying).
 // Written with no import statement, only import() after the version check, so an older Node
@@ -29,11 +31,22 @@ async function main() {
     serveStdio();
     return;
   }
-  if (args.length !== 1 || !args[0].trim() || args[0].includes("\n")) fail(2, "usage: rpc.js '<one JSON request>' | --stdio");
+  if (args.length !== 1 || !args[0].trim() || args[0].includes("\n")) fail(2, "usage: rpc.js '<one JSON request>' | --stdio | --ws");
   const net = await import("node:net");
-  const { lstatSync } = await import("node:fs");
+  const { lstatSync, readFileSync } = await import("node:fs");
   const { ours, paths } = await import(pathToFileURL(join(here, "daemon.js")).href);
-  const { dir, sock } = paths();
+  const { dir, sock, ws } = paths();
+  if (args[0] === "--ws") {
+    let text = null;
+    try {
+      const st = lstatSync(ws);
+      const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+      if (st.isFile() && st.uid === uid && (st.mode & 0o777) === 0o600 && ours(dir, false)) text = readFileSync(ws, "utf8").trim();
+    } catch { text = null; }
+    if (!text || text.includes("\n")) fail(7, "no session server WebSocket is running");
+    process.stdout.write(`${text}\n`, () => process.exit(0));
+    return;
+  }
   // The socket only in a run folder that is ours (a real folder, this user's); one not made yet
   // is the daemon's to make, and it refuses one that is not. Its mode is the daemon's to fix.
   const safe = () => { try { lstatSync(dir); } catch { return true; } return ours(dir, false); };

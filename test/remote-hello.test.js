@@ -67,7 +67,7 @@ test("REMOTE_FILES is every script the mod runs on a machine: locate.sh, image.s
   const core = readdirSync(join(modDir, "core")).filter((n) => !n.endsWith(".js")).map((n) => `core/${n}`);
   const server = readdirSync(join(modDir, "server")).filter((n) => n.endsWith(".js")).map((n) => `server/${n}`);
   expect(core).toContain("core/rpc.sh");
-  expect(server.length).toBe(6);
+  expect(server.length).toBe(8);
   expect([...REMOTE_FILES].sort()).toEqual(["image.sh", "locate.sh", ...core, "core/turns.js", "core/burn.js", ...server].sort());
 }, 30000);
 
@@ -85,6 +85,17 @@ test("hello on a machine with jq gives its home, its tools and whether the scrip
   expect(run("0123456789abcdef")?.hashOk).toBe(false);
 }, 30000);
 
+test("hello names Node among the tools when it runs and is 18 or later, and a machine with Node and no jq is one sessions can be read on", () => {
+  const m = fakeMachine("m1");
+  const hello = (env) => parseHello(execFileSync("sh", [join(modDir, "core/remote.sh"), "hello", HASH], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, HOME: m.root, ...env } }));
+  expect(hello({})?.have ?? []).toContain("node");
+  const old = join(fakeMachine("old").root, "node");
+  writeFileSync(old, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  expect(hello({ THREADS_NODE: old })?.missing ?? []).toContain("node");
+  expect(parseHello(JSON.stringify({ home: "/h", missing: ["jq"], have: ["node"] }))?.ok).toBe(true);
+  expect(parseHello(JSON.stringify({ home: "/h", missing: ["jq", "node"], have: [] }))?.ok).toBe(false);
+}, 30000);
+
 test("hello refuses a hash that is not hex, and a home JSON would need escaped", () => {
   const m = fakeMachine("m1");
   const code = (args, home) => { try { execFileSync("sh", [join(modDir, "core/remote.sh"), ...args], { stdio: "ignore", env: { ...process.env, HOME: home } }); return 0; } catch (e) { return e.status; } };
@@ -95,14 +106,15 @@ test("hello refuses a hash that is not hex, and a home JSON would need escaped",
   expect(code(["write"], m.root)).toBe(2);
 }, 30000);
 
-test("a machine without jq: the pane names the machine and jq, offers Retry, and looks nothing up there", async () => {
+test("a machine with neither jq nor Node: the pane names the machine and both, offers Retry, and looks nothing up there", async () => {
   fakeMachine("bare", { path: onlySh() });
   const { v, cx } = await paneOn("bare/t4");
   expect(v.res.kind).toBe("remote");
   expect(v.res.missing ?? []).toContain("jq");
   const text = shown(v, cx);
-  expect(text).toContain("bare needs jq to read sessions");
-  expect(text).toContain("Install jq there, then Retry.");
+  expect(v.res.missing ?? []).toContain("node");
+  expect(text).toContain("bare needs Node.js or jq to read sessions");
+  expect(text).toContain("Install either one there, then Retry.");
   expect(clickOf(frame(v, cx), "th-retry")).not.toBe(null);
   expect(boots("bare")).toEqual([]);
   expect(locates("bare")).toEqual([]);
