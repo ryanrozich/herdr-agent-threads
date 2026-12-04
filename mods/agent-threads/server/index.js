@@ -304,9 +304,11 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (req.senders != null) {
       const cur = setSenders(e, req.senders);
       marked = { rules: cur.rules.length, notes: cur.notes };
-      // The marking is waited for like the read, within wait_ms between them: the turns marked
-      // after the reply take a later version, so the client gets them as changes.
-      if (cur.marking) await within(cur.marking, ms);
+      // The marking is waited for like the read, within wait_ms between them, counted from
+      // before the first pass: the turns marked after the reply take a later version, so the
+      // client gets them as changes.
+      const left = ms - (now() - start);
+      if (cur.marking && left > 0) await within(cur.marking, left);
     }
     await pulled(e, marked ? Math.max(0, ms - (now() - start)) : ms);
     const s = e.s;

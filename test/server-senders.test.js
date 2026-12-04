@@ -57,8 +57,18 @@ test("turns come back marked by the client's rules: 3 and 6 of 8 carry the sende
 
 test("a rule's matches are counted by the server: 40 of 3,000, with the newest matching turn's number", async () => {
   const addr = claude(transcript(3000, (i) => i % 75 === 0));
-  const r = await S.ask({ op: "senders.check", ...addr, rule: { prefix: "[{name}] " } }, 120000);
-  expect(r?.ok).toMatchObject({ hits: 40, of: 3000, last: 3000, next: null, count: 3000, loaded: true });
+  // One request on a quiet machine. A busy one may stop it at its 25 ms and say where to go on.
+  const r = { ok: { hits: 0, of: 0, last: null } };
+  for (let from = 1, guard = 0; from != null && guard < 3000; guard++) {
+    const part = await S.ask({ op: "senders.check", ...addr, rule: { prefix: "[{name}] " }, from }, 120000);
+    expect(part?.ok).toMatchObject({ count: 3000, loaded: true });
+    expect(part.ok.next == null || part.ok.next > from).toBe(true);
+    r.ok.hits += part.ok.hits;
+    r.ok.of += part.ok.of;
+    r.ok.last = part.ok.last ?? r.ok.last;
+    from = part.ok.next;
+  }
+  expect(r.ok).toEqual({ hits: 40, of: 3000, last: 3000 });
   // The count the mod makes by walking the turns it holds (main.js senderMatches).
   const ref = refBuild(addr.file);
   const rule = shared.checkSender({ prefix: "[{name}] " }).rule;

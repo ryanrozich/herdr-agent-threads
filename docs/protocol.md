@@ -196,7 +196,7 @@ Counts the typed turns one sender rule matches, so a client that shows a rule's 
 
 Reply: `hits` (the typed turns the rule matches), `of` (the typed turns read), `last` (the number of the newest turn that matches, or `null`), `next` (the turn to go on from, or `null` when the last turn was read), `count`, `loaded`, `missing` and `cursor`.
 
-One request reads at most `max` turns and stops after about 25 ms of matching, since a rule can take many steps on a prompt. When `next` is not `null`, ask again with `from` set to it, add up `hits` and `of`, and keep the last `last` that is not `null`.
+One request reads at most `max` turns and stops after about 25 ms of matching, since a rule can take many steps on a prompt. When `next` is not `null`, ask again with `from` set to it, add up `hits` and `of`, and keep the last `last` that is not `null`. A reply with `loaded: false` counted only the turns read so far, also when its `next` is `null`: drop what was added up and count again from the start once an `open` or a count answers `loaded: true`.
 
 A rule that would not run (no prefix or pattern, both, a pattern that is refused) answers `bad_request`, with the reason in the message.
 
@@ -216,7 +216,7 @@ A sender rule marks a prompt typed in the terminal as a message from another age
 | `on` | Optional boolean. `false` keeps the rule from marking. |
 | `example` | Optional. Not used by the server. |
 
-A list of over 64 rules, an entry that is not an object, a text field that is not a string or is over 1,024 characters, or an `on` that is not a boolean answers `bad_request`, and the session's rules stay as they were. A rule of the right form that cannot run (a prefix with no `{name}`, a pattern that could take too long, a rule past the 20th) is left out and named in the reply's `notes`, as the mod's settings card names it. The code that reads the rules is the mod's own (`core/senders.js`), so a prompt is marked the same by both.
+A field of a rule that is `null` is read as not given, as in the settings file. A list of over 64 rules, an entry that is not an object, a text field that is not a string or is over 1,024 characters, or an `on` that is not a boolean answers `bad_request`, and the session's rules stay as they were. A rule of the right form that cannot run (a prefix with no `{name}`, a pattern that could take too long, a rule past the 20th) is left out and named in the reply's `notes`, as the mod's settings card names it. The code that reads the rules is the mod's own (`core/senders.js`), so a prompt is marked the same by both.
 
 A turn a rule matches has `sender` set to `{ "kind": "peer", "name": "relay", "rule": 1, "ruleLabel": "Relay" }` (`rule` is the rule's place in the list, from 1) and `agent` set to `true`. A turn no rule matches keeps `{ "kind": "you" }`.
 
