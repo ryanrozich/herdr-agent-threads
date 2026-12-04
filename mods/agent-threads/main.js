@@ -4363,6 +4363,7 @@ export default class Threads extends View {
           // While the window rests, no follow goes out, so nothing crosses the network; the pane
           // reads once it is on screen again (wake), and follows from there.
           if (this.resting) { await cx.sleep(1000); continue; }
+          this.srvSeen(cx, s.on, serverOn(s.on));
           // Read through the machine's session server: its follow, a long poll that returns at a
           // change (read with turns since the cursor), a new transcript in the folder (looked up,
           // as /clear), the file gone, or after the wait. One that fails waits a second, and the
@@ -7988,6 +7989,17 @@ export default class Threads extends View {
   // tries left.
   imgAgain(e) {
     return (e.st === "fail" || e.miss?.length > 0) && (e.tries ?? 0) < IMG_TRIES && serverOn(e.on) && Date.now() - e.at >= imgWait(e.tries);
+  }
+
+  // The follow loop saw machine on's session server answering (up) or not. The first time it
+  // answers after it did not, a pane with a tile that waits on it ("not shown yet") draws, so
+  // the tile's images are asked for again: a finished session draws nothing by itself.
+  srvSeen(cx, on, up) {
+    const back = up && this.srvLost === on;
+    this.srvLost = up ? null : on;
+    if (!back || ![...(this.imgs?.values() ?? [])].some((e) => e.st === "remote" && e.on === on)) return;
+    this.imgVer = (this.imgVer ?? 0) + 1;
+    cx.notify();
   }
 
   // A remote prompt's images (job.on): the ones already in the cache, then each other one

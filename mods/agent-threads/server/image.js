@@ -5,7 +5,7 @@
 // reply limit. Read only: the transcript, and for Pi the temp file a paste named.
 // Claude Code, Codex and Pi; an OpenCode session's images are not served yet (its tile says so).
 import { execFile } from "node:child_process";
-import { lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { IMAGE_PAGE_MIN, IMAGE_PAGE_MAX } from "./protocol.js";
 
 // The most of one image a reply carries, in bytes before base64 (a multiple of 3, so the pages'
@@ -31,11 +31,16 @@ export function magic(buf) {
   return null;
 }
 
-// The first line of file that matches, or "" (grep -m 1, as image.sh finds it).
+// The first line of file that matches, or "" when none does or the file is not there (grep
+// -m 1, as image.sh finds it). A grep that did not finish (its time ran out, it could not be
+// run, the file could not be read) throws: the line may well be there, so the server answers
+// internal, which a client tries again, not read_failed.
 function grepLine(file, flag, pattern, env) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     execFile("grep", ["-m", "1", flag, "-e", pattern, "--", file], { encoding: "utf8", maxBuffer: LINE_MAX, env: { ...env, LC_ALL: "C" }, timeout: GREP_MS }, (err, stdout) => {
-      resolve(err ? "" : String(stdout ?? ""));
+      if (!err) resolve(String(stdout ?? ""));
+      else if (err.code === 1 || !existsSync(file)) resolve("");
+      else reject(new Error(`the transcript could not be searched: ${err.killed ? "grep ran out of time" : String(err.code ?? err.message)}`));
     });
   });
 }

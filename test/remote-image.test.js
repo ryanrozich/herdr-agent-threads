@@ -304,6 +304,33 @@ test("the server lets go of a prompt's image bytes two minutes after the last re
   expect(await waitFor(() => real.size === 0, 80)).toBe(true);
 }, 30000);
 
+test("a transcript that could not be searched is an error to try again, not a prompt that is not there", async () => {
+  const a = png(10, 10, 5);
+  const file = jsonl([claudeLine(U, [a])]);
+  const { createServer } = await import(serverJs);
+  // A grep that fails (exit 2) on a file that is there: the line may well be in it.
+  const bin = tmp("bin");
+  writeFileSync(join(bin, "grep"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
+  const broken = createServer({ hash: "t", env: { ...process.env, PATH: bin } });
+  servers.push(broken);
+  const r = JSON.parse(await broken.handle({ id: 1, v: 1, op: "image", file, harness: "claude", u: U, i: 0 }));
+  expect(r.error?.code).toBe("internal");
+  // No such line, and no such file: read_failed, which the pane takes as final.
+  const ask = await server();
+  expect((await ask({ op: "image", file, harness: "claude", u: "00000000-0000-4000-8000-00000000004f", i: 0 })).r.error?.code).toBe("read_failed");
+  expect((await ask({ op: "image", file: join(tmp("none"), `${SID}.jsonl`), harness: "claude", u: U, i: 0 })).r.error?.code).toBe("read_failed");
+  expect((await ask({ op: "image", file, harness: "claude", u: U, i: 0 })).r.ok?.of).toBe(a.length);
+}, 30000);
+
+test("the cache's folder and files on this computer are the reader's own", () => {
+  const a = png(9, 9, 6);
+  const dir = tmp("mode");
+  const p = spawnSync("sh", ["-c", 'umask 022; exec sh "$@"', "sh", cacheSh, "part", dir, "on-1-s", `${U}-0.png`, "tok", "0", String(a.length), a.toString("base64")], { encoding: "utf8" });
+  expect(p.status).toBe(0);
+  expect(statSync(join(dir, "on-1-s")).mode & 0o777).toBe(0o700);
+  expect(statSync(join(dir, "on-1-s", `${U}-0.png`)).mode & 0o777).toBe(0o600);
+});
+
 test("fetchImages tells an image that may load later from one that never will, and stops asking a machine that does not answer", async () => {
   const a = png(12, 12, 4);
   const dir = tmp("kinds");
@@ -555,6 +582,17 @@ test("a machine that stops answering is asked once, not once for every image of 
   expect(await settle(v, cx, () => turns.every((t) => v.imgState(t) === "remote") && idle(v))).toBe(true);
   expect(asked.length).toBe(1);
   expect(words(v, cx)).toContain("Image on m6, not shown yet");
+  // The follow loop sees the server answer again: the pane draws once, by itself, so the tiles
+  // are asked for again. Seeing it up a second time draws nothing, nor does another machine's.
+  const ver = v.imgVer;
+  v.srvSeen(cx, "m6", false);
+  expect(v.imgVer).toBe(ver);
+  v.srvSeen(cx, "m6", true);
+  expect(v.imgVer).toBe(ver + 1);
+  v.srvSeen(cx, "m6", true);
+  v.srvSeen(cx, "m7", false);
+  v.srvSeen(cx, "m7", true);
+  expect(v.imgVer).toBe(ver + 1);
 }, 60000);
 
 test("an image that keeps failing is asked for a few times, each wait longer than the last, and then left", async () => {

@@ -14,6 +14,8 @@
 # Exit 2: a bad argument. 5: the page does not follow what is here (the load may be tried
 # again). 6: all the bytes are here and are not the image the name says (it never will be).
 set -eu
+# The cache's folders and files are the reader's own, whatever the umask Herdr was started with.
+umask 077
 mode=$1
 root=$2
 sub=$3
