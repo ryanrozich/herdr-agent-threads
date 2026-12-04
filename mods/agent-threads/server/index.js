@@ -10,7 +10,8 @@ import { execFile } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apply, newSession, nextChunk, noteSkip, parseChunk, readCap, replaced, rewindTail } from "../core/turns.js";
-import { CAP, V, WAIT_DEFAULT, OPS, callOf, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
+import { ALL_ROWS, agentWritesEnds, filterRows, ledgerItems, ledgerJoin, ledgerTotals, ledgerTurn, readingTurn, sessionHasEnds } from "../core/ledger.js";
+import { CAP, V, WAIT_DEFAULT, OPS, LEDGER_V, LEDGER_PAGE, ledgerToken, parseLedgerToken, wireRow, wireTotals, callOf, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
 import { watchSession, watchFolder } from "./watch.js";
 
 // The read loop's chunk sizes, as main.js has them (test/server-protocol.test.js compares).
@@ -33,6 +34,10 @@ const ACTIVE_MS = 60000;
 const IDLE_KEEP = 4;
 // The big turns kept as text per session, so every piece of one comes from one version of it.
 const SNAPS = 2;
+// The ledger: how many turns' rows one request builds at most (2,000 turns took about 70 ms),
+// and how many it builds before it lets the server's other requests run.
+export const LEDGER_TURNS = 2000;
+export const LEDGER_SLICE = 200;
 // A push's room for its own fields beside the turns reply it carries, and the start of that
 // reply's line, which the push leaves out (subscribe).
 const PUSH_ROOM = 1024;
@@ -167,7 +172,7 @@ export function restartSession(e) {
   e.base = s.version;
 }
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, runMs = RUN_MS } = {}) {
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, runMs = RUN_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
   const sessions = new Map();
   // The version each session let go of had, by file: one asked for again starts above it, so a
@@ -190,7 +195,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!e) {
       const s = freshSession(req.file, req.harness);
       s.version = retired.has(req.file) ? retired.get(req.file) + 1 : 0;
-      e = { file: req.file, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), used: 0 };
+      e = { file: req.file, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0 };
       sessions.set(req.file, e);
     }
     e.used = now();
@@ -404,6 +409,103 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     });
   }
 
+  // ledger: the Trajectory's rows, totals and filters, made by core/ledger.js as the pane makes
+  // them (one session, in place 0), newest first in pages. The rows of a session's state (its
+  // version, whether it is read to its end, and going) are built once and kept on the session
+  // until that state changes. A request builds at most ledgerTurns turns, newest first, and
+  // lets the other requests run every ledgerSlice: one that does not finish answers partial
+  // with no rows and a next, and the build goes on only when the client asks again, so a client
+  // that stops asking has cancelled.
+  const breath = () => new Promise((r) => setImmediate(r));
+  const ledgerKey = (s, going) => `${s.version}.${s.loaded ? 1 : 0}.${going ? 1 : 0}`;
+  async function ledgerBuilt(e, going) {
+    let budget = ledgerTurns;
+    for (;;) {
+      const s = e.s;
+      const key = ledgerKey(s, going);
+      let b = e.ledger;
+      if (!b || b.key !== key) {
+        const all = ledgerItems([s]);
+        // The agent is the session's (the pane's rule for a call with no result time).
+        b = e.ledger = { key, all, outs: new Array(all.length), at: all.length, ends: agentWritesEnds(e.harness) || sessionHasEnds(s), rows: null, totals: null, views: new Map() };
+      }
+      if (b.rows) return b;
+      const last = b.all.length - 1;
+      let moved = false;
+      while (b.at > 0 && budget > 0 && !moved) {
+        const i = --b.at;
+        const { x, turn } = b.all[i];
+        b.outs[i] = ledgerTurn(x, turn, 0, going && i === last, { ends: b.ends, reading: readingTurn(x, turn) });
+        budget--;
+        if (b.at > 0 && budget > 0 && (last - i + 1) % ledgerSlice === 0) {
+          await breath();
+          // A read that went on meanwhile changed the session: its rows are made again.
+          moved = closed || e.ledger !== b || ledgerKey(e.s, going) !== key;
+        }
+      }
+      // Closed, or another request finished these rows meanwhile.
+      if (closed || b.rows) return b;
+      if (moved) continue;
+      if (b.at > 0) return b;
+      b.rows = ledgerJoin(b.all, b.outs);
+      b.totals = ledgerTotals(b.rows);
+      b.outs = null;
+      return b;
+    }
+  }
+  async function ledger(req) {
+    const e = entryOf(req);
+    let end = null;
+    if (req.next != null) {
+      const t = parseLedgerToken(req.next);
+      if (!t || t.gen !== GEN) return JSON.stringify(failure(req.id, "bad_cursor", "a next token from another server"));
+      if (t.version < e.base) return JSON.stringify(failure(req.id, "bad_cursor", "the session was read again from the top while it was paged"));
+      end = t.end;
+    } else await pulled(e, req.wait_ms ?? WAIT_DEFAULT);
+    const going = req.going === true;
+    const filter = { ...ALL_ROWS, ...(req.filter ?? {}) };
+    const b = await ledgerBuilt(e, going);
+    e.used = now();
+    const s = e.s;
+    const seq = cursorOf(s, GEN).seq;
+    const max = req.max ?? CAP;
+    const ok = { lv: LEDGER_V, count: 0, totals: null, filter, listed: null, of: null, next: null, seq, partial: false, ...state(e) };
+    if (!b.rows) {
+      // Not built yet: no rows, how far it is, and a next that asks for the same page again.
+      Object.assign(ok, { partial: true, built: b.all.length - b.at, turns: b.all.length, next: ledgerToken(GEN, s.version, end) });
+      return withList(req.id, ok, "rows", []);
+    }
+    const fk = JSON.stringify(filter);
+    let view = b.views.get(fk);
+    if (!view) { view = filterRows(b.rows, filter); b.views.set(fk, view); }
+    ok.totals = wireTotals(b.totals);
+    ok.listed = view.n;
+    ok.of = view.rows.length;
+    // The page: the rows before `end` in the list, the newest first, as many as limit and max
+    // allow, sent in the list's order. A row too large for a reply goes as { kind, key, n, big }.
+    const limit = req.limit ?? LEDGER_PAGE;
+    const base = Buffer.byteLength(withList(req.id, ok, "rows", [])) + 1 + 64;
+    const parts = [];
+    let used = base;
+    let i = Math.min(end ?? view.rows.length, view.rows.length);
+    while (i > 0 && parts.length < limit) {
+      const r = view.rows[i - 1];
+      let json = JSON.stringify(wireRow(r));
+      let size = Buffer.byteLength(json) + 1;
+      if (base + size > max) { json = JSON.stringify({ kind: r.kind, key: r.key, n: r.turn?.n ?? r.n ?? null, big: true }); size = Buffer.byteLength(json) + 1; }
+      if (used + size > max && parts.length) break;
+      parts.push(json);
+      used += size;
+      i--;
+    }
+    parts.reverse();
+    ok.count = parts.length;
+    ok.next = i > 0 ? ledgerToken(GEN, s.version, i) : null;
+    const line = withList(req.id, ok, "rows", parts);
+    if (Buffer.byteLength(line) + 1 > max) return JSON.stringify(failure(req.id, "internal", "the session's totals alone are over the reply limit"));
+    return line;
+  }
+
   // A subscription, for a WebSocket connection (server/ws.js): the session's watchers stay on
   // while it lasts (it counts as a follow), and notify() is called whenever it may have
   // something to send. The connection calls take() when it has credit: the next event, made of
@@ -467,13 +569,14 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (bad) return JSON.stringify(failure(id, bad.code, bad.message));
     try {
       switch (req.op) {
-        case "hello": return JSON.stringify(reply(id, { server: "agent-threads", v: V, hash, gen: GEN, node: process.versions.node, pid: process.pid, cap: CAP, ops: OPS }));
+        case "hello": return JSON.stringify(reply(id, { server: "agent-threads", v: V, hash, gen: GEN, node: process.versions.node, pid: process.pid, cap: CAP, ops: OPS, methods: { ledger: LEDGER_V } }));
         case "open": return await open(req);
         case "turns": return await turns(req);
         case "turn": return await turn(req);
         case "calls": return await calls(req, false);
         case "detail": return await calls(req, true);
         case "follow": return await follow(req);
+        case "ledger": return await ledger(req);
       }
     } catch (err) {
       if (err instanceof ReadFailed) return JSON.stringify(failure(id, "read_failed", err.message));

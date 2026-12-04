@@ -5,7 +5,7 @@
 // several, so a client that stops asking has cancelled. Made-up sessions only.
 import { afterAll, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { ALL_ROWS, filterRows, ledgerBuild, toggleFilter } from "../mods/agent-threads/core/ledger.js";
@@ -203,11 +203,25 @@ test("going says the newest turn is running, as the core's going does", async ()
     expect([going, r.ok.totals]).toEqual([going, plainTotals(ref.totals)]);
     expect([going, r.ok.rows.findLast((x) => x.kind === "trh").going]).toEqual([going, going]);
   }
-  const lks = async (going) => (await ask({ op: "ledger", ...addr, going })).ok.rows.map((x) => x.lk);
-  expect(await lks(true)).toContain("running");
-  expect(await lks(false)).not.toContain("running");
-  // The agent is the session's: a Claude Code call with no result time has no result.
-  expect(await lks(false)).toContain("noresult");
+});
+
+test("the session's agent decides a call with no result time: Claude Code's has no result", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "threads-srv-ledger-")), "killed.jsonl");
+  const id = "00000000-0000-4000-8000-000000000041";
+  const line = (type, message, n) => JSON.stringify({ parentUuid: null, cwd: "/w/shop", sessionId: id, type, message, uuid: `00000000-0000-4000-9000-00000000000${n}`, timestamp: `2026-11-01T09:10:0${n}.000Z` });
+  writeFileSync(file, `${[
+    line("user", { role: "user", content: "Run the tests." }, 1),
+    line("assistant", { id: "msg_1", model: "stub-1", role: "assistant", type: "message", content: [{ type: "tool_use", id: "toolu_000001_Bash", name: "Bash", input: { command: "bun test" } }], stop_reason: "tool_use", usage: { input_tokens: 1, output_tokens: 1 } }, 2),
+  ].join("\n")}\n`);
+  const s = refBuild(file);
+  const ref = ledgerBuild([s], { agent: "claude" });
+  // With no agent given the core reads it as an ordinary call, so the agent is what decides.
+  expect(ref.rows.at(-1).lk).toBe("noresult");
+  expect(ledgerBuild([s]).rows.at(-1).lk).toBe("tool");
+  const { ask } = server();
+  const r = await ask({ op: "ledger", file, harness: "claude" });
+  expect(r.ok.rows).toEqual(ref.rows.map(plain));
+  expect(r.ok.rows.at(-1).lk).toBe("noresult");
 });
 
 test("a request the op cannot take is refused by name", async () => {
