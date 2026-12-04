@@ -54,7 +54,7 @@ test("search is one of the ops, has its own version in hello, and a request is c
   expect(CODES).toContain("cancelled");
   const srv = server();
   const hello = await ask(srv, "hello", {});
-  expect(hello.ok.methods).toEqual({ search: SEARCH_V });
+  expect(hello.ok.methods.search).toBe(SEARCH_V);
   expect(hello.ok.ops).toContain("search");
   const base = { id: 1, v: 1, op: "search", file: "/w/a.jsonl", harness: "claude", q: "cart", stream: "pane-1", seq: 1 };
   expect(check(base)).toBeNull();

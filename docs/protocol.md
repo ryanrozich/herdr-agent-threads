@@ -8,7 +8,7 @@ Version 2 is for a client that is not the mod. Today it is version 1 with two st
 
 ## The golden file
 
-`test/fixtures/protocol/v1.golden` holds real request lines and the reply line each one got, for every op and for every error a request alone can cause (all but `read_failed` and `internal`, and `cancelled` and `timeout`, which need a request still in flight), first as lines and then over the WebSocket. `test/server-golden.test.js` sends the requests again and fails when a reply or a push differs, so a change to what the file covers shows as a diff of that file. The same test checks that this page has a section for every op and a row for every error code.
+`test/fixtures/protocol/v1.golden` holds real request lines and the reply line each one got, for every op and for every error a request alone can cause (all but `read_failed` and `internal`, and `timeout`, which needs a request still in flight; `cancelled` is there for a `search` a newer one took the place of), first as lines and then over the WebSocket. `test/server-golden.test.js` sends the requests again and fails when a reply or a push differs, so a change to what the file covers shows as a diff of that file. The same test checks that this page has a section for every op and a row for every error code.
 
 To change the protocol: change the code, run `bun test/make-golden.js` to write the file again, read the diff, and change this page to match. The requests are the `STEPS` and `WS_STEPS` lists in `test/make-golden.js`, read against the short made-up transcript `test/fixtures/protocol/session.jsonl`.
 
@@ -449,30 +449,6 @@ One request reads at most `max` turns and stops after about 25 ms of matching, s
 
 A rule that would not run (no prefix or pattern, both, a pattern that is refused) answers `bad_request`, with the reason in the message.
 
-## Sender rules
-
-A sender rule marks a prompt typed in the terminal as a message from another agent, and names the sender. A client sends its rules as the list the mod keeps under `senders` in its settings file:
-
-```json
-[{ "name": "Relay", "prefix": "[{name}] " }, { "pattern": "^From (?<sender>[a-z-]+): ", "on": false }]
-```
-
-| Field | Value |
-| --- | --- |
-| `prefix` | Text at the prompt's start with one `{name}` in it, which is the sender. A rule has a `prefix` or a `pattern`, not both. |
-| `pattern` | A JavaScript regular expression with a group named `sender`. |
-| `name` | Optional. The rule's name, which a marked turn carries as `ruleLabel`. |
-| `on` | Optional boolean. `false` keeps the rule from marking. |
-| `example` | Optional. Not used by the server. |
-
-A field of a rule that is `null` is read as not given, as in the settings file. A list of over 64 rules, an entry that is not an object, a text field that is not a string or is over 1,024 characters, or an `on` that is not a boolean answers `bad_request`, and the session's rules stay as they were. A rule of the right form that cannot run (a prefix with no `{name}`, a pattern that could take too long, a rule past the 20th) is left out and named in the reply's `notes`, as the mod's settings card names it. The code that reads the rules is the mod's own (`core/senders.js`), so a prompt is marked the same by both.
-
-A turn a rule matches has `sender` set to `{ "kind": "peer", "name": "relay", "rule": 1, "ruleLabel": "Relay" }` (`rule` is the rule's place in the list, from 1) and `agent` set to `true`. A turn no rule matches keeps `{ "kind": "you" }`.
-
-The rules belong to the session, not to the client or its connection: the last `open` that sent `senders` sets them for every client of that session, and they last for the server's run, also after the server let go of the session and read it again. Sending `[]` takes the marks off. When the rules change, each turn whose sender changes takes the session's next version, so a client that holds a cursor gets those turns from `turns`, `follow` or its subscription like any other change. Sending the same list again changes nothing. An `open` waits for the marking and the read together at most `wait_ms`: turns still to be marked when it answers are marked after it, and come as changes too.
-
-A session that no `open` sent `senders` for is not marked, and its replies are what they were before this field existed.
-
 ### `search`
 
 Looks through a session's turns for some words, as the mod's own search does: the turns that hold them, oldest first. It has a version of its own, `sv`, now 1, which hello gives in `methods`.
@@ -502,6 +478,30 @@ Looks through a session's turns for some words, as the mod's own search does: th
 | `loaded`, `missing` | As in `open`. A result with `loaded` false is not of the whole session. |
 
 A search with a higher `seq` on the same `stream` ends every older one still running there. The older one answers `cancelled`, and so does a request that arrives with a `seq` under the stream's newest. A `since` from another server run, or from before the session was read again, gets a search of the whole session (`from` 0).
+
+## Sender rules
+
+A sender rule marks a prompt typed in the terminal as a message from another agent, and names the sender. A client sends its rules as the list the mod keeps under `senders` in its settings file:
+
+```json
+[{ "name": "Relay", "prefix": "[{name}] " }, { "pattern": "^From (?<sender>[a-z-]+): ", "on": false }]
+```
+
+| Field | Value |
+| --- | --- |
+| `prefix` | Text at the prompt's start with one `{name}` in it, which is the sender. A rule has a `prefix` or a `pattern`, not both. |
+| `pattern` | A JavaScript regular expression with a group named `sender`. |
+| `name` | Optional. The rule's name, which a marked turn carries as `ruleLabel`. |
+| `on` | Optional boolean. `false` keeps the rule from marking. |
+| `example` | Optional. Not used by the server. |
+
+A field of a rule that is `null` is read as not given, as in the settings file. A list of over 64 rules, an entry that is not an object, a text field that is not a string or is over 1,024 characters, or an `on` that is not a boolean answers `bad_request`, and the session's rules stay as they were. A rule of the right form that cannot run (a prefix with no `{name}`, a pattern that could take too long, a rule past the 20th) is left out and named in the reply's `notes`, as the mod's settings card names it. The code that reads the rules is the mod's own (`core/senders.js`), so a prompt is marked the same by both.
+
+A turn a rule matches has `sender` set to `{ "kind": "peer", "name": "relay", "rule": 1, "ruleLabel": "Relay" }` (`rule` is the rule's place in the list, from 1) and `agent` set to `true`. A turn no rule matches keeps `{ "kind": "you" }`.
+
+The rules belong to the session, not to the client or its connection: the last `open` that sent `senders` sets them for every client of that session, and they last for the server's run, also after the server let go of the session and read it again. Sending `[]` takes the marks off. When the rules change, each turn whose sender changes takes the session's next version, so a client that holds a cursor gets those turns from `turns`, `follow` or its subscription like any other change. Sending the same list again changes nothing. An `open` waits for the marking and the read together at most `wait_ms`: turns still to be marked when it answers are marked after it, and come as changes too.
+
+A session that no `open` sent `senders` for is not marked, and its replies are what they were before this field existed.
 
 ## The WebSocket
 

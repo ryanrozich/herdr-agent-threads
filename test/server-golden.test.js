@@ -18,7 +18,7 @@ const root = join(import.meta.dir, "..");
 const DOC = readFileSync(join(root, "docs/protocol.md"), "utf8");
 // The codes no request line causes by itself: an extractor that stops, a fault in the server,
 // and the two that need a request still in flight (test/server-hello-cancel.test.js has them).
-const NOT_IN_GOLDEN = ["read_failed", "internal", "cancelled", "timeout"];
+const NOT_IN_GOLDEN = ["read_failed", "internal", "timeout"];
 // A run starts about ten extractor and calls.sh processes, which a busy machine can hold past
 // bun's 5 s; its one request that waits (follow on a stale cursor) gives the read WAIT_MAX.
 const RUN_MS = 60000;
