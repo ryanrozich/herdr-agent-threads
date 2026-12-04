@@ -195,7 +195,7 @@ The list has one heading row for each turn, then one row for each step of that t
 | `limit` | Optional. The most rows in a page, an integer from 1 to 5,000. 500 when not given. |
 | `max` | Optional. The reply's limit in bytes, as in `turns`. |
 | `next` | `null` for the first page, else the `next` of the page before. Send the same `filter` and `going` with every page of one pull. |
-| `going` | Optional boolean. The newest turn is running: the agent's process is alive and at work. The server cannot know this, so the client says it. Then a call with no result yet is `running`, not `noresult`. `false` when not given. |
+| `going` | Optional boolean. The newest turn is running: the agent's process is alive and at work. The server cannot know this, so the client says it. Then a call with no result yet is `running`, not `noresult`. The server takes it only when the session is read to its end (`loaded`) and its newest turn has no end. `false` when not given. |
 | `lv` | Optional. The ledger version the client speaks. Any other than the server's is refused with `bad_version`. |
 | `wait_ms` | Optional, as in `open`. Used on the first page only. |
 

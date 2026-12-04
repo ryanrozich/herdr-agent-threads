@@ -437,7 +437,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       }
       if (b.done[g]) return { b, d: b.done[g] };
       const last = b.all.length - 1;
-      const made = (i, live) => { const { x, turn } = b.all[i]; return ledgerTurn(x, turn, 0, live, { ends: b.ends, reading: readingTurn(x, turn) }); };
+      // going is taken only for a turn that can be running: the newest of a session read to its
+      // end, with no end of its own (the running rule's open, core/ledger.js turnRunning).
+      const made = (i, live) => { const { x, turn } = b.all[i]; return ledgerTurn(x, turn, 0, live && Boolean(x.loaded) && !turn.done, { ends: b.ends, reading: readingTurn(x, turn) }); };
       let moved = false;
       while (b.at > 0 && budget > 0 && !moved) {
         const i = --b.at;
