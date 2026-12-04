@@ -1527,7 +1527,7 @@ export default class Threads extends View {
       const self = openerSelf({ panes: panes(), focused: focused()?.pane ?? null, ...maps, held, want });
       if (!self || (self.terminal && panes().find((x) => x.pane === self.pane)?.focused !== true && Date.now() - this.opener.at < 1000)) {
         if (!this.opener.lost && Date.now() - this.opener.at >= 1500) { this.opener.lost = true; cx.notify(); }
-        cx.timer.after(self ? 250 : 500, step);
+        this.after(cx, self ? 250 : 500, step);
         return;
       }
       const plan = self.terminal ? { do: want === "pinned" ? "chat" : "adopt", terminal: self.terminal } : openerPlan({ panes: panes(), self: self.pane, ...maps, want });
@@ -1566,7 +1566,7 @@ export default class Threads extends View {
       else run("pane.focus", { pane: plan.pane });
       if (plan.do === "ask") setShared(OPEN_ASK_KEY, { ...(shared(OPEN_ASK_KEY) ?? {}), [plan.terminal]: { at: Date.now(), ...(want === "pinned" ? { what: "pinned" } : {}) } });
     };
-    cx.timer.after(0, step);
+    this.after(cx, 0, step);
   }
 
   start(p, cx) {
