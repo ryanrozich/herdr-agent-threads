@@ -120,6 +120,8 @@ calls)
   # it up to 4,194,304 characters, and past that a marker with its whole length.
   cap=24576 mark=0
   [ "${THREADS_WHOLE:-}" = 1 ] && cap=4194304 mark=1
+  # The session server's paged detail (THREADS_WHOLE=2): the whole of it, cut there in pages.
+  [ "${THREADS_WHOLE:-}" = 2 ] && cap=2147483647 mark=0
   sql=opencode-calls.sql
   if v2 "$db" && [ "$(q "$db" "select count(*) from (select 1 from session_message where session_id='$sid' limit 1);")" = 1 ]; then
     sql=opencode-calls-v2.sql

@@ -9,6 +9,7 @@
 // same extractors run as child processes, and nothing of the budget: the server only reads
 // transcripts and writes nothing.
 import { spawn } from "node:child_process";
+import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apply, newSession, nextChunk, noteSkip, parseChunk, readCap, replaced, rewindTail } from "../core/turns.js";
@@ -36,6 +37,12 @@ const ACTIVE_MS = 60000;
 const IDLE_KEEP = 4;
 // The big turns kept as text per session, so every piece of one comes from one version of it.
 const SNAPS = 2;
+// detail, revision 2: how many calls' results are kept for their later pages, the bytes of
+// output they may hold between them (the newest is kept whatever its size), and the least room
+// a page's output has beside its fields, which the input gives way to.
+const DETAILS = 4;
+const DETAIL_BYTES = 64 * 1024 * 1024;
+const DETAIL_ROOM = 8192;
 // A push's room for its own fields beside the turns reply it carries, and the start of that
 // reply's line, which the push leaves out (subscribe).
 const PUSH_ROOM = 1024;
@@ -231,6 +238,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     const active = Math.min(ACTIVE_MS, keepMs);
     const idle = [...sessions.values()].filter((e) => e !== cur && !e.follows.size && !e.reading && t - e.used >= active).sort((a, b) => a.used - b.used);
     idle.forEach((e, i) => { if (t - e.used >= keepMs || idle.length - i > IDLE_KEEP) forget(e); });
+    sweepDetails();
   }
   function forget(e) {
     if (e.watch) { e.watch(); e.watch = null; }
@@ -401,6 +409,178 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     return JSON.stringify(reply(req.id, ok, req.v));
   }
 
+  // detail, revision 2 (rev: 2): the call in fields, and its output in pages cut by bytes. The
+  // output is read whole by calls.sh once (THREADS_WHOLE=2) and kept as bytes for the pages
+  // after the first: a next token names that result and a place in it, so every page of one
+  // pull is of one version of the output. A request with no token reads the transcript again,
+  // unless the result it would read is kept, finished, and the file is as it was then.
+  const details = new Map();
+  let detailTok = 0;
+  const stampOf = (file) => { try { const st = statSync(file); return `${st.ino}.${st.size}.${st.mtimeMs}.${st.ctimeMs}`; } catch { return null; } };
+  const timeOf = (ts) => {
+    const n = typeof ts === "number" ? ts : typeof ts === "string" ? Date.parse(ts) : Number.NaN;
+    return Number.isFinite(n) ? n : null;
+  };
+  // The name of the call in a session this server holds, or null: the transcript's readers
+  // give calls.sh no name, and the session's steps have it beside each id.
+  function callName(file, id) {
+    const e = sessions.get(file);
+    if (!e) return null;
+    e.used = now();
+    const turns = e.s.turns;
+    for (let i = turns.length - 1; i >= 0; i--) {
+      for (const st of turns[i]?.steps ?? []) {
+        const j = st?.ids ? st.ids.indexOf(id) : -1;
+        if (j >= 0) return typeof st.calls?.[j] === "string" ? st.calls[j] : null;
+      }
+    }
+    return null;
+  }
+  // The fields of one call from calls.sh --detail's lines; of two lines of one kind the last
+  // counts, as the pane reads them.
+  function detailOf(id, stdout) {
+    let call = null;
+    let whole = null;
+    let out = null;
+    for (const l of stdout.split("\n")) {
+      if (!l) continue;
+      let x = null;
+      try { x = JSON.parse(l); } catch { continue; }
+      if (!x || x.id !== id) continue;
+      if (x.k === "in") call = x;
+      else if (x.k === "whole") whole = x;
+      else if (x.k === "out") out = x;
+    }
+    const text = whole ? String(whole.in ?? "") : call ? String(call.in ?? "") : null;
+    const started = timeOf(call?.ts);
+    const ended = timeOf(out?.ts);
+    const fields = {
+      call: id,
+      name: null,
+      state: out ? (out.err === true ? "failed" : out.err === false ? "ok" : "unknown") : call ? "pending" : "none",
+      input: text,
+      input_chars: whole && Number.isInteger(whole.len) ? whole.len : null,
+      input_cut: whole && Number.isInteger(whole.len) ? whole.len > [...text].length : null,
+      started_ms: started,
+      ended_ms: ended,
+      duration_ms: Number.isFinite(out?.ms) ? out.ms : started != null && ended != null ? Math.max(0, ended - started) : null,
+      lines: out ? Number(out.lines) || 0 : 0,
+      missing: false,
+    };
+    return { fields, out: Buffer.from(out ? String(out.out ?? "") : "", "utf8") };
+  }
+  // A result still kept is let go keepMs after its last request, with no request to prompt it.
+  let detailTimer = null;
+  function watchDetails() {
+    if (detailTimer || !details.size || closed) return;
+    // At the time the one asked for longest ago is due.
+    let first = Number.POSITIVE_INFINITY;
+    for (const d of details.values()) first = Math.min(first, d.used);
+    detailTimer = later(Math.max(1, first + keepMs - now()), () => { detailTimer = null; sweepDetails(); watchDetails(); });
+    detailTimer.unref?.();
+  }
+  // Two reads of one call that gave the same thing (the name aside, which the session gives).
+  const sameDetail = (a, b) => a.out.equals(b.out) && JSON.stringify({ ...a.fields, name: null }) === JSON.stringify({ ...b.fields, name: null });
+  function keepDetail(d) {
+    details.set(d.tok, d);
+    watchDetails();
+    let bytes = 0;
+    for (const x of details.values()) bytes += x.out.length;
+    for (const [tok, x] of details) {
+      if (details.size <= DETAILS && bytes <= DETAIL_BYTES) break;
+      if (x === d) continue;
+      details.delete(tok);
+      bytes -= x.out.length;
+    }
+  }
+  // Lets go of the results no request asked for in keepMs.
+  function sweepDetails() {
+    const t = now();
+    for (const [tok, d] of details) if (t - d.used >= keepMs) details.delete(tok);
+  }
+  async function detailFields(req, signal) {
+    sweepDetails();
+    const key = `${req.harness}\n${req.file}\n${req.call}\n${req.tail ? 1 : 0}`;
+    let d = null;
+    let at = 0;
+    if (req.next != null) {
+      const t = parseNext(req.next);
+      d = t && t.gen === GEN ? details.get(t.version) : null;
+      if (!d || d.key !== key || t.n > d.out.length || (d.out[t.n] & 0xc0) === 0x80) return JSON.stringify(failure(req.id, "bad_cursor", "a next token of another server run, or of a result no longer kept", req.v));
+      at = t.n;
+    } else {
+      const stamp = stampOf(req.file);
+      const done = (x) => x.fields.state !== "pending" && x.fields.state !== "none";
+      for (const x of details.values()) if (x.key === key && stamp != null && x.stamp === stamp && done(x)) d = x;
+      if (!d) {
+        const args = [script("calls.sh"), ...(req.tail ? ["--tail"] : []), "--detail", req.file, req.harness, req.call];
+        const r = await run(args, { ...env, THREADS_WHOLE: "2" }, runMs, signal);
+        if (signal?.aborted) return null;
+        // Exit 3: no transcript there, which is not an error (missing).
+        // Exit 2: the readers do not take such an id, so no transcript has that call.
+        // Exit 4: calls.sh has no reader for this agent's calls, so no later request does better.
+        if (r.code === 4) return JSON.stringify(failure(req.id, "bad_request", `calls are not read for ${req.harness}`, req.v));
+        if (r.code === 2) return JSON.stringify(failure(req.id, "bad_request", "call is not an id a call can have", req.v));
+        if (r.code !== 0 && r.code !== 3) throw new ReadFailed(r.code, r.stderr);
+        const got = { key, ...detailOf(req.call, r.code === 0 ? r.stdout : "") };
+        got.fields.missing = r.code === 3;
+        // The same result as one kept (the file grew, the call did not change): that one goes
+        // on, so its tokens stand and the output is held once. A call with no result has no
+        // later page and is read again each time, so nothing of it is kept.
+        for (const x of details.values()) if (x.key === key && sameDetail(x, got)) d = x;
+        if (d) d.stamp = stamp;
+        else {
+          d = { tok: ++detailTok, stamp, used: now(), ...got };
+          if (done(d)) keepDetail(d);
+        }
+      }
+      d.fields.name ??= callName(req.file, req.call);
+    }
+    d.used = now();
+    // The one asked for last is the last to be let go.
+    if (details.delete(d.tok)) details.set(d.tok, d);
+    return detailPage(req, d, at);
+  }
+  // One page's reply line: the output's bytes from `at` on (or, from the end, the bytes that
+  // end it), as many as fit under the limit once written as JSON, cut between two characters.
+  function detailPage(req, d, at) {
+    const max = req.max ?? CAP;
+    const total = d.out.length;
+    const fromEnd = req.from === "end" && req.next == null;
+    let fields = d.fields;
+    const lineOf = (output, start, next) => JSON.stringify(reply(req.id, { ...fields, output, at: start, of: total, next }, req.v));
+    const token = (n) => nextToken(GEN, d.tok, n);
+    const roomOf = () => max - 1 - Buffer.byteLength(lineOf("", total, token(total)));
+    // An input that leaves the output no room gives way, by halves, never inside a character.
+    let room = roomOf();
+    while (room < DETAIL_ROOM && fields.input) {
+      const chars = [...fields.input];
+      fields = { ...fields, input: chars.slice(0, Math.floor(chars.length / 2)).join(""), input_cut: true };
+      room = roomOf();
+    }
+    if (room < 4) return JSON.stringify(failure(req.id, "internal", "the call's fields alone are over the reply limit", req.v));
+    const edge = (i) => { while (i > 0 && i < total && (d.out[i] & 0xc0) === 0x80) i--; return i; };
+    let len = Math.min(fromEnd ? total : total - at, room);
+    for (;;) {
+      let start = at;
+      let end = edge(at + len);
+      if (fromEnd) {
+        end = total;
+        start = total - len;
+        while (start < total && (d.out[start] & 0xc0) === 0x80) start++;
+      }
+      const line = lineOf(d.out.toString("utf8", start, end), start, end < total ? token(end) : null);
+      const size = Buffer.byteLength(line) + 1;
+      // A page with output left to give and none of it in it would never end the pull.
+      const none = len > 0 && end === start;
+      if (size <= max && !none) return line;
+      // Not one character fits (a control character is written as six bytes): nothing can be
+      // sent under this limit.
+      if (len <= 1 || none) return JSON.stringify(failure(req.id, "internal", "the call's fields leave no room for a page under the reply limit", req.v));
+      len = Math.max(1, Math.min(len - 1, Math.floor(len * (max - 1024) / size)));
+    }
+  }
+
   // Follow: the session's watchers, kept while follows come.
   function wake(e) { for (const f of e.follows) f.check(); }
   function watchOn(e) {
@@ -564,7 +744,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           case "turns": return turns(req, signal);
           case "turn": return turn(req, signal);
           case "calls": return calls(req, false, signal);
-          case "detail": return calls(req, true, signal);
+          case "detail": return req.rev === 2 ? detailFields(req, signal) : calls(req, true, signal);
           case "follow": return follow(req, signal);
           case "image": return image(req);
         }
@@ -612,5 +792,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // How many sessions it holds now.
   const count = () => sessions.size;
 
-  return { handle, connection, close, waiting, count, subscribe, gen: GEN, sleep };
+  // How many calls' results it keeps for their later pages (detail, revision 2).
+  const kept = () => details.size;
+
+  return { handle, connection, close, waiting, count, kept, subscribe, gen: GEN, sleep };
 }
