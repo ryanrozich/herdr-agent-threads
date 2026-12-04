@@ -89,7 +89,7 @@ import {
   noteSkip, skipNote, markTurn,
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
-import { splitAddress, fileKey, sessionKeyOn, coreHash, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello } from "./remote.js";
+import { splitAddress, fileKey, sessionKeyOn, coreHash, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
@@ -226,6 +226,10 @@ function mark(key, size) {
 // Pasted images, decoded by image.sh into the mod's data folder (kept across installs, never
 // in the repo, trimmed to 200 MB). image() takes paths from the app home.
 const IMG_DIR = `data/${MOD}/images`;
+// A session on another machine: the agents whose images its session server gives
+// (server/image.js), and how long a load that failed waits before it is tried again.
+const IMG_SERVED = ["claude", "codex", "pi"];
+const IMG_RETRY_MS = 30000;
 // Bytes per extractor call. A 6.7 MB busy transcript reads in 4 calls, so the header's
 // percentage moves, and each call's parse and apply run in slices (read()).
 // A read's first extractor call takes CHUNK, so the first figures (and the opening's newest
@@ -7955,14 +7959,40 @@ export default class Threads extends View {
     const u = turn.imgLine;
     if (!u || !turn.images?.length) return;
     this.imgs ??= new Map();
-    if (this.imgs.has(u)) return;
+    // A prompt on another machine is asked for again once its session server answers, and a
+    // load that failed after IMG_RETRY_MS.
+    const was = this.imgs.get(u);
+    if (was && !(was.st === "remote" && serverOn(was.on)) && !(was.st === "fail" && Date.now() - was.at >= IMG_RETRY_MS)) return;
     const s = this.sessions[Number(String(key).split(":")[0])];
     const sid = idOf(s?.file).replace(/[^0-9A-Za-z_-]/g, "");
     if (!s?.file || !sid) { this.imgs.set(u, { st: "err" }); return; }
-    // An image in a session on another machine is not decoded there yet: its tile says so.
-    if (s.on) { this.imgs.set(u, { st: "remote", on: s.on }); return; }
+    if (s.on) {
+      // A session on another machine: its images come through that machine's session server
+      // into this computer's cache. With no server there (no Node), the tile says where it is.
+      if (!serverOn(s.on) || !IMG_SERVED.includes(harnessOfFile(s.file))) { this.imgs.set(u, { st: "remote", on: s.on }); return; }
+      this.imgs.set(u, { st: "wait", on: s.on });
+      (this.imgDue ??= []).push({ u, file: s.file, sid, on: s.on, n: turn.images.length });
+      return;
+    }
     this.imgs.set(u, { st: "wait" });
     (this.imgDue ??= []).push({ u, file: s.file, sid });
+  }
+
+  // A remote prompt's images (job.on): the ones already in the cache, then each other one
+  // page by page from the machine's session server (remote.js fetchImages).
+  async remoteImages(job) {
+    const root = `${appHome()}/${IMG_DIR}`;
+    const dir = imageFolder(job.on, job.sid);
+    const token = Math.random().toString(36).slice(2, 10) || "0";
+    const addr = serverAddr(job.file);
+    const r = await fetchImages({
+      u: job.u, count: job.n,
+      have: () => exec("sh", [SCRIPT("imagecache.sh"), "have", root, dir, job.u, String(job.n)]),
+      ask: (i, at) => rpcOn(job.on, "image", { ...addr, u: job.u, i, at }),
+      put: (name, at, of, args) => exec("sh", [SCRIPT("imagecache.sh"), "part", root, dir, name, token, String(at), String(of), ...args]),
+    });
+    const files = r.files.map((x) => (x.gone ? x : { i: x.i, path: `${IMG_DIR}/${dir}/${x.file}`, w: x.w, h: x.h }));
+    return files.length || !r.failed ? { st: files.length ? "ok" : "err", files, on: job.on } : { st: "fail", on: job.on, at: Date.now() };
   }
 
   flushImages(cx) {
@@ -7974,18 +8004,18 @@ export default class Threads extends View {
       if (!job) { this.imgBusy = false; return; }
       cx.spawn(async (cx) => {
         let files = null;
+        let remote = null;
         try {
-          const r = await exec("sh", [SCRIPT("image.sh"), job.file, job.u, `${appHome()}/${IMG_DIR}`, job.sid, harnessOfFile(job.file)]);
-          if (r.code === 0) {
-            const lines = r.stdout.split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } })
-              .filter((x) => x && Number.isInteger(x.i));
-            // A Pi paste whose temp file is gone: the card says so instead of showing an image.
-            files = [...lines.filter((x) => /^[0-9A-Za-z_-]+-\d+\.(png|jpg|gif|webp)$/.test(String(x.file)))
-              .map((x) => ({ i: x.i, path: `${IMG_DIR}/${job.sid}/${x.file}`, w: Number(x.w) || 0, h: Number(x.h) || 0 })),
-            ...lines.filter((x) => x.gone === true).map((x) => ({ i: x.i, gone: true }))];
+          if (job.on) remote = await this.remoteImages(job);
+          else {
+            const r = await exec("sh", [SCRIPT("image.sh"), job.file, job.u, `${appHome()}/${IMG_DIR}`, job.sid, harnessOfFile(job.file)]);
+            if (r.code === 0) {
+              // A Pi paste whose temp file is gone: the card says so instead of showing an image.
+              files = imageLines(r.stdout).filter((x) => x.file || x.gone).map((x) => (x.gone ? x : { i: x.i, path: `${IMG_DIR}/${job.sid}/${x.file}`, w: x.w, h: x.h }));
+            }
           }
-        } catch { files = null; }
-        this.imgs.set(job.u, files?.length ? { st: "ok", files } : { st: "err" });
+        } catch { files = null; remote = job.on ? { st: "fail", on: job.on, at: Date.now() } : null; }
+        this.imgs.set(job.u, remote ?? (files?.length ? { st: "ok", files } : { st: "err" }));
         this.imgBusy = false;
         this.imgVer = (this.imgVer ?? 0) + 1;
         cx.notify();
@@ -7999,6 +8029,15 @@ export default class Threads extends View {
   imgFile(turn, i) { return this.imgs?.get(turn.imgLine)?.files?.find((f) => f.i === i && !f.gone) ?? null; }
   imgGone(turn, i) { return Boolean(this.imgs?.get(turn.imgLine)?.files?.some((f) => f.i === i && f.gone)); }
   imgState(turn) { return this.imgs?.get(turn.imgLine)?.st ?? "wait"; }
+  // What a tile with no image yet says of a prompt on another machine, or null: while its
+  // images load, when they could not be loaded, and when the machine has no session server.
+  imgNote(turn) {
+    const e = this.imgs?.get(turn.imgLine);
+    if (!e?.on) return null;
+    if (e.st === "wait") return `Loading from ${e.on}`;
+    if (e.st === "fail") return `Image on ${e.on} could not be loaded`;
+    return e.st === "remote" ? `Image on ${e.on}, not shown yet` : null;
+  }
 
   // The tiles over a message (ui.js tileRow): the images that fit, then "+N". Each opens the
   // review at its image.
@@ -8006,15 +8045,16 @@ export default class Threads extends View {
   thumbStrip(t, turn, key) {
     this.wantImages(turn, key);
     const L = this.tileLayout(turn);
+    const note = this.imgNote(turn);
     return h_flex().h(L.size).gap(TILE_GAP).justify_end().items_center().min_w(0)
       .children(L.tiles.map(({ i, w }) => {
         const f = this.imgFile(turn, i);
         return div().flex_none().w(w).h(L.size).rounded(10).overflow_hidden().border_1().border_color(t.border).bg(t.background)
           .when(Boolean(f), (el) => el.child(image(f.path).size_full()))
-          .when(!f && this.imgState(turn) !== "remote", (el) => el.flex().items_center().justify_center().child(svg(ICON("image")).size(16).text_color(t.dim)))
-          .when(!f && this.imgState(turn) === "remote", (el) => el.flex().flex_col().items_center().justify_center().gap(2).px(4)
+          .when(!f && !note, (el) => el.flex().items_center().justify_center().child(svg(ICON("image")).size(16).text_color(t.dim)))
+          .when(!f && Boolean(note), (el) => el.flex().flex_col().items_center().justify_center().gap(2).px(4)
             .child(svg(ICON("image")).size(14).text_color(t.dim))
-            .child(div().text_size(9).text_color(t.dim).text_center().child(`Image on ${this.imgs.get(turn.imgLine).on}, not shown yet`)));
+            .child(div().text_size(9).text_color(t.dim).text_center().child(note)));
       }))
       .when(L.more > 0, (el) => el.child(div().flex_none().w(44).h(L.size).rounded(10).border_1().border_color(t.border).flex().items_center().justify_center()
         .text_size(12).text_color(t.muted).child(`+${L.more}`)));

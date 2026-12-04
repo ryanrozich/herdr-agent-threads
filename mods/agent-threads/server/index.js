@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { apply, newSession, nextChunk, noteSkip, parseChunk, readCap, replaced, rewindTail } from "../core/turns.js";
 import { CAP, V, WAIT_DEFAULT, OPS, callOf, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
 import { watchSession, watchFolder } from "./watch.js";
+import { imagePage, imageStore } from "./image.js";
 
 // The read loop's chunk sizes, as main.js has them (test/server-protocol.test.js compares).
 export const CHUNK = 2 * 1024 * 1024;
@@ -176,6 +177,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   const timers = new Set();
   let closed = false;
   let subs = 0;
+  const images = imageStore({ now });
 
   const later = (ms, fn) => {
     const t = setTimeout(() => { timers.delete(t); fn(); }, ms);
@@ -348,6 +350,16 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     return line;
   }
 
+  // One page of one pasted image of a prompt (server/image.js). It asks nothing of the session
+  // held here: the prompt's line is found in the transcript by its id.
+  async function image(req) {
+    let ok;
+    try { ok = await imagePage(req, images, env); }
+    catch (err) { if (err instanceof RangeError) return JSON.stringify(failure(req.id, "bad_request", err.message)); throw err; }
+    if (!ok) return JSON.stringify(failure(req.id, "read_failed", "the prompt's line or its images were not found"));
+    return JSON.stringify(reply(req.id, ok));
+  }
+
   // Follow: the session's watchers, kept while follows come.
   function wake(e) { for (const f of e.follows) f.check(); }
   function watchOn(e) {
@@ -474,6 +486,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         case "calls": return await calls(req, false);
         case "detail": return await calls(req, true);
         case "follow": return await follow(req);
+        case "image": return await image(req);
       }
     } catch (err) {
       if (err instanceof ReadFailed) return JSON.stringify(failure(id, "read_failed", err.message));

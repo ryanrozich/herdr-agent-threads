@@ -96,7 +96,7 @@ export const REMOTE_FILES = [
   "core/extract-pi.jq", "core/extract.jq", "core/extract.sh", "core/lines.pl", "core/lines.sh",
   "core/opencode-calls-v2.sql", "core/opencode-calls.sql", "core/opencode-read-v2.sql", "core/opencode-read.sql",
   "core/opencode.sh", "core/remote.sh", "core/rpc.sh", "core/turns.js",
-  "server/daemon.js", "server/index.js", "server/nojq.js", "server/protocol.js", "server/rpc.js", "server/serve.js", "server/watch.js", "server/ws.js",
+  "server/daemon.js", "server/image.js", "server/index.js", "server/nojq.js", "server/protocol.js", "server/rpc.js", "server/serve.js", "server/watch.js", "server/ws.js",
 ];
 
 // Where the scripts for hash are kept on a machine whose home is home.
@@ -128,4 +128,63 @@ export function parseServerHello(stdout, hash) {
   if (ok.server !== "agent-threads" || ok.v !== SERVER_V) return { ok: false, why: "version" };
   if (ok.hash !== hash) return { ok: false, why: "hash" };
   return { ok: true, gen: typeof ok.gen === "string" ? ok.gen : null, node: typeof ok.node === "string" ? ok.node : null, pid: Number.isInteger(ok.pid) ? ok.pid : null };
+}
+
+// ---- pasted images of a session on another machine ----
+// The machine's session server gives each image in pages (op image, server/image.js); each page
+// is handed to imagecache.sh on this computer, which keeps the finished file in the mod's image
+// cache, in a folder of the machine's and session's own.
+
+// The cache folder of a session on a machine: letters, digits, - and _ only, and never a
+// local session's folder (its bare id).
+export const imageFolder = (on, sid) => `on-${coreHash([["on", String(on)]]).slice(0, 8)}-${sid}`;
+// A page's base64 as arguments of at most IMG_ARG characters each (a multiple of 4, so each is
+// whole base64): one argument has a limit of its own on Linux.
+export const IMG_ARG = 96000;
+export function imageArgs(data) {
+  const out = [];
+  for (let i = 0; i < data.length; i += IMG_ARG) out.push(data.slice(i, i + IMG_ARG));
+  return out;
+}
+const IMG_EXT = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+const IMG_MAX = 52428800;
+// What image.sh and imagecache.sh print, as [{ i, file, w, h } | { i, gone: true } | { i, at }].
+export function imageLines(stdout) {
+  return String(stdout ?? "").split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } })
+    .filter((x) => x && Number.isInteger(x.i ?? 0))
+    .map((x) => (x.gone === true ? { i: x.i, gone: true }
+      : /^[0-9A-Za-z_-]+-\d+\.(png|jpg|gif|webp)$/.test(String(x.file)) && Number.isInteger(x.i) ? { i: x.i, file: x.file, w: Number(x.w) || 0, h: Number(x.h) || 0 }
+        : Number.isInteger(x.at) && x.i == null ? { at: x.at } : null))
+    .filter(Boolean);
+}
+// A prompt's images, fetched into the cache: { files, failed }. files: each image that is here
+// now ({ i, file, w, h }) or gone there ({ i, gone: true }); failed: whether one could not be
+// loaded (a request or a write that failed, or pages that do not add up).
+//   have()                         imagecache.sh have, as an exec result
+//   ask(i, at)                     the server's image reply (its ok), or a throw
+//   put(name, at, of, args)        imagecache.sh part, as an exec result
+export async function fetchImages({ u, count, have, ask, put }) {
+  const files = [];
+  let failed = false;
+  const here = await have().catch(() => null);
+  const got = new Map((here?.code === 0 ? imageLines(here.stdout) : []).filter((x) => x.file).map((x) => [x.i, x]));
+  for (let i = 0; i < count; i++) {
+    if (got.has(i)) { files.push(got.get(i)); continue; }
+    try {
+      let at = 0;
+      for (let page = 0; ; page++) {
+        const ok = await ask(i, at);
+        if (ok?.gone === true) { files.push({ i, gone: true }); break; }
+        if (ok?.none === true) break;
+        const ext = IMG_EXT[ok?.mt];
+        if (!ext || !Number.isInteger(ok.of) || ok.of < 1 || ok.of > IMG_MAX || ok.at !== at || typeof ok.data !== "string" || !ok.data || ok.data.length % 4 || page > ok.of) throw new Error("not an image page");
+        const r = await put(`${u}-${i}.${ext}`, at, ok.of, imageArgs(ok.data));
+        const line = r?.code === 0 ? imageLines(r.stdout)[0] : null;
+        if (line?.file) { files.push({ ...line, i }); break; }
+        if (!line || !(line.at > at)) throw new Error("the page was not kept");
+        at = line.at;
+      }
+    } catch { failed = true; }
+  }
+  return { files, failed };
 }
