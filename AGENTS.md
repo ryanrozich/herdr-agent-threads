@@ -1,6 +1,6 @@
 # Working on Agent Threads
 
-Agent Threads is a [Herdr](https://herdr.dev) mod: `mods/agent-threads/` is the mod, `RECIPE.md` is the brief another agent builds it from, and `docs/` holds the guide (`usage.md`), the design reference (`reference.md`), the agents it reads (`agents.md`) and how to develop it (`develop.md`). Read `docs/develop.md` before changing code.
+Agent Threads is a [Herdr](https://herdr.dev) mod: `mods/agent-threads/` is the mod, `RECIPE.md` is the brief another agent builds it from, and `docs/` holds the guide (`usage.md`), the design reference (`reference.md`), the agents it reads (`agents.md`), the session server's protocol (`protocol.md`) and how to develop it (`develop.md`). Read `docs/develop.md` before changing code.
 
 ## Main is what people run
 
