@@ -3651,7 +3651,12 @@ test("the Jump to latest pill, the rail card, the Turn card, the ? sheet and toa
     v.toast = { text: "x", at: 1 };
     H.rec = []; v.toastView(th); const tc = rec; H.rec = null;
     v.toast = null;
-    expect(tc.some((e) => e[0] === "bg" && e[1] === rest)).toBe(true);
+    // A toast's fill is its own (toastStyle), a step further from the background, and opaque
+    // like its edge, even where the theme gives popover with alpha.
+    const fills = tc.filter((e) => e[0] === "bg" || e[0] === "border_color").map((e) => e[1]);
+    expect(fills.length).toBe(2);
+    for (const c of fills) expect(c).toMatch(/^#[0-9a-f]{6}$/);
+    expect(fills[0]).not.toBe(rest);
     // The Turn card, opened by i or the pointer on the info icon.
     const turn = v.current().turns.find((x) => x.done);
     H.rec = []; v.detailsCard(th, turn); const dc = rec; H.rec = null;
