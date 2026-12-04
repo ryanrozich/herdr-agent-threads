@@ -204,7 +204,7 @@ The list has one heading row for each turn, then one row for each step of that t
 | `lv` | The ledger version, 1. |
 | `rows` | The page, in the list's order. See the two tables below. |
 | `count` | How many rows the page holds. |
-| `totals` | The whole session's numbers, whatever the filter and the page: `turns`, `steps`, `calls`, `failed`, `input`, `model`, `tools` (the rows in each lane), `user`, `agent` (the messages from each), `tokens`, `worked` (milliseconds), and three lists of row keys: `fails` (the failed calls), `users` (the user's messages) and `partial` (the headings of turns with calls the reader did not keep). |
+| `totals` | The whole session's numbers, whatever the filter and the page: `turns`, `steps`, `calls`, `failed`, `input`, `model`, `tools` (the rows in each lane), `user`, `agent` (the messages from each), `tokens`, `worked` (milliseconds), and three lists of row keys: `fails` (the failed calls), `users` (the user's messages) and `partial` (the headings of turns with calls the reader did not keep). The three lists are `null` when the totals would take over a quarter of the reply's limit (`max`), so a very long session's pages keep their room for rows: page with the `failed` or the `user` filter for those rows. |
 | `filter` | The filter as applied, with all five keys. |
 | `listed` | How many step rows the filter lists in the whole session. |
 | `of` | How many rows the filtered list has, headings included. |
@@ -213,7 +213,7 @@ The list has one heading row for each turn, then one row for each step of that t
 | `partial` | `true` when the rows were not all made within this request. See below. |
 | `loaded`, `missing` | As in `open`. With `loaded` false the rows are of the part read so far. |
 
-The server makes a session's rows once and keeps them until the session changes. It makes at most 2,000 turns' rows in one request. When that is not all of them, the reply has `partial: true`, no rows, `totals`, `listed` and `of` set to `null`, `built` and `turns` (how many turns are done, and how many there are) and a `next`. Send the request again with that `next` until `partial` is `false`. The server goes on only when asked, so a client that stops asking has cancelled the work.
+The server makes a session's rows once and keeps them until the session changes, for every client and whatever `going` says (only the newest turn's rows differ with it). It makes at most 2,000 turns' rows in one request. When that is not all of them, the reply has `partial: true`, no rows, `totals`, `listed` and `of` set to `null`, `built` and `turns` (how many turns are done, and how many there are) and a `next`. Send the request again with that `next` until `partial` is `false`. The server goes on only when asked, so a client that stops asking has cancelled the work.
 
 A `next` from another server run, or from before the session was read again from the top, answers `bad_cursor`. Start over with `next: null`.
 

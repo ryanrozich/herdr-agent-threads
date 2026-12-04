@@ -11,7 +11,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apply, newSession, nextChunk, noteSkip, parseChunk, readCap, replaced, rewindTail } from "../core/turns.js";
 import { ALL_ROWS, agentWritesEnds, filterRows, ledgerItems, ledgerJoin, ledgerTotals, ledgerTurn, readingTurn, sessionHasEnds } from "../core/ledger.js";
-import { CAP, V, WAIT_DEFAULT, OPS, LEDGER_V, LEDGER_PAGE, ledgerToken, parseLedgerToken, wireRow, wireTotals, callOf, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
+import { CAP, V, WAIT_DEFAULT, OPS, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals, callOf, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
 import { watchSession, watchFolder } from "./watch.js";
 
 // The read loop's chunk sizes, as main.js has them (test/server-protocol.test.js compares).
@@ -411,46 +411,59 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
 
   // ledger: the Trajectory's rows, totals and filters, made by core/ledger.js as the pane makes
   // them (one session, in place 0), newest first in pages. The rows of a session's state (its
-  // version, whether it is read to its end, and going) are built once and kept on the session
-  // until that state changes. A request builds at most ledgerTurns turns, newest first, and
-  // lets the other requests run every ledgerSlice: one that does not finish answers partial
-  // with no rows and a next, and the build goes on only when the client asks again, so a client
-  // that stops asking has cancelled.
+  // version and whether it is read to its end) are built once and kept on the session until
+  // that state changes. Only the newest turn's rows differ with going, so every other turn is
+  // built once for both, and two clients that say going differently go on from each other's
+  // build. A request builds at most ledgerTurns turns, newest first, and lets the other
+  // requests run every ledgerSlice: one that does not finish answers partial with no rows and a
+  // next, and the build goes on only when the client asks again, so a client that stops asking
+  // has cancelled.
   const breath = () => new Promise((r) => setImmediate(r));
-  const ledgerKey = (s, going) => `${s.version}.${s.loaded ? 1 : 0}.${going ? 1 : 0}`;
+  const ledgerKey = (s) => `${s.version}.${s.loaded ? 1 : 0}`;
+  // { b, d }: the session's build, and d its rows for this going ({ rows, totals, views }), or
+  // null when they are not all made yet.
   async function ledgerBuilt(e, going) {
+    const g = going ? 1 : 0;
     let budget = ledgerTurns;
     for (;;) {
       const s = e.s;
-      const key = ledgerKey(s, going);
+      const key = ledgerKey(s);
       let b = e.ledger;
       if (!b || b.key !== key) {
         const all = ledgerItems([s]);
-        // The agent is the session's (the pane's rule for a call with no result time).
-        b = e.ledger = { key, all, outs: new Array(all.length), at: all.length, ends: agentWritesEnds(e.harness) || sessionHasEnds(s), rows: null, totals: null, views: new Map() };
+        // The agent is the session's (the pane's rule for a call with no result time). tails:
+        // the newest turn's rows with going off and on; done: the whole list for each.
+        b = e.ledger = { key, all, outs: new Array(all.length), at: all.length, ends: agentWritesEnds(e.harness) || sessionHasEnds(s), tails: [null, null], done: [null, null] };
       }
-      if (b.rows) return b;
+      if (b.done[g]) return { b, d: b.done[g] };
       const last = b.all.length - 1;
+      const made = (i, live) => { const { x, turn } = b.all[i]; return ledgerTurn(x, turn, 0, live, { ends: b.ends, reading: readingTurn(x, turn) }); };
       let moved = false;
       while (b.at > 0 && budget > 0 && !moved) {
         const i = --b.at;
-        const { x, turn } = b.all[i];
-        b.outs[i] = ledgerTurn(x, turn, 0, going && i === last, { ends: b.ends, reading: readingTurn(x, turn) });
+        if (i === last) b.tails[g] = made(i, going);
+        else b.outs[i] = made(i, false);
         budget--;
         if (b.at > 0 && budget > 0 && (last - i + 1) % ledgerSlice === 0) {
           await breath();
           // A read that went on meanwhile changed the session: its rows are made again.
-          moved = closed || e.ledger !== b || ledgerKey(e.s, going) !== key;
+          moved = closed || e.ledger !== b || ledgerKey(e.s) !== key;
         }
       }
-      // Closed, or another request finished these rows meanwhile.
-      if (closed || b.rows) return b;
+      if (closed) return { b, d: null };
       if (moved) continue;
-      if (b.at > 0) return b;
-      b.rows = ledgerJoin(b.all, b.outs);
-      b.totals = ledgerTotals(b.rows);
-      b.outs = null;
-      return b;
+      // Another request finished these rows meanwhile.
+      if (b.done[g]) return { b, d: b.done[g] };
+      if (b.at > 0) return { b, d: null };
+      if (last >= 0) {
+        b.tails[g] ??= made(last, going);
+        b.outs[last] = b.tails[g];
+      }
+      const rows = ledgerJoin(b.all, b.outs);
+      const totals = ledgerTotals(rows);
+      const wire = wireTotals(totals);
+      b.done[g] = { rows, totals: wire, size: Buffer.byteLength(JSON.stringify(wire)), views: new Map() };
+      return { b, d: b.done[g] };
     }
   }
   async function ledger(req) {
@@ -464,21 +477,23 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     } else await pulled(e, req.wait_ms ?? WAIT_DEFAULT);
     const going = req.going === true;
     const filter = { ...ALL_ROWS, ...(req.filter ?? {}) };
-    const b = await ledgerBuilt(e, going);
+    const { b, d } = await ledgerBuilt(e, going);
     e.used = now();
     const s = e.s;
     const seq = cursorOf(s, GEN).seq;
     const max = req.max ?? CAP;
     const ok = { lv: LEDGER_V, count: 0, totals: null, filter, listed: null, of: null, next: null, seq, partial: false, ...state(e) };
-    if (!b.rows) {
+    if (!d) {
       // Not built yet: no rows, how far it is, and a next that asks for the same page again.
       Object.assign(ok, { partial: true, built: b.all.length - b.at, turns: b.all.length, next: ledgerToken(GEN, s.version, end) });
       return withList(req.id, ok, "rows", []);
     }
     const fk = JSON.stringify(filter);
-    let view = b.views.get(fk);
-    if (!view) { view = filterRows(b.rows, filter); b.views.set(fk, view); }
-    ok.totals = wireTotals(b.totals);
+    let view = d.views.get(fk);
+    if (!view) { view = filterRows(d.rows, filter); d.views.set(fk, view); }
+    // The totals' three lists of row keys grow with the session: past a quarter of the reply
+    // they go as null, so a page always has room for rows (the filter still lists those rows).
+    ok.totals = d.size > max / LEDGER_LISTS ? { ...d.totals, fails: null, users: null, partial: null } : d.totals;
     ok.listed = view.n;
     ok.of = view.rows.length;
     // The page: the rows before `end` in the list, the newest first, as many as limit and max

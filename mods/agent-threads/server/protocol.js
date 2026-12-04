@@ -26,6 +26,9 @@ export const LEDGER_V = 1;
 export const LEDGER_PAGE = 500;
 export const LEDGER_PAGE_MAX = 5000;
 export const LEDGER_FILTERS = ["input", "model", "tools", "failed", "user"];
+// The totals' lists of row keys (fails, users, partial) go as null when the totals would take
+// over one part in this many of the reply's limit.
+export const LEDGER_LISTS = 4;
 
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
