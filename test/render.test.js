@@ -13909,7 +13909,7 @@ test("the search count: one match, none, hidden ones, no match selected, and new
   expect(v.filterCount()).toBe("2 of 4 · newest first");
 });
 
-test("a turn that starts to match while the reader is on a match leaves them there; the count moves", async () => {
+test("a turn that starts to match while the reader is on a match leaves them there; their place keeps its number, and the field says a match came in", async () => {
   const { apply } = await import("../mods/agent-threads/core/turns.js");
   const { v, cx, s } = await stepPane();
   v.setQuery("checkout test", cx);
@@ -13920,7 +13920,7 @@ test("a turn that starts to match while the reader is on a match leaves them the
   apply(s, { k: "p", o: "human", t: "And the checkout test on mobile", ts: at(40) });
   settleRows(v, cx);
   expect(v.sel).toBe("0:5");
-  expect(v.filterCount()).toBe("3 of 5 · newest first");
+  expect(v.filterCount()).toBe("2 of 4 · newest first · 1 new");
 });
 
 test("stepping away from the newest match and back leaves following off, so a newer match streaming in does not move the reader", async () => {
@@ -13940,10 +13940,12 @@ test("stepping away from the newest match and back leaves following off, so a ne
   settleRows(v, cx);
   expect(v.sel).toBe("0:7");
   expect(v.follow).toBe(false);
-  expect(v.filterCount()).toBe("2 of 5 · newest first");
+  expect(v.filterCount()).toBe("1 of 4 · newest first · 1 new");
+  // The newer step takes the match that came in into the count, and goes to it.
   v.action("newerMatch", cx);
   settleRows(v, cx);
   expect(v.sel).toBe("0:9");
+  expect(v.filterCount()).toBe("1 of 5 · newest first");
   expect(v.follow).toBe(false);
   v.scrollTo = null;
   // A newer match streams in: the reader stays on #9 and nothing scrolls.
@@ -13953,10 +13955,10 @@ test("stepping away from the newest match and back leaves following off, so a ne
   expect(v.sel).toBe("0:9");
   expect(v.follow).toBe(false);
   expect(v.scrollTo).toBeNull();
-  expect(v.filterCount()).toBe("2 of 6 · newest first");
+  expect(v.filterCount()).toBe("1 of 5 · newest first · 1 new");
 });
 
-test("a turn already in the list whose reply starts to match leaves the reader where they are; the count moves", async () => {
+test("a turn already in the list whose reply starts to match leaves the reader where they are; their place keeps its number", async () => {
   const { apply } = await import("../mods/agent-threads/core/turns.js");
   const { v, cx, s } = await stepPane();
   apply(s, { k: "p", o: "human", t: "Tidy the footer, take 9", ts: at(40) });
@@ -13973,7 +13975,7 @@ test("a turn already in the list whose reply starts to match leaves the reader w
   expect(v.sel).toBe("0:5");
   expect(v.follow).toBe(false);
   expect(v.scrollTo).toBeNull();
-  expect(v.filterCount()).toBe("3 of 5 · newest first");
+  expect(v.filterCount()).toBe("2 of 4 · newest first · 1 new");
 });
 
 test("in the Pinned view the search counts the pins it matches, and says No matches when it matches none of them", async () => {

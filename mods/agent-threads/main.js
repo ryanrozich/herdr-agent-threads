@@ -203,7 +203,7 @@ const TURN_KEYED_RESET = Object.freeze([
   "codeInfo", "landed", "diagramOpened", "outputOpened", "drawingRow", "drawError", "lastRange",
   "stickyShown", "stickyNow", "buildRail", "railMemo", "dayOfRows", "stickRows", "staleRows", "buildStale", "hoverPin", "unpinDown", "railHover", "railQuiet", "railHeld",
   "dayAbove", "railSeen", "focusedEd", "ledgerShown", "ledgerJob", "tlFails", "shareSeen",
-  "find", "found", "matchMemo",
+  "find", "found", "matchMemo", "held", "heldOver", "newMemo",
 ]);
 
 const ICON = (n) => `mods/${MOD}/${n}.svg`;
@@ -4486,6 +4486,9 @@ export default class Threads extends View {
     this.find = null;
     this.found = null;
     this.matchMemo = null;
+    this.held = null;
+    this.heldOver = null;
+    this.newMemo = null;
     const sh = (x) => shiftKey(x, si, k);
     const props = (v, how, opt) => {
       const out = { ...v };
@@ -9802,9 +9805,16 @@ export default class Threads extends View {
       case "newerMatch": {
         // A step is the reader's: a new search's own move to its newest match is called off.
         this.findLand = null;
-        const mk = this.matchKeys(keys);
         const d = name === "olderMatch" ? -1 : 1;
-        const i = mk.indexOf(this.sel);
+        let mk = this.matchKeys(keys);
+        let i = mk.indexOf(this.sel);
+        // Newer from the newest match counted: the matches that came in since are taken into
+        // the count (heldCount), and the step is to the first of them.
+        if (d > 0 && i >= 0 && i === mk.length - 1 && this.heldOver) {
+          this.held = null;
+          mk = this.matchKeys(keys);
+          i = mk.indexOf(this.sel);
+        }
         // A search still being counted (newest first) has not reached every match: from a
         // match it has not counted yet, the step is to the next match in the list that way,
         // not to the newest. It looks for FIND_MS, as a slice of the count does; past that the
@@ -11471,20 +11481,23 @@ export default class Threads extends View {
   // one with no match left that way is dimmed, takes no press, and its tooltip says so.
   stepButtons(t) {
     const { at, n } = this.matchPlace();
+    // At the newest match counted, the newer step takes in the matches that came since.
+    const fresh = this.newMatches();
     const step = (id, icon, tip, name, off, none) => off
       ? div().id(id).flex_none().size(24).flex().items_center().justify_center().opacity(0.35).text_color(t.dim).tooltip(none).child(svg(ICON(icon)).size(14))
       : this.iconButton(t, id, icon, tip, (_e, cx) => { this.action(name, cx); cx.notify(); });
     return [
       step("th-match-older", "chevron-up", "Older match (n)", "olderMatch", at === n, "No older match"),
-      step("th-match-newer", "chevron-down", "Newer match (Shift n)", "newerMatch", at === 1, "No newer match"),
+      step("th-match-newer", "chevron-down", "Newer match (Shift n)", "newerMatch", at === 1 && !fresh, "No newer match"),
     ];
   }
 
   // Where the selection is among the search's matches, counted from the newest, and what the
   // older step reaches: "2 of 7 · newest first", "7 of 7 · first mention", "1 of 1 · only
   // mention", or "7 matches" with no match selected; then matches among hidden agent
-  // messages. In a pane under 420 px, the place alone ("first" at the oldest). For "#12":
-  // where it went.
+  // messages, then the matches that came in since the reader's place was counted ("3 new",
+  // newMatches). In a pane under 420 px, the place alone ("first" at the oldest, "+3" for the
+  // new ones). For "#12": where it went.
   filterCount() {
     const n = jumpTarget(this.query);
     if (n != null) return !n ? "turn #" : this.jumpKey(n) ? `turn ${n}` : `no turn ${n}`;
@@ -11513,8 +11526,9 @@ export default class Threads extends View {
     const tight = this.pw() < 420;
     if (!at) return `${all.toLocaleString()} ${all === 1 ? "match" : "matches"}${hidden}`;
     const end = all === 1 ? "only mention" : at === all ? "first mention" : "newest first";
-    if (tight) return `${at} of ${all}${at === all && all > 1 ? " · first" : ""}`;
-    return `${at} of ${all} · ${end}${hidden}`;
+    const fresh = this.newMatches();
+    if (tight) return `${at} of ${all}${at === all && all > 1 ? " · first" : ""}${fresh ? ` +${fresh.toLocaleString()}` : ""}`;
+    return `${at} of ${all} · ${end}${hidden}${fresh ? ` · ${fresh.toLocaleString()} new` : ""}`;
   }
 
   // ---- the settings card (, or the sliders icon) ----
@@ -12651,9 +12665,40 @@ export default class Threads extends View {
   // is kept by turn, and the field keeps its numbers for those few frames), else what is found so far.
   findNow() {
     const f = this.findStep();
-    if (f.done) return f;
     const was = this.found;
-    return was && was.q === f.q && was.rest === f.rest ? was : f;
+    return this.heldCount(f.done ? f : was && was.q === f.q && was.rest === f.rest ? was : f);
+  }
+  // The count the reader's place is numbered in holds while the selection is on one of its
+  // matches: a match that comes in on a live session is not numbered into it, so no place moves
+  // under the reader and one step is one place. The field says how many came (newMatches), and
+  // they are taken in by the newer step at the newest match counted, by a selection off the
+  // counted matches, by other words in the field, and by a trim (shiftKeys), which numbers
+  // every turn again. Counted from the newest, each match that came in moved every place by
+  // one: a press after two had come in showed "3 of 10" become "6 of 12". Not in the Pinned
+  // view, whose matches are its pins.
+  heldCount(cur) {
+    const h = this.held;
+    if (h && h !== cur && cur.done && h.q === cur.q && h.rest === cur.rest && this.view !== "pinned" && this.sel != null && h.set.has(this.sel)) {
+      this.heldOver = cur;
+      return h;
+    }
+    this.held = cur.done ? cur : null;
+    this.heldOver = null;
+    return cur;
+  }
+  // How many matches the list shows that the held count (heldCount) does not number: the ones
+  // that came in since. 0 with no count held.
+  newMatches() {
+    if (!this.filterText() || this.findNow() !== this.held || !this.heldOver) return 0;
+    const h = this.held;
+    const c = this.heldOver;
+    const rows = this.allRows();
+    const m = this.newMemo;
+    if (m && m.h === h && m.c === c && m.rows === rows && m.ver === (this.baseVer ?? 0)) return m.n;
+    let n = 0;
+    for (const k of this.turnKeys(rows)) if (c.set.has(k) && !h.set.has(k)) n++;
+    this.newMemo = { h, c, rows, ver: this.baseVer ?? 0, n };
+    return n;
   }
   // What a count is of: the text, what decides which turns are shown and their senders' names
   // (rest), and each session as it is now.
