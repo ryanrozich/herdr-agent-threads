@@ -3,7 +3,9 @@
 // WebSocket's port and token, in the lock folder) and dropOwn, which take
 // every path from paths() (built from runDir(): the run folder) and name no other, and in
 // searchindex.js's ownFolder, dropFiles and touch, which write only the search index's own
-// folder and files in it named as an index is. core/rpc.sh writes nothing. test/readonly.test.js leaves server/ to this file, since none of it runs in
+// folder and files in it named as an index is, and follow.js's makeBox, dropBox, takeReq and
+// answer, which write only in the box they are given. core/rpc.sh writes only in that box.
+// test/readonly.test.js leaves server/ to this file, since none of it runs in
 // Herdr.
 import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -12,7 +14,7 @@ import { join } from "node:path";
 
 const mod = join(import.meta.dir, "../mods/agent-threads");
 const ALLOWED = ["ownDir", "writePid", "writeWs", "dropOwn"];
-const WRITERS = { "daemon.js": ALLOWED, "searchindex.js": ["ownFolder", "dropFiles", "touch"] };
+const WRITERS = { "daemon.js": ALLOWED, "searchindex.js": ["ownFolder", "dropFiles", "touch"], "follow.js": ["makeBox", "dropBox", "takeReq", "answer"] };
 const WRITES = /\b(writeFile|writeFileSync|appendFile|appendFileSync|mkdir|mkdirSync|mkdtemp|mkdtempSync|rm|rmSync|rmdir|rmdirSync|unlink|unlinkSync|rename|renameSync|copyFile|copyFileSync|symlink|symlinkSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|utimes|utimesSync|createWriteStream|fs\/promises|cp|cpSync)\b/;
 
 // [name, first line, last line] of every top-level function in a file.
@@ -126,14 +128,21 @@ test("the search index writes only its own folder: files named as an index is, a
   expect(readFileSync(join(dir, "daemon.js"), "utf8")).toContain("{ dir: cacheDir(), ");
 });
 
-test("core/rpc.sh writes nothing and runs only node", () => {
+test("core/rpc.sh writes only in the follow box and runs only node", () => {
   const file = join(mod, "core/rpc.sh");
   const text = existsSync(file) ? readFileSync(file, "utf8") : "";
   expect(text.startsWith("#!/bin/sh\n")).toBe(true);
+  expect(text).toContain('box="${HOME%/}/.cache/agent-threads/run/follow-$h"');
   for (const raw of text.split("\n")) {
     const line = raw.replace(/^\s*#.*$/, "");
-    for (const m of line.matchAll(/(?<![0-9&<])>>?\s*("?[^\s;|&)]+"?)/g)) expect(["/dev/null", "&2", "&1"]).toContain(m[1].replace(/"/g, ""));
-    expect(/\b(rm|mv|cp|touch|tee|truncate|mkdir)\b/.test(line)).toBe(false);
+    for (const m of line.matchAll(/(?<![0-9&])>>?\s*("?[^\s;|&)]+"?)/g)) {
+      const to = m[1].replace(/"/g, "");
+      expect(["/dev/null", "&2", "&1"].includes(to) || /^\$box\/(q|r)\.\$n$|^\$box\/in$/.test(to) ? "ok" : to).toBe("ok");
+    }
+    expect(/\b(mv|cp|touch|tee|truncate|mkdir)\b/.test(line)).toBe(false);
+    // rm and mkfifo name only this request's two files in the box.
+    for (const m of line.matchAll(/\b(?:rm -f|mkfifo)((?: "[^"]*")+)/g)) for (const a of m[1].trim().split(" ")) expect(a).toMatch(/^"\$box\/[qr]\.\$n"$/);
+    expect((line.match(/\b(rm|mkfifo)\b/g) ?? []).length).toBe((line.match(/\b(?:rm -f|mkfifo) "\$box\//g) ?? []).length);
   }
-  expect(text).toContain('exec "$node" "$(dirname "$0")/../server/rpc.js" "$@"');
+  expect(text).toContain('exec "$node" "$here/../server/rpc.js" "$@"');
 });

@@ -53,6 +53,13 @@ const REMOTE_BOOT = `export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[
 // machine, or on this computer with no --on (main.js startServer), Herdr's exec ending whatever a call leaves running. It runs the
 // mod's own core/rpc.sh --daemon (node on server/daemon.js) there and nothing else; no agent,
 // no typing. This exact line, in main.js.
+const RPC_SH_WRITES = [
+  `trap 'kill "$w" "$j" 2> /dev/null; echo "!" >&3; rm -f "$box/r.$n" "$box/q.$n"; exit 7' HUP INT TERM`,
+  `printf '%s\\n' "$1" > "$box/q.$n"`,
+  `exec 3<> "$box/r.$n"`,
+  `printf '%s\\n' "$n" 1<> "$box/in"`,
+  `rm -f "$box/r.$n" "$box/q.$n"`,
+];
 const SERVER_RUN = '  const r = await hc(["run", ...(on ? ["--on", on] : []), "--bg", "--no-parent", "--rm", "--name", serverName(hash), "--json", "sh", `${dir}/core/rpc.sh`, "--daemon"]).catch(() => null);';
 // The one terminal.scroll: this pane's terminal, by a count of lines.
 const TERMINAL_SCROLL = '      if (lines !== 0) run("terminal.scroll", { terminal: this.terminal, lines });';
@@ -149,7 +156,10 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
       // Claude home. imagecache.sh runs on this computer only (it is not in REMOTE_FILES).
       const imageCache = (name === "image.sh" && IMAGE_SH_WRITES.some((re) => re.test(line.trim())))
         || (name === "imagecache.sh" && IMAGE_CACHE_WRITES.some((re) => re.test(line.trim())));
-      if (name.endsWith(".sh") && !imageCache) {
+      // core/rpc.sh writes one request's two files in the session server's follow box (a 0700
+      // folder under ~/.cache/agent-threads/run), and removes them: these exact lines only.
+      const followBox = name === "rpc.sh" && RPC_SH_WRITES.includes(line.trim());
+      if (name.endsWith(".sh") && !imageCache && !followBox) {
         for (const m of line.matchAll(/(?<![0-9&<])>>?\s*("?[^\s;|&)]+"?)/g)) {
           const target = m[1].replace(/"/g, "");
           if (!["$tmp", "$out", "/dev/null", "&2", "&1"].includes(target)) out.push(`${at} writes ${target}`);

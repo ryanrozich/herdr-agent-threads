@@ -99,7 +99,7 @@ export const REMOTE_FILES = [
   "core/extract-pi.jq", "core/extract.jq", "core/extract.sh", "core/ids.js", "core/ledger.js", "core/lines.pl", "core/lines.sh",
   "core/opencode-calls-v2.sql", "core/opencode-calls.sql", "core/opencode-read-v2.sql", "core/opencode-read.sql",
   "core/opencode.sh", "core/remote.sh", "core/rpc.sh", "core/senders.js", "core/trajectory.js", "core/turns.js", "core/words.js",
-  "server/daemon.js", "server/image.js", "server/index.js", "server/nojq.js", "server/protocol.js", "server/rpc.js", "server/searchindex.js", "server/serve.js", "server/watch.js", "server/ws.js",
+  "server/daemon.js", "server/follow.js", "server/image.js", "server/index.js", "server/nojq.js", "server/protocol.js", "server/rpc.js", "server/searchindex.js", "server/serve.js", "server/watch.js", "server/ws.js",
 ];
 
 // Where the scripts for hash are kept on a machine whose home is home.
