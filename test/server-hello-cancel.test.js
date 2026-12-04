@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CODES, DEADLINE_MAX, OPS, RETRY, VERSIONS, WS_OPS, capabilities, check, checkWs, failure } from "../mods/agent-threads/server/protocol.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
+import { listenWs } from "../mods/agent-threads/server/ws.js";
 import { parseServerHello } from "../mods/agent-threads/remote.js";
 import { daemonEnv, daemonPaths, root, rpcRun, serve, sleep, stopDaemons } from "./server-harness.js";
 
@@ -30,6 +31,41 @@ function session() {
 const made = (opts) => { const s = createServer({ hash: "dev", ...opts }); servers.push(s); return s; };
 const sent = async (c, req) => JSON.parse(await c.handle(JSON.stringify({ v: 1, ...req })));
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+const until = async (f, ms = 3000) => { for (const end = Date.now() + ms; Date.now() < end;) { if (await f()) return true; await sleep(25); } return Boolean(await f()); };
+
+// A stand-in sh on the PATH, as calls.sh would be run: it starts a process of its own (a sleep
+// of 30 s), writes that process's pid to a file, and waits for it. started(): the pids so far.
+function slowScript() {
+  const bin = mkdtempSync(join(tmpdir(), "threads-kids-"));
+  const pids = join(bin, "pids");
+  writeFileSync(join(bin, "sh"), `#!${Bun.which("sh")}\nsleep 30 &\necho $! >> ${pids}\nwait\n`, { mode: 0o755 });
+  const started = () => (existsSync(pids) ? readFileSync(pids, "utf8").split("\n").filter(Boolean).map(Number) : []);
+  return { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, started };
+}
+const kids = [];
+afterAll(() => { for (const pid of kids) { try { process.kill(pid, "SIGKILL"); } catch { /* ended */ } } });
+
+// The server's WebSocket in this process, and a client on it that has said hello: send(msg),
+// next(ms) (the next message, or null), close().
+const listeners = [];
+afterAll(() => { for (const l of listeners) l.close(); });
+async function wsOn(server) {
+  const l = await listenWs(server, { token: "t" });
+  listeners.push(l);
+  const open = () => new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${l.port}/`);
+    const got = [];
+    ws.onmessage = (ev) => got.push(JSON.parse(String(ev.data)));
+    ws.onerror = () => reject(new Error("no WebSocket connection"));
+    const next = async (ms = 3000) => { await until(() => got.length > 0, ms); return got.shift() ?? null; };
+    ws.onopen = async () => {
+      ws.send(JSON.stringify({ id: "h", v: 1, op: "hello", token: "t" }));
+      const hello = await next();
+      resolve({ hello, send: (m) => ws.send(JSON.stringify(m)), next, close: () => ws.close() });
+    };
+  });
+  return { open };
+}
 
 test("hello naming versions 1 and 2 answers the version picked, each op with its revision and limits, the reply limit and the error codes", async () => {
   const r = await S.ask({ op: "hello", versions: [1, 2] });
@@ -235,3 +271,120 @@ test("the mod reads what a server can do from its hello, and from an older serve
   // The mod speaks version 1: a reply in another version is not taken.
   expect(parseServerHello(await made().handle(JSON.stringify({ id: 1, op: "hello", versions: [2] })), "dev")).toEqual({ ok: false, why: "version" });
 });
+
+test("calls and detail past their deadline answer timeout, and every process their script started is ended", async () => {
+  const slow = slowScript();
+  const server = made({ env: slow.env });
+  const conn = server.connection();
+  const addr = session();
+  for (const req of [{ op: "calls", ids: ["toolu_x"] }, { op: "detail", call: "toolu_x" }]) {
+    const before = slow.started().length;
+    const at = Date.now();
+    const r = await sent(conn, { id: req.op, ...req, ...addr, deadline_ms: 400 });
+    expect(r.error?.code).toBe("timeout");
+    expect(r.error?.retry).toBe("later");
+    expect(Date.now() - at).toBeLessThan(5000);
+    const pid = slow.started()[before];
+    expect(pid > 0).toBe(true);
+    kids.push(pid);
+    // The sleep the script started, not only the script: nothing of the request runs on.
+    expect(await until(() => !alive(pid))).toBe(true);
+  }
+}, 30000);
+
+test("a cancelled calls, and one whose connection closed, leave no process of their script running", async () => {
+  const slow = slowScript();
+  const server = made({ env: slow.env });
+  const addr = session();
+  const ends = [(conn) => sent(conn, { id: "c", op: "cancel", target: "work" }), (conn) => conn.close()];
+  for (const [i, end] of ends.entries()) {
+    const conn = server.connection();
+    const work = sent(conn, { id: "work", op: "calls", ...addr, ids: ["toolu_x"] });
+    expect(await until(() => slow.started().length === i + 1)).toBe(true);
+    const pid = slow.started()[i];
+    kids.push(pid);
+    expect(alive(pid)).toBe(true);
+    await end(conn);
+    expect((await work).error?.code).toBe("cancelled");
+    expect(await until(() => !alive(pid))).toBe(true);
+  }
+}, 30000);
+
+test("an extractor that runs past the server's own limit is ended with the processes it started", async () => {
+  const slow = slowScript();
+  const server = made({ env: slow.env, runMs: 300 });
+  const r = await sent(server.connection(), { id: 1, op: "calls", ...session(), ids: ["toolu_x"] });
+  expect(r.ok?.code).toBe(124);
+  const pid = slow.started()[0];
+  expect(pid > 0).toBe(true);
+  kids.push(pid);
+  expect(await until(() => !alive(pid))).toBe(true);
+}, 30000);
+
+test("turn past its deadline answers timeout", async () => {
+  // The session's read never ends, so turn waits for it.
+  const slow = slowScript();
+  const server = made({ env: slow.env, runMs: 2000 });
+  const at = Date.now();
+  const r = await sent(server.connection(), { id: 1, op: "turn", ...session(), n: 1, at: 0, deadline_ms: 300 });
+  expect(r.error?.code).toBe("timeout");
+  expect(r.error?.retry).toBe("later");
+  expect(Date.now() - at).toBeLessThan(1900);
+  for (const pid of slow.started()) kids.push(pid);
+}, 30000);
+
+test("over the WebSocket, cancel's reply comes first and the ended follow answers cancelled after it", async () => {
+  const server = made();
+  const addr = session();
+  const c = await (await wsOn(server)).open();
+  // The connection is the WebSocket's own: its hello lists cancel beside the three WebSocket ops.
+  expect(c.hello?.ok?.capabilities?.cancel).toEqual({ rev: 1 });
+  expect(c.hello?.ok?.capabilities?.subscribe?.rev).toBe(1);
+  expect(c.hello?.ok?.pushes?.length).toBeGreaterThan(0);
+  c.send({ id: 1, v: 1, op: "open", ...addr });
+  const cursor = (await c.next())?.ok?.cursor;
+  expect(cursor).toBeTruthy();
+  c.send({ id: "f1", v: 1, op: "follow", ...addr, cursor, wait_ms: 20000 });
+  expect(await until(() => server.waiting())).toBe(true);
+  c.send({ id: 3, v: 1, op: "cancel", target: "f1" });
+  const first = await c.next();
+  const second = await c.next();
+  expect(first).toEqual({ id: 3, v: 1, ok: { target: "f1", found: true } });
+  expect(second?.id).toBe("f1");
+  expect(second?.error?.code).toBe("cancelled");
+  expect(server.waiting()).toBe(false);
+  c.close();
+}, 30000);
+
+test("a WebSocket connection that closes ends the follow it had in flight", async () => {
+  const server = made();
+  const addr = session();
+  const c = await (await wsOn(server)).open();
+  c.send({ id: 1, v: 1, op: "open", ...addr });
+  const cursor = (await c.next())?.ok?.cursor;
+  c.send({ id: "f1", v: 1, op: "follow", ...addr, cursor, wait_ms: 20000 });
+  expect(await until(() => server.waiting())).toBe(true);
+  c.close();
+  // Held for its 20 s otherwise, and the daemon with it.
+  expect(await until(() => !server.waiting(), 2000)).toBe(true);
+}, 30000);
+
+test("in version 2 an ack the server refuses is answered, and in version 1 it still has no reply", async () => {
+  const server = made();
+  const c = await (await wsOn(server)).open();
+  c.send({ v: 2, op: "ack", upto: 4, sub: 1 });
+  const r = await c.next();
+  expect(r?.id).toBe(null);
+  expect(r?.v).toBe(2);
+  expect(r?.error?.code).toBe("bad_request");
+  expect(r?.error?.message).toContain('"sub"');
+  c.send({ v: 2, op: "ack", upto: "4" });
+  expect((await c.next())?.error?.message).toContain("upto");
+  // One the server takes has no reply in either version, and version 1 none for a bad one.
+  c.send({ v: 2, op: "ack", upto: 0 });
+  c.send({ v: 1, op: "ack", upto: "4" });
+  c.send({ v: 1, op: "ack", upto: 0, sub: 1 });
+  c.send({ id: "after", v: 1, op: "cancel", target: "none" });
+  expect((await c.next())?.id).toBe("after");
+  c.close();
+}, 30000);

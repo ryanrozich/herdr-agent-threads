@@ -132,5 +132,4 @@ export function parseServerHello(stdout, hash) {
   if (ok.server !== "agent-threads" || ok.v !== SERVER_V) return { ok: false, why: "version" };
   if (ok.hash !== hash) return { ok: false, why: "hash" };
   return { ok: true, gen: typeof ok.gen === "string" ? ok.gen : null, node: typeof ok.node === "string" ? ok.node : null, pid: Number.isInteger(ok.pid) ? ok.pid : null, caps: capsOf(ok) };
-
 }

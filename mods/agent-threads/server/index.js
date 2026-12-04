@@ -8,7 +8,7 @@
 // Each session is built as the mod's own reader builds it (main.js Threads.read), from the
 // same extractors run as child processes, and nothing of the budget: the server only reads
 // transcripts and writes nothing.
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apply, newSession, nextChunk, noteSkip, parseChunk, readCap, replaced, rewindTail } from "../core/turns.js";
@@ -50,19 +50,38 @@ class ReadFailed extends Error {
   }
 }
 
-// An extractor that runs past ms is ended, with every process it started (its own process
-// group), and gives exit 124, so a stalled read fails and lets go of its session. signal: the
-// request's own (cancelled, or past its deadline), which ends it the same way, with exit 125.
+// An extractor that runs past ms is ended, with every process it started, and gives exit 124,
+// so a stalled read fails and lets go of its session. signal: the request's own (cancelled, or
+// past its deadline), which ends it the same way, with exit 125. spawn, not execFile, which
+// does not pass `detached` on: the script must lead a process group of its own for the group
+// to be ended, or only the sh goes and its perl and jq read on.
 function run(args, env, ms = RUN_MS, signal = null) {
   return new Promise((resolve) => {
     let timer = null;
     let settled = false;
+    let child = null;
+    let stdout = "";
+    let stderr = "";
+    let size = 0;
     const end = () => { try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} } };
     const stop = () => { end(); done({ code: 125, stdout: "", stderr: "the request was ended" }); };
     const done = (r) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener("abort", stop); resolve(r); };
-    const child = execFile("sh", args, { encoding: "utf8", maxBuffer: MAX_BUFFER, env, detached: true }, (err, stdout, stderr) => {
-      const code = err ? (typeof err.code === "number" ? err.code : 1) : 0;
-      done({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") || (err && typeof err.code !== "number" ? String(err.message) : "") });
+    const failed = (message) => done({ code: 1, stdout, stderr: stderr || message });
+    try { child = spawn("sh", args, { env, detached: true }); } catch (err) { failed(String(err?.message ?? err)); return; }
+    const take = (stream, add) => {
+      stream.setEncoding("utf8");
+      stream.on("data", (d) => {
+        size += d.length;
+        if (size > MAX_BUFFER) { end(); failed(`the extractor wrote more than ${MAX_BUFFER} characters`); return; }
+        add(d);
+      });
+    };
+    take(child.stdout, (d) => { stdout += d; });
+    take(child.stderr, (d) => { stderr += d; });
+    child.on("error", (err) => failed(String(err?.message ?? err)));
+    child.on("close", (code, sig) => {
+      if (typeof code === "number") done({ code, stdout, stderr });
+      else failed(`the extractor was ended by ${sig ?? "a signal"}`);
     });
     timer = setTimeout(() => {
       end();

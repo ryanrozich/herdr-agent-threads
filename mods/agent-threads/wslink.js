@@ -26,8 +26,10 @@
 // - hello's reply says what the server can do (its capabilities, each op by name; a server from
 //   before them has an ops list only). cancel(owner) ends the requests a pane has out when it
 //   closes: those not sent yet fail here, and those sent are named to the server with cancel,
-//   when it has that op, so they stop taking one of the IN_FLIGHT places. A server without it
-//   is sent nothing, and the requests end by themselves as before.
+//   when it has that op, so they stop taking one of the IN_FLIGHT places. A cancel has a reply
+//   of its own, so it takes one of those places itself until it is answered, and waits for one
+//   when all are taken: the server never owes more than IN_FLIGHT replies. A server without
+//   the op is sent nothing, and the requests end by themselves as before.
 // No timer functions here: the module loads in Herdr (test/server-terminal.test.js).
 import { CREDITS, V, capsOf } from "./server/protocol.js";
 
@@ -198,17 +200,25 @@ export class WsLink {
     this.queue = this.queue.filter((q) => q.owner !== owner);
     for (const q of waiting) { q.reject(cancelledError()); n++; }
     if (!this.sock || !this.can("cancel")) return n;
-    for (const q of [...this.pending.values()]) {
-      if (q.owner !== owner || q.sock !== this.sock) continue;
-      // Its reply is read and dropped (no request waits on it), and takes no place in flight.
-      if (this.put(this.sock, { id: ++this.ids, op: "cancel", v: V, target: q.msg.id })) n++;
+    const named = [];
+    for (const q of this.pending.values()) {
+      if (q.owner !== owner || q.sock !== this.sock || q.cancelling) continue;
+      q.cancelling = true;
+      // The server answers a cancel too, so it goes out as a request does, in one of the
+      // IN_FLIGHT places and ahead of what waits: more replies than that are never owed.
+      named.push({ msg: { id: ++this.ids, op: "cancel", v: V, target: q.msg.id }, resolve() {}, reject() {}, onOk: null, owner: null, sock: this.sock, target: q.msg.id });
+      n++;
     }
+    this.queue.unshift(...named);
+    this.pump();
     return n;
   }
   pump() {
     while (this.out < IN_FLIGHT && this.queue.length) {
       const q = this.queue.shift();
       if (q.sock !== this.sock) { q.reject(lostError()); continue; }
+      // A cancel whose request was answered while it waited for a place has nothing to end.
+      if (q.target != null && !this.pending.has(q.target)) continue;
       this.pending.set(q.msg.id, q);
       this.out++;
       if (!this.put(q.sock, q.msg)) { this.drop(q.sock, true); return; }

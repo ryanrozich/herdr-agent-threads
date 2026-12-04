@@ -8,7 +8,7 @@ Version 2 is for a client that is not the mod. Today it is version 1 with two st
 
 ## The golden file
 
-`test/fixtures/protocol/v1.golden` holds real request lines and the reply line each one got, for every op and for every error a request alone can cause (all but `read_failed` and `internal`), first as lines and then over the WebSocket. `test/server-golden.test.js` sends the requests again and fails when a reply or a push differs, so a change to what the file covers shows as a diff of that file. The same test checks that this page has a section for every op and a row for every error code.
+`test/fixtures/protocol/v1.golden` holds real request lines and the reply line each one got, for every op and for every error a request alone can cause (all but `read_failed` and `internal`, and `cancelled` and `timeout`, which need a request still in flight), first as lines and then over the WebSocket. `test/server-golden.test.js` sends the requests again and fails when a reply or a push differs, so a change to what the file covers shows as a diff of that file. The same test checks that this page has a section for every op and a row for every error code.
 
 To change the protocol: change the code, run `bun test/make-golden.js` to write the file again, read the diff, and change this page to match. The requests are the `STEPS` and `WS_STEPS` lists in `test/make-golden.js`, read against the short made-up transcript `test/fixtures/protocol/session.jsonl`.
 
@@ -63,11 +63,11 @@ What version 2 changes from version 1:
 
 - `open` and the first page of `turns` wait for the read no longer than the deadline. When the read is not done by then the reply is what the server has so far, with `partial: true` beside `loaded: false`. The reply's cursor is where to go on from.
 - `follow` waits no longer than the deadline, and answers `woke: "timeout"`.
-- `turn`, `calls` and `detail` answer the error `timeout`. A `calls` or `detail` script still running is ended.
+- `turn`, `calls` and `detail` answer the error `timeout`. A `calls` or `detail` script still running is ended, with every process it started.
 
 A request with no `deadline_ms` behaves as before.
 
-**Cancelling.** `cancel` ends a request that the same connection has in flight (see the op). The ended request answers the error `cancelled`.
+**Cancelling.** `cancel` ends a request that the same connection has in flight (see the op). The ended request answers the error `cancelled`. Each `cancel` has a reply too, so a client that bounds how many replies it may be owed counts a `cancel` as one of them.
 
 **Closing a connection** ends every request it had in flight, and its subscriptions. So a client on a transport that sends one request per connection (`rpc.sh`) cancels by going away: once its process ends, the server holds nothing for it. Requests sent on standard input share one connection, which lasts as long as the server.
 
@@ -244,7 +244,7 @@ Ends a request this connection has in flight.
 | --- | --- |
 | `target` | The `id` of the request to end. |
 
-Reply: `target` and `found` (whether a request with that id was in flight on this connection). The ended request answers the error `cancelled`, usually before `cancel`'s own reply. When one id is out more than once, all of them end.
+Reply: `target` and `found` (whether a request with that id was in flight on this connection). The ended request still gets a reply of its own, the error `cancelled`, and it comes after `cancel`'s reply. So `found: true` means the request is being ended, not that it has answered: wait for its own reply before using its id again. When one id is out more than once, all of them end.
 
 `found: false` is not an error: the request may have been answered a moment before. A request of another connection is never found. A subscription is ended with `unsubscribe`, not with `cancel`.
 
@@ -307,7 +307,7 @@ Says the client has read every push up to a number, which gives the connection i
 | --- | --- |
 | `upto` | A push's number, an integer from 0. Every push up to it counts as read. |
 
-`ack` takes no `id` and has no reply, not even for a bad `upto`.
+`ack` takes no `id` and has no reply. In version 1 that holds for a bad `upto` too. In version 2 an `ack` the server refuses (a bad `upto`, or a field `ack` does not have) answers `bad_request` with `id: null`, since an ack dropped in silence would stop the pushes with nothing to show why.
 
 ### `unsubscribe`
 

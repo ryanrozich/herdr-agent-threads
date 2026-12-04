@@ -7,7 +7,8 @@
 // connection is hello with the token; anything else, or another token, gets bad_token and the
 // connection is closed. Then every op of OPS, answered by id (cancel ends a request this
 // connection has out, and the connection's end all of them), and the WebSocket's own
-// (protocol.js WS_OPS): subscribe, unsubscribe, and ack, which has no reply. A connection
+// (protocol.js WS_OPS): subscribe, unsubscribe, and ack, which has no reply (but a version 2
+// ack that is refused is answered with the error). A connection
 // sends at most `credits` pushes (the last subscribe's, CREDITS by default) that it has not had
 // acknowledged: gpui-kit closes a connection at its ninth unread message, and a pane can be
 // too busy to read for a while. What changes meanwhile waits in the session, and goes as one
@@ -161,7 +162,9 @@ function serveConn(socket, head, server, tokenOk, track) {
       const bad = checkWs(req);
       if (bad) {
         const { code, message, ...more } = bad;
-        if (req.op !== "ack") write(JSON.stringify(failure(idOf(req), code, message, versionOf(req), more)));
+        // ack has no reply in version 1, not even a refusal. Version 2 answers one it refuses
+        // (an ack carries no id, so with id null): an ack dropped in silence stops the pushes.
+        if (req.op !== "ack" || req.v >= 2) write(JSON.stringify(failure(idOf(req), code, message, versionOf(req), more)));
         return;
       }
       if (req.op === "ack") { acked = Math.min(seq, Math.max(acked, req.upto)); pushAll(); return; }
