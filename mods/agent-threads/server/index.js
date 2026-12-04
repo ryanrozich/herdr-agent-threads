@@ -376,8 +376,17 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // none has got anywhere since, the tail does not answer in its place.
   async function newest(e, req) {
     const until = now() + (req.wait_ms ?? WAIT_DEFAULT);
+    // Whether this request has asked for a read yet: a session already read to its end, or a
+    // file that was missing, is read again first, as a plain turns does, for what it gained.
+    let asked = false;
     for (;;) {
-      if (e.s.loaded || e.s.missing) return null;
+      if (e.s.loaded || e.s.missing) {
+        if (asked) return null;
+        asked = true;
+        await pulled(e, Math.max(0, until - now()));
+        continue;
+      }
+      asked = true;
       const top = pull(e);
       const tl = tailOf(e);
       const ready = Boolean(tl?.ready) && !e.failed;
@@ -401,6 +410,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     let size;
     try { size = statSync(e.file).size; } catch { return null; }
     let tl = e.tail;
+    // A file shorter than the tail was read to is another file: its tail is read anew.
+    if (tl && size < tl.s.offset) tl = e.tail = null;
     if (!tl) {
       if (!(size > tailMin)) return null;
       const s = freshSession(e.file, e.harness);

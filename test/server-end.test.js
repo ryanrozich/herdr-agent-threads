@@ -353,3 +353,45 @@ test("a small file not read yet answers no turns from the end, then its newest o
   expect(whole.ok.loaded).toBe(true);
   expect(numbers(whole)).toEqual(range(16, 20));
 }, 60000);
+
+test("a session read to its end answers a turn the file gained since, from the end", async () => {
+  const ask = server();
+  const file = session(20);
+  const whole = await ask({ file, from: "end", limit: 5 });
+  expect(whole.ok.loaded).toBe(true);
+  expect(numbers(whole)).toEqual(range(16, 20));
+  appendFileSync(file, `${prompt(9000, "Live 1.")}\n${answer(9001, "ok")}\n`);
+  const more = await ask({ file, from: "end", limit: 5 });
+  expect(more.ok.count).toBe(21);
+  expect(numbers(more)).toEqual(range(17, 21));
+  expect(prompts(more).at(-1)).toBe("Live 1.");
+}, 60000);
+
+test("a file that was missing answers its turns from the end once it is there", async () => {
+  const ask = server();
+  const dir = mkdtempSync(join(tmpdir(), "threads-srv-end-"));
+  dirs.push(dir);
+  const file = join(dir, `${SID}.jsonl`);
+  const none = await ask({ file, from: "end", limit: 5 });
+  expect(none.ok).toMatchObject({ missing: true, turns: [] });
+  writeFileSync(file, `${prompt(2, "Question 1.")}\n${answer(3, "Answer 1.")}\n`);
+  const there = await ask({ file, from: "end", limit: 5 });
+  expect(there.ok.missing).toBe(false);
+  expect(prompts(there)).toEqual(["Question 1."]);
+}, 60000);
+
+test("a file that got shorter than its tail was read to has its tail read anew", async () => {
+  const h = held();
+  const file = session(400, filler);
+  const first = await h.ask({ file, from: "end", limit: 5 });
+  expect(prompts(first).at(-1)).toBe("Question 400.");
+  const lines = [];
+  for (let k = 1; k <= 300; k++) lines.push(prompt(2 * k, `Question ${k}.`), answer(2 * k + 1, filler(k)));
+  writeFileSync(file, `${lines.join("\n")}\n`);
+  const size = statSync(file).size;
+  expect(size).toBeGreaterThan(2 * SPAN);
+  const second = await h.ask({ file, from: "end", limit: 5 });
+  expect(second.ok.loaded).toBe(false);
+  expect(second.ok.tail).toMatchObject({ at: size - SPAN, size });
+  expect(prompts(second).at(-1)).toBe("Question 300.");
+}, 60000);
