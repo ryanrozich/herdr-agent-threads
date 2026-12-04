@@ -5,7 +5,7 @@
 // several, so a client that stops asking has cancelled. Made-up sessions only.
 import { afterAll, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { ALL_ROWS, filterRows, ledgerBuild, toggleFilter } from "../mods/agent-threads/core/ledger.js";
@@ -191,6 +191,21 @@ test("a build too long for one request answers partial with a next, and goes on 
   expect([again.ok.partial, again.ok.count]).toEqual([false, 5]);
 }, 60000);
 
+// Turns of one prompt and one reply each, numbered from `from`, as a Claude Code transcript's
+// lines; tag makes the session's id and the lines' ids.
+function plainTurns(from, count, tag) {
+  const id = `00000000-0000-4000-8000-0000000000${tag}`;
+  const at = (i) => new Date(Date.UTC(2026, 10, 1, 9, 0, 0) + i * 1000).toISOString();
+  const out = [];
+  for (let i = from; i < from + count; i++) {
+    const u = `00000000-0000-4000-90${tag}-${String(i * 2).padStart(12, "0")}`;
+    const a = `00000000-0000-4000-90${tag}-${String(i * 2 + 1).padStart(12, "0")}`;
+    out.push(JSON.stringify({ parentUuid: null, cwd: "/w/shop", sessionId: id, type: "user", message: { role: "user", content: `Step ${i}.` }, uuid: u, timestamp: at(i * 2) }));
+    out.push(JSON.stringify({ parentUuid: u, cwd: "/w/shop", sessionId: id, type: "assistant", message: { id: `msg_${i}`, model: "stub-1", role: "assistant", type: "message", content: [{ type: "text", text: "Done." }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }, uuid: a, timestamp: at(i * 2 + 1) }));
+  }
+  return `${out.join("\n")}\n`;
+}
+
 test("two clients that say going differently both get their rows of a long session, each build going on from the other's", async () => {
   const file = staged("--extra", "40", "--open");
   const addr = { file, harness: "claude" };
@@ -227,16 +242,7 @@ test("a session with more messages than a reply holds keys for still pages: the 
   // 6,000 turns of one prompt and one reply: the list of the user's row keys alone is over
   // the least max.
   const file = join(mkdtempSync(join(tmpdir(), "threads-srv-ledger-")), "long.jsonl");
-  const id = "00000000-0000-4000-8000-000000000042";
-  const at = (i) => new Date(Date.UTC(2026, 10, 1, 9, 0, 0) + i * 1000).toISOString();
-  const out = [];
-  for (let i = 0; i < 6000; i++) {
-    const u = `00000000-0000-4000-9000-${String(i * 2).padStart(12, "0")}`;
-    const a = `00000000-0000-4000-9000-${String(i * 2 + 1).padStart(12, "0")}`;
-    out.push(JSON.stringify({ parentUuid: null, cwd: "/w/shop", sessionId: id, type: "user", message: { role: "user", content: `Step ${i}.` }, uuid: u, timestamp: at(i * 2) }));
-    out.push(JSON.stringify({ parentUuid: u, cwd: "/w/shop", sessionId: id, type: "assistant", message: { id: `msg_${i}`, model: "stub-1", role: "assistant", type: "message", content: [{ type: "text", text: "Done." }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }, uuid: a, timestamp: at(i * 2 + 1) }));
-  }
-  writeFileSync(file, `${out.join("\n")}\n`);
+  writeFileSync(file, plainTurns(0, 6000, 42));
   const addr = { file, harness: "claude" };
   const ref = ledgerBuild([refBuild(file)], { agent: "claude" });
   expect(ref.totals.turns).toBe(6000);
@@ -346,6 +352,29 @@ test("a next from before the session was read again from the top is refused", as
   const r = await ask({ op: "ledger", ...ADDR, limit: 5, next: first.ok.next });
   expect(r.error?.code).toBe("bad_cursor");
 });
+
+test("a next is refused when the session is read again from the top while that page's rows are made", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "threads-srv-ledger-")), "swap.jsonl");
+  writeFileSync(file, plainTurns(0, 12000, 43));
+  const addr = { file, harness: "claude" };
+  // One turn a slice: the build lets the server's other work run after every turn.
+  const { ask } = server({ ledgerTurns: 100000, ledgerSlice: 1 });
+  const first = await ask({ op: "ledger", ...addr, limit: 5 });
+  expect([first.ok.partial, first.ok.count, typeof first.ok.next]).toEqual([false, 5, "string"]);
+  // The session grows, so its rows are to be made again, and the next still stands.
+  appendFileSync(file, plainTurns(12000, 1, 43));
+  const grown = await ask({ op: "open", ...addr });
+  expect(grown.ok.count).toBe(12001);
+  // Then another session takes the file's place. The page is asked for first, and the read
+  // that finds the new file ends while the old one's 12,001 turns are being made into rows.
+  writeFileSync(file, plainTurns(0, 3, 44));
+  const [page, open] = await Promise.all([ask({ op: "ledger", ...addr, limit: 5, next: first.ok.next }), ask({ op: "open", ...addr })]);
+  expect(open.ok.count).toBe(3);
+  expect(page.error?.code).toBe("bad_cursor");
+  // Started over, the new session's rows come.
+  const over = await ask({ op: "ledger", ...addr });
+  expect([over.ok.totals.turns, over.ok.next]).toEqual([3, null]);
+}, 120000);
 
 // Every file a module loads, itself included, by the import lines in its source.
 function loaded(file, seen = new Set()) {
