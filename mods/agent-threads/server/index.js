@@ -177,7 +177,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   const timers = new Set();
   let closed = false;
   let subs = 0;
-  const images = imageStore({ now });
+  let images = null;
 
   const later = (ms, fn) => {
     const t = setTimeout(() => { timers.delete(t); fn(); }, ms);
@@ -354,6 +354,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // held here: the prompt's line is found in the transcript by its id.
   async function image(req) {
     let ok;
+    // The store's timer is one of this server's own (ended by close), and does not hold the
+    // process open.
+    images ??= imageStore({ now, later: (ms, fn) => { const t = later(ms, fn); t.unref?.(); return t; } });
     try { ok = await imagePage(req, images, env); }
     catch (err) { if (err instanceof RangeError) return JSON.stringify(failure(req.id, "bad_request", err.message)); throw err; }
     if (!ok) return JSON.stringify(failure(req.id, "read_failed", "the prompt's line or its images were not found"));

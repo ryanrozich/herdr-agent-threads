@@ -42,11 +42,15 @@ function grepLine(file, flag, pattern, env) {
 const parse = (line) => { try { return JSON.parse(line); } catch { return null; } };
 const list = (x) => (Array.isArray(x) ? x.filter((b) => b && typeof b === "object") : []);
 
-// One block as an image: { mt, buf }, or { none: true } for a kind that is not drawn or has no data.
+// One block as an image: { mt, buf }, or { none: true } for a kind that is not drawn or has no
+// data. mt is what the bytes say, not what the transcript calls them (a JPEG under image/png is
+// served as a JPEG, so the client's cache keeps it); bytes that are none of the four kinds are
+// not served.
 function block(mt, data) {
   if (!TYPES[mt] || typeof data !== "string" || !data) return { none: true };
   const buf = Buffer.from(data, "base64");
-  return buf.length && buf.length <= IMAGE_MAX ? { mt, buf } : { none: true };
+  const kind = magic(buf);
+  return kind && buf.length <= IMAGE_MAX ? { mt: kind, buf } : { none: true };
 }
 
 // A Pi paste's temp file: its bytes when it is a plain file that starts like an image, gone
@@ -95,11 +99,23 @@ export async function readImages({ file, harness, u, env = process.env }) {
 }
 
 // A small store of the prompts last asked for, so an image's later pages do not read the
-// transcript again: at most bytes of image data (the newest prompt always stays), each let go
-// after keepMs unused.
-export function imageStore({ bytes = 64 * 1024 * 1024, keepMs = 120000, now = Date.now } = {}) {
+// transcript again: at most bytes of image data (the prompt being asked for always stays, or
+// each of its pages would read and decode the line again), each let go once keepMs have passed
+// with no request for it. A timer does that (later(ms, fn), which must not keep the process
+// alive), so the bytes go whether or not another image request comes.
+const unref = (ms, fn) => { const t = setTimeout(fn, ms); t.unref?.(); return t; };
+export function imageStore({ bytes = 64 * 1024 * 1024, keepMs = 120000, now = Date.now, later = unref } = {}) {
   const kept = new Map();
   const sizeOf = (images) => images.reduce((n, im) => n + (im.buf?.length ?? 0), 0);
+  let timer = false;
+  // Drops what is past keepMs, and looks again when the oldest left is due.
+  const sweep = () => {
+    timer = false;
+    const t = now();
+    let oldest = Infinity;
+    for (const [k, e] of kept) { if (t - e.at > keepMs) kept.delete(k); else oldest = Math.min(oldest, e.at); }
+    if (kept.size) { timer = true; later(Math.max(1, oldest + keepMs - t) + 1, sweep); }
+  };
   return {
     get size() { return kept.size; },
     async get(req, env) {
@@ -122,6 +138,7 @@ export function imageStore({ bytes = 64 * 1024 * 1024, keepMs = 120000, now = Da
         kept.delete(k);
         total -= x.size;
       }
+      if (!timer) { timer = true; later(keepMs + 1, sweep); }
       return e.images;
     },
   };

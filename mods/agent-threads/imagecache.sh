@@ -9,8 +9,10 @@
 #   imagecache.sh part <cache root> <folder> <name> <token> <at> <of> <base64>...
 #     adds the bytes at offset <at> of an image of <of> bytes (each argument whole base64).
 #     Prints {"at":N}, the bytes it has now, or once it has them all and they start like the
-#     kind its name says, the image's line as above. <token> keeps two panes' loads apart.
-# Exit 2: a bad argument. 5: the page does not follow what is here, or the image is not one.
+#     kind its name says, the image's line as above. <token> keeps two panes' loads apart: a
+#     pane uses one token, so a load it tries again writes over the part its last try left.
+# Exit 2: a bad argument. 5: the page does not follow what is here (the load may be tried
+# again). 6: all the bytes are here and are not the image the name says (it never will be).
 set -eu
 mode=$1
 root=$2
@@ -73,8 +75,8 @@ case $mode in
     mkdir -p "$dir"
     part="$dir/.$name.$token.part"
     if [ "$at" -eq 0 ]; then
-      # Parts a load left behind a day ago go first.
-      find "$dir" -type f -name '.*.part' -mmin +1440 -exec rm -f {} + 2> /dev/null || :
+      # Parts no load wrote to for an hour go first, in every session's folder.
+      find "$root" -type f -name '.*.part' -mmin +60 -exec rm -f {} + 2> /dev/null || :
       : > "$part"
     fi
     [ -f "$part" ] && [ "$(($(wc -c < "$part")))" -eq "$at" ] || { echo "the page does not follow" >&2; exit 5; }
@@ -87,14 +89,15 @@ case $mode in
       printf '{"at":%s}\n' "$size"
       exit 0
     fi
-    [ "$(magic "$part")" = "${name##*.}" ] || { rm -f "$part"; echo "not an image" >&2; exit 5; }
+    [ "$(magic "$part")" = "${name##*.}" ] || { rm -f "$part"; echo "not an image" >&2; exit 6; }
     mv -f "$part" "$dir/$name"
     i=${name%.*}
     show "$name" "${i##*-}"
-    # Keep the cache under max_kb: drop the least recently used files, a few at a time.
+    # Keep the cache under max_kb: drop the least recently used files, a few at a time. A part
+    # (its name starts with a dot) is a load still under way, and is left.
     n=0
     while [ "$n" -lt 50 ] && [ "$(du -sk "$root" | cut -f1)" -gt "$max_kb" ]; do
-      old=$(find "$root" -type f -name '*-*.*' ! -name "$name" -exec ls -tr {} + 2> /dev/null | head -n 20)
+      old=$(find "$root" -type f -name '*-*.*' ! -name '.*' ! -name "$name" -exec ls -tr {} + 2> /dev/null | head -n 20)
       [ -n "$old" ] || break
       echo "$old" | while IFS= read -r f; do rm -f "$f"; done
       n=$((n + 1))

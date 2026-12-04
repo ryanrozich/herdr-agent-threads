@@ -133,10 +133,11 @@ for mt in $types; do
   i=$((i + 1))
 done
 
-# Keep the cache under max_kb: drop the least recently used files, a few at a time.
+# Keep the cache under max_kb: drop the least recently used files, a few at a time. A name that
+# starts with a dot is imagecache.sh's part of a load still under way, and is left.
 n=0
 while [ "$n" -lt 50 ] && [ "$(du -sk "$root" | cut -f1)" -gt "$max_kb" ]; do
-  old=$(find "$root" -type f -name '*-*.*' -exec ls -tr {} + 2> /dev/null | head -n 20)
+  old=$(find "$root" -type f -name '*-*.*' ! -name '.*' -exec ls -tr {} + 2> /dev/null | head -n 20)
   [ -n "$old" ] || break
   echo "$old" | while IFS= read -r f; do rm -f "$f"; done
   n=$((n + 1))

@@ -157,34 +157,59 @@ export function imageLines(stdout) {
         : Number.isInteger(x.at) && x.i == null ? { at: x.at } : null))
     .filter(Boolean);
 }
-// A prompt's images, fetched into the cache: { files, failed }. files: each image that is here
-// now ({ i, file, w, h }) or gone there ({ i, gone: true }); failed: whether one could not be
-// loaded (a request or a write that failed, or pages that do not add up).
+// The server's error codes that say an image will never load: the prompt's line or its image
+// line is not in the transcript, or the image is past the prompt's last.
+export const IMG_FINAL = ["read_failed", "bad_request"];
+// imagecache.sh's exit for bytes that are all here and are no image.
+const IMG_NOT_ONE = 6;
+// A prompt's images, fetched into the cache: { files, failed, fail, final, lost }.
+//   files   each image that is here now ({ i, file, w, h }) or gone there ({ i, gone: true })
+//   fail    the images (i) that did not load and may on another try: an error reply of the
+//           server's other than IMG_FINAL, a write that failed, pages that do not add up
+//   final   the images that will not load however often they are asked for (IMG_FINAL, or bytes
+//           the cache does not keep as an image)
+//   lost    the machine gave no reply: nothing more was asked of it, and the images not yet
+//           loaded are in fail
+//   failed  whether any image is in fail or final
+// The callbacks:
 //   have()                         imagecache.sh have, as an exec result
-//   ask(i, at)                     the server's image reply (its ok), or a throw
+//   ask(i, at)                     the server's image reply (its ok), or a throw: with the
+//                                  server's code when it answered with an error, with none when
+//                                  it did not answer
 //   put(name, at, of, args)        imagecache.sh part, as an exec result
 export async function fetchImages({ u, count, have, ask, put }) {
   const files = [];
-  let failed = false;
+  const fail = [];
+  const final = [];
+  let lost = false;
+  // Why the images after this one are not asked for: "final" or "lost".
+  let stop = null;
   const here = await have().catch(() => null);
   const got = new Map((here?.code === 0 ? imageLines(here.stdout) : []).filter((x) => x.file).map((x) => [x.i, x]));
   for (let i = 0; i < count; i++) {
     if (got.has(i)) { files.push(got.get(i)); continue; }
+    if (stop) { (stop === "final" ? final : fail).push(i); continue; }
+    let never = false;
     try {
       let at = 0;
       for (let page = 0; ; page++) {
-        const ok = await ask(i, at);
+        let ok;
+        try { ok = await ask(i, at); } catch (e) {
+          if (IMG_FINAL.includes(e?.code)) { stop = "final"; never = true; } else if (!e?.code) { stop = "lost"; lost = true; }
+          throw e;
+        }
         if (ok?.gone === true) { files.push({ i, gone: true }); break; }
         if (ok?.none === true) break;
         const ext = IMG_EXT[ok?.mt];
         if (!ext || !Number.isInteger(ok.of) || ok.of < 1 || ok.of > IMG_MAX || ok.at !== at || typeof ok.data !== "string" || !ok.data || ok.data.length % 4 || page > ok.of) throw new Error("not an image page");
         const r = await put(`${u}-${i}.${ext}`, at, ok.of, imageArgs(ok.data));
+        if (r?.code === IMG_NOT_ONE) { never = true; throw new Error("not an image"); }
         const line = r?.code === 0 ? imageLines(r.stdout)[0] : null;
         if (line?.file) { files.push({ ...line, i }); break; }
         if (!line || !(line.at > at)) throw new Error("the page was not kept");
         at = line.at;
       }
-    } catch { failed = true; }
+    } catch { (never ? final : fail).push(i); }
   }
-  return { files, failed };
+  return { files, failed: fail.length + final.length > 0, fail, final, lost };
 }

@@ -6,7 +6,7 @@
 // test: a PNG of generated pixels, never a real one.
 import { test, expect, afterEach } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, copyFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -174,7 +174,7 @@ test("imagecache.sh keeps an image from its pages, lists it afterwards, and refu
   expect(imageLines(cache("have", dir, "on-1-s", U, "2").stdout).map((x) => [x.i, x.file])).toEqual([[0, `${U}-0.png`]]);
   // Bytes that are not the kind the name says are not kept.
   const junk = Buffer.from("not an image at all");
-  expect(cache("part", dir, "on-1-s", `${U}-1.png`, "tok2", "0", String(junk.length), junk.toString("base64")).status).toBe(5);
+  expect(cache("part", dir, "on-1-s", `${U}-1.png`, "tok2", "0", String(junk.length), junk.toString("base64")).status).toBe(6);
   expect(readdirSync(join(dir, "on-1-s"))).toEqual([`${U}-0.png`]);
   // Names and folders that would leave the cache.
   for (const args of [["../x", `${U}-0.png`], ["on-1-s", "../a-0.png"], ["on-1-s", ".a-0.png"], ["on-1-s", "a-0.sh"], ["on-1-s", "a/b-0.png"]]) {
@@ -230,7 +230,7 @@ test("fetchImages says so when an image could not be loaded, and keeps the ones 
     u: U, count: 3,
     have: async () => ({ code: 0, stdout: "" }),
     ask: async (i, at) => {
-      if (i === 0) throw new Error("the machine went away");
+      if (i === 0) throw Object.assign(new Error("the server said internal"), { code: "internal" });
       if (i === 2) return { u: U, i, count: 3, gone: true };
       return { u: U, i, count: 3, mt: "image/png", of: a.length, at, data: a.toString("base64") };
     },
@@ -240,13 +240,135 @@ test("fetchImages says so when an image could not be loaded, and keeps the ones 
   expect(r.files.map((f) => [f.i, f.file ?? null, f.gone ?? false])).toEqual([[1, `${U}-1.png`, false], [2, null, true]]);
   // A page whose offset is not the one asked for, and a write that fails.
   const off = await fetchImages({ u: U, count: 1, have: async () => ({ code: 0, stdout: "" }), ask: async () => ({ mt: "image/png", of: 9, at: 3, data: "AAAA" }), put: async () => ({ code: 0, stdout: "" }) });
-  expect(off).toEqual({ files: [], failed: true });
+  expect(off).toMatchObject({ files: [], failed: true, fail: [0], final: [] });
   const full = await fetchImages({ u: U, count: 1, have: async () => ({ code: 0, stdout: "" }), ask: async (_i, at) => ({ mt: "image/png", of: 9, at, data: "AAAA" }), put: async () => ({ code: 5, stdout: "" }) });
-  expect(full).toEqual({ files: [], failed: true });
+  expect(full).toMatchObject({ files: [], failed: true, fail: [0], final: [] });
   // A page's base64 goes as arguments under the size one argument may have.
   const args = imageArgs("A".repeat(IMG_ARG * 2 + 8));
   expect(args.map((x) => x.length)).toEqual([IMG_ARG, IMG_ARG, 8]);
   expect(IMG_ARG % 4).toBe(0);
+});
+
+// ---- what the reviewers found ----
+// Bytes that start like a JPEG, whatever a transcript calls them.
+const jpeg = (n, seed = 7) => { const b = Buffer.alloc(n, seed); b.set([0xff, 0xd8, 0xff, 0xe0], 0); return b; };
+const typedLine = (u, mt, buf) => ({ type: "user", uuid: u, parentUuid: null, sessionId: SID, timestamp: "2026-11-01T09:00:00.000Z",
+  message: { role: "user", content: [{ type: "text", text: "Look [Image #1]" }, { type: "image", source: { type: "base64", media_type: mt, data: buf.toString("base64") } }] } });
+
+test("an image the transcript calls a PNG but is a JPEG is served as what its bytes say, and loads into the cache", async () => {
+  const img = jpeg(5000);
+  const file = jsonl([typedLine(U, "image/png", img), typedLine("00000000-0000-4000-8000-000000000042", "image/png", Buffer.from("no image, though it is long enough to look at"))]);
+  const ask = await server();
+  const addr = { file, harness: "claude", u: U };
+  const got = await whole(ask, addr, 0);
+  expect(got.r.ok.mt).toBe("image/jpeg");
+  expect(got.bytes.equals(img)).toBe(true);
+  // Bytes that are none of the four kinds have nothing to give: the tile stays the plain icon.
+  expect((await ask({ op: "image", file, harness: "claude", u: "00000000-0000-4000-8000-000000000042", i: 0 })).r.ok).toMatchObject({ none: true });
+  const dir = tmp("label");
+  const r = await fetchImages({
+    u: U, count: 1,
+    have: async () => { const h = cache("have", dir, "on-1-s", U, "1"); return { code: h.status, stdout: h.stdout }; },
+    ask: async (i, at) => (await ask({ op: "image", ...addr, i, at })).r.ok,
+    put: async (name, at, of, args) => { const p = cache("part", dir, "on-1-s", name, "tok", String(at), String(of), ...args); return { code: p.status, stdout: p.stdout }; },
+  });
+  expect(r).toMatchObject({ failed: false, fail: [], final: [] });
+  expect(r.files.map((f) => f.file)).toEqual([`${U}-0.jpg`]);
+  expect(readFileSync(join(dir, "on-1-s", `${U}-0.jpg`)).equals(img)).toBe(true);
+}, 30000);
+
+test("the server lets go of a prompt's image bytes two minutes after the last request, with no other request needed", async () => {
+  const { imageStore, imagePage } = await import(join(modDir, "server/image.js"));
+  const file = jsonl([claudeLine(U, [png(40, 30, 3)])]);
+  let t = 1000;
+  const due = [];
+  const store = imageStore({ now: () => t, later: (ms, fn) => { due.push({ ms, fn }); return due.length; } });
+  expect((await imagePage({ file, harness: "claude", u: U, i: 0 }, store)).of).toBeGreaterThan(0);
+  expect(store.size).toBe(1);
+  expect(due.length).toBe(1);
+  expect(due[0].ms).toBeGreaterThanOrEqual(120000);
+  // Asked for again a minute on: the look that was due finds it in use and comes back later.
+  t += 60000;
+  await imagePage({ file, harness: "claude", u: U, i: 0 }, store);
+  t += 61000;
+  due.shift().fn();
+  expect(store.size).toBe(1);
+  expect(due.length).toBe(1);
+  t += 60000;
+  due.shift().fn();
+  expect(store.size).toBe(0);
+  expect(due.length).toBe(0);
+  // The real timer does not keep the server's process alive.
+  const real = imageStore({ keepMs: 30 });
+  await imagePage({ file, harness: "claude", u: U, i: 0 }, real);
+  expect(await waitFor(() => real.size === 0, 80)).toBe(true);
+}, 30000);
+
+test("fetchImages tells an image that may load later from one that never will, and stops asking a machine that does not answer", async () => {
+  const a = png(12, 12, 4);
+  const dir = tmp("kinds");
+  const put = async (name, at, of, args) => { const p = cache("part", dir, "on-1-s", name, "tok", String(at), String(of), ...args); return { code: p.status, stdout: p.stdout }; };
+  const have = async () => ({ code: 0, stdout: "" });
+  const page = (i, at) => ({ u: U, i, count: 4, mt: "image/png", of: a.length, at, data: a.toString("base64") });
+  const coded = (code) => Object.assign(new Error(`the server said ${code}`), { code });
+  // The server answered with an error of its own for one image: only that one is tried again.
+  const one = await fetchImages({ u: U, count: 3, have, put, ask: async (i, at) => { if (i === 1) throw coded("internal"); return page(i, at); } });
+  expect(one).toMatchObject({ failed: true, fail: [1], final: [], lost: false });
+  expect(one.files.map((f) => f.i)).toEqual([0, 2]);
+  // The prompt's line is not there, or an image is past the last: none of the rest is asked for, or ever will be.
+  for (const code of ["read_failed", "bad_request"]) {
+    let asks = 0;
+    const r = await fetchImages({ u: `${U.slice(0, -1)}${code.length % 10}`, count: 4, have, put, ask: async (i, at) => { asks++; if (i >= 1) throw coded(code); return page(i, at); } });
+    expect(r, code).toMatchObject({ failed: true, fail: [], final: [1, 2, 3], lost: false });
+    expect(asks, code).toBe(2);
+  }
+  // The machine does not answer: one request, not one per image.
+  let asks = 0;
+  const lost = await fetchImages({ u: U, count: 12, have, put, ask: async () => { asks++; throw new Error("did not answer"); } });
+  expect(asks).toBe(1);
+  expect(lost).toMatchObject({ files: [], failed: true, final: [], lost: true });
+  expect(lost.fail.length).toBe(12);
+  // Bytes the cache will not keep as an image (its exit 6) are not downloaded again.
+  const junk = Buffer.from("not an image at all");
+  const no = await fetchImages({ u: "00000000-0000-4000-8000-000000000049", count: 1, have, put, ask: async (_i, at) => ({ mt: "image/png", of: junk.length, at, data: junk.toString("base64") }) });
+  expect(no).toMatchObject({ files: [], failed: true, fail: [], final: [0] });
+});
+
+test("a load tried again writes over its own part file, and parts left an hour ago are removed wherever they are", () => {
+  const dir = tmp("parts");
+  const a = png(200, 150, 5);
+  const half = a.subarray(0, 30000).toString("base64");
+  for (let n = 0; n < 3; n++) expect(cache("part", dir, "on-1-s", `${U}-0.png`, "pane1", "0", String(a.length), half).stdout.trim()).toBe('{"at":30000}');
+  expect(readdirSync(join(dir, "on-1-s"))).toEqual([`.${U}-0.png.pane1.part`]);
+  // Another session's folder holds a part nobody wrote to for two hours.
+  mkdirSync(join(dir, "on-2-s"));
+  const stale = join(dir, "on-2-s", `.${U}-0.png.gone.part`);
+  writeFileSync(stale, "x");
+  const then = new Date(Date.now() - 2 * 3600 * 1000);
+  utimesSync(stale, then, then);
+  expect(cache("part", dir, "on-1-s", `${U}-1.png`, "pane1", "0", String(a.length), half).status).toBe(0);
+  expect(existsSync(stale)).toBe(false);
+  expect(readdirSync(join(dir, "on-1-s")).sort()).toEqual([`.${U}-0.png.pane1.part`, `.${U}-1.png.pane1.part`]);
+});
+
+test("the trim leaves a load that is still under way alone, in imagecache.sh and in image.sh", () => {
+  const dir = tmp("trim-part");
+  const a = png(200, 150, 6);
+  const b = png(200, 150, 8);
+  const cut = 30000;
+  expect(cache("part", dir, "on-1-s", `${U}-0.png`, "toka", "0", String(a.length), a.subarray(0, cut).toString("base64")).stdout.trim()).toBe(`{"at":${cut}}`);
+  // Another image is finished while the cache is over its size.
+  const small = { encoding: "utf8", env: { ...process.env, HERDR_THREADS_IMAGE_KB: "40" } };
+  expect(spawnSync("sh", [cacheSh, "part", dir, "on-2-s", `${U}-0.png`, "tokb", "0", String(b.length), ...imageArgs(b.toString("base64"))], small).status).toBe(0);
+  expect(existsSync(join(dir, "on-1-s", `.${U}-0.png.toka.part`))).toBe(true);
+  // A local prompt's images are decoded into the same cache, over its size too.
+  const file = jsonl([claudeLine(U, [png(200, 150, 9)])]);
+  const local = spawnSync("sh", [join(modDir, "image.sh"), file, U, dir, "local-s", "claude"], small);
+  expect(local.status).toBe(0);
+  expect(existsSync(join(dir, "on-1-s", `.${U}-0.png.toka.part`))).toBe(true);
+  const p3 = cache("part", dir, "on-1-s", `${U}-0.png`, "toka", String(cut), String(a.length), ...imageArgs(a.subarray(cut).toString("base64")));
+  expect(p3.status).toBe(0);
+  expect(readFileSync(join(dir, "on-1-s", `${U}-0.png`)).equals(a)).toBe(true);
 });
 
 // ---- the pane ----
@@ -331,7 +453,7 @@ test("an image that cannot be loaded from m3 says so in plain words, and is aske
   const fake = serve("m3");
   const inner = H.rpcHook;
   let refuse = true;
-  H.rpcHook = async (at, req) => (at === "m3" && req?.op === "image" && refuse ? { id: req.id, v: 1, error: { code: "read_failed", message: "the prompt's line or its images were not found" } } : inner(at, req));
+  H.rpcHook = async (at, req) => (at === "m3" && req?.op === "image" && refuse ? { id: req.id, v: 1, error: { code: "internal", message: "something went wrong" } } : inner(at, req));
   const { v, cx } = await paneOn("m3/t4");
   const turns = (v.current()?.turns ?? []).filter((t) => t.images.length);
   expect(await waitFor(() => { frame(v, cx); cx.flush(); return turns.every((t) => v.imgState(t) === "fail"); })).toBe(true);
@@ -351,3 +473,125 @@ test("with no session server on m1 the tile still says where the image is", asyn
   expect(words(v, cx)).toContain("Image on m1, not shown yet");
   expect(v.imgDue ?? []).toEqual([]);
 }, 60000);
+
+// The fake machine's server with a say over each image request: what(req) gives a reply line's
+// error code, "lost" for a call that gives no reply, or null to let the server answer.
+function serveWith(on, what) {
+  const fake = serve(on);
+  const inner = H.rpcHook;
+  const asked = [];
+  H.rpcHook = async (at, req) => {
+    if (at !== on || req?.op !== "image") return inner(at, req);
+    asked.push(req);
+    const w = what(req);
+    if (w === "lost") return { code: 1, stdout: "", stderr: "the link dropped\n" };
+    return w ? { id: req.id, v: 1, error: { code: w, message: "refused by the test" } } : inner(at, req);
+  };
+  return { fake, asked };
+}
+const imageTurns = (v) => (v.current()?.turns ?? []).filter((t) => t.images.length);
+const settle = (v, cx, f) => waitFor(() => { frame(v, cx); cx.flush(); return f(); });
+const idle = (v) => !v.imgBusy && !v.imgBusyOn && !(v.imgDue?.length) && !(v.imgDueOn?.length);
+
+test("a prompt with one image loaded and one not shows the first, says so on the other's tile, and asks for that one again by itself", async () => {
+  const m = fakeMachine("m4");
+  claudeOn(m, fixture("--extra", "2", "--images"));
+  let refuse = true;
+  const { asked } = serveWith("m4", (req) => (refuse && req.i === 1 ? "internal" : null));
+  const { v, cx } = await paneOn("m4/t4");
+  const turns = imageTurns(v);
+  const two = turns.find((t) => t.images.length === 2);
+  expect(two).toBeTruthy();
+  expect(await settle(v, cx, () => turns.every((t) => v.imgState(t) === "ok") && idle(v))).toBe(true);
+  expect(v.imgFile(two, 0)).not.toBe(null);
+  expect(v.imgFile(two, 1)).toBe(null);
+  expect(v.imgNote(two, 1)).toBe("Image on m4 could not be loaded");
+  expect(v.imgNote(two, 0)).toBe(null);
+  expect(words(v, cx)).toContain("Image on m4 could not be loaded");
+  // The viewer has the one that loaded; the pane set a timer for the other, half a minute on.
+  const timer = cx.timers.find((x) => x.ms >= 30000 && x.ms < 31000);
+  expect(timer).toBeTruthy();
+  // Before that time a draw asks nothing.
+  const before = asked.length;
+  frame(v, cx); cx.flush();
+  expect(asked.length).toBe(before);
+  // The time comes with nothing else drawing the pane: the timer's own draw asks, for image 1 only.
+  refuse = false;
+  for (const e of v.imgs.values()) if (e.at) e.at = Date.now() - 31000;
+  let notified = 0;
+  timer.fn({ ...cx, notify: () => { notified++; } });
+  expect(notified).toBe(1);
+  expect(await settle(v, cx, () => v.imgFile(two, 1) !== null && idle(v))).toBe(true);
+  expect(v.imgFile(two, 0)).not.toBe(null);
+  expect(v.imgNote(two, 1)).toBe(null);
+  expect(asked.slice(before).every((r) => r.u === two.imgLine && r.i === 1)).toBe(true);
+  expect(words(v, cx)).not.toContain("Image on m4 could not be loaded");
+}, 60000);
+
+test("a prompt whose images the server cannot find shows the plain tile, as on this computer, and is not asked for again", async () => {
+  const m = fakeMachine("m5");
+  claudeOn(m, fixture("--extra", "2", "--images"));
+  const { asked } = serveWith("m5", () => "read_failed");
+  const { v, cx } = await paneOn("m5/t4");
+  const turns = imageTurns(v);
+  expect(await settle(v, cx, () => turns.every((t) => v.imgState(t) === "err") && idle(v))).toBe(true);
+  const said = words(v, cx);
+  expect(said.filter((w) => /m5/.test(w) && /[Ii]mage|Loading/.test(w))).toEqual([]);
+  // One request for each prompt, however many images it has, and none later.
+  expect(asked.length).toBe(turns.length);
+  expect(cx.timers.filter((x) => x.ms >= 30000)).toEqual([]);
+  for (const e of v.imgs.values()) e.at = Date.now() - 3600000;
+  for (let n = 0; n < 5; n++) { frame(v, cx); cx.flush(); await new Promise((r) => setTimeout(r, 20)); }
+  expect(asked.length).toBe(turns.length);
+}, 60000);
+
+test("a machine that stops answering is asked once, not once for every image of every prompt", async () => {
+  const m = fakeMachine("m6");
+  claudeOn(m, fixture("--extra", "2", "--images"));
+  const { asked } = serveWith("m6", () => "lost");
+  const { v, cx } = await paneOn("m6/t4");
+  const turns = imageTurns(v);
+  expect(turns.reduce((n, t) => n + t.images.length, 0)).toBeGreaterThan(2);
+  expect(await settle(v, cx, () => turns.every((t) => v.imgState(t) === "remote") && idle(v))).toBe(true);
+  expect(asked.length).toBe(1);
+  expect(words(v, cx)).toContain("Image on m6, not shown yet");
+}, 60000);
+
+test("an image that keeps failing is asked for a few times, each wait longer than the last, and then left", async () => {
+  const m = fakeMachine("m7");
+  claudeOn(m, fixture("--extra", "2", "--images"));
+  const { asked } = serveWith("m7", () => "internal");
+  const { v, cx } = await paneOn("m7/t4");
+  const turns = imageTurns(v);
+  const all = turns.reduce((n, t) => n + t.images.length, 0);
+  const waits = [];
+  for (let round = 1; round <= 5; round++) {
+    expect(await settle(v, cx, () => turns.every((t) => v.imgState(t) === "fail" && v.imgs.get(t.imgLine).tries === round) && idle(v)), `round ${round}`).toBe(true);
+    expect(asked.length).toBe(all * round);
+    waits.push(Math.max(0, ...cx.timers.filter((x) => x.ms >= 30000).map((x) => x.ms)));
+    cx.timers = cx.timers.filter((x) => x.ms < 30000);
+    // Half a minute on is too soon from the second failure.
+    for (const e of v.imgs.values()) e.at = Date.now() - 31000;
+    if (round > 1) { frame(v, cx); cx.flush(); expect(asked.length).toBe(all * round); }
+    for (const e of v.imgs.values()) e.at = Date.now() - 3600000;
+  }
+  expect(waits.slice(0, 4).map((ms) => Math.round(ms / 1000))).toEqual([30, 60, 120, 240]);
+  expect(waits[4]).toBe(0);
+  for (let n = 0; n < 5; n++) { frame(v, cx); cx.flush(); await new Promise((r) => setTimeout(r, 20)); }
+  expect(asked.length).toBe(all * 5);
+  expect(words(v, cx)).toContain("Image on m7 could not be loaded");
+}, 60000);
+
+test("images of a session on this computer do not wait behind a load from another machine", () => {
+  const v = new Threads();
+  const cx = makeCx();
+  v.imgs = new Map();
+  v.imgDueOn = [{ u: "far", file: "/x/far.jsonl", sid: "s", on: "m8", n: 1 }];
+  v.flushImages(cx);
+  expect(v.imgBusyOn).toBe(true);
+  // The far load is under way (its timer has not run yet): a local prompt is still taken up.
+  v.imgDue = [{ u: "near", file: "/x/near.jsonl", sid: "s" }];
+  v.flushImages(cx);
+  expect(v.imgBusy).toBe(true);
+  expect(cx.timers.length).toBe(2);
+});

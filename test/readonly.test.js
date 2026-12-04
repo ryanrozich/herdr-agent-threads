@@ -33,11 +33,11 @@ const IMAGE_SH_WRITES = [
 // images of a session on another machine (its part file, the finished file, and the trim).
 const IMAGE_CACHE_WRITES = [
   /^touch "\$dir\/\$uuid-\$i\.\$e"$/,
-  /^find "\$dir" -type f -name '\.\*\.part' -mmin \+1440 -exec rm -f \{\} \+ 2> \/dev\/null \|\| :$/,
+  /^find "\$root" -type f -name '\.\*\.part' -mmin \+60 -exec rm -f \{\} \+ 2> \/dev\/null \|\| :$/,
   /^: > "\$part"$/,
   /^printf %s "\$b" \| base64 --decode >> "\$part" 2> \/dev\/null \|\| \{ rm -f "\$part"; echo "not base64" >&2; exit 5; \}$/,
   /^\[ "\$size" -le "\$of" \] \|\| \{ rm -f "\$part"; echo "past the end" >&2; exit 5; \}$/,
-  /^\[ "\$\(magic "\$part"\)" = "\$\{name##\*\.\}" \] \|\| \{ rm -f "\$part"; echo "not an image" >&2; exit 5; \}$/,
+  /^\[ "\$\(magic "\$part"\)" = "\$\{name##\*\.\}" \] \|\| \{ rm -f "\$part"; echo "not an image" >&2; exit 6; \}$/,
   /^mv -f "\$part" "\$dir\/\$name"$/,
   /^echo "\$old" \| while IFS= read -r f; do rm -f "\$f"; done$/,
 ];
