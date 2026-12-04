@@ -1392,7 +1392,7 @@ export default class Threads extends View {
       });
       return;
     }
-    if (p.open === "inspector" && !p.terminal) { this.initOpener(p, cx); return; }
+    if ((p.open === "inspector" || p.open === "pinned") && !p.terminal) { this.initOpener(p, cx); return; }
     this.start(p, cx);
   }
 
@@ -1403,21 +1403,40 @@ export default class Threads extends View {
   // close; its Chat is open, so close, focus the Chat and ask it for the Inspector, as y does
   // there; or this pane is the Inspector, alone beside the terminal: it starts as the pane y
   // splits off, on that terminal (start), with alone set so it does not close with a Chat.
+  // props().open "pinned" (the palette's Open Pinned): the terminal's Chat is asked for its
+  // Pinned column, as v there; with no Chat this pane is the Chat, at the width Cmd-Shift-T
+  // gives one, and opens the column once it has that width (openDue).
   initOpener(p, cx) {
+    const want = p.open === "pinned" ? "pinned" : "inspector";
     this.launcher = true;
-    this.opener = { at: Date.now() };
+    this.opener = { at: Date.now(), want };
     const step = (cx) => {
       if (this.forgotten || !this.launcher) return;
       const maps = { byTerminal: shared(MAP_KEY), trajByTerminal: shared(TRAJ_MAP_KEY), pinnedByTerminal: shared(PIN_MAP_KEY) };
       const held = new Set([...windowState().panes].map((e) => e.pane).filter(Boolean));
       // A restored pane is taken only once a fresh one would have been listed.
-      const self = openerSelf({ panes: panes(), focused: focused()?.pane ?? null, ...maps, held });
+      const self = openerSelf({ panes: panes(), focused: focused()?.pane ?? null, ...maps, held, want });
       if (!self || (self.terminal && panes().find((x) => x.pane === self.pane)?.focused !== true && Date.now() - this.opener.at < 1000)) {
         if (!this.opener.lost && Date.now() - this.opener.at >= 1500) { this.opener.lost = true; cx.notify(); }
         cx.timer.after(self ? 250 : 500, step);
         return;
       }
-      const plan = self.terminal ? { do: "adopt", terminal: self.terminal } : openerPlan({ panes: panes(), self: self.pane, ...maps });
+      const plan = self.terminal ? { do: want === "pinned" ? "chat" : "adopt", terminal: self.terminal } : openerPlan({ panes: panes(), self: self.pane, ...maps, want });
+      if (plan.do === "chat") {
+        this.launcher = false;
+        this.opener = null;
+        this.myPane = self.pane;
+        remember(plan.terminal, self.pane, MAP_KEY, { opened: true });
+        // Fresh from the split (not a pane Herdr restored): the reading width, then the column.
+        if (!self.terminal) {
+          setShared(FIT_KEY, { ...(shared(FIT_KEY) ?? {}), [self.pane]: true });
+          this.openPin = Date.now();
+        }
+        this.start({ ...p, terminal: plan.terminal }, cx);
+        if (this.mem) this.mem.pane = self.pane;
+        cx.notify();
+        return;
+      }
       if (plan.do === "adopt") {
         this.launcher = false;
         this.opener = null;
@@ -1431,9 +1450,9 @@ export default class Threads extends View {
         return;
       }
       run("pane.close", { pane: self.pane });
-      if (plan.do === "none") notify({ title: "Agent Threads", body: `Focus a ${AGENT_NAMES} terminal first, then open the Inspector beside it.`, level: "info", timeout: 4000 });
+      if (plan.do === "none") notify({ title: "Agent Threads", body: `Focus a ${AGENT_NAMES} terminal first, then open ${want === "pinned" ? "Pinned" : "the Inspector"} beside it.`, level: "info", timeout: 4000 });
       else run("pane.focus", { pane: plan.pane });
-      if (plan.do === "ask") setShared(OPEN_ASK_KEY, { ...(shared(OPEN_ASK_KEY) ?? {}), [plan.terminal]: { at: Date.now() } });
+      if (plan.do === "ask") setShared(OPEN_ASK_KEY, { ...(shared(OPEN_ASK_KEY) ?? {}), [plan.terminal]: { at: Date.now(), ...(want === "pinned" ? { what: "pinned" } : {}) } });
     };
     cx.timer.after(0, step);
   }
@@ -4432,7 +4451,24 @@ export default class Threads extends View {
     this.askSeen = ask.at;
     cx.timer.after(0, () => { const { [this.terminal]: _mine, ...rest } = shared(OPEN_ASK_KEY) ?? {}; setShared(OPEN_ASK_KEY, rest); });
     if (Date.now() - ask.at > OPENER_ASK_MS) return;
-    cx.timer.after(OPENER_WAIT_MS, (cx) => { if (!this.forgotten && !this.traj && this.action("trajectory", cx)) cx.notify(); });
+    if (ask.what === "pinned") cx.timer.after(OPENER_WAIT_MS, (cx) => { if (!this.forgotten) this.showPinned(cx); });
+    else cx.timer.after(OPENER_WAIT_MS, (cx) => { if (!this.forgotten && !this.traj && this.action("trajectory", cx)) cx.notify(); });
+  }
+  // The Pinned column shown, never closed: opened beside the Chat, focused when it is open,
+  // or the Pinned view in a pane too narrow for a column (left alone when it shows already).
+  showPinned(cx) {
+    if (this.traj && !this.trajPane) this.leaveTraj();
+    if (this.view !== "pinned" && this.action("pinned", cx)) cx.notify();
+  }
+  // In a Chat the opener became for Open Pinned: the column opens once the pane has the width
+  // Cmd-Shift-T gives a Chat (fitOnOpen, and its resize done), or after 4 s as it is.
+  openDue(cx) {
+    if (this.openPin == null) return;
+    const me = this.me();
+    const ready = me && this.paneW != null && this.prefsLoaded && !shared(FIT_KEY)?.[me.pane] && !this.weighAfter;
+    if (!ready && Date.now() - this.openPin < 4000) return;
+    this.openPin = null;
+    this.showPinned(cx);
   }
 
   // Live data changed: a new turn or status in the terminal means look again.
@@ -4451,6 +4487,7 @@ export default class Threads extends View {
     this.findSelf(cx);
     this.openAsked(cx);
     this.fitOnOpen();
+    this.openDue(cx);
     this.settleSplit(cx);
     this.rowLandGone(cx);
     this.trajGiveBack(cx);
@@ -9865,7 +9902,7 @@ export default class Threads extends View {
   frame(cx, light) {
     if (this.gal) return this.galleryView();
     if (this.outv) return this.outputView();
-    if (this.launcher) return this.opener?.lost ? div().size_full().p(16).text_size(13).child("Click this pane to show its Inspector, or close it.") : div();
+    if (this.launcher) return this.opener?.lost ? div().size_full().p(16).text_size(13).child(`Click this pane to show its ${this.opener.want === "pinned" ? "Chat" : "Inspector"}, or close it.`) : div();
     this.light = light;
     this.renders = (this.renders ?? 0) + 1;
     this.monoFont = null;

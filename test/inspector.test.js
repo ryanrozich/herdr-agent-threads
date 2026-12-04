@@ -79,11 +79,11 @@ test("the palette's Open Inspector runs what the chord runs, so the palette show
   expect({ command: entry.command, args: entry.args }).toEqual(keys.global["cmd-alt-i"]);
 });
 
-test("the palette has Open Chat, Open Inspector and Open Pinned: the first two need no Threads pane, Pinned acts on a Chat", () => {
+test("the palette has Open Chat, Open Inspector and Open Pinned, and none needs a Threads pane open", () => {
   const by = Object.fromEntries(manifest.palette.map((p) => [p.title, p]));
   expect(by["Open Chat"]).toMatchObject({ command: "mod.open", args: { name: MOD } });
   expect(by["Open Inspector"]).toMatchObject(SPLIT);
-  expect(by["Open Pinned"].command).toBe(`${MOD}.pinned`);
+  expect(by["Open Pinned"]).toMatchObject({ command: "pane.split", args: { direction: "right", mod: MOD, props: { open: "pinned" } } });
   expect(JSON.stringify(manifest)).not.toContain("Trajectory");
 });
 
@@ -289,6 +289,103 @@ test("an ask for another terminal, or one too old, opens nothing", async () => {
   cx.flush(200);
   expect(v.traj).toBe(false);
   expect(H.state.shared["threads.openAsk"]).toEqual({});
+});
+
+// ---- Open Pinned from anywhere (props().open "pinned") ----
+
+test("openerPlan for Pinned: the terminal's Chat is asked, with or without an Inspector; with no Chat the new pane is the Chat", () => {
+  const panes = [term("p1", "t1"), threads("p9", true), threads("p2"), threads("p6")];
+  const maps = { byTerminal: { t1: { pane: "p2" } }, trajByTerminal: { t1: { pane: "p6" } }, pinnedByTerminal: {} };
+  expect(openerPlan({ panes, self: "p9", ...maps, want: "pinned" })).toEqual({ do: "ask", terminal: "t1", pane: "p2" });
+  expect(openerPlan({ panes, self: "p9", ...maps, byTerminal: {}, want: "pinned" })).toEqual({ do: "chat", terminal: "t1" });
+  // Split off the Inspector that is alone: the terminal is its terminal.
+  expect(openerPlan({ panes: [term("p1", "t1"), threads("p6"), threads("p9", true)], self: "p9", byTerminal: {}, trajByTerminal: { t1: { pane: "p6", alone: true } }, pinnedByTerminal: {}, want: "pinned" })).toEqual({ do: "chat", terminal: "t1" });
+  expect(openerPlan({ panes: [threads("p9", true)], self: "p9", byTerminal: {}, trajByTerminal: {}, pinnedByTerminal: {}, want: "pinned" })).toEqual({ do: "none" });
+});
+
+test("openerSelf for Pinned: a pane Herdr restored is the Chat the map names as opened, not an Inspector that is alone", () => {
+  const panes = [term("p1", "t1", true), threads("p9"), threads("p6")];
+  const maps = { byTerminal: { t1: { pane: "p9", opened: true } }, trajByTerminal: { t1: { pane: "p6", alone: true } }, pinnedByTerminal: {} };
+  expect(openerSelf({ panes, focused: "p1", ...maps, want: "pinned" })).toEqual({ pane: "p9", terminal: "t1" });
+  expect(openerSelf({ panes, focused: "p1", ...maps })).toEqual({ pane: "p6", terminal: "t1" });
+  // A Chat that Cmd-Shift-T opened is never an opener's.
+  expect(openerSelf({ panes, focused: "p1", ...maps, byTerminal: { t1: { pane: "p9" } }, want: "pinned" })).toBe(null);
+});
+
+test("Open Pinned with the terminal's Chat open closes the new pane, focuses the Chat and asks it for Pinned", () => {
+  const { cx } = opener({ after: [threads("p2")], shared: { "threads.byTerminal": { t4: { pane: "p2" } } }, props: { open: "pinned" } });
+  cx.flush(0);
+  expect(runs("pane.close")).toEqual([{ pane: "p9" }]);
+  expect(runs("pane.focus")).toEqual([{ pane: "p2" }]);
+  expect(H.state.shared["threads.openAsk"].t4.what).toBe("pinned");
+});
+
+test("Open Pinned with no terminal to go by closes the new pane and says to focus an agent's terminal", () => {
+  const { cx } = opener({ before: [], props: { open: "pinned" } });
+  cx.flush(0);
+  expect(runs("pane.close")).toEqual([{ pane: "p9" }]);
+  expect(log.filter(([k]) => k === "notify").map((x) => x[1].body)).toEqual([expect.stringContaining("then open Pinned beside it")]);
+});
+
+test("Open Pinned with no Chat: the new pane is the terminal's Chat, sized as Cmd-Shift-T sizes one, and it opens the column once", async () => {
+  const { v, cx } = opener({ props: { open: "pinned" } });
+  cx.flush(0);
+  expect([v.launcher, v.trajPane, v.pinnedPane, v.terminal, v.myPane]).toEqual([false, false, false, "t4", "p9"]);
+  expect(H.state.shared["threads.byTerminal"]).toEqual({ t4: { pane: "p9", opened: true } });
+  expect(H.state.shared["threads.fit"]).toEqual({ p9: true });
+  expect(runs("pane.close")).toEqual([]);
+  await settle(v);
+  v.width = 900;
+  v.paneW = 900;
+  v.prefsLoaded = true;
+  // Its resize to the reading width is under way (sizeTo).
+  v.weighAfter = { px: 573, until: Date.now() + 1500 };
+  v.poll(cx);
+  cx.flush(0);
+  // Still on its way to the reading width: no column yet.
+  expect(runs("pane.split")).toEqual([]);
+  v.weighAfter = null;
+  v.poll(cx);
+  expect(v.openPin).toBe(null);
+  expect(runs("pane.split").map((a) => [a.pane, a.props.view, a.props.terminal, a.props.open])).toEqual([["p9", "pinned", "t4", undefined]]);
+  v.poll(cx);
+  expect(runs("pane.split").length).toBe(1);
+});
+
+test("a Chat asked for Pinned shows the column and never closes the Pinned view it already shows", async () => {
+  const { v, cx } = await pinPane("--extra", "3");
+  v.width = 400;
+  H.state.shared["threads.openAsk"] = { t4: { at: Date.now(), what: "pinned" } };
+  v.poll(cx);
+  cx.flush(200);
+  expect(v.view).toBe("pinned");
+  expect(H.state.shared["threads.openAsk"]).toEqual({});
+  H.state.shared["threads.openAsk"] = { t4: { at: Date.now() + 1, what: "pinned" } };
+  v.poll(cx);
+  cx.flush(200);
+  expect(v.view).toBe("pinned");
+});
+
+test("a Chat asked for Pinned while the Inspector shows in its own pane goes back to the Chat first", async () => {
+  const { v, cx } = await pinPane("--extra", "3");
+  v.width = 400;
+  v.command("inspector", cx);
+  expect(v.traj).toBe(true);
+  H.state.shared["threads.openAsk"] = { t4: { at: Date.now(), what: "pinned" } };
+  v.poll(cx);
+  cx.flush(200);
+  expect([v.traj, v.view]).toEqual([false, "pinned"]);
+});
+
+test("a Chat that Open Pinned made and Herdr restored is the Chat again and opens no column of its own", async () => {
+  const { v, cx } = opener({ focus: "p1", shared: { "threads.byTerminal": { t4: { pane: "p9", opened: true } } }, props: { open: "pinned" } });
+  cx.flush(0);
+  expect(v.launcher).toBe(true);
+  v.opener.at -= 1100;
+  cx.flush(300);
+  expect([v.launcher, v.trajPane, v.terminal, v.myPane, v.openPin ?? null]).toEqual([false, false, "t4", "p9", null]);
+  expect(H.state.shared["threads.fit"]).toBeUndefined();
+  expect(runs("pane.close")).toEqual([]);
 });
 
 // ---- alone, and with a Chat opened later ----

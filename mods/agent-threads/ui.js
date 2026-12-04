@@ -3640,11 +3640,14 @@ export function commandTaker({ panes, me, byTerminal, trajByTerminal, pinnedByTe
 // fresh pane is listed, and in both cases only when no live copy holds it (held: the panes of
 // the window's copies). With
 // two or more and none focused it cannot tell them apart: null, and it asks again.
-export function openerSelf({ panes, focused, byTerminal, trajByTerminal, pinnedByTerminal, held = new Set() }) {
+// want "pinned" (the palette's Open Pinned): the pane it became before is a Chat, the one
+// threads.byTerminal names with opened.
+export function openerSelf({ panes, focused, byTerminal, trajByTerminal, pinnedByTerminal, held = new Set(), want = "inspector" }) {
   const threads = panes.filter((p) => p.mod === MOD);
   const claimed = new Set([byTerminal, trajByTerminal, pinnedByTerminal].flatMap((m) => Object.values(m ?? {})).map((v) => v?.pane));
   const fresh = threads.filter((p) => !claimed.has(p.pane));
-  const kept = Object.entries(trajByTerminal ?? {}).filter(([, v]) => v?.alone && threads.some((p) => p.pane === v.pane)).map(([terminal, v]) => ({ pane: v.pane, terminal }));
+  const was = want === "pinned" ? Object.entries(byTerminal ?? {}).filter(([, v]) => v?.opened) : Object.entries(trajByTerminal ?? {}).filter(([, v]) => v?.alone);
+  const kept = was.filter(([, v]) => threads.some((p) => p.pane === v.pane)).map(([terminal, v]) => ({ pane: v.pane, terminal }));
   if (fresh.some((p) => p.pane === focused)) return { pane: focused, terminal: null };
   const mine = kept.find((k) => k.pane === focused && !held.has(k.pane));
   if (mine) return mine;
@@ -3658,7 +3661,10 @@ export function openerSelf({ panes, focused, byTerminal, trajByTerminal, pinnedB
 // ("focus", and the new pane closes). With its Chat open: the Chat opens the Inspector beside
 // itself, as y does ("ask", through shared("threads.openAsk"), and the new pane closes). Otherwise the new pane is the Inspector,
 // alone beside the terminal ("adopt"). With no terminal to go by: "none", and it closes.
-export function openerPlan({ panes, self, byTerminal, trajByTerminal, pinnedByTerminal }) {
+// want "pinned": with the terminal's Chat open, the Chat is asked for its Pinned column, as v
+// there ("ask"); otherwise the new pane is the terminal's Chat, which then opens the column
+// ("chat").
+export function openerPlan({ panes, self, byTerminal, trajByTerminal, pinnedByTerminal, want = "inspector" }) {
   const me = panes.find((p) => p.pane === self);
   const tab = panes.filter((p) => p.tab === me?.tab);
   const from = me ? tab[tab.indexOf(me) - 1] : null;
@@ -3667,9 +3673,10 @@ export function openerPlan({ panes, self, byTerminal, trajByTerminal, pinnedByTe
   const terminal = from.terminal ?? (from.mod === MOD ? named(byTerminal) ?? named(trajByTerminal) ?? named(pinnedByTerminal) : null);
   if (!terminal) return { do: "none" };
   const open = (map) => { const id = map?.[terminal]?.pane; return id && id !== self && panes.some((p) => p.pane === id && p.mod === MOD) ? id : null; };
+  const chat = open(byTerminal);
+  if (want === "pinned") return chat ? { do: "ask", terminal, pane: chat } : { do: "chat", terminal };
   const inspector = open(trajByTerminal);
   if (inspector) return { do: "focus", terminal, pane: inspector };
-  const chat = open(byTerminal);
   if (chat) return { do: "ask", terminal, pane: chat };
   return { do: "adopt", terminal };
 }
