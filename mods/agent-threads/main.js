@@ -1716,10 +1716,12 @@ export default class Threads extends View {
   }
   // Something happened in the pane: the 120 ms timer runs from now, for FAST_IDLE_MS at least.
   fastWake(cx) {
+    // A pane that closed, or that a reload replaced, starts none (forget).
+    if (this.forgotten || this.closed) return;
     this.fastAt = now();
     // One in hand that has missed its runs (asked for in a draw Herdr stopped) is let go of.
     if (this.fast && now() - (this.fastBeat ?? 0) > FAST_DEAD_MS) this.fastStop();
-    if (this.fast || this.forgotten) return;
+    if (this.fast) return;
     // Kept only once Herdr has made it: a call Herdr refused (too many tasks), or a stop
     // before it answered, leaves none in hand, and the next need asks again.
     const mine = { h: null };
@@ -1727,6 +1729,8 @@ export default class Threads extends View {
       mine.h = cx.timer.every(FAST_MS, (cx) => hostScope(() => {
         // One this pane let go of, or never took (a stop just after Herdr made it).
         if (this.fast !== mine) { mine.h?.cancel?.(); return; }
+        // Closed meanwhile: its fields are gone, so nothing is read from them.
+        if (this.forgotten || this.closed) { this.fastStop(); return; }
         this.fastBeat = now();
         if (this.fastTick(cx) || this.fastBusy()) { this.fastAt = now(); return; }
         if (this.forgotten || this.resting || now() - this.fastAt >= FAST_IDLE_MS) this.fastStop();
