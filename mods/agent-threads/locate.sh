@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck disable=SC2154 # threads_jq is set by threads_pick, in core/lines.sh
 # agent-threads: read-only lookups for finding a terminal's Claude Code, Codex, Pi, Cursor or
 # Antigravity transcript.
 #   locate.sh find <claude-home> <id>                the transcript for a session id (real path)
@@ -29,8 +30,13 @@
 #   locate.sh agy-dir                                the folder Antigravity's CLI keeps its data in
 #   locate.sh agy-open <pid>                         the conversation folder an agy process has open
 #   locate.sh etime <pid>                            how long a process has run (ps -o etime)
-# Exits 1 when nothing is found. Reads only; writes nothing.
+# Exits 1 when nothing is found. Reads only; writes nothing. On a machine without jq the few
+# lookups that read JSON run their jq programs under Node (jqp and nojq, core/lines.sh).
 set -u
+# shellcheck disable=SC2034 # read by lines.sh
+threads_core=$(dirname "$0")/core
+# shellcheck source=core/lines.sh
+. "$threads_core/lines.sh"
 cmd=${1:-}
 [ $# -gt 0 ] && shift
 case "$cmd" in
@@ -67,13 +73,14 @@ names)
   exit 0 ;;
 held)
   own=${2:-}
+  threads_pick
   for f in "$1"/sessions/*.json; do
     [ -f "$f" ] || continue
     pid=$(basename "$f" .json)
     [ "$pid" = "$own" ] && continue
     ps -p "$pid" >/dev/null 2>&1 || continue
-    jq -r '.sessionId // empty' "$f" 2>/dev/null
-  done
+    if [ "$threads_jq" = node ]; then printf '%s\0' "$f"; else jq -r '.sessionId // empty' "$f" 2>/dev/null; fi
+  done | if [ "$threads_jq" = node ]; then nojq session-ids 2>/dev/null; else cat; fi
   exit 0 ;;
 codex-dir)
   printf '%s\n' "${CODEX_HOME:-$HOME/.codex}/sessions" ;;
@@ -111,6 +118,8 @@ mtimes)
 codex-meta)
   # For each session file, its first line's folder, start, originator and subagent mark, and
   # its last write: {"path","mtime","cwd","ts","origin","sub"}.
+  threads_pick
+  if [ "$threads_jq" = node ]; then nojq codex-meta "$@" 2>/dev/null; exit 0; fi
   for f in "$@"; do
     [ -f "$f" ] || continue
     head -n 1 "$f" | jq -c --arg p "$f" --argjson m "$(date -r "$f" +%s)" '{path: $p, mtime: ($m * 1000), cwd: (.payload.cwd // null),
@@ -133,10 +142,11 @@ claude-bg)
   # (kind "bg", its process alive) names it: by the start of its id, else its name, else the
   # one name that holds the words.
   [ -n "${2:-}" ] || exit 1
-  recs=$(for f in "$1"/*.json; do
+  threads_pick
+  recs=$(if [ "$threads_jq" = node ]; then nojq claude-bg "$1"/*.json 2>/dev/null; else for f in "$1"/*.json; do
     [ -f "$f" ] || continue
     jq -r 'select(.kind == "bg" and (.sessionId // "") != "") | [(.pid // 0 | tostring), .sessionId, (.name // "")] | @tsv' "$f" 2>/dev/null
-  done | while IFS="$(printf '\t')" read -r pid sid name; do
+  done; fi | while IFS="$(printf '\t')" read -r pid sid name; do
     kill -0 "$pid" 2>/dev/null && printf '%s\t%s\n' "$sid" "$name"
   done)
   [ -n "$recs" ] || exit 1
@@ -162,10 +172,10 @@ pi-peers)
   printf '%s\n' "$n" ;;
 pi-label)
   # /name writes a session_info line; the last one wins. Else the first prompt, 100 characters.
-  name=$(LC_ALL=C grep -F '"type":"session_info"' "$1" 2>/dev/null | tail -n 1 | jq -r '.name // empty' 2>/dev/null)
+  name=$(LC_ALL=C grep -F '"type":"session_info"' "$1" 2>/dev/null | tail -n 1 | jqp pi-name -r '.name // empty' 2>/dev/null)
   if [ -n "$name" ]; then printf '%s\n' "$name"; exit 0; fi
   LC_ALL=C grep -m 1 -F '"role":"user"' "$1" 2>/dev/null \
-    | jq -r '.message.content | if type == "string" then . else ([.[]? | select(.type == "text") | .text] | join(" ")) end | .[0:100]' 2>/dev/null ;;
+    | jqp pi-first -r '.message.content | if type == "string" then . else ([.[]? | select(.type == "text") | .text] | join(" ")) end | .[0:100]' 2>/dev/null ;;
 cursor-dir)
   printf '%s\n' "${CURSOR_DATA_DIR:-$HOME/.cursor}" ;;
 cursor-open)
@@ -206,13 +216,9 @@ cursor-peers)
   printf '%s\n' "$n" ;;
 cursor-label)
   # The first prompt as typed, 100 characters, read as the pane reads it.
-  # shellcheck disable=SC2034 # read by lines.sh
-  threads_core=$(dirname "$0")/core
-  # shellcheck source=core/lines.sh
-  . "$threads_core/lines.sh"
   LC_ALL=C grep -m 1 -F '"role":"user"' "$1" 2>/dev/null \
-    | lines | jq -c -f "$(dirname "$0")/core/extract-cursor.jq" 2>/dev/null \
-    | jq -r 'select(.k == "p") | .t | gsub("\\s+"; " ") | .[0:100]' 2>/dev/null ;;
+    | lines | jqp extract-cursor -c -f "$(dirname "$0")/core/extract-cursor.jq" 2>/dev/null \
+    | jqp cursor-title -r 'select(.k == "p") | .t | gsub("\\s+"; " ") | .[0:100]' 2>/dev/null ;;
 agy-dir)
   printf '%s\n' "${AGY_DATA_DIR:-$HOME/.gemini/antigravity-cli}" ;;
 agy-open)

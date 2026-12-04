@@ -6,7 +6,7 @@
 import { test, expect, afterEach } from "bun:test";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setup, fakeMachine, makeCx, unsliced, Threads, H } from "./render-harness.js";
+import { draw, setup, fakeMachine, makeCx, unsliced, Threads, H } from "./render-harness.js";
 import { fakeServers } from "./server-route.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { threadMatches } from "../mods/agent-threads/core/turns.js";
@@ -249,4 +249,50 @@ test("a server lost while a result is out takes the pane from Searching to its o
   expect(result(v, s, "cart")).toBeNull();
   expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
   expect(v.filterCount().startsWith("Searching")).toBe(false);
+}, 60000);
+
+test("a new search goes to its newest match once the server's whole result is in, not to the newest of the pages so far", async () => {
+  const { v, cx, s } = await remotePane(30);
+  v.width = 900;
+  draw(v, cx);
+  // Pages of 3 matches, oldest first, and the second page held until the test lets it go.
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const hook = H.rpcHook;
+  H.rpcHook = async (at, req) => {
+    if (req?.op !== "search") return hook(at, req);
+    if (req.after) await held;
+    return hook(at, { ...req, limit: 3 });
+  };
+  v.sel = "0:1";
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => v.searchView(s, "cart")?.set.size === 3)).toBe(true);
+  draw(v, cx);
+  // The matches so far are counted from the server's pages, and the selection has not moved.
+  expect(v.filterCount()).toBe("Searching… 3 so far");
+  expect(v.matchKeys()).toEqual(["0:3", "0:6", "0:9"]);
+  expect(v.sel).toBe("0:1");
+  release();
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  expect(await waitFor(() => { draw(v, cx); return v.sel === "0:30"; }, 80)).toBe(true);
+  // The count is the whole result's, with the keys the pane's own search gives.
+  expect(v.matchKeys()).toEqual(s.turns.filter((t) => threadMatches(s.turns, t, "cart")).map((t) => `0:${t.n}`));
+  expect(v.filterCount()).toBe("1 of 10 · newest first");
+}, 60000);
+
+test("an answer the pane kept for a turn does not stand in for the server's result", async () => {
+  const { v, cx, s } = await remotePane(30);
+  // The pane's own search first, with no server asked: every turn's answer is kept (hitOf).
+  v.query = "cart";
+  expect(s.turns.filter((t) => v.hitOf(s, t, "cart")).length).toBe(10);
+  // A server's result that differs is what the pane then shows.
+  H.rpcHook = ((hook) => async (at, req) => {
+    const r = await hook(at, req);
+    if (req?.op !== "search") return r;
+    return { ...r, ok: { ...r.ok, matches: r.ok.matches.filter((m) => m.n > 15) } };
+  })(H.rpcHook);
+  v.askSearch(cx);
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  expect(s.turns.filter((t) => v.hitOf(s, t, "cart")).map((t) => t.n)).toEqual([18, 21, 24, 27, 30]);
+  expect(v.findStep().hit).toBe(5);
 }, 60000);

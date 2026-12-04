@@ -96,7 +96,7 @@ test("a Pi session reads whole with perl, and still shows its chat without perl,
 });
 
 // The one allowed raw read is lines.sh's stand-in for a machine without perl.
-const ALLOWED = [["lines.sh", "  lines() { jq -R .; }"]];
+const ALLOWED = [["lines.sh", "  lines() { jqp raw -R .; }"]];
 
 test("no script reads a transcript with jq's raw read, in any spelling, but lines.sh's stand-in", () => {
   const scripts = [...readdirSync(core).map((n) => join(core, n)), ...readdirSync(mod).map((n) => join(mod, n))].filter((p) => p.endsWith(".sh"));

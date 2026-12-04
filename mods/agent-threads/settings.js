@@ -45,6 +45,10 @@
 // (parseSenders), each with two optional keys: on (false skips the rule) and example (a
 // prompt shown on the Sender rules page). The card's Sender rules page writes the whole
 // list. No sender rules ship.
+// serverLocal: the settings card's beta switch, "Read this computer's sessions through the
+// server" (false, the default): local panes read and follow their session through this
+// computer's session server, over its WebSocket. Not one of DEFAULTS: written only by the
+// switch, and Reset to defaults leaves it.
 // trajectory: the Trajectory's own settings, an object, read by parseTrajectory (TRD-24):
 // "dock", where y opens it ("right", the default, or "bottom"), and "height", the bottom
 // dock's px height as the owner last dragged it (a whole number from TRAJ_MIN_H, none until
@@ -595,6 +599,7 @@ export function parseExtras(text) {
     quoteKey: quote.key, quoteNote: quote.note, links: links.rules, linkList: links.list, senders: senders.rules, senderList: senders.list,
     notes: [...(quote.note ? [quote.note] : []), ...links.notes, ...senders.notes, ...traj.notes], linkNotes: links.notes, senderNotes: senders.notes, trajNotes: traj.notes,
     trajectory: { dock: traj.dock, height: traj.height },
+    serverLocal: raw.serverLocal === true,
     linkCount: Array.isArray(raw.links) ? raw.links.length : 0,
     senderCount: Array.isArray(raw.senders) ? raw.senders.length : 0,
   };
