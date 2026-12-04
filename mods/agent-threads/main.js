@@ -8678,7 +8678,7 @@ export default class Threads extends View {
     if (remote) this.say(`Checking ${t4} …`, "quote", cx, QUOTE_WAIT + 500);
     // Once the checks have passed and the paste is on its way (mine.pasting), the wait is over:
     // ending it then would put the plain quote on the clipboard under the paste.
-    cx.timer.after(QUOTE_WAIT, (cx) => { if (this.quoting === mine && !mine.pasting) copyOnly("noanswer", cx); });
+    this.after(cx, QUOTE_WAIT, (cx) => { if (this.quoting === mine && !mine.pasting) copyOnly("noanswer", cx); });
     cx.spawn(async (cx) => {
       // Checked at the press: the terminal, its pane in this tab, and what runs in it now.
       const term = this.term();
@@ -8915,7 +8915,7 @@ export default class Threads extends View {
         const sliceMs = this.jumpSliceMs ?? JUMP_SLICE_MS;
         job.slices++;
         searchSlice(s, read, () => now() - t0 >= sliceMs);
-        if (!s.done && now() - job.at < max) { cx.timer.after(0, step); return; }
+        if (!s.done && now() - job.at < max) { this.after(cx, 0, step); return; }
       }
       this.termJump = null;
       const stats = { reads: s.reads, slices: job.slices };
