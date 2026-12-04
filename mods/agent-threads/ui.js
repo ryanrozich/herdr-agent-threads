@@ -2156,18 +2156,23 @@ export function foreground(info, pane) {
   return { claude, harness, version, shell: !harness && (SHELL_NAMES.has(cmd) || SHELL_NAMES.has(base(fg.name))), name: cmd || fg.name || null, pid: fg.pid ?? null };
 }
 
+// How long a quote press waits for hc get before it only copies, ms.
+export const QUOTE_WAIT = 2500;
+
 // Whether a quote may be pasted now, from what was true at the press: { ok: true, busy }
-// or { ok: false, why }. The terminal must exist and be on this computer, a pane must show
-// it in this tab, an agent must be in the foreground, the session must not have ended, and
-// the agent must not be waiting on a prompt of its own (blocked). Working is allowed: the
-// agent queues what is sent while it works.
+// or { ok: false, why }. The terminal must exist (on this computer or another machine: the
+// pane, the focus check and Herdr's paste are the same for both), a pane must show it in
+// this tab, an agent must be in the foreground (for a terminal on another machine hc get
+// must have said so, answered: the pane's last report alone is not enough), the session
+// must not have ended, and the agent must not be waiting on a prompt of its own (blocked).
+// Working is allowed: the agent queues what is sent while it works.
 export function canQuote(s) {
   if (s.panelOpen) return { ok: false, why: "panel" };
-  if (s.remote) return { ok: false, why: "remote" };
   if (!s.exists || s.ended === "closed") return { ok: false, why: "closed" };
   if (s.ended === "exited") return { ok: false, why: "exited" };
   if (!s.pane) return { ok: false, why: "nopane" };
   if (s.moved) return { ok: false, why: "moved" };
+  if (s.answered === false) return { ok: false, why: "noanswer" };
   if (!s.fg?.claude && !s.fg?.harness) return { ok: false, why: s.fg?.shell ? "shell" : "other" };
   if (s.status === "blocked") return { ok: false, why: "blocked" };
   return { ok: true, busy: s.status === "working" };
@@ -2303,8 +2308,8 @@ export const ICON_BOX = 22;
 export const STRIP_CHAR = 6.6;
 
 // The strip under an open turn's reply: copy and quote from the left, the first glyph on the
-// reply's left edge (16 px). Quote shows when a pane shows a terminal on this computer and
-// the turn has a reply. Select shows after them only where the formatted reply cannot be
+// reply's left edge (16 px). Quote shows when a pane shows the terminal (here or on another
+// machine) and the turn has a reply. Select shows after them only where the formatted reply cannot be
 // selected (Herdr before 0.1.13), as the one way there by mouse; s works everywhere. Returns
 // each icon's [start, end], or null when it is not shown.
 export function actsLayout({ quote = true, select = false } = {}) {
