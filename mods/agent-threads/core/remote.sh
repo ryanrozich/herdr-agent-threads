@@ -60,7 +60,10 @@ wait)
     # gone before the watch started): the rest of the wait looks every 250 ms, as with no
     # inotifywait, so the caller is not answered at once and does not ask again at once.
     case $rc in 0 | 2) exit 1 ;; esac
-    ms=$((ms - ($(date +%s) - t0) * 1000))
+    # The clock is in whole seconds, so only the seconds sure to have passed are taken off (one
+    # less than it shows): a watch that fails at once, as these do, leaves the whole wait.
+    el=$(($(date +%s) - t0 - 1))
+    [ "$el" -gt 0 ] && ms=$((ms - el * 1000))
   fi
   n=$((ms / 250))
   while [ "$n" -gt 0 ]; do
