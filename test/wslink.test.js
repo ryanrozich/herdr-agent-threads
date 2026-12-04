@@ -13,7 +13,7 @@ async function waitFor(f, n = 200) {
 
 // A server that answers hello, subscribe and unsubscribe; holdSub(msg) keeps a subscribe's
 // reply back. Each connection is one socket, kept in socks.
-function stand() {
+function stand(helloOk = { v: V }) {
   const socks = [];
   let subId = 0;
   let holdSub = () => false;
@@ -36,7 +36,7 @@ function stand() {
       write(text) {
         const m = JSON.parse(text);
         sock.writes.push(m);
-        if (m.op === "hello") give({ v: V, id: m.id, ok: { v: V } });
+        if (m.op === "hello") give({ v: V, id: m.id, ok: helloOk });
         else if (m.op === "subscribe") { const r = { v: V, id: m.id, ok: { sub: ++subId } }; if (!holdSub(m)) give(r); }
         else if (m.op === "unsubscribe") give({ v: V, id: m.id, ok: { sub: m.sub } });
         return Promise.resolve();
@@ -138,5 +138,72 @@ test("pushes held from a connection that dropped while the window rested are not
   link.rest(false);
   expect(got).toEqual([]);
   expect(acks(s.socks[1])).toEqual([]);
+  link.close();
+});
+
+// A server that answers hello with what it can do, and nothing else until told to.
+const HELLO_NEW = { v: V, ops: ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel"], capabilities: { hello: { rev: 1 }, turns: { rev: 1 }, turn: { rev: 1 }, cancel: { rev: 1 }, subscribe: { rev: 1 } } };
+const HELLO_OLD = { v: V, ops: ["hello", "open", "turns", "turn", "detail", "calls", "follow"] };
+
+test("the link learns from hello what the server can do, from its capabilities or an older server's ops list", async () => {
+  const fresh = linkOn(stand(HELLO_NEW));
+  expect(fresh.can("cancel")).toBe(false);
+  expect(await fresh.start()).toBe(true);
+  expect(fresh.can("cancel")).toBe(true);
+  expect(fresh.can("turns")).toBe(true);
+  expect(fresh.can("search")).toBe(false);
+  expect(fresh.can("constructor")).toBe(false);
+  fresh.close();
+  const old = linkOn(stand(HELLO_OLD));
+  expect(await old.start()).toBe(true);
+  expect(old.can("turns")).toBe(true);
+  expect(old.can("cancel")).toBe(false);
+  old.close();
+});
+
+test("a closed pane's requests are ended: those not sent fail as cancelled, those sent are named to the server", async () => {
+  const s = stand(HELLO_NEW);
+  const link = linkOn(s);
+  expect(await link.start()).toBe(true);
+  const sock = s.socks[0];
+  const ends = [];
+  const ask = (owner, n) => link.request("turns", { file: `${owner}.jsonl`, harness: "claude", n }, null, owner).then(() => ends.push(`${owner}${n} ok`), (e) => ends.push(`${owner}${n} ${e.code}`));
+  // Three go out (IN_FLIGHT), two of pane A's and one of pane B's; A's third and B's second wait.
+  ask("A", 1); ask("A", 2); ask("B", 1); ask("A", 3); ask("B", 2);
+  const sentIds = () => sock.writes.filter((m) => m.op === "turns").map((m) => m.id);
+  expect(sentIds().length).toBe(3);
+  expect(link.cancel("A")).toBe(3);
+  await tick();
+  // The one that waited failed here and was never sent.
+  expect(ends).toEqual(["A3 cancelled"]);
+  const cancels = sock.writes.filter((m) => m.op === "cancel");
+  expect(cancels.map((m) => m.target)).toEqual(sentIds().slice(0, 2));
+  expect(cancels.every((m) => m.v === V && m.id != null)).toBe(true);
+  // The server answers each cancelled request, which frees its place for the one waiting.
+  for (const c of cancels) {
+    sock.give({ v: V, id: c.target, error: { code: "cancelled", message: "the request was cancelled", retry: "no" } });
+    sock.give({ v: V, id: c.id, ok: { target: c.target, found: true } });
+  }
+  expect(await waitFor(() => sentIds().length === 4)).toBe(true);
+  expect(ends.sort()).toEqual(["A1 cancelled", "A2 cancelled", "A3 cancelled"]);
+  expect(link.cancel("A")).toBe(0);
+  link.close();
+});
+
+test("a server with no cancel op is sent none, and an error carries the server's retry", async () => {
+  const s = stand(HELLO_OLD);
+  const link = linkOn(s);
+  expect(await link.start()).toBe(true);
+  const sock = s.socks[0];
+  let err = null;
+  link.request("turns", { file: "a.jsonl", harness: "claude" }, null, "A").catch((e) => { err = e; });
+  await tick();
+  expect(link.cancel("A")).toBe(0);
+  expect(sock.writes.some((m) => m.op === "cancel")).toBe(false);
+  const id = sock.writes.find((m) => m.op === "turns").id;
+  sock.give({ v: V, id, error: { code: "read_failed", message: "The extractor stopped", retry: "later" } });
+  expect(await waitFor(() => err != null)).toBe(true);
+  expect(err.code).toBe("read_failed");
+  expect(err.retry).toBe("later");
   link.close();
 });
