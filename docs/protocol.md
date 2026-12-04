@@ -220,7 +220,7 @@ A list of over 64 rules, an entry that is not an object, a text field that is no
 
 A turn a rule matches has `sender` set to `{ "kind": "peer", "name": "relay", "rule": 1, "ruleLabel": "Relay" }` (`rule` is the rule's place in the list, from 1) and `agent` set to `true`. A turn no rule matches keeps `{ "kind": "you" }`.
 
-The rules belong to the session, not to the client or its connection: the last `open` that sent `senders` sets them for every client of that session, and they last for the server's run, also after the server let go of the session and read it again. Sending `[]` takes the marks off. When the rules change, each turn whose sender changes takes the session's next version, so a client that holds a cursor gets those turns from `turns`, `follow` or its subscription like any other change. Sending the same list again changes nothing.
+The rules belong to the session, not to the client or its connection: the last `open` that sent `senders` sets them for every client of that session, and they last for the server's run, also after the server let go of the session and read it again. Sending `[]` takes the marks off. When the rules change, each turn whose sender changes takes the session's next version, so a client that holds a cursor gets those turns from `turns`, `follow` or its subscription like any other change. Sending the same list again changes nothing. An `open` waits for the marking and the read together at most `wait_ms`: turns still to be marked when it answers are marked after it, and come as changes too.
 
 A session that no `open` sent `senders` for is not marked, and its replies are what they were before this field existed.
 

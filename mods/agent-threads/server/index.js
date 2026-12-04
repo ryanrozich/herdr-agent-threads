@@ -173,7 +173,7 @@ export function restartSession(e) {
   e.base = s.version;
 }
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, runMs = RUN_MS } = {}) {
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, runMs = RUN_MS, markMs = SENDERS_MS } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
   const sessions = new Map();
   // The version each session let go of had, by file: one asked for again starts above it, so a
@@ -199,7 +199,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!e) {
       const s = freshSession(req.file, req.harness, senders.get(req.file)?.rules ?? null);
       s.version = retired.has(req.file) ? retired.get(req.file) + 1 : 0;
-      e = { file: req.file, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), used: 0 };
+      e = { file: req.file, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), used: 0, marking: 0 };
       sessions.set(req.file, e);
     }
     e.used = now();
@@ -210,7 +210,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   function sweep(cur) {
     const t = now();
     const active = Math.min(ACTIVE_MS, keepMs);
-    const idle = [...sessions.values()].filter((e) => e !== cur && !e.follows.size && !e.reading && t - e.used >= active).sort((a, b) => a.used - b.used);
+    const idle = [...sessions.values()].filter((e) => e !== cur && !e.follows.size && !e.reading && !e.marking && t - e.used >= active).sort((a, b) => a.used - b.used);
     idle.forEach((e, i) => { if (t - e.used >= keepMs || idle.length - i > IDLE_KEEP) forget(e); });
   }
   function forget(e) {
@@ -238,10 +238,12 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     return e.reading;
   }
   // Waits for a pull, at most ms; rejects when the pull failed within that time.
-  async function pulled(e, ms) {
+  const pulled = (e, ms) => within(pull(e), ms);
+  // Waits for a promise, at most ms; rejects when it failed within that time.
+  async function within(p, ms) {
     let t = null;
     const timeout = new Promise((r) => { t = later(ms, r); });
-    try { await Promise.race([pull(e), timeout]); } finally { cancel(t); }
+    try { await Promise.race([p, timeout]); } finally { cancel(t); }
   }
 
   // Whether a cursor is from another daemon, a version this one never had, before a restart,
@@ -259,29 +261,54 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // The file's sender rules from an open's senders list (the settings file's form), compiled by
   // the mod's own parseSenders. New rules mark the turns read so far again (turns.js
   // remarkSenders: a turn whose sender changes takes the session's next version, so every
-  // client's cursor sees it), SENDERS_MS at a time, and the turns read from then on as they are
-  // made. A later list for the same file ends an earlier one's marking.
-  async function setSenders(e, list) {
+  // client's cursor sees it), markMs at a time with other requests let in between, and the
+  // turns read from then on as they are made. A later list for the same file ends an earlier
+  // one's marking. The session is not let go of while it is marked (sweep). Returns the file's
+  // rules; marking is the promise of the marking still going, or null.
+  function setSenders(e, list) {
     const sig = JSON.stringify(list);
     let cur = senders.get(e.file);
-    if (cur?.sig !== sig) {
-      const p = parseSenders(list);
-      cur = { sig, rules: p.rules, notes: p.notes };
-      senders.set(e.file, cur);
-      e.s.senders = cur.rules;
-      for (let i = 0; i < e.s.turns.length && senders.get(e.file) === cur && !closed;) {
-        i = remarkSenders(e.s, cur.rules, i, performance.now() + SENDERS_MS);
-        if (i < e.s.turns.length) await new Promise((r) => setImmediate(r));
+    if (cur?.sig === sig) return cur;
+    const p = parseSenders(list);
+    const mine = { sig, rules: p.rules, notes: p.notes, marking: null };
+    cur = mine;
+    senders.set(e.file, mine);
+    e.s.senders = mine.rules;
+    e.marking++;
+    let done = false;
+    const mark = async () => {
+      try {
+        for (let i = 0; i < e.s.turns.length && senders.get(e.file) === mine && !closed;) {
+          i = remarkSenders(e.s, mine.rules, i, performance.now() + markMs);
+          if (i < e.s.turns.length) await new Promise((r) => setImmediate(r));
+        }
+      } finally {
+        done = true;
+        e.marking--;
+        mine.marking = null;
+        wake(e);
       }
-      wake(e);
-    }
-    return { rules: cur.rules.length, notes: cur.notes };
+    };
+    // A session that takes one pass is marked before this returns.
+    const going = mark();
+    going.catch(() => {});
+    if (!done) mine.marking = going;
+    return cur;
   }
 
   async function open(req) {
     const e = entryOf(req);
-    const marked = req.senders != null ? await setSenders(e, req.senders) : null;
-    await pulled(e, req.wait_ms ?? WAIT_DEFAULT);
+    const ms = req.wait_ms ?? WAIT_DEFAULT;
+    const start = now();
+    let marked = null;
+    if (req.senders != null) {
+      const cur = setSenders(e, req.senders);
+      marked = { rules: cur.rules.length, notes: cur.notes };
+      // The marking is waited for like the read, within wait_ms between them: the turns marked
+      // after the reply take a later version, so the client gets them as changes.
+      if (cur.marking) await within(cur.marking, ms);
+    }
+    await pulled(e, marked ? Math.max(0, ms - (now() - start)) : ms);
     const s = e.s;
     return JSON.stringify(reply(req.id, { session: wireSession(s), count: s.turns.length, ...state(e), offset: s.offset, size: s.size ?? null, cursor: cursorOf(s, GEN), ...(marked ? { senders: marked } : {}) }));
   }

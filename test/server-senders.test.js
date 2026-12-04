@@ -3,7 +3,7 @@
 // parseSenders, core/turns.js markTurn), and senders.check counts the turns one rule matches.
 // With no rules sent a reply is what it was (the golden file's other lines did not change).
 // Every name and message here is made up.
-import { afterAll, expect, mock, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,9 +12,6 @@ import * as shared from "../mods/agent-threads/core/senders.js";
 import { CHECK_MAX, RULE_CHARS, SENDERS_MAX } from "../mods/agent-threads/server/protocol.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { modDir, pullAll, refBuild, root, serve, sessionDiff } from "./server-harness.js";
-
-mock.module("herdr", () => ({ writeTextFile: async () => null }));
-const settings = await import("../mods/agent-threads/settings.js");
 
 const S = serve();
 afterAll(() => S.close());
@@ -39,10 +36,9 @@ function transcript(n, relay) {
   return file;
 }
 
+// That settings.js hands on these same functions is checked in test/settings.test.js, which
+// has Herdr mocked for it.
 test("the server and the mod read sender rules from one place", () => {
-  expect(settings.parseSenders).toBe(shared.parseSenders);
-  expect(settings.checkSender).toBe(shared.checkSender);
-  expect(settings.senderCost).toBe(shared.senderCost);
   const text = (name) => readFileSync(join(modDir, name), "utf8");
   expect(text("server/index.js")).toContain('from "../core/senders.js"');
   expect(text("server/index.js")).toMatch(/import \{[^}]*\bremarkSenders\b[^}]*\} from "\.\.\/core\/turns\.js"/);
@@ -182,4 +178,70 @@ test("a session the server let go of is marked by the same rules when it is name
     expect(again.ok.turns.filter((t) => t.sender.rule === 1).map((t) => t.n)).toEqual([2]);
     expect(again.ok.turns.length).toBe(5);
   } finally { server.close(); }
+});
+
+// markMs -1: a marking pass stops after each turn, so marking a session takes many passes with
+// other requests let in between them, as a long session with costly rules does.
+test("a session is not let go of while its turns are being marked: the open's cursor still stands", async () => {
+  let clock = 0;
+  const server = createServer({ gen: "t", markMs: -1, now: () => clock });
+  try {
+    const ask = async (req) => JSON.parse(await server.handle({ id: "q", v: 1, ...req }));
+    const a = claude(transcript(40, (i) => i % 2 === 0));
+    const b = claude(transcript(3, () => false));
+    expect((await ask({ op: "open", ...a })).ok.loaded).toBe(true);
+    // Naming b an hour into a's marking would let go of a, unused that long, if the marking
+    // did not hold it.
+    const marking = ask({ op: "open", ...a, senders: [RELAY] });
+    clock += 3600000;
+    const [opened] = await Promise.all([marking, ask({ op: "open", ...b })]);
+    expect(server.count()).toBe(2);
+    const since = await ask({ op: "turns", ...a, since: opened.ok.cursor, next: null, wait_ms: 0 });
+    expect(since.ok.replaced).toBe(false);
+    expect(since.ok.turns).toEqual([]);
+    const all = await ask({ op: "turns", ...a, since: null, next: null, wait_ms: 0 });
+    expect(all.ok.turns.filter((t) => t.sender.rule === 1).length).toBe(20);
+  } finally { server.close(); }
+});
+
+test("an open waits for the marking at most wait_ms, and the turns marked after it come as changes", async () => {
+  // Many more passes than can run before a wait of 0 ms is over.
+  const N = 3000;
+  const server = createServer({ gen: "t", markMs: -1 });
+  try {
+    const ask = async (req) => JSON.parse(await server.handle({ id: "q", v: 1, ...req }));
+    const a = claude(transcript(N, () => true));
+    expect((await ask({ op: "open", ...a })).ok.loaded).toBe(true);
+    const opened = await ask({ op: "open", ...a, senders: [RELAY], wait_ms: 0 });
+    expect(opened.ok.senders).toEqual({ rules: 1, notes: [] });
+    // A follow from the open's cursor wakes for the marks made after the reply, until every
+    // turn the reply left unmarked has its own.
+    let cursor = opened.ok.cursor;
+    const late = new Set();
+    for (let guard = 0; guard < 5000; guard++) {
+      const f = await ask({ op: "follow", ...a, cursor, wait_ms: 200 });
+      if (f.ok.woke !== "change") break;
+      const r = await pullAll(ask, a, { since: cursor });
+      for (const t of r.wire) if (t.sender.rule === 1) late.add(t.n);
+      cursor = r.cursor;
+    }
+    expect(late.size).toBeGreaterThan(0);
+    const all = await pullAll(ask, a);
+    expect(all.wire.filter((t) => t.sender.rule === 1).length).toBe(N);
+    expect(all.cursor).toEqual(cursor);
+    // The same list again, with time to wait: nothing is left to mark at the reply.
+    expect((await ask({ op: "open", ...a, senders: [RELAY] })).ok.cursor).toEqual(cursor);
+  } finally { server.close(); }
+}, 60000);
+
+test("countSender stops when its time is up and goes on from where it stopped", () => {
+  const rule = shared.checkSender(RELAY).rule;
+  const turns = Array.from({ length: 9 }, (_, i) => ({ n: i + 1, prompt: i % 3 === 0 ? "[relay] done" : "hello", sender: { kind: "you" } }));
+  turns[4] = { n: 5, prompt: "[relay] a command", cmd: true, sender: { kind: "you" } };
+  let t = 0;
+  // The clock passes the limit after the fourth typed turn.
+  const first = shared.countSender(turns, rule, 0, Infinity, 3.5, () => ++t);
+  expect(first).toEqual({ hits: 2, of: 4, last: 4, next: 4 });
+  const rest = shared.countSender(turns, rule, first.next);
+  expect(rest).toEqual({ hits: 1, of: 4, last: 7, next: 9 });
 });
