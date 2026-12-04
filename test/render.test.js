@@ -9865,7 +9865,7 @@ test("the floating top: no header row, the state top left at every width, icons 
   v.paneHover = true;
   ids = idsOf(drawn());
   expect(["th-search", "th-traj", "th-pinned", "th-settings"].map((id) => ids.indexOf(id)).every((x, i, a) => x > 0 && (i === 0 || x > a[i - 1]))).toBe(true);
-  expect(v.floatButtons().map((b) => [b[0], b[1], b[2].split(" (")[0]])).toEqual([["th-search", "search", "Search"], ["th-traj", "list", "Open the Trajectory beside the Chat"], ["th-pinned", "pin", "Open the Pinned column beside Threads"], ["th-settings", "sliders-horizontal", "Settings"]]);
+  expect(v.floatButtons().map((b) => [b[0], b[1], b[2].split(" (")[0]])).toEqual([["th-search", "search", "Search"], ["th-traj", "list", "Open the Inspector beside the Chat"], ["th-pinned", "pin", "Open the Pinned column beside Threads"], ["th-settings", "sliders-horizontal", "Settings"]]);
   v.paneHover = false;
   v.h.is_focused = () => true;
   expect(idsOf(drawn())).toContain("th-settings");
@@ -15504,7 +15504,7 @@ test("y from 480 px splits the Trajectory pane off the Chat, kept in its own map
   state.shared["threads.byTerminal"] = { t4: { pane: "p2" } };
   draw(v, cx);
   expect(v.floatButtons().map((b) => b[0])).toEqual(["th-search", "th-traj", "th-pinned", "th-settings"]);
-  expect(v.floatButtons()[1].slice(1, 5)).toEqual(["list", "Open the Trajectory beside the Chat (y)", "trajectory", false]);
+  expect(v.floatButtons()[1].slice(1, 5)).toEqual(["list", "Open the Inspector beside the Chat (y)", "trajectory", false]);
   H.log = [];
   v.key(keyEv("y"), cx);
   expect(v.traj).toBe(false);
@@ -15523,7 +15523,7 @@ test("y from 480 px splits the Trajectory pane off the Chat, kept in its own map
   roomIs(v, cx, "p3", 900);
   // 560 px, held to what a 700 px Chat can give: it keeps 240 px.
   expect(resizes()).toEqual([{ id: "p3", weight: 1000 }, { id: "p3", px: 700 + 2 - 240 }]);
-  expect(v.floatButtons()[1].slice(2, 5)).toEqual(["Go to the Trajectory (y)", "trajectory", true]);
+  expect(v.floatButtons()[1].slice(2, 5)).toEqual(["Go to the Inspector (y)", "trajectory", true]);
   H.log = [];
   v.key(keyEv("y"), cx);
   expect(log).toEqual([["run", "pane.focus", { pane: "p3" }]]);
@@ -15547,7 +15547,7 @@ test("y from 480 px splits the Trajectory pane off the Chat, kept in its own map
   w.width = 560;
   w.paneW = 560;
   const c = frame(w, cx2);
-  expect(wordsOf(c)).toContain("Trajectory");
+  expect(wordsOf(c)).toContain("Inspector");
   expect(hasId(c, "th-traj-heading")).toBe(true);
   expect(hasId(c, "th-traj-chat")).toBe(false); // its own pane has no Chat button
   expect(hasId(c, "threads-list")).toBe(false); // no Chat rows drawn
@@ -15592,7 +15592,7 @@ test("under 480 px y shows the Trajectory in the Chat's own pane, with no notice
   v.paneW = 460;
   state.shared["threads.byTerminal"] = { t4: { pane: "p2" } };
   draw(v, cx);
-  expect(v.floatButtons()[1][2]).toBe("Show the Trajectory in this pane (y)");
+  expect(v.floatButtons()[1][2]).toBe("Show the Inspector in this pane (y)");
   const k = v.turnKeys(v.rows());
   v.sel = k[0];
   H.log = [];
@@ -15680,7 +15680,7 @@ test("the Trajectory below 200 px: one line a row (a step's mark, its turn's num
   const at = (w) => { v.width = w; v.paneW = w; return frame(v, cx); };
   // A 200 px pane (198 inside its frame): as before.
   let c = at(198);
-  expect(wordsOf(c)).toContain("Trajectory");
+  expect(wordsOf(c)).toContain("Inspector");
   expect(hasId(c, "th-settings")).toBe(true);
   expect(listSizes()).toBe(24);
   const w200 = wordsOf(c);
@@ -15689,7 +15689,7 @@ test("the Trajectory below 200 px: one line a row (a step's mark, its turn's num
   expect(hasId(c, "th-traj-icon")).toBe(true);
   // 100 px: the heading's icon only, each step its turn's number, no time of day.
   c = at(98);
-  expect(wordsOf(c)).not.toContain("Trajectory");
+  expect(wordsOf(c)).not.toContain("Inspector");
   expect(hasId(c, "th-traj-icon")).toBe(true);
   // In the Chat's own pane its way back stays (the next test).
   expect(hasId(c, "th-settings")).toBe(true);
@@ -15738,15 +15738,15 @@ test("the compact heading with calls failed: a red dot on its icon and the count
   let c = build(false);
   expect(v.ledger().totals.failed).toBe(0);
   expect(hasId(c, "th-traj-icon-fails")).toBe(false);
-  expect(handlerAfterId(c, "th-traj-icon", "tooltip")).toBe("Trajectory");
+  expect(handlerAfterId(c, "th-traj-icon", "tooltip")).toBe("Inspector");
   c = build(true);
   expect(v.ledger().totals.failed).toBe(1);
   expect(hasId(c, "th-traj-icon-fails")).toBe(true);
-  expect(handlerAfterId(c, "th-traj-icon", "tooltip")).toBe("Trajectory · 1 failed");
+  expect(handlerAfterId(c, "th-traj-icon", "tooltip")).toBe("Inspector · 1 failed");
   v.key(keyEv("f"), cx);
   expect(v.tsel).toMatch(/^tr:/);
   c = frame(v, cx);
-  expect(handlerAfterId(c, "th-traj-icon", "tooltip")).toBe("Trajectory · 1 of 1");
+  expect(handlerAfterId(c, "th-traj-icon", "tooltip")).toBe("Inspector · 1 of 1");
   const at = v.tsel;
   v.key(keyEv("end"), cx);
   expect(v.tsel).not.toBe(at);
@@ -20230,7 +20230,7 @@ test("TRD-24: with a Trajectory along the bottom the Chat makes no row of it, we
     H.log = [];
     v.key(keyEv("y"), cx);
     expect(log).toEqual([["run", "pane.focus", { pane: "p5" }]]);
-    expect(v.floatButtons()[1].slice(2, 5)).toEqual(["Go to the Trajectory (y)", "trajectory", true]);
+    expect(v.floatButtons()[1].slice(2, 5)).toEqual(["Go to the Inspector (y)", "trajectory", true]);
     // The Chat's own weight, as with nothing beside it.
     H.log = [];
     v.toWeight();
@@ -20286,9 +20286,9 @@ test("TRD-24: a Trajectory pane opened along the bottom says so in its map entry
   expect([resizes(), stopped]).toEqual([[], 0]);
   // The key sheet has no - and = line; a right pane's has.
   b.keysOpen = true;
-  expect(wordsOf(frame(b, cb))).not.toContain("Make the Trajectory pane narrower or wider");
+  expect(wordsOf(frame(b, cb))).not.toContain("Make the Inspector pane narrower or wider");
   b.trajDock = "right";
-  expect(wordsOf(frame(b, cb))).toContain("Make the Trajectory pane narrower or wider");
+  expect(wordsOf(frame(b, cb))).toContain("Make the Inspector pane narrower or wider");
   b.trajDock = "bottom";
   b.keysOpen = false;
   // Its width, long settled, is shared for its neighbours but never kept as the right dock's.
