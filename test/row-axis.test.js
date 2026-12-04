@@ -1213,3 +1213,30 @@ test("two panes of one width, the window larger both ways, then a drag in their 
     expect(t.v.stacked()).toBe(false);
   });
 });
+// The column closed from under a terminal: the row's record was not followed while it was there
+// (the Trajectory took the column's room), so the close's weights would be worked out from widths
+// the panes no longer have.
+test("the column closed from under a terminal: no weight and no px, and only the terminals' weights are kept", async () => {
+  await on(three, {}, (t) => {
+    t.v.pinColOpen = true;
+    t.all({ p2: [604, 682], p4: [752, 682], p3: [700, 321] });
+    t.run(3000);
+    expect(t.asks()).toEqual([]);
+    state.panes = state.panes.filter((p) => p.pane !== "p3");
+    t.v.poll(t.cx);
+    t.run(3000);
+    expect(t.asks()).toEqual([]);
+    expect(t.record()).toEqual({ S: 0.5 });
+  });
+});
+test("the column closed from beside the Trajectory: the close's weights, as before", async () => {
+  await on(three, {}, (t) => {
+    t.v.pinColOpen = true;
+    t.run(1000);
+    state.panes = state.panes.filter((p) => p.pane !== "p3");
+    t.put("p4", 752, 682);
+    t.v.poll(t.cx);
+    t.run(1000);
+    expect(t.asks().length).toBeGreaterThan(0);
+  });
+});

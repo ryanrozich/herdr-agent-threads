@@ -6487,13 +6487,17 @@ export default class Threads extends View {
     return !this.mayPx();
   }
   // A side pane closed from where it was not beside the Chat: kept as apart with its pane now
-  // gone (rowLearn), or the panes left not side by side. The widths and weights its close would
+  // gone (rowLearn), the column last seen off the row, or the panes left not side by side. The widths and weights its close would
   // send are a row's, and this was none: the records go (rowForget), and nothing is sent.
   leftApart(cx) {
     const me = this.me()?.pane;
     const rec = shared(ROW_AT_KEY)?.[this.terminal];
-    const was = Boolean(me) && rec?.apart === true && Array.isArray(rec.ids) && rec.ids[0] === me && !panes().some((p) => p.pane === rec.ids[1]);
-    if (!was && this.mayPx()) return false;
+    const gone = (id) => Boolean(id) && !panes().some((p) => p.pane === id);
+    const was = Boolean(me) && rec?.apart === true && Array.isArray(rec.ids) && rec.ids[0] === me && gone(rec.ids[1]);
+    // The column, the row's third pane, closed from over or under another pane (rowLearn).
+    const off = gone(this.pinOff);
+    if (off) this.pinOff = null;
+    if (!was && !off && this.mayPx()) return false;
     this.rowCloseDue = null;
     this.rowCloseFix = null;
     this.rowForget(cx);
@@ -6517,6 +6521,10 @@ export default class Threads extends View {
   // no pane's place, and sending nothing is the safe side of that.
   rowLearn(cx) {
     const l = this.rowLook();
+    // The column seen at another height than the row (off), for its close (leftApart): the
+    // row's record was not followed while it was there.
+    const pin = this.trajRightOpen() ? this.pinnedPaneOpen()?.pane : null;
+    if (pin && l?.all) this.pinOff = l.off ? pin : null;
     if (!l?.all) { this.apartSeen = null; return; }
     const sig = JSON.stringify(l.z);
     const now = Date.now();
