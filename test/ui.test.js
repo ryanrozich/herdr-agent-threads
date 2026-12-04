@@ -7,7 +7,7 @@ import {
   statusGroups, statusWidth, ringStep,
   keyAction, alpha, spans, around, searchPreview, langFor, clipPrompt, wrappedLines, dayKey, jumpTarget,
   rowLines, flattenMd, middle, rowShape, rowHeight, rowTextWidth, bubbleMax, commandLayout, ROW, senderLabel, senderParts, senderIcon, kindWords,
-  isShown, visible, countLabel, focusTarget, contrast, ratio, mix, labelColor, matchFill, youHeight, dayParts, bandFill, BAND_LIGHT, over,
+  isShown, visible, countLabel, focusTarget, contrast, ratio, mix, labelColor, matchFill, youHeight, dayParts, bandFill, BAND_LIGHT, over, toastStyle, toastTone, TOAST,
   readType, readWidth, replyWidth, MEASURE, PROSE_EM, RAIL, railWindow, toolKind, groupText, groupKinds, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, cutPath, OUT,
   pinColumn, PIN_SPLIT_MIN, PIN_COL, PIN_STEP, headerButtonWidth, columnResize, trajColumn, trajFit, TERM_KEEP, codeRows, splitTables, tableCells, tableNeed, TABLE_COL_CHARS, TABLE_CELL_PAD, landPlan, wrapCap, MONO_EM,
   mdPreview, fitWidth, mdChunks, escapeDollars, cutMd, galleryBox, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, fencedBlock, MD_MAX, cardKey, cardMarks, cardScroll, CARD_LINE, CARD_MARK,
@@ -222,6 +222,76 @@ test("the day band: raised in a dark theme, darker than raised in a light one, n
   expect(bandFill({ ...light, background: "var(--bg)" })).toBe(light.raised);
   expect(over("#00000080", "#ffffff")).toBe("#7f7f7f");
   expect(over("#123456", "#ffffff")).toBe("#123456");
+});
+
+// The themes a toast is checked on: Herdr 0.1.20's two presets as it resolves them
+// (src/settings.rs resolve: a dark popover is the background 6% toward white, a light one the
+// background itself), the render tests' theme, and a derived light theme.
+const TOAST_THEMES = {
+  "atom-one-dark": { background: "#21252b", foreground: "#eeeeef", popover: "#2e3238", raised: "#35383d", border: "#ffffff18", muted: "#9c9da1", accent: "#61afef", working: "#e5c07b", blocked: "#e06c75", ansi2: "#98c379" },
+  win98: { background: "#ffffff", foreground: "#000000", popover: "#c0c0c0", raised: "#dfdfdf", border: "#808080", muted: "#404040", accent: "#000080", working: "#808000", blocked: "#ff0000", ansi2: "#00aa00" },
+  harness: { background: "#1e1e1e", foreground: "#e6e6e6", popover: "#2a2a2a", raised: "#262626", border: "#333333", muted: "#a0a0a0", accent: "#4f8cff", working: "#d7a000", blocked: "#e05050", ansi2: "#98c379" },
+  "derived light": { background: "#ffffff", foreground: "#1b1b1e", popover: "#ffffff", raised: "#f6f6f6", border: "#00000017", muted: "#69696a", accent: "#0969da", working: "#996700", blocked: "#cf222e", ansi2: "#116329" },
+};
+const TONES = ["info", "done", "notice", "error"];
+
+test("toastStyle: in a dark and a light theme the fill stands 1.6:1 off the background, the text reads at 4.5:1 on it, and the edge and the icon read at 3:1", () => {
+  for (const [name, t] of Object.entries(TOAST_THEMES)) {
+    for (const tone of TONES) {
+      const s = toastStyle(t, tone);
+      const what = `${name} ${tone}`;
+      expect(contrast(s.fill, t.background), what).toBeGreaterThanOrEqual(TOAST.FILL);
+      expect(contrast(s.ink, s.fill), what).toBeGreaterThanOrEqual(7);
+      expect(ratio(s.edge, t.background), what).toBeGreaterThanOrEqual(TOAST.EDGE);
+      expect(ratio(s.mark, s.fill), what).toBeGreaterThanOrEqual(TOAST.EDGE);
+      expect(s.ink, what).toBe(t.foreground);
+      // Opaque: the list must not show through.
+      for (const c of [s.fill, s.edge, s.mark]) expect(c, what).toMatch(/^#[0-9a-f]{6}$/);
+    }
+  }
+  // What it was: the popover with the theme's border, which a dark theme sets about 1.2:1
+  // and 1.3:1 off its background, and a derived light theme not at all.
+  const dark = TOAST_THEMES["atom-one-dark"];
+  expect(contrast(dark.popover, dark.background)).toBe(1.19);
+  expect(contrast(over(dark.border, dark.background), dark.background)).toBe(1.34);
+  expect(contrast(TOAST_THEMES["derived light"].popover, "#ffffff")).toBe(1);
+  // What it is.
+  expect(toastStyle(dark, "notice")).toEqual({ fill: "#44474c", edge: "#e5c07b", mark: "#e5c07b", ink: "#eeeeef" });
+  expect(toastStyle(TOAST_THEMES["derived light"], "notice")).toEqual({ fill: "#cbcbcb", edge: "#996700", mark: "#996700", ink: "#1b1b1e" });
+});
+
+test("toastStyle: each tone takes the theme's own colour, a popover that already stands out is kept, and a colour too weak for an edge steps toward the foreground", () => {
+  const dark = TOAST_THEMES["atom-one-dark"];
+  expect(TONES.map((tone) => toastStyle(dark, tone).edge)).toEqual([dark.accent, dark.ansi2, dark.working, dark.blocked]);
+  // An unknown tone is info.
+  expect(toastStyle(dark, "nope")).toEqual(toastStyle(dark, "info"));
+  // win98's popover is 1.82:1 off its background: it stays the fill.
+  const w = TOAST_THEMES.win98;
+  expect(toastStyle(w, "info").fill).toBe(w.popover);
+  // Its green reads at 3.11:1 on white but under 3:1 on the grey fill: the icon steps toward black.
+  const done = toastStyle(w, "done");
+  expect(done.edge).toBe("#00aa00");
+  expect(done.mark).not.toBe("#00aa00");
+  expect(ratio(done.mark, done.fill)).toBeGreaterThanOrEqual(3);
+  // A tone colour with alpha is drawn over what is under it, so it comes back opaque.
+  expect(toastStyle({ ...dark, working: "#e5c07b80" }, "notice").edge).toMatch(/^#[0-9a-f]{6}$/);
+  // A popover with alpha is drawn over the background first.
+  expect(toastStyle({ ...w, popover: "#00000040" }, "info").fill).toBe("#bfbfbf");
+  // A theme whose text would read under 4.5:1 on a fill that far off keeps the nearest fill that reads.
+  const low = { ...dark, foreground: "#8a8f98" };
+  const s = toastStyle(low, "info");
+  expect(ratio(s.ink, s.fill)).toBeGreaterThanOrEqual(TOAST.TEXT);
+  expect(contrast(s.fill, low.background)).toBeLessThan(TOAST.FILL);
+  // Colours that do not parse: the old look.
+  expect(toastStyle({ ...dark, background: "var(--bg)" }, "notice")).toEqual({ fill: dark.popover, edge: dark.border, mark: dark.muted, ink: dark.foreground });
+  expect(toastStyle(undefined, "notice")).toEqual({ fill: undefined, edge: undefined, mark: undefined, ink: undefined });
+});
+
+test("toastTone: a refusal's alert icon is a notice, a failure's is an error, a tick is done, and anything else is info", () => {
+  expect(toastTone("alert")).toBe("notice");
+  expect(toastTone("circle-x")).toBe("error");
+  expect(toastTone("check")).toBe("done");
+  for (const icon of ["square-terminal", "pin", "copy", "quote", "bot", undefined]) expect(toastTone(icon)).toBe("info");
 });
 
 hostTest("bandFill: every installed theme with the colours it needs gives a colour", () => {
