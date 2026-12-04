@@ -471,15 +471,18 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   async function ledger(req) {
     const e = entryOf(req);
     let end = null;
+    const t = req.next != null ? parseLedgerToken(req.next) : null;
+    const again = () => (t && t.version < e.base ? JSON.stringify(failure(req.id, "bad_cursor", "the session was read again from the top while it was paged")) : null);
     if (req.next != null) {
-      const t = parseLedgerToken(req.next);
       if (!t || t.gen !== GEN) return JSON.stringify(failure(req.id, "bad_cursor", "a next token from another server"));
-      if (t.version < e.base) return JSON.stringify(failure(req.id, "bad_cursor", "the session was read again from the top while it was paged"));
+      if (again()) return again();
       end = t.end;
     } else await pulled(e, req.wait_ms ?? WAIT_DEFAULT);
     const going = req.going === true;
     const filter = { ...ALL_ROWS, ...(req.filter ?? {}) };
     const { b, d } = await ledgerBuilt(e, going);
+    // The build lets other requests run: one of them may have read the session again from the top.
+    if (again()) return again();
     e.used = now();
     const s = e.s;
     const seq = cursorOf(s, GEN).seq;

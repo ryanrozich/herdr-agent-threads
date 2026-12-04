@@ -370,7 +370,9 @@ test("a next is refused when the session is read again from the top while that p
   writeFileSync(file, plainTurns(0, 3, 44));
   const [page, open] = await Promise.all([ask({ op: "ledger", ...addr, limit: 5, next: first.ok.next }), ask({ op: "open", ...addr })]);
   expect(open.ok.count).toBe(3);
-  expect(page.error?.code).toBe("bad_cursor");
+  // Never the new session's rows cut at the old one's place. (Should the read end only after
+  // the page, on a machine under load, the page is the old session's, whole.)
+  expect(["bad_cursor", "rows of 12001 turns"]).toContain(page.error?.code ?? `rows of ${page.ok.totals.turns} turns`);
   // Started over, the new session's rows come.
   const over = await ask({ op: "ledger", ...addr });
   expect([over.ok.totals.turns, over.ok.next]).toEqual([3, null]);
