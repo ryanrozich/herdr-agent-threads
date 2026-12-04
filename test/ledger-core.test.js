@@ -4,7 +4,9 @@
 // their old names; and a Trajectory pane on the staged session holds the rows, totals and
 // filter counts this builds from its sessions in one call. Made-up sessions only.
 import { test, expect } from "bun:test";
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import * as core from "../mods/agent-threads/core/ledger.js";
 import * as words from "../mods/agent-threads/core/words.js";
@@ -38,6 +40,8 @@ function loaded(file, seen = new Set()) {
   seen.add(file);
   const src = readFileSync(file, "utf8");
   for (const m of src.matchAll(/^\s*(?:import|export)\b[^;]*?\bfrom\s+["']([^"']+)["']/gm)) loaded(resolve(dirname(file), m[1]), seen);
+  // A file loaded for its effect alone: import "./x.js".
+  for (const m of src.matchAll(/^\s*import\s+["']([^"']+)["']/gm)) loaded(resolve(dirname(file), m[1]), seen);
   for (const m of src.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)) loaded(resolve(dirname(file), m[1]), seen);
   return seen;
 }
@@ -52,6 +56,19 @@ test("core/ledger.js loads only files in core/: no drawing code, no Herdr and no
   // No px, colour or column in the data: none of the pane's names is one of its exports.
   const names = Object.keys(core);
   for (const k of ["LEDGER_KINDS", "LEDGER_ROW", "TRAJ_INKS", "trajInks", "ledgerCols", "trajLayout", "filterButtons", "ledgerStatus", "detailOf", "headParts"]) expect(names).not.toContain(k);
+});
+
+test("the walk that finds what a file loads sees each form of import", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ledger-core-"));
+  for (const n of ["a", "b", "c", "d"]) writeFileSync(join(dir, `${n}.js`), "");
+  writeFileSync(join(dir, "x.js"), 'import "./a.js";\nimport { b } from "./b.js";\nexport { c } from "./c.js";\nconst d = () => import("./d.js");\n');
+  expect([...loaded(join(dir, "x.js"))].map((f) => relative(dir, f)).sort()).toEqual(["a.js", "b.js", "c.js", "d.js", "x.js"]);
+});
+
+test("a row's lane is null for a name that is no kind of row", () => {
+  for (const lk of ["constructor", "toString", "__proto__", "nothing", undefined]) expect(laneOf(lk)).toBe(null);
+  expect([laneOf("you"), laneOf("reply"), laneOf("failed"), laneOf("stop")]).toEqual(["input", "model", "tools", null]);
+  expect(ledger.LEDGER_KINDS.stop.lane).toBe(null);
 });
 
 test("ledger.js and ui.js give the core's own functions under the names they had", () => {
@@ -250,6 +267,15 @@ test("a Trajectory pane on the staged session holds the rows, totals and filter 
   expect(L.rows.length).toBeGreaterThan(20);
   // The staged session is Claude Code's, and nothing in it is running.
   expect([b.agent().key, L.going]).toEqual(["claude", false]);
+  // What the pane held for this session before the split (taken from the code as it was): the
+  // number of rows, each row's key, kind, tool, words, status and times, and the counts.
+  const said = L.rows.map((r) => [r.key, r.lk ?? r.kind, r.tool ?? "", r.text ?? "", r.status ?? "", r.start ?? "", r.dur ?? ""].join("|"));
+  expect(said.slice(0, 3)).toEqual(["0:1|trh|||||", "tr:0:1:0|you||Add alt text to the product images||0|", "tr:0:1:1|tool|Read|||4000|2000"]);
+  expect([said.length, createHash("sha256").update(said.join("\n")).digest("hex").slice(0, 16)]).toEqual([47, "6d283c83b1bc1084"]);
+  const { turns, steps, calls, failed, input, model, tools, user, agent, tokens, worked } = L.totals;
+  expect({ turns, steps, calls, failed, input, model, tools, user, agent, tokens, worked }).toEqual({ turns: 9, steps: 38, calls: 19, failed: 1, input: 9, model: 9, tools: 19, user: 8, agent: 1, tokens: 62418, worked: 158000 });
+  expect(L.totals.fails).toEqual(["tr:0:5:3"]);
+  expect(ledger.filterButtons(L.totals, 960).map((x) => x.count)).toEqual([9, 9, 19, 1, 8]);
   const built = ledgerBuild(b.sessions, { agent: b.agent().key });
   expect(built.rows.map((r) => r.key)).toEqual(L.rows.map((r) => r.key));
   expect(built.rows).toEqual(L.rows);

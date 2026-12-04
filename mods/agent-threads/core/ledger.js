@@ -19,7 +19,7 @@ export const ROW_LANES = Object.freeze({
   stop: null,
 });
 // A row's lane: "input", "model", "tools", or null.
-export const laneOf = (lk) => ROW_LANES[lk] ?? null;
+export const laneOf = (lk) => (Object.hasOwn(ROW_LANES, lk) ? ROW_LANES[lk] : null);
 
 // The status word after a row's words, for the kinds that have one.
 const STATUS = { failed: "failed", running: "running", noresult: "no result" };
