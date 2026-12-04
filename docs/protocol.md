@@ -6,15 +6,15 @@ Version 1 was made for the mod. Its sessions and turns travel in the mod's own f
 
 ## The golden file
 
-`test/fixtures/protocol/v1.golden` holds real request lines and the reply line each one got, for every op and for every error a request can cause. `test/server-golden.test.js` sends the requests again and fails when a reply differs, so any change to the protocol shows as a diff of that file. The same test checks that this page has a section for every op and a row for every error code.
+`test/fixtures/protocol/v1.golden` holds real request lines and the reply line each one got, for every op and for every error a request can cause, first as lines and then over the WebSocket. `test/server-golden.test.js` sends the requests again and fails when a reply or a push differs, so any change to the protocol shows as a diff of that file. The same test checks that this page has a section for every op and a row for every error code.
 
-To change the protocol: change the code, run `bun test/make-golden.js` to write the file again, read the diff, and change this page to match. The requests are the `STEPS` list in `test/make-golden.js`, read against the short made-up transcript `test/fixtures/protocol/session.jsonl`.
+To change the protocol: change the code, run `bun test/make-golden.js` to write the file again, read the diff, and change this page to match. The requests are the `STEPS` and `WS_STEPS` lists in `test/make-golden.js`, read against the short made-up transcript `test/fixtures/protocol/session.jsonl`.
 
-In the file a line starting `# ` is a note, `> ` is a request line and `< ` is its reply line. Three values differ by machine and are written as names: `$FILE` (the transcript's path), `$NODE` and `$PID` (in hello's reply). The server in the file has the run id `golden` and the hash `golden`.
+In the file a line starting `# ` is a note, `> ` is a request line, `< ` is its reply line and `! ` is a push that followed it. A line starting `= ` opens a WebSocket connection: the requests before the first one were sent as lines, and those after it as WebSocket messages. Three values differ by machine and are written as names: `$FILE` (the transcript's path), `$NODE` and `$PID` (in hello's reply). The server in the file has the run id `golden`, the hash `golden` and the WebSocket token `golden-token`.
 
 ## Messages
 
-One JSON message per line, UTF-8, ended by a newline. The server writes one reply line for each request line. Replies come as each finishes, not in the order asked, so match them by `id`.
+One JSON message per line, UTF-8, ended by a newline. The server writes one reply line for each request line. Over the WebSocket each message is one text message with no newline, and the server also sends pushes (see "The WebSocket"). Replies come as each finishes, not in the order asked, so match them by `id`.
 
 A request:
 
@@ -26,7 +26,7 @@ A request:
 | --- | --- |
 | `id` | A string of at most 256 UTF-8 bytes, or a finite number. The reply carries it back. |
 | `v` | The protocol version, `1`. |
-| `op` | One of the ops below. |
+| `op` | One of the ops below. Three of them are for the WebSocket only. |
 
 A reply is one of:
 
@@ -35,7 +35,7 @@ A reply is one of:
 { "id": "q1", "v": 1, "error": { "code": "bad_request", "message": "n must be an integer >= 1" } }
 ```
 
-A reply's `id` is `null` when the request line was not JSON, or had no `id`, or one over 256 bytes.
+A reply's `id` is `null` when the request line was not JSON, or had no `id`, or one over 256 bytes. A push is not a reply: it has no `id` and no `ok` of a request, and is told apart by its `push` field.
 
 No reply line is over 1,048,576 UTF-8 bytes (1 MiB), its newline included. What does not fit is paged (`turns`), cut in pieces (`turn`) or left for another request (`calls`).
 
@@ -43,7 +43,7 @@ In version 1 the server ignores a request field it does not know. A client ignor
 
 ## Naming a session
 
-Every op but `hello` names its session with these fields:
+Every op but `hello`, `unsubscribe` and `ack` names its session with these fields:
 
 | Field | Value |
 | --- | --- |
@@ -83,7 +83,9 @@ Reply:
 | `gen` | This run's id. It is the first part of every cursor's `seq`. |
 | `node`, `pid` | The Node version and the process id. |
 | `cap` | The reply limit in bytes, 1,048,576. |
-| `ops` | The ops it has. A client uses an op only when it is listed, and keeps its own way of doing the work otherwise. |
+| `ops` | The ops it has. A client uses an op only when it is listed, and keeps its own way of doing the work otherwise. The WebSocket's three ops are not in the list: a server that has a WebSocket has them. |
+
+Over the WebSocket, hello also carries `token` and must be a connection's first message (see "The WebSocket"). The reply is the same.
 
 ### `open`
 
@@ -180,6 +182,79 @@ Reply: `woke`, `cursor` (the session's cursor now), `count`, `fresh` and `replac
 
 The server reads what is on disk before it waits, so a cursor behind the file answers `change` at once. With `wait_ms` 0 the answer can be `timeout` before that read ends. Read `replaced` and compare the cursors in that case.
 
+## The WebSocket
+
+The machine's daemon also listens on a WebSocket, for a client on the same computer that cannot open a Unix socket (a Herdr mod is one). It carries every op above, one JSON message per text message, and three ops of its own that push a session's changes to the client, so the client does not ask with `follow`.
+
+**Finding it.** The daemon listens on 127.0.0.1 only, on a port the system picks, and makes a token at random for each run. It writes them to a file only its user can read, and `sh mods/agent-threads/core/rpc.sh --ws` prints that file as one line:
+
+```json
+{ "host": "127.0.0.1", "port": 49152, "token": "…", "pid": 4242, "gen": "…" }
+```
+
+**The first message** on a connection is `hello` with the token, `{ "id": "h", "v": 1, "op": "hello", "token": "…" }`. Any other first message, or another token, answers the error `bad_token`, and the server closes the connection. So does a connection that sends no good hello within 5 seconds.
+
+**Limits.** A message from the client over 8,388,608 bytes (8 MiB) closes the connection. Replies keep the reply limit of a line, and a push is under it too.
+
+### `subscribe`
+
+Starts pushes for one session. A connection can hold several subscriptions.
+
+| Request field | Value |
+| --- | --- |
+| `cursor` | A cursor or `null`: how far the client has read. With `null` the first push carries every turn. |
+| `credits` | Optional. How many pushes the connection may have out that the client has not acknowledged, an integer from 1 to 6. 4 when not given. It is one number for the whole connection, and the last `subscribe` that gives it sets it. |
+
+Reply: `sub` (the subscription's number, for its pushes and for `unsubscribe`) and `credits` (the connection's number now).
+
+A push follows whenever the session is past the subscription's cursor:
+
+```json
+{ "v": 1, "push": 1, "sub": 1, "kind": "appended", "since": null, "ok": { } }
+```
+
+| Field | Value |
+| --- | --- |
+| `push` | The push's number on this connection, from 1, rising by one. It is what `ack` names. |
+| `sub` | The subscription it is for. |
+| `kind` | What happened, from the table below. |
+| `since` | The cursor the push starts from: the subscription's cursor before it, or `null`. |
+| `ok` | The push's content, by `kind`. |
+
+| `kind` | Meaning | `ok` |
+| --- | --- | --- |
+| `appended` | The session has more turns than at the last push. A subscription's first push of turns is always this kind. | What `turns` answers for `since`: `session`, `count`, `turns`, `next`, `cursor`, `loaded`, `missing` and `replaced`. |
+| `updated` | Turns changed and none was added. | As `appended`. |
+| `replaced` | The subscription's cursor went stale. Drop what is held and pull every turn with `turns`. | `cursor` and `count`. |
+| `new` | Other transcripts appeared in the session's folder. | `fresh` (their paths) and `cursor`. |
+| `ended` | The transcript went away. | `cursor` and `missing: true`. |
+
+After an `appended`, `updated` or `replaced` push the subscription's cursor is the push's `ok.cursor`. `new` and `ended` leave it where it was. When an `appended` or `updated` push has a `next` that is not `null`, its turns did not all fit: pull the rest with `turns`, sending the push's `since` and that `next`.
+
+The server sends a push only while the connection has credit, that is while fewer than `credits` pushes are unacknowledged. What changes meanwhile is not queued one push per change: the next push, once there is credit, carries everything since the subscription's cursor.
+
+### `ack`
+
+Says the client has read every push up to a number, which gives the connection its credit back.
+
+| Request field | Value |
+| --- | --- |
+| `upto` | A push's number, an integer from 0. Every push up to it counts as read. |
+
+`ack` takes no `id` and has no reply, not even for a bad `upto`.
+
+### `unsubscribe`
+
+Ends a subscription.
+
+| Request field | Value |
+| --- | --- |
+| `sub` | The subscription's number. |
+
+Reply: `sub`. A number the connection does not hold answers the same.
+
+A connection's subscriptions end when it closes.
+
 ## The wire form
 
 A header and a turn are the mod's own objects (`newSession` and the turns `apply` builds in `core/turns.js`), written as JSON. JSON cannot hold some of their parts, so those are encoded as an object with one marker key:
@@ -212,6 +287,7 @@ An error reply has a `code` from this list and a `message` for a person. Switch 
 | `bad_cursor` | A `next` token from another server run, or from before the session was read again. Start the pull over. |
 | `read_failed` | The transcript's reader stopped. The message has its exit code and the start of what it said. |
 | `internal` | A fault in the server. |
+| `bad_token` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
 
 A transcript that is not there is not an error. The reply says `missing: true`.
 
@@ -219,14 +295,16 @@ A transcript that is not there is not an error. The reply says `missing: true`.
 
 - **Standard input and output.** `node mods/agent-threads/server/serve.js` reads request lines and writes reply lines, and exits once its input ends and every reply is written.
 - **A Unix socket.** The machine's daemon (`server/daemon.js`) serves each connection the same lines. `sh mods/agent-threads/core/rpc.sh '<request>'` sends one request and prints one reply. It exits 0 when a reply was printed (an error reply too), 2 for bad usage, 5 with no Node, 6 for a Node older than 22.12, and 7 when no daemon answers.
+- **A WebSocket.** The same daemon, on 127.0.0.1, for a client on the same computer. It carries the same messages and adds pushes (see "The WebSocket"). `sh mods/agent-threads/core/rpc.sh --ws` prints where it is, and exits 7 when there is none.
 
 ## Not in version 1
 
 These are planned as additions. Until they land a client cannot rely on them:
 
 - No way to cancel a request or give it a deadline, other than `wait_ms`.
-- No pushes. `follow` is the only way to wait.
-- `hello` lists op names only, with no revision or limits for each op.
+- No pushes on a line: over stdio and the Unix socket, `follow` is the only way to wait. Only the WebSocket has `subscribe`.
+- No WebSocket for another machine: it listens on 127.0.0.1 only.
+- `hello` lists op names only, with no revision or limits for each op, and does not say whether the server has a WebSocket.
 - Turns are paged from the oldest only.
 - `calls` and `detail` answer a script's raw output, not fields.
 - A session is named by its path and agent in every request, not by an id the server gives.
