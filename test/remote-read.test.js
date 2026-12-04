@@ -3,7 +3,7 @@
 // and followed there: one remote.sh wait at a time, which returns when the file grows. No
 // folder on this computer is watched for it.
 import { test, expect } from "bun:test";
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -205,3 +205,51 @@ test("a local session's reads pass no ceiling, as before", async () => {
   for (const args of local) expect(args.length).toBeLessThanOrEqual(4);
   expect(H.log.filter((e) => e[0] === "exec-on")).toEqual([]);
 });
+
+// A folder of links to every program on this PATH but the ones named, for a machine without them.
+function pathWithout(names) {
+  const bin = mkdtempSync(join(tmpdir(), "threads-path-"));
+  const seen = new Set(names);
+  for (const dir of String(process.env.PATH ?? "").split(":")) {
+    let entries = [];
+    try { entries = readdirSync(dir); } catch { continue; }
+    for (const n of entries) {
+      if (seen.has(n)) continue;
+      try { if (!statSync(join(dir, n)).isFile()) continue; } catch { continue; }
+      seen.add(n);
+      symlinkSync(join(dir, n), join(bin, n));
+    }
+  }
+  return bin;
+}
+
+test("a machine with Node and no jq: the session there is found and reads to the same turns as here, through Node", async () => {
+  const src = fixture("--only", "1");
+  const here = await pane(src);
+  const want = plain(here.v.current().turns);
+  expect(want.length).toBeGreaterThan(0);
+  delete globalThis.__agentThreadsWindow;
+  const path = pathWithout(["jq"]);
+  expect(execFileSync("sh", ["-c", "command -v jq || echo none"], { encoding: "utf8", env: { ...process.env, PATH: path } }).trim()).toBe("none");
+  const m = fakeMachine("m1", { path });
+  claudeOn(m, src);
+  H.log = [];
+  const { v } = await paneOn("m1/t4");
+  expect(v.res?.missing).toBe(undefined);
+  expect(v.current()?.on).toBe("m1");
+  expect(v.current()?.loaded).toBe(true);
+  expect(plain(v.current()?.turns ?? [])).toEqual(want);
+  expect(remoteExtracts().length).toBeGreaterThan(0);
+}, 60000);
+
+test("a machine with jq and no Node reads as before", async () => {
+  const src = fixture("--only", "1");
+  const here = await pane(src);
+  const want = plain(here.v.current().turns);
+  delete globalThis.__agentThreadsWindow;
+  const m = fakeMachine("m1", { path: pathWithout(["node", "nodejs"]) });
+  claudeOn(m, src);
+  const { v } = await paneOn("m1/t4");
+  expect(v.current()?.loaded).toBe(true);
+  expect(plain(v.current()?.turns ?? [])).toEqual(want);
+}, 60000);
