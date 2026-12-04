@@ -3485,7 +3485,7 @@ export default class Threads extends View {
         // turn's pieces: another pane joining the session meanwhile can trim it (joined).
         for (const w of r.turns ?? []) {
           if (w.n <= droppedOf(s)) continue;
-          const t = w?.big ? await this.serverTurn(s, addr, w.n) : fromWire(w);
+          const t = w?.big ? await this.serverTurn(s, addr, w.n, live) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
           if (w.n <= cut) continue;
@@ -3664,13 +3664,16 @@ export default class Threads extends View {
   // One turn sent in pieces (turn), from char 0 until the whole of it is here. Each later piece
   // names the version the first one gave (tv), so the server cuts it from the same text; one
   // that comes back of another version (the server no longer had that text) or from another
-  // place starts the turn over from char 0, at most TURN_RESTARTS times.
-  async serverTurn(s, addr, n) {
+  // place starts the turn over from char 0, at most TURN_RESTARTS times. live: whether the read
+  // that asked still stands; once it does not (its pane closed, or it was superseded) no further
+  // piece is asked for and the answer is null.
+  async serverTurn(s, addr, n, live = () => true) {
     let json = "";
     let tv = null;
     let restarts = 0;
     for (;;) {
       const r = await rpcOn(s.on, "turn", { ...addr, n, at: json.length, ...(json && tv != null ? { tv } : {}) }, this);
+      if (!live()) return null;
       if (json && ((r.tv ?? null) !== tv || r.at !== json.length)) {
         if (++restarts > TURN_RESTARTS) throw new Error(`Turn ${n} kept changing while it was read`);
         json = "";
