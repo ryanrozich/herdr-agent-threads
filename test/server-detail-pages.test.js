@@ -286,3 +286,64 @@ test("without jq the output is whole too", async () => {
   expect(out({ THREADS_WHOLE: "2" }) === text).toBe(true);
   expect(out({ THREADS_WHOLE: "2", THREADS_NOJQ: "1" }) === text).toBe(true);
 });
+
+test("a pull in progress is not lost to requests for a call with no result yet", async () => {
+  const text = bigText(300000);
+  const a = session([["toolu_big", "Bash", { command: "a" }, text], ["toolu_wait", "Read", { file_path: "src/app.ts" }, null]]);
+  const S = made();
+  const first = await sent(S, { id: 1, op: "detail", rev: 2, ...a, call: "toolu_big", max: MAX_MIN });
+  // A client asks about the waiting call again and again: nothing of those answers is kept.
+  for (let i = 0; i < 6; i++) expect((await sent(S, { id: 2, op: "detail", rev: 2, ...a, call: "toolu_wait" })).ok.state).toBe("pending");
+  for (let i = 0; i < 6; i++) expect((await sent(S, { id: 3, op: "detail", rev: 2, ...a, call: "toolu_nope" })).ok.state).toBe("none");
+  expect(S.kept()).toBe(1);
+  const second = await sent(S, { id: 4, op: "detail", rev: 2, ...a, call: "toolu_big", max: MAX_MIN, next: first.ok.next });
+  expect(second.error).toBeUndefined();
+  expect(second.ok.at).toBe(Buffer.byteLength(first.ok.output));
+});
+
+test("a first page asked again while the session grows keeps one copy of the same result, and the first token still pages it", async () => {
+  const text = bigText(300000);
+  const a = session([["toolu_big", "Bash", { command: "a" }, text]]);
+  const S = made();
+  const first = await sent(S, { id: 1, op: "detail", rev: 2, ...a, call: "toolu_big", max: MAX_MIN });
+  for (let i = 0; i < 6; i++) {
+    appendFileSync(a.file, `${JSON.stringify(said(100 + i, 51, `More ${i}.`))}\n`);
+    const again = await sent(S, { id: 2, op: "detail", rev: 2, ...a, call: "toolu_big", max: MAX_MIN });
+    expect(again.ok.output).toBe(first.ok.output);
+    expect(again.ok.next).toBe(first.ok.next);
+  }
+  expect(S.kept()).toBe(1);
+  const second = await sent(S, { id: 3, op: "detail", rev: 2, ...a, call: "toolu_big", max: MAX_MIN, next: first.ok.next });
+  expect(second.error).toBeUndefined();
+});
+
+test("of the results kept, the one let go is the one asked for longest ago, not the one read first", async () => {
+  const text = bigText(300000);
+  const ids = ["toolu_b", "toolu_c", "toolu_d", "toolu_e"];
+  const a = session([["toolu_big", "Bash", { command: "a" }, text], ...ids.map((id) => [id, "Bash", { command: id }, `out of ${id}`])]);
+  const S = made();
+  const ask = (call, more) => sent(S, { id: call, op: "detail", rev: 2, ...a, call, max: MAX_MIN, ...more });
+  let r = await ask("toolu_big");
+  for (const id of ids) {
+    expect((await ask(id)).ok.output).toBe(`out of ${id}`);
+    // The pull goes on between the other calls.
+    r = await ask("toolu_big", { next: r.ok.next });
+    expect(r.error).toBeUndefined();
+  }
+  expect(S.kept()).toBe(4);
+});
+
+test("a call id the readers do not take is a bad request, not a failed read", async () => {
+  const a = session([["toolu_01", "Bash", { command: "ls" }, "a\nb"]]);
+  const r = await sent(made(), { id: 1, op: "detail", rev: 2, ...a, call: "toolu 01; ls" });
+  expect(r.error?.code).toBe("bad_request");
+});
+
+test("a result nothing asks for again is let go after the keep time with no request to prompt it", async () => {
+  const a = session([["toolu_01", "Bash", { command: "ls" }, "a\nb"]]);
+  const S = made({ keepMs: 60 });
+  await sent(S, { id: 1, op: "detail", rev: 2, ...a, call: "toolu_01" });
+  expect(S.kept()).toBe(1);
+  await new Promise((r) => setTimeout(r, 400));
+  expect(S.kept()).toBe(0);
+});

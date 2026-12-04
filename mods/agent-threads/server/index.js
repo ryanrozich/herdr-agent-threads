@@ -454,8 +454,18 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     };
     return { fields, out: Buffer.from(out ? String(out.out ?? "") : "", "utf8") };
   }
+  // A result still kept is let go keepMs after its last request, with no request to prompt it.
+  let detailTimer = null;
+  function watchDetails() {
+    if (detailTimer || !details.size || closed) return;
+    detailTimer = later(keepMs, () => { detailTimer = null; sweepDetails(); watchDetails(); });
+    detailTimer.unref?.();
+  }
+  // Two reads of one call that gave the same thing (the name aside, which the session gives).
+  const sameDetail = (a, b) => a.out.equals(b.out) && JSON.stringify({ ...a.fields, name: null }) === JSON.stringify({ ...b.fields, name: null });
   function keepDetail(d) {
     details.set(d.tok, d);
+    watchDetails();
     let bytes = 0;
     for (const x of details.values()) bytes += x.out.length;
     for (const [tok, x] of details) {
@@ -489,14 +499,26 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         const r = await run(args, { ...env, THREADS_WHOLE: "2" }, runMs, signal);
         if (signal?.aborted) return null;
         // Exit 3: no transcript there, which is not an error (missing).
+        // Exit 2: the readers do not take such an id, so no transcript has that call.
+        if (r.code === 2) return JSON.stringify(failure(req.id, "bad_request", "call is not an id a call can have", req.v));
         if (r.code !== 0 && r.code !== 3) throw new ReadFailed(r.code, r.stderr);
-        d = { tok: ++detailTok, key, stamp, used: 0, ...detailOf(req.call, r.code === 0 ? r.stdout : "") };
-        d.fields.missing = r.code === 3;
-        keepDetail(d);
+        const got = { key, ...detailOf(req.call, r.code === 0 ? r.stdout : "") };
+        got.fields.missing = r.code === 3;
+        // The same result as one kept (the file grew, the call did not change): that one goes
+        // on, so its tokens stand and the output is held once. A call with no result has no
+        // later page and is read again each time, so nothing of it is kept.
+        for (const x of details.values()) if (x.key === key && sameDetail(x, got)) d = x;
+        if (d) d.stamp = stamp;
+        else {
+          d = { tok: ++detailTok, stamp, used: 0, ...got };
+          if (done(d)) keepDetail(d);
+        }
       }
       d.fields.name ??= callName(req.file, req.call);
     }
     d.used = now();
+    // The one asked for last is the last to be let go.
+    if (details.delete(d.tok)) details.set(d.tok, d);
     return detailPage(req, d, at);
   }
   // One page's reply line: the output's bytes from `at` on (or, from the end, the bytes that
@@ -745,5 +767,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // How many sessions it holds now.
   const count = () => sessions.size;
 
-  return { handle, connection, close, waiting, count, subscribe, gen: GEN, sleep };
+  // How many calls' results it keeps for their later pages (detail, revision 2).
+  const kept = () => details.size;
+
+  return { handle, connection, close, waiting, count, kept, subscribe, gen: GEN, sleep };
 }

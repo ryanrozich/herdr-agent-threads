@@ -224,7 +224,7 @@ That is revision 1 of `detail`, and what a request with no `rev` gets. It holds 
 | Request field | Value |
 | --- | --- |
 | `rev` | `2`. |
-| `call` | The call's id. Needed: revision 2 never reads the request's `id` for it. |
+| `call` | The call's id. Needed: revision 2 never reads the request's `id` for it. An id with a character no call id has (a space, a slash) answers `bad_request`. |
 | `tail` | Optional boolean, as in `calls`. |
 | `next` | Optional. `null` or left out for the first page, else the `next` of the page before. |
 | `from` | Optional. `"end"` answers the last page on its own: the end of the output, as many bytes as fit. `"start"`, or left out, is the first page. Not sent with a `next`. |
@@ -249,7 +249,7 @@ Reply:
 
 Pages are cut by bytes so that no reply passes the limit, and never inside a character: a page ends before a character that would not fit whole, and the next page starts with it. Join the pages' `output` in order for the whole text. A `from: "end"` page ends where the output ends and has `next: null`. Its `at` says where it starts, which is not where a page reached with `next` would start.
 
-The server reads the whole output once and keeps it for the later pages, so every page of one pull is of one version of the output. It keeps the results of four calls, and at most 64 MiB of output between them, and lets go of one no request asked for in 10 minutes. A `next` token of another server run, of another call, or of a result it no longer keeps answers `bad_cursor`: start over with no `next`. A first page, or a `from: "end"` page, reads the transcript again unless the call had its result and the file has not changed since.
+The server reads the whole output once and keeps it for the later pages, so every page of one pull is of one version of the output. It keeps the results of four calls, and at most 64 MiB of output between them: past that the one asked for longest ago goes first. It lets go of one no request asked for in 10 minutes. A call with no result yet is not kept, and is read again on each request. A `next` token of another server run, of another call, or of a result it no longer keeps answers `bad_cursor`: start over with no `next`. A first page, or a `from: "end"` page, reads the transcript again unless the call had its result and the file has not changed since.
 
 When the fields alone would leave a page less than 8,192 bytes (a long input with a small `max`), `input` is cut further and `input_cut` is `true`.
 
