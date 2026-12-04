@@ -4,7 +4,7 @@
 // with no rev is answered as before, calls.sh's own output.
 import { afterAll, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CAP, MAX_MIN, capabilities, check } from "../mods/agent-threads/server/protocol.js";
@@ -347,3 +347,39 @@ test("a result nothing asks for again is let go after the keep time with no requ
   await new Promise((r) => setTimeout(r, 400));
   expect(S.kept()).toBe(0);
 });
+
+test("a transcript put in place of another of the same size and time is read again", async () => {
+  const a = session([["toolu_01", "Bash", { command: "ls" }, "first"]]);
+  const S = made();
+  const when = new Date("2026-11-01T09:00:00.000Z");
+  utimesSync(a.file, when, when);
+  expect((await sent(S, { id: 1, op: "detail", rev: 2, ...a, call: "toolu_01" })).ok.output).toBe("first");
+  const was = statSync(a.file);
+  const b = session([["toolu_01", "Bash", { command: "ls" }, "other"]]);
+  utimesSync(b.file, was.atime, was.mtime);
+  renameSync(b.file, a.file);
+  const now = statSync(a.file);
+  expect([now.size, now.mtimeMs]).toEqual([was.size, was.mtimeMs]);
+  expect((await sent(S, { id: 2, op: "detail", rev: 2, ...a, call: "toolu_01" })).ok.output).toBe("other");
+});
+
+test("an agent whose calls are not read is a bad request, not a read to try again", async () => {
+  const a = session([["toolu_01", "Bash", { command: "ls" }, "a\nb"]]);
+  const r = await sent(made(), { id: 1, op: "detail", rev: 2, file: a.file, harness: "cursor", call: "toolu_01" });
+  expect(r.error?.code).toBe("bad_request");
+});
+
+test("no reply passes the limit when a long call id leaves a page almost no room", async () => {
+  // Control characters take six bytes each as JSON. With an id near the limit's own length the
+  // page has a few bytes of room, and a character that does not fit must not be sent anyway.
+  let refused = 0;
+  for (let n = 65240; n <= 65320; n += 1) {
+    const id = "c".repeat(n);
+    const a = session([[id, "B", "", "\u0001\u0001\u0001\u0001"]]);
+    const r = await sent(made(), { id: 1, op: "detail", rev: 2, ...a, call: id, max: MAX_MIN });
+    expect(r.bytes).toBeLessThanOrEqual(MAX_MIN);
+    if (r.error) { refused++; expect(r.error.code).toBe("internal"); }
+    if (refused > 3) break;
+  }
+  expect(refused).toBeGreaterThan(0);
+}, 120000);

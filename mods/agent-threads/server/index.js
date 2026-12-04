@@ -401,7 +401,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // unless the result it would read is kept, finished, and the file is as it was then.
   const details = new Map();
   let detailTok = 0;
-  const stampOf = (file) => { try { const st = statSync(file); return `${st.size}.${st.mtimeMs}`; } catch { return null; } };
+  const stampOf = (file) => { try { const st = statSync(file); return `${st.ino}.${st.size}.${st.mtimeMs}.${st.ctimeMs}`; } catch { return null; } };
   const timeOf = (ts) => {
     const n = typeof ts === "number" ? ts : typeof ts === "string" ? Date.parse(ts) : Number.NaN;
     return Number.isFinite(n) ? n : null;
@@ -458,7 +458,10 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   let detailTimer = null;
   function watchDetails() {
     if (detailTimer || !details.size || closed) return;
-    detailTimer = later(keepMs, () => { detailTimer = null; sweepDetails(); watchDetails(); });
+    // At the time the one asked for longest ago is due.
+    let first = Number.POSITIVE_INFINITY;
+    for (const d of details.values()) first = Math.min(first, d.used);
+    detailTimer = later(Math.max(1, first + keepMs - now()), () => { detailTimer = null; sweepDetails(); watchDetails(); });
     detailTimer.unref?.();
   }
   // Two reads of one call that gave the same thing (the name aside, which the session gives).
@@ -500,6 +503,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         if (signal?.aborted) return null;
         // Exit 3: no transcript there, which is not an error (missing).
         // Exit 2: the readers do not take such an id, so no transcript has that call.
+        // Exit 4: calls.sh has no reader for this agent's calls, so no later request does better.
+        if (r.code === 4) return JSON.stringify(failure(req.id, "bad_request", `calls are not read for ${req.harness}`, req.v));
         if (r.code === 2) return JSON.stringify(failure(req.id, "bad_request", "call is not an id a call can have", req.v));
         if (r.code !== 0 && r.code !== 3) throw new ReadFailed(r.code, r.stderr);
         const got = { key, ...detailOf(req.call, r.code === 0 ? r.stdout : "") };
@@ -510,7 +515,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         for (const x of details.values()) if (x.key === key && sameDetail(x, got)) d = x;
         if (d) d.stamp = stamp;
         else {
-          d = { tok: ++detailTok, stamp, used: 0, ...got };
+          d = { tok: ++detailTok, stamp, used: now(), ...got };
           if (done(d)) keepDetail(d);
         }
       }
@@ -551,9 +556,13 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       }
       const line = lineOf(d.out.toString("utf8", start, end), start, end < total ? token(end) : null);
       const size = Buffer.byteLength(line) + 1;
-      // A character is 4 bytes at most, so a page of 4 holds one whole.
-      if (size <= max || len <= 4) return line;
-      len = Math.max(4, Math.min(len - 1, Math.floor(len * (max - 1024) / size)));
+      // A page with output left to give and none of it in it would never end the pull.
+      const none = len > 0 && end === start;
+      if (size <= max && !none) return line;
+      // Not one character fits (a control character is written as six bytes): nothing can be
+      // sent under this limit.
+      if (len <= 1 || none) return JSON.stringify(failure(req.id, "internal", "the call's fields leave no room for a page under the reply limit", req.v));
+      len = Math.max(1, Math.min(len - 1, Math.floor(len * (max - 1024) / size)));
     }
   }
 

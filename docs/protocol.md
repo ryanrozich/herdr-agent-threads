@@ -224,7 +224,7 @@ That is revision 1 of `detail`, and what a request with no `rev` gets. It holds 
 | Request field | Value |
 | --- | --- |
 | `rev` | `2`. |
-| `call` | The call's id. Needed: revision 2 never reads the request's `id` for it. An id with a character no call id has (a space, a slash) answers `bad_request`. |
+| `call` | The call's id. Needed: revision 2 never reads the request's `id` for it. An id with a character no call id has (a space, a slash) answers `bad_request`, and so does an agent whose calls are not read (`cursor`). |
 | `tail` | Optional boolean, as in `calls`. |
 | `next` | Optional. `null` or left out for the first page, else the `next` of the page before. |
 | `from` | Optional. `"end"` answers the last page on its own: the end of the output, as many bytes as fit. `"start"`, or left out, is the first page. Not sent with a `next`. |
@@ -237,7 +237,7 @@ Reply:
 | `call` | The call's id. |
 | `name` | The tool's name (`Bash`, `Read`), or `null`. The server takes it from the session it holds, so `open` the session first: for a session it does not hold, `name` is `null` and the other fields are still given. |
 | `state` | `ok` (it has a result that did not fail), `failed`, `unknown` (a result that does not say), `pending` (the call is in the transcript and its result is not yet) or `none` (the transcript has no such call). |
-| `input` | The call's input as text: a shell call's command, a text input as it is, else the input as JSON. At most 16,384 characters. `null` when the call was not found. |
+| `input` | The call's input as text: a shell call's command, a text input as it is, else the input as JSON. At most 16,384 characters, and for `opencode` its first 400, the only input that reader gives. `null` when the call was not found. |
 | `input_chars`, `input_cut` | The whole input's length in characters, and whether `input` is less than all of it. Both `null` when the reader gives no whole input (`opencode`). |
 | `started_ms`, `ended_ms` | When the call and its result were written, in milliseconds since 1970, each `null` when not known. |
 | `duration_ms` | The agent's own figure for how long the call ran when it records one, else `ended_ms` less `started_ms`, else `null`. |
@@ -251,7 +251,7 @@ Pages are cut by bytes so that no reply passes the limit, and never inside a cha
 
 The server reads the whole output once and keeps it for the later pages, so every page of one pull is of one version of the output. It keeps the results of four calls, and at most 64 MiB of output between them: past that the one asked for longest ago goes first. It lets go of one no request asked for in 10 minutes. A call with no result yet is not kept, and is read again on each request. A `next` token of another server run, of another call, or of a result it no longer keeps answers `bad_cursor`: start over with no `next`. A first page, or a `from: "end"` page, reads the transcript again unless the call had its result and the file has not changed since.
 
-When the fields alone would leave a page less than 8,192 bytes (a long input with a small `max`), `input` is cut further and `input_cut` is `true`.
+When the fields alone would leave a page less than 8,192 bytes (a long input with a small `max`), `input` is cut further and `input_cut` is `true`. When they leave no room for even one character of the output (a call id about as long as `max`), the answer is `internal`.
 
 ### `follow`
 
