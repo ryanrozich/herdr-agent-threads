@@ -6,7 +6,8 @@
 #   remote.sh wait <file> <size> <ms>
 #                             returns once <file>'s size is not <size> (exit 0), or after <ms>
 #                             with no change (exit 1): the pane's follow of a session there. With
-#                             inotifywait it waits on the file's writes; else it looks every 250 ms.
+#                             inotifywait it waits on the file's writes; else, or when that watch
+#                             fails, it looks every 250 ms.
 # hello runs before the scripts are put there, so the mod sends this file's text with the call
 # (sh -c). jq, or Node 18 or later in its place (server/nojq.js runs the jq programs), is
 # required; perl, lsof, sqlite3, pgrep and ps are used when present. Node is in "have" only when
@@ -50,9 +51,16 @@ wait)
   [ -f "$f" ] || { echo "no file" >&2; exit 3; }
   [ "$(size_of "$f")" = "$size" ] || exit 0
   if command -v inotifywait > /dev/null 2>&1 && [ "$ms" -ge 1000 ]; then
-    inotifywait -qq -t $((ms / 1000)) -e modify -e close_write -e move_self -e delete_self "$f" 2> /dev/null || :
+    t0=$(date +%s)
+    rc=0
+    inotifywait -qq -t $((ms / 1000)) -e modify -e close_write -e move_self -e delete_self "$f" 2> /dev/null || rc=$?
     [ "$(size_of "$f")" = "$size" ] || exit 0
-    exit 1
+    # 0 is an event that left the size as it was and 2 is the time passing: both end the wait.
+    # Anything else is a watch that did not hold (a watch or instance limit reached, the file
+    # gone before the watch started): the rest of the wait looks every 250 ms, as with no
+    # inotifywait, so the caller is not answered at once and does not ask again at once.
+    case $rc in 0 | 2) exit 1 ;; esac
+    ms=$((ms - ($(date +%s) - t0) * 1000))
   fi
   n=$((ms / 250))
   while [ "$n" -gt 0 ]; do
