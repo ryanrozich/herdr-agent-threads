@@ -1871,8 +1871,10 @@ export default class Threads extends View {
   }
   // Something happened in the pane: the 120 ms timer runs from now, for FAST_IDLE_MS at least.
   fastWake(cx) {
-    // A pane that closed, or that a reload replaced, starts none (forget).
-    if (this.forgotten || this.closed) return;
+    // A pane that closed, or that a reload replaced, starts none (forget). Nor does a pane with
+    // no terminal, which has no clock either (init): `herdr-app check` draws one such pane and
+    // lets it go at once, and Herdr warns of each repeating timer that pane leaves behind.
+    if (this.forgotten || this.closed || !this.terminal) return;
     this.fastAt = now();
     // One in hand that has missed its runs (asked for in a draw Herdr stopped) is let go of.
     if (this.fast && now() - (this.fastBeat ?? 0) > FAST_DEAD_MS) this.fastStop();

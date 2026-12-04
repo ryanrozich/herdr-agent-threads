@@ -3,7 +3,7 @@
 // whose 120 ms timer has stopped still does that timer's work when there is some.
 // THREADS_IDLE_BENCH=1 prints the counts as a table.
 import { test, expect } from "bun:test";
-import { setup, pane, fixture, H, hostReads, keyEv } from "./render-harness.js";
+import { setup, pane, fixture, H, hostReads, keyEv, makeCx, Threads } from "./render-harness.js";
 import { idleRun, table } from "./idle-bench.js";
 
 setup();
@@ -218,4 +218,24 @@ test("a scope a stopped draw left open answers nothing from its memo once Herdr'
   // 30 ms into a draw the first answer stands; at 50 ms, when Herdr stops a draw, it does not.
   expect(early).toBe("p1");
   expect(late).toBe("p9");
+});
+
+test("a pane with no terminal, as herdr-app check draws it, starts no repeating timer", async () => {
+  await pane(fixture("--only", "2"));
+  const props = H.state.props;
+  H.state.props = {};
+  try {
+    const v = new Threads();
+    const cx = makeCx();
+    v.init(null, cx);
+    expect(v.res.kind).toBe("none");
+    v.render(cx);
+    v.render(cx);
+    // Herdr's check lets the pane go right after its first draw and warns of every repeating
+    // timer still running then ("a reload stranded script tasks that will never settle").
+    expect(cx.everies).toEqual([]);
+    expect(v.fast ?? null).toBe(null);
+  } finally {
+    H.state.props = props;
+  }
 });
