@@ -124,6 +124,7 @@ Reply:
 | `cap` | The reply limit in bytes, 1,048,576. |
 | `ops` | The names of the ops it has on a line. Kept for version 1 clients: `capabilities` says more. |
 | `capabilities` | One entry for each op this connection can send, by name: `rev`, the op's revision, an integer from 1 that rises when the op gains a field, and the bounds of its fields (the table below). A client uses an op only when it is listed, and keeps its own way of doing the work otherwise. |
+| `methods` | What it can do beyond the ops of the first server, each by name with a version of its own. `turns_end: 1`: `turns` takes `from: "end"` with `limit`, `summary` and `after`. A client uses one only when it is named at the version the client speaks. A server from before this field names none. |
 | `codes` | Every error code the server can answer (see "Errors"). |
 | `deadline_max` | The longest `deadline_ms`, 120,000. |
 | `pushes` | The kinds of push this connection can get after `subscribe`: empty on a line, and the five kinds over the WebSocket. |
@@ -184,7 +185,7 @@ Four more optional fields page a session from its end. A request without them is
 | `summary` | `true`: each turn comes as a summary. It works from either end. |
 | `after` | With `from: "end"` and no `next`: the `tail.size` of the tail page the client has (see below). |
 
-The reply has `from: "end"` too. A server from before these fields ignores them and answers from the top, without `from`, so a client can tell which it got.
+The reply has `from: "end"` too. A server from before these fields ignores them and answers from the top, without `from`, so a client can tell which it got. A server that has them names `turns_end` in hello's `methods`.
 
 The turns are the newest `limit`, oldest first, fewer when they would pass the reply's limit in bytes. `next` is a token for the page before them, `null` when the page starts at turn 1. Send it back with `from: "end"`.
 

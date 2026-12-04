@@ -114,10 +114,10 @@ import {
   noteSkip, skipNote, markTurn,
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
-import { splitAddress, fileKey, sessionKeyOn, coreHash, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
+import { splitAddress, fileKey, sessionKeyOn, coreHash, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages, helloMethods } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
-import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
+import { fromWire, MOD_KEYS, parseSeq, parseNext, nextToken } from "./server/protocol.js";
 import { WsLink, BACKOFF as WS_BACKOFF } from "./wslink.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
@@ -155,7 +155,7 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, tailNote, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, tailNote, droppedOf, openTail, growHead, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
@@ -874,7 +874,7 @@ async function helloServer(on, dir, hash) {
   if (two.h.pid !== one.h.pid || two.h.gen !== one.h.gen) return { server: false, serverWhy: "no daemon" };
   const h = two.h;
   // serverCaps: what that server can do, by op name (remote.js parseServerHello).
-  return { server: true, serverWhy: null, serverGen: h.gen, serverPid: h.pid, serverNode: h.node, serverCaps: h.caps };
+  return { server: true, serverWhy: null, serverGen: h.gen, serverPid: h.pid, serverNode: h.node, serverCaps: h.caps, serverMethods: h.methods };
 }
 // The session server's terminal on a machine: one name per mod version, which Herdr keeps
 // unique among a machine's live terminals, so it is also the one-server lock.
@@ -921,6 +921,57 @@ async function runServer(on, dir, hash) {
 // no call since found it gone.
 function serverOn(on) {
   return machines().get(on)?.m?.server === true;
+}
+// A session read from its end (serverEnd): the version of that method the pane speaks, how many
+// turns a page holds, how many when every turn before is wanted (a search, a Trajectory, a pin
+// on a turn not held: the server's most, protocol.js LIMIT_MAX), how many times the first page
+// is asked for while the server has nothing to show, the pause before a tail that came back
+// the same is asked for again, how near the top of what the pane holds (in turns) the reader
+// is for the page before to be asked for, how full the window's budget may be for one more
+// page, and the pauses after a page before that failed (the last one from then on).
+const END_SV = 1;
+const END_PAGE = 50;
+const END_PAGE_ALL = 500;
+const END_TRIES = 3;
+const END_AGAIN_MS = 250;
+const OLDER_NEAR = 8;
+const OLDER_ROOM = 0.8;
+const OLDER_WAIT = Object.freeze([1000, 5000, 30000]);
+// The sessions a page before is out for (loadOlder): one request at a time for a session,
+// whichever of its panes asked.
+const OLDER_OUT = new WeakSet();
+// Whether machine on's session server (this computer's: null) answers turns from the end at the
+// version the pane speaks: its hello named it, and no reply since said otherwise (endOff).
+function endOk(on) {
+  const m = on ? machines().get(on)?.m?.serverMethods : helloMethods(windowState().ws?.methods);
+  return m?.turns_end === END_SV;
+}
+// A server that refused the method its hello named, or answered it as a server from before it
+// would: the pane reads whole sessions from it, as before, until its next hello.
+function endOff(on) {
+  const m = on ? machines().get(on)?.m : null;
+  if (m?.serverMethods) m.serverMethods = { ...m.serverMethods, turns_end: null };
+  const ws = on ? null : windowState().ws;
+  if (ws?.methods) ws.methods = { ...ws.methods, turns_end: null };
+}
+// How far the newest turn the pane held (old) moved in the turns that take their place (fresh):
+// the count of turns now before it, less the count before. Told by its time and prompt; with
+// no such turn, the newest of each are taken for the same one.
+function endShift(old, fresh) {
+  const o = old[old.length - 1];
+  if (!o) return 0;
+  for (let i = fresh.length - 1; i >= 0; i--) if (fresh[i].ts === o.ts && fresh[i].prompt === o.prompt) return i - (old.length - 1);
+  return fresh.length - old.length;
+}
+// The line over a session the pane holds the end of: one opened at its end says the older
+// turns come as the reader scrolls (endWin), one whose numbers are not known yet says the rest
+// is being read (endTail), and one the budget cut says so (budget.js tailNote).
+function endNote(s) {
+  if (s.endTail) return `Showing the newest ${plural(s.turns.length, "turn")} while the rest of this session is read`;
+  const t = tailOf(s);
+  if (!t) return null;
+  // Not while the window's budget has no room for a page before (olderWanted): the budget's line.
+  return s.endWin && windowBytes() <= BUDGET * OLDER_ROOM ? `Showing the newest ${t.shown.toLocaleString()} of ${t.of.toLocaleString()} turns. Older turns load as you scroll up` : tailNote(t);
 }
 // One request to machine on's session server (core/rpc.sh): its ok, or a throw. A call that
 // does not give a reply line (an exit other than 0, or a line that is not this protocol's) has
@@ -2930,7 +2981,7 @@ export default class Threads extends View {
     // No terminal status in the key: whether a pin's turn is live does not depend on it
     // (isLive), and reading it here, once per row drawn, read Herdr's panes thousands of
     // times a draw in a long session.
-    const memoKey = `${this.pinVer}|${this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}`).join(",")}|${this.sel}|${this.sel && this.open.has(this.sel) ? 1 : 0}`;
+    const memoKey = `${this.pinVer}|${this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}.${droppedOf(s)}`).join(",")}|${this.sel}|${this.sel && this.open.has(this.sel) ? 1 : 0}`;
     if (this.pinMemoKey === memoKey) return this.pinMemo;
     const out = [];
     this.sessions.forEach((s, si) => {
@@ -2951,7 +3002,8 @@ export default class Threads extends View {
           const seen = seenOf(turn);
           if (seen.len !== pin.seen?.len || seen.fu !== pin.seen?.fu) { pin.seen = seen; this.pinChangedLater(this.sessionKey(s)); }
         }
-        out.push({ pin, s, si, turn, key, state: pinState({ turn, loaded: s.loaded, live, seen: pin.seen, n: pin.n, dropped }) });
+        // A session shown by its tail (serverEnd) is not read yet: a pin before the tail is not gone.
+        out.push({ pin, s, si, turn, key, state: pinState({ turn, loaded: s.loaded && !s.endTail, live, seen: pin.seen, n: pin.n, dropped }) });
       }
     });
     out.sort(byTime);
@@ -3533,7 +3585,8 @@ export default class Threads extends View {
           this.shareSeen = this.shareMark(s);
           this.tellSharers(s);
           // Read through this computer's server: its pushes follow the session from here.
-          if (s.srv && !s.on) this.wsFollow(s, cx);
+          // Not while only its tail is shown (serverEnd): a push holds turns by their numbers.
+          if (s.srv && !s.on && !s.endTail) this.wsFollow(s, cx);
         } while (this.readAgain && live());
       } catch (e) {
         if (this.readGen === gen) {
@@ -3573,6 +3626,24 @@ export default class Threads extends View {
     const addr = serverAddr(s.file);
     let grew = false;
     let rounds = 0;
+    // A session with nothing read yet, on a server whose hello names turns from the end: its
+    // newest page first (serverEnd), and from its cursor on as below. While the server has not
+    // read the file whole, the pane shows the tail it sent and asks again (readAgain). Anything
+    // else (an older server, a refusal, nothing to show in time) is the whole pull below. So is
+    // a session a pane that is not a Chat reads (a Trajectory, a Pinned pane): those look at
+    // every turn.
+    if (!s.cursor && !s.srvKeep && (s.endTail || (!s.turns.length && !droppedOf(s))) && (!this.mem || this.mem.kind === "chat") && endOk(s.on)) {
+      let got = "wait";
+      for (let i = 0; i < END_TRIES && got === "wait"; i++) {
+        got = await this.serverEnd(s, cx, io, addr);
+        if (got === "wait") { cx.notify(); beat(); }
+      }
+      if (got === null) return null;
+      if (got === "tail") { this.readAgain = true; return true; }
+      if (got === "page") grew = true;
+      // The tail it showed is not what a pull from the top goes on from.
+      else if (s.endTail || s.turns.length) this.restart(s, true);
+    }
     for (;;) {
       let next = null;
       let page = 0;
@@ -3705,6 +3776,232 @@ export default class Threads extends View {
       if (!live()) return null;
       beat();
     }
+  }
+  // The newest page of session s, asked of its server before anything else (turns from the
+  // end, protocol.js METHODS.turns_end). "page": the session's newest turns by their numbers,
+  // with its count and cursor: the pane holds those, counts the ones before as never here
+  // (budget.js openTail), and serverPull goes on from the cursor. "tail": the server has not
+  // read the file whole, and sent the newest turns of its last bytes, numbered back from the
+  // newest: the pane shows them numbered from 1 (s.endTail) and asks again with the tail's
+  // size, until the page with the real numbers takes their place, the keys of every pane on the
+  // session moved by how many turns are now before them (endShift). "wait": nothing to show
+  // yet. false: the server does not answer from the end after all (endOff), or the file is
+  // gone. null: the read stopped. A tail's turn too large for one reply has no number turn
+  // takes: it is left out until the session is read.
+  async serverEnd(s, cx, io, addr) {
+    const { gen, live, beat } = io;
+    while (this.mem && !takeRead(this.mem, gen)) {
+      this.readWaiting = true;
+      beat();
+      await cx.sleep(READ_TURN_MS);
+      if (!live()) return null;
+    }
+    this.readWaiting = true;
+    if (this.mem) holdRead(this.mem, gen, Date.now(), true);
+    let r;
+    try {
+      r = await rpcOn(s.on, "turns", { ...addr, from: "end", limit: END_PAGE, ...(s.endTail && s.turns.length ? { after: s.endTail.size } : {}), wait_ms: SERVER_PULL_MS });
+    } catch (e) {
+      // A reply that is an error is the server's own no. A call that gave no reply is a lost
+      // server, as in the pull below.
+      if (!e?.code) throw e;
+      if (!live()) return null;
+      endOff(s.on);
+      return false;
+    } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
+    if (!live()) return null;
+    this.readWaiting = false;
+    beat();
+    if (r?.from !== "end" || !Array.isArray(r.turns)) { endOff(s.on); return false; }
+    if (r.missing) return false;
+    const tail = r.count == null;
+    const head = fromWire(r.session ?? {});
+    delete head.openN;
+    for (const k of MOD_KEYS) delete head[k];
+    if (tail && !r.tail) {
+      // What the server has read so far, for the loading card's percentage.
+      if (!s.turns.length) Object.assign(s, { offset: head.offset ?? s.offset, size: head.size ?? s.size });
+      return "wait";
+    }
+    // The same tail as the pane shows: nothing to put in its place.
+    // The server holds such a request until its wait runs out; one that answers at once is not
+    // asked again in the same breath.
+    if (tail && s.endTail && s.turns.length && r.tail.size === s.endTail.size) {
+      if (this.mem) dropRead(this.mem, gen);
+      await cx.sleep(END_AGAIN_MS);
+      return live() ? "tail" : null;
+    }
+    const cut = tail ? 0 : Math.max(0, (r.turns[0]?.n ?? 1) - 1);
+    const shift = tail ? r.turns.length + 1 : -cut;
+    const fresh = [];
+    let holes = false;
+    for (const w of r.turns) {
+      let t;
+      if (w?.big) {
+        if (tail) { holes = true; continue; }
+        t = await this.serverTurn(s, addr, w.n);
+        if (!live()) return null;
+      } else t = fromWire(w);
+      t.n = fresh.length + 1;
+      for (const f of ["answeredIn", "answeredBy"]) if (t[f]) t[f] = !holes && t[f] + shift >= 1 ? t[f] + shift : null;
+      fresh.push(t);
+    }
+    const old = s.turns.slice();
+    const delta = endShift(old, fresh);
+    const shown = s.version;
+    Object.assign(s, head);
+    s.srvV = head.version ?? 0;
+    if (tail || old.length) {
+      // A tail's versions are its own, not the session's: every turn takes a version of the
+      // pane's, above what it showed, and so do the turns that take a tail's place. The
+      // server's later ones land above that (vbase).
+      s.version = shown + 1;
+      s.vbase = s.version - s.srvV;
+      for (const t of fresh) t.v = s.version;
+    } else {
+      // The session's own page, with nothing shown before: the server's versions, as in the
+      // pull below.
+      s.version = shown;
+      if (s.version > s.srvV + (s.vbase ?? 0)) s.vbase = s.version - s.srvV;
+      for (const t of fresh) t.v += s.vbase ?? 0;
+      s.version = Math.max(s.version, s.srvV + (s.vbase ?? 0));
+    }
+    for (const t of fresh) markTurn(t, s.senders);
+    s.turns.length = 0;
+    for (const t of fresh) s.turns.push(t);
+    s.open = [];
+    s.calls = new Map();
+    s.xTurn = null;
+    for (const k of ["updateAt", "guess"]) s[k] = null;
+    openTail(s, cut, tail ? null : (r.rest?.first ?? null));
+    if (tail) {
+      s.endTail = { size: r.tail.size, partial: Boolean(r.tail.partial), left: holes };
+      delete s.endWin;
+      s.cursor = null;
+    } else {
+      delete s.endTail;
+      s.cursor = r.cursor;
+      // The token of the page before, kept for its server and version: the page before what the
+      // pane holds is asked for by the number of its oldest turn (loadOlder).
+      if (cut > 0 && r.next) s.endWin = { next: r.next };
+      else delete s.endWin;
+    }
+    // Every pane on the session names its turns by their new numbers, now.
+    if (old.length && delta) this.trimmedAll(s, -delta);
+    while (this.mem && !measure(s, now() + SLICE_MS)) {
+      beat();
+      await cx.sleep(0);
+      if (!live()) return null;
+      beat();
+    }
+    if (this.guard(s)) return null;
+    if (this.mem) dropRead(this.mem, gen);
+    this.tellSharers(s);
+    return tail ? "tail" : "page";
+  }
+  // Whether every turn before the ones held of s is wanted, wherever the reader is: a search,
+  // and a pane that is not a Chat (the Trajectory), look at every turn, and a pin on a turn
+  // that is not held cannot be shown or gone to until it is.
+  olderAll(s) {
+    if (this.query || (this.mem && this.mem.kind !== "chat")) return true;
+    return this.pinnedAll().some((p) => p.s === s && p.state === "beyond");
+  }
+  // Whether the page before what the pane holds of s is to be asked for now. For a session
+  // opened at its end, with no request for one out and none that failed a moment ago, and room
+  // in the window's budget: when every turn is wanted (olderAll), or the reader is near the
+  // oldest turn held: the row at the view's top, or the selection, is one of its first
+  // OLDER_NEAR turns, or the note over them.
+  olderWanted(s) {
+    if (!s?.endWin?.next || !s.loaded || s.endTail || droppedOf(s) < 1 || OLDER_OUT.has(s)) return false;
+    if ((s.endWin.wait ?? 0) > Date.now()) return false;
+    if (this.mem && windowBytes() > BUDGET * OLDER_ROOM) return false;
+    if (this.olderAll(s)) return true;
+    const si = this.sessions.indexOf(s);
+    const near = (key) => {
+      if (typeof key !== "string") return false;
+      if (key === `tail:${si}` || key === `skip:${si}:head`) return true;
+      const m = /^(\d+):(\d+)(?=:|$)/.exec(key);
+      return Boolean(m) && Number(m[1]) === si && Number(m[2]) <= OLDER_NEAR;
+    };
+    return near(this.topKey) || (!this.follow && near(this.sel));
+  }
+  // Asks for the page before what the pane holds, once at a time for the session, when it is
+  // wanted. A page that fails (the machine not reached, a server that was replaced) leaves the
+  // turns held as they are, and is asked for again after a pause (OLDER_WAIT). The session is
+  // read at once meanwhile: a server that is another one, or that read the session again,
+  // answers that read with every turn, and the session starts over whole (serverPull: replaced).
+  olderCheck(cx) {
+    const s = this.current();
+    if (!this.olderWanted(s)) return;
+    const limit = this.olderAll(s) ? END_PAGE_ALL : END_PAGE;
+    OLDER_OUT.add(s);
+    this.olderBusy = true;
+    cx.spawn(async (cx) => {
+      let got = "failed";
+      try { got = await this.loadOlder(s, limit); } catch { got = "failed"; }
+      let pause = 0;
+      if (got === "failed" && s.endWin) {
+        const fails = (s.endWin.fails ?? 0) + 1;
+        const waits = this.olderWait ?? OLDER_WAIT;
+        pause = waits[Math.min(fails, waits.length) - 1];
+        s.endWin = { ...s.endWin, fails, wait: Date.now() + pause };
+      }
+      OLDER_OUT.delete(s);
+      this.olderBusy = false;
+      if (this.forgotten) return;
+      // A read says what the failed page could not: a server that is another one sends the
+      // whole session again, and a machine that is not reached shows as that.
+      if (got === "failed" && this.current() === s) this.read(cx);
+      cx.notify();
+      // The draw after the pause asks again, with no key pressed.
+      if (pause) { await cx.sleep(pause); if (!this.forgotten) cx.notify(); }
+    });
+  }
+  // The page of turns just before the ones the pane holds of s, at most limit of them, put
+  // before them (budget.js growHead): the turns held keep their place in every pane on the
+  // session, under numbers moved up by the page's count, and a reader who is not following
+  // keeps the row at the top (trimmed, with a count below zero). "came": the page is in.
+  // "moved": the session changed while the page was out (a trim, a restart, a page another
+  // pane asked for), and nothing was done. "failed": the server did not answer that page.
+  async loadOlder(s, limit = END_PAGE) {
+    const cut = droppedOf(s);
+    const tok = parseNext(s.endWin?.next);
+    if (!tok) return "failed";
+    if (cut < 1) return "moved";
+    const addr = serverAddr(s.file);
+    const same = () => !this.forgotten && this.sessions.includes(s) && droppedOf(s) === cut && Boolean(s.endWin?.next);
+    const r = await rpcOn(s.on, "turns", { ...addr, from: "end", limit, next: nextToken(tok.gen, tok.version, cut + 1) });
+    if (!same()) return "moved";
+    if (r?.from !== "end" || !Array.isArray(r.turns) || !r.turns.length) return "failed";
+    if (r.turns[r.turns.length - 1]?.n !== cut || r.turns[0]?.n !== cut - r.turns.length + 1) return "failed";
+    const base = r.turns[0].n - 1;
+    const vbase = s.vbase ?? 0;
+    const older = [];
+    for (const w of r.turns) {
+      const t = w?.big ? await this.serverTurn(s, addr, w.n) : fromWire(w);
+      if (!same()) return "moved";
+      t.v += vbase;
+      t.n = older.length + 1;
+      for (const f of ["answeredIn", "answeredBy"]) if (t[f]) t[f] = Math.max(0, t[f] - base) || null;
+      markTurn(t, s.senders);
+      older.push(t);
+    }
+    const k = growHead(s, older);
+    if (!k) return "moved";
+    if (base > 0 && r.next) s.endWin = { next: r.next };
+    else delete s.endWin;
+    const all = [this, ...sharers(s).filter((x) => x !== this)];
+    // A pane whose top row is the line over the turns (the reader is at the very top) keeps the
+    // turn that was first there: kept on that line, it would be at the top of the page that
+    // came, and ask for the one before it, and so on to turn 1 with no scroll.
+    for (const p of all) {
+      const si = p.sessions.indexOf(s);
+      if (si >= 0 && (p.topKey == null || p.topKey === `tail:${si}` || p.topKey === `skip:${si}:head`)) p.topKey = `${si}:1`;
+    }
+    this.trimmedAll(s, -k);
+    measure(s);
+    for (const p of all) if (p.mem) p.mem.bytes = p.heldBytes();
+    return "came";
   }
   // Whether this computer's link is up, opened for the window first if need be (localLink).
   // With the beta switch off, never: no link is opened, and no server started here.
@@ -3853,6 +4150,8 @@ export default class Threads extends View {
     // above this one (serverPull).
     if (s.srv || s.cursor) Object.assign(s, { cursor: null, vbase: s.version, srvV: 0 });
     if (fresh) { s.loaded = false; s.error = null; s.missing = false; }
+    delete s.endTail;
+    delete s.endWin;
     for (const p of [this, ...others]) if (p.mem) p.mem.bytes = p.heldBytes();
   }
   // A copy of session s to read again from the top into, while s keeps its turns (read: back
@@ -3873,6 +4172,9 @@ export default class Threads extends View {
     Object.assign(s, t, { reason: s.reason, version, partial: false, clock: s.clock, senders: s.senders, srv: false, cursor: null });
     delete s.vbase;
     delete s.srvV;
+    // The reader's whole session: no longer one opened at its end (serverEnd).
+    delete s.endTail;
+    delete s.endWin;
     for (const p of [this, ...others]) if (p.mem) p.mem.bytes = p.heldBytes();
   }
   // This pane's part of a restart of s: the held place and the row window go (their keys hold
@@ -5219,13 +5521,13 @@ export default class Threads extends View {
       // A line skipped before the first turn (noteSkip).
       if (!first && s.skippedHead && !outline && !q) out.push({ kind: "note", key: `skip:${si}:head`, text: skipNote(s.skippedHead) });
       // Too large for the window: only its newest turns are kept (budget.js trim).
-      const tail = tailOf(s);
-      if (tail && !first) out.push({ kind: "note", key: `tail:${si}`, text: tailNote(tail) });
+      const tail = endNote(s);
+      if (tail && !first) out.push({ kind: "note", key: `tail:${si}`, text: tail });
       // Rows kept from the last build (keptFrom) hold the note as it was: it says the counts
       // now, in its place (buildStep sizes it again).
       if (tail && first && !from.own) {
         const at = out.findIndex((r) => r.key === `tail:${si}`);
-        if (at >= 0 && out[at].text !== tailNote(tail)) { out[at] = { ...out[at], text: tailNote(tail) }; this.buildInfo.noteAt = at; }
+        if (at >= 0 && out[at].text !== tail) { out[at] = { ...out[at], text: tail }; this.buildInfo.noteAt = at; }
       }
       // The live newest turn (isLive), found once for the session: none while the session is
       // still read, as a later chunk may hold the turn's end (a later session has no opening).
@@ -12334,6 +12636,8 @@ export default class Threads extends View {
     const out = this.bodyNow(t, focusedPanel, cx);
     const s = this.current();
     if (this.openActive() && !this.openDrew && (!s || s.loaded || s.error || this.refusedNow())) this.openFinish();
+    // A session opened at its end: the page before, when the reader is near it.
+    if (s?.endWin?.next) { try { this.olderCheck(cx); } catch { /* the next draw asks again */ } }
     return out;
   }
   bodyNow(t, focusedPanel, cx) {

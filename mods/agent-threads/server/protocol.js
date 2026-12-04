@@ -43,6 +43,10 @@ export const IMAGE_PAGE_MAX = 720000;
 export const LIMIT_MAX = 500;
 export const LIMIT_DEFAULT = 50;
 export const PROMPT_START = 200;
+// The methods hello names beyond the first ops, each with a version of its own. turns_end:
+// turns { from: "end" } with limit, summary and after. A client asks for one only when hello
+// names it at the version the client speaks.
+export const METHODS = { turns_end: 1 };
 
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.

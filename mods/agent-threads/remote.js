@@ -120,10 +120,11 @@ export const bootArgs = (dir, hash, texts) => ["-c", BOOT, "sh", dir, hash, ...t
 export const SERVER_V = 1;
 let rpcId = 0;
 export const rpcReq = (op, fields = {}) => ({ id: ++rpcId, op, v: SERVER_V, ...fields });
-// What hello printed: { ok: true, gen, node, pid, caps } when it is this protocol's answer from
+// What hello printed: { ok: true, gen, node, pid, caps, methods } when it is this protocol's answer from
 // the server of this mod's scripts (hash), else { ok: false, why }. caps: what the server can
 // do, by op name (hello's capabilities; for a server from before them, its ops list as
 // revision 1), so the mod sends an op only when the server has it.
+// methods: what its hello names beyond its first ops (helloMethods).
 export function parseServerHello(stdout, hash) {
   let j;
   try { j = JSON.parse(String(stdout ?? "").trim()); } catch { return { ok: false, why: "not JSON" }; }
@@ -131,7 +132,7 @@ export function parseServerHello(stdout, hash) {
   if (!j || j.v !== SERVER_V || !ok || typeof ok !== "object") return { ok: false, why: "version" };
   if (ok.server !== "agent-threads" || ok.v !== SERVER_V) return { ok: false, why: "version" };
   if (ok.hash !== hash) return { ok: false, why: "hash" };
-  return { ok: true, gen: typeof ok.gen === "string" ? ok.gen : null, node: typeof ok.node === "string" ? ok.node : null, pid: Number.isInteger(ok.pid) ? ok.pid : null, caps: capsOf(ok) };
+  return { ok: true, gen: typeof ok.gen === "string" ? ok.gen : null, node: typeof ok.node === "string" ? ok.node : null, pid: Number.isInteger(ok.pid) ? ok.pid : null, caps: capsOf(ok), methods: helloMethods(ok.methods) };
 }
 
 // ---- pasted images of a session on another machine ----
@@ -216,4 +217,13 @@ export async function fetchImages({ u, count, have, ask, put }) {
     } catch { (never ? final : fail).push(i); }
   }
   return { files, failed: fail.length + final.length > 0, fail, final, lost };
+}
+// The methods a server's hello names beyond its first ops, each with its own version
+// ({ turns_end: 1 }): the ones with a whole number, by name. A hello without the map (a server
+// from before it) names none, so the pane asks for none of them.
+export function helloMethods(m) {
+  const out = {};
+  if (!m || typeof m !== "object" || Array.isArray(m)) return out;
+  for (const k of Object.keys(m)) if (Number.isInteger(m[k]) && m[k] >= 1) out[k] = m[k];
+  return out;
 }

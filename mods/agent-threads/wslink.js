@@ -108,6 +108,8 @@ export class WsLink {
     const h = await this.request("hello", { token: info.token }).catch(() => null);
     if (h?.v === V && this.sock === sock) {
       this.caps = capsOf(h);
+      // methods: what this server's hello names beyond its first ops (remote.js helloMethods).
+      this.methods = h.methods ?? null;
       return true;
     }
     this.drop(sock, false);

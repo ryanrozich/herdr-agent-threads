@@ -234,6 +234,37 @@ export function tailOf(s) {
 // How many of the session's oldest turns trim() let go: a turn numbered n in the tail is turn
 // n + droppedOf(s) of the whole session.
 export const droppedOf = (s) => META.get(s)?.dropped ?? 0;
+// A session opened at its end (main.js serverEnd): the k turns before the ones it holds were
+// never here, and count as let go, so turns[n - 1] is turn n + k of the whole session. start:
+// when the session started (its first timed turn is not held).
+export function openTail(s, k, start = null) {
+  const m = meta(s);
+  m.dropped = Math.max(0, k);
+  if (start != null && Number.isFinite(start)) m.start = start;
+  else if (!m.dropped) delete m.start;
+}
+// The other way from trim(): older, the turns just before the ones held (numbered from 1,
+// oldest first), are put before them, and the held ones are numbered on from them. Returns how
+// many came.
+export function growHead(s, older) {
+  const k = Math.min(older.length, droppedOf(s));
+  if (!k || k !== older.length) return 0;
+  const m = meta(s);
+  s.version++;
+  for (const t of s.turns) {
+    t.n += k;
+    t.v = s.version;
+    if (t.answeredIn) t.answeredIn += k;
+    if (t.answeredBy) t.answeredBy += k;
+    const b = SIZES.get(t);
+    if (b) b[2] = t.v;
+  }
+  for (const t of older) t.v = s.version;
+  s.turns.unshift(...older);
+  if (s.settled) s.settled += k;
+  m.dropped -= k;
+  return k;
+}
 // The fingerprint counts of the turns trim() let go (core/ids.js carryIds), or null.
 export const idsBefore = (s) => META.get(s)?.ids ?? null;
 export const tailNote = (t) => `This session is too large to show in full: showing the newest ${t.shown.toLocaleString()} of ${t.of.toLocaleString()} turns`;
