@@ -126,7 +126,7 @@ import {
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, linkify, escapeMd,
   quoteText, inReply, atLeast, foreground, canQuote, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, over, bubbleStyle, bubbleValue, BUBBLES,
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
-  REWRAP_PAUSE_MS, keySheet, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
+  REWRAP_PAUSE_MS, resizing, keySheet, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
 import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, TO_CHAT } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
@@ -10155,6 +10155,9 @@ export default class Threads extends View {
       .on_key_down((e, cx) => this.key(e, cx))
       .when(this.settingsOpen, (el) => this.cardKeyContext(el))
       .on_modifiers_changed((e, cx) => this.cmdUp(e, cx))
+      // Asked of the element, not of a version: an older Herdr has no such method and the
+      // pause alone ends the hold.
+      .when("on_window_mouse_up" in v_flex(), (el) => el.on_window_mouse_up("left", (_e, cx) => this.released(cx)))
       // Zoomed px from on_size_change, design px everywhere else (zoom()).
       .on_size_change((size, cx) => {
         const h = size.height / this.zoom();
@@ -10227,6 +10230,13 @@ export default class Threads extends View {
   // The pane's px as Herdr's layout gives it (the frame in), which the compact Trajectory goes
   // by: rounded as everywhere else, so a 200 px pane at zoom 1.25 (199.99) is 200.
   trajPx() { return Math.round(this.pw()) + PANE_FRAME; }
+  // The left button released anywhere in the window (Herdr 0.1.18 and later), which ends a
+  // drag on a divider: a column held through it takes the pane's width now, not after the
+  // pause. Any release counts, since only a held column acts on it.
+  released(cx) {
+    this.dragUpAt = Date.now();
+    if (this.widthHeld) cx.notify();
+  }
   fitColumn() {
     if (this.forcedWidth || this.paneW == null) return;
     const step = this.paneStep();
@@ -10234,8 +10244,9 @@ export default class Threads extends View {
     if (Math.abs(w - this.width) <= 0.5 && step === this.colStep) { this.widthHeld = false; return; }
     // The pane resized less than REWRAP_PAUSE_MS ago: the column keeps its width, centred in a
     // wider pane and cut off on the right in a narrower one, until it is still (frame asks
-    // for a draw then). The first width the pane measures is taken at once.
-    if (this.colFit && this.baseRows && Date.now() - (this.sizeAt ?? 0) < REWRAP_PAUSE_MS && this.rewrapCostly()) { this.widthHeld = true; return; }
+    // for a draw then) or the button is released (released). The first width the pane
+    // measures is taken at once.
+    if (this.colFit && this.baseRows && resizing(Date.now(), this.sizeAt, this.dragUpAt) && this.rewrapCostly()) { this.widthHeld = true; return; }
     const first = !this.colFit;
     this.width = w;
     this.colStep = step;

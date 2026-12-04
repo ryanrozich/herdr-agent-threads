@@ -33,7 +33,7 @@ export let rec = null;
 // which answers true only while a test adds it.
 export const lacking = new Set();
 export const stubHas = new Set();
-export const NEWER = new Set(["mode"]);
+export const NEWER = new Set(["mode", "on_window_mouse_up"]);
 export const el = new Proxy(() => {}, {
   has(_t, name) { const n = String(name); return !lacking.has(n) && (!NEWER.has(n) || stubHas.has(n)); },
   get(_t, name) {
