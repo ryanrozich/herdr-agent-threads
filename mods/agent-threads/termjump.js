@@ -4,7 +4,12 @@
 // pane hands in a reader, so the search runs the same under bun.
 //
 // A turn is found by its prompt: the terminal shows what was typed on a row that starts with
-// the program's prompt mark ("> fix the test"). The search goes from the newest row back, since
+// the program's prompt mark ("> fix the test"). Claude Code 2.1.336 on the main screen was
+// read in a real Herdr 0.1.20: "❯ " before the prompt's first row, two spaces before its other
+// rows, the words wrapped by the program itself (so no row says it wraps onto the next), and
+// a prompt of several lines drawn line for line. By default that version draws the full screen
+// itself (the alternate screen): Herdr then reports no scroll and only the screen's own rows,
+// and there is nothing to scroll (jumpTold says so). The search goes from the newest row back, since
 // the turns people ask for are mostly recent, and a program that redrew its history leaves the
 // newest copy lowest. A prompt typed more than once is told apart by how many later turns say
 // the same: that many matches are passed over first.
@@ -39,6 +44,11 @@ const SAME_READS = 8;
 // Marks a program draws before what was typed, and the edges of a box around it.
 const MARK = /^[\s>❯›»▌▏│┃|]+/u;
 const EDGE = /[\s│┃|]+$/u;
+
+// The lines a session record puts around pasted text. The terminal draws the pasted lines and
+// not these (seen in Claude Code 2.1.336: a prompt recorded as the tag, then "What stands out
+// in this log?", shows as the row "❯ What stands out in this log?").
+const PASTE_TAG = /^\s*<\/?pasted_content\b[^>]*>\s*$/;
 
 const flat = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 
@@ -88,9 +98,9 @@ function promptLines(prompt) {
   const read = a + lines.join("\n").length;
   let first = "";
   let i = 0;
-  while (i < lines.length && !first) first = flat(lines[i++]).replace(MARK, "");
+  while (i < lines.length && !first) { const l = lines[i++]; if (!PASTE_TAG.test(l)) first = flat(l).replace(MARK, ""); }
   const rest = [];
-  for (; i < lines.length; i++) { const l = flat(lines[i]); if (l) rest.push(l); }
+  for (; i < lines.length; i++) { const l = flat(lines[i]); if (l && !PASTE_TAG.test(l)) rest.push(l); }
   return { first, rest, tail: read < p.length ? p.slice(read, read + TAIL) : "" };
 }
 
@@ -239,3 +249,23 @@ export function linesTo(row, scroll) {
   const want = Math.max(0, Math.min(last, row - 1));
   return want - scroll.offset;
 }
+
+// What the toast says after "Focused t4 · Claude Code · " when the terminal was not scrolled to
+// turn `n`, by the reason showTurn() notes; null where the focus alone is all there is to say
+// (the newest turn, a Herdr before 0.1.19). `total` is the rows the terminal's history held,
+// grouped by hand: Herdr's JavaScript has no locale formatting (seen in 0.1.20).
+export function jumpTold(why, n, total = null) {
+  const rows = Number.isFinite(total) ? `the ${String(Math.max(0, Math.floor(total))).replace(/\B(?=(\d{3})+$)/g, ",")} rows of history the terminal keeps` : "its history";
+  return {
+    screen: `the program draws the full screen itself, so there is no history to scroll to #${n}`,
+    none: `#${n} is not in ${rows}`,
+    bound: `#${n} is further back than Threads looks`,
+    moved: "its history moved, press t again",
+    unsure: `#${n} cannot be told from a later prompt`,
+    sender: `#${n} was not typed in the terminal, so it has no row there`,
+    prompt: `#${n} has no text to look for`,
+    view: "its rows could not be read",
+  }[why] ?? null;
+}
+// How long such a toast stays: longer than a plain one, since it is a sentence.
+export const TOLD_MS = 3500;

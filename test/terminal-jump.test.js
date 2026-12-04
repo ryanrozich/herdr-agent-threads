@@ -1,14 +1,16 @@
 // bun test: t (and the palette's "Show the selected turn in the terminal") focuses the terminal
 // and moves its view to the turn's prompt, on Herdr 0.1.19 and later (terminalRows, at most
 // 128 rows a call; panes()[i].scroll; terminal.scroll {lines}). The search is bounded and
-// sliced, and everything else is the plain focus: the newest turn, the alternate screen, an
-// older Herdr, a prompt the history no longer holds.
+// sliced. The newest turn and an older Herdr are the plain focus; whatever else keeps the
+// terminal where it is (the alternate screen, a prompt the history no longer holds, a message
+// another agent sent) says why. The rows under "as Claude Code 2.1.336 draws" are the shapes
+// read from that program in a real Herdr 0.1.20, with made-up text.
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setup, pane, fixture, keyEv, H, draw, withoutRows } from "./render-harness.js";
 import {
-  needleOf, rowShows, rowText, rowCells, typed, laterRepeats, hiddenRepeat, newSearch, searchSlice, rowReader, scrollOf, linesTo, ROWS_PER_READ, MAX_READS,
+  needleOf, rowShows, rowText, rowCells, typed, laterRepeats, hiddenRepeat, newSearch, searchSlice, rowReader, scrollOf, linesTo, jumpTold, TOLD_MS, ROWS_PER_READ, MAX_READS,
 } from "../mods/agent-threads/termjump.js";
 
 setup();
@@ -261,6 +263,93 @@ test("an older Herdr is told by what it lacks: no terminalRows, no scroll report
   expect(scrollOf({ pane: "p1", scroll: { total: 90, offset: 50, len: 40, from_bottom: 0 } })).toEqual({ total: 90, offset: 50, len: 40, from_bottom: 0 });
 });
 
+// ---- as Claude Code 2.1.336 draws -----------------------------------------------------------
+// Rows read with terminalRows from that program in Herdr 0.1.20, in a terminal 57 cells wide
+// (the text is made up). On the main screen: "❯ " before a prompt's first row, two spaces
+// before its other rows, the words wrapped by the program (no row is marked as wrapping), a
+// prompt of several lines drawn line for line with its empty line kept, "⏺ " before a reply,
+// and the input box last, whose empty prompt row is a mark alone.
+const CC_LONG = "Step 3: look at the search box again and tell me whether the totals still add up when a coupon is applied after the tax is rounded, since the last change moved the rounding into the cart reducer and I am not sure every caller was updated to read the new field rather than the old one";
+const CC_LINES = "Step 5: three things about the e2e suite\n- the label is cut on a phone\n- the error text is grey on grey\n\nand say which one you would fix first";
+const CC_PASTE = "\n\n<pasted_content id=\"3ab6\">\nWhat stands out in this made-up log? \n[13:00:1] made-up worker 1 finished its batch\n[13:00:2] made-up worker 2 finished its batch\n</pasted_content>";
+const ccReply = (k, n = 6) => ["", `⏺ Answer ${k}: the cart works as before.`, "", ...Array.from({ length: n }, (_, i) => [`  ${i + 1}. Looked at part ${i + 1} of the cart in pass ${k};`, "     nothing to change there."]).flat(), "", "✻ Worked for 4s · done Tuesday 3:02 AM", ""];
+const CC_BOX = ["─".repeat(57), "❯", "─".repeat(57), "  ⏸ manual mode on · ? for shortcuts", ""];
+const CC_MAIN = [
+  " ▐▛███▛█   Claude Code v2.1.336", "▝▜██████▀  Opus 5.5 · API Usage Billing", "",
+  "❯ Step 1: check the cart once more", ...ccReply(1),
+  "❯ Step 3: look at the search box again and tell me", "  whether the totals still add up when a coupon is", "  applied after the tax is rounded, since the last", "  change moved the rounding into the cart reducer and I",
+  "  am not sure every caller was updated to read the new", "  field rather than the old one", ...ccReply(3),
+  "❯ Step 5: three things about the e2e suite", "  - the label is cut on a phone", "  - the error text is grey on grey", "", "  and say which one you would fix first", ...ccReply(5),
+  "❯ continue", ...ccReply(7),
+  "❯ run the tests", ...ccReply(8), "  run the tests again once the branch is green", "",
+  "❯ What stands out in this made-up log?", "  [13:00:1] made-up worker 1 finished its batch", "  [13:00:2] made-up worker 2 finished its batch", ...ccReply(9),
+  "❯ continue", ...ccReply(17),
+  "❯ run the tests", ...ccReply(18), "  run the tests again once the branch is green", "",
+  "❯ Step 20: check the totals once more", ...ccReply(20),
+  ...CC_BOX,
+];
+// The same program as it starts by default: it draws the full screen itself, and the rows are
+// the screen's and no more (the end of the newest reply, then the input box).
+const CC_FULL_SCREEN = [...ccReply(20, 12).slice(-28), ...CC_BOX];
+const you = (prompt) => ({ prompt, sender: { kind: "you" } });
+
+test("as Claude Code 2.1.336 draws: each prompt is found on its own first row", () => {
+  const sc = screen(CC_MAIN, { cols: 57 });
+  const cols = rowCells(sc.read(CC_MAIN.length - 1, 1).rows[0]);
+  expect(cols).toBe(57);
+  const said = ["Step 1: check the cart once more", CC_LONG, CC_LINES, "continue", "run the tests", CC_PASTE, "continue", "run the tests", "Step 20: check the totals once more"];
+  const rowOf = (i) => {
+    const needle = needleOf(said[i], cols);
+    const later = said.slice(i + 1).map(you);
+    expect(hiddenRepeat(later, needle, said[i])).toBe(false);
+    return searchSlice(newSearch(needle, laterRepeats(later, needle, said[i]), CC_MAIN.length), sc.read).row;
+  };
+  const first = (text) => CC_MAIN.indexOf(text);
+  expect(rowOf(0)).toBe(first("❯ Step 1: check the cart once more"));
+  // A prompt longer than a row: its needle ends at a word and fits the row the program wrapped.
+  expect(needleOf(CC_LONG, cols)).toEqual({ text: "Step 3: look at the search box again and tell me", whole: false });
+  expect(rowOf(1)).toBe(first("❯ Step 3: look at the search box again and tell me"));
+  expect(rowOf(2)).toBe(first("❯ Step 5: three things about the e2e suite"));
+  // The same words typed twice: each turn goes to its own row, and the reply's line that
+  // starts with them, and the input box's empty prompt row, are never taken.
+  expect(rowOf(3)).toBe(first("❯ continue"));
+  expect(rowOf(6)).toBe(CC_MAIN.lastIndexOf("❯ continue"));
+  expect(rowOf(4)).toBe(first("❯ run the tests"));
+  expect(rowOf(7)).toBe(CC_MAIN.lastIndexOf("❯ run the tests"));
+  // Pasted text: the session record wraps it in tags the terminal does not draw.
+  expect(needleOf(CC_PASTE, cols)).toEqual({ text: "What stands out in this made-up log?", whole: true });
+  expect(rowOf(5)).toBe(first("❯ What stands out in this made-up log?"));
+  expect(rowOf(8)).toBe(first("❯ Step 20: check the totals once more"));
+});
+
+test("as Claude Code 2.1.336 draws: a paste's closing tag and a later paste's lines are not counted as rows", () => {
+  const needle = needleOf("[13:00:1] made-up worker 1 finished its batch", 57);
+  // The later prompt shows that line indented under its first row: one match to pass over.
+  expect(laterRepeats([you(CC_PASTE)], needle)).toBe(1);
+  expect(needleOf("<pasted_content id=\"a1\">\n</pasted_content>", 57)).toBe(null);
+});
+
+test("as Claude Code 2.1.336 draws: on its full screen the rows are the screen's alone, so an older prompt is not among them", () => {
+  const sc = screen(CC_FULL_SCREEN, { cols: 57 });
+  expect(sc.read(0, 128).total).toBe(CC_FULL_SCREEN.length);
+  const s = searchSlice(newSearch(needleOf("Step 1: check the cart once more", 57), 0, CC_FULL_SCREEN.length), sc.read);
+  expect([s.row, s.why, s.reads]).toEqual([null, "none", 1]);
+});
+
+test("what the toast says when the terminal was not scrolled, by reason", () => {
+  expect(jumpTold("screen", 12)).toBe("the program draws the full screen itself, so there is no history to scroll to #12");
+  expect(jumpTold("none", 582, 9649)).toBe("#582 is not in the 9,649 rows of history the terminal keeps");
+  expect(jumpTold("none", 582)).toBe("#582 is not in its history");
+  expect(jumpTold("bound", 3, 30000)).toBe("#3 is further back than Threads looks");
+  expect(jumpTold("moved", 3)).toBe("its history moved, press t again");
+  expect(jumpTold("unsure", 3)).toBe("#3 cannot be told from a later prompt");
+  expect(jumpTold("sender", 4)).toBe("#4 was not typed in the terminal, so it has no row there");
+  expect(jumpTold("prompt", 4)).toBe("#4 has no text to look for");
+  expect(jumpTold("view", 4)).toBe("its rows could not be read");
+  for (const quiet of ["newest", "herdr", "turn", "shown", undefined]) expect(jumpTold(quiet, 4)).toBe(null);
+  expect(TOLD_MS).toBeGreaterThan(2000);
+});
+
 // ---- the pane ------------------------------------------------------------------------------
 
 // A pane on a session of n turns beside a terminal whose history shows each prompt after 60
@@ -321,16 +410,31 @@ test("the newest turn only focuses the terminal, which stays at its input", asyn
   expect(v.lastJump.result).toBe("newest");
 });
 
-test("on the alternate screen t is the plain focus", async () => {
+test("on the alternate screen t focuses the terminal and says there is no history to scroll", async () => {
+  // What Herdr 0.1.20 reports for Claude Code 2.1.336 as it starts by default: a null scroll,
+  // and terminalRows answering with the screen's own rows and nothing above them.
   const { v, cx } = await jumpPane();
   H.state.panes[0].scroll = null;
+  H.termRows = (_t, from, count) => screen(CC_FULL_SCREEN, { cols: 57 }).read(from, count);
   v.sel = "0:2";
   v.key(keyEv("t"), cx);
   expect(ran("pane.focus")).toEqual([{ pane: "p1" }]);
   expect(ran("terminal.scroll")).toEqual([]);
   expect(H.log.filter((e) => e[0] === "rows")).toEqual([]);
-  expect(v.toast.text).toBe("Focused t4 · Claude Code");
-  expect(v.lastJump.result).toBe("screen");
+  expect(v.toast.text).toBe("Focused t4 · Claude Code · the program draws the full screen itself, so there is no history to scroll to #2");
+  expect(v.lastJump).toEqual({ turn: 2, result: "screen" });
+  // The newest turn there is still the plain focus.
+  v.sel = "0:6";
+  v.key(keyEv("t"), cx);
+  expect([v.toast.text, v.lastJump.result]).toEqual(["Focused t4 · Claude Code", "newest"]);
+});
+
+test("a terminal Herdr has no view of yet says its rows could not be read", async () => {
+  const { v, cx } = await jumpPane();
+  delete H.state.panes[0].scroll;
+  v.sel = "0:2";
+  v.key(keyEv("t"), cx);
+  expect([ran("terminal.scroll").length, v.toast.text, v.lastJump.result]).toEqual([0, "Focused t4 · Claude Code · its rows could not be read", "view"]);
 });
 
 test("on a Herdr before 0.1.19 t is the plain focus", async () => {
@@ -359,7 +463,7 @@ test("on a Herdr before 0.1.19 t is the plain focus", async () => {
   H.termRows = () => null;
   v.sel = "0:2";
   v.key(keyEv("t"), cx);
-  expect([ran("terminal.scroll").length, v.toast.text, v.lastJump.result]).toEqual([0, "Focused t4 · Claude Code", "view"]);
+  expect([ran("terminal.scroll").length, v.toast.text, v.lastJump.result]).toEqual([0, "Focused t4 · Claude Code · its rows could not be read", "view"]);
 });
 
 test("a prompt the history no longer holds leaves the terminal where it is, and says so", async () => {
@@ -371,8 +475,8 @@ test("a prompt the history no longer holds leaves the terminal where it is, and 
   v.key(keyEv("t"), cx);
   expect(ran("pane.focus")).toEqual([{ pane: "p1" }]);
   expect(ran("terminal.scroll")).toEqual([]);
-  expect(v.toast.text).toBe("Focused t4 · Claude Code · #1 is not in its history");
-  expect(v.lastJump).toMatchObject({ turn: 1, result: "none" });
+  expect(v.toast.text).toBe("Focused t4 · Claude Code · #1 is not in the 166 rows of history the terminal keeps");
+  expect(v.lastJump).toMatchObject({ turn: 1, result: "none", total: 166 });
 });
 
 test("a prompt typed twice goes to its own row, not the later one", async () => {
@@ -503,7 +607,7 @@ test("a prompt a sender rule names, typed twice, goes to its own row", async () 
   expect(v.lastJump).toMatchObject({ result: "shown", row: at[4] });
 });
 
-test("a message another agent sent is only focused: no rows are read and nothing is said of its history", async () => {
+test("a message another agent sent is only focused: no rows are read, and the toast says it was not typed there", async () => {
   for (const sender of [{ kind: "hc", name: "seat-a" }, { kind: "peer", name: "helper-a" }, { kind: "scheduled" }, { kind: "sdk" }]) {
     const { v, cx } = await shownAs((turns) => { turns[1].prompt = "check the build on the branch"; turns[1].sender = sender; },
       (t) => (t.n === 2 ? `> <hc from="seat-a">${t.prompt}</hc>` : `> ${String(t.prompt).split("\n")[0]}`));
@@ -513,7 +617,7 @@ test("a message another agent sent is only focused: no rows are read and nothing
     expect(ran("pane.focus")).toEqual([{ pane: "p1" }]);
     expect(H.log.filter((e) => e[0] === "rows")).toEqual([]);
     expect(ran("terminal.scroll")).toEqual([]);
-    expect(v.toast.text).toBe("Focused t4 · Claude Code");
+    expect(v.toast.text).toBe("Focused t4 · Claude Code · #2 was not typed in the terminal, so it has no row there");
     expect(v.lastJump).toMatchObject({ turn: 2, result: "sender" });
   }
 });
