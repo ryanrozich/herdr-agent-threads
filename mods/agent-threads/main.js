@@ -9028,11 +9028,17 @@ export default class Threads extends View {
         let mk = this.matchKeys(keys);
         let i = mk.indexOf(this.sel);
         // Newer from the newest match counted: the matches that came in since are taken into
-        // the count (heldCount), and the step is to the first of them.
+        // the count (heldCount), and the step is to the first of them. Only when the rows hold
+        // one to go to: a count that is whole before the rows have the new turn would give the
+        // place a new number with no move.
         if (d > 0 && i >= 0 && i === mk.length - 1 && this.heldOver) {
+          const h = this.held;
+          const over = this.heldOver;
           this.held = null;
-          mk = this.matchKeys(keys);
-          i = mk.indexOf(this.sel);
+          const all = this.matchKeys(keys);
+          const at2 = all.indexOf(this.sel);
+          if (at2 >= 0 && at2 < all.length - 1) { mk = all; i = at2; }
+          else { this.held = h; this.heldOver = over; }
         }
         // A search still being counted (newest first) has not reached every match: from a
         // match it has not counted yet, the step is to the next match in the list that way,

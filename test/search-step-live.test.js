@@ -128,3 +128,19 @@ test("in a pane under 420 px the new matches show as a plus", async () => {
   expect(r.v.pw()).toBeLessThan(420);
   expect(r.v.filterCount()).toBe("1 of 10 +1");
 });
+
+test("the newer step before the rows hold the match that came in leaves the place and its number", async () => {
+  const r = await searched();
+  // The rows from before the turn came in, as while a long session's rows are still being
+  // built: the count is whole at the press, and the rows do not hold the new match yet.
+  const before = r.v.allRows().slice();
+  const a = r.add(true);
+  const real = r.v.allRows;
+  r.v.allRows = () => before;
+  const [sel, count] = r.press("newerMatch");
+  r.v.allRows = real;
+  expect(sel).toBe("0:40");
+  expect(count.startsWith("1 of 10 · newest first")).toBe(true);
+  expect(r.frames()).toBe("1 of 10 · newest first · 1 new");
+  expect(r.press("newerMatch")).toEqual([a, "1 of 11 · newest first"]);
+});
