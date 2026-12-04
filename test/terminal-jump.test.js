@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setup, pane, fixture, keyEv, H, draw, withoutRows } from "./render-harness.js";
 import {
-  needleOf, rowShows, rowText, rowCells, typed, laterRepeats, newSearch, searchSlice, rowReader, scrollOf, linesTo, ROWS_PER_READ, MAX_READS,
+  needleOf, rowShows, rowText, rowCells, typed, laterRepeats, hiddenRepeat, newSearch, searchSlice, rowReader, scrollOf, linesTo, ROWS_PER_READ, MAX_READS,
 } from "../mods/agent-threads/termjump.js";
 
 setup();
@@ -130,6 +130,52 @@ test("a history that moved between two slices ends the search, and no newer copy
   const still = newSearch(needleOf("run it again", COLS), 2, lines.length);
   while (!still.done) searchSlice(still, read, () => true);
   expect(still.row).toBe(lines.indexOf(text));
+});
+
+test("a slice does not stop on rows that all read the same, which could not show a move", () => {
+  // Two copies of one prompt in a history of blank rows. A slice whose time is up after the
+  // first call would keep 8 blank rows, and blank rows read the same after any move: with 128
+  // old rows gone and 128 blank ones come in, the search went on to the newer copy.
+  const text = "> run it again";
+  const lines = [...Array(20).fill(""), text, ...Array(279).fill(""), text, ...Array(99).fill("")];
+  const sc = screen(lines);
+  const s = newSearch(needleOf("run it again", COLS), 1, lines.length);
+  searchSlice(s, sc.read, () => true);
+  expect([s.done, s.row, s.anchor]).toEqual([true, 20, null]);
+  expect(sc.calls).toEqual([[272, 128], [144, 128], [16, 128]]);
+  // It reads on for 8 more calls at most; then it stops where it is.
+  const blank = Array(5000).fill("");
+  const sb = screen(blank);
+  const b = newSearch(needleOf("run it again", COLS), 0, blank.length);
+  searchSlice(b, sb.read, () => true);
+  expect([b.done, sb.calls.length, b.anchor?.length]).toEqual([false, 9, 8]);
+  // Rows that differ stop it at once, as before.
+  const mixed = [...filler(600)];
+  const sm = screen(mixed);
+  const m = newSearch(needleOf("run it again", COLS), 0, mixed.length);
+  searchSlice(m, sm.read, () => true);
+  expect([m.done, sm.calls.length]).toEqual([false, 1]);
+});
+
+test("a later prompt too long to read whole that may show the same words is told", () => {
+  const you = (prompt) => ({ prompt, sender: { kind: "you" } });
+  const needle = needleOf("run the tests", COLS);
+  // The line is past the 20 lines read, so it is not counted, but it is seen.
+  const long = you(`first do these:\n${Array.from({ length: 30 }, (_, i) => `step ${i}`).join("\n")}\nrun the tests\nthen push`);
+  expect(laterRepeats([long], needle)).toBe(0);
+  expect(hiddenRepeat([long], needle)).toBe(true);
+  expect(hiddenRepeat([you(`look\n${"x".repeat(2100)}\nrun the tests`)], needle)).toBe(true);
+  // A line that only holds the words is no row of the prompt, and a short prompt has no rest.
+  expect(hiddenRepeat([you(`first:\n${"step\n".repeat(30)}now run the tests again\n`)], needle)).toBe(false);
+  expect(hiddenRepeat([you("run the tests"), you("two things:\nrun the tests")], needle)).toBe(false);
+  // Another agent's message was not typed in the terminal; this turn's own long prompt counts.
+  expect(hiddenRepeat([{ ...long, sender: { kind: "hc", name: "seat-a" } }], needle)).toBe(false);
+  expect(hiddenRepeat([], needle, long.prompt.replace("first do these:", "run the tests"))).toBe(true);
+  // 300 pasted logs of about 280 KB each cost little.
+  const big = Array.from({ length: 4000 }, (_, i) => `2026-01-01 12:00:00 ERROR line ${i} something went wrong in the module`).join("\n");
+  const t0 = performance.now();
+  expect(hiddenRepeat(Array.from({ length: 300 }, () => you(`look at this log\n${big}`)), needle)).toBe(false);
+  expect(performance.now() - t0).toBeLessThan(500);
 });
 
 test("later turns that say the same are counted, typed ones only", () => {
@@ -338,6 +384,18 @@ test("a prompt typed twice goes to its own row, not the later one", async () => 
   v.sel = "0:5";
   v.key(keyEv("t"), cx);
   expect(v.lastJump).toMatchObject({ result: "shown", row: at[4] });
+});
+
+test("a turn whose words a long later prompt holds further down is not scrolled to, and says so", async () => {
+  const { v, cx, turns } = await jumpPane();
+  turns[1].prompt = "run it again";
+  turns[4].prompt = `do these in order:\n${Array.from({ length: 30 }, (_, i) => `step ${i}`).join("\n")}\nrun it again`;
+  v.sel = "0:2";
+  v.key(keyEv("t"), cx);
+  expect(v.lastJump).toEqual({ turn: 2, result: "unsure" });
+  expect(ran("terminal.scroll")).toEqual([]);
+  expect(H.log.filter((e) => e[0] === "rows").length).toBe(1);
+  expect(v.toast.text).toBe("Focused t4 · Claude Code · #2 cannot be told from a later prompt");
 });
 
 test("a long history is searched a slice at a time, and a second t drops the first search", async () => {

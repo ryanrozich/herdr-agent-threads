@@ -24,8 +24,15 @@ const LONG = 48;
 // How much of a prompt is looked at for its lines: a pasted log of any size costs no more.
 const HEAD = 2000;
 const HEAD_LINES = 20;
+// How much of the rest of a long prompt is looked through for the needle (hiddenRepeat), and
+// how many places it may stand there before the answer is taken as yes.
+const TAIL = 64000;
+const TAIL_HITS = 50;
 // The rows kept from where a slice stopped, to tell on the next slice whether the history moved.
 const ANCHOR = 8;
+// Rows that all read the same (blank ones) cannot tell whether the history moved, so a slice
+// whose time is up reads on, at most this many more calls, for rows that differ.
+const SAME_READS = 8;
 // Marks a program draws before what was typed, and the edges of a box around it.
 const MARK = /^[\s>❯›»▌▏│┃|]+/u;
 const EDGE = /[\s│┃|]+$/u;
@@ -75,12 +82,13 @@ function promptLines(prompt) {
   let a = 0;
   while (a < p.length && p.charCodeAt(a) <= 32) a++;
   const lines = p.slice(a, a + HEAD).split("\n", HEAD_LINES);
+  const read = a + lines.join("\n").length;
   let first = "";
   let i = 0;
   while (i < lines.length && !first) first = flat(lines[i++]).replace(MARK, "");
   const rest = [];
   for (; i < lines.length; i++) { const l = flat(lines[i]); if (l) rest.push(l); }
-  return { first, rest };
+  return { first, rest, tail: read < p.length ? p.slice(read, read + TAIL) : "" };
 }
 
 // What to look for: the start of the prompt's first line with text, cut to what one row of
@@ -129,6 +137,28 @@ export function laterRepeats(later, needle, own = null) {
   return n;
 }
 
+// Whether a later typed prompt (or this turn's own, `own`) may show the needle on a row that
+// laterRepeats did not count, because the line is past the part of the prompt it reads. The
+// count of matches to pass over is then not known, so the pane leaves the terminal where it is
+// rather than land on that line. Only the TAIL characters after the part read are looked
+// through, and a needle that stands there more than TAIL_HITS times is taken as showing.
+export function hiddenRepeat(later, needle, own = null) {
+  if (!needle?.text) return false;
+  const inTail = (tail) => {
+    let hits = 0;
+    for (let i = tail.indexOf(needle.text); i >= 0; i = tail.indexOf(needle.text, i + 1)) {
+      if (++hits > TAIL_HITS) return true;
+      const a = tail.lastIndexOf("\n", i) + 1;
+      const b = tail.indexOf("\n", i);
+      if (rowShows(`  ${tail.slice(a, b < 0 ? Math.min(tail.length, i + 400) : Math.min(b, i + 400))}`, needle)) return true;
+    }
+    return false;
+  };
+  if (own != null && inTail(promptLines(own).tail)) return true;
+  for (const t of later ?? []) if (typed(t) && inTail(promptLines(t.prompt).tail)) return true;
+  return false;
+}
+
 // A search from row `total` (one past the newest) back to the oldest kept row.
 export function newSearch(needle, skip, total) {
   return { needle, skip: Math.max(0, skip | 0), hi: Math.max(0, Math.floor(Number(total) || 0)), reads: 0, row: null, done: false, why: null, anchor: null };
@@ -142,7 +172,9 @@ export function newSearch(needle, skip, total) {
 // Row numbers hold only while the history does: once it is full, new output drops the oldest
 // rows and every number moves down. So a slice that stops keeps the rows it stopped at, and
 // the next one reads them again first. When they differ the search ends as "moved", since the
-// rows already passed can no longer be counted.
+// rows already passed can no longer be counted. Rows that all read the same would look
+// unmoved after any move, so a slice does not stop on them: it reads on (SAME_READS calls at
+// most) until the rows it stops at differ.
 export function searchSlice(s, read, spent = () => false) {
   if (!s.done && s.anchor) {
     let got = null;
@@ -152,6 +184,7 @@ export function searchSlice(s, read, spent = () => false) {
     else if (got.rows.length < s.anchor.length || s.anchor.some((t, i) => rowText(got.rows[i]) !== t)) { s.done = true; s.why = "moved"; }
     s.anchor = null;
   }
+  let over = 0;
   while (!s.done) {
     if (s.hi <= 0) { s.done = true; s.why = "none"; break; }
     if (s.reads >= MAX_READS) { s.done = true; s.why = "bound"; break; }
@@ -168,7 +201,11 @@ export function searchSlice(s, read, spent = () => false) {
       return s;
     }
     s.hi = from;
-    if (from > 0 && spent()) { s.anchor = got.rows.slice(0, ANCHOR).map(rowText); break; }
+    if (from > 0 && (over > 0 || spent())) {
+      const anchor = got.rows.slice(0, ANCHOR).map(rowText);
+      if (new Set(anchor).size > 1 || over >= SAME_READS) { s.anchor = anchor; break; }
+      over++;
+    }
   }
   return s;
 }

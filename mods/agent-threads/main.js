@@ -112,7 +112,7 @@ import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergeDirty, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime } from "./pins.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
 import { MOD } from "./name.js";
-import { needleOf, laterRepeats, newSearch, searchSlice, rowCells, typed, rowReader, scrollOf, linesTo, JUMP_MS, JUMP_SLICE_MS } from "./termjump.js";
+import { needleOf, laterRepeats, hiddenRepeat, newSearch, searchSlice, rowCells, typed, rowReader, scrollOf, linesTo, JUMP_MS, JUMP_SLICE_MS } from "./termjump.js";
 import {
   LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, ledgerTurn, headParts, ledgerTotals, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN,
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
@@ -8594,7 +8594,8 @@ export default class Threads extends View {
   // all that happens when the turn is the newest (the terminal is left at its input), the
   // prompt was not typed in the terminal (another agent's message shows inside its wrapper, or
   // not at all), the terminal is on the alternate screen (panes()[i].scroll is null there) or
-  // Herdr has no terminalRows. A search that ends without the row says why. lastJump says which,
+  // Herdr has no terminalRows. A search that ends without the row says why, and so does a turn
+  // whose words a long later prompt may show again (hiddenRepeat). lastJump says which,
   // for the debug report.
   showTurn(key, paneId, said, cx) {
     const turn = this.findTurn(key);
@@ -8615,6 +8616,13 @@ export default class Threads extends View {
     try { cols = rowCells(read(Math.max(0, sc.total - 1), 1)?.rows?.[0]); } catch { return note("herdr"); }
     const needle = needleOf(turn.prompt, cols || 80);
     if (!needle) return note("prompt");
+    // A later prompt too long to read whole may show these words again: which row is this
+    // turn's cannot be told, so the terminal stays where it is.
+    if (hiddenRepeat(later, needle, turn.prompt)) {
+      note("unsure");
+      this.say(`${said} · #${turn.n} cannot be told from a later prompt`, "square-terminal", cx);
+      return;
+    }
     const s = newSearch(needle, laterRepeats(later, needle, turn.prompt), sc.total);
     const job = { s, at: now(), slices: 0 };
     this.termJump = job;
