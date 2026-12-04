@@ -4995,7 +4995,14 @@ export default class Threads extends View {
     this.after(cx, 0, () => { const { [this.terminal]: _mine, ...rest } = shared(OPEN_ASK_KEY) ?? {}; setShared(OPEN_ASK_KEY, rest); });
     if (Date.now() - ask.at > OPENER_ASK_MS) return;
     if (ask.what === "pinned") this.after(cx, OPENER_WAIT_MS, (cx) => { if (!this.forgotten) this.showPinned(cx); });
-    else this.after(cx, OPENER_WAIT_MS, (cx) => { if (!this.forgotten && !this.traj && this.action("trajectory", cx)) cx.notify(); });
+    else this.after(cx, OPENER_WAIT_MS, (cx) => { if (!this.forgotten) this.showInspector(cx); });
+  }
+  // The Inspector shown, never closed. From the Pinned view in the Chat's own pane (a pane too
+  // narrow for the column), where y does nothing, the pane goes back to the list first.
+  showInspector(cx) {
+    if (this.traj) return;
+    if (this.view === "pinned" && !this.pinnedPane) this.setView("all");
+    if (this.action("trajectory", cx)) cx.notify();
   }
   // The Pinned column shown, never closed: opened beside the Chat, focused when it is open,
   // or the Pinned view in a pane too narrow for a column (left alone when it shows already).
@@ -10133,6 +10140,9 @@ export default class Threads extends View {
       return;
     }
     if (this.traj && !this.trajPane && TO_CHAT.has(String(name).split(":")[0])) this.leaveTraj();
+    // The Inspector's command from the Pinned view in the Chat's own pane: back to the list
+    // first, since nothing in that view opens it (action). y there still does nothing.
+    if (name === "trajectory" && !this.traj && this.view === "pinned" && !this.pinnedPane) this.setView("all");
     const acted = this.traj ? this.ledgerAction(LEDGER_CMD[name] ?? name, cx) : this.action(name, cx);
     // props().debug: the last command's own name (the part before any colon, so a search's
     // text never reaches the report) and whether it acted, for test/herdr-still.sh: Herdr
