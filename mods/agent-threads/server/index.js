@@ -11,7 +11,7 @@ import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apply, newSession, nextChunk, noteSkip, parseChunk, readCap, replaced, rewindTail } from "../core/turns.js";
-import { CAP, V, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, OPS, callOf, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
+import { CAP, V, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, OPS, callOf, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession, METHODS } from "./protocol.js";
 import { watchSession, watchFolder } from "./watch.js";
 
 // The read loop's chunk sizes, as main.js has them (test/server-protocol.test.js compares).
@@ -678,7 +678,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (bad) return JSON.stringify(failure(id, bad.code, bad.message));
     try {
       switch (req.op) {
-        case "hello": return JSON.stringify(reply(id, { server: "agent-threads", v: V, hash, gen: GEN, node: process.versions.node, pid: process.pid, cap: CAP, ops: OPS }));
+        case "hello": return JSON.stringify(reply(id, { server: "agent-threads", v: V, hash, gen: GEN, node: process.versions.node, pid: process.pid, cap: CAP, ops: OPS, methods: METHODS }));
         case "open": return await open(req);
         case "turns": return await turns(req);
         case "turn": return await turn(req);

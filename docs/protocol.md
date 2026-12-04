@@ -84,6 +84,7 @@ Reply:
 | `node`, `pid` | The Node version and the process id. |
 | `cap` | The reply limit in bytes, 1,048,576. |
 | `ops` | The ops it has. A client uses an op only when it is listed, and keeps its own way of doing the work otherwise. The WebSocket's three ops are not in the list: a server that has a WebSocket has them. |
+| `methods` | What it can do beyond the ops of the first server, each by name with a version of its own. `turns_end: 1`: `turns` takes `from: "end"` with `limit`, `summary` and `after`. A client uses one only when it is named at the version the client speaks. A server from before this field names none. |
 
 Over the WebSocket, hello also carries `token` and must be a connection's first message (see "The WebSocket"). The reply is the same.
 
@@ -129,7 +130,7 @@ Four more optional fields page a session from its end. A request without them is
 | `summary` | `true`: each turn comes as a summary. It works from either end. |
 | `after` | With `from: "end"` and no `next`: the `tail.size` of the tail page the client has (see below). |
 
-The reply has `from: "end"` too. A server from before these fields ignores them and answers from the top, without `from`, so a client can tell which it got.
+The reply has `from: "end"` too. A server from before these fields ignores them and answers from the top, without `from`, so a client can tell which it got. A server that has them names `turns_end` in hello's `methods`.
 
 The turns are the newest `limit`, oldest first, fewer when they would pass the reply's limit in bytes. `next` is a token for the page before them, `null` when the page starts at turn 1. Send it back with `from: "end"`.
 

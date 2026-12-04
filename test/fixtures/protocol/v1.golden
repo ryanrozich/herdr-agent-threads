@@ -1,10 +1,10 @@
 # hello: the server, the version, the reply limit and the ops
 > {"id":"hello-1","v":1,"op":"hello"}
-< {"id":"hello-1","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow"]}}
+< {"id":"hello-1","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow"],"methods":{"turns_end":1}}}
 
 # hello with the client's hash
 > {"id":"hello-2","v":1,"op":"hello","hash":"0123abcd"}
-< {"id":"hello-2","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow"]}}
+< {"id":"hello-2","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow"],"methods":{"turns_end":1}}}
 
 # open: the session's header, its count of turns and a cursor
 > {"id":"open-1","v":1,"op":"open","file":"$FILE","harness":"claude","wait_ms":20000}
@@ -116,7 +116,7 @@
 
 # hello with the token: as hello on a line
 > {"id":"ws-hello-2","v":1,"op":"hello","token":"golden-token"}
-< {"id":"ws-hello-2","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow"]}}
+< {"id":"ws-hello-2","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow"],"methods":{"turns_end":1}}}
 
 # any op of a line, answered by id: open
 > {"id":"ws-open-1","v":1,"op":"open","file":"$FILE","harness":"claude","wait_ms":20000}
