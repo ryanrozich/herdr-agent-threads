@@ -30,13 +30,13 @@ function longReplies(n) {
   return file;
 }
 
-test("hello answers v 1, the server's name and the seven ops", async () => {
+test("hello answers v 1, the server's name and the eight ops", async () => {
   const r = await S.ask({ op: "hello" });
   expect(r?.v).toBe(1);
   expect(r?.ok?.server).toBe("agent-threads");
   expect(r?.ok?.v).toBe(1);
   expect(r?.ok?.cap).toBe(1048576);
-  expect(r?.ok?.ops).toEqual(["hello", "open", "turns", "turn", "detail", "calls", "follow"]);
+  expect(r?.ok?.ops).toEqual(["hello", "open", "turns", "turn", "detail", "calls", "follow", "senders.check"]);
   expect(typeof r?.ok?.gen).toBe("string");
   expect(r?.ok?.hash).toBe("dev");
 });

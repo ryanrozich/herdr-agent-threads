@@ -9,8 +9,9 @@
 import { execFile } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { apply, newSession, nextChunk, noteSkip, parseChunk, readCap, replaced, rewindTail } from "../core/turns.js";
-import { CAP, V, WAIT_DEFAULT, OPS, callOf, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
+import { apply, newSession, nextChunk, noteSkip, parseChunk, readCap, remarkSenders, replaced, rewindTail } from "../core/turns.js";
+import { countSender, parseSenders } from "../core/senders.js";
+import { CAP, CHECK_MAX, V, WAIT_DEFAULT, OPS, callOf, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
 import { watchSession, watchFolder } from "./watch.js";
 
 // The read loop's chunk sizes, as main.js has them (test/server-protocol.test.js compares).
@@ -36,6 +37,10 @@ const SNAPS = 2;
 // A push's room for its own fields beside the turns reply it carries, and the start of that
 // reply's line, which the push leaves out (subscribe).
 const PUSH_ROOM = 1024;
+// How long the server marks or counts turns by sender rules before it lets other requests in:
+// a rule may take many steps on a prompt (core/senders.js senderCost), so marking goes on after
+// a pause, and one senders.check stops there and says where to go on from.
+const SENDERS_MS = 25;
 const PUSH_PREFIX = '{"id":null,"v":1,"ok":';
 
 const CORE = join(dirname(fileURLToPath(import.meta.url)), "..", "core");
@@ -123,11 +128,12 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}
 }
 
 // A new session as the mod makes one: Cursor's turn times are the reader's own (main.js), and
-// sender rules are the mod's, applied there (markTurn), so none here.
-function freshSession(file, harness) {
+// the sender rules are those a client sent for the file with open (setSenders), or none: the
+// mod then marks the turns it pulls itself (markTurn).
+function freshSession(file, harness, senders = null) {
   const s = newSession(file, file);
   if (harness === "cursor") s.clock = {};
-  s.senders = null;
+  s.senders = senders;
   return s;
 }
 
@@ -163,7 +169,7 @@ function withList(id, ok, key, parts) {
 // on up, so a cursor from before it is replaced, and it is not loaded until that read ends.
 export function restartSession(e) {
   const s = e.s;
-  Object.assign(s, newSession(s.id, s.file), { version: s.version + 1, clock: s.clock, senders: null, loaded: false });
+  Object.assign(s, newSession(s.id, s.file), { version: s.version + 1, clock: s.clock, senders: s.senders ?? null, loaded: false });
   e.base = s.version;
 }
 
@@ -173,6 +179,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // The version each session let go of had, by file: one asked for again starts above it, so a
   // cursor or next token from before is stale.
   const retired = new Map();
+  // The sender rules a client sent for a file with open, by file: { sig, rules, notes }. Kept
+  // for the server's run, so a session let go of and named again is marked as it was.
+  const senders = new Map();
   const timers = new Set();
   let closed = false;
   let subs = 0;
@@ -188,7 +197,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   function entryOf(req) {
     let e = sessions.get(req.file);
     if (!e) {
-      const s = freshSession(req.file, req.harness);
+      const s = freshSession(req.file, req.harness, senders.get(req.file)?.rules ?? null);
       s.version = retired.has(req.file) ? retired.get(req.file) + 1 : 0;
       e = { file: req.file, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), used: 0 };
       sessions.set(req.file, e);
@@ -247,11 +256,50 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
 
   const state = (e) => ({ loaded: Boolean(e.s.loaded), missing: Boolean(e.s.missing) });
 
+  // The file's sender rules from an open's senders list (the settings file's form), compiled by
+  // the mod's own parseSenders. New rules mark the turns read so far again (turns.js
+  // remarkSenders: a turn whose sender changes takes the session's next version, so every
+  // client's cursor sees it), SENDERS_MS at a time, and the turns read from then on as they are
+  // made. A later list for the same file ends an earlier one's marking.
+  async function setSenders(e, list) {
+    const sig = JSON.stringify(list);
+    let cur = senders.get(e.file);
+    if (cur?.sig !== sig) {
+      const p = parseSenders(list);
+      cur = { sig, rules: p.rules, notes: p.notes };
+      senders.set(e.file, cur);
+      e.s.senders = cur.rules;
+      for (let i = 0; i < e.s.turns.length && senders.get(e.file) === cur && !closed;) {
+        i = remarkSenders(e.s, cur.rules, i, performance.now() + SENDERS_MS);
+        if (i < e.s.turns.length) await new Promise((r) => setImmediate(r));
+      }
+      wake(e);
+    }
+    return { rules: cur.rules.length, notes: cur.notes };
+  }
+
   async function open(req) {
     const e = entryOf(req);
+    const marked = req.senders != null ? await setSenders(e, req.senders) : null;
     await pulled(e, req.wait_ms ?? WAIT_DEFAULT);
     const s = e.s;
-    return JSON.stringify(reply(req.id, { session: wireSession(s), count: s.turns.length, ...state(e), offset: s.offset, size: s.size ?? null, cursor: cursorOf(s, GEN) }));
+    return JSON.stringify(reply(req.id, { session: wireSession(s), count: s.turns.length, ...state(e), offset: s.offset, size: s.size ?? null, cursor: cursorOf(s, GEN), ...(marked ? { senders: marked } : {}) }));
+  }
+
+  // How many typed turns one rule matches, alone, and the newest of them (core/senders.js
+  // countSender, the count the mod's settings card makes): from turn `from`, at most max turns
+  // and SENDERS_MS a request. next is the turn to go on from, or null at the end.
+  async function sendersCheck(req) {
+    const p = parseSenders([{ ...req.rule, on: true }]).list[0];
+    if (!p.rule) return JSON.stringify(failure(req.id, "bad_request", `rule: ${p.why ?? "not a rule"}`));
+    const e = entryOf(req);
+    // The turns the server holds, with no read of the file for each count (a card asks once an
+    // edit): only a session not read to its end yet is waited for.
+    if (!e.s.loaded) await pulled(e, req.wait_ms ?? WAIT_DEFAULT);
+    const s = e.s;
+    const from = Math.min((req.from ?? 1) - 1, s.turns.length);
+    const c = countSender(s.turns, p.rule, from, req.max ?? CHECK_MAX, performance.now() + SENDERS_MS);
+    return JSON.stringify(reply(req.id, { hits: c.hits, of: c.of, last: c.last, next: c.next < s.turns.length ? c.next + 1 : null, count: s.turns.length, ...state(e), cursor: cursorOf(s, GEN) }));
   }
 
   async function turns(req) {
@@ -474,6 +522,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         case "calls": return await calls(req, false);
         case "detail": return await calls(req, true);
         case "follow": return await follow(req);
+        case "senders.check": return await sendersCheck(req);
       }
     } catch (err) {
       if (err instanceof ReadFailed) return JSON.stringify(failure(id, "read_failed", err.message));
