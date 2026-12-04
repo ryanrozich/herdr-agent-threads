@@ -115,7 +115,7 @@ OpenCode folds a paste of three lines or more, or over 150 characters, into "[Pa
 
 The card's last row, at its foot beside "? keys", is the version you are running, such as "Agent Threads 1.0.0". `./install.sh` notes the commit it copied from: a clone at a release shows the version alone, and one past it shows the commit, as in "Agent Threads 1.0.0, commit: abc1234", with ", with local changes" when the clone had uncommitted changes. The line's tooltip says how many commits after the release it is. A copy made without `./install.sh` reads "(commit not known)": it is that release or a later commit on main. Compare it with the [latest release](https://github.com/ryanrozich/herdr-agent-threads/releases/latest) to see whether there is a newer one. Threads never checks on its own.
 
-The page ends with Reset to defaults, which puts every control on the card back (faded when nothing differs) and leaves link rules, sender rules, the quote key and the Beta switch alone. Changes apply at once and are saved to
+The page ends with Reset to defaults, which puts every control on the card back (faded when nothing differs) and leaves link rules, sender rules, the quote key and the Beta switch alone. Under Reset, one small line says what the Threads panes of this window hold by the mod's own estimate, beside the limit past which a session keeps only its newest turns, for example `Memory: about 19 of 144 MiB`. It is not a setting and changes nothing. It is the mod's estimate, not the memory Herdr itself uses, and it is not shown until there is an estimate. Changes apply at once and are saved to
 
 ```
 ~/.config/herdr-app/data/agent-threads/settings.json      ($HERDR_APP_HOME/data/agent-threads/ with HERDR_APP_HOME set)

@@ -166,6 +166,7 @@ export function trim(s, bytes, w) {
     if (b) b[2] = t.v;
   }
   if (s.calls) for (const [id, c] of s.calls) if (dropped.has(c.turn)) s.calls.delete(id);
+  dropAgents(s, went);
   s.open = s.open.filter((t) => !dropped.has(t));
   for (const key of ["updateAt", "guess"]) if (dropped.has(s[key]?.turn)) s[key] = null;
   if (dropped.has(s.xTurn)) s.xTurn = null;
@@ -175,6 +176,26 @@ export function trim(s, bytes, w) {
   m.fixed = fixed;
   m.dropped += k;
   return k;
+}
+// The subagents the turns that went launched (turns.js "r", kept by call id in s.agents and by
+// agent id in s.agentIds): their records go with their turns, or a session that launches
+// subagents for days would keep one for every launch it ever made, counted by no estimate.
+// agentIds is made anew, since core/trajectory.js keeps a lookup by the map itself. A record
+// no launch has named (a background command's notification) stays, under turns.js's own cap.
+function dropAgents(s, went) {
+  if (!s.agents?.size) return;
+  const gone = new Set();
+  for (const t of went) {
+    for (const g of [t, ...(Array.isArray(t.wakes) ? t.wakes : [])]) {
+      for (const st of g?.steps ?? []) {
+        for (const id of st.ids ?? []) {
+          const a = id ? s.agents.get(id) : null;
+          if (a) { gone.add(a); s.agents.delete(id); }
+        }
+      }
+    }
+  }
+  if (gone.size && s.agentIds) s.agentIds = new Map([...s.agentIds].filter(([, a]) => !gone.has(a)));
 }
 // A pane's key for a row, part or turn after trim(s) let go of k turns of session si: the
 // turn's "si:n" in it (a turn's key, or the first two numbers after a part's prefix, as
@@ -252,6 +273,17 @@ export function windowBytes(except = null) {
   for (const e of w.panes) if (e !== except && !e.shares) n += e.bytes;
   for (const r of w.shared?.values() ?? []) if (!(except && r.holders.has(except)) && liveHolders(r).length) n += sessionBytes(r.s, weightOf(r));
   return n;
+}
+// The settings card's memory line: the window's estimate beside the guard's limit, in MiB (one
+// decimal under 10), or null when there is no estimate to show (none made yet, or not a number).
+// What it says is the mod's own estimate, not what Herdr reads of its process.
+const mib = (b) => { const n = b / MiB; return n < 10 ? String(Math.max(0.1, +n.toFixed(1))) : String(Math.round(n)); };
+export function memoryLine(bytes, budget = BUDGET) {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || !(bytes > 0)) return null;
+  return {
+    text: `Memory: about ${mib(bytes)} of ${mib(budget)} MiB`,
+    tip: `What the Threads panes of this window hold, by the mod's own estimate. Past ${mib(budget)} MiB a session keeps only its newest turns.`,
+  };
 }
 // On each pane's 1 s timer: a pane collected with no close() (a WeakRef that comes back empty)
 // leaves the registry, so its last estimate does not count against the budget for good.
