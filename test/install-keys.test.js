@@ -225,3 +225,20 @@ test.skipIf(!HAS.node)("a keys.json that is a link stays a link, and the file it
     expect(JSON.parse(readFileSync(real, "utf8")).global["cmd-shift-t"]).toBe("mod.open:agent-threads");
   });
 });
+
+test("a keys.json that cannot be written is left as it is, and the install still ends well", () => {
+  // Not as root, which writes to anything.
+  if (process.getuid?.() === 0) return;
+  for (const tools of [["node"], ["jq"]].filter((t) => t.every((x) => HAS[x]))) {
+    within({ tools, keys: THEIRS }, (s) => {
+      chmodSync(s.file, 0o444);
+      const r = s.run();
+      expect([tools[0], r.status]).toEqual([tools[0], 0]);
+      expect(r.lines.some((l) => l.startsWith("nothing was changed"))).toBe(true);
+      expect(r.out).toContain(OURS);
+      expect(s.text()).toBe(THEIRS);
+      expect(existsSync(s.backup)).toBe(false);
+      expect(readdirSync(s.home).sort()).toEqual(["keys.json", "mods"]);
+    });
+  }
+});

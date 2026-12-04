@@ -180,8 +180,21 @@ for (const [sec, list] of adds) { if (!Object.hasOwn(merged, sec)) merged[sec] =
 let back = null;
 try { back = JSON.parse(out); } catch { /* checked below */ }
 if (back === null || canon(back) !== canon(merged)) byHand("nothing was changed: the new keys could not be placed in the file safely.");
-if (!fs.existsSync(backup)) { fs.copyFileSync(theirs, backup); say(`the file as it was is saved as ${backup}`); }
-fs.writeFileSync(theirs, out);
+// Written whole beside the file and moved over it, so a write that fails leaves the file as
+// it was. A keys.json that is a link stays one: the file it names is the one replaced.
+let part = null;
+try {
+  // A file its owner made read-only is not replaced.
+  fs.accessSync(theirs, fs.constants.W_OK);
+  if (!fs.existsSync(backup)) { fs.copyFileSync(theirs, backup); say(`the file as it was is saved as ${backup}`); }
+  const real = fs.realpathSync(theirs);
+  part = `${real}.part-${process.pid}`;
+  fs.writeFileSync(part, out, { mode: fs.statSync(real).mode & 0o777 });
+  fs.renameSync(part, real);
+} catch (e) {
+  try { if (part) fs.rmSync(part, { force: true }); } catch { /* nothing to take away */ }
+  byHand(`nothing was changed: ${theirs} could not be written (${e.message}).`);
+}
 say("Herdr brings its own new default keys only to a keys.json nobody has changed, so add those yourself from now on (its release notes name them)");
 say("to leave keys.json alone another time: ./install.sh --no-keys");
 JS
@@ -191,12 +204,20 @@ JS
       && added=$(jq -r --argjson older "$older" --slurpfile o "$ours" "$keys_jq"'plan($o[0]; $older) | .added' "$theirs" 2>/dev/null) && [ -n "$added" ]; then
       printf '%s\n' "$lines"
       if [ "$added" -gt 0 ] && [ -n "$new" ]; then
-        if [ ! -e "$backup" ]; then cp "$theirs" "$backup"; echo "keys: the file as it was is saved as $backup"; fi
+        # Tried first, so a file that cannot be written is left alone and stops nothing.
+        if [ ! -w "$theirs" ]; then
+          by_hand "nothing was changed: $theirs cannot be written."
+        elif [ ! -e "$backup" ] && ! cp "$theirs" "$backup" 2>/dev/null; then
+          by_hand "nothing was changed: the file as it was could not be saved as $backup."
         # Through the file itself, so a keys.json that is a link stays one.
-        printf '%s\n' "$new" > "$theirs"
-        echo "keys: written with jq, which lays the file out its own way (Node.js keeps your layout)"
-        echo "keys: Herdr brings its own new default keys only to a keys.json nobody has changed, so add those yourself from now on (its release notes name them)"
-        echo "keys: to leave keys.json alone another time: ./install.sh --no-keys"
+        elif printf '%s\n' "$new" > "$theirs"; then
+          echo "keys: the file as it was is saved as $backup"
+          echo "keys: written with jq, which lays the file out its own way (Node.js keeps your layout)"
+          echo "keys: Herdr brings its own new default keys only to a keys.json nobody has changed, so add those yourself from now on (its release notes name them)"
+          echo "keys: to leave keys.json alone another time: ./install.sh --no-keys"
+        else
+          by_hand "the write to $theirs failed: the file as it was is $backup."
+        fi
       fi
     else
       by_hand "nothing was changed: $theirs is not valid JSON, or not sections of keys."

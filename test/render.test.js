@@ -11539,8 +11539,8 @@ test("the keys sheet: the page keys sit on one line, and a sheet taller than its
     expect(c.some((e) => e[0] === "overflow_y_scroll")).toBe(true);
     expect(c).toContainEqual(["mode", "always"]);
     expect(c).toContainEqual(["w", 10]);
-    // It fits (a 1300 px pane): no bar until it scrolls, as before.
-    c = await sheet(1300);
+    // It fits (a 1400 px pane, with the From anywhere in Herdr group): no bar until it scrolls, as before.
+    c = await sheet(1400);
     expect(c.some((e) => e[0] === "mode")).toBe(false);
     expect(c.some((e) => e[0] === "overflow_y_scrollbar")).toBe(true);
   } finally {
