@@ -173,6 +173,39 @@ test("a settings save refused as stale after its pane closed is made again over 
   expect([settingsWrites.length, last.keyHints, last.statusLine, last.mine]).toEqual([1, !hints, want, 7]);
 });
 
+test("a settings save made after its pane closed is made again when another write gets there first", async () => {
+  const { v, cx } = await callsPane();
+  H.keepSettings = true;
+  H.settingsStale = true;
+  settingsWrites.length = 0;
+  const hints = v.prefs.keyHints;
+  // The file as the save first reads it, then as another pane's write left it before the save's
+  // own write: that write is refused as stale, and the save reads the file again.
+  let reads = 0;
+  let text = JSON.stringify({ mine: 8 });
+  Object.defineProperty(H.recordFiles, v.prefsPath(), { configurable: true, enumerable: true, get: () => (reads++ === 0 ? JSON.stringify({ mine: 7 }) : text), set: (x) => { text = x; } });
+  v.changePrefs({ keyHints: !hints }, cx);
+  v.close();
+  expect(await ended(cx)).toEqual([]);
+  expect(left(v)).toEqual(["forgotten"]);
+  const last = JSON.parse(settingsWrites.at(-1));
+  expect([settingsWrites.length, last.keyHints, last.mine]).toEqual([1, !hints, 8]);
+});
+
+test("a closed gallery or output viewer runs none of its timers, and a launcher finishes its own", async () => {
+  const ran = [];
+  for (const mode of ["gal", "outv", "launcher"]) {
+    const { v, cx } = await callsPane();
+    v[mode] = mode === "launcher" ? true : {};
+    v.after(cx, 0, () => ran.push(mode));
+    v.close();
+    // Each keeps its fields (only a pane is emptied); the gallery and the viewer are marked closed.
+    expect([Boolean(v.closed), v.forgotten, timersRun(cx)]).toEqual([mode !== "launcher", undefined, []]);
+  }
+  // The launcher's timers hold no view state, and they finish the launch's record.
+  expect(ran).toEqual(["launcher"]);
+});
+
 test("a rule save that ends after its pane closed does nothing", async () => {
   const { v, cx } = await callsPane();
   const errors = [];

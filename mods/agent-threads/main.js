@@ -1847,13 +1847,16 @@ export default class Threads extends View {
   // replaces it, and forget() empties the pane's fields, so one that runs after that does
   // nothing: it would read fields that are gone, or write the window's shared maps under no
   // terminal. Every one-shot timer here is asked for through this (test/closed-pane.test.js).
-  after(cx, ms, fn) { cx.timer.after(ms, (cx) => { if (!this.forgotten) fn(cx); }); }
+  // A closed gallery or output viewer keeps its fields and is marked closed instead. The
+  // launcher is not: its timers hold no view state, and they finish the launch's record.
+  after(cx, ms, fn) { cx.timer.after(ms, (cx) => { if (!this.forgotten && !this.closed) fn(cx); }); }
 
   close() {
     if (this.forgotten) return;
     // The launcher, the gallery and the output viewer (overlays) return from init() before any
     // of this exists.
     if (this.outv?.st) this.outv.st.release();
+    if (this.gal || this.outv) this.closed = true;
     if (this.launcher || this.gal || this.outv) return;
     // Whatever throws here, the pane still leaves the window and empties its sessions.
     try {
@@ -2035,9 +2038,12 @@ export default class Threads extends View {
     // text it last read with them): the change still reaches the file, on top of what the file
     // holds now, and nothing is kept in the pane.
     const closedSave = async () => {
-      const text = await readTextFile(path).catch(() => null);
-      if (!writable(text) || fits?.(text)) return;
-      await saveSettings(home, { ...parseSettings(text).values, ...patch }, text, extra).catch(() => {});
+      for (let tries = 0; tries < 3; tries++) {
+        const text = await readTextFile(path).catch(() => null);
+        if (!writable(text) || fits?.(text)) return;
+        try { await saveSettings(home, { ...parseSettings(text).values, ...patch }, text, extra); return; }
+        catch { /* another save got there first: read it again */ }
+      }
     };
     const chain = (this.prefsChain ?? Promise.resolve()).then(async () => {
       if (this.forgotten) return closedSave();
@@ -9389,6 +9395,7 @@ export default class Threads extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
+        if (this.closed) return;
         const act = { galleryNext: "next", galleryPrev: "prev", galleryClose: "close", galleryReply: "panel", galleryCopy: "copy", galleryDown: "down", galleryUp: "up" }[c];
         if (act) this.galleryAct(act, cx);
       }
