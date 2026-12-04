@@ -204,6 +204,7 @@ const TURN_KEYED_RESET = Object.freeze([
   "stickyShown", "stickyNow", "buildRail", "railMemo", "dayOfRows", "stickRows", "staleRows", "buildStale", "hoverPin", "unpinDown", "railHover", "railQuiet", "railHeld",
   "dayAbove", "railSeen", "focusedEd", "ledgerShown", "ledgerJob", "tlFails", "shareSeen",
   "find", "found", "matchMemo", "held", "heldOver", "newMemo",
+  "trace", "traceSeen",
 ]);
 
 const ICON = (n) => `mods/${MOD}/${n}.svg`;
@@ -341,6 +342,8 @@ const BUILD_MS = 10;
 // One slice of a search's count (findStep): past this it stops at the next turn and the next
 // frame goes on. A draw has the rows' slice too, and Herdr gives a draw 50 ms.
 const FIND_MS = 4;
+// The entries the search trace keeps (traceAdd).
+const TRACE_MAX = 200;
 // The timeline's build from nothing, a draw (timeline.js tlBuildGo): at 5,600 turns the whole
 // build took 26 ms on the test machine, and it grows with the turns, so it goes on over draws.
 const TL_BUILD_MS = 8;
@@ -1618,6 +1621,9 @@ export default class Threads extends View {
     this.sessions = []; // oldest first; a new one starts after /clear or a restart
     this.res = { kind: "resolving" };
     this.sel = null; // key of the selected turn
+    // The search trace (searchTrace): its entries, and the selection it last saw.
+    this.trace = [];
+    this.traceSeen = null;
     this.open = new Set(); // keys of expanded turns
     this.full = new Set(); // keys showing the whole prompt ("k") or an update ("l:k")
     this.selecting = null; // the open turn whose reply shows as selectable source
@@ -2013,6 +2019,8 @@ export default class Threads extends View {
       repo: { repo: this.remote.repo, why: this.remote.why },
       settingsLine: this.settingsLine(),
       command: this.lastCommand ?? null,
+      // The search steps and the selection's other moves (traceAdd): keys and numbers only.
+      searchTrace: this.trace ?? [],
       // perl was not found, so a character across a 4 KB piece of a line can show as U+FFFD.
       noPerl: Boolean(this.noPerl),
     };
@@ -4524,6 +4532,7 @@ export default class Threads extends View {
         this[f] = out;
       }
     }
+    this.traceNote(`trim:${k}`);
     // The Select view is one turn's editor and that turn's key: both moved, or the view ends
     // as endSelect ends it (its editor let go, and the keyboard back to the pane).
     if (ed && !this.selEditor) this.selEditor = ed;
@@ -7660,6 +7669,7 @@ export default class Threads extends View {
       if (this.selAuto === this.sel) this.selAuto = keys[keys.length - 1];
       this.sel = keys[keys.length - 1];
       this.toBottom = true;
+      this.traceNote("hidden");
       return;
     }
     const [si, n] = this.sel.split(":").map(Number);
@@ -7667,6 +7677,7 @@ export default class Threads extends View {
     for (const k of keys) { const [ks, kn] = k.split(":").map(Number); if (ks < si || (ks === si && kn < n)) pick = k; }
     this.sel = pick ?? keys[0];
     this.scrollTo = { key: this.sel, how: "center" };
+    this.traceNote("hidden");
   }
 
   // What a collapsed row shows: its prompt and reply lines at the pane width, kept for the
@@ -8454,6 +8465,7 @@ export default class Threads extends View {
     const keys = this.turnKeys(this.allRows());
     if (keys.length) this.sel = keys[keys.length - 1];
     if (this.rowJob) this.latestDue = { sel: this.sel };
+    this.traceNote("follow");
   }
   // Selects the newest turn when the build that selectNewest found going is done, if the pane is
   // still following and nothing moved the selection meanwhile.
@@ -8465,6 +8477,7 @@ export default class Threads extends View {
     const keys = this.turnKeys(this.baseRows);
     if (keys.length) { this.sel = keys[keys.length - 1]; this.toBottom = true; }
     if (this.selAuto === due.sel) this.selAuto = this.sel;
+    this.traceNote("follow");
   }
 
   // ---- the outline (o) ----
@@ -9460,6 +9473,16 @@ export default class Threads extends View {
   }
 
   click(key, cx) {
+    // A press on a row is seen by the search trace, once (traceNote).
+    if (!this.traceClick) {
+      this.traceClick = true;
+      try {
+        this.traceNote("unseen:key");
+        const out = this.click(key, cx);
+        this.traceNote("click");
+        return out;
+      } finally { this.traceClick = false; }
+    }
     // Started here, outside the draw this asks for: a timer asked for in a draw Herdr stops
     // may never run (fastWake).
     if (cx?.timer) this.fastWake(cx);
@@ -9813,6 +9836,11 @@ export default class Threads extends View {
 
   // Returns false when the action did nothing (so Escape can reach Herdr).
   action(name, cx) {
+    // Every key, click and command is seen by the search trace (traced), once.
+    if (!this.tracing) {
+      this.tracing = true;
+      try { return this.traced(name, cx); } finally { this.tracing = false; }
+    }
     this.stickStep = null; // a key decides, not a frame drawn before it
     // The trajectory action while the Trajectory shows leaves it, and leaveTraj counts that.
     if ((READER_ACTIONS.has(name) && !(name === "trajectory" && this.traj)) || /^(go|pick|search):/.test(name)) this.readerMoved();
@@ -9946,6 +9974,7 @@ export default class Threads extends View {
       case "wider": return this.resizeColumn(PIN_STEP, cx);
       case "fit": return this.fitToReading(cx);
       case "keyHints": this.changePrefs({ keyHints: !this.prefs.keyHints }, cx); return true;
+      case "searchTrace": return this.copyTrace(cx);
       case "statusLine": this.changePrefs({ statusLine: !this.prefs.statusLine }, cx); return true;
       case "serverLocal": {
         this.serverLocal = this.serverLocal !== true;
@@ -10690,6 +10719,7 @@ export default class Threads extends View {
     // A placement's lift (letGo) is for the one layout that lands it, gone before anything in
     // this frame builds the list's heights.
     if (this.anchorLift || this.anchorSlot) { this.anchorLift = 0; this.anchorSlot = null; this.fitKey = null; }
+    this.traceNote("unseen:draw");
     if (this.renderOpen) {
       this.renderOpen = false;
       this.cutUntil = now() + CUT_MS;
@@ -12851,7 +12881,76 @@ export default class Threads extends View {
     this.sel = key;
     this.follow = false;
     this.scrollTo = { key, how: "center" };
+    this.traceNote("landing");
   }
+  // ---- the search trace (the try branch: for a step that moves more than one place) ----
+  // What each press of the older or newer step did, and every change of the selection that
+  // no press made, while a search is on: the last TRACE_MAX entries, keys and numbers only,
+  // never a word of the session or of the search. In the debug report (searchTrace), and on
+  // the clipboard by the palette's "Copy the search trace" (copyTrace).
+  // A press: { t (ms), e: "press", d (-1 older, 1 newer), sel: [before, after], at: [place
+  // before, after] (0: not on a match), n: [matches before, after], rows (turn rows), held (a
+  // count is held), over (the matches of the count it is held over, or null), whole (the
+  // count under way is whole), pending (a server's first result is out), job (the rows are
+  // still being built), cuts (draws Herdr stopped since the press before), draws (draws since
+  // then), moved (the action answered true) }.
+  // A change outside a press: { t, e: "sel", by, sel: [before, after] }. by names what made
+  // it: "syncSel:trajectory" (the other pane's turn, taken), "landing" (a new search's move to
+  // its newest match), "trim:<k>" (the same turn under a new number), "hidden" (a turn the
+  // list stopped showing), "follow", "answer", "rail", "click", "action:<name>", or
+  // "unseen:draw" and "unseen:key" for one nothing named, found at the next draw or key.
+  traceAdd(entry) {
+    const t = (this.trace ??= []);
+    t.push({ t: Date.now(), ...entry });
+    if (t.length > TRACE_MAX) t.splice(0, t.length - TRACE_MAX);
+  }
+  // The selection as it is now, noted if it changed since it was last seen. Only while a
+  // search is on: without one there is no place to move.
+  traceNote(by) {
+    const was = this.traceSeen ?? null;
+    const sel = this.sel ?? null;
+    if (sel === was) return;
+    this.traceSeen = sel;
+    if (this.traceStep || !this.filterText()) return;
+    this.traceAdd({ e: "sel", by, sel: [was, sel] });
+  }
+  // One key, click or command (action), with the trace around it.
+  traced(name, cx) {
+    const step = name === "olderMatch" || name === "newerMatch";
+    this.traceNote("unseen:key");
+    if (!step || !this.filterText()) {
+      const acted = this.action(name, cx);
+      this.traceNote(`action:${String(name).split(":")[0]}`);
+      return acted;
+    }
+    // As the step does first: a new search's own move is called off, so the place asked for
+    // here lands nothing.
+    this.findLand = null;
+    const sel = this.sel ?? null;
+    const before = this.matchPlace();
+    this.traceStep = true;
+    let acted;
+    try { acted = this.action(name, cx); } finally { this.traceStep = false; }
+    const after = this.matchPlace();
+    this.traceAdd({ e: "press", d: name === "olderMatch" ? -1 : 1, sel: [sel, this.sel ?? null], at: [before.at, after.at], n: [before.n, after.n],
+      rows: this.turnKeys(this.baseRows ?? []).length, held: Boolean(this.held && this.heldOver), over: this.heldOver ? this.heldOver.set.size : null,
+      whole: Boolean(this.find?.done), pending: this.searchPending(this.filterText()), job: Boolean(this.rowJob),
+      cuts: (this.renderCuts ?? 0) - (this.traceCuts ?? 0), draws: (this.renders ?? 0) - (this.traceDraws ?? 0), moved: Boolean(acted) });
+    this.traceCuts = this.renderCuts ?? 0;
+    this.traceDraws = this.renders ?? 0;
+    this.traceSeen = this.sel ?? null;
+    return acted;
+  }
+  // The trace as text on the clipboard, and under shared("threads.searchTrace") by terminal.
+  copyTrace(cx) {
+    const trace = this.trace ?? [];
+    const text = JSON.stringify({ searchTrace: trace }, null, 1);
+    try { setShared("threads.searchTrace", { ...(shared("threads.searchTrace") ?? {}), [this.terminal ?? "pane"]: trace }); } catch { /* the clipboard still gets it */ }
+    try { cx.write_to_clipboard(text); } catch (e) { console.log(`agent-threads: clipboard write failed: ${e?.message ?? e}`); return true; }
+    this.say(`Search trace copied · ${plural(trace.length, "entry").replace("entrys", "entries")}`, "copy", cx, 2500);
+    return true;
+  }
+
   // Where the selection is among the matches, counted from the newest: { at (1 for the
   // newest, 0 when no match is selected), n }.
   matchPlace() {
@@ -16028,7 +16127,7 @@ export default class Threads extends View {
             if (!e.auto) this.tfollow = false;
             return true;
           }
-        } else if (this.sel !== key && this.chatShows(key)) { this.readerMoved(); this.openWait = null; this.sel = key; this.follow = false; this.toBottom = false; this.scrollTo = { key, how: "center" }; return true; }
+        } else if (this.sel !== key && this.chatShows(key)) { this.readerMoved(); this.openWait = null; this.sel = key; this.follow = false; this.toBottom = false; this.scrollTo = { key, how: "center" }; this.traceNote(`syncSel:${e.pane ?? "pane"}`); return true; }
         return false;
       }
     }
@@ -17673,6 +17772,7 @@ export default class Threads extends View {
     this.follow = false;
     this.toBottom = false;
     this.scrollTo = { key, how: "head", flash: true, ...(y == null ? {} : { at: Math.max(0, y - ROW.PAD_T - 10) }) };
+    this.traceNote("rail");
     cx.notify();
   }
   // A drawn tick's middle, in px down the list's box: the rail's ticks are centred in it,

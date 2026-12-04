@@ -966,7 +966,7 @@ test("the Trajectory pane beside the Chat moving its selection counts once in th
 const COMMANDS = {
   "outline:on": ["outline:on", 1], "outline:off": ["outline:off", 1],
   "pick:": ["pick:1", 1], "search:": ["search:Turn", 1], "go:": ["go:1", 1], "(go|pick|search):": ["search:Turn", 1],
-  choose: ["choose", 0], unpinSel: ["unpinSel", 0], keyHints: ["keyHints", 0], statusLine: ["statusLine", 0], serverLocal: ["serverLocal", 0], alwaysTime: ["alwaysTime", 0],
+  choose: ["choose", 0], unpinSel: ["unpinSel", 0], keyHints: ["keyHints", 0], statusLine: ["statusLine", 0], serverLocal: ["serverLocal", 0], alwaysTime: ["alwaysTime", 0], searchTrace: ["searchTrace", 0],
   "railSide:left": ["railSide:left", 0], "railSide:right": ["railSide:right", 0], truncate: ["truncate", 0],
   agentsQuiet: ["agentsQuiet", 0], agentRail: ["agentRail", 0], "agents:on": ["agents:on", 0], "agents:off": ["agents:off", 0],
   resetSettings: ["resetSettings", 0],

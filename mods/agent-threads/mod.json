@@ -13,6 +13,7 @@
     {"title": "Show the selected turn in the terminal", "command": "agent-threads.focus", "group": "Agent Threads", "words": "focus jump scroll go to prompt"},
     {"title": "Copy selected reply", "command": "agent-threads.copy", "group": "Agent Threads", "words": "clipboard"},
     {"title": "Pin or unpin selected turn", "command": "agent-threads.pin", "group": "Agent Threads", "words": "pins"},
+    {"title": "Copy the search trace", "command": "agent-threads.searchTrace", "group": "Agent Threads", "words": "debug step matches report"},
     {"title": "Show keys", "command": "agent-threads.keys", "group": "Agent Threads", "words": "shortcuts help"},
     {"title": "Settings", "command": "agent-threads.settings", "group": "Agent Threads", "words": "preferences options"}
   ]

@@ -139,9 +139,13 @@ test("a pane used for 140 rounds on a session that does not change holds what it
   // repeat to spare.
   await rounds(0, 60);
   const heapBefore = heapObjects();
+  // The search trace keeps its last 200 entries (test/search-trace.test.js) and is still
+  // filling at round 60: emptied before each census, so it is not read as a list that piles up.
+  v.trace.length = 0;
   const before = census(v, cx, tasks);
   await rounds(60, 140);
   const heapAfter = heapObjects();
+  v.trace.length = 0;
   const after = census(v, cx, tasks);
   expect(s.turns.length).toBe(120);
   expect(went).toBe(140);
