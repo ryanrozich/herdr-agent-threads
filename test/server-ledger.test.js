@@ -191,6 +191,73 @@ test("a build too long for one request answers partial with a next, and goes on 
   expect([again.ok.partial, again.ok.count]).toEqual([false, 5]);
 }, 60000);
 
+test("two clients that say going differently both get their rows of a long session, each build going on from the other's", async () => {
+  const file = staged("--extra", "40", "--open");
+  const addr = { file, harness: "claude" };
+  const s = refBuild(file);
+  const turns = s.turns.length;
+  const { ask } = server({ ledgerTurns: 10, ledgerSlice: 4 });
+  // One pane follows the running agent (going), another reader does not know: they ask in turn.
+  const next = { true: null, false: null };
+  const done = {};
+  let asked = 0;
+  for (let round = 0; round < turns && !(done.true && done.false); round++) {
+    for (const going of [true, false]) {
+      if (done[going]) continue;
+      const r = await ask({ op: "ledger", ...addr, going, limit: 5000, next: next[going] });
+      asked++;
+      expect(r.error).toBe(undefined);
+      if (r.ok.partial) next[going] = r.ok.next;
+      else done[going] = r.ok;
+    }
+  }
+  // The turns are built once for both, 10 a request: never one build thrown away for the other.
+  expect(Boolean(done.true && done.false)).toBe(true);
+  expect(asked).toBeLessThanOrEqual(Math.ceil(turns / 10) + 2);
+  for (const going of [true, false]) {
+    const ref = ledgerBuild([s], { agent: "claude", going });
+    expect([going, done[going].rows]).toEqual([going, ref.rows.map(plain)]);
+    expect([going, done[going].totals]).toEqual([going, plainTotals(ref.totals)]);
+  }
+  expect(done.true.rows.findLast((x) => x.kind === "trh").going).toBe(true);
+  expect(done.false.rows.findLast((x) => x.kind === "trh").going).toBe(false);
+}, 60000);
+
+test("a session with more messages than a reply holds keys for still pages: the totals' key lists go as null", async () => {
+  // 6,000 turns of one prompt and one reply: the list of the user's row keys alone is over
+  // the least max.
+  const file = join(mkdtempSync(join(tmpdir(), "threads-srv-ledger-")), "long.jsonl");
+  const id = "00000000-0000-4000-8000-000000000042";
+  const at = (i) => new Date(Date.UTC(2026, 10, 1, 9, 0, 0) + i * 1000).toISOString();
+  const out = [];
+  for (let i = 0; i < 6000; i++) {
+    const u = `00000000-0000-4000-9000-${String(i * 2).padStart(12, "0")}`;
+    const a = `00000000-0000-4000-9000-${String(i * 2 + 1).padStart(12, "0")}`;
+    out.push(JSON.stringify({ parentUuid: null, cwd: "/w/shop", sessionId: id, type: "user", message: { role: "user", content: `Step ${i}.` }, uuid: u, timestamp: at(i * 2) }));
+    out.push(JSON.stringify({ parentUuid: u, cwd: "/w/shop", sessionId: id, type: "assistant", message: { id: `msg_${i}`, model: "stub-1", role: "assistant", type: "message", content: [{ type: "text", text: "Done." }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }, uuid: a, timestamp: at(i * 2 + 1) }));
+  }
+  writeFileSync(file, `${out.join("\n")}\n`);
+  const addr = { file, harness: "claude" };
+  const ref = ledgerBuild([refBuild(file)], { agent: "claude" });
+  expect(ref.totals.turns).toBe(6000);
+  expect(Buffer.byteLength(JSON.stringify(ref.totals.users))).toBeGreaterThan(MAX_MIN);
+  const { ask, lines } = server({ ledgerTurns: 100000 });
+  const small = await ask({ op: "ledger", ...addr, max: MAX_MIN });
+  expect(small.error).toBe(undefined);
+  expect(Buffer.byteLength(lines.at(-1)) + 1).toBeLessThanOrEqual(MAX_MIN);
+  // The numbers are whole, the lists are left out, and the page holds far more than a row.
+  const { fails, users, partial, ...numbers } = plainTotals(ref.totals);
+  expect(small.ok.totals).toEqual({ ...numbers, fails: null, users: null, partial: null });
+  expect(small.ok.count).toBeGreaterThan(100);
+  expect(small.ok.rows).toEqual(ref.rows.slice(-small.ok.count).map(plain));
+  // The rows the lists name still come with the filter.
+  const mine = await ask({ op: "ledger", ...addr, max: MAX_MIN, filter: { user: true }, limit: 4 });
+  expect(mine.ok.rows.filter((r) => r.kind === "tr").map((r) => r.key)).toEqual(ref.totals.users.slice(-2));
+  // A reply with room for them has the lists.
+  const whole = await ask({ op: "ledger", ...addr, limit: 1 });
+  expect(whole.ok.totals).toEqual(plainTotals(ref.totals));
+}, 120000);
+
 test("going says the newest turn is running, as the core's going does", async () => {
   const file = staged("--extra", "2", "--open");
   const addr = { file, harness: "claude" };
