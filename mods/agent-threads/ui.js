@@ -2156,18 +2156,23 @@ export function foreground(info, pane) {
   return { claude, harness, version, shell: !harness && (SHELL_NAMES.has(cmd) || SHELL_NAMES.has(base(fg.name))), name: cmd || fg.name || null, pid: fg.pid ?? null };
 }
 
+// How long a quote press waits for hc get before it only copies, ms.
+export const QUOTE_WAIT = 2500;
+
 // Whether a quote may be pasted now, from what was true at the press: { ok: true, busy }
 // or { ok: false, why }. The terminal must exist (on this computer or another machine: the
 // pane, the focus check and Herdr's paste are the same for both), a pane must show it in
-// this tab, an agent must be in the foreground, the session must not have ended, and the
-// agent must not be waiting on a prompt of its own (blocked). Working is allowed: the agent
-// queues what is sent while it works.
+// this tab, an agent must be in the foreground (for a terminal on another machine hc get
+// must have said so, answered: the pane's last report alone is not enough), the session
+// must not have ended, and the agent must not be waiting on a prompt of its own (blocked).
+// Working is allowed: the agent queues what is sent while it works.
 export function canQuote(s) {
   if (s.panelOpen) return { ok: false, why: "panel" };
   if (!s.exists || s.ended === "closed") return { ok: false, why: "closed" };
   if (s.ended === "exited") return { ok: false, why: "exited" };
   if (!s.pane) return { ok: false, why: "nopane" };
   if (s.moved) return { ok: false, why: "moved" };
+  if (s.answered === false) return { ok: false, why: "noanswer" };
   if (!s.fg?.claude && !s.fg?.harness) return { ok: false, why: s.fg?.shell ? "shell" : "other" };
   if (s.status === "blocked") return { ok: false, why: "blocked" };
   return { ok: true, busy: s.status === "working" };

@@ -88,6 +88,8 @@ This is the one time Threads writes to a terminal. It puts the quote on the clip
 
 It pastes only when the terminal, on this computer or another machine, is open, shown in a pane and running one of the agents Threads reads, and the agent is not waiting on a permission prompt. Otherwise the quote stays on the clipboard and a toast says why ("t4 is at a shell. Quote copied.", "Claude is waiting on a prompt in t4. Quote copied."). While Claude is working the paste still goes in, and Claude queues it ("Quoted into t4 · Claude will queue it"). A second press within a second, or a held key, does nothing. Focus moves to the terminal, so the next keys you type go there.
 
+For a terminal on another machine the check crosses the link to that machine, so the pane says "Checking mac/t4 …" while it waits, and further presses do nothing until it ends. If the machine has not said what runs in the terminal within 2.5 seconds, the quote is only copied ("mac/t4 did not answer. Quote copied."), and a later answer pastes nothing and moves no focus.
+
 Claude Code folds a paste over 800 characters or 2 lines into "[Pasted text #1 +N lines]"; the toast then says "⌘V again shows it in full", because pasting the same text again expands it.
 
 OpenCode folds a paste of three lines or more, or over 150 characters, into "[Pasted ~N lines]", and Codex folds a long one into "[Pasted Content N chars]". Both send the whole quote when you submit. OpenCode trims the blank line under a folded paste, so Threads ends that quote with one zero-width space and your reply still starts below it. Codex and OpenCode report no status to Herdr here, so the "will queue it" toast does not appear for them.

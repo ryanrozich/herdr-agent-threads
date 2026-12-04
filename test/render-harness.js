@@ -100,6 +100,8 @@ export let log = [];
 export let hcOut = JSON.stringify({ foreground: { name: "claude", argv: ["claude"], pid: 42 } });
 // hc get's answer per terminal, and session records by path, for the binding tests.
 export let hcBy = {};
+// A promise hc get waits on before it answers (a slow machine), or null.
+export let hcWait = null;
 export let recordFiles = {};
 // Machines other than this one, for sessions read through exec and readTextFile with { on }.
 // machines: name -> { name, root, path }, made by fakeMachine(): root is a temp folder standing
@@ -498,6 +500,7 @@ export function reset() {
   log = [];
   hcOut = JSON.stringify({ foreground: { name: "claude", argv: ["claude"], pid: 42 } });
   hcBy = {};
+  hcWait = null;
   recordFiles = {};
   machines = {};
   remoteFiles = {};
@@ -635,6 +638,7 @@ export function setup() {
     hc: async (args) => {
       log.push(["hc", ...args]);
       if (args[0] === "run") return hcRun(args);
+      if (hcWait) await hcWait;
       return { code: 0, stdout: hcBy[args[1]] ?? hcOut, stderr: "" };
     },
     ...herdrRest(),
@@ -946,6 +950,8 @@ export const H = {
   set hcOut(x) { hcOut = x; },
   get hcBy() { return hcBy; },
   set hcBy(x) { hcBy = x; },
+  get hcWait() { return hcWait; },
+  set hcWait(x) { hcWait = x; },
   get recordFiles() { return recordFiles; },
   set recordFiles(x) { recordFiles = x; },
   get machines() { return machines; },
