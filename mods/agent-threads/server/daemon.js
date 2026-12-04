@@ -194,11 +194,11 @@ async function main() {
   if (!got) { process.stderr.write("agent-threads: could not take the lock\n"); process.exit(7); }
   dropOwn(["sock"]);
   const idleMs = Number(process.env.THREADS_SERVER_IDLE_MS) > 0 ? Number(process.env.THREADS_SERVER_IDLE_MS) : IDLE_MS;
-  // The search index of a long session (searchindex.js): THREADS_SEARCH_INDEX=0 turns it off,
-  // THREADS_SEARCH_INDEX_MIN_MB is the session size it starts at and THREADS_SEARCH_INDEX_MAX_MB
-  // the most its folder holds.
+  // The search index of a long session (searchindex.js): THREADS_SEARCH_INDEX=0 turns it off
+  // (and its folder's files are removed), THREADS_SEARCH_INDEX_MIN_MB is the session size it
+  // starts at and THREADS_SEARCH_INDEX_MAX_MB the size its folder is kept to.
   const mb = (name, fallback) => (Number(process.env[name]) > 0 ? Number(process.env[name]) * 1048576 : fallback);
-  const searchIndex = process.env.THREADS_SEARCH_INDEX === "0" ? null : { dir: cacheDir(), minBytes: mb("THREADS_SEARCH_INDEX_MIN_MB", MIN_BYTES), capBytes: mb("THREADS_SEARCH_INDEX_MAX_MB", CAP_BYTES) };
+  const searchIndex = { dir: cacheDir(), minBytes: mb("THREADS_SEARCH_INDEX_MIN_MB", MIN_BYTES), capBytes: process.env.THREADS_SEARCH_INDEX === "0" ? 0 : mb("THREADS_SEARCH_INDEX_MAX_MB", CAP_BYTES) };
   const server = createServer({ hash: HASH, searchIndex });
   let inflight = 0;
   let idle = null;
