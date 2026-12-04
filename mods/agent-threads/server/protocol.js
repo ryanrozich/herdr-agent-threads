@@ -2,14 +2,35 @@
 // its turns, and the cursor. Pure: no imports and no Node APIs (no Buffer, TextEncoder or BigInt),
 // so the mod's main.js can import it inside Herdr as the server imports it under Node.
 //
+// search (sv 1) looks through a session's turns for q, as the pane's own search does
+// (core/turns.js matchPlace): { op: "search", ...address, q, stream, seq, after?, limit?, sv? }.
+// stream names one searcher (a pane's search field) and seq orders its requests: a request
+// with a higher seq on the same stream ends every older one still running there, which then
+// answers with the error code "cancelled", as does one that arrives with a seq under the
+// stream's newest. The same seq again is the same search's next page. The reply is
+// { sv, q, matches: [{ n, in }], count, from, scanned, turns, next, cursor, changed, loaded,
+// missing }: matches are turn numbers, oldest first, each with where the text is ("turn",
+// "answer" or "question"); count is matches.length; scanned is the last turn looked at; next
+// is the after of the next page, or null at the end. A page ends at limit matches (SEARCH_PAGE
+// when not given).
+//
+// A searcher that has a result keeps it up with since, the cursor of that result's first page:
+// the server then looks only at the turns that changed after that cursor and the ones after
+// them, and from says how many of the session's oldest turns it left out. The searcher keeps
+// its matches up to from and takes the reply's for the rest. from is 0 for a search of the
+// whole session, which is also what a since from another server, or from before the session
+// was read again from its top, gets. cursor is the session's state when the page's scan
+// started, and changed says the session moved on under the scan: a search with since set to
+// that cursor then brings the result up to date.
+//
 // One JSON message per line. A request is { id, op, v: 1, ...fields }; a reply is
 // { id, v: 1, ok: {...} } or { id, v: 1, error: { code, message } }. No reply line is over CAP
 // UTF-8 bytes, its newline included.
 
 export const V = 1;
 export const CAP = 1048576;
-export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow"];
-export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token"];
+export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "search"];
+export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token", "cancelled"];
 export const HARNESSES = ["claude", "codex", "opencode", "pi", "cursor", "antigravity"];
 // The bounds of the fields that take a number.
 export const MAX_IDS = 20;
@@ -18,6 +39,13 @@ export const WAIT_DEFAULT = 20000;
 export const MAX_MIN = 65536;
 // The longest string id sent back, in UTF-8 bytes; a longer one is refused with a null id.
 export const MAX_ID = 256;
+// search: the method's own version (hello names it in methods.search, a request may carry it
+// as sv, and every reply does), the longest query in UTF-8 bytes, and the most matches a page
+// holds (the default, and the largest a request may ask for).
+export const SEARCH_V = 1;
+export const MAX_Q = 1024;
+export const SEARCH_PAGE = 2000;
+export const SEARCH_PAGE_MAX = 20000;
 
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
@@ -80,6 +108,16 @@ export function check(req) {
     case "follow":
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
       return waitMs(req, true);
+    case "search":
+      if ("sv" in req && req.sv != null && req.sv !== SEARCH_V) return { code: "bad_version", message: `this server's search is sv ${SEARCH_V}` };
+      if (!isStr(req.q) || !req.q) return bad("q must be a non-empty string");
+      if (utf8Length(req.q) > MAX_Q) return bad(`q must be at most ${MAX_Q} bytes`);
+      if (!isStr(req.stream) || !req.stream || utf8Length(req.stream) > MAX_ID) return bad(`stream must be a non-empty string of at most ${MAX_ID} bytes`);
+      if (!isInt(req.seq) || req.seq < 0) return bad("seq must be an integer >= 0");
+      if ("after" in req && req.after != null && !(isInt(req.after) && req.after >= 0)) return bad("after must be an integer >= 0");
+      if ("since" in req && req.since != null && !isCursor(req.since)) return bad("since must be a cursor or null");
+      if ("limit" in req && req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= SEARCH_PAGE_MAX)) return bad(`limit must be an integer 1..${SEARCH_PAGE_MAX}`);
+      return waitMs(req);
   }
   return null;
 }

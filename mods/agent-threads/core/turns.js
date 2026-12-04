@@ -1072,15 +1072,48 @@ export function matches(turn, q) {
 // answer's words, the second by the question's.
 export function threadMatches(turns, turn, q) {
   if (!q) return true;
-  if (matches(turn, q)) return true;
+  return matchPlace(turns, turn, q) != null;
+}
+// Where q matches a row, or null: "turn" (its own prompt, reply or sender), "answer" (its
+// answer, on another row) or "question" (the question it answers, on another row).
+export function matchPlace(turns, turn, q) {
+  if (!q) return null;
+  if (matches(turn, q)) return "turn";
   const needle = q.toLowerCase();
   const n = turn.answeredIn ?? turn.answeredBy;
-  if (n && reply(turns[n - 1] ?? { after: [] }).toLowerCase().includes(needle)) return true;
+  if (n && reply(turns[n - 1] ?? { after: [] }).toLowerCase().includes(needle)) return "answer";
   // Work that started by itself answers no other row, and can stand between (linkAnswer).
-  if (turn.self) return false;
+  if (turn.self) return null;
   for (let i = turn.n - 2; i >= 0 && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--)
-    if (turns[i].prompt.toLowerCase().includes(needle)) return true;
-  return false;
+    if (turns[i].prompt.toLowerCase().includes(needle)) return "question";
+  return null;
+}
+
+// Every text matchPlace looks at for a row, so q matches the row exactly when one of these
+// holds it, case aside: its prompt, reply and sender, its answer on another row, and the
+// questions it answers. The session server's search index keeps these (server/searchindex.js).
+export function searchTexts(turns, turn) {
+  const out = [turn.prompt, reply(turn)];
+  if (turn.sender?.name) out.push(turn.sender.name);
+  const n = turn.answeredIn ?? turn.answeredBy;
+  if (n) out.push(reply(turns[n - 1] ?? { after: [] }));
+  if (turn.self) return out;
+  for (let i = turn.n - 2; i >= 0 && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--) out.push(turns[i].prompt);
+  return out;
+}
+
+// How many of a session's oldest turns a search need not look at again: none of them changed
+// after version v (a turn's v is the version it last changed at), and none has its answer on
+// a later turn, where it could have changed. Every turn after them is searched again, since a
+// row's match can come from the rows before it (matchPlace's question).
+export function searchHead(turns, v) {
+  let lo = turns.length;
+  for (let i = 0; i < turns.length; i++) if (!turns[i] || !(turns[i].v <= v)) { lo = i; break; }
+  for (let i = 0; i < lo; i++) {
+    const n = turns[i].answeredIn ?? turns[i].answeredBy;
+    if (n && n > lo) return i;
+  }
+  return lo;
 }
 
 // The largest call left for this read, after a call that asked for chunk. A call the

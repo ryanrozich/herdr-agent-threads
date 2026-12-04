@@ -1,10 +1,10 @@
 # hello: the server, the version, the reply limit and the ops
 > {"id":"hello-1","v":1,"op":"hello"}
-< {"id":"hello-1","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow"]}}
+< {"id":"hello-1","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","search"],"methods":{"search":1}}}
 
 # hello with the client's hash
 > {"id":"hello-2","v":1,"op":"hello","hash":"0123abcd"}
-< {"id":"hello-2","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow"]}}
+< {"id":"hello-2","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","search"],"methods":{"search":1}}}
 
 # open: the session's header, its count of turns and a cursor
 > {"id":"open-1","v":1,"op":"open","file":"$FILE","harness":"claude","wait_ms":20000}
@@ -66,6 +66,30 @@
 > {"id":"follow-3","v":1,"op":"follow","file":"$FILE","harness":"claude","cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5517,"seq":"golden.12"}}
 < {"id":"follow-3","v":1,"error":{"code":"bad_request","message":"wait_ms is required"}}
 
+# search: the turns that hold the words, one match a page
+> {"id":"search-1","v":1,"op":"search","file":"$FILE","harness":"claude","q":"mock","stream":"s1","seq":1,"limit":1}
+< {"id":"search-1","v":1,"ok":{"sv":1,"q":"mock","matches":[{"n":1,"in":"turn"}],"count":1,"from":0,"scanned":1,"turns":2,"next":1,"cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5517,"seq":"golden.12"},"changed":false,"loaded":true,"missing":false}}
+
+# search: the next page of the same search, from the next of the page before
+> {"id":"search-2","v":1,"op":"search","file":"$FILE","harness":"claude","q":"mock","stream":"s1","seq":1,"limit":1,"after":1}
+< {"id":"search-2","v":1,"ok":{"sv":1,"q":"mock","matches":[],"count":0,"from":1,"scanned":2,"turns":2,"next":null,"cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5517,"seq":"golden.12"},"changed":false,"loaded":true,"missing":false}}
+
+# search since the cursor of a result: only what changed after it, which is nothing
+> {"id":"search-3","v":1,"op":"search","file":"$FILE","harness":"claude","q":"mock","stream":"s1","seq":2,"since":{"head":"00000000-0000-4000-9000-000000000002","offset":5517,"seq":"golden.12"}}
+< {"id":"search-3","v":1,"ok":{"sv":1,"q":"mock","matches":[],"count":0,"from":2,"scanned":2,"turns":2,"next":null,"cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5517,"seq":"golden.12"},"changed":false,"loaded":true,"missing":false}}
+
+# search with a seq under the stream's newest: cancelled
+> {"id":"search-4","v":1,"op":"search","file":"$FILE","harness":"claude","q":"login","stream":"s1","seq":1}
+< {"id":"search-4","v":1,"error":{"code":"cancelled","message":"a newer search took this one's place"}}
+
+# search with no words: bad_request
+> {"id":"search-5","v":1,"op":"search","file":"$FILE","harness":"claude","q":"","stream":"s1","seq":3}
+< {"id":"search-5","v":1,"error":{"code":"bad_request","message":"q must be a non-empty string"}}
+
+# search of a version the server does not have: bad_version
+> {"id":"search-6","v":1,"op":"search","file":"$FILE","harness":"claude","q":"mock","stream":"s1","seq":3,"sv":2}
+< {"id":"search-6","v":1,"error":{"code":"bad_version","message":"this server's search is sv 1"}}
+
 # a line that is not JSON: bad_json, with a null id
 > {not json
 < {"id":null,"v":1,"error":{"code":"bad_json","message":"the line is not JSON"}}
@@ -100,7 +124,7 @@
 
 # hello with the token: as hello on a line
 > {"id":"ws-hello-2","v":1,"op":"hello","token":"golden-token"}
-< {"id":"ws-hello-2","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow"]}}
+< {"id":"ws-hello-2","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","search"],"methods":{"search":1}}}
 
 # any op of a line, answered by id: open
 > {"id":"ws-open-1","v":1,"op":"open","file":"$FILE","harness":"claude","wait_ms":20000}

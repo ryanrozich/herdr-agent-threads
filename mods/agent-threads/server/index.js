@@ -9,8 +9,9 @@
 import { execFile } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { apply, newSession, nextChunk, noteSkip, parseChunk, readCap, replaced, rewindTail } from "../core/turns.js";
-import { CAP, V, WAIT_DEFAULT, OPS, callOf, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
+import { apply, matchPlace, searchHead, newSession, nextChunk, noteSkip, parseChunk, readCap, replaced, rewindTail } from "../core/turns.js";
+import { CAP, V, WAIT_DEFAULT, OPS, SEARCH_V, SEARCH_PAGE, callOf, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
+import { createSearchIndex, indexable } from "./searchindex.js";
 import { watchSession, watchFolder } from "./watch.js";
 
 // The read loop's chunk sizes, as main.js has them (test/server-protocol.test.js compares).
@@ -33,10 +34,19 @@ const ACTIVE_MS = 60000;
 const IDLE_KEEP = 4;
 // The big turns kept as text per session, so every piece of one comes from one version of it.
 const SNAPS = 2;
+// The search streams whose newest seq is remembered; past it the oldest is let go.
+const STREAMS = 256;
+
+// How many turns a search looks at before it lets the server's other requests run.
+export const SEARCH_SLICE = 200;
 // A push's room for its own fields beside the turns reply it carries, and the start of that
 // reply's line, which the push leaves out (subscribe).
 const PUSH_ROOM = 1024;
 const PUSH_PREFIX = '{"id":null,"v":1,"ok":';
+// A search with an index asks it for INDEX_FIRST turns first, and goes on by scan when the
+// index names one turn in INDEX_DENSE or more of those it answered for (see search).
+export const INDEX_FIRST = 32;
+export const INDEX_DENSE = 16;
 
 const CORE = join(dirname(fileURLToPath(import.meta.url)), "..", "core");
 const script = (name) => join(CORE, name);
@@ -167,7 +177,7 @@ export function restartSession(e) {
   e.base = s.version;
 }
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, runMs = RUN_MS } = {}) {
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, runMs = RUN_MS, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
   const sessions = new Map();
   // The version each session let go of had, by file: one asked for again starts above it, so a
@@ -176,6 +186,15 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   const timers = new Set();
   let closed = false;
   let subs = 0;
+  // The search index of a long session (searchindex.js). Only a server given a folder for it
+  // keeps one (the daemon); without, and whenever an index is not there, a search scans.
+  // A build waits between its slices until no request is being answered (active: every op
+  // but a follow, which only waits), so a search or a read is not slowed by one.
+  let active = 0;
+  const resting = [];
+  const rest = () => { if (active === 0 || closed) for (const r of resting.splice(0)) r(); };
+  const quiet = () => new Promise((r) => setImmediate(() => { if (active === 0 || closed) r(); else resting.push(r); }));
+  const index = createSearchIndex({ now, pause: quiet, ...(searchIndex ?? {}) });
 
   const later = (ms, fn) => {
     const t = setTimeout(() => { timers.delete(t); fn(); }, ms);
@@ -207,6 +226,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   function forget(e) {
     if (e.watch) { e.watch(); e.watch = null; }
     cancel(e.keep);
+    index.forget(e);
     sessions.delete(e.file);
     retired.set(e.file, e.s.version);
   }
@@ -223,6 +243,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       } finally {
         e.reading = null;
         wake(e);
+        index.poke(e, false);
       }
     })();
     e.reading.catch(() => {});
@@ -404,6 +425,81 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     });
   }
 
+  // search: the newest seq of each stream (file and stream name). A scan looks at searchSlice
+  // turns, then lets every other request run, and stops once its stream has a newer seq.
+  const streams = new Map();
+  // The pause between two slices: one turn of the loop (a test passes its own, to act in it).
+  const breath = searchBreath ?? (() => new Promise((r) => setImmediate(r)));
+  async function search(req) {
+    const key = `${req.file}\u0000${req.stream}`;
+    const newest = streams.get(key);
+    const gone = () => JSON.stringify(failure(req.id, "cancelled", "a newer search took this one's place"));
+    if (newest != null && newest > req.seq) return gone();
+    streams.delete(key);
+    streams.set(key, req.seq);
+    while (streams.size > STREAMS) streams.delete(streams.keys().next().value);
+    const live = () => !closed && (streams.get(key) ?? req.seq) === req.seq;
+    const e = entryOf(req);
+    // The first page reads what is new on disk first, as turns does; a later page goes on from it.
+    if (!e.s.loaded || !req.after) await pulled(e, req.wait_ms ?? WAIT_DEFAULT);
+    if (!live()) return gone();
+    const limit = req.limit ?? SEARCH_PAGE;
+    const matches = [];
+    let s = e.s;
+    const version = s.version;
+    // The state the scan starts from: a later search with it as since looks at what changed.
+    const cursor = cursorOf(s, GEN);
+    // A first page with a since this server can go on from leaves out the turns that did not
+    // change after it; a later page goes on from after.
+    const from = req.after ? req.after : req.since != null && !stale(e, req.since) ? searchHead(s.turns, parseSeq(req.since.seq).version) : 0;
+    let n = from;
+    // A session with an index: the index names the turns that can hold q among the oldest it
+    // answers for, each is checked as the scan checks it, and the scan below takes the rest
+    // (the newest turns, all of them when the index stops answering, and the rest of the page
+    // when the index names one turn in INDEX_DENSE or more: the index's cost is by the turns
+    // it names, the scan's by the turns it passes, and there the scan is the faster). The
+    // first ask is a small one, to find that out cheaply.
+    index.poke(e);
+    let batch = Math.min(searchSlice, INDEX_FIRST);
+    while (indexable(req.q) && matches.length < limit) {
+      const cover = index.cover(e);
+      if (n >= cover) break;
+      const got = index.candidates(e, req.q, n, cover, batch);
+      if (!got) break;
+      const n0 = n;
+      for (const c of got.list) {
+        const t = s.turns[c - 1];
+        const place = t ? matchPlace(s.turns, t, req.q) : null;
+        n = c;
+        if (place) matches.push({ n, in: place });
+        if (matches.length >= limit) break;
+      }
+      if (matches.length >= limit) break;
+      const dense = got.list.length * INDEX_DENSE >= got.end - n0;
+      batch = searchSlice;
+      n = got.end;
+      await breath();
+      if (!live()) return gone();
+      e.used = now();
+      s = e.s;
+      if (dense) break;
+    }
+    for (let looked = 0; n < s.turns.length && matches.length < limit; ) {
+      const t = s.turns[n++];
+      const place = t ? matchPlace(s.turns, t, req.q) : null;
+      if (place) matches.push({ n, in: place });
+      if (++looked % searchSlice === 0) {
+        await breath();
+        if (!live()) return gone();
+        e.used = now();
+        s = e.s;
+      }
+    }
+    // changed: the session moved on while this page was scanned, so its matches can be from
+    // two states of it; a search with since set to this page's cursor looks at the difference.
+    return JSON.stringify(reply(req.id, { sv: SEARCH_V, q: req.q, matches, count: matches.length, from, scanned: n, turns: s.turns.length, next: n < s.turns.length ? n : null, cursor, changed: s.version !== version, ...state(e) }));
+  }
+
   // A subscription, for a WebSocket connection (server/ws.js): the session's watchers stay on
   // while it lasts (it counts as a follow), and notify() is called whenever it may have
   // something to send. The connection calls take() when it has credit: the next event, made of
@@ -465,19 +561,24 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     const id = idOf(req);
     const bad = check(req);
     if (bad) return JSON.stringify(failure(id, bad.code, bad.message));
+    const counts = req.op !== "follow";
+    if (counts) active++;
     try {
       switch (req.op) {
-        case "hello": return JSON.stringify(reply(id, { server: "agent-threads", v: V, hash, gen: GEN, node: process.versions.node, pid: process.pid, cap: CAP, ops: OPS }));
+        case "hello": return JSON.stringify(reply(id, { server: "agent-threads", v: V, hash, gen: GEN, node: process.versions.node, pid: process.pid, cap: CAP, ops: OPS, methods: { search: SEARCH_V } }));
         case "open": return await open(req);
         case "turns": return await turns(req);
         case "turn": return await turn(req);
         case "calls": return await calls(req, false);
         case "detail": return await calls(req, true);
         case "follow": return await follow(req);
+        case "search": return await search(req);
       }
     } catch (err) {
       if (err instanceof ReadFailed) return JSON.stringify(failure(id, "read_failed", err.message));
       return JSON.stringify(failure(id, "internal", String(err?.message ?? err).slice(0, READ_ERR_CHARS)));
+    } finally {
+      if (counts) { active--; rest(); }
     }
     return JSON.stringify(failure(id, "unknown_op", "unknown op"));
   }
@@ -485,15 +586,20 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   function close() {
     closed = true;
     for (const e of sessions.values()) { for (const f of [...e.follows]) f.check(); if (e.watch) { e.watch(); e.watch = null; } }
+    index.close();
+    rest();
     for (const t of timers) clearTimeout(t);
     timers.clear();
   }
 
-  // Whether a follow waits (the daemon does not idle out meanwhile).
-  const waiting = () => [...sessions.values()].some((e) => e.follows.size > 0);
+  // Whether a follow waits or an index is being built (the daemon does not idle out meanwhile).
+  const waiting = () => index.busy() || [...sessions.values()].some((e) => e.follows.size > 0);
 
   // How many sessions it holds now.
   const count = () => sessions.size;
 
-  return { handle, close, waiting, count, subscribe, gen: GEN, sleep };
+  // What a session's search index is doing (tests and the bench), or null for one not held.
+  const searchIndexOf = (file) => (sessions.has(file) ? index.stateOf(sessions.get(file)) : null);
+
+  return { handle, close, waiting, count, subscribe, gen: GEN, sleep, searchIndexOf };
 }
