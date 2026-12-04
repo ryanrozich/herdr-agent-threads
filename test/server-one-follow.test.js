@@ -51,6 +51,28 @@ test("with the client up, a request is answered with no Node start", async () =>
   expect(readdirSync(box).sort()).toEqual(["in", "pid"]);
 }, 30000);
 
+test("with the client up, --ws is still printed by server/rpc.js, and a shell with an XDG_RUNTIME_DIR of its own still finds the box", async () => {
+  const h = home();
+  const { env, box, daemon } = await up(h);
+  // --ws is no request: it never goes in the box, and prints the daemon's WebSocket file.
+  let info = null;
+  for (let i = 0; i < 100 && !info; i++) {
+    try { info = JSON.parse(execFileSync("sh", [rpcSh, "--ws"], { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })); } catch { await sleep(50); }
+  }
+  expect(info?.pid).toBe(daemon);
+  expect(info?.host).toBe("127.0.0.1");
+  expect(readdirSync(box).sort()).toEqual(["in", "pid"]);
+  // A Herdr terminal on macOS has an XDG_RUNTIME_DIR the app's own calls do not: core/rpc.sh
+  // leaves it out, so the box under the home is the one it uses, with no Node start.
+  const xdg = mkdtempSync(join(tmpdir(), "threads-one-xdg-"));
+  const r = await rpcRun({ ...env, XDG_RUNTIME_DIR: xdg }, { op: "hello", id: "x1" }, { node: NO_NODE, start: false });
+  expect(r.code).toBe(0);
+  expect(r.reply?.id).toBe("x1");
+  expect(r.reply?.ok?.pid).toBe(daemon);
+  expect(readdirSync(xdg)).toEqual([]);
+  expect(readdirSync(box).sort()).toEqual(["in", "pid"]);
+}, 30000);
+
 test("requests at once with the same id each get their own reply", async () => {
   const h = home();
   const { env } = await up(h);

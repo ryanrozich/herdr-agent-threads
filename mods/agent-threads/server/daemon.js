@@ -6,10 +6,14 @@
 // socket (follow.js), which core/rpc.sh sends requests through; it ends with the daemon, and is
 // started again if it ends before.
 //
-// It writes only in its run folder: the folder itself, the lock and pid, and the socket
-// (ownDir, writePid, dropOwn, each from paths(), test/server-readonly.test.js). The folder is
+// It writes only in its run folder: the folder itself, the lock and pid, the socket, and the
+// WebSocket's port and token, a 0600 file in the lock folder (ownDir, writePid, writeWs,
+// dropOwn, each from paths(), test/server-readonly.test.js). The WebSocket (ws.js) listens on
+// 127.0.0.1 only, for the mod on the same computer (another machine's panes read over exec and
+// never use it); `core/rpc.sh --ws` prints that file. The folder is
 // $XDG_RUNTIME_DIR when it is set, absolute, ours and mode 0700, else ~/.cache/agent-threads/run
-// (0700). A socket path over 100 bytes (macOS takes 104, and its temp folders are long) moves
+// (0700); core/rpc.sh, which starts the daemon and every client, leaves XDG_RUNTIME_DIR out, so
+// both ends agree when the terminal's environment and the app's differ. A socket path over 100 bytes (macOS takes 104, and its temp folders are long) moves
 // to /tmp/agent-threads-<uid>/<h>-<hash>.sock, h from the home, refused when that folder is a
 // link or another user's.
 import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -17,6 +21,7 @@ import { spawn } from "node:child_process";
 import { connect, createServer as listen } from "node:net";
 import { fileURLToPath } from "node:url";
 import { createServer } from "./index.js";
+import { listenWs } from "./ws.js";
 
 export const IDLE_MS = 600000;
 const SOCK_MAX = 100;
@@ -97,7 +102,7 @@ export function runDir({ env = process.env, hash = HASH } = {}) {
 }
 export function paths(opts) {
   const { dir, sock } = runDir(opts);
-  return { dir, sock, lock: `${sock}.lock`, pid: `${sock}.lock/pid` };
+  return { dir, sock, lock: `${sock}.lock`, pid: `${sock}.lock/pid`, ws: `${sock}.lock/ws.json` };
 }
 
 // The box of the daemon's long-lived client (follow.js), where core/rpc.sh leaves a request: a
@@ -123,10 +128,22 @@ function writePid() {
   writeFileSync(p.pid, String(process.pid), { mode: 0o600 });
   return true;
 }
-// Removes this daemon's own files, those named in which: "sock", "pid", "lock".
+// The WebSocket's host, port, token, pid and gen (wsInfo, set once it listens), in a 0600 file in
+// the lock folder, for core/rpc.sh --ws. false when there is nothing to write yet.
+let wsInfo = null;
+function writeWs() {
+  const p = paths();
+  if (!wsInfo) return false;
+  writeFileSync(p.ws, `${JSON.stringify(wsInfo)}\n`, { mode: 0o600 });
+  chmodSync(p.ws, 0o600);
+  return true;
+}
+// Removes this daemon's own files, those named in which: "sock", "pid", "lock" (the pid's
+// with it: the WebSocket's file).
 function dropOwn(which = ["sock", "pid", "lock"]) {
   const p = paths();
   if (which.includes("sock")) { try { unlinkSync(p.sock); } catch {} }
+  if (which.includes("pid")) { try { unlinkSync(p.ws); } catch {} }
   if (which.includes("pid")) { try { unlinkSync(p.pid); } catch {} }
   if (which.includes("lock")) { try { rmdirSync(p.lock); } catch {} }
 }
@@ -261,6 +278,17 @@ async function main() {
     startFollow();
   });
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => quit(0));
+  // The WebSocket for the mod here; without it the Unix socket still serves.
+  const track = (p) => {
+    inflight++;
+    arm();
+    return p.finally(() => { inflight--; arm(); });
+  };
+  listenWs(server, { track }).then((w) => {
+    if (quitting) { w.close(); return; }
+    wsInfo = { host: w.host, port: w.port, token: w.token, pid: process.pid, gen: server.gen };
+    try { writeWs(); } catch (e) { process.stderr.write(`agent-threads: the WebSocket's file: ${e.message}\n`); }
+  }, (e) => process.stderr.write(`agent-threads: no WebSocket: ${e.message}\n`));
 }
 
 if (isMain(import.meta.url)) main();

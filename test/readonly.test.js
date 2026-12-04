@@ -34,7 +34,7 @@ const IMAGE_SH_WRITES = [
 const REMOTE_BOOT = `export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[!0-9a-f]*) exit 2 ;; esac; case $d in /*/.cache/agent-threads/core-"$h") ;; *) exit 2 ;; esac; case $d in *..* | *[[:cntrl:]]*) exit 2 ;; esac; umask 077; mkdir -p "$d/core" "$d/server" || exit 3; while [ $# -ge 2 ]; do case $1 in locate.sh | image.sh | core/*.sh | core/*.jq | core/*.pl | core/*.sql | core/*.js | server/*.js) ;; *) exit 2 ;; esac; case $1 in *..* | core/*/* | server/*/*) exit 2 ;; esac; printf %s "$2" > "$d/$1.$$" && mv -f "$d/$1.$$" "$d/$1" || exit 3; shift 2; done; printf %s "$h" > "$d/.hash.$$" && mv -f "$d/.hash.$$" "$d/.hash"';`;
 
 // The mod's one hc other than get: the session server started as a background terminal on a
-// machine (main.js startServer), Herdr's exec ending whatever a call leaves running. It runs the
+// machine, or on this computer with no --on (main.js startServer), Herdr's exec ending whatever a call leaves running. It runs the
 // mod's own core/rpc.sh --daemon (node on server/daemon.js) there and nothing else; no agent,
 // no typing. This exact line, in main.js.
 const RPC_SH_WRITES = [
@@ -44,7 +44,7 @@ const RPC_SH_WRITES = [
   `printf '%s\\n' "$n" 1<> "$box/in"`,
   `rm -f "$box/r.$n" "$box/q.$n"`,
 ];
-const SERVER_RUN = '  const r = await hc(["run", "--on", on, "--bg", "--no-parent", "--rm", "--name", serverName(hash), "--json", "sh", `${dir}/core/rpc.sh`, "--daemon"]).catch(() => null);';
+const SERVER_RUN = '  const r = await hc(["run", ...(on ? ["--on", on] : []), "--bg", "--no-parent", "--rm", "--name", serverName(hash), "--json", "sh", `${dir}/core/rpc.sh`, "--daemon"]).catch(() => null);';
 
 const root = join(import.meta.dir, "..");
 const mod = join(root, "mods/agent-threads");
