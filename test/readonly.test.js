@@ -162,7 +162,9 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
       if (name.endsWith(".sh") && !imageCache && !followBox) {
         for (const m of line.matchAll(/(?<![0-9&<])>>?\s*("?[^\s;|&)]+"?)/g)) {
           const target = m[1].replace(/"/g, "");
-          if (!["$tmp", "$out", "/dev/null", "&2", "&1"].includes(target)) out.push(`${at} writes ${target}`);
+          // install.sh's keys step writes the person's keys.json ($theirs), and nothing in the mod does.
+          const keysFile = name === "install.sh" && target === "$theirs";
+          if (!["$tmp", "$out", "/dev/null", "&2", "&1"].includes(target) && !keysFile) out.push(`${at} writes ${target}`);
         }
         if (/\.claude/.test(line) && name !== "install.sh") out.push(`${at} names the Claude home`);
         if (/\b(rm|mv|cp|touch|tee|truncate)\b/.test(line) && !/rm -f "\$tmp" "\$out"/.test(line) && name !== "install.sh") out.push(`${at} file change`);
