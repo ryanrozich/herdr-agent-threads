@@ -3,6 +3,7 @@
 // (Herdr's terminals() list, and hc get); the mod reads its session with exec and
 // readTextFile given { on: machine }. Local behaviour and every local key are unchanged: each
 // function here gives what the mod used before when the machine is null.
+import { capsOf } from "./server/protocol.js";
 
 // "m1/t4" -> { on: "m1", term: "t4" }; "t4" -> { on: null, term: "t4" }. It splits at the last
 // slash, so a machine name with dots or slashes in it ("peer.test", "a/b") stays whole. An
@@ -87,16 +88,18 @@ export function parseHello(stdout) {
 
 // The files the mod runs on a machine, by their path in the mod's folder: locate.sh, every
 // script in core/, image.sh (not run there yet, but kept in the hash so a later part needs no new
-// folder), and the session server, whose .js run there under Node: server/ and the two core/
-// files it imports (core/turns.js, core/burn.js; the mod's other core/*.js run here only).
+// folder), and the session server, whose .js run there under Node: server/ and the core/ files
+// it imports (core/turns.js, core/burn.js and core/senders.js for a session, and core/ledger.js
+// with its core/trajectory.js, core/words.js and core/ids.js for the ledger op; the mod's other
+// core/*.js run here only).
 // test/remote-hello.test.js checks the list against the folders.
 export const REMOTE_FILES = [
   "locate.sh", "image.sh",
   "core/burn.js", "core/calls.sh", "core/ends.pl", "core/extract-agy.jq", "core/extract-codex.jq", "core/extract-cursor.jq",
-  "core/extract-pi.jq", "core/extract.jq", "core/extract.sh", "core/lines.pl", "core/lines.sh",
+  "core/extract-pi.jq", "core/extract.jq", "core/extract.sh", "core/ids.js", "core/ledger.js", "core/lines.pl", "core/lines.sh",
   "core/opencode-calls-v2.sql", "core/opencode-calls.sql", "core/opencode-read-v2.sql", "core/opencode-read.sql",
-  "core/opencode.sh", "core/remote.sh", "core/rpc.sh", "core/turns.js",
-  "server/daemon.js", "server/index.js", "server/nojq.js", "server/protocol.js", "server/rpc.js", "server/serve.js", "server/watch.js", "server/ws.js",
+  "core/opencode.sh", "core/remote.sh", "core/rpc.sh", "core/senders.js", "core/trajectory.js", "core/turns.js", "core/words.js",
+  "server/daemon.js", "server/follow.js", "server/image.js", "server/index.js", "server/nojq.js", "server/protocol.js", "server/rpc.js", "server/searchindex.js", "server/serve.js", "server/watch.js", "server/ws.js",
 ];
 
 // Where the scripts for hash are kept on a machine whose home is home.
@@ -113,13 +116,17 @@ export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[!0-9a-f]*) exit 2 ;; 
 // The exec arguments that put texts ([name, text] pairs) in dir.
 export const bootArgs = (dir, hash, texts) => ["-c", BOOT, "sh", dir, hash, ...texts.flat()];
 
-// The mod's session server on a machine (server/, run through core/rpc.sh), protocol version 1.
+// The mod's session server on a machine (server/, run through core/rpc.sh), protocol version 1
+// (the server also speaks 2, for other clients; the mod stays on 1).
 // A request is one JSON line { id, op, v, ...fields }; rpcReq makes one with an id of its own.
 export const SERVER_V = 1;
 let rpcId = 0;
 export const rpcReq = (op, fields = {}) => ({ id: ++rpcId, op, v: SERVER_V, ...fields });
-// What hello printed: { ok: true, gen, node, pid } when it is this protocol's answer from the
-// server of this mod's scripts (hash), else { ok: false, why }.
+// What hello printed: { ok: true, gen, node, pid, caps, methods } when it is this protocol's answer from
+// the server of this mod's scripts (hash), else { ok: false, why }. caps: what the server can
+// do, by op name (hello's capabilities; for a server from before them, its ops list as
+// revision 1), so the mod sends an op only when the server has it.
+// methods: what its hello names beyond its first ops (helloMethods).
 export function parseServerHello(stdout, hash) {
   let j;
   try { j = JSON.parse(String(stdout ?? "").trim()); } catch { return { ok: false, why: "not JSON" }; }
@@ -127,5 +134,98 @@ export function parseServerHello(stdout, hash) {
   if (!j || j.v !== SERVER_V || !ok || typeof ok !== "object") return { ok: false, why: "version" };
   if (ok.server !== "agent-threads" || ok.v !== SERVER_V) return { ok: false, why: "version" };
   if (ok.hash !== hash) return { ok: false, why: "hash" };
-  return { ok: true, gen: typeof ok.gen === "string" ? ok.gen : null, node: typeof ok.node === "string" ? ok.node : null, pid: Number.isInteger(ok.pid) ? ok.pid : null };
+  return { ok: true, gen: typeof ok.gen === "string" ? ok.gen : null, node: typeof ok.node === "string" ? ok.node : null, pid: Number.isInteger(ok.pid) ? ok.pid : null, caps: capsOf(ok), methods: helloMethods(ok.methods) };
+}
+
+// ---- pasted images of a session on another machine ----
+// The machine's session server gives each image in pages (op image, server/image.js); each page
+// is handed to imagecache.sh on this computer, which keeps the finished file in the mod's image
+// cache, in a folder of the machine's and session's own.
+
+// The cache folder of a session on a machine: letters, digits, - and _ only, and never a
+// local session's folder (its bare id).
+export const imageFolder = (on, sid) => `on-${coreHash([["on", String(on)]]).slice(0, 8)}-${sid}`;
+// A page's base64 as arguments of at most IMG_ARG characters each (a multiple of 4, so each is
+// whole base64): one argument has a limit of its own on Linux.
+export const IMG_ARG = 96000;
+export function imageArgs(data) {
+  const out = [];
+  for (let i = 0; i < data.length; i += IMG_ARG) out.push(data.slice(i, i + IMG_ARG));
+  return out;
+}
+const IMG_EXT = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+const IMG_MAX = 52428800;
+// What image.sh and imagecache.sh print, as [{ i, file, w, h } | { i, gone: true } | { i, at }].
+export function imageLines(stdout) {
+  return String(stdout ?? "").split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } })
+    .filter((x) => x && Number.isInteger(x.i ?? 0))
+    .map((x) => (x.gone === true ? { i: x.i, gone: true }
+      : /^[0-9A-Za-z_-]+-\d+\.(png|jpg|gif|webp)$/.test(String(x.file)) && Number.isInteger(x.i) ? { i: x.i, file: x.file, w: Number(x.w) || 0, h: Number(x.h) || 0 }
+        : Number.isInteger(x.at) && x.i == null ? { at: x.at } : null))
+    .filter(Boolean);
+}
+// The server's error codes that say an image will never load: the prompt's line or its image
+// line is not in the transcript, or the image is past the prompt's last.
+export const IMG_FINAL = ["read_failed", "bad_request"];
+// imagecache.sh's exit for bytes that are all here and are no image.
+const IMG_NOT_ONE = 6;
+// A prompt's images, fetched into the cache: { files, failed, fail, final, lost }.
+//   files   each image that is here now ({ i, file, w, h }) or gone there ({ i, gone: true })
+//   fail    the images (i) that did not load and may on another try: an error reply of the
+//           server's other than IMG_FINAL, a write that failed, pages that do not add up
+//   final   the images that will not load however often they are asked for (IMG_FINAL, or bytes
+//           the cache does not keep as an image)
+//   lost    the machine gave no reply: nothing more was asked of it, and the images not yet
+//           loaded are in fail
+//   failed  whether any image is in fail or final
+// The callbacks:
+//   have()                         imagecache.sh have, as an exec result
+//   ask(i, at)                     the server's image reply (its ok), or a throw: with the
+//                                  server's code when it answered with an error, with none when
+//                                  it did not answer
+//   put(name, at, of, args)        imagecache.sh part, as an exec result
+export async function fetchImages({ u, count, have, ask, put }) {
+  const files = [];
+  const fail = [];
+  const final = [];
+  let lost = false;
+  // Why the images after this one are not asked for: "final" or "lost".
+  let stop = null;
+  const here = await have().catch(() => null);
+  const got = new Map((here?.code === 0 ? imageLines(here.stdout) : []).filter((x) => x.file).map((x) => [x.i, x]));
+  for (let i = 0; i < count; i++) {
+    if (got.has(i)) { files.push(got.get(i)); continue; }
+    if (stop) { (stop === "final" ? final : fail).push(i); continue; }
+    let never = false;
+    try {
+      let at = 0;
+      for (let page = 0; ; page++) {
+        let ok;
+        try { ok = await ask(i, at); } catch (e) {
+          if (IMG_FINAL.includes(e?.code)) { stop = "final"; never = true; } else if (!e?.code) { stop = "lost"; lost = true; }
+          throw e;
+        }
+        if (ok?.gone === true) { files.push({ i, gone: true }); break; }
+        if (ok?.none === true) break;
+        const ext = IMG_EXT[ok?.mt];
+        if (!ext || !Number.isInteger(ok.of) || ok.of < 1 || ok.of > IMG_MAX || ok.at !== at || typeof ok.data !== "string" || !ok.data || ok.data.length % 4 || page > ok.of) throw new Error("not an image page");
+        const r = await put(`${u}-${i}.${ext}`, at, ok.of, imageArgs(ok.data));
+        if (r?.code === IMG_NOT_ONE) { never = true; throw new Error("not an image"); }
+        const line = r?.code === 0 ? imageLines(r.stdout)[0] : null;
+        if (line?.file) { files.push({ ...line, i }); break; }
+        if (!line || !(line.at > at)) throw new Error("the page was not kept");
+        at = line.at;
+      }
+    } catch { (never ? final : fail).push(i); }
+  }
+  return { files, failed: fail.length + final.length > 0, fail, final, lost };
+}
+// The methods a server's hello names beyond its first ops, each with its own version
+// ({ turns_end: 1 }): the ones with a whole number, by name. A hello without the map (a server
+// from before it) names none, so the pane asks for none of them.
+export function helloMethods(m) {
+  const out = {};
+  if (!m || typeof m !== "object" || Array.isArray(m)) return out;
+  for (const k of Object.keys(m)) if (Number.isInteger(m[k]) && m[k] >= 1) out[k] = m[k];
+  return out;
 }

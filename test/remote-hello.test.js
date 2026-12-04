@@ -63,12 +63,12 @@ function onlySh() {
   return bin;
 }
 
-test("REMOTE_FILES is every script the mod runs on a machine: locate.sh, image.sh, core's scripts, the session server and the turns code it runs", () => {
+test("REMOTE_FILES is every script the mod runs on a machine: locate.sh, image.sh, core's scripts, the session server and the turns and ledger code it runs", () => {
   const core = readdirSync(join(modDir, "core")).filter((n) => !n.endsWith(".js")).map((n) => `core/${n}`);
   const server = readdirSync(join(modDir, "server")).filter((n) => n.endsWith(".js")).map((n) => `server/${n}`);
   expect(core).toContain("core/rpc.sh");
-  expect(server.length).toBe(8);
-  expect([...REMOTE_FILES].sort()).toEqual(["image.sh", "locate.sh", ...core, "core/turns.js", "core/burn.js", ...server].sort());
+  expect(server.length).toBe(11);
+  expect([...REMOTE_FILES].sort()).toEqual(["image.sh", "locate.sh", ...core, "core/turns.js", "core/burn.js", "core/senders.js", "core/ledger.js", "core/trajectory.js", "core/words.js", "core/ids.js", ...server].sort());
 }, 30000);
 
 test("hello on a machine with jq gives its home, its tools and whether the scripts for a hash are there", () => {

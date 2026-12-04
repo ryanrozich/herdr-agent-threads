@@ -161,10 +161,15 @@ test("a turn that comes in during a search is counted, and the turns counted bef
     expect(Math.max(...draws.map((d) => d.ms))).toBeLessThan(DRAW_MS);
     // The count went on from what was known: far fewer reads than one walk of the session.
     expect(draws.reduce((n, d) => n + d.reads, 0)).toBeLessThan(TURNS / 2);
-    expect(v.matchKeys().length).toBe(TURNS / 5 + 1);
-    // The reader's place holds: a match coming in does not move the selection.
+    // The reader's place holds: a match coming in moves neither the selection nor its number
+    // (heldCount), and the field says one came in.
     expect(v.sel).toBe(`0:${TURNS}`);
-    expect(v.filterCount()).toBe(`2 of ${TURNS / 5 + 1} · newest first`);
+    expect(v.filterCount()).toBe(`1 of ${TURNS / 5} · newest first · 1 new`);
+    // The newer step takes it into the count.
+    expect(v.action("newerMatch", cx)).toBe(true);
+    expect(v.sel).toBe(`0:${TURNS + 1}`);
+    expect(v.matchKeys().length).toBe(TURNS / 5 + 1);
+    expect(v.filterCount()).toBe(`1 of ${TURNS / 5 + 1} · newest first`);
   } finally { clock.done(); }
 }, SLOW);
 

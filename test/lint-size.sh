@@ -6,7 +6,8 @@
 # includes and ignores decide the set. Run from the repository root.
 # BIOME: the Biome command (the version CI lints with by default).
 set -eu
-max=1048576
+# On the try branch only: 1.125 MiB, the files.maxSize in biome.jsonc. Main keeps 1 MiB.
+max=1179648
 biome=${BIOME:-bunx @biomejs/biome@2.6.4}
 # Biome's exit status is the lint step's to report; only its list of files is read here.
 # shellcheck disable=SC2086 # BIOME is a command with its arguments

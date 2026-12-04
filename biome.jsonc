@@ -1,6 +1,9 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.6.4/schema.json",
-  "files": { "includes": ["mods/**/*.js", "test/**/*.js", "!mods/**/vendor/**"] },
+  // On the try branch only: the open pull requests together put main.js past Biome's 1 MiB
+  // default, so the limit here is 1.125 MiB (test/lint-size.sh checks the same number). Main
+  // keeps the default.
+  "files": { "maxSize": 1179648, "includes": ["mods/**/*.js", "test/**/*.js", "install-keys.mjs", "!mods/**/vendor/**"] },
   // Lint only: the code keeps its own layout.
   "formatter": { "enabled": false },
   "assist": { "enabled": false },

@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync, utim
 import { tmpdir } from "node:os";
 import { stats, segments, reply, fmtTime as fmtTimeForTest, sessionStats as sessionStatsForTest, ruleSender, newSession as newSessionForTest } from "../mods/agent-threads/core/turns.js";
 import { join } from "node:path";
-import { WEIGHT_HERDR_BAD, pinRowHeight, senderLabel, stripLayout, railDay, railSwell, RAIL, linkLineRows, cardMarks, cardReveal, statusGroups as statusGroupsForTest, keepingWeight, weightLine, weightFor, weightNear, REWRAP_PAUSE_MS, weightHerdr as weightHerdrOf } from "../mods/agent-threads/ui.js";
+import { WEIGHT_HERDR_BAD, pinRowHeight, senderLabel, stripLayout, railDay, railSwell, RAIL, linkLineRows, cardMarks, cardReveal, statusGroups as statusGroupsForTest, keepingWeight, weightLine, weightFor, weightNear, REWRAP_PAUSE_MS, RELEASE_GRACE_MS, resizing, weightHerdr as weightHerdrOf } from "../mods/agent-threads/ui.js";
 import { turnId, turnIds } from "../mods/agent-threads/pins.js";
 import { trajInks, TRAJ_INKS, sessionHasEnds, laneOf, rowTimes, detailOf, trajLayout, COMPACT_PAD as COMPACT_PAD_T } from "../mods/agent-threads/ledger.js";
 
@@ -1451,6 +1451,35 @@ test("the Pinned view: every pin is a stop for up and down, a pinned agent messa
   }
 });
 
+test("up and down with a search on stop at every match, an agent message's too, with Agent messages on the rail off", async () => {
+  const { v, cx } = await scripted([
+    { k: "p", o: "human", t: "Is the cart build green", ts: at(0) }, { k: "t", t: "Yes." }, { k: "d", ms: 1000, ts: at(1) },
+    { k: "p", o: "peer", t: peer("Tests are green on helper-a"), ts: at(2) }, { k: "t", t: "Good." }, { k: "d", ms: 800, ts: at(3) },
+    { k: "p", o: "peer", t: peer("Lint passes"), ts: at(4) }, { k: "t", t: "Noted." }, { k: "d", ms: 800, ts: at(5) },
+    { k: "p", o: "peer", t: peer("The docs build is green"), ts: at(6) }, { k: "t", t: "Thanks." }, { k: "d", ms: 800, ts: at(7) },
+    { k: "p", o: "human", t: "Add the green badge", ts: at(8) }, { k: "t", t: "Added." }, { k: "d", ms: 600, ts: at(9) },
+  ]);
+  v.prefs = { ...v.prefs, agentTurns: true, agentRail: false };
+  v.query = "green";
+  draw(v, cx);
+  expect(v.turnKeys(v.rows())).toEqual(["0:1", "0:2", "0:4", "0:5"]);
+  // Up from the newest match goes one match at a time: the two in agent messages are stops.
+  v.sel = "0:5";
+  const seen = [];
+  for (let i = 0; i < 4; i++) { v.action("prev", cx); seen.push(v.sel); }
+  expect(seen).toEqual(["0:4", "0:2", "0:1", "0:1"]);
+  // And down, the same way back.
+  seen.length = 0;
+  for (let i = 0; i < 3; i++) { v.action("next", cx); seen.push(v.sel); }
+  expect(seen).toEqual(["0:2", "0:4", "0:5"]);
+  // With no search the rail decides again: up from turn 5 passes over the agent messages.
+  v.query = "";
+  draw(v, cx);
+  v.sel = "0:5";
+  v.action("prev", cx);
+  expect(v.sel).toBe("0:1");
+});
+
 test("up and down follow the rail: with Agent messages on the rail off they pass over agent messages, on they stop at them; the running one is a stop", async () => {
   const { keyAction } = await import("../mods/agent-threads/ui.js");
   const { v, cx } = await scripted([
@@ -1716,16 +1745,51 @@ test("the quote is never pasted when focus, the program, the status or the termi
     expect(v.toast.text, what).toMatch(toast);
     expect(v.lastQuote.pasted, what).toBe(false);
   }
-  // A remote terminal: refused before hc is asked anything.
+  // A terminal on another machine gets the same checks, through hc get <machine>/<t>: at a
+  // shell there, or waiting on a prompt, the quote is only copied.
+  for (const [what, setup, toast] of [
+    ["a remote shell", () => { H.hcOut = JSON.stringify({ foreground: { name: "zsh", argv: ["-zsh"] } }); }, /^mac\/t4 is at a shell\. Quote copied\.$/],
+    ["remote blocked", () => { state.terminals[0].status = "blocked"; }, /^Claude is waiting on a prompt in mac\/t4\. Quote copied\.$/],
+  ]) {
+    const { v, cx } = await quotePane();
+    v.terminal = "mac/t4";
+    state.terminals = [{ address: "mac/t4", status: "idle" }];
+    state.panes[0].terminal = "mac/t4";
+    setup();
+    v.quote(cx, "button");
+    await settleCx(cx);
+    cx.flush();
+    expect(log.find((x) => x[0] === "hc"), what).toEqual(["hc", "get", "mac/t4", "--json"]);
+    expect(writes(), what).toEqual(["clipboard"]);
+    expect(v.toast.text, what).toMatch(toast);
+  }
+});
+
+test("a quote goes into an agent on another machine as it does here: checked by hc get, then pasted", async () => {
   const { v, cx } = await quotePane();
   v.terminal = "mac/t4";
   state.terminals = [{ address: "mac/t4", status: "idle" }];
   state.panes[0].terminal = "mac/t4";
-  v.quote(cx, "button");
+  // The quote key, its hint and the Quote icon show for a remote terminal too.
+  expect(v.quotable()).toBe(true);
+  expect(v.acts(v.findTurn(v.sel)).quote).not.toBe(null);
+  v.key(keyEv("q"), cx);
   await settleCx(cx);
-  expect(log.some((x) => x[0] === "hc")).toBe(false);
-  expect(writes()).toEqual(["clipboard"]);
-  expect(v.toast.text).toBe("Remote terminal. Quote copied.");
+  expect(log.find((x) => x[0] === "hc")).toEqual(["hc", "get", "mac/t4", "--json"]);
+  expect(writes()).toEqual(["clipboard", 'pane.focus {"pane":"p1"}', "terminal.paste"]);
+  expect(v.lastQuote).toMatchObject({ gate: "ok", focusOk: true, pasted: true });
+  expect(v.toast.text).toMatch(/^Quoted 1 line into mac\/t4/);
+  // Focus that never reaches the remote terminal: copied, never pasted.
+  const off = await quotePane();
+  off.v.terminal = "mac/t4";
+  state.terminals = [{ address: "mac/t4", status: "idle" }];
+  state.panes[0].terminal = "mac/t4";
+  H.afterFocus = () => { H.focusNow = { terminal: "t4" }; };
+  off.v.quote(off.cx, "button");
+  await settleCx(off.cx);
+  off.cx.flush();
+  expect(writes().includes("terminal.paste")).toBe(false);
+  expect(off.v.toast.text).toBe("Could not focus mac/t4. Quote copied.");
 });
 
 test("busy: the paste still goes in, Claude queues it, and the toast says so for 3 s", async () => {
@@ -7493,6 +7557,113 @@ test("a second drag holds the column too: the draw asked for once the pane is st
   expect(waits().length).toBe(1);
 });
 
+test("a resize is over at the release where Herdr reports one, and after the pause where it does not", () => {
+  const t = 1_000_000;
+  // No release signal (an older Herdr, or none has come): the pause alone.
+  expect(resizing(t, t - 400)).toBe(true);
+  expect(resizing(t, t - 400, null)).toBe(true);
+  expect(resizing(t, t - REWRAP_PAUSE_MS)).toBe(false);
+  expect(resizing(t, undefined)).toBe(false);
+  // A release after the last size change, or up to RELEASE_GRACE_MS before it (the frame
+  // that lays out the last move comes after the release): over at once.
+  expect(resizing(t, t - 400, t - 300)).toBe(false);
+  expect(resizing(t, t - 5, t - 5)).toBe(false);
+  expect(resizing(t, t - 5, t - 5 - RELEASE_GRACE_MS)).toBe(false);
+  // A size change well after the last release is a new resize (the next drag, a key).
+  expect(resizing(t, t - 5, t - 6 - RELEASE_GRACE_MS)).toBe(true);
+  expect(resizing(t, t - 5, t - 60_000)).toBe(true);
+  // Still for the pause: over, whatever the release.
+  expect(resizing(t, t - REWRAP_PAUSE_MS - 1, t - 60_000)).toBe(false);
+});
+
+test("where Herdr reports the button's release, a held column takes the pane's width at the release, not after the pause", async () => {
+  const { v, cx } = await longSession(60);
+  v.debug = false;
+  stubHas.add("on_window_mouse_up");
+  try {
+    const frameOf = () => { H.rec = []; v.render(cx); const c = rec; H.rec = null; return c; };
+    const size = (w) => handlerAfterId(frameOf(), "threads-root", "on_size_change")({ width: w, height: 800 }, cx);
+    const col = (w) => columnWidth(w, v.prefs.textSize, v.chars());
+    size(540);
+    settleRows(v, cx);
+    for (const w of [440, 360]) {
+      v.rewrapMs = 400;
+      const key = v.rowsKey;
+      const was = v.width;
+      size(w);
+      draw(v, cx);
+      expect(v.widthHeld).toBe(true);
+      expect(v.width).toBe(was);
+      // The release: asked of the left button, and it asks for a draw.
+      const c = frameOf();
+      const up = c.find((x) => x[0] === "on_window_mouse_up");
+      expect(up[1]).toBe("left");
+      const asked = [];
+      up.at(-1)({}, { ...cx, notify: () => asked.push(1) });
+      expect(asked.length).toBe(1);
+      draw(v, cx);
+      expect(v.widthHeld).toBe(false);
+      expect(v.width).toBeCloseTo(col(w), 6);
+      settleRows(v, cx);
+      expect(v.rowsKey).not.toBe(key);
+      // The next drag starts well after this release.
+      v.dragUpAt -= 5000;
+    }
+    // The last move's size change, laid out just after the release, is taken at once too.
+    v.rewrapMs = 400;
+    size(440);
+    draw(v, cx);
+    expect(v.widthHeld).toBe(true);
+    // The clock is held here, so the time a frame takes to render cannot move a case across
+    // the grace.
+    const now = Date.now;
+    let clock = now();
+    Date.now = () => clock;
+    try {
+      frameOf().find((x) => x[0] === "on_window_mouse_up").at(-1)({}, cx);
+      clock += RELEASE_GRACE_MS;
+      size(300);
+      expect(v.widthHeld).toBe(false);
+      expect(v.width).toBeCloseTo(col(300), 6);
+      // One past the grace is a new resize: the column is held again.
+      settleRows(v, cx);
+      v.rewrapMs = 400;
+      clock = v.dragUpAt + RELEASE_GRACE_MS + 1;
+      size(280);
+      draw(v, cx);
+      expect(v.widthHeld).toBe(true);
+      expect(v.width).toBeCloseTo(col(300), 6);
+    } finally { Date.now = now; }
+    v.sizeAt = Date.now() - REWRAP_PAUSE_MS - 50;
+    draw(v, cx);
+    expect(v.widthHeld).toBe(false);
+    // A release with nothing held asks for no draw.
+    const asked = [];
+    frameOf().find((x) => x[0] === "on_window_mouse_up").at(-1)({}, { ...cx, notify: () => asked.push(1) });
+    expect(asked).toEqual([]);
+  } finally { stubHas.delete("on_window_mouse_up"); }
+});
+
+test("on a Herdr with no release signal the mod asks for none and the pause ends the hold", async () => {
+  const { v, cx } = await longSession(60);
+  v.debug = false;
+  const frameOf = () => { H.rec = []; v.render(cx); const c = rec; H.rec = null; return c; };
+  const c = frameOf();
+  expect(c.some((x) => x[0] === "on_window_mouse_up")).toBe(false);
+  handlerAfterId(c, "threads-root", "on_size_change")({ width: 540, height: 800 }, cx);
+  settleRows(v, cx);
+  v.rewrapMs = 400;
+  const was = v.width;
+  handlerAfterId(frameOf(), "threads-root", "on_size_change")({ width: 440, height: 800 }, cx);
+  draw(v, cx);
+  expect(v.widthHeld).toBe(true);
+  expect(v.dragUpAt).toBe(undefined);
+  v.sizeAt = Date.now() - REWRAP_PAUSE_MS - 50;
+  draw(v, cx);
+  expect(v.widthHeld).toBe(false);
+  expect(v.width).not.toBe(was);
+});
+
 test("the hold is for a conversation whose last full re-wrap took over 150 ms, or, before one has finished, one of over 500 turns", async () => {
   const { v, cx } = await longSession(60);
   v.debug = false;
@@ -9723,7 +9894,7 @@ test("the floating top: no header row, the state top left at every width, icons 
   v.paneHover = true;
   ids = idsOf(drawn());
   expect(["th-search", "th-traj", "th-pinned", "th-settings"].map((id) => ids.indexOf(id)).every((x, i, a) => x > 0 && (i === 0 || x > a[i - 1]))).toBe(true);
-  expect(v.floatButtons().map((b) => [b[0], b[1], b[2].split(" (")[0]])).toEqual([["th-search", "search", "Search"], ["th-traj", "list", "Open the Trajectory beside the Chat"], ["th-pinned", "pin", "Open the Pinned column beside Threads"], ["th-settings", "sliders-horizontal", "Settings"]]);
+  expect(v.floatButtons().map((b) => [b[0], b[1], b[2].split(" (")[0]])).toEqual([["th-search", "search", "Search"], ["th-traj", "list", "Open the Inspector beside the Chat"], ["th-pinned", "pin", "Open the Pinned column beside Threads"], ["th-settings", "sliders-horizontal", "Settings"]]);
   v.paneHover = false;
   v.h.is_focused = () => true;
   expect(idsOf(drawn())).toContain("th-settings");
@@ -11539,8 +11710,8 @@ test("the keys sheet: the page keys sit on one line, and a sheet taller than its
     expect(c.some((e) => e[0] === "overflow_y_scroll")).toBe(true);
     expect(c).toContainEqual(["mode", "always"]);
     expect(c).toContainEqual(["w", 10]);
-    // It fits (a 1300 px pane): no bar until it scrolls, as before.
-    c = await sheet(1300);
+    // It fits (a 1400 px pane, with the From anywhere in Herdr group): no bar until it scrolls, as before.
+    c = await sheet(1400);
     expect(c.some((e) => e[0] === "mode")).toBe(false);
     expect(c.some((e) => e[0] === "overflow_y_scrollbar")).toBe(true);
   } finally {
@@ -13767,7 +13938,7 @@ test("the search count: one match, none, hidden ones, no match selected, and new
   expect(v.filterCount()).toBe("2 of 4 · newest first");
 });
 
-test("a turn that starts to match while the reader is on a match leaves them there; the count moves", async () => {
+test("a turn that starts to match while the reader is on a match leaves them there; their place keeps its number, and the field says a match came in", async () => {
   const { apply } = await import("../mods/agent-threads/core/turns.js");
   const { v, cx, s } = await stepPane();
   v.setQuery("checkout test", cx);
@@ -13778,7 +13949,7 @@ test("a turn that starts to match while the reader is on a match leaves them the
   apply(s, { k: "p", o: "human", t: "And the checkout test on mobile", ts: at(40) });
   settleRows(v, cx);
   expect(v.sel).toBe("0:5");
-  expect(v.filterCount()).toBe("3 of 5 · newest first");
+  expect(v.filterCount()).toBe("2 of 4 · newest first · 1 new");
 });
 
 test("stepping away from the newest match and back leaves following off, so a newer match streaming in does not move the reader", async () => {
@@ -13798,10 +13969,12 @@ test("stepping away from the newest match and back leaves following off, so a ne
   settleRows(v, cx);
   expect(v.sel).toBe("0:7");
   expect(v.follow).toBe(false);
-  expect(v.filterCount()).toBe("2 of 5 · newest first");
+  expect(v.filterCount()).toBe("1 of 4 · newest first · 1 new");
+  // The newer step takes the match that came in into the count, and goes to it.
   v.action("newerMatch", cx);
   settleRows(v, cx);
   expect(v.sel).toBe("0:9");
+  expect(v.filterCount()).toBe("1 of 5 · newest first");
   expect(v.follow).toBe(false);
   v.scrollTo = null;
   // A newer match streams in: the reader stays on #9 and nothing scrolls.
@@ -13811,10 +13984,10 @@ test("stepping away from the newest match and back leaves following off, so a ne
   expect(v.sel).toBe("0:9");
   expect(v.follow).toBe(false);
   expect(v.scrollTo).toBeNull();
-  expect(v.filterCount()).toBe("2 of 6 · newest first");
+  expect(v.filterCount()).toBe("1 of 5 · newest first · 1 new");
 });
 
-test("a turn already in the list whose reply starts to match leaves the reader where they are; the count moves", async () => {
+test("a turn already in the list whose reply starts to match leaves the reader where they are; their place keeps its number", async () => {
   const { apply } = await import("../mods/agent-threads/core/turns.js");
   const { v, cx, s } = await stepPane();
   apply(s, { k: "p", o: "human", t: "Tidy the footer, take 9", ts: at(40) });
@@ -13831,7 +14004,7 @@ test("a turn already in the list whose reply starts to match leaves the reader w
   expect(v.sel).toBe("0:5");
   expect(v.follow).toBe(false);
   expect(v.scrollTo).toBeNull();
-  expect(v.filterCount()).toBe("3 of 5 · newest first");
+  expect(v.filterCount()).toBe("2 of 4 · newest first · 1 new");
 });
 
 test("in the Pinned view the search counts the pins it matches, and says No matches when it matches none of them", async () => {
@@ -15362,7 +15535,7 @@ test("y from 480 px splits the Trajectory pane off the Chat, kept in its own map
   state.shared["threads.byTerminal"] = { t4: { pane: "p2" } };
   draw(v, cx);
   expect(v.floatButtons().map((b) => b[0])).toEqual(["th-search", "th-traj", "th-pinned", "th-settings"]);
-  expect(v.floatButtons()[1].slice(1, 5)).toEqual(["list", "Open the Trajectory beside the Chat (y)", "trajectory", false]);
+  expect(v.floatButtons()[1].slice(1, 5)).toEqual(["list", "Open the Inspector beside the Chat (y)", "trajectory", false]);
   H.log = [];
   v.key(keyEv("y"), cx);
   expect(v.traj).toBe(false);
@@ -15381,7 +15554,7 @@ test("y from 480 px splits the Trajectory pane off the Chat, kept in its own map
   roomIs(v, cx, "p3", 900);
   // 560 px, held to what a 700 px Chat can give: it keeps 240 px.
   expect(resizes()).toEqual([{ id: "p3", weight: 1000 }, { id: "p3", px: 700 + 2 - 240 }]);
-  expect(v.floatButtons()[1].slice(2, 5)).toEqual(["Go to the Trajectory (y)", "trajectory", true]);
+  expect(v.floatButtons()[1].slice(2, 5)).toEqual(["Go to the Inspector (y)", "trajectory", true]);
   H.log = [];
   v.key(keyEv("y"), cx);
   expect(log).toEqual([["run", "pane.focus", { pane: "p3" }]]);
@@ -15405,7 +15578,7 @@ test("y from 480 px splits the Trajectory pane off the Chat, kept in its own map
   w.width = 560;
   w.paneW = 560;
   const c = frame(w, cx2);
-  expect(wordsOf(c)).toContain("Trajectory");
+  expect(wordsOf(c)).toContain("Inspector");
   expect(hasId(c, "th-traj-heading")).toBe(true);
   expect(hasId(c, "th-traj-chat")).toBe(false); // its own pane has no Chat button
   expect(hasId(c, "threads-list")).toBe(false); // no Chat rows drawn
@@ -15450,7 +15623,7 @@ test("under 480 px y shows the Trajectory in the Chat's own pane, with no notice
   v.paneW = 460;
   state.shared["threads.byTerminal"] = { t4: { pane: "p2" } };
   draw(v, cx);
-  expect(v.floatButtons()[1][2]).toBe("Show the Trajectory in this pane (y)");
+  expect(v.floatButtons()[1][2]).toBe("Show the Inspector in this pane (y)");
   const k = v.turnKeys(v.rows());
   v.sel = k[0];
   H.log = [];
@@ -15538,7 +15711,7 @@ test("the Trajectory below 200 px: one line a row (a step's mark, its turn's num
   const at = (w) => { v.width = w; v.paneW = w; return frame(v, cx); };
   // A 200 px pane (198 inside its frame): as before.
   let c = at(198);
-  expect(wordsOf(c)).toContain("Trajectory");
+  expect(wordsOf(c)).toContain("Inspector");
   expect(hasId(c, "th-settings")).toBe(true);
   expect(listSizes()).toBe(24);
   const w200 = wordsOf(c);
@@ -15547,7 +15720,7 @@ test("the Trajectory below 200 px: one line a row (a step's mark, its turn's num
   expect(hasId(c, "th-traj-icon")).toBe(true);
   // 100 px: the heading's icon only, each step its turn's number, no time of day.
   c = at(98);
-  expect(wordsOf(c)).not.toContain("Trajectory");
+  expect(wordsOf(c)).not.toContain("Inspector");
   expect(hasId(c, "th-traj-icon")).toBe(true);
   // In the Chat's own pane its way back stays (the next test).
   expect(hasId(c, "th-settings")).toBe(true);
@@ -15596,15 +15769,15 @@ test("the compact heading with calls failed: a red dot on its icon and the count
   let c = build(false);
   expect(v.ledger().totals.failed).toBe(0);
   expect(hasId(c, "th-traj-icon-fails")).toBe(false);
-  expect(handlerAfterId(c, "th-traj-icon", "tooltip")).toBe("Trajectory");
+  expect(handlerAfterId(c, "th-traj-icon", "tooltip")).toBe("Inspector");
   c = build(true);
   expect(v.ledger().totals.failed).toBe(1);
   expect(hasId(c, "th-traj-icon-fails")).toBe(true);
-  expect(handlerAfterId(c, "th-traj-icon", "tooltip")).toBe("Trajectory · 1 failed");
+  expect(handlerAfterId(c, "th-traj-icon", "tooltip")).toBe("Inspector · 1 failed");
   v.key(keyEv("f"), cx);
   expect(v.tsel).toMatch(/^tr:/);
   c = frame(v, cx);
-  expect(handlerAfterId(c, "th-traj-icon", "tooltip")).toBe("Trajectory · 1 of 1");
+  expect(handlerAfterId(c, "th-traj-icon", "tooltip")).toBe("Inspector · 1 of 1");
   const at = v.tsel;
   v.key(keyEv("end"), cx);
   expect(v.tsel).not.toBe(at);
@@ -20088,7 +20261,7 @@ test("TRD-24: with a Trajectory along the bottom the Chat makes no row of it, we
     H.log = [];
     v.key(keyEv("y"), cx);
     expect(log).toEqual([["run", "pane.focus", { pane: "p5" }]]);
-    expect(v.floatButtons()[1].slice(2, 5)).toEqual(["Go to the Trajectory (y)", "trajectory", true]);
+    expect(v.floatButtons()[1].slice(2, 5)).toEqual(["Go to the Inspector (y)", "trajectory", true]);
     // The Chat's own weight, as with nothing beside it.
     H.log = [];
     v.toWeight();
@@ -20144,9 +20317,9 @@ test("TRD-24: a Trajectory pane opened along the bottom says so in its map entry
   expect([resizes(), stopped]).toEqual([[], 0]);
   // The key sheet has no - and = line; a right pane's has.
   b.keysOpen = true;
-  expect(wordsOf(frame(b, cb))).not.toContain("Make the Trajectory pane narrower or wider");
+  expect(wordsOf(frame(b, cb))).not.toContain("Make the Inspector pane narrower or wider");
   b.trajDock = "right";
-  expect(wordsOf(frame(b, cb))).toContain("Make the Trajectory pane narrower or wider");
+  expect(wordsOf(frame(b, cb))).toContain("Make the Inspector pane narrower or wider");
   b.trajDock = "bottom";
   b.keysOpen = false;
   // Its width, long settled, is shared for its neighbours but never kept as the right dock's.
