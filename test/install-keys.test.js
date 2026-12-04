@@ -27,6 +27,7 @@ const scratch = ({ tools = ["node"], keys = null, version = "0.1.20" } = {}) => 
   mkdirSync(bin);
   writeFileSync(join(repo, "mods", "agent-threads", "core", "extract.sh"), "#!/bin/sh\n");
   cpSync(join(root, "install.sh"), join(repo, "install.sh"));
+  cpSync(join(root, "install-keys.mjs"), join(repo, "install-keys.mjs"));
   writeFileSync(join(repo, "keys.json"), OURS);
   for (const t of [...NEEDS, ...tools]) symlinkSync(which(t), join(bin, t));
   writeFileSync(join(bin, "herdr-app"), `#!/bin/sh\nif [ "$1" = "--version" ]; then ${version ? `echo "herdr-app ${version}"` : ":"}; fi\nexit 0\n`);
