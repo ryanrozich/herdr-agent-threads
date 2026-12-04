@@ -8996,7 +8996,7 @@ export default class Threads extends View {
       this.scrollTo = { key: this.sel, how: "center" };
     };
     switch (name) {
-      // Up and down (k and j) follow the rail: they stop only at turns with a tick
+      // Up and down (k and j) follow the rail, outside a search: they stop only at turns with a tick
       // (railStop), so with Agent messages on the rail off they pass over agent messages.
       // From a turn with no tick (a click selected it) they go to the nearest tick that way;
       // at either end the selection stays. When no turn in the list has a tick (a finished
@@ -9005,7 +9005,9 @@ export default class Threads extends View {
         const d = name === "next" ? 1 : -1;
         // Show earlier and Show later are stops either way (railStop finds no turn for them),
         // but no rail tick: only a turn's tick turns the rail's stops on.
-        const stop = steps.some((k) => k !== "older" && k !== "newer" && this.railStop(k)) ? (k) => this.railStop(k) : () => true;
+        // With a search on, the list is its matches: each is a stop, an agent message's too,
+        // so no match is passed over.
+        const stop = !this.filterText() && steps.some((k) => k !== "older" && k !== "newer" && this.railStop(k)) ? (k) => this.railStop(k) : () => true;
         let i = at < 0 ? steps.length : at + d;
         if (at < 0) do i--; while (i > 0 && !stop(steps[i]));
         else while (i >= 0 && i < steps.length && !stop(steps[i])) i += d;
