@@ -8649,7 +8649,8 @@ export default class Threads extends View {
     const stay = (why, more = {}, total = null) => {
       note(why, more);
       const tell = jumpTold(why, turn?.n, total);
-      if (tell) this.say(`${said} · ${tell}`, "square-terminal", cx, TOLD_MS);
+      // A notice: it says what could not be done (the tone say() takes once toasts have tones).
+      if (tell) this.say(`${said} · ${tell}`, "square-terminal", cx, TOLD_MS, "notice");
     };
     if (!turn) return note("turn");
     const later = [...this.sessions[si].turns.slice(n), ...this.sessions.slice(si + 1).flatMap((x) => x.turns)];
