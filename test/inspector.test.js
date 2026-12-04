@@ -8,7 +8,7 @@
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { commandName, commandTaker, keySheet, openerPlan, openerSelf, paneTitle } from "../mods/agent-threads/ui.js";
+import { aloneColumn, commandName, commandTaker, keySheet, openerPlan, openerSelf, paneTitle } from "../mods/agent-threads/ui.js";
 import { fixture, frame, H, keyEv, log, makeCx, pane, pinPane, root, settle, setup, Threads, unsliced } from "./render-harness.js";
 
 setup();
@@ -179,6 +179,49 @@ test("from a focused agent terminal with no Chat, the new pane is that terminal'
   v.poll(cx);
   cx.flush(0);
   expect(H.state.shared["threads.trajByTerminal"].t4).toEqual({ pane: "p9", alone: true });
+});
+
+test("aloneColumn: the kept width, as far as the terminal keeps 200 px, and nothing to do when it has it or there is no room", () => {
+  expect(aloneColumn(700, 560)).toBe(560);
+  expect(aloneColumn(300, 560)).toBe(400);
+  expect(aloneColumn(561, 560)).toBe(null);
+  expect(aloneColumn(250, 100)).toBe(200);
+  expect(aloneColumn(190, 560)).toBe(null);
+  expect(aloneColumn(700, null)).toBe(null);
+});
+
+test("the Inspector opened alone takes the width the Inspector was left at, once, and that width stays the kept one", async () => {
+  const { v, cx } = opener({ shared: { "threads.trajWidth": { px: 480 } } });
+  cx.flush(0);
+  expect(H.state.shared["threads.trajWidth"].hold).toBeGreaterThan(Date.now());
+  await settle(v);
+  v.width = 700;
+  v.paneW = 700;
+  v.poll(cx);
+  expect(runs("layout.resize")).toEqual([{ id: "p9", px: 480 }]);
+  expect(H.state.shared["threads.trajWidth"].px).toBe(480);
+  v.poll(cx);
+  expect(runs("layout.resize").length).toBe(1);
+});
+
+test("with no width kept the Inspector opened alone takes 560 px", async () => {
+  const fresh = opener();
+  fresh.cx.flush(0);
+  await settle(fresh.v);
+  fresh.v.paneW = 700;
+  fresh.v.poll(fresh.cx);
+  expect(runs("layout.resize")).toEqual([{ id: "p9", px: 560 }]);
+});
+
+test("an Inspector pane Herdr restored keeps the width it has", async () => {
+  const { v, cx } = opener({ focus: "p1", shared: { "threads.trajByTerminal": { t4: { pane: "p9", alone: true } } } });
+  cx.flush(0);
+  v.opener.at -= 1100;
+  cx.flush(300);
+  await settle(v);
+  v.paneW = 700;
+  v.poll(cx);
+  expect([v.trajPane, runs("layout.resize")]).toEqual([true, []]);
 });
 
 test("with that terminal's Inspector open already, the new pane closes and the open one is focused", () => {

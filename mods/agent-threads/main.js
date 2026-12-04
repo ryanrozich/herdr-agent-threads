@@ -103,7 +103,7 @@ import {
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
   REWRAP_PAUSE_MS, keySheet, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
-import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, commandName, openerSelf, openerPlan, TO_CHAT } from "./ui.js";
+import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, commandName, openerSelf, openerPlan, aloneColumn, TO_CHAT } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
 import { BURN } from "./core/burn.js";
 import { hash } from "./core/ids.js";
@@ -1442,6 +1442,9 @@ export default class Threads extends View {
         this.opener = null;
         this.myPane = self.pane;
         remember(plan.terminal, self.pane, TRAJ_MAP_KEY, { alone: true });
+        // Fresh from the split (not a pane Herdr restored): the kept width once its own is
+        // known (aloneSize). The widths on the way there are not the owner's.
+        if (!self.terminal) { this.aloneFit = true; this.holdTrajWidth(5000); }
         this.start({ ...p, terminal: plan.terminal, view: "trajectory", alone: true }, cx);
         // Its pane in the window's registry now (findSelf skips a pane already known), so
         // another opener's copy does not take this pane too (openerSelf, held).
@@ -4460,6 +4463,19 @@ export default class Threads extends View {
     if (this.traj && !this.trajPane) this.leaveTraj();
     if (this.view !== "pinned" && this.action("pinned", cx)) cx.notify();
   }
+  // In the Inspector the opener became: from the half of the terminal's room the split gave it
+  // to the width the Inspector was left at (threads.trajWidth), or TRAJ_COL, once (ui.js
+  // aloneColumn). It stays at that px, as the Inspector beside a Chat does.
+  aloneSize() {
+    if (!this.aloneFit || this.paneW == null) return;
+    const me = this.me();
+    if (!me) return;
+    this.aloneFit = false;
+    const px = aloneColumn(this.paneW + PANE_FRAME, this.keptTrajWidth() ?? TRAJ_COL);
+    if (px == null) return;
+    this.holdTrajWidth(3000);
+    run("layout.resize", { id: me.pane, px });
+  }
   // In a Chat the opener became for Open Pinned: the column opens once the pane has the width
   // Cmd-Shift-T gives a Chat (fitOnOpen, and its resize done), or after 4 s as it is.
   openDue(cx) {
@@ -4487,6 +4503,7 @@ export default class Threads extends View {
     this.findSelf(cx);
     this.openAsked(cx);
     this.fitOnOpen();
+    this.aloneSize();
     this.openDue(cx);
     this.settleSplit(cx);
     this.rowLandGone(cx);

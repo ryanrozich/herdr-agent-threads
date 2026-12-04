@@ -3259,6 +3259,16 @@ export function trajColumn(width, kept) {
 // px, the same when it gives nothing.
 export const TERM_KEEP = 200;
 export const TRAJ_MIN = 200;
+// The Inspector opened with no Chat: the px it takes once its first width is known. Herdr's
+// split gave it half the terminal's room (first, with its frame), so the two have twice that.
+// It takes the kept width (want), as far as the terminal keeps TERM_KEEP. Null: it stays as
+// it is, within 2 px of that already or with no room for both.
+export function aloneColumn(first, want, keep = TERM_KEEP) {
+  const room = 2 * Math.round(first) - keep;
+  if (!(Number.isFinite(want) && want > 0) || room < TRAJ_MIN) return null;
+  const px = Math.max(TRAJ_MIN, Math.min(Math.round(want), room));
+  return Math.abs(px - first) <= 2 ? null : px;
+}
 export function trajFit(chat, want, room, keep = TERM_KEEP) {
   let need = want + keep - room;
   if (need <= 0) return { chat, traj: want };
