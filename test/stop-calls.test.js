@@ -83,6 +83,26 @@ test("a render Herdr stops after it marked the calls' read as running and before
   expect([armed, run.stops, afterDraws, run.read(), Boolean(v.callBusy)]).toEqual([false, 1, ["ok", "ok", "ok"], ["ok", "ok", "ok"], false]);
 });
 
+// A pane let go of (forget: closed, or replaced by a reload) has none of its fields. A read of
+// its calls that was out then came back to a pane with no calls map and threw, as an error no
+// one caught: in a test run it landed in whichever test ran next.
+test("a calls read that comes back to a pane let go of meanwhile does nothing", async () => {
+  const { v, cx, run } = await callsPane();
+  v.sel = "0:1";
+  v.action("deeper", cx);
+  await run.settled();
+  v.action("deeper", cx);
+  // The draw asks for the read, its timer starts it, and the pane goes before it is back.
+  run.frame();
+  cx.flush(0);
+  expect(cx.pending.length).toBeGreaterThan(0);
+  v.forget();
+  const ended = await Promise.allSettled(cx.pending);
+  cx.pending = [];
+  expect(ended.filter((r) => r.status === "rejected").map((r) => String(r.reason))).toEqual([]);
+  expect(v.forgotten).toBe(true);
+});
+
 // Interim texts and estimates left out of time in an open turn (otherLeft) are brought back by
 // rebuilding the open turns: the shaping's timer marks it (againOpen) and puts "again" in the
 // rows' key, and the next rows() splices those turns' rows. The splice took the mark before it

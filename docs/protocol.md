@@ -124,7 +124,7 @@ Reply:
 | `cap` | The reply limit in bytes, 1,048,576. |
 | `ops` | The names of the ops it has on a line. Kept for version 1 clients: `capabilities` says more. |
 | `capabilities` | One entry for each op this connection can send, by name: `rev`, the op's revision, an integer from 1 that rises when the op gains a field, and the bounds of its fields (the table below). A client uses an op only when it is listed, and keeps its own way of doing the work otherwise. |
-| `methods` | What it can do beyond the ops of the first server, each by name with a version of its own. `turns_end: 1`: `turns` takes `from: "end"` with `limit`, `summary` and `after`. `{ "ledger": 1 }`: the op `ledger`, at its version `lv`. A client uses one only when it is named at the version the client speaks. A server from before this field names none. |
+| `methods` | What it can do beyond the ops of the first server, each by name with a version of its own. `turns_end: 1`: `turns` takes `from: "end"` with `limit`, `summary` and `after`. `{ "ledger": 1 }`: the op `ledger`, at its version `lv`. `{ "search": 1 }`: the op `search`, at its version `sv`. A client uses one only when it is named at the version the client speaks. A server from before this field names none. |
 | `codes` | Every error code the server can answer (see "Errors"). |
 | `deadline_max` | The longest `deadline_ms`, 120,000. |
 | `pushes` | The kinds of push this connection can get after `subscribe`: empty on a line, and the five kinds over the WebSocket. |
@@ -473,6 +473,36 @@ The rules belong to the session, not to the client or its connection: the last `
 
 A session that no `open` sent `senders` for is not marked, and its replies are what they were before this field existed.
 
+### `search`
+
+Looks through a session's turns for some words, as the mod's own search does: the turns that hold them, oldest first. It has a version of its own, `sv`, now 1, which hello gives in `methods`.
+
+| Request field | Value |
+| --- | --- |
+| `q` | The words, a string that is not empty, of at most 1,024 UTF-8 bytes. |
+| `stream` | A name for the searcher (one search field), a string of at most 256 UTF-8 bytes. |
+| `seq` | An integer from 0 that orders the stream's searches. The same `seq` again is the same search's next page. |
+| `after` | Optional. The `next` of the page before; none for the first page. |
+| `limit` | Optional. The most matches in a page, an integer from 1 to 20,000. 2,000 when not given. |
+| `since` | Optional. The `cursor` of an earlier result's first page. The server then looks only at the turns that changed after it and the ones after them. |
+| `sv` | Optional. The search version the client speaks. Any other than the server's is refused with `bad_version`. |
+| `wait_ms` | Optional, as in `open`. |
+
+| Reply field | Value |
+| --- | --- |
+| `sv`, `q` | The search version, and the words as sent. |
+| `matches` | A list of `{ n, in }`: the turn's number, and where the words are (`turn`, `answer` or `question`). |
+| `count` | How many matches this page holds. |
+| `from` | How many of the session's oldest turns the search left out. 0 for a search of the whole session. With `since`, keep the earlier matches up to turn `from` and take the reply's for the rest. |
+| `scanned` | The last turn looked at. |
+| `turns` | How many turns the session has. |
+| `next` | The `after` of the next page, or `null` at the end. |
+| `cursor` | The session's cursor when the page's scan started. |
+| `changed` | The session moved on under the scan. Search again with `since` set to `cursor`. |
+| `loaded`, `missing` | As in `open`. A result with `loaded` false is not of the whole session. |
+
+A search with a higher `seq` on the same `stream` ends every older one still running there. The older one answers `cancelled`, and so does a request that arrives with a `seq` under the stream's newest. A `since` from another server run, or from before the session was read again, gets a search of the whole session (`from` 0).
+
 ## The WebSocket
 
 The machine's daemon also listens on a WebSocket, for a client on the same computer that cannot open a Unix socket (a Herdr mod is one). It carries every op above, one JSON message per text message, and three ops of its own that push a session's changes to the client, so the client does not ask with `follow`.
@@ -579,7 +609,7 @@ An error reply has a `code` from this list, a `message` for a person, and `retry
 | `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `image`: the prompt's line or its images were not found. |
 | `internal` | `later` | A fault in the server. |
 | `bad_token` | `no` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
-| `cancelled` | `no` | The request was ended by `cancel`, or its connection closed. |
+| `cancelled` | `no` | The request was ended by `cancel`, or its connection closed. For `search`: a newer search on the same `stream` took its place. |
 | `timeout` | `later` | The request ran past its `deadline_ms` and has nothing to answer with (`turn`, `calls`, `detail`). |
 
 A transcript that is not there is not an error. The reply says `missing: true`.
