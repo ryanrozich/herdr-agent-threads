@@ -42,12 +42,15 @@ function firstLine(text) {
   return flattenMd(line.slice(0, 800), 200).trim().slice(0, 200);
 }
 
-// Whether a session's calls carry result times: any call in it with one. main.js also counts
-// Claude Code, which always writes them, so its first turn killed mid-call is not misread.
+// Whether a session's calls carry result times: any call in it with one. An agent that always
+// writes them counts too (agentWritesEnds), so its first turn killed mid-call is not misread.
 export function sessionHasEnds(s) {
   for (const t of s?.turns ?? []) for (const st of t.steps ?? []) for (const x of st.info ?? []) if (x?.rt != null) return true;
   return false;
 }
+// Whether an agent, by its key, writes a result time for every call that ended: Claude Code
+// does. Any other shows it by a result time somewhere in the session (sessionHasEnds).
+export const agentWritesEnds = (agent) => agent === "claude";
 
 // One turn's rows, as { head, steps, fails, calls }: the heading, and a row per cell (steps,
 // which the heading holds too; listed after it in the ledger). si and the turn make the keys: the
@@ -260,7 +263,7 @@ export function addTotals(t, r) {
 // the sessions and the turn.
 export function ledgerItems(sessions) {
   const all = [];
-  sessions.forEach((x, si) => x.turns.forEach((turn) => all.push({ x, si, turn })));
+  sessions.forEach((x, si) => (x?.turns ?? []).forEach((turn) => all.push({ x, si, turn })));
   return all;
 }
 // The rows of the turns from the i-th on (all: ledgerItems; outs: each one's ledgerTurn), with a
@@ -278,14 +281,18 @@ export function ledgerJoin(all, outs, from = 0) {
 }
 // Whether a turn is the last one read so far of a session still being read, with no end read
 // yet (ledgerTurn's opts.reading).
-export const readingTurn = (x, turn) => !x.loaded && !turn.done && turn === x.turns[x.turns.length - 1];
+export const readingTurn = (x, turn) => !x.loaded && !turn.done && turn === x.turns?.[x.turns.length - 1];
 // The whole ledger of some sessions in one call: { rows, totals }, the rows the pane builds a
 // slice a draw. going: the newest turn is running by the running rule (turnRunning).
-// ends: whether each session's agent writes result times, by its place; left out, each session
-// says (sessionHasEnds).
-export function ledgerBuild(sessions, { going = false, ends = null } = {}) {
+// agent: the sessions' agent, by its key ("claude", "codex", ...). Give it: it is the pane's
+// rule for a call with no result time (agentWritesEnds, or else a result time anywhere in the
+// session), and with none given a Claude Code session killed in its first call reads as an
+// ordinary call. ends: that answer for a session by its place, for a caller that knows better
+// (the pane keeps a yes once it saw one); it comes before the agent's.
+export function ledgerBuild(sessions, { going = false, agent = null, ends = null } = {}) {
   const all = ledgerItems(sessions);
-  const endsOf = sessions.map((x, si) => ends?.[si] ?? sessionHasEnds(x));
+  const always = agentWritesEnds(agent);
+  const endsOf = sessions.map((x, si) => ends?.[si] ?? (always || sessionHasEnds(x)));
   const last = all.length - 1;
   const outs = all.map(({ x, si, turn }, i) => ledgerTurn(x, turn, si, going && i === last, { ends: endsOf[si], reading: readingTurn(x, turn) }));
   const rows = ledgerJoin(all, outs);

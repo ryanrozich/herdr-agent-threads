@@ -113,7 +113,7 @@ import { MOD } from "./name.js";
 import {
   LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, ledgerTurn, headParts, ledgerTotals, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN,
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
-  BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn,
+  BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds,
 } from "./ledger.js";
 import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, stepTab, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import {
@@ -15052,9 +15052,9 @@ export default class Threads extends View {
     // the build is done, the rows shown before stay; with none, the newest turns built so far.
     let job = this.ledgerJob;
     if (!job || job.key !== key || job.sessions !== this.sessions) {
-      // Whether the agent writes result times (ledger.js sessionHasEnds): Claude Code always
-      // does; another agent shows it by a result time anywhere in the session.
-      const claude = this.agent().key === "claude";
+      // Whether the agent writes result times (core/ledger.js agentWritesEnds, sessionHasEnds):
+      // Claude Code always does; another agent shows it by a result time anywhere in the session.
+      const claude = agentWritesEnds(this.agent().key);
       const all = ledgerItems(this.sessions);
       job = this.ledgerJob = {
         key, going, sessions: this.sessions, all, outs: new Array(all.length), next: all.length - 1, frame: null,

@@ -14,7 +14,7 @@ import { fixture, H, makeCx, modDir, pane, settle, setup, Threads, unsliced } fr
 
 setup();
 
-const { ROW_LANES, laneOf, ledgerBuild, ledgerItems, ledgerJoin, ledgerTurn, ledgerTotals, readingTurn, filterRows, filterOn, passes, toggleFilter, ALL_ROWS, sessionHasEnds, turnRunning } = core;
+const { ROW_LANES, laneOf, agentWritesEnds, ledgerBuild, ledgerItems, ledgerJoin, ledgerTurn, ledgerTotals, readingTurn, filterRows, filterOn, passes, toggleFilter, ALL_ROWS, sessionHasEnds, turnRunning } = core;
 
 const T0 = Date.parse("2026-11-01T09:00:00Z");
 // A turn in the reader's shape: a prompt, calls as [name, input, at, rt, failed], then a reply.
@@ -43,8 +43,10 @@ function loaded(file, seen = new Set()) {
 }
 
 test("core/ledger.js loads only files in core/: no drawing code, no Herdr and no pane", () => {
-  const files = [...loaded(join(modDir, "core/ledger.js"))].map((f) => relative(modDir, f)).sort();
-  expect(files).toEqual(["core/burn.js", "core/ids.js", "core/ledger.js", "core/trajectory.js", "core/turns.js", "core/words.js"]);
+  // Every file it loads, whichever they are: a new file in core/ is fine, one outside is not.
+  const files = [...loaded(join(modDir, "core/ledger.js"))].map((f) => relative(modDir, f));
+  for (const f of ["core/ledger.js", "core/trajectory.js", "core/turns.js", "core/words.js"]) expect(files).toContain(f);
+  expect(files.filter((f) => !/^core\/[^/]+\.js$/.test(f))).toEqual([]);
   // The words of a row need nothing at all.
   expect([...loaded(join(modDir, "core/words.js"))].map((f) => relative(modDir, f))).toEqual(["core/words.js"]);
   // No px, colour or column in the data: none of the pane's names is one of its exports.
@@ -156,15 +158,40 @@ test("the running rule and a session still being read reach the rows through the
   expect([readingTurn(s, s.turns[0]), readingTurn(s, s.turns[1])]).toEqual([false, true]);
   const reading = ledgerBuild([s]);
   expect([call(reading).lk, call(reading).status, call(reading).reading, reading.totals.heads[1].reading]).toEqual(["tool", null, true, true]);
-  // An agent that writes no result times: a call with no end is an ordinary call. The caller
-  // may say so for each session (the pane does for Claude Code, which always writes them).
-  const none = session([open()]);
-  expect(sessionHasEnds(none)).toBe(false);
-  expect(call(ledgerBuild([none])).lk).toBe("tool");
-  expect(call(ledgerBuild([none], { ends: [true] })).lk).toBe("noresult");
 });
 
-test("a Trajectory pane on the staged session holds the rows, totals and filter counts the core builds from its sessions in one call", async () => {
+test("a session with no result time anywhere: the build goes by the agent, as the pane does, and a caller's own word for a session comes first", () => {
+  const call = (b) => b.rows.at(-1);
+  const none = () => session([turn(1, [["Bash", "sleep 60", 1000, null]], { done: false, reply: null })]);
+  expect(sessionHasEnds(none())).toBe(false);
+  // Claude Code always writes result times, so its call with no end has no result.
+  expect([agentWritesEnds("claude"), agentWritesEnds("codex"), agentWritesEnds(undefined)]).toEqual([true, false, false]);
+  const claude = ledgerBuild([none()], { agent: "claude" });
+  expect([call(claude).lk, call(claude).status]).toEqual(["noresult", "no result"]);
+  // Another agent shows it writes them by a result time anywhere in the session: with none,
+  // the call is an ordinary one (the known limit). With no agent named, the same.
+  expect(call(ledgerBuild([none()], { agent: "codex" })).lk).toBe("tool");
+  expect(call(ledgerBuild([none()])).lk).toBe("tool");
+  const seen = session([turn(1, [["Bash", "ls", 1000, 2000]]), none().turns[0]]);
+  expect(call(ledgerBuild([seen], { agent: "codex" })).lk).toBe("noresult");
+  // ends, by each session's place, comes before the agent; a place left out goes by the agent.
+  expect(call(ledgerBuild([none()], { agent: "codex", ends: [true] })).lk).toBe("noresult");
+  expect(call(ledgerBuild([none()], { agent: "claude", ends: [false] })).lk).toBe("tool");
+  const two = ledgerBuild([none(), none()], { agent: "claude", ends: [false] });
+  expect(two.rows.filter((r) => r.kind === "tr" && laneOf(r.lk) === "tools").map((r) => r.lk)).toEqual(["tool", "noresult"]);
+});
+
+test("a session with no turns yet, or none listed, gives no rows and does not stop the build", () => {
+  const s = session([turn(1, [["Bash", "ls", 1000, 2000]])]);
+  expect(ledgerItems([{ loaded: true }, { loaded: false, turns: null }])).toEqual([]);
+  expect(ledgerBuild([{ loaded: true }])).toEqual({ rows: [], totals: ledgerTotals([]) });
+  const built = ledgerBuild([{ loaded: true }, s]);
+  expect(built.rows.map((r) => r.key)).toEqual(["sess:1", "1:1", "tr:1:1:0", "tr:1:1:1", "tr:1:1:2"]);
+  expect(readingTurn({ loaded: false }, s.turns[0])).toBe(false);
+});
+
+// A Trajectory pane, read and settled on the staged session.
+async function trajPane() {
   await pane(fixture("--extra", "3"));
   const state = H.state;
   state.shared["threads.byTerminal"] = { t4: { pane: "p2" } };
@@ -175,11 +202,55 @@ test("a Trajectory pane on the staged session holds the rows, totals and filter 
   b.init(state.props, makeCx());
   await settle(b);
   state.props = props;
+  return b;
+}
+
+test("the pane's own build and the core's one call give the same rows for two sessions, a running turn, a session still being read and each agent", async () => {
+  const b = await trajPane();
+  const open = (n) => turn(n, [["Bash", "sleep 60", 1000, null]], { done: false, reply: null });
+  const done = (n) => turn(n, [["Bash", "ls", 1000, 2000], ["Read", "a.js", 3000, 4000, true]]);
+  let version = 0;
+  // The pane's sessions carry a version, which its build is kept by.
+  const made = (turns, loaded = true) => ({ ...session(turns, loaded), version: ++version, agentVer: 0 });
+  const cases = [
+    // [what, the sessions, the agent, Herdr's status, followed, running, the last row's kind]
+    ["two sessions, nothing running", () => [made([done(1), done(2)]), made([done(1), open(2)])], "claude", "idle", true, false, "noresult"],
+    ["two sessions, the newest turn running", () => [made([done(1)]), made([done(1), open(2)])], "claude", "working", true, true, "running"],
+    ["Claude Code killed in its first call", () => [made([open(1)])], "claude", "idle", true, false, "noresult"],
+    ["another agent in its first call", () => [made([open(1)])], "codex", "idle", true, true, "running"],
+    ["another agent killed in its first call, not followed", () => [made([open(1)])], "codex", "idle", false, false, "tool"],
+    ["another agent, a result time seen, not followed", () => [made([done(1), open(2)])], "codex", "idle", false, false, "noresult"],
+    ["a session still being read", () => [made([done(1)]), made([done(1), open(2)], false)], "claude", "idle", true, false, "tool"],
+    ["an earlier session left part read", () => [made([done(1), open(2)], false), made([done(1)])], "codex", "idle", true, false, "reply"],
+  ];
+  for (const [what, sessions, agent, status, followed, going, lk] of cases) {
+    const list = sessions();
+    // The pane on these sessions, of this agent, with Herdr's status for its terminal; a
+    // session guessed from the folder is not followed.
+    b.sessions = list;
+    b.agent = () => ({ key: agent });
+    b.status = () => status;
+    b.res = { kind: "found", ended: null, guess: !followed };
+    const L = b.ledger();
+    expect([what, L.partial, L.going]).toEqual([what, false, going]);
+    const built = ledgerBuild(list, { going, agent });
+    const said = (rows) => rows.map((r) => `${r.key} ${r.lk ?? r.kind} ${r.status ?? ""}`);
+    expect([what, built.rows.at(-1).lk]).toEqual([what, lk]);
+    expect([what, said(built.rows)]).toEqual([what, said(L.rows)]);
+    expect(built.rows).toEqual(L.rows);
+    expect(built.totals).toEqual(L.totals);
+    if (list.length > 1) expect(built.rows.filter((r) => r.kind === "sess").map((r) => r.key)).toEqual(["sess:1"]);
+  }
+}, 60000);
+
+test("a Trajectory pane on the staged session holds the rows, totals and filter counts the core builds from its sessions in one call", async () => {
+  const b = await trajPane();
   const L = b.ledger();
   expect(L.partial).toBe(false);
   expect(L.rows.length).toBeGreaterThan(20);
-  // The staged session is Claude Code's, which always writes result times.
-  const built = ledgerBuild(b.sessions, { going: L.going, ends: b.sessions.map(() => true) });
+  // The staged session is Claude Code's, and nothing in it is running.
+  expect([b.agent().key, L.going]).toEqual(["claude", false]);
+  const built = ledgerBuild(b.sessions, { agent: b.agent().key });
   expect(built.rows.map((r) => r.key)).toEqual(L.rows.map((r) => r.key));
   expect(built.rows).toEqual(L.rows);
   expect(built.totals).toEqual(L.totals);
