@@ -1,5 +1,64 @@
 # Changelog
 
+## [1.4.0](https://github.com/ryanrozich/herdr-agent-threads/compare/v1.3.0...v1.4.0) (2026-12-05)
+
+
+### Features
+
+* **remote:** a machine gets the reader's scripts once, and the pane says when it lacks jq or is out of reach ([#387](https://github.com/ryanrozich/herdr-agent-threads/issues/387)) ([bde0a51](https://github.com/ryanrozich/herdr-agent-threads/commit/bde0a5120aad58e79fe2af3f79541449957ac54c))
+* **remote:** a machine with node needs no jq to show its sessions ([#422](https://github.com/ryanrozich/herdr-agent-threads/issues/422)) ([800e525](https://github.com/ryanrozich/herdr-agent-threads/commit/800e525b4fd766461bc3977ffd037c6d9a814fab))
+* **remote:** a pane on another machine's terminal finds its session there ([#386](https://github.com/ryanrozich/herdr-agent-threads/issues/386)) ([1f4434a](https://github.com/ryanrozich/herdr-agent-threads/commit/1f4434adb363a7aa0343dd97174929ffa7fcd2a7))
+* **remote:** a session on another machine is read there and followed there ([#390](https://github.com/ryanrozich/herdr-agent-threads/issues/390)) ([b3bb1e9](https://github.com/ryanrozich/herdr-agent-threads/commit/b3bb1e97986f506160939c49fb15f6dc55ff971b))
+* **remote:** pins, calls and the shared session are kept by machine, and a remote image says it is not shown yet ([#391](https://github.com/ryanrozich/herdr-agent-threads/issues/391)) ([9eaf4b1](https://github.com/ryanrozich/herdr-agent-threads/commit/9eaf4b10369ee76264b27ef3a4e7a2e09aa69a29))
+* **server:** a server on each machine reads sessions for the panes, and remote panes follow through it ([#410](https://github.com/ryanrozich/herdr-agent-threads/issues/410)) ([84ae06d](https://github.com/ryanrozich/herdr-agent-threads/commit/84ae06de36170445534d788b4a0ba2854776daa1))
+* **server:** this computer's sessions can be read through the server over a WebSocket, with pushed updates ([#419](https://github.com/ryanrozich/herdr-agent-threads/issues/419)) ([37bf772](https://github.com/ryanrozich/herdr-agent-threads/commit/37bf77248eab5aedf18d394a45889ff44cab56d0))
+* **threads:** a chart of tokens over the session's time while it loads ([#331](https://github.com/ryanrozich/herdr-agent-threads/issues/331)) ([556dcc9](https://github.com/ryanrozich/herdr-agent-threads/commit/556dcc980698441488cb06e6b509f81c9081de88))
+* **threads:** Agent Threads actions in Herdr's command palette ([#424](https://github.com/ryanrozich/herdr-agent-threads/issues/424)) ([02615a1](https://github.com/ryanrozich/herdr-agent-threads/commit/02615a1ae9fc0884905797403291b699a9f263e8))
+* **threads:** each pane names itself in Herdr's header, and the rows that only repeated the name go ([#349](https://github.com/ryanrozich/herdr-agent-threads/issues/349)) ([8290342](https://github.com/ryanrozich/herdr-agent-threads/commit/829034244b1562ad29e8ef99c5c6cbe402fc240f))
+* **threads:** panes in one window that show one session share one parsed copy of it ([#336](https://github.com/ryanrozich/herdr-agent-threads/issues/336)) ([271cea5](https://github.com/ryanrozich/herdr-agent-threads/commit/271cea5be013518a7ff06a258f37e7eda9e34048))
+* **trajectory:** a call's detail shows its whole input and its result ([#356](https://github.com/ryanrozich/herdr-agent-threads/issues/356)) ([40e789c](https://github.com/ryanrozich/herdr-agent-threads/commit/40e789cbd9f44057703fe96c0dd30e1b6e4bd9d3))
+* **trajectory:** a call's row shows its input, an arrow and the start of its result ([#397](https://github.com/ryanrozich/herdr-agent-threads/issues/397)) ([768d853](https://github.com/ryanrozich/herdr-agent-threads/commit/768d853c195f0bc9399627368659dd880ef962d2))
+* **trajectory:** a shell row leaves out its cd and names the folder ([#351](https://github.com/ryanrozich/herdr-agent-threads/issues/351)) ([2b8be80](https://github.com/ryanrozich/herdr-agent-threads/commit/2b8be80e59201190d0e7e3484a03a83705ea5167))
+* **trajectory:** the timeline across the Trajectory (slice 1) ([#299](https://github.com/ryanrozich/herdr-agent-threads/issues/299)) ([9040628](https://github.com/ryanrozich/herdr-agent-threads/commit/904062841397f9cdba219b8dc1448fc00bdd4da4))
+
+
+### Bug Fixes
+
+* a click on a closed pin or turn opens it when the pointer moves on after the release ([#324](https://github.com/ryanrozich/herdr-agent-threads/issues/324)) ([71092c7](https://github.com/ryanrozich/herdr-agent-threads/commit/71092c7f194773ee3a05b9fabc8ae2de0d601512))
+* end a rows build's slice on time in turns with hundreds of steps ([#330](https://github.com/ryanrozich/herdr-agent-threads/issues/330)) ([0d91e16](https://github.com/ryanrozich/herdr-agent-threads/commit/0d91e1675a709e10a8561ffe4f578bd9327f217b))
+* show a wide table in an open reply whole, not cut on both sides ([#325](https://github.com/ryanrozich/herdr-agent-threads/issues/325)) ([fa6b294](https://github.com/ryanrozich/herdr-agent-threads/commit/fa6b294277a2ecd4d73b7bda4813127d881ca9e6))
+* **tests:** the leftover check and the test cleanup read no process's environment ([#317](https://github.com/ryanrozich/herdr-agent-threads/issues/317)) ([60bf9e5](https://github.com/ryanrozich/herdr-agent-threads/commit/60bf9e5a77237149c8d96d064e0e7a84717713a5))
+* **tests:** the still script's cleanup reads no process's environment ([#320](https://github.com/ryanrozich/herdr-agent-threads/issues/320)) ([8733674](https://github.com/ryanrozich/herdr-agent-threads/commit/8733674fb22fc4d1adb0bd67f6ed98a500d330a2))
+* **threads:** a drag on a Threads pane's edge moves that edge on every Herdr from 0.1.16 up, new releases too ([#454](https://github.com/ryanrozich/herdr-agent-threads/issues/454)) ([822af52](https://github.com/ryanrozich/herdr-agent-threads/commit/822af5211fea23b2161036487506db366cbc445a))
+* **threads:** a search on a long session counts its matches across draws ([#427](https://github.com/ryanrozich/herdr-agent-threads/issues/427)) ([9f6b1e8](https://github.com/ryanrozich/herdr-agent-threads/commit/9f6b1e8f1c673447e354f53bfe8db1d9432a8c7a))
+* **threads:** a session past 10,000 rows keeps its Chat list, as a window of rows ([#291](https://github.com/ryanrozich/herdr-agent-threads/issues/291)) ([60f2bf8](https://github.com/ryanrozich/herdr-agent-threads/commit/60f2bf85d39e722b3021f8bc1a4d6b8f684cc169))
+* **threads:** a task or timer that resumes after its pane closed does nothing ([#470](https://github.com/ryanrozich/herdr-agent-threads/issues/470)) ([1a59449](https://github.com/ryanrozich/herdr-agent-threads/commit/1a5944917c41557d67d4c25f5899a399729bbe89))
+* **threads:** a toast stands off the list and the terminal in any theme ([#499](https://github.com/ryanrozich/herdr-agent-threads/issues/499)) ([bff5455](https://github.com/ryanrozich/herdr-agent-threads/commit/bff54557df227d67fb1c7e5e3551066c264ec093))
+* **threads:** a turn keeps its answer as the reply when more work follows ([#322](https://github.com/ryanrozich/herdr-agent-threads/issues/322)) ([ec80ae1](https://github.com/ryanrozich/herdr-agent-threads/commit/ec80ae1e026c816d2e7639fb2a441bffff75713b))
+* **threads:** a window's Threads panes share one memory budget, so a very large session no longer fills the VM ([#329](https://github.com/ryanrozich/herdr-agent-threads/issues/329)) ([a2b70d7](https://github.com/ryanrozich/herdr-agent-threads/commit/a2b70d7d727ec7a387a813e9e40abf66d356a343))
+* **threads:** each pane keeps its own shapes of a shared session's turns, and the Pinned pane shapes only its pins ([#339](https://github.com/ryanrozich/herdr-agent-threads/issues/339)) ([57f12e2](https://github.com/ryanrozich/herdr-agent-threads/commit/57f12e2b6b71cbe9466e3124c1ed59dd4242d0cc))
+* **threads:** every pane's loading card has the session's last write, newest prompt and start ([#362](https://github.com/ryanrozich/herdr-agent-threads/issues/362)) ([9d02b61](https://github.com/ryanrozich/herdr-agent-threads/commit/9d02b61a26e94aad740d4d6b822d1f061da404cf))
+* **threads:** hold the settings card inside its pane when the measured height is too large ([#346](https://github.com/ryanrozich/herdr-agent-threads/issues/346)) ([b2bcfe5](https://github.com/ryanrozich/herdr-agent-threads/commit/b2bcfe5d57d399da14c05757134f77d5fb7f6300))
+* **threads:** no size goes to a pane that was moved out of its row ([#495](https://github.com/ryanrozich/herdr-agent-threads/issues/495)) ([eb45d41](https://github.com/ryanrozich/herdr-agent-threads/commit/eb45d419e00b87be60a6e9113bc10f74c30132ff))
+* **threads:** on Herdr 0.1.19 a drag on a Threads pane's edge moves that edge ([#421](https://github.com/ryanrozich/herdr-agent-threads/issues/421)) ([2b8f511](https://github.com/ryanrozich/herdr-agent-threads/commit/2b8f511068469013f7af915408cda75272c553e2))
+* **threads:** on Herdr 0.1.20 a drag on a Threads pane's edge moves that edge ([#428](https://github.com/ryanrozich/herdr-agent-threads/issues/428)) ([c3bf5cd](https://github.com/ryanrozich/herdr-agent-threads/commit/c3bf5cdc2c2e03a838847d878ac42b0227e75750))
+* **threads:** the Chat and the Trajectory read where Herdr has them scrolled ([#420](https://github.com/ryanrozich/herdr-agent-threads/issues/420)) ([82a78c4](https://github.com/ryanrozich/herdr-agent-threads/commit/82a78c4208b9696db495e177a5f36a89dbc3217e))
+* **threads:** the Chat stays at its end as the agent writes ([#403](https://github.com/ryanrozich/herdr-agent-threads/issues/403)) ([7523a01](https://github.com/ryanrozich/herdr-agent-threads/commit/7523a018cc62ee6bd6611b38f2dd9dc7c948c3e7))
+* **threads:** the leftovers of panes sharing one session ([#359](https://github.com/ryanrozich/herdr-agent-threads/issues/359)) ([e4dedb4](https://github.com/ryanrozich/herdr-agent-threads/commit/e4dedb442d8576093e4eaa2ff87562256bcb9e9e))
+* **threads:** the pane keys and splits send no px to panes one under the other ([#394](https://github.com/ryanrozich/herdr-agent-threads/issues/394)) ([b76594b](https://github.com/ryanrozich/herdr-agent-threads/commit/b76594be59d33b9f0a4f35048c52fa10787905a9))
+* **threads:** the poll sends no px to panes that are one under the other ([#370](https://github.com/ryanrozich/herdr-agent-threads/issues/370)) ([25e6026](https://github.com/ryanrozich/herdr-agent-threads/commit/25e60264210444d7bba114b906a9bd0aefc7896e))
+* **threads:** up and down stop at every search match, an agent message's too ([#500](https://github.com/ryanrozich/herdr-agent-threads/issues/500)) ([d92ddca](https://github.com/ryanrozich/herdr-agent-threads/commit/d92ddca10a9d6a6044e54e792bc515006bfeeede))
+* **trajectory:** a call's detail keeps its lines and scrolls sideways ([#396](https://github.com/ryanrozich/herdr-agent-threads/issues/396)) ([32c02b4](https://github.com/ryanrozich/herdr-agent-threads/commit/32c02b4315b45b98f533e73125970a1dc113b73d))
+* **trajectory:** the list follows new turns at its end and stays put when scrolled up ([#381](https://github.com/ryanrozich/herdr-agent-threads/issues/381)) ([25c6ab7](https://github.com/ryanrozich/herdr-agent-threads/commit/25c6ab7cd2094087f6962215ffa61b76399c611e))
+* **trajectory:** the list keeps the newest turn and the reader's row when a build, a read or a trim moves it ([#366](https://github.com/ryanrozich/herdr-agent-threads/issues/366)) ([1e99bca](https://github.com/ryanrozich/herdr-agent-threads/commit/1e99bca2c0a166ada64cc0e451c74be8a2573b9d))
+* **trajectory:** y and v send the split again once one that made no pane is past its time ([#429](https://github.com/ryanrozich/herdr-agent-threads/issues/429)) ([f5edd59](https://github.com/ryanrozich/herdr-agent-threads/commit/f5edd59acbc0fba25957851013b5e6e9fba7c30b))
+
+
+### Performance Improvements
+
+* **threads:** the panes and the server link rest while the window is hidden ([#425](https://github.com/ryanrozich/herdr-agent-threads/issues/425)) ([4ebcc6c](https://github.com/ryanrozich/herdr-agent-threads/commit/4ebcc6cf467ff853179baef85381b0a13dffa2df))
+* **threads:** with the Beta server switch on, a write to a followed session is read once, not twice ([#455](https://github.com/ryanrozich/herdr-agent-threads/issues/455)) ([f83b14a](https://github.com/ryanrozich/herdr-agent-threads/commit/f83b14a2523d6e8ba908ea41423a716ca09247b7))
+
 ## [1.3.0](https://github.com/ryanrozich/herdr-agent-threads/compare/v1.2.0...v1.3.0) (2026-11-25)
 
 
