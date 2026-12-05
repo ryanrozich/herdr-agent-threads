@@ -1,18 +1,29 @@
-// agent-threads: the Trajectory pane's rows (the ledger), as data. Pure JavaScript with no
-// Herdr imports, tested under bun (test/ledger.test.js); main.js draws what this returns.
+// agent-threads: what the Trajectory pane draws its rows (the ledger) with: each kind's look,
+// the inks, the columns and layout at a width, the words of a time, a heading, the status line
+// and the detail. Pure JavaScript with no Herdr imports, tested under bun
+// (test/ledger.test.js); main.js draws what this returns.
 //
-// One turn is a heading row, then one row per cell of its trajectory (core/trajectory.js):
-// the prompt, each text the agent wrote, each call, the reply, a background update. Every
-// row is LEDGER_ROW px, the heading too, so the list knows every offset without measuring.
-// Nothing here reads a file: a row is made from what the reader already holds.
+// The rows themselves, their totals and the filters are data, made in core/ledger.js from the
+// reader's turns, where the session server can run them too. They are given from here under
+// the same names, so what draws them asks one file. Every row is LEDGER_ROW px, the heading
+// too, so the list knows every offset without measuring.
 //
 // A row keeps its kind (lk), and what each kind looks like is in one table (LEDGER_KINDS),
 // so a colour per kind is one change there. Each kind has an ink (TRAJ_INKS, trajInks) and a
-// lane (Input, Model or Tools), which the filter buttons go by.
+// lane (Input, Model or Tools: core/ledger.js ROW_LANES), which the filter buttons go by.
 
-import { trajectory } from "./core/trajectory.js";
-import { reply, stats, fmtClock, fmtTokens, fmtDuration, fmtTime } from "./core/turns.js";
-import { outlineText, flattenMd, callTime, noticeTurn, kindWords } from "./ui.js";
+import { fmtClock, fmtTokens, fmtDuration, fmtTime } from "./core/turns.js";
+import { callTime } from "./ui.js";
+import {
+  ROW_LANES, laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals,
+  ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds,
+} from "./core/ledger.js";
+
+// The rows, totals and filters (core/ledger.js), under the names they had here.
+export {
+  laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals,
+  ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds,
+};
 
 export const LEDGER_ROW = 24;
 // The pane's heading, as tall as the Pinned pane's.
@@ -23,21 +34,22 @@ export const LEDGER_FILTERS = 34;
 // Each kind of row: its mark (an icon file, or a drawn "dot", "ring", "square"), the theme
 // colour of its words (tone, a theme key) and whether the words are in the code face; its ink
 // (the bar, the icon square's tint and the detail's tag, trajInks), the word on that tag, and
-// its lane (null: none).
-export const LEDGER_KINDS = Object.freeze({
-  you: { mark: "user", tone: "foreground", ink: "user", tag: "User", lane: "input", label: "User message" },
-  agent: { mark: "bot", tone: "muted", ink: "agent", tag: "Agent", lane: "input", label: "Agent message" },
-  context: { mark: "reply", tone: "muted", ink: "context", tag: "Context", lane: "input", label: "Background update" },
-  text: { mark: "list", tone: "muted", ink: "model", tag: "Model", lane: "model", label: "Text" },
-  reply: { mark: "list", tone: "foreground", ink: "model", tag: "Reply", lane: "model", label: "Reply" },
-  tool: { mark: "dot", tone: "foreground", code: true, ink: "tools", tag: "Tool", lane: "tools", label: "Tool call" },
-  failed: { mark: "x", tone: "foreground", code: true, ink: "failed", tag: "Failed", lane: "tools", label: "Failed call", accent: "blocked" },
-  running: { mark: "ring", tone: "foreground", code: true, ink: "tools", tag: "Tool", lane: "tools", label: "Running" },
-  noresult: { mark: "ring", tone: "foreground", code: true, ink: "tools", tag: "Tool", lane: "tools", label: "No result", faint: true },
-  subagent: { mark: "bot", tone: "foreground", ink: "sub", tag: "Subagent", lane: "tools", label: "Subagent" },
-  more: { mark: null, tone: "dim", ink: "context", tag: "More", lane: "tools", label: "More calls" },
-  stop: { mark: "square", tone: "muted", ink: "context", tag: "Stop", lane: null, label: "Interrupted" },
-});
+// its lane (null: none), which is the data's (core/ledger.js ROW_LANES).
+const LOOKS = {
+  you: { mark: "user", tone: "foreground", ink: "user", tag: "User", label: "User message" },
+  agent: { mark: "bot", tone: "muted", ink: "agent", tag: "Agent", label: "Agent message" },
+  context: { mark: "reply", tone: "muted", ink: "context", tag: "Context", label: "Background update" },
+  text: { mark: "list", tone: "muted", ink: "model", tag: "Model", label: "Text" },
+  reply: { mark: "list", tone: "foreground", ink: "model", tag: "Reply", label: "Reply" },
+  tool: { mark: "dot", tone: "foreground", code: true, ink: "tools", tag: "Tool", label: "Tool call" },
+  failed: { mark: "x", tone: "foreground", code: true, ink: "failed", tag: "Failed", label: "Failed call", accent: "blocked" },
+  running: { mark: "ring", tone: "foreground", code: true, ink: "tools", tag: "Tool", label: "Running" },
+  noresult: { mark: "ring", tone: "foreground", code: true, ink: "tools", tag: "Tool", label: "No result", faint: true },
+  subagent: { mark: "bot", tone: "foreground", ink: "sub", tag: "Subagent", label: "Subagent" },
+  more: { mark: null, tone: "dim", ink: "context", tag: "More", label: "More calls" },
+  stop: { mark: "square", tone: "muted", ink: "context", tag: "Stop", label: "Interrupted" },
+};
+export const LEDGER_KINDS = Object.freeze(Object.fromEntries(Object.entries(LOOKS).map(([lk, { label, ...look }]) => [lk, { ...look, lane: ROW_LANES[lk], label }])));
 
 // The inks, each a tint like every other kind's: the user's messages blue, agent messages
 // amber, the model violet, tool calls teal (a subagent's call the same teal at SUB_ALPHA), a
@@ -64,24 +76,6 @@ export function trajInks(t, dark, user = USER_COLOR) {
     context: t.dim, failed: t.blocked, open: pick("open"),
   };
 }
-// A row's lane: "input", "model", "tools", or null.
-export const laneOf = (lk) => LEDGER_KINDS[lk]?.lane ?? null;
-
-// The status word after a row's words, for the kinds that have one.
-const STATUS = { failed: "failed", running: "running", noresult: "no result" };
-
-// ---- whether a turn is running (the running rule) ----
-// A missing result does not prove the agent is still at work: a session killed with no turn
-// end written would read as running for ever. So a turn is running only with evidence beyond
-// that: the pane follows a terminal, the agent's process is alive there, the newest turn has
-// no end record, and, for Claude Code (the one agent that reports a status), Herdr's status
-// for the terminal is working or blocked. Anything else is unknown, and never shown as
-// running: a call with no result then stops at the last thing the transcript recorded.
-export function turnRunning({ followed = false, alive = false, open = false, reports = false, status = null } = {}) {
-  if (!followed || !alive || !open) return false;
-  return !reports || status === "working" || status === "blocked";
-}
-
 // A start, from the turn's start: "0:27", "12:05", "1:02:10".
 export function startText(ms) { return fmtClock(Math.max(0, ms)); }
 // A duration: "<0.1s", "0.3s", "42s", "6m 12s" (ui.js callTime, as the chat's calls), and
@@ -201,12 +195,6 @@ export function rowsLeft(listH, timelineH = 0) {
   return Math.max(0, Math.floor((listH - timelineH) / LEDGER_ROW));
 }
 
-// The first line of a text, flattened from Markdown, at most 200 characters.
-function firstLine(text) {
-  const line = String(text ?? "").slice(0, 4000).split("\n").find((l) => l.trim()) ?? "";
-  return flattenMd(line.slice(0, 800), 200).trim().slice(0, 200);
-}
-
 // At most n stretches ([[a, b]] in order): the closest neighbours are joined until n are
 // left, for a drawing that makes an element per stretch (the timeline's bars without vector
 // paths, main.js rectLayer).
@@ -221,13 +209,6 @@ export function coarse(segs, n = 40) {
   return out;
 }
 
-// Whether a session's calls carry result times: any call in it with one. main.js also counts
-// Claude Code, which always writes them, so its first turn killed mid-call is not misread.
-export function sessionHasEnds(s) {
-  for (const t of s?.turns ?? []) for (const st of t.steps ?? []) for (const x of st.info ?? []) if (x?.rt != null) return true;
-  return false;
-}
-
 // A step's flags on the timeline (timeline.js itemBox), worked out from its row there.
 export const TL_TRACK = 1;
 export const TL_OPEN = 2;
@@ -240,178 +221,6 @@ export function spanKeys(lane, ink) {
   let v = SPAN_KEYS.get(k);
   if (!v) { v = Object.freeze([`${k}|0`, `${k}|1`]); SPAN_KEYS.set(k, v); }
   return v;
-}
-
-// One turn's rows, as { head, steps, fails, calls }: the heading, and a row per cell (steps,
-// which the heading holds too; listed after it in the ledger). si and the turn make the keys: the
-// heading's key is the turn's own ("<session>:<number>", as in the chat), so the selected
-// turn is the same key in the Chat and the Trajectory; a cell row is "tr:<session>:<number>:<i>".
-// live: the turn is running by the running rule (turnRunning), so a call with no result yet is
-// "running". Otherwise such a call is "no result", and its row and the heading carry the
-// turn's last recorded activity (lastAt, ms). Either way its row bar fills the track, and its
-// stretch of the heading's line ends at the turn's last recorded event, not at now.
-// opts.ends: whether the agent writes result times (see sessionHasEnds); left out, this turn
-// or its session decides.
-// opts.reading: the last turn read so far of a session still being read. With no end read yet,
-// its end may be in the part not read, so it claims nothing: no "no result" and no last
-// activity, and a call with no end yet has blank fields (r.reading).
-export function ledgerTurn(s, turn, si, live = false, opts = {}) {
-  const tr = trajectory(s, turn);
-  const reading = !live && opts.reading === true && !turn.done && !turn.interrupted;
-  const key = `${si}:${turn.n}`;
-  const t0 = tr.start;
-  const hasReply = Boolean(reply(turn));
-  const cells = [];
-  // A message cell with no words (one that holds only the model's reasoning, which the pane's
-  // reader never keeps) is no step of its own.
-  for (const g of tr.groups) for (const c of g.cells) if (!(c.kind === "message" && !String(c.text ?? "").trim())) cells.push(c);
-  // The reply is the last message cell when the turn has one (trajectory puts it last but
-  // for a background update). With marked answers in their places (final), each is a reply, and
-  // the last message is one only when it holds an answer too, not a note after them.
-  const last = !turn.finals?.length || Boolean(turn.after.marked);
-  let replyAt = -1;
-  if (hasReply) for (let i = cells.length - 1; i >= 0; i--) if (cells[i].final || (last && cells[i].kind === "message")) { replyAt = i; break; }
-  // A turn with no time on any step (the turn's own start and end are not a step's): its
-  // cells are left empty and its heading says so.
-  const timed = t0 != null && cells.some((c, i) => i > 0 && c.start != null);
-  // Whether the agent writes result times. Without them a call with no end is a call whose
-  // outcome is not recorded (an ordinary row), not one with no result. That is the agent's
-  // way, not the turn's: a turn killed during its only call has no end anywhere in it.
-  const ends = opts.ends ?? (cells.some((c) => c.kind === "tool" && c.end != null) || sessionHasEnds(s));
-  let lastTool = -1;
-  for (let i = cells.length - 1; i >= 0 && lastTool < 0; i--) if (cells[i].kind === "tool") lastTool = i;
-  const rows = [];
-  let calls = 0;
-  let fails = 0;
-  let lastEnd = t0;
-  cells.forEach((c, i) => {
-    const r = { kind: "tr", key: `tr:${key}:${i}`, turn, si, lk: "text", text: "", tool: null, status: null, start: null, dur: null, startQ: false, durQ: false, failed: false };
-    if (c.start != null) lastEnd = Math.max(lastEnd ?? c.start, c.start);
-    if (c.end != null) lastEnd = Math.max(lastEnd ?? c.end, c.end);
-    if (c.kind === "user") {
-      // A task notification's turn, or one that started by itself, has no message: its row says
-      // what the Chat's quiet line says ("Background task finished", "Goal"), never the text.
-      const notice = noticeTurn(turn);
-      r.lk = turn.agent ? "agent" : "you";
-      r.text = notice ? kindWords(turn.sender) : outlineText(c.text) || " ";
-      r.sender = turn.agent && !notice ? turn.sender?.name ?? null : null;
-      if (notice) r.notice = true;
-      r.start = t0 != null ? 0 : null;
-    } else if (c.kind === "message") {
-      const isReply = i === replyAt;
-      r.lk = isReply || c.final ? "reply" : "text";
-      r.text = firstLine(c.text) || " ";
-      if (c.start != null && t0 != null) r.start = c.start - t0;
-      else r.startQ = true;
-      if (isReply) {
-        if (c.start != null && c.end != null) r.dur = c.end - c.start;
-        else r.durQ = true;
-      }
-    } else if (c.kind === "tool") {
-      calls++;
-      r.tool = String(c.tool ?? "tool");
-      r.call = c.call ?? null;
-      r.text = String(c.input ?? "").replace(/\s+/g, " ").trim();
-      // The first line of its result, where the reader kept one (detail.js rowWords).
-      if (c.result?.out) r.out = c.result.out;
-      // A failed call: its result says so, or, for a subagent, its run ended failed (the
-      // launch itself succeeds). A run stopped or killed is not a failure.
-      const failed = c.result?.failed === true || c.subagent?.state === "failed";
-      const ended = c.end != null;
-      const open = Boolean(c.result) && !ended && !reading && (ends || (live && i === lastTool));
-      r.lk = failed ? "failed" : c.subagent ? "subagent" : open ? (live ? "running" : "noresult") : "tool";
-      // A subagent whose run has no end and no final state yet: unfinished too, drawn at the
-      // subagent's SUB_ALPHA. Its row keeps the run's state as its words.
-      const subOpen = Boolean(c.subagent) && !failed && !ended && !Number.isFinite(c.subagent.ms) && c.start != null
-        && (c.subagent.state == null || c.subagent.state === "async_launched" || c.subagent.state === "running") && (ends || live) && !reading;
-      if ((open && !c.subagent && !failed) || subOpen) r.open = true;
-      if (c.subagent) {
-        r.tool = "Agent";
-        r.sub = { state: c.subagent.state ?? null, tokens: c.subagent.tokens ?? null };
-      }
-      r.status = STATUS[r.lk] ?? null;
-      if (failed && r.sub?.tokens) r.status = `failed · ${fmtTokens(r.sub.tokens)} tok`;
-      // A subagent the transcript last saw launched or running: only a running turn may say so
-      // (the running rule). Otherwise its outcome is unknown, so it has no result.
-      if (r.sub && !failed && !live && !reading && (r.sub.state === "running" || r.sub.state === "async_launched")) {
-        r.sub = { ...r.sub, state: null };
-        r.status = "no result";
-        r.noResult = true;
-      }
-      r.failed = failed;
-      if (failed) fails++;
-      if (reading && !ended && !failed) r.reading = true;
-      if (c.start != null && t0 != null) r.start = c.start - t0;
-      else r.startQ = true;
-      const ms = c.subagent?.ms ?? (c.start != null && c.end != null ? c.end - c.start : null);
-      if (Number.isFinite(ms)) r.dur = ms;
-      else if (!r.open && !r.reading && (r.lk === "tool" || r.lk === "subagent" || r.lk === "failed")) r.durQ = true;
-    } else if (c.kind === "more") {
-      calls += c.count;
-      r.lk = "more";
-      r.text = `and ${c.count} more call${c.count === 1 ? "" : "s"}`;
-      // The reader names and follows the first STEP_CALLS calls of a group; the rest are a
-      // count, so whether any of them failed is not known (the failure counts read "N+").
-      r.status = "results not kept";
-    } else if (c.kind === "context") {
-      r.lk = "context";
-      r.text = firstLine(c.text) || " ";
-      if (c.start != null && t0 != null) r.start = c.start - t0;
-      else r.startQ = true;
-    }
-    if (!timed) { r.start = null; r.dur = null; r.startQ = false; r.durQ = false; }
-    rows.push(r);
-  });
-  if (tr.interrupted) rows.push({ kind: "tr", key: `tr:${key}:stop`, turn, si, lk: "stop", text: "Interrupted", tool: null, status: null, start: timed && tr.end != null ? tr.end - t0 : null, dur: null, startQ: false, durQ: false, failed: false });
-  const t1 = tr.end ?? lastEnd;
-  const span = t0 != null && t1 != null ? t1 - t0 : null;
-  // A turn with no end record that is not running: unknown. Its calls with no result stop at
-  // the last recorded event, and the rows say when that was. (An unfinished turn's end time is
-  // only its latest model message, so it is activity, not an end.)
-  const stale = !live && !reading && !tr.done && !tr.interrupted;
-  // The turn's last recorded activity. The heading shows it for a stale turn; a call with no
-  // result shows it in any turn that is not running, and says "interrupted" only when the
-  // turn is marked so.
-  const activity = lastEnd != null || tr.end != null ? Math.max(lastEnd ?? tr.end, tr.end ?? lastEnd) : null;
-  const lastAt = stale ? activity : null;
-  if (!live) {
-    for (const r of rows) {
-      if (!(r.lk === "noresult" || r.noResult || (r.open && stale))) continue;
-      if (activity != null) r.lastAt = activity;
-      if (tr.interrupted) r.interrupted = true;
-    }
-  }
-  // The turn's own counts, for the filter buttons and the status line.
-  const cnt = { steps: 0, input: 0, model: 0, tools: 0, failed: 0, user: 0, agent: 0 };
-  for (const r of rows) {
-    const k = LEDGER_KINDS[r.lk];
-    cnt.steps++;
-    if (k?.lane) cnt[k.lane]++;
-    if (r.failed) cnt.failed++;
-    if (r.lk === "you") cnt.user++;
-    if (r.lk === "agent") cnt.agent++;
-  }
-  // The heading and its step rows, returned apart (main.js ledgerJoin lists the heading, then
-  // its steps). The heading holds the steps (steps), so the timeline reads a turn's steps from
-  // them (timeline.js tlRow), and nothing in them holds the heading: no cycle, so a turn's
-  // rows thrown away at a rebuild are freed as soon as nothing holds them, with no wait for
-  // QuickJS's cycle collector. One array a turn and no number per step: a step's times and
-  // flags are its row's, its track worked out by the timeline for a turn it draws
-  // (timeline.js tlTracks).
-  const head = {
-    // going, not live or running: those mark the chat's live rows, which tick a clock (main.js).
-    kind: "trh", key, turn, si, n: turn.n, ts: turn.ts ?? null, going: live, calls, fails, timed,
-    tokens: stats(turn).tokens, total: tr.end != null && t0 != null && (tr.done || tr.interrupted) ? tr.end - t0 : null,
-    interrupted: Boolean(tr.interrupted), agent: Boolean(turn.agent), stale, lastAt, reading,
-    // Calls past what the reader keeps: their failures are not known, so the count is a floor.
-    partial: cells.some((c) => c.kind === "more"),
-    // Its texts dropped past STEP_MAX when these rows were made (main.js tlSame).
-    dropped: turn.stepsDropped ?? 0,
-    t0, span, cnt, steps: rows,
-    // The keys of its failed calls and of the user's messages, for the session's lists.
-    failKeys: rows.filter((r) => r.failed).map((r) => r.key), userKeys: rows.filter((r) => r.lk === "you").map((r) => r.key),
-  };
-  return { head, steps: rows, fails, calls };
 }
 
 // The heading's numbers at the right: "10 calls · 1 failed · 48.2k tok · 9m 44s". When
@@ -432,73 +241,9 @@ export function headParts(h, width = 600) {
   };
 }
 
-// The session's numbers, worked out in one place for whatever draws them: turns, steps
-// (rows that are not headings), calls and failures. rows are the ledger's rows.
-export function ledgerTotals(rows) {
-  const t = newTotals();
-  for (const r of rows) addTotals(t, r);
-  return t;
-}
-// The session's numbers before any row: also the rows in each lane, the user's and agents'
-// messages, tokens and the time worked (from the headings), and the user's rows in order.
-export function newTotals() {
-  return { turns: 0, steps: 0, calls: 0, failed: 0, fails: [], partial: [], users: [], heads: [], input: 0, model: 0, tools: 0, user: 0, agent: 0, tokens: 0, worked: 0 };
-}
-// One row into the session's numbers: a heading brings its whole turn's (its counts and keys,
-// made with its rows), so a build adds one object a turn, and a step row adds nothing.
-export function addTotals(t, r) {
-  if (r.kind !== "trh") return;
-  const c = r.cnt ?? {};
-  t.turns++;
-  t.calls += r.calls;
-  t.tokens += r.tokens ?? 0;
-  t.worked += r.total ?? r.span ?? 0;
-  t.heads.push(r);
-  if (r.partial) t.partial.push(r.key);
-  t.steps += c.steps ?? 0;
-  t.input += c.input ?? 0;
-  t.model += c.model ?? 0;
-  t.tools += c.tools ?? 0;
-  t.user += c.user ?? 0;
-  t.agent += c.agent ?? 0;
-  t.failed += c.failed ?? 0;
-  for (const k of r.failKeys ?? []) t.fails.push(k);
-  for (const k of r.userKeys ?? []) t.users.push(k);
-}
-
 // ---- the filter buttons ----
-// The rows listed: Input, Model and Tools each take their lane's rows out when off; Failed
-// only lists only failed calls, User only only the user's messages (one at a time). A heading
-// is listed when any row of its turn is. Its counts are whole-session (ledgerTotals).
-export const ALL_ROWS = Object.freeze({ input: true, model: true, tools: true, failed: false, user: false });
-export function filterOn(f) { return Boolean(f) && (!f.input || !f.model || !f.tools || f.failed || f.user); }
-export function passes(r, f) {
-  if (r.kind !== "tr") return true;
-  const lane = laneOf(r.lk);
-  if (lane && !f[lane]) return false;
-  if (f.failed) return r.failed === true;
-  if (f.user) return r.lk === "you";
-  return true;
-}
-// The listed rows, and how many steps are listed (n). A row that is not the ledger's (a
-// session divider, a note) is kept.
-export function filterRows(rows, f) {
-  if (!filterOn(f)) return { rows, n: rows.filter((r) => r.kind === "tr").length };
-  const out = [];
-  let head = -1;
-  let n = 0;
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i];
-    if (r.kind === "trh") { head = i; continue; }
-    if (r.kind === "tr") {
-      if (!passes(r, f)) continue;
-      if (head >= 0) { out.push(rows[head]); head = -1; }
-      n++;
-    }
-    out.push(r);
-  }
-  return { rows: out, n };
-}
+// What each button lists is core/ledger.js filterRows. Its counts are whole-session
+// (ledgerTotals).
 // The filter buttons, as data: [key, label, count]. From WIDE_MIN px Failed and User say
 // "Failed only" and "User only", and each button carries its count.
 // held: the first build of the rows is not done, so the counts would be of the newest turns
@@ -509,18 +254,6 @@ export function filterButtons(totals, width, held = false) {
     ["input", "Input", totals.input], ["model", "Model", totals.model], ["tools", "Tools", totals.tools],
     ["failed", wide ? "Failed only" : "Failed", totals.failed], ["user", wide ? "User only" : "User", totals.user],
   ].map(([key, label, n]) => ({ key, label, count: wide && !held ? n : null }));
-}
-// A press on a filter button: a lane turns on or off; Failed only and User only are one at a
-// time, and a second press turns it off.
-export function toggleFilter(f, key) {
-  const now = { ...(f ?? ALL_ROWS) };
-  if (key === "failed" || key === "user") {
-    const on = !now[key];
-    now.failed = false;
-    now.user = false;
-    now[key] = on;
-  } else now[key] = !now[key];
-  return now;
 }
 
 // ---- the status line at the pane's foot ----

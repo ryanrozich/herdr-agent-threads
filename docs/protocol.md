@@ -37,7 +37,7 @@ A reply is one of:
 
 A reply's `id` is `null` when the request line was not JSON, or had no `id`, or one over 256 bytes. A push is not a reply: it has no `id` and no `ok` of a request, and is told apart by its `push` field.
 
-No reply line is over 1,048,576 UTF-8 bytes (1 MiB), its newline included. What does not fit is paged (`turns`), cut in pieces (`turn`) or left for another request (`calls`).
+No reply line is over 1,048,576 UTF-8 bytes (1 MiB), its newline included. What does not fit is paged (`turns`, `ledger`), cut in pieces (`turn`) or left for another request (`calls`).
 
 In version 1 the server ignores a request field it does not know. A client ignores a reply field it does not know.
 
@@ -83,6 +83,7 @@ Reply:
 | `gen` | This run's id. It is the first part of every cursor's `seq`. |
 | `node`, `pid` | The Node version and the process id. |
 | `cap` | The reply limit in bytes, 1,048,576. |
+| `methods` | The ops that have a version of their own, with the version: `{ "ledger": 1 }`. |
 | `ops` | The ops it has. A client uses an op only when it is listed, and keeps its own way of doing the work otherwise. The WebSocket's three ops are not in the list: a server that has a WebSocket has them. |
 
 Over the WebSocket, hello also carries `token` and must be a connection's first message (see "The WebSocket"). The reply is the same.
@@ -181,6 +182,93 @@ Reply: `woke`, `cursor` (the session's cursor now), `count`, `fresh` and `replac
 | `timeout` | Nothing happened within `wait_ms`. Ask again. |
 
 The server reads what is on disk before it waits, so a cursor behind the file answers `change` at once. With `wait_ms` 0 the answer can be `timeout` before that read ends. Read `replaced` and compare the cursors in that case.
+
+### `ledger`
+
+Answers the Trajectory's rows, totals and filters for one session, made by the code the mod's own Trajectory uses (`core/ledger.js`). The rows are plain JSON with the fields listed here, not the mod's wire form. The op has a version of its own, `lv`, now 1, which hello gives in `methods`.
+
+The list has one heading row for each turn, then one row for each step of that turn (the prompt, each text the agent wrote, each call, the reply), oldest turn first. Pages come from the list's end: the first page holds the newest rows, and each `next` brings the rows before them. Inside a page the rows are in the list's order, so a client puts each new page in front of what it holds. A page can start with a turn's steps and leave that turn's heading for the next page.
+
+| Request field | Value |
+| --- | --- |
+| `filter` | Optional. An object with any of the keys `input`, `model`, `tools`, `failed` and `user`, each a boolean. `input`, `model` and `tools` set to `false` leave that lane's rows out. `failed` set to `true` lists only failed calls, and `user` only the user's messages. Not both. A key not given is as with no filter. |
+| `limit` | Optional. The most rows in a page, an integer from 1 to 5,000. 500 when not given. |
+| `max` | Optional. The reply's limit in bytes, as in `turns`. |
+| `next` | `null` for the first page, else the `next` of the page before. Send the same `filter` and `going` with every page of one pull. |
+| `going` | Optional boolean. The newest turn is running: the agent's process is alive and at work. The server cannot know this, so the client says it. Then a call with no result yet is `running`, not `noresult`. The server takes it only when the session is read to its end (`loaded`) and its newest turn has no end. `false` when not given. |
+| `lv` | Optional. The ledger version the client speaks. Any other than the server's is refused with `bad_version`. |
+| `wait_ms` | Optional, as in `open`. Used on the first page only. |
+
+| Reply field | Value |
+| --- | --- |
+| `lv` | The ledger version, 1. |
+| `rows` | The page, in the list's order. See the two tables below. |
+| `count` | How many rows the page holds. |
+| `totals` | The whole session's numbers, whatever the filter and the page: `turns`, `steps`, `calls`, `failed`, `input`, `model`, `tools` (the rows in each lane), `user`, `agent` (the messages from each), `tokens`, `worked` (milliseconds), and three lists of row keys: `fails` (the failed calls), `users` (the user's messages) and `partial` (the headings of turns with calls the reader did not keep). The three lists are `null` when the totals would take over a quarter of the reply's limit (`max`), so a very long session's pages keep their room for rows: page with the `failed` or the `user` filter for those rows. |
+| `filter` | The filter as applied, with all five keys. |
+| `listed` | How many step rows the filter lists in the whole session. |
+| `of` | How many rows the filtered list has, headings included. |
+| `next` | The `next` of the page before this one in the list, or `null` when the page reaches the oldest row. |
+| `seq` | The session's `seq`, as in its cursor. When a later page's `seq` is not the first page's, the session moved while it was paged: pull again from `next: null` for the newest rows. |
+| `partial` | `true` when the rows were not all made within this request. See below. |
+| `loaded`, `missing` | As in `open`. With `loaded` false the rows are of the part read so far. |
+
+The server makes a session's rows once and keeps them until the session changes, for every client and whatever `going` says (only the newest turn's rows differ with it). It makes at most 2,000 turns' rows in one request. When that is not all of them, the reply has `partial: true`, no rows, `totals`, `listed` and `of` set to `null`, `built` and `turns` (how many turns are done, and how many there are) and a `next`. Send the request again with that `next` until `partial` is `false`. The server goes on only when asked, so a client that stops asking has cancelled the work.
+
+A `next` from another server run, or from before the session was read again from the top, answers `bad_cursor`. Start over with `next: null`.
+
+Every row has these fields:
+
+| Row field | Value |
+| --- | --- |
+| `kind` | `trh` for a turn's heading, `tr` for a step. |
+| `key` | The row's name, the same each time the row is made: `0:<n>` for a heading and `tr:0:<n>:<i>` for a step (`<i>` is the step's place in its turn, or `stop` for the row of an interrupted turn). The `0` is the session's place: the server lists one session. |
+| `si` | The session's place, 0. |
+| `n` | The turn's number, from 1. |
+
+A heading (`trh`) also has:
+
+| Row field | Value |
+| --- | --- |
+| `ts`, `t0` | When the turn started, in milliseconds since 1970, or `null`. |
+| `span` | Milliseconds from the start to the turn's last recorded event, or `null`. |
+| `total` | Milliseconds the turn took, for a turn that ended or was interrupted, else `null`. |
+| `tokens` | The turn's tokens. |
+| `calls`, `fails` | Its calls, and how many failed. |
+| `cnt` | Its rows by lane: `steps`, `input`, `model`, `tools`, `failed`, `user` and `agent`. |
+| `failKeys`, `userKeys` | The keys of its failed calls and of the user's messages. |
+| `going` | The turn is running (the request said `going` and this is the newest turn). |
+| `timed` | Its steps have times. When `false` every step's `start` and `dur` is `null`. |
+| `interrupted` | The turn was interrupted. |
+| `agent` | The prompt came from another agent, not the user. |
+| `stale`, `lastAt` | The turn has no end and is not running, and when its last event was recorded (milliseconds since 1970, else `null`). |
+| `reading` | The session is still being read and this is the last turn read so far. |
+| `partial` | The turn has calls the reader did not keep, so `fails` is a least count. |
+| `dropped` | How many of its texts the reader dropped. |
+
+A step (`tr`) also has:
+
+| Row field | Value |
+| --- | --- |
+| `lk` | The kind of step: `you`, `agent` or `context` (lane `input`), `text` or `reply` (lane `model`), `tool`, `failed`, `running`, `noresult`, `subagent` or `more` (lane `tools`), or `stop`. |
+| `text` | The row's words: the prompt's outline, a text's first line, a call's input. |
+| `tool` | The tool's name for a call, else `null`. |
+| `status` | A word for the call's outcome (`failed`, `running`, `no result`, `results not kept`), else `null`. |
+| `start` | Milliseconds from the turn's start, or `null`. |
+| `dur` | Milliseconds the step took, or `null`. |
+| `startQ`, `durQ` | The start, or the time taken, is not recorded. |
+| `failed` | The call failed. |
+| `call` | For a call: its id, for `calls` and `detail`. |
+| `out` | For a call: the first line of its result, when the reader kept one. |
+| `sub` | For a subagent call: `{ "state", "tokens" }`. |
+| `sender` | For a prompt from another agent: its name, else `null`. |
+| `notice` | `true` for a turn that started by itself (a task notification, a goal). |
+| `open` | `true` for a call with no result yet. |
+| `noResult` | `true` for a subagent whose outcome was not recorded. |
+| `lastAt`, `interrupted` | For a call with no result in a turn that is not running: the turn's last recorded event, and whether the turn was interrupted. |
+| `reading` | `true` for a call with no end yet in a session still being read. |
+
+The fields from `call` on are there only when they apply. A row too large for a reply comes as `{ "kind", "key", "n", "big": true }`.
 
 ## The WebSocket
 
@@ -282,9 +370,9 @@ An error reply has a `code` from this list and a `message` for a person. Switch 
 | --- | --- |
 | `bad_json` | The line is not JSON. The reply's `id` is null. |
 | `bad_request` | A field is missing, of the wrong type or out of range. The message names it. |
-| `bad_version` | `v` is not a version the server speaks. |
+| `bad_version` | `v` is not a version the server speaks, or `lv` is not the server's ledger version. |
 | `unknown_op` | The server has no such op. |
-| `bad_cursor` | A `next` token from another server run, or from before the session was read again. Start the pull over. |
+| `bad_cursor` | A `next` token of `turns` or `ledger` from another server run, or from before the session was read again. Start the pull over. |
 | `read_failed` | The transcript's reader stopped. The message has its exit code and the start of what it said. |
 | `internal` | A fault in the server. |
 | `bad_token` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
@@ -305,6 +393,8 @@ These are planned as additions. Until they land a client cannot rely on them:
 - No pushes on a line: over stdio and the Unix socket, `follow` is the only way to wait. Only the WebSocket has `subscribe`.
 - No WebSocket for another machine: it listens on 127.0.0.1 only.
 - `hello` lists op names only, with no revision or limits for each op, and does not say whether the server has a WebSocket.
-- Turns are paged from the oldest only.
+- Turns are paged from the oldest only. The ledger is paged from the newest only.
+- The ledger has no pushes: a client asks again when the session's `seq` moves.
+- The ledger lists one session. A reader that joins several sessions gives each row its session's place itself.
 - `calls` and `detail` answer a script's raw output, not fields.
 - A session is named by its path and agent in every request, not by an id the server gives.
