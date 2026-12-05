@@ -287,8 +287,10 @@ test("with measureText an open reply's paragraphs are measured as its rows are b
   v.rowsKey = null;
   settleRows(v, cx);
   const md = v.rows().filter((r) => r.kind === "md" && r.key.startsWith(`md:${key}:`));
-  expect(md.map((r) => r.src ?? r.md)).toEqual(["The first paragraph of the reply.", "The second paragraph of the reply."]);
-  expect(md.map((r) => v.height(r))).toEqual([6 + 63.5, v.paraGap() + 63.5]);
+  // A run of paragraphs is one list item: each paragraph at its height, with the gap and the
+  // spare line still estimates.
+  expect(md.map((r) => r.src ?? r.md)).toEqual(["The first paragraph of the reply.\n\nThe second paragraph of the reply."]);
+  expect(md.map((r) => v.height(r))).toEqual([6 + (63.5 + 63.5 + (v.paraGap() + v.rt().line))]);
   const asked = s.calls.flatMap((c) => c[0]);
   expect(asked).toContain("The first paragraph of the reply.");
   expect(asked).toContain("The second paragraph of the reply.");
