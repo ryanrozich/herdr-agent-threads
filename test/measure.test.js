@@ -60,7 +60,7 @@ test("mdItem: anything but such a paragraph is null", () => {
     "", "   ", "# A heading", "## Another", "- a list item", "* a list item", "+ a list item", "1. first", "2) second", "> a quote",
     "two lines\nof one paragraph", "with `code` in it", "a [link](https://example.com)", "an ![image](x.png)", "a <b>tag</b>",
     "an escaped \\* star", "| a | table |", "~~struck~~", "costs $5", "an &amp; entity", "see https://example.com", "see www.example.com",
-    "mail someone@example.com", "two  spaces", "a\ttab", "    four spaces in", "\tone tab in", "---", "***", "___", "===",
+    "an at sign in name@host", "two  spaces", "a\ttab", "    four spaces in", "\tone tab in", "---", "***", "___", "===",
     "a lone * star", "an open **bold", "a ** spaced ** bold", "2 * 3 * 4", "**** four", "**bold*", "_slanted_ with underscores", "a trailing_",
     "word**(mark)**word", "**a *nested* one**",
   ]) expect([md, mdItem(md)]).toEqual([md, null]);
