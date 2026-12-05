@@ -288,6 +288,25 @@ test("a second restored opener does not take the focused pane the first one beca
   expect([b.launcher, b.terminal, b.myPane]).toEqual([false, "t5", "p8"]);
 });
 
+test("a copy that a reload replaced does not keep its pane from the copy after it", () => {
+  const world = { focus: "p9", shared: { "threads.trajByTerminal": { t4: { pane: "p9", alone: true } } } };
+  const a = opener(world);
+  a.cx.flush(0);
+  expect([a.v.launcher, a.v.myPane]).toEqual([false, "p9"]);
+  // While the first copy's timer beats, the pane is its own: a second copy waits.
+  const b = new Threads();
+  const cx = makeCx();
+  b.init(H.state.props, cx);
+  cx.flush(0);
+  b.opener.at -= 2000;
+  cx.flush(500);
+  expect([b.launcher, b.myPane ?? null]).toEqual([true, null]);
+  // A reload stopped the first copy's timers: its entry stays, with a beat that grows old.
+  a.v.mem.beat = Date.now() - 11000;
+  cx.flush(500);
+  expect([b.launcher, b.terminal, b.myPane]).toEqual([false, "t4", "p9"]);
+});
+
 test("an opener that cannot tell which pane it is waits, says so after a moment, and takes its pane once focused", () => {
   const two = { t4: { pane: "p9", alone: true }, t5: { pane: "p8", alone: true } };
   const { v, cx } = opener({ focus: "p1", after: [term("p5", "t5"), threads("p8")], shared: { "threads.trajByTerminal": two } });
