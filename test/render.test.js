@@ -157,6 +157,36 @@ test("focusTerminal targets the pane by id and says so", async () => {
   expect(v.toast.text).toBe("t4 is closed");
 });
 
+// A toast drawn in the theme's popover with its border stood about 1.2:1 off the list in a
+// dark theme: it blended in. It now takes its colours from toastStyle, by the toast's tone.
+test("a toast is drawn in its tone's colours: a fill that stands off the list, an edge and an icon in the tone's colour", async () => {
+  const { toastStyle, contrast, TOAST } = await import("../mods/agent-threads/ui.js");
+  const { v, cx } = await pane(fixture("--only", "2"));
+  const drawn = () => { const own = ownOf(frame(v, cx), "th-toast"); const one = (n) => own.find((e) => e[0] === n)?.[1]; return { fill: one("bg"), edge: one("border_color"), ink: own.find((e) => e[0] === "text_color")?.[1], mark: own.filter((e) => e[0] === "text_color")[1]?.[1] }; };
+  const cases = [
+    [() => v.focusTerminal(cx), "info"], // square-terminal
+    [() => v.say("Reply copied", "check", cx), "done"],
+    [() => v.say("No reply to select", "alert", cx), "notice"],
+    [() => v.say("Couldn't copy", "circle-x", cx), "error"],
+    // A toast that says why something was not done gives the tone itself, whatever its icon.
+    [() => v.say("Focused t4 · Claude Code · #3 is not in its history", "square-terminal", cx, 3500, "notice"), "notice"],
+  ];
+  for (const [show, tone] of cases) {
+    show();
+    expect(v.toast.tone, v.toast.text).toBe(tone);
+    const want = toastStyle(theme, tone);
+    expect(drawn(), v.toast.text).toEqual(want);
+    expect(contrast(want.fill, theme.background)).toBeGreaterThanOrEqual(TOAST.FILL);
+  }
+  // Not the popover with the theme's border any more.
+  expect(drawn().fill).not.toBe(theme.popover);
+  expect(drawn().edge).not.toBe(theme.border);
+  // A toast set without a tone (an older caller) is drawn by its icon's.
+  v.toast = { text: "Couldn't copy", icon: "circle-x", at: 1 };
+  expect(drawn()).toEqual(toastStyle(theme, "error"));
+  v.toast = null;
+});
+
 test("the strip under the reply is copy and quote, and acts only on each icon", async () => {
   const { v } = await pane(fixture("--only", "2"));
   v.sel = v.turnKeys(v.rows())[0];
@@ -3650,7 +3680,12 @@ test("the Jump to latest pill, the rail card, the Turn card, the ? sheet and toa
     v.toast = { text: "x", at: 1 };
     H.rec = []; v.toastView(th); const tc = rec; H.rec = null;
     v.toast = null;
-    expect(tc.some((e) => e[0] === "bg" && e[1] === rest)).toBe(true);
+    // A toast's fill is its own (toastStyle), a step further from the background, and opaque
+    // like its edge, even where the theme gives popover with alpha.
+    const fills = tc.filter((e) => e[0] === "bg" || e[0] === "border_color").map((e) => e[1]);
+    expect(fills.length).toBe(2);
+    for (const c of fills) expect(c).toMatch(/^#[0-9a-f]{6}$/);
+    expect(fills[0]).not.toBe(rest);
     // The Turn card, opened by i or the pointer on the info icon.
     const turn = v.current().turns.find((x) => x.done);
     H.rec = []; v.detailsCard(th, turn); const dc = rec; H.rec = null;
@@ -6994,6 +7029,8 @@ test("the first-run notice and the unsupported note name every agent Threads rea
   cx.flush(10);
   const n = log.find((x) => x[0] === "notify")?.[1];
   expect(n.body).toBe("Focus a Claude Code, Codex, OpenCode, Pi, Cursor or Antigravity terminal first, then open Threads beside it.");
+  // It says what could not be done, so Herdr's toast shows it as a warning.
+  expect(n.level).toBe("warning");
   const src = readFileSync(join(modDir, "main.js"), "utf8");
   expect(src).toContain("Threads reads ${AGENT_NAMES.replace(");
   expect("Claude Code, Codex, OpenCode, Pi, Cursor or Antigravity".replace(/ or ([^ ]+)$/, " and $1")).toBe("Claude Code, Codex, OpenCode, Pi, Cursor and Antigravity");
