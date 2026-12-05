@@ -58,7 +58,7 @@ The server reads a session the first time it is named and keeps it in memory. It
 A cursor says how far a client has read:
 
 ```json
-{ "head": "00000000-0000-4000-9000-000000000002", "offset": 5517, "seq": "golden.12" }
+{ "head": "00000000-0000-4000-9000-000000000002", "offset": 5812, "seq": "golden.12" }
 ```
 
 `head` names the transcript's first record (`null` when it has none yet), `offset` is the bytes read, and `seq` is the server's run id, a dot, and the session's version. The version rises each time a read changes the session. A client keeps the cursor a reply gave and sends it back whole. It never builds one.
@@ -182,6 +182,32 @@ Reply: `woke`, `cursor` (the session's cursor now), `count`, `fresh` and `replac
 
 The server reads what is on disk before it waits, so a cursor behind the file answers `change` at once. With `wait_ms` 0 the answer can be `timeout` before that read ends. Read `replaced` and compare the cursors in that case.
 
+### `image`
+
+Answers one page of a pasted image of a prompt, so a client on another machine can keep the image. The transcript holds each image inside the prompt's own line. The server finds that line by its id and asks nothing of the session it holds. For `claude`, `codex` and `pi`.
+
+| Request field | Value |
+| --- | --- |
+| `u` | The prompt's line: a turn's `imgLine`. Letters, digits, `-` and `_`, at most 200. |
+| `i` | Which of the prompt's images, from 0, in the order of the turn's `images`. |
+| `at` | Optional. The byte of the image to start at. 0 when not given. |
+| `max` | Optional. The most bytes of the image in the reply, an integer from 3,072 to 720,000. 393,216 when not given. The server rounds it down to a multiple of 3, so the pages' base64 texts join into one. |
+
+Reply: `u`, `i`, `count` (the prompt's images), and for an image that has bytes `mt`, `of`, `at` and `data`.
+
+| Field | Value |
+| --- | --- |
+| `mt` | `image/png`, `image/jpeg`, `image/gif` or `image/webp`: what the image's first bytes say, not what the transcript calls it. |
+| `of` | The image's size in bytes. |
+| `at` | The byte this page starts at. |
+| `data` | Base64 of the bytes from `at`. Ask again with `at` plus the bytes received until `of` is reached. |
+| `gone` | `true` in place of the four fields above: the image was a file a paste named (Pi), and the file is no longer there. |
+| `none` | `true` in place of them: the block is not one of the four kinds, has no data, or is over 52,428,800 bytes. |
+
+An `i` past the prompt's last image answers `bad_request`. A prompt whose line is not in the transcript, or an agent whose images are not served, answers `read_failed`: asking again will not help. A transcript that could not be searched answers `internal`, which may pass on another try.
+
+The server keeps a prompt's decoded images for two minutes after the last request for them, so later pages do not read the transcript again.
+
 ## The WebSocket
 
 The machine's daemon also listens on a WebSocket, for a client on the same computer that cannot open a Unix socket (a Herdr mod is one). It carries every op above, one JSON message per text message, and three ops of its own that push a session's changes to the client, so the client does not ask with `follow`.
@@ -285,7 +311,7 @@ An error reply has a `code` from this list and a `message` for a person. Switch 
 | `bad_version` | `v` is not a version the server speaks. |
 | `unknown_op` | The server has no such op. |
 | `bad_cursor` | A `next` token from another server run, or from before the session was read again. Start the pull over. |
-| `read_failed` | The transcript's reader stopped. The message has its exit code and the start of what it said. |
+| `read_failed` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `image`: the prompt's line or its images were not found. |
 | `internal` | A fault in the server. |
 | `bad_token` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
 
