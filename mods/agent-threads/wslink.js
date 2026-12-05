@@ -91,7 +91,8 @@ export class WsLink {
     this.sock = sock;
     this.spawn(() => this.reader(sock));
     const h = await this.request("hello", { token: info.token }).catch(() => null);
-    if (h?.v === V && this.sock === sock) return true;
+    // methods: what this server's hello names beyond its first ops (remote.js helloMethods).
+    if (h?.v === V && this.sock === sock) { this.methods = h.methods ?? null; return true; }
     this.drop(sock, false);
     return false;
   }

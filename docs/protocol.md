@@ -84,6 +84,7 @@ Reply:
 | `node`, `pid` | The Node version and the process id. |
 | `cap` | The reply limit in bytes, 1,048,576. |
 | `ops` | The ops it has. A client uses an op only when it is listed, and keeps its own way of doing the work otherwise. The WebSocket's three ops are not in the list: a server that has a WebSocket has them. |
+| `methods` | What it can do beyond the ops of the first server, each by name with a version of its own. `turns_end: 1`: `turns` takes `from: "end"` with `limit`, `summary` and `after`. A client uses one only when it is named at the version the client speaks. A server from before this field names none. |
 
 Over the WebSocket, hello also carries `token` and must be a connection's first message (see "The WebSocket"). The reply is the same.
 
@@ -117,6 +118,38 @@ The cursor is the session's state when the first page was made. Keep the first p
 A turn too large to fit in one reply beside the header comes as `{ "n": 7, "big": true }`. Fetch it with `turn`.
 
 `count` can be lower than the turns a client holds, after the transcript was replaced. The client cuts its list to `count`.
+
+#### From the newest turn
+
+Four more optional fields page a session from its end. A request without them is answered as above.
+
+| Request field | Value |
+| --- | --- |
+| `from` | `"end"`: the page is the newest turns. It does not go with `since`. |
+| `limit` | With `from: "end"`: how many turns at most, an integer from 1 to 500, 50 when not given. |
+| `summary` | `true`: each turn comes as a summary. It works from either end. |
+| `after` | With `from: "end"` and no `next`: the `tail.size` of the tail page the client has (see below). |
+
+The reply has `from: "end"` too. A server from before these fields ignores them and answers from the top, without `from`, so a client can tell which it got. A server that has them names `turns_end` in hello's `methods`.
+
+The turns are the newest `limit`, oldest first, fewer when they would pass the reply's limit in bytes. `next` is a token for the page before them, `null` when the page starts at turn 1. Send it back with `from: "end"`.
+
+`rest` is what the page leaves out, the turns before it: `count`, `size` (about the characters of those turns' JSON), and `first` and `last`, the first and last of their times in milliseconds, each `null` when no turn has one.
+
+A summary is `{ n, v, ts, end, prompt, size, tools, flags }`: the turn's number and version, its start and end times, the first 200 characters of its prompt, about the characters of its JSON, how many tool calls it made, and which of `agent`, `cmd`, `done`, `interrupted`, `self` and `errors` it has. It holds no reply text and no steps.
+
+**A session not read yet.** When the server has not read the file to its end within `wait_ms`, a request from the end never answers turns from the middle of the file. It answers one of two things, both with `loaded: false`, `count: null` and `next: null`:
+
+- **A tail page**, for a file over 8 MiB of Claude Code, Codex, Pi or Antigravity. The server reads the file's last 2 MiB once, beside the read from the top, and after that only the bytes the file gains. The reply has `tail: { at, size, turns, partial }`: where in the file the tail starts, how far it is read, how many turns it holds, and `partial`. `rest` is `{ count: null, size: null, bytes, first, last: null }`, `bytes` the file's bytes before the tail.
+- **No turns**, with `tail: null` and `rest: null`, for a smaller file, an OpenCode or Cursor session, or a wait that ran out before the tail was read. Ask again.
+
+How many turns come before a tail is not known until the whole file is read, so a tail's turns are numbered back from the newest: `-1`, then `-2`. `turn` refuses such a number. A tail turn too large for one reply comes as `{ "n": -3, "big": true }` and cannot be fetched until the session is loaded.
+
+When the tail holds no prompt (the file ends in one turn longer than 2 MiB), the page is one turn, the newest part of that turn with an empty prompt, and `tail.partial` is `true`.
+
+A client that shows a tail page asks again with `after` set to that page's `tail.size`. The request then waits, up to `wait_ms`, for a tail read past that size or for the loaded session. Without `after`, a tail that is ready answers at once. Once the reply has `loaded: true` its turns have their real numbers, and the client drops the tail's turns for them.
+
+A read from the top that fails answers `read_failed` for a request from the end too.
 
 ### `turn`
 
@@ -305,6 +338,6 @@ These are planned as additions. Until they land a client cannot rely on them:
 - No pushes on a line: over stdio and the Unix socket, `follow` is the only way to wait. Only the WebSocket has `subscribe`.
 - No WebSocket for another machine: it listens on 127.0.0.1 only.
 - `hello` lists op names only, with no revision or limits for each op, and does not say whether the server has a WebSocket.
-- Turns are paged from the oldest only.
+- Before a large session is read whole, only its last 2 MiB can be paged from the end, and those turns have no real numbers yet.
 - `calls` and `detail` answer a script's raw output, not fields.
 - A session is named by its path and agent in every request, not by an id the server gives.

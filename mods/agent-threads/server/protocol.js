@@ -18,6 +18,15 @@ export const WAIT_DEFAULT = 20000;
 export const MAX_MIN = 65536;
 // The longest string id sent back, in UTF-8 bytes; a longer one is refused with a null id.
 export const MAX_ID = 256;
+// turns { from: "end" }: how many turns a page holds at most (limit), how many with no limit,
+// and how many characters of its prompt a summary keeps.
+export const LIMIT_MAX = 500;
+export const LIMIT_DEFAULT = 50;
+export const PROMPT_START = 200;
+// The methods hello names beyond the first ops, each with a version of its own. turns_end:
+// turns { from: "end" } with limit, summary and after. A client asks for one only when hello
+// names it at the version the client speaks.
+export const METHODS = { turns_end: 1 };
 
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
@@ -63,6 +72,13 @@ export function check(req) {
       if (req.since != null && !isCursor(req.since)) return bad("since must be a cursor or null");
       if (req.next != null && !isStr(req.next)) return bad("next must be a string or null");
       if ("max" in req && req.max != null && !(isInt(req.max) && req.max >= MAX_MIN && req.max <= CAP)) return bad(`max must be an integer ${MAX_MIN}..${CAP}`);
+      if (req.from != null && req.from !== "end") return bad('from must be "end" or null');
+      if (req.from === "end" && req.since != null) return bad('since does not go with from: "end"');
+      if (req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= LIMIT_MAX)) return bad(`limit must be an integer 1..${LIMIT_MAX}`);
+      if (req.limit != null && req.from !== "end") return bad('limit goes with from: "end"');
+      if (req.summary != null && typeof req.summary !== "boolean") return bad("summary must be a boolean");
+      if (req.after != null && !(isInt(req.after) && req.after >= 0)) return bad("after must be an integer >= 0");
+      if (req.after != null && (req.from !== "end" || req.next != null)) return bad('after goes with from: "end" and no next');
       return waitMs(req);
     }
     case "turn":
