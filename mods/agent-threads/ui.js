@@ -3380,7 +3380,8 @@ export function bandFill(t) {
 // the background and the mark (the icon) on the fill. A colour that does not parse: the old
 // look (popover, the theme's border, a muted icon).
 export const TOAST = Object.freeze({ FILL: 1.6, EDGE: 3, TEXT: 4.5 });
-export const TOAST_TONES = Object.freeze({ info: "accent", done: "ansi2", notice: "working", error: "blocked" });
+// plain is a surface with no level of its own (floatStyle): its edge is the theme's border.
+export const TOAST_TONES = Object.freeze({ info: "accent", done: "ansi2", notice: "working", error: "blocked", plain: "border" });
 // A toast's tone by the icon it shows, for the callers that give no tone.
 export function toastTone(icon) {
   return icon === "circle-x" ? "error" : icon === "alert" ? "notice" : icon === "check" ? "done" : "info";
@@ -3411,6 +3412,39 @@ export function toastStyle(t, tone = "info") {
     return fg;
   };
   return { fill, edge: reads(bg), mark: reads(fill), ink: fg };
+}
+
+// The other surfaces that float over the list with no level of their own (the Jump to latest
+// pill, the rail's card, the ? sheet): a toast's colours in its plain tone, so the fill
+// stands TOAST.FILL off the background and the edge is the theme's border, mixed toward the
+// foreground until it reads at TOAST.EDGE. A lighter fill would cost the quiet text on it
+// (muted, dim, the agent label, the accent of a pin) the contrast it had on the popover, so
+// each is mixed toward the foreground until it reads on the fill as well as it did there.
+// hover, the fill under the pointer: a step further toward the foreground (FLOAT_HOVER),
+// while the text still reads at TOAST.TEXT on it. A theme's own hover is set against its
+// popover, and an opaque one would put the surface back near the background. A theme whose
+// popover and border already stand out keeps them, its hover over the popover, and its other
+// colours as they are.
+export const FLOAT_HOVER = 0.08;
+export function floatStyle(t) {
+  const s = toastStyle(t, "plain");
+  const bg = over(t?.background, "#000000");
+  const was = over(t?.popover ?? t?.raised, bg);
+  const keep = (c) => {
+    const need = ratio(c, was);
+    if (need == null || ratio(c, s.fill) == null || ratio(s.ink, s.fill) == null) return c;
+    for (let k = 0; k < 1; k += 0.05) {
+      const m = k ? mix(c, s.ink, k) : c;
+      if (ratio(m, s.fill) >= need) return m;
+    }
+    return s.ink;
+  };
+  const step = mix(s.fill, s.ink, FLOAT_HOVER);
+  const hover = s.fill === was ? (t?.hover ? over(t.hover, was) : was) : (ratio(s.ink, step) ?? 0) >= TOAST.TEXT ? step : s.fill;
+  return {
+    fill: s.fill, edge: s.edge, ink: s.ink, hover,
+    muted: keep(t?.muted), dim: keep(t?.dim), accent: keep(t?.accent), label: keep(labelColor(t?.ansi5, t?.foreground, t?.background)),
+  };
 }
 
 // The command name's colour in a row or card: muted, unless muted reads under 4.5:1 on

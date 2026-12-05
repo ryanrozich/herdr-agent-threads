@@ -3665,18 +3665,20 @@ test("the Jump to latest pill, the rail card, the Turn card, the ? sheet and toa
     { ...theme, background: "#1d1f22", popover: "#25272bcc", hover: "#ffffff0e" },
   ]) {
     const rest = v.solidFill(th);
-    const hover = v.solidFill(th, th.hover);
-    for (const c of [rest, hover]) expect(c).toMatch(/^#[0-9a-f]{6}$/);
-    expect(hover).not.toBe(rest);
+    // The pill, the rail card and the ? sheet take their own fill (ui.js floatStyle, in
+    // test/float-contrast.test.js), opaque like the fill under the pointer and the edge.
+    const float = v.floatLook(th);
+    const hover = float.hover;
+    for (const c of [rest, float.fill, hover, float.edge]) expect(c).toMatch(/^#[0-9a-f]{6}$/);
     // The pill: the opaque fill, and the opaque hover fill in its hover style.
     H.rec = []; v.pillView(th); const pc = rec; H.rec = null;
-    expect(pc.some((e) => e[0] === "bg" && e[1] === rest)).toBe(true);
+    expect(pc.some((e) => e[0] === "bg" && e[1] === float.fill)).toBe(true);
     // The stub applies a hover style as it is described, so its fill is recorded too.
     expect(pc).toContainEqual(["bg", hover]);
     expect(pc.some((e) => e[0] === "bg" && String(e[1]).length === 9)).toBe(false);
     // The ? sheet and a toast.
     H.rec = []; v.keySheetView(th); const kc = rec; H.rec = null;
-    expect(kc.some((e) => e[0] === "bg" && e[1] === rest)).toBe(true);
+    expect(kc.some((e) => e[0] === "bg" && e[1] === float.fill)).toBe(true);
     v.toast = { text: "x", at: 1 };
     H.rec = []; v.toastView(th); const tc = rec; H.rec = null;
     v.toast = null;
@@ -3696,7 +3698,7 @@ test("the Jump to latest pill, the rail card, the Turn card, the ? sheet and toa
   expect(v.solidFill({ ...theme, background: "#1d1f22", popover: "#25272b" })).toBe("#25272b");
   // The rail card.
   const src = readFileSync(join(modDir, "main.js"), "utf8");
-  expect(src.match(/railCardView\(t, k\) \{[\s\S]*?\n {2}\}/)[0]).toContain("this.solidFill(t)");
+  expect(src.match(/railCardView\(t, k\) \{[\s\S]*?\n {2}\}/)[0]).toContain(".bg(f.fill)");
 });
 
 // ---- round 3: B4 hardening -----------------------------------------------------------------
