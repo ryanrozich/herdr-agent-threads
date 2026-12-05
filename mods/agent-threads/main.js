@@ -113,7 +113,7 @@ import { MOD } from "./name.js";
 import {
   LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, ledgerTurn, headParts, ledgerTotals, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN,
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
-  BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft,
+  BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds,
 } from "./ledger.js";
 import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, stepTab, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import {
@@ -15109,11 +15109,10 @@ export default class Threads extends View {
     // the build is done, the rows shown before stay; with none, the newest turns built so far.
     let job = this.ledgerJob;
     if (!job || job.key !== key || job.sessions !== this.sessions) {
-      // Whether the agent writes result times (ledger.js sessionHasEnds): Claude Code always
-      // does; another agent shows it by a result time anywhere in the session.
-      const claude = this.agent().key === "claude";
-      const all = [];
-      this.sessions.forEach((x, si) => x.turns.forEach((turn) => all.push({ x, si, turn })));
+      // Whether the agent writes result times (core/ledger.js agentWritesEnds, sessionHasEnds):
+      // Claude Code always does; another agent shows it by a result time anywhere in the session.
+      const claude = agentWritesEnds(this.agent().key);
+      const all = ledgerItems(this.sessions);
       job = this.ledgerJob = {
         key, going, sessions: this.sessions, all, outs: new Array(all.length), next: all.length - 1, frame: null,
         endsOf: this.sessions.map((x) => claude || this.sessionEnds(x)),
@@ -15133,7 +15132,7 @@ export default class Threads extends View {
       // finishes after its turn did.
       // The last turn read so far of a session still being read, with no end read yet
       // (ledgerTurn's reading): its rows claim nothing. Only done turns are kept.
-      const reading = !x.loaded && !turn.done && turn === x.turns[x.turns.length - 1];
+      const reading = readingTurn(x, turn);
       const kept = turn.done ? this.turnLedger.get(turn) : null;
       const fresh = kept?.si === si && kept.v === turn.v && kept.ends === ends && (!kept.sub || kept.agentVer === x.agentVer);
       let out = fresh ? kept.out : null;
@@ -15159,19 +15158,9 @@ export default class Threads extends View {
     return this.ledgerMemo;
   }
   // The rows of a build's turns from the i-th on, with a divider before each session after
-  // the first.
-  ledgerJoin(job, from) {
-    const rows = [];
-    for (let i = from; i < job.all.length; i++) {
-      const { x, si, turn } = job.all[i];
-      if (si > 0 && turn === x.turns[0]) rows.push({ kind: "sess", key: `sess:${si}`, si, ts: turn.ts ?? null });
-      // ledger.js ledgerTurn: the heading, then its steps (kept apart, so they make no cycle).
-      const o = job.outs[i];
-      rows.push(o.head);
-      for (const r of o.steps) rows.push(r);
-    }
-    return rows;
-  }
+  // the first (core/ledger.js ledgerJoin: the heading, then its steps, kept apart, so they make
+  // no cycle).
+  ledgerJoin(job, from) { return ledgerJoin(job.all, job.outs, from); }
   // Before the first build is done: the newest turns its first slice built, kept until it is.
   ledgerPart(job) {
     if (job.part) return job.part;
