@@ -3628,11 +3628,13 @@ export function commandTaker({ panes, me, byTerminal, trajByTerminal, pinnedByTe
   }
   if (focusedOne) return me?.pane === focusedOne.pane;
   const term = panes.find((p) => p.focused && p.terminal);
-  const follows = term ? byTerminal?.[term.terminal]?.pane : null;
-  if (follows && threads.some((p) => p.pane === follows && !sideIds.has(p.pane))) return me?.pane === follows;
+  const named = term ? byTerminal?.[term.terminal]?.pane : null;
+  // An entry whose pane has closed (the map keeps it until another Chat takes the terminal) is no Chat.
+  const follows = named && threads.some((p) => p.pane === named && !sideIds.has(p.pane)) ? named : null;
+  if (follows) return me?.pane === follows;
   // The Inspector alone beside the focused terminal, with no Chat: it takes the command.
   const alone = term ? trajByTerminal?.[term.terminal]?.pane : null;
-  if (!follows && alone && threads.some((p) => p.pane === alone)) return me?.pane === alone;
+  if (alone && threads.some((p) => p.pane === alone)) return me?.pane === alone;
   if (threads.length === 1 || !me) return true;
   const mains = threads.filter((p) => !sideIds.has(p.pane));
   return !side && mains.length === 1 && mains[0].pane === me.pane;
