@@ -1620,7 +1620,8 @@ export default class Threads extends View {
       if (this.scrollSeenAt && Date.now() - this.scrollSeenAt >= DAY_PILL_MS) { this.scrollSeenAt = 0; this.stickyDue = true; }
       if (this.stickyDue) { this.stickyDue = false; cx.notify(); }
       // Another pane read more of the session this one shows: draw it.
-      if (this.shareDue) { this.shareDue = false; cx.notify(); }
+      // An open search is asked of the server again here too: this pane made no read to ask after.
+      if (this.shareDue) { this.shareDue = false; if (this.query) this.askSearch(cx); cx.notify(); }
       // The Trajectory detail's call, once its selection has settled (detailTick).
       this.detailTick(cx);
     });
@@ -11773,7 +11774,16 @@ export default class Threads extends View {
       if (!(s.srv && s.on && s.loaded && serverOn(s.on))) continue;
       const search = (this.srvSearch ??= new ServerSearch());
       const stamp = searchStamp(s);
-      if (!search.wants(s.file, q, stamp)) continue;
+      if (!search.wants(s.file, q, stamp)) {
+        // Only the gap between asks is in the way, and no search is out to ask after: asked
+        // once the gap is over, or a last write inside it would never be searched.
+        const due = (this.searchDue ??= new Set());
+        if (search.held(s.file, q, stamp) && !due.has(s.file)) {
+          due.add(s.file);
+          this.after(cx, search.wait(s.file), (cx) => { due.delete(s.file); this.askSearch(cx); });
+        }
+        continue;
+      }
       const addr = serverAddr(s.file);
       const on = s.on;
       // Every turn the pane has seen, the ones it let go of included: a server that has read
@@ -11785,12 +11795,15 @@ export default class Threads extends View {
       const asked = search.fetch(s.file, q, stamp, (fields) => rpcOn(on, "search", { ...addr, ...fields }), need);
       cx.spawn(async (cx) => {
         await asked;
+        // The pane closed while the search was out (forget): it has no sessions to look at.
+        if (this.forgotten) return;
         // In or not, the list is drawn again: from the result, or by the pane's own search.
         cx.notify();
         // The session moved on while the search was out (a live one does, at each write): it
         // is asked once more for the state it has now, no sooner than the gap between asks.
         if (searchStamp(s) === stamp || !this.sessions.includes(s) || this.filterText() !== q) return;
         await cx.sleep(search.wait(s.file));
+        if (this.forgotten) return;
         if (this.sessions.includes(s) && this.filterText() === q) this.askSearch(cx);
       });
     }

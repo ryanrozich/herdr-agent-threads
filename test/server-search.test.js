@@ -149,6 +149,25 @@ test("a scan already among its slices ends when a newer search comes on its stre
   expect((await second).ok.count).toBe(0);
 });
 
+test("a scan ended by a newer search stays ended when its stream is no longer remembered", async () => {
+  const file = session(60);
+  const st = sliced();
+  await ask(st.srv, "open", addr(file));
+  const rest = [];
+  // In the scan's tenth pause the stream's next search comes, and then 256 other streams
+  // search, so the server lets go of what it remembered of this one.
+  st.at.set(10, async () => {
+    rest.push(ask(st.srv, "search", { ...addr(file), q: "nothing here", stream: "pane-3c", seq: 2, limit: 1 }));
+    for (let i = 0; i < 256; i++) rest.push(ask(st.srv, "search", { ...addr(file), q: "cart", stream: `other-${i}`, seq: 1, limit: 1 }));
+    await new Promise((r) => setImmediate(r));
+  });
+  const first = await ask(st.srv, "search", { ...addr(file), q: "cart", stream: "pane-3c", seq: 1 });
+  expect(first.error?.code).toBe("cancelled");
+  const [second, ...others] = await Promise.all(rest);
+  expect(second.ok.count).toBe(0);
+  expect(others.every((r) => r.ok?.count === 1)).toBe(true);
+});
+
 test("a scan lets other requests run between its slices", async () => {
   const file = session(60);
   const st = sliced();

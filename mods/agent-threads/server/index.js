@@ -412,6 +412,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // search: the newest seq of each stream (file and stream name). A scan looks at searchSlice
   // turns, then lets every other request run, and stops once its stream has a newer seq.
   const streams = new Map();
+  // The scans under way, by stream.
+  const scans = new Map();
   // The pause between two slices: one turn of the loop (a test passes its own, to act in it).
   const breath = searchBreath ?? (() => new Promise((r) => setImmediate(r)));
   async function search(req) {
@@ -422,7 +424,21 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     streams.delete(key);
     streams.set(key, req.seq);
     while (streams.size > STREAMS) streams.delete(streams.keys().next().value);
-    const live = () => !closed && (streams.get(key) ?? req.seq) === req.seq;
+    // A scan under way is ended by the newer search itself (over), so one whose stream has
+    // since been let go of above still ends.
+    const mine = { seq: req.seq, over: false };
+    const others = scans.get(key) ?? new Set();
+    for (const o of others) if (o.seq < req.seq) o.over = true;
+    scans.set(key, others.add(mine));
+    const live = () => !closed && !mine.over && (streams.get(key) ?? req.seq) === req.seq;
+    try {
+      return await scan(req, live, gone);
+    } finally {
+      others.delete(mine);
+      if (!others.size && scans.get(key) === others) scans.delete(key);
+    }
+  }
+  async function scan(req, live, gone) {
     const e = entryOf(req);
     // The first page reads what is new on disk first, as turns does; a later page goes on from it.
     if (!e.s.loaded || !req.after) await pulled(e, req.wait_ms ?? WAIT_DEFAULT);

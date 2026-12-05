@@ -76,6 +76,12 @@ export class ServerSearch {
     if (e.job && e.job.q === q) return false;
     return e.asked !== q || this.now() - e.at >= this.gap;
   }
+  // Whether only the gap keeps fetch from asking now: no result for this query and state, and
+  // no search for the query running that the caller could ask after.
+  held(key, q, stamp) {
+    const e = this.byKey.get(key);
+    return Boolean(q && e && !this.get(key, q, stamp) && !(e.job && e.job.q === q) && e.asked === q && this.now() - e.at < this.gap);
+  }
   // How long until a search of this session may be asked again for the same query, in ms.
   wait(key) {
     const e = this.byKey.get(key);

@@ -396,3 +396,71 @@ test("while the rows are still built for a new search, the field's total is the 
   expect([...said].filter((x) => !x.startsWith("Searching") && x !== "40 matches" && !x.includes(" of 40"))).toEqual([]);
   expect(whole(v)).toBe("1 of 40 · newest first");
 }, 60000);
+
+// The pane's search timers: the ones it asked for whose callback asks the server again.
+const asksDue = (cx) => cx.timers.filter((x) => String(x.fn).includes("askSearch"));
+
+test("a write inside the gap between two asks is searched once the gap is over", async () => {
+  const { v, cx, fake, file, s } = await remotePane(30);
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  expect(asksDue(cx).length).toBe(0);
+  // The session's last write comes inside the gap: the read after it may not ask yet.
+  v.srvSearch.gap = 600000;
+  appendFileSync(file, lines(31, 33));
+  v.read(cx);
+  expect(await waitFor(() => s.turns.length === 33 && !v.reading)).toBe(true);
+  await settled(v);
+  expect(searches(fake).length).toBe(1);
+  expect(result(v, s, "cart")).toBeNull();
+  // One timer for it, however many reads were held back.
+  v.askSearch(cx);
+  expect(asksDue(cx).length).toBe(1);
+  // The gap is over: the timer asks, with no further read.
+  v.srvSearch.gap = 0;
+  cx.flush(600000);
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  expect(searches(fake).length).toBe(2);
+  expect(result(v, s, "cart").has(33)).toBe(true);
+  expect(asksDue(cx).length).toBe(0);
+}, 60000);
+
+test("a pane that follows another pane's read of its session asks the server again", async () => {
+  const { v, cx, fake, file, s } = await remotePane(30);
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  v.srvSearch.gap = 0;
+  // The session moves on with no ask from this pane, as when another pane reads it.
+  const ask = v.askSearch;
+  v.askSearch = () => {};
+  appendFileSync(file, lines(31, 33));
+  v.read(cx);
+  expect(await waitFor(() => s.turns.length === 33 && !v.reading)).toBe(true);
+  v.askSearch = ask;
+  expect(searches(fake).length).toBe(1);
+  // The reader tells the panes on the session (shareDue), and the 120 ms timer takes it up.
+  v.shareDue = true;
+  for (const t of cx.everies.filter((x) => x.ms === 120)) t.fn(cx);
+  expect(v.shareDue).toBe(false);
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  expect(searches(fake).length).toBe(2);
+  expect(result(v, s, "cart").has(33)).toBe(true);
+}, 60000);
+
+test("a search that comes back to a closed pane does nothing", async () => {
+  const { v, cx, s } = await remotePane(30);
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const hook = H.rpcHook;
+  H.rpcHook = async (at, req) => { if (req?.op === "search") await held; return hook(at, req); };
+  cx.pending = [];
+  v.setQuery("cart", cx);
+  expect(v.searchView(s, "cart")?.pending).toBe(true);
+  // The session moves on, so the task would look at the pane's sessions after the reply.
+  s.version = (s.version ?? 0) + 1;
+  v.forget();
+  release();
+  const all = await Promise.allSettled(cx.pending);
+  expect(all.filter((x) => x.status === "rejected").map((x) => String(x.reason?.message ?? x.reason))).toEqual([]);
+  expect(Object.keys(v)).toEqual(["forgotten"]);
+}, 60000);
