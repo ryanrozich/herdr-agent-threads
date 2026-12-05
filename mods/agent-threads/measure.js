@@ -83,13 +83,12 @@ export function mdItem(block) {
 
 const itemBytes = (it) => (typeof it === "string" ? utf8Len(it) : it.runs.reduce((n, r) => n + utf8Len(r.text), 0));
 
-// A height measureText answered, or null for anything a row cannot have.
-function heightOf(m) {
+const length = (x) => typeof x === "number" && Number.isFinite(x) && x > 0 && x <= HEIGHT_MAX;
+// An answer of measureText's whose height a row can have, or null.
+function answerOf(m) {
   if (!m || typeof m !== "object") return null;
-  const { height, lines } = m;
-  if (typeof height !== "number" || !Number.isFinite(height) || !(height > 0) || height > HEIGHT_MAX) return null;
-  if (!Number.isInteger(lines) || lines < 1) return null;
-  return height;
+  if (!length(m.height) || !Number.isInteger(m.lines) || m.lines < 1) return null;
+  return m;
 }
 
 // Asks measureText and never throws. read() answers the running Herdr's measureText, or
@@ -130,7 +129,17 @@ export class TextMeasure {
   // px a mod writes, or null where there is none: a null item, no measureText, an item over
   // the call's limit, a call that threw, an answer that is not a height. Items go in calls of
   // at most MEASURE_ITEMS and MEASURE_BYTES.
-  heights(items, opts) {
+  heights(items, opts) { return this.ask(items, opts).map((m) => (m ? m.height : null)); }
+
+  // The line height Herdr draws for opts, snapped to device pixels as it snaps one, or null.
+  // A length asked for as a line height ("9.75px") comes back as Herdr would lay it out.
+  lineHeight(opts) {
+    const m = this.ask([""], opts)[0];
+    return m && length(m.line_height) ? m.line_height : null;
+  }
+
+  // measureText's answer for each item, or null where there is none.
+  ask(items, opts) {
     const out = items.map(() => null);
     const f = this.fn();
     if (!f) return out;
@@ -151,7 +160,7 @@ export class TextMeasure {
       }
       if (!Array.isArray(got) || got.length !== b.length) { this.fault("not one answer an item"); return false; }
       let bad = 0;
-      b.forEach((i, k) => { const h = heightOf(got[k]); if (h == null) bad++; else { out[i] = h; this.items++; } });
+      b.forEach((i, k) => { const m = answerOf(got[k]); if (!m) bad++; else { out[i] = m; this.items++; } });
       if (bad) this.fault("an answer that is not a height");
       else this.faults = 0;
       return true;

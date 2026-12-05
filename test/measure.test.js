@@ -171,6 +171,18 @@ test("TextMeasure: an answer that is not a height is null, and counts as a fault
   }
 });
 
+test("TextMeasure: a line height comes back as Herdr snaps it, or null", () => {
+  const s = stub(() => ({ lines: 1, line_height: 9.58, height: 9.58, width: 0 }));
+  const tm = new TextMeasure(() => s.fn);
+  expect(tm.lineHeight({ size: 13, line_height: "9.75px" })).toBe(9.58);
+  expect(s.calls).toEqual([[[""], { size: 13, line_height: "9.75px" }]]);
+  for (const lh of [Number.NaN, 0, -1, "9.58", undefined, 1e9]) {
+    expect(new TextMeasure(() => () => [{ lines: 1, line_height: lh, height: 9.58, width: 0 }]).lineHeight({ size: 13 })).toBe(null);
+  }
+  expect(new TextMeasure(() => undefined).lineHeight({ size: 13 })).toBe(null);
+  expect(new TextMeasure(() => () => { throw new Error("boom"); }).lineHeight({ size: 13 })).toBe(null);
+});
+
 // ---- the pane, on a Herdr without measureText ----
 
 test("without measureText the pane asks for none, and every height is the estimate it was", async () => {
@@ -236,12 +248,51 @@ test("with measureText, blocks it does not cover keep their estimate, the gaps a
   expect(v.mdHeight(md)).toBe(63.5 + listEst + 63.5 + (2 * v.paraGap() + line));
   // One call for the whole text, with only the paragraphs.
   expect(s.calls).toEqual([[["First paragraph.", "Last paragraph."], readOpts(v)]]);
-  // Two paragraphs, both measured: the gap between them is still an estimate, so the spare line stays.
+  // Two paragraphs, both measured, on a Herdr that does not say its interface font size: the
+  // gap between them is still an estimate, so the spare line stays.
   expect(v.mdHeight("One.\n\nTwo.")).toBe(63.5 + 63.5 + (v.paraGap() + line));
   // Nothing it covers: no call, and the estimate.
   const n = s.calls.length;
   expect(v.mdHeight(`# Heading\n\n${list}`)).toBe(estMd(v, `# Heading\n\n${list}`));
   expect(s.calls.length).toBe(n);
+});
+
+test("with measureText, a reply of only paragraphs takes Herdr's gap between them and no spare line", async () => {
+  H.herdrSettings = { font_family: "Mono", ui_font_size: 13 };
+  const { v, cx } = await pane(fixture());
+  const s = stub((it) => (it === "" ? { lines: 1, line_height: 9.58, height: 9.58, width: 0 } : { lines: 3, line_height: 21, height: 63.5, width: 400 }));
+  v.textMeasure = new TextMeasure(() => s.fn);
+  expect(v.mdHeight("One.\n\nTwo.")).toBe(63.5 + 63.5 + (9.58 + 0));
+  expect(v.mdHeight("One.\n\nTwo.\n\n**Three.**")).toBe(63.5 + 63.5 + 63.5 + (2 * 9.58 + 0));
+  // The gap is asked for once, as a line height of three quarters of the interface font size.
+  const gapAsks = s.calls.filter((c) => c[0].length === 1 && c[0][0] === "");
+  expect(gapAsks).toEqual([[[""], { size: 13, line_height: "9.75px" }]]);
+  // A block it does not cover: the estimate's gap and the spare line, as before.
+  const list = "- a list item\n- another one";
+  const { line } = v.rt();
+  expect(v.mdHeight(`One.\n\n${list}`)).toBe(63.5 + v.wrapped(list, v.prose(), v.charW(MD_CHAR)) * line + (v.paraGap() + line));
+  // A closed row whose reply is two paragraphs, and the same reply open.
+  const text = "The first paragraph of the reply.\n\nThe second paragraph of the reply.";
+  const { key, turn } = replyTurn(v, cx, text);
+  const sh = v.shape(turn);
+  expect(sh.md).toBe(text);
+  expect(sh.mdEst).toBe(63.5 + 63.5 + 9.58);
+  v.open.add(key);
+  v.rowsKey = null;
+  settleRows(v, cx);
+  const md = v.rows().filter((r) => r.kind === "md" && r.key.startsWith(`md:${key}:`));
+  expect(md.map((r) => v.height(r))).toEqual([6 + (63.5 + 63.5 + (9.58 + 0))]);
+  expect(s.calls.filter((c) => c[0][0] === "").length).toBe(1);
+});
+
+test("with measureText, a gap Herdr answers as nonsense leaves the estimate's gap and the spare line", async () => {
+  H.herdrSettings = { font_family: "Mono", ui_font_size: 13 };
+  const { v } = await pane(fixture());
+  const s = stub((it) => (it === "" ? { lines: 1, line_height: Number.NaN, height: 9.58, width: 0 } : { lines: 3, line_height: 21, height: 63.5, width: 400 }));
+  v.textMeasure = new TextMeasure(() => s.fn);
+  expect(v.mdHeight("One.\n\nTwo.")).toBe(63.5 + 63.5 + (v.paraGap() + v.rt().line));
+  expect(v.mdExact("One.\n\nTwo.")).toBe(null);
+  expect(v.mdExact("One.")).toBe(63.5);
 });
 
 test("with measureText the reading face goes with the call on macOS", async () => {

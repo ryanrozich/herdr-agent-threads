@@ -13061,8 +13061,23 @@ export default class Threads extends View {
     const m = this.measureLookMemo;
     if (m?.r === r) return m.v;
     const s = settings() ?? {};
-    const v = `${this.zoom()}|${this.readFace() ?? ""}|${s.ui_font ?? s.ui_font_family ?? ""}`;
-    this.measureLookMemo = { r, v };
+    const ui = Number(s.ui_font_size);
+    const v = `${this.zoom()}|${this.readFace() ?? ""}|${s.ui_font ?? s.ui_font_family ?? ""}|${ui}`;
+    this.measureLookMemo = { r, v, ui: Number.isFinite(ui) && ui > 0 ? ui : null };
+    return v;
+  }
+  // The gap Herdr's Markdown view leaves under a paragraph, in the px a mod writes, or null
+  // where it is not known. Herdr 0.1.19 makes it three quarters of the interface font size
+  // and snaps it to device pixels, so it is asked for as a line height of that length, which
+  // measureText snaps the same way (9.58 px at zoom 1.2 on a 2x display, where the estimate's
+  // paraGap says 12). Kept until the zoom or a face changes.
+  paraGapExact() {
+    const look = this.measureLook();
+    if (this.gapMemo?.look === look) return this.gapMemo.v;
+    const ui = this.measureLookMemo?.ui;
+    if (ui == null) return null;
+    const v = this.measurer().lineHeight({ size: ui, line_height: `${0.75 * ui}px` });
+    if (v != null) this.gapMemo = { look, v };
     return v;
   }
   // What a reading block's text is drawn with (readBlock), as measureText takes it.
@@ -13071,12 +13086,19 @@ export default class Threads extends View {
     const font = this.readFace();
     return font ? { size, width, line_height: `${line}px`, font } : { size, width, line_height: `${line}px` };
   }
-  // The drawn height of Markdown that is one paragraph Herdr can lay out, at the reading
-  // width, or null: no measureText, more than a paragraph, or a call that failed.
+  // The drawn height of Markdown that is only paragraphs Herdr can lay out, at the reading
+  // width, or null: no measureText, a block it does not cover, a gap that is not known, or a
+  // call that failed.
   mdExact(md) {
     const tm = this.measurer();
-    if (!tm.has || md.includes("\n")) return null;
-    return tm.heights([mdItem(md)], this.readOpts(this.prose()))[0];
+    if (!tm.has) return null;
+    const items = md.split(/\n{2,}/).map(mdItem);
+    if (items.includes(null)) return null;
+    const got = tm.heights(items, this.readOpts(this.prose()));
+    if (got.includes(null)) return null;
+    const gap = items.length > 1 ? this.paraGapExact() : 0;
+    if (gap == null) return null;
+    return got.reduce((h, x) => h + x, 0) + (items.length - 1) * gap;
   }
   // The "no reply" line's height under its 6 px gap: Herdr's layout of it (12.5 px text in the
   // interface face, at the card's text width), kept per text and layout, or null for the
@@ -13124,16 +13146,16 @@ export default class Threads extends View {
     let h = 0;
     const blocks = md.split(/\n{2,}/);
     // Each block Herdr can lay out (a paragraph of plain, bold and italic words) at its own
-    // height; any other at the estimate. The spare line stays wherever something is still an
-    // estimate: a block, or the gap between two.
+    // height; any other at the estimate. With every block laid out, the gaps are Herdr's too
+    // (paraGapExact). The estimate's gap and its spare line stay wherever something is still
+    // an estimate: a block, or the gap.
     const got = can ? tm.heights(blocks.map(mdItem), this.readOpts(w)) : null;
     if (got) {
-      let exact = blocks.length === 1;
-      for (let i = 0; i < blocks.length; i++) {
-        if (got[i] != null) h += got[i];
-        else { exact = false; h += this.wrapped(blocks[i].replace(/[*_`#>]/g, ""), w, cw) * line; }
-      }
-      h += (blocks.length - 1) * gap + (exact ? 0 : line);
+      const all = !got.includes(null);
+      const own = all && blocks.length > 1 ? this.paraGapExact() : null;
+      const exact = all && (blocks.length === 1 || own != null);
+      for (let i = 0; i < blocks.length; i++) h += got[i] ?? this.wrapped(blocks[i].replace(/[*_`#>]/g, ""), w, cw) * line;
+      h += (blocks.length - 1) * (own ?? gap) + (exact ? 0 : line);
     } else {
       for (const b of blocks) h += this.wrapped(b.replace(/[*_`#>]/g, ""), w, cw) * line;
       h += (blocks.length - 1) * gap + line;
