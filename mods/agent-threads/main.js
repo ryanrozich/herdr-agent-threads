@@ -99,7 +99,7 @@ import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
   rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, isShown, agentReplied, countLabel,
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, linkify, escapeMd,
-  quoteText, inReply, atLeast, foreground, canQuote, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, toastStyle, toastTone, TOAST_TONES, over, bubbleStyle, bubbleValue, BUBBLES,
+  quoteText, inReply, atLeast, foreground, canQuote, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, toastStyle, floatStyle, toastTone, TOAST_TONES, over, bubbleStyle, bubbleValue, BUBBLES,
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
   REWRAP_PAUSE_MS, keySheet, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
@@ -1839,7 +1839,8 @@ export default class Threads extends View {
       const band = bandFill(c);
       const bandWord = band === c.raised ? "raised" : band === c.selected ? "selected" : band;
       const toast = toastStyle(c, "notice");
-      return `${x.name ?? x.id ?? "?"}: ansi5 ${contrast(c.ansi5, c.background)} muted ${contrast(c.muted, c.background)} label ${label === c.ansi5 ? "ansi5" : `mix ${contrast(label, c.background)}`} card label ${caps === c.muted ? "muted" : "foreground"} (${contrast(c.muted, c.raised)} on raised) cmd ${cmd === c.muted ? "muted" : "foreground"}/${cmdSel === c.muted ? "muted" : "foreground"} (${contrast(c.muted, c.background)}/${contrast(c.muted, c.selected)} on background/selected) day band ${bandWord} (${contrast(band, c.background)} on background; raised ${contrast(c.raised, c.background)}, selected ${contrast(over(c.selected, c.background), c.background)}) toast ${contrast(toast.fill, c.background)} on background, text ${contrast(toast.ink, toast.fill)}, notice edge ${contrast(toast.edge, c.background)}`;
+      const float = floatStyle(c);
+      return `${x.name ?? x.id ?? "?"}: ansi5 ${contrast(c.ansi5, c.background)} muted ${contrast(c.muted, c.background)} label ${label === c.ansi5 ? "ansi5" : `mix ${contrast(label, c.background)}`} card label ${caps === c.muted ? "muted" : "foreground"} (${contrast(c.muted, c.raised)} on raised) cmd ${cmd === c.muted ? "muted" : "foreground"}/${cmdSel === c.muted ? "muted" : "foreground"} (${contrast(c.muted, c.background)}/${contrast(c.muted, c.selected)} on background/selected) day band ${bandWord} (${contrast(band, c.background)} on background; raised ${contrast(c.raised, c.background)}, selected ${contrast(over(c.selected, c.background), c.background)}) toast ${contrast(toast.fill, c.background)} on background, text ${contrast(toast.ink, toast.fill)}, notice edge ${contrast(toast.edge, c.background)}, pill, rail card and key sheet edge ${contrast(float.edge, c.background)}, muted ${contrast(float.muted, float.fill)}`;
     });
     return this.contrastMemo;
   }
@@ -16257,11 +16258,13 @@ export default class Threads extends View {
   // Esc, ?, the close button or a click outside the card closes it.
   keySheetView(t) {
     const close = (_e, cx) => { cx.stop_propagation(); this.keysOpen = false; cx.notify(); };
+    // Its colours stand off the list, as a toast's do (ui.js floatStyle).
+    const look = this.floatLook(t);
     // The key column fits the widest row's chips on one line where the pane has room (TRD-8).
     const col = this.pw() >= KEYS_COL_MIN ? KEYS_COL : KEYS_COL_NARROW;
     const row = ([keys, what]) => h_flex().gap(8).items_start().min_w(0)
       .child(h_flex().flex_none().w(col).gap(3).flex_wrap().children(keys.map((k) => this.kbd(t, k))))
-      .child(div().flex_1().min_w(0).text_size(12).text_color(t.foreground).child(what));
+      .child(div().flex_1().min_w(0).text_size(12).text_color(look.ink).child(what));
     const groups = keySheet(this.quoteKey, { outline: !this.pinnedPane, ledger: this.traj, call: this.traj && this.detailOpen() && this.dwant ? (this.detailTabs() ? "tabs" : true) : false, inPane: this.traj && !this.trajPane, bottom: this.trajPane && this.trajDock === "bottom", timeline: this.tlCan() });
     const sheetH = this.keySheetH(groups);
     // Taller than its room: the list scrolls, and where Herdr has Scrollbar and its mode the bar
@@ -16270,19 +16273,19 @@ export default class Threads extends View {
     const list = v_flex().id("th-keys-list").flex_1().min_h(0)
       .when(bar, (el) => el.overflow_y_scroll().pr(12 + CARD_BAR_W)).when(!bar, (el) => el.overflow_y_scrollbar().pr(12)).pl(12).py(10).gap(12)
       .children(groups.map(([group, items]) => v_flex().gap(6)
-        .child(div().text_size(11).font_semibold().text_color(t.muted).child(group))
+        .child(div().text_size(11).font_semibold().text_color(look.muted).child(group))
         .children(items.map(row))));
     return div().id("th-keys-scrim").absolute().top(0).left(0).right(0).bottom(0).bg(alpha(t.background, 0.6))
       .on_click(close)
       // Nothing under the sheet takes the wheel (covered()).
       .on_scroll_wheel((_e, cx) => cx.stop_propagation())
       .child(v_flex().id("th-keys").absolute().top(46).left(10).right(10).h(sheetH)
-        .rounded(8).border_1().border_color(t.border).bg(this.solidFill(t)).shadow_md()
+        .rounded(8).border_1().border_color(look.edge).bg(look.fill).shadow_md()
         .on_click((_e, cx) => cx.stop_propagation())
         .child(h_flex().flex_none().h(36).px(12).gap(8).items_center().border_b(1).border_color(t.border)
-          .child(div().flex_1().min_w(0).text_size(13).font_semibold().text_color(t.foreground).child("Keys"))
+          .child(div().flex_1().min_w(0).text_size(13).font_semibold().text_color(look.ink).child("Keys"))
           .child(this.kbd(t, "?"))
-          .child(this.iconButton(t, "th-keys-close", "x", "Close (Esc)", close)))
+          .child(this.iconButton(look.dim === t.dim ? t : { ...t, dim: look.dim }, "th-keys-close", "x", "Close (Esc)", close)))
         .child(bar
           ? div().relative().flex_1().min_h(0).flex().flex_col().child(list)
             .child(div().absolute().top(0).bottom(0).right(0).w(CARD_BAR_W).child(gpuiBase.Scrollbar.vertical("th-keys-list").mode("always").absolute().top(0).bottom(0).left(0).right(0)))
@@ -16606,8 +16609,10 @@ export default class Threads extends View {
   }
   railCardView(t, k) {
     const c = this.railCard(k);
+    // Its colours stand off the list, as a toast's do (ui.js floatStyle).
+    const f = this.floatLook(t);
     const card = v_flex().id("th-rail-card").w(Math.min(RAIL.CARD_W, Math.max(120, this.width - 44))).px(10).py(7).gap(2)
-      .rounded(8).border_1().border_color(t.border).bg(this.solidFill(t)).shadow_md();
+      .rounded(8).border_1().border_color(f.edge).bg(f.fill).shadow_md();
     // Clear of the peak, which reaches past the lane by what it outgrows the room beside the
     // inset (6 px at the usual 32 px lane and 14 px inset). Padding on a box around the card,
     // since the Popup pins the card's outer corner and a margin on that side is not counted.
@@ -16616,21 +16621,21 @@ export default class Threads extends View {
     const box = div().flex_none();
     return (this.railLeft() ? box.pl(gap) : box.pr(gap)).child(card
       .child(h_flex().h(15).gap(4).items_center().text_size(11).line_height("15px").min_w(0)
-        .when(Boolean(c.day), (el) => el.child(div().flex_none().text_color(t.muted).child(c.day)).child(div().flex_none().text_color(t.dim).child("·")))
-        .child(div().min_w(0).truncate().text_color(t.dim).child(c.rest))
+        .when(Boolean(c.day), (el) => el.child(div().flex_none().text_color(f.muted).child(c.day)).child(div().flex_none().text_color(f.dim).child("·")))
+        .child(div().min_w(0).truncate().text_color(f.dim).child(c.rest))
         .child(div().flex_1())
         // The pin: accent when pinned; a press pins or unpins the card's turn, as p does.
         .child(div().id("th-rail-card-pin").flex_none().size(15).flex().items_center().justify_center().rounded(3).cursor_pointer()
-          .text_color(c.pinned ? t.accent : t.dim).hover((s) => s.bg(t.hover).text_color(c.pinned ? t.accent : t.foreground))
+          .text_color(c.pinned ? f.accent : f.dim).hover((s) => s.bg(f.hover).text_color(c.pinned ? f.accent : f.ink))
           .tooltip(`${c.pinned ? "Unpin" : "Pin"} #${k.turns[0].turn.n} (p)`)
           .on_click((_e, cx) => { cx.stop_propagation(); this.readerMoved(); this.togglePin(k.key, cx); cx.notify(); })
           .child(svg(ICON("pin")).size(11))))
       // An agent message, sent or matched by a sender rule: its icon and label, as in the list.
       .when(Boolean(c.who), (el) => el.child(h_flex().h(15).gap(5).items_center().min_w(0).text_size(11).line_height("15px")
-        .child(svg(ICON(c.icon)).size(11).flex_none().text_color(this.agentColor(t)))
-        .child(this.labelView(senderParts(k.turns[0].turn.sender, 400), this.agentColor(t), null))))
-      .when(Boolean(c.body), (el) => el.child(div().text_size(12.5).line_height("18px").max_h(36).overflow_hidden().font_medium().text_color(t.foreground).child(c.body)))
-      .when(Boolean(c.reply), (el) => el.child(div().text_size(12).line_height("17px").max_h(51).overflow_hidden().text_color(t.muted).child(c.reply))));
+        .child(svg(ICON(c.icon)).size(11).flex_none().text_color(f.label))
+        .child(this.labelView(senderParts(k.turns[0].turn.sender, 400), f.label, null))))
+      .when(Boolean(c.body), (el) => el.child(div().text_size(12.5).line_height("18px").max_h(36).overflow_hidden().font_medium().text_color(f.ink).child(c.body)))
+      .when(Boolean(c.reply), (el) => el.child(div().text_size(12).line_height("17px").max_h(51).overflow_hidden().text_color(f.muted).child(c.reply))));
   }
   // A click on a tick (or its card) brings the turn level with the tick, where the eyes are
   // (landPlan): its first line about the tick's height, never under the floating top.
@@ -16703,17 +16708,16 @@ export default class Threads extends View {
     return RAIL.PAD + Math.max(0, (this.listH - 2 * RAIL.PAD - total) / 2) + at;
   }
 
-  // The fill of a surface drawn over the list (the pill, the rail card, the ? sheet, a toast):
-  // the popover colour over the pane's background, and a state fill (hover) over that, as one
-  // opaque colour. Themes give hover and selected with alpha, and some give popover so, which
-  // would let the list show through.
-  solidFill(t, state = null) {
-    const k = `${t.background}|${t.popover}|${t.raised}|${state ?? ""}`;
+  // The fill of a card drawn over the list (the settings card, the Turn card): the popover
+  // colour over the pane's background, as one opaque colour. Some themes give popover with
+  // alpha, which would let the list show through. The pill, the rail's card, the ? sheet and
+  // a toast take their fill from floatLook and toastLook, opaque too.
+  solidFill(t) {
+    const k = `${t.background}|${t.popover}|${t.raised}`;
     const m = (this.fillMemo ??= new Map());
     let v = m.get(k);
     if (v == null) {
-      const base = over(t.popover ?? t.raised, over(t.background, "#000000"));
-      v = state ? over(state, base) : base;
+      v = over(t.popover ?? t.raised, over(t.background, "#000000"));
       if (m.size > 16) m.clear();
       m.set(k, v);
     }
@@ -16729,18 +16733,33 @@ export default class Threads extends View {
   pillShown() {
     return this.bottomShown === false && !(Date.now() < (this.pinningUntil ?? 0)) && this.view !== "pinned" && !this.pinnedPane && !this.outlined();
   }
+  // The colours of a surface that floats over the list (the pill, the rail's card, the ? sheet),
+  // kept per theme: they are searched for (ui.js floatStyle), and the pill is drawn every frame.
+  floatLook(t) {
+    const k = `${t.background}|${t.foreground}|${t.popover}|${t.raised}|${t.border}|${t.muted}|${t.dim}|${t.accent}|${t.ansi5}|${t.hover}`;
+    const m = (this.floatMemo ??= new Map());
+    let v = m.get(k);
+    if (!v) {
+      v = floatStyle(t);
+      if (m.size > 16) m.clear();
+      m.set(k, v);
+    }
+    return v;
+  }
   pillView(t) {
     const dot = this.unseen === true;
+    // Its colours stand off the list, as a toast's do.
+    const look = this.floatLook(t);
     return h_flex().absolute().bottom(this.footSpace() + PILL_GAP).left(0).right(0).justify_center()
       .child(h_flex().id("th-latest-pill").flex_none().h(PILL_H).px(12).gap(6).items_center().rounded(PILL_H / 2)
-        .bg(this.solidFill(t)).border_1().border_color(t.border).shadow_md().cursor_pointer()
-        .text_size(12).text_color(t.foreground).hover((s) => s.bg(this.solidFill(t, t.hover)))
+        .bg(look.fill).border_1().border_color(look.edge).shadow_md().cursor_pointer()
+        .text_size(12).text_color(look.ink).hover((s) => s.bg(look.hover))
         .tooltip(dot ? "New below · jump to latest (End)" : "Jump to latest (End)")
         // The click stops here, so nothing under the pill takes it (a row, a pin's button). The
         // press-down goes on, so Herdr still focuses the pane on it.
         .on_click((_e, cx) => { cx.stop_propagation(); this.action("latest", cx); cx.notify(); })
         .when(dot, (el) => el.child(div().id("th-latest-pill-dot").flex_none().size(6).rounded(3).bg(t.accent)))
-        .child(svg(ICON("arrow-down")).size(12).flex_none().text_color(t.muted))
+        .child(svg(ICON("arrow-down")).size(12).flex_none().text_color(look.muted))
         .child(div().flex_none().child("Jump to latest")));
   }
 
