@@ -288,6 +288,25 @@ test("a second restored opener does not take the focused pane the first one beca
   expect([b.launcher, b.terminal, b.myPane]).toEqual([false, "t5", "p8"]);
 });
 
+test("a copy that a reload replaced does not keep its pane from the copy after it", () => {
+  const world = { focus: "p9", shared: { "threads.trajByTerminal": { t4: { pane: "p9", alone: true } } } };
+  const a = opener(world);
+  a.cx.flush(0);
+  expect([a.v.launcher, a.v.myPane]).toEqual([false, "p9"]);
+  // While the first copy's timer beats, the pane is its own: a second copy waits.
+  const b = new Threads();
+  const cx = makeCx();
+  b.init(H.state.props, cx);
+  cx.flush(0);
+  b.opener.at -= 2000;
+  cx.flush(500);
+  expect([b.launcher, b.myPane ?? null]).toEqual([true, null]);
+  // A reload stopped the first copy's timers: its entry stays, with a beat that grows old.
+  a.v.mem.beat = Date.now() - 11000;
+  cx.flush(500);
+  expect([b.launcher, b.terminal, b.myPane]).toEqual([false, "t4", "p9"]);
+});
+
 test("an opener that cannot tell which pane it is waits, says so after a moment, and takes its pane once focused", () => {
   const two = { t4: { pane: "p9", alone: true }, t5: { pane: "p8", alone: true } };
   const { v, cx } = opener({ focus: "p1", after: [term("p5", "t5"), threads("p8")], shared: { "threads.trajByTerminal": two } });
@@ -318,6 +337,28 @@ test("a Chat asked for the Inspector shows it once the opener's pane has gone, c
   v.poll(cx);
   cx.flush(200);
   expect(v.traj).toBe(true);
+});
+
+test("a Chat asked for the Inspector while it shows the Pinned view in its own pane leaves that view and shows the Inspector", async () => {
+  const { v, cx } = await pinPane("--extra", "3");
+  v.width = 400;
+  v.setView("pinned");
+  // y there does nothing, as before: nothing in the Pinned view offers the Inspector.
+  expect(v.action("trajectory", cx)).toBe(false);
+  expect([v.traj, v.view]).toEqual([false, "pinned"]);
+  H.state.shared["threads.openAsk"] = { t4: { at: Date.now() } };
+  v.poll(cx);
+  cx.flush(200);
+  expect([v.traj, v.view]).toEqual([true, "all"]);
+  expect(H.state.shared["threads.openAsk"]).toEqual({});
+});
+
+test("the inspector command on a Chat that shows the Pinned view in its own pane shows the Inspector", async () => {
+  const { v, cx } = await pinPane("--extra", "3");
+  v.width = 400;
+  v.setView("pinned");
+  v.command("inspector", cx);
+  expect([v.traj, v.view]).toEqual([true, "all"]);
 });
 
 test("an ask for another terminal, or one too old, opens nothing", async () => {
@@ -534,4 +575,16 @@ test("with an agent's terminal focused and only its Inspector open, the Inspecto
   const sideIds = new Set(["p9", "p6"]);
   const takers = (name) => panes.filter((p) => p.mod === MOD).filter((me) => commandTaker({ panes, me, ...maps, sideIds, side: sideIds.has(me.pane), name })).map((p) => p.pane);
   for (const name of ["inspector", "trajectory", "next", "settings"]) expect([name, takers(name)]).toEqual([name, ["p9"]]);
+});
+
+test("an entry left by a Chat that has closed does not keep the command from the Inspector alone beside the focused terminal", () => {
+  // t1's Chat (p2) closed and its entry stayed; t3 has a Chat and an Inspector of its own.
+  const panes = [term("p1", "t1", true), threads("p9"), term("p3", "t3"), threads("p4"), threads("p6")];
+  const maps = { byTerminal: { t1: { pane: "p2" }, t3: { pane: "p4" } }, trajByTerminal: { t1: { pane: "p9", alone: true }, t3: { pane: "p6" } }, pinnedByTerminal: {} };
+  const sideIds = new Set(["p9", "p6"]);
+  const takers = (name) => panes.filter((p) => p.mod === MOD).filter((me) => commandTaker({ panes, me, ...maps, sideIds, side: sideIds.has(me.pane), name })).map((p) => p.pane);
+  for (const name of ["inspector", "trajectory", "next", "settings"]) expect([name, takers(name)]).toEqual([name, ["p9"]]);
+  // A live Chat for the focused terminal still takes it, with the Inspector beside it.
+  const live = { ...maps, byTerminal: { t1: { pane: "p4" } } };
+  expect(panes.filter((p) => p.mod === MOD).filter((me) => commandTaker({ panes, me, ...live, sideIds, side: sideIds.has(me.pane), name: "next" })).map((p) => p.pane)).toEqual(["p4"]);
 });

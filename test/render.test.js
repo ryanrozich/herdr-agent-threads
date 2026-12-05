@@ -1451,6 +1451,35 @@ test("the Pinned view: every pin is a stop for up and down, a pinned agent messa
   }
 });
 
+test("up and down with a search on stop at every match, an agent message's too, with Agent messages on the rail off", async () => {
+  const { v, cx } = await scripted([
+    { k: "p", o: "human", t: "Is the cart build green", ts: at(0) }, { k: "t", t: "Yes." }, { k: "d", ms: 1000, ts: at(1) },
+    { k: "p", o: "peer", t: peer("Tests are green on helper-a"), ts: at(2) }, { k: "t", t: "Good." }, { k: "d", ms: 800, ts: at(3) },
+    { k: "p", o: "peer", t: peer("Lint passes"), ts: at(4) }, { k: "t", t: "Noted." }, { k: "d", ms: 800, ts: at(5) },
+    { k: "p", o: "peer", t: peer("The docs build is green"), ts: at(6) }, { k: "t", t: "Thanks." }, { k: "d", ms: 800, ts: at(7) },
+    { k: "p", o: "human", t: "Add the green badge", ts: at(8) }, { k: "t", t: "Added." }, { k: "d", ms: 600, ts: at(9) },
+  ]);
+  v.prefs = { ...v.prefs, agentTurns: true, agentRail: false };
+  v.query = "green";
+  draw(v, cx);
+  expect(v.turnKeys(v.rows())).toEqual(["0:1", "0:2", "0:4", "0:5"]);
+  // Up from the newest match goes one match at a time: the two in agent messages are stops.
+  v.sel = "0:5";
+  const seen = [];
+  for (let i = 0; i < 4; i++) { v.action("prev", cx); seen.push(v.sel); }
+  expect(seen).toEqual(["0:4", "0:2", "0:1", "0:1"]);
+  // And down, the same way back.
+  seen.length = 0;
+  for (let i = 0; i < 3; i++) { v.action("next", cx); seen.push(v.sel); }
+  expect(seen).toEqual(["0:2", "0:4", "0:5"]);
+  // With no search the rail decides again: up from turn 5 passes over the agent messages.
+  v.query = "";
+  draw(v, cx);
+  v.sel = "0:5";
+  v.action("prev", cx);
+  expect(v.sel).toBe("0:1");
+});
+
 test("up and down follow the rail: with Agent messages on the rail off they pass over agent messages, on they stop at them; the running one is a stop", async () => {
   const { keyAction } = await import("../mods/agent-threads/ui.js");
   const { v, cx } = await scripted([
