@@ -174,6 +174,7 @@ Amp keeps its conversations on its own servers, not on your computer. Reading th
 - [Which agents it reads](docs/agents.md): what each agent records, and how the pane finds its session.
 - [More screenshots](docs/usage.md#more-screenshots)
 - [Developing](docs/develop.md): tests, fixtures and trying it in a separate Herdr window.
+- [Protocol](docs/protocol.md): the session server's requests, replies and errors.
 - [RECIPE.md](RECIPE.md): what the pane draws and how it is built.
 - [Reference](docs/reference.md): every surface the pane draws, and how each agent's session is found and read, in full.
 - [Listing](docs/listing.md): what the herdr.dev/mods listing reads.
