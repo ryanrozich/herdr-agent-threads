@@ -166,11 +166,11 @@ test("the rail's card is drawn 1.6:1 off the list with an edge at 3:1, and its q
   expect(agent).toBeDefined();
   for (const name of UNDER) {
     const t = { ...theme, ...THEMES[name] };
-    const s = ui.floatStyle(t);
     const c = recorded(() => v.railCardView(t, mine));
     const { fill, edge } = box(c, "th-rail-card");
     expect(contrast(fill, t.background), name).toBeGreaterThanOrEqual(TOAST.FILL);
     expect(ratio(edge, t.background), name).toBeGreaterThanOrEqual(TOAST.EDGE);
+    const s = ui.floatStyle(t);
     expect({ fill, edge }, name).toEqual({ fill: s.fill, edge: s.edge });
     // The day and the reply in the lifted muted, the time and number in the lifted dim, the
     // prompt in the foreground: none in a colour that reads worse than it did on the popover.
@@ -209,11 +209,11 @@ test("the ? sheet is drawn 1.6:1 off the list with an edge at 3:1, and its group
   const { v } = await pane(fixture("--only", "2"));
   for (const name of UNDER) {
     const t = { ...theme, ...THEMES[name] };
-    const s = ui.floatStyle(t);
     const c = recorded(() => v.keySheetView(t));
     const { fill, edge } = box(c, "th-keys");
     expect(contrast(fill, t.background), name).toBeGreaterThanOrEqual(TOAST.FILL);
     expect(ratio(edge, t.background), name).toBeGreaterThanOrEqual(TOAST.EDGE);
+    const s = ui.floatStyle(t);
     expect({ fill, edge }, name).toEqual({ fill: s.fill, edge: s.edge });
     // The scrim behind it is still the background at 60%.
     expect(box(c, "th-keys-scrim").fill, name).toBe(ui.alpha(t.background, 0.6));
