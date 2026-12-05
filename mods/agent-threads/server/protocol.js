@@ -8,7 +8,7 @@
 
 export const V = 1;
 export const CAP = 1048576;
-export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow"];
+export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "senders.check"];
 export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token"];
 export const HARNESSES = ["claude", "codex", "opencode", "pi", "cursor", "antigravity"];
 // The bounds of the fields that take a number.
@@ -18,6 +18,13 @@ export const WAIT_DEFAULT = 20000;
 export const MAX_MIN = 65536;
 // The longest string id sent back, in UTF-8 bytes; a longer one is refused with a null id.
 export const MAX_ID = 256;
+// Sender rules as a client sends them (open's senders, senders.check's rule): the most entries
+// in a list, and the most characters in one of a rule's texts. The rules' own limits (20 rules,
+// a pattern of 200 characters) are core/senders.js parseSenders', which notes a rule past them.
+export const SENDERS_MAX = 64;
+export const RULE_CHARS = 1024;
+// The most turns one senders.check reads, and the most it reads when max is not given.
+export const CHECK_MAX = 10000;
 
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
@@ -46,6 +53,30 @@ function waitMs(req, required = false) {
   return isInt(req.wait_ms) && req.wait_ms >= 0 && req.wait_ms <= WAIT_MAX ? null : bad(`wait_ms must be an integer 0..${WAIT_MAX}`);
 }
 
+// A sender rule's shape, as the settings file has one: an object whose name, prefix, pattern
+// and example are strings of at most RULE_CHARS characters when given, and whose on is a
+// boolean. Whether it is a rule that runs is parseSenders' to say (server/index.js).
+const RULE_TEXTS = ["name", "prefix", "pattern", "example"];
+function ruleShape(r, what) {
+  if (!r || typeof r !== "object" || Array.isArray(r)) return bad(`${what} must be an object`);
+  for (const k of RULE_TEXTS) {
+    if (!(k in r) || r[k] == null) continue;
+    if (!isStr(r[k])) return bad(`${what}.${k} must be a string`);
+    if (r[k].length > RULE_CHARS) return bad(`${what}.${k} must be at most ${RULE_CHARS} characters`);
+  }
+  if ("on" in r && r.on != null && typeof r.on !== "boolean") return bad(`${what}.on must be a boolean`);
+  return null;
+}
+function sendersShape(list) {
+  if (!Array.isArray(list)) return bad("senders must be a list of rules");
+  if (list.length > SENDERS_MAX) return bad(`senders must be at most ${SENDERS_MAX} rules`);
+  for (let i = 0; i < list.length; i++) {
+    const b = ruleShape(list[i], `senders[${i}]`);
+    if (b) return b;
+  }
+  return null;
+}
+
 // null when req is a well formed request, else { code, message }. The id is checked first, so a
 // reply can always carry it back (null when the request has none).
 export function check(req) {
@@ -58,7 +89,14 @@ export function check(req) {
   const a = address(req);
   if (a) return a;
   switch (req.op) {
-    case "open": return waitMs(req);
+    case "open": return ("senders" in req && req.senders != null ? sendersShape(req.senders) : null) ?? waitMs(req);
+    case "senders.check": {
+      const r = ruleShape(req.rule, "rule");
+      if (r) return r;
+      if ("from" in req && req.from != null && !(isInt(req.from) && req.from >= 1)) return bad("from must be an integer >= 1");
+      if ("max" in req && req.max != null && !(isInt(req.max) && req.max >= 1 && req.max <= CHECK_MAX)) return bad(`max must be an integer 1..${CHECK_MAX}`);
+      return waitMs(req);
+    }
     case "turns": {
       if (req.since != null && !isCursor(req.since)) return bad("since must be a cursor or null");
       if (req.next != null && !isStr(req.next)) return bad("next must be a string or null");
