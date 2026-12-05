@@ -104,32 +104,48 @@ test("floatStyle: the text on the fill reads no worse than it did on the popover
   expect(ui.floatStyle({ ...THEMES["atom-one-dark"], muted: "var(--muted)", dim: undefined })).toMatchObject({ muted: "var(--muted)", dim: undefined });
 });
 
-test("floatStyle: a theme whose popover and border already stand out keeps them and its own colours, and the fill under the pointer is a step further from the background", () => {
+test("floatStyle: a theme whose popover and border already stand out keeps them and its text colours", () => {
   expect(typeof ui.floatStyle).toBe("function");
   const w = THEMES.win98;
-  expect(ui.floatStyle(w)).toEqual({ fill: w.popover, edge: w.border, ink: w.foreground, hover: w.hover, muted: w.muted, dim: w.dim, accent: w.accent, label: labelColor(w.ansi5, w.foreground, w.background) });
-  // Its hover with alpha is drawn over its popover; with no hover, the popover.
-  expect(ui.floatStyle({ ...w, hover: "#00000040" }).hover).toBe(mix(w.popover, "#000000", 0x40 / 255));
-  expect(ui.floatStyle({ ...w, hover: undefined }).hover).toBe(w.popover);
-  // Where the fill moved, the theme's own hover (set against its popover, and opaque in the
-  // render tests' theme) would put the pill back near the background: the fill steps on.
-  for (const name of UNDER) {
-    const t = THEMES[name];
+  expect(ui.floatStyle(w)).toMatchObject({ fill: w.popover, edge: w.border, ink: w.foreground, muted: w.muted, dim: w.dim, accent: w.accent, label: labelColor(w.ansi5, w.foreground, w.background) });
+  // Colours that do not parse: the old look.
+  const odd = { ...THEMES["atom-one-dark"], background: "var(--bg)" };
+  expect(ui.floatStyle(odd)).toEqual({ fill: odd.popover, edge: odd.border, ink: odd.foreground, hover: odd.popover, muted: odd.muted, dim: odd.dim, accent: odd.accent, label: odd.ansi5 });
+});
+
+test("floatStyle: the fill under the pointer is never nearer the background than the fill at rest", () => {
+  expect(typeof ui.floatStyle).toBe("function");
+  const got = {};
+  for (const [name, t] of Object.entries(THEMES)) {
     const s = ui.floatStyle(t);
-    expect(s.hover, name).toBe(mix(s.fill, s.ink, ui.FLOAT_HOVER));
     expect(ratio(s.hover, t.background), name).toBeGreaterThan(ratio(s.fill, t.background));
     expect(ratio(s.ink, s.hover), name).toBeGreaterThanOrEqual(TOAST.TEXT);
-    expect(ratio(over(t.hover, s.fill), t.background), name).toBeLessThan(ratio(s.hover, t.background));
+    got[name] = [s.hover, contrast(over(t.hover, was(t).fill), t.background), contrast(s.hover, t.background)];
   }
-  expect(contrast(over(THEMES.harness.hover, ui.floatStyle(THEMES.harness).fill), THEMES.harness.background)).toBe(1.19);
+  // The colour, what the pill was under the pointer, and what it is.
+  expect(got).toEqual({ "atom-one-dark": ["#4e5156", 1.41, 1.93], win98: ["#b1b1b1", 1.33, 2.14], harness: ["#4d4d4d", 1.19, 1.97], "derived light": ["#c1c1c1", 1.11, 1.8] });
+  // A hover with alpha that moves the fill away from the background is the theme's own, over the fill.
+  for (const name of ["atom-one-dark", "derived light"]) expect(ui.floatStyle(THEMES[name]).hover, name).toBe(over(THEMES[name].hover, ui.floatStyle(THEMES[name]).fill));
+  // An opaque hover set against the popover would put the surface back near the background
+  // (the render tests' theme, and win98, whose hover is lighter than its popover on white):
+  // the fill steps toward the foreground. So does a theme with no hover.
+  for (const name of ["harness", "win98"]) {
+    const t = THEMES[name];
+    const s = ui.floatStyle(t);
+    expect(ratio(over(t.hover, s.fill), t.background), name).toBeLessThan(ratio(s.fill, t.background));
+    expect(s.hover, name).toBe(mix(s.fill, s.ink, ui.FLOAT_HOVER));
+    expect(ui.floatStyle({ ...t, hover: undefined }).hover, name).toBe(s.hover);
+  }
+  // A popover that already stands out, with a border that does not and an opaque hover near
+  // the background: the popover is kept, and the pointer still does not bring it back.
+  const kept = ui.floatStyle({ ...THEMES.harness, popover: "#404040" });
+  expect([kept.fill, kept.hover]).toEqual(["#404040", "#4d4d4d"]);
   // A theme whose text only just reads on the fill takes no step under the pointer.
-  const low = { ...THEMES["atom-one-dark"], foreground: "#8a8f98" };
+  const low = { ...THEMES["atom-one-dark"], foreground: "#8a8f98", hover: undefined };
   const s = ui.floatStyle(low);
   expect(s.hover).toBe(s.fill);
   expect(ratio(s.ink, s.fill)).toBeGreaterThanOrEqual(TOAST.TEXT);
-  // Colours that do not parse: the old look.
-  const odd = { ...THEMES["atom-one-dark"], background: "var(--bg)" };
-  expect(ui.floatStyle(odd)).toMatchObject({ fill: odd.popover, edge: odd.border, ink: odd.foreground, muted: odd.muted, dim: odd.dim });
+  expect(ratio(s.ink, mix(s.fill, s.ink, ui.FLOAT_HOVER))).toBeLessThan(TOAST.TEXT);
 });
 
 test("the Jump to latest pill is drawn 1.6:1 off the list with an edge at 3:1, and a step further under the pointer", async () => {

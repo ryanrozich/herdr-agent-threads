@@ -3420,11 +3420,12 @@ export function toastStyle(t, tone = "info") {
 // foreground until it reads at TOAST.EDGE. A lighter fill would cost the quiet text on it
 // (muted, dim, the agent label, the accent of a pin) the contrast it had on the popover, so
 // each is mixed toward the foreground until it reads on the fill as well as it did there.
-// hover, the fill under the pointer: a step further toward the foreground (FLOAT_HOVER),
-// while the text still reads at TOAST.TEXT on it. A theme's own hover is set against its
+// hover, the fill under the pointer, is never nearer the background than the fill at rest:
+// the theme's hover over the fill where that stands further off the background, else the
+// fill a step further toward the foreground (FLOAT_HOVER), each only while the text still
+// reads at TOAST.TEXT on it, else the fill itself. A theme's own hover is set against its
 // popover, and an opaque one would put the surface back near the background. A theme whose
-// popover and border already stand out keeps them, its hover over the popover, and its other
-// colours as they are.
+// popover and border already stand out keeps them, and its other colours as they are.
 export const FLOAT_HOVER = 0.08;
 export function floatStyle(t) {
   const s = toastStyle(t, "plain");
@@ -3439,8 +3440,9 @@ export function floatStyle(t) {
     }
     return s.ink;
   };
-  const step = mix(s.fill, s.ink, FLOAT_HOVER);
-  const hover = s.fill === was ? (t?.hover ? over(t.hover, was) : was) : (ratio(s.ink, step) ?? 0) >= TOAST.TEXT ? step : s.fill;
+  const off = ratio(s.fill, bg);
+  const hover = [t?.hover ? over(t.hover, s.fill) : null, mix(s.fill, s.ink, FLOAT_HOVER)]
+    .find((c) => off != null && ratio(c, bg) > off && ratio(s.ink, c) >= TOAST.TEXT) ?? s.fill;
   return {
     fill: s.fill, edge: s.edge, ink: s.ink, hover,
     muted: keep(t?.muted), dim: keep(t?.dim), accent: keep(t?.accent), label: keep(labelColor(t?.ansi5, t?.foreground, t?.background)),
