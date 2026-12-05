@@ -83,6 +83,7 @@ Reply:
 | `gen` | This run's id. It is the first part of every cursor's `seq`. |
 | `node`, `pid` | The Node version and the process id. |
 | `cap` | The reply limit in bytes, 1,048,576. |
+| `methods` | The ops that have a version of their own, with the version: `{ "search": 1 }`. |
 | `ops` | The ops it has. A client uses an op only when it is listed, and keeps its own way of doing the work otherwise. The WebSocket's three ops are not in the list: a server that has a WebSocket has them. |
 
 Over the WebSocket, hello also carries `token` and must be a connection's first message (see "The WebSocket"). The reply is the same.
@@ -181,6 +182,36 @@ Reply: `woke`, `cursor` (the session's cursor now), `count`, `fresh` and `replac
 | `timeout` | Nothing happened within `wait_ms`. Ask again. |
 
 The server reads what is on disk before it waits, so a cursor behind the file answers `change` at once. With `wait_ms` 0 the answer can be `timeout` before that read ends. Read `replaced` and compare the cursors in that case.
+
+### `search`
+
+Looks through a session's turns for some words, as the mod's own search does: the turns that hold them, oldest first. It has a version of its own, `sv`, now 1, which hello gives in `methods`.
+
+| Request field | Value |
+| --- | --- |
+| `q` | The words, a string that is not empty, of at most 1,024 UTF-8 bytes. |
+| `stream` | A name for the searcher (one search field), a string of at most 256 UTF-8 bytes. |
+| `seq` | An integer from 0 that orders the stream's searches. The same `seq` again is the same search's next page. |
+| `after` | Optional. The `next` of the page before; none for the first page. |
+| `limit` | Optional. The most matches in a page, an integer from 1 to 20,000. 2,000 when not given. |
+| `since` | Optional. The `cursor` of an earlier result's first page. The server then looks only at the turns that changed after it and the ones after them. |
+| `sv` | Optional. The search version the client speaks. Any other than the server's is refused with `bad_version`. |
+| `wait_ms` | Optional, as in `open`. |
+
+| Reply field | Value |
+| --- | --- |
+| `sv`, `q` | The search version, and the words as sent. |
+| `matches` | A list of `{ n, in }`: the turn's number, and where the words are (`turn`, `answer` or `question`). |
+| `count` | How many matches this page holds. |
+| `from` | How many of the session's oldest turns the search left out. 0 for a search of the whole session. With `since`, keep the earlier matches up to turn `from` and take the reply's for the rest. |
+| `scanned` | The last turn looked at. |
+| `turns` | How many turns the session has. |
+| `next` | The `after` of the next page, or `null` at the end. |
+| `cursor` | The session's cursor when the page's scan started. |
+| `changed` | The session moved on under the scan. Search again with `since` set to `cursor`. |
+| `loaded`, `missing` | As in `open`. A result with `loaded` false is not of the whole session. |
+
+A search with a higher `seq` on the same `stream` ends every older one still running there. The older one answers `cancelled`, and so does a request that arrives with a `seq` under the stream's newest. A `since` from another server run, or from before the session was read again, gets a search of the whole session (`from` 0).
 
 ## The WebSocket
 
@@ -287,6 +318,7 @@ An error reply has a `code` from this list and a `message` for a person. Switch 
 | `bad_cursor` | A `next` token from another server run, or from before the session was read again. Start the pull over. |
 | `read_failed` | The transcript's reader stopped. The message has its exit code and the start of what it said. |
 | `internal` | A fault in the server. |
+| `cancelled` | A `search` that a newer search on the same `stream` took the place of. |
 | `bad_token` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
 
 A transcript that is not there is not an error. The reply says `missing: true`.
@@ -301,7 +333,7 @@ A transcript that is not there is not an error. The reply says `missing: true`.
 
 These are planned as additions. Until they land a client cannot rely on them:
 
-- No way to cancel a request or give it a deadline, other than `wait_ms`.
+- No way to cancel a request or give it a deadline, other than `wait_ms` and a newer `search` on the same stream.
 - No pushes on a line: over stdio and the Unix socket, `follow` is the only way to wait. Only the WebSocket has `subscribe`.
 - No WebSocket for another machine: it listens on 127.0.0.1 only.
 - `hello` lists op names only, with no revision or limits for each op, and does not say whether the server has a WebSocket.
