@@ -121,6 +121,7 @@ import {
   TL_LANES, TL_MIN_W, TL_H, TL_GUT, TL_AX, TL_TK, TL_LT, TL_LANE, TL_PT, TL_ROWS_MIN,
 } from "./timeline.js";
 import { VERSION, versionLine, parseBuild } from "./version.js";
+import { TextMeasure, mdItem } from "./measure.js";
 // build.js, what install.sh found (version.js). A dynamic import, so a copy whose build.js
 // is missing or does not parse still loads; the version line then says the commit is not
 // known. It settles long before anyone opens the settings card.
@@ -1719,6 +1720,8 @@ export default class Threads extends View {
       code: [...(this.codeInfo ?? new Map()).values()], choosing: this.choosing, width: Math.round(this.width),
       widthSource: this.forcedWidth ? "props.width (debug)" : this.measuredWidth ? "measured" : "default (not drawn yet)",
       measuredWidth: this.measuredWidth ?? null, timing: this.timing ?? null, zoom: this.zoom(),
+      // Herdr's measureText (measure.js): whether this Herdr has it, and what was asked of it.
+      measureText: this.measurer().report(),
       // Round 3: each open-card part's estimate, measured height and list slot.
       parts: this.partReport(),
       // v1 feedback: what each row and card part shows, as text.
@@ -7280,7 +7283,7 @@ export default class Threads extends View {
       sh.r = md.lines;
       sh.rMore = md.cut;
       sh.mdBase = rowHeight(sh.p, 0, (sh.pMore ? 1 : 0) + (sh.rMore ? 1 : 0), line, Boolean(turn.agent));
-      sh.mdEst = md.lines * line + md.gaps * Math.max(0, this.paraGap() - line / 2);
+      sh.mdEst = this.mdExact(md.md) ?? md.lines * line + md.gaps * Math.max(0, this.paraGap() - line / 2);
       sh.height = sh.mdBase + sh.mdEst;
     }
     sh.tone = tone;
@@ -13043,6 +13046,55 @@ export default class Threads extends View {
   // turn (which rebuilds nothing) finds it measured.
   workYou(r) { return { ...r, kind: "you", key: `wyou:${r.key}`, full: true, less: false, all: this.full.has(`ya:${r.key}`) }; }
 
+  // Herdr's measureText, where the running Herdr has one (measure.js): read from the
+  // namespace at each use, so a Herdr without it still loads the mod and every height stays
+  // the estimate it is today. It is asked only where a height is worked out for a text not
+  // seen at this layout (mdHeight's and the shape's own memos, noReplyHeight's), inside the
+  // reshaping time, and only for parts the probe measures after, so a height it gets wrong is
+  // put right as an estimate is. A pane with nothing new to lay out asks nothing.
+  measurer() { return (this.textMeasure ??= new TextMeasure(() => herdrNs.measureText, now)); }
+  // What a measured height depends on besides the width and the text size: the zoom (line
+  // heights snap to device pixels) and the faces. Read from Herdr's settings once per draw,
+  // as sigBase is: every text in the list asks.
+  measureLook() {
+    const r = this.renders ?? 0;
+    const m = this.measureLookMemo;
+    if (m?.r === r) return m.v;
+    const s = settings() ?? {};
+    const v = `${this.zoom()}|${this.readFace() ?? ""}|${s.ui_font ?? s.ui_font_family ?? ""}`;
+    this.measureLookMemo = { r, v };
+    return v;
+  }
+  // What a reading block's text is drawn with (readBlock), as measureText takes it.
+  readOpts(width) {
+    const { size, line } = this.rt();
+    const font = this.readFace();
+    return font ? { size, width, line_height: `${line}px`, font } : { size, width, line_height: `${line}px` };
+  }
+  // The drawn height of Markdown that is one paragraph Herdr can lay out, at the reading
+  // width, or null: no measureText, more than a paragraph, or a call that failed.
+  mdExact(md) {
+    const tm = this.measurer();
+    if (!tm.has || md.includes("\n")) return null;
+    return tm.heights([mdItem(md)], this.readOpts(this.prose()))[0];
+  }
+  // The "no reply" line's height under its 6 px gap: Herdr's layout of it (12.5 px text in the
+  // interface face, at the card's text width), kept per text and layout, or null for the
+  // estimate.
+  noReplyHeight(text, w) {
+    const tm = this.measurer();
+    if (!tm.has) return null;
+    const geo = `${w}|${this.measureLook()}`;
+    if (this.noReplyMemo?.geo !== geo || this.noReplyMemo.map.size > 200) this.noReplyMemo = { geo, map: new Map() };
+    let h = this.noReplyMemo.map.get(text);
+    if (h === undefined) {
+      h = tm.heights([text], { size: 12.5, width: w })[0];
+      // A failed call is asked again; a height is kept.
+      if (h != null) this.noReplyMemo.map.set(text, h);
+    }
+    return h;
+  }
+
   // First-frame estimate of Markdown at the reading width: reading lines, a paragraph gap
   // between blocks, and one spare line so it does not run short. The probe's measure
   // replaces it. Kept per text until the width or the type changes: every rebuild of the
@@ -13056,7 +13108,10 @@ export default class Threads extends View {
     const { line } = this.rt();
     const cw = this.charW(MD_CHAR);
     const gap = this.paraGap();
-    const geo = `${w}|${line}|${cw}|${gap}`;
+    // With Herdr's measureText (measure.js), a height also depends on what it lays out with.
+    const tm = this.measurer();
+    const can = tm.has;
+    const geo = can ? `${w}|${line}|${cw}|${gap}|m${this.measureLook()}` : `${w}|${line}|${cw}|${gap}`;
     if (this.mdHeights?.geo !== geo || this.mdHeights.map.size > 4000) this.mdHeights = { geo, map: new Map() };
     const known = this.mdHeights.map.get(md);
     if (known != null) return known;
@@ -13068,8 +13123,21 @@ export default class Threads extends View {
     const t0 = now();
     let h = 0;
     const blocks = md.split(/\n{2,}/);
-    for (const b of blocks) h += this.wrapped(b.replace(/[*_`#>]/g, ""), w, cw) * line;
-    h += (blocks.length - 1) * gap + line;
+    // Each block Herdr can lay out (a paragraph of plain, bold and italic words) at its own
+    // height; any other at the estimate. The spare line stays wherever something is still an
+    // estimate: a block, or the gap between two.
+    const got = can ? tm.heights(blocks.map(mdItem), this.readOpts(w)) : null;
+    if (got) {
+      let exact = blocks.length === 1;
+      for (let i = 0; i < blocks.length; i++) {
+        if (got[i] != null) h += got[i];
+        else { exact = false; h += this.wrapped(blocks[i].replace(/[*_`#>]/g, ""), w, cw) * line; }
+      }
+      h += (blocks.length - 1) * gap + (exact ? 0 : line);
+    } else {
+      for (const b of blocks) h += this.wrapped(b.replace(/[*_`#>]/g, ""), w, cw) * line;
+      h += (blocks.length - 1) * gap + line;
+    }
     this.mdHeights.map.set(md, h);
     this.shapeSpent = (this.shapeSpent ?? 0) + (now() - t0);
     return h;
@@ -13298,7 +13366,7 @@ export default class Threads extends View {
       case "rhead": return ROW.GAP + ROW.LINE + (this.captionRows(r.turn) ? 6 + this.captionRows(r.turn) * 18 : 0);
       case "lhead": return 14 + TV_LINE;
       case "latest": return 6 + (r.md ? this.mdHeight(r.md) + (r.left > 0 ? LATEST_NOTE : 0) + (r.whole ? 0 : 22) : this.latestBox(r) + (this.latestCut(r) ? 22 : 0));
-      case "noreply": return 6 + TV_LINE * (this.wrapped(this.noReplyText(r.turn), w, MD_CHAR) + 1);
+      case "noreply": { const h = this.noReplyHeight(this.noReplyText(r.turn), w); return 6 + (h ?? TV_LINE * (this.wrapped(this.noReplyText(r.turn), w, MD_CHAR) + 1)); }
       case "md": return (r.gap ?? 6) + (r.table ? this.tableHeight(r) : this.mdHeight(r.src ?? r.md));
       case "seltext": return 6 + 22 + r.boxH;
       case "codehead": return 8 + 28;
