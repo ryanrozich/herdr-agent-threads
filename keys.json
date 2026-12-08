@@ -1,5 +1,9 @@
 {
   "global": {
-    "cmd-shift-t": "mod.open:agent-threads"
+    "cmd-shift-t": "mod.open:agent-threads",
+    "cmd-alt-i": {"command": "pane.split", "args": {"direction": "right", "mod": "agent-threads", "props": {"open": "inspector"}}}
+  },
+  "mod:agent-threads": {
+    "cmd-alt-i": "agent-threads.inspector"
   }
 }
