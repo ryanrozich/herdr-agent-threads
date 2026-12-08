@@ -1,0 +1,154 @@
+// bun test: a quote into a terminal on another machine when that machine is slow, out of
+// reach, or answers without saying what runs there. The pane and Herdr are the stubs of
+// render-harness.js; hc get is held open or answered empty by the test.
+import { test, expect } from "bun:test";
+import { H, fixture, keyEv, log, pane, state } from "./render-harness.js";
+
+async function settleCx(cx) { await Promise.all(cx.pending); cx.pending = []; }
+const writes = () => log.filter((x) => x[0] === "run" || x[0] === "clipboard").map((x) => (x[0] === "run" ? `${x[1]}${x[2] ? ` ${JSON.stringify(x[2])}` : ""}` : "clipboard"));
+
+// A pane on mac/t4 with its newest turn open and the quote ready.
+async function remoteQuotePane() {
+  const r = await pane(fixture("--only", "2"));
+  r.v.width = 380;
+  r.v.sel = r.v.turnKeys(r.v.rows())[0];
+  r.v.toggle(r.v.sel, r.cx);
+  r.cx.pending = []; // the folder watch and command loops never end; wait only for what follows
+  H.log = [];
+  H.focusNow = null;
+  H.hcOut = JSON.stringify({ foreground: { name: "claude", argv: ["claude"], pid: 42 } });
+  H.afterFocus = (args) => { H.focusNow = { terminal: state.panes.find((p) => p.pane === args?.pane)?.terminal ?? null }; };
+  r.v.terminal = "mac/t4";
+  state.terminals = [{ address: "mac/t4", status: "idle" }];
+  state.panes[0].terminal = "mac/t4";
+  return r;
+}
+
+test("a machine that does not say what runs in its terminal gets no paste, whatever the pane last reported", async () => {
+  for (const [what, answer] of [["no answer", ""], ["an answer with no foreground", "{}"], ["an answer that is no object", "null"], ["a foreground that names no program", '{"foreground":{}}'], ["a foreground with only a pid", '{"foreground":{"pid":7}}']]) {
+    const { v, cx } = await remoteQuotePane();
+    // The agent's last report still stands on the pane, as it does when the link drops.
+    state.panes[0].app = "claude-code";
+    H.hcOut = answer;
+    v.quote(cx, "button");
+    await settleCx(cx);
+    cx.flush();
+    expect(writes(), what).toEqual(["clipboard"]);
+    expect(v.lastQuote, what).toMatchObject({ gate: "noanswer", pasted: false });
+    expect(v.toast.text, what).toBe("mac/t4 did not answer. Quote copied.");
+  }
+  // The same pane report with an answer: pasted.
+  const ok = await remoteQuotePane();
+  state.panes[0].app = "claude-code";
+  ok.v.quote(ok.cx, "button");
+  await settleCx(ok.cx);
+  expect(writes()).toEqual(["clipboard", 'pane.focus {"pane":"p1"}', "terminal.paste"]);
+});
+
+test("one quote is in flight at a time: a press while the other machine is asked does nothing, and says it is checking", async () => {
+  const { v, cx } = await remoteQuotePane();
+  let answer;
+  H.hcWait = new Promise((r) => { answer = r; });
+  v.quote(cx, "button");
+  await Promise.resolve();
+  // Something shows at the press, and nothing is written yet.
+  expect(v.toast.text).toBe("Checking mac/t4 …");
+  expect(writes()).toEqual([]);
+  // 1.2 s on, past the repeat window, with the answer still out.
+  v.quoteAt -= 1200;
+  expect(v.quote(cx, "button")).toBe(true);
+  v.key(keyEv("q"), cx);
+  expect(log.filter((x) => x[0] === "hc").length).toBe(1);
+  answer();
+  await settleCx(cx);
+  cx.flush();
+  expect(writes()).toEqual(["clipboard", 'pane.focus {"pane":"p1"}', "terminal.paste"]);
+  // Settled: the next press is a quote again.
+  H.log = [];
+  H.hcWait = null;
+  v.quoteAt -= 1200;
+  v.quote(cx, "button");
+  await settleCx(cx);
+  expect(writes()).toEqual(["clipboard", 'pane.focus {"pane":"p1"}', "terminal.paste"]);
+});
+
+test("an answer that comes late pastes nothing and leaves focus where it is: the quote was copied when the wait ran out", async () => {
+  const { v, cx } = await remoteQuotePane();
+  let answer;
+  H.hcWait = new Promise((r) => { answer = r; });
+  v.quote(cx, "button");
+  await Promise.resolve();
+  expect(cx.timers.some((x) => x.ms === 2500)).toBe(true);
+  // The wait runs out: copied, and the toast says why.
+  cx.flush(2500);
+  expect(writes()).toEqual(["clipboard"]);
+  expect(v.lastQuote).toMatchObject({ gate: "noanswer", pasted: false });
+  expect(v.toast.text).toBe("mac/t4 did not answer. Quote copied.");
+  // The person has moved on to another terminal when the answer arrives.
+  H.focusNow = { terminal: "t9" };
+  answer();
+  await settleCx(cx);
+  cx.flush(2500);
+  expect(writes()).toEqual(["clipboard"]);
+  expect(H.focusNow).toEqual({ terminal: "t9" });
+  // An answer whose timer never ran (a stalled window) is late by the clock too.
+  const slow = await remoteQuotePane();
+  let late;
+  H.hcWait = new Promise((r) => { late = r; });
+  slow.v.quote(slow.cx, "button");
+  await Promise.resolve();
+  const now = Date.now;
+  Date.now = () => now() + 3000;
+  try { late(); await settleCx(slow.cx); } finally { Date.now = now; }
+  slow.cx.flush();
+  expect(writes()).toEqual(["clipboard"]);
+  expect(slow.v.toast.text).toBe("mac/t4 did not answer. Quote copied.");
+});
+
+test("an answer just inside the wait is pasted once, as the agent's paste, though the wait runs out while focus is still moving", async () => {
+  const { v, cx } = await remoteQuotePane();
+  // Focus reaches the terminal only on the second look, after the wait's timer has run.
+  H.afterFocus = () => {};
+  const ready = () => { H.focusNow = { terminal: "mac/t4" }; };
+  v.quote(cx, "button");
+  await settleCx(cx);
+  expect(writes()).toEqual(["clipboard", 'pane.focus {"pane":"p1"}']);
+  // The wait runs out with the paste on its way: nothing more is copied, and no toast says "did not answer".
+  const wait = cx.timers.filter((x) => x.ms === 2500);
+  cx.timers = cx.timers.filter((x) => x.ms !== 2500);
+  for (const x of wait) x.fn(cx);
+  expect(writes()).toEqual(["clipboard", 'pane.focus {"pane":"p1"}']);
+  expect(v.toast.text).toBe("Checking mac/t4 …");
+  ready();
+  cx.flush(40);
+  expect(writes()).toEqual(["clipboard", 'pane.focus {"pane":"p1"}', "terminal.paste"]);
+  expect(v.lastQuote).toMatchObject({ gate: "ok", pasted: true });
+  // Settled: the next press is a quote again.
+  expect(v.quoting).toBe(null);
+});
+
+test("what runs in a remote terminal is told from its machine's answer alone: a shell there gets no paste though the pane last reported an agent", async () => {
+  const { v, cx } = await remoteQuotePane();
+  state.panes[0].app = "claude-code";
+  H.hcOut = JSON.stringify({ foreground: { name: "zsh", argv: ["-zsh"] } });
+  v.quote(cx, "button");
+  await settleCx(cx);
+  cx.flush();
+  expect(writes()).toEqual(["clipboard"]);
+  expect(v.lastQuote).toMatchObject({ gate: "shell", pasted: false });
+  expect(v.toast.text).toBe("mac/t4 is at a shell. Quote copied.");
+});
+
+test("a look at the focus that throws in a retry ends the press: the quote is copied, and the next press is a quote again", async () => {
+  const { v, cx } = await remoteQuotePane();
+  // Focus is elsewhere on the first look, and the second look throws.
+  H.afterFocus = () => { H.focusNow = { terminal: "t9" }; };
+  v.quote(cx, "button");
+  await settleCx(cx);
+  H.focusNow = { get terminal() { throw new Error("gone"); } };
+  cx.flush(40);
+  expect(writes()).toEqual(["clipboard", 'pane.focus {"pane":"p1"}']);
+  expect(v.lastQuote).toMatchObject({ gate: "ok", pasted: false });
+  expect(v.toast.text).toBe("Could not focus mac/t4. Quote copied.");
+  expect(v.quoting).toBe(null);
+});

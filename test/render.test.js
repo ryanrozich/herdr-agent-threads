@@ -1775,16 +1775,51 @@ test("the quote is never pasted when focus, the program, the status or the termi
     expect(v.toast.text, what).toMatch(toast);
     expect(v.lastQuote.pasted, what).toBe(false);
   }
-  // A remote terminal: refused before hc is asked anything.
+  // A terminal on another machine gets the same checks, through hc get <machine>/<t>: at a
+  // shell there, or waiting on a prompt, the quote is only copied.
+  for (const [what, setup, toast] of [
+    ["a remote shell", () => { H.hcOut = JSON.stringify({ foreground: { name: "zsh", argv: ["-zsh"] } }); }, /^mac\/t4 is at a shell\. Quote copied\.$/],
+    ["remote blocked", () => { state.terminals[0].status = "blocked"; }, /^Claude is waiting on a prompt in mac\/t4\. Quote copied\.$/],
+  ]) {
+    const { v, cx } = await quotePane();
+    v.terminal = "mac/t4";
+    state.terminals = [{ address: "mac/t4", status: "idle" }];
+    state.panes[0].terminal = "mac/t4";
+    setup();
+    v.quote(cx, "button");
+    await settleCx(cx);
+    cx.flush();
+    expect(log.find((x) => x[0] === "hc"), what).toEqual(["hc", "get", "mac/t4", "--json"]);
+    expect(writes(), what).toEqual(["clipboard"]);
+    expect(v.toast.text, what).toMatch(toast);
+  }
+});
+
+test("a quote goes into an agent on another machine as it does here: checked by hc get, then pasted", async () => {
   const { v, cx } = await quotePane();
   v.terminal = "mac/t4";
   state.terminals = [{ address: "mac/t4", status: "idle" }];
   state.panes[0].terminal = "mac/t4";
-  v.quote(cx, "button");
+  // The quote key, its hint and the Quote icon show for a remote terminal too.
+  expect(v.quotable()).toBe(true);
+  expect(v.acts(v.findTurn(v.sel)).quote).not.toBe(null);
+  v.key(keyEv("q"), cx);
   await settleCx(cx);
-  expect(log.some((x) => x[0] === "hc")).toBe(false);
-  expect(writes()).toEqual(["clipboard"]);
-  expect(v.toast.text).toBe("Remote terminal. Quote copied.");
+  expect(log.find((x) => x[0] === "hc")).toEqual(["hc", "get", "mac/t4", "--json"]);
+  expect(writes()).toEqual(["clipboard", 'pane.focus {"pane":"p1"}', "terminal.paste"]);
+  expect(v.lastQuote).toMatchObject({ gate: "ok", focusOk: true, pasted: true });
+  expect(v.toast.text).toMatch(/^Quoted 1 line into mac\/t4/);
+  // Focus that never reaches the remote terminal: copied, never pasted.
+  const off = await quotePane();
+  off.v.terminal = "mac/t4";
+  state.terminals = [{ address: "mac/t4", status: "idle" }];
+  state.panes[0].terminal = "mac/t4";
+  H.afterFocus = () => { H.focusNow = { terminal: "t4" }; };
+  off.v.quote(off.cx, "button");
+  await settleCx(off.cx);
+  off.cx.flush();
+  expect(writes().includes("terminal.paste")).toBe(false);
+  expect(off.v.toast.text).toBe("Could not focus mac/t4. Quote copied.");
 });
 
 test("busy: the paste still goes in, Claude queues it, and the toast says so for 3 s", async () => {
