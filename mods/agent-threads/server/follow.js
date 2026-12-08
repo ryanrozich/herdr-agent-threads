@@ -74,7 +74,8 @@ function answer(box, n, text, since = Date.now()) {
 // server gives it): the server writes the id first, so only the line's start is read.
 export function withId(line, id) {
   const own = typeof id === "number" || typeof id === "string" ? id : null;
-  return line.replace(/^\{"id":[0-9]+,/, `{"id":${JSON.stringify(own)},`);
+  // A function, so a "$" in the id is not read as a replacement pattern.
+  return line.replace(/^\{"id":[0-9]+,/, () => `{"id":${JSON.stringify(own)},`);
 }
 
 // The request as it goes to the daemon, with this client's id k. A detail that names its call in

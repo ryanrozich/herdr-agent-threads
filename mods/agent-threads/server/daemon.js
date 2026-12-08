@@ -108,8 +108,10 @@ export function paths(opts) {
 // The box of the daemon's long-lived client (follow.js), where core/rpc.sh leaves a request: a
 // folder under the home whatever the run folder is, so a shell finds it with no Node.
 export function followBox({ env = process.env, hash = HASH } = {}) {
-  const home = env.HOME ?? "";
-  return `${home === "/" ? "" : home}/.cache/agent-threads/run/follow-${hash}`;
+  // One trailing slash off the home, as core/rpc.sh's ${HOME%/} does: the two must name the
+  // same folder, since rpc.sh looks for the client by this path.
+  const home = (env.HOME ?? "").replace(/\/$/, "");
+  return `${home}/.cache/agent-threads/run/follow-${hash}`;
 }
 
 // The run folder, made 0700; false when it is a link or another user's.
