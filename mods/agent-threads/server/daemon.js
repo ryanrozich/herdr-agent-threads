@@ -1,10 +1,10 @@
 // agent-threads session server on a Unix socket: `node server/daemon.js`, started by the mod as a
 // background terminal (core/rpc.sh --daemon). One daemon per mod version (the hash of its
 // core-<hash> folder), held to one by a lock folder with its pid; it serves each connection a
-// reply line per request line, and exits after THREADS_SERVER_IDLE_MS (10 minutes) with no
-// request and no follow waiting. Once it listens it starts one long-lived client of its own
-// socket (follow.js), which core/rpc.sh sends requests through; it ends with the daemon, and is
-// started again if it ends before.
+// reply line per request line, ends what a connection still has out when it closes, and exits
+// after THREADS_SERVER_IDLE_MS (10 minutes) with no request and no follow waiting. Once it
+// listens it starts one long-lived client of its own socket (follow.js), which core/rpc.sh
+// sends requests through; it ends with the daemon, and is started again if it ends before.
 //
 // It writes only in its run folder: the folder itself, the lock and pid, the socket, and the
 // WebSocket's port and token, a 0600 file in the lock folder (ownDir, writePid, writeWs,
@@ -254,8 +254,12 @@ async function main() {
   };
   const sock = listen((conn) => {
     let buf = "";
+    // The connection's own requests: one that closes (a client that went away) ends every
+    // request it still has out, a follow first of all, so the daemon holds nothing for it.
+    const requests = server.connection();
     conn.setEncoding("utf8");
     conn.on("error", () => {});
+    conn.on("close", () => requests.close());
     conn.on("data", (d) => {
       buf += d;
       let i = buf.indexOf("\n");
@@ -266,7 +270,7 @@ async function main() {
         if (!line.trim()) continue;
         inflight++;
         arm();
-        server.handle(line).then((out) => {
+        requests.handle(line).then((out) => {
           if (!conn.destroyed) conn.write(`${out}\n`);
           inflight--;
           arm();

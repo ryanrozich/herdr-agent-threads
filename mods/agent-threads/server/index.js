@@ -1,16 +1,19 @@
 // agent-threads session server: the sessions it holds and the ops that serve them, with no
-// transport. createServer({ hash, gen, now }) returns { handle(line), close() }: handle takes
-// one request line (or an object) and resolves to its one reply line, without the newline.
-// serve.js (stdio) and daemon.js (a Unix socket) carry the lines.
+// transport. createServer({ hash, gen, now }) returns { handle(line), connection(), close() }:
+// handle takes one request line (or an object) and resolves to its one reply line, without the
+// newline. serve.js (stdio), daemon.js (a Unix socket) and ws.js (its WebSocket) carry the
+// lines, each of their connections through a connection() of its own: cancel ends a request
+// the same connection has in flight, and closing the connection ends all of them.
 //
 // Each session is built as the mod's own reader builds it (main.js Threads.read), from the
 // same extractors run as child processes, and nothing of the budget: the server only reads
 // transcripts and writes nothing.
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
+import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apply, newSession, nextChunk, noteSkip, parseChunk, readCap, replaced, rewindTail } from "../core/turns.js";
-import { CAP, V, WAIT_DEFAULT, OPS, callOf, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, wireSession } from "./protocol.js";
+import { CAP, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession } from "./protocol.js";
 import { watchSession, watchFolder } from "./watch.js";
 
 // The read loop's chunk sizes, as main.js has them (test/server-protocol.test.js compares).
@@ -38,6 +41,19 @@ const SNAPS = 2;
 const PUSH_ROOM = 1024;
 const PUSH_PREFIX = '{"id":null,"v":1,"ok":';
 
+// turns { from: "end" } on a file the server has not read to its end: a file over TAIL_MIN
+// bytes has its last TAIL_SPAN bytes read once, beside the read from the top, and after that
+// only what the file gains. A smaller file is one read anyway. TAIL_POLL: how often a request
+// that waits for more than the tail it has looks at the file's size.
+export const TAIL_MIN = 8 * 1024 * 1024;
+export const TAIL_SPAN = 2 * 1024 * 1024;
+const TAIL_POLL = 500;
+// OpenCode's database and Cursor's transcripts are not read by bytes from the end (as the
+// pane's own look at a file's end, main.js openPeek).
+const TAIL_HARNESSES = new Set(["claude", "codex", "pi", "antigravity"]);
+// Room in a page from the end for its rest and tail fields, which are filled after the turns.
+const END_ROOM = 320;
+
 const CORE = join(dirname(fileURLToPath(import.meta.url)), "..", "core");
 const script = (name) => join(CORE, name);
 
@@ -48,21 +64,45 @@ class ReadFailed extends Error {
   }
 }
 
-// An extractor that runs past ms is ended, with every process it started (its own process
-// group), and gives exit 124, so a stalled read fails and lets go of its session.
-function run(args, env, ms = RUN_MS) {
+// An extractor that runs past ms is ended, with every process it started, and gives exit 124,
+// so a stalled read fails and lets go of its session. signal: the request's own (cancelled, or
+// past its deadline), which ends it the same way, with exit 125. spawn, not execFile, which
+// does not pass `detached` on: the script must lead a process group of its own for the group
+// to be ended, or only the sh goes and its perl and jq read on.
+function run(args, env, ms = RUN_MS, signal = null) {
   return new Promise((resolve) => {
     let timer = null;
     let settled = false;
-    const done = (r) => { if (settled) return; settled = true; clearTimeout(timer); resolve(r); };
-    const child = execFile("sh", args, { encoding: "utf8", maxBuffer: MAX_BUFFER, env, detached: true }, (err, stdout, stderr) => {
-      const code = err ? (typeof err.code === "number" ? err.code : 1) : 0;
-      done({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") || (err && typeof err.code !== "number" ? String(err.message) : "") });
+    let child = null;
+    let stdout = "";
+    let stderr = "";
+    let size = 0;
+    const end = () => { try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} } };
+    const stop = () => { end(); done({ code: 125, stdout: "", stderr: "the request was ended" }); };
+    const done = (r) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener("abort", stop); resolve(r); };
+    const failed = (message) => done({ code: 1, stdout, stderr: stderr || message });
+    try { child = spawn("sh", args, { env, detached: true }); } catch (err) { failed(String(err?.message ?? err)); return; }
+    const take = (stream, add) => {
+      stream.setEncoding("utf8");
+      stream.on("data", (d) => {
+        size += d.length;
+        if (size > MAX_BUFFER) { end(); failed(`the extractor wrote more than ${MAX_BUFFER} characters`); return; }
+        add(d);
+      });
+    };
+    take(child.stdout, (d) => { stdout += d; });
+    take(child.stderr, (d) => { stderr += d; });
+    child.on("error", (err) => failed(String(err?.message ?? err)));
+    child.on("close", (code, sig) => {
+      if (typeof code === "number") done({ code, stdout, stderr });
+      else failed(`the extractor was ended by ${sig ?? "a signal"}`);
     });
     timer = setTimeout(() => {
-      try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} }
+      end();
       done({ code: 124, stdout: "", stderr: `the extractor ran past ${ms} ms` });
     }, ms);
+    if (signal?.aborted) stop();
+    else signal?.addEventListener("abort", stop, { once: true });
   });
 }
 
@@ -134,14 +174,14 @@ function freshSession(file, harness) {
 // The page of turns a turns request gets: { n, big } markers for turns too large for one reply.
 // base is the reply's bytes with no turns (the header, the newline, room for the next token),
 // so a turn goes as big when it does not fit beside the header, however large that is.
-function pageOf(s, from, since, max, base) {
+function pageOf(s, from, since, max, base, summary = false) {
   const parts = [];
   let used = base;
   let n = from;
   for (; n <= s.turns.length; n++) {
     const t = s.turns[n - 1];
     if (!t || (since != null && !(t.v > since))) continue;
-    let json = JSON.stringify(toWire(t));
+    let json = JSON.stringify(summary ? summaryOf(t) : toWire(t));
     let size = Buffer.byteLength(json) + 1;
     if (base + size > max) { json = JSON.stringify({ n: t.n, big: true }); size = Buffer.byteLength(json) + 1; }
     if (used + size > max && parts.length) break;
@@ -151,10 +191,79 @@ function pageOf(s, from, since, max, base) {
   return { parts, next: n <= s.turns.length ? n : null };
 }
 
+// About the characters a turn's JSON takes, without making it: every string's length and a
+// few for each key, number and bracket. Kept by the turn's version, so a session's sizes are
+// added up once and then only for the turns that changed. finals are steps already counted.
+const SIZES = new WeakMap();
+function weigh(x) {
+  if (typeof x === "string") return x.length + 2;
+  if (x === null || typeof x !== "object") return 6;
+  if (Array.isArray(x)) { let n = 2; for (const v of x) n += weigh(v) + 1; return n; }
+  if (x instanceof Map) { let n = 12; for (const [k, v] of x) n += weigh(k) + weigh(v) + 4; return n; }
+  if (x instanceof Set) { let n = 12; for (const v of x) n += weigh(v) + 1; return n; }
+  if (ArrayBuffer.isView(x)) return 12 + x.length * 8;
+  let n = 2;
+  for (const k of Object.keys(x)) if (k !== "finals") n += k.length + 4 + weigh(x[k]);
+  return n;
+}
+export function sizeOf(t) {
+  const had = SIZES.get(t);
+  if (had && had.v === t.v) return had.size;
+  const size = weigh(t);
+  SIZES.set(t, { v: t.v, size });
+  return size;
+}
+// A turn with no reply text and no steps: its number, version, times, the start of its prompt,
+// its size (sizeOf), how many tool calls it made, and which of FLAGS it has.
+const FLAGS = ["agent", "cmd", "done", "interrupted", "self"];
+export function summaryOf(t) {
+  const flags = FLAGS.filter((k) => t[k]);
+  if (t.errors?.length) flags.push("errors");
+  return { n: t.n, v: t.v, ts: Number.isFinite(t.ts) ? t.ts : null, end: Number.isFinite(t.endTs) ? t.endTs : null, prompt: String(t.prompt ?? "").slice(0, PROMPT_START), size: sizeOf(t), tools: t.tools ?? 0, flags };
+}
+// What a page from the end leaves out, the turns before number `first`: how many, their sizes
+// added up, and the first and last of their times.
+function restOf(list, first) {
+  let size = 0;
+  let start = null;
+  let last = null;
+  for (let i = 0; i < first - 1; i++) {
+    const t = list[i];
+    if (!t) continue;
+    size += sizeOf(t);
+    if (start === null && Number.isFinite(t.ts)) start = t.ts;
+    const at = Number.isFinite(t.endTs) ? t.endTs : t.ts;
+    if (Number.isFinite(at)) last = at;
+  }
+  return { count: Math.max(0, first - 1), size, first: start, last };
+}
+// The page of a list's turns that ends at number `last`, newest first until `limit` turns or
+// the reply is full, given back oldest first. first: the number of its oldest turn (last + 1
+// with none). A turn too large for one reply goes as { n, big }, as in pageOf.
+// low: the lowest number taken. shift: added to every number sent (a tail's turns, tailPage).
+function endPageOf(list, last, limit, max, base, summary, low = 1, shift = 0) {
+  const parts = [];
+  let used = base;
+  let n = Math.min(last, list.length);
+  for (; n >= low && parts.length < limit; n--) {
+    const t = list[n - 1];
+    if (!t) continue;
+    const w = summary ? summaryOf(t) : toWire(t);
+    if (shift) for (const k of ["n", "answeredBy", "answeredIn"]) if (typeof w[k] === "number") w[k] += shift;
+    let json = JSON.stringify(w);
+    let size = Buffer.byteLength(json) + 1;
+    if (base + size > max) { json = JSON.stringify({ n: t.n + shift, big: true }); size = Buffer.byteLength(json) + 1; }
+    if (used + size > max && parts.length) break;
+    parts.push(json);
+    used += size;
+  }
+  return { parts: parts.reverse(), first: n + 1 };
+}
+
 // A reply line with the turns' JSON put in as it is, so no turn is stringified twice.
-function withList(id, ok, key, parts) {
+function withList(req, ok, key, parts) {
   const mark = `@@${Math.random().toString(36).slice(2)}@@`;
-  const line = JSON.stringify(reply(id, { ...ok, [key]: mark }));
+  const line = JSON.stringify(reply(req.id, { ...ok, [key]: mark }, req.v));
   const list = `[${parts.join(",")}]`;
   return line.replace(JSON.stringify(mark), () => list);
 }
@@ -165,9 +274,11 @@ export function restartSession(e) {
   const s = e.s;
   Object.assign(s, newSession(s.id, s.file), { version: s.version + 1, clock: s.clock, senders: null, loaded: false });
   e.base = s.version;
+  // The old file's tail is not the new file's.
+  if (e.tail) e.tail = null;
 }
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, runMs = RUN_MS } = {}) {
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, runMs = RUN_MS, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
   const sessions = new Map();
   // The version each session let go of had, by file: one asked for again starts above it, so a
@@ -190,7 +301,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!e) {
       const s = freshSession(req.file, req.harness);
       s.version = retired.has(req.file) ? retired.get(req.file) + 1 : 0;
-      e = { file: req.file, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), used: 0 };
+      e = { file: req.file, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), used: 0, tail: null, failed: false };
       sessions.set(req.file, e);
     }
     e.used = now();
@@ -207,6 +318,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   function forget(e) {
     if (e.watch) { e.watch(); e.watch = null; }
     cancel(e.keep);
+    e.tail = null;
     sessions.delete(e.file);
     retired.set(e.file, e.s.version);
   }
@@ -218,8 +330,15 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       try {
         do {
           e.again = false;
-          await readTo(e, { now, restart: restartSession, onChunk: () => wake(e) });
+          await readTo(e, { now, restart: restartSession, onChunk: () => { e.failed = false; wake(e); } });
+          // Read to its end: the tail has nothing the session lacks (tailOf).
+          e.failed = false;
+          if (e.s.loaded) e.tail = null;
         } while (e.again && !closed);
+      } catch (err) {
+        // Kept until a read gets somewhere again, for a request the tail would answer (newest).
+        e.failed = true;
+        throw err;
       } finally {
         e.reading = null;
         wake(e);
@@ -228,12 +347,20 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     e.reading.catch(() => {});
     return e.reading;
   }
-  // Waits for a pull, at most ms; rejects when the pull failed within that time.
-  async function pulled(e, ms) {
+  // Waits for a pull, at most ms, and no longer than the request lives (signal); rejects when
+  // the pull failed within that time. The pull itself goes on: it is the session's, not the
+  // request's.
+  async function pulled(e, ms, signal = null) {
     let t = null;
+    let off = null;
     const timeout = new Promise((r) => { t = later(ms, r); });
-    try { await Promise.race([pull(e), timeout]); } finally { cancel(t); }
+    const ended = new Promise((r) => { off = () => r(); signal?.addEventListener("abort", off, { once: true }); });
+    try { await Promise.race([pull(e), timeout, ended]); } finally { cancel(t); signal?.removeEventListener("abort", off); }
   }
+  // How long a request waits for a read: its wait_ms, and no longer than its deadline.
+  const waitOf = (req) => Math.min(req.wait_ms ?? WAIT_DEFAULT, req.deadline_ms ?? DEADLINE_MAX);
+  // partial: the request had a deadline and the read was not done when it was answered.
+  const partial = (req, e) => (req.deadline_ms != null && !e.s.loaded ? { partial: true } : {});
 
   // Whether a cursor is from another daemon, a version this one never had, before a restart,
   // another file's head, or past the end of a file that shrank.
@@ -247,25 +374,153 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
 
   const state = (e) => ({ loaded: Boolean(e.s.loaded), missing: Boolean(e.s.missing) });
 
-  async function open(req) {
+  async function open(req, signal) {
     const e = entryOf(req);
-    await pulled(e, req.wait_ms ?? WAIT_DEFAULT);
+    await pulled(e, waitOf(req), signal);
+    if (signal?.aborted) return null;
     const s = e.s;
-    return JSON.stringify(reply(req.id, { session: wireSession(s), count: s.turns.length, ...state(e), offset: s.offset, size: s.size ?? null, cursor: cursorOf(s, GEN) }));
+    return JSON.stringify(reply(req.id, { session: wireSession(s), count: s.turns.length, ...state(e), ...partial(req, e), offset: s.offset, size: s.size ?? null, cursor: cursorOf(s, GEN) }, req.v));
   }
 
-  async function turns(req) {
+  async function turns(req, signal) {
     const e = entryOf(req);
+    const end = req.from === "end";
     let from = 1;
     let version = null;
     if (req.next != null) {
       const t = parseNext(req.next);
-      if (!t || t.gen !== GEN) return JSON.stringify(failure(req.id, "bad_cursor", "a next token from another server"));
-      if (t.version < e.base) return JSON.stringify(failure(req.id, "bad_cursor", "the session was read again from the top while it was paged"));
+      if (!t || t.gen !== GEN) return JSON.stringify(failure(req.id, "bad_cursor", "a next token from another server", req.v));
+      if (t.version < e.base) return JSON.stringify(failure(req.id, "bad_cursor", "the session was read again from the top while it was paged", req.v));
       from = t.n;
       version = t.version;
-    } else await pulled(e, req.wait_ms ?? WAIT_DEFAULT);
+    } else if (end) {
+      const tail = await newest(e, req, signal);
+      if (signal?.aborted) return null;
+      if (tail) return tailPage(e, req, tail);
+      if (!e.s.loaded && !e.s.missing) return notYet(e, req);
+    } else await pulled(e, waitOf(req), signal);
+    if (signal?.aborted) return null;
+    // A page from the end ends before its token's turn, the oldest of the page that gave it.
+    if (end) return endPage(e, req, req.next != null ? from - 1 : e.s.turns.length, version);
     return page(e, req, req.max ?? CAP, from, version);
+  }
+  // For turns { from: "end" } with no token, within wait_ms: null once the session is read to
+  // its end or the file is gone (the page is made of the session), and null when the wait runs
+  // out with nothing to show (notYet). For a large file not yet read, its tail (tailOf) as
+  // soon as that is read, while the read from the top goes on. A request that names the tail
+  // it has (after, that tail's size) waits for a tail read past it, or for the whole session.
+  // A read from the top that fails is this request's error too: while the last one failed and
+  // none has got anywhere since, the tail does not answer in its place.
+  // signal: the request's own; once it is ended the wait stops (turns answers nothing then).
+  async function newest(e, req, signal = null) {
+    const until = now() + waitOf(req);
+    let off = null;
+    const ended = new Promise((r) => { off = () => r(); signal?.addEventListener("abort", off, { once: true }); });
+    try { return await newestWait(e, req, until, signal, ended); } finally { signal?.removeEventListener("abort", off); }
+  }
+  async function newestWait(e, req, until, signal, ended) {
+    // Whether this request has asked for a read yet: a session already read to its end, or a
+    // file that was missing, is read again first, as a plain turns does, for what it gained.
+    let asked = false;
+    for (;;) {
+      if (signal?.aborted) return null;
+      if (e.s.loaded || e.s.missing) {
+        if (asked) return null;
+        asked = true;
+        await pulled(e, Math.max(0, until - now()), signal);
+        continue;
+      }
+      asked = true;
+      const top = pull(e);
+      const tl = tailOf(e);
+      const ready = Boolean(tl?.ready) && !e.failed;
+      // A tail that is reading what the file gained answers once that is in.
+      if (ready && !tl.reading && (req.after == null || tl.s.offset > req.after)) return tl;
+      const left = until - now();
+      if (left <= 0) return ready ? tl : null;
+      let t = null;
+      const timer = new Promise((r) => { t = later(tl?.ready ? Math.min(left, TAIL_POLL) : left, r); });
+      try { await Promise.race([top, timer, ended, ...(tl?.reading ? [tl.reading] : [])]); } finally { cancel(t); }
+    }
+  }
+  // The file's last bytes as a session of their own, for a file over tailMin not read to its
+  // end: read once from tailSpan before the end, then only what the file has gained since, one
+  // read at a time. null for a small or missing file, a harness not read by bytes, or a tail
+  // read that failed (the read from the top then answers). Its first turn stands for the turn
+  // that began before the tail: it has no prompt, and takes what the tail holds of that turn
+  // (its steps, a notification for it), as the row above would in the whole session.
+  function tailOf(e) {
+    if (e.s.loaded || !TAIL_HARNESSES.has(e.harness)) return null;
+    let size;
+    try { size = statSync(e.file).size; } catch { return null; }
+    let tl = e.tail;
+    // A file shorter than the tail was read to is another file: its tail is read anew.
+    if (tl && size < tl.s.offset) tl = e.tail = null;
+    if (!tl) {
+      if (!(size > tailMin)) return null;
+      const s = freshSession(e.file, e.harness);
+      s.offset = size - tailSpan;
+      apply(s, { k: "p", o: "human", t: "", ts: null });
+      tl = e.tail = { from: s.offset, s, seed: s.version, ready: false, dead: false, reading: null };
+    }
+    if (tl.dead) return null;
+    if (!tl.reading && (!tl.ready || size > tl.s.offset)) {
+      const te = { file: e.file, harness: e.harness, env: e.env, runMs: e.runMs, s: tl.s };
+      // A file replaced while its tail is read has no tail to show, and a tail the session let
+      // go of (read to its end, forgotten, the server closed) stops at its next chunk.
+      const stop = (why) => { throw new Error(why); };
+      tl.reading = readTo(te, { now, restart: () => stop("replaced"), onChunk: () => { if (closed || e.tail !== tl) stop("let go"); } })
+        .then(() => { if (tl.s.missing) stop("missing"); tl.ready = true; })
+        .catch(() => { tl.dead = true; })
+        .finally(() => { tl.reading = null; });
+    }
+    return tl;
+  }
+  // A page of a tail's turns, the newest `limit`. How many turns come before the tail is not
+  // known yet, so they are numbered back from the newest (-1, then -2), numbers no turn
+  // request takes, and count is null. tail: where in the file the tail starts, how far it is
+  // read, how many turns it holds, and partial when the only one is the turn that began before
+  // the tail (no prompt, its newest part). A client shows them, and asks again with after.
+  function tailPage(e, req, tl) {
+    const s = e.s;
+    const all = tl.s.turns;
+    // Turn 1 is the one from before the tail: sent only when it is all there is.
+    const partial = all.length === 1 && all[0].v > tl.seed;
+    const low = all.length > 1 ? 2 : partial ? 1 : 2;
+    const ok = { session: wireSession(s), count: null, next: null, cursor: cursorOf(s, GEN), ...state(e), replaced: false, from: "end",
+      tail: { at: tl.from, size: tl.s.offset, turns: all.length - low + 1, partial }, rest: { count: null, size: null, bytes: tl.from, first: s.startedAt ?? null, last: null } };
+    const max = req.max ?? CAP;
+    const base = Buffer.byteLength(withList(req, ok, "turns", [])) + 1 + END_ROOM;
+    const pg = endPageOf(all, all.length, req.limit ?? LIMIT_DEFAULT, max, base, req.summary === true, low, -(all.length + 1));
+    const line = withList(req, ok, "turns", pg.parts);
+    if (Buffer.byteLength(line) + 1 > max) return JSON.stringify(failure(req.id, "internal", "the session header alone is over the reply limit", req.v));
+    return line;
+  }
+  // The answer from the end while the session is not read to its end and no tail is ready (a
+  // small file, a harness not read by bytes, a wait that ran out): no turns, since the newest
+  // read so far are from the middle of the file. count and rest are null, as nothing is known.
+  function notYet(e, req) {
+    const s = e.s;
+    const ok = { session: wireSession(s), count: null, next: null, cursor: cursorOf(s, GEN), ...state(e), replaced: false, from: "end", tail: null, rest: null };
+    return withList(req, ok, "turns", []);
+  }
+  // A page from the end of the session as it is now: the turns up to number `last`, oldest
+  // first, a next token for the page before them (null at turn 1), and rest, what the page
+  // leaves out (restOf). version: the one the first page had, for a later page.
+  function endPage(e, req, last, version) {
+    const s = e.s;
+    if (s.loaded) e.tail = null;
+    const v1 = version ?? s.version;
+    const cursor = version == null ? cursorOf(s, GEN) : { head: s.head ?? null, offset: s.offset, seq: `${GEN}.${v1}` };
+    const ok = { session: wireSession(s), count: s.turns.length, next: null, cursor, ...state(e), replaced: false, from: "end", tail: null, rest: null };
+    const max = req.max ?? CAP;
+    const base = Buffer.byteLength(withList(req, ok, "turns", [])) + 1 + 64 + END_ROOM;
+    const pg = endPageOf(s.turns, last, req.limit ?? LIMIT_DEFAULT, max, base, req.summary === true);
+    ok.next = pg.first > 1 ? nextToken(GEN, v1, pg.first) : null;
+    ok.rest = restOf(s.turns, pg.first);
+    const line = withList(req, ok, "turns", pg.parts);
+    if (Buffer.byteLength(line) + 1 > max) return JSON.stringify(failure(req.id, "internal", "the session header alone is over the reply limit", req.v));
+    return line;
   }
   // A turns reply line for the session as it is now, from turn `from` on, the turns changed
   // since req.since; version: the one page 1 had, for a later page. Also a push's body.
@@ -276,20 +531,21 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     // The cursor is the session's state at page 1; a later page's token carries that version.
     const v1 = version ?? s.version;
     const cursor = version == null ? cursorOf(s, GEN) : { head: s.head ?? null, offset: s.offset, seq: `${GEN}.${v1}` };
-    const ok = { session: wireSession(s), count: s.turns.length, next: null, cursor, ...state(e), replaced: repl };
-    const base = Buffer.byteLength(withList(req.id, ok, "turns", [])) + 1 + 64;
-    const pg = pageOf(s, from, since, max, base);
+    const ok = { session: wireSession(s), count: s.turns.length, next: null, cursor, ...state(e), ...partial(req, e), replaced: repl };
+    const base = Buffer.byteLength(withList(req, ok, "turns", [])) + 1 + 64;
+    const pg = pageOf(s, from, since, max, base, req.summary === true);
     ok.next = pg.next ? nextToken(GEN, v1, pg.next) : null;
-    const line = withList(req.id, ok, "turns", pg.parts);
-    if (Buffer.byteLength(line) + 1 > max) return JSON.stringify(failure(req.id, "internal", "the session header alone is over the reply limit"));
+    const line = withList(req, ok, "turns", pg.parts);
+    if (Buffer.byteLength(line) + 1 > max) return JSON.stringify(failure(req.id, "internal", "the session header alone is over the reply limit", req.v));
     return line;
   }
 
-  async function turn(req) {
+  async function turn(req, signal) {
     const e = entryOf(req);
-    if (!e.s.loaded && !e.reading) await pulled(e, WAIT_DEFAULT);
+    if (!e.s.loaded && !e.reading) await pulled(e, WAIT_DEFAULT, signal);
+    if (signal?.aborted) return null;
     const s = e.s;
-    if (req.n > s.turns.length) return JSON.stringify(failure(req.id, "bad_request", `turn ${req.n} is past the last, ${s.turns.length}`));
+    if (req.n > s.turns.length) return JSON.stringify(failure(req.id, "bad_request", `turn ${req.n} is past the last, ${s.turns.length}`, req.v));
     // A later piece (at past 0, with the tv the first piece gave) is cut from the text that piece
     // was, kept in e.snaps, even when the turn changed since; the first piece, or one whose text
     // is no longer kept, from the turn as it is now, with its version as tv.
@@ -304,7 +560,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       while (e.snaps.size > SNAPS) e.snaps.delete(e.snaps.keys().next().value);
     }
     const at = Math.min(req.at ?? 0, all.length);
-    const room = CAP - 1 - Buffer.byteLength(JSON.stringify(reply(req.id, { n: req.n, json: "", at, of: all.length, tv })));
+    const room = CAP - 1 - Buffer.byteLength(JSON.stringify(reply(req.id, { n: req.n, json: "", at, of: all.length, tv }, req.v)));
     // As many chars as fit once escaped; never half a surrogate pair.
     let len = Math.min(all.length - at, room);
     let line = "";
@@ -313,7 +569,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         const c = all.charCodeAt(at + len - 1);
         if (c >= 0xd800 && c <= 0xdbff) len--;
       }
-      line = JSON.stringify(reply(req.id, { n: req.n, json: all.slice(at, at + len), at, of: all.length, tv }));
+      line = JSON.stringify(reply(req.id, { n: req.n, json: all.slice(at, at + len), at, of: all.length, tv }, req.v));
       const size = Buffer.byteLength(line) + 1;
       if (size <= CAP || len <= 1) break;
       len = Math.max(1, Math.floor(len * (CAP - 1024) / size));
@@ -323,16 +579,17 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
 
   // calls.sh as the mod runs it ([--tail] [--detail] file harness ids...). A stdout that does not
   // fit keeps whole lines, and every id with a line left out goes to rest, all its lines dropped.
-  async function calls(req, detail) {
+  async function calls(req, detail, signal) {
     const ids = detail ? [callOf(req)] : req.ids;
     const args = [script("calls.sh"), ...(req.tail ? ["--tail"] : []), ...(detail ? ["--detail"] : []), req.file, req.harness, ...ids];
-    const r = await run(args, env, runMs);
+    const r = await run(args, env, runMs, signal);
+    if (signal?.aborted) return null;
     const ok = { code: r.code, stdout: r.stdout, stderr: r.stderr.slice(0, ERR_CHARS), rest: [] };
-    let line = JSON.stringify(reply(req.id, ok));
+    let line = JSON.stringify(reply(req.id, ok, req.v));
     if (Buffer.byteLength(line) + 1 <= CAP) return line;
     const lines = r.stdout.split("\n").filter(Boolean);
     const lineId = (l) => { try { return String(JSON.parse(l).id); } catch { return null; } };
-    let used = Buffer.byteLength(JSON.stringify(reply(req.id, { ...ok, stdout: "", rest: ids }))) + 1;
+    let used = Buffer.byteLength(JSON.stringify(reply(req.id, { ...ok, stdout: "", rest: ids }, req.v))) + 1;
     const kept = [];
     const rest = new Set();
     for (const l of lines) {
@@ -344,7 +601,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     const out = kept.filter((l) => !rest.has(lineId(l)));
     ok.stdout = out.length ? `${out.join("\n")}\n` : "";
     ok.rest = ids.filter((id) => rest.has(id));
-    line = JSON.stringify(reply(req.id, ok));
+    line = JSON.stringify(reply(req.id, ok, req.v));
     return line;
   }
 
@@ -370,7 +627,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     e.keep = later(WATCH_KEEP_MS, () => { if (!e.follows.size && e.watch) { e.watch(); e.watch = null; e.fresh = []; } });
   }
 
-  async function follow(req) {
+  // signal: the request's own. Once it is cancelled the follow is let go with no reply of its
+  // own (handle answers cancelled).
+  async function follow(req, signal) {
     const e = entryOf(req);
     watchOn(e);
     const start = now();
@@ -379,14 +638,16 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       let done = false;
       let timer = null;
       const f = {};
+      const drop = () => finish(null);
       const finish = (woke) => {
         if (done) return;
         done = true;
         cancel(timer);
+        signal?.removeEventListener("abort", drop);
         e.follows.delete(f);
         const fresh = woke === "new" ? e.fresh.splice(0) : [];
         const s = e.s;
-        resolve(JSON.stringify(reply(req.id, { woke, cursor: cursorOf(s, GEN), count: s.turns.length, fresh, replaced: stale(e, req.cursor) })));
+        resolve(woke == null ? null : JSON.stringify(reply(req.id, { woke, cursor: cursorOf(s, GEN), count: s.turns.length, fresh, replaced: stale(e, req.cursor) }, req.v)));
         watchDone(e);
       };
       f.check = () => {
@@ -398,7 +659,10 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         if (e.fresh.length) return finish("new");
       };
       e.follows.add(f);
-      timer = later(Math.max(0, req.wait_ms - (now() - start)), () => finish("timeout"));
+      if (signal?.aborted) return drop();
+      signal?.addEventListener("abort", drop, { once: true });
+      // The wait, and no longer than the request's deadline.
+      timer = later(Math.max(0, Math.min(req.wait_ms, req.deadline_ms ?? DEADLINE_MAX) - (now() - start)), () => finish("timeout"));
       // What is already on disk first: a cursor behind it returns at once.
       pull(e).then(f.check, () => f.check());
     });
@@ -457,30 +721,86 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     return { id: sub.id, take, close };
   }
 
-  async function handle(input) {
-    let req = input;
-    if (typeof input === "string") {
-      try { req = JSON.parse(input); } catch { return JSON.stringify(failure(null, "bad_json", "the line is not JSON")); }
-    }
-    const id = idOf(req);
-    const bad = check(req);
-    if (bad) return JSON.stringify(failure(id, bad.code, bad.message));
-    try {
-      switch (req.op) {
-        case "hello": return JSON.stringify(reply(id, { server: "agent-threads", v: V, hash, gen: GEN, node: process.versions.node, pid: process.pid, cap: CAP, ops: OPS }));
-        case "open": return await open(req);
-        case "turns": return await turns(req);
-        case "turn": return await turn(req);
-        case "calls": return await calls(req, false);
-        case "detail": return await calls(req, true);
-        case "follow": return await follow(req);
+  // The ops that keep their own time: a deadline shortens their wait and they answer what they
+  // have (open and the first page of turns with partial, follow with woke timeout). Any other
+  // op past its deadline answers the error timeout.
+  const SELF_TIMED = ["open", "turns", "follow"];
+  const ENDED = { cancelled: "the request was cancelled", timeout: "the request ran past its deadline" };
+
+  // One connection's requests: handle(line) as the server's own, and close(), which ends every
+  // request it has in flight. cancel { target } ends those in flight here under that id; each
+  // answers the error cancelled. ws: the connection is a WebSocket's, so hello lists its ops.
+  function connection({ ws = false } = {}) {
+    // The requests in flight, by id: one id can be out more than once.
+    const flights = new Map();
+    const stopAll = (list, why) => { for (const c of [...(list ?? [])]) c.abort(why); };
+
+    async function handle(input) {
+      let req = input;
+      if (typeof input === "string") {
+        try { req = JSON.parse(input); } catch { return JSON.stringify(failure(null, "bad_json", "the line is not JSON")); }
       }
-    } catch (err) {
-      if (err instanceof ReadFailed) return JSON.stringify(failure(id, "read_failed", err.message));
-      return JSON.stringify(failure(id, "internal", String(err?.message ?? err).slice(0, READ_ERR_CHARS)));
+      const id = idOf(req);
+      const v = versionOf(req);
+      const bad = check(req);
+      if (bad) {
+        const { code, message, ...more } = bad;
+        return JSON.stringify(failure(id, code, message, v, more));
+      }
+      if (req.op === "hello") {
+        return JSON.stringify(reply(id, { server: "agent-threads", v, hash, gen: GEN, node: process.versions.node, pid: process.pid, cap: CAP, ops: OPS, versions: VERSIONS, capabilities: capabilities(ws), codes: CODES, deadline_max: DEADLINE_MAX, pushes: ws ? PUSH_KINDS : [] }, v));
+      }
+      if (req.op === "cancel") {
+        const list = flights.get(req.target);
+        const found = Boolean(list?.size);
+        stopAll(list, "cancelled");
+        return JSON.stringify(reply(id, { target: req.target, found }, v));
+      }
+      const ctl = new AbortController();
+      const signal = ctl.signal;
+      if (!flights.has(id)) flights.set(id, new Set());
+      flights.get(id).add(ctl);
+      const timer = req.deadline_ms != null && !SELF_TIMED.includes(req.op) ? later(req.deadline_ms, () => ctl.abort("timeout")) : null;
+      const ended = new Promise((r) => signal.addEventListener("abort", () => r(null), { once: true }));
+      const work = (async () => {
+        switch (req.op) {
+          case "open": return open(req, signal);
+          case "turns": return turns(req, signal);
+          case "turn": return turn(req, signal);
+          case "calls": return calls(req, false, signal);
+          case "detail": return calls(req, true, signal);
+          case "follow": return follow(req, signal);
+        }
+        return JSON.stringify(failure(id, "unknown_op", "unknown op", v));
+      })();
+      // Left behind once the request is ended: what it does after that is not the client's.
+      work.catch(() => {});
+      try {
+        const line = await Promise.race([work, ended]);
+        if (line == null || signal.aborted) {
+          const why = signal.reason === "timeout" ? "timeout" : "cancelled";
+          return JSON.stringify(failure(id, why, ENDED[why], v));
+        }
+        return line;
+      } catch (err) {
+        if (err instanceof ReadFailed) return JSON.stringify(failure(id, "read_failed", err.message, v));
+        return JSON.stringify(failure(id, "internal", String(err?.message ?? err).slice(0, READ_ERR_CHARS), v));
+      } finally {
+        cancel(timer);
+        const list = flights.get(id);
+        list?.delete(ctl);
+        if (list && !list.size) flights.delete(id);
+      }
     }
-    return JSON.stringify(failure(id, "unknown_op", "unknown op"));
+
+    // The connection is gone: everything it started ends.
+    function close() { for (const list of [...flights.values()]) stopAll(list, "cancelled"); }
+
+    return { handle, close };
   }
+  // Requests with no connection of their own (tests, and one stdio stream) share this one.
+  const shared = connection();
+  const handle = (input) => shared.handle(input);
 
   function close() {
     closed = true;
@@ -492,8 +812,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // Whether a follow waits (the daemon does not idle out meanwhile).
   const waiting = () => [...sessions.values()].some((e) => e.follows.size > 0);
 
-  // How many sessions it holds now.
+  // How many sessions it holds now, and how many of them hold a tail.
   const count = () => sessions.size;
+  const tails = () => [...sessions.values()].filter((e) => e.tail).length;
 
-  return { handle, close, waiting, count, subscribe, gen: GEN, sleep };
+  return { handle, connection, close, waiting, count, tails, subscribe, gen: GEN, sleep };
 }

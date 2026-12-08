@@ -11,7 +11,7 @@ const stub = () => null;
 mock.module("herdr", () => ({
   writeTextFile: async () => null,
   ...Object.fromEntries(["exec", "hc", "home", "appHome", "readTextFile", "watchFolder", "theme", "themes", "settings", "panes", "terminals",
-    "spaces", "focused", "props", "run", "shared", "setShared", "closeOverlay", "openOverlay", "notify", "nextCommand", "updates", "commands", "window"].map((k) => [k, stub])),
+    "spaces", "focused", "props", "run", "shared", "setShared", "closeOverlay", "openOverlay", "notify", "nextCommand", "updates", "commands", "window", "terminalRows"].map((k) => [k, stub])),
 }));
 
 test("the mod's folder, name.js and the keys.json chord name the same mod", async () => {
