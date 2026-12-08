@@ -5,7 +5,7 @@
 // never followed by Enter or any other submit. Nothing else types into a terminal. The
 // other commands it runs are pane.split (to open itself, and the Pinned column beside it),
 // layout.resize (to give that column its width, a pane Cmd-Shift-T opened the reading width, then a weight that keeps that width), pane.focus (the Terminal button, v
-// between the two panes, back to Threads after the column opens, and before the quote's paste) and pane.close (its own pane, the Pinned column once its Threads pane is gone, and a Trajectory split the row has no room for). The only programs
+// between the two panes, back to Threads after the column opens, and before the quote's paste) and pane.close (its own pane, the Pinned column once its Threads pane is gone, a Trajectory split the row has no room for, and the Inspector's opener when the terminal already has an Inspector or a Chat). The only programs
 // it runs besides its scripts are hc get, git remote get-url and open <the README URL> (the
 // Amp page's button; the scripts run jq, lsof, ps
 // and sqlite3 -readonly). The only file it writes
@@ -17,6 +17,10 @@
 // - Opened with mod.open (keys.json "mod.open:agent-threads"), it is a launcher: it
 //   splits a Threads pane to the right of the focused terminal and closes itself. Opened
 //   on a Threads pane, it focuses that pane's terminal instead.
+// - Split off the focused pane with props().open "inspector" and no terminal (keys.json's
+//   chord and the palette's Open Inspector: pane.split carries props, mod.open none), it is the
+//   pane opener (initOpener): it becomes that terminal's Inspector, or hands over to the
+//   Inspector or the Chat that terminal already has and closes.
 // - As a split pane, props().terminal names the terminal it reads. props().transcript, if
 //   set, pins the pane to that transcript file instead of finding the terminal's session
 //   (for demos and tests beside a terminal that does not run Claude). props().claudeHome
@@ -99,11 +103,11 @@ import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
   rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, isShown, agentReplied, countLabel,
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, linkify, escapeMd,
-  quoteText, inReply, atLeast, foreground, canQuote, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, over, bubbleStyle, bubbleValue, BUBBLES,
+  quoteText, inReply, atLeast, foreground, canQuote, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, toastStyle, toastTone, TOAST_TONES, over, bubbleStyle, bubbleValue, BUBBLES,
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
   REWRAP_PAUSE_MS, keySheet, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
-import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, TO_CHAT } from "./ui.js";
+import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, commandName, openerSelf, openerPlan, aloneColumn, TO_CHAT } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
 import { BURN } from "./core/burn.js";
 import { hash } from "./core/ids.js";
@@ -129,7 +133,7 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, tailNote, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, tailNote, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf } from "./budget.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
@@ -364,6 +368,14 @@ const DAY_MS = 86400000;
 // In the Trajectory, the list's commands from keys.json move through the ledger; the others
 // it does not mean do nothing there (ledgerAction).
 const LEDGER_CMD = { prev: "lprev", next: "lnext", first: "lfirst", latest: "llast", open: "ldetail" };
+// shared("threads.openAsk"): terminal -> { at }, the pane opener's ask of that terminal's Chat
+// for the Inspector (initOpener, openAsked). A mod runs no mod command (test/readonly.test.js),
+// and a shared value redraws every copy, so the Chat sees it at once. OPENER_WAIT_MS: how long
+// the Chat then waits, for the opener's pane to close and the Chat to measure its width again
+// (the opener may have been split off the Chat itself). An ask older than OPENER_ASK_MS is dropped.
+const OPEN_ASK_KEY = "threads.openAsk";
+const OPENER_WAIT_MS = 150;
+const OPENER_ASK_MS = 5000;
 // shared("threads.fit"): panes the launcher just opened, which size themselves to fitWidth once.
 const FIT_KEY = "threads.fit";
 // Each pane's measured width, so the Pinned column and its Threads pane can resize together.
@@ -692,7 +704,7 @@ function launch() {
     return null;
   }
   if (!pane?.terminal) {
-    notify({ title: "Agent Threads", body: `Focus a ${AGENT_NAMES} terminal first, then open Threads beside it.`, level: "info", timeout: 4000 });
+    notify({ title: "Agent Threads", body: `Focus a ${AGENT_NAMES} terminal first, then open Threads beside it.`, level: "warning", timeout: 4000 });
     return null;
   }
   const known = shared(MAP_KEY)?.[pane.terminal];
@@ -1386,6 +1398,78 @@ export default class Threads extends View {
       });
       return;
     }
+    if ((p.open === "inspector" || p.open === "pinned") && !p.terminal) { this.initOpener(p, cx); return; }
+    this.start(p, cx);
+  }
+
+  // ---- the pane opener (ui.js openerSelf, openerPlan) ----
+  // A pane split off the focused pane to open the Inspector from anywhere. Until it knows its
+  // own pane it draws nothing (a line after 1.5 s: with two such panes Herdr restored, only
+  // the keyboard says which is which). Then: the terminal's Inspector is open, so focus it and
+  // close; its Chat is open, so close, focus the Chat and ask it for the Inspector, as y does
+  // there; or this pane is the Inspector, alone beside the terminal: it starts as the pane y
+  // splits off, on that terminal (start), with alone set so it does not close with a Chat.
+  // props().open "pinned" (the palette's Open Pinned): the terminal's Chat is asked for its
+  // Pinned column, as v there; with no Chat this pane is the Chat, at the width Cmd-Shift-T
+  // gives one, and opens the column once it has that width (openDue).
+  initOpener(p, cx) {
+    const want = p.open === "pinned" ? "pinned" : "inspector";
+    this.launcher = true;
+    this.opener = { at: Date.now(), want };
+    const step = (cx) => {
+      if (this.forgotten || !this.launcher) return;
+      const maps = { byTerminal: shared(MAP_KEY), trajByTerminal: shared(TRAJ_MAP_KEY), pinnedByTerminal: shared(PIN_MAP_KEY) };
+      // A pane another live copy holds. A copy a reload replaced beats no more (budget.js
+      // sweepGhosts), so the entry it left does not keep its own pane from the copy after it.
+      const now = Date.now();
+      const held = new Set([...windowState().panes].filter((e) => e.pane && now - (e.beat ?? 0) <= GHOST_MS).map((e) => e.pane));
+      // A restored pane is taken only once a fresh one would have been listed.
+      const self = openerSelf({ panes: panes(), focused: focused()?.pane ?? null, ...maps, held, want });
+      if (!self || (self.terminal && panes().find((x) => x.pane === self.pane)?.focused !== true && Date.now() - this.opener.at < 1000)) {
+        if (!this.opener.lost && Date.now() - this.opener.at >= 1500) { this.opener.lost = true; cx.notify(); }
+        this.after(cx, self ? 250 : 500, step);
+        return;
+      }
+      const plan = self.terminal ? { do: want === "pinned" ? "chat" : "adopt", terminal: self.terminal } : openerPlan({ panes: panes(), self: self.pane, ...maps, want });
+      if (plan.do === "chat") {
+        this.launcher = false;
+        this.opener = null;
+        this.myPane = self.pane;
+        remember(plan.terminal, self.pane, MAP_KEY, { opened: true });
+        // Fresh from the split (not a pane Herdr restored): the reading width, then the column.
+        if (!self.terminal) {
+          setShared(FIT_KEY, { ...(shared(FIT_KEY) ?? {}), [self.pane]: true });
+          this.openPin = Date.now();
+        }
+        this.start({ ...p, terminal: plan.terminal }, cx);
+        if (this.mem) this.mem.pane = self.pane;
+        cx.notify();
+        return;
+      }
+      if (plan.do === "adopt") {
+        this.launcher = false;
+        this.opener = null;
+        this.myPane = self.pane;
+        remember(plan.terminal, self.pane, TRAJ_MAP_KEY, { alone: true });
+        // Fresh from the split (not a pane Herdr restored): the kept width once its own is
+        // known (aloneSize). The widths on the way there are not the owner's.
+        if (!self.terminal) { this.aloneFit = true; this.holdTrajWidth(5000); }
+        this.start({ ...p, terminal: plan.terminal, view: "trajectory", alone: true }, cx);
+        // Its pane in the window's registry now (findSelf skips a pane already known), so
+        // another opener's copy does not take this pane too (openerSelf, held).
+        if (this.mem) this.mem.pane = self.pane;
+        cx.notify();
+        return;
+      }
+      run("pane.close", { pane: self.pane });
+      if (plan.do === "none") notify({ title: "Agent Threads", body: `Focus a ${AGENT_NAMES} terminal first, then open ${want === "pinned" ? "Pinned" : "the Inspector"} beside it.`, level: "info", timeout: 4000 });
+      else run("pane.focus", { pane: plan.pane });
+      if (plan.do === "ask") setShared(OPEN_ASK_KEY, { ...(shared(OPEN_ASK_KEY) ?? {}), [plan.terminal]: { at: Date.now(), ...(want === "pinned" ? { what: "pinned" } : {}) } });
+    };
+    this.after(cx, 0, step);
+  }
+
+  start(p, cx) {
     this.terminal = p?.terminal ?? null;
     this.pinned = p?.transcript ?? null;
     // props().transcriptOn: the machine the pinned transcript is on (null: this computer).
@@ -1404,6 +1488,9 @@ export default class Threads extends View {
     // pane too narrow to split), until y, Esc or its Chat button.
     this.trajPane = p?.view === "trajectory";
     this.traj = this.trajPane;
+    // alone: the Inspector opened for a terminal with no Chat (initOpener). It stays when a
+    // Chat that opened beside it later closes.
+    this.alone = this.trajPane && p?.alone === true;
     // Its dock (TRD-24): props().dock "bottom", a pane along the bottom of the tab, under the
     // Chat's row; else "right", beside the Chat in its row. Nothing opens a bottom pane yet.
     this.trajDock = this.trajPane && p?.dock === "bottom" ? "bottom" : "right";
@@ -1838,7 +1925,8 @@ export default class Threads extends View {
       const caps = cardLabelColor(c, c.raised);
       const band = bandFill(c);
       const bandWord = band === c.raised ? "raised" : band === c.selected ? "selected" : band;
-      return `${x.name ?? x.id ?? "?"}: ansi5 ${contrast(c.ansi5, c.background)} muted ${contrast(c.muted, c.background)} label ${label === c.ansi5 ? "ansi5" : `mix ${contrast(label, c.background)}`} card label ${caps === c.muted ? "muted" : "foreground"} (${contrast(c.muted, c.raised)} on raised) cmd ${cmd === c.muted ? "muted" : "foreground"}/${cmdSel === c.muted ? "muted" : "foreground"} (${contrast(c.muted, c.background)}/${contrast(c.muted, c.selected)} on background/selected) day band ${bandWord} (${contrast(band, c.background)} on background; raised ${contrast(c.raised, c.background)}, selected ${contrast(over(c.selected, c.background), c.background)})`;
+      const toast = toastStyle(c, "notice");
+      return `${x.name ?? x.id ?? "?"}: ansi5 ${contrast(c.ansi5, c.background)} muted ${contrast(c.muted, c.background)} label ${label === c.ansi5 ? "ansi5" : `mix ${contrast(label, c.background)}`} card label ${caps === c.muted ? "muted" : "foreground"} (${contrast(c.muted, c.raised)} on raised) cmd ${cmd === c.muted ? "muted" : "foreground"}/${cmdSel === c.muted ? "muted" : "foreground"} (${contrast(c.muted, c.background)}/${contrast(c.muted, c.selected)} on background/selected) day band ${bandWord} (${contrast(band, c.background)} on background; raised ${contrast(c.raised, c.background)}, selected ${contrast(over(c.selected, c.background), c.background)}) toast ${contrast(toast.fill, c.background)} on background, text ${contrast(toast.ink, toast.fill)}, notice edge ${contrast(toast.edge, c.background)}`;
     });
     return this.contrastMemo;
   }
@@ -4450,7 +4538,58 @@ export default class Threads extends View {
     // A bottom Trajectory pane says so in its entry, so the Chat leaves it out of its row.
     const dock = this.trajPane && this.trajDock === "bottom" ? "bottom" : null;
     const was = shared(key)?.[this.terminal];
-    if (was?.pane !== mine || (was?.dock ?? null) !== dock) this.after(cx, 0, () => remember(this.terminal, mine, key, dock ? { dock } : {}));
+    const alone = this.alone === true;
+    if (was?.pane !== mine || (was?.dock ?? null) !== dock || Boolean(was?.alone) !== alone) this.after(cx, 0, () => remember(this.terminal, mine, key, { ...(dock ? { dock } : {}), ...(alone ? { alone } : {}) }));
+  }
+
+  // In the Chat: the pane opener asked for this terminal's Inspector (initOpener). The ask is
+  // taken once and cleared; the Inspector is then shown, never closed: beside the Chat, in the
+  // Chat's own pane when it is narrow, or focused when it is open.
+  openAsked(cx) {
+    if (this.sideKey()) return;
+    const ask = shared(OPEN_ASK_KEY)?.[this.terminal];
+    if (!ask || ask.at === this.askSeen) return;
+    this.askSeen = ask.at;
+    this.after(cx, 0, () => { const { [this.terminal]: _mine, ...rest } = shared(OPEN_ASK_KEY) ?? {}; setShared(OPEN_ASK_KEY, rest); });
+    if (Date.now() - ask.at > OPENER_ASK_MS) return;
+    if (ask.what === "pinned") this.after(cx, OPENER_WAIT_MS, (cx) => { if (!this.forgotten) this.showPinned(cx); });
+    else this.after(cx, OPENER_WAIT_MS, (cx) => { if (!this.forgotten) this.showInspector(cx); });
+  }
+  // The Inspector shown, never closed. From the Pinned view in the Chat's own pane (a pane too
+  // narrow for the column), where y does nothing, the pane goes back to the list first.
+  showInspector(cx) {
+    if (this.traj) return;
+    if (this.view === "pinned" && !this.pinnedPane) this.setView("all");
+    if (this.action("trajectory", cx)) cx.notify();
+  }
+  // The Pinned column shown, never closed: opened beside the Chat, focused when it is open,
+  // or the Pinned view in a pane too narrow for a column (left alone when it shows already).
+  showPinned(cx) {
+    if (this.traj && !this.trajPane) this.leaveTraj();
+    if (this.view !== "pinned" && this.action("pinned", cx)) cx.notify();
+  }
+  // In the Inspector the opener became: from the half of the terminal's room the split gave it
+  // to the width the Inspector was left at (threads.trajWidth), or TRAJ_COL, once (ui.js
+  // aloneColumn). It stays at that px, as the Inspector beside a Chat does.
+  aloneSize() {
+    if (!this.aloneFit || this.paneW == null) return;
+    const me = this.me();
+    if (!me) return;
+    this.aloneFit = false;
+    const px = aloneColumn(this.paneW + PANE_FRAME, this.keptTrajWidth() ?? TRAJ_COL);
+    if (px == null) return;
+    this.holdTrajWidth(3000);
+    run("layout.resize", { id: me.pane, px });
+  }
+  // In a Chat the opener became for Open Pinned: the column opens once the pane has the width
+  // Cmd-Shift-T gives a Chat (fitOnOpen, and its resize done), or after 4 s as it is.
+  openDue(cx) {
+    if (this.openPin == null) return;
+    const me = this.me();
+    const ready = me && this.paneW != null && this.prefsLoaded && !shared(FIT_KEY)?.[me.pane] && !this.weighAfter;
+    if (!ready && Date.now() - this.openPin < 4000) return;
+    this.openPin = null;
+    this.showPinned(cx);
   }
 
   // Live data changed: a new turn or status in the terminal means look again.
@@ -4467,7 +4606,10 @@ export default class Threads extends View {
   poll(cx) {
     if (!this.terminal || this.launcher) return;
     this.findSelf(cx);
+    this.openAsked(cx);
     this.fitOnOpen();
+    this.aloneSize();
+    this.openDue(cx);
     this.settleSplit(cx);
     this.rowLandGone(cx);
     this.trajGiveBack(cx);
@@ -5895,7 +6037,7 @@ export default class Threads extends View {
     // px (rowPlan, from settleSplit).
     const row = fit.T != null ? { T: fit.T, S: fit.S, m: fit.m, chat: fit.chat ?? fit.m, traj: fit.traj, trajPane: traj.pane } : null;
     this.splitAsk = { before: panes().map((p) => p.pane), px, back: auto ? me.pane : null, until: Date.now() + 4000, row, stack };
-    run("pane.split", { pane: traj ? traj.pane : me.pane, direction: "right", mod: MOD, props: { ...(props() ?? {}), view: "pinned" } });
+    run("pane.split", { pane: traj ? traj.pane : me.pane, direction: "right", mod: MOD, props: { ...this.splitProps(), view: "pinned" } });
     return true;
   }
   // The column's opening with the Trajectory open. With the row on weights the terminals hold
@@ -6006,7 +6148,8 @@ export default class Threads extends View {
     // The probe's width may be measured after this: held until the fitted width is in.
     this.holdTrajWidth(TRAJ_W_HOLD);
     // Put under the Chat while it was measured: no px, which would be heights, and no landing.
-    if (this.stacked()) return;
+    // The fit's px go to the Chat and the Trajectory alone, so the column's place is not asked.
+    if (!this.mayPx(true)) return;
     // Not measured in time: the width asked for, as before.
     if (!a.seen) { run("layout.resize", { id: a.made, px: a.px }); return; }
     const me = this.me();
@@ -6070,6 +6213,8 @@ export default class Threads extends View {
     const side = !this.pinnedPane && !this.trajPane;
     // The column's give was against the row with the Trajectory: gone with it.
     if (closed) this.pinChatBack = null;
+    // Closed from where it was not beside the Chat: no width is given back, and no weights.
+    if ((closed || gone) && side && this.leftApart(cx)) { this.trajChatBack = null; return; }
     // The column's close still under way: both side panes closed together (rowCloseBoth).
     const closing = closed && side ? this.rowClosing() : null;
     if (closing && this.me()) {
@@ -6427,8 +6572,9 @@ export default class Threads extends View {
   // ---- px, and the panes the poll may send it to
   // Herdr takes a px size along the split a pane sits in: in a column it is a height, and two of
   // them run past the window's edge. A mod cannot read the tree, so the poll asks first (mayPx)
-  // and sends none while the panes' own sizes show one under the other; what was to be sent is
-  // kept as it was, so a later poll asks again. Keys and splits ask too (stacked).
+  // and sends none while the panes' own sizes show one under the other, or do not show a row
+  // (moved, off); what was to be sent is kept as it was, so a later poll asks again. Keys and
+  // splits ask too (stacked). A weight has no axis either, and waits on the same answer.
   // The Chat and the Trajectory, or with no Trajectory the Chat and the column, each with its
   // own last size: null when it is not known (not laid out, zoomed, in another tab, or measured
   // at a width the pane no longer has).
@@ -6437,34 +6583,67 @@ export default class Threads extends View {
     const other = this.trajRightOpen() ?? this.pinnedPaneOpen();
     if (!chat || !other) return null;
     const me = this.me()?.pane;
-    const z = [chat, other].map((p) => {
+    const look = (p) => {
       let e = p.pane === me ? this.mem : null;
       if (!e) for (const x of windowState().panes) if (x.pane === p.pane && (!e || (x.born ?? 0) > (e.born ?? 0))) e = x;
       const at = p.pane === me ? this.paneW : shared(WIDTH_KEY)?.[p.pane];
       const { w, h } = e?.size ?? {};
       if (!Number.isFinite(h) || p.zoomed || p.tab !== chat.tab || !(Math.abs(Math.round(w) - Math.round(at)) <= 1)) return null;
       return { w: Math.round(w) + PANE_FRAME, h: Math.round(h) };
-    });
+    };
+    const z = [chat, other].map(look);
     const ids = [chat.pane, other.pane];
     const v = shared(ROW_AT_KEY)?.[this.terminal];
     const rec = Array.isArray(v?.ids) && v.n && typeof v.n === "object" && Number.isFinite(v.h) && v.h > 0 ? v : null;
     const all = z.every(Boolean);
+    const high = all ? Math.max(z[0].h, z[1].h) : null;
+    // The column beside the Trajectory, the row's third pane: at another height it has a pane
+    // over or under it, and a px would be its height (off). Read from the sizes each time, and
+    // not kept: the Chat and the Trajectory are still a row, and their own split still fits.
+    const pin = other.pane === this.pinnedPaneOpen()?.pane ? null : this.pinnedPaneOpen();
+    const third = pin ? look(pin) : null;
     const apart = all && Math.abs(z[0].h - z[1].h) > APART_SLOP;
+    const off = all && !apart && Boolean(third) && Math.abs(third.h - high) > APART_SLOP;
     const alike = all && Math.abs(z[0].w - z[1].w) <= APART_ALIKE;
     const mine = Boolean(rec) && ids.every((id) => rec.ids.includes(id));
     const kept = all && mine && ids.every((id, i) => Math.abs(z[i].w - rec.n[id]) <= 1);
     const even = alike && !kept && Boolean(rec) && [2, 3].some((n) => z.every((x) => x.h <= rec.h / n && x.h >= rec.h / n - APART_BAND));
-    return { ids, z, rec, all, apart, alike, mine, kept, even, stacked: apart || even };
+    // At the height the row was last seen at. A window resized changes a row's height, and
+    // then its widths stay (px) or go by one factor (weights). Any other widths at another
+    // height are what a pane moved leaves as well (the Chat beside the terminal with the
+    // Trajectory under both: one height, and no row): not known, so nothing is sent.
+    const level = all && Boolean(rec) && Math.abs(high - rec.h) <= APART_SLOP;
+    const was = mine ? ids.map((id) => rec.n[id]) : [];
+    const scaled = all && was.every((x) => x > 0) && rowEvent(was, z.map((x) => x.w)).kind === "scale";
+    const moved = all && !apart && mine && rec.apart !== true && !level && !kept && !scaled;
+    return { ids, z, rec, all, apart, alike, mine, kept, even, level, scaled, moved, off, stacked: apart || even || moved };
   }
-  mayPx() {
+  mayPx(pair = false) {
     const l = this.rowLook();
-    return !l || !(l.stacked || (l.mine && l.rec.apart === true));
+    return !l || !(l.stacked || (l.off && !pair) || (l.mine && l.rec.apart === true));
   }
   // For w, - and =, y and v: the Chat and its neighbour one under the other, as the poll asks
   // (mayPx). Then a key sends nothing and says why, and a split sends no px: the new pane takes
   // half the pane it splits off, Herdr's own, and the row is not landed on weights.
   stacked() {
     return !this.mayPx();
+  }
+  // A side pane closed from where it was not beside the Chat: kept as apart with its pane now
+  // gone (rowLearn), the column last seen off the row, or the panes left not side by side. The widths and weights its close would
+  // send are a row's, and this was none: the records go (rowForget), and nothing is sent.
+  leftApart(cx) {
+    const me = this.me()?.pane;
+    const rec = shared(ROW_AT_KEY)?.[this.terminal];
+    const gone = (id) => Boolean(id) && !panes().some((p) => p.pane === id);
+    const was = Boolean(me) && rec?.apart === true && Array.isArray(rec.ids) && rec.ids[0] === me && gone(rec.ids[1]);
+    // The column, the row's third pane, closed from over or under another pane (rowLearn).
+    const off = gone(this.pinOff);
+    if (off) this.pinOff = null;
+    if (!was && !off && this.mayPx()) return false;
+    this.rowCloseDue = null;
+    this.rowCloseFix = null;
+    this.rowForget(cx);
+    return true;
   }
   // The row's record and any landing dropped with no px: only the terminals' S is kept, for the
   // next landing's first weight.
@@ -6475,11 +6654,23 @@ export default class Threads extends View {
     if (ent?.k > 0) this.rowSave({ S: ent.S ?? null }, cx);
   }
   // At the Chat's poll, and there only: what rowAt keeps, once the sizes have been the same for
-  // a while. Seen one under the other for two still times: apart, so a window resized after that
-  // does not read as a row. Off again, for as long, by heights that agree and widths that do not:
-  // a height alone cannot tell a column in a larger window from a row.
+  // a while. Seen one under the other, or moved (rowLook), for two still times: apart, so a
+  // window resized after that does not read as a row. Off again, for as long, by widths that
+  // differ at heights that agree at the row's own, the height kept from when it was last a row:
+  // heights that only agree are also what the Chat beside the terminal and the Trajectory under
+  // both have, and a px there is the Trajectory's height. A row put back in a window whose
+  // height changed meanwhile stays apart until a side pane is opened again: Herdr tells a mod
+  // no pane's place, and sending nothing is the safe side of that.
   rowLearn(cx) {
     const l = this.rowLook();
+    // The column seen at another height than the row (off), for its close (leftApart): the
+    // row's record was not followed while it was there. Off again once it is seen beside the
+    // others: the Trajectory, or with that closed the Chat (the pair, not apart).
+    const pin = this.pinnedPaneOpen()?.pane;
+    if (pin && l?.all) {
+      if (this.trajRightOpen()) this.pinOff = l.off ? pin : null;
+      else if (!l.stacked && !(l.mine && l.rec.apart === true)) this.pinOff = null;
+    }
     if (!l?.all) { this.apartSeen = null; return; }
     const sig = JSON.stringify(l.z);
     const now = Date.now();
@@ -6491,7 +6682,7 @@ export default class Threads extends View {
     if ((l.stacked || held) && still < 2 * PAIR_STILL_MS) return;
     let v;
     if (l.stacked) v = rec && !held ? { ids, n: {}, h: rec.h, apart: true } : null;
-    else if (!l.alike || (!held && (l.kept || !l.mine))) v = { ids, n: { [ids[0]]: z[0].w, [ids[1]]: z[1].w }, h: Math.max(z[0].h, z[1].h) };
+    else if (held ? !l.alike && l.level : !l.alike || l.kept || l.scaled || !l.mine) v = { ids, n: { [ids[0]]: z[0].w, [ids[1]]: z[1].w }, h: Math.max(z[0].h, z[1].h) };
     if (!v || (rec && JSON.stringify([v.ids, v.n, v.h, v.apart]) === JSON.stringify([rec.ids, rec.n, rec.h, rec.apart]))) return;
     const put = () => {
       const open = new Set(panes().map((p) => p.pane));
@@ -6584,7 +6775,7 @@ export default class Threads extends View {
     if (!plan) return;
     if (now - plan.at > 10000 || !n[plan.probe]) { this.rowPlan = null; return; }
     const placed = Math.abs(n[plan.probe] - plan.t) <= 2 && Object.entries(plan.held).every(([id, px]) => Math.abs((n[id] ?? -99) - px) <= 2);
-    if (placed && still) this.rowBegin(plan, n, rp, cx);
+    if (placed && still && this.mayPx()) this.rowBegin(plan, n, rp, cx);
   }
   // The Chat may not draw when only the panes past it move: a measure once the row is still,
   // so the record follows before the next drag rather than on the 1 s poll.
@@ -6628,6 +6819,8 @@ export default class Threads extends View {
     const g = this.rowLand;
     const now = Date.now();
     const same = Object.keys(g.ids).length === Object.keys(rp.ids).length && Object.entries(g.ids).every(([r, id]) => rp.ids[r] === id);
+    // A weight has no axis either: none to a pane seen over or under another.
+    if (same && !this.mayPx()) { this.rowQuit(cx, "the panes are not side by side during a landing"); return; }
     if (!same || Object.entries(g.held).some(([id, px]) => Math.abs((n[id] ?? -99) - px) > 2)) { this.rowQuit(cx, same ? "a held pane moved during a landing" : "the panes changed during a landing"); return; }
     const m = n[g.probe];
     if (g.final) {
@@ -6936,6 +7129,8 @@ export default class Threads extends View {
       // close itself here while it is under way; and a move that stops halfway must still
       // leave a Chat open.)
       const main = this.mainPane();
+      // The Inspector opened with no Chat is not that Chat's: it stays when the Chat closes.
+      if (this.alone) return;
       if (main) this.mainSeen = true;
       else if (this.mainSeen && !this.closing) {
         const me = this.me();
@@ -6956,7 +7151,8 @@ export default class Threads extends View {
       const closing = this.rowClosing();
       const back = this.pinChatBack;
       this.pinChatBack = null;
-      if (closing) this.rowCloseBoth(closing.targets[this.me()?.pane], cx);
+      if (this.leftApart(cx)) this.weighAt = null;
+      else if (closing) this.rowCloseBoth(closing.targets[this.me()?.pane], cx);
       else if (ent?.k > 0 && ent.ids?.pin) {
         const targets = Object.fromEntries(Object.values(ent.ids).filter((id) => id !== ent.ids.pin).map((id) => [id, ent.n[id]]));
         if (back && ent.ids.chat) targets[ent.ids.chat] = this.chatHome = back.px;
@@ -8241,10 +8437,12 @@ export default class Threads extends View {
     return true;
   }
 
-  // A toast above the footer for ms (2 s by default). Returns its time, which names it.
-  say(text, icon, cx, ms = 2000) {
+  // A toast above the footer for ms (2 s by default). Returns its time, which names it. Its
+  // tone (info, done, notice, error: ui.js toastStyle) is the icon's unless one is given:
+  // notice for what could not be done.
+  say(text, icon, cx, ms = 2000, tone = null) {
     const at = Date.now() + Math.random();
-    this.toast = { text, icon, at };
+    this.toast = { text, icon, at, tone: tone ?? toastTone(icon) };
     this.after(cx, ms, (cx) => {
       if (this.copied?.at === at) this.copied = null;
       if (this.toast?.at === at) this.toast = null;
@@ -8996,7 +9194,7 @@ export default class Threads extends View {
       this.scrollTo = { key: this.sel, how: "center" };
     };
     switch (name) {
-      // Up and down (k and j) follow the rail: they stop only at turns with a tick
+      // Up and down (k and j) follow the rail, outside a search: they stop only at turns with a tick
       // (railStop), so with Agent messages on the rail off they pass over agent messages.
       // From a turn with no tick (a click selected it) they go to the nearest tick that way;
       // at either end the selection stays. When no turn in the list has a tick (a finished
@@ -9005,7 +9203,9 @@ export default class Threads extends View {
         const d = name === "next" ? 1 : -1;
         // Show earlier and Show later are stops either way (railStop finds no turn for them),
         // but no rail tick: only a turn's tick turns the rail's stops on.
-        const stop = steps.some((k) => k !== "older" && k !== "newer" && this.railStop(k)) ? (k) => this.railStop(k) : () => true;
+        // With a search on, the list is its matches: each is a stop, an agent message's too,
+        // so no match is passed over.
+        const stop = !this.filterText() && steps.some((k) => k !== "older" && k !== "newer" && this.railStop(k)) ? (k) => this.railStop(k) : () => true;
         let i = at < 0 ? steps.length : at + d;
         if (at < 0) do i--; while (i > 0 && !stop(steps[i]));
         else while (i >= 0 && i < steps.length && !stop(steps[i])) i += d;
@@ -9272,14 +9472,26 @@ export default class Threads extends View {
   // In the Trajectory, the list's commands move through the ledger instead (LEDGER_CMD).
   // Shown in the Chat's own pane, the Chat's views (ui.js TO_CHAT) go back to the Chat first,
   // as its Chat button does: beside the Chat, commandTaker sends them to the Chat's pane.
-  command(name, cx) {
+  // "inspector" is the Inspector's command, and "trajectory", its name before, the same one
+  // (ui.js commandName), but for one case: on the focused Inspector pane "inspector" closes
+  // the pane, as the key that opens DevTools closes them (closeInspector). y, and
+  // "trajectory", go to the Chat from there as before.
+  command(asked, cx) {
+    const name = commandName(asked);
     this.openWait = null;
+    if (String(asked) === "inspector" && this.trajPane && this.me()?.focused && this.closeInspector(cx)) {
+      if (this.debug) this.lastCommand = { n: (this.lastCommand?.n ?? 0) + 1, name: "inspector", acted: true };
+      return;
+    }
     if (this.traj && !this.trajPane && TO_CHAT.has(String(name).split(":")[0])) this.leaveTraj();
+    // The Inspector's command from the Pinned view in the Chat's own pane: back to the list
+    // first, since nothing in that view opens it (action). y there still does nothing.
+    if (name === "trajectory" && !this.traj && this.view === "pinned" && !this.pinnedPane) this.setView("all");
     const acted = this.traj ? this.ledgerAction(LEDGER_CMD[name] ?? name, cx) : this.action(name, cx);
     // props().debug: the last command's own name (the part before any colon, so a search's
     // text never reaches the report) and whether it acted, for test/herdr-still.sh: Herdr
     // answers ok for any agent-threads.<name>, one we have or not.
-    if (this.debug) this.lastCommand = { n: (this.lastCommand?.n ?? 0) + 1, name: String(name).split(":")[0], acted: Boolean(acted) };
+    if (this.debug) this.lastCommand = { n: (this.lastCommand?.n ?? 0) + 1, name: String(asked).split(":")[0], acted: Boolean(acted) };
     if (acted) cx.notify();
   }
 
@@ -9891,7 +10103,7 @@ export default class Threads extends View {
   frame(cx, light) {
     if (this.gal) return this.galleryView();
     if (this.outv) return this.outputView();
-    if (this.launcher) return div();
+    if (this.launcher) return this.opener?.lost ? div().size_full().p(16).text_size(13).child(`Click this pane to show its ${this.opener.want === "pinned" ? "Chat" : "Inspector"}, or close it.`) : div();
     this.light = light;
     this.renders = (this.renders ?? 0) + 1;
     this.monoFont = null;
@@ -10478,7 +10690,7 @@ export default class Threads extends View {
 
   // ---- the pane's name in Herdr's own header (Herdr 0.1.17 pane.rename; ui.js nameStep) ----
   // Once a second: the name this pane should carry ("Claude Code · <title>", "Pinned",
-  // "Trajectory"), written only while the pane is unnamed or still carries the name the mod
+  // "Inspector"), written only while the pane is unnamed or still carries the name the mod
   // wrote last (shared(NAMES_KEY), per pane). A name a person gave, or a person's clear, stays.
   // On a Herdr without the command nothing is written and paneNamed stays false, so the pane
   // looks as it did. paneNamed: Herdr's header shows a name for this pane (the mod's or a
@@ -10583,7 +10795,7 @@ export default class Threads extends View {
     const pinTip = col ? "Go to the Pinned column (v)" : pinColumn(this.pw()) ? "Open the Pinned column beside Threads (v)"
       : `Show Pinned in this pane: a Pinned column needs Threads ${PIN_SPLIT_MIN} px wide (v)`;
     const traj = this.trajPaneOpen();
-    const trajTip = traj ? "Go to the Trajectory (y)" : this.pw() >= TRAJ_SPLIT_MIN ? "Open the Trajectory beside the Chat (y)" : "Show the Trajectory in this pane (y)";
+    const trajTip = traj ? "Go to the Inspector (y)" : this.pw() >= TRAJ_SPLIT_MIN ? "Open the Inspector beside the Chat (y)" : "Show the Inspector in this pane (y)";
     return [
       ["th-search", "search", "Search (/)", "filterToggle", this.filtering || Boolean(this.query), null],
       // The quote key may be y: then the button still opens it, and its tip names no key.
@@ -14842,7 +15054,9 @@ export default class Threads extends View {
   openTraj() {
     if (this.trajPane) {
       const main = this.mainPane();
+      // With no Chat (the Inspector opened alone), back to the terminal.
       if (main) run("pane.focus", { pane: main.pane });
+      else this.focusTerminal();
       return true;
     }
     if (this.traj) { this.leaveTraj(); return true; }
@@ -14876,8 +15090,27 @@ export default class Threads extends View {
     this.trajOpen = true;
     // The selected turn goes with it (syncSel), so the new pane opens on it.
     this.selSent = null;
-    run("pane.split", { pane: me.pane, direction: "right", mod: MOD, props: { ...(props() ?? {}), view: "trajectory" } });
+    run("pane.split", { pane: me.pane, direction: "right", mod: MOD, props: { ...this.splitProps(), view: "trajectory" } });
     return true;
+  }
+  // The Inspector's pane closes itself (the "inspector" command on it, keys.json's
+  // cmd-alt-i): the keyboard goes to its Chat, or to the terminal when it has none, and the
+  // Chat takes its width back as after any close of the pane (trajGiveBack).
+  closeInspector(cx) {
+    const me = this.me();
+    if (!me) return false;
+    if (this.closing) return true;
+    const main = this.mainPane();
+    if (main) run("pane.focus", { pane: main.pane });
+    else this.focusTerminal(cx);
+    this.closing = true;
+    run("pane.close", { pane: me.pane });
+    return true;
+  }
+  // The props a pane split off this one starts from: this pane's, without the opener's own.
+  splitProps() {
+    const { open: _open, alone: _alone, ...rest } = props() ?? {};
+    return { ...rest, terminal: this.terminal };
   }
   // The Trajectory in the Chat's own pane, on the Chat's selected turn; and back, on the
   // turn the Trajectory had selected, or at the Chat's end (leaveTraj).
@@ -15647,7 +15880,7 @@ export default class Threads extends View {
       .children(coarse(wide.map(([a, z]) => [a / cw, z / cw]), 60).map(([a, z]) => div().absolute().top(0).h_full().left(a * cw).w(Math.max(1, (z - a) * cw)).bg(alpha(color, 0.5))));
   }
 
-  // The heading, 40 px: the list icon and "Trajectory", the failures with the
+  // The heading, 40 px: the list icon and "Inspector", the failures with the
   // previous and next arrows, then the timeline button from TL_MIN_W px, the settings button,
   // and the Chat button when the Trajectory shows in the Chat's own pane.
   // In a Trajectory pane that Herdr's own header names (syncName), the list icon and the word
@@ -15668,7 +15901,7 @@ export default class Threads extends View {
       const inChat = this.traj && !this.trajPane;
       // Its own named pane with no failed call: no heading, and nothing built for it.
       if (!inChat && named && !fails) return null;
-      const icon = () => div().id("th-traj-icon").flex_none().relative().tooltip(fails ? `Trajectory · ${fails}` : "Trajectory")
+      const icon = () => div().id("th-traj-icon").flex_none().relative().tooltip(fails ? `Inspector · ${fails}` : "Inspector")
         .child(svg(ICON("list")).size(14).text_color(t.muted))
         .when(Boolean(fails), (el) => el.child(div().id("th-traj-icon-fails").absolute().top(-2).right(-3).size(6).rounded(3).bg(t.blocked)));
       const head = h_flex().id("th-traj-heading").flex_none().h(LEDGER_HEAD).px(COMPACT_PAD).gap(2).items_center().border_b(1).border_color(t.border);
@@ -15683,7 +15916,7 @@ export default class Threads extends View {
       .children(this.trajTools(t, L, shown, i));
     return h_flex().id("th-traj-heading").flex_none().h(LEDGER_HEAD).px(10).gap(8).items_center().border_b(1).border_color(t.border)
       .child(svg(ICON("list")).size(14).flex_none().text_color(t.muted))
-      .child(div().flex_none().text_size(13.5).font_semibold().text_color(t.foreground).child("Trajectory"))
+      .child(div().flex_none().text_size(13.5).font_semibold().text_color(t.foreground).child("Inspector"))
       .children(this.trajTools(t, L, shown, i));
   }
 
@@ -16687,16 +16920,33 @@ export default class Threads extends View {
         .child(div().flex_none().child("Jump to latest")));
   }
 
+  // A toast's colours for a tone, kept per theme: they are searched for, and a toast is drawn
+  // every frame it shows.
+  toastLook(t, tone) {
+    const k = `${t.background}|${t.foreground}|${t.popover}|${t.raised}|${t.border}|${t.muted}|${t[TOAST_TONES[tone] ?? TOAST_TONES.info]}|${t.accent}|${tone}`;
+    const m = (this.toastMemo ??= new Map());
+    let v = m.get(k);
+    if (!v) {
+      v = toastStyle(t, tone);
+      if (m.size > 16) m.clear();
+      m.set(k, v);
+    }
+    return v;
+  }
+
   toastView(t) {
     // Just above the footer, whose hints can wrap to two lines, and above the pill.
     const pill = this.pillShown() ? PILL_H + PILL_GAP : 0;
+    const look = this.toastLook(t, this.toast.tone ?? toastTone(this.toast.icon));
     return h_flex().absolute().bottom(this.footSpace() + 6 + pill).left(0).right(0).justify_center()
       // It takes the click, so a click on it reaches nothing under it: a row, or a pin's unpin
       // button it covers (pinButtons). The press-down goes on, so Herdr still focuses the pane.
-      .child(h_flex().id("th-toast").min_h(32).max_w(Math.max(120, this.width - 24)).px(12).py(6).gap(7).items_center().rounded(8).bg(this.solidFill(t)).border_1().border_color(t.border).shadow_md()
+      // Its colours stand off the list (ui.js toastStyle): a fill a clear step from the
+      // background and an edge and icon in the tone's colour.
+      .child(h_flex().id("th-toast").min_h(32).max_w(Math.max(120, this.width - 24)).px(12).py(6).gap(7).items_center().rounded(8).bg(look.fill).border_1().border_color(look.edge).shadow_md()
         .on_click((_e, cx) => cx.stop_propagation())
-        .text_size(12.5).text_color(t.foreground)
-        .child(svg(ICON(this.toast.icon ?? "check")).size(13).flex_none().text_color(this.toast.icon === "circle-x" ? t.blocked : this.toast.icon === "check" ? t.ansi2 : t.muted))
+        .text_size(12.5).text_color(look.ink)
+        .child(svg(ICON(this.toast.icon ?? "check")).size(13).flex_none().text_color(look.mark))
         .child(div().min_w(0).max_h(44).overflow_hidden().child(this.toast.text)));
   }
 }
