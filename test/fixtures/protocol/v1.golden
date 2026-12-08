@@ -1,14 +1,14 @@
 # hello: the server, the version, the reply limit and the ops
 > {"id":"hello-1","v":1,"op":"hello"}
-< {"id":"hello-1","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","cancel","search"],"methods":{"search":1},"versions":[1,2],"capabilities":{"hello":{"rev":1,"max_versions":16},"open":{"rev":1,"wait_max":25000,"wait_default":20000},"turns":{"rev":2,"wait_max":25000,"wait_default":20000,"max_min":65536,"max_max":1048576,"limit_max":500,"limit_default":50},"turn":{"rev":1},"detail":{"rev":1},"calls":{"rev":1,"max_ids":20},"follow":{"rev":1,"wait_max":25000},"cancel":{"rev":1},"search":{"rev":1,"sv":1,"max_q":1024,"limit_default":2000,"limit_max":20000,"wait_max":25000,"wait_default":20000}},"codes":["bad_json","bad_request","bad_version","unknown_op","bad_cursor","read_failed","internal","bad_token","cancelled","timeout"],"deadline_max":120000,"pushes":[]}}
+< {"id":"hello-1","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","cancel","search"],"methods":{"search":1},"versions":[1,2],"capabilities":{"hello":{"rev":1,"max_versions":16},"open":{"rev":1,"wait_max":25000,"wait_default":20000},"turns":{"rev":2,"wait_max":25000,"wait_default":20000,"max_min":65536,"max_max":1048576,"limit_max":500,"limit_default":50},"turn":{"rev":1},"detail":{"rev":2,"max_min":65536,"max_max":1048576},"calls":{"rev":1,"max_ids":20},"follow":{"rev":1,"wait_max":25000},"cancel":{"rev":1},"search":{"rev":1,"sv":1,"max_q":1024,"limit_default":2000,"limit_max":20000,"wait_max":25000,"wait_default":20000}},"codes":["bad_json","bad_request","bad_version","unknown_op","bad_cursor","read_failed","internal","bad_token","cancelled","timeout"],"deadline_max":120000,"pushes":[]}}
 
 # hello with the client's hash
 > {"id":"hello-2","v":1,"op":"hello","hash":"0123abcd"}
-< {"id":"hello-2","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","cancel","search"],"methods":{"search":1},"versions":[1,2],"capabilities":{"hello":{"rev":1,"max_versions":16},"open":{"rev":1,"wait_max":25000,"wait_default":20000},"turns":{"rev":2,"wait_max":25000,"wait_default":20000,"max_min":65536,"max_max":1048576,"limit_max":500,"limit_default":50},"turn":{"rev":1},"detail":{"rev":1},"calls":{"rev":1,"max_ids":20},"follow":{"rev":1,"wait_max":25000},"cancel":{"rev":1},"search":{"rev":1,"sv":1,"max_q":1024,"limit_default":2000,"limit_max":20000,"wait_max":25000,"wait_default":20000}},"codes":["bad_json","bad_request","bad_version","unknown_op","bad_cursor","read_failed","internal","bad_token","cancelled","timeout"],"deadline_max":120000,"pushes":[]}}
+< {"id":"hello-2","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","cancel","search"],"methods":{"search":1},"versions":[1,2],"capabilities":{"hello":{"rev":1,"max_versions":16},"open":{"rev":1,"wait_max":25000,"wait_default":20000},"turns":{"rev":2,"wait_max":25000,"wait_default":20000,"max_min":65536,"max_max":1048576,"limit_max":500,"limit_default":50},"turn":{"rev":1},"detail":{"rev":2,"max_min":65536,"max_max":1048576},"calls":{"rev":1,"max_ids":20},"follow":{"rev":1,"wait_max":25000},"cancel":{"rev":1},"search":{"rev":1,"sv":1,"max_q":1024,"limit_default":2000,"limit_max":20000,"wait_max":25000,"wait_default":20000}},"codes":["bad_json","bad_request","bad_version","unknown_op","bad_cursor","read_failed","internal","bad_token","cancelled","timeout"],"deadline_max":120000,"pushes":[]}}
 
 # hello naming every version the client speaks: the highest shared one is picked
 > {"id":"hello-3","op":"hello","versions":[1,2,3],"client":"golden"}
-< {"id":"hello-3","v":2,"ok":{"server":"agent-threads","v":2,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","cancel","search"],"methods":{"search":1},"versions":[1,2],"capabilities":{"hello":{"rev":1,"max_versions":16},"open":{"rev":1,"wait_max":25000,"wait_default":20000},"turns":{"rev":2,"wait_max":25000,"wait_default":20000,"max_min":65536,"max_max":1048576,"limit_max":500,"limit_default":50},"turn":{"rev":1},"detail":{"rev":1},"calls":{"rev":1,"max_ids":20},"follow":{"rev":1,"wait_max":25000},"cancel":{"rev":1},"search":{"rev":1,"sv":1,"max_q":1024,"limit_default":2000,"limit_max":20000,"wait_max":25000,"wait_default":20000}},"codes":["bad_json","bad_request","bad_version","unknown_op","bad_cursor","read_failed","internal","bad_token","cancelled","timeout"],"deadline_max":120000,"pushes":[]}}
+< {"id":"hello-3","v":2,"ok":{"server":"agent-threads","v":2,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","cancel","search"],"methods":{"search":1},"versions":[1,2],"capabilities":{"hello":{"rev":1,"max_versions":16},"open":{"rev":1,"wait_max":25000,"wait_default":20000},"turns":{"rev":2,"wait_max":25000,"wait_default":20000,"max_min":65536,"max_max":1048576,"limit_max":500,"limit_default":50},"turn":{"rev":1},"detail":{"rev":2,"max_min":65536,"max_max":1048576},"calls":{"rev":1,"max_ids":20},"follow":{"rev":1,"wait_max":25000},"cancel":{"rev":1},"search":{"rev":1,"sv":1,"max_q":1024,"limit_default":2000,"limit_max":20000,"wait_max":25000,"wait_default":20000}},"codes":["bad_json","bad_request","bad_version","unknown_op","bad_cursor","read_failed","internal","bad_token","cancelled","timeout"],"deadline_max":120000,"pushes":[]}}
 
 # hello naming no version the server speaks: bad_version, with the versions it has
 > {"id":"hello-4","op":"hello","versions":[9]}
@@ -78,6 +78,26 @@
 > {"id":"detail-1","v":1,"op":"detail","file":"$FILE","harness":"claude","call":"toolu_000002_Read"}
 < {"id":"detail-1","v":1,"ok":{"code":0,"stdout":"{\"id\":\"toolu_000002_Read\",\"k\":\"in\",\"ts\":\"2026-11-01T09:13:12.000Z\",\"in\":\"tests/login.spec.ts\"}\n{\"id\":\"toolu_000002_Read\",\"k\":\"whole\",\"in\":\"{\\\"file_path\\\":\\\"tests/login.spec.ts\\\"}\",\"len\":35}\n{\"id\":\"toolu_000002_Read\",\"k\":\"out\",\"ts\":\"2026-11-01T09:13:14.000Z\",\"err\":false,\"out\":\"…\",\"lines\":1}\n","stderr":"","rest":[]}}
 
+# detail, revision 2: the call in fields, its output as a page
+> {"id":"detail-2","v":1,"op":"detail","file":"$FILE","harness":"claude","rev":2,"call":"toolu_000002_Read"}
+< {"id":"detail-2","v":1,"ok":{"call":"toolu_000002_Read","name":"Read","state":"ok","input":"{\"file_path\":\"tests/login.spec.ts\"}","input_chars":35,"input_cut":false,"started_ms":1793524392000,"ended_ms":1793524394000,"duration_ms":2000,"lines":1,"missing":false,"output":"…","at":0,"of":3,"next":null}}
+
+# detail, revision 2: the last page on its own
+> {"id":"detail-3","v":1,"op":"detail","file":"$FILE","harness":"claude","rev":2,"call":"toolu_000002_Read","from":"end"}
+< {"id":"detail-3","v":1,"ok":{"call":"toolu_000002_Read","name":"Read","state":"ok","input":"{\"file_path\":\"tests/login.spec.ts\"}","input_chars":35,"input_cut":false,"started_ms":1793524392000,"ended_ms":1793524394000,"duration_ms":2000,"lines":1,"missing":false,"output":"…","at":0,"of":3,"next":null}}
+
+# detail, revision 2: a call the transcript does not have
+> {"id":"detail-4","v":1,"op":"detail","file":"$FILE","harness":"claude","rev":2,"call":"toolu_000009_None"}
+< {"id":"detail-4","v":1,"ok":{"call":"toolu_000009_None","name":null,"state":"none","input":null,"input_chars":null,"input_cut":null,"started_ms":null,"ended_ms":null,"duration_ms":null,"lines":0,"missing":false,"output":"","at":0,"of":0,"next":null}}
+
+# detail, revision 2, with no call: bad_request, the id is not read for it
+> {"id":"toolu_000002_Read","v":1,"op":"detail","file":"$FILE","harness":"claude","rev":2}
+< {"id":"toolu_000002_Read","v":1,"error":{"code":"bad_request","message":"call must name the call","retry":"no"}}
+
+# detail, revision 2, with a next token of another server run: bad_cursor
+> {"id":"detail-5","v":1,"op":"detail","file":"$FILE","harness":"claude","rev":2,"call":"toolu_000002_Read","next":"other.1.5"}
+< {"id":"detail-5","v":1,"error":{"code":"bad_cursor","message":"a next token of another server run, or of a result no longer kept","retry":"restart"}}
+
 # follow from the cursor just given, no wait: timeout
 > {"id":"follow-1","v":1,"op":"follow","file":"$FILE","harness":"claude","cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5517,"seq":"golden.12"},"wait_ms":0}
 < {"id":"follow-1","v":1,"ok":{"woke":"timeout","cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5517,"seq":"golden.12"},"count":2,"fresh":[],"replaced":false}}
@@ -138,6 +158,10 @@
 > {"id":"v2-3","v":2,"op":"detail","file":"$FILE","harness":"claude"}
 < {"id":"v2-3","v":2,"error":{"code":"bad_request","message":"call must name the call","retry":"no"}}
 
+# version 2: a page field on a detail with no rev: bad_request
+> {"id":"v2-4","v":2,"op":"detail","file":"$FILE","harness":"claude","call":"toolu_000002_Read","from":"end"}
+< {"id":"v2-4","v":2,"error":{"code":"bad_request","message":"from needs rev 2","retry":"no"}}
+
 # cancel naming a request that is not in flight: found false
 > {"id":"cancel-1","v":1,"op":"cancel","target":"turns-1"}
 < {"id":"cancel-1","v":1,"ok":{"target":"turns-1","found":false}}
@@ -180,7 +204,7 @@
 
 # hello with the token: as hello on a line
 > {"id":"ws-hello-2","v":1,"op":"hello","token":"golden-token"}
-< {"id":"ws-hello-2","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","cancel","search"],"methods":{"search":1},"versions":[1,2],"capabilities":{"hello":{"rev":1,"max_versions":16},"open":{"rev":1,"wait_max":25000,"wait_default":20000},"turns":{"rev":2,"wait_max":25000,"wait_default":20000,"max_min":65536,"max_max":1048576,"limit_max":500,"limit_default":50},"turn":{"rev":1},"detail":{"rev":1},"calls":{"rev":1,"max_ids":20},"follow":{"rev":1,"wait_max":25000},"cancel":{"rev":1},"search":{"rev":1,"sv":1,"max_q":1024,"limit_default":2000,"limit_max":20000,"wait_max":25000,"wait_default":20000},"subscribe":{"rev":1,"credits_default":4,"credits_max":6},"unsubscribe":{"rev":1},"ack":{"rev":1}},"codes":["bad_json","bad_request","bad_version","unknown_op","bad_cursor","read_failed","internal","bad_token","cancelled","timeout"],"deadline_max":120000,"pushes":["appended","updated","replaced","new","ended"]}}
+< {"id":"ws-hello-2","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","cancel","search"],"methods":{"search":1},"versions":[1,2],"capabilities":{"hello":{"rev":1,"max_versions":16},"open":{"rev":1,"wait_max":25000,"wait_default":20000},"turns":{"rev":2,"wait_max":25000,"wait_default":20000,"max_min":65536,"max_max":1048576,"limit_max":500,"limit_default":50},"turn":{"rev":1},"detail":{"rev":2,"max_min":65536,"max_max":1048576},"calls":{"rev":1,"max_ids":20},"follow":{"rev":1,"wait_max":25000},"cancel":{"rev":1},"search":{"rev":1,"sv":1,"max_q":1024,"limit_default":2000,"limit_max":20000,"wait_max":25000,"wait_default":20000},"subscribe":{"rev":1,"credits_default":4,"credits_max":6},"unsubscribe":{"rev":1},"ack":{"rev":1}},"codes":["bad_json","bad_request","bad_version","unknown_op","bad_cursor","read_failed","internal","bad_token","cancelled","timeout"],"deadline_max":120000,"pushes":["appended","updated","replaced","new","ended"]}}
 
 # any op of a line, answered by id: open
 > {"id":"ws-open-1","v":1,"op":"open","file":"$FILE","harness":"claude","wait_ms":20000}

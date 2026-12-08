@@ -55,7 +55,7 @@ Within a version the protocol only grows: new ops, new optional request fields, 
 What version 2 changes from version 1:
 
 - A request field the op does not have is refused with `bad_request`, and the message names the field. Version 1 ignores it, so a misspelt field there is silently dropped.
-- `detail` names its call in `call` only. Version 1 also reads the request's own `id` for it.
+- `detail` names its call in `call` only. Version 1 also reads the request's own `id` for it. A `detail` page field (`next`, `from`, `max`) with no `rev: 2` is refused too.
 
 ## Deadlines and cancelling
 
@@ -134,6 +134,7 @@ Reply:
 | `hello` | `max_versions` |
 | `open` | `wait_max`, `wait_default` |
 | `turns` | `wait_max`, `wait_default`, `max_min`, `max_max`; `limit_max`, `limit_default` (revision 2, which has `from: "end"`) |
+| `detail` | `max_min`, `max_max` (revision 2) |
 | `calls` | `max_ids` |
 | `follow` | `wait_max` |
 | `search` | `sv`, `max_q`, `limit_default`, `limit_max`, `wait_max`, `wait_default` |
@@ -249,6 +250,42 @@ Answers one call in full: `calls` for a single id, with the call's whole input a
 Reply: as `calls`.
 
 In version 1 a request with no `call` takes its call id from the request's own `id`. That is kept for old clients. Version 2 needs `call`.
+
+That is revision 1 of `detail`, and what a request with no `rev` gets. It holds the first 24 KB of the call's output, and its fields are inside the script's lines.
+
+**Revision 2** answers the call in named fields, and its whole output in pages. A client sends `rev: 2` when `hello` lists `detail` at revision 2 or higher. A server from before it ignores `rev` (version 1) and answers revision 1, so a client checks `hello` first.
+
+| Request field | Value |
+| --- | --- |
+| `rev` | `2`. |
+| `call` | The call's id. Needed: revision 2 never reads the request's `id` for it. An id with a character no call id has (a space, a slash) answers `bad_request`, and so does an agent whose calls are not read (`cursor`). |
+| `tail` | Optional boolean, as in `calls`. |
+| `next` | Optional. `null` or left out for the first page, else the `next` of the page before. |
+| `from` | Optional. `"end"` answers the last page on its own: the end of the output, as many bytes as fit. `"start"`, or left out, is the first page. Not sent with a `next`. |
+| `max` | Optional. The reply's limit in bytes, an integer from 65,536 to 1,048,576. |
+
+Reply:
+
+| Field | Value |
+| --- | --- |
+| `call` | The call's id. |
+| `name` | The tool's name (`Bash`, `Read`), or `null`. The server takes it from the session it holds, so `open` the session first: for a session it does not hold, `name` is `null` and the other fields are still given. |
+| `state` | `ok` (it has a result that did not fail), `failed`, `unknown` (a result that does not say), `pending` (the call is in the transcript and its result is not yet) or `none` (the transcript has no such call). |
+| `input` | The call's input as text: a shell call's command, a text input as it is, else the input as JSON. At most 16,384 characters, and for `opencode` its first 400, the only input that reader gives. `null` when the call was not found. |
+| `input_chars`, `input_cut` | The whole input's length in characters, and whether `input` is less than all of it. Both `null` when the reader gives no whole input (`opencode`). |
+| `started_ms`, `ended_ms` | When the call and its result were written, in milliseconds since 1970, each `null` when not known. |
+| `duration_ms` | The agent's own figure for how long the call ran when it records one, else `ended_ms` less `started_ms`, else `null`. |
+| `lines` | How many lines the whole output has. 0 with no result. |
+| `missing` | The transcript is not there. Not an error, as elsewhere. |
+| `output` | This page of the output, as text. |
+| `at`, `of` | The page's place in the output and the whole output's size, both in UTF-8 bytes. |
+| `next` | A token for the page after this one, or `null` on the last page. |
+
+Pages are cut by bytes so that no reply passes the limit, and never inside a character: a page ends before a character that would not fit whole, and the next page starts with it. Join the pages' `output` in order for the whole text. A `from: "end"` page ends where the output ends and has `next: null`. Its `at` says where it starts, which is not where a page reached with `next` would start.
+
+The server reads the whole output once and keeps it for the later pages, so every page of one pull is of one version of the output. It keeps the results of four calls, and at most 64 MiB of output between them: past that the one asked for longest ago goes first. The newest is kept whatever its size, so one result over 64 MiB is held on its own. It lets go of one no request asked for in 10 minutes. A call with no result yet is not kept, and is read again on each request. A `next` token of another server run, of another call, or of a result it no longer keeps answers `bad_cursor`: start over with no `next`. A first page, or a `from: "end"` page, reads the transcript again unless the call had its result and the file has not changed since.
+
+When the fields alone would leave a page less than 8,192 bytes (a long input with a small `max`), `input` is cut further and `input_cut` is `true`. When they leave no room for even one character of the output (a call id about as long as `max`), the answer is `internal`.
 
 ### `follow`
 
@@ -414,7 +451,7 @@ An error reply has a `code` from this list, a `message` for a person, and `retry
 | `bad_request` | `no` | A field is missing, of the wrong type or out of range, or in version 2 not one the op has. The message names it. |
 | `bad_version` | `no` | `v`, or every version in hello's `versions`, is not one the server speaks. The error's `versions` field lists those it has. |
 | `unknown_op` | `no` | The server has no such op. |
-| `bad_cursor` | `restart` | A `next` token from another server run, or from before the session was read again. Start the pull over. |
+| `bad_cursor` | `restart` | A `next` token from another server run, or from before the session was read again, or of a `detail` result the server no longer keeps. Start the pull over. |
 | `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. |
 | `internal` | `later` | A fault in the server. |
 | `bad_token` | `no` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
@@ -439,5 +476,6 @@ These are planned as additions. Until they land a client cannot rely on them:
 - No op yet does long work in bounded steps with a deadline (a search of a session is the first planned): `deadline_ms` bounds a wait or ends a request, and only a read answers what it has so far.
 - Version 2's sessions and turns are still the mod's wire form.
 - Before a large session is read whole, only its last 2 MiB can be paged from the end, and those turns have no real numbers yet.
-- `calls` and `detail` answer a script's raw output, not fields.
+- `calls` answers a script's raw output, not fields. `detail` does from revision 2.
+- `detail` pages a call's output only. An input over 16,384 characters is cut, not paged, and there is no page before a `from: "end"` page.
 - A session is named by its path and agent in every request, not by an id the server gives.
