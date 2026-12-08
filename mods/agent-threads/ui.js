@@ -20,7 +20,9 @@ const PIN_KEYS = { p: "pin", u: "undoUnpin", 1: "go:1", 2: "go:2", 3: "go:3", 4:
 // one, as n and N do in less and vim. n gives way to a quote key of n, as the pin keys do,
 // so a quote key someone chose keeps working.
 const SEARCH_KEYS = { n: "olderMatch" };
-// y opens the Trajectory, or goes to it, and gives way to a quote key of y as the pin keys do.
+// y opens the Inspector (the pane named Trajectory before: its action and command keep that
+// name, and the command "inspector" is the same one), or goes to it, and gives way to a quote
+// key of y as the pin keys do.
 const TRAJ_KEYS = { y: "trajectory" };
 // quoteKey (settings.json, default q) returns "quote": the panel handles it itself, and no
 // mod command fires it.
@@ -115,7 +117,7 @@ export function keyInstaller(bindings) {
 export function keySheet(quoteKey = "q", { outline = true, ledger = false, call = false, inPane = false, bottom = false, timeline = false } = {}) {
   const pin = (k) => quoteKey !== k;
   if (ledger) return [
-    ["Trajectory", [
+    ["Inspector", [
       [["↑", "↓", "j", "k"], "Move between steps"], [["Home", "End"], "First or last step"], [["↵", "Space"], "Show or hide the detail"],
       [["f", "Shift f"], "Next or previous failed call"], [["m", "Shift m"], "Next or previous user message"],
       ...(timeline ? [[["b"], "Show or hide the timeline"]] : []),
@@ -124,7 +126,7 @@ export function keySheet(quoteKey = "q", { outline = true, ledger = false, call 
       [["y"], inPane ? "Back to the Chat" : "Go to the Chat"], [["Esc"], inPane ? "Close the detail, then back to the Chat" : "Close the detail"],
     ]],
     ["Pane", [
-      ...(inPane || bottom ? [] : [[["-", "="], "Make the Trajectory pane narrower or wider"]]),
+      ...(inPane || bottom ? [] : [[["-", "="], "Make the Inspector pane narrower or wider"]]),
       [["t"], "Show the turn in the terminal"], [[","], "Settings"], [["?"], "Show or hide this sheet"],
     ]],
   ];
@@ -132,7 +134,7 @@ export function keySheet(quoteKey = "q", { outline = true, ledger = false, call 
     ["List", [
       [["↑", "↓", "j", "k"], "Move between the turns on the rail"], [["Home"], "First turn"], [["↵", "Space"], "Open or close a turn"],
       ...(outline ? [[["o"], "Outline: one row per turn"]] : []), [["/"], "Search"], quoteKey !== "n" ? [["n", "Shift n"], "Older or newer search match"] : [["Shift n"], "Newer search match"], [["g"], "Jump to a turn number"], [["End", "G"], "Newest turn"], [["[", "]"], "Previous or next day"],
-      [["a"], "Show or hide agent messages"], ...(pin("y") && outline ? [[["y"], "Open or go to the Trajectory"]] : []), [["Esc"], `Back out: search, Select view, settings, the open turn${outline ? ", the outline" : ""}`],
+      [["a"], "Show or hide agent messages"], ...(pin("y") && outline ? [[["y"], "Open or go to the Inspector"]] : []), [["Esc"], `Back out: search, Select view, settings, the open turn${outline ? ", the outline" : ""}`],
     ]],
     ["Open turn", [
       [["c"], "Copy the reply"], [[quoteKey], "Quote the reply into the terminal"], [["s"], "Select view, to highlight and copy"],
@@ -151,7 +153,7 @@ export function keySheet(quoteKey = "q", { outline = true, ledger = false, call 
       [["Tab", "Shift Tab"], "Next or previous control, then ↵ or Space to press it"], [["Esc", ","], "Close it"],
     ]],
     ["View", [
-      [["w"], "Fit the pane to its column"], [["-", "="], "The pane to the right narrower or wider: the Trajectory if open, else the Pinned column"], [[","], "Settings"], [["?"], "Show or hide these keys"],
+      [["w"], "Fit the pane to its column"], [["-", "="], "The pane to the right narrower or wider: the Inspector if open, else the Pinned column"], [[","], "Settings"], [["?"], "Show or hide these keys"],
     ]],
   ];
 }
@@ -3257,6 +3259,16 @@ export function trajColumn(width, kept) {
 // px, the same when it gives nothing.
 export const TERM_KEEP = 200;
 export const TRAJ_MIN = 200;
+// The Inspector opened with no Chat: the px it takes once its first width is known. Herdr's
+// split gave it half the terminal's room (first, with its frame), so the two have twice that.
+// It takes the kept width (want), as far as the terminal keeps TERM_KEEP. Null: it stays as
+// it is, within 2 px of that already or with no room for both.
+export function aloneColumn(first, want, keep = TERM_KEEP) {
+  const room = 2 * Math.round(first) - keep;
+  if (!(Number.isFinite(want) && want > 0) || room < TRAJ_MIN) return null;
+  const px = Math.max(TRAJ_MIN, Math.min(Math.round(want), room));
+  return Math.abs(px - first) <= 2 ? null : px;
+}
 export function trajFit(chat, want, room, keep = TERM_KEEP) {
   let need = want + keep - room;
   if (need <= 0) return { chat, traj: want };
@@ -3368,6 +3380,49 @@ export function bandFill(t) {
     if ((contrast(m, t.background) ?? 1) >= goal) return m;
   }
   return t.raised;
+}
+
+// A toast's colours, from the theme's own. Themes give popover a step from the background
+// too small to see (Herdr derives a dark one 6% toward white, about 1.2:1, and a light one as
+// the background itself), so a toast in popover with the theme's border is lost on the list.
+// fill: popover where it already stands TOAST.FILL off the background, else the background
+// mixed toward the foreground until it does, never so far that the text on it (foreground)
+// reads under TOAST.TEXT. edge and mark: the tone's colour (info accent, done ansi2, notice
+// working, error blocked), mixed toward the foreground until the edge reads at TOAST.EDGE on
+// the background and the mark (the icon) on the fill. A colour that does not parse: the old
+// look (popover, the theme's border, a muted icon).
+export const TOAST = Object.freeze({ FILL: 1.6, EDGE: 3, TEXT: 4.5 });
+export const TOAST_TONES = Object.freeze({ info: "accent", done: "ansi2", notice: "working", error: "blocked" });
+// A toast's tone by the icon it shows, for the callers that give no tone.
+export function toastTone(icon) {
+  return icon === "circle-x" ? "error" : icon === "alert" ? "notice" : icon === "check" ? "done" : "info";
+}
+export function toastStyle(t, tone = "info") {
+  const bg = over(t?.background, "#000000");
+  const fg = t?.foreground;
+  if (ratio(bg, fg) == null) return { fill: t?.popover ?? t?.raised, edge: t?.border, mark: t?.muted, ink: fg };
+  const pop = over(t.popover ?? t.raised, bg);
+  // The furthest fill the text still reads on: the background itself when no step does.
+  let best = bg;
+  let fill = (ratio(pop, bg) ?? 1) >= TOAST.FILL && (ratio(fg, pop) ?? 0) >= TOAST.TEXT ? pop : null;
+  for (let k = 0.01; fill == null && k <= 0.6; k += 0.01) {
+    const m = mix(bg, fg, k);
+    if (ratio(fg, m) < TOAST.TEXT) break;
+    best = m;
+    if (ratio(m, bg) >= TOAST.FILL) fill = m;
+  }
+  fill ??= best;
+  const hue = t?.[TOAST_TONES[tone] ?? TOAST_TONES.info] ?? t?.accent ?? fg;
+  // The tone's colour as it reads on `on` at TOAST.EDGE, else stepped toward the foreground.
+  const reads = (on) => {
+    if (ratio(hue, on) == null) return fg;
+    for (let k = 0; k < 1; k += 0.1) {
+      const m = k ? mix(over(hue, on), fg, k) : over(hue, on);
+      if (ratio(m, on) >= TOAST.EDGE) return m;
+    }
+    return fg;
+  };
+  return { fill, edge: reads(bg), mark: reads(fill), ink: fg };
 }
 
 // The command name's colour in a row or card: muted, unless muted reads under 4.5:1 on
@@ -3549,11 +3604,11 @@ function cut(text, max) {
 // Herdr's header draws the emoji in colour at its 12 px.
 export const PINNED_NAME = "📌 Pinned";
 
-// The name for a pane: PINNED_NAME, "Trajectory", or the Chat's agent ("Claude Code"), with the
+// The name for a pane: PINNED_NAME, "Inspector", or the Chat's agent ("Claude Code"), with the
 // session's title after it when there is one ("Claude Code · Fix the login form").
 export function paneTitle({ view, agent, title } = {}) {
   if (view === "pinned") return PINNED_NAME;
-  if (view === "trajectory") return "Trajectory";
+  if (view === "trajectory") return "Inspector";
   const who = String(agent ?? "").trim() || "Threads";
   const what = typeof title === "string" ? title.replace(/\s+/g, " ").trim() : "";
   return what ? `${who} · ${cut(what, TITLE_MAX)}` : who;
@@ -3598,10 +3653,16 @@ export function nameStep(current, mark, want, at = Date.now()) {
 // pinnedByTerminal shared("threads.pinnedByTerminal"), sideIds the Pinned and Trajectory
 // panes, side whether this copy is one of them, name the command.
 export const TO_CHAT = new Set(["pinned", "filter", "outline", "agents"]);
+// The Inspector's command is "inspector"; "trajectory", its name before, is the same command,
+// so a keys.json entry written for it still works. commandName gives the name the mod acts on.
+export function commandName(name) {
+  const s = String(name ?? "");
+  return s === "inspector" || s.startsWith("inspector:") ? `trajectory${s.slice("inspector".length)}` : s;
+}
 export function commandTaker({ panes, me, byTerminal, trajByTerminal, pinnedByTerminal, sideIds, side, name }) {
   const threads = panes.filter((p) => p.mod === MOD);
   const focusedOne = threads.find((p) => p.focused);
-  const base = String(name ?? "").split(":")[0];
+  const base = commandName(name).split(":")[0];
   const sideOf = (map) => (focusedOne ? Object.entries(map ?? {}).find(([, v]) => v?.pane === focusedOne.pane)?.[0] : null);
   const chatOf = TO_CHAT.has(base) ? sideOf(trajByTerminal) : base === "trajectory" ? sideOf(pinnedByTerminal) : null;
   if (chatOf) {
@@ -3610,9 +3671,67 @@ export function commandTaker({ panes, me, byTerminal, trajByTerminal, pinnedByTe
   }
   if (focusedOne) return me?.pane === focusedOne.pane;
   const term = panes.find((p) => p.focused && p.terminal);
-  const follows = term ? byTerminal?.[term.terminal]?.pane : null;
-  if (follows && threads.some((p) => p.pane === follows && !sideIds.has(p.pane))) return me?.pane === follows;
+  const named = term ? byTerminal?.[term.terminal]?.pane : null;
+  // An entry whose pane has closed (the map keeps it until another Chat takes the terminal) is no Chat.
+  const follows = named && threads.some((p) => p.pane === named && !sideIds.has(p.pane)) ? named : null;
+  if (follows) return me?.pane === follows;
+  // The Inspector alone beside the focused terminal, with no Chat: it takes the command.
+  const alone = term ? trajByTerminal?.[term.terminal]?.pane : null;
+  if (alone && threads.some((p) => p.pane === alone)) return me?.pane === alone;
   if (threads.length === 1 || !me) return true;
   const mains = threads.filter((p) => !sideIds.has(p.pane));
   return !side && mains.length === 1 && mains[0].pane === me.pane;
+}
+
+// ---- the pane opener (keys.json and the palette's "Open Inspector") ----
+// A mod command needs a shown copy, and mod.open carries no argument, so the Inspector opens
+// from anywhere as a pane: pane.split {direction: "right", mod, props: {open: "inspector"}},
+// which Herdr runs on the focused pane and whose new pane it focuses. That pane's props name no
+// terminal, so the copy works out which pane it is and what it was split from.
+//
+// openerSelf: this copy's pane. A pane no map names is fresh from the split: the focused one,
+// or the only one. A pane threads.trajByTerminal names with alone is one this opener became
+// before (Herdr restored it, or reloaded the mod): the focused one, or the only one when no
+// fresh pane is listed, and in both cases only when no live copy holds it (held: the panes of
+// the window's copies). With
+// two or more and none focused it cannot tell them apart: null, and it asks again.
+// want "pinned" (the palette's Open Pinned): the pane it became before is a Chat, the one
+// threads.byTerminal names with opened.
+export function openerSelf({ panes, focused, byTerminal, trajByTerminal, pinnedByTerminal, held = new Set(), want = "inspector" }) {
+  const threads = panes.filter((p) => p.mod === MOD);
+  const claimed = new Set([byTerminal, trajByTerminal, pinnedByTerminal].flatMap((m) => Object.values(m ?? {})).map((v) => v?.pane));
+  const fresh = threads.filter((p) => !claimed.has(p.pane));
+  const was = want === "pinned" ? Object.entries(byTerminal ?? {}).filter(([, v]) => v?.opened) : Object.entries(trajByTerminal ?? {}).filter(([, v]) => v?.alone);
+  const kept = was.filter(([, v]) => threads.some((p) => p.pane === v.pane)).map(([terminal, v]) => ({ pane: v.pane, terminal }));
+  if (fresh.some((p) => p.pane === focused)) return { pane: focused, terminal: null };
+  const mine = kept.find((k) => k.pane === focused && !held.has(k.pane));
+  if (mine) return mine;
+  if (fresh.length === 1) return { pane: fresh[0].pane, terminal: null };
+  const free = kept.filter((k) => !held.has(k.pane));
+  return !fresh.length && kept.length === 1 && free.length === 1 ? free[0] : null;
+}
+// openerPlan: what the new pane (self) does. Herdr puts a split pane right after the pane it
+// split, so the pane before it in its tab is where the person was: a terminal, or a Threads
+// pane, whose terminal the maps give. With the terminal's Inspector open already: focus it
+// ("focus", and the new pane closes). With its Chat open: the Chat opens the Inspector beside
+// itself, as y does ("ask", through shared("threads.openAsk"), and the new pane closes). Otherwise the new pane is the Inspector,
+// alone beside the terminal ("adopt"). With no terminal to go by: "none", and it closes.
+// want "pinned": with the terminal's Chat open, the Chat is asked for its Pinned column, as v
+// there ("ask"); otherwise the new pane is the terminal's Chat, which then opens the column
+// ("chat").
+export function openerPlan({ panes, self, byTerminal, trajByTerminal, pinnedByTerminal, want = "inspector" }) {
+  const me = panes.find((p) => p.pane === self);
+  const tab = panes.filter((p) => p.tab === me?.tab);
+  const from = me ? tab[tab.indexOf(me) - 1] : null;
+  if (!from) return { do: "none" };
+  const named = (map) => Object.entries(map ?? {}).find(([, v]) => v?.pane === from.pane)?.[0] ?? null;
+  const terminal = from.terminal ?? (from.mod === MOD ? named(byTerminal) ?? named(trajByTerminal) ?? named(pinnedByTerminal) : null);
+  if (!terminal) return { do: "none" };
+  const open = (map) => { const id = map?.[terminal]?.pane; return id && id !== self && panes.some((p) => p.pane === id && p.mod === MOD) ? id : null; };
+  const chat = open(byTerminal);
+  if (want === "pinned") return chat ? { do: "ask", terminal, pane: chat } : { do: "chat", terminal };
+  const inspector = open(trajByTerminal);
+  if (inspector) return { do: "focus", terminal, pane: inspector };
+  if (chat) return { do: "ask", terminal, pane: chat };
+  return { do: "adopt", terminal };
 }
