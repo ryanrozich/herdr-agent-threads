@@ -17,8 +17,9 @@ import { GOLDEN, TRANSCRIPT, format, parse, readGolden, run, toWireLine } from "
 const root = join(import.meta.dir, "..");
 const DOC = readFileSync(join(root, "docs/protocol.md"), "utf8");
 // The codes no request line causes by itself: an extractor that stops, a fault in the server,
-// and the two that need a request still in flight (test/server-hello-cancel.test.js has them).
-const NOT_IN_GOLDEN = ["read_failed", "internal", "cancelled", "timeout"];
+// and a request still in flight past its deadline (test/server-hello-cancel.test.js has that,
+// and cancel's own cancelled). cancelled is here from a search under its stream's newest seq.
+const NOT_IN_GOLDEN = ["read_failed", "internal", "timeout"];
 // A run starts about ten extractor and calls.sh processes, which a busy machine can hold past
 // bun's 5 s; its one request that waits (follow on a stale cursor) gives the read WAIT_MAX.
 const RUN_MS = 60000;
@@ -107,7 +108,7 @@ test("docs/protocol.md names every op, error code, agent and limit of the server
   // and every kind of step row.
   expect(DOC).toContain(`from 1 to ${num(LEDGER_PAGE_MAX)}. ${num(LEDGER_PAGE)} when not given`);
   expect(DOC).toContain(`at most ${num(LEDGER_TURNS)} turns' rows in one request`);
-  expect(DOC).toContain(`{ "ledger": ${LEDGER_V} }`);
+  expect(DOC).toContain(`"ledger": ${LEDGER_V} }`);
   expect(LEDGER_LISTS).toBe(4);
   expect(DOC).toContain("over a quarter of the reply's limit");
   for (const k of [...LEDGER_FILTERS, ...Object.keys(ROW_LANES)]) expect(DOC).toContain(`\`${k}\``);
