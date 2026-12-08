@@ -36,14 +36,14 @@ test("hello answers v 1, the server's name and the eight ops", async () => {
   expect(r?.ok?.server).toBe("agent-threads");
   expect(r?.ok?.v).toBe(1);
   expect(r?.ok?.cap).toBe(1048576);
-  expect(r?.ok?.ops).toEqual(["hello", "open", "turns", "turn", "detail", "calls", "follow", "senders.check"]);
+  expect(r?.ok?.ops).toEqual(["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "senders.check"]);
   expect(typeof r?.ok?.gen).toBe("string");
   expect(r?.ok?.hash).toBe("dev");
 });
 
-test("an unknown op, v 2 and a line that is not JSON get unknown_op, bad_version and bad_json", async () => {
+test("an unknown op, v 9 and a line that is not JSON get unknown_op, bad_version and bad_json", async () => {
   expect((await S.ask({ op: "dance" }))?.error?.code).toBe("unknown_op");
-  expect((await S.ask({ op: "hello", v: 2 }))?.error?.code).toBe("bad_version");
+  expect((await S.ask({ op: "hello", v: 9 }))?.error?.code).toBe("bad_version");
   const r = await S.ask("{not json");
   expect(r?.error?.code).toBe("bad_json");
   expect(r?.id).toBe(null);
