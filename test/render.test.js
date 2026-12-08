@@ -157,6 +157,36 @@ test("focusTerminal targets the pane by id and says so", async () => {
   expect(v.toast.text).toBe("t4 is closed");
 });
 
+// A toast drawn in the theme's popover with its border stood about 1.2:1 off the list in a
+// dark theme: it blended in. It now takes its colours from toastStyle, by the toast's tone.
+test("a toast is drawn in its tone's colours: a fill that stands off the list, an edge and an icon in the tone's colour", async () => {
+  const { toastStyle, contrast, TOAST } = await import("../mods/agent-threads/ui.js");
+  const { v, cx } = await pane(fixture("--only", "2"));
+  const drawn = () => { const own = ownOf(frame(v, cx), "th-toast"); const one = (n) => own.find((e) => e[0] === n)?.[1]; return { fill: one("bg"), edge: one("border_color"), ink: own.find((e) => e[0] === "text_color")?.[1], mark: own.filter((e) => e[0] === "text_color")[1]?.[1] }; };
+  const cases = [
+    [() => v.focusTerminal(cx), "info"], // square-terminal
+    [() => v.say("Reply copied", "check", cx), "done"],
+    [() => v.say("No reply to select", "alert", cx), "notice"],
+    [() => v.say("Couldn't copy", "circle-x", cx), "error"],
+    // A toast that says why something was not done gives the tone itself, whatever its icon.
+    [() => v.say("Focused t4 · Claude Code · #3 is not in its history", "square-terminal", cx, 3500, "notice"), "notice"],
+  ];
+  for (const [show, tone] of cases) {
+    show();
+    expect(v.toast.tone, v.toast.text).toBe(tone);
+    const want = toastStyle(theme, tone);
+    expect(drawn(), v.toast.text).toEqual(want);
+    expect(contrast(want.fill, theme.background)).toBeGreaterThanOrEqual(TOAST.FILL);
+  }
+  // Not the popover with the theme's border any more.
+  expect(drawn().fill).not.toBe(theme.popover);
+  expect(drawn().edge).not.toBe(theme.border);
+  // A toast set without a tone (an older caller) is drawn by its icon's.
+  v.toast = { text: "Couldn't copy", icon: "circle-x", at: 1 };
+  expect(drawn()).toEqual(toastStyle(theme, "error"));
+  v.toast = null;
+});
+
 test("the strip under the reply is copy and quote, and acts only on each icon", async () => {
   const { v } = await pane(fixture("--only", "2"));
   v.sel = v.turnKeys(v.rows())[0];
@@ -1449,6 +1479,35 @@ test("the Pinned view: every pin is a stop for up and down, a pinned agent messa
     v.setView("all");
     delete recordFiles[PINS];
   }
+});
+
+test("up and down with a search on stop at every match, an agent message's too, with Agent messages on the rail off", async () => {
+  const { v, cx } = await scripted([
+    { k: "p", o: "human", t: "Is the cart build green", ts: at(0) }, { k: "t", t: "Yes." }, { k: "d", ms: 1000, ts: at(1) },
+    { k: "p", o: "peer", t: peer("Tests are green on helper-a"), ts: at(2) }, { k: "t", t: "Good." }, { k: "d", ms: 800, ts: at(3) },
+    { k: "p", o: "peer", t: peer("Lint passes"), ts: at(4) }, { k: "t", t: "Noted." }, { k: "d", ms: 800, ts: at(5) },
+    { k: "p", o: "peer", t: peer("The docs build is green"), ts: at(6) }, { k: "t", t: "Thanks." }, { k: "d", ms: 800, ts: at(7) },
+    { k: "p", o: "human", t: "Add the green badge", ts: at(8) }, { k: "t", t: "Added." }, { k: "d", ms: 600, ts: at(9) },
+  ]);
+  v.prefs = { ...v.prefs, agentTurns: true, agentRail: false };
+  v.query = "green";
+  draw(v, cx);
+  expect(v.turnKeys(v.rows())).toEqual(["0:1", "0:2", "0:4", "0:5"]);
+  // Up from the newest match goes one match at a time: the two in agent messages are stops.
+  v.sel = "0:5";
+  const seen = [];
+  for (let i = 0; i < 4; i++) { v.action("prev", cx); seen.push(v.sel); }
+  expect(seen).toEqual(["0:4", "0:2", "0:1", "0:1"]);
+  // And down, the same way back.
+  seen.length = 0;
+  for (let i = 0; i < 3; i++) { v.action("next", cx); seen.push(v.sel); }
+  expect(seen).toEqual(["0:2", "0:4", "0:5"]);
+  // With no search the rail decides again: up from turn 5 passes over the agent messages.
+  v.query = "";
+  draw(v, cx);
+  v.sel = "0:5";
+  v.action("prev", cx);
+  expect(v.sel).toBe("0:1");
 });
 
 test("up and down follow the rail: with Agent messages on the rail off they pass over agent messages, on they stop at them; the running one is a stop", async () => {
@@ -3656,7 +3715,12 @@ test("the Jump to latest pill, the rail card, the Turn card, the ? sheet and toa
     v.toast = { text: "x", at: 1 };
     H.rec = []; v.toastView(th); const tc = rec; H.rec = null;
     v.toast = null;
-    expect(tc.some((e) => e[0] === "bg" && e[1] === rest)).toBe(true);
+    // A toast's fill is its own (toastStyle), a step further from the background, and opaque
+    // like its edge, even where the theme gives popover with alpha.
+    const fills = tc.filter((e) => e[0] === "bg" || e[0] === "border_color").map((e) => e[1]);
+    expect(fills.length).toBe(2);
+    for (const c of fills) expect(c).toMatch(/^#[0-9a-f]{6}$/);
+    expect(fills[0]).not.toBe(rest);
     // The Turn card, opened by i or the pointer on the info icon.
     const turn = v.current().turns.find((x) => x.done);
     H.rec = []; v.detailsCard(th, turn); const dc = rec; H.rec = null;
@@ -7000,6 +7064,8 @@ test("the first-run notice and the unsupported note name every agent Threads rea
   cx.flush(10);
   const n = log.find((x) => x[0] === "notify")?.[1];
   expect(n.body).toBe("Focus a Claude Code, Codex, OpenCode, Pi, Cursor or Antigravity terminal first, then open Threads beside it.");
+  // It says what could not be done, so Herdr's toast shows it as a warning.
+  expect(n.level).toBe("warning");
   const src = readFileSync(join(modDir, "main.js"), "utf8");
   expect(src).toContain("Threads reads ${AGENT_NAMES.replace(");
   expect("Claude Code, Codex, OpenCode, Pi, Cursor or Antigravity".replace(/ or ([^ ]+)$/, " and $1")).toBe("Claude Code, Codex, OpenCode, Pi, Cursor and Antigravity");
@@ -9758,7 +9824,7 @@ test("the floating top: no header row, the state top left at every width, icons 
   v.paneHover = true;
   ids = idsOf(drawn());
   expect(["th-search", "th-traj", "th-pinned", "th-settings"].map((id) => ids.indexOf(id)).every((x, i, a) => x > 0 && (i === 0 || x > a[i - 1]))).toBe(true);
-  expect(v.floatButtons().map((b) => [b[0], b[1], b[2].split(" (")[0]])).toEqual([["th-search", "search", "Search"], ["th-traj", "list", "Open the Trajectory beside the Chat"], ["th-pinned", "pin", "Open the Pinned column beside Threads"], ["th-settings", "sliders-horizontal", "Settings"]]);
+  expect(v.floatButtons().map((b) => [b[0], b[1], b[2].split(" (")[0]])).toEqual([["th-search", "search", "Search"], ["th-traj", "list", "Open the Inspector beside the Chat"], ["th-pinned", "pin", "Open the Pinned column beside Threads"], ["th-settings", "sliders-horizontal", "Settings"]]);
   v.paneHover = false;
   v.h.is_focused = () => true;
   expect(idsOf(drawn())).toContain("th-settings");
@@ -15397,7 +15463,7 @@ test("y from 480 px splits the Trajectory pane off the Chat, kept in its own map
   state.shared["threads.byTerminal"] = { t4: { pane: "p2" } };
   draw(v, cx);
   expect(v.floatButtons().map((b) => b[0])).toEqual(["th-search", "th-traj", "th-pinned", "th-settings"]);
-  expect(v.floatButtons()[1].slice(1, 5)).toEqual(["list", "Open the Trajectory beside the Chat (y)", "trajectory", false]);
+  expect(v.floatButtons()[1].slice(1, 5)).toEqual(["list", "Open the Inspector beside the Chat (y)", "trajectory", false]);
   H.log = [];
   v.key(keyEv("y"), cx);
   expect(v.traj).toBe(false);
@@ -15416,7 +15482,7 @@ test("y from 480 px splits the Trajectory pane off the Chat, kept in its own map
   roomIs(v, cx, "p3", 900);
   // 560 px, held to what a 700 px Chat can give: it keeps 240 px.
   expect(resizes()).toEqual([{ id: "p3", weight: 1000 }, { id: "p3", px: 700 + 2 - 240 }]);
-  expect(v.floatButtons()[1].slice(2, 5)).toEqual(["Go to the Trajectory (y)", "trajectory", true]);
+  expect(v.floatButtons()[1].slice(2, 5)).toEqual(["Go to the Inspector (y)", "trajectory", true]);
   H.log = [];
   v.key(keyEv("y"), cx);
   expect(log).toEqual([["run", "pane.focus", { pane: "p3" }]]);
@@ -15440,7 +15506,7 @@ test("y from 480 px splits the Trajectory pane off the Chat, kept in its own map
   w.width = 560;
   w.paneW = 560;
   const c = frame(w, cx2);
-  expect(wordsOf(c)).toContain("Trajectory");
+  expect(wordsOf(c)).toContain("Inspector");
   expect(hasId(c, "th-traj-heading")).toBe(true);
   expect(hasId(c, "th-traj-chat")).toBe(false); // its own pane has no Chat button
   expect(hasId(c, "threads-list")).toBe(false); // no Chat rows drawn
@@ -15485,7 +15551,7 @@ test("under 480 px y shows the Trajectory in the Chat's own pane, with no notice
   v.paneW = 460;
   state.shared["threads.byTerminal"] = { t4: { pane: "p2" } };
   draw(v, cx);
-  expect(v.floatButtons()[1][2]).toBe("Show the Trajectory in this pane (y)");
+  expect(v.floatButtons()[1][2]).toBe("Show the Inspector in this pane (y)");
   const k = v.turnKeys(v.rows());
   v.sel = k[0];
   H.log = [];
@@ -15573,7 +15639,7 @@ test("the Trajectory below 200 px: one line a row (a step's mark, its turn's num
   const at = (w) => { v.width = w; v.paneW = w; return frame(v, cx); };
   // A 200 px pane (198 inside its frame): as before.
   let c = at(198);
-  expect(wordsOf(c)).toContain("Trajectory");
+  expect(wordsOf(c)).toContain("Inspector");
   expect(hasId(c, "th-settings")).toBe(true);
   expect(listSizes()).toBe(24);
   const w200 = wordsOf(c);
@@ -15582,7 +15648,7 @@ test("the Trajectory below 200 px: one line a row (a step's mark, its turn's num
   expect(hasId(c, "th-traj-icon")).toBe(true);
   // 100 px: the heading's icon only, each step its turn's number, no time of day.
   c = at(98);
-  expect(wordsOf(c)).not.toContain("Trajectory");
+  expect(wordsOf(c)).not.toContain("Inspector");
   expect(hasId(c, "th-traj-icon")).toBe(true);
   // In the Chat's own pane its way back stays (the next test).
   expect(hasId(c, "th-settings")).toBe(true);
@@ -15631,15 +15697,15 @@ test("the compact heading with calls failed: a red dot on its icon and the count
   let c = build(false);
   expect(v.ledger().totals.failed).toBe(0);
   expect(hasId(c, "th-traj-icon-fails")).toBe(false);
-  expect(handlerAfterId(c, "th-traj-icon", "tooltip")).toBe("Trajectory");
+  expect(handlerAfterId(c, "th-traj-icon", "tooltip")).toBe("Inspector");
   c = build(true);
   expect(v.ledger().totals.failed).toBe(1);
   expect(hasId(c, "th-traj-icon-fails")).toBe(true);
-  expect(handlerAfterId(c, "th-traj-icon", "tooltip")).toBe("Trajectory · 1 failed");
+  expect(handlerAfterId(c, "th-traj-icon", "tooltip")).toBe("Inspector · 1 failed");
   v.key(keyEv("f"), cx);
   expect(v.tsel).toMatch(/^tr:/);
   c = frame(v, cx);
-  expect(handlerAfterId(c, "th-traj-icon", "tooltip")).toBe("Trajectory · 1 of 1");
+  expect(handlerAfterId(c, "th-traj-icon", "tooltip")).toBe("Inspector · 1 of 1");
   const at = v.tsel;
   v.key(keyEv("end"), cx);
   expect(v.tsel).not.toBe(at);
@@ -20123,7 +20189,7 @@ test("TRD-24: with a Trajectory along the bottom the Chat makes no row of it, we
     H.log = [];
     v.key(keyEv("y"), cx);
     expect(log).toEqual([["run", "pane.focus", { pane: "p5" }]]);
-    expect(v.floatButtons()[1].slice(2, 5)).toEqual(["Go to the Trajectory (y)", "trajectory", true]);
+    expect(v.floatButtons()[1].slice(2, 5)).toEqual(["Go to the Inspector (y)", "trajectory", true]);
     // The Chat's own weight, as with nothing beside it.
     H.log = [];
     v.toWeight();
@@ -20179,9 +20245,9 @@ test("TRD-24: a Trajectory pane opened along the bottom says so in its map entry
   expect([resizes(), stopped]).toEqual([[], 0]);
   // The key sheet has no - and = line; a right pane's has.
   b.keysOpen = true;
-  expect(wordsOf(frame(b, cb))).not.toContain("Make the Trajectory pane narrower or wider");
+  expect(wordsOf(frame(b, cb))).not.toContain("Make the Inspector pane narrower or wider");
   b.trajDock = "right";
-  expect(wordsOf(frame(b, cb))).toContain("Make the Trajectory pane narrower or wider");
+  expect(wordsOf(frame(b, cb))).toContain("Make the Inspector pane narrower or wider");
   b.trajDock = "bottom";
   b.keysOpen = false;
   // Its width, long settled, is shared for its neighbours but never kept as the right dock's.
