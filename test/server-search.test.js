@@ -4,10 +4,11 @@
 // older scan; a scan lets other requests run between its slices; and the pane falls back to
 // its own search whenever the server has no result for it.
 import { afterAll, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { searchHead, threadMatches } from "../mods/agent-threads/core/turns.js";
+import { matchPlace, searchHead, threadMatches } from "../mods/agent-threads/core/turns.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { CODES, OPS, SEARCH_V, MAX_Q, SEARCH_PAGE_MAX, check } from "../mods/agent-threads/server/protocol.js";
 import { ServerSearch, turnMatch } from "../mods/agent-threads/search.js";
@@ -80,10 +81,33 @@ test("the server's matches for a query are the pane's own, each with where the t
     expect(r.ok.scanned).toBe(30);
     expect(r.ok.turns).toBe(30);
     expect(r.ok.loaded).toBe(true);
-    for (const m of r.ok.matches) expect(["turn", "answer", "question"]).toContain(m.in);
+    // Each match says where the text is, as the pane's own code places it.
+    expect(r.ok.matches).toEqual(ref.turns.map((t) => ({ n: t.n, in: matchPlace(ref.turns, t, q) })).filter((m) => m.in));
+    if (q === "cart") expect(r.ok.matches.every((m) => m.in === "turn")).toBe(true);
   }
   const none = await ask(srv, "search", { ...addr(file), q: "nothing here", stream: "pane-1", seq: ++rid });
   expect(none.ok.count).toBe(0);
+});
+
+test("a match says turn, answer or question: the row's own text, its answer on a later row, or the question it answers", async () => {
+  // Two prompts answered by one reply (test/make-fixture.js --peer): the reply is on the second's row.
+  const dir = mkdtempSync(join(tmpdir(), "threads-srv-search-"));
+  dirs.push(dir);
+  const file = join(dir, "f.jsonl");
+  execFileSync("bun", [join(import.meta.dir, "make-fixture.js"), file, "00000000-0000-4000-8000-000000000002", "/tmp/threads-demo", "--peer"], { stdio: "ignore" });
+  const ref = refBuild(file);
+  const [a, b] = ref.turns.slice(-2);
+  expect(a.answeredBy).toBe(b.n);
+  const srv = server();
+  const places = async (q) => new Map((await ask(srv, "search", { ...addr(file), q, stream: "pane-places", seq: ++rid })).ok.matches.map((m) => [m.n, m.in]));
+  // The reply's words: the row that holds the reply, and the row it answers.
+  const reply = await places("slow query was a missing index");
+  expect(reply.get(b.n)).toBe("turn");
+  expect(reply.get(a.n)).toBe("answer");
+  // The first prompt's words: its own row, and the row that holds its answer.
+  const asked = await places("Profile the search endpoint");
+  expect(asked.get(a.n)).toBe("turn");
+  expect(asked.get(b.n)).toBe("question");
 });
 
 test("matches come in pages of limit, and after goes on from the last page", async () => {
@@ -168,6 +192,30 @@ test("a scan ended by a newer search stays ended when its stream is no longer re
   expect(others.every((r) => r.ok?.count === 1)).toBe(true);
 });
 
+test("an older search that comes late does not end the scan under way when its stream is no longer remembered", async () => {
+  const file = session(60);
+  const st = sliced();
+  await ask(st.srv, "open", addr(file));
+  const rest = [];
+  let late;
+  // In the scan's tenth pause 256 other streams search, so the server lets go of what it
+  // remembered of this one, and then the stream's older search comes.
+  st.at.set(10, async () => {
+    for (let i = 0; i < 256; i++) rest.push(ask(st.srv, "search", { ...addr(file), q: "cart", stream: `late-${i}`, seq: 1, limit: 1 }));
+    await new Promise((r) => setImmediate(r));
+    late = ask(st.srv, "search", { ...addr(file), q: "refund", stream: "pane-3d", seq: 1 });
+    await new Promise((r) => setImmediate(r));
+  });
+  const newer = await ask(st.srv, "search", { ...addr(file), q: "cart", stream: "pane-3d", seq: 2 });
+  expect(newer.error).toBeUndefined();
+  expect(newer.ok.count).toBe(20);
+  expect((await late).error?.code).toBe("cancelled");
+  expect((await Promise.all(rest)).every((r) => r.ok?.count === 1)).toBe(true);
+  // The same seq again is still that search's next page.
+  const again = await ask(st.srv, "search", { ...addr(file), q: "cart", stream: "pane-3d", seq: 2, after: 30 });
+  expect(again.ok.matches.map((m) => m.n)).toEqual([33, 36, 39, 42, 45, 48, 51, 54, 57, 60]);
+});
+
 test("a scan lets other requests run between its slices", async () => {
   const file = session(60);
   const st = sliced();
@@ -239,6 +287,27 @@ test("the pane reads every page of a search", async () => {
   expect(await search.fetch(file, "step", "30.1", (fields) => { pages++; return send({ ...fields, limit: 7 }); })).toBe(true);
   expect(pages).toBe(5);
   expect([...search.get(file, "step", "30.1")]).toEqual(own(ref, "step"));
+});
+
+test("a search whose session the pane let go of reads no further page and keeps no result", async () => {
+  const file = session(30);
+  const srv = server();
+  const send = sender(srv, file);
+  for (const how of ["drop", "clear"]) {
+    const search = new ServerSearch({ stream: `pane-7-${how}` });
+    let pages = 0;
+    const paged = async (fields) => {
+      pages++;
+      const ok = await send({ ...fields, limit: 7 });
+      // The session starts over (drop) or the pane closes (clear) while the first page is out.
+      if (pages === 1) { if (how === "drop") search.drop(file); else search.clear(); }
+      return ok;
+    };
+    expect(await search.fetch(file, "step", "30.1", paged)).toBe(false);
+    expect(pages).toBe(1);
+    expect(search.view(file, "step", "30.1")).toBeNull();
+    expect(search.view(file, "step", "31.1")).toBeNull();
+  }
 });
 
 test("a newer query takes an older one's place in the pane, and on the server, while the older scan is among its slices", async () => {

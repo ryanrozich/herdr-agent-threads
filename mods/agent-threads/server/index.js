@@ -418,9 +418,12 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   const breath = searchBreath ?? (() => new Promise((r) => setImmediate(r)));
   async function search(req) {
     const key = `${req.file}\u0000${req.stream}`;
-    const newest = streams.get(key);
     const gone = () => JSON.stringify(failure(req.id, "cancelled", "a newer search took this one's place"));
-    if (newest != null && newest > req.seq) return gone();
+    // The stream's newest seq: the one remembered, or that of a scan still under way when the
+    // stream itself was let go of below, so a late older request does not end that scan.
+    let newest = streams.get(key) ?? -1;
+    for (const o of scans.get(key) ?? []) if (o.seq > newest) newest = o.seq;
+    if (newest > req.seq) return gone();
     streams.delete(key);
     streams.set(key, req.seq);
     while (streams.size > STREAMS) streams.delete(streams.keys().next().value);

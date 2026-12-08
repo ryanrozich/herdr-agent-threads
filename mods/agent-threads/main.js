@@ -1887,6 +1887,8 @@ export default class Threads extends View {
     const mem = this.mem;
     if (mem) leaveWindow(mem);
     for (const s of this.sessions ?? []) if (!heldElsewhere(s, mem)) gut(s);
+    // A search still reading its pages asks the server for no more of them.
+    this.srvSearch?.clear();
     try {
       const w = windowState();
       const link = w.ws;
@@ -3780,6 +3782,9 @@ export default class Threads extends View {
     this.viewEndKey = null;
     this.dropTop();
     this.shareSeen = null;
+    // The server's result holds the old transcript's turn numbers: it goes, and a search of it
+    // still out is ended.
+    this.srvSearch?.drop(s.file);
   }
 
   // The window's memory guard (budget.js), after each chunk: this pane's estimate in the

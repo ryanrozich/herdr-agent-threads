@@ -464,3 +464,37 @@ test("a search that comes back to a closed pane does nothing", async () => {
   expect(all.filter((x) => x.status === "rejected").map((x) => String(x.reason?.message ?? x.reason))).toEqual([]);
   expect(Object.keys(v)).toEqual(["forgotten"]);
 }, 60000);
+
+test("a pane closed while a search reads its pages asks the server for no further page", async () => {
+  const { v, cx, fake, s } = await remotePane(30);
+  // Pages of 3 matches, the second held until the test lets it go.
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const hook = H.rpcHook;
+  H.rpcHook = async (at, req) => {
+    if (req?.op !== "search") return hook(at, req);
+    if (req.after) await held;
+    return hook(at, { ...req, limit: 3 });
+  };
+  cx.pending = [];
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => v.searchView(s, "cart")?.set.size === 3)).toBe(true);
+  v.forget();
+  release();
+  await Promise.allSettled(cx.pending);
+  await new Promise((r) => setTimeout(r, 100));
+  // The first page and the one that was out: the 10 matches would have taken 4.
+  expect(searches(fake).length).toBe(2);
+}, 60000);
+
+test("a session that starts over drops the server's result for it: the old transcript's matches are not shown for the new one", async () => {
+  const { v, cx, s } = await remotePane(30);
+  v.setQuery("cart", cx);
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  await settled(v);
+  const file = s.file;
+  expect(v.srvSearch.view(file, "cart", "another state")?.upTo).toBe(30);
+  v.restart(s, true);
+  expect(v.srvSearch.view(file, "cart", "another state")).toBeNull();
+  expect(v.srvSearch.byKey.has(file)).toBe(false);
+}, 60000);

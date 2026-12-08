@@ -27,6 +27,9 @@
 // (wants is false), and the caller asks again after it (wait says how long until then).
 // leave(key, q) ends a running search for any other query, as when the field goes back to
 // words whose result is kept, or is cleared.
+// drop(key) lets go of a session's result and ends its running search (the session started
+// over: its turn numbers are another transcript's), and clear() does so for every session (the
+// pane closed).
 
 // The search method's version this client speaks.
 export const SEARCH_SV = 1;
@@ -107,7 +110,8 @@ export class ServerSearch {
         for (let page = 0; ; page++) {
           if (page >= MAX_PAGES) return false;
           const ok = await send({ q, stream: this.stream, seq: job.seq, after, sv: SEARCH_SV, ...(since && !after ? { since } : {}) });
-          if (e.job !== job) return false;
+          // The session's entry was let go of meanwhile (drop, clear, or pushed out by newer ones): no further page.
+          if (this.byKey.get(key) !== e || e.job !== job) return false;
           if (!ok || ok.sv !== SEARCH_SV || !Array.isArray(ok.matches)) return false;
           // A scan of part of the session is not the session's result.
           if (ok.loaded !== true || !(ok.turns >= need)) return false;
