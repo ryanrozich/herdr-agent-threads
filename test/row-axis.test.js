@@ -287,10 +287,12 @@ const stays = (name, n, sizes) => test(`${name}: no px`, async () => {
 });
 goes("two panes side by side, a window wider and a drag in one gap", two, { p2: [700, 682], p4: [330, 682] }, px({ p2: 700, p4: 330 }));
 goes("three panes side by side, a window wider and a drag in one gap", three, { p2: [700, 682], p4: [330, 682], p3: [430, 682] }, px({ p2: 700, p4: 330, p3: 430 }));
-goes("a window lower as well", two, { p2: [700, 500], p4: [330, 500] }, px({ p2: 700, p4: 330 }));
-goes("a window half as high as well, the widths unlike", two, { p2: [700, 321], p4: [330, 321] }, px({ p2: 700, p4: 330 }));
+// Another height and widths the record cannot follow: a window resized and a drag between two
+// polls, or a pane moved (the Chat beside the terminal, the Trajectory under both). Not known.
+stays("a window lower and a drag in one gap", two, { p2: [700, 500], p4: [330, 500] });
+stays("a window half as high and a drag in one gap", two, { p2: [700, 321], p4: [330, 321] });
 goes("two panes brought to one width, the window's height as it was", two, { p2: [540, 682], p4: [540, 682] }, px({ p2: 540, p4: 540 }));
-goes("two panes brought to one width, the window lower", two, { p2: [540, 500], p4: [540, 500] }, px({ p2: 540, p4: 540 }));
+stays("two panes brought to one width, the window lower", two, { p2: [540, 500], p4: [540, 500] });
 goes("one width and half the height, no height kept for the row (as before)", two, halves, px({ p2: 974, p4: 974 }), { learn: false });
 // A focused pane's border may be thicker than another's (the layout's frame.focus.border): it
 // is then lower and narrower by twice the difference.
@@ -298,38 +300,39 @@ goes("heights 24 px apart", two, { p2: [700, 658], p4: [330, 682] }, px({ p2: 70
 stays("heights 25 px apart", two, { p2: [700, 657], p4: [330, 682] });
 // An even column of two is (h + F - g) / 2 - F high, F the frame and header and g the gap:
 // from half of 682 down to 60 px less.
-goes("one width, heights 1 px over half", two, { p2: [540, 342], p4: [540, 342] }, px({ p2: 540, p4: 540 }));
+stays("one width, heights 1 px over half", two, { p2: [540, 342], p4: [540, 342] });
 stays("one width, heights half", two, { p2: [540, 341], p4: [540, 341] });
 stays("one width, heights 60 px under half", two, { p2: [540, 281], p4: [540, 281] });
-goes("one width, heights 61 px under half", two, { p2: [540, 280], p4: [540, 280] }, px({ p2: 540, p4: 540 }));
+stays("one width, heights 61 px under half", two, { p2: [540, 280], p4: [540, 280] });
 stays("widths 8 px apart, heights half", two, { p2: [540, 321], p4: [548, 321] });
-goes("widths 9 px apart, heights half", two, { p2: [540, 321], p4: [549, 321] }, px({ p2: 540, p4: 549 }));
-// The Chat and the Trajectory alone are looked at when both are there: a terminal split under the
-// column says nothing of them.
-goes("a terminal under the column, a window wider and a drag in one gap", three, { p2: [700, 682], p4: [330, 682], p3: [430, 321] }, px({ p2: 700, p4: 330, p3: 430 }));
+stays("widths 9 px apart, heights half", two, { p2: [540, 321], p4: [549, 321] });
+// A terminal split under the column: the column sits in a split of its own, where a px would be
+// its height, so the row's px are not sent (they go to all three or to none).
+stays("a terminal under the column, a window wider and a drag in one gap", three, { p2: [700, 682], p4: [330, 682], p3: [430, 321] });
+goes("the column 24 px lower than the others (a focused pane's border)", three, { p2: [700, 682], p4: [330, 682], p3: [430, 658] }, px({ p2: 700, p4: 330, p3: 430 }));
 stays("the three in one column, 1 px from a third", three, { p2: [1360, 226], p4: [1360, 226], p3: [1360, 226] });
-goes("one width, heights 1 px over a third", two, { p2: [540, 228], p4: [540, 228] }, px({ p2: 540, p4: 540 }));
+stays("one width, heights 1 px over a third", two, { p2: [540, 228], p4: [540, 228] });
 stays("known gap: one width, heights half, in a window that was made so", three, { p2: [500, 321], p4: [500, 321], p3: [500, 321] });
 
 for (const late of [100, 400, 550, 900]) {
-  test(`a window lower with a drag, one pane hearing of its height ${late} ms after the other: px`, async () => {
+  test(`a window lower with a drag, one pane hearing of its height ${late} ms after the other: no px`, async () => {
     await on(two, {}, (t) => {
       t.put("p2", 700, 500);
       t.put("p4", 330, 682);
       t.run(late);
       t.put("p4", 330, 500);
       t.run(3000);
-      expect(t.asks()).toEqual(px({ p2: 700, p4: 330 }));
+      expect(t.asks()).toEqual([]);
     });
   });
-  test(`two panes of one width in a window lower, one hearing of its height ${late} ms after the other: px`, async () => {
+  test(`two panes brought to one width in a window lower, one hearing of its height ${late} ms after the other: no px`, async () => {
     await on(two, {}, (t) => {
       t.put("p2", 540, 500);
       t.put("p4", 540, 682);
       t.run(late);
       t.put("p4", 540, 500);
       t.run(3000);
-      expect(t.asks()).toEqual(px({ p2: 540, p4: 540 }));
+      expect(t.asks()).toEqual([]);
     });
   });
 }
@@ -365,9 +368,10 @@ test("a window lower for some time is the row's height from then on", async () =
   await on(two, {}, (t) => {
     t.all({ p2: [604, 400], p4: [364, 400] });
     t.run(1000);
-    t.all({ p2: [540, 321], p4: [540, 321] });
+    expect(state.shared["threads.rowAt"].t4).toMatchObject({ n: two, h: 400 });
+    t.all({ p2: [644, 400], p4: [330, 400] });
     t.run(3000);
-    expect(t.asks()).toEqual(px({ p2: 540, p4: 540 }));
+    expect(t.asks()).toEqual(px({ p2: 644, p4: 330 }));
   });
 });
 test("a window lower for some time, then one under the other at its half: no px", async () => {
@@ -821,7 +825,7 @@ for (const [w, want] of [[540, px(alike)], [541, px(alike)], [542, []]]) {
     });
   });
 }
-goes("one width, one height at half and the other 1 px over", two, { p2: [540, 341], p4: [540, 342] }, px({ p2: 540, p4: 540 }));
+stays("one width, one height at half and the other 1 px over", two, { p2: [540, 341], p4: [540, 342] });
 test("known to be apart: widths that differ for 700 ms, as one pane hears later than the other, do not end it", async () => {
   await on(two, {}, (t) => {
     t.all(halves);
@@ -861,8 +865,9 @@ test("a restart that changes the panes' ids, halves, then the window higher: sti
 });
 for (const [name, n, sizes, ms, want] of [
   ["one width it already had, a lower window: the new height", alike, { p2: [540, 321], p4: [540, 321] }, 1000, { n: alike, h: 321 }],
-  ["one width it did not have, a lower window: nothing new", two, { p2: [540, 500], p4: [540, 500] }, 3000, { n: two, h: 682 }],
-  ["other widths and a lower window: both", two, { p2: [700, 400], p4: [330, 400] }, 1000, { n: { p2: 700, p4: 330 }, h: 400 }],
+  ["one width it did not have, a lower window: not known, so apart", two, { p2: [540, 500], p4: [540, 500] }, 3000, { n: {}, h: 682, apart: true }],
+  ["other widths and a lower window: not known, so apart", two, { p2: [700, 400], p4: [330, 400] }, 3000, { n: {}, h: 682, apart: true }],
+  ["the same widths and a lower window: the new height", two, { p2: [604, 400], p4: [364, 400] }, 1000, { n: two, h: 400 }],
   ["other widths for 200 ms: nothing new", two, { p2: [700, 400], p4: [330, 400] }, 200, { n: two, h: 682 }],
   ["two heights: the higher", two, { p2: [604, 650], p4: [364, 660] }, 1000, { n: two, h: 660 }],
 ]) {
@@ -1032,3 +1037,222 @@ test("known to be apart, with widths kept: one width, as kept, in a lower window
     expect(at().t4).toEqual(entry);
   });
 });
+
+// ---- a pane moved so that the heights agree again, with no row
+// The owner's order on Herdr 0.1.20: the terminal, the Chat and the Trajectory in a row; the
+// Trajectory dragged under the terminal; then the Chat dragged to the terminal's right. The Chat
+// and the terminal are then a row over the Trajectory, which is as wide as the window: the Chat
+// and the Trajectory have one height again, half the row's, and are in no row. A px sent to the
+// Trajectory there is its height: its width as a height is past the window's bottom edge, and it
+// covers the terminal and the Chat.
+const under = { p2: [1000, 682], p4: [364, 321] };
+const over = { p2: [680, 321], p4: [1366, 321] };
+for (const wait of [3000, 300]) {
+  test(`the Trajectory under the terminal, then ${wait} ms later the Chat beside the terminal over it: no size is sent`, async () => {
+    await on(two, {}, (t) => {
+      t.all(under);
+      t.run(wait);
+      t.all(over);
+      t.run(10000);
+      expect(t.asks()).toEqual([]);
+      expect(t.v.stacked()).toBe(true);
+      expect(at().t4).toEqual({ ids: ["p2", "p4"], n: {}, h: 682, apart: true });
+    });
+  });
+}
+test("the Chat beside the terminal over the Trajectory: -, = and w send nothing, in either pane", async () => {
+  await on(two, {}, (t) => {
+    t.all(under);
+    t.run(3000);
+    t.all(over);
+    t.run(3000);
+    for (const id of ["p2", "p4"]) for (const k of ["-", "=", "w"]) t.inst[id].x.key(keyEv(k), t.inst[id].c);
+    t.run(3000);
+    expect(t.asks()).toEqual([]);
+  });
+});
+test("the Chat beside the terminal over the Trajectory, the window resized: still no size", async () => {
+  await on(two, {}, (t) => {
+    t.all(under);
+    t.run(3000);
+    t.all(over);
+    t.run(3000);
+    t.all({ p2: [900, 450], p4: [1800, 450] });
+    t.run(5000);
+    expect(t.asks()).toEqual([]);
+  });
+});
+test("the Pinned column under the terminal, then the Chat beside the terminal over it: no size is sent", async () => {
+  await on(pair, {}, (t) => {
+    t.all({ p2: [1000, 682], p3: [364, 321] });
+    t.run(3000);
+    t.all({ p2: [680, 321], p3: [1366, 321] });
+    t.run(10000);
+    expect(t.asks()).toEqual([]);
+  });
+});
+// Back in a row: heights that agree at the row's own height, the one kept from before the move.
+test("moved apart, then back beside each other at the row's height and other widths: the row goes to px where it is", async () => {
+  await on(two, {}, (t) => {
+    t.all(under);
+    t.run(3000);
+    t.all(over);
+    t.run(3000);
+    t.all({ p2: [700, 682], p4: [330, 682] });
+    t.run(3000);
+    expect(t.asks()).toEqual(px({ p2: 700, p4: 330 }));
+    expect(at().t4).toEqual({ ids: ["p2", "p4"], n: { p2: 700, p4: 330 }, h: 682 });
+  });
+});
+test("known to be apart, then unlike widths at one height that is not the row's: still apart", async () => {
+  await on(two, {}, (t) => {
+    t.all(halves);
+    t.run(2000);
+    t.all({ p2: [700, 500], p4: [330, 500] });
+    t.run(5000);
+    expect(t.asks()).toEqual([]);
+    expect(at().t4.apart).toBe(true);
+  });
+});
+// A window resized changes a row's height too. Its widths then stay (px) or go by one factor
+// (weights), and that is followed as before.
+test("a row on weights, its window made larger both ways: followed, and a later change it cannot follow sends px", async () => {
+  await on(two, {}, (t) => {
+    t.all({ p2: [755, 900], p4: [455, 900] });
+    t.run(3000);
+    expect(t.asks()).toEqual([]);
+    expect(t.record()).toMatchObject({ n: { p2: 755, p4: 455 } });
+    expect(at().t4).toEqual({ ids: ["p2", "p4"], n: { p2: 755, p4: 455 }, h: 900 });
+    t.all({ p2: [800, 900], p4: [430, 900] });
+    t.run(3000);
+    expect(t.asks()).toEqual(px({ p2: 800, p4: 430 }));
+  });
+});
+// The column is the row's third pane. Moved under a terminal it is in a column, and the row's
+// px go to all three panes or to none.
+test("the column moved under a terminal, the Chat and the Trajectory still a row: no size is sent, and the record stays", async () => {
+  await on(three, {}, (t) => {
+    t.all({ p2: [760, 682], p4: [588, 682], p3: [700, 321] });
+    t.run(10000);
+    expect(t.asks()).toEqual([]);
+    expect(t.record()).toEqual(t.rec);
+    expect(at().t4.apart).toBeUndefined();
+  });
+});
+test("the column moved under a terminal, then back beside the Trajectory: the row goes to px where it is", async () => {
+  await on(three, {}, (t) => {
+    t.all({ p2: [760, 682], p4: [588, 682], p3: [700, 321] });
+    t.run(3000);
+    t.all({ p2: [700, 682], p4: [330, 682], p3: [430, 682] });
+    t.run(3000);
+    expect(t.asks()).toEqual(px({ p2: 700, p4: 330, p3: 430 }));
+  });
+});
+test("the column under a terminal as the Trajectory lands: no weight goes to the column", async () => {
+  await on(three, {}, (t) => {
+    t.v.rowPending = undefined;
+    state.shared["threads.row"] = { t4: { S: 0.5 } };
+    t.all({ p2: [604, 682], p4: [364, 682], p3: [380, 321] });
+    t.v.rowPlan = { probe: "p4", t: 364, seed: [20, 1200], held: { p2: 604, p3: 380 }, at: t.now() };
+    t.run(3000);
+    expect(t.asks().filter(([id]) => id === "p3")).toEqual([]);
+  });
+});
+// What the sizes cannot say: a pane moved so that both heights and the row's kept height all
+// agree. Herdr gives a mod no pane's place (herdr-app issue 315), so this reads as a row.
+test("known gap: the Trajectory moved to a third of a column whose row was a third: read as a row, and px is sent", async () => {
+  await on(two, {}, (t) => {
+    t.all({ p2: [968, 682], p4: [1366, 682] });
+    t.run(3000);
+    expect(t.asks()).toEqual(px({ p2: 968, p4: 1366 }));
+  });
+});
+// ---- a side pane closed from where it was not beside the Chat
+// The record is of the row the panes left: no width goes back to the Chat, and no weight.
+for (const [name, last] of [["the Chat's width from before the Trajectory", { px: 700, pane: "p4" }], ["the row's record alone", null]]) {
+  test(`the Trajectory closed from under the terminal and the Chat, with ${name}: nothing is sent, and only the terminals' weights are kept`, async () => {
+    await on(two, {}, (t) => {
+      t.v.trajWasOpen = true;
+      t.v.trajChatBack = last;
+      t.all(under);
+      t.run(3000);
+      t.all(over);
+      t.run(3000);
+      expect(at().t4.apart).toBe(true);
+      state.panes = state.panes.filter((p) => p.pane !== "p4");
+      t.put("p2", 680, 682);
+      t.v.poll(t.cx);
+      t.run(3000);
+      expect(t.asks()).toEqual([]);
+      expect(t.v.trajChatBack).toBe(null);
+      expect(t.record()).toEqual({ S: 0.5 });
+    });
+  });
+}
+test("the Trajectory closed from beside the Chat: the close's weights, as before", async () => {
+  await on(two, {}, (t) => {
+    t.v.trajWasOpen = true;
+    state.panes = state.panes.filter((p) => p.pane !== "p4");
+    t.put("p2", 974, 682);
+    t.v.poll(t.cx);
+    t.run(1000);
+    expect(t.asks().length).toBeGreaterThan(0);
+  });
+});
+// A row of one width in a window resized both ways is learned at its new height (its widths went
+// by one factor), so a drag after that is a drag in a row, not a move.
+test("two panes of one width, the window larger both ways, then a drag in their gap: followed, and never apart", async () => {
+  await on(alike, {}, (t) => {
+    t.all({ p2: [600, 900], p4: [600, 900] });
+    t.run(3000);
+    expect(at().t4).toEqual({ ids: ["p2", "p4"], n: { p2: 600, p4: 600 }, h: 900 });
+    t.all({ p2: [650, 900], p4: [550, 900] });
+    t.run(3000);
+    expect(t.asks()).toEqual([]);
+    expect(at().t4).toEqual({ ids: ["p2", "p4"], n: { p2: 650, p4: 550 }, h: 900 });
+    expect(t.v.stacked()).toBe(false);
+  });
+});
+// The column closed from under a terminal: the row's record was not followed while it was there
+// (the Trajectory took the column's room), so the close's weights would be worked out from widths
+// the panes no longer have.
+test("the column closed from under a terminal: no weight and no px, and only the terminals' weights are kept", async () => {
+  await on(three, {}, (t) => {
+    t.v.pinColOpen = true;
+    t.all({ p2: [604, 682], p4: [752, 682], p3: [700, 321] });
+    t.run(3000);
+    expect(t.asks()).toEqual([]);
+    state.panes = state.panes.filter((p) => p.pane !== "p3");
+    t.v.poll(t.cx);
+    t.run(3000);
+    expect(t.asks()).toEqual([]);
+    expect(t.record()).toEqual({ S: 0.5 });
+  });
+});
+test("the column closed from beside the Trajectory: the close's weights, as before", async () => {
+  await on(three, {}, (t) => {
+    t.v.pinColOpen = true;
+    t.run(1000);
+    state.panes = state.panes.filter((p) => p.pane !== "p3");
+    t.put("p4", 752, 682);
+    t.v.poll(t.cx);
+    t.run(1000);
+    expect(t.asks().length).toBeGreaterThan(0);
+  });
+});
+// The Trajectory closed while the column was off the row leaves the Chat and the column, a pair:
+// seen side by side, the column is off the row no more, and its close is a pair's close again.
+for (const [name, sizes, want] of [
+  ["beside the Chat", { p2: [604, 682], p3: [364, 682] }, null],
+  ["under the Chat", { p2: [974, 321], p3: [974, 321] }, "p3"],
+  ["under a terminal, the Chat beside them", { p2: [700, 682], p3: [560, 321] }, "p3"],
+]) {
+  test(`a column last seen off the row, then with no Trajectory ${name}: ${want ? "still off" : "off no more"}`, async () => {
+    await on(pair, {}, (t) => {
+      t.all(sizes);
+      t.v.pinOff = "p3";
+      t.run(2000);
+      expect(t.v.pinOff).toBe(want);
+    });
+  });
+}

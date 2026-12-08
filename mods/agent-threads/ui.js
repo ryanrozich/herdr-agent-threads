@@ -3388,6 +3388,49 @@ export function bandFill(t) {
   return t.raised;
 }
 
+// A toast's colours, from the theme's own. Themes give popover a step from the background
+// too small to see (Herdr derives a dark one 6% toward white, about 1.2:1, and a light one as
+// the background itself), so a toast in popover with the theme's border is lost on the list.
+// fill: popover where it already stands TOAST.FILL off the background, else the background
+// mixed toward the foreground until it does, never so far that the text on it (foreground)
+// reads under TOAST.TEXT. edge and mark: the tone's colour (info accent, done ansi2, notice
+// working, error blocked), mixed toward the foreground until the edge reads at TOAST.EDGE on
+// the background and the mark (the icon) on the fill. A colour that does not parse: the old
+// look (popover, the theme's border, a muted icon).
+export const TOAST = Object.freeze({ FILL: 1.6, EDGE: 3, TEXT: 4.5 });
+export const TOAST_TONES = Object.freeze({ info: "accent", done: "ansi2", notice: "working", error: "blocked" });
+// A toast's tone by the icon it shows, for the callers that give no tone.
+export function toastTone(icon) {
+  return icon === "circle-x" ? "error" : icon === "alert" ? "notice" : icon === "check" ? "done" : "info";
+}
+export function toastStyle(t, tone = "info") {
+  const bg = over(t?.background, "#000000");
+  const fg = t?.foreground;
+  if (ratio(bg, fg) == null) return { fill: t?.popover ?? t?.raised, edge: t?.border, mark: t?.muted, ink: fg };
+  const pop = over(t.popover ?? t.raised, bg);
+  // The furthest fill the text still reads on: the background itself when no step does.
+  let best = bg;
+  let fill = (ratio(pop, bg) ?? 1) >= TOAST.FILL && (ratio(fg, pop) ?? 0) >= TOAST.TEXT ? pop : null;
+  for (let k = 0.01; fill == null && k <= 0.6; k += 0.01) {
+    const m = mix(bg, fg, k);
+    if (ratio(fg, m) < TOAST.TEXT) break;
+    best = m;
+    if (ratio(m, bg) >= TOAST.FILL) fill = m;
+  }
+  fill ??= best;
+  const hue = t?.[TOAST_TONES[tone] ?? TOAST_TONES.info] ?? t?.accent ?? fg;
+  // The tone's colour as it reads on `on` at TOAST.EDGE, else stepped toward the foreground.
+  const reads = (on) => {
+    if (ratio(hue, on) == null) return fg;
+    for (let k = 0; k < 1; k += 0.1) {
+      const m = k ? mix(over(hue, on), fg, k) : over(hue, on);
+      if (ratio(m, on) >= TOAST.EDGE) return m;
+    }
+    return fg;
+  };
+  return { fill, edge: reads(bg), mark: reads(fill), ink: fg };
+}
+
 // The command name's colour in a row or card: muted, unless muted reads under 4.5:1 on
 // the row's background or on the selected row's, then foreground.
 // A command name's colour on the background its row shows (selected or not): muted where

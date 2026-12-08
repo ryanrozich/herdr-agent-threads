@@ -103,7 +103,7 @@ import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
   rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, isShown, agentReplied, countLabel,
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, linkify, escapeMd,
-  quoteText, inReply, atLeast, foreground, canQuote, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, over, bubbleStyle, bubbleValue, BUBBLES,
+  quoteText, inReply, atLeast, foreground, canQuote, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, toastStyle, toastTone, TOAST_TONES, over, bubbleStyle, bubbleValue, BUBBLES,
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
   REWRAP_PAUSE_MS, keySheet, modKeys, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
@@ -704,7 +704,7 @@ function launch() {
     return null;
   }
   if (!pane?.terminal) {
-    notify({ title: "Agent Threads", body: `Focus a ${AGENT_NAMES} terminal first, then open Threads beside it.`, level: "info", timeout: 4000 });
+    notify({ title: "Agent Threads", body: `Focus a ${AGENT_NAMES} terminal first, then open Threads beside it.`, level: "warning", timeout: 4000 });
     return null;
   }
   const known = shared(MAP_KEY)?.[pane.terminal];
@@ -1925,7 +1925,8 @@ export default class Threads extends View {
       const caps = cardLabelColor(c, c.raised);
       const band = bandFill(c);
       const bandWord = band === c.raised ? "raised" : band === c.selected ? "selected" : band;
-      return `${x.name ?? x.id ?? "?"}: ansi5 ${contrast(c.ansi5, c.background)} muted ${contrast(c.muted, c.background)} label ${label === c.ansi5 ? "ansi5" : `mix ${contrast(label, c.background)}`} card label ${caps === c.muted ? "muted" : "foreground"} (${contrast(c.muted, c.raised)} on raised) cmd ${cmd === c.muted ? "muted" : "foreground"}/${cmdSel === c.muted ? "muted" : "foreground"} (${contrast(c.muted, c.background)}/${contrast(c.muted, c.selected)} on background/selected) day band ${bandWord} (${contrast(band, c.background)} on background; raised ${contrast(c.raised, c.background)}, selected ${contrast(over(c.selected, c.background), c.background)})`;
+      const toast = toastStyle(c, "notice");
+      return `${x.name ?? x.id ?? "?"}: ansi5 ${contrast(c.ansi5, c.background)} muted ${contrast(c.muted, c.background)} label ${label === c.ansi5 ? "ansi5" : `mix ${contrast(label, c.background)}`} card label ${caps === c.muted ? "muted" : "foreground"} (${contrast(c.muted, c.raised)} on raised) cmd ${cmd === c.muted ? "muted" : "foreground"}/${cmdSel === c.muted ? "muted" : "foreground"} (${contrast(c.muted, c.background)}/${contrast(c.muted, c.selected)} on background/selected) day band ${bandWord} (${contrast(band, c.background)} on background; raised ${contrast(c.raised, c.background)}, selected ${contrast(over(c.selected, c.background), c.background)}) toast ${contrast(toast.fill, c.background)} on background, text ${contrast(toast.ink, toast.fill)}, notice edge ${contrast(toast.edge, c.background)}`;
     });
     return this.contrastMemo;
   }
@@ -6148,7 +6149,8 @@ export default class Threads extends View {
     // The probe's width may be measured after this: held until the fitted width is in.
     this.holdTrajWidth(TRAJ_W_HOLD);
     // Put under the Chat while it was measured: no px, which would be heights, and no landing.
-    if (this.stacked()) return;
+    // The fit's px go to the Chat and the Trajectory alone, so the column's place is not asked.
+    if (!this.mayPx(true)) return;
     // Not measured in time: the width asked for, as before.
     if (!a.seen) { run("layout.resize", { id: a.made, px: a.px }); return; }
     const me = this.me();
@@ -6212,6 +6214,8 @@ export default class Threads extends View {
     const side = !this.pinnedPane && !this.trajPane;
     // The column's give was against the row with the Trajectory: gone with it.
     if (closed) this.pinChatBack = null;
+    // Closed from where it was not beside the Chat: no width is given back, and no weights.
+    if ((closed || gone) && side && this.leftApart(cx)) { this.trajChatBack = null; return; }
     // The column's close still under way: both side panes closed together (rowCloseBoth).
     const closing = closed && side ? this.rowClosing() : null;
     if (closing && this.me()) {
@@ -6569,8 +6573,9 @@ export default class Threads extends View {
   // ---- px, and the panes the poll may send it to
   // Herdr takes a px size along the split a pane sits in: in a column it is a height, and two of
   // them run past the window's edge. A mod cannot read the tree, so the poll asks first (mayPx)
-  // and sends none while the panes' own sizes show one under the other; what was to be sent is
-  // kept as it was, so a later poll asks again. Keys and splits ask too (stacked).
+  // and sends none while the panes' own sizes show one under the other, or do not show a row
+  // (moved, off); what was to be sent is kept as it was, so a later poll asks again. Keys and
+  // splits ask too (stacked). A weight has no axis either, and waits on the same answer.
   // The Chat and the Trajectory, or with no Trajectory the Chat and the column, each with its
   // own last size: null when it is not known (not laid out, zoomed, in another tab, or measured
   // at a width the pane no longer has).
@@ -6579,34 +6584,67 @@ export default class Threads extends View {
     const other = this.trajRightOpen() ?? this.pinnedPaneOpen();
     if (!chat || !other) return null;
     const me = this.me()?.pane;
-    const z = [chat, other].map((p) => {
+    const look = (p) => {
       let e = p.pane === me ? this.mem : null;
       if (!e) for (const x of windowState().panes) if (x.pane === p.pane && (!e || (x.born ?? 0) > (e.born ?? 0))) e = x;
       const at = p.pane === me ? this.paneW : shared(WIDTH_KEY)?.[p.pane];
       const { w, h } = e?.size ?? {};
       if (!Number.isFinite(h) || p.zoomed || p.tab !== chat.tab || !(Math.abs(Math.round(w) - Math.round(at)) <= 1)) return null;
       return { w: Math.round(w) + PANE_FRAME, h: Math.round(h) };
-    });
+    };
+    const z = [chat, other].map(look);
     const ids = [chat.pane, other.pane];
     const v = shared(ROW_AT_KEY)?.[this.terminal];
     const rec = Array.isArray(v?.ids) && v.n && typeof v.n === "object" && Number.isFinite(v.h) && v.h > 0 ? v : null;
     const all = z.every(Boolean);
+    const high = all ? Math.max(z[0].h, z[1].h) : null;
+    // The column beside the Trajectory, the row's third pane: at another height it has a pane
+    // over or under it, and a px would be its height (off). Read from the sizes each time, and
+    // not kept: the Chat and the Trajectory are still a row, and their own split still fits.
+    const pin = other.pane === this.pinnedPaneOpen()?.pane ? null : this.pinnedPaneOpen();
+    const third = pin ? look(pin) : null;
     const apart = all && Math.abs(z[0].h - z[1].h) > APART_SLOP;
+    const off = all && !apart && Boolean(third) && Math.abs(third.h - high) > APART_SLOP;
     const alike = all && Math.abs(z[0].w - z[1].w) <= APART_ALIKE;
     const mine = Boolean(rec) && ids.every((id) => rec.ids.includes(id));
     const kept = all && mine && ids.every((id, i) => Math.abs(z[i].w - rec.n[id]) <= 1);
     const even = alike && !kept && Boolean(rec) && [2, 3].some((n) => z.every((x) => x.h <= rec.h / n && x.h >= rec.h / n - APART_BAND));
-    return { ids, z, rec, all, apart, alike, mine, kept, even, stacked: apart || even };
+    // At the height the row was last seen at. A window resized changes a row's height, and
+    // then its widths stay (px) or go by one factor (weights). Any other widths at another
+    // height are what a pane moved leaves as well (the Chat beside the terminal with the
+    // Trajectory under both: one height, and no row): not known, so nothing is sent.
+    const level = all && Boolean(rec) && Math.abs(high - rec.h) <= APART_SLOP;
+    const was = mine ? ids.map((id) => rec.n[id]) : [];
+    const scaled = all && was.every((x) => x > 0) && rowEvent(was, z.map((x) => x.w)).kind === "scale";
+    const moved = all && !apart && mine && rec.apart !== true && !level && !kept && !scaled;
+    return { ids, z, rec, all, apart, alike, mine, kept, even, level, scaled, moved, off, stacked: apart || even || moved };
   }
-  mayPx() {
+  mayPx(pair = false) {
     const l = this.rowLook();
-    return !l || !(l.stacked || (l.mine && l.rec.apart === true));
+    return !l || !(l.stacked || (l.off && !pair) || (l.mine && l.rec.apart === true));
   }
   // For w, - and =, y and v: the Chat and its neighbour one under the other, as the poll asks
   // (mayPx). Then a key sends nothing and says why, and a split sends no px: the new pane takes
   // half the pane it splits off, Herdr's own, and the row is not landed on weights.
   stacked() {
     return !this.mayPx();
+  }
+  // A side pane closed from where it was not beside the Chat: kept as apart with its pane now
+  // gone (rowLearn), the column last seen off the row, or the panes left not side by side. The widths and weights its close would
+  // send are a row's, and this was none: the records go (rowForget), and nothing is sent.
+  leftApart(cx) {
+    const me = this.me()?.pane;
+    const rec = shared(ROW_AT_KEY)?.[this.terminal];
+    const gone = (id) => Boolean(id) && !panes().some((p) => p.pane === id);
+    const was = Boolean(me) && rec?.apart === true && Array.isArray(rec.ids) && rec.ids[0] === me && gone(rec.ids[1]);
+    // The column, the row's third pane, closed from over or under another pane (rowLearn).
+    const off = gone(this.pinOff);
+    if (off) this.pinOff = null;
+    if (!was && !off && this.mayPx()) return false;
+    this.rowCloseDue = null;
+    this.rowCloseFix = null;
+    this.rowForget(cx);
+    return true;
   }
   // The row's record and any landing dropped with no px: only the terminals' S is kept, for the
   // next landing's first weight.
@@ -6617,11 +6655,23 @@ export default class Threads extends View {
     if (ent?.k > 0) this.rowSave({ S: ent.S ?? null }, cx);
   }
   // At the Chat's poll, and there only: what rowAt keeps, once the sizes have been the same for
-  // a while. Seen one under the other for two still times: apart, so a window resized after that
-  // does not read as a row. Off again, for as long, by heights that agree and widths that do not:
-  // a height alone cannot tell a column in a larger window from a row.
+  // a while. Seen one under the other, or moved (rowLook), for two still times: apart, so a
+  // window resized after that does not read as a row. Off again, for as long, by widths that
+  // differ at heights that agree at the row's own, the height kept from when it was last a row:
+  // heights that only agree are also what the Chat beside the terminal and the Trajectory under
+  // both have, and a px there is the Trajectory's height. A row put back in a window whose
+  // height changed meanwhile stays apart until a side pane is opened again: Herdr tells a mod
+  // no pane's place, and sending nothing is the safe side of that.
   rowLearn(cx) {
     const l = this.rowLook();
+    // The column seen at another height than the row (off), for its close (leftApart): the
+    // row's record was not followed while it was there. Off again once it is seen beside the
+    // others: the Trajectory, or with that closed the Chat (the pair, not apart).
+    const pin = this.pinnedPaneOpen()?.pane;
+    if (pin && l?.all) {
+      if (this.trajRightOpen()) this.pinOff = l.off ? pin : null;
+      else if (!l.stacked && !(l.mine && l.rec.apart === true)) this.pinOff = null;
+    }
     if (!l?.all) { this.apartSeen = null; return; }
     const sig = JSON.stringify(l.z);
     const now = Date.now();
@@ -6633,7 +6683,7 @@ export default class Threads extends View {
     if ((l.stacked || held) && still < 2 * PAIR_STILL_MS) return;
     let v;
     if (l.stacked) v = rec && !held ? { ids, n: {}, h: rec.h, apart: true } : null;
-    else if (!l.alike || (!held && (l.kept || !l.mine))) v = { ids, n: { [ids[0]]: z[0].w, [ids[1]]: z[1].w }, h: Math.max(z[0].h, z[1].h) };
+    else if (held ? !l.alike && l.level : !l.alike || l.kept || l.scaled || !l.mine) v = { ids, n: { [ids[0]]: z[0].w, [ids[1]]: z[1].w }, h: Math.max(z[0].h, z[1].h) };
     if (!v || (rec && JSON.stringify([v.ids, v.n, v.h, v.apart]) === JSON.stringify([rec.ids, rec.n, rec.h, rec.apart]))) return;
     const put = () => {
       const open = new Set(panes().map((p) => p.pane));
@@ -6726,7 +6776,7 @@ export default class Threads extends View {
     if (!plan) return;
     if (now - plan.at > 10000 || !n[plan.probe]) { this.rowPlan = null; return; }
     const placed = Math.abs(n[plan.probe] - plan.t) <= 2 && Object.entries(plan.held).every(([id, px]) => Math.abs((n[id] ?? -99) - px) <= 2);
-    if (placed && still) this.rowBegin(plan, n, rp, cx);
+    if (placed && still && this.mayPx()) this.rowBegin(plan, n, rp, cx);
   }
   // The Chat may not draw when only the panes past it move: a measure once the row is still,
   // so the record follows before the next drag rather than on the 1 s poll.
@@ -6770,6 +6820,8 @@ export default class Threads extends View {
     const g = this.rowLand;
     const now = Date.now();
     const same = Object.keys(g.ids).length === Object.keys(rp.ids).length && Object.entries(g.ids).every(([r, id]) => rp.ids[r] === id);
+    // A weight has no axis either: none to a pane seen over or under another.
+    if (same && !this.mayPx()) { this.rowQuit(cx, "the panes are not side by side during a landing"); return; }
     if (!same || Object.entries(g.held).some(([id, px]) => Math.abs((n[id] ?? -99) - px) > 2)) { this.rowQuit(cx, same ? "a held pane moved during a landing" : "the panes changed during a landing"); return; }
     const m = n[g.probe];
     if (g.final) {
@@ -7100,7 +7152,8 @@ export default class Threads extends View {
       const closing = this.rowClosing();
       const back = this.pinChatBack;
       this.pinChatBack = null;
-      if (closing) this.rowCloseBoth(closing.targets[this.me()?.pane], cx);
+      if (this.leftApart(cx)) this.weighAt = null;
+      else if (closing) this.rowCloseBoth(closing.targets[this.me()?.pane], cx);
       else if (ent?.k > 0 && ent.ids?.pin) {
         const targets = Object.fromEntries(Object.values(ent.ids).filter((id) => id !== ent.ids.pin).map((id) => [id, ent.n[id]]));
         if (back && ent.ids.chat) targets[ent.ids.chat] = this.chatHome = back.px;
@@ -8385,10 +8438,12 @@ export default class Threads extends View {
     return true;
   }
 
-  // A toast above the footer for ms (2 s by default). Returns its time, which names it.
-  say(text, icon, cx, ms = 2000) {
+  // A toast above the footer for ms (2 s by default). Returns its time, which names it. Its
+  // tone (info, done, notice, error: ui.js toastStyle) is the icon's unless one is given:
+  // notice for what could not be done.
+  say(text, icon, cx, ms = 2000, tone = null) {
     const at = Date.now() + Math.random();
-    this.toast = { text, icon, at };
+    this.toast = { text, icon, at, tone: tone ?? toastTone(icon) };
     this.after(cx, ms, (cx) => {
       if (this.copied?.at === at) this.copied = null;
       if (this.toast?.at === at) this.toast = null;
@@ -16878,16 +16933,33 @@ export default class Threads extends View {
         .child(div().flex_none().child("Jump to latest")));
   }
 
+  // A toast's colours for a tone, kept per theme: they are searched for, and a toast is drawn
+  // every frame it shows.
+  toastLook(t, tone) {
+    const k = `${t.background}|${t.foreground}|${t.popover}|${t.raised}|${t.border}|${t.muted}|${t[TOAST_TONES[tone] ?? TOAST_TONES.info]}|${t.accent}|${tone}`;
+    const m = (this.toastMemo ??= new Map());
+    let v = m.get(k);
+    if (!v) {
+      v = toastStyle(t, tone);
+      if (m.size > 16) m.clear();
+      m.set(k, v);
+    }
+    return v;
+  }
+
   toastView(t) {
     // Just above the footer, whose hints can wrap to two lines, and above the pill.
     const pill = this.pillShown() ? PILL_H + PILL_GAP : 0;
+    const look = this.toastLook(t, this.toast.tone ?? toastTone(this.toast.icon));
     return h_flex().absolute().bottom(this.footSpace() + 6 + pill).left(0).right(0).justify_center()
       // It takes the click, so a click on it reaches nothing under it: a row, or a pin's unpin
       // button it covers (pinButtons). The press-down goes on, so Herdr still focuses the pane.
-      .child(h_flex().id("th-toast").min_h(32).max_w(Math.max(120, this.width - 24)).px(12).py(6).gap(7).items_center().rounded(8).bg(this.solidFill(t)).border_1().border_color(t.border).shadow_md()
+      // Its colours stand off the list (ui.js toastStyle): a fill a clear step from the
+      // background and an edge and icon in the tone's colour.
+      .child(h_flex().id("th-toast").min_h(32).max_w(Math.max(120, this.width - 24)).px(12).py(6).gap(7).items_center().rounded(8).bg(look.fill).border_1().border_color(look.edge).shadow_md()
         .on_click((_e, cx) => cx.stop_propagation())
-        .text_size(12.5).text_color(t.foreground)
-        .child(svg(ICON(this.toast.icon ?? "check")).size(13).flex_none().text_color(this.toast.icon === "circle-x" ? t.blocked : this.toast.icon === "check" ? t.ansi2 : t.muted))
+        .text_size(12.5).text_color(look.ink)
+        .child(svg(ICON(this.toast.icon ?? "check")).size(13).flex_none().text_color(look.mark))
         .child(div().min_w(0).max_h(44).overflow_hidden().child(this.toast.text)));
   }
 }
