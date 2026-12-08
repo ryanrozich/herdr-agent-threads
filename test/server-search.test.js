@@ -543,3 +543,29 @@ test("a turn after the ones a result covers is looked at by the pane itself", ()
   expect(turnMatch(set, { n: 11, prompt: "" }, "cart", own4, 20, 30)).toBe(true);
   expect(local).toBe(2);
 });
+
+test("a search under way ends with cancel: it answers cancelled, looks at no more turns, and hello's capabilities name the op and its limits", async () => {
+  const file = session(60);
+  const st = sliced();
+  await ask(st.srv, "open", addr(file));
+  const conn = st.srv.connection();
+  const sent = async (req) => JSON.parse(await conn.handle({ v: 1, ...req }));
+  const caps = (await sent({ id: "h", op: "hello" })).ok.capabilities;
+  expect(caps.search).toEqual({ rev: 1, sv: SEARCH_V, max_q: 1024, limit_default: 2000, limit_max: 20000, wait_max: 25000, wait_default: 20000 });
+  // In the scan's tenth pause the same connection cancels it.
+  let cancelled;
+  st.at.set(10, async () => { cancelled = await sent({ id: "c", op: "cancel", target: "s" }); });
+  const r = await sent({ id: "s", op: "search", ...addr(file), q: "cart", stream: "pane-c", seq: 1 });
+  expect(cancelled.ok).toEqual({ target: "s", found: true });
+  expect(r.error?.code).toBe("cancelled");
+  // The scan stopped where it was: no pause after the one it was ended in.
+  const pauses = st.pauses;
+  await new Promise((r) => setTimeout(r, 50));
+  expect(st.pauses).toBe(pauses);
+  expect(pauses).toBeLessThan(15);
+  // The stream is as it was: its next search answers.
+  expect((await sent({ id: "s2", op: "search", ...addr(file), q: "cart", stream: "pane-c", seq: 2 })).ok.count).toBe(20);
+  // Version 2 knows search's fields, and refuses one it does not have.
+  expect((await sent({ id: "s3", v: 2, op: "search", ...addr(file), q: "cart", stream: "pane-c", seq: 3, limit: 1 })).ok.count).toBe(1);
+  expect((await sent({ id: "s4", v: 2, op: "search", ...addr(file), q: "cart", stream: "pane-c", seq: 4, page: 1 })).error?.code).toBe("bad_request");
+});
