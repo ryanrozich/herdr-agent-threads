@@ -118,7 +118,13 @@ export function keyInstaller(bindings) {
 // timeline: the pane is wide enough for the timeline (TRD-23), which b shows and hides.
 // call: the detail shows a call, whose result o opens in the viewer; "tabs" where it has tabs,
 // which [ and ] step.
-export function keySheet(quoteKey = "q", { outline = true, ledger = false, call = false, inPane = false, bottom = false, timeline = false } = {}) {
+// herdr: the keys that reach the mod from anywhere (modKeys), as a last group. Left out, the
+// sheet has no such group.
+export function keySheet(quoteKey = "q", { outline = true, ledger = false, call = false, inPane = false, bottom = false, timeline = false, herdr = null } = {}) {
+  const groups = paneKeys(quoteKey, { outline, ledger, call, inPane, bottom, timeline });
+  return herdr?.length ? [...groups, ["From anywhere in Herdr", herdr.map((k) => [k.keys, k.row])]] : groups;
+}
+function paneKeys(quoteKey, { outline, ledger, call, inPane, bottom, timeline }) {
   const pin = (k) => quoteKey !== k;
   if (ledger) return [
     ["Inspector", [
@@ -131,7 +137,7 @@ export function keySheet(quoteKey = "q", { outline = true, ledger = false, call 
     ]],
     ["Pane", [
       ...(inPane || bottom ? [] : [[["-", "="], "Make the Inspector pane narrower or wider"]]),
-      [["t"], "Focus the terminal"], [[","], "Settings"], [["?"], "Show or hide this sheet"],
+      [["t"], "Show the turn in the terminal"], [[","], "Settings"], [["?"], "Show or hide this sheet"],
     ]],
   ];
   return [
@@ -142,7 +148,7 @@ export function keySheet(quoteKey = "q", { outline = true, ledger = false, call 
     ]],
     ["Open turn", [
       [["c"], "Copy the reply"], [[quoteKey], "Quote the reply into the terminal"], [["s"], "Select view, to highlight and copy"],
-      [["→", "←"], "Open or close the turn's work, a level at a time"], [["i"], "Show or hide the turn's numbers"], [["t"], "Focus the terminal"],
+      [["→", "←"], "Open or close the turn's work, a level at a time"], [["i"], "Show or hide the turn's numbers"], [["t"], "Show the turn in the terminal"],
     ]],
     ["Pins", [
       ...(pin("p") ? [[["p"], "Pin or unpin the selected turn"]] : []), [["1-7"], "Return to that pin"],
@@ -2026,18 +2032,23 @@ export function foreground(info, pane) {
   return { claude, harness, version, shell: !harness && (SHELL_NAMES.has(cmd) || SHELL_NAMES.has(base(fg.name))), name: cmd || fg.name || null, pid: fg.pid ?? null };
 }
 
+// How long a quote press waits for hc get before it only copies, ms.
+export const QUOTE_WAIT = 2500;
+
 // Whether a quote may be pasted now, from what was true at the press: { ok: true, busy }
-// or { ok: false, why }. The terminal must exist and be on this computer, a pane must show
-// it in this tab, an agent must be in the foreground, the session must not have ended, and
-// the agent must not be waiting on a prompt of its own (blocked). Working is allowed: the
-// agent queues what is sent while it works.
+// or { ok: false, why }. The terminal must exist (on this computer or another machine: the
+// pane, the focus check and Herdr's paste are the same for both), a pane must show it in
+// this tab, an agent must be in the foreground (for a terminal on another machine hc get
+// must have said so, answered: the pane's last report alone is not enough), the session
+// must not have ended, and the agent must not be waiting on a prompt of its own (blocked).
+// Working is allowed: the agent queues what is sent while it works.
 export function canQuote(s) {
   if (s.panelOpen) return { ok: false, why: "panel" };
-  if (s.remote) return { ok: false, why: "remote" };
   if (!s.exists || s.ended === "closed") return { ok: false, why: "closed" };
   if (s.ended === "exited") return { ok: false, why: "exited" };
   if (!s.pane) return { ok: false, why: "nopane" };
   if (s.moved) return { ok: false, why: "moved" };
+  if (s.answered === false) return { ok: false, why: "noanswer" };
   if (!s.fg?.claude && !s.fg?.harness) return { ok: false, why: s.fg?.shell ? "shell" : "other" };
   if (s.status === "blocked") return { ok: false, why: "blocked" };
   return { ok: true, busy: s.status === "working" };
@@ -2155,8 +2166,8 @@ export const ICON_BOX = 22;
 export const STRIP_CHAR = 6.6;
 
 // The strip under an open turn's reply: copy and quote from the left, the first glyph on the
-// reply's left edge (16 px). Quote shows when a pane shows a terminal on this computer and
-// the turn has a reply. Select shows after them only where the formatted reply cannot be
+// reply's left edge (16 px). Quote shows when a pane shows the terminal (here or on another
+// machine) and the turn has a reply. Select shows after them only where the formatted reply cannot be
 // selected (Herdr before 0.1.13), as the one way there by mouse; s works everywhere. Returns
 // each icon's [start, end], or null when it is not shown.
 export function actsLayout({ quote = true, select = false } = {}) {
@@ -3531,6 +3542,59 @@ export function commandTaker({ panes, me, byTerminal, trajByTerminal, pinnedByTe
   if (threads.length === 1 || !me) return true;
   const mains = threads.filter((p) => !sideIds.has(p.pane));
   return !side && mains.length === 1 && mains[0].pane === me.pane;
+}
+
+// ---- the keys that reach the mod from anywhere (Herdr's keys.json) ----
+// Herdr reads keys from the person's own keys.json only: a mod cannot bring any, so the two
+// below work once that file has them (./install.sh adds them; a copy from the herdr.dev
+// listing has none until they are added). keys() (Herdr's every binding, as { section, keys,
+// action }, an action with arguments as JSON text) says whether each is there.
+// title: the command palette's entry for the same thing (mod.json), which needs no key.
+// chord: the key this repo's keys.json gives it.
+export const MOD_KEYS = [
+  { id: "chat", title: "Open Chat", does: "Open the Chat", chord: "cmd-shift-t" },
+  { id: "inspector", title: "Open Inspector", does: "Open or close the Inspector", chord: "cmd-alt-i" },
+];
+// Which of MOD_KEYS a binding's action is, or null. A key of the mod's own section
+// ("mod:<name>") works only while the mod has the keyboard, so it is none of them.
+export function modKeyOf({ section, action } = {}, name = MOD) {
+  if (typeof action !== "string" || String(section ?? "").startsWith("mod:")) return null;
+  let command = action;
+  let args = {};
+  if (action.startsWith("{")) {
+    try { const o = JSON.parse(action); command = String(o?.command ?? ""); args = o?.args ?? {}; } catch { return null; }
+  } else if (action.includes(":")) {
+    const at = action.indexOf(":");
+    command = action.slice(0, at);
+    args = { name: action.slice(at + 1) };
+  }
+  if (command === "mod.open" && args?.name === name) return "chat";
+  if (command === "pane.split" && args?.mod === name && args?.props?.open === "inspector") return "inspector";
+  return null;
+}
+// A chord as the key sheet shows it: "cmd-alt-i" is "Cmd Opt I" on a Mac and "Super Alt I"
+// elsewhere, where Herdr's cmd is the Super key.
+export function chordLabel(chord, mac = true) {
+  const words = { cmd: mac ? "Cmd" : "Super", alt: mac ? "Opt" : "Alt", ctrl: "Ctrl", shift: "Shift", fn: "Fn", escape: "Esc" };
+  const one = (s) => {
+    const parts = s === "-" ? ["-"] : s.endsWith("-") ? [...s.slice(0, -2).split("-"), "-"] : s.split("-");
+    return parts.map((w) => words[w] ?? (w.length === 1 ? w.toUpperCase() : `${w[0].toUpperCase()}${w.slice(1)}`)).join(" ");
+  };
+  return String(chord ?? "").toLowerCase().split(" ").filter(Boolean).map(one).join(", ");
+}
+// Each of MOD_KEYS as it stands. list: keys(), or null on a Herdr with no keys(), where the
+// mod cannot tell.
+// keys: the chords bound to it, as the sheet's chips (none when it has none, or cannot tell).
+// row: the sheet's row. hint: one line for the settings card when it is known to have no key.
+export function modKeys(list, { name = MOD, mac = true } = {}) {
+  const known = Array.isArray(list);
+  return MOD_KEYS.map((k) => {
+    const keys = known ? [...new Set(list.filter((b) => modKeyOf(b, name) === k.id).map((b) => chordLabel(b.keys, mac)))] : [];
+    const palette = `"${k.title}" in the command palette`;
+    if (keys.length) return { ...k, known, keys, row: k.does, hint: null };
+    if (!known) return { ...k, known, keys: [chordLabel(k.chord, mac)], row: `${k.does}, or ${palette}`, hint: null };
+    return { ...k, known, keys: [], row: `${k.does}: no key is set. Use ${palette}`, hint: `No key is set to ${k.does[0].toLowerCase()}${k.does.slice(1)}. Use ${palette}, or add the key to Herdr's keys.json.` };
+  });
 }
 
 // ---- the pane opener (keys.json and the palette's "Open Inspector") ----
