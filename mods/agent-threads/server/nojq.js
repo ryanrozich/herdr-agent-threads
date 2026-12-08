@@ -621,6 +621,7 @@ function whole(id, x) {
   return { id, k: "whole", in: slice(w, 0, 16384), len: len(w) };
 }
 function outcap(s, env) {
+  if (env.THREADS_WHOLE === "2") return s;
   if (env.THREADS_WHOLE === "1") return len(s) <= 4194304 ? s : `${slice(s, 0, 4194304)}\n\n… (cut at 4,194,304 characters of ${len(s)})`;
   return slice(s, 0, 24576);
 }
