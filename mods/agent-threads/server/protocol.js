@@ -10,11 +10,36 @@
 // Version 2 is version 1 with two rules more: a request field the op does not have is refused
 // by name (version 1 ignores it), and detail names its call in `call` only. The mod speaks
 // version 1 (V).
+//
+// An op's revision (capabilities) rises when it gains fields. detail has two: a request with
+// rev 2 is answered in fields and pages (server/index.js detailFields), and one with no rev,
+// or rev 1, as the first revision answers, calls.sh's own output.
+//
+// search (sv 1) looks through a session's turns for q, as the pane's own search does
+// (core/turns.js matchPlace): { op: "search", ...address, q, stream, seq, after?, limit?, sv? }.
+// stream names one searcher (a pane's search field) and seq orders its requests: a request
+// with a higher seq on the same stream ends every older one still running there, which then
+// answers with the error code "cancelled", as does one that arrives with a seq under the
+// stream's newest. The same seq again is the same search's next page. The reply is
+// { sv, q, matches: [{ n, in }], count, from, scanned, turns, next, cursor, changed, loaded,
+// missing }: matches are turn numbers, oldest first, each with where the text is ("turn",
+// "answer" or "question"); count is matches.length; scanned is the last turn looked at; next
+// is the after of the next page, or null at the end. A page ends at limit matches (SEARCH_PAGE
+// when not given).
+//
+// A searcher that has a result keeps it up with since, the cursor of that result's first page:
+// the server then looks only at the turns that changed after that cursor and the ones after
+// them, and from says how many of the session's oldest turns it left out. The searcher keeps
+// its matches up to from and takes the reply's for the rest. from is 0 for a search of the
+// whole session, which is also what a since from another server, or from before the session
+// was read again from its top, gets. cursor is the session's state when the page's scan
+// started, and changed says the session moved on under the scan: a search with since set to
+// that cursor then brings the result up to date.
 
 export const V = 1;
 export const VERSIONS = [1, 2];
 export const CAP = 1048576;
-export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel"];
+export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger"];
 export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token", "cancelled", "timeout"];
 // Whether the same request is worth sending again, by code: no, later, or restart (start the
 // pull over, from open or from turns with no next).
@@ -31,17 +56,47 @@ export const DEADLINE_MAX = 120000;
 export const MAX_VERSIONS = 16;
 // The longest string id sent back, in UTF-8 bytes; a longer one is refused with a null id.
 export const MAX_ID = 256;
+// search: the method's own version (hello names it in methods.search, a request may carry it
+// as sv, and every reply does), the longest query in UTF-8 bytes, and the most matches a page
+// holds (the default, and the largest a request may ask for).
+export const SEARCH_V = 1;
+export const MAX_Q = 1024;
+export const SEARCH_PAGE = 2000;
+export const SEARCH_PAGE_MAX = 20000;
+// Sender rules as a client sends them (open's senders, senders.check's rule): the most entries
+// in a list, and the most characters in one of a rule's texts. The rules' own limits (20 rules,
+// a pattern of 200 characters) are core/senders.js parseSenders', which notes a rule past them.
+export const SENDERS_MAX = 64;
+export const RULE_CHARS = 1024;
+// The most turns one senders.check reads, and the most it reads when max is not given.
+export const CHECK_MAX = 10000;
 // turns { from: "end" }: how many turns a page holds at most (limit), how many with no limit,
 // and how many characters of its prompt a summary keeps.
 export const LIMIT_MAX = 500;
 export const LIMIT_DEFAULT = 50;
 export const PROMPT_START = 200;
 
+// ledger: the op's own version (hello names it in methods.ledger, a request may carry it as
+// lv, and every reply does), the rows in a page when no limit is given, the most a request may
+// ask for, and the filter's keys (core/ledger.js ALL_ROWS).
+export const LEDGER_V = 1;
+export const LEDGER_PAGE = 500;
+export const LEDGER_PAGE_MAX = 5000;
+export const LEDGER_FILTERS = ["input", "model", "tools", "failed", "user"];
+// The totals' lists of row keys (fails, users, partial) go as null when the totals would take
+// over one part in this many of the reply's limit.
+export const LEDGER_LISTS = 4;
+
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
 export const DROP = ["turns", "calls", "open", "seg", "pendingCmd", "pendingSelf", "xTurn", "id", "file", "on", "senders", "reason", "partial"];
 // What the client keeps of its own and never takes from a header.
 export const MOD_KEYS = ["id", "file", "on", "senders", "reason", "partial", "loaded", "error", "missing"];
+
+// detail's revisions, the fields only its second takes, and where a page can be asked from.
+export const DETAIL_REVS = [1, 2];
+const DETAIL_PAGE = ["next", "from", "max"];
+export const DETAIL_FROM = ["start", "end"];
 
 const isInt = (x) => Number.isInteger(x);
 const isStr = (x) => typeof x === "string";
@@ -65,17 +120,44 @@ function waitMs(req, required = false) {
 }
 const isId = (x) => (isStr(x) && utf8Length(x) <= MAX_ID) || (typeof x === "number" && Number.isFinite(x));
 
+// A sender rule's shape, as the settings file has one: an object whose name, prefix, pattern
+// and example are strings of at most RULE_CHARS characters when given, and whose on is a
+// boolean. Whether it is a rule that runs is parseSenders' to say (server/index.js).
+const RULE_TEXTS = ["name", "prefix", "pattern", "example"];
+function ruleShape(r, what) {
+  if (!r || typeof r !== "object" || Array.isArray(r)) return bad(`${what} must be an object`);
+  for (const k of RULE_TEXTS) {
+    if (!(k in r) || r[k] == null) continue;
+    if (!isStr(r[k])) return bad(`${what}.${k} must be a string`);
+    if (r[k].length > RULE_CHARS) return bad(`${what}.${k} must be at most ${RULE_CHARS} characters`);
+  }
+  if ("on" in r && r.on != null && typeof r.on !== "boolean") return bad(`${what}.on must be a boolean`);
+  return null;
+}
+function sendersShape(list) {
+  if (!Array.isArray(list)) return bad("senders must be a list of rules");
+  if (list.length > SENDERS_MAX) return bad(`senders must be at most ${SENDERS_MAX} rules`);
+  for (let i = 0; i < list.length; i++) {
+    const b = ruleShape(list[i], `senders[${i}]`);
+    if (b) return b;
+  }
+  return null;
+}
+
 // The fields each op takes, beside id, v, op and deadline_ms. Version 2 refuses any other.
 const ADDR = ["file", "harness", "db", "oid"];
 export const FIELDS = {
   hello: ["hash", "versions", "client"],
-  open: [...ADDR, "wait_ms"],
+  open: [...ADDR, "wait_ms", "senders"],
   turns: [...ADDR, "since", "next", "max", "wait_ms", "from", "limit", "summary", "after"],
   turn: [...ADDR, "n", "at", "tv"],
-  detail: [...ADDR, "call", "tail"],
+  detail: [...ADDR, "call", "tail", "rev", "next", "from", "max"],
   calls: [...ADDR, "ids", "tail"],
   follow: [...ADDR, "cursor", "wait_ms"],
   cancel: ["target"],
+  search: [...ADDR, "q", "stream", "seq", "after", "since", "limit", "sv", "wait_ms"],
+  "senders.check": [...ADDR, "rule", "from", "max", "wait_ms"],
+  ledger: [...ADDR, "lv", "filter", "next", "limit", "max", "going", "wait_ms"],
   subscribe: [...ADDR, "cursor", "credits"],
   unsubscribe: ["sub"],
   ack: ["upto"],
@@ -135,7 +217,14 @@ export function check(req) {
   const a = address(req);
   if (a) return a;
   switch (req.op) {
-    case "open": return waitMs(req);
+    case "open": return ("senders" in req && req.senders != null ? sendersShape(req.senders) : null) ?? waitMs(req);
+    case "senders.check": {
+      const r = ruleShape(req.rule, "rule");
+      if (r) return r;
+      if ("from" in req && req.from != null && !(isInt(req.from) && req.from >= 1)) return bad("from must be an integer >= 1");
+      if ("max" in req && req.max != null && !(isInt(req.max) && req.max >= 1 && req.max <= CHECK_MAX)) return bad(`max must be an integer 1..${CHECK_MAX}`);
+      return waitMs(req);
+    }
     case "turns": {
       if (req.since != null && !isCursor(req.since)) return bad("since must be a cursor or null");
       if (req.next != null && !isStr(req.next)) return bad("next must be a string or null");
@@ -159,15 +248,86 @@ export function check(req) {
       if (req.ids.length > MAX_IDS) return bad(`at most ${MAX_IDS} ids`);
       return "tail" in req && req.tail != null && typeof req.tail !== "boolean" ? bad("tail must be a boolean") : null;
     case "detail": {
-      const call = strict ? req.call : callOf(req);
-      if (!isStr(call) || !call) return bad(strict ? "call must name the call" : "call (or a string id) must name the call");
-      return "tail" in req && req.tail != null && typeof req.tail !== "boolean" ? bad("tail must be a boolean") : null;
+      if ("rev" in req && req.rev != null && !DETAIL_REVS.includes(req.rev)) return bad(`rev must be one of ${DETAIL_REVS.join(", ")}`);
+      const paged = req.rev === 2;
+      const call = strict || paged ? req.call : callOf(req);
+      if (!isStr(call) || !call) return bad(strict || paged ? "call must name the call" : "call (or a string id) must name the call");
+      if ("tail" in req && req.tail != null && typeof req.tail !== "boolean") return bad("tail must be a boolean");
+      if (!paged) {
+        // Version 2 drops no field in silence: the page fields mean nothing to revision 1.
+        if (strict) for (const k of DETAIL_PAGE) if (k in req && req[k] != null) return bad(`${k} needs rev 2`);
+        return null;
+      }
+      if (req.next != null && !isStr(req.next)) return bad("next must be a string or null");
+      if (req.from != null && !DETAIL_FROM.includes(req.from)) return bad(`from must be one of ${DETAIL_FROM.join(", ")}`);
+      if (req.next != null && req.from === "end") return bad("next and from end do not go together");
+      if ("max" in req && req.max != null && !(isInt(req.max) && req.max >= MAX_MIN && req.max <= CAP)) return bad(`max must be an integer ${MAX_MIN}..${CAP}`);
+      return null;
     }
     case "follow":
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
       return waitMs(req, true);
+    case "search":
+      if ("sv" in req && req.sv != null && req.sv !== SEARCH_V) return { code: "bad_version", message: `this server's search is sv ${SEARCH_V}` };
+      if (!isStr(req.q) || !req.q) return bad("q must be a non-empty string");
+      if (utf8Length(req.q) > MAX_Q) return bad(`q must be at most ${MAX_Q} bytes`);
+      if (!isStr(req.stream) || !req.stream || utf8Length(req.stream) > MAX_ID) return bad(`stream must be a non-empty string of at most ${MAX_ID} bytes`);
+      if (!isInt(req.seq) || req.seq < 0) return bad("seq must be an integer >= 0");
+      if ("after" in req && req.after != null && !(isInt(req.after) && req.after >= 0)) return bad("after must be an integer >= 0");
+      if ("since" in req && req.since != null && !isCursor(req.since)) return bad("since must be a cursor or null");
+      if ("limit" in req && req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= SEARCH_PAGE_MAX)) return bad(`limit must be an integer 1..${SEARCH_PAGE_MAX}`);
+      return waitMs(req);
+    case "ledger": {
+      if ("lv" in req && req.lv != null && req.lv !== LEDGER_V) return { code: "bad_version", message: `this server's ledger is lv ${LEDGER_V}` };
+      const f = req.filter;
+      if (f != null) {
+        if (typeof f !== "object" || Array.isArray(f)) return bad("filter must be an object or null");
+        for (const k of Object.keys(f)) {
+          if (!LEDGER_FILTERS.includes(k)) return bad(`filter has no key ${JSON.stringify(k).slice(0, 80)}`);
+          if (typeof f[k] !== "boolean") return bad(`filter.${k} must be a boolean`);
+        }
+        if (f.failed && f.user) return bad("filter takes failed or user, not both");
+      }
+      if (req.next != null && !isStr(req.next)) return bad("next must be a string or null");
+      if ("limit" in req && req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= LEDGER_PAGE_MAX)) return bad(`limit must be an integer 1..${LEDGER_PAGE_MAX}`);
+      if ("max" in req && req.max != null && !(isInt(req.max) && req.max >= MAX_MIN && req.max <= CAP)) return bad(`max must be an integer ${MAX_MIN}..${CAP}`);
+      if ("going" in req && req.going != null && typeof req.going !== "boolean") return bad("going must be a boolean");
+      return waitMs(req);
+    }
   }
   return null;
+}
+
+// The ledger's next-page token: the server's run, the session's version when the page was
+// made, and where the next page ends, as a count of the listed rows before it (older than
+// every row sent so far), or "e" for the list's end (a build not done yet: ask again).
+export const ledgerToken = (gen, version, end) => `${gen}.${version}.${end == null ? "e" : end}`;
+export function parseLedgerToken(tok) {
+  if (!isStr(tok)) return null;
+  const i = tok.lastIndexOf(".");
+  const s = i > 0 ? parseSeq(tok.slice(0, i)) : null;
+  const tail = tok.slice(i + 1);
+  if (!s) return null;
+  if (tail === "e") return { ...s, end: null };
+  const end = Number(tail);
+  if (!isInt(end) || end < 1 || tail !== String(end)) return null;
+  return { ...s, end };
+}
+
+// A ledger row on the wire, plain JSON: every field core/ledger.js gave the row but the turn
+// it was made from (turn) and a heading's own step rows (steps), which a client gets as rows
+// of their own. Each row carries n, its turn's number. docs/protocol.md lists the fields.
+export function wireRow(r) {
+  const out = {};
+  for (const k of Object.keys(r)) if (k !== "turn" && k !== "steps" && r[k] !== undefined) out[k] = r[k];
+  if (out.n == null && r.turn && isInt(r.turn.n)) out.n = r.turn.n;
+  return out;
+}
+// The session's totals on the wire: every field but heads, the headings themselves.
+export function wireTotals(t) {
+  const out = {};
+  for (const k of Object.keys(t)) if (k !== "heads") out[k] = t[k];
+  return out;
 }
 
 // What hello answers for each op: its revision, which rises when the op gains a field, and the
@@ -175,13 +335,16 @@ export function check(req) {
 export function capabilities(ws = false) {
   const caps = {
     hello: { rev: 1, max_versions: MAX_VERSIONS },
-    open: { rev: 1, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
+    open: { rev: 2, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, senders_max: SENDERS_MAX, rule_chars: RULE_CHARS },
     turns: { rev: 2, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP, limit_max: LIMIT_MAX, limit_default: LIMIT_DEFAULT },
     turn: { rev: 1 },
-    detail: { rev: 1 },
+    detail: { rev: 2, max_min: MAX_MIN, max_max: CAP },
     calls: { rev: 1, max_ids: MAX_IDS },
     follow: { rev: 1, wait_max: WAIT_MAX },
     cancel: { rev: 1 },
+    search: { rev: 1, sv: SEARCH_V, max_q: MAX_Q, limit_default: SEARCH_PAGE, limit_max: SEARCH_PAGE_MAX, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
+    "senders.check": { rev: 1, max_max: CHECK_MAX, rule_chars: RULE_CHARS, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
+    ledger: { rev: 1, lv: LEDGER_V, limit_default: LEDGER_PAGE, limit_max: LEDGER_PAGE_MAX, max_min: MAX_MIN, max_max: CAP, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
   };
   if (ws) Object.assign(caps, { subscribe: { rev: 1, credits_default: CREDITS, credits_max: CREDITS_MAX }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });
   return caps;

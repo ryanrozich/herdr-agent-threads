@@ -12,6 +12,8 @@
 # and Antigravity; OpenCode prints none (its Input is the 400-character summary).
 # With THREADS_WHOLE=1 (the ATIF export) a result is cut only past 4,194,304 characters, with
 # a marker that gives its whole length: an eval reader needs all of it.
+# With THREADS_WHOLE=2 (the session server's paged detail, server/index.js) a result is not cut
+# at all: the server cuts it in pages itself.
 # With THREADS_ARGS=1 (the ATIF export, core/atif.js) it also prints each call's whole input
 # as {"id","k":"args","args"}: an object, a JSON value that is not one as {"value"}, a Codex
 # custom tool's text as {"input"}, or {"id","k":"args","unread":true} when it is not JSON.
@@ -63,10 +65,11 @@ pick_ids() {
   fi
 }
 # A result's first 24 KB for the panel. For the ATIF export (THREADS_WHOLE=1) the whole of
-# it up to 4,194,304 characters, and past that a marker with its whole length.
+# it up to 4,194,304 characters, and past that a marker with its whole length. For the server's
+# paged detail (THREADS_WHOLE=2) the whole of it.
 # The whole input for --detail: its text cut at 16,384 characters, and its whole length.
 whole='def whole($id): tostring as $w | {id: $id, k: "whole", in: $w[0:16384], len: ($w | length)};'
-outcap='def outcap: if $ENV.THREADS_WHOLE == "1" then (if length <= 4194304 then . else .[0:4194304] + "\n\n… (cut at 4,194,304 characters of \(length))" end) else .[0:24576] end;'
+outcap='def outcap: if $ENV.THREADS_WHOLE == "2" then . elif $ENV.THREADS_WHOLE == "1" then (if length <= 4194304 then . else .[0:4194304] + "\n\n… (cut at 4,194,304 characters of \(length))" end) else .[0:24576] end;'
 case $harness in
   claude)
     # One pass over the file for every id, then the blocks that carry them, on the
