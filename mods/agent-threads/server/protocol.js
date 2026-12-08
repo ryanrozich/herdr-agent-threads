@@ -39,7 +39,7 @@
 export const V = 1;
 export const VERSIONS = [1, 2];
 export const CAP = 1048576;
-export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search"];
+export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check"];
 export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token", "cancelled", "timeout"];
 // Whether the same request is worth sending again, by code: no, later, or restart (start the
 // pull over, from open or from turns with no next).
@@ -63,6 +63,13 @@ export const SEARCH_V = 1;
 export const MAX_Q = 1024;
 export const SEARCH_PAGE = 2000;
 export const SEARCH_PAGE_MAX = 20000;
+// Sender rules as a client sends them (open's senders, senders.check's rule): the most entries
+// in a list, and the most characters in one of a rule's texts. The rules' own limits (20 rules,
+// a pattern of 200 characters) are core/senders.js parseSenders', which notes a rule past them.
+export const SENDERS_MAX = 64;
+export const RULE_CHARS = 1024;
+// The most turns one senders.check reads, and the most it reads when max is not given.
+export const CHECK_MAX = 10000;
 // turns { from: "end" }: how many turns a page holds at most (limit), how many with no limit,
 // and how many characters of its prompt a summary keeps.
 export const LIMIT_MAX = 500;
@@ -102,11 +109,35 @@ function waitMs(req, required = false) {
 }
 const isId = (x) => (isStr(x) && utf8Length(x) <= MAX_ID) || (typeof x === "number" && Number.isFinite(x));
 
+// A sender rule's shape, as the settings file has one: an object whose name, prefix, pattern
+// and example are strings of at most RULE_CHARS characters when given, and whose on is a
+// boolean. Whether it is a rule that runs is parseSenders' to say (server/index.js).
+const RULE_TEXTS = ["name", "prefix", "pattern", "example"];
+function ruleShape(r, what) {
+  if (!r || typeof r !== "object" || Array.isArray(r)) return bad(`${what} must be an object`);
+  for (const k of RULE_TEXTS) {
+    if (!(k in r) || r[k] == null) continue;
+    if (!isStr(r[k])) return bad(`${what}.${k} must be a string`);
+    if (r[k].length > RULE_CHARS) return bad(`${what}.${k} must be at most ${RULE_CHARS} characters`);
+  }
+  if ("on" in r && r.on != null && typeof r.on !== "boolean") return bad(`${what}.on must be a boolean`);
+  return null;
+}
+function sendersShape(list) {
+  if (!Array.isArray(list)) return bad("senders must be a list of rules");
+  if (list.length > SENDERS_MAX) return bad(`senders must be at most ${SENDERS_MAX} rules`);
+  for (let i = 0; i < list.length; i++) {
+    const b = ruleShape(list[i], `senders[${i}]`);
+    if (b) return b;
+  }
+  return null;
+}
+
 // The fields each op takes, beside id, v, op and deadline_ms. Version 2 refuses any other.
 const ADDR = ["file", "harness", "db", "oid"];
 export const FIELDS = {
   hello: ["hash", "versions", "client"],
-  open: [...ADDR, "wait_ms"],
+  open: [...ADDR, "wait_ms", "senders"],
   turns: [...ADDR, "since", "next", "max", "wait_ms", "from", "limit", "summary", "after"],
   turn: [...ADDR, "n", "at", "tv"],
   detail: [...ADDR, "call", "tail", "rev", "next", "from", "max"],
@@ -114,6 +145,7 @@ export const FIELDS = {
   follow: [...ADDR, "cursor", "wait_ms"],
   cancel: ["target"],
   search: [...ADDR, "q", "stream", "seq", "after", "since", "limit", "sv", "wait_ms"],
+  "senders.check": [...ADDR, "rule", "from", "max", "wait_ms"],
   subscribe: [...ADDR, "cursor", "credits"],
   unsubscribe: ["sub"],
   ack: ["upto"],
@@ -173,7 +205,14 @@ export function check(req) {
   const a = address(req);
   if (a) return a;
   switch (req.op) {
-    case "open": return waitMs(req);
+    case "open": return ("senders" in req && req.senders != null ? sendersShape(req.senders) : null) ?? waitMs(req);
+    case "senders.check": {
+      const r = ruleShape(req.rule, "rule");
+      if (r) return r;
+      if ("from" in req && req.from != null && !(isInt(req.from) && req.from >= 1)) return bad("from must be an integer >= 1");
+      if ("max" in req && req.max != null && !(isInt(req.max) && req.max >= 1 && req.max <= CHECK_MAX)) return bad(`max must be an integer 1..${CHECK_MAX}`);
+      return waitMs(req);
+    }
     case "turns": {
       if (req.since != null && !isCursor(req.since)) return bad("since must be a cursor or null");
       if (req.next != null && !isStr(req.next)) return bad("next must be a string or null");
@@ -235,7 +274,7 @@ export function check(req) {
 export function capabilities(ws = false) {
   const caps = {
     hello: { rev: 1, max_versions: MAX_VERSIONS },
-    open: { rev: 1, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
+    open: { rev: 2, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, senders_max: SENDERS_MAX, rule_chars: RULE_CHARS },
     turns: { rev: 2, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP, limit_max: LIMIT_MAX, limit_default: LIMIT_DEFAULT },
     turn: { rev: 1 },
     detail: { rev: 2, max_min: MAX_MIN, max_max: CAP },
@@ -243,6 +282,7 @@ export function capabilities(ws = false) {
     follow: { rev: 1, wait_max: WAIT_MAX },
     cancel: { rev: 1 },
     search: { rev: 1, sv: SEARCH_V, max_q: MAX_Q, limit_default: SEARCH_PAGE, limit_max: SEARCH_PAGE_MAX, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
+    "senders.check": { rev: 1, max_max: CHECK_MAX, rule_chars: RULE_CHARS, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
   };
   if (ws) Object.assign(caps, { subscribe: { rev: 1, credits_default: CREDITS, credits_max: CREDITS_MAX }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });
   return caps;
