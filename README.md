@@ -17,8 +17,16 @@ cd herdr-agent-threads
 Then add the chord to `~/.config/herdr-app/keys.json`:
 
 ```json
-{ "global": { "cmd-shift-t": "mod.open:agent-threads" } }
+{
+  "global": {
+    "cmd-shift-t": "mod.open:agent-threads",
+    "cmd-alt-i": {"command": "pane.split", "args": {"direction": "right", "mod": "agent-threads", "props": {"open": "inspector"}}}
+  },
+  "mod:agent-threads": { "cmd-alt-i": "agent-threads.inspector" }
+}
 ```
+
+`Cmd-Shift-T` opens the Chat and `Cmd-Option-I` the Inspector. The same lines are in [keys.json](keys.json).
 
 Some agents need a few more command-line tools. [Install in detail](docs/usage.md#install-in-detail) lists them.
 
@@ -78,7 +86,7 @@ Press `p` to pin a turn. Your pins show in a column beside the list, oldest firs
 
 ### See what the agent did, step by step
 
-Press `y` for the Trajectory: a pane beside the chat with one row per step of each turn. Your message, each text the agent wrote, each tool call, the reply. Each row has when it started in the turn, how long it took and a small bar for that. Failed calls are red, and `f` steps through them. `m` steps through your own messages. The buttons at the top hide or show the input, model and tool rows. `Enter` shows a row's detail. From 540 px a timeline across the top shows every turn's calls side by side; click a bar to go to its step. In a pane too short for it, where it would leave fewer than four rows of the list, it starts hidden; `b` or the timeline button shows or hides it. The Chat and the Trajectory select the same turn. In a pane under 480 px wide, the Trajectory shows in the same pane, and `y`, `Esc` or its Chat button goes back.
+Press `Cmd-Option-I` in the agent's terminal, or `y` in the chat, for the Inspector: a pane with one row per step of each turn, beside the terminal or beside the chat when one is open. Your message, each text the agent wrote, each tool call, the reply. Each row has when it started in the turn, how long it took and a small bar for that. Failed calls are red, and `f` steps through them. `m` steps through your own messages. The buttons at the top hide or show the input, model and tool rows. `Enter` shows a row's detail. From 540 px a timeline across the top shows every turn's calls side by side; click a bar to go to its step. In a pane too short for it, where it would leave fewer than four rows of the list, it starts hidden; `b` or the timeline button shows or hides it. The Chat and the Inspector select the same turn. In a pane under 480 px wide, the Inspector shows in the same pane, and `y`, `Esc` or its Chat button goes back.
 
 ### Quote a reply back to the agent
 
@@ -129,9 +137,9 @@ Press `,` for settings, a card over the list with one page: text size, your mess
 | `1` to `7` | Go to a pin |
 | `u` | Undo the last unpin |
 | `v` | Show the Pinned column |
-| `-` `=` | Make the Pinned column or the Trajectory pane narrower or wider |
-| `y` | Open or go to the Trajectory |
-| `b` | Show or hide the timeline, in the Trajectory |
+| `-` `=` | Make the Pinned column or the Inspector pane narrower or wider |
+| `y` | Open or go to the Inspector |
+| `b` | Show or hide the timeline, in the Inspector |
 | `g` | Go to a turn number |
 | `[` `]` | Previous or next day |
 | `End` or `G` | Newest turn |
@@ -166,6 +174,7 @@ Amp keeps its conversations on its own servers, not on your computer. Reading th
 - [Which agents it reads](docs/agents.md): what each agent records, and how the pane finds its session.
 - [More screenshots](docs/usage.md#more-screenshots)
 - [Developing](docs/develop.md): tests, fixtures and trying it in a separate Herdr window.
+- [Protocol](docs/protocol.md): the session server's requests, replies and errors.
 - [RECIPE.md](RECIPE.md): what the pane draws and how it is built.
 - [Reference](docs/reference.md): every surface the pane draws, and how each agent's session is found and read, in full.
 - [Listing](docs/listing.md): what the herdr.dev/mods listing reads.
