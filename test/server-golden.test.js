@@ -8,7 +8,9 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CAP, CHECK_MAX, CODES, CREDITS, CREDITS_MAX, DEADLINE_MAX, HARNESSES, MAX_ID, MAX_IDS, MAX_MIN, MAX_VERSIONS, OPS, PUSH_KINDS, RETRY, RULE_CHARS, SENDERS_MAX, V, VERSIONS, WAIT_DEFAULT, WAIT_MAX, WS_OPS, check, checkWs, utf8Length, versionOf } from "../mods/agent-threads/server/protocol.js";
+import { CAP, CHECK_MAX, CODES, CREDITS, CREDITS_MAX, DEADLINE_MAX, HARNESSES, LEDGER_FILTERS, LEDGER_LISTS, LEDGER_PAGE, LEDGER_PAGE_MAX, LEDGER_V, MAX_ID, MAX_IDS, MAX_MIN, MAX_VERSIONS, OPS, PUSH_KINDS, RETRY, RULE_CHARS, SENDERS_MAX, V, VERSIONS, WAIT_DEFAULT, WAIT_MAX, WS_OPS, check, checkWs, utf8Length, versionOf } from "../mods/agent-threads/server/protocol.js";
+import { LEDGER_TURNS } from "../mods/agent-threads/server/index.js";
+import { ROW_LANES } from "../mods/agent-threads/core/ledger.js";
 import { WS_MAX } from "../mods/agent-threads/server/ws.js";
 import { GOLDEN, TRANSCRIPT, format, parse, readGolden, run, toWireLine } from "./make-golden.js";
 
@@ -102,6 +104,14 @@ test("docs/protocol.md names every op, error code, agent and limit of the server
   // Each code's row says whether to try again, as the server does.
   for (const code of CODES) expect(DOC).toMatch(new RegExp(`\\| \`${code}\` \\| \`${RETRY[code]}\` \\|`));
   expect(DOC).toContain("test/fixtures/protocol/v1.golden");
+  // The ledger: its page sizes, the turns one request builds, its version, its filter's keys
+  // and every kind of step row.
+  expect(DOC).toContain(`from 1 to ${num(LEDGER_PAGE_MAX)}. ${num(LEDGER_PAGE)} when not given`);
+  expect(DOC).toContain(`at most ${num(LEDGER_TURNS)} turns' rows in one request`);
+  expect(DOC).toContain(`"ledger": ${LEDGER_V} }`);
+  expect(LEDGER_LISTS).toBe(4);
+  expect(DOC).toContain("over a quarter of the reply's limit");
+  for (const k of [...LEDGER_FILTERS, ...Object.keys(ROW_LANES)]) expect(DOC).toContain(`\`${k}\``);
 });
 
 test("docs/protocol.md has a section for no op the server lacks", () => {

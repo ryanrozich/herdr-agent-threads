@@ -88,16 +88,17 @@ export function parseHello(stdout) {
 
 // The files the mod runs on a machine, by their path in the mod's folder: locate.sh, every
 // script in core/, image.sh (not run there yet, but kept in the hash so a later part needs no new
-// folder), and the session server, whose .js run there under Node: server/ and the three core/
-// files it imports (core/turns.js, core/burn.js, core/senders.js; the mod's other core/*.js run
-// here only).
+// folder), and the session server, whose .js run there under Node: server/ and the core/ files
+// it imports (core/turns.js, core/burn.js and core/senders.js for a session, and core/ledger.js
+// with its core/trajectory.js, core/words.js and core/ids.js for the ledger op; the mod's other
+// core/*.js run here only).
 // test/remote-hello.test.js checks the list against the folders.
 export const REMOTE_FILES = [
   "locate.sh", "image.sh",
   "core/burn.js", "core/calls.sh", "core/ends.pl", "core/extract-agy.jq", "core/extract-codex.jq", "core/extract-cursor.jq",
-  "core/extract-pi.jq", "core/extract.jq", "core/extract.sh", "core/lines.pl", "core/lines.sh",
+  "core/extract-pi.jq", "core/extract.jq", "core/extract.sh", "core/ids.js", "core/ledger.js", "core/lines.pl", "core/lines.sh",
   "core/opencode-calls-v2.sql", "core/opencode-calls.sql", "core/opencode-read-v2.sql", "core/opencode-read.sql",
-  "core/opencode.sh", "core/remote.sh", "core/rpc.sh", "core/senders.js", "core/turns.js",
+  "core/opencode.sh", "core/remote.sh", "core/rpc.sh", "core/senders.js", "core/trajectory.js", "core/turns.js", "core/words.js",
   "server/daemon.js", "server/index.js", "server/nojq.js", "server/protocol.js", "server/rpc.js", "server/serve.js", "server/watch.js", "server/ws.js",
 ];
 

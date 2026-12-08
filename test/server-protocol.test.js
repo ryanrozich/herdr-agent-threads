@@ -36,7 +36,7 @@ test("hello answers v 1, the server's name and the eight ops", async () => {
   expect(r?.ok?.server).toBe("agent-threads");
   expect(r?.ok?.v).toBe(1);
   expect(r?.ok?.cap).toBe(1048576);
-  expect(r?.ok?.ops).toEqual(["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check"]);
+  expect(r?.ok?.ops).toEqual(["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger"]);
   expect(typeof r?.ok?.gen).toBe("string");
   expect(r?.ok?.hash).toBe("dev");
 });
