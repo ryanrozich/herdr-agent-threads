@@ -10,6 +10,10 @@
 // Version 2 is version 1 with two rules more: a request field the op does not have is refused
 // by name (version 1 ignores it), and detail names its call in `call` only. The mod speaks
 // version 1 (V).
+//
+// An op's revision (capabilities) rises when it gains fields. detail has two: a request with
+// rev 2 is answered in fields and pages (server/index.js detailFields), and one with no rev,
+// or rev 1, as the first revision answers, calls.sh's own output.
 
 export const V = 1;
 export const VERSIONS = [1, 2];
@@ -43,6 +47,11 @@ export const DROP = ["turns", "calls", "open", "seg", "pendingCmd", "pendingSelf
 // What the client keeps of its own and never takes from a header.
 export const MOD_KEYS = ["id", "file", "on", "senders", "reason", "partial", "loaded", "error", "missing"];
 
+// detail's revisions, the fields only its second takes, and where a page can be asked from.
+export const DETAIL_REVS = [1, 2];
+const DETAIL_PAGE = ["next", "from", "max"];
+export const DETAIL_FROM = ["start", "end"];
+
 const isInt = (x) => Number.isInteger(x);
 const isStr = (x) => typeof x === "string";
 const bad = (message) => ({ code: "bad_request", message });
@@ -72,7 +81,7 @@ export const FIELDS = {
   open: [...ADDR, "wait_ms"],
   turns: [...ADDR, "since", "next", "max", "wait_ms", "from", "limit", "summary", "after"],
   turn: [...ADDR, "n", "at", "tv"],
-  detail: [...ADDR, "call", "tail"],
+  detail: [...ADDR, "call", "tail", "rev", "next", "from", "max"],
   calls: [...ADDR, "ids", "tail"],
   follow: [...ADDR, "cursor", "wait_ms"],
   cancel: ["target"],
@@ -159,9 +168,21 @@ export function check(req) {
       if (req.ids.length > MAX_IDS) return bad(`at most ${MAX_IDS} ids`);
       return "tail" in req && req.tail != null && typeof req.tail !== "boolean" ? bad("tail must be a boolean") : null;
     case "detail": {
-      const call = strict ? req.call : callOf(req);
-      if (!isStr(call) || !call) return bad(strict ? "call must name the call" : "call (or a string id) must name the call");
-      return "tail" in req && req.tail != null && typeof req.tail !== "boolean" ? bad("tail must be a boolean") : null;
+      if ("rev" in req && req.rev != null && !DETAIL_REVS.includes(req.rev)) return bad(`rev must be one of ${DETAIL_REVS.join(", ")}`);
+      const paged = req.rev === 2;
+      const call = strict || paged ? req.call : callOf(req);
+      if (!isStr(call) || !call) return bad(strict || paged ? "call must name the call" : "call (or a string id) must name the call");
+      if ("tail" in req && req.tail != null && typeof req.tail !== "boolean") return bad("tail must be a boolean");
+      if (!paged) {
+        // Version 2 drops no field in silence: the page fields mean nothing to revision 1.
+        if (strict) for (const k of DETAIL_PAGE) if (k in req && req[k] != null) return bad(`${k} needs rev 2`);
+        return null;
+      }
+      if (req.next != null && !isStr(req.next)) return bad("next must be a string or null");
+      if (req.from != null && !DETAIL_FROM.includes(req.from)) return bad(`from must be one of ${DETAIL_FROM.join(", ")}`);
+      if (req.next != null && req.from === "end") return bad("next and from end do not go together");
+      if ("max" in req && req.max != null && !(isInt(req.max) && req.max >= MAX_MIN && req.max <= CAP)) return bad(`max must be an integer ${MAX_MIN}..${CAP}`);
+      return null;
     }
     case "follow":
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
@@ -178,7 +199,7 @@ export function capabilities(ws = false) {
     open: { rev: 1, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
     turns: { rev: 2, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP, limit_max: LIMIT_MAX, limit_default: LIMIT_DEFAULT },
     turn: { rev: 1 },
-    detail: { rev: 1 },
+    detail: { rev: 2, max_min: MAX_MIN, max_max: CAP },
     calls: { rev: 1, max_ids: MAX_IDS },
     follow: { rev: 1, wait_max: WAIT_MAX },
     cancel: { rev: 1 },
