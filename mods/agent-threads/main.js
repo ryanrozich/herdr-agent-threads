@@ -95,6 +95,7 @@ import {
   noteSkip, skipNote, markTurn,
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
+import { ServerSearch, turnMatch } from "./search.js";
 import { splitAddress, fileKey, sessionKeyOn, coreHash, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
@@ -918,6 +919,9 @@ async function rpcOn(on, op, fields, owner = null) {
   if (j.error) throw Object.assign(new Error(`The session server on ${on} said ${j.error.code}: ${j.error.message}`), { code: j.error.code, retry: j.error.retry ?? null });
   return j.ok;
 }
+// The state of a session a server's search result is for: its turns, the oldest turns the
+// window's budget let go of, and its version.
+const searchStamp = (s) => `${s.turns.length}.${droppedOf(s)}.${s.version ?? 0}`;
 // This computer's session server, over its WebSocket (wslink.js), for local panes while the
 // settings card's beta switch is on (serverLocal). One link for the window: the server is
 // started here as a terminal, as on another machine (machineOf(null), startServer), its port and
@@ -1711,7 +1715,8 @@ export default class Threads extends View {
       if (this.scrollSeenAt && Date.now() - this.scrollSeenAt >= DAY_PILL_MS) { this.scrollSeenAt = 0; this.stickyDue = true; }
       if (this.stickyDue) { this.stickyDue = false; cx.notify(); }
       // Another pane read more of the session this one shows: draw it.
-      if (this.shareDue) { this.shareDue = false; cx.notify(); }
+      // An open search is asked of the server again here too: this pane made no read to ask after.
+      if (this.shareDue) { this.shareDue = false; if (this.query) this.askSearch(cx); cx.notify(); }
       // The Trajectory detail's call, once its selection has settled (detailTick).
       this.detailTick(cx);
     });
@@ -1978,6 +1983,8 @@ export default class Threads extends View {
     const mem = this.mem;
     if (mem) leaveWindow(mem);
     for (const s of this.sessions ?? []) if (!heldElsewhere(s, mem)) gut(s);
+    // A search still reading its pages asks the server for no more of them.
+    this.srvSearch?.clear();
     try {
       const w = windowState();
       const link = w.ws;
@@ -3372,6 +3379,8 @@ export default class Threads extends View {
             // computer's link down: the local reader, into a copy while the turns stay shown.
             if (got === LOST && !s.on && s.turns.length) shadow = this.shadowOf(s);
             else if (got === LOST) { this.restart(s, true); s.srv = false; } else grew = got;
+            // The session moved on: an open search is asked of the server again.
+            if (s.srv && this.query) this.askSearch(cx);
           }
           while ((shadow || !s.srv) && chunk && live()) {
             // The session this chunk is read into: the shadow while there is one.
@@ -3878,6 +3887,9 @@ export default class Threads extends View {
     this.viewEndKey = null;
     this.dropTop();
     this.shareSeen = null;
+    // The server's result holds the old transcript's turn numbers: it goes, and a search of it
+    // still out is ended.
+    this.srvSearch?.drop(s.file);
   }
 
   // The window's memory guard (budget.js), after each chunk: this pane's estimate in the
@@ -4693,6 +4705,8 @@ export default class Threads extends View {
       `${P.textSize}.${this.chars()}.${P.promptLines}.${P.replyLines}.${P.truncate ? 1 : 0}.${P.agentTurns ? 1 : 0}.${P.agentRail === true ? 1 : 0}`, this.selecting ?? "",
       this.linksVer, this.sendersVer, this.repoSig(), this.detailsOpen ? 1 : 0, this.imgVer ?? 0, this.pinVisit ?? "", this.resumeAt() ?? "",
       this.view, this.view === "pinned" ? this.pinVer : "", dayKey(Date.now()), this.outlined() ? "outline" : "",
+      // A server's search result as it is now: the rows it filters are built again when it changes.
+      this.srvSearch ? this.sessions.map((s) => this.searchMark(s, this.filterText())).join(",") : "",
     ].join("|");
     const rest = `${this.turnSets().map((x) => [...x].join(",")).join("|")}|${this.callVer ?? 0}|${other}`;
     const key = `${sess}|${rest}`;
@@ -11036,7 +11050,9 @@ export default class Threads extends View {
     // The matches so far, while the session is still being looked through (findStep): a count
     // that is not the whole one says so, and never that there is no match or which is first.
     const f = this.findNow();
-    if (!f.done) {
+    // The same while a server's first result for it is out (searchPending): the matches its
+    // pages have brought so far.
+    if (!f.done || this.searchPending(q)) {
       const some = this.view === "pinned" ? this.matchKeys().length : f.hit;
       return some ? `Searching… ${some.toLocaleString()} so far` : "Searching…";
     }
@@ -11046,7 +11062,11 @@ export default class Threads extends View {
     const hiddenHit = this.view === "pinned" ? 0 : f.hidden;
     const hidden = hiddenHit ? ` · ${hiddenHit} hidden` : "";
     if (!hit) return `No matches${hidden}`;
-    const { at, n: all } = this.matchPlace();
+    let { at, n: all } = this.matchPlace();
+    // The rows are still being built for this text (a count from a server's result is whole
+    // many draws before they are): the place among them is not known yet, and the total is the
+    // count's own, not what the rows of the text before happen to hold.
+    if (this.view !== "pinned" && this.rowJob && all !== hit) { at = 0; all = hit; }
     const tight = this.pw() < 420;
     if (!at) return `${all.toLocaleString()} ${all === 1 ? "match" : "matches"}${hidden}`;
     const end = all === 1 ? "only mention" : at === all ? "first mention" : "newest first";
@@ -12070,6 +12090,82 @@ export default class Threads extends View {
     return out;
   }
 
+  // Whether the search matches a turn. A session read through its machine's session server is
+  // searched there (askSearch), and the pane draws from what the server found (search.js
+  // view): the whole result, the one for the session's state a moment ago with the newer turns
+  // looked at here, or the matches so far while the first result is out. With no server, a
+  // session read here, or a search the server did not answer, the pane's own search.
+  turnMatches(s, t, q) {
+    if (!q) return true;
+    const view = this.searchView(s, q);
+    // The server's numbers are the whole session's; the pane's start after the turns it let go of.
+    return turnMatch(view?.set ?? null, t, q, () => threadMatches(s.turns, t, q), droppedOf(s), view?.upTo ?? null);
+  }
+  // What the server has for a search of this session, or null (search.js view).
+  searchView(s, q) {
+    return this.srvSearch && s.srv && s.on && s.loaded && serverOn(s.on) ? this.srvSearch.view(s.file, q, searchStamp(s)) : null;
+  }
+  // What a count of this session's matches was taken from, beside the session itself: the
+  // server's result as it is now (which set, how much of it is in, how many turns it covers),
+  // or nothing for a session the pane searches. A count from an older result is taken again.
+  searchMark(s, q) {
+    const view = q ? this.searchView(s, q) : null;
+    if (!view) return "";
+    const ids = (this.searchSets ??= new WeakMap());
+    if (!ids.has(view.set)) ids.set(view.set, (this.searchSetN = (this.searchSetN ?? 0) + 1));
+    return `.s${ids.get(view.set)}.${view.set.size}.${view.upTo ?? ""}${view.pending ? "p" : ""}`;
+  }
+  // Whether a session's first result for the search is still out: the field then says so.
+  searchPending(q) {
+    return Boolean(q && this.srvSearch && this.sessions.some((s) => this.searchView(s, q)?.pending));
+  }
+  // Asks each server-read session's server for the search's matches, and draws again when a
+  // result comes in. A server that does not answer, or one without the method, leaves the
+  // pane's own search in place.
+  askSearch(cx) {
+    const q = this.filterText();
+    // The field moved on: a search still reading its pages for other words reads no more.
+    if (this.srvSearch) for (const s of this.sessions) this.srvSearch.leave(s.file, q);
+    if (!q || !cx) return;
+    for (const s of this.sessions) {
+      if (!(s.srv && s.on && s.loaded && serverOn(s.on))) continue;
+      const search = (this.srvSearch ??= new ServerSearch());
+      const stamp = searchStamp(s);
+      if (!search.wants(s.file, q, stamp)) {
+        // Only the gap between asks is in the way, and no search is out to ask after: asked
+        // once the gap is over, or a last write inside it would never be searched.
+        const due = (this.searchDue ??= new Set());
+        if (search.held(s.file, q, stamp) && !due.has(s.file)) {
+          due.add(s.file);
+          this.after(cx, search.wait(s.file), (cx) => { due.delete(s.file); this.askSearch(cx); });
+        }
+        continue;
+      }
+      const addr = serverAddr(s.file);
+      const on = s.on;
+      // Every turn the pane has seen, the ones it let go of included: a server that has read
+      // fewer has not read the whole session yet, and its result is not kept.
+      const need = s.turns.length + droppedOf(s);
+      // Started here, not in the task: the next draw already has the search as out.
+      // A search the server refuses is not a lost server: rpcOn turns it off only when no
+      // reply line came.
+      const asked = search.fetch(s.file, q, stamp, (fields) => rpcOn(on, "search", { ...addr, ...fields }), need);
+      cx.spawn(async (cx) => {
+        await asked;
+        // The pane closed while the search was out (forget): it has no sessions to look at.
+        if (this.forgotten) return;
+        // In or not, the list is drawn again: from the result, or by the pane's own search.
+        cx.notify();
+        // The session moved on while the search was out (a live one does, at each write): it
+        // is asked once more for the state it has now, no sooner than the gap between asks.
+        if (searchStamp(s) === stamp || !this.sessions.includes(s) || this.filterText() !== q) return;
+        await cx.sleep(search.wait(s.file));
+        if (this.forgotten) return;
+        if (this.sessions.includes(s) && this.filterText() === q) this.askSearch(cx);
+      });
+    }
+  }
+
   // The text the list is filtered by: none while the field holds a "#12" jump.
   filterText() { return jumpTarget(this.query) == null ? this.query.trim() : ""; }
   // The keys of the turns the search matches, oldest first, from the list's turn keys: a
@@ -12092,6 +12188,8 @@ export default class Threads extends View {
   // read is named by the versions of the turn, of the row before it and of the one with its
   // answer (turn.v, which the reader moves on with each event that may change a turn).
   hitOf(s, turn, q) {
+    // A session searched by its server is read from the server's result, a lookup, and never kept.
+    if (this.searchView(s, q)) return this.turnMatches(s, turn, q);
     const memo = (this.hitMemo ??= new WeakMap());
     const n = turn.answeredIn ?? turn.answeredBy ?? 0;
     const st = `${turn.v ?? 0}.${n}.${n ? (s.turns[n - 1]?.v ?? 0) : 0}.${s.turns[turn.n - 2]?.v ?? 0}.${this.sendersVer ?? 0}`;
@@ -12124,7 +12222,7 @@ export default class Threads extends View {
   findKey() {
     const q = this.filterText();
     const rest = `${this.prefs.agentTurns ? 1 : 0}|${this.sendersVer ?? 0}|${this.sessions.map((s) => s.id).join(",")}`;
-    return { q, rest, key: `${q}|${rest}|${this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}`).join(",")}` };
+    return { q, rest, key: `${q}|${rest}|${this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}${this.searchMark(s, q)}`).join(",")}` };
   }
   // One slice of the search's count: which turns match (set, by key), how many of those are
   // shown (hit) and how many are hidden agent messages (hidden), and the newest shown match.
@@ -12156,7 +12254,9 @@ export default class Threads extends View {
       }
     }
     f.done = true;
-    this.found = f;
+    // Not while a server's first result is out: that count is of its pages so far, and would
+    // stand in for the whole one while the result's own count is under way.
+    if (!this.searchPending(q)) this.found = f;
     this.landFind();
     return f;
   }
@@ -12171,6 +12271,8 @@ export default class Threads extends View {
     const f = this.find;
     if (!q || L.moves !== (this.readerMoves ?? 0) || L.sel !== this.sel) { this.findLand = null; return; }
     if (!f || f.q !== q) return;
+    // A server's first result is still out: its matches so far are the oldest, not the newest.
+    if (this.searchPending(q)) return;
     // The selection is on a match: it stays.
     if (this.sel && f.set.has(this.sel)) { this.findLand = null; return; }
     if (L.at == null) {
@@ -12212,6 +12314,7 @@ export default class Threads extends View {
   // turn turns agent messages on first.
   setQuery(text, cx) {
     this.query = text ?? "";
+    this.askSearch(cx);
     const n = jumpTarget(this.query);
     // A search starts at its newest match: the selection moves there unless it is on a match.
     // The newest match is known once the search's count has reached it (findStep, newest

@@ -36,7 +36,7 @@ test("hello names the ledger's version in methods, and its bounds in capabilitie
   expect(capabilities().ledger).toEqual({ rev: 1, lv: LEDGER_V, limit_default: LEDGER_PAGE, limit_max: LEDGER_PAGE_MAX, max_min: MAX_MIN, max_max: CAP, wait_max: 25000, wait_default: 20000 });
   const hello = await sent(made().connection(), { id: "h", op: "hello", versions: [1, 2] });
   expect(hello.v).toBe(2);
-  expect(hello.ok?.methods).toEqual({ ledger: LEDGER_V });
+  expect(hello.ok?.methods?.ledger).toBe(LEDGER_V);
   expect(hello.ok?.capabilities?.ledger?.lv).toBe(LEDGER_V);
   expect(hello.ok?.ops).toContain("ledger");
 });

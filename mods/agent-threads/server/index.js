@@ -12,10 +12,10 @@ import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { apply, newSession, nextChunk, noteSkip, parseChunk, readCap, remarkSenders, replaced, rewindTail } from "../core/turns.js";
+import { apply, matchPlace, searchHead, newSession, nextChunk, noteSkip, parseChunk, readCap, remarkSenders, replaced, rewindTail } from "../core/turns.js";
 import { ALL_ROWS, agentWritesEnds, filterRows, ledgerItems, ledgerJoin, ledgerTotals, ledgerTurn, readingTurn, sessionHasEnds } from "../core/ledger.js";
 import { countSender, parseSenders } from "../core/senders.js";
-import { CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
+import { CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
 import { watchSession, watchFolder } from "./watch.js";
 
 // The read loop's chunk sizes, as main.js has them (test/server-protocol.test.js compares).
@@ -38,6 +38,12 @@ const ACTIVE_MS = 60000;
 const IDLE_KEEP = 4;
 // The big turns kept as text per session, so every piece of one comes from one version of it.
 const SNAPS = 2;
+// The search streams whose newest seq is remembered; past it the oldest is let go.
+const STREAMS = 256;
+
+// How many turns a search looks at before it lets the server's other requests run.
+export const SEARCH_SLICE = 200;
+
 // detail, revision 2: how many calls' results are kept for their later pages, the bytes of
 // output they may hold between them (the newest is kept whatever its size), and the least room
 // a page's output has beside its fields, which the input gives way to.
@@ -295,7 +301,7 @@ export function restartSession(e) {
   if (e.tail) e.tail = null;
 }
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, runMs = RUN_MS, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE } = {}) {
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, runMs = RUN_MS, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
   const sessions = new Map();
   // The version each session let go of had, by file: one asked for again starts above it, so a
@@ -931,6 +937,73 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     });
   }
 
+  // search: the newest seq of each stream (file and stream name). A scan looks at searchSlice
+  // turns, then lets every other request run, and stops once its stream has a newer seq.
+  const streams = new Map();
+  // The scans under way, by stream.
+  const scans = new Map();
+  // The pause between two slices: one turn of the loop (a test passes its own, to act in it).
+  const searchPause = searchBreath ?? (() => new Promise((r) => setImmediate(r)));
+  // signal: the request's own; once it is ended (cancel, a deadline, a closed connection) the
+  // scan stops at its next pause and handle answers for it.
+  async function search(req, signal = null) {
+    const key = `${req.file}\u0000${req.stream}`;
+    const gone = () => JSON.stringify(failure(req.id, "cancelled", "a newer search took this one's place", req.v));
+    // The stream's newest seq: the one remembered, or that of a scan still under way when the
+    // stream itself was let go of below, so a late older request does not end that scan.
+    let newest = streams.get(key) ?? -1;
+    for (const o of scans.get(key) ?? []) if (o.seq > newest) newest = o.seq;
+    if (newest > req.seq) return gone();
+    streams.delete(key);
+    streams.set(key, req.seq);
+    while (streams.size > STREAMS) streams.delete(streams.keys().next().value);
+    // A scan under way is ended by the newer search itself (over), so one whose stream has
+    // since been let go of above still ends.
+    const mine = { seq: req.seq, over: false };
+    const others = scans.get(key) ?? new Set();
+    for (const o of others) if (o.seq < req.seq) o.over = true;
+    scans.set(key, others.add(mine));
+    const live = () => !closed && !mine.over && (streams.get(key) ?? req.seq) === req.seq;
+    try {
+      return await scan(req, live, gone, signal);
+    } finally {
+      others.delete(mine);
+      if (!others.size && scans.get(key) === others) scans.delete(key);
+    }
+  }
+  async function scan(req, live, gone, signal) {
+    const e = entryOf(req);
+    // The first page reads what is new on disk first, as turns does; a later page goes on from it.
+    if (!e.s.loaded || !req.after) await pulled(e, waitOf(req), signal);
+    if (signal?.aborted) return null;
+    if (!live()) return gone();
+    const limit = req.limit ?? SEARCH_PAGE;
+    const matches = [];
+    let s = e.s;
+    const version = s.version;
+    // The state the scan starts from: a later search with it as since looks at what changed.
+    const cursor = cursorOf(s, GEN);
+    // A first page with a since this server can go on from leaves out the turns that did not
+    // change after it; a later page goes on from after.
+    const from = req.after ? req.after : req.since != null && !stale(e, req.since) ? searchHead(s.turns, parseSeq(req.since.seq).version) : 0;
+    let n = from;
+    for (let looked = 0; n < s.turns.length && matches.length < limit; ) {
+      const t = s.turns[n++];
+      const place = t ? matchPlace(s.turns, t, req.q) : null;
+      if (place) matches.push({ n, in: place });
+      if (++looked % searchSlice === 0) {
+        await searchPause();
+        if (signal?.aborted) return null;
+        if (!live()) return gone();
+        e.used = now();
+        s = e.s;
+      }
+    }
+    // changed: the session moved on while this page was scanned, so its matches can be from
+    // two states of it; a search with since set to this page's cursor looks at the difference.
+    return JSON.stringify(reply(req.id, { sv: SEARCH_V, q: req.q, matches, count: matches.length, from, scanned: n, turns: s.turns.length, next: n < s.turns.length ? n : null, cursor, changed: s.version !== version, ...state(e) }, req.v));
+  }
+
   // ledger: the Trajectory's rows, totals and filters, made by core/ledger.js as the pane makes
   // them (one session, in place 0), newest first in pages. The rows of a session's state (its
   // version and whether it is read to its end) are built once and kept on the session until
@@ -1130,7 +1203,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         return JSON.stringify(failure(id, code, message, v, more));
       }
       if (req.op === "hello") {
-        return JSON.stringify(reply(id, { server: "agent-threads", v, hash, gen: GEN, node: process.versions.node, pid: process.pid, cap: CAP, ops: OPS, methods: { ledger: LEDGER_V }, versions: VERSIONS, capabilities: capabilities(ws), codes: CODES, deadline_max: DEADLINE_MAX, pushes: ws ? PUSH_KINDS : [] }, v));
+        return JSON.stringify(reply(id, { server: "agent-threads", v, hash, gen: GEN, node: process.versions.node, pid: process.pid, cap: CAP, ops: OPS, methods: { search: SEARCH_V, ledger: LEDGER_V }, versions: VERSIONS, capabilities: capabilities(ws), codes: CODES, deadline_max: DEADLINE_MAX, pushes: ws ? PUSH_KINDS : [] }, v));
       }
       if (req.op === "cancel") {
         const list = flights.get(req.target);
@@ -1152,6 +1225,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           case "calls": return calls(req, false, signal);
           case "detail": return req.rev === 2 ? detailFields(req, signal) : calls(req, true, signal);
           case "follow": return follow(req, signal);
+          case "search": return search(req, signal);
           case "senders.check": return sendersCheck(req, signal);
           case "ledger": return ledger(req, signal);
         }
