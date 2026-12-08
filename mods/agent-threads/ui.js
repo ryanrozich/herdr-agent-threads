@@ -131,7 +131,7 @@ export function keySheet(quoteKey = "q", { outline = true, ledger = false, call 
     ]],
     ["Pane", [
       ...(inPane || bottom ? [] : [[["-", "="], "Make the Inspector pane narrower or wider"]]),
-      [["t"], "Focus the terminal"], [[","], "Settings"], [["?"], "Show or hide this sheet"],
+      [["t"], "Show the turn in the terminal"], [[","], "Settings"], [["?"], "Show or hide this sheet"],
     ]],
   ];
   return [
@@ -142,7 +142,7 @@ export function keySheet(quoteKey = "q", { outline = true, ledger = false, call 
     ]],
     ["Open turn", [
       [["c"], "Copy the reply"], [[quoteKey], "Quote the reply into the terminal"], [["s"], "Select view, to highlight and copy"],
-      [["→", "←"], "Open or close the turn's work, a level at a time"], [["i"], "Show or hide the turn's numbers"], [["t"], "Focus the terminal"],
+      [["→", "←"], "Open or close the turn's work, a level at a time"], [["i"], "Show or hide the turn's numbers"], [["t"], "Show the turn in the terminal"],
     ]],
     ["Pins", [
       ...(pin("p") ? [[["p"], "Pin or unpin the selected turn"]] : []), [["1-7"], "Return to that pin"],
