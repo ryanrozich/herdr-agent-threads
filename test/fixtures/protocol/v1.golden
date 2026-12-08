@@ -1,10 +1,18 @@
 # hello: the server, the version, the reply limit and the ops
 > {"id":"hello-1","v":1,"op":"hello"}
-< {"id":"hello-1","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","search"],"methods":{"search":1}}}
+< {"id":"hello-1","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","cancel","search"],"methods":{"search":1},"versions":[1,2],"capabilities":{"hello":{"rev":1,"max_versions":16},"open":{"rev":1,"wait_max":25000,"wait_default":20000},"turns":{"rev":2,"wait_max":25000,"wait_default":20000,"max_min":65536,"max_max":1048576,"limit_max":500,"limit_default":50},"turn":{"rev":1},"detail":{"rev":1},"calls":{"rev":1,"max_ids":20},"follow":{"rev":1,"wait_max":25000},"cancel":{"rev":1},"search":{"rev":1,"sv":1,"max_q":1024,"limit_default":2000,"limit_max":20000,"wait_max":25000,"wait_default":20000}},"codes":["bad_json","bad_request","bad_version","unknown_op","bad_cursor","read_failed","internal","bad_token","cancelled","timeout"],"deadline_max":120000,"pushes":[]}}
 
 # hello with the client's hash
 > {"id":"hello-2","v":1,"op":"hello","hash":"0123abcd"}
-< {"id":"hello-2","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","search"],"methods":{"search":1}}}
+< {"id":"hello-2","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","cancel","search"],"methods":{"search":1},"versions":[1,2],"capabilities":{"hello":{"rev":1,"max_versions":16},"open":{"rev":1,"wait_max":25000,"wait_default":20000},"turns":{"rev":2,"wait_max":25000,"wait_default":20000,"max_min":65536,"max_max":1048576,"limit_max":500,"limit_default":50},"turn":{"rev":1},"detail":{"rev":1},"calls":{"rev":1,"max_ids":20},"follow":{"rev":1,"wait_max":25000},"cancel":{"rev":1},"search":{"rev":1,"sv":1,"max_q":1024,"limit_default":2000,"limit_max":20000,"wait_max":25000,"wait_default":20000}},"codes":["bad_json","bad_request","bad_version","unknown_op","bad_cursor","read_failed","internal","bad_token","cancelled","timeout"],"deadline_max":120000,"pushes":[]}}
+
+# hello naming every version the client speaks: the highest shared one is picked
+> {"id":"hello-3","op":"hello","versions":[1,2,3],"client":"golden"}
+< {"id":"hello-3","v":2,"ok":{"server":"agent-threads","v":2,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","cancel","search"],"methods":{"search":1},"versions":[1,2],"capabilities":{"hello":{"rev":1,"max_versions":16},"open":{"rev":1,"wait_max":25000,"wait_default":20000},"turns":{"rev":2,"wait_max":25000,"wait_default":20000,"max_min":65536,"max_max":1048576,"limit_max":500,"limit_default":50},"turn":{"rev":1},"detail":{"rev":1},"calls":{"rev":1,"max_ids":20},"follow":{"rev":1,"wait_max":25000},"cancel":{"rev":1},"search":{"rev":1,"sv":1,"max_q":1024,"limit_default":2000,"limit_max":20000,"wait_max":25000,"wait_default":20000}},"codes":["bad_json","bad_request","bad_version","unknown_op","bad_cursor","read_failed","internal","bad_token","cancelled","timeout"],"deadline_max":120000,"pushes":[]}}
+
+# hello naming no version the server speaks: bad_version, with the versions it has
+> {"id":"hello-4","op":"hello","versions":[9]}
+< {"id":"hello-4","v":1,"error":{"code":"bad_version","message":"this server speaks versions 1 and 2","retry":"no","versions":[1,2]}}
 
 # open: the session's header, its count of turns and a cursor
 > {"id":"open-1","v":1,"op":"open","file":"$FILE","harness":"claude","wait_ms":20000}
@@ -24,11 +32,11 @@
 
 # turns with a next token of another server run: bad_cursor
 > {"id":"turns-4","v":1,"op":"turns","file":"$FILE","harness":"claude","since":null,"next":"other.0.1"}
-< {"id":"turns-4","v":1,"error":{"code":"bad_cursor","message":"a next token from another server"}}
+< {"id":"turns-4","v":1,"error":{"code":"bad_cursor","message":"a next token from another server","retry":"restart"}}
 
 # turns with a max under the least: bad_request
 > {"id":"turns-5","v":1,"op":"turns","file":"$FILE","harness":"claude","max":100}
-< {"id":"turns-5","v":1,"error":{"code":"bad_request","message":"max must be an integer 65536..1048576"}}
+< {"id":"turns-5","v":1,"error":{"code":"bad_request","message":"max must be an integer 65536..1048576","retry":"no"}}
 
 # turns from the end, the newest one: a token for the page before it and what it leaves out
 > {"id":"turns-6","v":1,"op":"turns","file":"$FILE","harness":"claude","from":"end","limit":1}
@@ -44,7 +52,7 @@
 
 # turns from the start by name: bad_request
 > {"id":"turns-9","v":1,"op":"turns","file":"$FILE","harness":"claude","from":"start"}
-< {"id":"turns-9","v":1,"error":{"code":"bad_request","message":"from must be \"end\" or null"}}
+< {"id":"turns-9","v":1,"error":{"code":"bad_request","message":"from must be \"end\" or null","retry":"no"}}
 
 # turn: one turn's JSON as text, from character 0
 > {"id":"turn-1","v":1,"op":"turn","file":"$FILE","harness":"claude","n":1}
@@ -56,7 +64,7 @@
 
 # turn past the last: bad_request
 > {"id":"turn-3","v":1,"op":"turn","file":"$FILE","harness":"claude","n":99}
-< {"id":"turn-3","v":1,"error":{"code":"bad_request","message":"turn 99 is past the last, 2"}}
+< {"id":"turn-3","v":1,"error":{"code":"bad_request","message":"turn 99 is past the last, 2","retry":"no"}}
 
 # calls: the results of a list of calls
 > {"id":"calls-1","v":1,"op":"calls","file":"$FILE","harness":"claude","ids":["toolu_000002_Read"]}
@@ -64,7 +72,7 @@
 
 # calls with no ids: bad_request
 > {"id":"calls-2","v":1,"op":"calls","file":"$FILE","harness":"claude","ids":[]}
-< {"id":"calls-2","v":1,"error":{"code":"bad_request","message":"ids must be a list of call ids"}}
+< {"id":"calls-2","v":1,"error":{"code":"bad_request","message":"ids must be a list of call ids","retry":"no"}}
 
 # detail: one call in full, named by call
 > {"id":"detail-1","v":1,"op":"detail","file":"$FILE","harness":"claude","call":"toolu_000002_Read"}
@@ -80,7 +88,7 @@
 
 # follow with no wait_ms: bad_request
 > {"id":"follow-3","v":1,"op":"follow","file":"$FILE","harness":"claude","cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5517,"seq":"golden.12"}}
-< {"id":"follow-3","v":1,"error":{"code":"bad_request","message":"wait_ms is required"}}
+< {"id":"follow-3","v":1,"error":{"code":"bad_request","message":"wait_ms is required","retry":"no"}}
 
 # search: the turns that hold the words, one match a page
 > {"id":"search-1","v":1,"op":"search","file":"$FILE","harness":"claude","q":"mock","stream":"s1","seq":1,"limit":1}
@@ -96,51 +104,83 @@
 
 # search with a seq under the stream's newest: cancelled
 > {"id":"search-4","v":1,"op":"search","file":"$FILE","harness":"claude","q":"login","stream":"s1","seq":1}
-< {"id":"search-4","v":1,"error":{"code":"cancelled","message":"a newer search took this one's place"}}
+< {"id":"search-4","v":1,"error":{"code":"cancelled","message":"a newer search took this one's place","retry":"no"}}
 
 # search with no words: bad_request
 > {"id":"search-5","v":1,"op":"search","file":"$FILE","harness":"claude","q":"","stream":"s1","seq":3}
-< {"id":"search-5","v":1,"error":{"code":"bad_request","message":"q must be a non-empty string"}}
+< {"id":"search-5","v":1,"error":{"code":"bad_request","message":"q must be a non-empty string","retry":"no"}}
 
 # search of a version the server does not have: bad_version
 > {"id":"search-6","v":1,"op":"search","file":"$FILE","harness":"claude","q":"mock","stream":"s1","seq":3,"sv":2}
-< {"id":"search-6","v":1,"error":{"code":"bad_version","message":"this server's search is sv 1"}}
+< {"id":"search-6","v":1,"error":{"code":"bad_version","message":"this server's search is sv 1","retry":"no"}}
 
 # a line that is not JSON: bad_json, with a null id
 > {not json
-< {"id":null,"v":1,"error":{"code":"bad_json","message":"the line is not JSON"}}
+< {"id":null,"v":1,"error":{"code":"bad_json","message":"the line is not JSON","retry":"no"}}
 
 # a request with no id: bad_request, with a null id
 > {"v":1,"op":"hello"}
-< {"id":null,"v":1,"error":{"code":"bad_request","message":"id must be a string or a number"}}
+< {"id":null,"v":1,"error":{"code":"bad_request","message":"id must be a string or a number","retry":"no"}}
 
 # a version the server does not speak: bad_version
-> {"id":"v-1","v":2,"op":"hello"}
-< {"id":"v-1","v":1,"error":{"code":"bad_version","message":"this server speaks v 1"}}
+> {"id":"v-1","v":9,"op":"hello"}
+< {"id":"v-1","v":1,"error":{"code":"bad_version","message":"this server speaks versions 1 and 2","retry":"no","versions":[1,2]}}
+
+# version 2: a field the op does not have is refused by name
+> {"id":"v2-1","v":2,"op":"turns","file":"$FILE","harness":"claude","sinse":null,"next":null}
+< {"id":"v2-1","v":2,"error":{"code":"bad_request","message":"unknown field \"sinse\"","retry":"no"}}
+
+# version 2: the same request without it, answered as version 2
+> {"id":"v2-2","v":2,"op":"turns","file":"$FILE","harness":"claude","since":{"head":"00000000-0000-4000-9000-000000000002","offset":5517,"seq":"golden.12"},"next":null,"wait_ms":0}
+< {"id":"v2-2","v":2,"ok":{"session":{"offset":5517,"size":5517,"head":"00000000-0000-4000-9000-000000000002","title":null,"agentName":null,"startedAt":1793524350000,"clearAt":null,"followActive":false,"followSince":null,"version":12,"ctx":null,"settled":0,"anchor":null,"clock":null,"since":1793524384000,"guess":null,"agents":{"$map":[]},"agentIds":{"$map":[]},"skippedHead":null,"skipped":null,"burn":{"t0":1793524350000,"last":1793524392000,"v":42000,"w":75000,"n":1,"folds":[],"models":["opus 5.5"],"tot":[5718,0,0,0,0,0,2],"data":{"$f32":[5718,0,0,0,0,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]},"ver":5},"burnSettled":null,"missing":false,"loaded":true,"error":null,"openN":[2]},"count":2,"next":null,"cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5517,"seq":"golden.12"},"loaded":true,"missing":false,"replaced":false,"turns":[]}}
+
+# version 2: detail with no call: bad_request
+> {"id":"v2-3","v":2,"op":"detail","file":"$FILE","harness":"claude"}
+< {"id":"v2-3","v":2,"error":{"code":"bad_request","message":"call must name the call","retry":"no"}}
+
+# cancel naming a request that is not in flight: found false
+> {"id":"cancel-1","v":1,"op":"cancel","target":"turns-1"}
+< {"id":"cancel-1","v":1,"ok":{"target":"turns-1","found":false}}
+
+# cancel with no target: bad_request
+> {"id":"cancel-2","v":1,"op":"cancel"}
+< {"id":"cancel-2","v":1,"error":{"code":"bad_request","message":"target must be a request's id","retry":"no"}}
+
+# a deadline on a read that is done: no partial
+> {"id":"open-4","v":1,"op":"open","file":"$FILE","harness":"claude","deadline_ms":20000}
+< {"id":"open-4","v":1,"ok":{"session":{"offset":5517,"size":5517,"head":"00000000-0000-4000-9000-000000000002","title":null,"agentName":null,"startedAt":1793524350000,"clearAt":null,"followActive":false,"followSince":null,"version":12,"ctx":null,"settled":0,"anchor":null,"clock":null,"since":1793524384000,"guess":null,"agents":{"$map":[]},"agentIds":{"$map":[]},"skippedHead":null,"skipped":null,"burn":{"t0":1793524350000,"last":1793524392000,"v":42000,"w":75000,"n":1,"folds":[],"models":["opus 5.5"],"tot":[5718,0,0,0,0,0,2],"data":{"$f32":[5718,0,0,0,0,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]},"ver":5},"burnSettled":null,"missing":false,"loaded":true,"error":null,"openN":[2]},"count":2,"loaded":true,"missing":false,"offset":5517,"size":5517,"cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5517,"seq":"golden.12"}}}
+
+# follow with a deadline shorter than its wait: timeout at the deadline
+> {"id":"follow-4","v":1,"op":"follow","file":"$FILE","harness":"claude","cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5517,"seq":"golden.12"},"wait_ms":25000,"deadline_ms":50}
+< {"id":"follow-4","v":1,"ok":{"woke":"timeout","cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5517,"seq":"golden.12"},"count":2,"fresh":[],"replaced":false}}
+
+# a deadline out of range: bad_request
+> {"id":"open-5","v":1,"op":"open","file":"$FILE","harness":"claude","deadline_ms":0}
+< {"id":"open-5","v":1,"error":{"code":"bad_request","message":"deadline_ms must be an integer 1..120000","retry":"no"}}
 
 # an op the server does not have: unknown_op
 > {"id":"op-1","v":1,"op":"dance"}
-< {"id":"op-1","v":1,"error":{"code":"unknown_op","message":"unknown op \"dance\""}}
+< {"id":"op-1","v":1,"error":{"code":"unknown_op","message":"unknown op \"dance\"","retry":"no"}}
 
 # an agent the server does not read: bad_request
 > {"id":"open-2","v":1,"op":"open","file":"$FILE","harness":"amp"}
-< {"id":"open-2","v":1,"error":{"code":"bad_request","message":"harness must be one of claude, codex, opencode, pi, cursor, antigravity"}}
+< {"id":"open-2","v":1,"error":{"code":"bad_request","message":"harness must be one of claude, codex, opencode, pi, cursor, antigravity","retry":"no"}}
 
 # an opencode session with no db and oid: bad_request
 > {"id":"open-3","v":1,"op":"open","file":"$FILE","harness":"opencode"}
-< {"id":"open-3","v":1,"error":{"code":"bad_request","message":"an opencode session needs db and oid"}}
+< {"id":"open-3","v":1,"error":{"code":"bad_request","message":"an opencode session needs db and oid","retry":"no"}}
 
 = a WebSocket connection whose first message has no token
 
 # hello with no token: bad_token, and the server closes the connection
 > {"id":"ws-hello-1","v":1,"op":"hello"}
-< {"id":"ws-hello-1","v":1,"error":{"code":"bad_token","message":"the first message must be hello with this server's token"}}
+< {"id":"ws-hello-1","v":1,"error":{"code":"bad_token","message":"the first message must be hello with this server's token","retry":"no"}}
 
 = a WebSocket connection that says hello with the token
 
 # hello with the token: as hello on a line
 > {"id":"ws-hello-2","v":1,"op":"hello","token":"golden-token"}
-< {"id":"ws-hello-2","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","search"],"methods":{"search":1}}}
+< {"id":"ws-hello-2","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","cancel","search"],"methods":{"search":1},"versions":[1,2],"capabilities":{"hello":{"rev":1,"max_versions":16},"open":{"rev":1,"wait_max":25000,"wait_default":20000},"turns":{"rev":2,"wait_max":25000,"wait_default":20000,"max_min":65536,"max_max":1048576,"limit_max":500,"limit_default":50},"turn":{"rev":1},"detail":{"rev":1},"calls":{"rev":1,"max_ids":20},"follow":{"rev":1,"wait_max":25000},"cancel":{"rev":1},"search":{"rev":1,"sv":1,"max_q":1024,"limit_default":2000,"limit_max":20000,"wait_max":25000,"wait_default":20000},"subscribe":{"rev":1,"credits_default":4,"credits_max":6},"unsubscribe":{"rev":1},"ack":{"rev":1}},"codes":["bad_json","bad_request","bad_version","unknown_op","bad_cursor","read_failed","internal","bad_token","cancelled","timeout"],"deadline_max":120000,"pushes":["appended","updated","replaced","new","ended"]}}
 
 # any op of a line, answered by id: open
 > {"id":"ws-open-1","v":1,"op":"open","file":"$FILE","harness":"claude","wait_ms":20000}
@@ -153,11 +193,11 @@
 
 # subscribe with more credits than the most: bad_request
 > {"id":"ws-sub-2","v":1,"op":"subscribe","file":"$FILE","harness":"claude","cursor":null,"credits":7}
-< {"id":"ws-sub-2","v":1,"error":{"code":"bad_request","message":"credits must be an integer 1..6"}}
+< {"id":"ws-sub-2","v":1,"error":{"code":"bad_request","message":"credits must be an integer 1..6","retry":"no"}}
 
 # subscribe to an agent the server does not read: bad_request
 > {"id":"ws-sub-3","v":1,"op":"subscribe","file":"$FILE","harness":"amp","cursor":null}
-< {"id":"ws-sub-3","v":1,"error":{"code":"bad_request","message":"harness must be one of claude, codex, opencode, pi, cursor, antigravity"}}
+< {"id":"ws-sub-3","v":1,"error":{"code":"bad_request","message":"harness must be one of claude, codex, opencode, pi, cursor, antigravity","retry":"no"}}
 
 # ack: push 1 was read. It has no reply
 > {"v":1,"op":"ack","upto":1}
@@ -168,8 +208,16 @@
 
 # unsubscribe with no number: bad_request
 > {"id":"ws-unsub-2","v":1,"op":"unsubscribe"}
-< {"id":"ws-unsub-2","v":1,"error":{"code":"bad_request","message":"sub must be an integer"}}
+< {"id":"ws-unsub-2","v":1,"error":{"code":"bad_request","message":"sub must be an integer","retry":"no"}}
 
 # an op the server does not have: unknown_op
 > {"id":"ws-op-1","v":1,"op":"dance"}
-< {"id":"ws-op-1","v":1,"error":{"code":"unknown_op","message":"unknown op \"dance\""}}
+< {"id":"ws-op-1","v":1,"error":{"code":"unknown_op","message":"unknown op \"dance\"","retry":"no"}}
+
+# version 2 over the WebSocket: a subscribe field it does not have is refused by name
+> {"id":"ws-v2-1","v":2,"op":"subscribe","file":"$FILE","harness":"claude","cursor":null,"credit":2}
+< {"id":"ws-v2-1","v":2,"error":{"code":"bad_request","message":"unknown field \"credit\"","retry":"no"}}
+
+# cancel over the WebSocket
+> {"id":"ws-cancel-1","v":1,"op":"cancel","target":"ws-open-1"}
+< {"id":"ws-cancel-1","v":1,"ok":{"target":"ws-open-1","found":false}}

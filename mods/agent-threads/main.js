@@ -845,7 +845,8 @@ async function helloServer(on, dir, hash) {
   if (!two.h) return { server: false, serverWhy: two.why };
   if (two.h.pid !== one.h.pid || two.h.gen !== one.h.gen) return { server: false, serverWhy: "no daemon" };
   const h = two.h;
-  return { server: true, serverWhy: null, serverGen: h.gen, serverPid: h.pid, serverNode: h.node };
+  // serverCaps: what that server can do, by op name (remote.js parseServerHello).
+  return { server: true, serverWhy: null, serverGen: h.gen, serverPid: h.pid, serverNode: h.node, serverCaps: h.caps };
 }
 // The session server's terminal on a machine: one name per mod version, which Herdr keeps
 // unique among a machine's live terminals, so it is also the one-server lock.
@@ -896,9 +897,12 @@ function serverOn(on) {
 // One request to machine on's session server (core/rpc.sh): its ok, or a throw. A call that
 // does not give a reply line (an exit other than 0, or a line that is not this protocol's) has
 // the machine read by slice 1's reader until its next look (serverOn false); an error reply
-// throws with its code and leaves the server on.
-async function rpcOn(on, op, fields) {
-  if (!on) return localLinkOf().request(op, fields);
+// throws with its code and its retry (no, later or restart; null from a server that does not
+// say) and leaves the server on. owner: the pane the request is for, on this computer's link,
+// which ends the pane's requests when it closes (wslink.js cancel). On another machine each
+// request is a process of its own, and the server ends what that one asked when it goes away.
+async function rpcOn(on, op, fields, owner = null) {
+  if (!on) return localLinkOf().request(op, fields, null, owner);
   const at = await atOf(on);
   const send = () => shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields))]);
   let r = await send();
@@ -912,7 +916,7 @@ async function rpcOn(on, op, fields) {
     if (at.m) at.m.server = false;
     throw new Error(`The session server on ${on} did not answer (exit ${r?.code}): ${clean(r?.stderr) || "no message"}`);
   }
-  if (j.error) throw Object.assign(new Error(`The session server on ${on} said ${j.error.code}: ${j.error.message}`), { code: j.error.code });
+  if (j.error) throw Object.assign(new Error(`The session server on ${on} said ${j.error.code}: ${j.error.message}`), { code: j.error.code, retry: j.error.retry ?? null });
   return j.ok;
 }
 // The state of a session a server's search result is for: its turns, the oldest turns the
@@ -1989,7 +1993,11 @@ export default class Threads extends View {
         const others = [...link.subs.entries()].filter(([k]) => k !== this).map(([, sub]) => sub);
         link.close();
         for (const sub of others) sub.lost();
-      } else link?.unsubscribe(this);
+      } else {
+        link?.unsubscribe(this);
+        // What this pane still has out is ended, so it holds none of the link's places.
+        link?.cancel(this);
+      }
     } catch { /* no link */ }
     try { this.dropKept(); this.dropCode(); this.endSelect(); } catch { /* half-made pane */ }
     for (const k of Object.keys(this)) delete this[k];
@@ -3566,10 +3574,11 @@ export default class Threads extends View {
         if (this.mem) holdRead(this.mem, gen, Date.now(), true);
         let r;
         // A push this computer's server sent (wsTake) stands for the first page.
-        try { r = (page === 0 && !next && this.wsTake(s)) || (await rpcOn(s.on, "turns", { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS })); } catch (e) {
+        try { r = (page === 0 && !next && this.wsTake(s)) || (await rpcOn(s.on, "turns", { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }, this)); } catch (e) {
           // A next token the server refuses (its daemon was replaced between two pages, or the
           // session read again from the top): the round starts again from page 1, at most
-          // ROUND_RESTARTS times.
+          // ROUND_RESTARTS times. One ended because its pane closed (cancelled) just stops.
+          if (e?.code === "cancelled" && !live()) return null;
           if (e?.code !== "bad_cursor" || !next || ++rounds > ROUND_RESTARTS) throw e;
           r = null;
         } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
@@ -3607,7 +3616,7 @@ export default class Threads extends View {
         // turn's pieces: another pane joining the session meanwhile can trim it (joined).
         for (const w of r.turns ?? []) {
           if (w.n <= droppedOf(s)) continue;
-          const t = w?.big ? await this.serverTurn(s, addr, w.n) : fromWire(w);
+          const t = w?.big ? await this.serverTurn(s, addr, w.n, live) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
           if (w.n <= cut) continue;
@@ -3786,13 +3795,16 @@ export default class Threads extends View {
   // One turn sent in pieces (turn), from char 0 until the whole of it is here. Each later piece
   // names the version the first one gave (tv), so the server cuts it from the same text; one
   // that comes back of another version (the server no longer had that text) or from another
-  // place starts the turn over from char 0, at most TURN_RESTARTS times.
-  async serverTurn(s, addr, n) {
+  // place starts the turn over from char 0, at most TURN_RESTARTS times. live: whether the read
+  // that asked still stands; once it does not (its pane closed, or it was superseded) no further
+  // piece is asked for and the answer is null.
+  async serverTurn(s, addr, n, live = () => true) {
     let json = "";
     let tv = null;
     let restarts = 0;
     for (;;) {
-      const r = await rpcOn(s.on, "turn", { ...addr, n, at: json.length, ...(json && tv != null ? { tv } : {}) });
+      const r = await rpcOn(s.on, "turn", { ...addr, n, at: json.length, ...(json && tv != null ? { tv } : {}) }, this);
+      if (!live()) return null;
       if (json && ((r.tv ?? null) !== tv || r.at !== json.length)) {
         if (++restarts > TURN_RESTARTS) throw new Error(`Turn ${n} kept changing while it was read`);
         json = "";
