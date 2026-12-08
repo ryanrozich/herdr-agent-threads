@@ -131,11 +131,12 @@ Reply:
 | Op | Bounds in its `capabilities` entry |
 | --- | --- |
 | `hello` | `max_versions` |
-| `open` | `wait_max`, `wait_default` |
+| `open` | `wait_max`, `wait_default`; `senders_max`, `rule_chars` (revision 2, which has `senders`) |
 | `turns` | `wait_max`, `wait_default`, `max_min`, `max_max`; `limit_max`, `limit_default` (revision 2, which has `from: "end"`) |
 | `detail` | `max_min`, `max_max` (revision 2) |
 | `calls` | `max_ids` |
 | `follow` | `wait_max` |
+| `senders.check` | `max_max`, `rule_chars`, `wait_max`, `wait_default` |
 | `subscribe` | `credits_default`, `credits_max` |
 
 A server from before `capabilities` answers the fields above it only. A client that finds no `capabilities` treats every op in `ops` as revision 1, and sends neither `cancel` nor `deadline_ms`.
@@ -149,8 +150,9 @@ Reads the session and answers its header with no turns.
 | Request field | Value |
 | --- | --- |
 | `wait_ms` | Optional. How long to wait for the read, an integer from 0 to 25,000. 20,000 when not given. |
+| `senders` | Optional. The client's sender rules, a list (see "Sender rules"). When it is not given, or `null`, the session's rules stay as they are. |
 
-Reply: `session` (the header, see "The wire form"), `count` (how many turns it has), `loaded` (the read reached the end of the file), `missing` (the file is not there), `offset` and `size` (bytes read and the file's bytes, `size` null before the first read), and `cursor`.
+Reply: `session` (the header, see "The wire form"), `count` (how many turns it has), `loaded` (the read reached the end of the file), `missing` (the file is not there), `offset` and `size` (bytes read and the file's bytes, `size` null before the first read), and `cursor`. An open that sent `senders` also gets `senders`, `{ "rules": 1, "notes": [] }`: how many of the rules run, and a note for each one that does not.
 
 When the read is not done within `wait_ms`, the reply is what the server has so far, with `loaded: false`. Ask again, or `follow`. A request with a `deadline_ms` also gets `partial: true` in that case.
 
@@ -317,6 +319,47 @@ Reply: `target` and `found` (whether a request with that id was in flight on thi
 
 `found: false` is not an error: the request may have been answered a moment before. A request of another connection is never found. A subscription is ended with `unsubscribe`, not with `cancel`.
 
+### `senders.check`
+
+Counts the typed turns one sender rule matches, so a client that shows a rule's count does not walk the turns itself. The rule is tried alone: the session's own rules are not read and nothing is marked.
+
+| Request field | Value |
+| --- | --- |
+| `rule` | One rule, as in a `senders` list (see "Sender rules"). Its `on` is not read. |
+| `from` | Optional. The turn's number to start from, 1 when not given. |
+| `max` | Optional. The most turns to read in this request, an integer from 1 to 10,000. 10,000 when not given. |
+| `wait_ms` | Optional, as in `open`. Used only while the session is not read to its end. |
+
+Reply: `hits` (the typed turns the rule matches), `of` (the typed turns read), `last` (the number of the newest turn that matches, or `null`), `next` (the turn to go on from, or `null` when the last turn was read), `count`, `loaded`, `missing` and `cursor`.
+
+One request reads at most `max` turns and stops after about 25 ms of matching, since a rule can take many steps on a prompt. When `next` is not `null`, ask again with `from` set to it, add up `hits` and `of`, and keep the last `last` that is not `null`. A reply with `loaded: false` counted only the turns read so far, also when its `next` is `null`: drop what was added up and count again from the start once an `open` or a count answers `loaded: true`.
+
+A rule that would not run (no prefix or pattern, both, a pattern that is refused) answers `bad_request`, with the reason in the message.
+
+## Sender rules
+
+A sender rule marks a prompt typed in the terminal as a message from another agent, and names the sender. A client sends its rules as the list the mod keeps under `senders` in its settings file:
+
+```json
+[{ "name": "Relay", "prefix": "[{name}] " }, { "pattern": "^From (?<sender>[a-z-]+): ", "on": false }]
+```
+
+| Field | Value |
+| --- | --- |
+| `prefix` | Text at the prompt's start with one `{name}` in it, which is the sender. A rule has a `prefix` or a `pattern`, not both. |
+| `pattern` | A JavaScript regular expression with a group named `sender`. |
+| `name` | Optional. The rule's name, which a marked turn carries as `ruleLabel`. |
+| `on` | Optional boolean. `false` keeps the rule from marking. |
+| `example` | Optional. Not used by the server. |
+
+A field of a rule that is `null` is read as not given, as in the settings file. A list of over 64 rules, an entry that is not an object, a text field that is not a string or is over 1,024 characters, or an `on` that is not a boolean answers `bad_request`, and the session's rules stay as they were. A rule of the right form that cannot run (a prefix with no `{name}`, a pattern that could take too long, a rule past the 20th) is left out and named in the reply's `notes`, as the mod's settings card names it. The code that reads the rules is the mod's own (`core/senders.js`), so a prompt is marked the same by both.
+
+A turn a rule matches has `sender` set to `{ "kind": "peer", "name": "relay", "rule": 1, "ruleLabel": "Relay" }` (`rule` is the rule's place in the list, from 1) and `agent` set to `true`. A turn no rule matches keeps `{ "kind": "you" }`.
+
+The rules belong to the session, not to the client or its connection: the last `open` that sent `senders` sets them for every client of that session, and they last for the server's run, also after the server let go of the session and read it again. Sending `[]` takes the marks off. When the rules change, each turn whose sender changes takes the session's next version, so a client that holds a cursor gets those turns from `turns`, `follow` or its subscription like any other change. Sending the same list again changes nothing. An `open` waits for the marking and the read together at most `wait_ms`: turns still to be marked when it answers are marked after it, and come as changes too.
+
+A session that no `open` sent `senders` for is not marked, and its replies are what they were before this field existed.
+
 ## The WebSocket
 
 The machine's daemon also listens on a WebSocket, for a client on the same computer that cannot open a Unix socket (a Herdr mod is one). It carries every op above, one JSON message per text message, and three ops of its own that push a session's changes to the client, so the client does not ask with `follow`.
@@ -447,3 +490,4 @@ These are planned as additions. Until they land a client cannot rely on them:
 - `calls` answers a script's raw output, not fields. `detail` does from revision 2.
 - `detail` pages a call's output only. An input over 16,384 characters is cut, not paged, and there is no page before a `from: "end"` page.
 - A session is named by its path and agent in every request, not by an id the server gives.
+- Sender rules are one list for a session. Two clients that send different rules for the same session each undo the other's marks.

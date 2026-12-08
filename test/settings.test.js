@@ -319,3 +319,10 @@ test("the two filled types are rules the mod runs, and ruleFault says why one wo
   expect(ruleFault({ pattern: "x(\\d)", url: "ftp://x/$1" })).toMatch(/^url must start/);
   expect(ruleFault({ pattern: "x(\\d)", url: "https://x.example/$1" })).toBe(null);
 });
+
+test("the sender rule code settings.js hands on is core/senders.js' own, which the session server reads too", async () => {
+  const settings = await import("../mods/agent-threads/settings.js");
+  const shared = await import("../mods/agent-threads/core/senders.js");
+  for (const name of ["parseSenders", "checkSender", "senderCost", "MAX_RULES", "SENDER_OPEN", "SENDER_STEPS", "SENDER_TOTAL"]) expect(settings[name]).toBe(shared[name]);
+  expect(typeof settings.parseSenders).toBe("function");
+});
