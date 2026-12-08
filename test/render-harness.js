@@ -644,6 +644,17 @@ setup();
 // Before every test, in every file: test/preload.js runs this hook (a hook registered here
 // would bind only to the file that loaded this module first).
 export const { default: Threads } = await import("../mods/agent-threads/main.js");
+// A pane asks Herdr for a one-shot timer through its own after(), which wraps the callback so
+// that it does nothing once the pane is closed. Tests find a timer by its callback's source (in
+// cx.timers, or in a cx.timer.after of their own), so here the wrapper answers with the
+// callback's source. Nothing else about the timer changes.
+const paneAfter = Threads.prototype.after;
+Threads.prototype.after = function (cx, ms, fn) {
+  const timer = cx.timer;
+  const ask = timer.after;
+  timer.after = function (at, run) { run.toString = () => String(fn); return ask.call(this, at, run); };
+  try { return paneAfter.call(this, cx, ms, fn); } finally { timer.after = ask; }
+};
 // The panes that saved or queued a pin save, so a save still in flight when its test ends can
 // be let finish, and a queued one dropped, before the next test (a late write would land in
 // that test's pins record).

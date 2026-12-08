@@ -43,7 +43,7 @@ test("canRename reads Herdr's command list: 0.1.16 has the list without pane.ren
 
 test("paneTitle: Pinned, Trajectory, and the Chat's agent with the session's title cut at 40 characters", () => {
   expect(paneTitle({ view: "pinned", agent: "Claude Code", title: "x" })).toBe("📌 Pinned");
-  expect(paneTitle({ view: "trajectory", agent: "Codex" })).toBe("Trajectory");
+  expect(paneTitle({ view: "trajectory", agent: "Codex" })).toBe("Inspector");
   expect(paneTitle({ view: "chat", agent: "Claude Code" })).toBe("Claude Code");
   expect(paneTitle({ view: "chat", agent: "Codex", title: "  Fix   the login\nform " })).toBe("Codex · Fix the login form");
   const long = "Rename the billing export so the nightly job stops failing";
@@ -103,7 +103,7 @@ test("a Herdr without pane.rename: no call, and the Pinned and Trajectory panes 
     t.v.paneW = 700;
     const d = frame(t.v, t.cx);
     expect(ids(d)).toContain("th-traj-heading");
-    expect(words(d)).toContain("Trajectory");
+    expect(words(d)).toContain("Inspector");
   }
 });
 
@@ -167,7 +167,7 @@ test("a name a person set stays: before the mod wrote, after it wrote, and after
 test("a remembered name for a pane that is gone is let go when the mod next writes", async () => {
   const { v, cx } = await openPane({ view: "trajectory" }, { shared: { [NAMES_KEY]: { p9: { wrote: "Pinned", was: null, at: 1 } } } });
   v.syncName(cx);
-  expect(renames()).toEqual([{ pane: "p2", name: "Trajectory" }]);
+  expect(renames()).toEqual([{ pane: "p2", name: "Inspector" }]);
   expect(Object.keys(state.shared[NAMES_KEY])).toEqual(["p2"]);
 });
 
@@ -205,7 +205,7 @@ test("the Trajectory pane, once named: from 540 px its controls end the filter r
   v.filterBar = (...a) => { tail = a[5]; return bar.apply(v, a); };
   let c = frame(v, cx);
   expect(ids(c)).not.toContain("th-traj-heading");
-  expect(words(c)).not.toContain("Trajectory");
+  expect(words(c)).not.toContain("Inspector");
   expect(ids(c)).toContain("th-traj-filters");
   expect(ids(c)).toContain("th-settings");
   expect(Array.isArray(tail) && tail.length).toBeGreaterThanOrEqual(2);
@@ -216,7 +216,7 @@ test("the Trajectory pane, once named: from 540 px its controls end the filter r
   expect(ids(c)).toContain("th-traj-heading");
   expect(ids(c)).toContain("th-settings");
   expect(ids(c)).not.toContain("th-traj-filters");
-  expect(words(c)).not.toContain("Trajectory");
+  expect(words(c)).not.toContain("Inspector");
   // Under 200 px: the made-up session has a failed call, so the icon heading stays for its
   // red dot (with none, no heading: the next test).
   v.width = 150;
@@ -236,7 +236,7 @@ test("the Trajectory in the Chat's own pane keeps its heading and Chat button: t
   const c = frame(v, cx);
   expect(ids(c)).toContain("th-traj-heading");
   expect(ids(c)).toContain("th-traj-chat");
-  expect(words(c)).toContain("Trajectory");
+  expect(words(c)).toContain("Inspector");
 });
 
 test("a named Trajectory pane under 200 px keeps its icon heading while calls failed, for the red dot, and drops it with none", async () => {
@@ -295,7 +295,7 @@ test("the Pinned pane's own name carries the pin; a person's name still wins, an
   // The Trajectory and the Chat have no mark.
   const t = await openPane({ view: "trajectory" });
   t.v.syncName(t.cx);
-  expect(renames()).toEqual([{ pane: "p2", name: "Trajectory" }]);
+  expect(renames()).toEqual([{ pane: "p2", name: "Inspector" }]);
   // A pane an earlier build named plain "Pinned" (still its name) takes the pin.
   o = await openPane({ view: "pinned" }, { name: "Pinned", shared: { [NAMES_KEY]: { p2: { wrote: "Pinned", was: null, at: 1 } } } });
   o.v.syncName(o.cx);
@@ -353,7 +353,7 @@ test("main.js's herdr has commands() in this run, so two panes opened in a row b
   for (const view of ["pinned", "trajectory"]) {
     const { v, cx } = await openPane({ view });
     v.syncName(cx);
-    expect(renames()).toEqual([{ pane: "p2", name: view === "pinned" ? PINNED_NAME : "Trajectory" }]);
+    expect(renames()).toEqual([{ pane: "p2", name: view === "pinned" ? PINNED_NAME : "Inspector" }]);
   }
 });
 
