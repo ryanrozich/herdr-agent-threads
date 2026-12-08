@@ -1,23 +1,52 @@
-// agent-threads session server, protocol v1: the message checks, the wire form of a session and
-// its turns, and the cursor. Pure: no imports and no Node APIs (no Buffer, TextEncoder or BigInt),
-// so the mod's main.js can import it inside Herdr as the server imports it under Node.
+// agent-threads session server, protocol versions 1 and 2: the message checks, the wire form of
+// a session and its turns, and the cursor. Pure: no imports and no Node APIs (no Buffer,
+// TextEncoder or BigInt), so the mod's main.js can import it inside Herdr as the server imports
+// it under Node.
 //
-// One JSON message per line. A request is { id, op, v: 1, ...fields }; a reply is
-// { id, v: 1, ok: {...} } or { id, v: 1, error: { code, message } }. No reply line is over CAP
-// UTF-8 bytes, its newline included.
+// One JSON message per line. A request is { id, op, v, ...fields }; a reply is
+// { id, v, ok: {...} } or { id, v, error: { code, message, retry } }, v the request's. No reply
+// line is over CAP UTF-8 bytes, its newline included.
+//
+// Version 2 is version 1 with two rules more: a request field the op does not have is refused
+// by name (version 1 ignores it), and detail names its call in `call` only. The mod speaks
+// version 1 (V).
+//
+// An op's revision (capabilities) rises when it gains fields. detail has two: a request with
+// rev 2 is answered in fields and pages (server/index.js detailFields), and one with no rev,
+// or rev 1, as the first revision answers, calls.sh's own output.
 
 export const V = 1;
+export const VERSIONS = [1, 2];
 export const CAP = 1048576;
-export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "ledger"];
-export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token"];
+export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "senders.check", "ledger"];
+export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token", "cancelled", "timeout"];
+// Whether the same request is worth sending again, by code: no, later, or restart (start the
+// pull over, from open or from turns with no next).
+export const RETRY = { bad_json: "no", bad_request: "no", bad_version: "no", unknown_op: "no", bad_cursor: "restart", read_failed: "later", internal: "later", bad_token: "no", cancelled: "no", timeout: "later" };
 export const HARNESSES = ["claude", "codex", "opencode", "pi", "cursor", "antigravity"];
+// The kinds of push a subscription sends (server/index.js subscribe).
+export const PUSH_KINDS = ["appended", "updated", "replaced", "new", "ended"];
 // The bounds of the fields that take a number.
 export const MAX_IDS = 20;
 export const WAIT_MAX = 25000;
 export const WAIT_DEFAULT = 20000;
 export const MAX_MIN = 65536;
+export const DEADLINE_MAX = 120000;
+export const MAX_VERSIONS = 16;
 // The longest string id sent back, in UTF-8 bytes; a longer one is refused with a null id.
 export const MAX_ID = 256;
+// Sender rules as a client sends them (open's senders, senders.check's rule): the most entries
+// in a list, and the most characters in one of a rule's texts. The rules' own limits (20 rules,
+// a pattern of 200 characters) are core/senders.js parseSenders', which notes a rule past them.
+export const SENDERS_MAX = 64;
+export const RULE_CHARS = 1024;
+// The most turns one senders.check reads, and the most it reads when max is not given.
+export const CHECK_MAX = 10000;
+// turns { from: "end" }: how many turns a page holds at most (limit), how many with no limit,
+// and how many characters of its prompt a summary keeps.
+export const LIMIT_MAX = 500;
+export const LIMIT_DEFAULT = 50;
+export const PROMPT_START = 200;
 
 // ledger: the op's own version (hello names it in methods.ledger, a request may carry it as
 // lv, and every reply does), the rows in a page when no limit is given, the most a request may
@@ -35,6 +64,11 @@ export const LEDGER_LISTS = 4;
 export const DROP = ["turns", "calls", "open", "seg", "pendingCmd", "pendingSelf", "xTurn", "id", "file", "on", "senders", "reason", "partial"];
 // What the client keeps of its own and never takes from a header.
 export const MOD_KEYS = ["id", "file", "on", "senders", "reason", "partial", "loaded", "error", "missing"];
+
+// detail's revisions, the fields only its second takes, and where a page can be asked from.
+export const DETAIL_REVS = [1, 2];
+const DETAIL_PAGE = ["next", "from", "max"];
+export const DETAIL_FROM = ["start", "end"];
 
 const isInt = (x) => Number.isInteger(x);
 const isStr = (x) => typeof x === "string";
@@ -56,24 +90,123 @@ function waitMs(req, required = false) {
   if (!("wait_ms" in req) || req.wait_ms == null) return required ? bad("wait_ms is required") : null;
   return isInt(req.wait_ms) && req.wait_ms >= 0 && req.wait_ms <= WAIT_MAX ? null : bad(`wait_ms must be an integer 0..${WAIT_MAX}`);
 }
+const isId = (x) => (isStr(x) && utf8Length(x) <= MAX_ID) || (typeof x === "number" && Number.isFinite(x));
 
-// null when req is a well formed request, else { code, message }. The id is checked first, so a
-// reply can always carry it back (null when the request has none).
+// A sender rule's shape, as the settings file has one: an object whose name, prefix, pattern
+// and example are strings of at most RULE_CHARS characters when given, and whose on is a
+// boolean. Whether it is a rule that runs is parseSenders' to say (server/index.js).
+const RULE_TEXTS = ["name", "prefix", "pattern", "example"];
+function ruleShape(r, what) {
+  if (!r || typeof r !== "object" || Array.isArray(r)) return bad(`${what} must be an object`);
+  for (const k of RULE_TEXTS) {
+    if (!(k in r) || r[k] == null) continue;
+    if (!isStr(r[k])) return bad(`${what}.${k} must be a string`);
+    if (r[k].length > RULE_CHARS) return bad(`${what}.${k} must be at most ${RULE_CHARS} characters`);
+  }
+  if ("on" in r && r.on != null && typeof r.on !== "boolean") return bad(`${what}.on must be a boolean`);
+  return null;
+}
+function sendersShape(list) {
+  if (!Array.isArray(list)) return bad("senders must be a list of rules");
+  if (list.length > SENDERS_MAX) return bad(`senders must be at most ${SENDERS_MAX} rules`);
+  for (let i = 0; i < list.length; i++) {
+    const b = ruleShape(list[i], `senders[${i}]`);
+    if (b) return b;
+  }
+  return null;
+}
+
+// The fields each op takes, beside id, v, op and deadline_ms. Version 2 refuses any other.
+const ADDR = ["file", "harness", "db", "oid"];
+export const FIELDS = {
+  hello: ["hash", "versions", "client"],
+  open: [...ADDR, "wait_ms", "senders"],
+  turns: [...ADDR, "since", "next", "max", "wait_ms", "from", "limit", "summary", "after"],
+  turn: [...ADDR, "n", "at", "tv"],
+  detail: [...ADDR, "call", "tail", "rev", "next", "from", "max"],
+  calls: [...ADDR, "ids", "tail"],
+  follow: [...ADDR, "cursor", "wait_ms"],
+  cancel: ["target"],
+  "senders.check": [...ADDR, "rule", "from", "max", "wait_ms"],
+  ledger: [...ADDR, "lv", "filter", "next", "limit", "max", "going", "wait_ms"],
+  subscribe: [...ADDR, "cursor", "credits"],
+  unsubscribe: ["sub"],
+  ack: ["upto"],
+};
+const COMMON = ["id", "v", "op", "deadline_ms"];
+function unknownField(req) {
+  for (const k of Object.keys(req)) if (!COMMON.includes(k) && !FIELDS[req.op].includes(k)) return bad(`unknown field ${JSON.stringify(k).slice(0, 80)}`);
+  return null;
+}
+function deadline(req) {
+  if (!("deadline_ms" in req) || req.deadline_ms == null) return null;
+  return isInt(req.deadline_ms) && req.deadline_ms >= 1 && req.deadline_ms <= DEADLINE_MAX ? null : bad(`deadline_ms must be an integer 1..${DEADLINE_MAX}`);
+}
+
+// The version a hello's list picks: the highest the server also speaks, or null.
+export function pickVersion(versions) {
+  let best = null;
+  for (const v of versions) if (VERSIONS.includes(v) && (best == null || v > best)) best = v;
+  return best;
+}
+const hasList = (req) => req.op === "hello" && "versions" in req && req.versions != null;
+// The version a request is in, which its reply carries: a hello's pick from its `versions`
+// list, else its v; V for one that names no version the server speaks.
+export function versionOf(req) {
+  if (!req || typeof req !== "object") return V;
+  if (hasList(req)) return (Array.isArray(req.versions) ? pickVersion(req.versions) : null) ?? V;
+  return VERSIONS.includes(req.v) ? req.v : V;
+}
+const badVersion = () => ({ code: "bad_version", message: `this server speaks versions ${VERSIONS.join(" and ")}`, versions: VERSIONS });
+// The version check: hello may name every version the client speaks in `versions` (its v is
+// then not read); any other request names one in v.
+function version(req) {
+  if (!hasList(req)) return VERSIONS.includes(req.v) ? null : badVersion();
+  const list = req.versions;
+  if (!Array.isArray(list) || !list.length || list.length > MAX_VERSIONS || !list.every(isInt)) return bad(`versions must be a list of 1 to ${MAX_VERSIONS} integers`);
+  return pickVersion(list) == null ? badVersion() : null;
+}
+
+// null when req is a well formed request, else { code, message } (bad_version with versions
+// too). The id is checked first, so a reply can always carry it back (null when the request
+// has none).
 export function check(req) {
   if (!req || typeof req !== "object" || Array.isArray(req)) return bad("a request is a JSON object");
   if (!isStr(req.id) && !(typeof req.id === "number" && Number.isFinite(req.id))) return bad("id must be a string or a number");
   if (isStr(req.id) && utf8Length(req.id) > MAX_ID) return bad(`id must be at most ${MAX_ID} bytes`);
-  if (req.v !== V) return { code: "bad_version", message: `this server speaks v ${V}` };
+  const ver = version(req);
+  if (ver) return ver;
   if (!OPS.includes(req.op)) return { code: "unknown_op", message: isStr(req.op) ? `unknown op ${JSON.stringify(req.op).slice(0, 80)}` : "op must be a string" };
-  if (req.op === "hello") return "hash" in req && req.hash != null && !isStr(req.hash) ? bad("hash must be a string") : null;
+  const strict = versionOf(req) >= 2;
+  const extra = (strict && unknownField(req)) || deadline(req);
+  if (extra) return extra;
+  if (req.op === "hello") {
+    if ("client" in req && req.client != null && !isStr(req.client)) return bad("client must be a string");
+    return "hash" in req && req.hash != null && !isStr(req.hash) ? bad("hash must be a string") : null;
+  }
+  if (req.op === "cancel") return isId(req.target) ? null : bad("target must be a request's id");
   const a = address(req);
   if (a) return a;
   switch (req.op) {
-    case "open": return waitMs(req);
+    case "open": return ("senders" in req && req.senders != null ? sendersShape(req.senders) : null) ?? waitMs(req);
+    case "senders.check": {
+      const r = ruleShape(req.rule, "rule");
+      if (r) return r;
+      if ("from" in req && req.from != null && !(isInt(req.from) && req.from >= 1)) return bad("from must be an integer >= 1");
+      if ("max" in req && req.max != null && !(isInt(req.max) && req.max >= 1 && req.max <= CHECK_MAX)) return bad(`max must be an integer 1..${CHECK_MAX}`);
+      return waitMs(req);
+    }
     case "turns": {
       if (req.since != null && !isCursor(req.since)) return bad("since must be a cursor or null");
       if (req.next != null && !isStr(req.next)) return bad("next must be a string or null");
       if ("max" in req && req.max != null && !(isInt(req.max) && req.max >= MAX_MIN && req.max <= CAP)) return bad(`max must be an integer ${MAX_MIN}..${CAP}`);
+      if (req.from != null && req.from !== "end") return bad('from must be "end" or null');
+      if (req.from === "end" && req.since != null) return bad('since does not go with from: "end"');
+      if (req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= LIMIT_MAX)) return bad(`limit must be an integer 1..${LIMIT_MAX}`);
+      if (req.limit != null && req.from !== "end") return bad('limit goes with from: "end"');
+      if (req.summary != null && typeof req.summary !== "boolean") return bad("summary must be a boolean");
+      if (req.after != null && !(isInt(req.after) && req.after >= 0)) return bad("after must be an integer >= 0");
+      if (req.after != null && (req.from !== "end" || req.next != null)) return bad('after goes with from: "end" and no next');
       return waitMs(req);
     }
     case "turn":
@@ -85,9 +218,23 @@ export function check(req) {
       if (!Array.isArray(req.ids) || !req.ids.length || !req.ids.every((x) => isStr(x) && x)) return bad("ids must be a list of call ids");
       if (req.ids.length > MAX_IDS) return bad(`at most ${MAX_IDS} ids`);
       return "tail" in req && req.tail != null && typeof req.tail !== "boolean" ? bad("tail must be a boolean") : null;
-    case "detail":
-      if (!isStr(callOf(req)) || !callOf(req)) return bad("call (or a string id) must name the call");
-      return "tail" in req && req.tail != null && typeof req.tail !== "boolean" ? bad("tail must be a boolean") : null;
+    case "detail": {
+      if ("rev" in req && req.rev != null && !DETAIL_REVS.includes(req.rev)) return bad(`rev must be one of ${DETAIL_REVS.join(", ")}`);
+      const paged = req.rev === 2;
+      const call = strict || paged ? req.call : callOf(req);
+      if (!isStr(call) || !call) return bad(strict || paged ? "call must name the call" : "call (or a string id) must name the call");
+      if ("tail" in req && req.tail != null && typeof req.tail !== "boolean") return bad("tail must be a boolean");
+      if (!paged) {
+        // Version 2 drops no field in silence: the page fields mean nothing to revision 1.
+        if (strict) for (const k of DETAIL_PAGE) if (k in req && req[k] != null) return bad(`${k} needs rev 2`);
+        return null;
+      }
+      if (req.next != null && !isStr(req.next)) return bad("next must be a string or null");
+      if (req.from != null && !DETAIL_FROM.includes(req.from)) return bad(`from must be one of ${DETAIL_FROM.join(", ")}`);
+      if (req.next != null && req.from === "end") return bad("next and from end do not go together");
+      if ("max" in req && req.max != null && !(isInt(req.max) && req.max >= MAX_MIN && req.max <= CAP)) return bad(`max must be an integer ${MAX_MIN}..${CAP}`);
+      return null;
+    }
     case "follow":
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
       return waitMs(req, true);
@@ -144,9 +291,38 @@ export function wireTotals(t) {
   return out;
 }
 
+// What hello answers for each op: its revision, which rises when the op gains a field, and the
+// bounds of its fields. ws: the WebSocket's three ops too, which a line does not have.
+export function capabilities(ws = false) {
+  const caps = {
+    hello: { rev: 1, max_versions: MAX_VERSIONS },
+    open: { rev: 2, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, senders_max: SENDERS_MAX, rule_chars: RULE_CHARS },
+    turns: { rev: 2, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP, limit_max: LIMIT_MAX, limit_default: LIMIT_DEFAULT },
+    turn: { rev: 1 },
+    detail: { rev: 2, max_min: MAX_MIN, max_max: CAP },
+    calls: { rev: 1, max_ids: MAX_IDS },
+    follow: { rev: 1, wait_max: WAIT_MAX },
+    cancel: { rev: 1 },
+    "senders.check": { rev: 1, max_max: CHECK_MAX, rule_chars: RULE_CHARS, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
+    ledger: { rev: 1, lv: LEDGER_V, limit_default: LEDGER_PAGE, limit_max: LEDGER_PAGE_MAX, max_min: MAX_MIN, max_max: CAP, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
+  };
+  if (ws) Object.assign(caps, { subscribe: { rev: 1, credits_default: CREDITS, credits_max: CREDITS_MAX }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });
+  return caps;
+}
+
+// What a hello reply says the server can do, by op name, for a client: its capabilities, or
+// for a server from before them its ops list, each as revision 1.
+export function capsOf(hello) {
+  const caps = hello?.capabilities;
+  if (caps && typeof caps === "object" && !Array.isArray(caps)) return caps;
+  const out = {};
+  for (const op of Array.isArray(hello?.ops) ? hello.ops : []) if (typeof op === "string") out[op] = { rev: 1 };
+  return out;
+}
+
 // The WebSocket's own ops (server/ws.js), on top of OPS: subscribe { file, harness, cursor,
 // credits? } answers { sub } and from then on pushes the session's changes, { v, push: seq, sub,
-// kind, since, ok } with kind appended or updated (ok: what turns { since } would answer),
+// kind, since, ok } (v the subscribe's) with kind appended or updated (ok: what turns { since } would answer),
 // replaced, new (ok.fresh: transcripts new in the folder) or ended (the file is gone); at most
 // `credits` pushes go out that the client has not acknowledged with ack { upto: seq }, which
 // has no reply; unsubscribe { sub } ends one. The first message on a connection is hello with
@@ -156,7 +332,9 @@ export const CREDITS = 4;
 export const CREDITS_MAX = 6;
 export function checkWs(req) {
   if (!req || typeof req !== "object" || Array.isArray(req)) return bad("a request is a JSON object");
-  if (req.v !== V) return { code: "bad_version", message: `this server speaks v ${V}` };
+  if (!VERSIONS.includes(req.v)) return badVersion();
+  const extra = (req.v >= 2 && unknownField(req)) || deadline(req);
+  if (extra) return extra;
   if (req.op === "ack") return isInt(req.upto) && req.upto >= 0 ? null : bad("upto must be an integer >= 0");
   if (!isStr(req.id) && !(typeof req.id === "number" && Number.isFinite(req.id))) return bad("id must be a string or a number");
   if (req.op === "unsubscribe") return isInt(req.sub) ? null : bad("sub must be an integer");
@@ -173,8 +351,9 @@ export const callOf = (req) => (isStr(req.call) ? req.call : req.id);
 
 // The id a reply carries: the request's, or null for none or one over MAX_ID.
 export const idOf = (req) => (req && typeof req === "object" && ((isStr(req.id) && utf8Length(req.id) <= MAX_ID) || (typeof req.id === "number" && Number.isFinite(req.id))) ? req.id : null);
-export const reply = (id, ok) => ({ id: id ?? null, v: V, ok });
-export const failure = (id, code, message) => ({ id: id ?? null, v: V, error: { code, message: String(message ?? "") } });
+// v: the request's version (versionOf); more: an error's own fields (bad_version's versions).
+export const reply = (id, ok, v = V) => ({ id: id ?? null, v, ok });
+export const failure = (id, code, message, v = V, more = null) => ({ id: id ?? null, v, error: { code, message: String(message ?? ""), retry: RETRY[code] ?? "no", ...more } });
 
 // UTF-8 bytes of a string, by hand (no TextEncoder in Herdr): a lone surrogate counts 3, as
 // U+FFFD would.
