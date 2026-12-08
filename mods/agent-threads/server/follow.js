@@ -9,8 +9,9 @@
 // core/rpc.sh and removed here once read; `r.<n>`, the named pipe core/rpc.sh made for the reply.
 // Each request goes to the daemon with an id of this client's own, since two windows count
 // their ids alike, and its reply goes back with the id it came with. A request that cannot be
-// sent (bad JSON, no connection, an id the server would refuse) or whose connection is lost is answered "!", and core/rpc.sh
-// then sends it the old way (server/rpc.js), which also tells the mod when no daemon answers.
+// sent (bad JSON, no connection, an id the server would refuse, a cancel) or whose connection
+// is lost is answered "!", and core/rpc.sh then sends it the old way (server/rpc.js), which
+// also tells the mod when no daemon answers.
 // A lost connection is opened again after BACKOFF_MS; after GIVE_UP_MS without one, or once the
 // daemon that started it is gone, the client removes its box and exits.
 // It writes only in its box (makeBox, dropBox, takeReq, answer; test/server-readonly.test.js).
@@ -19,7 +20,7 @@ import { constants, mkdirSync, openSync, readFileSync, rmSync, unlinkSync, write
 import { Socket, connect } from "node:net";
 import { dirname } from "node:path";
 import { isMain, ours } from "./daemon.js";
-import { idOf } from "./protocol.js";
+import { MAX_ID, idOf, versionOf } from "./protocol.js";
 
 export const BACKOFF_MS = [100, 250, 500, 1000, 2000, 5000];
 export const GIVE_UP_MS = 30000;
@@ -70,19 +71,45 @@ function answer(box, n, text, since = Date.now()) {
   out.end(`${text}\n`);
 }
 
+// The id a request goes to the daemon with, for this client's count k: k itself, or k as a
+// string of digits with zeros before it, as long on the line as the request's own id. The server
+// keeps a reply under its limit with the id it was sent, so the reply with its own id back in
+// is no longer than the one the server measured. null: the own id is longer on the line than
+// any id the server takes (one full of escapes), and the request goes the old way.
+export function innerId(k, id) {
+  const own = Buffer.byteLength(JSON.stringify(id));
+  const digits = String(k);
+  if (digits.length >= own) return k;
+  const chars = Math.max(digits.length, own - 2);
+  return chars <= MAX_ID ? digits.padStart(chars, "0") : null;
+}
+// The count k an id of this client's stands for at the start of a reply line, or NaN.
+const INNER = /^\{"id":(?:([0-9]+)|"([0-9]+)"),/;
+export const innerOf = (line) => { const m = INNER.exec(line); return m ? Number(m[1] ?? m[2]) : Number.NaN; };
+
 // The reply line with the id the request came with (a number or a string, else null, as the
 // server gives it): the server writes the id first, so only the line's start is read.
 export function withId(line, id) {
   const own = typeof id === "number" || typeof id === "string" ? id : null;
   // A function, so a "$" in the id is not read as a replacement pattern.
-  return line.replace(/^\{"id":[0-9]+,/, () => `{"id":${JSON.stringify(own)},`);
+  return line.replace(INNER, () => `{"id":${JSON.stringify(own)},`);
 }
 
-// The request as it goes to the daemon, with this client's id k. A detail that names its call in
-// its id (protocol.js callOf) keeps that name as `call`, which the server reads first.
+// Whether a request goes the old way, a process and a connection of its own, and not through
+// this client. cancel: it ends requests of its own connection only, and here every pane's
+// requests share one, so a target could name another pane's request; on its own connection it
+// finds none, as it always did through core/rpc.sh. A detail with no call to name, in `call`
+// or in a string id: the server refuses it, and here this client's own id could pass for one.
+export const ownWay = (req) => !req || typeof req !== "object" || Array.isArray(req) || idOf(req) === null || req.op === "cancel"
+  || (req.op === "detail" && typeof req.call !== "string" && typeof req.id !== "string");
+
+// The request as it goes to the daemon, with this client's id k. A detail of the first
+// revision in version 1 that names its call in its id (protocol.js callOf) keeps that name as
+// `call`, which the server reads first; version 2 and revision 2 take the call from `call`
+// only, and are refused without one as they are on a connection of their own.
 export function outgoing(req, k) {
   const out = { ...req, id: k };
-  if (req.op === "detail" && typeof req.call !== "string") out.call = req.id;
+  if (req.op === "detail" && typeof req.call !== "string" && versionOf(req) < 2 && req.rev !== 2) out.call = req.id;
   return out;
 }
 
@@ -110,7 +137,7 @@ function main() {
         const line = buf.slice(0, i);
         buf = buf.slice(i + 1);
         i = buf.indexOf("\n");
-        const k = Number(/^\{"id":([0-9]+),/.exec(line)?.[1]);
+        const k = innerOf(line);
         const p = pending.get(k);
         if (!p) continue;
         pending.delete(k);
@@ -134,10 +161,12 @@ function main() {
     // A request whose id the server would refuse (none, or not one it sends back) is not sent
     // from here, since it would go with an id that passes: it goes the old way and gets the
     // server's own refusal.
-    if (!conn || !req || typeof req !== "object" || Array.isArray(req) || idOf(req) === null) { answer(box, n, "!"); return; }
+    if (!conn || ownWay(req)) { answer(box, n, "!"); return; }
     const k = ++seq;
+    const inner = innerId(k, req.id);
+    if (inner === null) { answer(box, n, "!"); return; }
     pending.set(k, { n, id: req.id });
-    conn.write(`${JSON.stringify(outgoing(req, k))}\n`);
+    conn.write(`${JSON.stringify(outgoing(req, inner))}\n`);
   };
   const inbox = new Socket({ fd, readable: true, writable: false });
   let buf = "";

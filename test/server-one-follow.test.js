@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { followBox } from "../mods/agent-threads/server/daemon.js";
-import { outgoing, withId } from "../mods/agent-threads/server/follow.js";
+import { innerId, innerOf, outgoing, ownWay, withId } from "../mods/agent-threads/server/follow.js";
 import { bigFixture, daemonEnv, daemonPaths, rpcRun, rpcSh, sleep, stopDaemons } from "./server-harness.js";
 
 const homes = [];
@@ -109,9 +109,11 @@ test("a detail that names its call in its id answers as it does without the clie
   const { env } = await up(h);
   const off = { ...env, THREADS_FOLLOW: "off" };
   const file = bigFixture(1);
+  // A string id names the call and goes through the client. A number names none: the server
+  // refuses it, and it goes the old way for that refusal.
   for (const id of ["toolu_x", 5]) {
     const line = JSON.stringify({ v: 1, op: "detail", id, file, harness: "claude" });
-    const box = await rpcRun(env, line, { node: NO_NODE, start: false });
+    const box = await rpcRun(env, line, { ...(typeof id === "string" ? { node: NO_NODE } : {}), start: false });
     const old = await rpcRun(off, line, { start: false });
     expect(box.code).toBe(0);
     expect(box.reply?.id).toBe(id);
@@ -121,6 +123,74 @@ test("a detail that names its call in its id answers as it does without the clie
   expect(outgoing({ op: "detail", id: "c", call: "d" }, 3)).toEqual({ op: "detail", id: 3, call: "d" });
   expect(outgoing({ op: "detail", id: "c" }, 3)).toEqual({ op: "detail", id: 3, call: "c" });
   expect(outgoing({ op: "hello", id: "c" }, 3)).toEqual({ op: "hello", id: 3 });
+  // Version 2 and revision 2 take the call from `call` only: none is added, and the server
+  // refuses the request as it does on a connection of its own.
+  expect(outgoing({ v: 2, op: "detail", id: "c" }, 3)).toEqual({ v: 2, op: "detail", id: 3 });
+  expect(outgoing({ v: 1, op: "detail", id: "c", rev: 2 }, 3)).toEqual({ v: 1, op: "detail", id: 3, rev: 2 });
+  for (const more of [{ v: 2 }, { v: 1, rev: 2 }]) {
+    const line = JSON.stringify({ op: "detail", id: "toolu_x", file, harness: "claude", ...more });
+    const box = await rpcRun(env, line, { node: NO_NODE, start: false });
+    const old = await rpcRun(off, line, { start: false });
+    expect(box.reply?.error?.code).toBe("bad_request");
+    expect(box.reply).toEqual(old.reply);
+  }
+}, 30000);
+
+test("a cancel goes on a connection of its own, so it ends no other pane's request", async () => {
+  const h = home();
+  const { env } = await up(h);
+  const off = { ...env, THREADS_FOLLOW: "off" };
+  expect(ownWay({ v: 1, id: "c", op: "cancel", target: 1 })).toBe(true);
+  expect(ownWay({ v: 1, id: "c", op: "hello" })).toBe(false);
+  expect(ownWay({ v: 1, id: 5, op: "detail" })).toBe(true);
+  expect(ownWay({ v: 1, id: "t", op: "detail" })).toBe(false);
+  expect(ownWay({ v: 1, id: 5, op: "detail", call: "t" })).toBe(false);
+  // A follow waits through the client, where its id is the client's first count after hello's.
+  const file = bigFixture(1);
+  const opened = await rpcRun(env, { op: "open", id: "o", file, harness: "claude" }, { node: NO_NODE, start: false });
+  const waiting = rpcRun(env, { op: "follow", id: "f", file, harness: "claude", cursor: opened.reply.ok.cursor, wait_ms: 1500 }, { node: NO_NODE, start: false });
+  await sleep(300);
+  // A cancel naming every count the client can have used so far finds none, with or without it.
+  for (let target = 1; target <= 6; target++) {
+    const line = JSON.stringify({ v: 1, id: "c", op: "cancel", target });
+    const box = await rpcRun(env, line, { start: false });
+    expect(box.reply?.ok).toEqual({ target, found: false });
+    expect(box.reply).toEqual((await rpcRun(off, line, { start: false })).reply);
+  }
+  // The follow ran to its own end.
+  expect((await waiting).reply?.ok?.woke).toBe("timeout");
+}, 30000);
+
+test("a reply with its own id back in is no longer than the one the server measured", async () => {
+  const bytes = (x) => Buffer.byteLength(JSON.stringify(x));
+  const ids = [5, 12345, 1.5e300, "a", "pane-12:turns", "é".repeat(128), "x".repeat(256), "\"".repeat(100), "$&"];
+  for (const k of [1, 42, 99999, 1234567890]) {
+    for (const id of ids) {
+      const inner = innerId(k, id);
+      expect(inner).not.toBe(null);
+      expect(bytes(inner)).toBeGreaterThanOrEqual(bytes(id));
+      // The server takes it as an id, and the reply finds its request and its own id again.
+      expect(typeof inner === "number" || (typeof inner === "string" && inner.length <= 256)).toBe(true);
+      const line = `{"id":${JSON.stringify(inner)},"v":1,"ok":{"id":3}}`;
+      expect(innerOf(line)).toBe(k);
+      expect(withId(line, id)).toBe(`{"id":${JSON.stringify(id)},"v":1,"ok":{"id":3}}`);
+      expect(Buffer.byteLength(withId(line, id))).toBeLessThanOrEqual(Buffer.byteLength(line));
+    }
+  }
+  // A short id keeps the client's count as it is.
+  expect(innerId(7, 5)).toBe(7);
+  expect(innerId(7, "a")).toBe("7");
+  // An id longer on the line than any the server takes goes the old way.
+  expect(innerId(1, "\u0001".repeat(256))).toBe(null);
+  expect(innerOf('{"id":null,"v":1}')).toBeNaN();
+  // Through the client, the longest id comes back as it went, with no Node start.
+  const h = home();
+  const { env } = await up(h);
+  for (const id of ["x".repeat(256), "\u0001".repeat(256), 12345]) {
+    const r = await rpcRun(env, { op: "hello", id }, id === "\u0001".repeat(256) ? { start: false } : { node: NO_NODE, start: false });
+    expect(r.code).toBe(0);
+    expect(r.reply?.id).toBe(id);
+  }
 }, 30000);
 
 // A box whose pid is a live process that is not the client: left by a client that had no time to
