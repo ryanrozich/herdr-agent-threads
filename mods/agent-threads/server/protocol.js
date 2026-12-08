@@ -18,7 +18,7 @@
 export const V = 1;
 export const VERSIONS = [1, 2];
 export const CAP = 1048576;
-export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "senders.check"];
+export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "senders.check", "ledger"];
 export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token", "cancelled", "timeout"];
 // Whether the same request is worth sending again, by code: no, later, or restart (start the
 // pull over, from open or from turns with no next).
@@ -47,6 +47,17 @@ export const CHECK_MAX = 10000;
 export const LIMIT_MAX = 500;
 export const LIMIT_DEFAULT = 50;
 export const PROMPT_START = 200;
+
+// ledger: the op's own version (hello names it in methods.ledger, a request may carry it as
+// lv, and every reply does), the rows in a page when no limit is given, the most a request may
+// ask for, and the filter's keys (core/ledger.js ALL_ROWS).
+export const LEDGER_V = 1;
+export const LEDGER_PAGE = 500;
+export const LEDGER_PAGE_MAX = 5000;
+export const LEDGER_FILTERS = ["input", "model", "tools", "failed", "user"];
+// The totals' lists of row keys (fails, users, partial) go as null when the totals would take
+// over one part in this many of the reply's limit.
+export const LEDGER_LISTS = 4;
 
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
@@ -117,6 +128,7 @@ export const FIELDS = {
   follow: [...ADDR, "cursor", "wait_ms"],
   cancel: ["target"],
   "senders.check": [...ADDR, "rule", "from", "max", "wait_ms"],
+  ledger: [...ADDR, "lv", "filter", "next", "limit", "max", "going", "wait_ms"],
   subscribe: [...ADDR, "cursor", "credits"],
   unsubscribe: ["sub"],
   ack: ["upto"],
@@ -226,8 +238,57 @@ export function check(req) {
     case "follow":
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
       return waitMs(req, true);
+    case "ledger": {
+      if ("lv" in req && req.lv != null && req.lv !== LEDGER_V) return { code: "bad_version", message: `this server's ledger is lv ${LEDGER_V}` };
+      const f = req.filter;
+      if (f != null) {
+        if (typeof f !== "object" || Array.isArray(f)) return bad("filter must be an object or null");
+        for (const k of Object.keys(f)) {
+          if (!LEDGER_FILTERS.includes(k)) return bad(`filter has no key ${JSON.stringify(k).slice(0, 80)}`);
+          if (typeof f[k] !== "boolean") return bad(`filter.${k} must be a boolean`);
+        }
+        if (f.failed && f.user) return bad("filter takes failed or user, not both");
+      }
+      if (req.next != null && !isStr(req.next)) return bad("next must be a string or null");
+      if ("limit" in req && req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= LEDGER_PAGE_MAX)) return bad(`limit must be an integer 1..${LEDGER_PAGE_MAX}`);
+      if ("max" in req && req.max != null && !(isInt(req.max) && req.max >= MAX_MIN && req.max <= CAP)) return bad(`max must be an integer ${MAX_MIN}..${CAP}`);
+      if ("going" in req && req.going != null && typeof req.going !== "boolean") return bad("going must be a boolean");
+      return waitMs(req);
+    }
   }
   return null;
+}
+
+// The ledger's next-page token: the server's run, the session's version when the page was
+// made, and where the next page ends, as a count of the listed rows before it (older than
+// every row sent so far), or "e" for the list's end (a build not done yet: ask again).
+export const ledgerToken = (gen, version, end) => `${gen}.${version}.${end == null ? "e" : end}`;
+export function parseLedgerToken(tok) {
+  if (!isStr(tok)) return null;
+  const i = tok.lastIndexOf(".");
+  const s = i > 0 ? parseSeq(tok.slice(0, i)) : null;
+  const tail = tok.slice(i + 1);
+  if (!s) return null;
+  if (tail === "e") return { ...s, end: null };
+  const end = Number(tail);
+  if (!isInt(end) || end < 1 || tail !== String(end)) return null;
+  return { ...s, end };
+}
+
+// A ledger row on the wire, plain JSON: every field core/ledger.js gave the row but the turn
+// it was made from (turn) and a heading's own step rows (steps), which a client gets as rows
+// of their own. Each row carries n, its turn's number. docs/protocol.md lists the fields.
+export function wireRow(r) {
+  const out = {};
+  for (const k of Object.keys(r)) if (k !== "turn" && k !== "steps" && r[k] !== undefined) out[k] = r[k];
+  if (out.n == null && r.turn && isInt(r.turn.n)) out.n = r.turn.n;
+  return out;
+}
+// The session's totals on the wire: every field but heads, the headings themselves.
+export function wireTotals(t) {
+  const out = {};
+  for (const k of Object.keys(t)) if (k !== "heads") out[k] = t[k];
+  return out;
 }
 
 // What hello answers for each op: its revision, which rises when the op gains a field, and the
@@ -243,6 +304,7 @@ export function capabilities(ws = false) {
     follow: { rev: 1, wait_max: WAIT_MAX },
     cancel: { rev: 1 },
     "senders.check": { rev: 1, max_max: CHECK_MAX, rule_chars: RULE_CHARS, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
+    ledger: { rev: 1, lv: LEDGER_V, limit_default: LEDGER_PAGE, limit_max: LEDGER_PAGE_MAX, max_min: MAX_MIN, max_max: CAP, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
   };
   if (ws) Object.assign(caps, { subscribe: { rev: 1, credits_default: CREDITS, credits_max: CREDITS_MAX }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });
   return caps;
