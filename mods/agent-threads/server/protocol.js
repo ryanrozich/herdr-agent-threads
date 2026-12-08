@@ -31,6 +31,11 @@ export const DEADLINE_MAX = 120000;
 export const MAX_VERSIONS = 16;
 // The longest string id sent back, in UTF-8 bytes; a longer one is refused with a null id.
 export const MAX_ID = 256;
+// turns { from: "end" }: how many turns a page holds at most (limit), how many with no limit,
+// and how many characters of its prompt a summary keeps.
+export const LIMIT_MAX = 500;
+export const LIMIT_DEFAULT = 50;
+export const PROMPT_START = 200;
 
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
@@ -65,7 +70,7 @@ const ADDR = ["file", "harness", "db", "oid"];
 export const FIELDS = {
   hello: ["hash", "versions", "client"],
   open: [...ADDR, "wait_ms"],
-  turns: [...ADDR, "since", "next", "max", "wait_ms"],
+  turns: [...ADDR, "since", "next", "max", "wait_ms", "from", "limit", "summary", "after"],
   turn: [...ADDR, "n", "at", "tv"],
   detail: [...ADDR, "call", "tail"],
   calls: [...ADDR, "ids", "tail"],
@@ -135,6 +140,13 @@ export function check(req) {
       if (req.since != null && !isCursor(req.since)) return bad("since must be a cursor or null");
       if (req.next != null && !isStr(req.next)) return bad("next must be a string or null");
       if ("max" in req && req.max != null && !(isInt(req.max) && req.max >= MAX_MIN && req.max <= CAP)) return bad(`max must be an integer ${MAX_MIN}..${CAP}`);
+      if (req.from != null && req.from !== "end") return bad('from must be "end" or null');
+      if (req.from === "end" && req.since != null) return bad('since does not go with from: "end"');
+      if (req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= LIMIT_MAX)) return bad(`limit must be an integer 1..${LIMIT_MAX}`);
+      if (req.limit != null && req.from !== "end") return bad('limit goes with from: "end"');
+      if (req.summary != null && typeof req.summary !== "boolean") return bad("summary must be a boolean");
+      if (req.after != null && !(isInt(req.after) && req.after >= 0)) return bad("after must be an integer >= 0");
+      if (req.after != null && (req.from !== "end" || req.next != null)) return bad('after goes with from: "end" and no next');
       return waitMs(req);
     }
     case "turn":
@@ -164,7 +176,7 @@ export function capabilities(ws = false) {
   const caps = {
     hello: { rev: 1, max_versions: MAX_VERSIONS },
     open: { rev: 1, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
-    turns: { rev: 1, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP },
+    turns: { rev: 2, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP, limit_max: LIMIT_MAX, limit_default: LIMIT_DEFAULT },
     turn: { rev: 1 },
     detail: { rev: 1 },
     calls: { rev: 1, max_ids: MAX_IDS },
