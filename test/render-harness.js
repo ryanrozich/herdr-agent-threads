@@ -360,6 +360,8 @@ export let herdrCommands = null;
 export let termRows = null;
 let herdrStandIn = null;
 export function withoutRows() { mock.module("herdr", () => ({ ...herdrStandIn(), terminalRows: undefined })); }
+// keys(): Herdr's key bindings as { section, keys, action }, or null for a Herdr with no keys().
+export let herdrKeys = null;
 // Reads of Herdr's settings, panes and terminals, for the draw-time guard.
 export const hostReads = { settings: 0, panes: 0, terminals: 0 };
 // With marks set, exec records when the script hands off ("out") and gets its answer back
@@ -479,6 +481,7 @@ export function herdrRest() { return {
     log.push(["rows", terminal, from, count]);
     return termRows(terminal, from, count);
   },
+  keys: () => herdrKeys,
   shared: (k) => state.shared[k], setShared: (k, v) => { state.shared[k] = v; },
   closeOverlay: (id) => { closed.push(id); return null; }, openOverlay: (spec) => { overlays.push(spec); return `ov${overlays.length}`; }, notify: (n) => { log.push(["notify", n]); return null; }, nextCommand: never,
 }; }
@@ -531,6 +534,7 @@ export function reset() {
   herdrVersion = "0.1.17";
   herdrCommands = null;
   termRows = null;
+  herdrKeys = null;
   marks = null;
   pinWrites = 0;
   extractCalls = null;
@@ -1006,6 +1010,8 @@ export const H = {
   set termRows(x) { termRows = x; },
   get herdrCommands() { return herdrCommands; },
   set herdrCommands(x) { herdrCommands = x; },
+  get herdrKeys() { return herdrKeys; },
+  set herdrKeys(x) { herdrKeys = x; },
   get marks() { return marks; },
   set marks(x) { marks = x; },
   get pinWrites() { return pinWrites; },
