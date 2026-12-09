@@ -86,9 +86,32 @@ function chartPaintFailed(what, e) {
   console.log(`agent-threads: ${what} failed: ${e?.message ?? e}`);
 }
 import {
-  exec, hc, home, appHome, readTextFile, watchFolder, theme, themes, settings, panes, terminals, spaces,
+  exec, hc, home, appHome, readTextFile, watchFolder, theme, themes, settings as hostSettings, panes as hostPanes, terminals as hostTerminals, spaces,
   focused, props, run, shared, setShared, closeOverlay, openOverlay, notify, nextCommand, updates,
 } from "herdr";
+// Herdr's pane list, terminal list and settings, read once per run of the pane's code. Each call of
+// Herdr's panes() copies the window's whole list, adds every pane's scroll place and makes
+// script objects of it (read from its source at v0.1.20), and a pane asked some 30 times each
+// second of its clock and some 40 times a draw. Herdr changes none of them while script code
+// runs (a command the script sends is queued), so within one timer callback or one draw
+// (hostScope) the first answer stands for the rest. Outside one (a key, a click, an awaited
+// step) every call asks Herdr, as before. The first call of a draw still asks Herdr, which is
+// how Herdr learns the pane draws from the list. A scope a stop left open (Herdr's stop runs no
+// finally) ends HOST_MEMO_MS after it began: sooner than the 50 ms at which Herdr stops a draw,
+// its shortest stop, so no code that runs after a stop is answered from the stopped scope.
+const HOST_MEMO_MS = 40;
+let hostMemo = null;
+// By the wall clock: a few ms either way are nothing to it, and a clock that went back ends
+// the scope (the next call asks Herdr).
+const hostNow = () => Date.now();
+const memoOpen = () => { const m = hostMemo; if (!m) return null; const age = hostNow() - m.at; return age >= 0 && age <= HOST_MEMO_MS ? m : null; };
+const panes = () => { const m = memoOpen(); return m ? (m.panes ??= hostPanes()) : hostPanes(); };
+const terminals = () => { const m = memoOpen(); return m ? (m.terminals ??= hostTerminals()) : hostTerminals(); };
+const settings = () => { const m = memoOpen(); if (!m) return hostSettings(); if (m.settings === undefined) m.settings = hostSettings() ?? null; return m.settings; };
+function hostScope(fn) {
+  const own = (hostMemo = { at: hostNow(), panes: null, terminals: null, settings: undefined });
+  try { return fn(); } finally { if (hostMemo === own) hostMemo = null; }
+}
 import {
   newSession, apply, rewindTail, newChunk, parseLine, nextChunk, readCap, replaced, reply, hasReply, answered, updatesText, stats, segments, threadMatches, remarkSenders, ruleSender, typedTurn, RULE_TEXT,
   fmtTokens, fmtDuration, fmtClock, fmtTime, fmtBytes, shortModel, fmtPct, cacheLine, cachePct, commandParts, fmtCount, turnSums, sumsStats,
@@ -282,6 +305,16 @@ const CUT_MS = 5000;
 // How soon a render Herdr stopped is asked for again, and how long a scroll to a place waits
 // for the rows to be built and shaped before it goes ahead with the heights it has.
 const CUT_WATCH_MS = 250;
+// The 120 ms timer (fastTick) runs while the pane has something for it, and FAST_IDLE_MS after:
+// a draw, a write to the session, a key, a click, a scroll, a draw another pane or the list
+// asked for, a stopped draw to ask again, a Trajectory detail to read. Then it is cancelled, and
+// the next of those starts it again (fastWake). The 1 s clock starts it too, for work that came
+// with none of those, and starts another when the one it has went FAST_DEAD_MS with no run
+// (asked for in a draw Herdr stopped, it may never run). On a Herdr whose timers give no handle
+// to cancel, it never stops.
+const FAST_MS = 120;
+const FAST_IDLE_MS = 3000;
+const FAST_DEAD_MS = 3 * FAST_MS;
 // What a draw should cost. Reshaping and building rows share what the rest of the last draw
 // left of it, each down to its floor, so a machine where the rest of a draw is slow does
 // less of both per frame and stays clear of Herdr's 50 ms stop.
@@ -1701,36 +1734,18 @@ export default class Threads extends View {
     this.resolve(cx);
     // While the agent works, re-read every few seconds in case a folder event is missed.
     // While a session id has no transcript yet, look for it. Idle panes do nothing here.
-    cx.timer.every(5000, (cx) => {
+    cx.timer.every(5000, (cx) => hostScope(() => {
       // Resting: what this would read is read once the window is on screen again (wake).
       if (this.forgotten || this.resting) return;
       if (this.status() === "working") { this.read(cx); cx.notify(); }
       if (this.res.kind === "pending" || this.res.pendingId) this.resolve(cx);
       // No folder watch for the settings (the folder could not be watched): read it here.
       if (this.prefsPoll) { this.readPrefs(cx); this.readPins(cx); }
-    });
-    // The sticky day: redraw once the top of the pane moved into another day.
-    cx.timer.every(120, (cx) => {
-      // Resting: nothing here but draws.
-      if (this.forgotten || this.resting) return;
-      // A render Herdr stopped left renderOpen set (no timer runs during a render), and
-      // Herdr asks for no render after it: ask for one. This timer was set up here, outside
-      // any render, since a timer asked for inside a stopped render may never run.
-      if (this.renderOpen && now() - (this.renderAt ?? 0) >= CUT_WATCH_MS && now() - (this.cutPokeAt ?? 0) >= CUT_WATCH_MS) {
-        this.cutPokeAt = now();
-        cx.notify();
-      }
-      // The day pill goes DAY_PILL_MS after the last scroll.
-      if (this.scrollSeenAt && Date.now() - this.scrollSeenAt >= DAY_PILL_MS) { this.scrollSeenAt = 0; this.stickyDue = true; }
-      if (this.stickyDue) { this.stickyDue = false; cx.notify(); }
-      // Another pane read more of the session this one shows: draw it.
-      // An open search is asked of the server again here too: this pane made no read to ask after.
-      if (this.shareDue) { this.shareDue = false; if (this.query) this.askSearch(cx); cx.notify(); }
-      // The Trajectory detail's call, once its selection has settled (detailTick).
-      this.detailTick(cx);
-    });
+    }));
+    // The sticky day, a stopped draw and the other 120 ms work: fastTick, while there is any.
+    this.fastWake(cx);
     // The running turn's clock, once a second while one is shown.
-    cx.timer.every(1000, (cx) => {
+    cx.timer.every(1000, (cx) => hostScope(() => {
       if (this.forgotten) return;
       // This copy is alive; an earlier copy in this pane that a reload replaced lets go
       // (budget.js sweepGhosts), unless this timer itself was held up (a sleep).
@@ -1742,6 +1757,7 @@ export default class Threads extends View {
         if (this.pinDueAt != null && Date.now() >= this.pinDueAt) this.savePins(cx);
         return;
       }
+      this.fastWatch(cx);
       // This pane left a read to another pane on its session, which has stopped reading it (it
       // closed, or moved to another session) before the end: this one goes on from its offset.
       const fc = this.current();
@@ -1763,7 +1779,98 @@ export default class Threads extends View {
       const today = dayKey(Date.now());
       if (this.today !== today) { const was = this.today; this.today = today; if (was) cx.notify(); }
       if (this.debug) this.report();
-    });
+    }));
+  }
+
+  // The 120 ms timer's work. It answers whether it asked for a draw.
+  fastTick(cx) {
+    // Resting: nothing here but draws.
+    if (this.forgotten || this.resting) return false;
+    let asked = false;
+    // A render Herdr stopped left renderOpen set (no timer runs during a render), and
+    // Herdr asks for no render after it: ask for one. This timer is started outside any render
+    // where it can be, since a timer asked for inside a stopped render may never run (fastWatch).
+    if (this.cutPoke(cx)) asked = true;
+    // The day pill goes DAY_PILL_MS after the last scroll.
+    if (this.scrollSeenAt && Date.now() - this.scrollSeenAt >= DAY_PILL_MS) { this.scrollSeenAt = 0; this.stickyDue = true; }
+    if (this.stickyDue) { this.stickyDue = false; cx.notify(); asked = true; }
+    // Another pane read more of the session this one shows: draw it.
+    // An open search is asked of the server again here too: this pane made no read to ask after.
+    if (this.shareDue) { this.shareDue = false; if (this.query) this.askSearch(cx); cx.notify(); asked = true; }
+    // The Trajectory detail's call, once its selection has settled (detailTick).
+    this.detailTick(cx);
+    return asked;
+  }
+  // A draw Herdr stopped is asked for again. From the 120 ms timer, and from the 1 s clock too
+  // (fastWatch), since the timer in hand may be one the stopped draw asked for.
+  cutPoke(cx) {
+    if (!this.renderOpen || now() - (this.renderAt ?? 0) < CUT_WATCH_MS || now() - (this.cutPokeAt ?? 0) < CUT_WATCH_MS) return false;
+    this.cutPokeAt = now();
+    cx.notify();
+    return true;
+  }
+  // Whether the 120 ms timer has work waiting: a draw to ask for, a day pill to take down, a
+  // stopped draw, or a Trajectory detail still settling or being read.
+  fastBusy() {
+    if (this.renderOpen || this.scrollSeenAt || this.stickyDue || this.shareDue) return true;
+    const w = this.traj ? this.dwant : null;
+    if (!w) return false;
+    if (now() - w.at < DETAIL_SETTLE_MS + FAST_MS) return true;
+    // Past the settle time, the detail is work until detailTick has read it and made its view
+    // (the same test as there), so a timer Herdr refused to make is asked for again for it.
+    const s = this.sessions[w.si];
+    if (s?.file !== w.file || (s?.on ?? null) !== (w.on ?? null)) return false;
+    const c = this.calls.get(w.key);
+    if (!c || c.st === "wait") return true;
+    const whole = NO_WHOLE.has(harnessOfFile(w.file)) || c.whole !== undefined;
+    const settled = c.st !== "ok" ? c.ver === s.version : whole && (c.out != null || c.ver === s.version);
+    return !settled || !c.view;
+  }
+  // Something happened in the pane: the 120 ms timer runs from now, for FAST_IDLE_MS at least.
+  fastWake(cx) {
+    // A pane that closed, or that a reload replaced, starts none (forget). Nor does a pane with
+    // no terminal, which has no clock either (init): `herdr-app check` draws one such pane and
+    // lets it go at once, and Herdr warns of each repeating timer that pane leaves behind.
+    if (this.forgotten || this.closed || !this.terminal) return;
+    this.fastAt = now();
+    // One in hand that has missed its runs (asked for in a draw Herdr stopped) is let go of.
+    if (this.fast && now() - (this.fastBeat ?? 0) > FAST_DEAD_MS) this.fastStop();
+    if (this.fast) return;
+    // Kept only once Herdr has made it: a call Herdr refused (too many tasks), or a stop
+    // before it answered, leaves none in hand, and the next need asks again.
+    const mine = { h: null };
+    try {
+      mine.h = cx.timer.every(FAST_MS, (cx) => hostScope(() => {
+        // One this pane let go of, or never took (a stop just after Herdr made it).
+        if (this.fast !== mine) { mine.h?.cancel?.(); return; }
+        // Closed meanwhile: its fields are gone, so nothing is read from them.
+        if (this.forgotten || this.closed) { this.fastStop(); return; }
+        this.fastBeat = now();
+        if (this.fastTick(cx) || this.fastBusy()) { this.fastAt = now(); return; }
+        if (this.forgotten || this.resting || now() - this.fastAt >= FAST_IDLE_MS) this.fastStop();
+      })) ?? null;
+    } catch (e) {
+      console.log(`agent-threads: the 120 ms timer could not be started: ${e?.message ?? e}`);
+      return;
+    }
+    this.fast = mine;
+    this.fastBeat = now();
+  }
+  // The timer is cancelled where Herdr gave a handle that can; where it gave none, it runs on
+  // as it always has.
+  fastStop() {
+    const f = this.fast;
+    if (typeof f?.h?.cancel !== "function") return;
+    this.fast = null;
+    f.h.cancel();
+  }
+  // From the 1 s clock: the 120 ms timer is started for work that came with nothing that
+  // starts it (another pane's read), and started again when the one in hand has missed its
+  // runs. A stopped draw is asked for again from here as well, whatever the timer does.
+  fastWatch(cx) {
+    if (this.fast && now() - (this.fastBeat ?? 0) > FAST_DEAD_MS) this.fastStop();
+    if (!this.fast && this.fastBusy()) this.fastWake(cx);
+    this.cutPoke(cx);
   }
 
   // Whether the window is off screen now, and the change when it moved: resting tells the
@@ -1789,6 +1896,7 @@ export default class Threads extends View {
   wake(cx) {
     if (this.forgotten) return;
     this.wokeAt = Date.now();
+    this.fastWake(cx);
     if (this.current() && !this.reading) this.read(cx);
     if (this.lookDue) { this.lookDue = false; this.lookSoon(cx); }
     this.poll(cx);
@@ -3919,6 +4027,7 @@ export default class Threads extends View {
   // change heard of just after a push waits too, since nothing says that push was this change's:
   // the next push that brings turns ends the wait, so a run of writes asks once, after its last.
   changed(cx) {
+    this.fastWake(cx);
     if (!this.wsPushing()) { this.read(cx); return; }
     this.wsAwait(cx);
   }
@@ -8135,9 +8244,12 @@ export default class Threads extends View {
   // step, a session switch): what a kept step or a card's scroll waits on is off.
   readerMoved() { this.readerMoves = (this.readerMoves ?? 0) + 1; }
 
-  listWheel(e) {
+  listWheel(e, cx) {
     const dy = Number(e?.delta?.y) || 0;
     if (!dy || this.openActive()) return;
+    // A wheel asks for no draw: the 120 ms timer draws what the scroll changes (the day pill,
+    // the sticky day, the rail), so it runs from here.
+    if (cx?.timer) this.fastWake(cx);
     // A list that fits the pane (the spacer above it) does not scroll at all.
     if (this.rowsMemo?.[0]?.kind === "spacer") return;
     this.readerMoved();
@@ -9147,6 +9259,9 @@ export default class Threads extends View {
   }
 
   click(key, cx) {
+    // Started here, outside the draw this asks for: a timer asked for in a draw Herdr stops
+    // may never run (fastWake).
+    if (cx?.timer) this.fastWake(cx);
     // The release that sent this click ends the press: a move after it is no drag (notePointer).
     // Left set, the pointer going on more than DRAG_SLOP within OPEN_WAIT_MS read as a drag and
     // dropped the pending open, so a click on a closed pin or turn showed only its row.
@@ -9426,6 +9541,8 @@ export default class Threads extends View {
     return "elsewhere";
   }
   key(e, cx) {
+    // As at a click: the 120 ms timer is started outside the draw the key asks for.
+    if (cx?.timer) this.fastWake(cx);
     // Any key wins over a press's pending open (OPEN_WAIT_MS): j, Enter or Esc pressed just
     // after a click acts on its own, and the turn is not opened behind it.
     this.openWait = null;
@@ -10352,7 +10469,8 @@ export default class Threads extends View {
 
   // A render that did not reach its end was stopped by Herdr (an error is caught and clears the
   // mark): the next CUT_MS draw without reshaping or measuring, so the pane gets a frame.
-  render(cx) {
+  render(cx) { return hostScope(() => this.renderIn(cx)); }
+  renderIn(cx) {
     // A copy a reload replaced, still drawn because the reload failed (forget).
     if (this.forgotten) return div().size_full().p(16).text_size(13).child("Agent Threads was updated. Close this pane and open it again.");
     // A draw while resting means the window may be on screen again: wake at once, not at the
@@ -10363,6 +10481,8 @@ export default class Threads extends View {
       this.after(cx, 0, (cx) => { if (this.resting) return; this.wsRest(false); this.wake(cx); });
     }
     if (this.drawingRow) this.rowCut(this.drawingRow);
+    // A draw is something happening: the 120 ms timer runs from here (fastWake).
+    this.fastWake(cx);
     // A placement's lift (letGo) is for the one layout that lands it, gone before anything in
     // this frame builds the list's heights.
     if (this.anchorLift || this.anchorSlot) { this.anchorLift = 0; this.anchorSlot = null; this.fitKey = null; }
@@ -12917,6 +13037,9 @@ export default class Threads extends View {
         .on_size_change((size, cx) => {
           const h = size.height / this.zoom();
           if (Math.abs(h - this.listH) <= 1) return;
+          // The draw of a new size is the likeliest to be stopped: the 120 ms timer that asks
+          // for it again is started here, outside that draw.
+          if (cx?.timer) this.fastWake(cx);
           // Following at the end, a shorter list keeps the end: Herdr keeps the offset from the
           // top, so the rows at the bottom would go out of view. By follow, not by the end on
           // screen: the layout at the new height may come before this, with the end already off.
@@ -12924,10 +13047,10 @@ export default class Threads extends View {
           this.listH = h;
           cx.notify();
         })
-        .on_scroll_wheel((e) => { if (!this.covered()) this.listWheel(e); })
+        .on_scroll_wheel((e, cx) => { if (!this.covered()) this.listWheel(e, cx); })
         .child(h_flex().size_full().justify_center().child(div().h_full().w_full()
           .child(v_virtual_list(this.listGen ? `threads-list-${this.listGen}` : "threads-list", rows.length, slots, (i) => rows[i]?.key ?? `gone:${i}`,
-            (range) => this.listItems(t, rows, slots, range, focusedPanel, dim))
+            (range, cx) => this.listItems(t, rows, slots, range, focusedPanel, dim, cx))
             .track_scroll(this.scroll)
             .on_item_click((key, cx) => this.click(key, cx))
             .size_full())))
@@ -14176,7 +14299,7 @@ export default class Threads extends View {
   // The list's items for the range on screen. An error thrown here blanks the whole list
   // until it scrolls or resizes, and Herdr reports nothing, so each item is drawn on its own:
   // one that fails shows as a short error row, and the error is kept for the owner.
-  listItems(t, rows, slots, range, focusedPanel, dim) {
+  listItems(t, rows, slots, range, focusedPanel, dim, cx) {
     if (this.drawingRow) this.rowCut(this.drawingRow);
     // gpui also asks for item 0 alone, to measure the list's width. That is not the top of
     // the pane, and taking it as the top would move a pin's place to the first row.
@@ -14226,6 +14349,10 @@ export default class Threads extends View {
       try { this.stickCheck(rows, prevShown, range.start); } catch (e) { this.drawFailed(e, null); }
       if (this.unseen && this.bottomShown) { if (this.unseen === true) this.stickyDue = true; this.unseen = false; }
       else if (this.unseen === "pending") { this.unseen = true; this.stickyDue = true; }
+      // This pass owes the pane a draw and may have come with none (a scroll by the list's own
+      // bar): the 120 ms timer asks for it, so it runs from here. Only then: a pass that
+      // changes nothing starts no timer, however often Herdr lays the list out.
+      if (this.stickyDue && cx?.timer) this.fastWake(cx);
     }
     const out = [];
     for (let i = range.start; i < range.end; i++) {
