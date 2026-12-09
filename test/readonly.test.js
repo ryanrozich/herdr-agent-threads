@@ -32,6 +32,19 @@ const IMAGE_SH_WRITES = [
   /^echo "\$old" \| while IFS= read -r f; do rm -f "\$f"; done$/,
 ];
 
+// The only file-changing lines imagecache.sh may have: the same cache on this computer, for the
+// images of a session on another machine (its part file, the finished file, and the trim).
+const IMAGE_CACHE_WRITES = [
+  /^touch "\$dir\/\$uuid-\$i\.\$e"$/,
+  /^find "\$root" -type f -name '\.\*\.part' -mmin \+60 -exec rm -f \{\} \+ 2> \/dev\/null \|\| :$/,
+  /^: > "\$part"$/,
+  /^printf %s "\$b" \| base64 --decode >> "\$part" 2> \/dev\/null \|\| \{ rm -f "\$part"; echo "not base64" >&2; exit 5; \}$/,
+  /^\[ "\$size" -le "\$of" \] \|\| \{ rm -f "\$part"; echo "past the end" >&2; exit 5; \}$/,
+  /^\[ "\$\(magic "\$part"\)" = "\$\{name##\*\.\}" \] \|\| \{ rm -f "\$part"; echo "not an image" >&2; exit 6; \}$/,
+  /^mv -f "\$part" "\$dir\/\$name"$/,
+  /^echo "\$old" \| while IFS= read -r f; do rm -f "\$f"; done$/,
+];
+
 // The mod's one write on another machine (remote.js BOOT): the reader's scripts, into
 // <home>/.cache/agent-threads/core-<hash>/ there and nowhere else. This exact line, in remote.js.
 const REMOTE_BOOT = `export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[!0-9a-f]*) exit 2 ;; esac; case $d in /*/.cache/agent-threads/core-"$h") ;; *) exit 2 ;; esac; case $d in *..* | *[[:cntrl:]]*) exit 2 ;; esac; umask 077; mkdir -p "$d/core" "$d/server" || exit 3; while [ $# -ge 2 ]; do case $1 in locate.sh | image.sh | core/*.sh | core/*.jq | core/*.pl | core/*.sql | core/*.js | server/*.js) ;; *) exit 2 ;; esac; case $1 in *..* | core/*/* | server/*/*) exit 2 ;; esac; printf %s "$2" > "$d/$1.$$" && mv -f "$d/$1.$$" "$d/$1" || exit 3; shift 2; done; printf %s "$h" > "$d/.hash.$$" && mv -f "$d/.hash.$$" "$d/.hash"';`;
@@ -138,9 +151,11 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
         if (/(?<![\w.$])exec\(\s*(?!["'`])/.test(line)) out.push(`${at} exec of a computed program`);
         if (/(?<![\w.$"'`</?])(run|hc|exec)\b(?!\s*\()(?!["'`:])/.test(line.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '""'))) out.push(`${at} run/hc/exec used as a value`);
       }
-      // image.sh writes the pasted-image cache: these exact lines and no others. Its root
-      // comes from main.js (appHome/data/agent-threads/images), never the Claude home.
-      const imageCache = name === "image.sh" && IMAGE_SH_WRITES.some((re) => re.test(line.trim()));
+      // image.sh and imagecache.sh write the pasted-image cache: these exact lines and no
+      // others. Its root comes from main.js (appHome/data/agent-threads/images), never the
+      // Claude home. imagecache.sh runs on this computer only (it is not in REMOTE_FILES).
+      const imageCache = (name === "image.sh" && IMAGE_SH_WRITES.some((re) => re.test(line.trim())))
+        || (name === "imagecache.sh" && IMAGE_CACHE_WRITES.some((re) => re.test(line.trim())));
       // core/rpc.sh writes one request's two files in the session server's follow box (a 0700
       // folder under ~/.cache/agent-threads/run), and removes them: these exact lines only.
       const followBox = name === "rpc.sh" && RPC_SH_WRITES.includes(line.trim());
