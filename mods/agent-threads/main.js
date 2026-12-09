@@ -161,7 +161,7 @@ import("./build.js")
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
 import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, tailNote, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
-  holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf } from "./budget.js";
+  holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
@@ -11701,6 +11701,15 @@ export default class Threads extends View {
       .child(note("Link rules, sender rules and the quote key stay."));
   }
   prefsDiffer() { return CARD_KEYS.some((k) => this.prefs[k] !== DEFAULTS[k]); }
+  // Under Reset: what the window's Threads panes hold by the mod's own estimate, beside the
+  // guard's limit (budget.js memoryLine). A plain line, not a control and not a setting; a pane
+  // outside the window's registry, or a window with no estimate yet, has no line at all.
+  memoryRow(t) {
+    let line = null;
+    try { line = this.mem ? memoryLine(windowBytes()) : null; } catch { line = null; }
+    if (!line) return null;
+    return div().id("th-set-memory").text_size(12).line_height("16px").text_color(t.muted).tooltip(line.tip).child(line.text);
+  }
 
   // The card is one page (settings-structure-review, order B): Messages, Agent messages,
   // Layout, Links and keys and File, in that order (CARD_SECTIONS), then Reset once. No tabs, no preview: a change
@@ -11740,7 +11749,7 @@ export default class Threads extends View {
     };
     // A key Herdr's keys.json is known not to have (readModKeys): one line each, at the top.
     const unset = (this.modKeys ?? []).filter((k) => k.hint).map((k) => () => note(k.hint));
-    return [...unset, ...CARD_SECTIONS.map(([name, keys]) => () => group(name, keys.map((k) => () => rows[k]()))), () => this.resetRow(t)];
+    return [...unset, ...CARD_SECTIONS.map(([name, keys]) => () => group(name, keys.map((k) => () => rows[k]()))), () => this.resetRow(t), () => this.memoryRow(t)];
   }
 
   // A row that opens a rules page: its name, how many rules the file holds (or None), how
