@@ -7,13 +7,16 @@
 // elements; before that there is no strip, and a width in the file still applies.
 // Every function takes the pane (p). Its state here: ddrag, the drag while the edge is held
 // ({ x: the pointer's window x at the press, from: the width shown then, w: the width now,
-// null until it moves }), and dkeep, the kept widths by dock.
+// null until the pointer has gone past EDGE_SLOP }), and dkeep, the kept widths by dock.
 
 import { detailFit } from "./ledger.js";
 import { detailWidthPatch } from "./settings.js";
 
 export const EDGE_W = 5;
 export const EDGE_TIP = "Drag to resize the detail · double-click to reset";
+// Design px a press may travel and still be a click, as the chat's DRAG_SLOP (main.js): a hand
+// moves a px or two in a click, and that must not turn the dock's own width into a kept one.
+export const EDGE_SLOP = 4;
 
 // The strip, for a detail w px wide: the last child of the row that holds the list and the
 // detail (th-traj-body, which is relative). null where Herdr cannot follow a drag. div and
@@ -40,22 +43,28 @@ export function edgeDown(p, e, cx, w) {
 
 // The pointer moved with the edge held, anywhere in the window: the detail as wide as that
 // leaves it, held to what the pane has room for (detailFit). Positions are window px, so a
-// zoomed window's are divided down to the pane's. A move with no left button held is a release
-// Herdr never sent (one outside the window).
+// zoomed window's are divided down to the pane's. Travel of EDGE_SLOP or less moves nothing
+// until the pointer has once gone past it; from then the edge is under the pointer, near the
+// start too. A move with no left button held is a release Herdr never sent (one outside the
+// window).
 export function edgeMove(p, e, cx) {
   const d = p.ddrag;
   if (!d) return;
   if (e.pressed_button !== "left") { edgeUp(p, cx); return; }
-  const w = detailFit(p.pw(), d.from - ((e.position?.x ?? d.x) - d.x) / p.zoom());
-  if (w !== (d.w ?? d.from)) { d.w = w; cx.notify(); }
+  const dx = ((e.position?.x ?? d.x) - d.x) / p.zoom();
+  if (d.w == null && Math.abs(dx) <= EDGE_SLOP) return;
+  const w = detailFit(p.pw(), d.from - dx);
+  if (w !== d.w) { d.w = w; cx.notify(); }
 }
 
-// The release: a drag that moved the edge keeps its width; a press alone keeps nothing.
+// The release: a drag that left the edge somewhere new keeps that width. A press alone, a click
+// with a little travel, and a drag let go at the width it started from keep nothing and write
+// nothing, so the dock's own width stays the dock's own and a kept one stays as the file has it.
 export function edgeUp(p, cx) {
   const d = p.ddrag;
   if (!d) return;
   p.ddrag = null;
-  if (d.w != null) keepDetail(p, d.w, cx);
+  if (d.w != null && d.w !== d.from) keepDetail(p, d.w, cx);
   cx.notify();
 }
 
@@ -67,8 +76,9 @@ function keepDetail(p, px, cx) {
 }
 
 // Tests only (props().debug): "debugDetailDrag:-120" drags the edge 120 px to the left and lets
-// go, and "debugDetailDrag:reset" is the double press, for the rig, which has no pointer. false
-// for any other name, and where no detail is beside the list.
+// go (EDGE_SLOP px or less is a click, as with a pointer), and "debugDetailDrag:reset" is the
+// double press, for the rig, which has no pointer. false for any other name, and where no detail
+// is beside the list.
 export function edgeDebug(p, name, cx) {
   if (!String(name).startsWith("debugDetailDrag:") || !p.detailOpen()) return false;
   const w = p.trajShape().detailW;

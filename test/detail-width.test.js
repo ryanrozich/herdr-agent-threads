@@ -354,7 +354,7 @@ test("a double press on the edge puts the dock's own width back and takes the ke
   }
 });
 
-test("a press and a release with no move between keeps nothing, and a drag back to where it started keeps that width", async () => {
+test("a press and a release with no move between keeps nothing and writes nothing", async () => {
   H.keepSettings = true;
   const { v, cx } = await detailPane(RIGHT);
   const e = edge(v, cx);
@@ -363,13 +363,188 @@ test("a press and a release with no move between keeps nothing, and a drag back 
   e.up();
   await settled(cx);
   expect([settingsWrites.length, v.trajReport().detailKept, layout(v).detailW]).toEqual([0, null, 300]);
-  // Out and back: the reader chose the width they let go at.
+});
+
+// The pane's width changed, as Herdr reports it.
+const resize = (v, cx, w) => handlerAfterId(frame(v, cx), "threads-root", "on_size_change")({ width: w, height: 720 }, cx);
+// A pane along the bottom 1,300 px wide: its detail is the dock's own 360 px, and 640 px at 1,800 px.
+const BOTTOM_1300 = ["a pane along the bottom", 1300, true, "bottom", "bottom", 360];
+
+test("a click on the edge whose pointer travels 4 px or less is not a drag: nothing moves, nothing is kept and nothing is written, in every place the detail is beside the list", async () => {
+  for (const p of BESIDE) {
+    H.recordFiles = {};
+    settingsWrites.length = 0;
+    H.keepSettings = true;
+    const { v, cx } = await detailPane(p);
+    const [, w, , , , own] = p;
+    const still = { side: "right", detailW: own, listW: w - own };
+    const e = edge(v, cx);
+    // A px of the hand's travel, then the release.
+    e.press(1000);
+    e.move(1001);
+    expect([p[0], layout(v), v.ddrag.w]).toEqual([p[0], still, null]);
+    e.up();
+    await settled(cx);
+    expect([p[0], settingsWrites.length, v.trajReport().detailKept, layout(v)]).toEqual([p[0], 0, null, still]);
+    // 4 px each way, and back and forth inside them.
+    for (const xs of [[996], [1004], [999, 1003, 997, 1004, 996]]) {
+      e.press(1000);
+      for (const x of xs) {
+        e.move(x);
+        expect([p[0], x, layout(v)]).toEqual([p[0], x, still]);
+      }
+      e.up();
+    }
+    await settled(cx);
+    expect([p[0], settingsWrites.length, v.trajReport().detailKept, layout(v), v.ddrag]).toEqual([p[0], 0, null, still, null]);
+  }
+});
+
+test("after such a click along the bottom the detail is still the dock's own: it grows with the pane, from 360 px at 1,300 px to 640 px at 1,800 px", async () => {
+  H.keepSettings = true;
+  const { v, cx } = await detailPane(BOTTOM_1300);
+  expect(layout(v)).toEqual({ side: "right", detailW: 360, listW: 940 });
+  const e = edge(v, cx);
+  for (const x of [1001, 999]) {
+    e.press(1000);
+    e.move(x);
+    e.up();
+  }
+  await settled(cx);
+  expect([settingsWrites.length, v.trajReport().detailKept, H.recordFiles[v.prefsPath()] ?? null]).toEqual([0, null, null]);
+  resize(v, cx, 1800);
+  expect(layout(v)).toEqual({ side: "right", detailW: 640, listW: 1160 });
+  // A real drag there does keep a width, and the kept width is the one that no longer grows.
+  await dragBy(v, cx, -5);
+  expect([written(), layout(v).detailW]).toEqual([[{ detailWidth: { bottom: 645 } }], 645]);
+  resize(v, cx, 1300);
+  expect(layout(v).detailW).toBe(645);
+});
+
+test("the edge follows the pointer once it has travelled more than 4 px, either way, and from then on near the start too", async () => {
+  const { EDGE_SLOP } = await import("../mods/agent-threads/detail-edge.js");
+  expect(EDGE_SLOP).toBe(4);
+  H.keepSettings = true;
+  const left = await detailPane(RIGHT);
+  const e = edge(left.v, left.cx);
   e.press(1000);
-  e.move(900);
-  e.move(1000);
+  e.move(996);
+  expect(layout(left.v).detailW).toBe(300);
+  // The fifth px: the edge is under the pointer, not 4 px behind it.
+  e.move(995);
+  expect(layout(left.v)).toEqual({ side: "right", detailW: 305, listW: 789 });
+  // Back inside the 4 px it still follows, to either side of the start.
+  e.move(998);
+  expect(layout(left.v).detailW).toBe(302);
+  e.move(1003);
+  expect(layout(left.v).detailW).toBe(297);
+  e.move(998);
+  e.up();
+  await settled(left.cx);
+  expect([written(), left.v.trajReport().detailKept]).toEqual([[{ detailWidth: { right: 302 } }], 302]);
+  // To the right the same.
+  H.recordFiles = {};
+  settingsWrites.length = 0;
+  const right = await detailPane(RIGHT);
+  const r = edge(right.v, right.cx);
+  r.press(1000);
+  r.move(1004);
+  expect(layout(right.v).detailW).toBe(300);
+  r.move(1005);
+  expect(layout(right.v).detailW).toBe(295);
+  r.up();
+  await settled(right.cx);
+  expect(written()).toEqual([{ detailWidth: { right: 295 } }]);
+});
+
+test("in a zoomed window the 4 px are the pane's: at zoom 2 the pointer may travel 8 window px, and the edge follows from 10", async () => {
+  H.keepSettings = true;
+  H.herdrSettings = { font_family: "Mono", zoom: 2 };
+  const { v, cx } = await detailPane(RIGHT);
+  const e = edge(v, cx);
+  for (const x of [992, 1008, 995]) {
+    e.press(1000);
+    e.move(x);
+    expect([x, layout(v).detailW]).toEqual([x, 300]);
+    e.up();
+  }
+  await settled(cx);
+  expect(settingsWrites.length).toBe(0);
+  e.press(1000);
+  e.move(990);
+  expect(layout(v).detailW).toBe(305);
   e.up();
   await settled(cx);
-  expect([written(), v.trajReport().detailKept, layout(v).detailW]).toEqual([[{ detailWidth: { right: 300 } }], 300, 300]);
+  expect(written()).toEqual([{ detailWidth: { right: 305 } }]);
+});
+
+test("a drag let go at the width it started from keeps nothing and writes nothing: the dock's own width is still the dock's own", async () => {
+  H.keepSettings = true;
+  const r = await detailPane(RIGHT);
+  const e = edge(r.v, r.cx);
+  e.press(1000);
+  e.move(900);
+  expect(layout(r.v).detailW).toBe(400);
+  e.move(1000);
+  // Held, it is drawn where the pointer is: back at the start.
+  expect([layout(r.v).detailW, r.v.ddrag.w]).toEqual([300, 300]);
+  e.up();
+  await settled(r.cx);
+  expect([settingsWrites.length, r.v.trajReport().detailKept, layout(r.v).detailW, ...watching(frame(r.v, r.cx))]).toEqual([0, null, 300, false, false]);
+  // Along the bottom, out and back, the detail still grows with the pane.
+  const b = await detailPane(BOTTOM_1300);
+  const eb = edge(b.v, b.cx);
+  eb.press(1000);
+  eb.move(900);
+  expect(layout(b.v).detailW).toBe(460);
+  eb.move(1000);
+  eb.up();
+  await settled(b.cx);
+  expect([settingsWrites.length, b.v.trajReport().detailKept, layout(b.v).detailW]).toEqual([0, null, 360]);
+  resize(b.v, b.cx, 1800);
+  expect(layout(b.v).detailW).toBe(640);
+});
+
+test("with a width kept, a drag let go where it started writes nothing more, and one kept for a wider pane is not cut to the narrower pane it was shown in", async () => {
+  H.keepSettings = true;
+  const fits = await detailPane(RIGHT);
+  await dragBy(fits.v, fits.cx, -120);
+  expect([written(), layout(fits.v).detailW]).toEqual([[{ detailWidth: { right: 420 } }], 420]);
+  const e = edge(fits.v, fits.cx);
+  e.press(1000);
+  e.move(1090);
+  expect(layout(fits.v).detailW).toBe(330);
+  e.move(1000);
+  e.up();
+  await settled(fits.cx);
+  expect([settingsWrites.length, fits.v.trajReport().detailKept, layout(fits.v).detailW]).toEqual([1, 420, 420]);
+  // 700 px kept, in a pane with room for 620: out and back, and a pull past the end it is already at.
+  H.recordFiles = {};
+  settingsWrites.length = 0;
+  const narrow = await detailPane(CHAT);
+  const text = JSON.stringify({ trajectory: { detailWidth: { right: 700 } } });
+  H.recordFiles[narrow.v.prefsPath()] = text;
+  narrow.v.applyPrefs(text);
+  expect([layout(narrow.v).detailW, narrow.v.trajReport().detailKept]).toEqual([620, 700]);
+  const n = edge(narrow.v, narrow.cx);
+  n.press(1000);
+  n.move(1100);
+  expect(layout(narrow.v).detailW).toBe(520);
+  n.move(1000);
+  n.up();
+  n.press(1000);
+  n.move(700);
+  expect(layout(narrow.v).detailW).toBe(620);
+  // That pull was a drag, though the edge had nowhere to go: back near the start it follows the pointer.
+  n.move(1003);
+  expect(layout(narrow.v).detailW).toBe(617);
+  n.move(1000);
+  n.up();
+  await settled(narrow.cx);
+  expect([settingsWrites.length, narrow.v.trajReport().detailKept, layout(narrow.v).detailW, H.recordFiles[narrow.v.prefsPath()]]).toEqual([0, 700, 620, text]);
+  // A drag that leaves it somewhere new is kept as before.
+  await dragBy(narrow.v, narrow.cx, 100);
+  expect([written(), narrow.v.trajReport().detailKept]).toEqual([[{ detailWidth: { right: 520 } }], 520]);
 });
 
 test("a move that reports no left button ends the drag as a release does: the width is kept, and later moves do nothing", async () => {
@@ -515,6 +690,8 @@ test("debugDetailDrag is the drag and its release for the rig, which has no poin
   expect([v.ledgerAction("debugDetailDrag:reset", cx), layout(v).detailW]).toEqual([true, 300]);
   await settled(cx);
   expect(written()).toEqual([{ detailWidth: { right: 420 } }, { detailWidth: { right: 340 } }, {}]);
+  // 4 px or less is a click, as with a pointer: it acts, and nothing moves or is written.
+  expect([v.ledgerAction("debugDetailDrag:-4", cx), v.ledgerAction("debugDetailDrag:3", cx), layout(v).detailW, v.ddrag]).toEqual([true, true, 300, null]);
   // Not a number, another name, and no detail beside the list: nothing.
   expect([v.ledgerAction("debugDetailDrag:wide", cx), v.ledgerAction("debugDetail", cx), layout(v).detailW]).toEqual([false, false, 300]);
   v.tdetail = false;
