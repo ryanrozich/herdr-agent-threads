@@ -490,6 +490,14 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       if (t.version < e.base) return JSON.stringify(failure(req.id, "bad_cursor", "the session was read again from the top while it was paged", req.v));
       from = t.n;
       version = t.version;
+    } else if (end && req.before != null) {
+      // The page that ends before turn `before`, by its number (a client that holds the turns
+      // from there on asks for the ones before them): of the session read to its end, so the
+      // number is the session's own. Not read in time: no turns (notYet), and it is asked again.
+      await pulled(e, waitOf(req), signal);
+      if (signal?.aborted) return null;
+      if (!e.s.loaded && !e.s.missing) return notYet(e, req);
+      return endPage(e, req, Math.min(req.before - 1, e.s.turns.length), null);
     } else if (end) {
       const tail = await newest(e, req, signal);
       if (signal?.aborted) return null;
