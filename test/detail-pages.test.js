@@ -297,7 +297,10 @@ test("an input over 16,384 characters is read to its end in pages, and Copy give
   const { v, cx, firstRead, open, reads, tick } = await pagePane(3);
   v.dtab = "input";
   await firstRead();
-  // Before any page: the first read's 16,384 characters, said to be a part.
+  // Before its pages are made, the first read's text alone; then, before any page, it is said
+  // to be a part.
+  let c = frame(v, cx);
+  expect([has(c, "th-traj-in-text"), has(c, "th-traj-in-cut"), has(c, "th-traj-in-of"), has(c, "th-traj-in-win")]).toEqual([true, false, false, false]);
   tick();
   expect(words(frame(v, cx)).filter((x) => /^Rows 1 to 160 of [\d,]+ read so far · Reading more…$/.test(x)).length).toBe(1);
   expect(v.calls.get(v.dwant.key).view.inputOf).toBe(CMD.length);
@@ -306,7 +309,7 @@ test("an input over 16,384 characters is read to its end in pages, and Copy give
   expect(reads).toEqual([["in", null, PAGE]]);
   expect(p.done).toBe(true);
   expect(p.rowsOf(0, p.rows).join("\n")).toBe(CMD);
-  const c = frame(v, cx);
+  c = frame(v, cx);
   expect(has(c, "th-traj-in-win")).toBe(true);
   expect(words(c.slice(idx(c, "th-traj-in-page")))[0]).toBe(`Rows 1 to ${WIN_ROWS} of 3,000`);
   press(c, "th-traj-detail-copy", cx);
@@ -318,9 +321,11 @@ test("an input over 16,384 characters is read to its end in pages, and Copy give
 test("a long result that needs no more reading is drawn in pages on a frame the timer asks for", async () => {
   const { v, cx, firstRead, tick, reads } = await pagePane(4);
   await firstRead();
-  // The frame the read asked for has no pages yet: the timer still has them to make.
+  // The frame the read asked for has no pages yet: the timer still has them to make. It has
+  // the first window alone, with no line that says cut and no second viewer button under it.
   let c = frame(v, cx);
   expect([has(c, "th-traj-out-win"), v.dpage?.result ?? null, pageBusy(v)]).toEqual([false, null, true]);
+  expect([has(c, "th-traj-out-cut"), has(c, "th-traj-out-more"), words(c).filter((x) => x.startsWith("Showing "))]).toEqual([false, false, []]);
   expect(frameTree(v, cx)("th-traj-out-text")).toEqual([SEQ.split("\n").slice(0, WIN_ROWS).join("\n")]);
   const n = frames(cx);
   tick();
