@@ -41,9 +41,12 @@ function codexSession(n) {
   return file;
 }
 
-// What only a pane read through a server holds.
+// What only a pane read through a server holds, and version: the session's count of the changes
+// it took, which goes by how many reads brought them (an OpenCode session comes in more reads
+// from the pane's own reader), not by what they hold. A key that holds nothing is the same
+// absent as null (updateAt, which the own reader sets to null and the server leaves out).
 const CLIENT_KEYS = ["srv", "cursor", "vbase", "srvV"];
-const strip = (s) => Object.fromEntries(Object.entries(s).filter(([k]) => !CLIENT_KEYS.includes(k)));
+const strip = (s) => ({ ...Object.fromEntries(Object.entries(s).filter(([k, x]) => !CLIENT_KEYS.includes(k) && x != null)), version: 0 });
 const refOf = (file) => {
   const harness = harnessOfFile(file);
   return expected(file, harness, harness === "opencode" ? { db: dbOfFile(file), oid: idOfFile(file) } : undefined);
