@@ -42,7 +42,7 @@ hello)
   # a node that is older or does not run.
   nv=1
   if command -v "$node" > /dev/null 2>&1; then
-    "$node" -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 12) ? 0 : a >= 18 ? 3 : 1)' > /dev/null 2>&1
+    "$node" -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(Math.min(a * 100 + b, 2212) === 2212 ? 0 : Math.min(a, 18) === 18 ? 3 : 1)' > /dev/null 2>&1
     nv=$?
   fi
   case $nv in
