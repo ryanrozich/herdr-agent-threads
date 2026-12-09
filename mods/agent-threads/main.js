@@ -131,7 +131,7 @@ import {
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, linkify, escapeMd,
   quoteText, inReply, atLeast, foreground, canQuote, QUOTE_WAIT, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, toastStyle, floatStyle, toastTone, TOAST_TONES, over, bubbleStyle, bubbleValue, BUBBLES,
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
-  REWRAP_PAUSE_MS, keySheet, modKeys, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
+  REWRAP_PAUSE_MS, resizing, keySheet, modKeys, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
 import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, commandName, openerSelf, openerPlan, aloneColumn, TO_CHAT } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
@@ -161,7 +161,7 @@ import("./build.js")
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
 import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
-  holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf } from "./budget.js";
+  holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, endNote, numOf, shownNote, olderHits, olderHit, turnAt, paneOpen, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
@@ -10653,6 +10653,9 @@ export default class Threads extends View {
       .on_key_down((e, cx) => this.key(e, cx))
       .when(this.settingsOpen, (el) => this.cardKeyContext(el))
       .on_modifiers_changed((e, cx) => this.cmdUp(e, cx))
+      // Asked of the element, not of a version: an older Herdr has no such method and the
+      // pause alone ends the hold.
+      .when("on_window_mouse_up" in v_flex(), (el) => el.on_window_mouse_up("left", (_e, cx) => this.released(cx)))
       // Zoomed px from on_size_change, design px everywhere else (zoom()).
       .on_size_change((size, cx) => {
         const h = size.height / this.zoom();
@@ -10725,6 +10728,13 @@ export default class Threads extends View {
   // The pane's px as Herdr's layout gives it (the frame in), which the compact Trajectory goes
   // by: rounded as everywhere else, so a 200 px pane at zoom 1.25 (199.99) is 200.
   trajPx() { return Math.round(this.pw()) + PANE_FRAME; }
+  // The left button released anywhere in the window (Herdr 0.1.18 and later), which ends a
+  // drag on a divider: a column held through it takes the pane's width now, not after the
+  // pause. Any release counts, since only a held column acts on it.
+  released(cx) {
+    this.dragUpAt = Date.now();
+    if (this.widthHeld) cx.notify();
+  }
   fitColumn() {
     if (this.forcedWidth || this.paneW == null) return;
     const step = this.paneStep();
@@ -10732,8 +10742,9 @@ export default class Threads extends View {
     if (Math.abs(w - this.width) <= 0.5 && step === this.colStep) { this.widthHeld = false; return; }
     // The pane resized less than REWRAP_PAUSE_MS ago: the column keeps its width, centred in a
     // wider pane and cut off on the right in a narrower one, until it is still (frame asks
-    // for a draw then). The first width the pane measures is taken at once.
-    if (this.colFit && this.baseRows && Date.now() - (this.sizeAt ?? 0) < REWRAP_PAUSE_MS && this.rewrapCostly()) { this.widthHeld = true; return; }
+    // for a draw then) or the button is released (released). The first width the pane
+    // measures is taken at once.
+    if (this.colFit && this.baseRows && resizing(Date.now(), this.sizeAt, this.dragUpAt) && this.rewrapCostly()) { this.widthHeld = true; return; }
     const first = !this.colFit;
     this.width = w;
     this.colStep = step;
@@ -11825,6 +11836,15 @@ export default class Threads extends View {
       .child(note("Link rules, sender rules and the quote key stay."));
   }
   prefsDiffer() { return CARD_KEYS.some((k) => this.prefs[k] !== DEFAULTS[k]); }
+  // Under Reset: what the window's Threads panes hold by the mod's own estimate, beside the
+  // guard's limit (budget.js memoryLine). A plain line, not a control and not a setting; a pane
+  // outside the window's registry, or a window with no estimate yet, has no line at all.
+  memoryRow(t) {
+    let line = null;
+    try { line = this.mem ? memoryLine(windowBytes()) : null; } catch { line = null; }
+    if (!line) return null;
+    return div().id("th-set-memory").text_size(12).line_height("16px").text_color(t.muted).tooltip(line.tip).child(line.text);
+  }
 
   // The card is one page (settings-structure-review, order B): Messages, Agent messages,
   // Layout, Links and keys and File, in that order (CARD_SECTIONS), then Reset once. No tabs, no preview: a change
@@ -11864,7 +11884,7 @@ export default class Threads extends View {
     };
     // A key Herdr's keys.json is known not to have (readModKeys): one line each, at the top.
     const unset = (this.modKeys ?? []).filter((k) => k.hint).map((k) => () => note(k.hint));
-    return [...unset, ...CARD_SECTIONS.map(([name, keys]) => () => group(name, keys.map((k) => () => rows[k]()))), () => this.resetRow(t)];
+    return [...unset, ...CARD_SECTIONS.map(([name, keys]) => () => group(name, keys.map((k) => () => rows[k]()))), () => this.resetRow(t), () => this.memoryRow(t)];
   }
 
   // A row that opens a rules page: its name, how many rules the file holds (or None), how

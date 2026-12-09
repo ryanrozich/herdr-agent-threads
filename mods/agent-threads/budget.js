@@ -187,6 +187,7 @@ export function cutHead(s, k) {
     if (b) b[2] = t.v;
   }
   if (s.calls) for (const [id, c] of s.calls) if (dropped.has(c.turn)) s.calls.delete(id);
+  dropAgents(s);
   s.open = s.open.filter((t) => !dropped.has(t));
   for (const key of ["updateAt", "guess"]) if (dropped.has(s[key]?.turn)) s[key] = null;
   if (dropped.has(s.xTurn)) s.xTurn = null;
@@ -196,6 +197,40 @@ export function cutHead(s, k) {
   m.fixed = fixed;
   m.dropped += k;
   return k;
+}
+// The subagent records a trim leaves (turns.js "r", kept by call id in s.agents and by agent id
+// in s.agentIds): the ones a call of a turn still held names, or a session that launches
+// subagents for days would keep one for every launch it ever made, counted by no estimate. Read
+// from the turns that stay, not the ones that went, so a launch no step lists (a wake-up's
+// calls, a call past a step's limit) goes too, and a subagent a later turn sent on stays.
+// A record no launch has named (a background command's notification) stays, under turns.js's
+// own cap. One still running whose turn went stays until it ends, so its notification is still
+// known for a subagent's (turns.js noteAt): the newest AGENTS_WAITING of them, and it goes at
+// the first trim after it ends. agentIds is made anew, since core/trajectory.js keeps a lookup
+// by the map itself.
+export const AGENTS_WAITING = 200;
+function dropAgents(s) {
+  if (!s.agents?.size && !s.agentIds?.size) return;
+  if (s.agents?.size) {
+    const named = new Set();
+    for (const t of s.turns) {
+      for (const g of Array.isArray(t.wakes) ? [t, ...t.wakes] : [t]) {
+        for (const st of g?.steps ?? []) if (st.ids) for (const id of st.ids) if (id) named.add(id);
+      }
+    }
+    for (const id of [...s.agents.keys()]) if (!named.has(id)) s.agents.delete(id);
+  }
+  if (!s.agentIds?.size) return;
+  // Also when no call's record went: one kept while it ran has ended since.
+  const held = new Set(s.agents?.values() ?? []);
+  const all = [...s.agentIds];
+  let waiting = 0;
+  const keep = new Set();
+  for (let i = all.length - 1; i >= 0; i--) {
+    const a = all[i][1];
+    if (!a.id || held.has(a) || (a.st === "running" && ++waiting <= AGENTS_WAITING)) keep.add(all[i]);
+  }
+  if (keep.size < all.length) s.agentIds = new Map(all.filter((e) => keep.has(e)));
 }
 // A pane's key for a row, part or turn after trim(s) let go of k turns of session si: the
 // turn's "si:n" in it (a turn's key, or the first two numbers after a part's prefix, as
@@ -323,6 +358,17 @@ export function windowBytes(except = null) {
   for (const e of w.panes) if (e !== except && !e.shares) n += e.bytes;
   for (const r of w.shared?.values() ?? []) if (!(except && r.holders.has(except)) && liveHolders(r).length) n += sessionBytes(r.s, weightOf(r));
   return n;
+}
+// The settings card's memory line: the window's estimate beside the guard's limit, in MiB (one
+// decimal under 10), or null when there is no estimate to show (none made yet, or not a number).
+// What it says is the mod's own estimate, not what Herdr reads of its process.
+const mib = (b) => { const n = b / MiB; return n < 10 ? String(Math.max(0.1, +n.toFixed(1))) : String(Math.round(n)); };
+export function memoryLine(bytes, budget = BUDGET) {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || !(bytes > 0)) return null;
+  return {
+    text: `Memory: about ${mib(bytes)} of ${mib(budget)} MiB`,
+    tip: `What the Threads panes of this window hold, by the mod's own estimate. Past ${mib(budget)} MiB a session keeps only its newest turns.`,
+  };
 }
 // On each pane's 1 s timer: a pane collected with no close() (a WeakRef that comes back empty)
 // leaves the registry, so its last estimate does not count against the budget for good.
