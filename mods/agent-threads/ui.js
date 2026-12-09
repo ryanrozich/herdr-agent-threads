@@ -3,6 +3,10 @@
 import { MOD } from "./name.js";
 import { harnessOf } from "./harness.js";
 import { fmtTokens, fmtPct, fmtDuration, fmtTime, shortModel, fmtBytes, hasReply } from "./core/turns.js";
+import { PASTE_OPEN, PASTE_CLOSE, pasteEnd, pasteSplit, around, outlineText, flattenMd, noticeTurn, kindWords } from "./core/words.js";
+
+// The words of a row, kept in core/ for the session server, under the names they had here.
+export { around, outlineText, flattenMd, noticeTurn, kindWords };
 
 // The panel action for a key press, or null. Chords with cmd, ctrl, alt or fn belong to
 // Herdr and the system (cmd-c, cmd-shift-t, ctrl-tab), so they are never taken.
@@ -20,7 +24,9 @@ const PIN_KEYS = { p: "pin", u: "undoUnpin", 1: "go:1", 2: "go:2", 3: "go:3", 4:
 // one, as n and N do in less and vim. n gives way to a quote key of n, as the pin keys do,
 // so a quote key someone chose keeps working.
 const SEARCH_KEYS = { n: "olderMatch" };
-// y opens the Trajectory, or goes to it, and gives way to a quote key of y as the pin keys do.
+// y opens the Inspector (the pane named Trajectory before: its action and command keep that
+// name, and the command "inspector" is the same one), or goes to it, and gives way to a quote
+// key of y as the pin keys do.
 const TRAJ_KEYS = { y: "trajectory" };
 // quoteKey (settings.json, default q) returns "quote": the panel handles it itself, and no
 // mod command fires it.
@@ -112,10 +118,16 @@ export function keyInstaller(bindings) {
 // timeline: the pane is wide enough for the timeline (TRD-23), which b shows and hides.
 // call: the detail shows a call, whose result o opens in the viewer; "tabs" where it has tabs,
 // which [ and ] step.
-export function keySheet(quoteKey = "q", { outline = true, ledger = false, call = false, inPane = false, bottom = false, timeline = false } = {}) {
+// herdr: the keys that reach the mod from anywhere (modKeys), as a last group. Left out, the
+// sheet has no such group.
+export function keySheet(quoteKey = "q", { outline = true, ledger = false, call = false, inPane = false, bottom = false, timeline = false, herdr = null } = {}) {
+  const groups = paneKeys(quoteKey, { outline, ledger, call, inPane, bottom, timeline });
+  return herdr?.length ? [...groups, ["From anywhere in Herdr", herdr.map((k) => [k.keys, k.row])]] : groups;
+}
+function paneKeys(quoteKey, { outline, ledger, call, inPane, bottom, timeline }) {
   const pin = (k) => quoteKey !== k;
   if (ledger) return [
-    ["Trajectory", [
+    ["Inspector", [
       [["↑", "↓", "j", "k"], "Move between steps"], [["Home", "End"], "First or last step"], [["↵", "Space"], "Show or hide the detail"],
       [["f", "Shift f"], "Next or previous failed call"], [["m", "Shift m"], "Next or previous user message"],
       ...(timeline ? [[["b"], "Show or hide the timeline"]] : []),
@@ -124,19 +136,19 @@ export function keySheet(quoteKey = "q", { outline = true, ledger = false, call 
       [["y"], inPane ? "Back to the Chat" : "Go to the Chat"], [["Esc"], inPane ? "Close the detail, then back to the Chat" : "Close the detail"],
     ]],
     ["Pane", [
-      ...(inPane || bottom ? [] : [[["-", "="], "Make the Trajectory pane narrower or wider"]]),
-      [["t"], "Focus the terminal"], [[","], "Settings"], [["?"], "Show or hide this sheet"],
+      ...(inPane || bottom ? [] : [[["-", "="], "Make the Inspector pane narrower or wider"]]),
+      [["t"], "Show the turn in the terminal"], [[","], "Settings"], [["?"], "Show or hide this sheet"],
     ]],
   ];
   return [
     ["List", [
       [["↑", "↓", "j", "k"], "Move between the turns on the rail"], [["Home"], "First turn"], [["↵", "Space"], "Open or close a turn"],
       ...(outline ? [[["o"], "Outline: one row per turn"]] : []), [["/"], "Search"], quoteKey !== "n" ? [["n", "Shift n"], "Older or newer search match"] : [["Shift n"], "Newer search match"], [["g"], "Jump to a turn number"], [["End", "G"], "Newest turn"], [["[", "]"], "Previous or next day"],
-      [["a"], "Show or hide agent messages"], ...(pin("y") && outline ? [[["y"], "Open or go to the Trajectory"]] : []), [["Esc"], `Back out: search, Select view, settings, the open turn${outline ? ", the outline" : ""}`],
+      [["a"], "Show or hide agent messages"], ...(pin("y") && outline ? [[["y"], "Open or go to the Inspector"]] : []), [["Esc"], `Back out: search, Select view, settings, the open turn${outline ? ", the outline" : ""}`],
     ]],
     ["Open turn", [
       [["c"], "Copy the reply"], [[quoteKey], "Quote the reply into the terminal"], [["s"], "Select view, to highlight and copy"],
-      [["→", "←"], "Open or close the turn's work, a level at a time"], [["i"], "Show or hide the turn's numbers"], [["t"], "Focus the terminal"],
+      [["→", "←"], "Open or close the turn's work, a level at a time"], [["i"], "Show or hide the turn's numbers"], [["t"], "Show the turn in the terminal"],
     ]],
     ["Pins", [
       ...(pin("p") ? [[["p"], "Pin or unpin the selected turn"]] : []), [["1-7"], "Return to that pin"],
@@ -151,7 +163,7 @@ export function keySheet(quoteKey = "q", { outline = true, ledger = false, call 
       [["Tab", "Shift Tab"], "Next or previous control, then ↵ or Space to press it"], [["Esc", ","], "Close it"],
     ]],
     ["View", [
-      [["w"], "Fit the pane to its column"], [["-", "="], "The pane to the right narrower or wider: the Trajectory if open, else the Pinned column"], [[","], "Settings"], [["?"], "Show or hide these keys"],
+      [["w"], "Fit the pane to its column"], [["-", "="], "The pane to the right narrower or wider: the Inspector if open, else the Pinned column"], [[","], "Settings"], [["?"], "Show or hide these keys"],
     ]],
   ];
 }
@@ -267,63 +279,13 @@ export function spans(text, q) {
 }
 
 // ---- the outline (o) ----
-// One row per turn: its number, time, the first line of the prompt and a pin mark. The
-// first line is the person's own words: quote lines ("> ") and fenced code are passed over,
-// and a prompt that is only a quote or code shows its first line. With a search, the text around the
-// first match, as a collapsed row shows it.
-export function outlineText(prompt, q = "") {
-  const text = String(prompt ?? "");
-  if (q) return around(text.replace(/\s+/g, " ").trim(), q).slice(0, 240);
-  let fence = false;
-  let paste = false;
-  let own = null;
-  let code = null;
-  let end = null;
-  let carry = null;
-  const lines = text.split("\n");
-  for (let li = 0; li < lines.length || carry != null;) {
-    const at = carry != null ? -1 : li;
-    const raw = carry ?? lines[li++];
-    carry = null;
-    const l = raw.trim();
-    // A pasted block is passed over like fenced code, its first body line the fallback. Text
-    // after its closing tag on the same line is read as the next line.
-    if (paste) {
-      if (end && at === end.j) {
-        const { head, tail } = pasteSplit(raw.replace(/\r$/, ""), end.at);
-        paste = false;
-        end = null;
-        if (head) code ??= head.trim();
-        carry = tail;
-      } else if (l) code ??= l;
-      continue;
-    }
-    if (/^(```|~~~)/.test(l)) { fence = !fence; continue; }
-    if (!l) continue;
-    if (fence) { code ??= l; continue; }
-    if (PASTE_OPEN.test(l)) { paste = true; end = pasteEnd(lines, li); continue; }
-    if (!l.startsWith(">")) { own = l; break; }
-    code ??= l.replace(/^(>\s?)+/, "");
-  }
-  return (own ?? code ?? "").slice(0, 240);
-}
+// One row per turn: its number, time, the first line of the prompt (core/words.js
+// outlineText) and a pin mark.
 // An outline row's height: the reading line plus 8 px, at least 30 px.
 export function outlineHeight(size = TEXT_SIZE) { return Math.max(30, readType(size).line + 8); }
 // The turn number's column, so the times line up: "#" and the widest number at 7.2 px a
 // character (11.5 px tabular digits), and 6 px after it.
 export function outlineNumW(maxN) { return Math.ceil((String(Math.max(1, maxN | 0)).length + 1) * 7.2) + 6; }
-
-// One line of text that keeps the first match in view: the start is cut to "…" plus
-// `lead` characters before the match, from a word's start when one begins in them (a match
-// inside a long token, such as an address, keeps the token's cut end).
-export function around(text, q, lead = 18) {
-  const s = text ?? "";
-  const i = q ? s.toLowerCase().indexOf(q.toLowerCase()) : -1;
-  if (i <= lead) return s;
-  const t = s.slice(i - lead);
-  const sp = t.search(/\s/);
-  return `…${sp >= 0 && sp < lead ? t.slice(sp + 1) : t}`;
-}
 
 // Code fence names to the read-only editor's highlighters. Herdr's editor highlights the
 // names on the right (checked in the app; RECIPE.md has the table); anything else is shown
@@ -1008,54 +970,6 @@ export function mdPreview(md, lines, per, maxChars = Math.min(4000, (lines + 2) 
   return { md: out.join("\n"), cut, lines: Math.max(1, Math.ceil(used)), gaps: out.filter((l, i) => !l.trim() && out[i - 1]?.trim()).length };
 }
 
-export function flattenMd(md, max = Infinity) {
-  const parts = [];
-  let have = 0;
-  const src = String(md ?? "");
-  const budget = Number.isFinite(max) ? max * 8 + 512 : Infinity;
-  let read = 0;
-  let at = 0;
-  while (at <= src.length && have <= max && read < budget) {
-    let nl = src.indexOf("\n", at);
-    if (nl < 0) nl = src.length;
-    let raw = src.slice(at, nl);
-    if (read + raw.length > budget) raw = raw.slice(0, budget - read);
-    read += raw.length + 1;
-    at = nl + 1;
-    const f = raw.match(/^\s*(```+|~~~+)/);
-    if (f) {
-      // The closing line: the same character, at least as many, and nothing else.
-      parts.push({ t: "[code]", bullet: false });
-      const ch = f[1][0] === "`" ? "`" : "~";
-      const close = new RegExp(`\\n[ \\t]*\\${ch}{${f[1].length},}[ \\t]*(?=\\r?\\n|$)`, "g");
-      close.lastIndex = nl;
-      const c = close.exec(src);
-      if (!c) break;
-      at = c.index + c[0].length + 1;
-      continue;
-    }
-    let l = raw.replace(/^\s*(>\s*)+/, "");
-    // A table row: its cells joined with a middle dot, as bullets are; its rule line goes.
-    if (/^\s*\|.*\|\s*$/.test(l)) {
-      if (/^[\s|:-]+$/.test(l)) continue;
-      const cells = l.trim().slice(1, -1).split("|").map((c) => c.replace(/\*\*|__|`/g, "").trim()).filter(Boolean);
-      for (const c of cells) { parts.push({ t: c, bullet: true }); have += c.length + 3; }
-      continue;
-    }
-    const bullet = /^\s*([-*+]|\d+[.)])\s+/.test(l) && !/^\s*([-*_]\s*){3,}$/.test(l);
-    l = l.replace(/^\s*#{1,6}\s+/, "").replace(/^\s*([-*+]|\d+[.)])\s+/, "").replace(/^\s*([-*_]\s*){3,}$/, "");
-    l = l.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\*\*|__|`/g, "")
-      .replace(/(^|[\s(])[*_]+(?=\S)/g, "$1").replace(/(\S)[*_]+(?=[\s).,;:!?]|$)/g, "$1").trim();
-    if (l) { parts.push({ t: l, bullet }); have += l.length + 1; }
-  }
-  let out = "";
-  parts.forEach((p, i) => {
-    if (i === 0) out = p.t;
-    else out += (p.bullet && parts[i - 1].bullet ? " · " : " ") + p.t;
-  });
-  return out.replace(/\s+/g, " ").trim();
-}
-
 // A reply under a search, as one run that holds its first match, or null when it has none.
 // The match is the filter's (core/turns.js matches): the reply as written, all of it, case
 // ignored, so the flattening's own words ("[code]", " · ") never count. The run is the reply
@@ -1288,45 +1202,7 @@ export function rowShape({ prompt, reply, cmd, width, promptLines, replyLines, a
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const QUOTE_LINE = /^ {0,3}>/;
-// A pasted block's wrapper (issue 93): "<pasted_content …>" alone on its line opens one,
-// with any or no attributes; where it ends is pasteEnd's. Outside a paste, a closing tag
-// alone on its line is dropped (PASTE_CLOSE).
-const PASTE_OPEN = /^ {0,3}<pasted_content\b[^>]*>$/;
-const PASTE_CLOSE = /^ {0,3}<\/pasted_content>$/;
-const PASTE_END = "</pasted_content>";
-const PASTE_END_LINE = /^\s*<\/pasted_content>\s*$/;
-// Where a paste opened just before lines[from] ends: { j, at }, its closing tag at
-// lines[j][at], or null when it runs to the end of the text. Up to the next opener line, a
-// closing tag alone on its line wins (any spaces around it), or one followed on its line by
-// an opener (two pastes with no line break between them), so pasted text that names the
-// tag mid-line stays pasted; with none, the first tag anywhere, for a paste that did not end
-// in a line break (the tag ends its last line) or has the person's words after the tag on
-// its line. With no tag before the next opener, the next closing line after it, as before
-// (the opener line is then pasted text). Each line is read at most twice per paste, and a
-// later paste's search starts after this one's end, so a prompt reads in linear time.
-function pasteEnd(lines, from) {
-  let any = null;
-  let j = from;
-  for (; j < lines.length; j++) {
-    const l = lines[j].replace(/\r$/, "");
-    if (PASTE_OPEN.test(l)) break;
-    if (PASTE_END_LINE.test(l)) return { j, at: l.indexOf(PASTE_END) };
-    const at = l.indexOf(PASTE_END);
-    if (at >= 0 && PASTE_OPEN.test(l.slice(at + PASTE_END.length).trim())) return { j, at };
-    if (!any && at >= 0) any = { j, at };
-  }
-  if (any) return any;
-  for (; j < lines.length; j++) if (PASTE_END_LINE.test(lines[j].replace(/\r$/, ""))) return { j, at: lines[j].indexOf(PASTE_END) };
-  return null;
-}
-// The closing line of a paste split at its tag: { head, tail }, the body before the tag
-// (null when only spaces, its trailing spaces dropped) and the text after it (null when only
-// spaces, its leading spaces dropped), which is read as a line of its own.
-function pasteSplit(line, at) {
-  const head = line.slice(0, at);
-  const tail = line.slice(at + PASTE_END.length).replace(/^\s+/, "");
-  return { head: head.trim() ? head.replace(/\s+$/, "") : null, tail: tail.trim() ? tail : null };
-}
+// A pasted block's wrapper (PASTE_OPEN, PASTE_CLOSE, pasteEnd, pasteSplit): core/words.js.
 function closesFence(line, fence) {
   const m = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
   return Boolean(m) && m[1][0] === fence[0] && m[1].length >= fence.length;
@@ -2170,18 +2046,23 @@ export function foreground(info, pane) {
   return { claude, harness, version, shell: !harness && (SHELL_NAMES.has(cmd) || SHELL_NAMES.has(base(fg.name))), name: cmd || fg.name || null, pid: fg.pid ?? null };
 }
 
+// How long a quote press waits for hc get before it only copies, ms.
+export const QUOTE_WAIT = 2500;
+
 // Whether a quote may be pasted now, from what was true at the press: { ok: true, busy }
-// or { ok: false, why }. The terminal must exist and be on this computer, a pane must show
-// it in this tab, an agent must be in the foreground, the session must not have ended, and
-// the agent must not be waiting on a prompt of its own (blocked). Working is allowed: the
-// agent queues what is sent while it works.
+// or { ok: false, why }. The terminal must exist (on this computer or another machine: the
+// pane, the focus check and Herdr's paste are the same for both), a pane must show it in
+// this tab, an agent must be in the foreground (for a terminal on another machine hc get
+// must have said so, answered: the pane's last report alone is not enough), the session
+// must not have ended, and the agent must not be waiting on a prompt of its own (blocked).
+// Working is allowed: the agent queues what is sent while it works.
 export function canQuote(s) {
   if (s.panelOpen) return { ok: false, why: "panel" };
-  if (s.remote) return { ok: false, why: "remote" };
   if (!s.exists || s.ended === "closed") return { ok: false, why: "closed" };
   if (s.ended === "exited") return { ok: false, why: "exited" };
   if (!s.pane) return { ok: false, why: "nopane" };
   if (s.moved) return { ok: false, why: "moved" };
+  if (s.answered === false) return { ok: false, why: "noanswer" };
   if (!s.fg?.claude && !s.fg?.harness) return { ok: false, why: s.fg?.shell ? "shell" : "other" };
   if (s.status === "blocked") return { ok: false, why: "blocked" };
   return { ok: true, busy: s.status === "working" };
@@ -2204,25 +2085,7 @@ export function parseRemote(url) {
 
 // ---- agent turns ------------------------------------------------------------------------
 
-const KIND_WORDS = {
-  hc: "hc report", peer: "agent message", scheduled: "Scheduled", sdk: "SDK",
-  "task-notification": "Background task finished", "auto-continuation": "Auto-continuation", goal: "Goal",
-};
-// A turn a task notification started after the turn before it ended (core/turns.js): it has
-// no message, so one quiet line, "Background task finished", stands where its bubble would
-// be, closed, open, running or searched; the notice's own text is never shown. Work that
-// started by itself (turn.self: "Goal", "Scheduled") is drawn the same way.
-export function noticeTurn(turn) {
-  return (turn?.sender?.kind === "task-notification" || turn?.self === true) && !String(turn.prompt ?? "").trim();
-}
-// A typed prompt a sender rule matched says so ("matched by rule"), whatever kind the rule
-// gave it: the session has no sender for it, only the rule's reading of its text.
-export function kindWords(sender) {
-  if (!sender) return "Background agent";
-  if (sender.rule != null) return "matched by rule";
-  if (sender.kind === "hc" && sender.request) return "hc request";
-  return KIND_WORDS[sender.kind] ?? "Background agent";
-}
+// What a turn nobody typed is called (noticeTurn, kindWords): core/words.js.
 const cap1 = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
 // Where a turn's message came from: "you" (the person's own prompt), "rule" (typed in the
@@ -2317,8 +2180,8 @@ export const ICON_BOX = 22;
 export const STRIP_CHAR = 6.6;
 
 // The strip under an open turn's reply: copy and quote from the left, the first glyph on the
-// reply's left edge (16 px). Quote shows when a pane shows a terminal on this computer and
-// the turn has a reply. Select shows after them only where the formatted reply cannot be
+// reply's left edge (16 px). Quote shows when a pane shows the terminal (here or on another
+// machine) and the turn has a reply. Select shows after them only where the formatted reply cannot be
 // selected (Herdr before 0.1.13), as the one way there by mouse; s works everywhere. Returns
 // each icon's [start, end], or null when it is not shown.
 export function actsLayout({ quote = true, select = false } = {}) {
@@ -3271,6 +3134,16 @@ export function trajColumn(width, kept) {
 // px, the same when it gives nothing.
 export const TERM_KEEP = 200;
 export const TRAJ_MIN = 200;
+// The Inspector opened with no Chat: the px it takes once its first width is known. Herdr's
+// split gave it half the terminal's room (first, with its frame), so the two have twice that.
+// It takes the kept width (want), as far as the terminal keeps TERM_KEEP. Null: it stays as
+// it is, within 2 px of that already or with no room for both.
+export function aloneColumn(first, want, keep = TERM_KEEP) {
+  const room = 2 * Math.round(first) - keep;
+  if (!(Number.isFinite(want) && want > 0) || room < TRAJ_MIN) return null;
+  const px = Math.max(TRAJ_MIN, Math.min(Math.round(want), room));
+  return Math.abs(px - first) <= 2 ? null : px;
+}
 export function trajFit(chat, want, room, keep = TERM_KEEP) {
   let need = want + keep - room;
   if (need <= 0) return { chat, traj: want };
@@ -3382,6 +3255,49 @@ export function bandFill(t) {
     if ((contrast(m, t.background) ?? 1) >= goal) return m;
   }
   return t.raised;
+}
+
+// A toast's colours, from the theme's own. Themes give popover a step from the background
+// too small to see (Herdr derives a dark one 6% toward white, about 1.2:1, and a light one as
+// the background itself), so a toast in popover with the theme's border is lost on the list.
+// fill: popover where it already stands TOAST.FILL off the background, else the background
+// mixed toward the foreground until it does, never so far that the text on it (foreground)
+// reads under TOAST.TEXT. edge and mark: the tone's colour (info accent, done ansi2, notice
+// working, error blocked), mixed toward the foreground until the edge reads at TOAST.EDGE on
+// the background and the mark (the icon) on the fill. A colour that does not parse: the old
+// look (popover, the theme's border, a muted icon).
+export const TOAST = Object.freeze({ FILL: 1.6, EDGE: 3, TEXT: 4.5 });
+export const TOAST_TONES = Object.freeze({ info: "accent", done: "ansi2", notice: "working", error: "blocked" });
+// A toast's tone by the icon it shows, for the callers that give no tone.
+export function toastTone(icon) {
+  return icon === "circle-x" ? "error" : icon === "alert" ? "notice" : icon === "check" ? "done" : "info";
+}
+export function toastStyle(t, tone = "info") {
+  const bg = over(t?.background, "#000000");
+  const fg = t?.foreground;
+  if (ratio(bg, fg) == null) return { fill: t?.popover ?? t?.raised, edge: t?.border, mark: t?.muted, ink: fg };
+  const pop = over(t.popover ?? t.raised, bg);
+  // The furthest fill the text still reads on: the background itself when no step does.
+  let best = bg;
+  let fill = (ratio(pop, bg) ?? 1) >= TOAST.FILL && (ratio(fg, pop) ?? 0) >= TOAST.TEXT ? pop : null;
+  for (let k = 0.01; fill == null && k <= 0.6; k += 0.01) {
+    const m = mix(bg, fg, k);
+    if (ratio(fg, m) < TOAST.TEXT) break;
+    best = m;
+    if (ratio(m, bg) >= TOAST.FILL) fill = m;
+  }
+  fill ??= best;
+  const hue = t?.[TOAST_TONES[tone] ?? TOAST_TONES.info] ?? t?.accent ?? fg;
+  // The tone's colour as it reads on `on` at TOAST.EDGE, else stepped toward the foreground.
+  const reads = (on) => {
+    if (ratio(hue, on) == null) return fg;
+    for (let k = 0; k < 1; k += 0.1) {
+      const m = k ? mix(over(hue, on), fg, k) : over(hue, on);
+      if (ratio(m, on) >= TOAST.EDGE) return m;
+    }
+    return fg;
+  };
+  return { fill, edge: reads(bg), mark: reads(fill), ink: fg };
 }
 
 // The command name's colour in a row or card: muted, unless muted reads under 4.5:1 on
@@ -3563,11 +3479,11 @@ function cut(text, max) {
 // Herdr's header draws the emoji in colour at its 12 px.
 export const PINNED_NAME = "📌 Pinned";
 
-// The name for a pane: PINNED_NAME, "Trajectory", or the Chat's agent ("Claude Code"), with the
+// The name for a pane: PINNED_NAME, "Inspector", or the Chat's agent ("Claude Code"), with the
 // session's title after it when there is one ("Claude Code · Fix the login form").
 export function paneTitle({ view, agent, title } = {}) {
   if (view === "pinned") return PINNED_NAME;
-  if (view === "trajectory") return "Trajectory";
+  if (view === "trajectory") return "Inspector";
   const who = String(agent ?? "").trim() || "Threads";
   const what = typeof title === "string" ? title.replace(/\s+/g, " ").trim() : "";
   return what ? `${who} · ${cut(what, TITLE_MAX)}` : who;
@@ -3612,10 +3528,16 @@ export function nameStep(current, mark, want, at = Date.now()) {
 // pinnedByTerminal shared("threads.pinnedByTerminal"), sideIds the Pinned and Trajectory
 // panes, side whether this copy is one of them, name the command.
 export const TO_CHAT = new Set(["pinned", "filter", "outline", "agents"]);
+// The Inspector's command is "inspector"; "trajectory", its name before, is the same command,
+// so a keys.json entry written for it still works. commandName gives the name the mod acts on.
+export function commandName(name) {
+  const s = String(name ?? "");
+  return s === "inspector" || s.startsWith("inspector:") ? `trajectory${s.slice("inspector".length)}` : s;
+}
 export function commandTaker({ panes, me, byTerminal, trajByTerminal, pinnedByTerminal, sideIds, side, name }) {
   const threads = panes.filter((p) => p.mod === MOD);
   const focusedOne = threads.find((p) => p.focused);
-  const base = String(name ?? "").split(":")[0];
+  const base = commandName(name).split(":")[0];
   const sideOf = (map) => (focusedOne ? Object.entries(map ?? {}).find(([, v]) => v?.pane === focusedOne.pane)?.[0] : null);
   const chatOf = TO_CHAT.has(base) ? sideOf(trajByTerminal) : base === "trajectory" ? sideOf(pinnedByTerminal) : null;
   if (chatOf) {
@@ -3624,9 +3546,120 @@ export function commandTaker({ panes, me, byTerminal, trajByTerminal, pinnedByTe
   }
   if (focusedOne) return me?.pane === focusedOne.pane;
   const term = panes.find((p) => p.focused && p.terminal);
-  const follows = term ? byTerminal?.[term.terminal]?.pane : null;
-  if (follows && threads.some((p) => p.pane === follows && !sideIds.has(p.pane))) return me?.pane === follows;
+  const named = term ? byTerminal?.[term.terminal]?.pane : null;
+  // An entry whose pane has closed (the map keeps it until another Chat takes the terminal) is no Chat.
+  const follows = named && threads.some((p) => p.pane === named && !sideIds.has(p.pane)) ? named : null;
+  if (follows) return me?.pane === follows;
+  // The Inspector alone beside the focused terminal, with no Chat: it takes the command.
+  const alone = term ? trajByTerminal?.[term.terminal]?.pane : null;
+  if (alone && threads.some((p) => p.pane === alone)) return me?.pane === alone;
   if (threads.length === 1 || !me) return true;
   const mains = threads.filter((p) => !sideIds.has(p.pane));
   return !side && mains.length === 1 && mains[0].pane === me.pane;
+}
+
+// ---- the keys that reach the mod from anywhere (Herdr's keys.json) ----
+// Herdr reads keys from the person's own keys.json only: a mod cannot bring any, so the two
+// below work once that file has them (./install.sh adds them; a copy from the herdr.dev
+// listing has none until they are added). keys() (Herdr's every binding, as { section, keys,
+// action }, an action with arguments as JSON text) says whether each is there.
+// title: the command palette's entry for the same thing (mod.json), which needs no key.
+// chord: the key this repo's keys.json gives it.
+export const MOD_KEYS = [
+  { id: "chat", title: "Open Chat", does: "Open the Chat", chord: "cmd-shift-t" },
+  { id: "inspector", title: "Open Inspector", does: "Open or close the Inspector", chord: "cmd-alt-i" },
+];
+// Which of MOD_KEYS a binding's action is, or null. A key of the mod's own section
+// ("mod:<name>") works only while the mod has the keyboard, so it is none of them.
+export function modKeyOf({ section, action } = {}, name = MOD) {
+  if (typeof action !== "string" || String(section ?? "").startsWith("mod:")) return null;
+  let command = action;
+  let args = {};
+  if (action.startsWith("{")) {
+    try { const o = JSON.parse(action); command = String(o?.command ?? ""); args = o?.args ?? {}; } catch { return null; }
+  } else if (action.includes(":")) {
+    const at = action.indexOf(":");
+    command = action.slice(0, at);
+    args = { name: action.slice(at + 1) };
+  }
+  if (command === "mod.open" && args?.name === name) return "chat";
+  if (command === "pane.split" && args?.mod === name && args?.props?.open === "inspector") return "inspector";
+  return null;
+}
+// A chord as the key sheet shows it: "cmd-alt-i" is "Cmd Opt I" on a Mac and "Super Alt I"
+// elsewhere, where Herdr's cmd is the Super key.
+export function chordLabel(chord, mac = true) {
+  const words = { cmd: mac ? "Cmd" : "Super", alt: mac ? "Opt" : "Alt", ctrl: "Ctrl", shift: "Shift", fn: "Fn", escape: "Esc" };
+  const one = (s) => {
+    const parts = s === "-" ? ["-"] : s.endsWith("-") ? [...s.slice(0, -2).split("-"), "-"] : s.split("-");
+    return parts.map((w) => words[w] ?? (w.length === 1 ? w.toUpperCase() : `${w[0].toUpperCase()}${w.slice(1)}`)).join(" ");
+  };
+  return String(chord ?? "").toLowerCase().split(" ").filter(Boolean).map(one).join(", ");
+}
+// Each of MOD_KEYS as it stands. list: keys(), or null on a Herdr with no keys(), where the
+// mod cannot tell.
+// keys: the chords bound to it, as the sheet's chips (none when it has none, or cannot tell).
+// row: the sheet's row. hint: one line for the settings card when it is known to have no key.
+export function modKeys(list, { name = MOD, mac = true } = {}) {
+  const known = Array.isArray(list);
+  return MOD_KEYS.map((k) => {
+    const keys = known ? [...new Set(list.filter((b) => modKeyOf(b, name) === k.id).map((b) => chordLabel(b.keys, mac)))] : [];
+    const palette = `"${k.title}" in the command palette`;
+    if (keys.length) return { ...k, known, keys, row: k.does, hint: null };
+    if (!known) return { ...k, known, keys: [chordLabel(k.chord, mac)], row: `${k.does}, or ${palette}`, hint: null };
+    return { ...k, known, keys: [], row: `${k.does}: no key is set. Use ${palette}`, hint: `No key is set to ${k.does[0].toLowerCase()}${k.does.slice(1)}. Use ${palette}, or add the key to Herdr's keys.json.` };
+  });
+}
+
+// ---- the pane opener (keys.json and the palette's "Open Inspector") ----
+// A mod command needs a shown copy, and mod.open carries no argument, so the Inspector opens
+// from anywhere as a pane: pane.split {direction: "right", mod, props: {open: "inspector"}},
+// which Herdr runs on the focused pane and whose new pane it focuses. That pane's props name no
+// terminal, so the copy works out which pane it is and what it was split from.
+//
+// openerSelf: this copy's pane. A pane no map names is fresh from the split: the focused one,
+// or the only one. A pane threads.trajByTerminal names with alone is one this opener became
+// before (Herdr restored it, or reloaded the mod): the focused one, or the only one when no
+// fresh pane is listed, and in both cases only when no live copy holds it (held: the panes of
+// the window's copies). With
+// two or more and none focused it cannot tell them apart: null, and it asks again.
+// want "pinned" (the palette's Open Pinned): the pane it became before is a Chat, the one
+// threads.byTerminal names with opened.
+export function openerSelf({ panes, focused, byTerminal, trajByTerminal, pinnedByTerminal, held = new Set(), want = "inspector" }) {
+  const threads = panes.filter((p) => p.mod === MOD);
+  const claimed = new Set([byTerminal, trajByTerminal, pinnedByTerminal].flatMap((m) => Object.values(m ?? {})).map((v) => v?.pane));
+  const fresh = threads.filter((p) => !claimed.has(p.pane));
+  const was = want === "pinned" ? Object.entries(byTerminal ?? {}).filter(([, v]) => v?.opened) : Object.entries(trajByTerminal ?? {}).filter(([, v]) => v?.alone);
+  const kept = was.filter(([, v]) => threads.some((p) => p.pane === v.pane)).map(([terminal, v]) => ({ pane: v.pane, terminal }));
+  if (fresh.some((p) => p.pane === focused)) return { pane: focused, terminal: null };
+  const mine = kept.find((k) => k.pane === focused && !held.has(k.pane));
+  if (mine) return mine;
+  if (fresh.length === 1) return { pane: fresh[0].pane, terminal: null };
+  const free = kept.filter((k) => !held.has(k.pane));
+  return !fresh.length && kept.length === 1 && free.length === 1 ? free[0] : null;
+}
+// openerPlan: what the new pane (self) does. Herdr puts a split pane right after the pane it
+// split, so the pane before it in its tab is where the person was: a terminal, or a Threads
+// pane, whose terminal the maps give. With the terminal's Inspector open already: focus it
+// ("focus", and the new pane closes). With its Chat open: the Chat opens the Inspector beside
+// itself, as y does ("ask", through shared("threads.openAsk"), and the new pane closes). Otherwise the new pane is the Inspector,
+// alone beside the terminal ("adopt"). With no terminal to go by: "none", and it closes.
+// want "pinned": with the terminal's Chat open, the Chat is asked for its Pinned column, as v
+// there ("ask"); otherwise the new pane is the terminal's Chat, which then opens the column
+// ("chat").
+export function openerPlan({ panes, self, byTerminal, trajByTerminal, pinnedByTerminal, want = "inspector" }) {
+  const me = panes.find((p) => p.pane === self);
+  const tab = panes.filter((p) => p.tab === me?.tab);
+  const from = me ? tab[tab.indexOf(me) - 1] : null;
+  if (!from) return { do: "none" };
+  const named = (map) => Object.entries(map ?? {}).find(([, v]) => v?.pane === from.pane)?.[0] ?? null;
+  const terminal = from.terminal ?? (from.mod === MOD ? named(byTerminal) ?? named(trajByTerminal) ?? named(pinnedByTerminal) : null);
+  if (!terminal) return { do: "none" };
+  const open = (map) => { const id = map?.[terminal]?.pane; return id && id !== self && panes.some((p) => p.pane === id && p.mod === MOD) ? id : null; };
+  const chat = open(byTerminal);
+  if (want === "pinned") return chat ? { do: "ask", terminal, pane: chat } : { do: "chat", terminal };
+  const inspector = open(trajByTerminal);
+  if (inspector) return { do: "focus", terminal, pane: inspector };
+  if (chat) return { do: "ask", terminal, pane: chat };
+  return { do: "adopt", terminal };
 }

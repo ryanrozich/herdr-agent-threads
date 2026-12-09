@@ -5,8 +5,10 @@
 //
 // One JSON message per WebSocket text message, as protocol.js has them. The first message on a
 // connection is hello with the token; anything else, or another token, gets bad_token and the
-// connection is closed. Then every op of OPS, answered by id, and the WebSocket's own
-// (protocol.js WS_OPS): subscribe, unsubscribe, and ack, which has no reply. A connection
+// connection is closed. Then every op of OPS, answered by id (cancel ends a request this
+// connection has out, and the connection's end all of them), and the WebSocket's own
+// (protocol.js WS_OPS): subscribe, unsubscribe, and ack, which has no reply (but a version 2
+// ack that is refused is answered with the error). A connection
 // sends at most `credits` pushes (the last subscribe's, CREDITS by default) that it has not had
 // acknowledged: gpui-kit closes a connection at its ninth unread message, and a pane can be
 // too busy to read for a while. What changes meanwhile waits in the session, and goes as one
@@ -18,7 +20,7 @@
 // writes a file.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer as httpServer } from "node:http";
-import { CREDITS, V, WS_OPS, checkWs, failure, idOf, reply } from "./protocol.js";
+import { CREDITS, WS_OPS, checkWs, failure, idOf, reply, versionOf } from "./protocol.js";
 
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 export const WS_MAX = 8 * 1024 * 1024;
@@ -95,6 +97,9 @@ function serveConn(socket, head, server, tokenOk, track) {
   let authed = false;
   let ended = false;
   const subs = new Map();
+  // The connection's own requests (index.js connection): cancel ends one of them, and the
+  // connection's end all of them.
+  const requests = server.connection({ ws: true });
   let seq = 0;
   let acked = 0;
   let credits = CREDITS;
@@ -107,6 +112,7 @@ function serveConn(socket, head, server, tokenOk, track) {
     const held = subs.size > 0;
     for (const s of subs.values()) s.close();
     subs.clear();
+    requests.close();
     // The daemon looks again at whether it is idle: its idle check may have come while these held it.
     if (held) track(Promise.resolve());
     const p = Buffer.alloc(2);
@@ -127,7 +133,7 @@ function serveConn(socket, head, server, tokenOk, track) {
         const ev = sub.take();
         if (!ev) continue;
         seq++;
-        write(`{"v":${V},"push":${seq},"sub":${id},"kind":${JSON.stringify(ev.kind)},"since":${JSON.stringify(ev.since ?? null)},"ok":${ev.ok}}`);
+        write(`{"v":${sub.v},"push":${seq},"sub":${id},"kind":${JSON.stringify(ev.kind)},"since":${JSON.stringify(ev.since ?? null)},"ok":${ev.ok}}`);
         any = true;
       }
     }
@@ -144,7 +150,7 @@ function serveConn(socket, head, server, tokenOk, track) {
     try { req = JSON.parse(text); } catch { req = null; }
     if (!authed) {
       if (req?.op !== "hello" || !tokenOk(req.token)) {
-        write(JSON.stringify(failure(idOf(req), "bad_token", "the first message must be hello with this server's token")));
+        write(JSON.stringify(failure(idOf(req), "bad_token", "the first message must be hello with this server's token", versionOf(req))));
         end(1008);
         return;
       }
@@ -154,26 +160,34 @@ function serveConn(socket, head, server, tokenOk, track) {
     if (!req) { write(JSON.stringify(failure(null, "bad_json", "the message is not JSON"))); return; }
     if (WS_OPS.includes(req.op)) {
       const bad = checkWs(req);
-      if (bad) { if (req.op !== "ack") write(JSON.stringify(failure(idOf(req), bad.code, bad.message))); return; }
+      if (bad) {
+        const { code, message, ...more } = bad;
+        // ack has no reply in version 1, not even a refusal. Version 2 answers one it refuses
+        // (an ack carries no id, so with id null): an ack dropped in silence stops the pushes.
+        if (req.op !== "ack" || req.v >= 2) write(JSON.stringify(failure(idOf(req), code, message, versionOf(req), more)));
+        return;
+      }
       if (req.op === "ack") { acked = Math.min(seq, Math.max(acked, req.upto)); pushAll(); return; }
       if (req.op === "unsubscribe") {
         subs.get(req.sub)?.close();
         subs.delete(req.sub);
-        write(JSON.stringify(reply(req.id, { sub: req.sub })));
+        write(JSON.stringify(reply(req.id, { sub: req.sub }, req.v)));
         // As in end(): the daemon looks again at whether it is idle.
         track(Promise.resolve());
         return;
       }
       if (req.credits) credits = req.credits;
       let sub;
-      try { sub = server.subscribe(req, flush); } catch (err) { write(JSON.stringify(failure(idOf(req), "internal", String(err?.message ?? err).slice(0, 200)))); return; }
+      try { sub = server.subscribe(req, flush); } catch (err) { write(JSON.stringify(failure(idOf(req), "internal", String(err?.message ?? err).slice(0, 200), req.v))); return; }
+      // Its pushes carry the version the subscribe was sent in.
+      sub.v = req.v;
       subs.set(sub.id, sub);
-      write(JSON.stringify(reply(req.id, { sub: sub.id, credits })));
+      write(JSON.stringify(reply(req.id, { sub: sub.id, credits }, req.v)));
       flush();
       return;
     }
     const { token: _token, ...rest } = req;
-    track(server.handle(rest).then(write));
+    track(requests.handle(rest).then(write));
   };
   readFrames(socket, head, onText, end, (data) => { if (!ended) socket.write(frame(0xa, data)); });
 }
