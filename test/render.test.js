@@ -14340,7 +14340,7 @@ test("card ring: a move to a control out of view scrolls the card to show it in 
     const place = v.cardPlace("main");
     expect(place.viewH).toBeLessThan(rowsH);
     // By hand: Text size sits under the first heading; Copy path under the File heading, after
-    // four sections and their 20 px gaps; Reset after the six (Beta is the sixth).
+    // four sections and their 20 px gaps; Reset after the six (the server's is the sixth).
     const before = (n) => 16 + top.slice(0, n).reduce((s, k) => s + H[k] + 20, 0);
     const at = (id) => v.ringSpan(v.cardRoot, v.cardStops.findIndex((s) => s.id === id));
     expect(at("th-textSize-minus")).toEqual([16 + 16 + 4, 16 + 16 + 4 + 28]);

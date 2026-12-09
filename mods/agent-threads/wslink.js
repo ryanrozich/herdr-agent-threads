@@ -1,5 +1,5 @@
 // agent-threads: the window's one connection to this computer's session server, over its
-// WebSocket (server/ws.js), for local panes when the beta switch is on (settings serverLocal).
+// WebSocket (server/ws.js), for local panes unless the settings turn it off (serverLocal).
 // main.js keeps it in the window's state (budget.js windowState) and hands it what it needs:
 // info() (the server's host, port and token, starting the server when none runs), connect(url)
 // (gpui-kit's WebSocket.connect), sleep(ms) and spawn(fn) (a pane's cx: a Herdr mod has no
