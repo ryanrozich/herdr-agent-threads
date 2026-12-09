@@ -930,7 +930,7 @@ const capsOn = (on) => (on ? machines().get(on)?.m?.serverCaps : windowState().w
 // The state of a session a server's search result is for: the server's own, by the cursor of
 // the pane's last read (a page of older turns put before the ones held changes nothing the
 // server searched). With no cursor: its turns, the oldest turns let go of, and its version.
-const searchStamp = (s) => (s.srv && s.cursor ? `c${s.cursor.seq}.${s.cursor.offset}` : `${s.turns.length}.${droppedOf(s)}.${s.version ?? 0}`);
+const searchStamp = (s) => `${s.turns.length}.${droppedOf(s)}.${s.version ?? 0}`;
 // This computer's session server, over its WebSocket (wslink.js), for local panes while the
 // settings card's beta switch is on (serverLocal). One link for the window: the server is
 // started here as a terminal, as on another machine (machineOf(null), startServer), its port and
@@ -7885,7 +7885,8 @@ export default class Threads extends View {
   }
   // A turn's number as the pane shows it: the whole session's, whatever part of it is held
   // (endwin.js numOf). n: another turn's number among those held (a link), in place of its own.
-  no(turn, n = turn.n) { return numOf(this.sessions.find((s) => s.turns[turn.n - 1] === turn), n); }
+  // In an overlay (the image viewer) the turn is a copy that carries its number (viewerTurn).
+  no(turn, n = turn.n) { return turn.no ?? numOf(this.sessions?.find((s) => s.turns?.[turn.n - 1] === turn), n); }
 
   // Whether up and down stop at this turn: whether it has a tick on the rail (the rows'
   // rule). An agent message has one only with agentRail on; the running turn always does.
@@ -8840,8 +8841,9 @@ export default class Threads extends View {
     const q = this.quoteSource(key, cx);
     // Text copied from a turn other than the one the press is for: the toast names it ("from #12").
     const fromKey = q.from ?? key;
-    const fromTurn = !q.refuse && fromKey && fromKey !== target ? this.findTurn(fromKey) : null;
-    const from = fromTurn ? ` from #${this.no(fromTurn)}` : "";
+    const fromT = !q.refuse && fromKey && fromKey !== target ? this.findTurn(fromKey) : null;
+    const fromTurn = fromT?.n ?? null;
+    const from = fromT ? ` from #${this.no(fromT)}` : "";
     // Kept for the debug report and, with no text in it, in shared("threads.lastQuote") on
     // every build, so a quote that went wrong can be told apart afterwards.
     const record = (x) => {
@@ -9893,7 +9895,8 @@ export default class Threads extends View {
     const md = text.length > FULL_REPLY_CHARS ? cutMd(text, FULL_REPLY_CHARS) : text;
     const prompt = String(this.youSource(turn) ?? "").replace(/\s+$/, "");
     return {
-      n: turn.n, agent: Boolean(turn.agent), who: turn.agent ? senderLabel(turn.sender, 400) : "User", origin: senderOrigin(turn.sender),
+      // no: its number in a session held in part, where it is not n (no()).
+      n: turn.n, ...(this.no(turn) !== String(turn.n) ? { no: this.no(turn) } : {}), agent: Boolean(turn.agent), who: turn.agent ? senderLabel(turn.sender, 400) : "User", origin: senderOrigin(turn.sender),
       when: [turn.ts ? when(turn.ts) : null, fmtDuration(turn.durationMs)].filter(Boolean).join(" · "),
       running: !turn.done, asOf: fmtTime(Date.now()),
       cmd: commandParts(turn)?.name ?? null,
