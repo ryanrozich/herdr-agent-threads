@@ -128,12 +128,12 @@ export class WsLink {
   // The socket the try had by then is let go. Whoever asked takes the link down on LATE (start,
   // retry), so what the try gets later finds it down and is closed (openNow).
   open() {
-    const run = this.openNow().catch(() => false);
-    if (!this.after) return run;
+    const tried = this.openNow().catch(() => false);
+    if (!this.after) return tried;
     return new Promise((resolve) => {
       let over = false;
       const end = (r) => { if (!over) { over = true; resolve(r); } };
-      run.then(end);
+      tried.then(end);
       this.at(this.now() + this.openMs, () => {
         if (over) return;
         if (this.sock) this.drop(this.sock, false);
