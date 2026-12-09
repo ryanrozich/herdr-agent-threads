@@ -8,6 +8,8 @@
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { CAP, OPS, V, check, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, utf8Length, wireSession, callOf } from "../mods/agent-threads/server/protocol.js";
+import { SEARCH_V, SEARCH_PAGE } from "../mods/agent-threads/server/protocol.js";
+import { matchPlace, searchHead } from "../mods/agent-threads/core/turns.js";
 import { modDir, refBuild } from "./server-harness.js";
 
 export function fakeServer(file, harness = "claude", { db = null, oid = null, hash = "fake", gen = "fake-0001", pid = 4242 } = {}) {
@@ -70,8 +72,22 @@ export function fakeServer(file, harness = "claude", { db = null, oid = null, ha
       images ??= imageStore();
       try {
         const ok = await imagePage(req, images);
-        return ok ? reply(req.id, ok) : failure(req.id, "read_failed", "the prompt's line or its images were not found");
+        return ok ? reply(req.id, ok) : failure(req.id, "read_failed", "the prompt's line or its images were not found", V, { retry: "no" });
       } catch (e) { return failure(req.id, e instanceof RangeError ? "bad_request" : "internal", e.message); }
+    },
+    // search, as server/index.js answers it for a session it has read to its end. A test can
+    // set fake.searchState to stand for one it has not ({ loaded: false, turns: 3 }).
+    search: (req) => {
+      const limit = req.limit ?? SEARCH_PAGE;
+      const st = { turns: s.turns.length, loaded: true, changed: false, ...(api.searchState ?? {}) };
+      const matches = [];
+      const from = req.after ? req.after : req.since != null && !stale(req.since) ? searchHead(s.turns, parseSeq(req.since.seq).version) : 0;
+      let n = from;
+      while (n < st.turns && matches.length < limit) {
+        const place = matchPlace(s.turns, s.turns[n++], req.q);
+        if (place) matches.push({ n, in: place });
+      }
+      return reply(req.id, { sv: SEARCH_V, q: req.q, matches, count: matches.length, from, scanned: n, turns: st.turns, next: n < st.turns ? n : null, cursor: cursorOf(s, gen), changed: st.changed, loaded: st.loaded, missing: Boolean(s.missing) });
     },
     follow: (req) => {
       const done = (woke, fresh = []) => reply(req.id, { woke, cursor: cursorOf(s, gen), count: s.turns.length, fresh, replaced: stale(req.cursor) });
@@ -83,8 +99,9 @@ export function fakeServer(file, harness = "claude", { db = null, oid = null, ha
       });
     },
   };
-  return {
+  const api = {
     log,
+    searchState: null,
     get session() { return s; },
     get follows() { return follows.size; },
     // One request (an object or a line) to its reply object.
@@ -100,4 +117,5 @@ export function fakeServer(file, harness = "claude", { db = null, oid = null, ha
     rebuild() { s = refBuild(file, harness, { db, oid }); },
     wake(woke = "change", fresh = []) { for (const f of [...follows]) f.resolve(woke, fresh); },
   };
+  return api;
 }

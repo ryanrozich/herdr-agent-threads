@@ -3,6 +3,7 @@
 // (Herdr's terminals() list, and hc get); the mod reads its session with exec and
 // readTextFile given { on: machine }. Local behaviour and every local key are unchanged: each
 // function here gives what the mod used before when the machine is null.
+import { capsOf } from "./server/protocol.js";
 
 // "m1/t4" -> { on: "m1", term: "t4" }; "t4" -> { on: null, term: "t4" }. It splits at the last
 // slash, so a machine name with dots or slashes in it ("peer.test", "a/b") stays whole. An
@@ -87,16 +88,18 @@ export function parseHello(stdout) {
 
 // The files the mod runs on a machine, by their path in the mod's folder: locate.sh, every
 // script in core/, image.sh (not run there yet, but kept in the hash so a later part needs no new
-// folder), and the session server, whose .js run there under Node: server/ and the two core/
-// files it imports (core/turns.js, core/burn.js; the mod's other core/*.js run here only).
+// folder), and the session server, whose .js run there under Node: server/ and the core/ files
+// it imports (core/turns.js, core/burn.js and core/senders.js for a session, and core/ledger.js
+// with its core/trajectory.js, core/words.js and core/ids.js for the ledger op; the mod's other
+// core/*.js run here only).
 // test/remote-hello.test.js checks the list against the folders.
 export const REMOTE_FILES = [
   "locate.sh", "image.sh",
   "core/burn.js", "core/calls.sh", "core/ends.pl", "core/extract-agy.jq", "core/extract-codex.jq", "core/extract-cursor.jq",
-  "core/extract-pi.jq", "core/extract.jq", "core/extract.sh", "core/lines.pl", "core/lines.sh",
+  "core/extract-pi.jq", "core/extract.jq", "core/extract.sh", "core/ids.js", "core/ledger.js", "core/lines.pl", "core/lines.sh",
   "core/opencode-calls-v2.sql", "core/opencode-calls.sql", "core/opencode-read-v2.sql", "core/opencode-read.sql",
-  "core/opencode.sh", "core/remote.sh", "core/rpc.sh", "core/turns.js",
-  "server/daemon.js", "server/image.js", "server/index.js", "server/nojq.js", "server/protocol.js", "server/rpc.js", "server/serve.js", "server/watch.js", "server/ws.js",
+  "core/opencode.sh", "core/remote.sh", "core/rpc.sh", "core/senders.js", "core/trajectory.js", "core/turns.js", "core/words.js",
+  "server/daemon.js", "server/follow.js", "server/image.js", "server/index.js", "server/nojq.js", "server/protocol.js", "server/rpc.js", "server/serve.js", "server/watch.js", "server/ws.js",
 ];
 
 // Where the scripts for hash are kept on a machine whose home is home.
@@ -113,13 +116,16 @@ export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[!0-9a-f]*) exit 2 ;; 
 // The exec arguments that put texts ([name, text] pairs) in dir.
 export const bootArgs = (dir, hash, texts) => ["-c", BOOT, "sh", dir, hash, ...texts.flat()];
 
-// The mod's session server on a machine (server/, run through core/rpc.sh), protocol version 1.
+// The mod's session server on a machine (server/, run through core/rpc.sh), protocol version 1
+// (the server also speaks 2, for other clients; the mod stays on 1).
 // A request is one JSON line { id, op, v, ...fields }; rpcReq makes one with an id of its own.
 export const SERVER_V = 1;
 let rpcId = 0;
 export const rpcReq = (op, fields = {}) => ({ id: ++rpcId, op, v: SERVER_V, ...fields });
-// What hello printed: { ok: true, gen, node, pid } when it is this protocol's answer from the
-// server of this mod's scripts (hash), else { ok: false, why }.
+// What hello printed: { ok: true, gen, node, pid, caps } when it is this protocol's answer from
+// the server of this mod's scripts (hash), else { ok: false, why }. caps: what the server can
+// do, by op name (hello's capabilities; for a server from before them, its ops list as
+// revision 1), so the mod sends an op only when the server has it.
 export function parseServerHello(stdout, hash) {
   let j;
   try { j = JSON.parse(String(stdout ?? "").trim()); } catch { return { ok: false, why: "not JSON" }; }
@@ -127,7 +133,7 @@ export function parseServerHello(stdout, hash) {
   if (!j || j.v !== SERVER_V || !ok || typeof ok !== "object") return { ok: false, why: "version" };
   if (ok.server !== "agent-threads" || ok.v !== SERVER_V) return { ok: false, why: "version" };
   if (ok.hash !== hash) return { ok: false, why: "hash" };
-  return { ok: true, gen: typeof ok.gen === "string" ? ok.gen : null, node: typeof ok.node === "string" ? ok.node : null, pid: Number.isInteger(ok.pid) ? ok.pid : null };
+  return { ok: true, gen: typeof ok.gen === "string" ? ok.gen : null, node: typeof ok.node === "string" ? ok.node : null, pid: Number.isInteger(ok.pid) ? ok.pid : null, caps: capsOf(ok) };
 }
 
 // ---- pasted images of a session on another machine ----

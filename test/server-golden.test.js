@@ -8,14 +8,18 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CAP, CODES, CREDITS, CREDITS_MAX, HARNESSES, MAX_ID, MAX_IDS, MAX_MIN, OPS, V, WAIT_DEFAULT, WAIT_MAX, WS_OPS, check, checkWs, utf8Length } from "../mods/agent-threads/server/protocol.js";
+import { CAP, CHECK_MAX, CODES, CREDITS, CREDITS_MAX, DEADLINE_MAX, HARNESSES, LEDGER_FILTERS, LEDGER_LISTS, LEDGER_PAGE, LEDGER_PAGE_MAX, LEDGER_V, MAX_ID, MAX_IDS, MAX_MIN, MAX_VERSIONS, OPS, PUSH_KINDS, RETRY, RULE_CHARS, SENDERS_MAX, V, VERSIONS, WAIT_DEFAULT, WAIT_MAX, WS_OPS, check, checkWs, utf8Length, versionOf } from "../mods/agent-threads/server/protocol.js";
+import { LEDGER_TURNS } from "../mods/agent-threads/server/index.js";
+import { ROW_LANES } from "../mods/agent-threads/core/ledger.js";
 import { WS_MAX } from "../mods/agent-threads/server/ws.js";
 import { GOLDEN, TRANSCRIPT, format, parse, readGolden, run, toWireLine } from "./make-golden.js";
 
 const root = join(import.meta.dir, "..");
 const DOC = readFileSync(join(root, "docs/protocol.md"), "utf8");
-// The codes no request line causes by itself: an extractor that stops, and a fault in the server.
-const NOT_IN_GOLDEN = ["read_failed", "internal"];
+// The codes no request line causes by itself: an extractor that stops, a fault in the server,
+// and a request still in flight past its deadline (test/server-hello-cancel.test.js has that,
+// and cancel's own cancelled). cancelled is here from a search under its stream's newest seq.
+const NOT_IN_GOLDEN = ["read_failed", "internal", "timeout"];
 // A run starts about ten extractor and calls.sh processes, which a busy machine can hold past
 // bun's 5 s; its one request that waits (follow on a stale cursor) gives the read WAIT_MAX.
 const RUN_MS = 60000;
@@ -54,13 +58,14 @@ test("the golden file has a reply for every op and an error of every code a requ
     expect(rep).not.toBe(null);
     for (const p of g.pushes) {
       const push = parsed(p);
-      expect(push.v).toBe(V);
+      expect(push.v).toBe(versionOf(req));
       expect(push.sub).toBe(rep.ok.sub);
       expect(push.id).toBe(undefined);
     }
-    expect(rep.v).toBe(V);
+    // A reply is in its request's version, and an error says whether to try again.
+    expect(rep.v).toBe(versionOf(req));
     if (rep.ok) okOps.add(req.op);
-    else codes.add(rep.error.code);
+    else { codes.add(rep.error.code); expect(rep.error.retry).toBe(RETRY[rep.error.code]); }
     // A reply carries its request's id, or null when the request had none it could give back.
     expect(rep.id).toBe(req && (typeof req.id === "string" || typeof req.id === "number") ? req.id : null);
     // The request check alone says which requests are refused before any op runs.
@@ -91,10 +96,22 @@ test("docs/protocol.md names every op, error code, agent and limit of the server
   for (const h of HARNESSES) expect(DOC).toContain(`\`${h}\``);
   const num = (n) => n.toLocaleString("en-US");
   // As a number of its own: 20 is not found in 20,000 or in a year.
-  for (const n of [CAP, MAX_IDS, WAIT_MAX, WAIT_DEFAULT, MAX_MIN, MAX_ID, WS_MAX]) expect(DOC).toMatch(new RegExp(`(?<![\\d,.])${num(n)}(?![\\d,]|\\.\\d)`));
+  for (const n of [CAP, MAX_IDS, WAIT_MAX, WAIT_DEFAULT, MAX_MIN, MAX_ID, WS_MAX, DEADLINE_MAX, MAX_VERSIONS, CHECK_MAX, RULE_CHARS, SENDERS_MAX]) expect(DOC).toMatch(new RegExp(`(?<![\\d,.])${num(n)}(?![\\d,]|\\.\\d)`));
   expect(DOC).toContain(`from 1 to ${CREDITS_MAX}. ${CREDITS} when not given`);
   expect(DOC).toContain(`"v": ${V}`);
+  expect(DOC).toContain(`versions ${VERSIONS.join(" and ")}`);
+  for (const kind of PUSH_KINDS) expect(DOC).toContain(`| \`${kind}\` |`);
+  // Each code's row says whether to try again, as the server does.
+  for (const code of CODES) expect(DOC).toMatch(new RegExp(`\\| \`${code}\` \\| \`${RETRY[code]}\` \\|`));
   expect(DOC).toContain("test/fixtures/protocol/v1.golden");
+  // The ledger: its page sizes, the turns one request builds, its version, its filter's keys
+  // and every kind of step row.
+  expect(DOC).toContain(`from 1 to ${num(LEDGER_PAGE_MAX)}. ${num(LEDGER_PAGE)} when not given`);
+  expect(DOC).toContain(`at most ${num(LEDGER_TURNS)} turns' rows in one request`);
+  expect(DOC).toContain(`"ledger": ${LEDGER_V} }`);
+  expect(LEDGER_LISTS).toBe(4);
+  expect(DOC).toContain("over a quarter of the reply's limit");
+  for (const k of [...LEDGER_FILTERS, ...Object.keys(ROW_LANES)]) expect(DOC).toContain(`\`${k}\``);
 });
 
 test("docs/protocol.md has a section for no op the server lacks", () => {

@@ -1,6 +1,9 @@
 // bun test: Threads is read-only toward agents, with one exception (RECIPE.md, How it behaves):
 // quoteToTerminal() in main.js pastes a quote into the bound terminal with Herdr's
 // terminal.paste (a bracketed paste) and never presses Enter or sends anything. The scan
+// allows one more terminal command, in one exact line (TERMINAL_SCROLL): terminal.scroll with
+// a count of lines, which moves Herdr's view of the terminal's history to a turn (the t key)
+// and sends the program nothing. It
 // fails on any other terminal.* command, a second paste call site, a submit inside that
 // function, hc asked for anything but `get` (or the one `run` that starts the session server
 // as a terminal on another machine, SERVER_RUN), git run for anything but `remote get-url`,
@@ -50,7 +53,16 @@ const REMOTE_BOOT = `export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[
 // machine, or on this computer with no --on (main.js startServer), Herdr's exec ending whatever a call leaves running. It runs the
 // mod's own core/rpc.sh --daemon (node on server/daemon.js) there and nothing else; no agent,
 // no typing. This exact line, in main.js.
+const RPC_SH_WRITES = [
+  `trap 'kill "$w" "$j" 2> /dev/null; echo "!" >&3; rm -f "$box/r.$n" "$box/q.$n"; exit 7' HUP INT TERM`,
+  `printf '%s\\n' "$1" > "$box/q.$n"`,
+  `exec 3<> "$box/r.$n"`,
+  `printf '%s\\n' "$n" 1<> "$box/in"`,
+  `rm -f "$box/r.$n" "$box/q.$n"`,
+];
 const SERVER_RUN = '  const r = await hc(["run", ...(on ? ["--on", on] : []), "--bg", "--no-parent", "--rm", "--name", serverName(hash), "--json", "sh", `${dir}/core/rpc.sh`, "--daemon"]).catch(() => null);';
+// The one terminal.scroll: this pane's terminal, by a count of lines.
+const TERMINAL_SCROLL = '      if (lines !== 0) run("terminal.scroll", { terminal: this.terminal, lines });';
 
 const root = join(import.meta.dir, "..");
 const mod = join(root, "mods/agent-threads");
@@ -72,6 +84,7 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
   if (!qt) out.push("main.js quoteToTerminal() not found");
   const inQuote = (name, i) => name === "main.js" && qt && i > qt[0] && i < qt[1];
   let pastes = 0;
+  let scrolls = 0;
   if (qt) {
     for (let i = qt[0]; i <= qt[1]; i++) {
       const l = mainLines[i].replace(/^\s*\/\/.*$/, "");
@@ -102,6 +115,7 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
       const at = `${name}:${i + 1}`;
       for (const m of line.matchAll(/["'`](terminal\.[a-z_]+)["'`]/g)) {
         if (m[1] === "terminal.paste" && inQuote(name, i)) pastes++;
+        else if (m[1] === "terminal.scroll" && name === "main.js" && raw === TERMINAL_SCROLL) scrolls++;
         else out.push(`${at} terminal command ${m[1]}`);
       }
       if (/\b(send_keys|sendKeys|send_text|type_text)\b/.test(line)) out.push(`${at} typing call`);
@@ -125,7 +139,7 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
       // layout.resize sizes the Pinned pane that v splits off; it touches no terminal.
       // pane.rename names the mod's own pane (Herdr 0.1.17); it touches no terminal either.
       if (name.endsWith(".js") && /run\(\s*["'`](?!(pane\.(split|focus|close|rename)|layout\.resize)["'`])[^"'`]+["'`]/.test(line)
-        && !(inQuote(name, i) && /run\("terminal\.paste"\);/.test(line))) out.push(`${at} command other than pane.split/focus/close/rename or layout.resize`);
+        && !(inQuote(name, i) && /run\("terminal\.paste"\);/.test(line)) && !(name === "main.js" && raw === TERMINAL_SCROLL)) out.push(`${at} command other than pane.split/focus/close/rename or layout.resize`);
       // Calls the literal checks above cannot read: a command name, hc argument list or
       // exec program held in a variable, or run/hc/exec passed around as a value.
       if (name.endsWith(".js") && /^\s*import\b/.test(line) && !/\bfrom\b/.test(line)) inImport = true;
@@ -142,10 +156,15 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
       // Claude home. imagecache.sh runs on this computer only (it is not in REMOTE_FILES).
       const imageCache = (name === "image.sh" && IMAGE_SH_WRITES.some((re) => re.test(line.trim())))
         || (name === "imagecache.sh" && IMAGE_CACHE_WRITES.some((re) => re.test(line.trim())));
-      if (name.endsWith(".sh") && !imageCache) {
+      // core/rpc.sh writes one request's two files in the session server's follow box (a 0700
+      // folder under ~/.cache/agent-threads/run), and removes them: these exact lines only.
+      const followBox = name === "rpc.sh" && RPC_SH_WRITES.includes(line.trim());
+      if (name.endsWith(".sh") && !imageCache && !followBox) {
         for (const m of line.matchAll(/(?<![0-9&<])>>?\s*("?[^\s;|&)]+"?)/g)) {
           const target = m[1].replace(/"/g, "");
-          if (!["$tmp", "$out", "/dev/null", "&2", "&1"].includes(target)) out.push(`${at} writes ${target}`);
+          // install.sh's keys step writes the person's keys.json ($theirs), and nothing in the mod does.
+          const keysFile = name === "install.sh" && target === "$theirs";
+          if (!["$tmp", "$out", "/dev/null", "&2", "&1"].includes(target) && !keysFile) out.push(`${at} writes ${target}`);
         }
         if (/\.claude/.test(line) && name !== "install.sh") out.push(`${at} names the Claude home`);
         if (/\b(rm|mv|cp|touch|tee|truncate)\b/.test(line) && !/rm -f "\$tmp" "\$out"/.test(line) && name !== "install.sh") out.push(`${at} file change`);
@@ -153,6 +172,7 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
     });
   }
   if (qt && pastes !== 1) out.push(`main.js quoteToTerminal() pastes ${pastes} times; exactly one paste is allowed`);
+  if (scrolls > 1) out.push(`main.js scrolls ${scrolls} times; one terminal.scroll is allowed`);
   // OpenCode's database is opened read-only, always, and its SQL only selects.
   for (const f of readdirSync(modDir).filter((n) => n.endsWith(".sh"))) {
     readFileSync(join(modDir, f), "utf8").split("\n").forEach((raw, i) => {
@@ -172,7 +192,7 @@ test("the shipped mod pastes only in quoteToTerminal(), never types or submits, 
   // One terminal.* call site in the whole mod.
   const sites = readdirSync(mod).filter((f) => f.endsWith(".js")).flatMap((f) => readFileSync(join(mod, f), "utf8").split("\n")
     .filter((l) => !/^\s*\/\//.test(l) && /["'`]terminal\.[a-z_]+["'`]/.test(l)).map((l) => `${f}: ${l.trim()}`));
-  expect(sites).toEqual(['main.js: if (ok) run("terminal.paste");']);
+  expect(sites).toEqual(['main.js: if (ok) run("terminal.paste");', `main.js: ${TERMINAL_SCROLL.trim()}`]);
 });
 
 test("the check catches a second paste, a submit in the quote, a quote command and git push", () => {
@@ -192,6 +212,13 @@ test("the check catches a second paste, a submit in the quote, a quote command a
   expect(inject(src.replace('      case "copy": if (this.sel)', '      case "quote": this.quote(cx, "cmd"); return true;\n      case "copy": if (this.sel)'))
     .some((x) => x.includes("action() has a quote case"))).toBe(true);
   expect(inject(src.replace('if (this.debug && name === "debugQuote")', 'if (name === "debugQuote")')).some((x) => x.includes("debug guard"))).toBe(true);
+  // A second scroll, a scroll of another terminal, and a scroll in another file.
+  expect(inject(`${src}\n${TERMINAL_SCROLL}\n`).some((x) => x.includes("scrolls 2 times"))).toBe(true);
+  expect(inject(`${src}\nrun("terminal.scroll", { terminal: other, lines });\n`).some((x) => x.includes("terminal command terminal.scroll"))).toBe(true);
+  expect(inject(`${src}\nrun("terminal.scroll", { to: "top" });\n`).some((x) => x.includes("terminal command terminal.scroll"))).toBe(true);
+  writeFileSync(join(dir, "ui.js"), `${readFileSync(join(mod, "ui.js"), "utf8")}\n${TERMINAL_SCROLL}\n`);
+  expect(inject(src).some((x) => x.includes("ui.js") && x.includes("terminal command terminal.scroll"))).toBe(true);
+  writeFileSync(join(dir, "ui.js"), readFileSync(join(mod, "ui.js"), "utf8"));
   // terminal.send anywhere, and git for anything but remote get-url.
   expect(inject(`${src}\nrun("terminal.send", { text: "x" });\n`).some((x) => x.includes("terminal.send"))).toBe(true);
   expect(inject(`${src}\nexec("git", ["push"]);\n`).some((x) => x.includes("git other than remote get-url"))).toBe(true);

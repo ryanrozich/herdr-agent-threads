@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
-import { CAP, check, IMAGE_PAGE_MAX, IMAGE_PAGE_MIN, OPS } from "../mods/agent-threads/server/protocol.js";
+import { CAP, capabilities, check, IMAGE_PAGE_MAX, IMAGE_PAGE_MIN, OPS } from "../mods/agent-threads/server/protocol.js";
 import { REMOTE_FILES, fetchImages, imageArgs, imageFolder, imageLines, IMG_ARG } from "../mods/agent-threads/remote.js";
 import { setup, fakeMachine, fixture, frame, makeCx, unsliced, Threads, H, app } from "./render-harness.js";
 import { fakeServers } from "./server-route.js";
@@ -102,6 +102,24 @@ test("image is an op of the protocol, and server/image.js goes to the machine wi
     expect(check({ ...req, ...bad })?.code, JSON.stringify(bad)).toBe("bad_request");
   }
 });
+
+test("image in version 2: a field it does not have is refused by name, hello lists its bounds, and a prompt that is not there says not to ask again", async () => {
+  const req = { id: 1, v: 2, op: "image", file: "/x/a.jsonl", harness: "claude", u: U, i: 0, at: 0, max: IMAGE_PAGE_MIN, deadline_ms: 1000 };
+  expect(check(req)).toBe(null);
+  expect(check({ ...req, n: 1 })?.message).toContain('"n"');
+  expect(check({ ...req, v: 1, n: 1 })).toBe(null);
+  expect(capabilities().image).toEqual({ rev: 1, max_min: IMAGE_PAGE_MIN, max_max: IMAGE_PAGE_MAX });
+  const ask = await server();
+  expect((await ask({ op: "hello" })).r.ok?.capabilities?.image?.rev).toBe(1);
+  const file = jsonl([claudeLine(U, [png(4, 4, 3)])]);
+  const addr = { v: 2, op: "image", file, harness: "claude" };
+  const got = (await ask({ ...addr, u: U, i: 0 })).r;
+  expect(got.v).toBe(2);
+  expect(got.ok?.count).toBe(1);
+  // Neither error is worth the same request again.
+  expect((await ask({ ...addr, u: "00000000-0000-4000-8000-000000000049", i: 0 })).r).toMatchObject({ v: 2, error: { code: "read_failed", retry: "no" } });
+  expect((await ask({ ...addr, u: U, i: 5 })).r).toMatchObject({ v: 2, error: { code: "bad_request", retry: "no" } });
+}, 30000);
 
 test("the server gives a Claude prompt's images in pages that join into the image's own bytes", async () => {
   const a = png(40, 30, 7);
