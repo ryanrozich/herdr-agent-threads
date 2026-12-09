@@ -17,6 +17,7 @@ import { ALL_ROWS, agentWritesEnds, filterRows, ledgerItems, ledgerJoin, ledgerT
 import { countSender, parseSenders } from "../core/senders.js";
 import { CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
 import { watchSession, watchFolder } from "./watch.js";
+import { imagePage, imageStore } from "./image.js";
 
 // The read loop's chunk sizes, as main.js has them (test/server-protocol.test.js compares).
 export const CHUNK = 2 * 1024 * 1024;
@@ -313,6 +314,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   const timers = new Set();
   let closed = false;
   let subs = 0;
+  let images = null;
 
   const later = (ms, fn) => {
     const t = setTimeout(() => { timers.delete(t); fn(); }, ms);
@@ -882,6 +884,19 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     }
   }
 
+  // One page of one pasted image of a prompt (server/image.js). It asks nothing of the session
+  // held here: the prompt's line is found in the transcript by its id.
+  async function image(req) {
+    let ok;
+    // The store's timer is one of this server's own (ended by close), and does not hold the
+    // process open.
+    images ??= imageStore({ now, later: (ms, fn) => { const t = later(ms, fn); t.unref?.(); return t; } });
+    try { ok = await imagePage(req, images, env); }
+    catch (err) { if (err instanceof RangeError) return JSON.stringify(failure(req.id, "bad_request", err.message, req.v)); throw err; }
+    if (!ok) return JSON.stringify(failure(req.id, "read_failed", "the prompt's line or its images were not found", req.v, { retry: "no" }));
+    return JSON.stringify(reply(req.id, ok, req.v));
+  }
+
   // Follow: the session's watchers, kept while follows come.
   function wake(e) { for (const f of e.follows) f.check(); }
   function watchOn(e) {
@@ -1236,6 +1251,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           case "search": return search(req, signal);
           case "senders.check": return sendersCheck(req, signal);
           case "ledger": return ledger(req, signal);
+          case "image": return image(req);
         }
         return JSON.stringify(failure(id, "unknown_op", "unknown op", v));
       })();
