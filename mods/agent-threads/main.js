@@ -160,10 +160,10 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, cutHead, shiftKey, tailOf, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
-import { WIN_PAGE, WIN_BULK, OLDER_ROOM, endOk, winOf, forgetWin, openAtEnd, pageOlder, olderPlan, letGo, reach, unreach, sideOn, canPage, endNote, numOf, shownNote, olderHits, olderHit } from "./endwin.js";
+import { OLDER_ROOM, winOf, forgetWin, olderPlan, reach, sideOn, canPage, endNote, numOf, shownNote, olderHits, olderHit, paneOpen, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
@@ -3157,7 +3157,7 @@ export default class Threads extends View {
     const p = this.pinnedList()[i];
     if (!p) return false;
     if (!p.turn) {
-      // Before the turns held: they load back to it, and the pin is gone to then (olderLand).
+      // Before the turns held: they load back to it, and the pin is gone to then (endwin.js).
       if (p.state === "beyond" && this.reachFor(p.s, p.pin.n, cx, { pin: p.pin })) return true;
       this.say(p.state === "gone" ? `#${p.pin.n} is no longer in this session. Unpin to clear it.` : p.state === "beyond" ? `#${p.pin.n} is older than the turns this session shows` : "Still reading this session", "pin", cx, 4000);
       return true;
@@ -3829,27 +3829,10 @@ export default class Threads extends View {
       beat();
     }
   }
-  // A session with nothing read yet, in a Chat, on a server whose turns can be asked before a
-  // number: its newest page first (endwin.js openAtEnd), and serverPull goes on from its cursor.
-  // While the server has not read the file whole, the pane shows the tail it sent and asks
-  // again (readAgain). A session that held a window and started over (restart: back) opens with
-  // as many turns as it held, its panes' keys moved to the new numbers. Anything else (an older
-  // server, a refusal, nothing to show in time, a pane that looks at every turn) is the whole
-  // pull. null: the read stopped. "tail": a tail is shown. true: the page is in. false: the
-  // whole pull.
-  async pullEnd(s, cx, io) {
-    if (s.cursor || s.srvKeep || !(s.endTail || (!s.turns.length && !droppedOf(s)))) return false;
-    if ((this.mem && this.mem.kind !== "chat") || this.traj || !endOk(capsOn(s.on))) return false;
-    const w = winOf(s);
-    const got = await openAtEnd(s, this.endIo(s, cx, io), w.back ? Math.min(WIN_BULK, Math.max(WIN_PAGE, w.back)) : WIN_PAGE, w.back != null ? 0 : null);
-    if (got === null) return null;
-    if (got === "tail") { this.readAgain = true; return "tail"; }
-    delete winOf(s).back;
-    if (got === "page") return true;
-    // The tail it showed is not what a pull from the top goes on from.
-    if (s.endTail || s.turns.length) this.restart(s, true);
-    return false;
-  }
+  // A Chat's session with nothing read opens at its end (endwin.js paneOpen), and serverPull
+  // goes on from its cursor. null: the read stopped. "tail": a tail is shown. true: the page is
+  // in. false: the whole pull.
+  pullEnd(s, cx, io) { return paneOpen(this, s, capsOn(s.on), () => this.endIo(s, cx, io)); }
   // What endwin.js needs of this pane for session s. io: a read's (serverPull), which holds the
   // window's read turn while a request is out; none for a page before, asked outside a read.
   endIo(s, cx, io = null) {
@@ -3902,61 +3885,11 @@ export default class Threads extends View {
   }
   // The line over session s's turns (endwin.js endNote), or null for one held whole.
   endLine(s) { return s.endTail || droppedOf(s) ? endNote(s, this.endOpts(s)) : null; }
-  // Asks for the page before what the pane holds of its session when one is wanted (endwin.js
-  // olderPlan: the reader is near the oldest turn held, reaches for a turn before it, or every
-  // turn is wanted), one request at a time for the session. With none wanted, the turns far
-  // from the view are let go once every reader is back at the newest (letGo). Run from each
-  // draw, from the list's top row changing, and from the 1 s timer; never while the window
-  // rests. A page that fails leaves the turns held as they are and is asked for again after a
-  // pause; the session is read at once meanwhile, which says what the page could not (a server
-  // that is another one, a machine that is not reached).
-  olderCheck(cx) {
-    const s = this.current();
-    if (!s?.srv || this.resting || this.forgotten || !s.loaded) return;
-    const o = this.endOpts(s);
-    const plan = droppedOf(s) ? olderPlan(this, s, o) : null;
-    if (plan?.stop) { unreach(s); this.say(`#${plan.stop} is older than this window can hold`, "circle-x", cx, 4000); return; }
-    if (!plan) {
-      const k = o.all ? 0 : cutHead(s, letGo(s, o.caps, this));
-      if (k) { this.trimmedAll(s, k); for (const p of [this, ...sharers(s)]) if (p.mem) p.mem.bytes = p.heldBytes(); }
-      return;
-    }
-    cx.spawn(async (cx) => {
-      const { got, pause, land } = await pageOlder(s, this.endIo(s, cx), plan.limit, this.olderWait);
-      if (this.forgotten) return;
-      // A server that does not answer a page before a number after all: the whole session.
-      if (got === "off" && this.sessions.includes(s)) this.restart(s, true);
-      if ((got === "off" || got === "failed") && this.current() === s) this.read(cx);
-      if (land && this.current() === s) this.olderLand(s, land, cx);
-      if (!this.resting) cx.notify();
-      // The draw after the pause asks again, with no key pressed.
-      if (!pause) return;
-      await cx.sleep(pause);
-      if (!this.forgotten && !this.resting) cx.notify();
-    });
-  }
-  // Whether olderCheck has something to do for s now: a page to ask for, or turns to let go.
-  olderNow(s) {
-    if (this.resting || !s.loaded) return false;
-    const o = this.endOpts(s);
-    return Boolean((droppedOf(s) && olderPlan(this, s, o)) || (!o.all && letGo(s, o.caps, this)));
-  }
-  // The turn the pane reached back for is held (endwin.js reach): a pin is gone to as its key
-  // goes, any other turn is selected and shown.
-  olderLand(s, land, cx) {
-    if (land.pin) {
-      const i = this.pinnedList().findIndex((p) => p.pin === land.pin);
-      if (i >= 0) this.goPin(i, cx);
-      return;
-    }
-    const si = this.sessions.indexOf(s);
-    const key = `${si}:${land.n - droppedOf(s)}`;
-    if (si < 0 || !this.findTurn(key)) return;
-    this.sel = key;
-    this.follow = false;
-    this.toBottom = false;
-    this.scrollTo = { key, how: "center", flash: true };
-  }
+  // The page before what the pane holds of its session when one is wanted, or the turns far
+  // from the view let go (endwin.js paneCheck). Run after a draw that found it due (olderNow),
+  // and from the 1 s timer; never while the window rests.
+  olderCheck(cx) { paneCheck(this, cx); }
+  olderNow(s) { return paneDue(this, s); }
   // Whether this computer's link is up, opened for the window first if need be (localLink).
   // With the beta switch off, never: no link is opened, and no server started here.
   wsUp(cx) { return this.serverLocal === true ? localLink(cx, this, this.wsBackoff ?? WS_BACKOFF).ready() : Promise.resolve(false); }
@@ -12626,7 +12559,7 @@ export default class Threads extends View {
     return null;
   }
   // Turn n of the pane's session is before the turns it holds: the pages before come until it
-  // is held (endwin.js reach), and then it is selected, or what land says is done (olderLand).
+  // is held (endwin.js reach), and then it is selected, or what land says is done (paneCheck).
   // False when it is held, or the session's older turns cannot be asked for.
   reachFor(s, n, cx, land = null) {
     if (!cx || !s || s !== this.current() || !canPage(s, capsOn(s.on)) || !reach(s, n, land)) return false;

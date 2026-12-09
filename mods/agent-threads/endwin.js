@@ -404,3 +404,80 @@ export function shownNote(s) {
   const t = tailOf(s);
   return t ? ` in the newest ${num(t.shown)} turns` : "";
 }
+
+// ---- the pane's part (main.js pullEnd, olderCheck, olderNow), kept here for main.js's size ----
+// p is the pane. Of its own it gives: endIo(s, cx) (io above), endOpts(s) ({ caps, room, all }
+// for olderPlan), say, trimmedAll, heldBytes, restart, read, goPin, pinnedList and findTurn.
+
+// A session with nothing read yet, in a Chat, on a server whose turns can be asked before a
+// number: its newest page first (openAtEnd), and the read goes on from its cursor. While the
+// server has not read the file whole, the pane shows the tail it sent and asks again
+// (readAgain). A session that held a window and started over (main.js restart: back) opens
+// with as many turns as it held, its panes' keys moved to the new numbers. Anything else (an
+// older server, a refusal, nothing to show in time, a pane that looks at every turn) is the
+// whole pull. null: the read stopped. "tail": a tail is shown. true: the page is in. false:
+// the whole pull. io: makes the read's io, asked for only when the end is.
+export async function paneOpen(p, s, caps, io) {
+  if (s.cursor || s.srvKeep || !(s.endTail || (!s.turns.length && !droppedOf(s)))) return false;
+  if ((p.mem && p.mem.kind !== "chat") || p.traj || !endOk(caps)) return false;
+  const w = winOf(s);
+  const got = await openAtEnd(s, io(), w.back ? Math.min(WIN_BULK, Math.max(WIN_PAGE, w.back)) : WIN_PAGE, w.back != null ? 0 : null);
+  if (got === null) return null;
+  if (got === "tail") { p.readAgain = true; return "tail"; }
+  delete winOf(s).back;
+  if (got === "page") return true;
+  // The tail it showed is not what a pull from the top goes on from.
+  if (s.endTail || s.turns.length) p.restart(s, true);
+  return false;
+}
+// Asks for the page before what the pane holds of its session when one is wanted (olderPlan:
+// the reader is near the oldest turn held, reaches for a turn before it, or every turn is
+// wanted), one request at a time for the session. With none wanted, the turns far from the
+// view are let go once every reader is back at the newest (letGo). A page that fails leaves
+// the turns held as they are and is asked for again after a pause; the session is read at once
+// meanwhile, which says what the page could not (a server that is another one, a machine that
+// is not reached).
+export function paneCheck(p, cx) {
+  const s = p.current();
+  if (!s?.srv || p.resting || p.forgotten || !s.loaded) return;
+  const o = p.endOpts(s);
+  const plan = droppedOf(s) ? olderPlan(p, s, o) : null;
+  if (plan?.stop) { unreach(s); p.say(`#${plan.stop} is older than this window can hold`, "circle-x", cx, 4000); return; }
+  if (!plan) {
+    const k = o.all ? 0 : cutHead(s, letGo(s, o.caps, p));
+    if (k) { p.trimmedAll(s, k); for (const x of panesOn(s, p)) if (x.mem) x.mem.bytes = x.heldBytes(); }
+    return;
+  }
+  cx.spawn(async (cx) => {
+    const { got, pause, land } = await pageOlder(s, p.endIo(s, cx), plan.limit, p.olderWait);
+    if (p.forgotten) return;
+    // A server that does not answer a page before a number after all: the whole session.
+    if (got === "off" && p.sessions.includes(s)) p.restart(s, true);
+    if ((got === "off" || got === "failed") && p.current() === s) p.read(cx);
+    if (land && p.current() === s) paneLand(p, s, land, cx);
+    if (!p.resting) cx.notify();
+    // The draw after the pause asks again, with no key pressed.
+    if (!pause) return;
+    await cx.sleep(pause);
+    if (!p.forgotten && !p.resting) cx.notify();
+  });
+}
+// Whether paneCheck has something to do for s now: a page to ask for, or turns to let go.
+export function paneDue(p, s) {
+  if (p.resting || !s.loaded) return false;
+  const o = p.endOpts(s);
+  return Boolean((droppedOf(s) && olderPlan(p, s, o)) || (!o.all && letGo(s, o.caps, p)));
+}
+// The turn the pane reached back for is held (reach): a pin is gone to as its key goes, any
+// other turn is selected and shown.
+function paneLand(p, s, land, cx) {
+  if (land.pin) {
+    const i = p.pinnedList().findIndex((x) => x.pin === land.pin);
+    if (i >= 0) p.goPin(i, cx);
+    return;
+  }
+  const si = p.sessions.indexOf(s);
+  const key = `${si}:${land.n - droppedOf(s)}`;
+  if (si < 0 || !p.findTurn(key)) return;
+  Object.assign(p, { sel: key, follow: false, toBottom: false, scrollTo: { key, how: "center", flash: true } });
+}
