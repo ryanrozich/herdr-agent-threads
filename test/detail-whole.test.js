@@ -43,9 +43,13 @@ test("a result that is one long line, cut by the read, is not said to show 1 of 
   // What the first read brings of a line of 100,000 characters: its first 24,576.
   const entry = { st: "ok", input: "cat bundle.min.js", whole: "cat bundle.min.js", wholeLen: 17, out: "x".repeat(24576), lines: 1, err: false };
   v.calls.set(v.dwant.key, { ...entry, view: callView(entry, true) });
+  // The pane's 120 ms timer, once the selection has settled, with the read of the rest still out.
+  v.pageRead = () => new Promise(() => {});
+  v.dwant.at -= 200;
+  cx.everies.find((x) => x.ms === 120).fn(cx);
   const said = words(frame(v, cx));
   expect(said).not.toContain("Showing 1 of 1 lines");
-  expect(said).toContain("Showing part of one long line");
+  expect(said).toContain("Showing part of one long line · Reading more…");
 });
 
 test("Copy on a result longer than the first read puts the whole result on the clipboard", async () => {

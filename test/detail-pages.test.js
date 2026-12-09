@@ -426,8 +426,9 @@ test("Retry after a read that failed reads on from where the reader is", async (
   expect(await waitFor(() => { tick(); return Boolean(p.err); })).toBe(true);
   let c = frame(v, cx);
   const a = v.trajReport().call.page.a;
-  const text = frameTree(v, cx)("th-traj-out-text");
+  expect(a).toBe(p.rows - WIN_ROWS);
   expect(a).toBeGreaterThan(1000);
+  expect(frameTree(v, cx)("th-traj-out-text")).toEqual([BIG.split("\n").slice(a, a + WIN_ROWS).join("\n")]);
   expect(words(c.slice(idx(c, "th-traj-out-page")))[0]).toEndWith(" · Could not read more");
   expect(has(c, "th-traj-out-retry")).toBe(true);
   // Nothing more is asked for until Retry.
@@ -436,13 +437,20 @@ test("Retry after a read that failed reads on from where the reader is", async (
   const n = frames(cx);
   press(c, "th-traj-out-retry", cx);
   expect([p.err, n.asked > 0, pageBusy(v)]).toEqual([null, true, true]);
-  // The window stays where it was while the result is read again up to it.
+  // The window stays where it was, its rows empty, while the result is read again up to it.
   c = frame(v, cx);
   expect([v.trajReport().call.page.a, has(c, "th-traj-out-retry")]).toEqual([a, false]);
+  expect(frameTree(v, cx)("th-traj-out-text")).toEqual([Array.from({ length: WIN_ROWS }, () => "").join("\n")]);
   expect(await rest()).toBe(true);
   expect(p.err).toBe(null);
-  expect(frameTree(v, cx)("th-traj-out-text")).toEqual(text);
-  expect(v.trajReport().call.page.a).toBe(a);
+  // Read past where it failed, the rows in view are the result's: the window has them in its
+  // middle now that there are rows after them.
+  c = frame(v, cx);
+  const top = Math.floor(y / p.rowH);
+  const b = v.trajReport().call.page.a;
+  expect(b).toBe(top - Math.floor((WIN_ROWS - Math.ceil(400 / p.rowH)) / 2));
+  expect(frameTree(v, cx)("th-traj-out-text")).toEqual([BIG.split("\n").slice(b, b + WIN_ROWS).join("\n")]);
+  expect(p.pages.length).toBe(2);
 }, 60000);
 
 test("the rows are measured in design px at any zoom, and the widest window keeps the sideways scroll", async () => {
