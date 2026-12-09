@@ -12,28 +12,10 @@ import { setup, fakeMachine, draw } from "./render-harness.js";
 import { droppedOf } from "../mods/agent-threads/budget.js";
 import { WIN_KEEP, winOf } from "../mods/agent-threads/endwin.js";
 import { parseSeq } from "../mods/agent-threads/server/protocol.js";
-import { claudeOn, cleanup, endServer, ends, heldRead, note, numbers, older, paneOn, prompts, pulls, range, secondPane, session, turnLines, waitFor } from "./endwin-harness.js";
+import { claudeOn, cleanup, endServer, ends, heldRead, idle, note, numbers, older, pageUntil, paneOn, place, prompts, pulls, range, secondPane, session, turnLines, waitFor } from "./endwin-harness.js";
 
 setup();
 afterEach(cleanup);
-
-const idle = (v) => { const s = v.current(); return Boolean(s?.loaded && !v.reading && !winOf(s).out); };
-// The reader's place, as a drawn list leaves it: the row at the top, the selected turn, and no
-// jump on the way. follow: whether the pane follows the newest turn.
-function place(v, top, sel = v.sel, follow = false) {
-  Object.assign(v, { topKey: top, sel, follow, toBottom: false, scrollTo: null, bottomShown: follow });
-}
-// Asks for pages before until `until` holds, as the pane's draws and its 1 s timer do. prep:
-// run before each ask (a reader who keeps scrolling up).
-async function pageUntil(v, cx, until, prep = null, tries = 20) {
-  for (let i = 0; i < tries && !until(); i++) {
-    prep?.();
-    v.olderCheck(cx);
-    await waitFor(() => idle(v) || until(), 5000);
-    await waitFor(() => idle(v), 5000);
-  }
-  return until();
-}
 
 test("a session of 130 turns opens with its newest 50 under the numbers 81 to 130, and is never read from its top", async () => {
   const m = fakeMachine("m1");
@@ -403,6 +385,31 @@ test("a search counts its matches in turns before the ones held, and a step past
   // No turn before the ones held was loaded for the search.
   expect(older(st)).toEqual([]);
   expect(droppedOf(s)).toBe(80);
-  draw(v, cx);
-  expect(v.matchPlace().n).toBe(v.matchKeys().length + 1);
+  // What the field says once the rows are built: a frame draws, and its timers run.
+  const says = async (text) => { await waitFor(() => { draw(v, cx); cx.flush(0); return v.filterCount() === text; }, 5000); return v.filterCount(); };
+  const at = () => v.findTurn(v.sel)?.prompt ?? null;
+  // The matches the pane holds are turns 100 and 120, by the session's numbers and not by their
+  // place among the 50 held.
+  await says("1 of 3 · newest first");
+  expect(v.matchKeys().map((k) => v.findTurn(k).prompt)).toEqual(["prompt 100", "prompt 120"]);
+  // The older step: to the newest match first when none is selected, then back to turn 100,
+  // the oldest match held. The count the reader sees includes the match not loaded.
+  for (let i = 0; i < 2 && at() !== "prompt 100"; i++) v.action("olderMatch", cx);
+  expect(at()).toBe("prompt 100");
+  expect(await says("2 of 3 · newest first")).toBe("2 of 3 · newest first");
+  expect(older(st)).toEqual([]);
+  // One more step is past the oldest match held: the turns load back to turn 12, in one page as
+  // large as the way there, and it is selected.
+  expect(v.action("olderMatch", cx)).toBe(true);
+  expect(await waitFor(() => droppedOf(s) === 11 && idle(v))).toBe(true);
+  expect(older(st)).toEqual([expect.objectContaining({ from: "end", before: 81, limit: 69 })]);
+  expect(at()).toBe("prompt 12");
+  expect(v.follow).toBe(false);
+  expect(v.olderMatches()).toBe(0);
+  expect(await says("3 of 3 · first mention")).toBe("3 of 3 · first mention");
+  // Nothing is before it: one more step asks for no page and stays.
+  v.action("olderMatch", cx);
+  await waitFor(() => idle(v));
+  expect(older(st).length).toBe(1);
+  expect(at()).toBe("prompt 12");
 }, 60000);

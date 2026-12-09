@@ -163,7 +163,7 @@ import { isDiagram, drawDiagram } from "./diagram.js";
 import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
-import { OLDER_ROOM, winOf, forgetWin, olderPlan, reach, sideOn, canPage, endNote, numOf, shownNote, olderHits, olderHit, paneOpen, paneCheck, paneDue } from "./endwin.js";
+import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, endNote, numOf, shownNote, olderHits, olderHit, turnAt, paneOpen, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
@@ -3886,10 +3886,10 @@ export default class Threads extends View {
   // The line over session s's turns (endwin.js endNote), or null for one held whole.
   endLine(s) { return s.endTail || droppedOf(s) ? endNote(s, this.endOpts(s)) : null; }
   // The page before what the pane holds of its session when one is wanted, or the turns far
-  // from the view let go (endwin.js paneCheck). Run after a draw that found it due (olderNow),
-  // and from the 1 s timer; never while the window rests.
+  // from the view let go (endwin.js paneCheck), for each session the pane shows. Run after a
+  // draw that found it due (olderNow), and from the 1 s timer; never while the window rests.
   olderCheck(cx) { paneCheck(this, cx); }
-  olderNow(s) { return paneDue(this, s); }
+  olderNow() { return paneDue(this); }
   // Whether this computer's link is up, opened for the window first if need be (localLink).
   // With the beta switch off, never: no link is opened, and no server started here.
   wsUp(cx) { return this.serverLocal === true ? localLink(cx, this, this.wsBackoff ?? WS_BACKOFF).ready() : Promise.resolve(false); }
@@ -4034,12 +4034,14 @@ export default class Threads extends View {
     // turns by their place among those. They take the whole session's numbers, which a read
     // from the top gives, and a session opened at its end again moves back (pullEnd: back).
     const cut = s.srv || s.cursor ? droppedOf(s) : 0;
-    const held = s.turns.length;
+    // One held whole too: opened at its end again, its turns take the numbers of a window.
+    const held = (s.srv || s.cursor) && endOk(capsOn(s.on)) ? s.turns.length : 0;
     forgetWin(s);
     forgetSize(s);
     dropLook(s);
     Object.assign(s, newSession(s.id, s.file, s.on ?? null), { reason: s.reason, version: s.version + 1, partial: false, clock: s.clock, senders: s.senders });
-    if (cut) { this.trimmedAll(s, -cut); winOf(s).back = held; }
+    if (cut) this.trimmedAll(s, -cut);
+    if (held) winOf(s).back = held;
     // Read through a session server: its turns are asked for again from none, with versions
     // above this one (serverPull).
     if (s.srv || s.cursor) Object.assign(s, { cursor: null, vbase: s.version, srvV: 0 });
@@ -9590,8 +9592,8 @@ export default class Threads extends View {
         go(i >= 0 && i < steps.length ? i : at);
         return true;
       }
-      // The session's first turn, loaded back to when the pane holds only its newest.
-      case "first": if (this.sessions.length !== 1 || this.filterText() || this.view === "pinned" || !this.reachFor(this.current(), 1, cx)) go(0); return true;
+      // The first turn of the oldest session shown, loaded back to when the pane holds only its newest.
+      case "first": if (this.filterText() || this.view === "pinned" || !this.reachFor(this.sessions[0], 1, cx)) go(0); return true;
       case "latest": this.jumpLatest(true); return true;
       // A search: the next match back in time (older) or forward (newer). With no match
       // selected, either goes to the newest. At either end the selection stays: the search
@@ -9631,7 +9633,7 @@ export default class Threads extends View {
       case "open":
         // Enter in a "#12" jump: keep the turn selected and leave the field.
         // A number before the turns held: they load back to it (reachFor).
-        if (jumpTarget(this.query) != null) { if (!this.jumpKey(jumpTarget(this.query))) this.reachFor(this.current(), jumpTarget(this.query), cx); this.setSearchField(""); this.query = ""; this.filtering = false; this.h.focus(); return true; }
+        if (jumpTarget(this.query) != null) { const to = this.jumpAt(jumpTarget(this.query)); if (to && typeof to !== "string") this.reachFor(to, jumpTarget(this.query), cx); this.setSearchField(""); this.query = ""; this.filtering = false; this.h.focus(); return true; }
         // A search: Enter also hands the keys to the list, so p and the digits work on a result.
         if (this.filtering && this.query) this.toList();
         // Show earlier or Show later, selected by up or down at the window's edge.
@@ -11287,7 +11289,7 @@ export default class Threads extends View {
   filterCount() {
     const n = jumpTarget(this.query);
     // A number before the turns held (endwin.js): Enter loads back to it (reachFor).
-    if (n != null) return !n ? "turn #" : this.jumpKey(n) ? `turn ${n}` : n <= droppedOf(this.current() ?? {}) && canPage(this.current(), capsOn(this.current().on)) ? `turn ${n} · Enter loads it` : `no turn ${n}`;
+    if (n != null) return !n ? "turn #" : this.jumpKey(n) ? `turn ${n}` : this.jumpAt(n) ? `turn ${n} · Enter loads it` : `no turn ${n}`;
     const q = this.filterText();
     if (!q) return null;
     // The matches so far, while the session is still being looked through (findStep): a count
@@ -12549,20 +12551,18 @@ export default class Threads extends View {
 
   // Turn n of the newest session that has one.
   // n is the whole session's number, as the rows show it (no): a turn the pane does not hold
-  // has no key (reachFor loads back to it).
+  // has no key, and jumpAt gives its session (reachFor loads back to it; endwin.js turnAt).
+  jumpAt(n) { return turnAt(this, n, (s) => capsOn(s.on)); }
   jumpKey(n) {
-    for (let si = this.sessions.length - 1; si >= 0; si--) {
-      const s = this.sessions[si];
-      const i = n - (s.endTail ? 0 : droppedOf(s));
-      if (s.turns[i - 1]) return `${si}:${i}`;
-    }
-    return null;
+    const to = this.jumpAt(n);
+    return typeof to === "string" ? to : null;
   }
-  // Turn n of the pane's session is before the turns it holds: the pages before come until it
-  // is held (endwin.js reach), and then it is selected, or what land says is done (paneCheck).
-  // False when it is held, or the session's older turns cannot be asked for.
+  // Turn n of a session the pane shows is before the turns it holds: the pages before come
+  // until it is held (endwin.js reach), and then it is selected, or what land says is done
+  // (paneCheck), unless the reader has moved since. False when it is held, or the session's
+  // older turns cannot be asked for.
   reachFor(s, n, cx, land = null) {
-    if (!cx || !s || s !== this.current() || !canPage(s, capsOn(s.on)) || !reach(s, n, land)) return false;
+    if (!cx || !s || !this.sessions.includes(s) || !canPage(s, capsOn(s.on)) || !reach(s, n, land, this)) return false;
     this.olderCheck(cx);
     return true;
   }
@@ -12698,7 +12698,7 @@ export default class Threads extends View {
     if (this.openActive() && !this.openDrew && (!s || s.loaded || s.error || this.refusedNow())) this.openFinish();
     // A session held by its end: the page before when the reader is near it, asked for after
     // this draw (a draw starts no task), once.
-    if (s?.srv && !this.olderDue && this.olderNow(s)) {
+    if (!this.olderDue && this.olderNow()) {
       this.olderDue = true;
       this.after(cx, 0, (cx) => { this.olderDue = false; this.olderCheck(cx); });
     }
@@ -14244,8 +14244,7 @@ export default class Threads extends View {
       // A scroll by the wheel alone draws the list, not the pane: a top row that came near the
       // oldest turn of a session held by its end asks for a draw of the pane, which asks for
       // the page before (body, olderCheck).
-      const cur = moved ? this.current() : null;
-      if (cur?.srv && droppedOf(cur) && olderPlan(this, cur, this.endOpts(cur))) this.stickyDue = true;
+      if (moved && this.olderNow()) this.stickyDue = true;
       try { this.trackPlace(); this.noteTopDay(); } catch (e) { this.drawFailed(e, null); }
       // The end of the list on screen clears the latest button's dot; a new turn or reply
       // with the end off screen sets it (the 120 ms timer redraws the header, since the
