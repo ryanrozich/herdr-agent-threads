@@ -123,7 +123,7 @@ import { splitAddress, fileKey, sessionKeyOn, coreHash, parseHello, REMOTE_FILES
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
-import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf } from "./localsrv.js";
+import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn } from "./localsrv.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
@@ -987,12 +987,9 @@ async function localWsInfo() {
   if (r?.code === 0) { try { j = JSON.parse(String(r.stdout).trim()); } catch { j = null; } }
   return j && j.host === "127.0.0.1" && Number.isInteger(j.port) && typeof j.token === "string" ? j : null;
 }
-// gpui-kit's WebSocket, loaded only once a link is opened: a Herdr without it refuses, and the
-// pane reads with the local reader.
-async function wsConnect(url) {
-  const { WebSocket } = await import("websocket");
-  return WebSocket.connect(url);
-}
+// gpui-kit's WebSocket, loaded only once a link is opened: a Herdr without it has no link
+// (localsrv.js), and the pane reads with the local reader.
+const wsModule = () => import("websocket");
 // Whether sessions on machine on (this computer: null) are read through its session server now.
 const srvUp = (on) => (on ? serverOn(on) : windowState().ws?.up === true);
 // A session's address in a request to the server: its file, harness, and for OpenCode its
@@ -2167,10 +2164,21 @@ export default class Threads extends View {
     this.applyExtras(text, cx);
   }
 
+  // The Session server switch as the file has it: a local session is read again, through the
+  // server or with the local reader (read decides, and starts over when the reader changes).
+  serverSet(on, cx) {
+    const wasLocal = this.serverLocal === true;
+    const was = this.localOn();
+    this.serverLocal = on;
+    if (wasLocal && !on) this.wsLetGo();
+    if (cx && was !== this.localOn() && this.current() && !this.current().on) this.read(cx);
+  }
+
   // quoteKey, the link rules and the sender rules, compiled once here (never while drawing).
-  // A file that does not parse keeps the ones last read.
+  // A file that does not parse keeps the ones last read, but for the Session server switch,
+  // which every pane takes from the file's text (localsrv.js serverWantedIn).
   applyExtras(text, cx = null) {
-    if (text != null && String(text).trim() !== "" && parseSettings(text).error) return;
+    if (text != null && String(text).trim() !== "" && parseSettings(text).error) { this.serverSet(serverWantedIn(text), cx); return; }
     const x = parseExtras(text);
     const quoteWas = this.quoteKey;
     this.quoteKey = x.quoteKey;
@@ -2179,13 +2187,7 @@ export default class Threads extends View {
     if (this.quoteKey !== quoteWas && this.fieldFocused !== "quote") { this.quoteDraft = null; this.setQuoteField(this.quoteKey); }
     this.prefsNotes = x.notes;
     this.trajPrefs = x.trajectory;
-    // The Session server switch: a local session is read again, through the server or with the
-    // local reader (read decides, and starts over when the reader changes).
-    const wasLocal = this.serverLocal === true;
-    const was = this.localOn();
-    this.serverLocal = x.serverLocal;
-    if (wasLocal && !this.serverLocal) this.wsLetGo();
-    if (cx && was !== this.localOn() && this.current() && !this.current().on) this.read(cx);
+    this.serverSet(x.serverLocal, cx);
     this.trajNotes = x.trajNotes;
     this.linkNotes = x.linkNotes;
     this.senderNotes = x.senderNotes;
@@ -3893,7 +3895,7 @@ export default class Threads extends View {
   localOn() { return this.serverLocal === true && !localNo(); }
   // Whether this computer's link is up, opened for the window first if need be (localLink).
   // Never when localOn is false: no link is opened, and no server started here.
-  wsUp(cx) { return this.localOn() ? localLink(cx, this, { info: localWsInfo, connect: wsConnect, shown: windowShown, backoff: this.wsBackoff }).ready() : Promise.resolve(false); }
+  wsUp(cx) { return this.localOn() ? localLink(cx, this, { info: localWsInfo, mod: wsModule, shown: windowShown, backoff: this.wsBackoff }).ready() : Promise.resolve(false); }
   // The switch turned off: this pane no longer follows through the link, and once no pane
   // does, the window lets it go. Left open, a link with nothing to follow would see the server
   // end after its idle time, and reconnecting would start the server here again, switch off.

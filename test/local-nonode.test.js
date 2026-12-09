@@ -117,8 +117,10 @@ test("a computer whose Node is 20.11 reads with the pane's own reader, and the w
   const b = localPane(fixture("--only", "2"));
   expect(await waitFor(() => onReader(b.v))).toBe(true);
   expect(hellos()).toBe(1);
-  // Over the hour: the next read asks once more, and finds the same Node.
+  // Over the hour (the answer's time put back, and the time the window's link went down, which
+  // the second pane's first read let go): the next read asks once more, and finds the same Node.
   w.localNo.at = Date.now() - LOCAL_NO_MS - 1;
+  w.wsDownAt = Date.now() - LOCAL_NO_MS - 1;
   a.v.read(a.cx);
   expect(await waitFor(() => hellos() === 2 && onReader(a.v) && windowState().localNo != null)).toBe(true);
   expect(windowState().localNo.why).toBe("old node");

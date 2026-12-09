@@ -305,11 +305,13 @@ function wsConnect(url) {
   });
 }
 function wsCloseAll() { for (const s of wsSockets) { try { s.close(); } catch { /* closed */ } } }
-// The "websocket" module a mod imports: the stand-in above, or (off) one whose connect fails
-// every time, as the import itself does on a Herdr that has no such module. setup() puts the
-// stand-in back.
+// The "websocket" module a mod imports: the stand-in above, or (off) one whose WebSocket is
+// null, for a Herdr that has no such module (there the import itself fails, and the mod takes
+// both the same way: localsrv.js; a module already imported keeps an export a later stand-in
+// leaves out, so it is named). "refuse": the module is there and every connect fails. setup()
+// puts the stand-in back.
 export function wsModule(on = true) {
-  mock.module("websocket", () => ({ WebSocket: { connect: (url) => (on ? wsConnect(url) : Promise.reject(new Error("this Herdr has no websocket module"))) } }));
+  mock.module("websocket", () => ({ WebSocket: on ? { connect: (url) => (on === "refuse" ? Promise.reject(new Error("WebSocket connect failed")) : wsConnect(url)) } : null }));
 }
 // A PATH for fakeMachine with every program of this one's PATH but node: each linked into one
 // temp folder, so jq, perl and sh stay and core/rpc.sh finds no node (exit 5).

@@ -4,12 +4,13 @@
 // read waits for the settings, which say whether the server is wanted. "serverLocal": false in
 // the settings keeps the pane on its own reader, with no server started. The switch on the
 // settings card (now under Session server) turns it off and on, and Reset to defaults leaves it
-// as it is. The server is the real daemon in a home of the test's own (localMachine).
+// as it is. A settings file that does not parse reads as on too, unless its text still says
+// false. The server is the real daemon in a home of the test's own (localMachine).
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync } from "node:fs";
 import { setup, fixture, localMachine, ownOf, wsSockets, wsLog, settingsWrites, theme, H } from "./render-harness.js";
 import { SETTINGS, cleanup, expected, hellos, localPane, onReader, onServer, serverCalls, settingsFile, settled, sleep, turnText, turnsOf, waitFor, written } from "./local-harness.js";
-import { serverWanted } from "../mods/agent-threads/localsrv.js";
+import { serverWanted, serverWantedIn } from "../mods/agent-threads/localsrv.js";
 
 setup();
 // After setup: settings.js imports Herdr's own module, which setup stands in for.
@@ -26,11 +27,88 @@ test("the settings say the server is wanted unless they hold false", () => {
   expect(serverWanted({ serverLocal: null })).toBe(true);
   expect(serverWanted({ serverLocal: "no" })).toBe(true);
   expect(serverWanted({ serverLocal: false })).toBe(false);
-  // No file, an empty one, one from before the switch, and one that does not parse: all on.
-  for (const text of [null, "", "{}", '{"textSize": 15}', "{ nope"]) expect(parseExtras(text).serverLocal).toBe(true);
+  // No file, an empty one, and one from before the switch: all on.
+  for (const text of [null, "", "{}", '{"textSize": 15}']) expect(parseExtras(text).serverLocal).toBe(true);
   expect(parseExtras('{"serverLocal": false}').serverLocal).toBe(false);
   expect(parseExtras('{"serverLocal": true}').serverLocal).toBe(true);
+  // A file that does not parse is never given to parseExtras (main.js applyExtras): its text
+  // says on, unless it still holds the key as false.
+  for (const text of ["{ nope", '{ "textSize": 15, }', '{ "serverLocal": true, }', '{ "serverLocal": "false", }', '{ "serverLocalX": false, "serverLocal": falsey }', null, ""]) expect(serverWantedIn(text)).toBe(true);
+  for (const text of ['{ "serverLocal": false, }', '{"textSize": 15,, "serverLocal" :\n false}', '{ "serverLocal":false']) expect(serverWantedIn(text)).toBe(false);
 });
+
+// Whether the card draws the Session server switch on (its knob at its end).
+function switchOn(v, cx) {
+  v.width = 545; v.paneW = 573; v.rootH = 700;
+  if (!v.settingsOpen) v.action("settings", cx);
+  H.rec = [];
+  v.settingsCard(theme);
+  const c = H.rec;
+  H.rec = null;
+  return ownOf(c, "th-set-server").some((e) => e[0] === "justify_end");
+}
+
+test("a settings file that does not parse reads as the defaults: a pane opened on it reads its 8 turns through the server, and the card's switch is on", async () => {
+  localMachine();
+  H.recordFiles[SETTINGS] = '{ "textSize": 15, }\n';
+  H.extractCalls = [];
+  const file = fixture("--only", "8");
+  const { v, cx } = localPane(file);
+  expect(await waitFor(() => onServer(v))).toBe(true);
+  expect(typeof v.prefsError).toBe("string");
+  expect(v.serverLocal).toBe(true);
+  expect(turnsOf(v.current())).toEqual(expected(file));
+  expect(v.current().error ?? null).toBeNull();
+  // The pane's own reader never read the file, and one server was started.
+  expect(H.extractCalls).toEqual([]);
+  expect(localStarts().length).toBe(1);
+  expect(wsSockets.length).toBe(1);
+  expect(switchOn(v, cx)).toBe(true);
+  // The file is left as the person has it.
+  expect(settingsWrites).toEqual([]);
+  expect(H.recordFiles[SETTINGS]).toBe('{ "textSize": 15, }\n');
+}, 60000);
+
+test('a settings file that does not parse and still says "serverLocal": false starts no server, for a pane opened on it and for one that had read it whole', async () => {
+  localMachine();
+  settingsFile({ serverLocal: false, textSize: 15 });
+  const f1 = fixture("--only", "3");
+  const a = localPane(f1);
+  expect(await waitFor(() => onReader(a.v))).toBe(true);
+  expect(a.v.prefsError ?? null).toBeNull();
+  // A hand edit leaves a comma too many: the file no longer parses.
+  H.recordFiles[SETTINGS] = '{ "serverLocal": false, "textSize": 15, }\n';
+  a.v.readPrefs(a.cx);
+  expect(await waitFor(() => typeof a.v.prefsError === "string")).toBe(true);
+  const b = localPane(fixture("--only", "6"));
+  expect(await waitFor(() => onReader(b.v))).toBe(true);
+  expect(typeof b.v.prefsError).toBe("string");
+  await sleep(300);
+  expect([a.v.serverLocal, b.v.serverLocal]).toEqual([false, false]);
+  expect(onReader(a.v) && onReader(b.v)).toBe(true);
+  expect(serverCalls()).toEqual([]);
+  expect(localStarts()).toEqual([]);
+  expect(wsSockets.length).toBe(0);
+  expect(switchOn(b.v, b.cx)).toBe(false);
+}, 60000);
+
+test("a pane on its own reader moves to the server, its 3 turns shown throughout, when the file that said false no longer parses and no longer says so", async () => {
+  localMachine();
+  settingsFile({ serverLocal: false });
+  const file = fixture("--only", "3");
+  const { v, cx } = localPane(file);
+  expect(await waitFor(() => onReader(v))).toBe(true);
+  expect(localStarts()).toEqual([]);
+  let least = 3;
+  H.recordFiles[SETTINGS] = '{ "textSize": 15, }\n';
+  v.readPrefs(cx);
+  expect(await waitFor(() => { least = Math.min(least, v.current().turns.length); return onServer(v); }, 30000)).toBe(true);
+  expect(typeof v.prefsError).toBe("string");
+  expect(v.serverLocal).toBe(true);
+  expect(least).toBe(3);
+  expect(turnsOf(v.current())).toEqual(expected(file));
+  expect(localStarts().length).toBe(1);
+}, 60000);
 
 test("with no settings file, a local session of 8 turns comes through the session server, and no local read of the file is started first", async () => {
   localMachine();

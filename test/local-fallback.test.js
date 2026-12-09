@@ -1,11 +1,12 @@
 // bun test: with this computer's sessions read through its session server by default, every
 // way the server can fail to come up, or go away, leaves the pane showing its session with its
-// own reader: a Herdr without the websocket module, an hc that cannot start a terminal, a
-// cache folder that cannot be written, a start that takes longer than the mod waits, and a
-// server that stops and cannot be started again. A pane never shows fewer turns on the way,
-// and none of these marks the computer as unable to run a server (that is Node's absence
-// alone, test/local-nonode.test.js). The server is the real daemon in a home of the test's
-// own (localMachine).
+// own reader: a Herdr without the websocket module, a connect that is refused, an hc that
+// cannot start a terminal, a cache folder that cannot be written, a start that takes longer
+// than the mod waits, and a server that stops and cannot be started again. A pane never shows
+// fewer turns on the way. Only the missing module marks the computer as unable to run a server,
+// as Node's absence does (test/local-nonode.test.js): the others are failed tries, asked again
+// after a wait that grows (test/local-retry.test.js). The server is the real daemon in a home
+// of the test's own (localMachine).
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -13,6 +14,7 @@ import { setup, fixture, localMachine, wsModule, wsSockets, H } from "./render-h
 import { cleanup, expected, hellos, localPane, onReader, onServer, refuseStart, serverCalls, servers, settled, sleep, turnText, turnsOf, waitFor } from "./local-harness.js";
 import { session, turnLines, prompts, range, pageUntil } from "./endwin-harness.js";
 import { droppedOf, windowState } from "../mods/agent-threads/budget.js";
+import { LOCAL_NO_MS } from "../mods/agent-threads/localsrv.js";
 
 setup();
 afterEach(async () => { wsModule(true); await cleanup(); });
@@ -28,34 +30,85 @@ const backOn = (v, cx) => () => {
   return onServer(v);
 };
 
-test("a Herdr without the websocket module: the pane reads with its own reader, nothing is tried again inside the wait, and the link opens once the module is there", async () => {
+test("a Herdr without the websocket module: the pane reads with its own reader, nothing is written or started on this computer, and the window keeps that answer until the switch is turned off and on", async () => {
   localMachine();
+  H.keepSettings = true;
   wsModule(false);
   const file = fixture("--only", "3");
   const { v, cx } = localPane(file);
   expect(await waitFor(() => onReader(v) && link()?.state === "down")).toBe(true);
   expect(turnsOf(v.current())).toEqual(expected(file));
   expect(v.current().error ?? null).toBeNull();
+  // The module was asked for before anything else: no hello, no scripts, no terminal, no socket.
+  expect(serverCalls()).toEqual([]);
+  expect(existsSync(cache())).toBe(false);
+  expect(localStarts()).toEqual([]);
   expect(wsSockets.length).toBe(0);
-  // The server itself could start: only the link could not open. Not Node's absence.
-  expect(localStarts().length).toBe(1);
-  expect(windowState().localNo ?? null).toBeNull();
-  // Inside the link's wait a read asks nothing of this computer.
-  const asked = serverCalls().length;
+  // The window keeps the answer as it keeps a missing Node, and it is no failed try (retryAfter).
+  expect(windowState().localNo?.why).toBe("no websocket");
+  expect(windowState().wsFails ?? 0).toBe(0);
+  // Inside the hour a read asks nothing, of the module or of this computer, even with the
+  // link's own wait over; neither does a second pane.
+  link().downAt = 0;
   appendFileSync(file, turnText(300));
   v.read(cx);
   expect(await waitFor(() => onReader(v) && v.current().turns.length === 4)).toBe(true);
-  expect(serverCalls().length).toBe(asked);
-  // The wait over and the module there: the same pane is taken back by the server.
+  const b = localPane(fixture("--only", "6"));
+  expect(await waitFor(() => onReader(b.v))).toBe(true);
+  expect(link()?.state ?? "down").toBe("down");
+  expect(serverCalls()).toEqual([]);
+  expect(localStarts()).toEqual([]);
+  // The module there (a newer Herdr would be another window; here the stand-in is put back) and
+  // the switch turned off and on: the pane is taken back by the server, its turns shown.
   wsModule(true);
   let least = 4;
+  v.action("serverLocal", cx);
+  expect(await waitFor(() => onReader(v) && !v.prefsSaving)).toBe(true);
+  expect(windowState().localNo?.why).toBe("no websocket");
+  v.action("serverLocal", cx);
+  expect(windowState().localNo ?? null).toBeNull();
   const on = backOn(v, cx);
-  link().downAt = 0;
-  v.read(cx);
   expect(await waitFor(() => { least = Math.min(least, v.current().turns.length); return on(); }, 60000)).toBe(true);
   expect(least).toBe(4);
   expect(turnsOf(v.current())).toEqual(expected(file));
+  expect(localStarts().length).toBeGreaterThanOrEqual(1);
 }, 90000);
+
+test("an hour after a Herdr without the websocket module said so, the module is asked for again, and still nothing is started without it", async () => {
+  localMachine();
+  wsModule(false);
+  const file = fixture("--only", "3");
+  const { v, cx } = localPane(file);
+  expect(await waitFor(() => onReader(v) && link()?.state === "down")).toBe(true);
+  const first = link();
+  const said = windowState().localNo;
+  expect(said?.why).toBe("no websocket");
+  // The hour over (the answer's time and the link's put back by hand): a read opens a link,
+  // which asks for the module, gets none, and the window keeps the answer for another hour.
+  said.at -= LOCAL_NO_MS;
+  first.downAt -= LOCAL_NO_MS;
+  v.read(cx);
+  expect(await waitFor(() => link() !== first && link()?.state === "down" && onReader(v))).toBe(true);
+  expect(windowState().localNo?.why).toBe("no websocket");
+  expect(windowState().localNo).not.toBe(said);
+  expect(serverCalls()).toEqual([]);
+  expect(localStarts()).toEqual([]);
+  expect(turnsOf(v.current())).toEqual(expected(file));
+}, 60000);
+
+test("a websocket module whose connect is refused: the server was started, the pane reads with its own reader, and it is a failed try, not an answer kept for the hour", async () => {
+  localMachine();
+  wsModule("refuse");
+  const file = fixture("--only", "3");
+  const { v } = localPane(file);
+  expect(await waitFor(() => onReader(v) && link()?.state === "down")).toBe(true);
+  expect(turnsOf(v.current())).toEqual(expected(file));
+  expect(v.current().error ?? null).toBeNull();
+  expect(localStarts().length).toBe(1);
+  expect(wsSockets.length).toBe(0);
+  expect(windowState().localNo ?? null).toBeNull();
+  expect(windowState().wsFails).toBe(1);
+}, 60000);
 
 test("an hc that cannot be run: the scripts are in place, no server starts, and the pane reads with its own reader", async () => {
   localMachine();
