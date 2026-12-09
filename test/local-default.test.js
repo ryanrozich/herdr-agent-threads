@@ -10,9 +10,10 @@ import { appendFileSync } from "node:fs";
 import { setup, fixture, localMachine, ownOf, wsSockets, wsLog, settingsWrites, theme, H } from "./render-harness.js";
 import { SETTINGS, cleanup, expected, hellos, localPane, onReader, onServer, serverCalls, settingsFile, settled, sleep, turnText, turnsOf, waitFor, written } from "./local-harness.js";
 import { serverWanted } from "../mods/agent-threads/localsrv.js";
-import { parseExtras } from "../mods/agent-threads/settings.js";
 
 setup();
+// After setup: settings.js imports Herdr's own module, which setup stands in for.
+const { parseExtras } = await import("../mods/agent-threads/settings.js");
 afterEach(cleanup);
 
 const LABEL = "Read this computer's sessions through the server";
