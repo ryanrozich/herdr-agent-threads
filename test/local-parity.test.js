@@ -11,8 +11,9 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setup, fixture, localMachine, pathLess, root, H } from "./render-harness.js";
-import { cleanup, expected, localPane, newWindow, onReader, onServer, settingsFile, turnsOf, waitFor } from "./local-harness.js";
+import { setup, fixture, localMachine, pathLess, root, wsSockets, H } from "./render-harness.js";
+import { cleanup, expected, localPane, newWindow, onReader, onServer, settingsFile, turnsOf, waitFor, written } from "./local-harness.js";
+import { windowState } from "../mods/agent-threads/budget.js";
 import { sessionDiff } from "./server-harness.js";
 import { harnessOfFile, idOfFile, dbOfFile } from "../mods/agent-threads/harness.js";
 
@@ -99,7 +100,7 @@ test("the made-up Codex session is the one of 12 turns the other tests of this f
   expect(refOf(codexSession(12)).map((t) => t[1])).toEqual(Array.from({ length: 12 }, (_, i) => `Price the cart line ${i + 1}`));
 });
 
-test("without sqlite3 an OpenCode session shows the same gap through the server as with the pane's own reader: no turns, and a reason", async () => {
+test("without sqlite3 an OpenCode session shows the same gap through the server as with the pane's own reader: no turns, and the same reason", async () => {
   // Neither the server's calls (the made-up computer's PATH) nor the pane's own (this
   // process's) find sqlite3.
   const path = pathLess(["sqlite3"]);
@@ -108,18 +109,40 @@ test("without sqlite3 an OpenCode session shows the same gap through the server 
   process.env.PATH = path;
   try {
     const done = (v) => { const s = v.current(); return Boolean(v.prefsLoaded && s && !v.reading && !v.resolving && (s.error || s.loaded || s.missing)); };
-    const gap = (s) => ({ turns: s.turns.length, why: Boolean(s.error) || s.missing === true });
+    const localStarts = () => H.terminalStarts.filter((x) => x.on == null);
+    // The reason as the extractor gives it: the server's reply has its own words before it, and
+    // names the script by the folder it runs it from. The shell's own words for a program it
+    // cannot find differ (bash "line 24: sqlite3: command not found", dash "24: sqlite3: not
+    // found").
+    const REASON = /The extractor stopped \(exit 127\): (?:\S*\/)?opencode\.sh: (?:line )?\d+: sqlite3: (?:command )?not found/;
+    const why = (s) => REASON.exec(String(s.error ?? ""))?.[0].replace(/\S*\/opencode\.sh/, "opencode.sh") ?? null;
     localMachine({ path });
     settingsFile({ serverLocal: false });
     const own = localPane(oc);
     expect(await waitFor(() => done(own.v), 40000)).toBe(true);
-    const a = gap(own.v.current());
+    const a = own.v.current();
+    // The first pane read with its own reader: no server, no link.
+    expect(a.srv ?? false).toBe(false);
+    expect(localStarts()).toEqual([]);
+    expect(wsSockets.length).toBe(0);
     newWindow();
     settingsFile(null);
     const srv = localPane(oc);
     expect(await waitFor(() => done(srv.v), 40000)).toBe(true);
-    const b = gap(srv.v.current());
-    expect(a).toEqual({ turns: 0, why: true });
-    expect(b).toEqual(a);
+    const b = srv.v.current();
+    // The second read through the server: one was started, the link is up, the session's turns
+    // were asked of it, and the reason the pane shows is the server's reply.
+    expect(b.srv).toBe(true);
+    expect(localStarts().length).toBe(1);
+    expect(wsSockets.length).toBe(1);
+    expect(windowState().ws?.state).toBe("up");
+    expect(written("turns").filter((m) => m.harness === "opencode" && m.oid === idOfFile(oc) && m.db === dbOfFile(oc)).length).toBeGreaterThan(0);
+    expect(b.error.startsWith("This computer's session server said read_failed: ")).toBe(true);
+    expect(a.error.startsWith("The extractor stopped ")).toBe(true);
+    // The same gap either way: no turns, nothing loaded, not taken for a missing file, and the
+    // one reason, sqlite3 not found.
+    for (const s of [a, b]) expect({ turns: s.turns.length, loaded: Boolean(s.loaded), missing: s.missing === true }).toEqual({ turns: 0, loaded: false, missing: false });
+    expect(why(a)).toMatch(/^The extractor stopped \(exit 127\): opencode\.sh: (?:line )?\d+: sqlite3: (?:command )?not found$/);
+    expect(why(b)).toBe(why(a));
   } finally { process.env.PATH = was; }
 }, 120000);
