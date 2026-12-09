@@ -176,26 +176,28 @@ test("cd on a row: the tooltip is the whole command for a cd to another folder a
 });
 
 // ---- slice 2: a call's Input and Result in the detail, as data ----
-const { DETAIL_LINES, DETAIL_LINE_CHARS, DETAIL_CHARS, cutText, callView, tabLabels, stepTab, dollarRows, dollarText, bodyState, callHead } = detail;
+const { DETAIL_LINES, DETAIL_LINE_CHARS, cutText, callView, tabLabels, stepTab, dollarRows, dollarText, bodyState, callHead } = detail;
 
 test("a detail's text is cut by source lines and characters, never by measuring, and says how much it has", () => {
-  expect(cutText("a\nb\nc")).toEqual({ text: "a\nb\nc", shown: 3, total: 3, cut: false });
-  // The trailing line break is not a line.
-  expect(cutText("a\nb\n")).toEqual({ text: "a\nb", shown: 2, total: 2, cut: false });
+  expect(cutText("a\nb\nc")).toEqual({ text: "a\nb\nc", shown: 3, total: 3, cut: false, mid: false });
+  // The trailing line break is not a line, whatever the reader counted after it.
+  expect(cutText("a\nb\n")).toEqual({ text: "a\nb", shown: 2, total: 2, cut: false, mid: false });
+  expect(cutText("a\nb\n", 3)).toMatchObject({ shown: 2, total: 2, cut: false });
   // The reader's whole count, when it kept less than it counted.
   expect(cutText("a\nb", 36)).toMatchObject({ shown: 2, total: 36, cut: true });
   const many = Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join("\n");
-  expect(cutText(many)).toMatchObject({ shown: DETAIL_LINES, total: 200, cut: true });
+  expect(cutText(many)).toMatchObject({ shown: DETAIL_LINES, total: 200, cut: true, mid: false });
   expect(cutText(many).text.split("\n").at(-1)).toBe(`line ${DETAIL_LINES}`);
-  // A one-line 24 KB result is held to one line's characters.
-  const one = cutText("x".repeat(24576));
-  expect(one).toMatchObject({ shown: 1, total: 1, cut: true });
-  expect(one.text.length).toBe(DETAIL_LINE_CHARS);
-  expect(one.text.endsWith("…")).toBe(true);
-  // And the whole is held to DETAIL_CHARS, whatever its lines.
-  const wide = cutText(Array.from({ length: 50 }, () => "y".repeat(300)).join("\n"));
-  expect(wide.text.length).toBeLessThanOrEqual(DETAIL_CHARS + DETAIL_LINES);
-  expect(wide.cut).toBe(true);
+  // A one-line 24 KB result the reader cut goes on in rows of one line's characters, every
+  // character of it there, and is no whole line: shown says 0 of 1, never 1 of 1.
+  const one = cutText("x".repeat(24576), 1, true);
+  expect(one).toMatchObject({ shown: 0, total: 1, cut: true, mid: true });
+  expect(one.text.split("\n").every((r) => r.length <= DETAIL_LINE_CHARS)).toBe(true);
+  expect(one.text.replaceAll("\n", "")).toBe("x".repeat(24576));
+  // Wide lines are rows too, so the first window is never more than its rows of that many characters.
+  const wide = cutText(Array.from({ length: 50 }, () => "y".repeat(3000)).join("\n"));
+  expect(wide.text.length).toBeLessThanOrEqual(DETAIL_LINES * (DETAIL_LINE_CHARS + 1));
+  expect(wide).toMatchObject({ shown: 20, total: 50, cut: true, mid: false });
 });
 
 test("a call's view: the whole input when calls.sh gave it, else the summary, the result, and a shell call's command", () => {

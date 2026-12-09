@@ -210,14 +210,15 @@ test("where the buttons are goes by the pane's height: no body, tab, call or red
 
 test("a cut result says how many lines it shows, with Open in viewer a press beside it; a whole one has neither", async () => {
   for (const p of PLACES) {
-    const { v, cx } = await detailPane(p);
+    // 200 lines: more than the detail's first window of 160 rows.
+    const { v, cx } = await detailPane(p, { n: 200 });
     const c = frame(v, cx);
     const from = idx(c, "th-traj-out-cut");
-    expect([p[0], words(c.slice(from))[0], idx(c, "th-traj-out-more") > from]).toEqual([p[0], "Showing 60 of 120 lines", true]);
+    expect([p[0], words(c.slice(from))[0], idx(c, "th-traj-out-more") > from]).toEqual([p[0], "Showing 160 of 200 lines", true]);
     const n = overlays.length;
     press(c, "th-traj-out-more", cx);
     expect([p[0], overlays.length]).toEqual([p[0], n + 1]);
-    expect([p[0], overlays.at(-1).props.output.text]).toEqual([p[0], out(120)]);
+    expect([p[0], overlays.at(-1).props.output.text]).toEqual([p[0], out(200)]);
     const whole = await detailPane(p, { n: 12 });
     const w = frame(whole.v, whole.cx);
     expect([p[0], has(w, "th-traj-out-cut"), has(w, "th-traj-out-more")]).toEqual([p[0], false, false]);
@@ -277,7 +278,7 @@ test("on the tabs line the viewer's button says Viewer, with the same tooltip an
   const tip = "Open the result in the viewer (o)";
   // Under the list at 317 px, the narrowest with words, and the bottom dock's 360 px detail.
   for (const p of [["under", 317, false, "right"], ["bottom", 1213, true, "bottom"]]) {
-    const { v, cx } = await detailPane(p, { bodyH: 165, rootH: 400 });
+    const { v, cx } = await detailPane(p, { bodyH: 165, rootH: 400, n: 200 });
     const c = frame(v, cx);
     const line = c.slice(idx(c, "th-traj-tabs"), idx(c, "th-traj-detail-body"));
     expect([p, words(line).slice(2), line.filter((e) => e[0] === "tooltip").map((e) => e[1])]).toEqual([p, ["Copy", "Viewer"], ["Copy the output", tip]]);
@@ -296,9 +297,9 @@ test("Result is the state line, the $ line, the text and the cut line, drawn in 
   for (const p of PLACES) {
     for (const size of [{}, { bodyH: 165, rootH: 400 }]) {
       for (const [row, state] of [[{ interrupted: true, noResult: true }, ["The turn was interrupted"]], [null, []]]) {
-        const { v, cx } = await detailPane(p, { ...size, row });
+        const { v, cx } = await detailPane(p, { ...size, row, n: 200 });
         const drawn = frameTree(v, cx)("th-traj-detail-scroll");
-        expect([p[0], size, drawn]).toEqual([p[0], size, [...state, "$ bun test", callView(entry(120), true).result.text, "Showing 60 of 120 lines", "Open in viewer"]]);
+        expect([p[0], size, drawn]).toEqual([p[0], size, [...state, "$ bun test", callView(entry(200), true).result.text, "Showing 160 of 200 lines", "Open in viewer"]]);
       }
     }
   }

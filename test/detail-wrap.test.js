@@ -82,7 +82,8 @@ test("The Input tab keeps a 140 character command on one line that scrolls sidew
 });
 
 test("Around a text wider than the detail, the fields, the cut line and the $ line keep the detail's width", async () => {
-  const long = Array.from({ length: 80 }, (_, i) => `${String(i + 1).padStart(3)}  ${"wide column ".repeat(12)}`).join("\n");
+  // 200 lines: more than the detail's first window of 160 rows, so it has a cut line.
+  const long = Array.from({ length: 200 }, (_, i) => `${String(i + 1).padStart(3)}  ${"wide column ".repeat(12)}`).join("\n");
   for (const p of PLACES) {
     const { v, cx } = await detailPane(p, { out: long });
     v.dtab = "result";
