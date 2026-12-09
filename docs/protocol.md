@@ -90,7 +90,7 @@ The server reads a session the first time it is named and keeps it in memory. It
 A cursor says how far a client has read:
 
 ```json
-{ "head": "00000000-0000-4000-9000-000000000002", "offset": 5517, "seq": "golden.12" }
+{ "head": "00000000-0000-4000-9000-000000000002", "offset": 5812, "seq": "golden.12" }
 ```
 
 `head` names the transcript's first record (`null` when it has none yet), `offset` is the bytes read, and `seq` is the server's run id, a dot, and the session's version. The version rises each time a read changes the session. A client keeps the cursor a reply gave and sends it back whole. It never builds one.
@@ -140,6 +140,7 @@ Reply:
 | `search` | `sv`, `max_q`, `limit_default`, `limit_max`, `wait_max`, `wait_default` |
 | `senders.check` | `max_max`, `rule_chars`, `wait_max`, `wait_default` |
 | `ledger` | `lv`, `limit_default`, `limit_max`, `max_min`, `max_max`, `wait_max`, `wait_default` |
+| `image` | `max_min`, `max_max` |
 | `subscribe` | `credits_default`, `credits_max` |
 
 A server from before `capabilities` answers the fields above it only. A client that finds no `capabilities` treats every op in `ops` as revision 1, and sends neither `cancel` nor `deadline_ms`.
@@ -456,6 +457,32 @@ One request reads at most `max` turns and stops after about 25 ms of matching, s
 
 A rule that would not run (no prefix or pattern, both, a pattern that is refused) answers `bad_request`, with the reason in the message.
 
+### `image`
+
+Answers one page of a pasted image of a prompt, so a client on another machine can keep the image. The transcript holds each image inside the prompt's own line. The server finds that line by its id and asks nothing of the session it holds. For `claude`, `codex` and `pi`.
+
+| Request field | Value |
+| --- | --- |
+| `u` | The prompt's line: a turn's `imgLine`. Letters, digits, `-` and `_`, at most 200. |
+| `i` | Which of the prompt's images, from 0, in the order of the turn's `images`. |
+| `at` | Optional. The byte of the image to start at. 0 when not given. |
+| `max` | Optional. The most bytes of the image in the reply, an integer from 3,072 to 720,000. 393,216 when not given. The server rounds it down to a multiple of 3, so the pages' base64 texts join into one. |
+
+Reply: `u`, `i`, `count` (the prompt's images), and for an image that has bytes `mt`, `of`, `at` and `data`.
+
+| Field | Value |
+| --- | --- |
+| `mt` | `image/png`, `image/jpeg`, `image/gif` or `image/webp`: what the image's first bytes say, not what the transcript calls it. |
+| `of` | The image's size in bytes. |
+| `at` | The byte this page starts at. |
+| `data` | Base64 of the bytes from `at`. Ask again with `at` plus the bytes received until `of` is reached. |
+| `gone` | `true` in place of the four fields above: the image was a file a paste named (Pi), and the file is no longer there. |
+| `none` | `true` in place of them: the block is not one of the four kinds, has no data, or is over 52,428,800 bytes. |
+
+An `i` past the prompt's last image answers `bad_request`. A prompt whose line is not in the transcript, or an agent whose images are not served, answers `read_failed` with `retry` `no`: asking again will not help. A transcript that could not be searched answers `internal`, which may pass on another try.
+
+The server keeps a prompt's decoded images for two minutes after the last request for them, so later pages do not read the transcript again.
+
 ## Sender rules
 
 A sender rule marks a prompt typed in the terminal as a message from another agent, and names the sender. A client sends its rules as the list the mod keeps under `senders` in its settings file:
@@ -583,7 +610,7 @@ An error reply has a `code` from this list, a `message` for a person, and `retry
 | `bad_version` | `no` | `v`, or every version in hello's `versions`, is not one the server speaks. The error's `versions` field lists those it has. For `ledger`: `lv` is not the server's ledger version. |
 | `unknown_op` | `no` | The server has no such op. |
 | `bad_cursor` | `restart` | A `next` token of `turns` or `ledger` from another server run, or from before the session was read again, or of a `detail` result the server no longer keeps. Start the pull over. |
-| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. |
+| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `image`: the prompt's line or its images were not found, and `retry` is `no`. |
 | `internal` | `later` | A fault in the server. |
 | `bad_token` | `no` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
 | `cancelled` | `no` | The request was ended by `cancel`, or its connection closed, or it was a `search` that a newer search on the same `stream` took the place of. |
