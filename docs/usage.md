@@ -190,8 +190,8 @@ The switch **Read this computer's sessions through the server**, under Session s
 What runs on your computer with the switch on:
 
 - **A terminal in Herdr's list**, named `agent-threads-server-` and eight characters that change with the mod's version. The mod starts it the same way it does on another machine. Closing it stops the server; the mod starts it again when a pane next needs it.
-- **One Node process** in that terminal, which needs Node 22.12 or newer. It ends by itself a while after the last pane stops reading through it.
-- **A port on 127.0.0.1**, reachable from this computer only, behind a token kept in a file only you can read (`~/.cache/agent-threads/run/ws.json`).
+- **One Node process** in that terminal, which needs Node 22.12 or newer. It ends by itself ten minutes after the last pane stops reading through it.
+- **A port on 127.0.0.1**, reachable from this computer only, behind a token kept in a file only you can read (`ws.json` in `~/.cache/agent-threads/run`).
 - **The mod's scripts** under `~/.cache/agent-threads/`, one folder per version. An update of the mod starts a server of the new version, and the old one ends when nothing reads through it.
 
 A computer without Node, or with one older than 22.12, runs none of this: the mod checks once, writes nothing there, and each pane reads the files itself. It checks again after an hour, or at once when you turn the switch off and on (after installing Node, say). If the server cannot start for another reason, or it stops and cannot be started again within about 20 seconds, the panes go back to reading the files themselves: each reads its session again from its start and carries on, and keeps showing the turns it had until that read is done. The mod tries the server again after ten minutes. Sessions on other machines are read the same way either way. Turning the switch on reads the session again; turning it off reads it again the same way, turns kept, and lets the connection to the server go, so the server ends on its own once nothing reads through it.
