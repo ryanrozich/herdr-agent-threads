@@ -54,10 +54,9 @@ test("a list short enough to fit on screen asks for no page by its top row, and 
   expect(note(v)).toBe("Showing the newest 200 of 700 turns. Older turns load as you scroll up");
 }, 60000);
 
-test("a scroll by the wheel alone that brings the first turn held to the top asks for the page before, with no key pressed", async () => {
+test("a scroll by the wheel alone that brings the top row near the oldest turn held asks for the page before, with no key pressed", async () => {
   const m = fakeMachine("m1");
-  // Turns of two days, so each day has its line in the list.
-  claudeOn(m, session(130, { nextDay: 100 }));
+  claudeOn(m, session(130));
   const st = endServer("m1");
   const { v, cx } = await paneOn("m1/t4");
   const s = v.current();
@@ -68,27 +67,27 @@ test("a scroll by the wheel alone that brings the first turn held to the top ask
   settleRows(v, cx);
   expect(older(st)).toEqual([]);
   const rows = v.rows();
-  // The day's line over the first turn held: with it at the top, turn 81 is the first turn on screen.
-  const day = rows.findIndex((r, i) => r.kind === "day" && rows[i + 1]?.key === "0:1");
-  expect(day >= 0 ? "found" : rows.slice(0, 12).map((r) => `${r.kind} ${r.key}`).join(", ")).toBe("found");
-  const end = day + 6;
-  expect(end).toBeLessThan(rows.length);
+  // The ninth turn held, and the row over it, which is of the eighth.
+  const ninth = rows.findIndex((r) => r.key === "0:9");
+  expect(ninth).toBeGreaterThan(0);
+  expect(rows[ninth - 1].key).toMatch(/(^|:)0:8(:|$)/);
   // The reader has scrolled up there by the wheel: nothing selected near, not following.
   Object.assign(v, { follow: false, sel: null, toBottom: false, scrollTo: null });
-  drawRange(v, day, end);
-  drawRange(v, day, end);
-  expect(v.topKey).toBe(rows[day].key);
+  drawRange(v, ninth, ninth + 5);
+  drawRange(v, ninth, ninth + 5);
+  expect(v.topKey).toBe("0:9");
   expect(v.bottomShown).toBe(false);
   Object.assign(v, { stickyDue: false, toBottom: false, scrollTo: null });
   expect(v.olderNow()).toBe(false);
-  // One row more: the same turns are on screen, so nothing else asks for a draw of the pane.
-  // The top row is the first turn held now, and the list's own draw asks for one.
-  drawRange(v, day + 1, end);
-  expect(v.topKey).toBe("0:1");
+  // One row more draws the list alone, not the pane. The turns on screen changed, so the list
+  // asks for a draw of the pane, and a page before is due: the top row is the eighth turn held.
+  drawRange(v, ninth - 1, ninth + 4);
+  expect(v.topKey).toBe(rows[ninth - 1].key);
   expect(v.stickyDue).toBe(true);
+  expect(v.olderNow()).toBe(true);
   expect(older(st)).toEqual([]);
   // The 120 ms timer asks for the pane's draw, and that draw asks for the page after it.
-  win = { start: day + 1, end };
+  win = { start: ninth - 1, end: ninth + 4 };
   let asks = 0;
   cx.notifyHook = () => { asks++; };
   v.fastTick(cx);

@@ -14238,13 +14238,7 @@ export default class Threads extends View {
     // the pane, and taking it as the top would move a pin's place to the first row.
     if (!(range.start === 0 && range.end === 1 && rows.length > 1)) {
       this.trackOff(slots, range);
-      const top = rows[range.start]?.key ?? null;
-      const moved = top !== this.topKey;
-      this.topKey = top;
-      // A scroll by the wheel alone draws the list, not the pane: a top row that came near the
-      // oldest turn of a session held by its end asks for a draw of the pane, which asks for
-      // the page before (body, olderCheck).
-      if (moved && this.olderNow()) this.stickyDue = true;
+      this.topKey = rows[range.start]?.key ?? null;
       try { this.trackPlace(); this.noteTopDay(); } catch (e) { this.drawFailed(e, null); }
       // The end of the list on screen clears the latest button's dot; a new turn or reply
       // with the end off screen sets it (the 120 ms timer redraws the header, since the
