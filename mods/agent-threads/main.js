@@ -144,9 +144,10 @@ import { needleOf, laterRepeats, hiddenRepeat, newSearch, searchSlice, rowCells,
 import {
   LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, ledgerTurn, headParts, ledgerTotals, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN,
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
-  BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds, rowWhole,
+  BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds,
 } from "./ledger.js";
-import { Pager, readAll, scriptPage, serverPage, showNote, msgRows, chars, MSG_PAGE, OUT_CAP } from "./pages.js";
+import { scriptPage, serverPage, showNote, msgRows, chars, OUT_CAP } from "./pages.js";
+import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, msgOf } from "./pagepane.js";
 import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, stepTab, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import {
   timelineHit, tlBox, tornPoints, polyRows, tlStrip, hatchLines, tlNumbers, tlBar, tlOver, tlRow, tlPathOf, tlDraw, TL_MADE,
@@ -1823,9 +1824,8 @@ export default class Threads extends View {
     if (!c || c.st === "wait") return true;
     const whole = NO_WHOLE.has(harnessOfFile(w.file)) || c.whole !== undefined;
     const settled = c.st !== "ok" ? c.ver === s.version : whole && (c.out != null || c.ver === s.version);
-    // Its pages too: one to read or being read, or a window to draw where the view went.
-    const p = this.pageNow();
-    return !settled || !c.view || Boolean(p?.pager.wants(scrollPos(p.handle)));
+    // Its pages too (pagepane.js).
+    return !settled || !c.view || pageBusy(this);
   }
   // Something happened in the pane: the 120 ms timer runs from now, for FAST_IDLE_MS at least.
   fastWake(cx) {
@@ -2121,7 +2121,7 @@ export default class Threads extends View {
         link?.cancel(this);
       }
     } catch { /* no link */ }
-    try { this.dropKept(); this.dropCode(); this.endSelect(); this.dropPages(); } catch { /* half-made pane */ }
+    try { this.dropKept(); this.dropCode(); this.endSelect(); dropPages(this); } catch { /* half-made pane */ }
     for (const k of Object.keys(this)) delete this[k];
     this.forgotten = true;
   }
@@ -5987,7 +5987,7 @@ export default class Threads extends View {
   detailTick(cx) {
     const w = this.dwant;
     // The pages read of another call, or of one whose detail is gone, are let go.
-    if (this.dpage && (!this.traj || this.dpage.key !== w?.key)) this.dropPages();
+    if (this.dpage && (!this.traj || this.dpage.key !== w?.key)) dropPages(this);
     // Back in the Chat (leaveTraj), the want stays, so pruneCalls keeps its entry for the way
     // back, but nothing is read for a detail no one sees.
     if (!this.traj || !w || now() - w.at < DETAIL_SETTLE_MS) return;
@@ -6002,7 +6002,7 @@ export default class Threads extends View {
     if (settled) {
       const seen = c.view ? c : { ...c, view: callView(c, w.shell) };
       if (seen !== c) { this.calls.set(w.key, seen); cx.notify(); }
-      this.pageTick(cx, w, seen);
+      pageTick(this, cx, w, seen, () => gpuiBase.ScrollHandle?.new?.() ?? null);
       return;
     }
     // --tail only for an entry whose whole input is known (or a running call): a call the Chat
@@ -6044,44 +6044,7 @@ export default class Threads extends View {
     });
   }
 
-  // ---- the detail's long texts, in pages (pages.js) ----
-  // A text of the wanted call that one window does not hold (its cut texts say so, detail.js
-  // callView) gets a Pager and a scroll place of its own for its tab, made here from the entry
-  // and let go with the call (dropPages). A call read again (one still running) gets new pagers
-  // and keeps its scroll places. From the 120 ms timer: the shown tab's next page is read when
-  // the view nears the end of what is read, a page let go is read again when the view comes back
-  // to it, and a window that should move is drawn again. Nothing here runs in a draw.
-  pageTick(cx, w, c) {
-    const v = c.view;
-    if (!v) return;
-    if (this.dpage?.view !== v) {
-      if (this.dpage?.key !== w.key) this.dropPages();
-      const old = this.dpage;
-      const mk = (name, part, cut, seed, whole, lines) => {
-        const was = old?.[name];
-        was?.pager.release();
-        if (!cut?.cut) { was?.handle?.release?.(); return null; }
-        return { pager: new Pager({ seed, whole, lines, fetch: (key, max) => this.pageRead(w, part, key, max) }), handle: was?.handle ?? gpuiBase.ScrollHandle?.new?.() ?? null };
-      };
-      this.dpage = { key: w.key, view: v, input: mk("input", "in", v.summary ? null : v.input, c.whole ?? "", v.inputOf == null, 0), result: mk("result", "out", v.result, c.out ?? "", !v.outMore, c.lines) };
-    }
-    const p = this.dpage[this.dtab ?? "result"];
-    if (!p) return;
-    const pos = scrollPos(p.handle);
-    const i = p.pager.want(pos);
-    if (i >= 0) cx.spawn(async (cx) => { if ((await p.pager.load(i)) && !this.forgotten) cx.notify(); });
-    else if (p.pager.moved(pos)) cx.notify();
-  }
-  // The shown tab's pages, or null: the wanted call's, of the texts it has now.
-  pageNow(v) {
-    const d = this.dpage;
-    return d && d.key === this.dwant?.key && (v === undefined || d.view === v) ? d[this.dtab ?? "result"] : null;
-  }
-  dropPages() {
-    const d = this.dpage;
-    this.dpage = null;
-    for (const p of [d?.input, d?.result]) { p?.pager.release(); p?.handle?.release?.(); }
-  }
+  // ---- the detail's long texts, in pages (pages.js, pagepane.js) ----
   // One page of the wanted call's input or output: its output from the session's server where
   // that pages it (detail, revision 2), else by calls.sh --page on the session's machine. A key
   // that is a token is the server's; a number is the script's, a place in characters. A first
@@ -6096,34 +6059,6 @@ export default class Threads extends View {
     const r = w.on ? await shOn(await atOf(w.on), "core/calls.sh", args) : await exec("sh", [SCRIPT("core/calls.sh"), ...args]);
     if (r.code !== 0) throw new Error(clean(r.stderr) || `calls.sh exit ${r.code}`);
     return scriptPage(r.stdout, w.id, part, from);
-  }
-  // Copy on a text the first read brought only the start of: the whole of it is read first, in
-  // pages (pages.js readAll), while the button says "Copying…". The toast then says what was
-  // copied: all of it, or how much when it is over what one copy takes, or nothing.
-  copyWhole(cx, w, which) {
-    if (this.dcopy) return;
-    const mine = (this.dcopy = { key: w.key });
-    const what = which === "input" ? "input" : "output";
-    cx.spawn(async (cx) => {
-      const r = await readAll((key, max) => this.pageRead(w, which === "input" ? "in" : "out", key, max), () => !this.forgotten).catch(() => null);
-      if (this.forgotten) return;
-      if (this.dcopy === mine) this.dcopy = null;
-      if (!r) this.say(`Couldn't read the whole ${what}: nothing copied`, "circle-x", cx, 5000);
-      else this.copy(r.text, "th-traj-detail-copy", r.whole ? `Copied the whole ${what}` : `Copied the first ${r.text.length.toLocaleString("en-US")} characters of the ${what}, not all of it`, cx);
-      cx.notify();
-    });
-  }
-  // A message row's whole text (core/ledger.js rowWhole) for its detail, looked up once for a
-  // row and a state of its session, and how many of its characters are drawn (n).
-  msgOf(r) {
-    const s = this.sessions[r.si];
-    let m = this.dmsg;
-    if (m?.key !== r.key || m.turn !== r.turn || m.ver !== s?.version) {
-      const w = s ? rowWhole(s, r) : null;
-      m = this.dmsg = { key: r.key, turn: r.turn, ver: s?.version, text: w?.text ?? "", cut: w?.cut === true, n: m?.key === r.key ? m.n : MSG_PAGE };
-    }
-    // A row with no message of its own (a heading, a call, a notice) draws its own words.
-    return m.text ? m : null;
   }
 
   // A call row's click: its output box opens or closes (level 3).
@@ -15608,9 +15543,7 @@ export default class Threads extends View {
     const v = c?.view;
     return { id: w.id, st: c?.st ?? null, tabs: this.detailTabs(), tab: this.dtab ?? "result", labels: tabLabels(v),
       input: v?.input ? { shown: v.input.shown, total: v.input.total, cut: v.input.cut, summary: v.summary, of: v.inputOf } : null,
-      result: v?.result ? { shown: v.result.shown, total: v.result.total, cut: v.result.cut } : null,
-      // The shown tab's pages (pageTick): the rows read, the first one drawn and whether all are read.
-      page: ((p) => (p ? { rows: p.rows, a: p.a, done: p.done, busy: p.busy, pages: p.pages.length } : null))(this.pageNow(v)?.pager) };
+      result: v?.result ? { shown: v.result.shown, total: v.result.total, cut: v.result.cut } : null, page: pageReport(this, v) };
   }
   // y or the Trajectory button in the Chat: the Trajectory pane beside it, split off to the
   // right from TRAJ_SPLIT_MIN px wide, or focused when it is open already. Narrower, the
@@ -16825,7 +16758,7 @@ export default class Threads extends View {
     const box = v_flex().id("th-traj-detail").flex_none().min_h(0).bg(t.background)
       .when(right, (el) => el.w(width ?? 300).h_full().border_l(1).border_color(t.border))
       .when(!right, (el) => el.w_full().h(Math.max(140, Math.min(300, Math.round((this.rootH || 600) * 0.42)))).border_t(1).border_color(t.border));
-    const m = r ? this.msgOf(r) : null;
+    const m = r ? msgOf(this, r) : null;
     const text = m ? msgRows(m.text, m.n) : { text: String(d.text ?? "").slice(0, 4000), more: false };
     return box
       .child(h_flex().flex_none().h(34).px(12).gap(8).items_center().border_b(1).border_color(t.border)
@@ -16877,25 +16810,19 @@ export default class Threads extends View {
       .child(div().flex_1().min_w(0).text_size(12).text_color(label === "Result" && value === "failed" ? t.blocked : t.foreground).child(value));
     const openView = () => this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, name: r.tool });
     const cutLine = (id, part) => (part?.cut ? dim(id, showNote(part.shown, part.total, part.mid)) : null);
-    // The tab's text in pages (pageTick), once it has them: [the rows drawn, between two spaces
-    // as tall as the rows left out; the line that says what is shown, or null]. The rows' own
-    // height and width are measured, so the spaces fit at any zoom and the widest row read
-    // keeps the sideways scroll.
-    const pg = this.pageNow(v);
+    // The tab's text in pages (pagepane.js), once it has them: [the rows drawn, between two
+    // spaces as tall as the rows left out; the line that says what is shown, or null]. The rows
+    // are measured, so the spaces fit at any zoom and the widest row keeps the sideways scroll.
+    const pg = pageNow(this, v);
     const wake = (_e, cx) => { if (cx?.timer) this.fastWake(cx); };
     const paged = (pre) => {
       const P = pg.pager;
-      const win = P.window(scrollPos(pg.handle));
+      const win = pageWindow(pg);
       const n = win.note;
       const act = (id, label, tip, fn) => (el) => el.child(button(`${pre}-${id}`, label, tip, fn));
       return [v_flex().id(`${pre}-win`).flex_none().self_start().min_w(P.wide).on_scroll_wheel(wake)
         .child(div().flex_none().h(win.top))
-        .child(textBox(`${pre}-text`, win.text).on_size_change((size, cx) => {
-          const h = size.height / this.zoom() / Math.max(1, win.b - win.a);
-          const wide = size.width / this.zoom();
-          if (wide > P.wide + 1) P.wide = wide;
-          if (win.b - win.a > 1 && Math.abs(h - P.rowH) > 0.02) { P.rowH = h; cx.notify(); }
-        }))
+        .child(textBox(`${pre}-text`, win.text).on_size_change((size, cx) => { if (P.measure(win, size.width / this.zoom(), size.height / this.zoom())) cx.notify(); }))
         .child(div().flex_none().h(win.bottom)),
       n && h_flex().id(`${pre}-page`).w(inner).gap(6).items_center().flex_wrap().min_w(0)
         .child(div().text_size(11.5).text_color(t.dim).child(n.text))
@@ -16947,7 +16874,7 @@ export default class Threads extends View {
     const place = detailButtons(h, bodyW);
     const acts = (which) => [
       ["th-traj-detail-copy", "copy", copying ? "Copying…" : "Copy", which === "input" ? "Copy the input" : "Copy the output", copyText(which) != null && copyText(which) !== "",
-        (cx) => (part(which) ? this.copyWhole(cx, this.dwant, which) : cx.write_to_clipboard(String(copyText(which))))],
+        (cx) => (part(which) ? copyWhole(this, cx, this.dwant, which) : cx.write_to_clipboard(String(copyText(which))))],
       ["th-traj-detail-view", "file-search", place === "words" ? "Viewer" : "Open in viewer", "Open the result in the viewer (o)", which === "result" && c?.out != null && c.out !== "", openView],
     ].filter((a) => a[4]);
     // Added to the row that holds them: the line under the body, or the tabs line.

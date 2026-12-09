@@ -180,6 +180,26 @@ test("a Pager moves its window only when the view nears its edge", async () => {
   expect(p.window(at(p, 600 * ROW_H)).a).not.toBe(a);
 });
 
+test("a Pager takes its row height and width from what Herdr laid out, and says when the height changed", async () => {
+  const text = lines(5000);
+  const p = new Pager({ seed: text.slice(0, OUT_CAP), whole: false, fetch: pagesOf(text) });
+  await p.load(0);
+  const win = p.window(at(p, 0));
+  expect(win.b - win.a).toBe(WIN_ROWS);
+  // The same height: nothing to draw again. The widest window is kept.
+  expect(p.measure(win, 700, WIN_ROWS * ROW_H)).toBe(false);
+  expect(p.measure(win, 500, WIN_ROWS * ROW_H)).toBe(false);
+  expect([p.rowH, p.wide]).toEqual([ROW_H, 700]);
+  // At a zoom where a row is 23.75 px: the spaces are of rows that tall from then on.
+  expect(p.measure(win, 700, WIN_ROWS * 23.75)).toBe(true);
+  expect(p.rowH).toBe(23.75);
+  expect(p.measure(win, 700, WIN_ROWS * 23.75)).toBe(false);
+  const w = p.window(at(p, 900 * 23.75));
+  expect(w.top).toBe(w.a * 23.75);
+  expect(w.a).toBeLessThanOrEqual(900);
+  expect(w.b).toBeGreaterThan(900);
+});
+
 test("a Pager on a Herdr that does not say where the view is moves by its buttons", async () => {
   const text = lines(5000);
   const want = foldRows(text).rows;

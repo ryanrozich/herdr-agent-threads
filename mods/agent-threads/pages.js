@@ -211,6 +211,16 @@ export class Pager {
     const R = this.rows;
     return { a, b, text: this.rowsOf(a, b).join("\n"), top: pos ? a * this.rowH : 0, bottom: pos ? (R - b) * this.rowH : 0, note: this.note(pos, a, b) };
   }
+  // The size Herdr laid the window's rows out at (w by h px, at zoom 1): the widest window so
+  // far is kept as the text's width, and a row's height is taken from it. True when the height
+  // changed, so the spaces around the window are to be drawn again.
+  measure(win, w, h) {
+    if (w > this.wide + 1) this.wide = w;
+    const n = win.b - win.a;
+    if (n < 2 || Math.abs(h / n - this.rowH) <= 0.02) return false;
+    this.rowH = h / n;
+    return true;
+  }
   // The window moved a screenful by a button, for a Herdr that does not say where the view is.
   step(d) { this.a = Math.max(0, this.a + d * (WIN_ROWS - 8)); }
   // The line under the text, or null when it is all there: { text, earlier, later, retry }.
