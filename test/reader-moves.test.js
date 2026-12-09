@@ -27,7 +27,7 @@ const ACTIONS = {
   prev: 1, next: 1, first: 1, latest: 1, olderMatch: 1, newerMatch: 1, open: 1, jump: 1, prevDay: 1, nextDay: 1,
   outline: 1, pinned: 1, trajectory: 1, select: 1, legend: 1, deeper: 1, shallower: 1, filter: 1, escape: 1,
   "go:1": 1, "go:2": 1, "go:3": 1, "go:4": 1, "go:5": 1, "go:6": 1, "go:7": 1,
-  copy: 0, quote: 0, focus: 0, settings: 0, keys: 0, agents: 0, narrower: 0, wider: 0, fit: 0, pin: 0, undoUnpin: 0,
+  copy: 0, quote: 0, focus: 0, terminal: 0, settings: 0, keys: 0, agents: 0, narrower: 0, wider: 0, fit: 0, pin: 0, undoUnpin: 0,
 };
 const NAMED = ["up", "down", "left", "right", "home", "end", "enter", "space", "escape", "tab", "backspace", "delete", "pageup", "pagedown"];
 const PRINTABLE = [..."abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789[]-=,./?;'`\\#"];
