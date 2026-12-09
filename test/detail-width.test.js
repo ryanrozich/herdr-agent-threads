@@ -456,6 +456,8 @@ test("on a Herdr that cannot follow a drag past an element (before 0.1.18) there
   for (const p of BESIDE) {
     const { v, cx } = await detailPane(p);
     v.applyPrefs(JSON.stringify({ trajectory: { detailWidth: { [p[4]]: 480 } } }));
+    // A call of what that Herdr lacks throws, as Herdr's "not a function" does.
+    expect(() => frame(v, cx)).not.toThrow();
     const c = frame(v, cx);
     expect([p[0], has(c, "th-traj-detail"), has(c, "th-traj-detail-edge"), layout(v).detailW]).toEqual([p[0], true, false, 480]);
   }
@@ -464,6 +466,7 @@ test("on a Herdr that cannot follow a drag past an element (before 0.1.18) there
 test("on a Herdr with no column-resize pointer the edge is drawn without one and drags the same", async () => {
   lacking.add("cursor_col_resize");
   const { v, cx } = await detailPane(RIGHT);
+  expect(() => frame(v, cx)).not.toThrow();
   const c = frame(v, cx);
   expect([has(c, "th-traj-detail-edge"), c.some((e) => e[0] === "cursor_col_resize")]).toEqual([true, false]);
   const e = edge(v, cx);

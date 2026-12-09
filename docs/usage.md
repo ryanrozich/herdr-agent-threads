@@ -162,7 +162,7 @@ The page ends with Reset to defaults, which puts every control on the card back 
 | `statusLine` | true | false hides the status line, the chat's stats at the pane's very bottom |
 | `serverLocal` | false | true reads and follows the sessions on this computer through the mod's session server (Settings, Beta). Reset to defaults leaves it as it is |
 | `quoteKey` | `"q"` | one lowercase letter a–z that Threads does not already use (not a, c, g, i, j, k, o, s, t, v or w); anything else falls back to `q` with a note |
-| `trajectory.detailWidth` | none | the width you dragged the Inspector's detail to, in px, for a pane on the right and for one along the bottom: `{"right": 420, "bottom": 560}` inside the `trajectory` object. The drag writes it, and a double-click on the detail's edge takes that pane's away |
+| `trajectory.detailWidth` | none | the width you dragged the Inspector's detail to, in px, for a pane on the right and for one along the bottom: `{"right": 420, "bottom": 560}` inside the `trajectory` object. The drag writes it, and a double-click on the detail's edge removes the one for where that pane is |
 | `links` | none | link rules, below |
 | `senders` | none | sender rules, below: typed prompts that are agents' messages |
 
