@@ -3480,7 +3480,7 @@ export default class Threads extends View {
               // This computer's link dropped: once it is back (connected again, its server
               // started again if need be), the same read once more; down, the local reader.
               if (!s.on) {
-                const back = !tried && this.localOn() && (await linkUp());
+                const back = !tried && this.serverLocal === true && (await linkUp());
                 if (!live()) return;
                 if (!back) break;
                 continue;
