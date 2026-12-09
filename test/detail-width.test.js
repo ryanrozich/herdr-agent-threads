@@ -203,6 +203,22 @@ async function dragBy(v, cx, dx) {
   await settled(cx);
 }
 
+test("on the Output tab both ways into the viewer say output in their tooltips: the cut line's button and the button under the text", async () => {
+  for (const p of [...BESIDE, UNDER]) {
+    const { v, cx } = await detailPane(p);
+    const c = frame(v, cx);
+    const tipOf = (id) => {
+      const i = idx(c, id);
+      let end = c.findIndex((e, j) => j > i && e[0] === "id");
+      if (end < 0) end = c.length;
+      return i < 0 ? null : c.slice(i, end).find((e) => e[0] === "tooltip")?.[1] ?? null;
+    };
+    // 120 lines of output: 60 shown, so the cut line has its Open in viewer.
+    expect([p[0], v.trajReport().call.tab, v.trajReport().call.labels.result]).toEqual([p[0], "result", "Output 120"]);
+    expect([p[0], tipOf("th-traj-out-more"), tipOf("th-traj-detail-view"), tipOf("th-traj-detail-copy")]).toEqual([p[0], "Open the output in the viewer (o)", "Open the output in the viewer (o)", "Copy the output"]);
+  }
+});
+
 test("beside the list the detail has an edge to drag, a 5 px strip over its left border with a tooltip; under the list it has none", async () => {
   for (const p of BESIDE) {
     const { v, cx } = await detailPane(p);
@@ -464,8 +480,8 @@ test("on a Herdr that cannot follow a drag past an element (before 0.1.18) there
 });
 
 test("on a Herdr with no column-resize pointer the edge is drawn without one and drags the same", async () => {
-  lacking.add("cursor_col_resize");
   const { v, cx } = await detailPane(RIGHT);
+  lacking.add("cursor_col_resize");
   expect(() => frame(v, cx)).not.toThrow();
   const c = frame(v, cx);
   expect([has(c, "th-traj-detail-edge"), c.some((e) => e[0] === "cursor_col_resize")]).toEqual([true, false]);
