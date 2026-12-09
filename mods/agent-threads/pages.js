@@ -7,6 +7,8 @@
 // rows at once, with a space above and below as tall as the rows left out, so the scroll area is
 // as tall as every row read. A Pager holds one call's input or output: the pages read so far,
 // the rows of the pages near the ones in view (KEEP on each side), and which rows are drawn.
+// A text read from its start again (the server let go of it, a page did not fit, Retry) keeps
+// its row count and its window: the rows not read again yet are empty until they are.
 
 // The most characters a row holds, the rows drawn at once, and a row's height in px until the
 // pane has measured one (Herdr's line height for 12 px text).
@@ -146,6 +148,23 @@ export class Pager {
     this.err = null;
     this.nls = 0;
     this.mid = false;
+    this.floor = 0;
+  }
+  // Reads the text from its start again with the view where it is: the rows there were stay
+  // to scroll through (floor), so the window keeps its place, and the pages are read up to it.
+  startOver() {
+    const n = this.rows;
+    this.reset();
+    this.floor = n;
+  }
+  // The place, the row height and the width of the pager this one takes over from: the same
+  // call's text, made anew.
+  after(was) {
+    this.a = was.a;
+    this.rowH = was.rowH;
+    this.wide = was.wide;
+    this.floor = was.rows;
+    return this;
   }
   // Lets go of every page: a read still out lands nowhere.
   release() {
@@ -153,8 +172,9 @@ export class Pager {
     this.fetch = null;
     this.seed = { rows: [], carry: "", nls: 0, mid: false };
   }
-  // The rows there are to scroll through: the pages read, or the seed until the first lands.
-  get rows() { return this.pages.length ? this.n : this.seed.rows.length; }
+  // The rows there are to scroll through: the pages read, or the seed until the first lands,
+  // and no fewer than a text being read again had before, until it is read to its end.
+  get rows() { return Math.max(this.pages.length ? this.n : this.seed.rows.length, this.done ? 0 : this.floor); }
   // Whether every row can be drawn in one window, with nothing more to read.
   get plain() { return (this.done || this.short) && this.rows <= WIN_ROWS; }
   // How many characters the pager holds now, for a test of what it keeps.
@@ -164,8 +184,7 @@ export class Pager {
     return n;
   }
   rowsOf(a, b) {
-    if (!this.pages.length) return this.seed.rows.slice(a, b);
-    const out = [];
+    const out = this.pages.length ? [] : this.seed.rows.slice(a, b);
     let at = 0;
     for (const p of this.pages) {
       const from = Math.max(a, at);
@@ -175,6 +194,8 @@ export class Pager {
       at += p.n;
       if (at >= b) break;
     }
+    // So do the rows of a text being read again that are not read yet.
+    while (out.length < b - a) out.push("");
     return out;
   }
   // The pages that hold rows a to b, as [first, last] indexes.
@@ -266,7 +287,7 @@ export class Pager {
     if (failed) {
       // The pages are of a read the server no longer holds: once, the text is read from its
       // start again. A second time in a row is an error like any other.
-      if (failed.restart && !this.again) { this.reset(); this.again = true; return true; }
+      if (failed.restart && !this.again) { this.startOver(); this.again = true; return true; }
       this.err = failed;
       return true;
     }
@@ -276,13 +297,13 @@ export class Pager {
     if (!this.put(i, r)) {
       this.resets = (this.resets ?? 0) + 1;
       if (this.resets > 3) this.err = new Error("the pages do not fit");
-      else this.reset();
+      else this.startOver();
     }
     return true;
   }
   // Retry, after a read that failed: the text is read from its start, by whatever reads it now.
   retry() {
-    this.reset();
+    this.startOver();
     this.again = false;
     this.resets = 0;
   }

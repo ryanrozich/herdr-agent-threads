@@ -8,15 +8,19 @@ import { test, expect, afterEach } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fixture, frame, frameTree, pane, scripted, setup, fakeMachine, makeCx, unsliced, Threads, H } from "./render-harness.js";
+import { fixture, frame, frameTree, ownOf, overlays, pane, scripted, setup, fakeMachine, makeCx, unsliced, Threads, H } from "./render-harness.js";
 import { fakeServers } from "./server-route.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { capabilities } from "../mods/agent-threads/server/protocol.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
-import { chars, PAGE, WIN_ROWS, IN_CAP, MSG_PAGE, KEEP } from "../mods/agent-threads/pages.js";
+import { chars, PAGE, WIN_ROWS, IN_CAP, OUT_CAP, COPY_MAX, MSG_PAGE, KEEP } from "../mods/agent-threads/pages.js";
+import { pageBusy } from "../mods/agent-threads/pagepane.js";
+import { callView } from "../mods/agent-threads/detail.js";
 import { scrollPos } from "../mods/agent-threads/ui.js";
 
 setup();
+// The panes a test made by hand, closed after it.
+let views = [];
 
 const ts = (s) => `2026-11-01T09:00:${String(s).padStart(2, "0")}.000Z`;
 // 6,000 lines, several pages of characters, some of three and four bytes.
@@ -25,10 +29,12 @@ const BIG = Array.from({ length: 6000 }, (_, i) => `row ${i} of the build log �
 const LINE = "x".repeat(100000);
 // A command of 3,000 lines, about 50,000 characters.
 const CMD = Array.from({ length: 3000 }, (_, i) => `echo "step ${i}"`).join("\n");
+// 300 short lines, under the first read's 24 KB: more rows than one window, and all of it read.
+const SEQ = Array.from({ length: 300 }, (_, i) => `seq line ${i + 1} of the list`).join("\n");
 const use = (id, name, input, s) => ({ type: "assistant", timestamp: ts(s), message: { id: `msg_${id}`, role: "assistant", content: [{ type: "tool_use", id, name, input }] } });
 const res = (id, content, s) => ({ type: "user", timestamp: ts(s), message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, is_error: false }] } });
 const CALLS = [["toolu_p1", "Bash", { command: "cat build.log" }, BIG], ["toolu_p2", "Bash", { command: "bun run lint" }, "clean\nno problems"],
-  ["toolu_p3", "Bash", { command: "cat one.json" }, LINE], ["toolu_p4", "Bash", { command: CMD }, "done"]];
+  ["toolu_p3", "Bash", { command: "cat one.json" }, LINE], ["toolu_p4", "Bash", { command: CMD }, "done"], ["toolu_p5", "Bash", { command: "seq 300" }, SEQ]];
 const TRANSCRIPT = `${CALLS.flatMap(([id, name, input, out], i) => [use(id, name, input, 2 * i + 1), res(id, out, 2 * i + 2)]).map((l) => JSON.stringify(l)).join("\n")}\n`;
 const EVENTS = [{ k: "p", o: "human", t: "Read the build log", ts: ts(0) },
   ...CALLS.flatMap(([id, name, input], i) => [{ k: "u", n: name, id, in: String(input.command).slice(0, 120), ts: ts(2 * i + 1) }, { k: "x", id, ts: ts(2 * i + 2), f: false }]),
@@ -43,7 +49,7 @@ async function waitFor(f, n = 400) {
   return false;
 }
 
-// The four calls in a real transcript, in the Inspector with the detail open under the list
+// The five calls in a real transcript, in the Inspector with the detail open under the list
 // and call i selected. tick() is the pane's 120 ms timer; reads holds each page asked for.
 async function pagePane(i = 0) {
   const dir = mkdtempSync(join(tmpdir(), "threads-detail-pages-"));
@@ -111,6 +117,31 @@ function drive(v, cx) {
   return { tick: () => tick(cx), reads, got, pager, firstRead, open, scrolled, rest };
 }
 const atEnd = (p) => Math.max(0, p.rows * p.rowH - 400);
+// One Bash call in the Inspector with its detail open, its entry put in hand as a read would
+// leave it (put), and its pages read from texts: { in, out }, in characters.
+async function handPane(e, texts = {}) {
+  const { v, cx } = await scripted([{ k: "p", o: "human", t: "Run it", ts: ts(0) }, { k: "u", n: "Bash", id: "toolu_h1", in: "bun test", ts: ts(1) }, { k: "x", id: "toolu_h1", ts: ts(2), f: false }, { k: "t", t: "Done." }, { k: "d", ms: 9000, ts: ts(9) }]);
+  v.debug = false;
+  v.width = 600;
+  v.paneW = 600;
+  v.enterTraj();
+  v.trajPane = false;
+  v.trajDock = "right";
+  v.tdetail = true;
+  frame(v, cx);
+  v.tsel = v.ledgerRows().find((r) => r.tool).key;
+  frame(v, cx);
+  const put = (x) => v.calls.set(v.dwant.key, { ...x, view: callView(x, true) });
+  put(e);
+  v.pageRead = async (_w, part, key, max) => {
+    const t = texts[part];
+    const from = Number(key) || 0;
+    return { text: t.slice(from, from + max), next: from + max < t.length ? from + max : null, lines: t.split("\n").length };
+  };
+  return { v, cx, put, ...drive(v, cx) };
+}
+// The pane's notifies from here on, counted.
+const frames = (cx) => { const n = { asked: 0 }; cx.notifyHook = () => { n.asked++; }; return n; };
 
 test("a result of 6,000 lines is read to its end in pages as the view follows it, and every row is the result's", async () => {
   const { v, cx, open, reads, got, scrolled, rest } = await pagePane(0);
@@ -245,11 +276,12 @@ test("Copy copies nothing, and says so, when the whole result cannot be read", a
 }, 60000);
 
 test("one long line that was cut never says it shows 1 of 1 lines, and is read to its end", async () => {
-  const { v, cx, firstRead, open, rest } = await pagePane(2);
-  // Before any page: the first read's 24 KB of the line.
+  const { v, cx, firstRead, open, rest, tick } = await pagePane(2);
+  // Before any page: the first read's 24 KB of the line, which the pager says is a part.
   await firstRead();
+  tick();
   const first = words(frame(v, cx));
-  expect(first).toContain("Showing part of one long line");
+  expect(first).toContain("Showing part of one long line · Reading more…");
   expect(first).not.toContain("Showing 1 of 1 lines");
   expect(v.trajReport().call.result).toMatchObject({ shown: 0, total: 1, cut: true });
   const p = await open();
@@ -262,10 +294,12 @@ test("one long line that was cut never says it shows 1 of 1 lines, and is read t
 }, 60000);
 
 test("an input over 16,384 characters is read to its end in pages, and Copy gives the whole input", async () => {
-  const { v, cx, firstRead, open, reads } = await pagePane(3);
+  const { v, cx, firstRead, open, reads, tick } = await pagePane(3);
   v.dtab = "input";
   await firstRead();
-  expect(has(frame(v, cx), "th-traj-in-of")).toBe(true);
+  // Before any page: the first read's 16,384 characters, said to be a part.
+  tick();
+  expect(words(frame(v, cx)).filter((x) => /^Rows 1 to 160 of [\d,]+ read so far · Reading more…$/.test(x)).length).toBe(1);
   expect(v.calls.get(v.dwant.key).view.inputOf).toBe(CMD.length);
   expect(chars(v.calls.get(v.dwant.key).whole)).toBe(IN_CAP);
   const p = await open();
@@ -274,34 +308,224 @@ test("an input over 16,384 characters is read to its end in pages, and Copy give
   expect(p.rowsOf(0, p.rows).join("\n")).toBe(CMD);
   const c = frame(v, cx);
   expect(has(c, "th-traj-in-win")).toBe(true);
-  expect(has(c, "th-traj-in-of")).toBe(false);
+  expect(words(c.slice(idx(c, "th-traj-in-page")))[0]).toBe(`Rows 1 to ${WIN_ROWS} of 3,000`);
   press(c, "th-traj-detail-copy", cx);
   expect(await waitFor(() => !v.dcopy)).toBe(true);
   expect(cx.clip).toBe(CMD);
   expect(v.toast?.text).toBe("Copied the whole input");
 }, 60000);
 
-test("a call read again keeps its scroll place and gets new pages", async () => {
-  const { v, cx, open, tick, pager } = await pagePane(0);
-  const p = await open();
-  const handle = v.dpage.result.handle;
-  // The entry's texts made anew, as a read of a call still running makes them.
-  const c = v.calls.get(v.dwant.key);
-  const { callView } = await import("../mods/agent-threads/detail.js");
-  v.calls.set(v.dwant.key, { ...c, view: callView(c, true) });
-  frame(v, cx);
+test("a long result that needs no more reading is drawn in pages on a frame the timer asks for", async () => {
+  const { v, cx, firstRead, tick, reads } = await pagePane(4);
+  await firstRead();
+  // The frame the read asked for has no pages yet: the timer still has them to make.
+  let c = frame(v, cx);
+  expect([has(c, "th-traj-out-win"), v.dpage?.result ?? null, pageBusy(v)]).toEqual([false, null, true]);
+  expect(frameTree(v, cx)("th-traj-out-text")).toEqual([SEQ.split("\n").slice(0, WIN_ROWS).join("\n")]);
+  const n = frames(cx);
   tick();
-  expect(pager()).not.toBe(p);
-  expect(p.held).toBe(0);
-  expect(v.dpage.result.handle).toBe(handle);
+  expect(n.asked).toBeGreaterThan(0);
+  c = frame(v, cx);
+  expect(has(c, "th-traj-out-win")).toBe(true);
+  expect(words(c.slice(idx(c, "th-traj-out-page")))[0]).toBe(`Rows 1 to ${WIN_ROWS} of 300`);
+  press(c, "th-traj-out-later", cx);
+  expect(frameTree(v, cx)("th-traj-out-text")).toEqual([SEQ.split("\n").slice(300 - WIN_ROWS).join("\n")]);
+  // All of it is in hand: no page is read, and the timer has no more to do or to ask for.
+  n.asked = 0;
+  tick();
+  expect([n.asked, reads, pageBusy(v)]).toEqual([0, [], false]);
+}, 60000);
+
+// The result read to its end, then the view at row 3,000 of it, at a row height of 23.75 px
+// and a width of 700 px as Herdr laid them out: what is drawn there, and the pager.
+async function midway() {
+  const t = await pagePane(0);
+  const p = await t.open();
+  p.measure(p.window(null), 700, WIN_ROWS * 23.75);
+  t.scrolled(atEnd);
+  expect(await t.rest()).toBe(true);
+  t.scrolled(() => 3000 * 23.75);
+  expect(await t.rest()).toBe(true);
+  frame(t.v, t.cx);
+  const a = t.v.trajReport().call.page.a;
+  expect(a).toBe(3000 - Math.floor((WIN_ROWS - Math.ceil(400 / 23.75)) / 2));
+  const text = [BIG.split("\n").slice(a, a + WIN_ROWS).join("\n")];
+  expect(frameTree(t.v, t.cx)("th-traj-out-text")).toEqual(text);
+  return { ...t, p, a, text, handle: t.v.dpage.result.handle, entry: t.v.calls.get(t.v.dwant.key) };
+}
+
+test("a call read again with the same texts keeps its pages and its place, and no frame goes back to the first window", async () => {
+  const { v, cx, tick, pager, reads, p, a, text, handle, entry } = await midway();
+  const before = reads.length;
+  // The entry's texts made anew, as a read of a call still running makes them; then the entry
+  // with no texts made, as the Chat's read of the call leaves it (flushCalls).
+  for (const view of [callView(entry, true), null]) {
+    v.calls.set(v.dwant.key, { ...entry, view });
+    // The frame before the timer has seen it draws the pages it had, where they were.
+    expect(frameTree(v, cx)("th-traj-out-text")).toEqual(text);
+    expect(pageBusy(v)).toBe(view !== null);
+    tick();
+    expect([pager() === p, v.dpage.result.handle === handle, v.dpage.view === v.calls.get(v.dwant.key).view]).toEqual([true, true, true]);
+    expect(frameTree(v, cx)("th-traj-out-text")).toEqual(text);
+    expect([v.trajReport().call.page.a, reads.length, pageBusy(v)]).toEqual([a, before, false]);
+  }
+}, 60000);
+
+test("a call whose result came back changed gets a new pager at the old one's place", async () => {
+  // Another count of lines, then another text: either is another result.
+  for (const change of [(c) => ({ ...c, lines: c.lines + 1 }), (c) => ({ ...c, out: `${c.out.slice(0, -1)}#` })]) {
+    const { v, cx, tick, rest, pager, p, a, text, handle, entry } = await midway();
+    const e = change(entry);
+    v.calls.set(v.dwant.key, { ...e, view: callView(e, true) });
+    const n = frames(cx);
+    tick();
+    const q = pager();
+    expect([q === p, p.held, p.fetch, n.asked > 0, v.dpage.result.handle === handle]).toEqual([false, 0, null, true, true]);
+    // The window, the row height, the width and the rows to scroll through are the old one's.
+    expect([q.a, q.rowH, q.wide, q.rows]).toEqual([a, 23.75, 700, 6000]);
+    expect(await rest()).toBe(true);
+    expect(frameTree(v, cx)("th-traj-out-text")).toEqual(text);
+    expect(v.trajReport().call.page.a).toBe(a);
+  }
+}, 60000);
+
+test("an input that came back with more to read than it had gets a pager that reads it", async () => {
+  // The first 16,384 characters of the command, first as all there is, then as a part.
+  const e = { st: "ok", input: CMD.slice(0, 120), whole: CMD.slice(0, IN_CAP), wholeLen: IN_CAP, out: "done", lines: 1, err: false };
+  const { v, cx, put, tick, rest, pager, reads } = await handPane(e, { in: CMD });
+  v.dtab = "input";
+  v.dwant.at -= 200;
+  tick();
+  const p = pager();
+  expect([p.done, p.fetch, reads]).toEqual([true, null, []]);
+  put({ ...e, wholeLen: CMD.length });
+  tick();
+  const q = pager();
+  expect([q === p, q.done, typeof q.fetch]).toEqual([false, false, "function"]);
+  expect(await rest()).toBe(true);
+  expect(q.done).toBe(true);
+  expect(q.rowsOf(0, q.rows).join("\n")).toBe(CMD);
+  // And one that came back short has no pager: it goes, with its scroll handle, and the frame
+  // the timer asks for draws the input as it is.
+  let released = 0;
+  v.dpage.input.handle.release = () => { released++; return true; };
+  const n = frames(cx);
+  put({ ...e, input: "bun test", whole: "bun test", wholeLen: 8 });
+  tick();
+  expect([pager(), q.fetch, q.rows, released, n.asked > 0]).toEqual([null, null, 0, 1, true]);
+  expect(frameTree(v, cx)("th-traj-in-text")).toEqual(["bun test"]);
 });
+
+test("Retry after a read that failed reads on from where the reader is", async () => {
+  const { v, cx, open, scrolled, rest, tick } = await pagePane(0);
+  const p = await open();
+  const y = atEnd(p);
+  scrolled(() => y);
+  const real = v.pageRead;
+  v.pageRead = async () => { throw new Error("no answer"); };
+  expect(await waitFor(() => { tick(); return Boolean(p.err); })).toBe(true);
+  let c = frame(v, cx);
+  const a = v.trajReport().call.page.a;
+  const text = frameTree(v, cx)("th-traj-out-text");
+  expect(a).toBeGreaterThan(1000);
+  expect(words(c.slice(idx(c, "th-traj-out-page")))[0]).toEndWith(" · Could not read more");
+  expect(has(c, "th-traj-out-retry")).toBe(true);
+  // Nothing more is asked for until Retry.
+  expect(pageBusy(v)).toBe(false);
+  v.pageRead = real;
+  const n = frames(cx);
+  press(c, "th-traj-out-retry", cx);
+  expect([p.err, n.asked > 0, pageBusy(v)]).toEqual([null, true, true]);
+  // The window stays where it was while the result is read again up to it.
+  c = frame(v, cx);
+  expect([v.trajReport().call.page.a, has(c, "th-traj-out-retry")]).toEqual([a, false]);
+  expect(await rest()).toBe(true);
+  expect(p.err).toBe(null);
+  expect(frameTree(v, cx)("th-traj-out-text")).toEqual(text);
+  expect(v.trajReport().call.page.a).toBe(a);
+}, 60000);
+
+test("the rows are measured in design px at any zoom, and the widest window keeps the sideways scroll", async () => {
+  H.herdrSettings = { font_family: "Mono", zoom: 2 };
+  const { v, cx, open, scrolled } = await pagePane(0);
+  const p = await open();
+  let c = frame(v, cx);
+  const sized = c.slice(idx(c, "th-traj-out-text")).find((e) => e[0] === "on_size_change")[1];
+  // Herdr laid the 160 rows out 1,400 px wide and 47.5 px a row, at zoom 2.
+  const n = frames(cx);
+  sized({ width: 1400, height: WIN_ROWS * 47.5 }, cx);
+  expect([p.rowH, p.wide, n.asked]).toEqual([23.75, 700, 1]);
+  // The same size again changes nothing and asks for no frame.
+  sized({ width: 1400, height: WIN_ROWS * 47.5 }, cx);
+  expect(n.asked).toBe(1);
+  // The space above the rows is of rows that tall, and the window is no narrower than that.
+  scrolled(() => 600 * 23.75);
+  c = frame(v, cx);
+  const a = v.trajReport().call.page.a;
+  expect(a).toBeGreaterThan(400);
+  const win = ownOf(c, "th-traj-out-win");
+  expect(win.find((e) => e[0] === "min_w")?.[1]).toBe(700);
+  expect(c.slice(idx(c, "th-traj-out-win"), idx(c, "th-traj-out-text")).filter((e) => e[0] === "h").map((e) => e[1])).toEqual([a * 23.75]);
+}, 60000);
+
+test("Copy on a result over what one copy takes copies its start, and says it is not all of it", async () => {
+  const HUGE = "h".repeat(COPY_MAX + 5000);
+  const e = { st: "ok", input: "cat huge.txt", whole: "cat huge.txt", wholeLen: 12, out: HUGE.slice(0, OUT_CAP), lines: 1, err: false };
+  const { v, cx, tick } = await handPane(e, { out: HUGE });
+  v.dwant.at -= 200;
+  tick();
+  press(frame(v, cx), "th-traj-detail-copy", cx);
+  expect(await waitFor(() => !v.dcopy)).toBe(true);
+  expect(cx.clip).toBe(HUGE.slice(0, COPY_MAX));
+  expect(v.toast?.text).toBe("Copied the first 4,194,304 characters of the output, not all of it");
+});
+
+test("a pane that closes lets go of its pages", async () => {
+  const { v, open, scrolled, rest } = await pagePane(0);
+  const p = await open();
+  scrolled(atEnd);
+  await rest();
+  expect(p.held).toBeGreaterThan(PAGE);
+  let released = 0;
+  v.dpage.result.handle.release = () => { released++; return true; };
+  v.forget();
+  expect([p.held, p.rows, p.fetch, released]).toEqual([0, 0, null, 1]);
+}, 60000);
+
+test("the viewer says a result cut inside its last line is the first 24 KB of it", async () => {
+  // One line of 100,000 characters: the first read has 24 KB of it, and every line there is.
+  const draw = async (i) => {
+    const { v, cx, firstRead } = await pagePane(i);
+    await firstRead();
+    const n = overlays.length;
+    press(frame(v, cx), "th-traj-detail-view", cx);
+    expect(overlays.length).toBe(n + 1);
+    const output = overlays.at(-1).props.output;
+    H.state = { terminals: [], panes: [], shared: {}, props: { overlay: "ov9", output } };
+    const g = new Threads();
+    views.push(g);
+    const gcx = makeCx();
+    g.init(H.state.props, gcx);
+    return { output, said: words(frame(g, gcx)) };
+  };
+  const NOTE = "Threads reads the first 24 KB of a tool's output from the transcript; the rest is not shown here.";
+  const cut = await draw(2);
+  expect(cut.output).toMatchObject({ lines: 1, total: 1, more: true });
+  expect(cut.output.text).toBe(LINE.slice(0, OUT_CAP));
+  expect(cut.said).toContain("the first 24 KB of 1 line");
+  expect(cut.said).toContain(NOTE);
+  // A short result is all there, and nothing says otherwise.
+  const whole = await draw(1);
+  expect(whole.output).toMatchObject({ lines: 2, total: 2, more: false });
+  expect(whole.said).toContain("2 lines");
+  expect(whole.said).not.toContain(NOTE);
+}, 60000);
 
 // ---- through the session server ----
 const SID = "00000000-0000-4000-8000-000000000058";
 const CWD = "/w/shop";
 const PID = 99999995;
 let fakes = [];
-let views = [];
 let servers = [];
 afterEach(() => {
   for (const v of views) { try { v.close(); } catch { /* closed already */ } }
@@ -406,6 +630,38 @@ test("a page the server no longer holds starts the result over, once", async () 
   expect(p.rows).toBe(6000);
   // The page read before the refusal is read again: the pages after it are the whole result.
   expect(got.slice(1).join("")).toBe(BIG);
+}, 60000);
+
+test("a result the server let go of is read again up to where the reader is, and the view stays there", async () => {
+  const { v, cx, open, asked, srv, scrolled, rest, tick } = await serverPane();
+  const p = await open();
+  scrolled(atEnd);
+  expect(await rest()).toBe(true);
+  expect([p.done, p.rows]).toEqual([true, 6000]);
+  const pages = p.pages.length;
+  // Back at row 2,000, on a page that was let go: the server no longer has the result.
+  const [at] = p.pagesOf(2000, 2000 + WIN_ROWS);
+  expect([at > 0, p.pages[at].rows]).toEqual([true, null]);
+  srv.fail = "bad_cursor";
+  scrolled(() => 2000 * p.rowH);
+  tick();
+  expect(await waitFor(() => srv.fail === null && !p.busy)).toBe(true);
+  // The read starts over. The window is where the reader is, in a scroll area as tall as
+  // before, and its rows are empty until they are read again.
+  const a = 2000 - Math.floor((WIN_ROWS - Math.ceil(400 / p.rowH)) / 2);
+  let c = frame(v, cx);
+  expect([p.err, p.pages.length, p.rows, v.trajReport().call.page.a]).toEqual([null, 0, 6000, a]);
+  expect(frameTree(v, cx)("th-traj-out-text")).toEqual([Array.from({ length: WIN_ROWS }, () => "").join("\n")]);
+  const spaces = () => c.slice(idx(c, "th-traj-out-win"), idx(c, "th-traj-out-box")).filter((e) => e[0] === "h").map((e) => e[1]);
+  expect(spaces()).toEqual([a * p.rowH, (6000 - a - WIN_ROWS) * p.rowH]);
+  // It is read from its first page up to the view, and no further.
+  expect(await rest()).toBe(true);
+  c = frame(v, cx);
+  expect(asked.filter((r) => r.next == null).length).toBe(2);
+  expect([p.err, p.done, p.rows, v.trajReport().call.page.a]).toEqual([null, false, 6000, a]);
+  expect(p.pages.length).toBeLessThan(pages);
+  expect(frameTree(v, cx)("th-traj-out-text")).toEqual([BIG.split("\n").slice(a, a + WIN_ROWS).join("\n")]);
+  expect(spaces()).toEqual([a * p.rowH, (6000 - a - WIN_ROWS) * p.rowH]);
 }, 60000);
 
 test("a server with no revision 2 of detail leaves the pages to calls.sh on its machine", async () => {

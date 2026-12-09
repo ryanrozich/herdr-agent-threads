@@ -1,7 +1,7 @@
 // agent-threads: the pane's side of the detail's long texts (pages.js): which pagers the wanted
 // call has, what the 120 ms timer does for them, Copy's read of a whole text, and a message
 // row's whole text. Plain JavaScript with no Herdr imports: each function is given the pane
-// (main.js Threads) and uses its fields (dpage, dtab, dwant, dcopy, dmsg, sessions, forgotten)
+// (main.js Threads) and uses its fields (dpage, dtab, dwant, dcopy, dmsg, calls, sessions, forgotten)
 // and its pageRead, say and copy. Tested through a pane (test/detail-pages.test.js).
 import { Pager, readAll, MSG_PAGE } from "./pages.js";
 import { scrollPos } from "./ui.js";
@@ -11,8 +11,10 @@ const tabOf = (pane) => pane.dtab ?? "result";
 
 // A text of the wanted call that one window does not hold (its cut texts say so, detail.js
 // callView) gets a Pager and a scroll place of its own for its tab, made here from the entry
-// and let go with the call (dropPages). A call read again (one still running) gets new pagers
-// and keeps its scroll places. From the 120 ms timer: the shown tab's next page is read when
+// and let go with the call (dropPages). A call read again (one still running) keeps the pages
+// of a text that came back the same; one that came back changed gets a new pager at the old
+// one's place, with the same scroll handle. A frame is asked for when the pagers change: the
+// draw before them had none. From the 120 ms timer: the shown tab's next page is read when
 // the view nears the end of what is read, a page let go is read again when the view comes back
 // to it, and a window that should move is drawn again. Nothing here runs in a draw.
 // w: the detail's want; c: the call's entry, with its view; newHandle(): a scroll handle.
@@ -22,13 +24,19 @@ export function pageTick(pane, cx, w, c, newHandle) {
   if (pane.dpage?.view !== v) {
     if (pane.dpage?.key !== w.key) dropPages(pane);
     const old = pane.dpage;
+    let changed = false;
     const mk = (name, part, cut, seed, whole, lines) => {
       const was = old?.[name];
+      if (was && cut?.cut && was.seed === seed && was.whole === whole && was.lines === lines) return was;
+      changed = changed || Boolean(was || cut?.cut);
+      const made = cut?.cut ? new Pager({ seed, whole, lines, fetch: (key, max) => pane.pageRead(w, part, key, max) }) : null;
+      if (was && made) made.after(was.pager);
       was?.pager.release();
-      if (!cut?.cut) { was?.handle?.release?.(); return null; }
-      return { pager: new Pager({ seed, whole, lines, fetch: (key, max) => pane.pageRead(w, part, key, max) }), handle: was?.handle ?? newHandle() };
+      if (!made) { was?.handle?.release?.(); return null; }
+      return { pager: made, handle: was?.handle ?? newHandle(), seed, whole, lines };
     };
     pane.dpage = { key: w.key, view: v, input: mk("input", "in", v.summary ? null : v.input, c.whole ?? "", v.inputOf == null, 0), result: mk("result", "out", v.result, c.out ?? "", !v.outMore, c.lines) };
+    if (changed) cx.notify();
   }
   const p = pane.dpage[tabOf(pane)];
   if (!p) return;
@@ -37,14 +45,18 @@ export function pageTick(pane, cx, w, c, newHandle) {
   if (i >= 0) cx.spawn(async (cx) => { if ((await p.pager.load(i)) && !pane.forgotten) cx.notify(); });
   else if (p.pager.moved(pos)) cx.notify();
 }
-// The shown tab's pages, or null: the wanted call's, of the texts it has now (v, when given).
-export function pageNow(pane, v) {
+// The shown tab's pages, or null: the wanted call's. A call read again draws the pages it had
+// until the timer has looked at its new texts (pageTick), so its text never falls back to the
+// first window between the two.
+export function pageNow(pane) {
   const d = pane.dpage;
-  return d && d.key === pane.dwant?.key && (v === undefined || d.view === v) ? d[tabOf(pane)] : null;
+  return d && d.key === pane.dwant?.key ? d[tabOf(pane)] : null;
 }
-// Whether the shown tab's pages have work for the timer: a page to read or being read, or a
-// window to draw where the view went.
+// Whether the wanted call's pages have work for the timer: texts it has not looked at yet, a
+// page of the shown tab to read or being read, or a window to draw where the view went.
 export function pageBusy(pane) {
+  const v = pane.calls.get(pane.dwant?.key)?.view;
+  if (v && pane.dpage?.view !== v) return true;
   const p = pageNow(pane);
   return Boolean(p?.pager.wants(scrollPos(p.handle)));
 }
@@ -56,8 +68,8 @@ export function dropPages(pane) {
   for (const p of [d?.input, d?.result]) { p?.pager.release(); p?.handle?.release?.(); }
 }
 // The debug report's part: the rows read, the first one drawn and whether all are read.
-export function pageReport(pane, v) {
-  const p = pageNow(pane, v)?.pager;
+export function pageReport(pane) {
+  const p = pageNow(pane)?.pager;
   return p ? { rows: p.rows, a: p.a, done: p.done, busy: p.busy, pages: p.pages.length } : null;
 }
 

@@ -247,10 +247,72 @@ test("a Pager starts over once when the reader says its pages are of a read that
   const note = q.window(at(q, 0)).note;
   expect(note.retry).toBe(true);
   expect(note.text).toEndWith(" · Could not read more");
+  // Retry reads from the start, with the rows read before still there to scroll through.
+  const had = q.rows;
   q.retry();
+  expect([q.pages.length, q.rows, q.err]).toEqual([0, had, null]);
   await drain(q, () => atEnd(q));
   expect(q.done).toBe(true);
   expect(q.rows).toBe(want.length);
+});
+
+test("a Pager that starts over keeps its rows and its window where the view was, and reads up to it", async () => {
+  const text = lines(20000);
+  const want = foldRows(text).rows;
+  const real = pagesOf(text);
+  let fail = null;
+  const p = new Pager({ seed: text.slice(0, OUT_CAP), whole: false, fetch: (key, max) => { if (fail && key != null) { const e = fail; fail = null; throw e; } return real(key, max); } });
+  for (let i = 0; i < 5; i++) await p.load(i);
+  const had = p.rows;
+  expect(had).toBeGreaterThan(8500);
+  // The reader at row 8,000 of the rows read so far.
+  const pos = at(p, 8000 * ROW_H);
+  const before = p.window(pos);
+  expect(before.a).toBeGreaterThan(7800);
+  expect(before.text).toBe(want.slice(before.a, before.b).join("\n"));
+  // The next page's read finds the server let go of the text: it is read from its start.
+  fail = Object.assign(new Error("gone"), { restart: true });
+  expect(await p.load(5)).toBe(true);
+  expect([p.pages.length, p.rows, p.err]).toEqual([0, had, null]);
+  // The window is where it was, as tall as before, its rows empty until they are read again.
+  const blank = p.window(pos);
+  expect([blank.a, blank.b, blank.top, blank.bottom]).toEqual([before.a, before.b, before.top, before.bottom]);
+  expect(blank.text).toBe(Array.from({ length: WIN_ROWS }, () => "").join("\n"));
+  expect(p.moved(pos)).toBe(false);
+  // The pages are read up to the view and no further, and the rows there are the text's.
+  expect(await drain(p, () => pos)).toBe(5);
+  const after = p.window(pos);
+  expect([after.a, after.b, after.top, after.bottom]).toEqual([before.a, before.b, before.top, before.bottom]);
+  expect(after.text).toBe(before.text);
+  expect([p.done, p.rows]).toEqual([false, had]);
+  expect(p.pages.filter((x) => x.rows).length).toBeLessThanOrEqual(KEEP + 2);
+});
+
+test("a text that comes back shorter than it was ends where it ends, and a pager made after another takes its place", async () => {
+  let text = lines(20000);
+  const p = new Pager({ seed: text.slice(0, OUT_CAP), whole: false, fetch: (key, max) => pagesOf(text)(key, max) });
+  await drain(p, () => atEnd(p));
+  const had = p.rows;
+  const pos = atEnd(p);
+  // Read from its start again, the text is 3,000 lines: the rows end there once it is all read.
+  text = lines(3000);
+  p.retry();
+  expect(p.rows).toBe(had);
+  await drain(p, () => pos);
+  const short = foldRows(text).rows;
+  expect([p.done, p.rows]).toEqual([true, short.length]);
+  const w = p.window(pos);
+  expect([w.a, w.b, w.bottom]).toEqual([short.length - WIN_ROWS, short.length, 0]);
+  expect(w.text).toBe(short.slice(-WIN_ROWS).join("\n"));
+  // A new pager for the same call's text: the old one's window, row height, width and rows.
+  p.measure(w, 700, WIN_ROWS * 23.75);
+  const q = new Pager({ seed: text.slice(0, OUT_CAP), whole: false, fetch: pagesOf(text) }).after(p);
+  expect([q.a, q.rowH, q.wide, q.rows, q.pages.length]).toEqual([p.a, 23.75, 700, short.length, 0]);
+  // The view 50 rows into that window: it stays put.
+  const pos2 = at(q, (p.a + 50) * 23.75);
+  expect(q.window(pos2).a).toBe(p.a);
+  await drain(q, () => pos2);
+  expect(q.window(pos2).text).toBe(short.slice(p.a, p.a + WIN_ROWS).join("\n"));
 });
 
 test("a Pager reads a changed text from its start, and gives up after three tries", async () => {
@@ -258,10 +320,15 @@ test("a Pager reads a changed text from its start, and gives up after three trie
   const p = new Pager({ seed: text.slice(0, OUT_CAP), whole: false, fetch: (key, max) => pagesOf(text)(key, max) });
   await drain(p, () => atEnd(p));
   expect(p.done).toBe(true);
-  // The text is another one now: a page read again does not fit, and the text is read anew.
+  // The text is another one now: a page read again does not fit, and the text is read anew,
+  // with as many rows to scroll through as before until its end is read.
+  const had = p.rows;
   text = `new first line\n${"z".repeat(900)}\n${text}`;
   await drain(p, () => at(p, 0));
   expect(p.window(at(p, 0)).text.split("\n")[0]).toBe("new first line");
+  expect([p.done, p.rows]).toEqual([false, had]);
+  await drain(p, () => atEnd(p));
+  expect([p.done, p.rows]).toEqual([true, foldRows(text).rows.length]);
   // A reader whose pages never fit: an error, not an endless read.
   let n = 0;
   const q = new Pager({ seed: "", whole: false, fetch: async () => ({ text: "", next: `t${n++}` }) });

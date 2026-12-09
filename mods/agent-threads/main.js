@@ -146,7 +146,7 @@ import {
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
   BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds,
 } from "./ledger.js";
-import { scriptPage, serverPage, showNote, msgRows, chars, OUT_CAP } from "./pages.js";
+import { scriptPage, serverPage, msgRows, chars, OUT_CAP } from "./pages.js";
 import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, msgOf } from "./pagepane.js";
 import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, stepTab, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import {
@@ -15552,7 +15552,7 @@ export default class Threads extends View {
     const v = c?.view;
     return { id: w.id, st: c?.st ?? null, tabs: this.detailTabs(), tab: this.dtab ?? "result", labels: tabLabels(v),
       input: v?.input ? { shown: v.input.shown, total: v.input.total, cut: v.input.cut, summary: v.summary, of: v.inputOf } : null,
-      result: v?.result ? { shown: v.result.shown, total: v.result.total, cut: v.result.cut } : null, page: pageReport(this, v) };
+      result: v?.result ? { shown: v.result.shown, total: v.result.total, cut: v.result.cut } : null, page: pageReport(this) };
   }
   // y or the Trajectory button in the Chat: the Trajectory pane beside it, split off to the
   // right from TRAJ_SPLIT_MIN px wide, or focused when it is open already. Narrower, the
@@ -16808,8 +16808,8 @@ export default class Threads extends View {
     const h = this.detailH(right);
     const bodyW = right ? width ?? 300 : this.pw();
     // The body scrolls down and sideways: a text keeps its lines (each source line is one line,
-    // as wide as it is), and what is around it (the fields, the states, the $ line, the cut line
-    // with Open in viewer) keeps the detail's width less its padding, so it stays in view while
+    // as wide as it is), and what is around it (the fields, the states, the $ line, the line that
+    // says what is shown) keeps the detail's width less its padding, so it stays in view while
     // the lines run past the edge.
     const inner = Math.max(0, bodyW - 24);
     const dim = (id, text) => div().id(id).w(inner).text_size(11.5).text_color(t.dim).child(text);
@@ -16818,11 +16818,10 @@ export default class Threads extends View {
       .child(div().flex_none().w(96).text_size(12).text_color(t.dim).child(label))
       .child(div().flex_1().min_w(0).text_size(12).text_color(label === "Result" && value === "failed" ? t.blocked : t.foreground).child(value));
     const openView = () => this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, name: r.tool });
-    const cutLine = (id, part) => (part?.cut ? dim(id, showNote(part.shown, part.total, part.mid)) : null);
     // The tab's text in pages (pagepane.js), once it has them: [the rows drawn, between two
     // spaces as tall as the rows left out; the line that says what is shown, or null]. The rows
     // are measured, so the spaces fit at any zoom and the widest row keeps the sideways scroll.
-    const pg = pageNow(this, v);
+    const pg = pageNow(this);
     const wake = (_e, cx) => { if (cx?.timer) this.fastWake(cx); };
     const paged = (pre) => {
       const P = pg.pager;
@@ -16847,8 +16846,6 @@ export default class Threads extends View {
       if (st) return [dim(`${pre}-state`, st)];
       if (pg) return paged(pre).filter(Boolean);
       return [textBox(`${pre}-text`, v?.input?.text ?? String(c?.whole ?? c?.input ?? "")),
-        cutLine(`${pre}-cut`, v?.input),
-        v?.inputOf ? dim(`${pre}-of`, `Cut at 16,384 of ${v.inputOf.toLocaleString("en-US")} characters`) : null,
         v?.summary ? dim(`${pre}-summary`, "The summary only: Threads does not read this agent's whole input") : null].filter(Boolean);
     };
     const resultPart = (pre) => {
@@ -16865,10 +16862,6 @@ export default class Threads extends View {
       else if (!st) out.push(h_flex().id(`${pre}-box`).flex_none().self_start().gap(8).items_start()
         .when(c?.err === true, (el) => el.child(div().flex_none().w(2).h_full().bg(t.blocked)))
         .child(rows ?? textBox(`${pre}-text`, v?.result?.text ?? "")), note);
-      // Until its pages are in hand, the viewer shows more of it: the first 24 KB.
-      if (!st && !pg && v?.result?.cut) out.push(h_flex().id(`${pre}-cut`).w(inner).gap(6).items_center().flex_wrap().min_w(0)
-        .child(div().text_size(11.5).text_color(t.dim).child(showNote(v.result.shown, v.result.total, v.result.mid)))
-        .child(button(`${pre}-more`, "Open in viewer", "Open the result in the viewer (o)", openView)));
       return out.filter(Boolean);
     };
     // Copy on Result copies the output alone, never the $ line; on Input, the whole input. A
