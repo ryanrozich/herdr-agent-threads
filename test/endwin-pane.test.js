@@ -183,6 +183,7 @@ test("a Trajectory beside the Chat brings every turn before, in pages of the ser
   const s = v.current();
   expect(droppedOf(s)).toBe(650);
   const side = await secondPane("m1/t4", "trajectory");
+  expect(side.v.trajPane).toBe(true);
   expect(side.v.current()).toBe(s);
   expect(note(v)).toBe("Loading older turns, 50 of 700");
   expect(await pageUntil(v, cx, () => droppedOf(s) === 0)).toBe(true);
@@ -280,7 +281,8 @@ test("a pane closed while a page before is out leaves the session as it was", as
   v.close();
   open();
   await waitFor(() => !winOf(s).out, 3000);
-  expect(s.turns.length <= 50).toBe(true);
+  // The session went with its last pane, or is as it was: never a page put before nothing.
+  expect((s.turns ?? []).length <= 50).toBe(true);
 }, 60000);
 
 test("a server whose hello gives turns as revision 2 is asked for the whole session, as before", async () => {

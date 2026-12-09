@@ -131,8 +131,12 @@ export async function secondPane(address, view = null, until = (v) => v.current(
   views.push(v);
   v.waitMs = 1000;
   const cx = makeCx();
-  v.init({ terminal: address, debug: true, ...(view ? { view } : {}) }, cx);
+  // A pane reads its props from Herdr as it starts (props()): the first pane's are put back after.
+  const was = H.state.props;
+  H.state.props = { terminal: address, debug: true, ...(view ? { view } : {}) };
+  v.init(H.state.props, cx);
   await waitFor(() => !v.resolving && v.res?.kind !== "resolving" && v.prefsLoaded && Boolean(until(v)), 30000);
+  H.state.props = was;
   return { v, cx };
 }
 

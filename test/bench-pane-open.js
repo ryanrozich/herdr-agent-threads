@@ -6,8 +6,10 @@
 // replies' turns as the pane holds them, and the daemon's resident memory at the end.
 //
 //   BENCH_MB=40 bun test ./test/bench-pane-open.js
+//   bun test ./test/bench-pane-open.js -t bench-200mb
 //
-// BENCH_MB is the file's size (make-big.js dense). It runs on a checkout without a session held
+// BENCH_MB is the file's size (make-big.js dense); without it there is one test for 40 MB and
+// one for 200 MB, picked by name. It runs on a checkout without a session held
 // by its end too (endwin.js is asked for, not needed), where the pane reads the session whole:
 // the two lines side by side are the comparison.
 import { test, afterAll } from "bun:test";
@@ -23,7 +25,7 @@ import { REMOTE_FILES, coreHash } from "../mods/agent-threads/remote.js";
 
 setup();
 
-const MB = Number(process.env.BENCH_MB ?? 40);
+const SIZES = process.env.BENCH_MB ? [Number(process.env.BENCH_MB)] : [40, 200];
 const ID = "00000000-0000-4000-8000-000000000009";
 const CWD = "/w/shop";
 const PID = 99999997;
@@ -42,7 +44,7 @@ const mb = (b) => Number((b / 1048576).toFixed(2));
 const held = (s) => { const b = measure(s); return { turns: s.turns.length, before: droppedOf(s), estimate_mb: mb(b.text + b.fixed) }; };
 const asked = () => H.log.filter((e) => e[0] === "exec-on" && String(e[3]).endsWith("/core/rpc.sh")).map((e) => { try { return JSON.parse(e[4]); } catch { return {}; } }).filter((r) => r.op === "turns");
 
-test(`a pane opens a ${MB} MB session through the session server`, async () => {
+for (const MB of SIZES) test(`bench-${MB}mb: a pane opens a ${MB} MB session through the session server`, async () => {
   const win = await import("../mods/agent-threads/endwin.js").catch(() => null);
   const src = join(mkdtempSync(join(tmpdir(), "threads-benchpane-")), "big.jsonl");
   execFileSync("bun", [join(modDir, "../../test/make-big.js"), src, String(MB), "dense"], { stdio: "ignore" });

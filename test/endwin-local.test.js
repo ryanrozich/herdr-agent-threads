@@ -35,7 +35,9 @@ const msg = (e) => { try { return JSON.parse(e.data); } catch { return {}; } };
 const written = (op) => wsLog.filter((e) => e.kind === "write" && msg(e).op === op).map(msg);
 const switchOn = () => { H.recordFiles[SETTINGS] = `${JSON.stringify({ serverLocal: true })}\n`; };
 async function localPane(file) {
-  const { v, cx } = await paneWith(file, (_cx, v) => { v.wsBackoff = [20, 40, 80, 160, 320, 640]; }, 0);
+  // The switch is known before the first read, as in a pane whose settings were read first: a
+  // read that starts with the local reader has the session whole before the link is up.
+  const { v, cx } = await paneWith(file, (_cx, v) => { v.wsBackoff = [20, 40, 80, 160, 320, 640]; v.serverLocal = true; }, 0);
   views.push(v);
   return { v, cx };
 }
@@ -90,6 +92,7 @@ test("two panes on one local session keep their own turns in place when one of t
   const v2 = unsliced(new Threads());
   views.push(v2);
   v2.wsBackoff = [20, 40, 80, 160, 320, 640];
+  v2.serverLocal = true;
   const cx2 = makeCx();
   v2.init({ ...H.state.props }, cx2);
   expect(await waitFor(() => idle(v2) && v2.current() === s)).toBe(true);
