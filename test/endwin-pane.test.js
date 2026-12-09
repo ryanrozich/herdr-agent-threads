@@ -407,9 +407,10 @@ test("a search counts its matches in turns before the ones held, and a step past
   expect(v.follow).toBe(false);
   expect(v.olderMatches()).toBe(0);
   expect(await says("3 of 3 · first mention")).toBe("3 of 3 · first mention");
-  // Nothing is before it: one more step asks for no page and stays.
+  // No match is before it: one more step reaches for nothing and stays. (The selection is
+  // near the oldest turn held now, which asks for the page before in its own time.)
   v.action("olderMatch", cx);
+  expect(winOf(s).floor).toBe(0);
   await waitFor(() => idle(v));
-  expect(older(st).length).toBe(1);
   expect(at()).toBe("prompt 12");
 }, 60000);

@@ -22,14 +22,15 @@ export const CWD = "/w/shop";
 export const PID = 99999997;
 
 const pad = (i) => String(i).padStart(12, "0");
-const at = (i) => new Date(Date.UTC(2026, 10, 1, 9, 0, 0) + i * 1000).toISOString();
-export const promptLine = (i, text, id = ID) => JSON.stringify({ parentUuid: null, cwd: CWD, sessionId: id, timestamp: at(2 * i), type: "user", message: { role: "user", content: text }, uuid: `00000000-0000-4000-9000-${pad(2 * i)}` });
-export const replyLine = (i, text, id = ID) => JSON.stringify({ parentUuid: null, cwd: CWD, sessionId: id, timestamp: at(2 * i + 1), type: "assistant", message: { id: `msg_${i}`, model: "stub-1", role: "assistant", type: "message", content: [{ type: "text", text }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }, uuid: `00000000-0000-4000-9000-${pad(2 * i + 1)}` });
+const at = (i, days = 0) => new Date(Date.UTC(2026, 10, 1 + days, 9, 0, 0) + i * 1000).toISOString();
+export const promptLine = (i, text, id = ID, days = 0) => JSON.stringify({ parentUuid: null, cwd: CWD, sessionId: id, timestamp: at(2 * i, days), type: "user", message: { role: "user", content: text }, uuid: `00000000-0000-4000-9000-${pad(2 * i)}` });
+export const replyLine = (i, text, id = ID, days = 0) => JSON.stringify({ parentUuid: null, cwd: CWD, sessionId: id, timestamp: at(2 * i + 1, days), type: "assistant", message: { id: `msg_${i}`, model: "stub-1", role: "assistant", type: "message", content: [{ type: "text", text }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }, uuid: `00000000-0000-4000-9000-${pad(2 * i + 1)}` });
 // The lines of turns a to b: "prompt k" answered "reply k", or what prompt(k) and reply(k) give.
-// id: the session the lines say they are of.
-export function turnLines(a, b, { prompt = (k) => `prompt ${k}`, reply = (k) => `reply ${k}`, id = ID } = {}) {
+// id: the session the lines say they are of. nextDay: the first turn of the day after (the
+// list shows a line for each day only when its turns are of more than one).
+export function turnLines(a, b, { prompt = (k) => `prompt ${k}`, reply = (k) => `reply ${k}`, id = ID, nextDay = Infinity } = {}) {
   const lines = [];
-  for (let k = a; k <= b; k++) lines.push(promptLine(k, prompt(k), id), replyLine(k, reply(k), id));
+  for (let k = a; k <= b; k++) lines.push(promptLine(k, prompt(k), id, k >= nextDay ? 1 : 0), replyLine(k, reply(k), id, k >= nextDay ? 1 : 0));
   return `${lines.join("\n")}\n`;
 }
 // A made-up Claude Code session of n short turns, as a file of its own.

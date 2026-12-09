@@ -56,7 +56,8 @@ test("a list short enough to fit on screen asks for no page by its top row, and 
 
 test("a scroll by the wheel alone that brings the first turn held to the top asks for the page before, with no key pressed", async () => {
   const m = fakeMachine("m1");
-  claudeOn(m, session(130));
+  // Turns of two days, so each day has its line in the list.
+  claudeOn(m, session(130, { nextDay: 100 }));
   const st = endServer("m1");
   const { v, cx } = await paneOn("m1/t4");
   const s = v.current();
@@ -69,7 +70,7 @@ test("a scroll by the wheel alone that brings the first turn held to the top ask
   const rows = v.rows();
   // The day's line over the first turn held: with it at the top, turn 81 is the first turn on screen.
   const day = rows.findIndex((r, i) => r.kind === "day" && rows[i + 1]?.key === "0:1");
-  expect(day).toBeGreaterThanOrEqual(0);
+  expect(day >= 0 ? "found" : rows.slice(0, 12).map((r) => `${r.kind} ${r.key}`).join(", ")).toBe("found");
   const end = day + 6;
   expect(end).toBeLessThan(rows.length);
   // The reader has scrolled up there by the wheel: nothing selected near, not following.
