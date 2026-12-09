@@ -38,8 +38,8 @@ queue_rules:
       body: pr-body
     batch_size: 10
     batch_max_wait_time: 1 minute
-    # Pull requests whose checks are still pending after 15 minutes leave the queue.
-    checks_timeout: 15 minutes
+    # Pull requests whose checks are still pending after 25 minutes leave the queue.
+    checks_timeout: 25 minutes
     # A failed check gets one fresh run, on a new draft pull request, before its
     # pull requests leave the queue.
     max_checks_retries: 1
