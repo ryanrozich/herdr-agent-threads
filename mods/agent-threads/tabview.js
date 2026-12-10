@@ -30,8 +30,8 @@ const THINK_WAIT_MS = 60000;
 // How often a running subagent's transcript is read on, in ms: a new step shows within two
 // seconds of being written.
 const STEPS_AGAIN_MS = 1500;
-const STEPS_QUIET_MS = 60000;
-const STEPS_SLOW_MS = 10000;
+// After a read that failed, a running subagent's transcript is tried again this often.
+const STEPS_ERR_MS = 10000;
 // What of a turn a new step changes: its steps, the last group's calls, the texts since, its end.
 const turnMark = (t) => `${t?.steps?.length ?? 0}.${t?.steps?.at(-1)?.count ?? 0}.${t?.after?.length ?? 0}.${t?.done ? 1 : 0}`;
 // A step row's cell in its turn (core/ledger.js: the last part of its key).
@@ -177,9 +177,10 @@ export class TabViewMethods {
     if (a) for (const [k, v] of s.agentIds ?? []) if (v === a) { id = k; break; }
     const file = subFile(s.file, harnessOfFile(s.file), id);
     const key = `${s.on ?? ""}|${file ?? `${s.file}#${r.call}`}`;
-    // Running, by the session's own record of the subagent (a turn that has ended may still
-    // have one running in the background): its steps are read again as they are written.
-    const live = Boolean(r.open) || a?.st === "running" || a?.st === "async_launched";
+    // Running by the row's own words, which follow the running rule (core/ledger.js): a
+    // subagent the session last saw running, in a session nothing is at work in, is not read
+    // again and again.
+    const live = Boolean(r.open) || r.sub?.state === "running" || r.sub?.state === "async_launched";
     const w = this.swant;
     if (w?.key === key) { w.live = live; return w; }
     return { key, file, on: s.on ?? null, si: r.si, live, at: Date.now() };
@@ -188,26 +189,27 @@ export class TabViewMethods {
     const w = this.swant;
     return w && this.dsteps?.key === w.key ? this.dsteps : null;
   }
-  // Whether the wanted subagent's transcript is to be read now: not read yet; running, and
-  // STEPS_AGAIN_MS since the last read; or ended since the last read, once more. A read that
-  // never answered is taken as lost after THINK_WAIT_MS.
+  // Whether the wanted subagent's transcript is to be read now: not read yet; not read since
+  // its tab was shown again (so coming back reads what was added, or tries a failed read
+  // again); running, and STEPS_AGAIN_MS since the last read (STEPS_ERR_MS after one that
+  // failed); or ended since the last read, once more. A read that never answered is taken as
+  // lost after THINK_WAIT_MS.
   stepsDue() {
     const w = this.traj ? this.swant : null;
     if (!w?.file) return false;
     const e = this.stepsEntry();
     if (!e) return true;
     if (e.busy) return Date.now() - e.busyAt > THINK_WAIT_MS;
-    // A running subagent whose transcript has not grown for a minute is read less often: one
-    // the session never saw end would otherwise be read every second and a half for good.
-    if (w.live) return Date.now() - e.at >= (Date.now() - (e.grewAt ?? e.at) > STEPS_QUIET_MS ? STEPS_SLOW_MS : STEPS_AGAIN_MS);
-    return Boolean(e.live);
+    if (e.at < w.at) return true;
+    if (w.live) return Date.now() - e.at >= (e.st === "err" ? STEPS_ERR_MS : STEPS_AGAIN_MS);
+    return Boolean(e.live) && e.st !== "err";
   }
   // For the 120 ms timer's own test (fastBusy).
   stepsBusy() {
     const w = this.traj ? this.swant : null;
     if (!w?.file) return false;
     const e = this.stepsEntry();
-    return !e || Boolean(e.busy) || w.live || Boolean(e.live);
+    return !e || Boolean(e.busy) || w.live || e.at < w.at || (Boolean(e.live) && e.st !== "err");
   }
   // From the 120 ms timer: reads the wanted subagent's transcript on from where the last read
   // ended, and makes its list again. One subagent's read is kept, the last one shown.
@@ -220,7 +222,6 @@ export class TabViewMethods {
     const live = w.live;
     // A read lost on the way starts the transcript again: what it had applied is not known.
     const reader = was?.st === "ok" && !was.busy ? was.reader : newSteps(w.file);
-    const from = reader.offset;
     this.dsteps = was?.st === "ok" ? { ...was, busy: tok, busyAt: Date.now() } : { key: w.key, st: "wait", busy: tok, busyAt: Date.now() };
     cx.spawn(async (cx) => {
       let ok = false;
@@ -229,7 +230,7 @@ export class TabViewMethods {
       catch { failed = true; }
       if (this.forgotten || this.stepsTok !== tok || (!ok && !failed)) return;
       this.dsteps = failed ? { key: w.key, st: "err", live, at: Date.now() }
-        : { key: w.key, st: "ok", reader, missing: reader.missing, list: reader.missing ? null : stepList(reader, { going: live }), live, at: Date.now(), grewAt: reader.offset !== from || !was?.grewAt ? Date.now() : was.grewAt };
+        : { key: w.key, st: "ok", reader, missing: reader.missing, list: reader.missing ? null : stepList(reader, { going: live }), live, at: Date.now() };
       cx.notify();
     });
   }

@@ -33,11 +33,17 @@ function plain(file) {
   return s;
 }
 const PLACES = [["under", 600, false, "right"], ["right", 960, false, "right"], ["right, own pane", 1094, true, "right"], ["bottom", 1213, true, "bottom"]];
-async function pane([, w, trajPane, dock], file) {
+// working: the pane follows a live terminal whose agent is at work, so the newest turn is
+// running by the running rule (core/ledger.js turnRunning).
+async function pane([, w, trajPane, dock], file, { working = false } = {}) {
   const { v, cx } = await scripted([]);
   v.sessions = [plain(file)];
   v.debug = false;
   v.res = { ...v.res, cwd: "/work/demo" };
+  if (working) {
+    v.res = { ...v.res, kind: "found", guess: false, ended: null };
+    v.status = () => "working";
+  }
   v.width = w;
   v.paneW = w;
   v.enterTraj();
@@ -59,7 +65,7 @@ async function pane([, w, trajPane, dock], file) {
   // The 120 ms timer, with the tab settled and a running subagent's wait over, then the read
   // it started, to its end.
   const read = async () => {
-    if (v.swant) v.swant.at -= 1000;
+    if (v.swant) v.swant.at -= 2000;
     if (v.dsteps?.at) v.dsteps.at -= 2000;
     cx.everies.find((x) => x.ms === 120).fn(cx);
     for (let k = 0; k < 1000 && v.stepsEntry()?.busy; k++) await Bun.sleep(5);
@@ -136,19 +142,17 @@ test("no subagent transcript is read until Steps is picked, and a call that star
   expect([v.stepsReads - reads, v.stepsBusy()]).toEqual([0, false]);
 });
 
-test("a subagent the session has not named yet says so, and reads nothing", async () => {
+test("a subagent in the foreground whose call has no result yet is not named by the session: the tab says so, and reads nothing", async () => {
   const { v, call, read, agent } = await pane(PLACES[1], writeSession(dir, "unnamed", { session: { done: false, named: false }, sub: null }));
-  const r = agent();
-  if (!r) return expect(v.ledgerRows().some((x) => x.sub)).toBe(false);
   v.dtab = "steps";
-  call(r);
+  call(agent());
   const c = await read();
-  expect([body(c)[0].startsWith("The session"), v.stepsReads ?? 0]).toEqual([true, 0]);
+  expect([body(c)[0], has(c, "th-traj-step-0"), v.stepsReads ?? 0, v.stepsBusy()]).toEqual(["The session names this subagent's transcript once its call has a result", false, 0, false]);
 });
 
 test("a running subagent shows its steps so far, and a new one once it is written, read on from where the last read ended", async () => {
   const file = writeSession(dir, "running", { session: { done: false }, sub: { calls: 5, failed: [], open: true } });
-  const { v, call, read, agent } = await pane(PLACES[1], file);
+  const { v, call, read, agent } = await pane(PLACES[1], file, { working: true });
   v.dtab = "steps";
   call(agent());
   let c = await read();
@@ -162,6 +166,38 @@ test("a running subagent shows its steps so far, and a new one once it is writte
   c = await read();
   expect([count(c), body(c)[0], v.stepsReads - reads]).toEqual([8, "8 steps, 6 calls · no failures", 1]);
   expect([step(c, 6).words, step(c, 7).words]).toEqual([["Read", "src/calendar/part5.ts", "2.0s"], ["Bash", "bun test part6", "running"]]);
+});
+
+test("in a session nothing is at work in, a subagent last seen running is read once and its open call has no result", async () => {
+  const file = writeSession(dir, "dead", { session: { done: false }, sub: { calls: 5, failed: [], open: true } });
+  const { v, cx, call, read, agent } = await pane(PLACES[1], file);
+  v.dtab = "steps";
+  call(agent());
+  const c = await read();
+  expect([body(c)[0], step(c, 6).words, v.trajReport().tabs.steps.live]).toEqual(["7 steps, 5 calls · no failures · 1.0s", ["Read", "src/calendar/part5.ts", "no result"], false]);
+  const reads = v.stepsReads;
+  for (let k = 0; k < 4; k++) { v.dsteps.at -= 20000; v.swant.at -= 20000; cx.everies.find((x) => x.ms === 120).fn(cx); }
+  expect([v.stepsReads - reads, v.stepsBusy()]).toEqual([0, false]);
+});
+
+test("a read that fails says so, is not tried again while the tab stays, and is tried again when the reader comes back to it", async () => {
+  const { v, cx, rows, call, read, agent } = await pane(PLACES[1], writeSession(dir, "fails"));
+  const run = v.stepsRun.bind(v);
+  let tries = 0;
+  v.stepsRun = async () => { tries++; throw new Error("no such machine"); };
+  v.dtab = "steps";
+  call(agent());
+  let c = await read();
+  expect([body(c)[0], tries]).toEqual(["Couldn't read the subagent's transcript", 1]);
+  for (let k = 0; k < 4; k++) { v.dsteps.at -= 20000; v.swant.at -= 20000; cx.everies.find((x) => x.ms === 120).fn(cx); }
+  expect([tries, v.stepsBusy()]).toEqual([1, false]);
+  // Another row, then back: one more try, which works now.
+  v.stepsRun = run;
+  v.tsel = rows().find((r) => !r.sub).key;
+  frame(v, cx);
+  call(agent());
+  c = await read();
+  expect(body(c)[0]).toBe("15 steps, 12 calls · 1 failed · 4m 59s");
 });
 
 test("a long run says how many of its steps are shown, and a transcript that is not on disk says so", async () => {

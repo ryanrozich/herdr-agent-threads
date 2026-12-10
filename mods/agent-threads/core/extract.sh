@@ -4,7 +4,11 @@
 # Usage: extract.sh <file> <offset> <max-bytes> [claude|codex|pi|cursor|antigravity] [reasoning|sidechain] [limit]
 # A fifth argument "sidechain" says the file is a Claude Code subagent's own transcript, whose
 # lines are all marked as a side chain and would be left out otherwise (THREADS_SIDECHAIN=1, as
-# the ATIF export sets it): the Inspector's Steps tab reads one so (core/steps.js).
+# the ATIF export sets it): the Inspector's Steps tab reads one so (core/steps.js). Such a file
+# is read only where it is: a link, or a file whose folder is not really its session's
+# subagents folder, is answered as missing. Every line of one names an agentId, which keeps a
+# result line whole in a session's read, so here every result line is made short
+# (THREADS_SHORT_ALL): the tab wants a result's time and whether it failed, not its text.
 # A fifth argument "reasoning" keeps the model's reasoning for Claude Code and Codex: its text,
 # or a mark that it was withheld. The ATIF export reads with it, and so does the Inspector's
 # Thinking tab, for one turn when the tab is picked (core/thinking.js). The pane's own read of
@@ -29,7 +33,8 @@ max=$3
 harness=${4:-claude}
 reasoning=0
 [ "${5:-}" = reasoning ] && reasoning=1
-if [ "${5:-}" = sidechain ]; then THREADS_SIDECHAIN=1; export THREADS_SIDECHAIN; fi
+side=0
+if [ "${5:-}" = sidechain ]; then side=1; THREADS_SIDECHAIN=1; THREADS_SHORT_ALL=1; export THREADS_SIDECHAIN THREADS_SHORT_ALL; fi
 here=$(dirname "$0")
 # shellcheck disable=SC2034 # read by lines.sh, which also sets lines_note
 threads_core=$here
@@ -47,6 +52,13 @@ case $limit in "" | *[!0-9]*) echo "bad limit" >&2; exit 2 ;; esac
 line_max=${THREADS_LINE_MAX:-67108864}
 if [ "$harness" != cursor ] && [ "$max" -gt "$line_max" ]; then max=$line_max; fi
 [ -f "$file" ] || { echo '{"k":"missing"}'; exit 0; }
+if [ "$side" = 1 ]; then
+  side_dir=$(dirname "$file")
+  side_up=$(dirname "$side_dir")
+  if [ -L "$file" ] || [ "$(cd -P "$side_dir" 2>/dev/null && pwd -P)" != "$(cd -P "$side_up" 2>/dev/null && pwd -P)/subagents" ]; then
+    echo '{"k":"missing"}'; exit 0
+  fi
+fi
 size=$(wc -c < "$file" | tr -d ' ')
 # The first line uuid (a Codex file: its first timestamp, a Pi file: its header's id, an
 # Antigravity file: its first step's time) names the file's contents: a replaced file has
@@ -147,7 +159,7 @@ while :; do
       # (extract.jq), the same line jq gets from a whole result line.
       head -c "$used" "$tmp" \
         | LC_ALL=C grep -E -v '^\{"type":"([^uasc]|u[^s]|a[^gst]|ag[^e]|s[^y]|c[^u])|"attachment":\{"type":"([^q]|q[^u])' \
-        | if [ -z "$threads_perl" ]; then prefilter pre-claude; else LC_ALL=C perl -ne 'if (index($_, q("type":"tool_result")) < 0 || index($_, q("agentId":")) != -1) { print; next }
+        | if [ -z "$threads_perl" ]; then prefilter pre-claude; else LC_ALL=C perl -ne 'if (index($_, q("type":"tool_result")) < 0 || (index($_, q("agentId":")) != -1 && !$ENV{THREADS_SHORT_ALL})) { print; next }
             my @ids = /"tool_use_id":"([0-9A-Za-z_.:|-]{1,200})"/g; next unless @ids;
             my ($ts) = /"timestamp":"(\d{4}-\d\d-\d\dT[0-9:.]{1,20}Z?)"/;
             my $o = "";

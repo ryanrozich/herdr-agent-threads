@@ -4,7 +4,7 @@
 // Made-up transcript lines only (test/steps-lines.js).
 import { test, expect } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdtempSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { subFile, keepsSteps, newSteps, readSteps, stepList, stepsView, STEPS_MAX } from "../mods/agent-threads/core/steps.js";
@@ -101,4 +101,19 @@ test("a transcript that is not on disk says so, and so do a read still running, 
   expect(note({ st: "ok", list: { steps: [], total: 0, calls: 0, fails: 0 } })).toBe("The subagent's transcript has no steps yet");
   // A read told to stop answers false and claims nothing.
   expect(await readSteps(newSteps(subPath(file)), reader(subPath(file)), () => false)).toBe(false);
+});
+
+test("a subagent's transcript is read only where it is: a link, or a subagents folder that is a link, is answered as missing", async () => {
+  const real = subPath(writeSession(dir, "real"));
+  // The file is a link to another subagent's transcript.
+  const a = writeSession(dir, "linked", { sub: null });
+  mkdirSync(join(a.replace(/\.jsonl$/, ""), "subagents"), { recursive: true });
+  symlinkSync(real, subPath(a));
+  // The subagents folder is a link to another session's.
+  const b = writeSession(dir, "folder", { sub: null });
+  mkdirSync(b.replace(/\.jsonl$/, ""), { recursive: true });
+  symlinkSync(join(real, ".."), join(b.replace(/\.jsonl$/, ""), "subagents"));
+  const got = [];
+  for (const f of [real, subPath(a), subPath(b)]) got.push((await listOf(f)).st.missing);
+  expect(got).toEqual([false, true, true]);
 });
