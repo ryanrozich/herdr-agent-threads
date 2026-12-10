@@ -94,6 +94,16 @@ export function rowCols(listW, cols = {}, tool = "", dir = "", status = "") {
   if (status) px -= Math.ceil([...status].length * 11.5 * 0.62) + 8;
   return Math.max(0, Math.floor(px / ROW_CH + 1e-6));
 }
+// The tool's name as its row shows it: whole where the row has the columns for it, else its start
+// and a "…" in the columns the row has, so the name never runs past the row's edge and under its
+// time. The room is the row's whole room for words (rowCols with no name), one column at least.
+// A width not known shows the name whole.
+export function rowTool(tool, listW, cols = {}, status = "") {
+  const name = String(tool ?? "");
+  const n = rowCols(listW, cols, "", "", status);
+  const a = [...name];
+  return a.length <= n ? name : `${a.slice(0, Math.max(1, n) - 1).join("")}…`;
+}
 // A path is one word with a "/" in it. Cut, it keeps its end, from a "/" on where that fits
 // ("…/src/cart/totals.ts"; never inside a link's "//"), else its last characters; any other text
 // keeps its start.
