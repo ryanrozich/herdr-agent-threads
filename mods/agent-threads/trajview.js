@@ -12,6 +12,7 @@ import { cdRow, cdTip, rowWords, rowCols } from "./detail.js";
 import { feedHas } from "./ledgerfeed.js";
 import { timelineHit, tlBox, tornPoints, polyRows, tlStrip, hatchLines, tlNumbers, tlBar, tlOver, tlRow, tlPathOf, tlDraw, TL_MADE, TL_LANES, TL_MIN_W, TL_H, TL_GUT, TL_AX, TL_TK, TL_LT, TL_LANE, TL_PT, TL_ROWS_MIN } from "./timeline.js";
 import { paintKit, ICON, PANE_FRAME, now } from "./shared.js";
+import { START_W } from "./ledger.js";
 // A stroked path (the timeline's hatched breaks, TRD-23), where Herdr has one.
 const strokeKit = () => (gpuiKit.PathBuilder?.stroke ? gpuiKit : null);
 // The timeline's build from nothing, a draw (timeline.js tlBuildGo): at 5,600 turns the whole
@@ -579,7 +580,7 @@ export class TrajViewMethods {
     return h_flex().id(r.key).h(LEDGER_ROW).px(10).gap(8).items_center().cursor_pointer()
       .when(Boolean(tip), (el) => el.tooltip(tip))
       .when(on, (el) => el.bg(t.raised)).hover((s) => s.bg(t.hover))
-      .when(cols.start, (el) => el.child(div().flex_none().w(40).font_family(mono).text_size(11.5).text_color(t.dim).child(start)))
+      .when(cols.start, (el) => el.child(div().flex_none().w(cols.startW ?? START_W).whitespace_nowrap().font_family(mono).text_size(11.5).text_color(t.dim).child(start)))
       .child(this.ledgerMark(t, k, ink))
       .child(words)
       .when(Boolean(subText), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(subText)))
