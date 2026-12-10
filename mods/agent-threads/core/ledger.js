@@ -330,9 +330,11 @@ export function passes(r, f) {
   return true;
 }
 // The listed rows, and how many steps are listed (n). A row that is not the ledger's (a
-// session divider, a note) is kept.
+// session divider, a note) is kept. With no filter set the rows are the ones given and nothing
+// walks them: n is counted only when it is read (the pane, which lists the rows at each
+// change of a long session, never reads it).
 export function filterRows(rows, f) {
-  if (!filterOn(f)) return { rows, n: rows.filter((r) => r.kind === "tr").length };
+  if (!filterOn(f)) return { rows, get n() { return rows.reduce((k, r) => k + (r.kind === "tr" ? 1 : 0), 0); } };
   const out = [];
   let head = -1;
   let n = 0;
