@@ -84,10 +84,56 @@ test("a call with no result yet, and one the turn was interrupted before, say so
   const r = rowsOf(callTiming(hg, calls(hg)[0]).blocks[0]);
   expect([r.Started, r.Ended, r.Took, r.Result]).toEqual([`${clock(2)}, 0:02 into the turn`, undefined, "still running", "Running, no result yet"]);
   expect(rowsOf(turnTiming(hg).blocks[0]).Ended).toBe("still running");
-  const cut = session([{ k: "p", o: "human", t: "Go", ts: at(0) }, { k: "u", n: "Bash", id: "a", in: "x", ts: at(2) }, { k: "d", ms: 5000, ts: at(5), i: 1 }, { k: "p", o: "human", t: "Next", ts: at(9) }]);
+  const cut = session([{ k: "p", o: "human", t: "Go", ts: at(0) }, { k: "u", n: "Bash", id: "a", in: "x", ts: at(2) }, { k: "i", ts: at(600) }, { k: "p", o: "human", t: "Next", ts: at(900) }]);
   const hc = head(cut);
+  expect(hc.interrupted).toBe(true);
   const c = rowsOf(callTiming(hc, calls(hc)[0]).blocks[0]);
-  expect([c.Ended, c.Took, c.Result]).toEqual([undefined, undefined, hc.interrupted ? "No result: the turn was interrupted" : "No result"]);
+  expect([c.Ended, c.Took, c.Result]).toEqual([undefined, undefined, "No result: the turn was interrupted"]);
+  // The turn was stopped during its only call: its time is not said to be the model's.
+  const t = turnTiming(hc);
+  expect(rowsOf(t.blocks[0])).toEqual({ Started: clock(0), Ended: "interrupted, at no recorded time", "In tools": "not recorded" });
+  expect(t.blocks[0].note).toBe("In tools is the time some call was running, a stretch two calls share counted once. 1 call has no recorded time, so the rest of the turn is not split.");
+});
+
+test("a call never answered in a finished turn, and calls the reader only counts, leave the split out and are counted in the note", () => {
+  // Call a has no result; b ran from 0:50 to 1:00.
+  const s = session([{ k: "p", o: "human", t: "Go", ts: at(0) }, { k: "u", n: "Bash", id: "a", in: "x", ts: at(10) }, ...call("b", "Bash", 50, 60), { k: "t", t: "Done.", ts: at(299), a: 1 }, { k: "d", ms: 300000, ts: at(300) }]);
+  const h = head(s);
+  const t = rowsOf(turnTiming(h).blocks[0]);
+  expect([t["In tools"], t["In the model"]]).toEqual(["at least 10s", undefined]);
+  // A call after one with no end cannot say how long it waited: the first may still have been running.
+  expect(rowsOf(callTiming(h, calls(h)[1]).blocks[0]).Waited).toBe(undefined);
+  // 250 calls of 2 s each, back to back: the reader names the first 200 and counts the rest.
+  const many = [{ k: "p", o: "human", t: "Go", ts: at(0) }];
+  for (let i = 0; i < 250; i++) many.push(...call(`c${i}`, "Bash", 1 + i * 3, 3 + i * 3));
+  many.push({ k: "t", t: "Done.", ts: at(751), a: 1 }, { k: "d", ms: 752000, ts: at(752) });
+  const hm = head(session(many));
+  const named = calls(hm).length;
+  expect([hm.calls, named < 250]).toEqual([250, true]);
+  const m = turnTiming(hm);
+  expect(rowsOf(m.blocks[0])["In the model"]).toBe(undefined);
+  expect(rowsOf(m.blocks[0])["In tools"]).toBe(`at least ${tookText(named * 2000)}`);
+  expect(m.blocks[0].note).toContain(`${250 - named} calls have no recorded time`);
+  expect(block(m, "Calls by tool").rows).toEqual([{ label: "250 calls", value: "Bash 250" }]);
+});
+
+test("a call after a subagent's says no wait: the subagent's time is its own figure, not when its call came back", () => {
+  const s = session([{ k: "p", o: "human", t: "Go", ts: at(0) }, { k: "u", n: "Task", id: "ag", in: "look", ts: at(10) }, { k: "x", id: "ag", ts: at(12), f: false },
+    { k: "n", id: "ag", st: "completed", ms: 500000 }, ...call("b", "Bash", 20, 30), { k: "t", t: "Done.", ts: at(39), a: 1 }, { k: "d", ms: 40000, ts: at(40) }]);
+  const h = head(s);
+  const [agent, bash] = calls(h);
+  expect([agent.tool, Boolean(agent.sub)]).toEqual(["Agent", true]);
+  expect(rowsOf(callTiming(h, bash).blocks[0]).Waited).toBe(undefined);
+  // The subagent's own row: no end is worked out from its figure.
+  const a = rowsOf(callTiming(h, agent).blocks[0]);
+  expect([a.Ended, a.Started]).toEqual([undefined, `${clock(10)}, 0:10 into the turn`]);
+  expect(callTiming(h, agent).blocks[0].note).toContain("the subagent's own figure");
+});
+
+test("a turn still being read claims no end", () => {
+  const h = head(LONG());
+  const rows = turnTiming({ ...h, total: null, reading: true }).blocks[0].rows.map((r) => r.label);
+  expect(rows.includes("Ended")).toBe(false);
 });
 
 test("an agent whose session has no time for its calls says so, on the turn and on the call, and shows no made-up time", () => {
