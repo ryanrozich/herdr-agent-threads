@@ -200,6 +200,20 @@ test("a read that fails says so, is not tried again while the tab stays, and is 
   expect(body(c)[0]).toBe("15 steps, 12 calls · 1 failed · 4m 59s");
 });
 
+test("a session that came from a session server, whose subagent records are copies, still names its subagent's transcript", async () => {
+  const file = writeSession(dir, "copied");
+  const { v, call, read, agent } = await pane(PLACES[1], file);
+  // As the wire form leaves them: the record under the subagent's id is no longer the same
+  // object as the one under the call's id.
+  const s = v.sessions[0];
+  s.agentIds = new Map([...s.agentIds].map(([k, a]) => [k, { ...a }]));
+  expect([...s.agentIds.values()].some((a) => [...s.agents.values()].includes(a))).toBe(false);
+  v.dtab = "steps";
+  call(agent());
+  const c = await read();
+  expect([body(c)[0], v.trajReport().tabs.steps.file]).toEqual(["15 steps, 12 calls · 1 failed · 4m 59s", subPath(file)]);
+});
+
 test("a long run says how many of its steps are shown, and a transcript that is not on disk says so", async () => {
   const long = await pane(PLACES[1], writeSession(dir, "long", { sub: { calls: 897, failed: [] } }));
   long.v.dtab = "steps";
