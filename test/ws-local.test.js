@@ -377,3 +377,22 @@ test("on: a transcript that comes back after a fallback read found it gone is re
   expect([last?.latest ?? null, last?.updates?.length ?? 0]).toEqual([ref?.latest ?? null, ref?.updates?.length ?? 0]);
   expect(v.current().error ?? null).toBeNull();
 }, 60000);
+
+test("on: the Thinking and Steps tabs' reads go to the server over the same connection", async () => {
+  localMachine();
+  switchOn();
+  const file = fixture("--only", "3");
+  const { v } = await localPane(file);
+  expect(await waitFor(() => onServer(v))).toBe(true);
+  const turn = v.current().turns[0];
+  // What the tabs' timers call (tabview.js thinkTick, stepsTick), with the wants they hold.
+  const thought = await v.thinkAsk({ srv: true, on: null, file, ts: turn.ts ?? null, n: 1, prompt: turn.prompt });
+  expect([thought?.found, thought?.missing, thought?.cells instanceof Map]).toEqual([true, false, true]);
+  const steps = await v.stepsAsk({ srv: true, on: null, sfile: file, agent: "a0000000000000001" });
+  expect(steps).toEqual({ missing: true, total: 0, calls: 0, fails: 0, ended: false, steps: [] });
+  expect([written("thinking").length, written("steps").length]).toEqual([1, 1]);
+  expect(msg(written("thinking")[0])).toMatchObject({ op: "thinking", file: realpathSync(file) === file ? file : msg(written("thinking")[0]).file, harness: "claude", n: 1 });
+  // A session not read through the server asks nothing.
+  expect(await v.thinkAsk({ srv: false, on: null, file, ts: null, n: 1, prompt: null })).toBe(null);
+  expect(written("thinking").length).toBe(1);
+}, 60000);
