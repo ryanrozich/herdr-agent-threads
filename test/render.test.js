@@ -5696,22 +5696,37 @@ test("the opening ends when the sessions are dropped and resolving finds none", 
 });
 
 test("the opening: a frame when the quiet time ends paints the loading state, with nothing else asking for one (openTick)", async () => {
-  const { v, cx } = await openingPane(busy());
-  const o = v.opening;
-  expect(o.painted).toBe(false);
-  expect(Date.now() - o.at).toBeLessThan(300);
-  // One timer for the end of the quiet time, and nothing else drawing meanwhile.
-  const tick = cx.timers.filter((x) => x.ms >= 250 && x.ms <= 320);
-  expect(tick.length).toBe(1);
-  let notified = 0;
-  cx.notifyHook = () => { notified++; };
-  o.at -= 400;
-  cx.timers = cx.timers.filter((x) => x !== tick[0]);
-  tick[0].fn(cx);
-  expect(notified).toBe(1);
-  cx.notifyHook = null;
-  expect(drawnText(frame(v, cx))).toContain("Reading this session");
-  expect(o.painted).toBe(true);
+  // The quiet time is 300 ms of the clock (OPEN_QUIET_MS), and this test is about what happens
+  // inside it and at its end. On the real clock a slow machine took longer than that to open the
+  // pane (318 ms, seen in CI), and the quiet time was over before the test looked. So the clock
+  // stands still here (setSystemTime; the harness's own waits count rounds, not time) and
+  // moves only where the test moves it.
+  const t0 = Date.now();
+  setSystemTime(new Date(t0));
+  try {
+    const { v, cx } = await openingPane(busy());
+    const o = v.opening;
+    // Inside the quiet time: nothing painted yet.
+    expect(o.at).toBe(t0);
+    expect(o.painted).toBe(false);
+    // One timer for the end of the quiet time, and nothing else drawing meanwhile.
+    const tick = cx.timers.filter((x) => x.ms === 310);
+    expect(tick.length).toBe(1);
+    let notified = 0;
+    cx.notifyHook = () => { notified++; };
+    // A frame 1 ms before its end still paints nothing.
+    setSystemTime(new Date(t0 + 299));
+    expect(drawnText(frame(v, cx))).not.toContain("Reading this session");
+    expect(o.painted).toBe(false);
+    // Its end: the timer asks for a frame, and that frame paints the loading state.
+    setSystemTime(new Date(t0 + 310));
+    cx.timers = cx.timers.filter((x) => x !== tick[0]);
+    tick[0].fn(cx);
+    expect(notified).toBe(1);
+    cx.notifyHook = null;
+    expect(drawnText(frame(v, cx))).toContain("Reading this session");
+    expect(o.painted).toBe(true);
+  } finally { setSystemTime(); }
 });
 
 test("the opening: a read started over part way never shows less than was shown (MB with the bar, turns, prompts, tool calls, tokens)", async () => {
