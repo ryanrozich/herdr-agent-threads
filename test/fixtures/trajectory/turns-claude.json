@@ -19,6 +19,7 @@
   "toolNames": {},
   "steps": [],
   "afterAt": 1793524354000,
+  "afterBy": "msg_000001",
   "usage": {
    "msg_000001": {
     "i": 6,
@@ -71,7 +72,8 @@
     "k": "text",
     "t": "Let me look at the test first.",
     "cut": false,
-    "at": 1793524388000
+    "at": 1793524388000,
+    "by": 0
    },
    {
     "k": "group",
@@ -111,6 +113,7 @@
    }
   ],
   "afterAt": 1793524412000,
+  "afterBy": "msg_000006",
   "usage": {
    "msg_000002": {
     "i": 6,
@@ -180,6 +183,7 @@
   "toolNames": {},
   "steps": [],
   "afterAt": 1793524436000,
+  "afterBy": "msg_000007",
   "usage": {
    "msg_000007": {
     "i": 6,
@@ -244,6 +248,7 @@
    }
   ],
   "afterAt": null,
+  "afterBy": null,
   "usage": {
    "msg_000008": {
     "i": 6,
@@ -319,6 +324,7 @@
    }
   ],
   "afterAt": 1793524577000,
+  "afterBy": "msg_000011",
   "usage": {
    "msg_000009": {
     "i": 6,
@@ -398,6 +404,7 @@
    }
   ],
   "afterAt": 1793524620000,
+  "afterBy": "msg_000013",
   "usage": {
    "msg_000012": {
     "i": 6,
@@ -531,6 +538,7 @@
    }
   ],
   "afterAt": 1793524744000,
+  "afterBy": "msg_000019",
   "usage": {
    "msg_000014": {
     "i": 6,

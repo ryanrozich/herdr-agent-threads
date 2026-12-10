@@ -136,7 +136,7 @@ test("the detail's second tab is named Output: its label with the line count, an
   expect(tabLabels(callView({ st: "ok", input: "ls", out: "a\nb", lines: 36 }))).toEqual({ input: "Input", result: "Output 36" });
   expect(tabLabels(null)).toEqual({ input: "Input", result: "Output" });
   const rows = keySheet("q", { ledger: true, call: "tabs" }).flatMap(([, list]) => list).map(([, what]) => what);
-  expect(rows).toContain("The detail's Input or Output tab");
+  expect(rows).toContain("The detail's previous or next tab");
   expect(rows).toContain("Open the call's output in the viewer");
   expect(rows.filter((x) => /\bResult\b|call's result/.test(x))).toEqual([]);
 });

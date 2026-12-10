@@ -23,6 +23,7 @@
      {
       "kind": "message",
       "text": "It fires when a test skips logout, so the mock session outlives the test. It is harmless: every suite resets the mock in `beforeEach`.",
+      "by": "msg_000001",
       "start": 1793524354000,
       "end": 1793524354000
      }
@@ -54,6 +55,7 @@
      {
       "kind": "message",
       "text": "Let me look at the test first.",
+      "by": 0,
       "start": 1793524388000,
       "end": null
      },
@@ -106,6 +108,7 @@
      {
       "kind": "message",
       "text": "The test raced the redirect. It now waits for the session response instead of sleeping 2 s:\n\n```ts\nawait page.waitForResponse(\n  (r) => r.url().endsWith('/session'),\n)\nexpect(await cookie()).toBeTruthy()\n```\n\nRan the suite 20 times locally with no failures. One unrelated warning remains in the auth mock.",
+      "by": "msg_000006",
       "start": 1793524412000,
       "end": 1793524412000
      }
@@ -137,6 +140,7 @@
      {
       "kind": "message",
       "text": "The background build finished cleanly.",
+      "by": "msg_000007",
       "start": 1793524436000,
       "end": 1793524436000
      }
@@ -238,6 +242,7 @@
      {
       "kind": "message",
       "text": "The login spec waited on a URL that the new auth flow never visits.\n\nParagraph 1: the staging redirect adds a second hop, so the wait has to follow the final URL rather than the first one. This is placeholder prose to make the reply long.\n\nParagraph 2: the staging redirect adds a second hop, so the wait has to follow the final URL rather than the first one. This is placeholder prose to make the reply long.\n\nParagraph 3: the staging redirect adds a second hop, so the wait has to follow the final URL rather than the first one. This is placeholder prose to make the reply long.\n\nParagraph 4: the staging redirect adds a second hop, so the wait has to follow the final URL rather than the first one. This is placeholder prose to make the reply long.\n\nParagraph 5: the staging redirect adds a second hop, so the wait has to follow the final URL rather than the first one. This is placeholder prose to make the reply long.\n\nParagraph 6: the staging redirect adds a second hop, so the wait has to follow the final URL rather than the first one. This is placeholder prose to make the reply long.\n\n```ts\nexport async function waitForSession(page: Page) {\n  const step0 = await runStep(0, { retries: 2, timeoutMs: 15_000, label: \"step-0-with-a-long-label-that-scrolls\" })\n  const step1 = await runStep(1, { retries: 2, timeoutMs: 15_000, label: \"step-1-with-a-long-label-that-scrolls\" })\n  const step2 = await runStep(2, { retries: 2, timeoutMs: 15_000, label: \"step-2-with-a-long-label-that-scrolls\" })\n  const step3 = await runStep(3, { retries: 2, timeoutMs: 15_000, label: \"step-3-with-a-long-label-that-scrolls\" })\n  const step4 = await runStep(4, { retries: 2, timeoutMs: 15_000, label: \"step-4-with-a-long-label-that-scrolls\" })\n  const step5 = await runStep(5, { retries: 2, timeoutMs: 15_000, label: \"step-5-with-a-long-label-that-scrolls\" })\n  const step6 = await runStep(6, { retries: 2, timeoutMs: 15_000, label: \"step-6-with-a-long-label-that-scrolls\" })\n  const step7 = await runStep(7, { retries: 2, timeoutMs: 15_000, label: \"step-7-with-a-long-label-that-scrolls\" })\n  const step8 = await runStep(8, { retries: 2, timeoutMs: 15_000, label: \"step-8-with-a-long-label-that-scrolls\" })\n  const step9 = await runStep(9, { retries: 2, timeoutMs: 15_000, label: \"step-9-with-a-long-label-that-scrolls\" })\n  const step10 = await runStep(10, { retries: 2, timeoutMs: 15_000, label: \"step-10-with-a-long-label-that-scrolls\" })\n  const step11 = await runStep(11, { retries: 2, timeoutMs: 15_000, label: \"step-11-with-a-long-label-that-scrolls\" })\n  const step12 = await runStep(12, { retries: 2, timeoutMs: 15_000, label: \"step-12-with-a-long-label-that-scrolls\" })\n  const step13 = await runStep(13, { retries: 2, timeoutMs: 15_000, label: \"step-13-with-a-long-label-that-scrolls\" })\n  const step14 = await runStep(14, { retries: 2, timeoutMs: 15_000, label: \"step-14-with-a-long-label-that-scrolls\" })\n  const step15 = await runStep(15, { retries: 2, timeoutMs: 15_000, label: \"step-15-with-a-long-label-that-scrolls\" })\n  const step16 = await runStep(16, { retries: 2, timeoutMs: 15_000, label: \"step-16-with-a-long-label-that-scrolls\" })\n  const step17 = await runStep(17, { retries: 2, timeoutMs: 15_000, label: \"step-17-with-a-long-label-that-scrolls\" })\n  const step18 = await runStep(18, { retries: 2, timeoutMs: 15_000, label: \"step-18-with-a-long-label-that-scrolls\" })\n  const step19 = await runStep(19, { retries: 2, timeoutMs: 15_000, label: \"step-19-with-a-long-label-that-scrolls\" })\n  const step20 = await runStep(20, { retries: 2, timeoutMs: 15_000, label: \"step-20-with-a-long-label-that-scrolls\" })\n  const step21 = await runStep(21, { retries: 2, timeoutMs: 15_000, label: \"step-21-with-a-long-label-that-scrolls\" })\n  const step22 = await runStep(22, { retries: 2, timeoutMs: 15_000, label: \"step-22-with-a-long-label-that-scrolls\" })\n  const step23 = await runStep(23, { retries: 2, timeoutMs: 15_000, label: \"step-23-with-a-long-label-that-scrolls\" })\n}\n```\n\nThen I ran the suite 20 times locally with no failures.",
+      "by": "msg_000011",
       "start": 1793524577000,
       "end": 1793524577000
      }
@@ -288,6 +293,7 @@
      {
       "kind": "message",
       "text": "Documented the retry flag under **Testing**.",
+      "by": "msg_000013",
       "start": 1793524620000,
       "end": 1793524620000
      }
@@ -425,6 +431,7 @@
      {
       "kind": "message",
       "text": "All three reviews are back: the range math and time zones are right, and two tests need a fixed clock.",
+      "by": "msg_000019",
       "start": 1793524744000,
       "end": 1793524744000
      }

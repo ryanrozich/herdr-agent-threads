@@ -430,6 +430,7 @@ A step (`tr`) also has:
 | `failed` | The call failed. |
 | `call` | For a call: its id, for `calls` and `detail`. |
 | `out` | For a call: the first line of its result, when the reader kept one. |
+| `by` | For a `text` or a `reply`: the model response that wrote it, as its place among the turn's token counts (the values of the turn's `usage`, in order), or that response's id while the turn has no count under it. Left out when the session does not say. |
 | `sub` | For a subagent call: `{ "state", "tokens" }`. |
 | `sender` | For a prompt from another agent: its name, else `null`. |
 | `notice` | `true` for a turn that started by itself (a task notification, a goal). |
