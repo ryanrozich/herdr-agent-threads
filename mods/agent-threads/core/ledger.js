@@ -28,12 +28,34 @@ const STATUS = { failed: "failed", running: "running", noresult: "no result" };
 // A missing result does not prove the agent is still at work: a session killed with no turn
 // end written would read as running for ever. So a turn is running only with evidence beyond
 // that: the pane follows a terminal, the agent's process is alive there, the newest turn has
-// no end record, and, for Claude Code (the one agent that reports a status), Herdr's status
-// for the terminal is working or blocked. Anything else is unknown, and never shown as
-// running: a call with no result then stops at the last thing the transcript recorded.
-export function turnRunning({ followed = false, alive = false, open = false, reports = false, status = null } = {}) {
-  if (!followed || !alive || !open) return false;
-  return !reports || status === "working" || status === "blocked";
+// no end record, and there is no sign that it stopped (stopSign). Anything else is unknown,
+// and never shown as running: a call with no result then stops at the last thing the
+// transcript recorded.
+export function turnRunning({ followed = false, alive = false, open = false, stopped = false } = {}) {
+  return Boolean(followed && alive && open && !stopped);
+}
+// How long a transcript is still, beside a status that says the agent is not at work, before
+// that counts as a sign that its open turn stopped.
+export const STOP_QUIET_MS = 15000;
+// Whether Herdr's status for the terminal is a sign that an open turn stopped with no end
+// written. No working status alone is not one: most agents report none, a terminal's status
+// may not have reached the pane (status null), and it turns to working a moment after the
+// prompt is in the transcript. A status that says the agent is not at work (idle, done) counts
+// once the transcript has been still for `after` ms (quiet: how long it has been). A call
+// waiting for its result does not undo the sign: a session killed in a call and resumed has
+// one for ever, beside an agent that is alive and idle.
+export function stopSign({ status = null, quiet = 0, after = STOP_QUIET_MS } = {}) {
+  if (status == null || status === "working" || status === "blocked") return false;
+  return quiet >= after;
+}
+// The newest time a turn's lines carry (its prompt, its calls and their results, its newest
+// model message), in ms, or null.
+export function lastSeen(turn) {
+  let at = Number.isFinite(turn?.ts) ? turn.ts : null;
+  const take = (x) => { if (Number.isFinite(x) && (at == null || x > at)) at = x; };
+  take(turn?.end);
+  for (const st of turn?.steps ?? []) for (const x of st.info ?? []) { take(x?.at); take(x?.rt); }
+  return at;
 }
 
 // The first line of a text, flattened from Markdown, at most 200 characters.
