@@ -490,6 +490,9 @@ const STATUS_H = 24;
 // switch) and "search:" (a search set by command).
 const READER_ACTIONS = new Set(["prev", "next", "first", "latest", "olderMatch", "newerMatch", "open", "jump", "prevDay", "nextDay",
   "outline", "outline:on", "outline:off", "pinned", "trajectory", "select", "legend", "deeper", "shallower", "filter", "escape"]);
+// How long a transcript is still, beside a status that says the agent is not at work, before
+// its open turn's note says it may have been stopped (turnStopped).
+const STOP_QUIET_MS = 15000;
 // The edge on the bubble of a message a sender rule matched (the designer's option 2, which
 // the owner chose on 18 Nov): "dashed", a 1 px dashed line (bubbleEdge). "none" leaves the
 // words "matched by rule" and the tag icon to mark it alone (option 1).
@@ -1649,7 +1652,9 @@ export default class Threads extends View {
       this.syncName(cx);
       this.flushCode(cx);
       if (this.pinDueAt != null && Date.now() >= this.pinDueAt) this.savePins(cx);
-      if (this.liveShown && ["working", "blocked"].includes(this.status())) cx.notify();
+      // A running turn's clock, and the draw at which a still transcript becomes a sign that
+      // the turn stopped (turnStopped).
+      if (this.liveShown && (["working", "blocked"].includes(this.status()) || (this.status() != null && !this.turnStopped()))) cx.notify();
       // The other pane selected a turn (syncSel): show it.
       if (this.selMoved) { this.selMoved = false; cx.notify(); }
       // Past midnight, Today becomes Yesterday in the day bands and the Pinned view's headers.
@@ -3959,7 +3964,7 @@ export default class Threads extends View {
     // What the rows depend on besides the sessions: the open and shown parts of each turn
     // (turnSets, every key starting with its turn's key, which a splice can follow), then the rest.
     const other = [
-      this.filterText(), status,
+      this.filterText(), status, this.turnStopped() ? 1 : 0,
       Math.round(this.width), Boolean(this.res.ended),
       `${P.textSize}.${this.chars()}.${P.promptLines}.${P.replyLines}.${P.truncate ? 1 : 0}.${P.agentTurns ? 1 : 0}.${P.agentRail === true ? 1 : 0}`, this.selecting ?? "",
       this.linksVer, this.sendersVer, this.repoSig(), this.detailsOpen ? 1 : 0, this.imgVer ?? 0, this.pinVisit ?? "", this.resumeAt() ?? "",
@@ -13307,15 +13312,33 @@ export default class Threads extends View {
   }
   // sh: the row's shape, whose prompt lines the card draws; without one, the prompt's first
   // lines as plain text.
+  // Whether there is a sign that the newest turn, open in the transcript, stopped with no end
+  // written. No working status is not one: an agent that reports none (every one but Claude
+  // Code) never has it, a terminal's status may not have reached the pane, and Herdr's status
+  // turns to working a moment after the prompt is in the transcript. The signs: the pane does
+  // not follow the terminal's own session, the agent's process has ended, or a status that
+  // says the agent is not at work while the transcript has been still for STOP_QUIET_MS (as
+  // this pane saw it: since it first showed the session, or the session last changed).
+  turnStopped() {
+    if (this.res.kind !== "found" || this.res.guess || this.res.ended != null) return true;
+    const s = this.current();
+    const mark = s ? `${s.id}.${s.version}` : "";
+    if (this.quiet?.mark !== mark) this.quiet = { mark, at: Date.now() };
+    const st = this.status();
+    if (st == null || st === "working" || st === "blocked") return false;
+    return Date.now() - this.quiet.at >= (this.quietMs ?? STOP_QUIET_MS);
+  }
+
   workingGeom(turn, sh = null) {
     const prompt = clipPrompt(turn.prompt, PROMPT_LINES, this.perLine(), PROMPT_CHARS).text;
     const tw = bubbleMax(this.width, this.prefs.textSize, this.chars()) - 2 * ROW.BUBBLE_PX;
     const lines = sh ? Math.max(1, sh.p) : Math.max(1, Math.min(6, this.wrapped(prompt, tw, this.charW(YOU_CHAR))));
     const promptH = lines * this.rt().line + (sh?.pMore ? ROW.MORE : 0);
     const st = this.status();
-    const noteText = answered(turn) ? `${this.agent().short} has answered${st === "blocked" ? " and is waiting for you in the terminal." : st === "working" ? " and is still working." : ". This turn may have been stopped."}`
+    const stopped = st !== "working" && st !== "blocked" && this.turnStopped();
+    const noteText = answered(turn) ? `${this.agent().short} has answered${st === "blocked" ? " and is waiting for you in the terminal." : st === "working" ? " and is still working." : !stopped ? ". This turn has not ended yet." : ". This turn may have been stopped."}`
       : st === "blocked" ? `${this.agent().short} is waiting for you in the terminal.`
-      : st === "working" ? `No final reply yet. It appears here when ${this.agent().short} finishes this turn.`
+      : !stopped ? `No final reply yet. It appears here when ${this.agent().short} finishes this turn.`
         : "This turn has no final reply yet. It may have been stopped.";
     const note = this.wrapped(noteText, this.inner(), 6.0);
     return { prompt, lines, promptH, note, noteText };
