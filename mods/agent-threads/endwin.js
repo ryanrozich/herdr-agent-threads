@@ -35,7 +35,7 @@ export const OLDER_WAIT = Object.freeze([1000, 5000, 30000]);
 export const END_REV = 3;
 const LINKS = ["answeredIn", "answeredBy"];
 // The keys whose numbers are not a turn's (budget.js shiftKey's own list).
-const NOT_A_TURN = /^(day|hid|pday|pins|tail|empty|div|sess):/;
+const NOT_A_TURN = /^(day|hid|pday|pins|tail|empty|div|sess|old):/;
 
 // The servers that refused a request from the end their hello said they take, by the
 // capabilities object of that hello: a new hello is a new object, and is asked again.
@@ -288,7 +288,14 @@ function panesOn(s, pane = null) {
 // Whether a pane that looks at every turn is on s: a Trajectory or a Pinned pane, or a Chat
 // showing its Trajectory. Those keep every turn before coming, and nothing is let go.
 export function sideOn(s, pane = null) {
-  return panesOn(s, pane).some((p) => p.traj || (p.mem && p.mem.kind !== "chat"));
+  return panesOn(s, pane).some((p) => everyTurn(p, s));
+}
+// Whether pane p looks at every turn of s, so holds them all: a Pinned pane, or a Trajectory
+// (in its own pane, or a Chat showing it) whose rows for the turns not held do not come from
+// the session's server (main.js fedBy, ledgerfeed.js).
+function everyTurn(p, s) {
+  if (!p.traj && !(p.mem && p.mem.kind !== "chat")) return false;
+  return (p.mem?.kind === "pinned") || !p.fedBy?.(s);
 }
 // Whether the page before the turns held of s can be asked for at all: a session read through
 // a server whose turns has before, read to its end, with turns counted before the ones held.
@@ -377,14 +384,20 @@ function nearOldest(p, s) {
 // none: every pane on it is a Chat following the newest turn with the end of its list on
 // screen and no search, nothing reaches back, no page is out, and more than WIN_KEEP and a
 // page are held. They come back as the reader reaches them, so only a session that can page.
-export function letGo(s, caps, pane = null) {
+export function letGo(s, caps, pane = null, feed = true) {
   if (!s?.srv || !s.loaded || !s.cursor || s.endTail || !endOk(caps)) return 0;
   const extra = s.turns.length - WIN_KEEP;
   if (extra <= WIN_PAGE) return 0;
   const w = WIN.get(s);
   if (w?.out || w?.floor) return 0;
   for (const p of panesOn(s, pane)) {
-    if (p.traj || (p.mem && p.mem.kind !== "chat")) return 0;
+    if (everyTurn(p, s)) return 0;
+    // A Trajectory whose older rows come from the server: the turn of its selected row stays
+    // held, and the rows of the turns that go are here first (fedFor), unless only asked
+    // whether the turns would go (feed false).
+    if (p.traj && (p.fedKeeps?.(s, extra) || (feed && p.fedFor?.(s, extra) === false))) return 0;
+    // A Trajectory in its own pane has no Chat list to be at the end of.
+    if (p.mem && p.mem.kind !== "chat") continue;
     if (p.current() !== s || !p.follow || p.bottomShown === false || p.query || p.view === "pinned") return 0;
   }
   return extra;
@@ -493,7 +506,7 @@ function keepPlaces(s, places) {
 // page is in. false: the whole pull. io: makes the read's io, asked for only when the end is.
 export async function paneOpen(p, s, caps, io) {
   if (s.cursor || s.srvKeep || !(s.endTail || (!s.turns.length && !droppedOf(s)))) return false;
-  if ((p.mem && p.mem.kind !== "chat") || p.traj || !endOk(caps)) return false;
+  if (everyTurn(p, s) || !endOk(caps)) return false;
   const w = winOf(s);
   // Taken once: a tail shown meanwhile puts rows of its own numbers at the top of the list.
   if (w.back != null && !w.places) w.places = placesOf(s, p);
@@ -580,6 +593,9 @@ function paneLand(p, s, land, cx) {
     }
     return;
   }
+  // A Trajectory's row of a turn that was not held: its key is the turn's own now (main.js
+  // feedKeys), and nothing else moves.
+  if (land.row) return;
   if (land.pin) {
     const i = p.pinnedList().findIndex((x) => x.pin === land.pin);
     if (i >= 0) p.goPin(i, cx);

@@ -1,0 +1,325 @@
+// agent-threads: the Inspector's rows for the turns a pane does not hold. A session read through
+// a session server is held by its end (endwin.js): the newest turns, with the ones before them
+// counted and not held. The Inspector lists every turn of the session, so it used to bring every
+// turn before into the pane. Here it gets the rows of those turns from the server instead (the
+// ledger op, which makes them with core/ledger.js as the pane does), and the pane goes on making
+// the rows of the turns it holds. The turns stay out of the pane; only their rows come.
+// No Herdr imports and no timers: main.js gives a pull what it needs as io, and asks here what
+// to do (feedWants, feedRows). Tested under bun (test/ledgerfeed.test.js).
+//
+// io: ask(op, fields) sends one request for the session and resolves to its ok, or throws (an
+// error reply has a code). live() is whether the pane still shows the session. sleep(ms) waits.
+// senders: the pane's sender rules as the settings file has them, which the server marks the
+// turns by before it makes the rows (open { senders }), or null to send none.
+import { droppedOf } from "./budget.js";
+import { parseSeq } from "./server/protocol.js";
+
+// How many rows a page asks for (the server's most; a page also ends at the reply's bytes), how
+// long a request waits for the server's read, how many times in a row a page is asked for again
+// while the server still makes the rows, the pause between two of those, and the pauses after a
+// pull that failed (the last one from then on).
+export const FEED_PAGE = 5000;
+export const FEED_WAIT_MS = 2000;
+export const FEED_TRIES = 60;
+export const FEED_AGAIN_MS = 100;
+export const FEED_PAUSE = Object.freeze([1000, 5000, 30000]);
+// After this many pulls in a row that failed, the server's rows are given up for (feedOff).
+export const FEED_FAILS = 3;
+// The revision of ledger a server needs (server/protocol.js capabilities).
+export const FEED_REV = 1;
+
+// The servers whose ledger a pull found it cannot use, by the capabilities object of their
+// hello: a new hello is a new object, and is asked again.
+const OFF = new WeakSet();
+// Whether a server with these capabilities gives the rows: it has the ledger op.
+export const feedOk = (caps) => Boolean(caps) && typeof caps === "object" && (caps.ledger?.rev ?? 0) >= FEED_REV && !OFF.has(caps);
+export function feedOff(caps) { if (caps && typeof caps === "object") OFF.add(caps); }
+
+// A session's rows from its server, kept here and not on the session. groups: turn number (the
+// whole session's) to { head, steps }, as the server sent them. lo and hi: every turn from lo
+// to hi has its rows here (0 and 0 for none). redo: the lowest turn whose rows may have changed
+// since (0 for none); they stay shown until a pull brings them again. out: a pull is under way.
+// fails and wait: the pause after one that failed. gen: the server run the rows are of. sent:
+// the sender rules the server was last given. ver: counts every change, for a pane's memo.
+// subs: the turns with a subagent's row that has no end yet (a late notice changes it).
+const FEEDS = new WeakMap();
+const fresh = () => ({ groups: new Map(), lo: 0, hi: 0, redo: 0, out: false, fails: 0, wait: 0, gen: null, sent: null, ver: 0, subs: new Set(), agentVer: null, made: new Map() });
+export function feedOf(s) {
+  let f = FEEDS.get(s);
+  if (!f) { f = fresh(); FEEDS.set(s, f); }
+  return f;
+}
+// The session started over (its file was replaced, or its server): its rows are another's.
+export function feedReset(s) {
+  const f = FEEDS.get(s);
+  if (!f) return;
+  const { out, ver } = f;
+  Object.assign(f, fresh(), { out, ver: ver + 1, stop: out });
+}
+
+// ---- keys ----
+// A row of a turn the pane does not hold is named by the whole session's number, which no trim
+// and no page moves: "old:<session>:<number>" for a heading, "old:<session>:<number>:<i>" for a
+// step. (A held turn's rows are "<session>:<n>" and "tr:<session>:<n>:<i>", n counted from the
+// oldest turn held, core/ledger.js.) budget.js shiftKey and endwin.js leave "old:" keys alone.
+const OLD = /^old:(\d+):(\d+)(?::(.+))?$/;
+export const isOld = (key) => typeof key === "string" && key.startsWith("old:");
+// { si, n, i } of an old key (i: the step's place, undefined for a heading), or null.
+export function oldParts(key) {
+  const m = typeof key === "string" ? OLD.exec(key) : null;
+  return m ? { si: Number(m[1]), n: Number(m[2]), i: m[3] } : null;
+}
+export const oldKey = (si, n, i) => (i == null ? `old:${si}:${n}` : `old:${si}:${n}:${i}`);
+// The heading's key of an old row's turn.
+export function oldTurn(key) {
+  const p = oldParts(key);
+  return p ? oldKey(p.si, p.n) : null;
+}
+// The server's key for a row ("0:<n>", "tr:0:<n>:<i>") as this pane's old key in session si.
+function fromWireKey(key, si) {
+  const p = String(key).split(":");
+  if (p[0] === "tr") return oldKey(si, Number(p[2]), p.slice(3).join(":"));
+  return oldKey(si, Number(p[1]));
+}
+// A key after the turns held changed: an old key whose turn is held now (cut: the turns before
+// the ones held) becomes that turn's own key, and any other key is as it was.
+export function heldKey(key, cut) {
+  const p = oldParts(key);
+  if (!p || p.n <= cut) return key;
+  return p.i == null ? `${p.si}:${p.n - cut}` : `tr:${p.si}:${p.n - cut}:${p.i}`;
+}
+// A held turn's key before k turns go from the front of session si (before: how many were not
+// held until now): the old key of a turn that goes, and any other key as it was.
+export function goneKey(key, si, k, before) {
+  if (typeof key !== "string" || isOld(key)) return key;
+  const p = key.split(":");
+  const step = p[0] === "tr";
+  const at = step ? 1 : 0;
+  if (!/^\d+$/.test(p[at] ?? "") || !/^\d+$/.test(p[at + 1] ?? "") || (!step && p.length !== 2) || Number(p[at]) !== si) return key;
+  const n = Number(p[at + 1]);
+  if (n > k) return key;
+  return step ? oldKey(si, n + before, p.slice(3).join(":")) : oldKey(si, n + before);
+}
+
+// ---- what is held ----
+// Rows past the turns not held are the pane's own to make: the ones kept here for turns that
+// are held now are let go, except the newest `ahead` of them, which a pane keeps for the turns
+// it is about to let go (endwin.js letGo).
+function tidy(f, cut) {
+  if (f.hi <= cut) return;
+  for (let n = cut + 1; n <= f.hi; n++) { f.groups.delete(n); f.subs.delete(n); f.made.delete(n); }
+  f.hi = cut;
+  if (f.hi < f.lo) { f.lo = 0; f.hi = 0; }
+  if (f.redo > f.hi) f.redo = 0;
+  f.ver++;
+}
+// Turns before the ones held of s came into the pane: their rows here are let go, since a
+// change to a turn the pane holds is not told here (feedStale).
+export function feedTidy(s) {
+  const f = FEEDS.get(s);
+  if (f) tidy(f, droppedOf(s));
+}
+// Whether the rows of every turn before the ones held of s are here (cut of them).
+export function feedReady(s, cut = droppedOf(s)) {
+  const f = FEEDS.get(s);
+  return cut <= 0 || Boolean(f && f.lo === 1 && f.hi >= cut);
+}
+// What a pane's memo of the rows depends on.
+export function feedStamp(s) {
+  const f = FEEDS.get(s);
+  return f ? `${f.ver}.${f.lo}.${f.hi}` : "-";
+}
+// Whether a pull is wanted now for s: it is read through a server to its end, turns before the
+// ones held are not here or may have changed, none is under way, and no pause holds. upto: the
+// highest turn wanted (the turns not held, and the ones a pane is about to let go).
+export function feedWants(s, caps, upto = droppedOf(s)) {
+  if (!s?.srv || !s.loaded || !s.cursor || s.endTail || !feedOk(caps) || upto <= 0) return false;
+  const f = feedOf(s);
+  if (f.out || f.wait > Date.now()) return false;
+  return !(f.lo === 1 && f.hi >= upto) || f.redo > 0;
+}
+// Turn n of the whole session changed (the server sent it again): its rows and the later turns'
+// here are asked for again. Shown as they are until then.
+export function feedStale(s, n) {
+  const f = FEEDS.get(s);
+  if (!f?.hi || !Number.isInteger(n) || n < 1 || n > f.hi) return;
+  f.redo = f.redo ? Math.min(f.redo, n) : Math.max(n, f.lo);
+}
+// The session's subagent records changed (a launch, a notice): a row here that still waits for
+// its subagent's end is asked for again, with the turns after it.
+export function feedAgents(s) {
+  const f = FEEDS.get(s);
+  if (!f || f.agentVer === (s.agentVer ?? 0)) return;
+  f.agentVer = s.agentVer ?? 0;
+  let low = 0;
+  for (const n of f.subs) if (!low || n < low) low = n;
+  if (low) feedStale(s, low);
+}
+
+// ---- the rows, for a pane ----
+// A subagent's row with no end yet (core/ledger.js ledgerTurn): its state may still change.
+const waits = (r) => Boolean(r.sub) && (r.open === true || r.noResult === true || r.sub.state === "running" || r.sub.state === "async_launched");
+// One turn's rows as the pane lists them in session si: the server's fields, under old keys,
+// with no turn (it is not held), no: the turn's number, and the heading's steps.
+function make(g, si) {
+  const row = (w) => ({ ...w, key: fromWireKey(w.key, si), si, n: g.n, no: g.n, old: true });
+  const steps = g.steps.map(row);
+  const head = row(g.head);
+  head.steps = steps;
+  head.failKeys = (g.head.failKeys ?? []).map((k) => fromWireKey(k, si));
+  head.userKeys = (g.head.userKeys ?? []).map((k) => fromWireKey(k, si));
+  return { head, steps };
+}
+// The rows of the turns before the ones held of s, oldest first (each heading, then its steps),
+// for a pane that has s at place si, or null while they are not all here. A turn's rows are the
+// same objects from one call to the next until the server sends them again.
+export function feedRows(s, si, cut = droppedOf(s)) {
+  const f = FEEDS.get(s);
+  if (cut <= 0) return [];
+  if (!f || !feedReady(s, cut)) return null;
+  const rows = [];
+  for (let n = 1; n <= cut; n++) {
+    const g = f.groups.get(n);
+    if (!g) return null;
+    let by = f.made.get(n);
+    if (!by) { by = new Map(); f.made.set(n, by); }
+    let m = by.get(si);
+    if (!m) { m = make(g, si); by.set(si, m); }
+    rows.push(m.head);
+    for (const r of m.steps) rows.push(r);
+  }
+  return rows;
+}
+// Whether heading h (one feedRows gave) is still the one listed for its turn.
+export function feedHas(s, h) {
+  const f = FEEDS.get(s);
+  return Boolean(h?.old && f?.made.get(h.no)?.get(h.si)?.head === h);
+}
+// How far a pull has come, for a line that says so: { have, of } turns, or null with none wanted.
+export function feedProgress(s, cut = droppedOf(s)) {
+  const f = FEEDS.get(s);
+  if (cut <= 0 || feedReady(s, cut)) return null;
+  const have = f && f.hi >= cut && f.lo > 0 ? cut - f.lo + 1 : 0;
+  return { have, of: cut };
+}
+
+// ---- the pull ----
+// Puts the rows of one reply's page (the list's order, oldest first) into turns: got is turn
+// number to { n, head, steps }, filled newest page first, so a turn cut by a page's end has its
+// later steps already and gets the earlier ones before them.
+function take(got, rows) {
+  const firsts = new Map();
+  for (const w of rows) {
+    const n = w?.n;
+    if (!Number.isInteger(n) || n < 1 || w.big || (w.kind !== "trh" && w.kind !== "tr")) return false;
+    let g = got.get(n);
+    if (!g) { g = { n, head: null, steps: [] }; got.set(n, g); }
+    if (w.kind === "trh") g.head = w;
+    else {
+      let first = firsts.get(n);
+      if (!first) { first = []; firsts.set(n, first); }
+      first.push(w);
+    }
+  }
+  for (const [n, first] of firsts) { const g = got.get(n); g.steps = first.concat(g.steps); }
+  return true;
+}
+// One pull: asks the server for the rows from the newest back to the first turn that is wanted
+// (the lowest that may have changed, or the one after the newest held here), and keeps the rows
+// of the turns up to `upto`. The pages come newest first, and each is kept as it comes when it
+// joins the rows already here, so a long session's list fills from its end. Resolves to "ok",
+// "stop" (the pane went, or the session started over), "later" (the server has not read the
+// session, or still makes the rows: asked again after a pause), "failed" (an error: a pause) or
+// "off" (this server's rows cannot be used: the pane brings the turns as before).
+export async function feedPull(s, io, upto = droppedOf(s)) {
+  const f = feedOf(s);
+  if (f.out) return "busy";
+  f.out = true;
+  f.stop = false;
+  const live = () => io.live() && !f.stop && FEEDS.get(s) === f;
+  const fail = (what) => {
+    f.fails++;
+    f.wait = Date.now() + FEED_PAUSE[Math.min(f.fails, FEED_PAUSE.length) - 1];
+    return what;
+  };
+  try {
+    tidy(f, Math.max(upto, droppedOf(s)));
+    // The server marks the turns by the pane's sender rules before it makes their rows: a row
+    // says whose message a prompt is, as the pane's own rows do.
+    const sig = io.senders ? JSON.stringify(io.senders) : null;
+    if (sig != null && f.sent !== sig) {
+      await io.ask("open", { senders: io.senders, wait_ms: FEED_WAIT_MS });
+      if (!live()) return "stop";
+      f.sent = sig;
+    }
+    const redo = f.redo;
+    // The lowest turn this pull must reach: every turn from it to upto comes again.
+    const floor = f.hi ? Math.min(redo || f.hi + 1, f.hi + 1) : 1;
+    const got = new Map();
+    let next = null;
+    let tries = 0;
+    let top = 0;
+    for (;;) {
+      const r = await io.ask("ledger", { going: false, limit: FEED_PAGE, wait_ms: FEED_WAIT_MS, ...(next ? { next } : {}) });
+      if (!live()) return "stop";
+      if (!r || r.lv == null || !Array.isArray(r.rows)) { feedOff(io.caps); return "off"; }
+      const gen = parseSeq(r.seq)?.gen ?? null;
+      if (f.gen && gen !== f.gen && (f.hi || next)) { feedReset(s); f.stop = false; return fail("later"); }
+      f.gen = gen;
+      // Not read to its end there, or the rows still being made: asked again, a few times.
+      if (r.partial || r.loaded !== true) {
+        if (r.loaded !== true || ++tries > FEED_TRIES) return fail("later");
+        next = r.next ?? next;
+        await io.sleep(FEED_AGAIN_MS);
+        if (!live()) return "stop";
+        continue;
+      }
+      tries = 0;
+      if (!take(got, r.rows)) { feedOff(io.caps); return "off"; }
+      next = r.next ?? null;
+      // The turns whose rows are whole now: every one with its heading, down from the newest.
+      let low = Infinity;
+      for (const [n, g] of got) { if (n > top) top = n; if (g.head && n < low) low = n; }
+      if (low === Infinity) { if (!next) break; continue; }
+      const cut = Math.max(upto, droppedOf(s));
+      // This page joins what is here (or nothing is here): kept now, so the list has it.
+      if (!f.hi || low <= f.hi + 1) {
+        // From the lowest turn wanted on: the rows of the turns before it stay the ones they are.
+        const from = Math.max(low, floor);
+        for (let n = from; n <= Math.min(top, cut); n++) {
+          const g = got.get(n);
+          if (!g?.head) { feedOff(io.caps); return "off"; }
+          f.groups.set(n, g);
+          f.made.delete(n);
+          if (g.steps.some(waits)) f.subs.add(n); else f.subs.delete(n);
+        }
+        const hi = Math.min(top, cut);
+        if (hi >= from) {
+          f.lo = f.lo ? Math.min(f.lo, from) : from;
+          f.hi = Math.max(f.hi, hi);
+          f.ver++;
+          io.tick?.();
+        }
+        for (const n of [...got.keys()]) if (n >= low) got.delete(n);
+        top = low - 1;
+      }
+      if (!next || low <= floor) break;
+    }
+    // The first row of the list came and turn 1 did not: not the list this pane can join.
+    if (!next && f.hi && f.lo !== 1 && floor === 1) { feedReset(s); f.stop = false; feedOff(io.caps); return "off"; }
+    if (f.redo === redo) f.redo = 0;
+    f.fails = 0;
+    f.wait = 0;
+    f.agentVer ??= s.agentVer ?? 0;
+    return "ok";
+  } catch (e) {
+    if (!live()) return "stop";
+    // A next token from before the session was read again, or another server's: from the top.
+    if (e?.code === "bad_cursor") { feedReset(s); f.stop = false; return fail("later"); }
+    // The server does not take the request (an op or a field it lacks, rules it refuses).
+    if (e?.code === "bad_request" || e?.code === "unknown_op" || e?.code === "bad_version" || e?.code === "unsupported") { feedOff(io.caps); return "off"; }
+    return fail("failed");
+  } finally {
+    f.out = false;
+  }
+}

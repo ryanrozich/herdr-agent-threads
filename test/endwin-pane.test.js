@@ -157,10 +157,10 @@ test("the first turn, a number and a pin before the turns held bring the pages b
   expect(note(v)).toBe(null);
 }, 60000);
 
-test("a Trajectory beside the Chat brings every turn before, in pages of the server's most, and nothing is let go", async () => {
+test("a Trajectory beside the Chat, on a server from before the ledger op, brings every turn before, in pages of the server's most, and nothing is let go", async () => {
   const m = fakeMachine("m1");
   claudeOn(m, session(700));
-  const st = endServer("m1");
+  const st = endServer("m1", { noLedger: true });
   const { v, cx } = await paneOn("m1/t4");
   const s = v.current();
   expect(droppedOf(s)).toBe(650);
@@ -178,10 +178,10 @@ test("a Trajectory beside the Chat brings every turn before, in pages of the ser
   expect(note(v)).toBe(null);
 }, 60000);
 
-test("a Trajectory pane that reads the session itself asks for all of it, as before", async () => {
+test("a Trajectory pane that reads the session itself, on a server from before the ledger op, asks for all of it, as before", async () => {
   const m = fakeMachine("m1");
   claudeOn(m, session(130));
-  const st = endServer("m1");
+  const st = endServer("m1", { noLedger: true });
   const { v } = await paneOn("m1/t4", undefined, "trajectory");
   const s = v.current();
   expect(s.loaded).toBe(true);
