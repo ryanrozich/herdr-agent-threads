@@ -184,8 +184,8 @@ export class TabViewMethods {
     // again and again.
     const live = Boolean(r.open) || r.sub?.state === "running" || r.sub?.state === "async_launched";
     const w = this.swant;
-    if (w?.key === key) { w.live = live; return w; }
-    return { key, file, on: s.on ?? null, si: r.si, live, at: Date.now() };
+    if (w?.key === key) { w.live = live; w.srv = Boolean(s.srv); return w; }
+    return { key, file, sfile: s.file, agent: id, on: s.on ?? null, srv: Boolean(s.srv), si: r.si, live, at: Date.now() };
   }
   stepsEntry() {
     const w = this.swant;
@@ -223,13 +223,20 @@ export class TabViewMethods {
     const was = this.stepsEntry();
     const live = w.live;
     // A read lost on the way starts the transcript again: what it had applied is not known.
-    const reader = was?.st === "ok" && !was.busy ? was.reader : newSteps(w.file);
+    // A state the server sent is not a read of this pane's: the script starts its own.
+    const mine = was?.st === "ok" && !was.busy && was.reader?.offset != null ? was.reader : newSteps(w.file);
     this.dsteps = was?.st === "ok" ? { ...was, busy: tok, busyAt: Date.now() } : { key: w.key, st: "wait", busy: tok, busyAt: Date.now() };
     cx.spawn(async (cx) => {
       let ok = false;
       let failed = false;
-      try { ok = await readSteps(reader, (offset, chunk) => this.stepsRun(w.file, w.on, offset, chunk), () => !this.forgotten && this.stepsTok === tok); }
-      catch { failed = true; }
+      let reader = mine;
+      try {
+        // Through the session's server where it has the op (it keeps the read between
+        // requests); else, or when it does not answer, with the script, from this pane's own read.
+        const got = await this.stepsAsk(w);
+        if (got) { reader = got; ok = true; }
+        else if (!this.forgotten && this.stepsTok === tok) ok = await readSteps(reader, (offset, chunk) => this.stepsRun(w.file, w.on, offset, chunk), () => !this.forgotten && this.stepsTok === tok);
+      } catch { failed = true; }
       if (this.forgotten || this.stepsTok !== tok || (!ok && !failed)) return;
       this.dsteps = failed ? { key: w.key, st: "err", live, at: Date.now() }
         : { key: w.key, st: "ok", reader, missing: reader.missing, list: reader.missing ? null : stepList(reader, { going: live }), live, at: Date.now() };
@@ -278,8 +285,8 @@ export class TabViewMethods {
     const n = turn.n != null ? turn.n + droppedOf(s) : null;
     const key = `${s.on ?? ""}|${s.file}|${turn.ts ?? ""}|${n ?? ""}`;
     const w = this.twant;
-    if (w?.key === key) { w.turn = turn; return w; }
-    return { key, file: s.file, on: s.on ?? null, si: r.si, turn, ts: turn.ts ?? null, prompt: typeof turn.prompt === "string" ? turn.prompt : null, n, at: Date.now() };
+    if (w?.key === key) { w.turn = turn; w.srv = Boolean(s.srv); return w; }
+    return { key, file: s.file, on: s.on ?? null, srv: Boolean(s.srv), si: r.si, turn, ts: turn.ts ?? null, prompt: typeof turn.prompt === "string" ? turn.prompt : null, n, at: Date.now() };
   }
   // The read's answer for the wanted turn, or null: { key, st, found, cells, mark, at, busy }.
   thinkEntry() {
@@ -324,7 +331,10 @@ export class TabViewMethods {
       let got = null;
       let failed = false;
       try {
-        got = await readThinking({ read: (offset, chunk) => this.thinkRun(w.file, w.on, offset, chunk), ts: w.ts, prompt: w.prompt, n: w.n, alive: () => !this.forgotten && this.thinkTok === tok });
+        // Through the session's server where the session is read through one that has the op;
+        // else, or when it does not answer, with the script on the session's machine.
+        got = await this.thinkAsk(w);
+        if (!got && !this.forgotten && this.thinkTok === tok) got = await readThinking({ read: (offset, chunk) => this.thinkRun(w.file, w.on, offset, chunk), ts: w.ts, prompt: w.prompt, n: w.n, alive: () => !this.forgotten && this.thinkTok === tok });
       } catch { failed = true; }
       // Closed meanwhile, or another read took its place.
       if (this.forgotten || this.thinkTok !== tok || (!got && !failed)) return;
