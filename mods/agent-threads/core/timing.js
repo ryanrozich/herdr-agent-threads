@@ -76,18 +76,24 @@ export function turnTiming(h) {
   const rows = [{ label: "Started", value: h.t0 != null ? clockText(h.t0) : "not recorded" }];
   const blocks = [{ title: "This turn", rows, note: null }];
   const end = h.total != null && h.t0 != null ? h.t0 + h.total : null;
-  if (end != null || h.t0 != null) rows.push({ label: "Ended", value: end != null ? `${clockText(end)}${h.interrupted ? ", interrupted" : ""}` : h.going ? "still running" : h.reading ? "" : "no end recorded" });
+  // A turn still being read claims no end: its end may be in the part not read.
+  if (end != null) rows.push({ label: "Ended", value: `${clockText(end)}${h.interrupted ? ", interrupted" : ""}` });
+  else if (h.t0 != null && !h.reading) rows.push({ label: "Ended", value: h.going ? "still running" : h.interrupted ? "interrupted, at no recorded time" : "no end recorded" });
   if (h.total != null) rows.push({ label: "Took", value: tookText(h.total) });
   if (h.lastAt != null) rows.push({ label: "Last activity", value: clockText(h.lastAt) });
   const timed = h.timed && calls.some((r) => r.start != null);
   if (timed) {
     const span = h.total ?? h.span ?? null;
     const tools = toolTime(steps, span);
-    rows.push({ label: "In tools", value: spanText(tools) });
-    if (h.total != null) rows.push({ label: "In the model", value: spanText(h.total - tools) });
-    blocks[0].note = h.total != null
-      ? "In tools is the time some call was running, a stretch two calls share counted once. In the model is the rest of the turn."
-      : "In tools is the time some call was running, a stretch two calls share counted once.";
+    // Calls whose time is not known: one with a start and no end (never answered, or still
+    // running), and those the reader counts and does not keep. With any, the time in tools is
+    // a floor and the rest of the turn is not all the model's, so no In the model is shown.
+    const open = calls.filter((r) => r.start != null && r.dur == null).length + Math.max(0, (h.calls ?? calls.length) - calls.length);
+    rows.push({ label: "In tools", value: !open ? spanText(tools) : tools > 0 ? `at least ${spanText(tools)}` : "not recorded" });
+    if (h.total != null && !open) rows.push({ label: "In the model", value: spanText(h.total - tools) });
+    const shared = "In tools is the time some call was running, a stretch two calls share counted once.";
+    blocks[0].note = open ? `${shared} ${open === 1 ? "1 call has" : `${open} calls have`} no recorded time, so the rest of the turn is not split.`
+      : h.total != null ? `${shared} In the model is the rest of the turn.` : shared;
     const longest = calls.filter((r) => r.dur != null).sort((a, b) => b.dur - a.dur || (a.start ?? 0) - (b.start ?? 0)).slice(0, 3);
     if (longest.length) blocks.push({
       title: longest.length === 1 ? "Longest call" : "Longest calls",
@@ -140,17 +146,20 @@ export function callTiming(h, r) {
 // How long a call waited: from the end of the step before it to its start. The step before is
 // the latest one, among those listed before it, that had ended when the call started: a call's
 // end, or the time a text or the prompt was written. A call that started while an earlier one
-// was still running did not wait on it, and the line says so. null where the times are not
-// recorded.
+// was still running did not wait on it, and the line says so. null where it cannot be told:
+// the times are not recorded, or an earlier call has no end the rows know (one never answered,
+// or a subagent, whose time is its own figure for its run and not when its call came back), so
+// it may have been running still.
 function waited(steps, r) {
   if (r.start == null) return null;
   let last = null;
   let over = false;
   for (const x of steps) {
-    if (x === r) break;
+    if (x.key === r.key) break;
+    if (isCall(x) && x.start != null && (x.dur == null || x.sub)) return null;
+    if (x.lk === "more") return null;
     if (x.start == null) continue;
-    const end = isCall(x) ? (x.dur != null && !x.sub ? x.start + x.dur : null) : x.start;
-    if (isCall(x) && end == null) continue;
+    const end = isCall(x) ? x.start + x.dur : x.start;
     if (end > r.start) { over = true; continue; }
     last = last == null ? end : Math.max(last, end);
   }
