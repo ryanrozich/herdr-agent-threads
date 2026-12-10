@@ -139,7 +139,7 @@ import { needleOf, laterRepeats, hiddenRepeat, newSearch, searchSlice, rowCells,
 import {
   LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, ledgerTurn, headParts, ledgerTotals, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN,
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
-  BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, detailUnder, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds,
+  BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds,
 } from "./ledger.js";
 import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, stepTab, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import {
@@ -14147,10 +14147,8 @@ export default class Threads extends View {
   // list's measured height (tlistH).
   detailH(right) {
     if (right) return this.tlistH ?? Math.max(140, (this.rootH || 600) - 120);
-    // Under the list, no taller than the room the two share (trajview.js underRoom). tdUnder:
-    // the height drawn, for the list's size callback.
-    this.tdUnder = detailUnder(this.rootH || 600, this.underRoom());
-    return this.tdUnder;
+    // Under the list, no taller than the room the two share (trajview.js underH).
+    return this.underH();
   }
   ledgerDetail(t, d, inks, right, width = 300, r = null) {
     if (r?.call && this.dwant?.key) return this.callDetail(t, d, r, inks, right, width);

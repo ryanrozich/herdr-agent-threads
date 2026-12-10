@@ -6,6 +6,7 @@ import * as gpuiKit from "gpui-kit";
 import { v_flex, h_flex, v_virtual_list } from "gpui-base";
 import { home } from "herdr";
 import { fmtTokens, fmtTime } from "./core/turns.js";
+import { detailUnder } from "./ledger.js";
 import { alpha, toolKind } from "./ui.js";
 import { LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN, SUB_ALPHA, filterButtons, slantPoints, BAR_W, BAR_H, BAR_SLANT, rowsLeft } from "./ledger.js";
 import { cdRow, cdTip, rowWords, rowCols } from "./detail.js";
@@ -416,6 +417,11 @@ export class TrajViewMethods {
     if (this.troomSum != null) { this.troomOff = rootH - this.troomSum; this.troomSum = null; }
     if (this.troomOff == null) return null;
     return rootH - this.troomOff - (this.tlSlot ? TL_H : 0);
+  }
+  // The height of a detail under the list (tdUnder: as drawn, for noteRoom).
+  underH() {
+    this.tdUnder = detailUnder(this.rootH || 600, this.underRoom());
+    return this.tdUnder;
   }
   noteRoom(h, base, under) {
     const d = under ? this.tdUnder ?? 0 : 0;
