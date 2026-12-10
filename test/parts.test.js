@@ -8,14 +8,10 @@ import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Threads, modDir } from "./render-harness.js";
+// The classes the loop names and the file of each (namedIn, fileOf) are read in
+// test/pane-files.js, which the tests that read the pane's whole text use too.
+import { fileOf, namedIn, paneFiles, partFiles } from "./pane-files.js";
 
-// The classes the loop in main.js names, in its order.
-const namedIn = (text) => /^for \(const part of \[([\w$, ]+)\]\) /m.exec(text)?.[1].split(", ") ?? [];
-// The file main.js imports a name from, or null.
-function fileOf(text, name) {
-  for (const m of text.matchAll(/^import \{ ([^}]+) \} from "\.\/([\w.-]+\.js)";$/gm)) if (m[1].split(", ").includes(name)) return m[2];
-  return null;
-}
 // The methods a class writes, read from its text: `  name(` at the class's own indent, from the
 // line that opens the class to the `}` that closes it.
 function written(text, head) {
@@ -52,10 +48,7 @@ function leftBehind(cls) {
 }
 
 const main = readFileSync(join(modDir, "main.js"), "utf8");
-const files = namedIn(main).map((name) => {
-  const file = fileOf(main, name);
-  return { name, file, text: file ? readFileSync(join(modDir, file), "utf8") : "" };
-});
+const files = partFiles(main);
 // The pane's methods as the loaded class has them.
 const paneNames = () => Object.getOwnPropertyNames(Threads.prototype).filter((k) => k !== "constructor").sort();
 
@@ -67,6 +60,8 @@ test("no method of the pane is written twice: in main.js's class and in a file i
   // The scan misses no method, and the loop none either: the names read from the files are the
   // ones the class has once the module is loaded.
   expect(names).toEqual(paneNames());
+  // A test that reads the pane's whole text reads main.js, each of these files and shared.js.
+  expect(paneFiles().map((f) => f.file)).toEqual(["main.js", ...files.map((f) => f.file), "shared.js"]);
 });
 
 test("the check catches a name written in the class and in a file, a name written in two files, and a method the scan cannot read", () => {
