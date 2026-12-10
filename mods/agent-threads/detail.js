@@ -196,15 +196,23 @@ export function tabKind(r, read = false) {
 // one a kind opens on (a call opens on its output).
 export const TAB_FIRST = Object.freeze({ turn: "turn", model: "message", call: "result" });
 // The tabs' words, but for Output's, which counts its lines (tabLabels).
-export const TAB_NAMES = Object.freeze({ turn: "Turn", message: "Message", input: "Input", result: "Output", usage: "Usage" });
+export const TAB_NAMES = Object.freeze({ turn: "Turn", message: "Message", input: "Input", result: "Output", usage: "Usage", timing: "Timing" });
 // A kind's tabs in order. has.usage: the row's session has token counts; without them (Cursor
 // records none) there is no Usage tab. A call has no tokens of its own in any session file,
-// so a call has none either.
+// so a call has none either. Timing is on a heading and on a call: a text the model wrote keeps
+// its start on its row and has no Timing tab.
 export function rowTabs(kind, has = {}) {
-  if (kind === "turn") return ["turn", ...(has.usage ? ["usage"] : [])];
+  if (kind === "turn") return ["turn", ...(has.usage ? ["usage"] : []), "timing"];
   if (kind === "model") return ["message", ...(has.usage ? ["usage"] : [])];
-  if (kind === "call") return [...DETAIL_TABS];
+  if (kind === "call") return [...DETAIL_TABS, "timing"];
   return [];
+}
+// Whether a tab shows a sheet of figures (core/usage.js, core/timing.js), not a text.
+export const sheetTab = (tab) => tab === "usage" || tab === "timing";
+// The px a call's tabs past Input and Output take on the tabs line, each 16 px, its characters
+// at 0.62 of 12 px and a gap of 6: what detailButtons needs to know the buttons' words still fit.
+export function tabsExtra(tabs) {
+  return tabs.filter((k) => !DETAIL_TABS.includes(k)).reduce((n, k) => n + 16 + Math.ceil(String(TAB_NAMES[k] ?? k).length * 12 * 0.62) + 6, 0);
 }
 // The tab shown: the one picked for this kind of row where this row has it, else the kind's
 // opening tab. A pick this row lacks is kept for the next row that has it.
@@ -224,9 +232,10 @@ export const DETAIL_FIGS_MIN = 340;
 // where that would leave the body under DETAIL_BODY_MIN lines, "words" or (too narrow for them)
 // "icons" at the right end of the tabs line. h is the pane's doing alone (main.js detailH), so
 // where the buttons are never changes what decides it.
-export function detailButtons(h, w) {
+// extra: the px the tabs past Input and Output take there (tabsExtra).
+export function detailButtons(h, w, extra = 0) {
   if (h - DETAIL_CHROME_H - DETAIL_PAD_H >= DETAIL_BODY_MIN * DETAIL_LINE_H) return "line";
-  return w >= DETAIL_WORDS_MIN ? "words" : "icons";
+  return w >= DETAIL_WORDS_MIN + extra ? "words" : "icons";
 }
 
 // How many lines the Output tab's "$" line may take: two, or one where the body under the tabs

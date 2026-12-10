@@ -174,8 +174,8 @@ test("a session with no token counts has no Usage tab, and one with counts has i
   expect(sessionCounted(cursor)).toBe(false);
   expect(turnSheet(cursor, cursor.turns[0])).toEqual({ blocks: [], none: "This agent's session records no token counts" });
   const tabsOf = (s, agent) => ledgerBuild([s], { agent }).rows.map((r) => [r.kind === "trh" ? "head" : r.lk, rowTabs(tabKind(r, Boolean(r.call)), { usage: sessionCounted(s) })]);
-  expect(tabsOf(cursor, "cursor")).toEqual([["head", ["turn"]], ["you", []], ["text", ["message"]], ["tool", []], ["reply", ["message"]]]);
-  expect(tabsOf(eight(1), "claude")).toEqual([["head", ["turn", "usage"]], ["you", []], ["text", ["message", "usage"]], ["tool", ["input", "result"]], ["reply", ["message", "usage"]]]);
+  expect(tabsOf(cursor, "cursor")).toEqual([["head", ["turn", "timing"]], ["you", []], ["text", ["message"]], ["tool", []], ["reply", ["message"]]]);
+  expect(tabsOf(eight(1), "claude")).toEqual([["head", ["turn", "usage", "timing"]], ["you", []], ["text", ["message", "usage"]], ["tool", ["input", "result", "timing"]], ["reply", ["message", "usage"]]]);
 });
 
 test("a turn with no count in a session that has some says so, and the session block still shows", () => {

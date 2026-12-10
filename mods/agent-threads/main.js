@@ -145,7 +145,7 @@ import {
 } from "./ledger.js";
 import { scriptPage, serverPage, msgRows, chars, OUT_CAP } from "./pages.js";
 import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, msgOf } from "./pagepane.js";
-import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
+import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, sheetTab, tabsExtra, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import {
   timelineHit, tlBox, tornPoints, polyRows, tlStrip, hatchLines, tlNumbers, tlBar, tlOver, tlRow, tlPathOf, tlDraw, TL_MADE,
   TL_LANES, TL_MIN_W, TL_H, TL_GUT, TL_AX, TL_TK, TL_LT, TL_LANE, TL_PT, TL_ROWS_MIN,
@@ -14229,9 +14229,10 @@ export default class Threads extends View {
   }
 
   // A read call's detail: the heading line (its tag, name, time, start and close; a narrow one
-  // leaves the time and the start to the fields), then two tabs, Input (with the call's fields,
-  // before it, or after it in a short pane) and Output, each a body that scrolls, and the buttons:
-  // a line under the body, or in a short pane at the right end of the tabs line (detailButtons).
+  // leaves the time and the start to the Timing tab), then its tabs (tabview.js rowTabs): Input
+  // and Output, each a body that scrolls, with the buttons (a line under the body, or in a short
+  // pane at the right end of the tabs line: detailButtons), and Timing, a sheet of the call's
+  // times and result with no buttons.
   // Each call's tab has a scroll area of its own id, so it starts at the top and a redraw keeps it.
   // Every text was cut when the read landed (detail.js callView); the draw cuts nothing, but
   // the $ line, a slice of at most two lines' characters.
@@ -14253,9 +14254,6 @@ export default class Threads extends View {
     const inner = Math.max(0, bodyW - 24);
     const dim = (id, text) => div().id(id).w(inner).text_size(11.5).text_color(t.dim).child(text);
     const textBox = (id, text) => div().id(id).flex_none().self_start().whitespace_nowrap().text_size(12).text_color(t.foreground).font_family(mono).child(text);
-    const field = ([label, value]) => h_flex().w(inner).gap(12).items_start()
-      .child(div().flex_none().w(96).text_size(12).text_color(t.dim).child(label))
-      .child(div().flex_1().min_w(0).text_size(12).text_color(label === "Result" && value === "failed" ? t.blocked : t.foreground).child(value));
     const openView = () => this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, name: r.tool });
     // The tab's text in pages (pagepane.js), once it has them: [the rows drawn, between two
     // spaces as tall as the rows left out; the line that says what is shown, or null]. The rows
@@ -14312,7 +14310,9 @@ export default class Threads extends View {
     const button = (id, label, tip, fn) => h_flex().id(id).on_click((_e, cx) => { cx.stop_propagation(); fn(cx); cx.notify(); })
       .flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer()
       .text_size(12).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip).child(label);
-    const place = detailButtons(h, bodyW);
+    // A figures tab (Timing) has no text to copy or open, so no buttons.
+    const sheet = sheetTab(tab);
+    const place = detailButtons(h, bodyW, tabsExtra(tabs));
     const acts = (which) => [
       ["th-traj-detail-copy", "copy", copying ? "Copying…" : "Copy", which === "input" ? "Copy the input" : "Copy the output", copyText(which) != null && copyText(which) !== "",
         (cx) => (part(which) ? copyWhole(this, cx, this.dwant, which) : cx.write_to_clipboard(String(copyText(which))))],
@@ -14334,20 +14334,16 @@ export default class Threads extends View {
       .when(right, (el) => el.w(width ?? 300).h_full().border_l(1).border_color(t.border))
       .when(!right, (el) => el.w_full().h(h).border_t(1).border_color(t.border));
     const L = { ...TAB_NAMES, ...tabLabels(v) };
-    const fields = (el, before) => {
-      const gap = () => div().id("th-traj-detail-fields").w(inner).h(4);
-      return before ? el.children(d.fields.map(field)).child(gap()) : el.child(gap()).children(d.fields.map(field));
-    };
+    // Input holds the input alone: the call's fields (its turn, start, time and result) are the
+    // Timing tab's (core/timing.js callTiming).
     return box.child(head())
       .child(h_flex().id("th-traj-tabs").flex_none().h(32).px(10).gap(6).items_center().border_b(1).border_color(t.border).children(this.tabButtons(t, kind, tabs, tab, L))
-        .when(place !== "line", (el) => addButtons(el.child(div().flex_1().min_w(0)), tab)))
-      .child(v_flex().id("th-traj-detail-body").flex_1().min_h(0)
+        .when(place !== "line" && !sheet, (el) => addButtons(el.child(div().flex_1().min_w(0)), tab)))
+      .child(sheet ? this.sheetBody(t, r, tab, inner) : v_flex().id("th-traj-detail-body").flex_1().min_h(0)
         .child(v_flex().id(`th-traj-detail-scroll:${this.dwant.key}:${tab}`).flex_1().min_h(0).overflow_scrollbar().px(12).py(8).gap(6)
           .when(Boolean(pg?.handle), (el) => el.track_scroll(pg.handle).on_scroll_wheel(wake))
-          .when(tab === "input" && place === "line", (el) => fields(el, true))
-          .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out"))
-          .when(tab === "input" && place !== "line", (el) => fields(el, false))))
-      .when(place === "line", (el) => el.child(addButtons(h_flex().id("th-traj-detail-buttons").flex_none().h(35).px(12).gap(6).items_center().border_t(1).border_color(t.border), tab)));
+          .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out"))))
+      .when(place === "line" && !sheet, (el) => el.child(addButtons(h_flex().id("th-traj-detail-buttons").flex_none().h(35).px(12).gap(6).items_center().border_t(1).border_color(t.border), tab)));
   }
 
   // The foot: the Chat's status line, with the Trajectory's numbers (ledger.js ledgerStatus).

@@ -273,26 +273,28 @@ test("under the list a call's detail has its heading line, Input and Output tabs
 test("] and [ step the tabs, Input shows the whole input, and the tab picked stays for the next call", async () => {
   const { v, cx } = await callDetailPane(LINT);
   frame(v, cx);
+  // ] from Output is Timing, and ] from it goes round to Input.
+  expect(v.ledgerAction("ltabNext", cx)).toBe(true);
+  expect(v.dtab).toBe("timing");
   expect(v.ledgerAction("ltabNext", cx)).toBe(true);
   let c = frame(v, cx);
-  // The body's words, and those from the end of the fields on: the fields come before the input
-  // here, and after it in a short pane.
+  // The body's words: the input alone (the call's fields are the Timing tab's), tall or short.
   const at = (id) => c.findIndex((e) => e[0] === "id" && e[1] === id);
   const parts = () => {
-    expect(at("th-traj-detail-fields")).toBeGreaterThan(at("th-traj-detail-body"));
+    expect(at("th-traj-detail-fields")).toBe(-1);
     expect(at("th-traj-detail-body")).toBeGreaterThan(-1);
-    return [words(c.slice(at("th-traj-detail-body"))), words(c.slice(at("th-traj-detail-fields")))];
+    return words(c.slice(at("th-traj-detail-body")));
   };
-  const whole = (first) => {
-    const [b, end] = parts();
-    expect([b[0], end[0]]).toEqual(first);
+  const whole = () => {
+    const b = parts();
+    expect(b[0]).toBe(LINT.whole);
     expect([b.filter((x) => x === LINT.whole).length, b.filter((x) => x.includes(LINT.out.split("\n")[0]))]).toEqual([1, []]);
   };
-  whole(["Turn", LINT.whole]);
+  whole();
   const sizes = [v.tlistH, v.rootH];
   [v.tlistH, v.rootH] = [165, 400];
   c = frame(v, cx);
-  whole([LINT.whole, "Turn"]);
+  whole();
   [v.tlistH, v.rootH] = sizes;
   c = frame(v, cx);
   expect(words(after(c, "th-traj-detail-body")).some((x) => x.startsWith("$ "))).toBe(false);
@@ -300,9 +302,10 @@ test("] and [ step the tabs, Input shows the whole input, and the tab picked sta
   c = frame(v, cx);
   expect(v.dtab).toBe("input");
   // Not read yet: the row's own text, and that it is reading.
-  expect(parts()[0][0]).toBe("Turn");
-  expect(parts()[1].slice(0, 2)).toEqual(["src/cart.ts", "Reading…"]);
-  expect(parts()[0].filter((x) => x === "src/cart.ts").length).toBe(1);
+  expect(parts().slice(0, 2)).toEqual(["src/cart.ts", "Reading…"]);
+  expect(parts().filter((x) => x === "src/cart.ts").length).toBe(1);
+  expect(v.ledgerAction("ltabPrev", cx)).toBe(true);
+  expect(v.dtab).toBe("timing");
   expect(v.ledgerAction("ltabPrev", cx)).toBe(true);
   expect(v.dtab).toBe("result");
 });
@@ -363,11 +366,12 @@ test("the $ line takes two lines in a tall detail and one in the 291 px pane's",
   }
 });
 
-test("a turn's heading row has no call: its detail keeps today's fields and no tabs", async () => {
+test("a turn's heading row has no call: its detail opens on its fields, with Turn and Timing as its tabs", async () => {
   const { v, cx } = await callDetailPane(LINT);
   v.tsel = v.ledgerRows().find((r) => r.kind === "trh").key;
   const c = frame(v, cx);
   expect(v.dwant).toBe(null);
   expect(has(c, "th-traj-detail")).toBe(true);
-  expect(has(c, "th-traj-tabs")).toBe(false);
+  expect(v.trajReport().tabs).toMatchObject({ kind: "turn", list: ["turn", "timing"], tab: "turn" });
+  expect(has(c, "th-traj-tab-input")).toBe(false);
 });
