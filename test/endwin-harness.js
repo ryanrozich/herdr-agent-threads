@@ -78,6 +78,7 @@ let views = [];
 // request from the end is refused), later (that many first pages answer timeout), failOlder
 // (that many pages before a number answer an error), gate (a promise a page before a number
 // waits on), max (the bytes one turns reply holds, 65536 at least, where the pane asks for none),
+// failSearch (every search answers an error),
 // noLedger (hello lists no ledger op, as a server from before it), failLedger (that many ledger
 // requests answer an error), ledgerGate (a promise a ledger request waits on),
 // opts (createServer's own). st.reqs is every request, st.replace() ends the server and starts
@@ -97,6 +98,7 @@ export function endServer(on, st = {}) {
     if (end && req.before == null && st.later > 0) { st.later--; return failure(req.id, "timeout", "a made-up timeout"); }
     if (end && req.before != null && st.failOlder > 0) { st.failOlder--; return failure(req.id, "internal", "a made-up failure"); }
     if (end && req.before != null && st.gate) await st.gate;
+    if (req.op === "search" && st.failSearch) return failure(req.id, "internal", "a made-up failure");
     if (req.op === "ledger" && st.noLedger) return failure(req.id, "unknown_op", "ledger is not an op here");
     if (req.op === "ledger" && st.failLedger > 0) { st.failLedger--; return failure(req.id, "internal", "a made-up failure"); }
     if (req.op === "ledger" && st.ledgerGate) await st.ledgerGate;
