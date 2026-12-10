@@ -137,7 +137,8 @@ export function compactRow(r, width, inner = width) {
   const mode = trajCompact(width);
   if (!mode || !r) return null;
   const head = r.kind === "trh";
-  const n = head ? r.n : r.turn?.n;
+  // no: the turn's number in the whole session, on a row of a session held by its end.
+  const n = r.no ?? (head ? r.n : r.turn?.n);
   const num = n != null ? `#${n}` : "";
   const t = rowTimes(r);
   const dur = head ? (r.total != null ? durText(r.total) : "") : t.dur;
@@ -300,14 +301,15 @@ export function detailOf(r) {
     if (r.stale) F.push(["Result", "No result"]);
     else F.push(["Took", p.total ?? (r.reading ? "" : "not recorded")]);
     if (r.lastAt != null) F.push(["Last activity", fmtTime(r.lastAt)]);
-    return { kind: null, tag: "Turn", title: `Turn ${r.n}`, fields: F, text: null, code: false };
+    return { kind: null, tag: "Turn", title: `Turn ${r.no ?? r.n}`, fields: F, text: null, code: false };
   }
   const k = LEDGER_KINDS[r.lk] ?? LEDGER_KINDS.text;
   const F = [];
   if (r.lk === "you") F.push(["From", "the user"]);
   else if (r.lk === "agent") F.push(["From", r.notice ? `the harness · ${r.turn?.self ? "work that started by itself" : "a background task finished"}, nobody typed this` : `${r.sender ?? "an agent"} · another agent, not the user`]);
   else if (r.lk === "context") F.push(["From", "the harness · nobody typed this"]);
-  if (r.turn?.n != null) F.push(["Turn", `${r.turn.n}`]);
+  const tn = r.no ?? r.turn?.n;
+  if (tn != null) F.push(["Turn", `${tn}`]);
   F.push(["Started", r.start != null ? `${startText(r.start)} into the turn` : r.startQ ? "not recorded" : "no times in this turn"]);
   const call = laneOf(r.lk) === "tools" && r.lk !== "more";
   // A call with no result took no time the transcript knows: Took is left out, and Result says

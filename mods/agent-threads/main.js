@@ -158,7 +158,8 @@ import { isDiagram, drawDiagram } from "./diagram.js";
 import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
-import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, endNote, numOf, shownNote, olderHits, olderHit, turnAt, paneOpen, paneCheck, paneDue } from "./endwin.js";
+import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
+import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, paneOpen, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
@@ -2060,7 +2061,11 @@ export default class Threads extends View {
     this.senderList = list;
     this.senderListVer = (this.senderListVer ?? 0) + 1;
     const ssig = JSON.stringify(rules.map((r) => [r.n, r.re.source, r.label]));
-    if (ssig !== (this.sendersSig ?? "[]")) { this.sendersSig = ssig; this.senders = rules; this.sendersVer++; this.remark(cx); }
+    if (ssig !== (this.sendersSig ?? "[]")) {
+      this.sendersSig = ssig; this.senders = rules; this.sendersVer++; this.remark(cx);
+      // The server's rows of the turns not held are marked by the rules too: asked for again.
+      for (const s of this.sessions ?? []) feedStale(s, 1);
+    }
   }
 
   // New sender rules: every session read so far is marked again (turns.js remarkSenders),
@@ -3045,7 +3050,8 @@ export default class Threads extends View {
         // the rest keep their numbers less those, as trim gave them. Counted again after a big
         // turn's pieces: another pane joining the session meanwhile can trim it (joined).
         for (const w of r.turns ?? []) {
-          if (w.n <= droppedOf(s)) continue;
+          // A turn before the ones held changed: its rows from the server are asked for again.
+          if (w.n <= droppedOf(s)) { feedStale(s, w.n); continue; }
           const t = w?.big ? await this.serverTurn(s, addr, w.n, live) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
@@ -3167,7 +3173,93 @@ export default class Threads extends View {
   // shows its Trajectory, or searches with no server's result to draw from.
   olderAll(s) {
     const q = this.filterText();
-    return Boolean(this.traj || (q && !this.searchView(s, q)));
+    return Boolean((this.traj && !this.fedBy(s)) || (q && !this.searchView(s, q)));
+  }
+  // Whether this pane's Trajectory gets the rows of the turns it does not hold of s from the
+  // session's server (ledgerfeed.js), so those turns stay out of the pane: the server has the
+  // ledger op and gives a session by its end. Else every turn comes, as before (olderAll).
+  fedBy(s) {
+    if (!this.traj || this.pinnedPane) return false;
+    const caps = capsOn(s.on);
+    return feedOk(caps) && endOk(caps);
+  }
+  // Whether the Trajectory holds the first k turns held of s: its selected row is of one.
+  fedKeeps(s, k) {
+    const si = this.sessions.indexOf(s);
+    const m = /^(?:tr:)?(\d+):(\d+)(?=:|$)/.exec(this.tsel ?? "");
+    return Boolean(m) && Number(m[1]) === si && Number(m[2]) <= k;
+  }
+  // Whether the rows of the first k turns held of s are here from its server already, for a
+  // Trajectory that would list them once the turns go (endwin.js letGo).
+  fedFor(s, k) { return feedReady(s, droppedOf(s) + k); }
+  // The highest turn of s whose rows are wanted from its server: the turns not held, and the
+  // ones the window lets go of next.
+  feedUpto(s) {
+    const caps = capsOn(s.on);
+    return droppedOf(s) + (this.olderAll(s) || sideOn(s, this) ? 0 : letGo(s, caps, this, false));
+  }
+  // The sender rules as the settings file has them, for the server to mark the turns by.
+  feedSenders() {
+    const m = this.feedSendersMemo;
+    if (m?.ver === this.senderListVer) return m.list;
+    const list = (this.senderList ?? []).map((r) => ({ name: r.name, ...(r.prefix ? { prefix: r.prefix } : {}), ...(r.pattern ? { pattern: r.pattern } : {}), ...(r.on ? {} : { on: false }) }));
+    this.feedSendersMemo = { ver: this.senderListVer, list };
+    return list;
+  }
+  // The sessions whose older rows a pull is due for now.
+  feedDue() {
+    if (!this.traj || this.resting) return [];
+    return this.sessions.filter((s) => {
+      if (!s?.srv || !s.loaded || !this.fedBy(s)) return false;
+      // A subagent's late notice changes a row of a turn that is not held.
+      feedAgents(s);
+      return feedWants(s, capsOn(s.on), this.feedUpto(s));
+    });
+  }
+  // Asks each such session's server for the rows (ledgerfeed.js feedPull). A server that
+  // cannot give them is left: the turns come instead (olderAll).
+  feedCheck(cx) {
+    for (const s of this.feedDue()) {
+      const addr = serverAddr(s.file);
+      const caps = capsOn(s.on);
+      const io = {
+        caps, senders: this.feedSenders(),
+        ask: (op, f) => rpcOn(s.on, op, { ...addr, ...f }, this),
+        live: () => !this.forgotten && this.sessions.includes(s),
+        sleep: (ms) => cx.sleep(ms),
+        tick: () => { if (!this.resting) cx.notify(); },
+      };
+      const upto = this.feedUpto(s);
+      cx.spawn(async (cx) => {
+        const got = await feedPull(s, io, upto);
+        if (this.forgotten) return;
+        if (got === "failed" && feedOf(s).fails >= FEED_FAILS) feedOff(caps);
+        if (!this.resting) cx.notify();
+        const wait = feedOf(s).wait - Date.now();
+        if (wait <= 0 || got === "ok" || got === "off") return;
+        await cx.sleep(wait);
+        if (!this.forgotten && !this.resting) cx.notify();
+      });
+    }
+  }
+  // After k turns of s went from the front of what is held (k under 0: came). before: ahead of
+  // the pane's keys moving, when the Trajectory's keys of the turns that go take the keys the
+  // server's rows have (goneKey); after: its keys of rows from the server whose turns are held
+  // now take the turns' own (heldKey).
+  feedKeys(s, si, k, before) {
+    if (before && !(k > 0 && this.fedBy(s))) return;
+    if (!before && k < 0) feedTidy(s);
+    const cut = droppedOf(s);
+    const to = before ? (key) => goneKey(key, si, k, cut - k) : (key) => { const p = oldParts(key); return p && p.si === si ? heldKey(key, cut) : key; };
+    for (const f of ["tsel", "tselAuto", "tnewest", "tscrollTo", "ttop"]) if (this[f] != null) this[f] = to(this[f]);
+    if (this.tback?.key != null) this.tback = { ...this.tback, key: to(this.tback.key) };
+  }
+  // The reader picked the row of a turn that is not held: the turns back to it come (reachFor),
+  // so the Chat can show it, as it does any turn picked here.
+  reachRow(key, cx) {
+    const p = oldParts(key);
+    const s = p ? this.sessions[p.si] : null;
+    if (s && cx) this.reachFor(s, p.n, cx, { row: true });
   }
   // What the line over a session held by its end depends on, and what olderPlan asks by.
   endOpts(s) {
@@ -3178,8 +3270,8 @@ export default class Threads extends View {
   // The page before what the pane holds of its session when one is wanted, or the turns far
   // from the view let go (endwin.js paneCheck), for each session the pane shows. Run after a
   // draw that found it due (olderNow), and from the 1 s timer; never while the window rests.
-  olderCheck(cx) { paneCheck(this, cx); }
-  olderNow() { return paneDue(this); }
+  olderCheck(cx) { this.feedCheck(cx); paneCheck(this, cx); }
+  olderNow() { return paneDue(this) || this.feedDue().length > 0; }
   // Whether this computer's sessions are read through its server: the switch is on (it is
   // unless the settings say false) and nothing says this computer cannot run one (localNo).
   localOn() { return this.serverLocal === true && !localNo(); }
@@ -3332,6 +3424,7 @@ export default class Threads extends View {
     forgetWin(s);
     forgetSize(s);
     dropLook(s);
+    feedReset(s);
     Object.assign(s, newSession(s.id, s.file, s.on ?? null), { reason: s.reason, version: s.version + 1, partial: false, clock: s.clock, senders: s.senders });
     if (cut) this.trimmedAll(s, -cut);
     if (held) winOf(s).back = held;
@@ -9042,7 +9135,7 @@ export default class Threads extends View {
     if (!c?.out) return false;
     const n = String(c.out).replace(/\n+$/, "").split("\n").length;
     openOverlay({ mod: MOD, kind: "dialog", frame: "none", width: 1, height: 1, props: { output: {
-      title: `#${r.turn ? this.no(r.turn) : ""} · ${r.name}`, cmd: this.short(callText(r.name, c.input)).slice(0, 400),
+      title: `#${r.turn ? this.no(r.turn) : r.no ?? ""} · ${r.name}`, cmd: this.short(callText(r.name, c.input)).slice(0, 400),
       text: String(c.out), lines: n, total: Math.max(n, Number(c.lines) || 0), lang: outLang(c.out, c.input, toolKind(r.name)),
     } } });
     this.outputOpened = { key: r.key, lines: n };
@@ -13818,6 +13911,8 @@ export default class Threads extends View {
   turnOfRow(key) {
     if (!key) return null;
     if (key.startsWith("tr:")) { const p = key.split(":"); return `${p[1]}:${p[2]}`; }
+    // A row of a turn that is not held (ledgerfeed.js): its heading's key.
+    if (isOld(key)) return oldTurn(key);
     return /^\d+:\d+$/.test(key) ? key : null;
   }
 
@@ -13931,7 +14026,11 @@ export default class Threads extends View {
       followed: this.res.kind === "found" && !this.res.guess, alive: this.res.ended == null, open: Boolean(newest && !newest.done),
       reports: this.agent().key === "claude", status,
     });
-    const key = `${this.sessions.map((x) => `${x.version}.${x.turns.length}.${x.agentVer ?? 0}.${x.loaded ? 1 : 0}`).join(",")}|${going ? 1 : 0}`;
+    // fed: for each session, how many turns before the ones held have their rows from its server
+    // (ledgerfeed.js), and which of those rows are here; "" for a session whose rows are all
+    // the pane's own.
+    const fed = this.sessions.map((x) => (this.fedNow(x) ? `${droppedOf(x)}.${feedStamp(x)}` : "")).join(",");
+    const key = `${this.sessions.map((x) => `${x.version}.${x.turns.length}.${x.agentVer ?? 0}.${x.loaded ? 1 : 0}`).join(",")}|${going ? 1 : 0}|${fed}`;
     const m = this.ledgerMemo;
     if (m?.key === key && m.sessions === this.sessions && !m.partial) return m;
     this.turnLedger ??= new WeakMap();
@@ -13947,6 +14046,9 @@ export default class Threads extends View {
       job = this.ledgerJob = {
         key, going, sessions: this.sessions, all, outs: new Array(all.length), next: all.length - 1, frame: null,
         endsOf: this.sessions.map((x) => claude || this.sessionEnds(x)),
+        // The turns before the ones held of each session: a row shows its turn's number in the
+        // whole session.
+        cuts: this.sessions.map((x) => droppedOf(x)),
       };
     }
     // One slice a draw: ledger() is asked for more than once in a draw.
@@ -13965,11 +14067,13 @@ export default class Threads extends View {
       // (ledgerTurn's reading): its rows claim nothing. Only done turns are kept.
       const reading = readingTurn(x, turn);
       const kept = turn.done ? this.turnLedger.get(turn) : null;
-      const fresh = kept?.si === si && kept.v === turn.v && kept.ends === ends && (!kept.sub || kept.agentVer === x.agentVer);
+      const cut = job.cuts[si];
+      const fresh = kept?.si === si && kept.v === turn.v && kept.ends === ends && kept.cut === cut && (!kept.sub || kept.agentVer === x.agentVer);
       let out = fresh ? kept.out : null;
       if (!out) {
         out = ledgerTurn(x, turn, si, going && job.next === last, { ends, reading });
-        if (turn.done) this.turnLedger.set(turn, { si, out, v: turn.v, ends, sub: out.steps.some((r) => r.sub), agentVer: x.agentVer });
+        if (cut) { out.head.no = turn.n + cut; for (const r of out.steps) r.no = turn.n + cut; }
+        if (turn.done) this.turnLedger.set(turn, { si, out, v: turn.v, ends, cut, sub: out.steps.some((r) => r.sub), agentVer: x.agentVer });
       }
       job.outs[job.next--] = out;
       if (job.next >= 0 && now() > until) break;
@@ -13983,15 +14087,44 @@ export default class Threads extends View {
     // replaced after it was read (read: restart, not fresh; an undo of OpenCode's finished turns too)
     // stays marked read, so its new array counts as whole while it is read again: the turns read so
     // far, at first none (after a clear, the turns before it).
-    this.ledgerMemo = { key, sessions: this.sessions, rows: this.ledgerJoin(job, 0), going, partial: false, whole: s?.loaded ? s.turns : null };
+    // The rows of the turns before the ones held, from each session's server: null for a
+    // session whose rows have not all come (feeding: the list has the held turns' rows alone,
+    // and its counts wait, ledgerHeld).
+    const olds = this.sessions.map((x, si) => (this.fedNow(x) ? feedRows(x, si) : []));
+    const feeding = olds.some((o) => o === null);
+    // Rows came in over the ones listed: the reader's place is kept, as after a trim.
+    if (m && m.fed !== fed) this.keepTop(this.sessions.indexOf(s));
+    this.ledgerMemo = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, olds), going, partial: false, feeding, whole: s?.loaded && !feeding ? s.turns : null };
     this.ledgerMemo.totals = ledgerTotals(this.ledgerMemo.rows);
     this.ledgerShown = null;
     return this.ledgerMemo;
   }
+  // Whether the rows of the turns before the ones held of x come from its server now: a session
+  // read through one to its end, with turns counted before the ones held.
+  fedNow(x) { return Boolean(x?.srv && x.loaded && !x.endTail && droppedOf(x) > 0 && this.fedBy(x)); }
   // The rows of a build's turns from the i-th on, with a divider before each session after
   // the first (core/ledger.js ledgerJoin: the heading, then its steps, kept apart, so they make
   // no cycle).
-  ledgerJoin(job, from) { return ledgerJoin(job.all, job.outs, from); }
+  // olds: for each session, the rows of its turns before the ones held (ledger), listed ahead
+  // of the held turns' rows.
+  ledgerJoin(job, from, olds = null) {
+    if (from > 0 || !olds?.some((o) => o?.length)) return ledgerJoin(job.all, job.outs, from);
+    const rows = [];
+    let at = -1;
+    for (let i = 0; i < job.all.length; i++) {
+      const { si, turn } = job.all[i];
+      if (si !== at) {
+        at = si;
+        const old = olds[si] ?? [];
+        if (si > 0) rows.push({ kind: "sess", key: `sess:${si}`, si, ts: old[0]?.ts ?? turn.ts ?? null });
+        for (const r of old) rows.push(r);
+      }
+      const o = job.outs[i];
+      rows.push(o.head);
+      for (const r of o.steps) rows.push(r);
+    }
+    return rows;
+  }
   // Before the first build is done: the newest turns its first slice built, kept until it is.
   ledgerPart(job) {
     if (job.part) return job.part;
@@ -14014,7 +14147,7 @@ export default class Threads extends View {
   // counts are of part of the session. Only the current session is read (read()): an earlier
   // one left mid-read by a clear, a restart or a resume is never read further, so it does not
   // hold them (statusShown looks at the current one too).
-  ledgerHeld(L) { return L.partial === true || this.unread(); }
+  ledgerHeld(L) { return L.partial === true || L.feeding === true || this.unread(); }
   unread() {
     const s = this.current();
     return this.res.kind === "resolving" || (s != null && !s.loaded);
@@ -14026,7 +14159,7 @@ export default class Threads extends View {
     const k = this.ledgerShown;
     if (k?.rows === L.rows && k.f === f) return k.shown;
     const shown = filterRows(L.rows, f).rows;
-    this.ledgerShown = { rows: L.rows, f, shown, partial: L.partial, sessions: L.sessions };
+    this.ledgerShown = { rows: L.rows, f, shown, partial: L.partial || L.feeding === true, sessions: L.sessions };
     return shown;
   }
   // The selected row, as shown: the one selected, or its turn's heading when the filter hides
@@ -14080,6 +14213,7 @@ export default class Threads extends View {
       this.tsel = r.key;
       this.tscrollTo = r.key;
       this.trajMoved();
+      this.reachRow(r.key, cx);
     };
     const step = (from, d) => {
       let j = from + d;
@@ -14109,7 +14243,7 @@ export default class Threads extends View {
       case "lview": {
         const r = shown[i];
         if (!this.detailOpen() || !this.dwant || !r?.call) return false;
-        return this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, name: r.tool });
+        return this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, no: r.no, name: r.tool });
       }
       case "timeline": return this.toggleTimeline();
       case "trajectory": return this.openTraj();
@@ -14138,7 +14272,7 @@ export default class Threads extends View {
     return true;
   }
   // A click on a row selects it; on the selected row it shows or hides the detail.
-  ledgerClick(key) {
+  ledgerClick(key, cx = null) {
     if (key.startsWith("sess:") || key.startsWith("gone:")) return false;
     const shown = this.ledgerRows();
     if (key === shown[this.ledgerSel(shown)]?.key) this.toggleDetail(key);
@@ -14146,6 +14280,7 @@ export default class Threads extends View {
     // A press is a pick, also on the row the follow selected (syncSel sends it unmarked).
     this.tselAuto = null;
     this.trajMoved();
+    this.reachRow(key, cx);
     return true;
   }
   ledgerFilter(key) {
@@ -14177,6 +14312,12 @@ export default class Threads extends View {
     const shape = this.trajShape();
     const cols = shape.cols;
     const L = this.ledger();
+    // The rows of the turns not held, due from the session's server, are asked for after this
+    // draw, as the Chat's body asks for a page before (olderCheck); the 1 s timer is the backstop.
+    if (!this.olderDue && this.olderNow()) {
+      this.olderDue = true;
+      this.after(cx, 0, (cx) => { this.olderDue = false; this.olderCheck(cx); });
+    }
     // A rows build left for later slices (ledger): the next frame goes on with it.
     if (this.ledgerJob && !this.buildNext) {
       this.buildNext = true;
@@ -14347,7 +14488,7 @@ export default class Threads extends View {
     const field = ([label, value]) => h_flex().w(inner).gap(12).items_start()
       .child(div().flex_none().w(96).text_size(12).text_color(t.dim).child(label))
       .child(div().flex_1().min_w(0).text_size(12).text_color(label === "Result" && value === "failed" ? t.blocked : t.foreground).child(value));
-    const openView = () => this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, name: r.tool });
+    const openView = () => this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, no: r.no, name: r.tool });
     const cutLine = (id, part) => (part?.cut ? dim(id, `Showing ${part.shown} of ${part.total} lines`) : null);
     // Until the read lands, the row's own text (the reader's 120 characters) stands for the input.
     const early = c?.whole == null && c?.input == null && r.text ? String(r.text) : null;
