@@ -1051,7 +1051,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       const dense = got.list.length * INDEX_DENSE >= got.end - n0;
       batch = searchSlice;
       n = got.end;
-      await breath();
+      await searchPause();
+      if (signal?.aborted) return null;
       if (!live()) return gone();
       e.used = now();
       s = e.s;

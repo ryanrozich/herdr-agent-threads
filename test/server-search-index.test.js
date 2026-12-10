@@ -366,6 +366,47 @@ test("a query on many turns is handed back to the scan after the index's first a
   expect([paged.ns, paged.pages]).toEqual([got.ns, (await all(scan, file, "step", 30)).pages]);
 });
 
+test("a query on few turns of a long session is answered from the index in several asks, with a pause between that a cancel ends it in", async () => {
+  // 1,400 turns with "quokka" on every twentieth: 70 turns, one in 20, so the index goes on answering.
+  const file = join(temp("session"), `${SID}.jsonl`);
+  const out = [];
+  for (let i = 1; i <= 1400; i++) out.push(prompt(i, `Tidy the checkout page, step ${i}.`), answer(i, i % 20 === 0 ? `The quokka path is covered, step ${i}.` : `Done, step ${i}.`));
+  writeFileSync(file, `${out.join("\n")}\n`);
+  let breaths = 0;
+  const at = new Map();
+  const searchBreath = async () => { breaths++; await at.get(breaths)?.(); await new Promise((r) => setImmediate(r)); };
+  const srv = server({ searchIndex: { dir: join(temp("cache"), "search"), minBytes: 1 }, searchSlice: 10, searchBreath });
+  await ready(srv, file);
+  breaths = 0;
+  // Each ask names 10 turns (200 turns of the session): seven asks, a pause after each, and no
+  // scan (every turn is the index's).
+  const got = await all(srv, file, "quokka");
+  expect(got.ns).toEqual(Array.from({ length: 70 }, (_, i) => (i + 1) * 20));
+  expect(got.ns).toEqual((await all(server(), file, "quokka")).ns);
+  expect([got.last.scanned, breaths]).toEqual([1400, 7]);
+  // In its second pause the connection cancels it: it answers cancelled and asks the index no more.
+  const conn = srv.connection();
+  const sent = async (req) => JSON.parse(await conn.handle({ v: 1, ...req }));
+  breaths = 0;
+  let cancelled;
+  at.set(2, async () => { cancelled = await sent({ id: "c", op: "cancel", target: "s" }); });
+  const r = await sent({ id: "s", op: "search", ...addr(file), q: "quokka", stream: "pane-c", seq: ++rid });
+  expect(cancelled.ok).toEqual({ target: "s", found: true });
+  expect(r.error?.code).toBe("cancelled");
+  await new Promise((r2) => setTimeout(r2, 50));
+  expect(breaths).toBe(2);
+  at.clear();
+  // A deadline it cannot meet ends it the same way, as a timeout.
+  let release;
+  at.set(1, () => new Promise((r2) => { release = r2; }));
+  breaths = 0;
+  const late = await sent({ id: "d", op: "search", ...addr(file), q: "quokka", stream: "pane-c", seq: ++rid, deadline_ms: 150 });
+  expect(late.error?.code).toBe("timeout");
+  release?.();
+  await new Promise((r2) => setTimeout(r2, 50));
+  expect(breaths).toBeLessThanOrEqual(1);
+});
+
 test("a build stands back while a request is answered, so a search during one is not slowed", async () => {
   const file = session(400);
   const seen = [];
