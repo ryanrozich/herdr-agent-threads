@@ -107,7 +107,9 @@ test("a status that says the agent is not at work, with the transcript still for
   expect(note(v)).toBe(WAITS("Claude"));
 });
 
-test("the rows are built again once the transcript has been still for the while", async () => {
+// The sign comes with no row changed: only the card's own size is taken again, and no row is
+// built again for it.
+test("the card says so once the transcript has been still for the while, and no row is built again", async () => {
   const { v, cx } = await live("claude", [PROMPT, call], "idle");
   v.quietMs = 1200;
   // The transcript's newest line is written now.
@@ -115,9 +117,11 @@ test("the rows are built again once the transcript has been still for the while"
   v.quiet.at = Date.now();
   expect(note(v)).toBe(WAITS("Claude"));
   const key = v.rowsKey;
+  const card = () => v.rows().find((r) => r.kind === "working");
+  expect(Boolean(card().stopped)).toBe(false);
   await new Promise((r) => setTimeout(r, 1300));
   cx.flush?.(0);
-  v.rows();
-  expect(v.rowsKey).not.toBe(key);
+  expect(card().stopped).toBe(true);
+  expect(v.rowsKey).toBe(key);
   expect(note(v)).toBe(STOPPED);
 });

@@ -4821,7 +4821,7 @@ export default class Threads extends View {
     // What the rows depend on besides the sessions: the open and shown parts of each turn
     // (turnSets, every key starting with its turn's key, which a splice can follow), then the rest.
     const other = [
-      this.filterText(), status, this.turnStopped() ? 1 : 0,
+      this.filterText(), status,
       Math.round(this.width), Boolean(this.res.ended),
       `${P.textSize}.${this.chars()}.${P.promptLines}.${P.replyLines}.${P.truncate ? 1 : 0}.${P.agentTurns ? 1 : 0}.${P.agentRail === true ? 1 : 0}`, this.selecting ?? "",
       this.linksVer, this.sendersVer, this.repoSig(), this.detailsOpen ? 1 : 0, this.imgVer ?? 0, this.pinVisit ?? "", this.resumeAt() ?? "",
@@ -4850,7 +4850,10 @@ export default class Threads extends View {
       const kind = this.sel === lr.key ? "working" : "wrow";
       // Its height is worked out on a copy with the new kind, then the kind and the size are
       // stored together: a stop in the height leaves the old kind, to change again next draw.
-      if (lr.kind !== kind) { const h = this.height({ ...lr, kind }); lr.kind = kind; this.baseSizes[li] = h; this.fitKey = null; }
+      // The card's note also says whether there is a sign that the turn stopped (turnStopped),
+      // which a still transcript becomes with no row changed: its height is taken again then.
+      const stopped = kind === "working" && this.turnStopped();
+      if (lr.kind !== kind || Boolean(lr.stopped) !== stopped) { const h = this.height({ ...lr, kind }); lr.kind = kind; lr.stopped = stopped; this.baseSizes[li] = h; this.fitKey = null; }
     }
     const z = this.zoom();
     const gap = this.floating() ? TOP_BAND : 0;
