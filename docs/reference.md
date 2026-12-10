@@ -52,7 +52,7 @@ Clicks: a row opens it, an open turn's bubble shows the whole prompt, "Show full
 
 [RECIPE.md](../RECIPE.md#how-it-behaves) (The Inspector) has how it opens, as a pane of its own from 480 px (`TRAJ_SPLIT_MIN`), how that split finds its width, and how its rows are made. The rest of it:
 
-`-` and `=` step it as they do the Pinned column (`resizeColumn`, `columnResize` with no 640 px cap), and the width the owner leaves is kept for the next split. Narrower, `traj` shows it in the same pane, with no notice, until `y`, `Esc` or its Chat button; there `-` and `=` do nothing.
+`-` and `=` step it as they do the Pinned column (`resizeColumn`, `columnResize` with no 640 px cap), and the width the owner leaves is kept for the next split. Narrower, `traj` shows it in the same pane, with no notice, until `y`, `Esc` or its Chat button; there `-` and `=` do nothing. `e`, or the heading's dock button, moves the pane to the bottom of the tab and back (`dock.js`). Along the bottom it takes 45% of the tab's height (`DOCK_SHARE`, a weight of 0.818 beside the top row's 1), never under 270 px, or the height its top edge was dragged to, which is written to `settings.json` once it has held still for 1.2 s; there `-` and `=` do nothing, the detail sits at the list's right from 700 px, and the list is at most 1,100 px wide.
 
 The pane draws only the ledger: a 40 px heading (the list icon, "Inspector", the failed-call count with previous and next arrows, settings, and the Chat button in the same-pane case), the filter buttons from 540 px, a `v_virtual_list` of 24 px rows (one size for every row), the detail (under the ledger and closed below 900 px, at its right and open from 900 px), the key hints and the status line.
 
