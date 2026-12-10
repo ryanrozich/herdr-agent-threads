@@ -139,7 +139,7 @@ import { needleOf, laterRepeats, hiddenRepeat, newSearch, searchSlice, rowCells,
 import {
   LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, ledgerTurn, headParts, ledgerTotals, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN,
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
-  BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds,
+  BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, detailUnder, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds,
 } from "./ledger.js";
 import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, stepTab, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import {
@@ -14146,7 +14146,11 @@ export default class Threads extends View {
   // The detail's own height, from rootH: under the list as ledgerDetail sizes it, beside it the
   // list's measured height (tlistH).
   detailH(right) {
-    return right ? this.tlistH ?? Math.max(140, (this.rootH || 600) - 120) : Math.max(140, Math.min(300, Math.round((this.rootH || 600) * 0.42)));
+    if (right) return this.tlistH ?? Math.max(140, (this.rootH || 600) - 120);
+    // Under the list, no taller than the room the two share (trajview.js underRoom). tdUnder:
+    // the height drawn, for the list's size callback.
+    this.tdUnder = detailUnder(this.rootH || 600, this.underRoom());
+    return this.tdUnder;
   }
   ledgerDetail(t, d, inks, right, width = 300, r = null) {
     if (r?.call && this.dwant?.key) return this.callDetail(t, d, r, inks, right, width);
@@ -14158,7 +14162,7 @@ export default class Threads extends View {
       .child(div().flex_1().min_w(0).text_size(12).text_color(label === "Result" && value === "failed" ? t.blocked : t.foreground).child(value));
     const box = v_flex().id("th-traj-detail").flex_none().min_h(0).bg(t.background)
       .when(right, (el) => el.w(width ?? 300).h_full().border_l(1).border_color(t.border))
-      .when(!right, (el) => el.w_full().h(Math.max(140, Math.min(300, Math.round((this.rootH || 600) * 0.42)))).border_t(1).border_color(t.border));
+      .when(!right, (el) => el.w_full().h(this.detailH(false)).border_t(1).border_color(t.border));
     return box
       .child(h_flex().flex_none().h(34).px(12).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().flex_none().px(6).h(18).flex().items_center().rounded(4).bg(alpha(tagInk, 0.16)).text_size(11).text_color(tagInk).child(d.tag))

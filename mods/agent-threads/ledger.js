@@ -195,6 +195,21 @@ export function rowsLeft(listH, timelineH = 0) {
   return Math.max(0, Math.floor((listH - timelineH) / LEDGER_ROW));
 }
 
+// The height of a detail under the list, in a pane rootH px tall whose list and detail share
+// room px (null: not measured yet). 42% of the pane, from DETAIL_UNDER_MIN to DETAIL_UNDER_MAX,
+// and no more than the room: the list keeps one row where that leaves the detail
+// DETAIL_UNDER_FLOOR px (its heading, its tabs and a line of text), and under that the detail
+// takes the room it has. So a detail under the list never ends outside the pane.
+export const DETAIL_UNDER_MIN = 140;
+export const DETAIL_UNDER_MAX = 300;
+export const DETAIL_UNDER_FLOOR = 90;
+export function detailUnder(rootH, room = null) {
+  const want = Math.max(DETAIL_UNDER_MIN, Math.min(DETAIL_UNDER_MAX, Math.round(rootH * 0.42)));
+  if (!Number.isFinite(room)) return want;
+  const have = Math.max(0, Math.floor(room));
+  return Math.min(want, Math.max(have - LEDGER_ROW, Math.min(have, DETAIL_UNDER_FLOOR)));
+}
+
 // At most n stretches ([[a, b]] in order): the closest neighbours are joined until n are
 // left, for a drawing that makes an element per stretch (the timeline's bars without vector
 // paths, main.js rectLayer).

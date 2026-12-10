@@ -401,6 +401,27 @@ export class TrajViewMethods {
       .when(Boolean(tail), (el) => el.children(tail));
   }
 
+  // The room the list and a detail under it share, for the detail's height (ledger.js
+  // detailUnder): the pane's height less what is above and below them (troomOff), less a
+  // timeline's height while one is shown. null until a list has been measured.
+  // The list's size callback gives the parts (noteRoom): the list's height with no timeline
+  // above it, and the height of the detail under it, which together are the room with no
+  // timeline. The pane's own height may be read before or after the list's in one layout, so the
+  // sum is kept and taken off the pane's height at the next draw, when both are that layout's.
+  // A list with no height says only that the room is no more than the detail's height: that is
+  // taken for the room where nothing better was measured, and else what was measured is kept,
+  // moved with the pane's height.
+  underRoom() {
+    const rootH = this.rootH || 600;
+    if (this.troomSum != null) { this.troomOff = rootH - this.troomSum; this.troomSum = null; }
+    if (this.troomOff == null) return null;
+    return rootH - this.troomOff - (this.tlSlot ? TL_H : 0);
+  }
+  noteRoom(h, base, under) {
+    const d = under ? this.tdUnder ?? 0 : 0;
+    if (h >= 1 || !d || this.troomOff == null) this.troomSum = base + d;
+  }
+
   // The ledger: a uniform LEDGER_ROW px list, so Herdr places every row with no measuring.
   // right: the detail sits at its right, in a row, where the list takes the row's height
   // (h_flex centres its children, so it would have none).
@@ -463,6 +484,8 @@ export class TrajViewMethods {
         });
       }
     }
+    // Whether this frame draws a detail under the list (trajFrame), for the room they share (noteRoom).
+    const under = !right && this.detailOpen() && Boolean(shown[i]);
     return div().id("th-traj-listbox").flex_1().min_h(0).min_w(0).w_full().relative().when(right, (el) => el.h_full())
       // Its height, in design px, for the rows it keeps (ledger.js rowsLeft), and what it would
       // be with no timeline above it (tlBase: TL_H px more when the frame drew one, tlSlot).
@@ -470,6 +493,7 @@ export class TrajViewMethods {
         const h = size.height / this.zoom();
         const slot = Boolean(this.tlSlot);
         const base = h + (slot ? TL_H : 0);
+        this.noteRoom(h, base, under);
         // A change in base under 1 px is taken only where it takes or gives the timeline its
         // fourth row, and not at the first size measured after the timeline came or went: base is
         // worked out in two ways there, and a part of a px between them would show and hide it by
