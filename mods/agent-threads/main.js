@@ -14053,6 +14053,7 @@ export default class Threads extends View {
     // The heading row, or null where Herdr's pane header names the pane and the filter row
     // takes its controls (trajHeading).
     const heading = this.trajHeading(t, L, shown, i, cols.filters);
+    const fault = this.readFault(t);
     // A hidden strip keeps no model (about 452 B a turn at Fit, 2.5 MiB at 5,600 turns), no
     // build in progress and no painted paths: shown again, it places the turns anew.
     if (!tlOn) { this.tlModel = null; this.tlJob = null; this.tlKeep = null; this.tlHatch = null; this.tlFails = null; }
@@ -14081,6 +14082,8 @@ export default class Threads extends View {
       .when(Boolean(heading), (el) => el.child(heading))
       .when(cols.filters, (el) => el.child(this.filterBar(t, L.totals, w, inks, this.ledgerHeld(L), heading ? null : this.trajTools(t, L, shown, i))))
       .when(tlOn, (el) => el.child(this.timelineView(t, L, shown, i, inks)))
+      // A failed read says so here too, with Retry (trajview.js readFault).
+      .when(Boolean(fault), (el) => el.child(fault))
       .child(right
         ? h_flex().id("th-traj-body").flex_1().min_h(0).w_full().items_start().child(list).when(Boolean(panel), (el) => el.child(panel))
         : v_flex().id("th-traj-body").flex_1().min_h(0).w_full().child(list).when(Boolean(panel), (el) => el.child(panel)))
