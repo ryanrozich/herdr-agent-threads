@@ -1,0 +1,300 @@
+// agent-threads: the Inspector's dock move, as methods of the pane. e, or the dock button, moves
+// the Inspector's pane from the right of the Chat to the bottom of the tab and back, and the
+// dock and the height it was dragged to are kept in the settings file. The loop at the end of
+// main.js copies each method of DockMethods onto the pane's class, so `this` is the pane, as in
+// a method written there. The steps of a move are worked out in ledger.js (dockMode, dockStep).
+// Nothing here runs in a draw: a key, a button or a timer starts every write.
+import { panes, props, run, shared, setShared } from "herdr";
+import { MOD } from "./name.js";
+import { PANE_FRAME } from "./shared.js";
+import { DOCK_HEAD, dockFresh, dockMode, dockSize, dockSplit, dockStep } from "./ledger.js";
+import { TRAJ_MIN_H, trajectoryExtra } from "./settings.js";
+
+// shared("threads.dockMove"): terminal -> the move under way, { id, to, mode, phase, at, from,
+// chat, pin, term, before, view }, written by the key that asked for it and carried out by the
+// pane it opened, whose props carry the id (dockTick). before: the panes open when it began,
+// so the new pane knows itself; view: the row and the filters the old pane showed.
+const DOCK_KEY = "threads.dockMove";
+// shared("threads.chatKeep"): terminal -> the Chat's place as it closed for a move (keepState),
+// which the Chat opened in its stead takes when it is at most KEEP_FRESH_MS old.
+const KEEP_KEY = "threads.chatKeep";
+const KEEP_FRESH_MS = 30000;
+// The move's own resize has landed by then: a change of height after it is the reader's drag.
+const DOCK_SETTLE_MS = 1500;
+// A dragged height is written once it has held still this long.
+const DOCK_STILL_MS = 1200;
+
+const moveId = () => `${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
+
+export class DockMethods {
+  dockPlan() { return this.terminal ? shared(DOCK_KEY)?.[this.terminal] ?? null : null; }
+  // A move for this terminal is under way: y, v, e and the Inspector's other keys wait, and a
+  // side pane whose Chat is gone stays open (autoPinned).
+  dockMoving() { return dockFresh(this.dockPlan(), Date.now()); }
+  // Writes the move (null: takes it away), with the other terminals' moves that are not stale.
+  dockPut(plan) {
+    const now = Date.now();
+    const map = {};
+    for (const [k, v] of Object.entries(shared(DOCK_KEY) ?? {})) if (k !== this.terminal && dockFresh(v, now)) map[k] = v;
+    if (plan) map[this.terminal] = plan;
+    setShared(DOCK_KEY, map);
+  }
+  // The props of a pane a move splits off for this terminal: this pane's, less what says which
+  // pane and which view it is.
+  dockProps(more = {}) {
+    const { open: _o, alone: _a, view: _v, dock: _d, move: _m, pane: _p, ...rest } = props() ?? {};
+    return { ...rest, terminal: this.terminal, ...more };
+  }
+  // The pane a move opened, before any map names it: the one Threads pane the move did not see
+  // when it began. undefined with no move of this pane's under way.
+  dockSelf() {
+    const plan = this.dockPlan();
+    if (!this.moveId || this.moveDone || plan?.id !== this.moveId || !Array.isArray(plan.before)) return undefined;
+    return panes().find((p) => p.mod === MOD && !plan.before.includes(p.pane)) ?? null;
+  }
+
+  // e, or the dock button, in the Inspector's pane: to the bottom of the tab, or back.
+  dockMove(cx) {
+    if (!this.trajPane) return false;
+    if (this.dockMoving() || this.closing) return true;
+    return this.trajDock === "bottom" ? this.dockToRight(cx) : this.dockToBottom(cx, false);
+  }
+  // The bottom dock: a new Inspector pane split down from the terminal's pane (under the whole
+  // tab, or alone under the terminal) or from the Chat's (a tab with another terminal). The new
+  // pane does the rest (dockTick). fromChat: y in a Chat whose Inspector was last left at the
+  // bottom; there the Chat keeps its place at once, and nothing is written to the file.
+  dockToBottom(cx, fromChat) {
+    const me = this.me();
+    const chat = fromChat ? me : this.mainPane();
+    const all = panes();
+    const m = dockMode(all, this.terminal, chat?.pane ?? null);
+    if (!m || !me) return false;
+    const pin = chat ? this.pinnedPaneOpen() : null;
+    const id = moveId();
+    if (fromChat && m.mode === "tab") this.putKeep();
+    const plan = {
+      id, to: "bottom", mode: m.mode, term: m.term, at: Date.now(), phase: m.mode === "tab" && !fromChat ? "save" : "saved",
+      from: fromChat ? null : me.pane, chat: chat?.pane ?? null, pin: pin?.pane ?? null, before: all.map((p) => p.pane),
+      view: fromChat ? null : { row: this.tsel ?? null, filter: { ...this.tfilter } },
+    };
+    this.dockPut(plan);
+    // Under the Chat and its column: the column closes first and the Chat opens it again once
+    // the bottom pane is up, so the split down runs under both.
+    if (m.mode === "chat" && pin) run("pane.close", { pane: pin.pane });
+    const alone = m.mode === "alone" || this.alone === true;
+    run("pane.split", { ...dockSplit(plan), mod: MOD, props: this.dockProps({ view: "trajectory", dock: "bottom", move: id, ...(alone ? { alone: true } : {}) }) });
+    if (!fromChat) this.saveTraj({ dock: "bottom" }, cx);
+    return true;
+  }
+  // Back to the side. With a Chat, the Chat is asked for its Inspector as y asks it (its split,
+  // its room probe and its widths), on the right whatever the file says by then, and this pane
+  // closes. With none, the terminal is split right for a new pane, which closes this one.
+  dockToRight(cx) {
+    const me = this.me();
+    if (!me) return false;
+    const chat = this.mainPane();
+    if (chat) {
+      // The selected turn went to the Chat as it was picked (syncSel).
+      this.saveTraj({ dock: "right" }, cx);
+      this.askChat({ dock: "right" });
+      run("pane.focus", { pane: chat.pane });
+      this.closing = true;
+      run("pane.close", { pane: me.pane });
+      return true;
+    }
+    const all = panes();
+    const m = dockMode(all, this.terminal, null);
+    if (!m) return false;
+    const id = moveId();
+    this.dockPut({ id, to: "right", mode: "alone", term: m.term, at: Date.now(), phase: "saved", from: me.pane, chat: null, pin: null, before: all.map((p) => p.pane), view: { row: this.tsel ?? null, filter: { ...this.tfilter } } });
+    run("pane.split", { pane: m.term, direction: "right", mod: MOD, props: this.dockProps({ view: "trajectory", alone: true, move: id }) });
+    this.saveTraj({ dock: "right" }, cx);
+    return true;
+  }
+  // y in the Chat with no Inspector open, where it was last left at the bottom: it opens there.
+  // False where it opens on the right as before (openTraj goes on).
+  dockOpen(cx) {
+    if (this.trajPane || this.dockAsk === "right" || this.trajPrefs?.dock !== "bottom") return false;
+    return this.dockToBottom(cx, true);
+  }
+  // The file's "trajectory" object with a change on top, from a key, a button or a timer.
+  saveTraj(patch, cx) {
+    this.trajPrefs = { ...this.trajPrefs, ...patch };
+    return this.changePrefs({}, cx, trajectoryExtra(patch, this.prefsRaw));
+  }
+
+  // ---- the pane a move opened ----
+  // Every 150 ms until the move is over (main.js start): it finds itself, shows the row the old
+  // pane showed, and runs the next step (ledger.js dockStep). A pane Herdr restored with the id
+  // of a move long over has nothing to do.
+  dockTick(cx) {
+    if (this.forgotten || !this.moveId || this.moveDone) return;
+    const plan = this.dockPlan();
+    const now = Date.now();
+    if (plan?.id !== this.moveId) {
+      // The move went from the shared state with the Chat closed and none back: this pane
+      // stays, as the terminal's Inspector with no Chat.
+      if (this.moveSt?.stage === "chat") this.alone = true;
+      this.dockEnd(now);
+      return;
+    }
+    this.findSelf(cx);
+    const all = panes();
+    const self = this.myPane ?? null;
+    if (self && !this.moveSt && plan.view) {
+      if (plan.view.row) { this.tsel = plan.view.row; this.tscrollTo = plan.view.row; }
+      if (plan.view.filter) this.tfilter = { ...this.tfilter, ...plan.view.filter };
+    }
+    const before = new Set(plan.before);
+    const made = all.some((p) => p.mod === MOD && p.pane !== self && !before.has(p.pane));
+    const px = shared(KEEP_KEY)?.[this.terminal]?.px;
+    const out = dockStep({ ...plan, chatPx: Number.isFinite(px) ? px : null }, this.moveSt ?? null, { alive: new Set(all.map((p) => p.pane)), self, chat: this.mainPane()?.pane ?? null, made, now });
+    this.moveSt = out.st;
+    for (const [what, a, b] of out.cmds) {
+      if (what === "close") run("pane.close", { pane: a });
+      else if (what === "chat") run("pane.split", { pane: a, direction: "right", mod: MOD, props: this.dockProps() });
+      else if (what === "resize") run("layout.resize", { id: a, ...b });
+      else if (what === "pinned") this.askChat({ what: "pinned" });
+      else if (what === "size") this.dockHeight(cx);
+      else if (what === "fit") { this.aloneFit = true; this.holdTrajWidth(5000); }
+      else if (what === "focus") run("pane.focus", { pane: a });
+      else if (what === "alone") this.alone = true;
+    }
+    if (out.done) {
+      this.dockEnd(now);
+      if (this.dockPlan()?.id === this.moveId) this.dockPut(null);
+    }
+    if (out.cmds.length || out.done) cx.notify();
+  }
+  dockEnd(now) {
+    this.moveDone = true;
+    this.dockSetAt = now;
+  }
+  // The bottom pane's height: the one the reader left it at, or 45% of the tab (a weight beside
+  // the top row's), and never under TRAJ_MIN_H, checked once it has drawn at its size.
+  dockHeight(cx, tries = 0) {
+    const me = this.myPane;
+    if (!me) return;
+    // The kept height is in the settings file: read first, for up to 3 s.
+    if (!this.prefsLoaded && tries < 20) { this.after(cx, 150, (cx) => this.dockHeight(cx, tries + 1)); return; }
+    this.dockSetAt = Date.now();
+    const size = dockSize(this.trajPrefs?.height, TRAJ_MIN_H);
+    this.dockAsked = size.px ?? null;
+    run("layout.resize", { id: me, ...size });
+    this.after(cx, DOCK_STILL_MS, () => {
+      if (!(this.rootH > 0)) return;
+      // Sized by px: what Herdr's height adds to the pane's own is now known.
+      if (this.dockAsked != null) { this.dockHead = Math.max(0, Math.round(this.dockAsked - this.rootH)); return; }
+      if (this.rootH + this.dockHeadPx() < TRAJ_MIN_H) { this.dockSetAt = Date.now(); run("layout.resize", { id: me, px: TRAJ_MIN_H }); }
+    });
+  }
+  dockHeadPx() { return this.dockHead ?? DOCK_HEAD; }
+  // The bottom pane's height as its frame measures it (trajFrame's size callback). The first
+  // height seen, and one within DOCK_SETTLE_MS of the move's own resize, is not the reader's.
+  // Any later one is their drag: written once it has held still for DOCK_STILL_MS, from a
+  // timer, never from the callback or a draw.
+  noteDockH(h) {
+    if (!this.trajPane || this.trajDock !== "bottom" || !(h > 0)) return;
+    const was = this.dockSeenH;
+    this.dockSeenH = h;
+    if (was == null || Math.abs(h - was) <= 1) return;
+    if ((this.moveId && !this.moveDone) || Date.now() - (this.dockSetAt ?? 0) < DOCK_SETTLE_MS) return;
+    this.dragH = { px: Math.max(TRAJ_MIN_H, Math.round(h + this.dockHeadPx())), at: Date.now() };
+  }
+  // From poll, in the Inspector's pane, each on a timer of its own: a dragged height that has
+  // held still is written, and an Inspector the opener made with no Chat, on the right, moves
+  // to the bottom once when it was last left there.
+  dockOwn(cx) {
+    if (!cx?.timer) return;
+    const d = this.dragH;
+    if (d && Date.now() - d.at >= DOCK_STILL_MS) {
+      this.dragH = null;
+      if (d.px !== this.trajPrefs?.height) this.after(cx, 0, (cx) => { if (!this.closing) this.saveTraj({ height: d.px }, cx); });
+    }
+    if (this.dockNew && this.prefsLoaded && this.myPane) {
+      this.dockNew = false;
+      if (this.alone && this.trajDock !== "bottom" && this.trajPrefs?.dock === "bottom") this.after(cx, 0, (cx) => { if (!this.dockMoving() && !this.closing) this.dockToBottom(cx, false); });
+    }
+  }
+
+  // ---- the Chat ----
+  // From poll (a draw or the 1 s timer, so each write is on a timer of its own): a move under the whole tab asks this Chat for its place before it is closed
+  // (written from a timer the poll starts, not in the draw), and a Chat asked to open its
+  // Inspector on the right again does so once the bottom pane is gone.
+  dockWatch(cx) {
+    if (!this.terminal) return;
+    // A session this pane took as another pane's read left it: no read of its own ended.
+    if (this.keepBack) this.keepLand();
+    if (!cx?.timer) return;
+    if (this.trajPane) { this.dockOwn(cx); return; }
+    if (this.pinnedPane) return;
+    const plan = this.dockPlan();
+    if (plan?.phase === "save" && this.keepFor !== plan.id && plan.chat === this.me()?.pane) {
+      this.keepFor = plan.id;
+      this.after(cx, 0, () => {
+        const now = this.dockPlan();
+        if (now?.id !== plan.id || now.phase !== "save") return;
+        this.putKeep();
+        this.dockPut({ ...now, phase: "saved" });
+      });
+    }
+    const back = this.dockBack;
+    if (back && (!this.trajPaneOpen() || Date.now() - back.at > 2000)) {
+      this.dockBack = null;
+      this.after(cx, 0, (cx) => {
+        if (this.forgotten || this.trajPaneOpen()) return;
+        this.dockAsk = "right";
+        try { this.showInspector(cx); } finally { this.dockAsk = null; }
+      });
+    }
+  }
+  // The Chat's place, for the Chat opened in its stead: the selected turn, what is open in it,
+  // the item at the top, whether it followed the newest turn, whether its Pinned column was
+  // open, and the width it has with no Inspector beside it.
+  keepState() {
+    const px = this.trajChatBack?.px ?? (this.paneW != null ? Math.round(this.paneW) + PANE_FRAME : null);
+    return {
+      at: Date.now(), px, sel: this.sel ?? null, open: [...this.open], full: [...this.full], lineOpen: [...this.lineOpen], lineTouched: [...this.lineTouched],
+      groupOpen: [...this.groupOpen], groupTouched: [...this.groupTouched], callOpen: [...this.callOpen], callAll: [...this.callAll],
+      topKey: this.topKey ?? null, follow: Boolean(this.follow), pinOpen: Boolean(this.pinnedPaneOpen()),
+    };
+  }
+  putKeep() {
+    const now = Date.now();
+    const map = {};
+    for (const [k, v] of Object.entries(shared(KEEP_KEY) ?? {})) if (k !== this.terminal && now - (v?.at ?? 0) < KEEP_FRESH_MS) map[k] = v;
+    map[this.terminal] = this.keepState();
+    setShared(KEEP_KEY, map);
+  }
+  // A new Chat for a terminal whose Chat a move just closed (main.js start): its column comes
+  // back, or stays closed, as it was, and its place is taken once its session is read (keepLand).
+  restoreKeep() {
+    if (this.sideKey() || !this.terminal) return;
+    const k = shared(KEEP_KEY)?.[this.terminal];
+    if (!k || Date.now() - (k.at ?? 0) > KEEP_FRESH_MS) return;
+    this.keepBack = k;
+    this.pinAutoDone = true;
+    if (k.pinOpen) this.openPin = Date.now();
+    else this.pinColClosed = true;
+  }
+  // The read ended (main.js read): the place the closed Chat had. Its turns open as they were;
+  // a Chat that was not following is back on its selected turn, with the item it had at its top
+  // at the top again.
+  keepLand() {
+    const k = this.keepBack;
+    if (!k || !this.sessions.length || !this.sessions.every((x) => x.loaded)) return;
+    this.keepBack = null;
+    const live = (key) => typeof key === "string" && Boolean(this.findTurn(key.split(":").slice(-2).join(":")) || this.findTurn(key));
+    for (const key of Array.isArray(k.open) ? k.open : []) if (this.findTurn(key) && !this.open.has(key)) { this.open.add(key); this.makeCode(key); }
+    for (const name of ["full", "lineOpen", "lineTouched", "groupOpen", "groupTouched", "callOpen", "callAll"]) {
+      for (const key of Array.isArray(k[name]) ? k[name] : []) if (typeof key === "string") this[name].add(key);
+    }
+    if (k.follow || !k.sel || !this.findTurn(k.sel)) return;
+    this.readerMoved();
+    this.openWait = null;
+    this.sel = k.sel;
+    this.follow = false;
+    this.toBottom = false;
+    this.scrollTo = k.topKey && live(k.topKey) ? { key: k.topKey, how: "land", or: [k.sel] } : { key: k.sel, how: "center" };
+  }
+}

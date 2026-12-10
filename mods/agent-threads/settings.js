@@ -53,11 +53,13 @@
 // "dock", where y opens it ("right", the default, or "bottom"), and "height", the bottom
 // dock's px height as the owner last dragged it (a whole number from TRAJ_MIN_H, none until
 // then). A null value is unset, with no note, as a null quoteKey, links or senders is.
-// A save keeps the object as written, like any key it does not know. "detailWidth" in it is
-// the one value the pane writes: the px width the reader dragged the detail to, for each dock
-// it was dragged in ({ "right": 420, "bottom": 560 }; parseDetailWidth reads it, detailWidthPatch
+// The Inspector writes both from a key, a button or its own timer, never from a draw
+// (trajectoryExtra): the dock when e moves it, the height once a drag has held still.
+// "detailWidth" in it is the px width the reader dragged the detail to, for each dock it was
+// dragged in ({ "right": 420, "bottom": 560 }; parseDetailWidth reads it, detailWidthPatch
 // writes it; none until a drag, and a double press on the detail's edge takes the dock's away).
-// The chat's keys above are not the Trajectory's.
+// A save from the card keeps the object as written, like any key it does not know. The chat's
+// keys above are not the Trajectory's.
 // This is the only file in the mod that writes, and it writes only this file and pins.json
 // beside it (pins.js has the format).
 
@@ -327,6 +329,15 @@ export function detailWidthPatch(dock, px) {
     const widths = px == null ? rest : { ...rest, [dock]: px };
     return { trajectory: Object.keys(widths).length ? { ...others, detailWidth: widths } : others };
   };
+}
+
+// The file's "trajectory" object with a change on top ({ dock } or { height }), as the extra a
+// save writes (settingsText): the keys of the object this version does not know are kept, and
+// every other key of the file is the save's to keep. previous: the file's text.
+export function trajectoryExtra(patch, previous) {
+  let was = {};
+  try { const t = JSON.parse(previous ?? "")?.trajectory; if (t && typeof t === "object" && !Array.isArray(t)) was = t; } catch { /* none to keep */ }
+  return { trajectory: { ...was, ...patch } };
 }
 
 // quoteKey, links, senders and the Trajectory's object from the file's text, with their
