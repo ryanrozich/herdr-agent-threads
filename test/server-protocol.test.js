@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CAP, fromWire, toWire, wireSession } from "../mods/agent-threads/server/protocol.js";
 import { assemble, bigFixture, modDir, pullAll, refBuild, root, serve, sessionDiff } from "./server-harness.js";
+import { constant } from "./pane-files.js";
 
 const S = serve();
 afterAll(() => S.close());
@@ -210,10 +211,11 @@ test("turns since the last cursor gives only the turns an append changed, and th
   expect(sessionDiff(assemble(more.header, more.wire, more.count, first.session.turns), all)).toBe(null);
 });
 
-test("the read loop's chunk sizes are main.js's", async () => {
+// The pane's two are read as text from whichever file main.js loads declares each, once
+// (test/pane-files.js constant): none or two is null, which is no size of the server's.
+test("the read loop's chunk sizes are the pane's", async () => {
   const idx = await import("../mods/agent-threads/server/index.js").catch(() => null);
-  const main = readFileSync(join(modDir, "main.js"), "utf8");
-  const num = (name) => { const m = new RegExp(`^const ${name} = ([0-9 *]+);$`, "m").exec(main); return m ? m[1].split("*").reduce((a, b) => a * Number(b), 1) : null; };
-  expect(idx?.CHUNK).toBe(num("CHUNK"));
-  expect(idx?.READ_CHUNK).toBe(num("READ_CHUNK"));
+  expect(idx?.CHUNK).toBe(constant("CHUNK"));
+  expect(idx?.READ_CHUNK).toBe(constant("READ_CHUNK"));
+  expect(constant("CHUNK")).toBe(2 * 1024 * 1024);
 });

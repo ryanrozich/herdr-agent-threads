@@ -60,8 +60,20 @@ test("no method of the pane is written twice: in main.js's class and in a file i
   // The scan misses no method, and the loop none either: the names read from the files are the
   // ones the class has once the module is loaded.
   expect(names).toEqual(paneNames());
-  // A test that reads the pane's whole text reads main.js, each of these files and shared.js.
-  expect(paneFiles().map((f) => f.file)).toEqual(["main.js", ...files.map((f) => f.file), "shared.js"]);
+  // A test that reads the pane's whole text reads main.js, each of these files and shared.js,
+  // then every other file main.js loads: one it imports itself, one only a file of its methods
+  // imports, and one two imports away. Not a file only the session server loads, and not
+  // build.js, which main.js loads with import() and may be missing.
+  const read = paneFiles().map((f) => f.file);
+  const first = ["main.js", ...files.map((f) => f.file), "shared.js"];
+  expect(read.slice(0, first.length)).toEqual(first);
+  expect(read.slice(first.length)).toEqual(read.slice(first.length).sort());
+  expect(new Set(read).size).toBe(read.length);
+  expect(read).toEqual(expect.arrayContaining(["ui.js", "budget.js", "server/protocol.js", "core/turns.js", "core/ids.js"]));
+  expect(read.filter((f) => f === "build.js" || (f.startsWith("server/") && f !== "server/protocol.js"))).toEqual([]);
+  // Every relative import any of them names is one of them, so none is left unread.
+  const imports = (f) => [...f.text.matchAll(/\bfrom\s+"(\.{1,2}\/[^"]+)"/g)].map((m) => join(f.file, "..", m[1]));
+  expect(paneFiles().flatMap((f) => imports(f).filter((n) => !read.includes(n)).map((n) => `${f.file}: ${n}`))).toEqual([]);
 });
 
 test("the check catches a name written in the class and in a file, a name written in two files, and a method the scan cannot read", () => {

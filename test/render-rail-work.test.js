@@ -3,9 +3,10 @@
 // offsets and the probe's share of a frame. Moved whole from render.test.js, in the order they
 // had there; helpers that more than one render file uses are in test/render-shared.js.
 import { test, expect } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { method, methodsText } from "./pane-files.js";
 import { railDay, railSwell, RAIL } from "../mods/agent-threads/ui.js";
 
 import {
@@ -1109,8 +1110,7 @@ test("the floating top's fade is painted as a gradient where Herdr can, and in s
   const calls = () => { H.rec = []; v.fadeLayer(theme); const c = rec; H.rec = null; return c; };
   // The test stubs have no PathBuilder: the steps.
   expect(calls().some((e) => e[0] === "id" && e[1] === "th-fade-steps")).toBe(true);
-  const src = readFileSync(new URL("../mods/agent-threads/main.js", import.meta.url), "utf8");
-  expect(src).toContain("bg.linear_gradient(180, bg.stop(t.background, 55), bg.stop(alpha(t.background, 0), 100))");
+  expect(method("fadeLayer")?.text).toContain("bg.linear_gradient(180, bg.stop(t.background, 55), bg.stop(alpha(t.background, 0), 100))");
 });
 
 test("a scroll to a closed turn with pasted images lands on its tiles, the item over its row", async () => {
@@ -1154,7 +1154,8 @@ test("level 3 lines draw paths from the terminal's working folder, or from ~, an
   term.cwd = was;
   // The call line, the group's current call and each output line go through it; the
   // transcript and the call entries keep the full text.
-  const src = readFileSync(new URL("../mods/agent-threads/main.js", import.meta.url), "utf8");
+  // Read from the pane's methods, in whichever file each is written (test/pane-files.js).
+  const src = methodsText();
   expect(src).toContain("wrapCap(this.short(callText(r.name, c?.input))");
   expect(src).toContain("current: last?.input ? this.short(callText(");
   expect(src).toContain(".child(this.short(l) || \" \")");

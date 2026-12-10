@@ -9,17 +9,14 @@
 //   way;
 // - the pane's own scrolls, by name: each function's body has no call to readerMoved.
 import { test, expect } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { cardKey, keyAction, ledgerKey, ringKey } from "../mods/agent-threads/ui.js";
 import { trajCompact } from "../mods/agent-threads/ledger.js";
 import { turnId } from "../mods/agent-threads/core/ids.js";
-import { H, draw, drawRange, dropTimers, fixture, keyEv, openAt, pane, pinsShown, probeFrame, root, scripted, settleList, settleRows, setup, simList, state, stillAt } from "./render-harness.js";
-import { paneFiles } from "./pane-files.js";
+import { H, draw, drawRange, dropTimers, fixture, keyEv, openAt, pane, pinsShown, probeFrame, scripted, settleList, settleRows, setup, simList, state, stillAt } from "./render-harness.js";
+import { method, methodFiles, paneFiles } from "./pane-files.js";
 
 setup();
 
-const SRC = readFileSync(join(root, "mods/agent-threads/main.js"), "utf8");
 const moves = (v) => v.readerMoves ?? 0;
 
 // ---- the keys ----
@@ -364,18 +361,16 @@ test("every pointer handler the pane draws has a row, and each counts as its row
 // ---- the pane's own scrolls ----
 // Every place the Chat scrolls itself: following a growing reply (read), the selected turn
 // gone after a build (reselectVisible), following again (applyStick), the newest turn after a
-// build (latestAfterBuild), the scroll a stopped render asked for again (render), a pin's
-// landing's second step (bodyNow), a session's first draw (openOver, openFinish), the place
-// put back after a stopped row draw (rowCut), the scroll handles themselves (askScroll,
-// askEnd), and jumpLatest, which the reader reaches only through its callers (End, the pill:
-// the action latest). None of them counts.
-const PANE = ["read", "reselectVisible", "applyStick", "latestAfterBuild", "render", "bodyNow", "openOver", "openFinish", "rowCut", "askScroll", "ownAsk", "askEnd", "jumpLatest", "letGo"];
-function body(name) {
-  const at = SRC.search(new RegExp(`^  (async )?${name}\\(`, "m"));
-  if (at < 0) return null;
-  const next = SRC.slice(at + 1).search(/^ {2}(async )?[A-Za-z_]\w*\([^)]*\) \{$/m);
-  return SRC.slice(at, next < 0 ? undefined : at + 1 + next);
-}
+// build (latestAfterBuild), the scroll a stopped render asked for again (render, which is one
+// line: the work is in renderIn, and the frame it draws in frame), a pin's landing's second
+// step (bodyNow), a session's first draw (openOver, openFinish), the place put back after a
+// stopped row draw (rowCut), the scroll handles themselves (askScroll, askEnd), and
+// jumpLatest, which the reader reaches only through its callers (End, the pill: the action
+// latest). None of them counts.
+const PANE = ["read", "reselectVisible", "applyStick", "latestAfterBuild", "render", "renderIn", "frame", "bodyNow", "openOver", "openFinish", "rowCut", "askScroll", "ownAsk", "askEnd", "jumpLatest", "letGo"];
+// A method's text, from whichever of the pane's files it is written in (test/pane-files.js),
+// or null when it is written in none of them.
+const body = (name) => method(name)?.text ?? null;
 // The source with its comments taken out: a line comment to its line's end, a block comment
 // whole. Strings and template strings are kept as they are, so a "//" in one is not a comment.
 function code(src) {
@@ -456,13 +451,21 @@ test("askScroll is called only from ownAsk", () => {
     comment: "    // askScroll is not called here",
   };
   expect(Object.fromEntries(Object.entries(cases).map(([k, src]) => [k, namings(src, "askScroll").length]))).toEqual({ call: 1, bracket: 1, afterRegex: 1, trailing: 1, comment: 0 });
-  expect(namings(SRC, "askScroll")).toEqual(["askScroll", "ownAsk"]);
-  // The pane's methods written outside main.js (test/pane-files.js) name it nowhere, and a
-  // call in one of those files is found.
-  const others = paneFiles().slice(1);
-  const named = (files) => files.map((f) => [f.file, namings(f.text, "askScroll")]);
-  expect(named(others)).toEqual(others.map((f) => [f.file, []]));
-  expect(named(others.map((f) => ({ ...f, text: `${f.text}\n    this.askScroll(i, how);\n` })))).toEqual(others.map((f) => [f.file, ["this.askScroll"]]));
+  // Every file main.js loads is read (test/pane-files.js): the two namings are in the files
+  // the two methods are written in, whichever those are, and no other file names it.
+  const files = paneFiles();
+  const named = (list) => list.map((f) => [f.file, namings(f.text, "askScroll")]).filter(([, n]) => n.length);
+  const want = new Map();
+  for (const n of ["askScroll", "ownAsk"]) want.set(method(n)?.file, [...(want.get(method(n)?.file) ?? []), n]);
+  expect(methodFiles().map((f) => f.file)).toEqual(expect.arrayContaining([...want.keys()]));
+  const byFile = (list) => list.map(([f, n]) => [f, n.sort()]).sort(([a], [b]) => (a < b ? -1 : 1));
+  expect(byFile(named(files))).toEqual(byFile([...want]));
+  // A call added to any one of the files is found there.
+  for (const f of files) {
+    const more = named(files.map((x) => (x === f ? { ...x, text: `${x.text}\n    this.askScroll(i, how);\n` } : x)));
+    expect(more.find(([file]) => file === f.file)?.[1]).toContain("this.askScroll");
+    expect(more.flatMap(([, n]) => n).length).toBe(3);
+  }
 });
 
 test("the pane's own scrolls leave the count: a reply growing while following, a build, and a stopped render's scroll asked for again", async () => {
@@ -989,7 +992,7 @@ const COMMANDS = {
 // action()'s forms, read from its code: a case, a name it compares, a prefix, a pattern, and
 // the name split and its first part compared (name.split(":")[0] === "x", either way round),
 // which is the prefix "x:".
-function forms(b = code(body("action"))) {
+function forms(b = code(body("action") ?? "")) {
   const out = new Set();
   for (const m of b.matchAll(/case "([^"]+)"/g)) out.add(m[1]);
   for (const m of b.matchAll(/name === "([^"]+)"/g)) out.add(m[1]);
@@ -1003,6 +1006,8 @@ test("every command form the pane takes has a row, and each counts as its row sa
   // The walk reads each form, the split one too: a command matched only that way (the
   // reader's K2) gets no row and fails below.
   expect(forms('if (name.split(":")[0] === "goto") x(); if ("seek" === name.split(":")[0]) y();')).toEqual(["goto:", "seek:"]);
+  // action() is found, in whichever file it is written: none of the walk below is over nothing.
+  expect(body("action")).toContain("switch (name)");
   const all = forms();
   expect(all.filter((f) => !(f in COMMANDS) && !(f in ACTIONS) && !(`${f}1` in ACTIONS))).toEqual([]);
   const { v, cx } = await pane(fixture("--open", "--extra", "30"));

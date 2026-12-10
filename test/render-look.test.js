@@ -6,6 +6,7 @@ import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { reply, fmtTime as fmtTimeForTest } from "../mods/agent-threads/core/turns.js";
 import { join } from "node:path";
+import { methodsText } from "./pane-files.js";
 import { senderLabel } from "../mods/agent-threads/ui.js";
 
 import {
@@ -21,7 +22,6 @@ import {
   makeCx,
   MD_MAX,
   mdSources,
-  modDir,
   pane,
   pinPane,
   rec,
@@ -940,8 +940,7 @@ test("the first-run notice and the unsupported note name every agent Threads rea
   expect(n.body).toBe("Focus a Claude Code, Codex, OpenCode, Pi, Cursor or Antigravity terminal first, then open Threads beside it.");
   // It says what could not be done, so Herdr's toast shows it as a warning.
   expect(n.level).toBe("warning");
-  const src = readFileSync(join(modDir, "main.js"), "utf8");
-  expect(src).toContain("Threads reads ${AGENT_NAMES.replace(");
+  expect(methodsText()).toContain("Threads reads ${AGENT_NAMES.replace(");
   expect("Claude Code, Codex, OpenCode, Pi, Cursor or Antigravity".replace(/ or ([^ ]+)$/, " and $1")).toBe("Claude Code, Codex, OpenCode, Pi, Cursor and Antigravity");
 });
 
