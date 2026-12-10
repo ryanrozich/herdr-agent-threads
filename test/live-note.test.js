@@ -1,9 +1,11 @@
-// bun test: the note on a selected running turn. Codex, OpenCode, Pi, Cursor and Antigravity
-// report no status to Herdr, so no status is no sign that their turn stopped: while the pane
-// follows the terminal's own session and the agent's process is alive there, an open newest turn
-// is running (the Inspector's rule, core/ledger.js turnRunning), and the note says where the
-// reply will appear. "It may have been stopped" is kept for a turn there is a reason to doubt:
-// Claude Code reporting neither working nor blocked, an agent that exited, a guessed session.
+// bun test: the note on a selected running turn. No working status is not a sign that a turn
+// stopped: Codex, OpenCode, Pi, Cursor and Antigravity report no status to Herdr, a terminal's
+// status may not have reached the pane, and Herdr's status turns to working a moment after the
+// prompt is in the transcript. So while the pane follows the terminal's own session and the
+// agent's process is alive there, the note of an open newest turn says where the reply will
+// appear. "It may have been stopped" is kept for a turn with a sign that it did: an agent that
+// exited, a guessed session, or a status that says the agent is not at work while the transcript
+// has been still for a while (main.js turnStopped).
 // Everything here is made up; the rows are the pane's own, on the render harness.
 import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -68,11 +70,48 @@ test("a Codex turn left open by an agent that exited, or in a guessed session, m
   expect(note(v)).toBe(WAITS("Codex"));
 });
 
-test("beside Claude Code the note goes by the status it reports, as before", async () => {
+test("beside Claude Code a working or blocked status is said as before", async () => {
   const { v } = await live("claude", [PROMPT, call], "working");
   expect(note(v)).toBe(WAITS("Claude"));
-  state.terminals[0].status = "idle";
-  expect(note(v)).toBe(STOPPED);
   state.terminals[0].status = "blocked";
   expect(note(v)).toBe("Claude is waiting for you in the terminal.");
+});
+
+// Seen about 6 s into a running Claude Code turn: the prompt was in the transcript and the
+// status the pane had for the terminal was not working yet.
+test("a Claude Code turn whose status is not working yet is not said to have been stopped", async () => {
+  for (const status of [null, "idle", "done"]) {
+    const { v } = await live("claude", [PROMPT, call], status);
+    expect(note(v)).toBe(WAITS("Claude"));
+  }
+  const { v } = await live("claude", [PROMPT, call, answer, call], "idle");
+  expect(note(v)).toBe("Claude has answered. This turn has not ended yet.");
+});
+
+test("a status that says the agent is not at work, with the transcript still for a while, may mean the turn stopped", async () => {
+  const { v } = await live("claude", [PROMPT, call], "idle");
+  expect(note(v)).toBe(WAITS("Claude"));
+  // The while has passed with no new line.
+  v.quiet.at -= 15000;
+  expect(note(v)).toBe(STOPPED);
+  // A new line in the transcript: the turn goes on.
+  apply(v.sessions[0], { k: "u", n: "Read", ts: at(20) });
+  v.sessions[0].version++;
+  expect(note(v)).toBe(WAITS("Claude"));
+  // No status at all is never that sign, however long the transcript is still.
+  state.terminals[0].status = null;
+  v.quiet.at -= 600000;
+  expect(note(v)).toBe(WAITS("Claude"));
+});
+
+test("the rows are built again once the transcript has been still for the while", async () => {
+  const { v, cx } = await live("claude", [PROMPT, call], "idle");
+  v.quietMs = 1200;
+  expect(note(v)).toBe(WAITS("Claude"));
+  const key = v.rowsKey;
+  await new Promise((r) => setTimeout(r, 1300));
+  cx.flush?.(0);
+  v.rows();
+  expect(v.rowsKey).not.toBe(key);
+  expect(note(v)).toBe(STOPPED);
 });
