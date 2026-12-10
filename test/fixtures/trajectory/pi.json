@@ -34,11 +34,12 @@
       "input": null,
       "result": {
        "call": "c1",
-       "end": null,
-       "failed": null
+       "end": 1793524809000,
+       "failed": false,
+       "out": "3 matches"
       },
-      "start": null,
-      "end": null
+      "start": 1793524807000,
+      "end": 1793524809000
      }
     ]
    },

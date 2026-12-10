@@ -807,7 +807,7 @@ function applyOne(s, e) {
       s.calls.delete(e.id);
       c.info.rt = ms(e.ts);
       c.info.f = typeof e.f === "boolean" ? e.f : null;
-      // The first line of its result (Claude Code's reader only), for the Trajectory's row.
+      // The first line of its result (Claude Code's and Pi's readers), for the Trajectory's row.
       if (typeof e.o === "string" && e.o) c.info.o = [...e.o].slice(0, 80).join(""); // characters, as extract.jq counts them
       s.xTurn = c.turn;
       return;
