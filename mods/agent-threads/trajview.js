@@ -413,6 +413,8 @@ export class TrajViewMethods {
     // far until the read does. At the end of each, once, the selected row is shown again, unless
     // the reader moved the list or the selection meanwhile.
     const built = shown.length > 0 && !this.ledgerShown?.partial;
+    // Whether the first build was still going on at the last draw (tanchor, below).
+    const first = !this.tbuilt;
     const readDone = built && !this.unread() && !this.ledgerJob;
     if (built && (!this.tbuilt || (readDone && !this.tread))) {
       this.tbuilt = true;
@@ -447,6 +449,20 @@ export class TrajViewMethods {
       const at = back.end ? shown.length - 1 : place(back.key, shown);
       if (at >= 0) this.tAsk(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
     }
+    // The first build puts older turns in over the rows built so far, and Herdr keeps the list's
+    // place in px from its top, so a reader who moved in those rows would be on other rows at
+    // each draw and near the session's first turns at its end. The row a layout of that list
+    // had at its top (tanchor, with the list's length and the reader's moves then) is asked for
+    // again once rows have come in over it, in each such draw and in the one that ends the
+    // build, as after a trim ("center", above). Not over a move of the reader's since that
+    // layout (its top is not known until the next one), nor over another ask. The first build
+    // only: a list built again after a trim keeps its rows on screen and has its own ask (tback).
+    const anchor = this.tanchor;
+    if (anchor && first && !goTo && !back && this.tmoved && anchor.cut === cut && anchor.src === src && anchor.moves === this.tmoves && anchor.n !== shown.length) {
+      const at = place(anchor.key, shown);
+      if (at >= 0) this.tAsk(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
+    }
+    if (!this.ledgerShown?.partial) this.tanchor = null;
     if (goTo) {
       this.tscrollTo = null;
       // Now, and again once the list has its size (a timer asked for in a draw may not run
@@ -509,6 +525,8 @@ export class TrajViewMethods {
           if (ours() && !(range.start === 0 && range.end === 1 && shown.length > 1)) {
             this.trajRead(shown);
             this.ttop = shown[range.start]?.key ?? null;
+            // The row at the top of a list still being built, for the draw that puts rows in over it.
+            if (!this.tbuilt && this.ledgerShown?.partial && this.ledgerShown.shown === shown && this.ttop) this.tanchor = { key: this.ttop, n: shown.length, moves: this.tmoves, cut, src };
             // Where Herdr gives the offset (tpos), the end is in view only with the offset there:
             // the rows drawn go on two past the bottom edge.
             this.tend = range.end >= shown.length && (!this.tpos || this.tpos.end);
