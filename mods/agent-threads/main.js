@@ -15021,9 +15021,14 @@ export default class Threads extends View {
     const lines = sh ? Math.max(1, sh.p) : Math.max(1, Math.min(6, this.wrapped(prompt, tw, this.charW(YOU_CHAR))));
     const promptH = lines * this.rt().line + (sh?.pMore ? ROW.MORE : 0);
     const st = this.status();
-    const noteText = answered(turn) ? `${this.agent().short} has answered${st === "blocked" ? " and is waiting for you in the terminal." : st === "working" ? " and is still working." : ". This turn may have been stopped."}`
+    // An agent that reports no status (every one but Claude Code): no status is no sign that
+    // its turn stopped. Open, in the terminal's own session with the process alive, it is
+    // running (the Inspector's rule, turnRunning), and the note makes no guess that it stopped.
+    const open = st !== "working" && st !== "blocked" && this.agent().key !== "claude"
+      && turnRunning({ followed: this.res.kind === "found" && !this.res.guess, alive: this.res.ended == null, open: true });
+    const noteText = answered(turn) ? `${this.agent().short} has answered${st === "blocked" ? " and is waiting for you in the terminal." : st === "working" ? " and is still working." : open ? ". This turn has not ended yet." : ". This turn may have been stopped."}`
       : st === "blocked" ? `${this.agent().short} is waiting for you in the terminal.`
-      : st === "working" ? `No final reply yet. It appears here when ${this.agent().short} finishes this turn.`
+      : st === "working" || open ? `No final reply yet. It appears here when ${this.agent().short} finishes this turn.`
         : "This turn has no final reply yet. It may have been stopped.";
     const note = this.wrapped(noteText, this.inner(), 6.0);
     return { prompt, lines, promptH, note, noteText };
