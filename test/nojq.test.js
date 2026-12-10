@@ -172,6 +172,8 @@ const PI = [
   { type: "_x", ts: TS, ids: ["c9"], err: false, o: "x".repeat(200) },
   { type: "_x", ts: TS, ids: ["c9"], err: false, o: `${"---\n \t\n".repeat(45)}  cart   total: 3  \nmore` },
   { type: "_x", ts: TS, ids: ["c9"], err: false, o: "===\n\n***" },
+  // A first line's spacing: one space, two, a tab, a carriage return, a no-break space, a space at either end.
+  ...["one space", "two  spaces", "a\ttab", "a return\r", "no\u00a0break", " leading", "trailing "].map((o) => ({ type: "_x", ts: TS, ids: ["c9"], err: false, o })),
   { type: "message", id: "e9d", timestamp: TS, message: { role: "toolResult", toolCallId: "c9", content: `${"~~~\r\n".repeat(90)}\u00a0 é1  two \r\nmore` } },
   { type: "_x", ts: null, ids: ["c9"], err: null },
   { type: "_x", ids: [], err: true },

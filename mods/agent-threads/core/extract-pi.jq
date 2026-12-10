@@ -26,11 +26,13 @@ def text_of:
 
 # The first line of a result that has a letter or a digit, its runs of white space one space,
 # in up to 80 characters, the last a "…" where the line is longer (the same form as in
-# extract.jq). One search finds that line, so the lines before it and after it cost nothing:
-# a regex over each line of every result would be most of a read.
+# extract.jq). One search finds that line, so the lines before it and after it cost nothing,
+# and a line with single spaces only is taken as it is: gsub costs at every run of space it
+# finds, and a regex over each line of every result would be most of a read.
 def first_line:
   if type == "string" then
-    (match("[^\n]*[\\p{L}\\p{N}][^\n]*") | .string | gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ")) // null
+    (match("[^\n]*[\\p{L}\\p{N}][^\n]*") | .string
+     | if test("^\\S+( \\S+)*$") then . else gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ") end) // null
     | if . == null then null elif length > 80 then .[0:79] + "…" else . end
   else null end;
 
