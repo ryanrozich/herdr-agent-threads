@@ -407,6 +407,28 @@ test("a query on few turns of a long session is answered from the index in sever
   expect(breaths).toBeLessThanOrEqual(1);
 });
 
+test("turns too long for a row are looked at a slice at a time, with a pause between, and a build of rows with little text pauses by its rows", async () => {
+  // Every one of 1,400 turns has more text than a row may hold: the index names them all.
+  const file = join(temp("session"), `${SID}.jsonl`);
+  const out = [];
+  for (let i = 1; i <= 1400; i++) out.push(prompt(i, `Tidy the checkout page, step ${i}.`), answer(i, i % 20 === 0 ? `The quokka path is covered, step ${i}.` : `Done, step ${i}.`));
+  writeFileSync(file, `${out.join("\n")}\n`);
+  let breaths = 0;
+  const searchBreath = async () => { breaths++; await new Promise((r) => setImmediate(r)); };
+  const srv = server({ searchIndex: { dir: join(temp("cache"), "search"), minBytes: 1, rowMax: 1, sliceChars: 1e9, sliceRows: 100 }, searchSlice: 10, searchBreath });
+  const st = await ready(srv, file);
+  expect(st.big.length).toBe(1400);
+  // The build ended a slice every 100 rows, though no slice had 1e9 characters.
+  expect(st.slices).toBeGreaterThanOrEqual(13);
+  breaths = 0;
+  const got = await all(srv, file, "wombat");
+  expect(got.ns).toEqual([]);
+  expect(got.last.scanned).toBe(1400);
+  // 10 turns, then a pause, to the end: never all 1,400 in one stretch.
+  expect(breaths).toBeGreaterThanOrEqual(139);
+  expect((await all(srv, file, "quokka")).ns).toEqual((await all(server(), file, "quokka")).ns);
+});
+
 test("a build stands back while a request is answered, so a search during one is not slowed", async () => {
   const file = session(400);
   const seen = [];

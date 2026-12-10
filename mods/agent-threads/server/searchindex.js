@@ -57,6 +57,8 @@ export const MAX_AGE_MS = 14 * 86400000;
 export const ROW_MAX = 262144;
 // The characters one slice of a build writes before it lets the server's requests run.
 export const SLICE_CHARS = 65536;
+// And at most this many rows, whatever their text.
+export const SLICE_ROWS = 2000;
 // Index bytes per character of text, for the estimate before a build (measured 2.8 to 3.4).
 export const EST = 3.5;
 const CHECK_SLICES = 8;
@@ -223,7 +225,7 @@ export function tidy(dir, { cap = CAP_BYTES, maxAgeMs = MAX_AGE_MS, now = Date.n
 // no-op and cover() is 0. pause is the wait between two slices of a build (index.js passes one
 // that also waits until no request is being answered). capBytes 0 turns the index off: nothing
 // is built and the folder's files are removed.
-export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes = CAP_BYTES, maxAgeMs = MAX_AGE_MS, rowMax = ROW_MAX, sliceChars = SLICE_CHARS, now = Date.now, pause = () => new Promise((r) => setImmediate(r)), sqlite = probe } = {}) {
+export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes = CAP_BYTES, maxAgeMs = MAX_AGE_MS, rowMax = ROW_MAX, sliceChars = SLICE_CHARS, sliceRows = SLICE_ROWS, now = Date.now, pause = () => new Promise((r) => setImmediate(r)), sqlite = probe } = {}) {
   // By session entry: { name, db, base, version, rows, big, ready, running, used, st }.
   const open = new Map();
   // Sessions that get no index while this server holds them, and why.
@@ -319,20 +321,22 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
     }
   }
 
-  // Writes turn n's row when its text is not the row's already. Returns the text's length.
+  // Writes turn n's row when its text is not the row's already. Returns the work it was, in
+  // characters: the text's length when it was written or is too long for a row (it was joined
+  // and measured all the same), a sixteenth of it when the row was current already.
   function writeRow(ix, turns, n) {
     const turn = turns[n - 1];
     const text = turn ? rowText(turns, turn) : "";
     const big = text.length > rowMax;
     const h = big ? null : hashOf(text);
     const old = ix.st.get.get(n);
-    if (old && (big ? old.h == null : same(old.h, h))) return big ? 0 : Math.ceil(text.length / 16);
+    if (old && (big ? old.h == null : same(old.h, h))) return big ? text.length : Math.ceil(text.length / 16);
     if (old && old.h != null) ix.st.del.run(n);
     if (!big) ix.st.add.run(n, text);
     ix.st.put.run(n, h);
     ix.wrote++;
     if (big) ix.big.add(n); else ix.big.delete(n);
-    return big ? 0 : text.length;
+    return text.length;
   }
 
   // One pass: brings the index up to the session as it is when the pass starts, writing every
@@ -352,12 +356,16 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
       const before = ix.wrote;
       let i = Math.min(ix.rows, searchHead(e.s.turns, ix.version));
       let chars = 0;
+      let rows = 0;
       ix.db.exec("BEGIN");
       while (i < e.s.turns.length) {
         chars += writeRow(ix, e.s.turns, ++i);
-        if (chars < sliceChars) continue;
+        // A slice ends by its text or by its rows: a run of turns with next to no text lets
+        // the server's other work in too.
+        if (chars < sliceChars && ++rows < sliceRows) continue;
         ix.db.exec("COMMIT");
         chars = 0;
+        rows = 0;
         if (++ix.slices % CHECK_SLICES === 0 && !fits()) return shut(e, { remove: true, why: "disk" });
         await pause();
         if (!live()) return;
@@ -417,21 +425,31 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
   function cover(e) {
     const ix = open.get(e);
     if (!ix?.ready || ix.dead || ix.base !== e.base) return 0;
-    return Math.min(ix.rows, e.s.turns.length, searchHead(e.s.turns, ix.version));
+    // searchHead walks the session's turns: its answer is kept for the session and the index
+    // as they are (a search asks once a batch).
+    const c = ix.cover;
+    if (c && c.sv === e.s.version && c.len === e.s.turns.length && c.iv === ix.version && c.rows === ix.rows) return c.n;
+    const n = Math.min(ix.rows, e.s.turns.length, searchHead(e.s.turns, ix.version));
+    ix.cover = { sv: e.s.version, len: e.s.turns.length, iv: ix.version, rows: ix.rows, n };
+    return n;
   }
 
-  // The turns after turn `after`, up to turn `upto`, that can hold q: at most max from the
-  // index, and every big turn among them, in order. end is the last turn this answers for
-  // (the next call's after). null when the index failed; the caller scans.
+  // The turns after turn `after`, up to turn `upto`, that can hold q: the ones the index names
+  // and the big turns among them (a big turn has no row, so it is always looked at), in order,
+  // at most max in all. end is the last turn this answers for (the next call's after). null
+  // when the index failed; the caller scans.
   function candidates(e, q, after, upto, max) {
     const ix = open.get(e);
     if (!ix?.ready) return null;
     try {
       const hits = ix.st.hits.all(phrase(q), after, upto, max).map((r) => Number(r.rowid));
-      const end = hits.length >= max ? hits[hits.length - 1] : upto;
-      const list = hits;
+      let end = hits.length >= max ? hits[hits.length - 1] : upto;
+      let list = hits;
       for (const n of ix.big) if (n > after && n <= end) list.push(n);
       if (ix.big.size) list.sort((a, b) => a - b);
+      // With the big turns the list can be past max: it ends at its max-th turn, and the next
+      // call goes on from there.
+      if (list.length > max) { list = list.slice(0, max); end = list[max - 1]; }
       const t = now();
       if (t - ix.used > TOUCH_MS) { ix.used = t; touch(dir, ix.name); }
       return { list, end };
@@ -449,7 +467,7 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
   // For tests and the bench: what the index of a session is doing.
   function stateOf(e) {
     const ix = open.get(e);
-    return { off: off.get(e) ?? null, open: Boolean(ix), ready: Boolean(ix?.ready), running: Boolean(ix?.running), rows: ix?.rows ?? 0, wrote: ix?.wrote ?? 0, big: ix ? [...ix.big] : [], name: ix?.name ?? null, cover: cover(e) };
+    return { off: off.get(e) ?? null, open: Boolean(ix), ready: Boolean(ix?.ready), running: Boolean(ix?.running), rows: ix?.rows ?? 0, wrote: ix?.wrote ?? 0, slices: ix?.slices ?? 0, big: ix ? [...ix.big] : [], name: ix?.name ?? null, cover: cover(e) };
   }
 
   // The server lets go of the session: the index is closed, and stays for a later server
