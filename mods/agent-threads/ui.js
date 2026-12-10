@@ -2,6 +2,7 @@
 
 import { MOD } from "./name.js";
 import { harnessOf } from "./harness.js";
+import { placeOf } from "./core/held.js";
 import { fmtTokens, fmtPct, fmtDuration, fmtTime, shortModel, fmtBytes, hasReply } from "./core/turns.js";
 import { PASTE_OPEN, PASTE_CLOSE, pasteEnd, pasteSplit, around, outlineText, flattenMd, noticeTurn, kindWords } from "./core/words.js";
 
@@ -2138,7 +2139,7 @@ export function agentReplied(turn, turns) {
   if (!turn.agent || !(turn.finals?.length || turn.after?.some((x) => /\S/.test(x)))) return false;
   // Work that started by itself answers no other turn, and can stand between (linkAnswer).
   if (turn.self) return true;
-  for (let i = turn.n - 2; i >= 0 && turns[i] && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--) {
+  for (let i = placeOf(turns, turn.n) - 1; i >= 0 && turns[i] && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--) {
     if (!turns[i].agent && !hasReply(turns[i])) return false;
   }
   return true;

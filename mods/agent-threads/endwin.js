@@ -15,6 +15,7 @@
 // back and tells the other panes on the session. caps: the server's capabilities (hello).
 import { cutHead, droppedOf, growHead, measure, openTail, sharers, tailNote, tailOf } from "./budget.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
+import { firstKey, heldBefore } from "./core/held.js";
 
 // How many turns a page holds, how many when the pane reaches for a turn far back or wants every
 // turn (a Trajectory with no rows from the server: the server's most), how many turns the
@@ -249,7 +250,7 @@ export async function loadOlder(s, io, limit = WIN_PAGE) {
   // came, and ask for the one before it, and so on to turn 1 with no scroll.
   for (const p of panesOn(s, io.pane)) {
     const si = p.sessions.indexOf(s);
-    if (si >= 0 && (p.topKey == null || p.topKey === `tail:${si}` || p.topKey === `skip:${si}:head`)) p.topKey = `${si}:1`;
+    if (si >= 0 && (p.topKey == null || p.topKey === `tail:${si}` || p.topKey === `skip:${si}:head`)) p.topKey = firstKey(s, si);
   }
   io.shifted(-k);
   io.done();
@@ -371,7 +372,7 @@ function turnIn(key, si) {
 // or the line over them (which is nearer the top than any turn).
 function nearOldest(p, s) {
   const si = p.sessions.indexOf(s);
-  const near = (key) => key === `tail:${si}` || key === `skip:${si}:head` || (turnIn(key, si) > 0 && turnIn(key, si) <= OLDER_NEAR);
+  const near = (key) => key === `tail:${si}` || key === `skip:${si}:head` || (turnIn(key, si) > 0 && heldBefore(s.turns, turnIn(key, si)) < OLDER_NEAR);
   // A list on its way somewhere (to its newest turn as it opens, to a turn after a page came)
   // is not at the row its top shows yet. And the top row counts only while the end of the list
   // is off screen: a list short enough to fit (few turns shown, a search's matches) has its

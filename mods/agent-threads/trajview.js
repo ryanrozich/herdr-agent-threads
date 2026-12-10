@@ -6,6 +6,7 @@ import * as gpuiKit from "gpui-kit";
 import { v_flex, h_flex, v_virtual_list } from "gpui-base";
 import { home } from "herdr";
 import { fmtTokens, fmtTime } from "./core/turns.js";
+import { turnBy } from "./core/held.js";
 import { alpha, toolKind } from "./ui.js";
 import { LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN, SUB_ALPHA, filterButtons, slantPoints, BAR_W, BAR_H, BAR_SLANT, rowsLeft } from "./ledger.js";
 import { cdRow, cdTip, rowWords, rowCols } from "./detail.js";
@@ -105,7 +106,7 @@ export class TrajViewMethods {
   tlSame(h, step) {
     // A turn that is not held: its rows are the session's server's, the same ones still listed.
     if (h.old) return feedHas(this.sessions[h.si], h);
-    const t = this.sessions[h.si]?.turns[h.n - 1];
+    const t = turnBy(this.sessions[h.si]?.turns, h.n);
     if (step) return t === h.turn && (t.stepsDropped ?? 0) === h.dropped;
     return t === h.turn || (h.ts != null && t?.ts === h.ts && t.prompt === h.turn.prompt);
   }
