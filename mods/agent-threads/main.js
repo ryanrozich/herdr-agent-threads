@@ -13585,7 +13585,7 @@ export default class Threads extends View {
       listH: this.tlistH != null ? Math.round(this.tlistH) : null, rowsLeft: rowsLeft(this.tlistH),
       rows: shown.length, sel: shown[i]?.key ?? null, fails: this.failCount(L, shown, i), filter: this.tfilter,
       detail: this.detailOpen() && shown[i] ? detailOf(shown[i]) : null,
-      call: this.dwant ? this.callReport() : null,
+      call: this.dwant ? this.callReport(shown[i]) : null,
       // The selected row's tabs and the one shown, and what a figures tab says (tabview.js).
       tabs: this.detailOpen() && shown[i] ? this.tabReport(shown[i]) : null,
       heads: L.totals.heads.slice(-5).map((h) => ({ n: h.n, total: headParts(h, w).total, stale: h.stale, lastAt: h.lastAt })),
@@ -13594,11 +13594,12 @@ export default class Threads extends View {
     };
   }
   // The debug report's traj.call: the detail's call, its read and what its tabs say.
-  callReport() {
+  callReport(r = null) {
     const w = this.dwant;
     const c = this.calls.get(w.key);
     const v = c?.view;
-    return { id: w.id, st: c?.st ?? null, tabs: this.detailTabs(), tab: this.dtab ?? "result", labels: tabLabels(v),
+    // tab: the one shown, which is Output where the pick is a tab this call does not have.
+    return { id: w.id, st: c?.st ?? null, tabs: this.detailTabs(), tab: (r ? this.rowTabs(r, true).tab : null) ?? this.dtab ?? "result", labels: tabLabels(v),
       input: v?.input ? { shown: v.input.shown, total: v.input.total, cut: v.input.cut, summary: v.summary, of: v.inputOf } : null,
       result: v?.result ? { shown: v.result.shown, total: v.result.total, cut: v.result.cut } : null, page: pageReport(this) };
   }

@@ -7,7 +7,9 @@ import { Pager, readAll, MSG_PAGE } from "./pages.js";
 import { scrollPos } from "./ui.js";
 import { rowWhole } from "./core/ledger.js";
 
-const tabOf = (pane) => pane.dtab ?? "result";
+// The pages belong to Input and Output. Any other pick (Timing, Thinking, or one a call does
+// not have, where the detail shows Output) goes with Output's.
+const tabOf = (pane) => (pane.dtab === "input" ? "input" : "result");
 
 // A text of the wanted call that one window does not hold (its cut texts say so, detail.js
 // callView) gets a Pager and a scroll place of its own for its tab, made here from the entry

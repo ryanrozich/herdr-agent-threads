@@ -166,6 +166,44 @@ test("no thinking is read until the tab is picked, one read serves every row of 
   expect([body(c)[0], v.thinkReads > once]).toEqual(["An earlier turn's thought.", true]);
 });
 
+test("a running turn is read again only when it has a new step and five seconds have gone by, and a read that never answers is given up", async () => {
+  // The second turn has not ended: a call with no result yet.
+  const file = write(join(dir, "running.jsonl"), [user(0, "First"), said(1, "m0", [think("Early."), text("Done one.")], "end_turn"), user(100, "Second"), said(101, "m1", [think("Now."), text("Looking."), use("t1", "Read")])]);
+  const { v, cx, rows, sel, read } = await pane(PLACES[1], plain(file));
+  const turn = v.sessions[0].turns[1];
+  expect(Boolean(turn.done)).toBe(false);
+  v.dtabs = { model: "thinking" };
+  sel(rows().find((r) => r.text === "Looking."));
+  const c = await read();
+  expect(body(c)[0]).toBe("Now.");
+  const once = v.thinkReads;
+  // The session moves five times with nothing new in the turn: nothing is read.
+  for (let k = 0; k < 5; k++) { v.sessions[0].version = (v.sessions[0].version ?? 0) + 1; await read(); }
+  expect(v.thinkReads).toBe(once);
+  // A new step in the turn, straight away: not yet.
+  turn.steps.at(-1).count++;
+  await read();
+  expect(v.thinkReads).toBe(once);
+  // Five seconds on: one more read, and what was shown stayed meanwhile.
+  v.dthink.at -= 6000;
+  cx.everies.find((x) => x.ms === 120).fn(cx);
+  expect([v.dthink.st, Boolean(v.dthink.busy), body(frame(v, cx))[0]]).toEqual(["ok", true, "Now."]);
+  await read();
+  expect(v.thinkReads).toBeGreaterThan(once);
+  const twice = v.thinkReads;
+  await read();
+  expect(v.thinkReads).toBe(twice);
+  // A read marked running for over a minute is lost: the next tick reads again.
+  v.dthink = { ...v.dthink, busy: 999, busyAt: Date.now() - 61000 };
+  await read();
+  expect([v.thinkReads > twice, Boolean(v.dthink.busy)]).toEqual([true, false]);
+  // Out of the Inspector, what was read is let go.
+  v.leaveTraj?.();
+  v.traj = false;
+  cx.everies.find((x) => x.ms === 120).fn(cx);
+  expect(v.dthink).toBe(null);
+});
+
 test("a session that keeps no thinking apart has no Thinking tab: Cursor's reply has no tabs, and its calls keep three", async () => {
   // Cursor's own place for a chat, with a made-up id.
   const id = "00000000-0000-4000-8000-0000000000c5";

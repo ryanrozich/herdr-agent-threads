@@ -19,6 +19,14 @@ import { turnTiming, callTiming } from "./core/timing.js";
 // How long a Thinking tab stays shown before its turn is read, in ms: stepping through rows
 // with the tab picked reads nothing for the rows passed.
 const THINK_SETTLE_MS = 200;
+// A running turn's thinking is read again when the turn has a new step, and no sooner than
+// this after the read before, in ms: each read starts from the top of the session.
+const THINK_AGAIN_MS = 5000;
+// A read that has not answered in this long is lost (a machine that went away): the tab reads
+// again, and the lost read stops at its next chunk.
+const THINK_WAIT_MS = 60000;
+// What of a turn a new step changes: its steps, the last group's calls, the texts since, its end.
+const turnMark = (t) => `${t?.steps?.length ?? 0}.${t?.steps?.at(-1)?.count ?? 0}.${t?.after?.length ?? 0}.${t?.done ? 1 : 0}`;
 // A step row's cell in its turn (core/ledger.js: the last part of its key).
 const cellOf = (r) => Number(String(r?.key).split(":").pop());
 
@@ -154,18 +162,21 @@ export class TabViewMethods {
     const s = this.sessions[r.si];
     const turn = r.turn;
     if (!s?.file || !turn) return null;
-    const key = `${s.on ?? ""}|${s.file}|${turn.ts ?? `n${turn.n}`}`;
+    const n = turn.n != null ? turn.n + droppedOf(s) : null;
+    const key = `${s.on ?? ""}|${s.file}|${turn.ts ?? ""}|${n ?? ""}`;
     const w = this.twant;
     if (w?.key === key) { w.turn = turn; return w; }
-    return { key, file: s.file, on: s.on ?? null, si: r.si, turn, ts: turn.ts ?? null, n: turn.n != null ? turn.n + droppedOf(s) : null, at: Date.now() };
+    return { key, file: s.file, on: s.on ?? null, si: r.si, turn, ts: turn.ts ?? null, prompt: typeof turn.prompt === "string" ? turn.prompt : null, n, at: Date.now() };
   }
-  // The read's answer for the wanted turn, or null: { key, st, found, cells, ver, done }.
+  // The read's answer for the wanted turn, or null: { key, st, found, cells, mark, at, busy }.
   thinkEntry() {
     const w = this.twant;
     return w && this.dthink?.key === w.key ? this.dthink : null;
   }
-  // Whether the wanted turn's thinking is to be read: none read yet, or the turn went on since
-  // (one read after it ended is final). A read that failed waits for the session to move.
+  // Whether the wanted turn's thinking is to be read now: none read yet, or the turn has a new
+  // step since the read (so a turn that ended is read once more and then no more), and for a
+  // read after the first, THINK_AGAIN_MS since the one before. A read that failed waits for the
+  // turn to move too. One that never answered is taken as lost after THINK_WAIT_MS.
   thinkDue() {
     const w = this.traj ? this.twant : null;
     if (!w) return false;
@@ -173,34 +184,38 @@ export class TabViewMethods {
     if (s?.file !== w.file || (s?.on ?? null) !== (w.on ?? null)) return false;
     const e = this.thinkEntry();
     if (!e) return true;
-    if (e.busy) return false;
-    return e.ver !== s.version && !(e.st === "ok" && e.done);
+    if (e.busy) return Date.now() - e.busyAt > THINK_WAIT_MS;
+    return e.mark !== turnMark(w.turn) && Date.now() - e.at >= THINK_AGAIN_MS;
   }
-  // For the 120 ms timer's own test (fastBusy): a read to start, or one still running.
+  // For the 120 ms timer's own test (fastBusy): a read still running, or one to start (now, or
+  // once THINK_AGAIN_MS has gone by).
   thinkBusy() {
-    return this.thinkDue() || Boolean(this.traj && this.thinkEntry()?.busy);
+    const w = this.traj ? this.twant : null;
+    const e = w ? this.thinkEntry() : null;
+    return Boolean(w) && (!e || Boolean(e.busy) || e.mark !== turnMark(w.turn));
   }
   // From the 120 ms timer: reads the wanted turn's thinking once its tab has stayed put for
   // THINK_SETTLE_MS. One turn's thinking is kept, the last one read.
   thinkTick(cx) {
     const w = this.twant;
+    // Out of the Inspector, or on to another turn: what was read is let go (a read still
+    // running ends at its next chunk, its answer for no one).
+    if (this.dthink && (!this.traj || (w && w.key !== this.dthink.key))) { this.dthink = null; this.thinkTok = (this.thinkTok ?? 0) + 1; }
     if (!this.thinkDue() || Date.now() - w.at < THINK_SETTLE_MS) return;
-    const s = this.sessions[w.si];
-    const ver = s.version;
-    const done = Boolean(w.turn?.done);
+    const mark = turnMark(w.turn);
     const tok = (this.thinkTok = (this.thinkTok ?? 0) + 1);
     const was = this.thinkEntry();
     // What a read before this one brought stays on screen while the turn is read again.
-    this.dthink = was ? { ...was, busy: tok } : { key: w.key, st: "wait", busy: tok };
+    this.dthink = was?.st === "ok" ? { ...was, busy: tok, busyAt: Date.now() } : { key: w.key, st: "wait", busy: tok, busyAt: Date.now() };
     cx.spawn(async (cx) => {
       let got = null;
       let failed = false;
       try {
-        got = await readThinking({ read: (offset, chunk) => this.thinkRun(w.file, w.on, offset, chunk), ts: w.ts, n: w.n, alive: () => !this.forgotten && this.thinkTok === tok });
+        got = await readThinking({ read: (offset, chunk) => this.thinkRun(w.file, w.on, offset, chunk), ts: w.ts, prompt: w.prompt, n: w.n, alive: () => !this.forgotten && this.thinkTok === tok });
       } catch { failed = true; }
-      // Closed meanwhile, or another turn's read took its place.
+      // Closed meanwhile, or another read took its place.
       if (this.forgotten || this.thinkTok !== tok || (!got && !failed)) return;
-      this.dthink = got ? { key: w.key, st: "ok", found: got.found, cells: got.cells, ver, done } : { key: w.key, st: "err", ver };
+      this.dthink = got ? { key: w.key, st: "ok", found: got.found, cells: got.cells, mark, at: Date.now() } : { key: w.key, st: "err", mark, at: Date.now() };
       cx.notify();
     });
   }

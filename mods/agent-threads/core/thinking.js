@@ -26,7 +26,8 @@ export function heldText(n) {
 // text, each call a group names, the count of the calls it does not, and the reply), from a
 // turn read with reasoning: Map of cell index to { text, held }. A text's is what came before
 // it and between it and its first call; a call's is what came before it with no text between.
-// Thinking with no step after it to carry it (a turn that ends on it) is left out.
+// Left out: thinking with no step after it to carry it (a turn that ends on it), and that of a
+// call past the ones a group names, which has no row to show it on.
 export function turnThinking(turn) {
   const out = new Map();
   const put = (i, text, held) => {
@@ -39,10 +40,8 @@ export function turnThinking(turn) {
     if (st.k === "text" || st.k === "final") { put(i, st.r ?? "", st.h ?? 0); i++; continue; }
     if (st.k !== "group") continue;
     const named = st.calls.length;
-    // A call past the ones the group names has no row of its own: its thinking goes to the
-    // row that counts those calls.
-    for (const [j, text] of Object.entries(st.rc ?? {})) put(i + Math.min(Number(j), named), text, 0);
-    for (const [j, held] of Object.entries(st.hc ?? {})) put(i + Math.min(Number(j), named), "", held);
+    for (const [j, text] of Object.entries(st.rc ?? {})) if (Number(j) < named) put(i + Number(j), text, 0);
+    for (const [j, held] of Object.entries(st.hc ?? {})) if (Number(j) < named) put(i + Number(j), "", held);
     i += named + (st.count > named ? 1 : 0);
   }
   const last = turn?.finals?.length ? (turn.after ?? []).join("\n\n").trim() : turn ? reply(turn) : "";
@@ -52,14 +51,15 @@ export function turnThinking(turn) {
 
 // Whether a cell of a turn as the pane holds it (no thinking kept) can have thinking of its own:
 // a text, the reply, and a call with no text straight before it. A group's first call that
-// follows a text cannot, since what the model thought there is the text's. So a call's detail
-// has the tab only where the session can hold something for it; whether it does is known once
-// it is read.
+// follows a text cannot, since what the model thought there is the text's (turns.js addStep).
+// One that follows a marked answer can: the answer keeps only what came before it (takeFinal).
+// So a call's detail has the tab only where the session can hold something for it; whether it
+// does is known once it is read.
 export function mayThink(turn, cell) {
   let i = 1;
   let afterText = false;
   for (const st of turn?.steps ?? []) {
-    if (st.k === "text" || st.k === "final") { if (i === cell) return true; i++; afterText = true; continue; }
+    if (st.k === "text" || st.k === "final") { if (i === cell) return true; i++; afterText = st.k === "text"; continue; }
     if (st.k !== "group") continue;
     const named = st.calls.length;
     if (cell >= i && cell < i + named) return !(cell === i && afterText);
@@ -77,16 +77,31 @@ function strip(turn) {
 }
 
 // Reads one turn's thinking. read(offset, chunk): the extractor's output for that part of the
-// session, with reasoning, as a promise of its text. ts: the turn's start as the reader has it
-// (turn.ts), which finds it; n: its number from the session's first turn, for a session with
-// no times. alive: asked between chunks, and a false answer ends the read (null).
+// session, with reasoning, as a promise of its text. The turn is found by ts (its start as the
+// reader has it, turn.ts) and prompt (turn.prompt), whichever are given, and among several
+// such turns by n, its number from the session's first turn: the one at that place, else the
+// first after it, since a read with reasoning can hold a turn the pane's does not (thinking
+// that came with no prompt opens one) and so never fewer before it. alive: asked between
+// chunks, and a false answer ends the read (null).
 // The session is read from its start, since a turn does not know where in the file it begins,
 // and the read stops at the first chunk that ends past the turn. Only the wanted turn's
 // thinking is held at the end: an earlier turn's is let go of as the read passes it.
 // Returns { found, cells }: found false when the session no longer has that turn.
-export async function readThinking({ read, ts = null, n = null, alive = null, base = 1 << 20 }) {
+export async function readThinking({ read, ts = null, prompt = null, n = null, alive = null, base = 1 << 20 }) {
   const s = newSession("thinking", "");
-  const at = () => (ts != null ? s.turns.findIndex((t) => t.ts === ts) : n != null && n <= s.turns.length ? n - 1 : -1);
+  const named = ts != null || prompt != null;
+  const at = () => {
+    if (!named) return n != null && n <= s.turns.length ? n - 1 : -1;
+    let first = -1;
+    for (let i = 0; i < s.turns.length; i++) {
+      const t = s.turns[i];
+      if ((ts != null && t.ts !== ts) || (prompt != null && t.prompt !== prompt)) continue;
+      if (n == null || i >= n - 1) return i;
+      if (first < 0) first = i;
+    }
+    // Only ones before its place: the one wanted is not read yet, unless the file has ended.
+    return s.size != null && s.offset >= s.size ? first : -1;
+  };
   let chunk = base;
   let passed = 0;
   for (let guard = 0; guard < 1e6 && chunk; guard++) {

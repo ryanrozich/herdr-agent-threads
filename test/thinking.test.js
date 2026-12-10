@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply, parseChunk, nextChunk } from "../mods/agent-threads/core/turns.js";
 import { ledgerBuild } from "../mods/agent-threads/core/ledger.js";
-import { readThinking, turnThinking, thinkingView, heldText, keepsThinking } from "../mods/agent-threads/core/thinking.js";
+import { readThinking, turnThinking, mayThink, thinkingView, heldText, keepsThinking } from "../mods/agent-threads/core/thinking.js";
+import { pageNow } from "../mods/agent-threads/pagepane.js";
 import { rowTabs } from "../mods/agent-threads/detail.js";
 
 const root = join(import.meta.dir, "..");
@@ -130,6 +131,95 @@ test("a Codex session's reasoning summary is its step's thinking, and an empty o
   const by = Object.fromEntries(rows.map((r) => [r.tool ?? r.text, thinkingView({ st: "ok", ...got }, cellOf(r))]));
   expect(by.shell).toMatchObject({ text: "Check the test first.", held: 0 });
   expect(by["Fixed."]).toMatchObject({ text: "", held: 1, note: "1 thinking block, withheld by the agent" });
+});
+
+// A turn from events, as the pane reads it (no thinking) and as a read with reasoning does.
+const both = (events) => {
+  const mk = (keep) => { const s = newSession("s", "/x/s.jsonl"); for (const e of events) if (keep || e.k !== "h") apply(s, { ...e }); return s; };
+  return [mk(false), mk(true)];
+};
+const H = (t) => ({ k: "h", t });
+const W = () => ({ k: "h", w: 1 });
+const P = (t = "Go", s = 0) => ({ k: "p", o: "human", t, ts: at(s) });
+const T = (t, a) => ({ k: "t", t, ...(a ? { a: 1 } : {}) });
+const U = (id, n = "Bash") => [{ k: "u", n, id, in: "x" }, { k: "x", id, f: false }];
+const D = { k: "d", ms: 1000 };
+
+test("every row that has thinking is a row that has the tab, and each thinking is on the row it came before", () => {
+  const cases = {
+    "a text, its call, then calls that thought first": [P(), H("h1"), T("Looking."), H("h1b"), ...U("a"), H("h2"), ...U("b"), ...U("c"), W(), ...U("d"), H("h3"), T("Done.", true), D],
+    // The answer keeps what came before it; what came after it is the call's.
+    "a call after a marked answer": [P(), H("h1"), T("Answer one", true), H("h2"), ...U("a"), H("h3"), T("Answer two", true), D],
+    "a subagent's call among others": [P(), H("h1"), ...U("a"), H("h2"), ...U("g", "Task"), H("h3"), ...U("b"), T("Done.", true), D],
+    "a note after an answer, then another answer": [P(), H("h1"), T("Answer", true), H("h2"), T("A note."), H("h3"), T("Final", true), D],
+    "a turn that ends on thinking": [P(), H("h1"), ...U("a"), H("lost"), D],
+    "an interrupted turn": [P(), H("h1"), T("Looking."), ...U("a"), H("h2"), { k: "u", n: "Bash", id: "b", in: "x" }, { k: "i" }],
+  };
+  for (const [name, ev] of Object.entries(cases)) {
+    const [plain, full] = both(ev);
+    expect([name, plain.turns.length, full.turns.length]).toEqual([name, 1, 1]);
+    const rows = ledgerBuild([plain], { agent: "claude" }).rows.filter((r) => r.kind === "tr");
+    const cells = turnThinking(full.turns[0]);
+    for (const [cell, c] of cells) {
+      const row = rows.find((r) => cellOf(r) === cell);
+      // A row of the model's or a call, and one mayThink gives the tab.
+      expect([name, cell, c.text, row?.lk === "text" || row?.lk === "reply" || Boolean(row?.tool), mayThink(plain.turns[0], cell)]).toEqual([name, cell, c.text, true, true]);
+    }
+    if (name.startsWith("a text, its call")) {
+      const by = Object.fromEntries(rows.map((r) => [r.call ?? r.text, cells.get(cellOf(r)) ?? null]));
+      expect(by).toMatchObject({ "Looking.": { text: "h1\n\nh1b", held: 0 }, a: null, b: { text: "h2", held: 0 }, c: null, d: { text: "", held: 1 }, "Done.": { text: "h3", held: 0 } });
+      // The call straight after the text has no tab; the others do.
+      expect(rows.filter((r) => r.tool).map((r) => mayThink(plain.turns[0], cellOf(r)))).toEqual([false, true, true, true]);
+    }
+    if (name.startsWith("a call after a marked")) {
+      const call = rows.find((r) => r.tool);
+      expect([cells.get(cellOf(call)), mayThink(plain.turns[0], cellOf(call))]).toEqual([{ text: "h2", held: 0 }, true]);
+    }
+    if (name.startsWith("a turn that ends")) expect(JSON.stringify([...cells])).not.toContain("lost");
+  }
+});
+
+test("thinking before a text the reader dropped is the next call's text, not counted as withheld, and a call past the ones a step names has none shown", () => {
+  // 153 rounds of thinking, a text and a call: the reader keeps 300 steps, so the last texts go.
+  const ev = [P()];
+  for (let i = 0; i < 153; i++) ev.push(H(`thought ${i}`), T(`Text ${i}.`), ...U(`c${i}`));
+  ev.push(H("last"), T("Done.", true), D);
+  const [plain, full] = both(ev);
+  expect(plain.turns[0].stepsDropped).toBeGreaterThan(0);
+  const rows = ledgerBuild([plain], { agent: "claude" }).rows.filter((r) => r.kind === "tr");
+  const cells = turnThinking(full.turns[0]);
+  const held = [...cells.values()].filter((c) => c.held);
+  expect(held).toEqual([]);
+  // The call after a dropped text carries that text's thinking, and has the tab.
+  const late = rows.find((r) => r.call === "c152");
+  expect([cells.get(cellOf(late))?.text, mayThink(plain.turns[0], cellOf(late))]).toEqual(["thought 152", true]);
+  // 205 calls in one step, thinking before the 202nd: the step names 200, so that one has no row.
+  const many = [P()];
+  for (let i = 0; i < 205; i++) many.push(...(i === 201 ? [H("for call 202")] : []), ...U(`m${i}`));
+  many.push(T("Done.", true), D);
+  const [, f2] = both(many);
+  expect(JSON.stringify([...turnThinking(f2.turns[0])])).not.toContain("for call 202");
+});
+
+test("a turn is found among turns that share its time, by its prompt and its number, and thinking with no prompt does not move the count", async () => {
+  const out = (r) => [...(r?.cells ?? [])].map(([, c]) => c.text);
+  // Two prompts in the same second.
+  const f = write("same.jsonl", [user(0, "one"), said(0, "a1", [think("h-one"), text("A.")], "end_turn"), user(0, "two"), said(0, "a2", [think("h-two"), text("B.")], "end_turn")]);
+  const s = plain(f);
+  expect(s.turns.map((t) => t.ts)).toEqual([s.turns[0].ts, s.turns[0].ts]);
+  expect(out(await readThinking({ read: reader(f).read, ts: s.turns[1].ts, prompt: s.turns[1].prompt, n: 2 }))).toEqual(["h-two"]);
+  expect(out(await readThinking({ read: reader(f).read, ts: s.turns[0].ts, prompt: s.turns[0].prompt, n: 1 }))).toEqual(["h-one"]);
+  // The same prompt twice in one second: the number tells them apart.
+  const g = write("twice.jsonl", [user(0, "again"), said(0, "a1", [think("first"), text("A.")], "end_turn"), user(0, "again"), said(0, "a2", [think("second"), text("B.")], "end_turn")]);
+  const sg = plain(g);
+  expect(out(await readThinking({ read: reader(g).read, ts: sg.turns[1].ts, prompt: "again", n: 2 }))).toEqual(["second"]);
+  expect(out(await readThinking({ read: reader(g).read, ts: sg.turns[0].ts, prompt: "again", n: 1 }))).toEqual(["first"]);
+});
+
+test("the pager's tab is Output for any pick but Input, so a pick a call does not have leaves Output its pages", () => {
+  const pages = { key: "k", input: { id: "in" }, result: { id: "out" } };
+  const of = (dtab) => pageNow({ dtab, dpage: pages, dwant: { key: "k" } })?.id;
+  expect([of(undefined), of("result"), of("input"), of("timing"), of("thinking")]).toEqual(["out", "out", "in", "out", "out"]);
 });
 
 test("only an agent whose thinking a reader keeps has the tab: Claude Code and Codex, on the model's texts and on calls", () => {
