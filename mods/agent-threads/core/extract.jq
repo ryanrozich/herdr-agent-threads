@@ -84,8 +84,14 @@ def brief:
 # A result's start, for its row ("o"): its first line with words in it (a letter or a digit, as
 # detail.js rowWords takes it), runs of space as one,
 # in up to 80 characters, the last a "…" where the line is longer.
+# One search finds that line: a regex run on every line (jq compiles one at each call) took 7 of
+# the 8.6 s a read of 16 MiB of call results took, and 31 of 32.6 s when the results began with
+# lines of rules. No offset is used: the match is the line itself. After the runs of space are
+# one, at most one stands at each end.
 def first_line:
-  if type == "string" then [split("\n")[] | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "") | select(test("\\p{L}|\\p{N}"))] | (first // null) | if . == null then null elif length > 80 then .[0:79] + "…" else . end
+  if type == "string" then
+    (match("[^\n]*[\\p{L}\\p{N}][^\n]*") | .string | gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ")) // null
+    | if . == null then null elif length > 80 then .[0:79] + "…" else . end
   else null end;
 # Each call result in a line jq sees (a subagent's launch result) and in the short lines
 # extract.sh makes of the rest ("_x": ts, ids, err). A line with one result also has its
