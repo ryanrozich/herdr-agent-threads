@@ -8,7 +8,7 @@ import { home } from "herdr";
 import { fmtTokens, fmtTime } from "./core/turns.js";
 import { alpha, toolKind } from "./ui.js";
 import { LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN, SUB_ALPHA, filterButtons, slantPoints, BAR_W, BAR_H, BAR_SLANT, rowsLeft } from "./ledger.js";
-import { cdRow, cdTip, rowWords, rowCols } from "./detail.js";
+import { cdRow, cdTip, rowWords, rowCols, rowTool } from "./detail.js";
 import { timelineHit, tlBox, tornPoints, polyRows, tlStrip, hatchLines, tlNumbers, tlBar, tlOver, tlRow, tlPathOf, tlDraw, TL_MADE, TL_LANES, TL_MIN_W, TL_H, TL_GUT, TL_AX, TL_TK, TL_LT, TL_LANE, TL_PT, TL_ROWS_MIN } from "./timeline.js";
 import { paintKit, ICON, PANE_FRAME, now } from "./shared.js";
 // A stroked path (the timeline's hatched breaks, TRD-23), where Herdr has one.
@@ -561,13 +561,19 @@ export class TrajViewMethods {
     const { start, dur } = rowTimes(r);
     // rw (rowW): the list's width along the bottom, elsewhere the pane's (the list's under 900 px), never the window's.
     const cd = r.tool && !r.sub && toolKind(r.tool) === "command" ? cdRow(r.text, folder, at, rw) : null;
-    const tip = cd ? cdTip(r.text, folder, at) : null;
+    const cdSays = cd ? cdTip(r.text, folder, at) : null;
     const subText = r.sub?.state && !r.failed ? [r.sub.state, r.sub.tokens ? `${fmtTokens(r.sub.tokens)} tok` : null].filter(Boolean).join(" · ") : "";
     // The columns the words have: the list's width less the row's other parts (detail.js rowCols).
-    const room = r.tool ? rowCols(this.trajShape().listW, cols, r.tool, cd?.dir, [subText, r.status].filter(Boolean).join("   ")) : Infinity;
+    // The name is cut to the row first (rowTool), and its words have what it leaves.
+    const after = [subText, r.status].filter(Boolean).join("   ");
+    const listW = this.trajShape().listW;
+    const name = r.tool ? rowTool(r.tool, listW, cols, after) : null;
+    const room = r.tool ? rowCols(listW, cols, name, cd?.dir, after) : Infinity;
+    // A cut name is whole in the row's tooltip, before a cd's command.
+    const tip = name && name !== r.tool ? [r.tool, cdSays].filter(Boolean).join("\n") : cdSays;
     const words = r.tool
-      ? h_flex().flex_1().min_w(0).gap(6).items_center()
-        .child(div().flex_none().font_family(mono).text_size(12).text_color(t.foreground).child(r.tool))
+      ? h_flex().flex_1().min_w(0).gap(6).items_center().overflow_hidden()
+        .child(div().flex_none().font_family(mono).text_size(12).text_color(t.foreground).child(name))
         .when(Boolean(cd?.dir), (el) => el.child(div().flex_none().font_family(mono).text_size(12).text_color(t.dim).child(cd.dir)))
         .child(div().flex_1().min_w(0).truncate().font_family(mono).text_size(12).text_color(k.faint ? t.dim : t.muted).child(rowWords(cd ? cd.text : r.text, this.rowOut(r), room) || " "))
       : div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t[k.tone] ?? t.foreground)
