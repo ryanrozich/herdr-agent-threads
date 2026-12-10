@@ -239,6 +239,6 @@ test("main.js asks Herdr for a one-shot timer in one place only", () => {
   // A second one is found in whichever of the files it is written.
   for (const f of files) {
     const more = files.map((x) => (x === f ? { ...x, text: `${x.text}\n    cx.timer.after(0, () => {});\n` } : x));
-    expect(timerAsks(more).slice(1)).toEqual([`${f.file}: cx.timer.after(0, () => {});`]);
+    expect(timerAsks(more).filter((a) => a !== asks[0])).toEqual([`${f.file}: cx.timer.after(0, () => {});`]);
   }
 });

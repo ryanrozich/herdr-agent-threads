@@ -1007,7 +1007,7 @@ test("every command form the pane takes has a row, and each counts as its row sa
   // reader's K2) gets no row and fails below.
   expect(forms('if (name.split(":")[0] === "goto") x(); if ("seek" === name.split(":")[0]) y();')).toEqual(["goto:", "seek:"]);
   // action() is found, in whichever file it is written: none of the walk below is over nothing.
-  expect(body("action")).toContain("switch (name)");
+  expect(body("action") ?? "").toContain("switch (name)");
   const all = forms();
   expect(all.filter((f) => !(f in COMMANDS) && !(f in ACTIONS) && !(`${f}1` in ACTIONS))).toEqual([]);
   const { v, cx } = await pane(fixture("--open", "--extra", "30"));
