@@ -332,7 +332,9 @@ export function detailOf(r) {
   if (r.kind === "trh") {
     const p = headParts(r, 10000);
     const F = [["Started", r.ts ? fmtTime(r.ts) : "not recorded"]];
-    F.push(["Calls", r.calls ? `${r.calls}${r.partial ? " (some results not kept)" : ""}` : "none"]);
+    // The last turn read so far of a session still being read: its calls may be in the part not
+    // read yet, so with none read the line is blank, not "none".
+    F.push(["Calls", r.calls ? `${r.calls}${r.partial ? " (some results not kept)" : ""}` : r.reading ? "" : "none"]);
     if (r.fails) F.push(["Failed", `${r.fails}${r.partial ? "+" : ""}`]);
     if (p.tokens) F.push(["Tokens", p.tokens]);
     // A turn cut off mid-call has no time it took: it says so once, as its calls' detail does.

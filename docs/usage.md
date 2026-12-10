@@ -96,7 +96,7 @@ A click on a bar selects that step in the ledger and scrolls to it; a click on t
 
 The Chat and its Inspector pane select the same turn: move to a turn in one, and the other shows it within a second.
 
-**Running or not.** A call shows as running only when there is evidence the agent is still at it: the pane follows a terminal's own session (not one guessed from the folder), the agent's process is alive there, the newest turn has no end in the transcript, and, for Claude Code, Herdr says the terminal is working or waiting on you. Otherwise a call with no result says "no result", its bar stops at the last thing the transcript recorded, and the detail says when that was ("Last activity"). A missing result alone never shows as running, since a session killed mid-turn never writes its end.
+**Running or not.** A call shows as running only when there is evidence the agent is still at it: the pane follows a terminal's own session (not one guessed from the folder), the agent's process is alive there, the newest turn has no end in the transcript, and, for Claude Code, Herdr says the terminal is working or waiting on you. Otherwise a call with no result says "no result", its bar stops at the last thing the transcript recorded, and the detail says when that was ("Last activity"). A subagent that was killed while it ran, with no result and no state recorded, says "no result" the same way. A missing result alone never shows as running, since a session killed mid-turn never writes its end.
 
 ## Quoting into the terminal
 
