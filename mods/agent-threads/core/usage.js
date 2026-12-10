@@ -13,7 +13,9 @@
 
 import { cachePct, fmtPct, fmtTokens } from "./turns.js";
 
-const num = (n) => Math.round(n).toLocaleString("en-US");
+// A whole number with a comma between each three digits, made here: the JavaScript engine
+// Herdr runs the pane in may have no locale data to group digits with.
+export const num = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 const many = (n, word) => `${num(n)} ${word}${n === 1 ? "" : "s"}`;
 
 // One count's numbers added onto a sum.

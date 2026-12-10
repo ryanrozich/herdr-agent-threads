@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply, parseChunk, stats, sessionStats } from "../mods/agent-threads/core/turns.js";
 import { ledgerBuild } from "../mods/agent-threads/core/ledger.js";
-import { turnSheet, stepSheet, turnUsage, sessionUsage, responseOf, sessionCounted, contextText } from "../mods/agent-threads/core/usage.js";
+import { turnSheet, stepSheet, turnUsage, sessionUsage, responseOf, sessionCounted, contextText, num } from "../mods/agent-threads/core/usage.js";
 import { rowTabs, tabKind, tabNow, stepTab, TAB_FIRST } from "../mods/agent-threads/detail.js";
 
 const root = join(import.meta.dir, "..");
@@ -141,6 +141,11 @@ test("a text whose line names no response is the next count's: Codex writes a re
   expect(rowsOf(now).Model).toBe("gpt-x · medium");
   expect(contextText(136000, 272000)).toBe("136k of 272k, 50%");
   expect(contextText(0, 272000)).toBe(null);
+});
+
+test("a number has a comma between each three digits, whatever the engine's locale data", () => {
+  expect([0, 7, 999, 1000, 12345, 123456, 1234567, 1234567890].map(num)).toEqual(["0", "7", "999", "1,000", "12,345", "123,456", "1,234,567", "1,234,567,890"]);
+  expect(num(1999.6)).toBe("2,000");
 });
 
 test("a session with no token counts has no Usage tab, and one with counts has it on a heading and on the model's texts only", () => {
