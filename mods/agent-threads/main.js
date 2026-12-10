@@ -134,6 +134,7 @@ import { HoldMethods } from "./hold.js";
 import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergeDirty, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime } from "./pins.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
+import { edgeStrip, edgeMove, edgeUp, edgeDebug } from "./detail-edge.js";
 import { MOD } from "./name.js";
 import { needleOf, laterRepeats, hiddenRepeat, newSearch, searchSlice, rowCells, typed, rowReader, scrollOf, linesTo, jumpTold, TOLD_MS, JUMP_MS, JUMP_SLICE_MS } from "./termjump.js";
 import {
@@ -1407,6 +1408,10 @@ export default class Threads extends View {
     this.trajDock = this.trajPane && p?.dock === "bottom" ? "bottom" : "right";
     // settings.json "trajectory" (settings.js parseTrajectory): read and checked only, for now.
     this.trajPrefs = { dock: "right", height: null };
+    // The detail's width as the reader dragged it, by dock (settings.js parseDetailWidth), and
+    // a drag of its edge while it is held (detail-edge.js).
+    this.dkeep = null;
+    this.ddrag = null;
     // The selected ledger row (a heading's key is its turn's; sel stays the turn that owns the
     // row), the filter buttons, and the detail: null until the person shows or hides it, so it
     // starts by the layout (closed under the ledger, open at its right from 900 px).
@@ -2042,6 +2047,7 @@ export default class Threads extends View {
     if (this.quoteKey !== quoteWas && this.fieldFocused !== "quote") { this.quoteDraft = null; this.setQuoteField(this.quoteKey); }
     this.prefsNotes = x.notes;
     this.trajPrefs = x.trajectory;
+    this.dkeep = x.detailWidth;
     // The beta switch: a local session is read again, through the server or with the local
     // reader (read decides, and starts over when the reader changes).
     const wasLocal = this.serverLocal === true;
@@ -13534,7 +13540,7 @@ export default class Threads extends View {
     const shape = this.trajShape();
     return {
       pane: this.trajPane, inPane: !this.trajPane, dock: this.trajPane ? this.trajDock : null, width: Math.round(w), cols: shape.cols, going: L.going,
-      layout: { side: shape.side, detailW: shape.detailW, listW: shape.listW },
+      layout: { side: shape.side, detailW: shape.detailW, listW: shape.listW }, detailKept: this.dkeep?.[this.dock()] ?? null,
       listH: this.tlistH != null ? Math.round(this.tlistH) : null, rowsLeft: rowsLeft(this.tlistH),
       rows: shown.length, sel: shown[i]?.key ?? null, fails: this.failCount(L, shown, i), filter: this.tfilter,
       detail: this.detailOpen() && shown[i] ? detailOf(shown[i]) : null,
@@ -13891,21 +13897,20 @@ export default class Threads extends View {
   }
   // The pane's layout for its dock and width (ledger.js trajLayout), the list as wide as the
   // detail leaves it when open. The Trajectory in the Chat's own pane lays out as on the right.
-  trajShape(open = this.detailOpen()) { return trajLayout(this.pw(), this.trajPane ? this.trajDock : "right", open); }
-  // The width the list's rows size their figures by (headParts, compactRow): along the bottom
-  // the list's, so a 340 px list beside the detail shows what a 340 px right pane shows; on the
-  // right, and in the Chat's own pane, the pane's, as before.
-  rowW() { return this.trajPane && this.trajDock === "bottom" ? this.trajShape().listW : this.pw(); }
+  trajShape(open = this.detailOpen()) { return this.shapeAt(this.pw(), open); }
+  // The dock the layout goes by, and the layout at a width, with the detail as wide as the
+  // reader left it in that dock: the width a drag has now, else the one kept (settings.json).
+  dock() { return this.trajPane ? this.trajDock : "right"; }
+  shapeAt(w, open) { return trajLayout(w, this.dock(), open, this.ddrag?.w ?? this.dkeep?.[this.dock()] ?? null); }
+  // The width the list's rows size their figures by (headParts, compactRow): the list's, so a
+  // 340 px list beside the detail shows what a 340 px pane shows.
+  rowW() { return this.trajShape().listW; }
   // What a width gives the pane's layout (trajLayout: the detail's side, the list's columns;
-  // along the bottom also headParts: a heading's figures by the list's width), so the size
-  // callback counts a 1 px change across any of them. "" in the Chat's own pane.
+  // headParts: a heading's figures by the list's width), so the size callback counts a 1 px
+  // change across any of them. "" in the Chat's own pane.
   dockForm(x) {
     if (!this.trajPane) return "";
-    if (this.trajDock !== "bottom") {
-      const R = trajLayout(x, "right");
-      return `|${R.side}${R.cols.start ? "s" : ""}${R.cols.bar ? "b" : ""}${R.cols.filters ? "f" : ""}`;
-    }
-    const L = trajLayout(x, "bottom", this.tdetail ?? true);
+    const L = this.shapeAt(x, this.tdetail ?? true);
     const h = headParts({ calls: 1, tokens: 1 }, L.listW);
     // The filter bar spans the pane, and from WIDE_MIN its Failed and User buttons say more.
     return `|${L.side}${L.cols.start ? "s" : ""}${L.cols.bar ? "b" : ""}${L.cols.filters ? "f" : ""}${x >= WIDE_MIN ? "w" : ""}${h.calls ? "c" : ""}${h.tokens ? "t" : ""}`;
@@ -13975,7 +13980,8 @@ export default class Threads extends View {
       // - and = step the Trajectory pane on the right; shown in the Chat's own pane there is
       // none to step, and a bottom pane's width is the row's.
       case "narrower": case "wider": return this.trajPane && this.trajDock !== "bottom" ? this.action(name, cx) : false;
-      default: return false;
+      // Tests only: "debugDetailDrag:-120" (detail-edge.js edgeDebug).
+      default: return Boolean(this.debug) && edgeDebug(this, name, cx);
     }
   }
   // The detail shown or hidden. Opening it under the list (narrower than 900 px) leaves the
@@ -14046,6 +14052,8 @@ export default class Threads extends View {
     // The call the detail shows, for its read (detailWant); null with the detail closed.
     this.dwant = detail ? this.detailWant(selRow) : null;
     const panel = detail ? this.ledgerDetail(t, detail, inks, right, shape.detailW, selRow) : null;
+    // The detail's inner edge, where it is beside the list: a drag moves it (detail-edge.js).
+    const edge = panel && right ? edgeStrip(this, t, shape.detailW, div, alpha) : null;
     // The timeline, across the whole pane above the list and the detail. Whether this frame
     // has it, for the list's size callback (tlBase).
     const tlOn = this.tlShown();
@@ -14077,12 +14085,14 @@ export default class Threads extends View {
         if (!this.forcedWidth && (cross || Math.abs(pw - (this.paneW ?? -9)) > 1)) { this.paneW = pw; this.shareWidth(); cx.notify(); }
       })
       .size_full().min_h(0).relative()
+      // While the detail's edge is held: the pointer anywhere in the window.
+      .when(Boolean(this.ddrag), (el) => el.on_window_mouse_move((e, cx) => edgeMove(this, e, cx)).on_window_mouse_up("left", (_e, cx) => edgeUp(this, cx)))
       .bg(t.background).text_color(t.foreground).text_size(13)
       .when(Boolean(heading), (el) => el.child(heading))
       .when(cols.filters, (el) => el.child(this.filterBar(t, L.totals, w, inks, this.ledgerHeld(L), heading ? null : this.trajTools(t, L, shown, i))))
       .when(tlOn, (el) => el.child(this.timelineView(t, L, shown, i, inks)))
       .child(right
-        ? h_flex().id("th-traj-body").flex_1().min_h(0).w_full().items_start().child(list).when(Boolean(panel), (el) => el.child(panel))
+        ? h_flex().id("th-traj-body").flex_1().min_h(0).w_full().items_start().relative().child(list).when(Boolean(panel), (el) => el.child(panel)).when(Boolean(edge), (el) => el.child(edge))
         : v_flex().id("th-traj-body").flex_1().min_h(0).w_full().child(list).when(Boolean(panel), (el) => el.child(panel)))
       .when(Boolean(this.prefs.keyHints), (el) => el.child(this.footer(t)))
       .when(this.statusShown(), (el) => el.child(this.ledgerFoot(t, L, w)))
@@ -14172,7 +14182,7 @@ export default class Threads extends View {
 
   // A read call's detail: the heading line (its tag, name, time, start and close; a narrow one
   // leaves the time and the start to the fields), then two tabs, Input (with the call's fields,
-  // before it, or after it in a short pane) and Result, each a body that scrolls, and the buttons:
+  // before it, or after it in a short pane) and Output, each a body that scrolls, and the buttons:
   // a line under the body, or in a short pane at the right end of the tabs line (detailButtons).
   // Each call's tab has a scroll area of its own id, so it starts at the top and a redraw keeps it.
   // Every text was cut when the read landed (detail.js callView); the draw cuts nothing, but
@@ -14227,10 +14237,10 @@ export default class Threads extends View {
       // The viewer shows more of it, as much as was read (calls.sh keeps 24,576 characters).
       if (!st && v?.result?.cut) out.push(h_flex().id(`${pre}-cut`).w(inner).gap(6).items_center().flex_wrap().min_w(0)
         .child(div().text_size(11.5).text_color(t.dim).child(`Showing ${v.result.shown} of ${v.result.total} lines`))
-        .child(button(`${pre}-more`, "Open in viewer", "Open the result in the viewer (o)", openView)));
+        .child(button(`${pre}-more`, "Open in viewer", "Open the output in the viewer (o)", openView)));
       return out.filter(Boolean);
     };
-    // Copy on Result copies the output alone, never the $ line; on Input, the whole input read.
+    // Copy on Output copies the output alone, never the $ line; on Input, the whole input read.
     const copyText = (which) => (which === "input" ? c?.whole ?? c?.input : c?.out);
     // The click right after the id, where test/render-harness.js handlerAfterId finds it.
     const button = (id, label, tip, fn) => h_flex().id(id).on_click((_e, cx) => { cx.stop_propagation(); fn(cx); cx.notify(); })
@@ -14239,7 +14249,7 @@ export default class Threads extends View {
     const place = detailButtons(h, bodyW);
     const acts = (which) => [
       ["th-traj-detail-copy", "copy", "Copy", which === "input" ? "Copy the input" : "Copy the output", copyText(which) != null && copyText(which) !== "", (cx) => cx.write_to_clipboard(String(copyText(which)))],
-      ["th-traj-detail-view", "file-search", place === "words" ? "Viewer" : "Open in viewer", "Open the result in the viewer (o)", which === "result" && c?.out != null && c.out !== "", openView],
+      ["th-traj-detail-view", "file-search", place === "words" ? "Viewer" : "Open in viewer", "Open the output in the viewer (o)", which === "result" && c?.out != null && c.out !== "", openView],
     ].filter((a) => a[4]);
     // Added to the row that holds them: the line under the body, or the tabs line.
     const addButtons = (row, which) => acts(which).reduce((el, [id, icon, label, tip, , fn]) => el.child(place === "icons"

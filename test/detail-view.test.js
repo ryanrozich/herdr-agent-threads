@@ -235,7 +235,7 @@ test("a row's tooltip is the command as the reader keeps it: up to 120 character
   }
 });
 
-// ---- slice 2: a call's Input and Result in the detail ----
+// ---- slice 2: a call's Input and Output in the detail ----
 // The Trajectory w px wide with the detail open on the first call (under the list below 900 px,
 // with tabs), its read landed as entry (or not, with none).
 async function callDetailPane(entry, { w = 600, rootH = 720, i = 0 } = {}) {
@@ -252,22 +252,22 @@ const LINT = { st: "ok", input: "cd /work/docs-site && npm run lint", whole: "cd
 const after = (c, id) => c.slice(Math.max(0, c.findIndex((e) => e[0] === "id" && e[1] === id)));
 const has = (c, id) => c.some((e) => e[0] === "id" && e[1] === id);
 
-test("under the list a call's detail has its heading line, Input and Result tabs with the line count, and opens on Result", async () => {
+test("under the list a call's detail has its heading line, Input and Output tabs with the line count, and opens on Output", async () => {
   const { v, cx } = await callDetailPane(LINT);
   const c = frame(v, cx);
   expect(has(c, "th-traj-tabs")).toBe(true);
   expect(words(after(c, "th-traj-tab-input"))[0]).toBe("Input");
-  expect(words(after(c, "th-traj-tab-result"))[0]).toBe("Result 3");
+  expect(words(after(c, "th-traj-tab-result"))[0]).toBe("Output 3");
   // The heading: the tag, the tool's name, then the figures; no line count there.
   const head = words(after(c, "th-traj-detail")).slice(0, 4);
   expect(head[0]).toBe("Tool");
   expect(head[1]).toBe("Bash");
   expect(head.some((x) => /lines?$/.test(x))).toBe(false);
-  // Result: the dim $ line, then the output.
+  // Output: the dim $ line, then the output.
   const body = words(after(c, "th-traj-detail-body"));
   expect(body[0]).toBe("$ cd /work/docs-site && npm run lint");
   expect(body).toContain(LINT.out);
-  expect(v.trajReport().call).toMatchObject({ tabs: true, tab: "result", labels: { input: "Input", result: "Result 3" } });
+  expect(v.trajReport().call).toMatchObject({ tabs: true, tab: "result", labels: { input: "Input", result: "Output 3" } });
 });
 
 test("] and [ step the tabs, Input shows the whole input, and the tab picked stays for the next call", async () => {
@@ -307,7 +307,7 @@ test("] and [ step the tabs, Input shows the whole input, and the tab picked sta
   expect(v.dtab).toBe("result");
 });
 
-test("Copy on Result copies the output only, never the $ line; on Input the whole input", async () => {
+test("Copy on Output copies the output only, never the $ line; on Input the whole input", async () => {
   const { v, cx } = await callDetailPane(LINT);
   let c = frame(v, cx);
   handlerAfterId(c, "th-traj-detail-copy", "on_click")(null, cx);
@@ -318,7 +318,7 @@ test("Copy on Result copies the output only, never the $ line; on Input the whol
   expect(cx.clip).toBe(LINT.whole);
 });
 
-test("o and Open in viewer open the call's result in the viewer; with no result they do nothing", async () => {
+test("o and Open in viewer open the call's output in the viewer; with no result they do nothing", async () => {
   const { v, cx } = await callDetailPane(LINT);
   const c = frame(v, cx);
   const n = overlays.length;
