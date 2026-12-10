@@ -1141,7 +1141,7 @@ async function resolveOn(at, address, claudeHome, current, shown) {
         id = idOf(copy);
         file = copy;
       }
-      // Another file than the one shown that starts as it does is its copy (copyOf): it takes
+      // Another file than the one shown that went on from its end is its copy (copyOf): it takes
       // that session's place in the pane (adopt), where a /clear's new session follows it.
       const moved = shown && current && shown !== file && (await locate(at, "same-start", shown, file));
       return { kind: "found", id, file, via, ...who, guess: false, ...(moved ? { copyOf: current } : {}), tried: order() };
@@ -3340,7 +3340,7 @@ export default class Threads extends View {
     s.senders = this.senders;
     // Claude Code's copy of the session shown, which it went on in (resolveOn copyOf): the copy
     // takes that session's place, where any other new session follows it under a divider.
-    const moved = Boolean(cur && r.copyOf === cur.id && s !== cur);
+    const moved = Boolean(cur && r.copyOf === cur.id && !this.sessions.includes(s));
     // Why the session starts is its first pane's to say: another pane may hold it as its first.
     if (cur && holdersOf(s) <= 1) s.reason = moved ? cur.reason : "new";
     // Cursor records no turn times: the pane keeps the ones it watches (turns.js, clockStart).
@@ -3376,6 +3376,10 @@ export default class Threads extends View {
     // Above cur's versions: no row kept for one of cur's turns is taken for the copy's.
     if (!s.loaded && holdersOf(s) <= 1) s.version = Math.max(s.version, cur.version + 1);
     this.sessions[i] = s;
+    // What is kept by the sessions' versions and counts alone (the rows, the pins) is made again.
+    this.rowsKey = null;
+    this.pinMemoKey = null;
+    if (this.mem) this.mem.bytes = this.heldBytes();
     const to = this.sessionKey(s);
     const pins = this.pinStore.sessions[from]?.pins ?? [];
     if (pins.length && !this.pinStore.sessions[to]) {

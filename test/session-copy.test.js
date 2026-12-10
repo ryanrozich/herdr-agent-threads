@@ -42,25 +42,37 @@ function home(dir = mkdtempSync(join(tmpdir(), "threads-copy-"))) {
   // Each file's last write, a second after the one before it, whatever the clock's grain.
   let wrote = 0;
   const stamp = (file, at = new Date(Date.now() - 60000 + ++wrote * 1000)) => utimesSync(file, at, at);
-  const make = (n, turns, ...flags) => {
-    execFileSync("bun", [join(root, "test/make-fixture.js"), fileOf(n), ID(n), CWD, "--only", String(turns), ...flags], { stdio: "ignore" });
-    // Without the closing last-prompt line, so a file of more turns starts with one of fewer.
-    writeFileSync(fileOf(n), readFileSync(fileOf(n), "utf8").split("\n").filter((l) => !l.startsWith('{"type":"last-prompt"')).join("\n"));
-    stamp(fileOf(n));
-    return fileOf(n);
+  // A made-up session of that many turns under id n, as text: a session of more turns starts
+  // with one of fewer (the closing last-prompt line is left out), whatever its id.
+  const scratch = mkdtempSync(join(tmpdir(), "threads-copy-text-"));
+  const text = (n, turns, ...flags) => {
+    const out = join(scratch, "t.jsonl");
+    execFileSync("bun", [join(root, "test/make-fixture.js"), out, ID(n), CWD, "--only", String(turns), ...flags], { stdio: "ignore" });
+    return readFileSync(out, "utf8").split("\n").filter((l) => !l.startsWith('{"type":"last-prompt"')).join("\n");
+  };
+  const make = (n, turns, ...flags) => { writeFileSync(fileOf(n), text(n, turns, ...flags)); stamp(fileOf(n)); return fileOf(n); };
+  // The lines that take session n, as it is on disk, to that many turns.
+  const more = (n, turns) => {
+    const was = readFileSync(fileOf(n), "utf8");
+    const longer = text(n, turns);
+    expect(longer.startsWith(was)).toBe(true);
+    return longer.slice(was.length);
   };
   // What Claude Code writes when it moves the conversation: every line of session `from` again
-  // under the new id, then the turns that follow (here one more, cut from a longer made-up file).
-  const copy = (from, to, turns) => {
-    const was = readFileSync(fileOf(from), "utf8");
-    const longer = readFileSync(make(to, turns), "utf8");
-    const same = was.replaceAll(ID(from), ID(to));
-    // The fixture's claim: the longer file starts with the old one's lines, only the id changed.
+  // under the new id. rest: the lines that take the copy to `turns` turns, for grow().
+  const copy = (from, to, turns, at) => {
+    const same = readFileSync(fileOf(from), "utf8").replaceAll(ID(from), ID(to));
     expect(same.split("\n").length).toBeGreaterThan(40);
-    expect(longer.startsWith(same)).toBe(true);
     writeFileSync(fileOf(to), same);
+    stamp(fileOf(to), at);
+    return { file: fileOf(to), rest: more(to, turns) };
+  };
+  // A fork of session 1 (or any here: they start alike) taken after its first `at` turns, which
+  // then went its own way: it starts as the session does and holds none of its later lines.
+  const fork = (to, at) => {
+    writeFileSync(fileOf(to), text(to, at) + text(to, 2, "--start", "2026-11-05T10:00:00Z"));
     stamp(fileOf(to));
-    return { file: fileOf(to), rest: longer.slice(same.length) };
+    return fileOf(to);
   };
   const grow = (n, text, at) => { writeFileSync(fileOf(n), readFileSync(fileOf(n), "utf8") + text); stamp(fileOf(n), at); };
   const record = (pid, n) => {
@@ -70,7 +82,7 @@ function home(dir = mkdtempSync(join(tmpdir(), "threads-copy-"))) {
     recordFiles[path] = text;
   };
   make(1, 3);
-  return { dir, folder, fileOf, make, copy, grow, record };
+  return { dir, folder, fileOf, make, more, copy, fork, grow, record };
 }
 const fg = (pid) => JSON.stringify({ foreground: { name: "claude", argv: ["claude"], pid, cwd: CWD }, cwd: CWD });
 // A Chat pane on terminal t5 (or `terminal`, on another machine), whose program is claude `pid`.
@@ -178,6 +190,33 @@ test("the selected turn, the open turns and the reader's choice not to follow st
   expect(v.follow).toBe(false);
 });
 
+test("a reader who had scrolled up is taken back to the row that was at the top, once the copy is read", async () => {
+  const h = home();
+  h.record(PID, 1);
+  const { v, cx } = open(h);
+  await looked(v);
+  v.follow = false;
+  v.toBottom = false;
+  v.scrollTo = null;
+  v.topKey = "0:2";
+  const c = h.copy(1, 2, 4);
+  h.grow(2, c.rest);
+  await again(v, cx);
+  expect(v.current().file).toBe(c.file);
+  expect(v.scrollTo).toEqual({ key: "0:2", how: "top" });
+  expect(v.backTo).toBe(null);
+  // A reader at the newest turn is asked nothing: the pane follows as it did.
+  const f = open(h);
+  await looked(f.v);
+  h.grow(2, h.more(2, 5));
+  const d = h.copy(2, 3, 6);
+  f.v.scrollTo = null;
+  await again(f.v, f.cx);
+  expect(f.v.current().file).toBe(d.file);
+  expect(f.v.follow).toBe(true);
+  expect(f.v.scrollTo?.how ?? null).not.toBe("top");
+});
+
 test("a pin on the session shows on its copy", async () => {
   const h = home();
   h.record(PID, 1);
@@ -270,7 +309,11 @@ test("read through this computer's server, the pane goes on in the copy at the s
   const subscribes = () => wsLog.filter((e) => e.kind === "write" && e.data.includes('"subscribe"')).length;
   expect(await waitFor(() => settled(v) && v.current().srv === true && subscribes() >= 1)).toBe(true);
   expect(prompts(v)).toEqual([1, 2, 3]);
-  const c = h.copy(1, 2, 4);
+  // Once the server follows the session for the pane (it has answered the subscribe), it
+  // watches the folder: a transcript there before then is not new to it.
+  expect(await waitFor(() => v.wsPushing())).toBe(true);
+  // Written now, as a real copy is: the server names a transcript new in the folder.
+  const c = h.copy(1, 2, 4, new Date());
   expect(await waitFor(() => settled(v) && v.current().file === c.file && v.current().srv === true && v.current().turns.length === 3)).toBe(true);
   expect(v.sessions.length).toBe(1);
   // The turn written to the copy next comes as a push on the copy's own subscription.
@@ -288,7 +331,8 @@ for (const server of [true, false]) {
     const m = fakeMachine("m1", { server });
     const h = home(join(m.root, ".claude"));
     h.record(PID, 1);
-    const { v, cx } = open(h, { terminal: "m1/t5" });
+    // A short wait there, so no follow is still out when the test ends.
+    const { v, cx } = open(h, { terminal: "m1/t5", prep: (v) => { v.waitMs = 1000; } });
     expect(await waitFor(() => settled(v))).toBe(true);
     expect(v.current().on).toBe("m1");
     expect(Boolean(v.current().srv)).toBe(server);
@@ -326,11 +370,59 @@ test("a Chat and its Inspector both go on in the copy, and share it", async () =
   expect(side.sessions.length).toBe(1);
   expect(prompts(side)).toEqual([1, 2, 3, 4]);
   // A turn written to the copy next reaches both.
-  const d = h.copy(2, 3, 5);
-  h.grow(2, d.rest);
+  h.grow(2, h.more(2, 5));
   await again(v, cx);
   await again(side, sideCx);
   expect(v.current().file).toBe(c.file);
   expect(prompts(v)).toEqual([1, 2, 3, 4, 5]);
   expect(prompts(side)).toEqual([1, 2, 3, 4, 5]);
+});
+
+// A fork taken from an earlier turn, which no live process records (a headless fork that ended,
+// say): it starts as the session does, but did not go on from the session's end, so it is not the
+// copy the terminal's Claude Code went on in.
+test("a fork from an earlier turn is not followed, whichever file is newer", async () => {
+  const h = home();
+  h.record(PID, 1);
+  const { v, cx } = open(h);
+  await looked(v);
+  h.fork(2, 2);
+  await again(v, cx);
+  expect(v.current().file).toBe(h.fileOf(1));
+  expect(v.sessions.length).toBe(1);
+  expect(prompts(v)).toEqual([1, 2, 3]);
+});
+
+// The same fork resumed in the terminal is another conversation from its third turn on: a new
+// session under its divider, as before, with the first session's keys and pins left to it.
+test("a fork from an earlier turn resumed in the terminal is a new session under a divider", async () => {
+  const h = home();
+  h.record(PID, 1);
+  const { v, cx } = open(h);
+  await looked(v);
+  expect(v.togglePin("0:3", cx)).toBe(true);
+  const f = h.fork(2, 2);
+  h.record(PID, 2);
+  await again(v, cx);
+  expect(v.current().file).toBe(f);
+  expect(v.sessions.length).toBe(2);
+  expect(v.sessions.map((s) => s.turns.length)).toEqual([3, 4]);
+  expect(v.pinnedAll().map((p) => p.key)).toEqual(["0:3"]);
+});
+
+// A whole copy nobody records, with the terminal's own session written again after it: the
+// terminal's agent is in its own session, and a pane that had moved goes back, in place.
+test("when the session the record names is written again after the copy, the pane goes back to it in place", async () => {
+  const h = home();
+  h.record(PID, 1);
+  const { v, cx } = open(h);
+  await looked(v);
+  const c = h.copy(1, 2, 4);
+  await again(v, cx);
+  expect(v.current().file).toBe(c.file);
+  h.grow(1, h.more(1, 4));
+  await again(v, cx);
+  expect(v.current().file).toBe(h.fileOf(1));
+  expect(v.sessions.length).toBe(1);
+  expect(prompts(v)).toEqual([1, 2, 3, 4]);
 });

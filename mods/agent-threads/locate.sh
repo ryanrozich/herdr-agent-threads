@@ -13,8 +13,8 @@
 #                                                    is a copy of it written after it, and since
 #                                                    process own-pid started, which no other live
 #                                                    claude process records
-#   locate.sh same-start <file> <file>               exits 0 when the two start alike (one is a
-#                                                    copy of the other)
+#   locate.sh same-start <file> <file>               exits 0 when one is a copy of the other that
+#                                                    went on from its end
 #   locate.sh codex-dir                              the folder Codex keeps its sessions in
 #   locate.sh codex-open <pid>                       the session file a Codex process has open
 #   locate.sh codex-find <id>                        the session file for a Codex session id
@@ -50,7 +50,13 @@ cmd=${1:-}
 # another account, or by a fork) keeps every line's time, so two files that start with the same
 # one hold the same conversation. The line's own time is its last: its text can hold another.
 first_stamp() {
-  head -c 8388608 "$1" 2>/dev/null | LC_ALL=C grep -m 1 '"type":"user"' | LC_ALL=C grep -o '"timestamp":"[^"]*"' | tail -n 1
+  head -c 33554432 "$1" 2>/dev/null | LC_ALL=C grep -m 1 '"type":"user"' | LC_ALL=C grep -o '"timestamp":"[^"]*"' | tail -n 1
+}
+# Whether file $2 went on from where file $1 ends: it holds one of the times of $1's last
+# lines. A fork taken from an earlier turn starts as $1 does and holds none of them.
+goes_on() {
+  ends=$(tail -c 1048576 "$1" 2>/dev/null | LC_ALL=C grep -o '"timestamp":"[^"]*"' | tail -n 20)
+  [ -n "$ends" ] && LC_ALL=C grep -qF -- "$ends" "$2" 2>/dev/null
 }
 case "$cmd" in
 find)
@@ -103,7 +109,7 @@ copy)
   d=$(pwd -P)
   base=$(basename "$2")
   [ -f "$base" ] || exit 1
-  newer=$(ls -t -- *.jsonl 2>/dev/null | awk -v b="$base" '$0 == b { exit } { print }' | head -n 20)
+  newer=$(ls -t -- *.jsonl 2>/dev/null | awk -v b="$base" '$0 == b { exit } { print }' | head -n 50)
   [ -n "$newer" ] || exit 1
   want=$(first_stamp "$base")
   [ -n "$want" ] || exit 1
@@ -119,6 +125,7 @@ copy)
     at=$(date -r "$f" +%s 2>/dev/null) || continue
     [ "$at" -ge "$since" ] || continue
     [ "$(first_stamp "$f")" = "$want" ] || continue
+    goes_on "$base" "$f" || continue
     # Another live claude records it (a fork of the session in another terminal): that one's.
     if [ -z "$asked" ]; then asked=1; held=$(sh "$0" held "$1" "${3:-}"); fi
     printf '%s\n' "$held" | grep -qxF "${f%.jsonl}" && continue
@@ -130,7 +137,8 @@ LIST
   exit 1 ;;
 same-start)
   a=$(first_stamp "$1")
-  [ -n "$a" ] && [ "$a" = "$(first_stamp "$2")" ] && { echo same; exit 0; }
+  [ -n "$a" ] && [ "$a" = "$(first_stamp "$2")" ] || exit 1
+  if goes_on "$1" "$2" || goes_on "$2" "$1"; then echo same; exit 0; fi
   exit 1 ;;
 codex-dir)
   printf '%s\n' "${CODEX_HOME:-$HOME/.codex}/sessions" ;;
