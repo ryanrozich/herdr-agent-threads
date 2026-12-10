@@ -1,0 +1,119 @@
+// agent-threads: whether this computer's sessions are read through its own session server
+// (wslink.js, main.js localLink). They are unless the settings file says "serverLocal": false
+// (the settings card's switch, under Session server), and unless this computer cannot run the
+// server: it needs Node 22.12 or newer, which core/remote.sh hello reports as "node22", and a
+// Herdr that has the websocket module the link is made with.
+//
+// A computer that cannot run it is asked once: the window keeps that answer (localNo) for
+// LOCAL_NO_MS, so no pane of the window asks again, nothing is written under
+// ~/.cache/agent-threads, and every pane reads with its own reader as it did before the server.
+// The answer is let go after that hour, and at once when the switch is turned on by hand (a
+// person who has just installed Node). No timers and no Herdr imports here.
+import { windowState } from "./budget.js";
+import { WsLink, BACKOFF } from "./wslink.js";
+
+export const LOCAL_NO_MS = 60 * 60 * 1000;
+
+// What the settings file says of the switch: on unless it holds false. A file from before the
+// switch, or none, reads as on; one a person turned off stays off.
+export const serverWanted = (raw) => raw?.serverLocal !== false;
+// The same of a file that does not parse, which says nothing as a whole: on, unless its text
+// still holds "serverLocal": false in so many words, so a slip elsewhere in the file starts no
+// server a person turned off. Every pane reads the same text, so they all agree.
+export const serverWantedIn = (text) => !/"serverLocal"\s*:\s*false\b/.test(String(text ?? ""));
+
+// Whether the computer whose hello this is (remote.js parseHello) can run the session server.
+export const canServe = (hello) => Array.isArray(hello?.have) && hello.have.includes("node22");
+// Why not, in the words the server's own scripts use (core/rpc.sh: exit 5 and exit 6).
+export const noServeWhy = (hello) => (Array.isArray(hello?.have) && hello.have.includes("node") ? "old node" : "no node");
+// Whether a hello's reason (main.js SERVER_WHY) is this computer's Node, not its server.
+export const isNodeWhy = (why) => why === "no node" || why === "old node";
+
+// Why this window reads this computer's sessions with the panes' own reader ("no node", "old
+// node" or "no websocket"), or null when nothing says so, or what said so is older than
+// LOCAL_NO_MS.
+export function localNo(now = Date.now()) {
+  const w = windowState();
+  const no = w.localNo;
+  if (!no) return null;
+  if (now - no.at < LOCAL_NO_MS) return no.why;
+  w.localNo = null;
+  return null;
+}
+export function setLocalNo(why, now = Date.now()) { windowState().localNo = { why, at: now }; }
+// By hand (the switch turned on): the answer is let go, and so are the count of links that
+// never came up and the wait since the last one went down (retryAfter).
+export function clearLocalNo() {
+  const w = windowState();
+  w.localNo = null;
+  w.wsFails = 0;
+  w.wsDownAt = null;
+}
+
+// ---- the window's link ---------------------------------------------------------------------
+
+// One link for the window (windowState().ws): the server is started on this computer as a
+// terminal, as on another machine (main.js machineOf(null), startServer), its port and token
+// read with core/rpc.sh --ws, and the link opened. A link that went down is not opened again
+// for WS_RETRY_MS (as long as the window keeps what it knows of a machine), or until the switch
+// is turned off and on; its panes read with their own reader meanwhile.
+//
+// A link that never came up (an hc that cannot run, a cache folder that cannot be written, a
+// server that does not start or does not answer) is a failure that may not clear, and each try
+// costs a hello, a server terminal started and a wait: the window counts those in a row
+// (wsFails) and doubles the wait for each after the first, up to WS_RETRY_MAX. A link that
+// comes up ends the count, and so does the switch turned on by hand (clearLocalNo). The window
+// keeps when the last link went down (wsDownAt) as well as the link does: a down link is let
+// go when the pane that opened it closes, and the wait holds for the panes that stay.
+export const WS_RETRY_MS = 10 * 60 * 1000;
+export const WS_RETRY_MAX = 4 * 60 * 60 * 1000;
+export const retryAfter = (fails) => Math.min(WS_RETRY_MS * 2 ** Math.max(0, fails - 1), WS_RETRY_MAX);
+const NO_LINK = { request: () => Promise.reject(Object.assign(new Error("No connection to this computer's session server"), { lost: true })), up: false, ready: () => Promise.resolve(false) };
+export const localLinkOf = () => windowState().ws ?? NO_LINK;
+// The link, opened when the window has none (or one that went down long enough ago; inside
+// that wait the down link is given, or one that is never up when it was let go). It runs its
+// reader and its timers on the cx of the pane that opened it (owner): when that pane closes,
+// the link is let go and its other panes open a new one on theirs (main.js forget). io: info()
+// (the server's host, port and token, asked afresh, its server started when none answers),
+// mod() (the import of Herdr's websocket module, gpui-kit's WebSocket), shown() (whether the
+// window is on screen: a link opened while it rests holds its pushes from the first), and the
+// reconnect schedule when a pane has its own.
+//
+// The module is asked for before anything else: a Herdr without it can never open the link, so
+// nothing is written on this computer and no server is started for it, and the window keeps
+// that answer as it keeps a missing Node (localNo, "no websocket").
+export function localLink(cx, owner, { info, mod, shown, backoff }) {
+  const w = windowState();
+  const was = w.ws;
+  if (was && was.state !== "down") return was;
+  const downAt = (was ? was.downAt : w.wsDownAt) ?? 0;
+  if (Date.now() - downAt <= retryAfter(w.wsFails ?? 0)) return was ?? NO_LINK;
+  const ws = async () => {
+    const m = await Promise.resolve().then(mod).catch(() => null);
+    return typeof m?.WebSocket?.connect === "function" ? m.WebSocket : null;
+  };
+  const link = new WsLink({
+    info: async () => {
+      if (await ws()) return info();
+      setLocalNo("no websocket");
+      return null;
+    },
+    connect: async (url) => (await ws()).connect(url),
+    sleep: (ms) => cx.sleep(ms),
+    spawn: (fn) => cx.spawn(() => fn()),
+    after: (ms, fn) => owner.after(cx, ms, fn),
+    backoff: backoff ?? BACKOFF,
+  });
+  w.ws = link;
+  link.owner = owner;
+  link.onDown = () => { w.wsDownAt = link.downAt; };
+  link.rest(!shown());
+  // Up: the count of failures ends, and the wait with it. Down with no answer kept for the hour
+  // (localNo, which has its own wait): one more. A link closed before either (the switch, its
+  // pane) counts as neither.
+  link.start().then((up) => {
+    if (up) { w.wsFails = 0; w.wsDownAt = null; }
+    else if (link.downAt != null && !w.localNo) w.wsFails = (w.wsFails ?? 0) + 1;
+  });
+  return link;
+}

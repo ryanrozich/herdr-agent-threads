@@ -44,10 +44,6 @@ const HOVER_CLOSE_MS = 200;
 // HoverCard opens the Turn card while the pointer rests on a line's info icon. It owns its open
 // state, so it needs no handler, which a list item cannot carry.
 const HoverCard = Popup && gpuiBase.HoverCard?.new ? gpuiBase.HoverCard : null;
-// A method an older Herdr's elements may lack: called when the element has it, or the element
-// is kept as it is. Asked with `in`: on Herdr's diagnostic re-run typeof says "function" for
-// any name.
-const maybe = (el, name, ...args) => (name in el ? el[name](...args) : el);
 // The settings card's Tab and Shift-Tab (issue 104). Plain Tab is the window's own key: it
 // moves the keyboard to the next focusable element before a pane's on_key_down sees it. These
 // bindings sit in the card's own key context (CARD_CONTEXT), which the pane's root declares
@@ -72,11 +68,6 @@ import * as herdrNs from "herdr";
 // it is minimized, hidden, fully covered, on another desktop or on a sleeping display. A Herdr
 // without the field, or without window(), counts as on screen, so the panes never rest there.
 const windowShown = () => { try { return herdrNs.window?.()?.visible !== false; } catch { return true; } };
-// Read at each use, not once at load, so the render tests can stand in a Herdr that paints
-// (test/render-harness.js paintKit).
-const paintKit = () => (gpuiKit.PathBuilder?.fill && gpuiKit.Background?.linear_gradient ? gpuiKit : null);
-// A stroked path (the timeline's hatched breaks, TRD-23), where Herdr has one.
-const strokeKit = () => (gpuiKit.PathBuilder?.stroke ? gpuiKit : null);
 // The loading chart's paths failed (main.js chartPaints, chartPainted): said once per run, so a
 // wrong call there shows in the log instead of only as the plainer chart. The flag is kept on
 // the class (Threads.chartPaintSaid), where a test can clear it.
@@ -123,7 +114,7 @@ import { splitAddress, fileKey, sessionKeyOn, coreHash, parseHello, REMOTE_FILES
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
-import { WsLink, BACKOFF as WS_BACKOFF } from "./wslink.js";
+import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn } from "./localsrv.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
@@ -136,6 +127,10 @@ import {
 import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, commandName, openerSelf, openerPlan, aloneColumn, TO_CHAT } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
 import { BURN } from "./core/burn.js";
+import { maybe, paintKit, ICON, TOP_BAND, CARD_BAR_W, CARD_KEYS, PANE_FRAME, tilde, now } from "./shared.js";
+import { CardMethods, CardParts, RULE_FIELDS, SENDER_FIELDS, SENDER_TYPES, fieldTag } from "./card.js";
+import { TrajViewMethods } from "./trajview.js";
+import { HoldMethods } from "./hold.js";
 import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergeDirty, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime } from "./pins.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
@@ -160,8 +155,12 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, tailNote, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
+// A session read through a server opens at its end and the pane holds a window of it (endwin.js).
+import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
+import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
+import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, paneOpen, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
@@ -185,6 +184,10 @@ const TURN_KEYED = Object.freeze([
   ["callOpen", "set"], ["callAll", "set"], ["codeDue", "set", { lazy: true }], ["liveCode", "set", { lazy: true }],
   ["mdBroken", "set", { lazy: true }],
   ["code", "editors"], ["cutRows", "map", { lazy: true }], ["railTurns", "rail", { lazy: true }],
+  // The probe's measures, by part ("md:0:12:3"): a measure stays its turn's under the turn's new
+  // number, so a page before or a trim measures no part again. (Left under its old key it
+  // named another turn, whose text is another: every part held was measured again, 16 a frame.)
+  ["meas", "map", { lazy: true }],
   ["scrollTo", ["key", "or", "head"], { lazy: true }], ["openWait", ["key"], { lazy: true }], ["pinResume", ["key", "part"]],
   ["outlineBack", ["sel", "top"]], ["flash", ["key"], { lazy: true }], ["railGrow", ["key"], { lazy: true }], ["selEditor", ["key"]],
   ["latestDue", ["sel"], { lazy: true, keep: true }], ["trajFrom", ["turn"], { lazy: true, keep: true }],
@@ -198,7 +201,7 @@ const TURN_KEYED = Object.freeze([
 const TURN_KEYED_RESET = Object.freeze([
   "capKey", "viewEndKey", "anchor", "rowsKey", "rowBuild", "rowJob", "win", "pinKeys", "pinTurns", "pinMemo", "pinMemoKey",
   "baseRows", "baseIndex", "baseSizes", "rowsMemo", "slotsMemo", "indexedRows", "fitKey", "capSpan", "capLaid", "countsKey", "countsMemo",
-  "ledgerMemo", "selIdMemo", "selSent", "probeWalk", "probeTries", "meas", "measDrops", "dayOf", "keptBases", "cachedH",
+  "ledgerMemo", "selIdMemo", "selSent", "probeWalk", "probeTries", "measDrops", "dayOf", "keptBases", "cachedH",
   "tlModel", "tlJob", "tlKeep", "tlHatch", "fillMemo", "bubbleMemo", "mdMemo", "tableMemo", "outEds",
   "codeInfo", "landed", "diagramOpened", "outputOpened", "drawingRow", "drawError", "lastRange",
   "stickyShown", "stickyNow", "buildRail", "railMemo", "dayOfRows", "stickRows", "staleRows", "buildStale", "hoverPin", "unpinDown", "railHover", "railQuiet", "railHeld",
@@ -206,7 +209,6 @@ const TURN_KEYED_RESET = Object.freeze([
   "find", "found", "matchMemo",
 ]);
 
-const ICON = (n) => `mods/${MOD}/${n}.svg`;
 // The turn a list row belongs to, or null (a day band, the spacer, the tail).
 const rowTurnKey = (r) => (r?.turn && r.si != null ? `${r.si}:${r.turn.n}` : null);
 // The height of a step group's line and the gap above it, and of a call's row in an open
@@ -282,7 +284,6 @@ const OPEN_QUIET_MS = 300;
 // The loading state's figures held at their peak (openInfo).
 const OPEN_PEAKS = ["offset", "size", "turns", "prompts", "tools", "tokens"];
 const OPEN_PEEK = 2 * 1024 * 1024;
-const COUNT_MS = 6; // a sender rule's count in the editor, a draw at most (senderMatches)
 // Reshaping collapsed rows (shape) in one draw: a change of Reply lines, Prompt lines, text
 // size, the width or the search reshapes every row, and in a long session that ran past
 // Herdr's time for a draw ("This view could not be re-rendered", interrupted). Past this
@@ -341,9 +342,6 @@ const BUILD_MS = 10;
 // One slice of a search's count (findStep): past this it stops at the next turn and the next
 // frame goes on. A draw has the rows' slice too, and Herdr gives a draw 50 ms.
 const FIND_MS = 4;
-// The timeline's build from nothing, a draw (timeline.js tlBuildGo): at 5,600 turns the whole
-// build took 26 ms on the test machine, and it grows with the turns, so it goes on over draws.
-const TL_BUILD_MS = 8;
 // While the pane's width is changing (a drag), the column keeps the width it has and the
 // turns are laid out again once the pane has been still for ui.js REWRAP_PAUSE_MS. A width
 // change reshapes every turn and measures every reply again: at 2,000 turns that is 3.5 to
@@ -464,32 +462,8 @@ const PAIR_STILL_MS = 500;
 // before it asks its weights anyway (rowCloseStep).
 const ROW_CLOSE_WAIT_MS = 400;
 const DAY_STRIP = 32; // the Pinned view's strip above the list that shows the day while scrolling
-// The floating top: the band the state and the icons sit in over the top of the list, and the
-// gap the list leaves above its first row so nothing starts under them.
-const TOP_BAND = 32;
 // A character of a note row's 12 px text, rounded up (estimate "note"): 12 px text runs about 6 px a character.
 const NOTE_CH = 7;
-// The settings card: at most this wide, and the heights of its fixed parts (the title and the
-// foot), so its rows get the rest of the room.
-const CARD_W = 440;
-const CARD_HEAD = 40;
-const CARD_FOOT = 40;
-// Its gap to the pane's sides and bottom.
-const CARD_GAP = 12;
-// How far above the pane's bottom the card ends at the least, so a strip of the list stays
-// in view under it (the owner's call): 160 in a pane at least CARD_STRIP_MIN tall. Under that
-// the strip shrinks a pixel for each pixel the pane loses, so the card keeps its height until
-// the strip is down to the foot's space, and then takes the height: shrinking the pane never
-// grows the card (TRD-6). 0 makes the card take the height everywhere.
-const CARD_STRIP = 160;
-const CARD_STRIP_MIN = 514;
-// The strip at the card's right edge that holds its always-drawn scrollbar.
-const CARD_BAR_W = 10;
-// How long a scroll to the ring may wait for the heights it needs (revealRing), in ms. They
-// come in the frame after the parts are drawn, so a reveal runs within a frame or two (a draw
-// takes 50 ms at the most); past this it is dropped, so it can never land after the user has
-// moved on. Time, not frames: frames come only when something redraws.
-const REVEAL_WAIT = 250;
 // The keys sheet's key column: wide enough for its widest row's chips (PgUp, PgDn, Space) on
 // one line, in a pane at least KEYS_COL_MIN wide. A narrower pane keeps the narrow column,
 // where those chips wrap, so the descriptions do not wrap more than they did.
@@ -504,39 +478,10 @@ const CARD_SECTIONS = [
   ["Layout", ["railSide", "keyHints", "statusLine"]],
   ["Links and keys", ["linkRules", "quoteKey"]],
   ["File", ["file"]],
-  ["Beta", ["serverLocal"]],
+  ["Session server", ["serverLocal"]],
 ];
-// Functions that each build a part of the card's rows, returned by one kid of a column
-// (cardCol), so each is a part of its own.
-class CardParts { constructor(kids) { this.kids = kids; } }
-// A timeline layer's filled path from its spans (Threads.rectLayer), in % of a layer cw by h px.
-function fillPath(kit, spans, cw, h) {
-  const p = (v) => `${((Math.max(0, Math.min(cw, v)) / cw) * 100).toFixed(3)}%`;
-  const q = (v) => `${((v / h) * 100).toFixed(3)}%`;
-  let b = kit.PathBuilder.fill();
-  for (const sp of spans) {
-    const [a, z] = sp;
-    if (!(z > 0 && a < cw)) continue;
-    if (sp[2] && z <= cw) {
-      const pts = tornPoints(a, z, h);
-      b = b.move_to(p(pts[0][0]), q(pts[0][1]));
-      for (let k = 1; k < pts.length; k++) b = b.line_to(p(pts[k][0]), q(pts[k][1]));
-      b = b.close();
-    } else b = b.move_to(p(a), "0%").line_to(p(z), "0%").line_to(p(z), "100%").line_to(p(a), "100%").close();
-  }
-  return b.build();
-}
-// A colour as a key for a kept path: a string as it is, else its JSON.
-const colorKey = (c) => (typeof c === "string" ? c : JSON.stringify(c));
-// Its bands' side inset: 16 px, or 12 under a 320 px card.
-const cardPad = (w) => (w < 320 ? 12 : 16);
-// A color dot on the card, across (settings-spacing 2).
-const SWATCH = 24;
-// The card's keyboard ring: how far outside its control it is drawn (issue 104).
-const RING_OUT = 3;
 // A text button's size: the usual, and the card's, which is the height of its rows' controls.
 const BUTTON = { h: 26, px: 9, gap: 5, icon: 13 };
-const CARD_BUTTON = { h: 28, px: 10, gap: 6, icon: 14 };
 // The settings the card's controls set, which Reset to defaults puts back. viewerReply is the
 // image viewer's own switch (i), and quoteKey, links and senders are never reset.
 // The status line's height (statusRow).
@@ -548,92 +493,16 @@ const STATUS_H = 24;
 // switch) and "search:" (a search set by command).
 const READER_ACTIONS = new Set(["prev", "next", "first", "latest", "olderMatch", "newerMatch", "open", "jump", "prevDay", "nextDay",
   "outline", "outline:on", "outline:off", "pinned", "trajectory", "select", "legend", "deeper", "shallower", "filter", "escape"]);
-const CARD_KEYS = ["textSize", "railSide", "keyHints", "statusLine", "bubbleColor", "agentBubbleColor", "agentTurns", "agentRail", "truncate", "promptLines", "replyLines", "alwaysShowTime"];
-// A link rule's type (settings.js LINK_TYPES) and its icon on the Link rules page.
-const LINK_ICON = { custom: "regex", ticket: "ticket", "pull-request": "git-pull-request" };
-// The rule editor's fields: key, label, placeholder, the most it takes.
-const RULE_FIELDS = [
-  ["name", "Name", "Ticket", 40],
-  ["description", "Description", "Optional", DESCRIPTION_MAX],
-  ["pattern", "Finds", "A pattern, such as \\bACME-(\\d+)\\b", 200],
-  ["url", "Opens", "An address, such as https://tracker.example.com/ACME-$1", 2000],
-  ["example", "Example", "Text this rule should link, such as Fixed in ACME-412.", 200],
-];
-// The Sender rules page's editor: its fields, as RULE_FIELDS. One of Starts with and Pattern
-// shows, as its Type says; each keeps its own text.
-const SENDER_FIELDS = [
-  ["name", "Name", "Optional", 40],
-  ["prefix", "Starts with", "[{name}] ", 100],
-  ["pattern", "Pattern", "^From (?<sender>[a-z]+-[a-z-]+):", 200],
-  ["example", "Example", "[build-bot] nightly build green on main", 200],
-];
-// A sender rule's two types: the key it writes, its word, its icon and its line in the editor.
-const SENDER_TYPES = [
-  ["prefix", "Starts with", "text-cursor", "Text at the start, with {name} where the sender's name is."],
-  ["pattern", "Pattern", "regex", "A regular expression with a group named sender."],
-];
-// Sender rule templates: each fills a new rule, with Use, under the rules while no rule has
-// its type and text (senderTemplatesLeft). by is the rule's type, the key its text is under.
-// Name and a colon asks for a hyphen in the name, so "Note:", "TODO:" and a web address
-// stay the person's own; any lowercase hyphenated word before a colon counts, so "follow-up:"
-// or "re-run:" at the start shows as from that word, as its line in the box says, while
-// "Follow-up:" with a capital stays the person's own.
-const SENDER_EXAMPLES = {
-  brackets: { by: "prefix", line: "[build-bot] at the start of a prompt", rule: { name: "Name in brackets", prefix: "[{name}] ", example: "[build-bot] nightly build green on main" } },
-  from: { by: "prefix", line: "From build-bot: at the start of a prompt", rule: { name: "From line", prefix: "From {name}: ", example: "From build-bot: tag the release notes draft" } },
-  colon: { by: "pattern", line: "seat-one: or any hyphenated word, so follow-up: too.", rule: { name: "Name and a colon", pattern: "^(?<sender>[a-z][a-z0-9]*-[a-z0-9-]*[a-z0-9]): ", example: "seat-one: 3 changes open, 1 waiting on review" } },
-};
-// The templates no sender rule in the file has, as [key, template] in the shipped order. A
-// template is in use when a rule (on or off, working or not) has its type and its text, with
-// spaces at the end of both left out; the name is not compared. A rule's type is the one the
-// editor opens it with (openRule).
-function senderTemplatesLeft(list) {
-  const has = new Set((list ?? []).map((r) => {
-    const by = r.pattern && !r.prefix ? "pattern" : "prefix";
-    return `${by}\u0000${(r[by] ?? "").trimEnd()}`;
-  }));
-  return Object.entries(SENDER_EXAMPLES).filter(([, x]) => !has.has(`${x.by}\u0000${x.rule[x.by].trimEnd()}`));
-}
-// A rule's example with the sender's name marked (as examplePieces draws a link), or null
-// when the rule finds no sender in it. The rule reads it as core/turns.js ruleSender does:
-// the first line from its first non-space, RULE_TEXT characters.
-function senderPieces(rule, text) {
-  let a = 0;
-  while (a < text.length && a < RULE_TEXT && /\s/.test(text[a])) a++;
-  let head = text.slice(a, a + RULE_TEXT);
-  const nl = head.indexOf("\n");
-  if (nl >= 0) head = head.slice(0, nl);
-  rule.re.lastIndex = 0;
-  const m = rule.re.exec(head);
-  const raw = m?.groups?.sender;
-  if (!m || !raw?.trim()) return null;
-  const at = a + m.index + m[0].indexOf(raw);
-  return [{ t: text.slice(0, at) }, { t: raw, url: true }, { t: text.slice(at + raw.length) }].filter((p) => p.t);
-}
-// Whether an example runs past what a sender rule reads.
-const pastRuleText = (text) => { const t = text.trimStart(); return t.length > RULE_TEXT || t.slice(0, RULE_TEXT).includes("\n"); };
-// How long typing may stop before a rule's fault is shown (chat-look round 10).
-const REASON_PAUSE = 1500;
-// Why a change to the link or sender rules was not written, on the card's File line.
-const RULES_NOT_JSON = "settings.json is not valid JSON, so the rule change was not saved. Fix the file first.";
-const rulesNotList = (key) => `"${key}" in settings.json is not a list, so the rule change was not saved. Fix the file first.`;
-// The fieldFocused value of a rule editor field, before its key: "rule-pattern" on Link
-// rules, "rule-sender-pattern" on Sender rules (Esc in either closes the rule).
-const fieldTag = (kind) => (kind === "senders" ? "rule-sender-" : "rule-");
-const RULES_MOVED = "The rules in settings.json changed while this change was saved, so it was not saved. The list shows the file now.";
 // The edge on the bubble of a message a sender rule matched (the designer's option 2, which
 // the owner chose on 18 Nov): "dashed", a 1 px dashed line (bubbleEdge). "none" leaves the
 // words "matched by rule" and the tag icon to mark it alone (option 1).
 const RULE_EDGE = "dashed";
-const REGEX_REFERENCE = "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Regular_expressions/Cheatsheet";
 // The flash on a turn a jump lands on: accent at this strength, shown FLASH.AFTER ms after the
 // jump (once its scroll is done) and faded out over FADE ms.
 const FLASH = { ALPHA: 0.14, AFTER: 140, FADE: 1200 };
 // The day pill over the list shows while you scroll, and goes this long after you stop.
 const DAY_PILL_MS = 1500;
 const PDAY_H = 30; // a day header in the Pinned view
-// What Herdr's layout px size adds to the width a pane measures (its frame).
-const PANE_FRAME = 2;
 // The Pinned heading's width: a 14 px pin, 6 px, and "Pinned" at 13.5 px semibold (about 46 px).
 const PINNED_HEADING = 66;
 // The header's state chip: its padding a side (the hover fill), and what its tooltip adds.
@@ -722,8 +591,6 @@ const idOf = (p) => idOfFile(p);
 const WS_OWED_MS = 500;
 const POLL_MS = 3000; // how often a pane on Codex, OpenCode, Pi, Cursor or Antigravity looks for a new session
 const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? "" : "s"}`;
-const tilde = (p) => (p?.startsWith(home()) ? `~${p.slice(home().length)}` : p ?? "");
-const now = () => globalThis.performance?.now?.() ?? Date.now();
 // One stderr line for a banner, with folders cut to the file name.
 const clean = (s) => (s ?? "").trim().split("\n")[0].replace(/\/[^\s:'"]+/g, (p) => p.split("/").pop()).slice(0, 200);
 const when = (ts) => (dayKey(ts) === dayKey(Date.now()) ? fmtTime(ts) : `${dayLabel(ts)} ${fmtTime(ts)}`);
@@ -857,6 +724,8 @@ async function askMachine(on) {
   if (!m) return null;
   const dir = coreDir(m.home, core.hash);
   if (!m.ok) return { ...m, dir, ready: false };
+  // This computer without the server's Node: no script is written here, no server asked.
+  if (!on && !canServe(m)) return { ...m, dir, ready: false, server: false, serverWhy: noServeWhy(m) };
   if (!m.hashOk || rewrite().has(on)) {
     const b = await exec("sh", bootArgs(dir, core.hash, core.texts), onOpt(on)).catch(() => null);
     if (b?.code !== 0) return { ...m, dir, ready: false, unwritable: true };
@@ -960,48 +829,31 @@ async function rpcOn(on, op, fields, owner = null) {
   if (j.error) throw Object.assign(new Error(`The session server on ${on} said ${j.error.code}: ${j.error.message}`), { code: j.error.code, retry: j.error.retry ?? null });
   return j.ok;
 }
-// The state of a session a server's search result is for: its turns, the oldest turns the
-// window's budget let go of, and its version.
+// Whether session s is searched by its server: read through one that answers now, to its end
+// (not one shown by its tail). This computer's when its link is up and its hello has search.
+const searchOn = (s) => Boolean(s.srv && s.loaded && !s.endTail && (s.on ? serverOn(s.on) : windowState().ws?.up && windowState().ws.can("search")));
+// What machine on's session server can do, by op name (its hello's capabilities): this
+// computer's from the window's link.
+const capsOn = (on) => (on ? machines().get(on)?.m?.serverCaps : windowState().ws?.caps) ?? null;
+// The state of a session a server's search result is for: the server's own, by the cursor of
+// the pane's last read (a page of older turns put before the ones held changes nothing the
+// server searched). With no cursor: its turns, the oldest turns let go of, and its version.
 const searchStamp = (s) => `${s.turns.length}.${droppedOf(s)}.${s.version ?? 0}`;
-// This computer's session server, over its WebSocket (wslink.js), for local panes while the
-// settings card's beta switch is on (serverLocal). One link for the window: the server is
-// started here as a terminal, as on another machine (machineOf(null), startServer), its port and
-// token read with core/rpc.sh --ws, and the link opened. A link that went down is not opened
-// again for WS_RETRY_MS (or until the switch is turned off and on), and its panes read with the
-// local reader meanwhile. With the switch off nothing here runs.
-const WS_RETRY_MS = MACHINE_MS;
-function localLinkOf() {
-  return windowState().ws ?? { request: () => Promise.reject(Object.assign(new Error("No connection to this computer's session server"), { lost: true })), up: false };
-}
-// The link runs its reader on the cx of the pane that opened it (owner): when that pane closes,
-// the link is let go and its other panes open a new one on theirs (forget).
-function localLink(cx, owner, backoff = WS_BACKOFF) {
-  const w = windowState();
-  if (w.ws && !(w.ws.state === "down" && Date.now() - (w.ws.downAt ?? 0) > WS_RETRY_MS)) return w.ws;
-  w.ws = new WsLink({ info: localWsInfo, connect: wsConnect, sleep: (ms) => cx.sleep(ms), spawn: (fn) => cx.spawn(() => fn()), backoff });
-  w.ws.owner = owner;
-  // Opened while the window rests: its pushes are held from the first (Threads restCheck).
-  w.ws.rest(!windowShown());
-  w.ws.start();
-  return w.ws;
-}
-// The server's host, port and token, asked of this computer afresh (its server started when
-// none answers): null when there is none.
+// This computer's session server's host, port and token for the window's link (localsrv.js),
+// asked afresh (its server started when none answers): null when there is none. A computer
+// whose Node cannot run it is not asked again for an hour (setLocalNo).
 async function localWsInfo() {
   forgetMachine(null);
   const m = await machineOf(null).catch(() => null);
+  if (isNodeWhy(m?.serverWhy)) setLocalNo(m.serverWhy);
   if (!m?.ready || !m.server) return null;
   const r = await shOn({ on: null, dir: m.dir, m }, "core/rpc.sh", ["--ws"]).catch(() => null);
   let j = null;
   if (r?.code === 0) { try { j = JSON.parse(String(r.stdout).trim()); } catch { j = null; } }
   return j && j.host === "127.0.0.1" && Number.isInteger(j.port) && typeof j.token === "string" ? j : null;
 }
-// gpui-kit's WebSocket, loaded only once a link is opened: a Herdr without it refuses, and the
-// pane reads with the local reader.
-async function wsConnect(url) {
-  const { WebSocket } = await import("websocket");
-  return WebSocket.connect(url);
-}
+// gpui-kit's WebSocket, loaded only once a link is opened (localsrv.js does without one).
+const wsModule = () => import("websocket");
 // Whether sessions on machine on (this computer: null) are read through its session server now.
 const srvUp = (on) => (on ? serverOn(on) : windowState().ws?.up === true);
 // A session's address in a request to the server: its file, harness, and for OpenCode its
@@ -1750,6 +1602,7 @@ export default class Threads extends View {
       // (budget.js sweepGhosts), unless this timer itself was held up (a sleep).
       if (this.mem) { const at = Date.now(); if (this.lastTick == null || at - this.lastTick <= TICK_GAP) sweepGhosts(this.mem, at); this.mem.beat = at; pruneWindow(); }
       this.watchRead(cx);
+      if (this.readHeld && !this.prefsLoaded) { this.prefsLate = true; this.read(cx); }
       // While the window is not on screen, only the beat above, a read already under way and a
       // pin save that is due go on.
       if (this.restCheck(cx)) {
@@ -1765,6 +1618,9 @@ export default class Threads extends View {
         else { this.read(cx); cx.notify(); }
       }
       this.poll(cx);
+      // A backstop for the page before a session held by its end, when no draw asked.
+      this.olderDue = false;
+      try { this.olderCheck(cx); } catch { /* the next tick asks again */ }
       this.syncName(cx);
       this.flushCode(cx);
       if (this.pinDueAt != null && Date.now() >= this.pinDueAt) this.savePins(cx);
@@ -2155,6 +2011,7 @@ export default class Threads extends View {
       if (text === this.prefsRaw && this.prefsLoaded) return;
       this.prefsLoaded = true;
       this.applyPrefs(text, cx);
+      if (this.readHeld) this.read(cx);
       // A file from an earlier build: written once with the current mark (settings.js LOOK),
       // so what it reads as now (agent messages off the rail) is what it holds. Once per
       // text: a write that does not land is not tried again on the same text.
@@ -2171,10 +2028,20 @@ export default class Threads extends View {
     this.applyExtras(text, cx);
   }
 
+  // The Session server switch as the file has it: a local session is read again, through the
+  // server or with the local reader (read decides, and starts over when the reader changes).
+  serverSet(on, cx) {
+    const wasLocal = this.serverLocal === true;
+    const was = this.localOn();
+    this.serverLocal = on;
+    if (wasLocal && !on) this.wsLetGo();
+    if (cx && was !== this.localOn() && this.current() && !this.current().on) this.read(cx);
+  }
+
   // quoteKey, the link rules and the sender rules, compiled once here (never while drawing).
-  // A file that does not parse keeps the ones last read.
+  // A file that does not parse keeps the ones last read; the server switch goes by its text.
   applyExtras(text, cx = null) {
-    if (text != null && String(text).trim() !== "" && parseSettings(text).error) return;
+    if (text != null && String(text).trim() !== "" && parseSettings(text).error) { this.serverSet(serverWantedIn(text), cx); return; }
     const x = parseExtras(text);
     const quoteWas = this.quoteKey;
     this.quoteKey = x.quoteKey;
@@ -2183,12 +2050,7 @@ export default class Threads extends View {
     if (this.quoteKey !== quoteWas && this.fieldFocused !== "quote") { this.quoteDraft = null; this.setQuoteField(this.quoteKey); }
     this.prefsNotes = x.notes;
     this.trajPrefs = x.trajectory;
-    // The beta switch: a local session is read again, through the server or with the local
-    // reader (read decides, and starts over when the reader changes).
-    const wasLocal = this.serverLocal === true;
-    this.serverLocal = x.serverLocal;
-    if (wasLocal && !this.serverLocal) this.wsLetGo();
-    if (cx && wasLocal !== this.serverLocal && this.current() && !this.current().on) this.read(cx);
+    this.serverSet(x.serverLocal, cx);
     this.trajNotes = x.trajNotes;
     this.linkNotes = x.linkNotes;
     this.senderNotes = x.senderNotes;
@@ -2204,7 +2066,11 @@ export default class Threads extends View {
     this.senderList = list;
     this.senderListVer = (this.senderListVer ?? 0) + 1;
     const ssig = JSON.stringify(rules.map((r) => [r.n, r.re.source, r.label]));
-    if (ssig !== (this.sendersSig ?? "[]")) { this.sendersSig = ssig; this.senders = rules; this.sendersVer++; this.remark(cx); }
+    if (ssig !== (this.sendersSig ?? "[]")) {
+      this.sendersSig = ssig; this.senders = rules; this.sendersVer++; this.remark(cx);
+      // The server's rows of the turns not held are marked by the rules too: asked for again.
+      for (const s of this.sessions ?? []) feedStale(s, 1);
+    }
   }
 
   // New sender rules: every session read so far is marked again (turns.js remarkSenders),
@@ -2331,109 +2197,6 @@ export default class Threads extends View {
 
   // ---- the settings card's state ----
 
-  // Opens the card at the top of its one page and gives the pane the keyboard, so one Esc
-  // closes it; or closes it.
-  setSettings(open) {
-    if (!open) { this.closeSettings(); return true; }
-    this.settingsOpen = true;
-    this.readModKeys();
-    this.filtering = false;
-    this.keysOpen = false;
-    this.detailsOpen = false;
-    this.quietRail();
-    this.cardOpens++;
-    this.cardPlaces = {};
-    this.cardViewH = {};
-    this.cardSizes = {};
-    this.cardSlots = {};
-    // A handle keeps its place from the last opening: its mark at 0 (child 1) takes the view
-    // back to the top, the way a new opening starts.
-    for (const h of Object.values(this.cardScrolls ?? {})) h.scroll_to_item(1);
-    this.setPage = "main";
-    this.leaveLinks();
-    this.quoteDraft = null;
-    this.setQuoteField(this.quoteKey);
-    this.cardRing = null;
-    this.h.focus();
-    return true;
-  }
-  // Closes the card. A field in it that had the keyboard hands it back to the pane; else the
-  // pane has it already, or another pane took it with the press that closed the card.
-  closeSettings() {
-    this.settingsOpen = false;
-    this.cardRing = null;
-    this.ringShow = null;
-    this.leaveLinks();
-    this.dropField();
-  }
-
-  // ---- the settings card's keys (issue 104) ----
-  //
-  // The pane keeps the keyboard while the card is open; only a text field on the card takes
-  // it, while the ring is on that field. Tab and Shift-Tab move a ring through the card's
-  // controls in the order they are drawn (cardStop), round the ends, and Enter and Space press
-  // the control it is on, as a click does. So the panel's keys and one Esc work whatever the
-  // ring is on, and nothing has to hand the keyboard back when the card closes or a control
-  // goes. The ring shows only after Tab: a pointer press on the card takes it away, and a press
-  // that moves it (ringMove) does nothing without one, so a click never shows a ring.
-
-  // The ring one stop on (1) or back (-1), from the field with the keyboard if one has it (a
-  // press in a field leaves the ring where it was, TRD-100), else from the ring. Onto a field,
-  // the field takes the keyboard; off one, the pane takes it back.
-  moveRing(step) {
-    const stops = this.cardStops ?? [];
-    const from = stops.find((s) => s.field && s.field.name === this.fieldFocused)?.id ?? this.cardRing ?? null;
-    this.ringTo(nextStop(stops.map((s) => s.id), from, step));
-    return true;
-  }
-  ringTo(id) {
-    const field = (this.cardStops ?? []).find((s) => s.id === id)?.field ?? null;
-    this.cardRing = id;
-    this.askReveal();
-    if (field) { this.fieldFocused = field.name; this.ruleFieldTook(field.name); field.input.focus(); }
-    else if (this.fieldFocused) { this.fieldFocused = null; this.h.focus(); }
-  }
-  // Enter or Space: the control with the ring, pressed as a click presses it.
-  pressRing(cx) {
-    const s = (this.cardStops ?? []).find((x) => x.id === this.cardRing);
-    if (!s) return false;
-    if (s.field) { this.ringTo(s.id); return true; }
-    s.press({}, cx);
-    return true;
-  }
-  // Where the ring goes when a press takes its control away; nothing while it is not shown.
-  ringMove(id) { if (this.cardRing && id) { this.cardRing = id; this.askReveal(); } }
-  // A control the ring can reach, in the order drawn: what Enter and Space do (its click), and
-  // for a text field its input and the name fieldFocused takes. The ring is 2 px of the accent,
-  // 3 px outside the control and round its corners, over nothing, so the control does not move;
-  // a field shows it has the keys with its own accent edge instead (and has them itself). The
-  // control with the ring is the one a screen reader hears as focused, where Herdr has the
-  // calls (0.1.15 and 0.1.16 do).
-  cardStop(el, t, id, press, { radius = 6, label = null, role = "button", field = null } = {}) {
-    this.cardStops.push({ id, press, field });
-    if (this.cardRing !== id || field) return el;
-    let out = el;
-    if ("role" in out) out = out.role(role);
-    if (label && "accessibility_label" in out) out = out.accessibility_label(label);
-    if ("aria_active_descendant" in out) out = out.aria_active_descendant();
-    return out.relative().child(div().absolute().top(-RING_OUT).left(-RING_OUT).right(-RING_OUT).bottom(-RING_OUT)
-      .rounded(radius + RING_OUT).border_2().border_color(t.accent));
-  }
-  // A new rule's or an opened rule's first control: its first type, or Change. A sender rule
-  // shows its two types while it is new, a link rule while its fields are untouched.
-  editorFirst(e) {
-    if (e.kind === "senders") return e.at == null || e.typeOpen ? `th-sender-type-${SENDER_TYPES[0][0]}` : "th-sender-type-change";
-    return (e.at == null && !e.touched) || e.typeOpen ? `th-rule-type-${LINK_TYPES[0]}` : "th-rule-type-change";
-  }
-  // A rule's Edit button on its page's list (n counts from 1).
-  editStop(kind, n) { return kind === "senders" ? `th-sender-edit-btn-${n}` : `th-rule-edit-btn-${n}`; }
-  // Leaving the Link rules or Sender rules page: a rule open in the editor is dropped unkept,
-  // and Undo goes.
-  leaveLinks() {
-    this.ruleEdit = null;
-    this.senderHits = null;
-    this.ruleUndo = null;
-  }
   // While the settings card or the keys sheet is open, it and its clear layer are all that
   // react: nothing under them takes a hover, a press or the wheel (settings-spacing 7). The
   // kit has no call that keeps a hover from reaching what lies under a layer, so each part
@@ -2482,470 +2245,6 @@ export default class Threads extends View {
   // hands the keyboard back to the pane, so the panel's keys work again.
   dropField() {
     if (this.fieldFocused) { this.fieldFocused = null; this.h.focus(); }
-  }
-
-  // ---- link rules and sender rules changed on the card (chat-look round 10) ----
-  // One editor serves both pages. kind is the list a rule is in, "links" or "senders", and
-  // the file's key that holds it; a rule's row, its editor and its Undo carry their kind.
-
-  // The kind of rule the page shown holds: the Sender rules page's, else the Link rules page's.
-  ruleKind() { return this.setPage === "senders" ? "senders" : "links"; }
-  inputsOf(kind) { return kind === "senders" ? this.senderInputs : this.ruleInputs; }
-  fieldsOf(kind) { return kind === "senders" ? SENDER_FIELDS : RULE_FIELDS; }
-  listOf(kind) { return (kind === "senders" ? this.senderList : this.linkList) ?? []; }
-
-  // Whether the card may change rules of a kind: not while the file holds text that is not
-  // settings (a hand edit in progress) or that kind is not a list, which a write would replace.
-  rulesEditable(kind = this.ruleKind()) {
-    return writable(this.prefsRaw) && this.rulesIn(this.prefsRaw, kind) != null;
-  }
-  // A change to the rules (Delete, Undo, the switch, Keep rule, Move up) while the card may
-  // not change them: refused, and the card's File line says why. Returns true when refused.
-  rulesRefused(kind = this.ruleKind()) {
-    if (this.rulesEditable(kind)) return false;
-    this.prefsError = writable(this.prefsRaw) ? rulesNotList(kind) : RULES_NOT_JSON;
-    return true;
-  }
-  // The rules of a kind a settings text holds, as copies to change: for links, the fresh
-  // install's rule for no file or an empty one; none for a file without the key (or one that
-  // does not parse); null when the key is not a list.
-  rulesIn(text, kind) {
-    if (text == null || String(text).trim() === "") return kind === "links" ? defaultLinks() : [];
-    let raw = null;
-    try { raw = JSON.parse(text); } catch { return []; }
-    if (raw?.[kind] == null) return [];
-    return Array.isArray(raw[kind]) ? raw[kind].map((r) => (r && typeof r === "object" && !Array.isArray(r) ? { ...r } : r)) : null;
-  }
-  // The rules as the file holds them, as copies to change: the list just written while its
-  // save runs, or the fresh install's link rule while there is no file.
-  fileRules(kind = this.ruleKind()) {
-    const pending = this.rulesPending[kind];
-    if (pending) return pending.map((r) => (r && typeof r === "object" ? { ...r } : r));
-    return this.rulesIn(this.prefsRaw, kind) ?? [];
-  }
-  // A list of a kind as the pane's rules now, before the file holds it. The notes of the
-  // other kind stay as they were.
-  useRules(kind, raw, cx) {
-    if (kind === "senders") {
-      const p = parseSenders(raw);
-      this.senderNotes = p.notes;
-      this.setSenders(p.rules, p.list, raw.length, cx);
-    } else {
-      const l = parseLinks(raw);
-      this.linkNotes = l.notes;
-      this.setLinks(l.rules, l.list, raw.length);
-    }
-    // The file's other notes stand: the quote key's, and the Trajectory object's (TRD-24).
-    this.prefsNotes = [...(this.quoteFileNote ? [this.quoteFileNote] : []), ...(this.linkNotes ?? []), ...(this.senderNotes ?? []), ...(this.trajNotes ?? [])];
-  }
-  // Applies a changed list at once, then writes it under its kind (settings.js keeps the
-  // rest). The save writes it only over the list it was made from: when the file's list
-  // changed meanwhile (a hand edit, another pane) or is no longer a list, nothing is written,
-  // the pane shows the file again and the card says why. undo: the Undo line a Delete just
-  // set, cleared when that Delete is not written, so Undo cannot add the rule a second time.
-  // kept: the rule Keep rule just closed. When its save is refused it opens again where its
-  // rule now is, with what was typed, and says why under its buttons (as draft PR 121 does
-  // for link rules), while the card is still on its page and no other rule is open.
-  writeRules(kind, raw, cx, undo = null, kept = null) {
-    const from = JSON.stringify(this.fileRules(kind));
-    this.rulesPending[kind] = raw;
-    this.useRules(kind, raw, cx);
-    this.followRules(raw);
-    const fits = (text) => {
-      const now = this.rulesIn(text, kind);
-      const why = now == null ? rulesNotList(kind) : JSON.stringify(now) !== from ? RULES_MOVED : null;
-      if (why && undo && this.ruleUndo === undo) this.ruleUndo = null;
-      if (why && kept && !this.ruleEdit && this.settingsOpen && this.setPage === kind) {
-        this.ruleEdit = kept;
-        for (const [k] of this.fieldsOf(kind)) this.setRuleField(k, kept.draft[k], kind);
-      }
-      if (why && kept && this.ruleEdit === kept) kept.refused = why;
-      return why;
-    };
-    const chain = this.changePrefs({}, cx, { [kind]: raw }, fits);
-    chain.then(() => { if (!this.forgotten && this.rulesPending[kind] === raw) this.rulesPending[kind] = null; });
-    return chain;
-  }
-  // The list changed, here or in the file: the open rule and the Undo line follow their
-  // rules by what they hold, not by place (the nearest same rule, for twins). An open rule
-  // that is gone from the list (changed in the file, or removed) becomes a new, unkept rule
-  // where it was, with what was typed in it.
-  followRules(raw) {
-    const keys = raw.map((r) => JSON.stringify(r));
-    const near = (key, at) => {
-      let best = -1;
-      keys.forEach((k, i) => { if (k === key && (best < 0 || Math.abs(i - at) < Math.abs(best - at))) best = i; });
-      return best;
-    };
-    const e = this.ruleEdit;
-    if (e && e.at != null) {
-      const i = near(e.key, e.at);
-      if (i >= 0) e.at = i;
-      else Object.assign(e, { insertAt: Math.min(e.at, raw.length), at: null, key: null, lost: true, touched: true, typeOpen: false });
-    }
-    const u = this.ruleUndo;
-    if (u) {
-      const before = u.prev != null ? near(u.prev, u.at - 1) : -1;
-      const after = u.next != null ? near(u.next, u.at) : -1;
-      u.at = before >= 0 ? before + 1 : after >= 0 ? after : Math.min(u.at, raw.length);
-    }
-  }
-  // A draft as the file's rule: the keys in a fixed order, the optional ones only when set,
-  // and any key this version does not know kept from the rule it replaces. A sender rule
-  // keeps the one of prefix and pattern that Matches by names.
-  ruleObject(d, base, kind = "links") {
-    const o = {};
-    if (d.name.trim()) o.name = d.name.trim();
-    let known;
-    if (kind === "senders") {
-      o[d.by] = d[d.by];
-      known = ["name", "prefix", "pattern", "example", "on"];
-    } else {
-      if (d.type !== "custom") o.type = d.type;
-      const desc = d.description.replace(/\s+/g, " ").trim();
-      if (desc) o.description = desc;
-      o.pattern = d.pattern;
-      o.url = d.url.trim();
-      known = ["name", "type", "description", "pattern", "url", "example", "on"];
-    }
-    if (d.example) o.example = d.example;
-    if (!d.on) o.on = false;
-    for (const [k, v] of Object.entries(base && typeof base === "object" ? base : {})) if (!known.includes(k)) o[k] = v;
-    return o;
-  }
-  setRuleField(k, v, kind = this.ruleEdit?.kind ?? "links") {
-    this.ruleSetting = true;
-    try { this.inputsOf(kind)[k]?.set_value(v ?? ""); } finally { this.ruleSetting = false; }
-  }
-  // Opens rule `at` (its index in the file) in place, or a new rule (at null) placed at
-  // insertAt, blank or filled from `from` (Duplicate). One rule is open at a time.
-  openRule(at, from = null, insertAt = null, kind = this.ruleKind()) {
-    if (!this.rulesEditable(kind)) return;
-    const raw = this.fileRules(kind);
-    const senders = kind === "senders";
-    let d;
-    let base = null;
-    if (at != null) {
-      const r = this.listOf(kind)[at];
-      if (!r) return;
-      base = raw[at];
-      const name = typeof base?.name === "string" ? base.name : "";
-      d = senders
-        ? { name, by: r.pattern && !r.prefix ? "pattern" : "prefix", prefix: r.prefix, pattern: r.pattern, example: r.example, on: r.on }
-        : { name, description: r.description, pattern: r.pattern, url: r.url, example: r.example, type: r.type, on: r.on };
-    } else if (from) d = { ...from, name: from.name ? `${from.name} copy`.slice(0, 40) : "" };
-    else if (senders) d = { name: "", by: "prefix", prefix: "", pattern: "", example: "", on: true };
-    else d = { name: "", description: "", pattern: "", url: "", example: "", type: "custom", on: true };
-    if (this.fieldFocused?.startsWith("rule-")) { this.fieldFocused = null; this.h.focus(); }
-    const e = { kind, at, key: at != null ? JSON.stringify(base) : null, lost: false, insertAt: insertAt ?? raw.length, base, draft: d, touched: Boolean(from), typeOpen: false,
-      shown: senders ? { prefix: null, pattern: null } : { pattern: null, url: null }, faults: null, result: null, lastGood: null, stale: false, gen: 0, refused: null,
-      // The control the ring was on, which it goes back to when the rule closes unkept.
-      from: this.cardRing };
-    this.ruleEdit = e;
-    this.ringMove(this.editorFirst(e));
-    // A new rule (Add rule, or Use on a template) opens at the end of the list, which may be
-    // out of view: the card scrolls to show as much of it as fits from its first line, ring
-    // or no ring.
-    if (at == null && !from) this.askReveal(this.editorFirst(e), true);
-    for (const [k] of this.fieldsOf(kind)) this.setRuleField(k, d[k], kind);
-    this.ruleCheck();
-    // A kept rule that is not working says why at once.
-    if (at != null) for (const f of Object.keys(e.shown)) e.shown[f] = e.faults[f];
-  }
-  closeRule() {
-    const from = this.ruleEdit?.from;
-    this.ruleEdit = null;
-    this.senderHits = null;
-    if (this.fieldFocused?.startsWith("rule-")) { this.fieldFocused = null; this.h.focus(); }
-    this.ringMove(from);
-  }
-  // A type pressed: in a new rule whose Finds, Opens and Example are untouched it fills them
-  // (and the name, unless one was typed); otherwise it is only the label.
-  chooseType(k) {
-    const e = this.ruleEdit;
-    if (e?.kind !== "links" || !LINK_TYPES.includes(k)) return;
-    e.draft.type = k;
-    if (e.at == null && !e.touched) {
-      const tpl = LINK_TEMPLATES[k].rule;
-      const names = Object.values(LINK_TEMPLATES).map((x) => x.rule?.name).filter(Boolean);
-      for (const f of ["pattern", "url", "example"]) e.draft[f] = tpl?.[f] ?? "";
-      if (!e.draft.name || names.includes(e.draft.name)) e.draft.name = tpl?.name ?? "";
-      for (const [f] of RULE_FIELDS) this.setRuleField(f, e.draft[f]);
-      this.ruleCheck();
-    } else e.typeOpen = false;
-    this.ringMove(this.editorFirst(e) === "th-rule-type-change" ? "th-rule-type-change" : `th-rule-type-${k}`);
-  }
-  // A field of the open rule took the keyboard, by a press or by Tab (tag: its fieldFocused
-  // name, on either page). The type rows Change opened fold back, as a key in Starts with or
-  // Finds folds them, so the fields are where they were before Change; and a ring shown moves
-  // onto the field, so Tab goes on from there. With no ring shown, none comes (TRD-100). A new
-  // link rule's rows, shown while its fields are untouched, stay.
-  ruleFieldTook(tag) {
-    const e = this.ruleEdit;
-    if (!e) return;
-    const head = fieldTag(e.kind);
-    const k = tag?.startsWith(head) ? tag.slice(head.length) : null;
-    if (!this.fieldsOf(e.kind).some(([f]) => f === k)) return;
-    e.typeOpen = false;
-    if (this.cardRing) this.cardRing = `th-rule-f-${k}`;
-  }
-  // A sender rule's type pressed: its field shows, with the text it had, and on a kept rule
-  // the two rows fold back to one line.
-  chooseSenderType(by) {
-    const e = this.ruleEdit;
-    if (e?.kind !== "senders" || !SENDER_TYPES.some(([k]) => k === by)) return;
-    e.typeOpen = false;
-    this.ringMove(e.at == null ? `th-sender-type-${by}` : "th-sender-type-change");
-    if (e.draft.by === by) return;
-    if (this.fieldFocused?.startsWith("rule-")) { this.fieldFocused = null; this.h.focus(); }
-    e.draft.by = by;
-    e.shown = { prefix: null, pattern: null };
-    this.ruleCheck();
-  }
-  // Use on a template: a new rule filled from it, its type pressed, not kept until Keep rule.
-  // The open rule names the template it started from (ruleShell).
-  useSenderExample(k) {
-    const x = SENDER_EXAMPLES[k];
-    if (!x) return;
-    this.openRule(null, null, null, "senders");
-    const e = this.ruleEdit;
-    if (e?.kind !== "senders") return;
-    Object.assign(e.draft, x.rule, { by: x.by });
-    e.touched = true;
-    e.template = x.rule.name;
-    for (const [f] of SENDER_FIELDS) this.setRuleField(f, e.draft[f], "senders");
-    this.ruleCheck();
-  }
-  // A key in one of the rule's fields. Good news at every key; a fault shows when typing
-  // stops for REASON_PAUSE, when the field is left or on Keep rule, and once shown it follows
-  // the field and goes the moment the rule runs.
-  ruleTyped(k, cx, kind = "links") {
-    if (this.ruleSetting) return;
-    const e = this.ruleEdit;
-    if (!e || e.kind !== kind) return;
-    const inp = this.inputsOf(kind)[k];
-    const max = this.fieldsOf(kind).find((f) => f[0] === k)?.[3] ?? 200;
-    let v = String(inp.value() ?? "");
-    if (v.length > max) { v = v.slice(0, max); this.setRuleField(k, v, kind); }
-    e.draft[k] = v;
-    if (k === "pattern" || k === "url" || k === "example" || k === "prefix") { e.touched = true; e.typeOpen = false; }
-    this.ruleCheck();
-    const gen = ++e.gen;
-    this.after(cx, REASON_PAUSE, (cx) => { if (this.ruleEdit === e && e.gen === gen) { this.ruleShow(k); cx.notify(); } });
-  }
-  // Shows the fault of a field that can have one (Finds and Opens, or Starts with and
-  // Pattern), if it has one; an empty field waits for Keep rule.
-  ruleShow(k) {
-    const e = this.ruleEdit;
-    if (!e || !(k in e.shown) || !e.draft[k]) return;
-    e.shown[k] = e.faults[k];
-  }
-  // The open rule's faults, one per field, and what it does to its example. A pattern that
-  // does not run keeps the last result that did, dimmed.
-  ruleCheck() {
-    const e = this.ruleEdit;
-    if (e.kind === "senders") return this.senderCheck();
-    const d = e.draft;
-    const url = d.url.trim();
-    const pf = d.pattern ? ruleFault({ pattern: d.pattern, url: "https://example.com/$1" }) : "no pattern";
-    const uf = url ? ruleFault({ pattern: "x(\\d)", url }) : "no url";
-    e.faults = { pattern: pf ?? (uf ? null : ruleFault({ pattern: d.pattern, url })), url: uf };
-    for (const f of ["pattern", "url"]) if (e.shown[f] != null) e.shown[f] = e.faults[f];
-    e.repo = this.repoSig();
-    if (e.faults.pattern || e.faults.url) { e.stale = true; return; }
-    e.result = this.ruleResult(e);
-    e.lastGood = e.result;
-    e.stale = false;
-  }
-  // A sender rule's fault, in parseSenders' words, is on the field its type names: the draft
-  // alone, as the file would read it (settings.js checkSender).
-  senderCheck() {
-    const e = this.ruleEdit;
-    const d = e.draft;
-    const f = d.by;
-    const { rule, why } = d[f] ? checkSender({ [f]: d[f] }) : { rule: null, why: `no ${f}` };
-    e.faults = { prefix: null, pattern: null, [f]: why };
-    for (const k of ["prefix", "pattern"]) if (e.shown[k] != null) e.shown[k] = e.faults[k];
-    e.rule = why ? null : rule;
-    if (why) { e.stale = true; return; }
-    e.result = this.senderResult(e, rule);
-    e.lastGood = e.result;
-    e.stale = false;
-  }
-  // What a sender rule does to its example, as the reader would (core/turns.js ruleSender:
-  // the first line, its first 100 characters): the example with the sender's name marked and
-  // the label a match shows, or no match; a rule higher in the list that takes it first; and
-  // whether the example runs past what a rule reads. null with no example.
-  senderResult(e, rule) {
-    const d = e.draft;
-    if (!d.example) return null;
-    const past = pastRuleText(d.example);
-    const hit = ruleSender([rule], d.example);
-    if (!hit) return { past };
-    const pos = e.at ?? e.insertAt;
-    const above = (this.senders ?? []).filter((r) => r.n - 1 < pos);
-    const first = above.length ? ruleSender(above, d.example) : null;
-    const beaten = first ? (this.senderList[first.rule - 1]?.name ?? "A rule above") : null;
-    return { pieces: senderPieces(rule, d.example) ?? [{ t: d.example }], label: hit.name ? `${hit.name} · matched by rule` : "matched by rule", beaten, past };
-  }
-  // How many of the prompts typed in this pane's sessions a sender rule matches on its own
-  // (a rule above it may take some first), as the reader marks them (turns.js typedTurn and
-  // ruleSender): { hits, of }, or null with no rule or no typed prompt, and null while the
-  // count is still going. A rule may take many steps on a prompt (settings.js senderCost), so
-  // the count runs for COUNT_MS a draw at most and goes on in the next (senderHitsLeft).
-  // A turn's prompt never changes and a typed turn stays typed, and turns are only added or
-  // cut back to where the session settled (turns.js rewindTail). So for the rule's text each
-  // session keeps how far its turns were read and the last turn read: a draw reads only the
-  // turns added since, and a session is read again from its start only when its turns were
-  // cut back or it is another session. That progress holds the sessions it read, so it goes
-  // when the rule closes, the page is left, the pane follows another transcript (pick), or a
-  // draw draws no count (render, senderHitsDrawn).
-  senderMatches(rule) {
-    if (!rule) return null;
-    this.senderHitsDrawn = true;
-    const rk = `${rule.re.source}/${rule.re.flags}|${rule.named ? 1 : 0}`;
-    let c = this.senderHits;
-    if (c?.rk !== rk) c = this.senderHits = { rk, per: [], shown: null };
-    const fresh = (s) => ({ s, id: s.id, n: 0, last: null, hits: 0, of: 0 });
-    c.per = this.sessions.map((s) => c.per.find((p) => p.s === s && p.id === s.id) ?? fresh(s));
-    const until = now() + COUNT_MS;
-    let hits = 0;
-    let of = 0;
-    let left = false;
-    for (let i = 0; i < c.per.length; i++) {
-      let p = c.per[i];
-      const turns = p.s.turns;
-      if (p.n > turns.length || (p.n && turns[p.n - 1] !== p.last)) p = c.per[i] = fresh(p.s);
-      while (!left && p.n < turns.length) {
-        const t = (p.last = turns[p.n++]);
-        if (!typedTurn(t)) continue;
-        p.of++;
-        if (ruleSender([rule], t.prompt)) p.hits++;
-        if (now() > until) left = true;
-      }
-      if (p.n < turns.length) left = true;
-      hits += p.hits;
-      of += p.of;
-    }
-    // Read by the draw that built this editor (render), and set again only by the next one.
-    if (left) { this.senderHitsLeft = true; return null; }
-    if (!of) return null;
-    if (c.shown?.hits !== hits || c.shown.of !== of) c.shown = { hits, of };
-    return c.shown;
-  }
-  // The line under the open rule's result: how many typed prompts here it matches.
-  senderMatchLine(n) {
-    if (n.of === 1) return n.hits ? "Matches the one prompt typed in this conversation." : "Does not match the one prompt typed in this conversation.";
-    const of = `${fmtCount(n.of)} prompts typed in this conversation`;
-    return n.hits ? `Matches ${fmtCount(n.hits)} of the ${of}.` : `Matches none of the ${of}.`;
-  }
-  // The session's repository changed (another session, another folder) under the open
-  // rule: its example's result is worked out again for the new one.
-  ruleRepoCheck() {
-    const e = this.ruleEdit;
-    if (e?.kind !== "links" || e.repo === this.repoSig()) return;
-    e.repo = this.repoSig();
-    if (!e.stale) e.result = e.lastGood = this.ruleResult(e);
-  }
-  ruleResult(e) {
-    const d = e.draft;
-    const url = d.url.trim();
-    const rule = { n: 0, name: d.name || "This rule", re: new RegExp(d.pattern, "g"), url, host: templateHost(url), repo: /\{(repo|owner)\}/.test(url) };
-    if (!d.example) return { line: "Type an example to see what this rule links." };
-    const away = this.repoAway(rule);
-    if (away) return { pieces: [{ t: d.example }], under: away };
-    const ctx = this.linkCtx();
-    const pieces = linkPieces(d.example, [rule], ctx);
-    const hit = pieces.find((p) => p.url)?.url ?? null;
-    if (!hit) return { pieces, under: "Finds nothing in its example" };
-    // A rule higher in the list that takes the same text first.
-    const pos = e.at ?? e.insertAt;
-    const above = (this.links ?? []).filter((r) => r.n - 1 < pos);
-    let beaten = null;
-    if (above.length && !linkPieces(d.example, [...above, rule], ctx).some((p) => p.url === hit)) {
-      beaten = above.find((r) => linkPieces(d.example, [r], ctx).some((p) => p.url))?.name ?? "A rule above";
-    }
-    return { pieces, under: hit, url: hit, beaten };
-  }
-  // Keep rule (or Enter in a field): a rule that would not run stays open with its reasons,
-  // and the first faulty field takes the keys.
-  keepRule(cx) {
-    const e = this.ruleEdit;
-    if (!e) return false;
-    this.ruleCheck();
-    const bad = Object.keys(e.faults).filter((f) => e.faults[f]);
-    if (bad.length) {
-      for (const f of bad) e.shown[f] = e.faults[f];
-      if (this.cardRing) this.cardRing = `th-rule-f-${bad[0]}`;
-      this.fieldFocused = `${fieldTag(e.kind)}${bad[0]}`;
-      this.inputsOf(e.kind)[bad[0]].focus();
-      return false;
-    }
-    if (this.rulesRefused(e.kind)) { e.refused = this.prefsError; return false; }
-    const raw = this.fileRules(e.kind);
-    this.followRules(raw);
-    const o = this.ruleObject(e.draft, e.base, e.kind);
-    const at = e.at ?? Math.min(e.insertAt, raw.length);
-    if (e.at != null) raw[e.at] = o;
-    else raw.splice(at, 0, o);
-    this.closeRule();
-    this.ringMove(this.editStop(e.kind, at + 1));
-    this.writeRules(e.kind, raw, cx, null, e);
-    return true;
-  }
-  // The switch on a row: off keeps the rule and links (or marks) nothing with it.
-  toggleRule(at, cx, kind = this.ruleKind()) {
-    if (this.rulesRefused(kind)) return;
-    const raw = this.fileRules(kind);
-    const o = raw[at];
-    if (!o || typeof o !== "object") return;
-    if (o.on === false) delete o.on;
-    else o.on = false;
-    this.writeRules(kind, raw, cx);
-  }
-  // Remove: gone at once, with Undo in its place until the page is left or another goes.
-  removeRule(at, cx, kind = this.ruleKind()) {
-    if (this.rulesRefused(kind)) return;
-    const raw = this.fileRules(kind);
-    if (at < 0 || at >= raw.length) return;
-    const key = (r) => (r === undefined ? null : JSON.stringify(r));
-    const prev = at > 0 ? key(raw[at - 1]) : null;
-    const next = key(raw[at + 1]);
-    const [rule] = raw.splice(at, 1);
-    // Its neighbors, so Undo puts it back beside them whatever moved meanwhile.
-    this.ruleUndo = { kind, at, rule, prev, next, name: this.listOf(kind)[at]?.name ?? `Rule ${at + 1}` };
-    if (this.ruleEdit?.at === at) this.closeRule();
-    this.ringMove("th-rule-undo");
-    this.writeRules(kind, raw, cx, this.ruleUndo);
-  }
-  undoRemove(cx) {
-    const u = this.ruleUndo;
-    if (!u || this.rulesRefused(u.kind)) return;
-    const raw = this.fileRules(u.kind);
-    this.followRules(raw);
-    raw.splice(Math.min(u.at, raw.length), 0, u.rule);
-    this.ruleUndo = null;
-    this.ringMove(this.editStop(u.kind, Math.min(u.at, raw.length - 1) + 1));
-    this.writeRules(u.kind, raw, cx);
-  }
-  // Move up: the open rule one place higher, so it takes text before the rule it passes.
-  moveRuleUp(cx) {
-    const e = this.ruleEdit;
-    if (!e || e.at == null || e.at < 1 || this.rulesRefused(e.kind)) return;
-    const raw = this.fileRules(e.kind);
-    [raw[e.at - 1], raw[e.at]] = [raw[e.at], raw[e.at - 1]];
-    e.at -= 1; // so the twin nearest the new place is the one followed
-    if (e.at === 0 && this.cardRing === "th-rule-up") this.cardRing = "th-rule-dup";
-    this.writeRules(e.kind, raw, cx);
-    this.ruleCheck();
-  }
-  // Duplicate: a new rule under this one, filled from it, not kept until Keep rule.
-  duplicateRule() {
-    const e = this.ruleEdit;
-    if (!e) return;
-    this.openRule(null, { ...e.draft }, (e.at ?? e.insertAt) + 1, e.kind);
-    // Discard goes back to where the rule it copies was opened from.
-    if (this.ruleEdit) this.ruleEdit.from = e.from;
   }
 
   // ---- pins (pins.js has the file's format) ----
@@ -3029,7 +2328,7 @@ export default class Threads extends View {
     // No terminal status in the key: whether a pin's turn is live does not depend on it
     // (isLive), and reading it here, once per row drawn, read Herdr's panes thousands of
     // times a draw in a long session.
-    const memoKey = `${this.pinVer}|${this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}`).join(",")}|${this.sel}|${this.sel && this.open.has(this.sel) ? 1 : 0}`;
+    const memoKey = `${this.pinVer}|${this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}.${droppedOf(s)}.${s.endTail ? 1 : 0}`).join(",")}|${this.sel}|${this.sel && this.open.has(this.sel) ? 1 : 0}`;
     if (this.pinMemoKey === memoKey) return this.pinMemo;
     const out = [];
     this.sessions.forEach((s, si) => {
@@ -3044,13 +2343,14 @@ export default class Threads extends View {
         const turn = ids.get(pin.id) ?? null;
         const key = turn ? `${si}:${turn.n}` : null;
         if (turn) pin.n = turn.n + dropped;
-        const live = turn ? this.isLive(s, si, turn.n - 1) : false;
+        const live = turn ? this.isLive(s, si, placeOf(s.turns, turn.n)) : false;
         // An open, selected turn is being read, so nothing in it is new.
         if (turn && !live && key === this.sel && this.open.has(key)) {
           const seen = seenOf(turn);
           if (seen.len !== pin.seen?.len || seen.fu !== pin.seen?.fu) { pin.seen = seen; this.pinChangedLater(this.sessionKey(s)); }
         }
-        out.push({ pin, s, si, turn, key, state: pinState({ turn, loaded: s.loaded, live, seen: pin.seen, n: pin.n, dropped }) });
+        // A session shown by its tail (endwin.js) is not read yet: a pin before the tail is not gone.
+        out.push({ pin, s, si, turn, key, state: pinState({ turn, loaded: s.loaded && !s.endTail, live, seen: pin.seen, n: pin.n, dropped }) });
       }
     });
     out.sort(byTime);
@@ -3152,6 +2452,8 @@ export default class Threads extends View {
     const p = this.pinnedList()[i];
     if (!p) return false;
     if (!p.turn) {
+      // Before the turns held: they load back to it, and the pin is gone to then (endwin.js).
+      if (p.state === "beyond" && this.reachFor(p.s, p.pin.n, cx, { pin: p.pin })) return true;
       this.say(p.state === "gone" ? `#${p.pin.n} is no longer in this session. Unpin to clear it.` : p.state === "beyond" ? `#${p.pin.n} is older than the turns this session shows` : "Still reading this session", "pin", cx, 4000);
       return true;
     }
@@ -3351,6 +2653,10 @@ export default class Threads extends View {
     // A refusal is for its session: another one (a /clear, a new session) is read.
     if (this.refused && this.refused.file !== s?.file) this.refused = null;
     if (!s || this.refused) return;
+    // A session of this computer waits for the settings, which say whether its server reads it:
+    // readPrefs starts the read, or the 1 s timer when they have not come (prefsLate).
+    if (!s.on && !this.prefsLoaded && !this.prefsLate && !localNo()) { this.readHeld = true; return; }
+    this.readHeld = false;
     // A Pinned or Trajectory pane on a session another pane found too large for the window
     // reads none of it (budget.js), counting the other panes and this pane's other sessions,
     // as the guard after each chunk does.
@@ -3446,8 +2752,9 @@ export default class Threads extends View {
             beat();
             try { return await this.wsUp(cx); } finally { if (live()) { this.readWaiting = false; beat(); } }
           };
-          // This computer's sessions: through its own server only with the beta switch on.
-          const srv = s.on ? serverOn(s.on) : this.serverLocal === true && (await linkUp());
+          // This computer's sessions: through its own server unless the switch is off or its
+          // Node cannot run one (localOn).
+          const srv = s.on ? serverOn(s.on) : this.localOn() && (await linkUp());
           if (!live()) return;
           if (!s.on && !srv && this.serverLocal !== true) this.wsLetGo();
           else if (!s.on && !srv && this.wsSubbed) { windowState().ws?.unsubscribe(this); this.wsSubbed = null; }
@@ -3634,7 +2941,8 @@ export default class Threads extends View {
           this.shareSeen = this.shareMark(s);
           this.tellSharers(s);
           // Read through this computer's server: its pushes follow the session from here.
-          if (s.srv && !s.on) this.wsFollow(s, cx);
+          // Not while only its tail is shown (endwin.js): a push holds turns by their numbers.
+          if (s.srv && !s.on && !s.endTail) this.wsFollow(s, cx);
         } while (this.readAgain && live());
       } catch (e) {
         if (this.readGen === gen) {
@@ -3674,7 +2982,16 @@ export default class Threads extends View {
     const addr = serverAddr(s.file);
     let grew = false;
     let rounds = 0;
+    // The newest page first (pullEnd), at the start and after a window's server was replaced.
+    let end = true;
     for (;;) {
+      if (end) {
+        end = false;
+        const e = await this.pullEnd(s, cx, io);
+        if (e === null) return null;
+        if (e === "tail") return true;
+        if (e) grew = true;
+      }
       let next = null;
       let page = 0;
       let last = null;
@@ -3713,7 +3030,12 @@ export default class Threads extends View {
         beat();
         page++;
         // The file was replaced, or the server is another one: it sends every turn again.
-        if (r.replaced && page === 1 && s.cursor) this.restart(s);
+        if (r.replaced && page === 1 && s.cursor) {
+          this.restart(s);
+          // It held a window: this reply (every turn again) is dropped, and the session opens
+          // at its end again (pullEnd), with as many turns as it held.
+          if (winOf(s).back != null) { end = true; break; }
+        }
         // The pane's versions are the server's plus vbase. One moved on here since the last
         // reply (a trim, new sender rules) moves vbase on, so the server's next ones land above it.
         if (s.version > (s.srvV ?? 0) + (s.vbase ?? 0)) s.vbase = s.version - (s.srvV ?? 0);
@@ -3733,7 +3055,8 @@ export default class Threads extends View {
         // the rest keep their numbers less those, as trim gave them. Counted again after a big
         // turn's pieces: another pane joining the session meanwhile can trim it (joined).
         for (const w of r.turns ?? []) {
-          if (w.n <= droppedOf(s)) continue;
+          // A turn before the ones held changed: its rows from the server are asked for again.
+          if (w.n <= droppedOf(s)) { feedStale(s, w.n); continue; }
           const t = w?.big ? await this.serverTurn(s, addr, w.n, live) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
@@ -3766,7 +3089,7 @@ export default class Threads extends View {
         }
       } while (next && live());
       if (!live()) return null;
-      if (again) {
+      if (again || end) {
         if (this.mem) dropRead(this.mem, gen);
         continue;
       }
@@ -3807,10 +3130,169 @@ export default class Threads extends View {
       beat();
     }
   }
+  // A Chat's session with nothing read opens at its end (endwin.js paneOpen), and serverPull
+  // goes on from its cursor. null: the read stopped. "tail": a tail is shown. true: the page is
+  // in. false: the whole pull.
+  pullEnd(s, cx, io) { return paneOpen(this, s, capsOn(s.on), () => this.endIo(s, cx, io)); }
+  // What endwin.js needs of this pane for session s. io: a read's (serverPull), which holds the
+  // window's read turn while a request is out; none for a page before, asked outside a read.
+  endIo(s, cx, io = null) {
+    const addr = serverAddr(s.file);
+    const live = io?.live ?? (() => !this.forgotten && this.sessions.includes(s));
+    const ask = (f) => rpcOn(s.on, "turns", { ...addr, ...f, wait_ms: SERVER_PULL_MS }, this);
+    return {
+      pane: this, caps: capsOn(s.on), live,
+      ask: io ? (f) => this.heldAsk(io, cx, () => ask(f)) : ask,
+      big: (n) => this.serverTurn(s, addr, n, live),
+      mark: (t) => markTurn(t, s.senders),
+      sleep: (ms) => cx.sleep(ms),
+      tick: () => { io?.beat(); if (!this.resting) cx.notify(); },
+      shifted: (k) => this.trimmedAll(s, k),
+      guard: () => this.guard(s),
+      done: () => {
+        if (io && this.mem) dropRead(this.mem, io.gen);
+        for (const p of [this, ...sharers(s)]) if (p.mem) p.mem.bytes = p.heldBytes();
+        this.tellSharers(s);
+      },
+    };
+  }
+  // One call of a read, which waits for the window's read turn and holds it while the call is
+  // out (budget.js takeRead), as serverPull's own pages do. null when the read stopped.
+  async heldAsk({ gen, live, beat }, cx, call) {
+    while (this.mem && !takeRead(this.mem, gen)) {
+      this.readWaiting = true;
+      beat();
+      await cx.sleep(READ_TURN_MS);
+      if (!live()) return null;
+    }
+    this.readWaiting = true;
+    if (this.mem) holdRead(this.mem, gen, Date.now(), true);
+    let r;
+    try { r = await call(); } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
+    if (!live()) return null;
+    this.readWaiting = false;
+    beat();
+    return r;
+  }
+  // Whether this pane wants every turn before the ones held of s, wherever its reader is: it
+  // shows its Trajectory, with no rows from the session's server (fedBy). A search does not:
+  // with no result of the server's to draw from (it has no search, refused this one, or
+  // failed), the pane searches the turns it holds and says so (searchPart).
+  olderAll(s) {
+    return Boolean(this.traj && !this.fedBy(s));
+  }
+  // What a search's count covers when it is not the whole session: the pane's own search of
+  // the turns it holds of a session held by its end (" in the newest 50 turns"), or "".
+  searchPart() {
+    const s = this.current();
+    const q = this.filterText();
+    if (!s || !q || this.view === "pinned" || !droppedOf(s) || this.searchView(s, q)) return "";
+    return ` in the newest ${s.turns.length.toLocaleString("en-US")} turns`;
+  }
+  // Whether this pane's Trajectory gets the rows of the turns it does not hold of s from the
+  // session's server (ledgerfeed.js), so those turns stay out of the pane: the server has the
+  // ledger op and gives a session by its end. Else every turn comes, as before (olderAll).
+  fedBy(s) {
+    if (!this.traj || this.pinnedPane) return false;
+    const caps = capsOn(s.on);
+    return feedOk(caps) && endOk(caps);
+  }
+  // Whether the Trajectory holds the first k turns held of s: its selected row is of one.
+  fedKeeps(s, k) {
+    const si = this.sessions.indexOf(s);
+    const m = /^(?:tr:)?(\d+):(\d+)(?=:|$)/.exec(this.tsel ?? "");
+    return Boolean(m) && Number(m[1]) === si && Number(m[2]) <= k;
+  }
+  // Whether the rows of the first k turns held of s are here from its server already, for a
+  // Trajectory that would list them once the turns go (endwin.js letGo).
+  fedFor(s, k) { return feedReady(s, droppedOf(s) + k); }
+  // The highest turn of s whose rows are wanted from its server: the turns not held, and the
+  // ones the window lets go of next.
+  feedUpto(s) {
+    const caps = capsOn(s.on);
+    return droppedOf(s) + (this.olderAll(s) || sideOn(s, this) ? 0 : letGo(s, caps, this, false));
+  }
+  // The sender rules as the settings file has them, for the server to mark the turns by.
+  feedSenders() {
+    const m = this.feedSendersMemo;
+    if (m?.ver === this.senderListVer) return m.list;
+    const list = (this.senderList ?? []).map((r) => ({ name: r.name, ...(r.prefix ? { prefix: r.prefix } : {}), ...(r.pattern ? { pattern: r.pattern } : {}), ...(r.on ? {} : { on: false }) }));
+    this.feedSendersMemo = { ver: this.senderListVer, list };
+    return list;
+  }
+  // The sessions whose older rows a pull is due for now.
+  feedDue() {
+    if (!this.traj || this.resting) return [];
+    return this.sessions.filter((s) => {
+      if (!s?.srv || !s.loaded || !this.fedBy(s)) return false;
+      // A subagent's late notice changes a row of a turn that is not held.
+      feedAgents(s);
+      return feedWants(s, capsOn(s.on), this.feedUpto(s));
+    });
+  }
+  // Asks each such session's server for the rows (ledgerfeed.js feedPull). A server that
+  // cannot give them is left: the turns come instead (olderAll).
+  feedCheck(cx) {
+    for (const s of this.feedDue()) {
+      const addr = serverAddr(s.file);
+      const caps = capsOn(s.on);
+      const io = {
+        caps, senders: this.feedSenders(),
+        ask: (op, f) => rpcOn(s.on, op, { ...addr, ...f }, this),
+        live: () => !this.forgotten && this.sessions.includes(s),
+        sleep: (ms) => cx.sleep(ms),
+        tick: () => { if (!this.resting) cx.notify(); },
+      };
+      const upto = this.feedUpto(s);
+      cx.spawn(async (cx) => {
+        const got = await feedPull(s, io, upto);
+        if (this.forgotten) return;
+        if (got === "failed" && feedOf(s).fails >= FEED_FAILS) feedOff(caps);
+        if (!this.resting) cx.notify();
+        const wait = feedOf(s).wait - Date.now();
+        if (wait <= 0 || got === "ok" || got === "off") return;
+        await cx.sleep(wait);
+        if (!this.forgotten && !this.resting) cx.notify();
+      });
+    }
+  }
+  // After k turns of s went from the front of what is held (k under 0: came). before: ahead of
+  // the pane's keys moving, when the Trajectory's keys of the turns that go take the keys the
+  // server's rows have (goneKey); after: its keys of rows from the server whose turns are held
+  // now take the turns' own (heldKey).
+  feedKeys(s, si, k, before) {
+    if (before && !(k > 0 && this.fedBy(s))) return;
+    if (!before && k < 0) feedTidy(s);
+    const cut = droppedOf(s);
+    const to = before ? (key) => goneKey(key, si, k, cut - k) : (key) => { const p = oldParts(key); return p && p.si === si ? heldKey(key, cut) : key; };
+    for (const f of ["tsel", "tselAuto", "tnewest", "tscrollTo", "ttop"]) if (this[f] != null) this[f] = to(this[f]);
+    if (this.tback?.key != null) this.tback = { ...this.tback, key: to(this.tback.key) };
+  }
+  // The reader picked the row of a turn that is not held: the turns back to it come (reachFor),
+  // so the Chat can show it, as it does any turn picked here.
+  reachRow(key, cx) {
+    const p = oldParts(key);
+    const s = p ? this.sessions[p.si] : null;
+    if (s && cx) this.reachFor(s, p.n, cx, { row: true });
+  }
+  // What the line over a session held by its end depends on, and what olderPlan asks by.
+  endOpts(s) {
+    return { caps: capsOn(s.on), room: !this.mem || windowBytes() <= BUDGET * OLDER_ROOM, all: this.olderAll(s) || sideOn(s, this) };
+  }
+  // The line over session s's turns (endwin.js endNote), or null for one held whole.
+  endLine(s) { return s.endTail || droppedOf(s) ? endNote(s, this.endOpts(s)) : null; }
+  // The page before what the pane holds of its session when one is wanted, or the turns far
+  // from the view let go (endwin.js paneCheck), for each session the pane shows. Run after a
+  // draw that found it due (olderNow), and from the 1 s timer; never while the window rests.
+  olderCheck(cx) { this.feedCheck(cx); paneCheck(this, cx); }
+  olderNow() { return paneDue(this) || this.feedDue().length > 0; }
+  // Whether this computer's sessions are read through its server: the switch is on (it is
+  // unless the settings say false) and nothing says this computer cannot run one (localNo).
+  localOn() { return this.serverLocal === true && !localNo(); }
   // Whether this computer's link is up, opened for the window first if need be (localLink).
-  // With the beta switch off, never: no link is opened, and no server started here.
-  wsUp(cx) { return this.serverLocal === true ? localLink(cx, this, this.wsBackoff ?? WS_BACKOFF).ready() : Promise.resolve(false); }
-  // The beta switch turned off: this pane no longer follows through the link, and once no pane
+  // Never when localOn is false: no link is opened, and no server started here.
+  wsUp(cx) { return this.localOn() ? localLink(cx, this, { info: localWsInfo, mod: wsModule, shown: windowShown, backoff: this.wsBackoff }).ready() : Promise.resolve(false); }
+  // The switch turned off: this pane no longer follows through the link, and once no pane
   // does, the window lets it go. Left open, a link with nothing to follow would see the server
   // end after its idle time, and reconnecting would start the server here again, switch off.
   wsLetGo() {
@@ -3947,9 +3429,19 @@ export default class Threads extends View {
     const others = sharers(s).filter((p) => p !== this);
     for (const p of others) p.restartView(s);
     this.restartView(s, true);
+    // A server-read session that held only its newest turns (endwin.js): its panes' keys name
+    // turns by their place among those. They take the whole session's numbers, which a read
+    // from the top gives, and a session opened at its end again moves back (pullEnd: back).
+    const cut = s.srv || s.cursor ? droppedOf(s) : 0;
+    // One held whole too: opened at its end again, its turns take the numbers of a window.
+    const held = (s.srv || s.cursor) && endOk(capsOn(s.on)) ? s.turns.length : 0;
+    forgetWin(s);
     forgetSize(s);
     dropLook(s);
+    feedReset(s);
     Object.assign(s, newSession(s.id, s.file, s.on ?? null), { reason: s.reason, version: s.version + 1, partial: false, clock: s.clock, senders: s.senders });
+    if (cut) this.trimmedAll(s, -cut);
+    if (held) winOf(s).back = held;
     // Read through a session server: its turns are asked for again from none, with versions
     // above this one (serverPull).
     if (s.srv || s.cursor) Object.assign(s, { cursor: null, vbase: s.version, srvV: 0 });
@@ -3968,12 +3460,17 @@ export default class Threads extends View {
     const others = sharers(s).filter((p) => p !== this);
     for (const p of others) p.restartView(s);
     this.restartView(s, true);
+    // The reader's whole session takes the place of one held by its end (endwin.js): the keys
+    // of the turns it held move to their numbers in the whole session.
+    const cut = droppedOf(s);
+    forgetWin(s);
     forgetSize(s);
     forgetSize(t);
     const version = Math.max(s.version, t.version) + 1;
     Object.assign(s, t, { reason: s.reason, version, partial: false, clock: s.clock, senders: s.senders, srv: false, cursor: null });
     delete s.vbase;
     delete s.srvV;
+    if (cut) this.trimmedAll(s, -cut);
     for (const p of [this, ...others]) if (p.mem) p.mem.bytes = p.heldBytes();
   }
   // This pane's part of a restart of s: the held place and the row window go (their keys hold
@@ -4010,185 +3507,6 @@ export default class Threads extends View {
     this.srvSearch?.drop(s.file);
   }
 
-  // The window's memory guard (budget.js), after each chunk: this pane's estimate in the
-  // registry, and past the budget the Chat keeps the newest turns that fit (with a note over
-  // them, buildRows) while a Pinned or Trajectory pane lets the session go (refuse). True when
-  // the read is to stop.
-  guard(s) {
-    if (!this.mem) return false;
-    measure(s);
-    noteFile(s);
-    // The session is counted once with every pane's view of it (budget.js shareWeight).
-    const w = shareWeight(s, this.paneWeight());
-    const room = BUDGET - windowBytes(this.mem);
-    let mine = this.heldBytes();
-    if (mine > room) {
-      // Side panes alone on it let it go; with a Chat on it, it keeps its newest turns.
-      if (this.mem.kind !== "chat" && !chatHolds(s)) {
-        if (this.sideOver(s)) return true;
-        this.mem.bytes = this.heldBytes();
-        return false;
-      }
-      // TRIM_TO of what the pane's other sessions leave: of the whole room, less them, it went
-      // below zero once they held more than TRIM_TO of it, and the session kept one turn.
-      const k = trim(s, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO), w);
-      // Every pane on the session moves its keys and rows with the turns, now: none draws a
-      // frame with keys of the old numbering (one VM, one thread).
-      if (k) { this.trimmedAll(s, k); mine = this.heldBytes(); }
-    }
-    this.mem.bytes = mine;
-    return false;
-  }
-  // Every pane that holds s, this one first, after trim() let k of its turns go.
-  trimmedAll(s, k) {
-    const all = [this, ...sharers(s).filter((p) => p !== this)];
-    for (const p of all) {
-      p.trimmed(s, k);
-      if (p !== this && p.mem) p.mem.bytes = p.heldBytes();
-    }
-  }
-  // A pane that joined a copy another pane read in full (adopt): its view is counted now, and
-  // past the budget the copy keeps its newest turns (a Chat on it) or the side panes that joined
-  // last stand back (sideOver), as a read's guard does after a chunk.
-  joined(s) {
-    if (!this.mem) return;
-    measure(s);
-    const room = BUDGET - windowBytes(this.mem);
-    const mine = this.heldBytes();
-    if (mine > room) {
-      if (chatHolds(s)) {
-        const w = shareWeight(s, this.paneWeight());
-        const k = trim(s, Math.max(0, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO)), w);
-        if (k) this.trimmedAll(s, k);
-      } else this.sideOver(s);
-    }
-    if (this.mem) this.mem.bytes = this.heldBytes();
-  }
-  // Side panes alone on s, past the budget: the ones that joined last stand back, newest first,
-  // while the window is over; when the first one alone is still over, it lets s go (refuse).
-  // The order is of joining s (sharers: the copy's holders as they came, a Retry's at the end).
-  // The first does not stand back, nor does a pane that holds s as an older session: it has no
-  // refusal view to say it went (standBack). Either can be trimmed (trimOlder), or s refused.
-  // True when this pane no longer shows s (it stood back, or s was refused): its read stops.
-  sideOver(s) {
-    const all = sharers(s);
-    if (!all.includes(this)) all.push(this);
-    const back = all.slice(1).filter((p) => p.current() === s);
-    while (back.length && windowBytes() > BUDGET) back.pop().standBack(s);
-    if (windowBytes() <= BUDGET) return !this.sessions.includes(s);
-    // With a pane that holds s as an older session, s keeps its newest turns that fit (trimOlder),
-    // as for a read a /clear left behind: in every pane on it, also one whose current session it is.
-    const older = sharers(s).find((p) => p.current() !== s);
-    if (older) {
-      older.trimOlder(s);
-      if (windowBytes() <= BUDGET) return !this.sessions.includes(s);
-    }
-    // Over even at what a trim leaves (one turn at the least): s goes. A read of it that pane has
-    // out stops, or its answer would be applied to the emptied session.
-    if (all[0] !== this) all[0].restartView(s);
-    all[0].refuse(s);
-    return true;
-  }
-  // This pane alone lets s go: refused, with an empty session of its own in s's place (Retry
-  // takes the window's copy again), and the panes still on s read on if it is not read in full.
-  // Only for a pane's current session: its refusal view says so (sideOver never asks it of an
-  // older one, which would go with nothing on screen to say so).
-  standBack(s) {
-    const i = this.sessions.indexOf(s);
-    if (i < 0 || s !== this.current()) return;
-    this.refuseView(s);
-    this.restartView(s);
-    if (this.mem) letSession(this.mem, s, false);
-    const own = newSession(s.id, s.file, s.on ?? null);
-    Object.assign(own, { senders: s.senders, reason: s.reason, clock: s.clock ? {} : null });
-    this.sessions[i] = own;
-    for (const p of sharers(s)) p.readFollowing = true;
-    if (this.mem) this.mem.bytes = this.heldBytes();
-  }
-  // This pane's part of a trim of s: its current session's (trimmedCurrent) or an older one's
-  // (trimmedOlder), by where s is in its own list.
-  trimmed(s, k) {
-    const si = this.sessions.indexOf(s);
-    if (si < 0) return;
-    // What it last saw names the newest turn by its old key (newestSig): the same turn's new one,
-    // so a reply that came with the trimming chunk is still noted as new (followShared).
-    const was = this.shareSeen;
-    if (was?.s === s) this.shareSeen = { ...was, n: Math.max(0, was.n - k), sig: shiftKey(was.sig, si, k) };
-    if (s === this.current()) this.trimmedCurrent(s, si, k);
-    else this.trimmedOlder(s, si, k);
-  }
-  trimmedCurrent(s, si, k) {
-    // Every turn has a new number: every row and place is built again, and the row window
-    // starts over (its keys hold turn numbers, as in restart and pick). The selection,
-    // the open turns and the reader's place keep their turns (shiftKeys).
-    // A reader who is not following and has no jump on the way keeps the row at the top:
-    // the list's offset in px would now land on later turns. A held place (a re-wrap's
-    // anchor, due or taken) goes with the rows (dropAnchor), so it is no reason not to.
-    // Asked once the keys moved: a jump to a turn that went is gone, and the top row is
-    // kept instead.
-    this.shiftKeys(si, k);
-    // The top row's turn went: the tail's first turn is at the top now.
-    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? `${si}:1`, how: "top" };
-    this.shiftRows(s, si, k);
-    this.dropBuilt();
-    this.keepTop(si);
-    this.dropTexts(s);
-    this.dropAnchor();
-    this.win.reset();
-    this.capKey = null;
-    this.viewEndKey = null;
-    this.rowsKey = null;
-    this.rowBuild = null;
-    this.rowJob = null;
-  }
-  // A session a read was reading when another session took the pane (a /clear adopting one),
-  // past the budget once its turns are counted: it keeps the newest turns that fit, as the
-  // guard trims, so the newer session is not trimmed or refused for bytes it does not hold.
-  // In every kind of pane, since the session is no longer the one a side pane refuses. The
-  // newer session's rows, keys and place stay as they are: only the keys of the older
-  // session's turns move (shiftKeys, shiftRows), and a held place, range or row that names one
-  // of them moves too, or starts over.
-  trimOlder(s) {
-    const si = this.sessions.indexOf(s);
-    if (!this.mem || si < 0 || s === this.current()) return;
-    const w = shareWeight(s, this.paneWeight());
-    const room = BUDGET - windowBytes(this.mem);
-    const mine = this.heldBytes();
-    if (mine <= room) return;
-    const k = trim(s, Math.max(0, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO)), w);
-    if (k) this.trimmedAll(s, k);
-  }
-  trimmedOlder(s, si, k) {
-    const its = (key) => typeof key === "string" && key.startsWith(`${si}:`);
-    // The older session's rows sit above the newer one's, and the list keeps its offset in px:
-    // a reader who is not following keeps the row at the top, in either session, as in guard.
-    // Asked once the keys moved, so a jump to a turn that went leaves the top row kept.
-    this.shiftKeys(si, k);
-    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? `${si}:1`, how: "top" };
-    this.shiftRows(s, si, k);
-    this.dropBuilt();
-    this.keepTop(si);
-    this.dropTexts(s);
-    const a = this.anchor;
-    if (a && !a.end && (its(a.key) || its(a.turn) || [...(a.held?.keys() ?? [])].some(its))) this.dropAnchor();
-    for (const f of ["capKey", "viewEndKey"]) if (its(this[f])) this[f] = shiftKey(this[f], si, k);
-    // The row window's range: a start in the older session whose turn went starts at its
-    // first kept turn, so the newer session's rows stay in the window; only an end that went
-    // starts the window over.
-    if (its(this.win.from) || its(this.win.to)) {
-      const from = its(this.win.from) ? (shiftKey(this.win.from, si, k) ?? `${si}:1`) : this.win.from;
-      const to = its(this.win.to) ? shiftKey(this.win.to, si, k) : this.win.to;
-      if (this.win.to != null && to == null) this.win.reset();
-      else { this.win.from = from; this.win.to = to; this.win.at = null; }
-    }
-    // The window's counts of the rows outside it hold the rows from before the trim.
-    this.win.outMemo = null;
-    this.rowsKey = null;
-    this.rowBuild = null;
-    this.rowJob = null;
-  }
-  // The refusal stands for the session it was made for, not one that came after it.
-  refusedNow() { return Boolean(this.refused) && this.refused.file === this.current()?.file; }
   // After trim() let go of k turns of session si: every field on TURN_KEYED names the same turn
   // under its new number, and a key of a turn that went is dropped (budget.js shiftKey).
   shiftKeys(si, k) {
@@ -4235,41 +3553,6 @@ export default class Threads extends View {
     if (ed && !this.selEditor) this.selEditor = ed;
     if ((this.selEditor || this.selecting) && this.selEditor?.key !== this.selecting) this.endSelect();
   }
-  // The rows on screen stay until the trim's rebuild ends (buildStep), over several frames in a
-  // long session: as copies under their turns' new keys, without the rows of turns that went,
-  // so what is drawn agrees with every key the pane keeps, and a frame mid-build (winPlace, the
-  // list) writes keys back in the new numbering. With no rows at all, those frames would draw
-  // an empty list. A row's only keys are key and turnKey; its turn's number is read from the
-  // turn (rowTurnKey).
-  shiftRows(s, si, k) {
-    const rows = this.baseRows;
-    if (!rows?.length) return;
-    const kept = new Set(s.turns);
-    const out = [];
-    const sizes = [];
-    const index = new Map();
-    const moved = new Map();
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i];
-      if (r.turn && r.si === si && !kept.has(r.turn)) continue;
-      const key = shiftKey(r.key, si, k);
-      const turnKey = r.turnKey == null ? r.turnKey : shiftKey(r.turnKey, si, k);
-      if (key == null || (r.turnKey != null && turnKey == null)) continue;
-      moved.set(i, out.length);
-      index.set(key, out.length);
-      out.push(key === r.key && turnKey === r.turnKey ? r : { ...r, key, ...(r.turnKey != null ? { turnKey } : {}) });
-      sizes.push(this.baseSizes?.[i] ?? this.height(r));
-    }
-    this.baseRows = out;
-    this.baseSizes = sizes;
-    this.baseIndex = index;
-    this.baseVer = (this.baseVer ?? 0) + 1;
-    this.staleRows = (this.staleRows ?? []).map((i) => moved.get(i)).filter((i) => i != null);
-    this.buildStale = this.staleRows;
-    this.rowsLog = null;
-    this.probeList();
-    this.fitKey = null;
-  }
   // The Trajectory's place goes: its keys name turns of a list that is gone. A list drawn before
   // writes no more (ledgerList), and a trim has no place to keep until one is laid out again.
   // Nor does the read of where the list was (trajRead), which holds that list's rows.
@@ -4291,7 +3574,7 @@ export default class Threads extends View {
   keepTop(si) {
     this.tcut = (this.tcut ?? 0) + 1;
     if (!this.tback && this.tend != null) this.tback = { end: this.tend, key: this.ttop };
-    if (this.tback) this.tback.key ??= `${si}:1`;
+    if (this.tback) this.tback.key ??= firstKey(this.sessions[si], si);
   }
   // The reader moved the Trajectory's list or its selection: nothing takes them back.
   // tmoves: a count of them, for a scroll's repeat (ledgerList).
@@ -4328,155 +3611,8 @@ export default class Threads extends View {
     if (asks !== last.asks || last.asks !== last.before) return;
     if (Math.abs(pos.off - last.off) >= 1) this.trajMoved();
   }
-  // What a trim leaves holding the rows or turns from before it, besides the rows on screen
-  // (shiftRows): the memos of the list as fitted and of the day bands, a build's rail and new
-  // kept rows, the closed turns' rows kept per width (dropKept), the status and usage marks,
-  // the rail's reply, and the Trajectory's ledger and timeline (its rows, a build of them, the
-  // model and what it painted: the Trajectory shows its waiting line until they are built
-  // again), and the rows its last read of the scroll was of (trajRead: a refused session draws
-  // no list to replace them). Each is made again from the rows or the session on the next
-  // frame. The
-  // rail's ticks (railMemo) are read by handlers between frames: they go when the next frame
-  // makes them again from the moved railTurns. The day pill's band (stickyNow, a day row,
-  // which holds no turn) stays, so the pill does not go for a frame.
-  dropBuilt() {
-    this.dropKept();
-    this.rowsMemo = null;
-    this.slotsMemo = null;
-    this.indexedRows = null;
-    this.stickRows = null;
-    this.dayOfRows = null;
-    this.dayOf = null;
-    this.dayAbove = null;
-    this.railSeen = null;
-    this.buildRail = null;
-    this.cacheNew = [];
-    this.statusMemo = null;
-    this.usageMemo = null;
-    this.railReplyMemo = null;
-    this.ledgerMemo = null;
-    this.ledgerShown = null;
-    this.ledgerJob = null;
-    this.tposLast = null;
-    this.tpos = null;
-    this.tlModel = null;
-    this.tlJob = null;
-    this.tlKeep = null;
-    this.tlHatch = null;
-    this.tlFails = null;
-  }
-  // The closed turns' rows kept per width (keptFor), emptied in place: a width not drawn since
-  // would keep the turns a trim let go, or a closed pane's, for as long as it is kept.
-  dropKept() {
-    for (const k of this.keptBases?.values() ?? []) { k.rows.clear(); k.meas.clear(); }
-    this.keptBases?.clear();
-  }
-  // What holds a session's text or turns besides the rows (dropBuilt), after a trim or a
-  // refusal of s: the memos keyed by text (the link rules on replies, the Markdown heights,
-  // splits and table widths), the running answer's cut, the sender rule's count (it holds the
-  // last turn it read), the pins' turns, and the calls read for turns that went (all of the
-  // session's, all). Each is made again on demand from the turns kept.
-  dropTexts(s, all = false) {
-    this.linkMemo = null;
-    this.mdHeights = null;
-    this.mdMemo = null;
-    this.tableMemo = null;
-    this.cutKept = null;
-    this.senderHits = null;
-    this.pinMemo = null;
-    this.pinMemoKey = null;
-    this.pinTurns = new Set();
-    const pre = `${fileKey(s.on, s.file)}#`;
-    const kept = new Set();
-    if (!all) for (const t of s.turns) for (const st of t.steps ?? []) for (const id of st.ids ?? []) if (id) kept.add(id);
-    for (const k of [...this.calls.keys()]) if (k.startsWith(pre) && !kept.has(k.slice(pre.length))) this.calls.delete(k);
-  }
   // For the tests that every field keyed by turn is on a list.
   turnKeyed() { return { moved: TURN_KEYED, reset: TURN_KEYED_RESET }; }
-  paneWeight() { return PANE_WEIGHT[this.mem?.kind ?? "chat"]; }
-  // What this pane's sessions hold, but except's.
-  // ---- one copy of a session per window (budget.js holdSession) ----
-  // What a pane last saw of its current session, to tell what another pane's read changed.
-  // follower: made while following another pane's read (followShared), not after its own.
-  shareMark(s, follower = false) { return { s, v: s.version, off: s.offset, n: s.turns.length, loaded: Boolean(s.loaded), sig: this.newestSig(), follower }; }
-  // The reader, after a chunk or a read: every other pane on s draws again (the 120 ms timer).
-  tellSharers(s) { for (const p of sharers(s)) if (p !== this) p.shareDue = true; }
-  // A pane that follows another's read of its session does what the end of its own read does
-  // (read): on the newest turn while following, at the bottom as the reply grows, or the new
-  // turns noted. True when something moved.
-  followShared(cx) {
-    // The launcher, the gallery and the output viewer hold no sessions and no registry entry.
-    if (!this.mem || !this.sessions) return false;
-    const s = this.current();
-    if (!s || this.reading || readerOf(s) === this) return false;
-    const was = this.shareSeen;
-    // A pane alone on its session follows no one, unless it was following a reader that has
-    // just closed: what that reader read last is still noted.
-    if (!(was?.s === s && was.follower) && holdersOf(s) < 2) return false;
-    if (was && was.s === s && was.v === s.version && was.off === s.offset && was.n === s.turns.length && was.loaded === Boolean(s.loaded)) return false;
-    if (!was || was.s !== s) {
-      // Marked once the jump is made: a draw Herdr stops in it makes it again.
-      if (s.loaded && this.follow) this.followNewest();
-      this.shareSeen = this.shareMark(s, holdersOf(s) > 1);
-      return true;
-    }
-    if (s.loaded) {
-      const grew = was.v !== s.version || was.off !== s.offset;
-      if ((s.turns.length !== was.n || !this.sel) && this.follow) this.followNewest();
-      else if (this.follow && was.loaded && grew && this.view !== "pinned" && !this.outlined()) this.toBottom = true;
-      else if (was.loaded) this.noteNew(was.sig);
-      // Its own last stat: the reader's is lost when that pane closes before it is answered.
-      if (!was.loaded && cx && this.openActive() && this.opening.list === this.sessions) this.openStat(s, cx);
-      this.readStalls = 0;
-    }
-    // Alone on s now (the reader closed), the pane follows no one after this: a change it makes
-    // itself (its sender rules marked again) is not another pane's read.
-    this.shareSeen = this.shareMark(s, holdersOf(s) > 1);
-    return true;
-  }
-  // Each counted once with every pane's view of it (budget.js sharedBytes).
-  heldBytes(except = null) { const w = this.paneWeight(); let n = 0; for (const x of this.sessions) if (x !== except) n += sharedBytes(x, w); return n; }
-  // Past the budget with no Chat on s: every pane on it lets it go (refuseView), then it starts
-  // over empty, once.
-  refuse(s) {
-    for (const p of [this, ...sharers(s).filter((p) => p !== this)]) p.refuseView(s);
-    this.restart(s, true);
-  }
-  refuseView(s) {
-    // A pane that holds s as an older session keeps its own refusal, or none.
-    if (s === this.current()) this.refused = { file: s.file };
-    // What was built from the session's turns goes with them, as on a trim: the refusal view
-    // draws none of it, so nothing would build it again, and the pane's estimate drops now.
-    // The rows, the Trajectory's ledger and timeline, the rail, the pins' turns and the memos
-    // of shaped text, and the session's code editors and Select view.
-    const si = this.sessions.indexOf(s);
-    this.dropBuilt();
-    if (si >= 0) {
-      this.dropCode(`${si}:`);
-      if (this.selEditor?.key?.startsWith(`${si}:`)) this.endSelect();
-    }
-    this.rowsKey = null;
-    this.rowBuild = null;
-    this.rowJob = null;
-    this.rowsLog = null;
-    this.baseRows = null;
-    this.baseSizes = null;
-    this.baseIndex = null;
-    this.staleRows = null;
-    this.stickyNow = null;
-    this.railTurns = null;
-    this.railMemo = null;
-    this.fillMemo = null;
-    this.bubbleMemo = null;
-    // The memos keyed by or holding the session's text and turns (dropTexts, with all its
-    // calls), its calls' output editors, and the loading state's newest prompt: the loading
-    // state is a new one, so a preview still being read for the session is not kept
-    // (openPeek). Retry builds them again; the pins and what the person wrote stay.
-    this.dropTexts(s, true);
-    if (this.opening) this.opening = { ...this.opening, newest: null };
-    for (const e of this.outEds?.values() ?? []) this.letGoEditor(e);
-    this.outEds = null;
-  }
 
   // On the 1 s timer: a read with no heartbeat for READ_STALL (EXEC_STALL while it awaits
   // the extractor) was interrupted mid-step (the interpreter's deadline), so its flags never
@@ -4826,6 +3962,8 @@ export default class Threads extends View {
       this.view, this.view === "pinned" ? this.pinVer : "", dayKey(Date.now()), this.outlined() ? "outline" : "",
       // A server's search result as it is now: the rows it filters are built again when it changes.
       this.srvSearch ? this.sessions.map((s) => this.searchMark(s, this.filterText())).join(",") : "",
+      // The line over a session held by its end says what it would now.
+      this.sessions.map((s) => this.endLine(s) ?? "").join(","),
     ].join("|");
     const rest = `${this.turnSets().map((x) => [...x].join(",")).join("|")}|${this.callVer ?? 0}|${other}`;
     const key = `${sess}|${rest}`;
@@ -5360,7 +4498,7 @@ export default class Threads extends View {
     const lastSi = this.sessions.length - 1;
     const outline = this.outlined();
     let maxN = 1;
-    if (outline) for (const s of this.sessions) maxN = Math.max(maxN, s.turns.length ? s.turns[s.turns.length - 1].n : 1);
+    if (outline) for (const s of this.sessions) maxN = Math.max(maxN, s.turns.length ? s.turns[s.turns.length - 1].n + droppedOf(s) : 1);
     const numW = outlineNumW(maxN);
     const q = this.filterText();
     const agents = Boolean(this.prefs.agentTurns);
@@ -5379,13 +4517,14 @@ export default class Threads extends View {
       // A line skipped before the first turn (noteSkip).
       if (!first && s.skippedHead && !outline && !q) out.push({ kind: "note", key: `skip:${si}:head`, text: skipNote(s.skippedHead) });
       // Too large for the window: only its newest turns are kept (budget.js trim).
-      const tail = tailOf(s);
-      if (tail && !first) out.push({ kind: "note", key: `tail:${si}`, text: tailNote(tail) });
+      // Or it is held by its end, and the older turns come as they are reached (endLine).
+      const tail = this.endLine(s);
+      if (tail && !first) out.push({ kind: "note", key: `tail:${si}`, text: tail });
       // Rows kept from the last build (keptFrom) hold the note as it was: it says the counts
       // now, in its place (buildStep sizes it again).
       if (tail && first && !from.own) {
         const at = out.findIndex((r) => r.key === `tail:${si}`);
-        if (at >= 0 && out[at].text !== tailNote(tail)) { out[at] = { ...out[at], text: tailNote(tail) }; this.buildInfo.noteAt = at; }
+        if (at >= 0 && out[at].text !== tail) { out[at] = { ...out[at], text: tail }; this.buildInfo.noteAt = at; }
       }
       // The live newest turn (isLive), found once for the session: none while the session is
       // still read, as a later chunk may hold the turn's end (a later session has no opening).
@@ -5546,7 +4685,7 @@ export default class Threads extends View {
       while (z + 1 < this.baseRows.length && this.baseRows[z + 1].turn === r.turn) z++;
       // Its place in its session, found before any row changes: a turn the session no longer
       // holds gives the splice up with every row as it was.
-      const ti = r.s.turns[r.turn.n - 1] === r.turn ? r.turn.n - 1 : r.s.turns.indexOf(r.turn);
+      const ti = holds(r.s, r.turn) ? placeOf(r.s.turns, r.turn.n) : r.s.turns.indexOf(r.turn);
       if (ti < 0) return false;
       runs.push({ k, a, z, r, ti });
     }
@@ -5811,7 +4950,7 @@ export default class Threads extends View {
     const s = this.sessions[si];
     // In the middle of a read an OpenCode turn is not there yet (rewindTail): as it was.
     if (this.midRead(key)) return true;
-    return Boolean(s?.turns[n - 1]) && this.isLive(s, si, n - 1);
+    return Boolean(turnBy(s?.turns, n)) && this.isLive(s, si, placeOf(s.turns, n));
   }
   // Whether the turn of key is in a session read only in part, in the middle of a read of its
   // running turn (OpenCode makes it again at each read, rewindTail): the newest session only, as
@@ -6103,14 +5242,14 @@ export default class Threads extends View {
         return;
       }
       const si = this.sessions.indexOf(p.s);
-      const live = this.isLive(p.s, si, p.turn.n - 1, status);
+      const live = this.isLive(p.s, si, placeOf(p.s.turns, p.turn.n), status);
       const item = { kind: "turn", key: p.key, turn: p.turn, s: p.s, si, last: false, live, pinNo: i + 1 };
       // Opened, a pin is drawn as in the list: the card, or the running turn's rows.
       if (this.open.has(p.key)) { if (live) this.liveRows(item, out); else this.expanded(item, out); }
       // Closed, a running pin is compact too, with its live state on the reply line. live
       // stays off on that item: rows() turns a live last item into the running turn's card.
       else out.push({ ...item, live: false, running: live, fresh: p.state === "new", compact: true, pinN: p.pin.n, shape: this.pinShape(p.turn, live) });
-      if (this.waking(p.s, si, p.turn.n - 1, status)) out.push({ kind: "wake", key: `wk:${p.key}`, turn: p.turn, s: p.s });
+      if (this.waking(p.s, si, placeOf(p.s.turns, p.turn.n), status)) out.push({ kind: "wake", key: `wk:${p.key}`, turn: p.turn, s: p.s });
     });
     return out;
   }
@@ -7544,11 +6683,11 @@ export default class Threads extends View {
     else if (why) { preview = why; tone = "why"; }
     else if (md) preview = " ";
     else if (text) preview = src(q ? flat ?? flattenMd(text.slice(0, PREVIEW_CHARS * 2)) : cut ? flattenMd(text, Math.min(PREVIEW_CHARS, (P.replyLines + 1) * Math.ceil(Math.max(this.width || 0, 120) / 5))) : flattenMd(text));
-    else if (turn.answeredIn) { preview = `Answered in #${turn.answeredIn}`; tone = "note"; }
+    else if (turn.answeredIn) { preview = `Answered in #${this.no(turn, turn.answeredIn)}`; tone = "note"; }
     else if (turn.errors.length) { preview = turn.errors[turn.errors.length - 1]; tone = "error"; }
     else if (turn.answeredBy) {
       const by = this.findTurn(`${this.sessions.findIndex((x) => x.turns.includes(turn))}:${turn.answeredBy}`);
-      preview = by?.agent && !this.prefs.agentTurns ? `Answered together with agent message #${turn.answeredBy}` : `Answered together with #${turn.answeredBy}`;
+      preview = by?.agent && !this.prefs.agentTurns ? `Answered together with agent message #${this.no(turn, turn.answeredBy)}` : `Answered together with #${this.no(turn, turn.answeredBy)}`;
       tone = "note";
     } else { preview = "No reply"; tone = "note"; }
     const sh = rowShape({
@@ -7602,7 +6741,7 @@ export default class Threads extends View {
     if (live) tone = "live";
     else if (why) { reply = why; tone = "why"; }
     else if (text) reply = flattenMd(text.slice(0, PREVIEW_CHARS * 2), PREVIEW_CHARS);
-    else if (turn.answeredIn) { reply = `Answered in #${turn.answeredIn}`; tone = "note"; }
+    else if (turn.answeredIn) { reply = `Answered in #${this.no(turn, turn.answeredIn)}`; tone = "note"; }
     else if (turn.errors.length) { reply = turn.errors[turn.errors.length - 1]; tone = "error"; }
     else { reply = "No reply"; tone = "note"; }
     const sh = pinRowShape({ prompt, reply, width: this.width });
@@ -7790,8 +6929,8 @@ export default class Threads extends View {
   borrowedFrom(turn) {
     const n = turn?.answeredBy ?? turn?.answeredIn;
     if (!n || hasReply(turn) || this.prefs.agentTurns) return null;
-    const s = this.sessions.find((x) => x.turns[turn.n - 1] === turn);
-    const by = s?.turns[n - 1];
+    const s = this.sessions.find((x) => holds(x, turn));
+    const by = turnBy(s?.turns, n);
     return by?.agent && reply(by) ? by : null;
   }
 
@@ -7805,7 +6944,7 @@ export default class Threads extends View {
   // A turn answered together with a later one (answeredBy) goes to that turn the same way:
   // opened, with the start of its reply at the top of the pane.
   goToAnswer(turn) {
-    const si = this.sessions.findIndex((x) => x.turns[turn.n - 1] === turn);
+    const si = this.sessions.findIndex((x) => holds(x, turn));
     const n = turn.answeredIn ?? turn.answeredBy;
     if (si < 0 || !n) return;
     const key = `${si}:${n}`;
@@ -7826,8 +6965,12 @@ export default class Threads extends View {
   }
   findTurn(key) {
     const [si, n] = key.split(":").map(Number);
-    return this.sessions[si]?.turns[n - 1] ?? null;
+    return turnBy(this.sessions[si]?.turns, n) ?? null;
   }
+  // A turn's number as the pane shows it: the whole session's, whatever part of it is held
+  // (endwin.js numOf). n: another turn's number among those held (a link), in place of its own.
+  // In an overlay (the image viewer) the turn is a copy that carries its number (viewerTurn).
+  no(turn, n = turn.n) { return turn.no ?? numOf(this.sessions?.find((s) => holds(s, turn)), n); }
 
   // Whether up and down stop at this turn: whether it has a tick on the rail (the rows'
   // rule). An agent message has one only with agentRail on; the running turn always does.
@@ -8864,8 +8007,9 @@ export default class Threads extends View {
     const q = this.quoteSource(key, cx);
     // Text copied from a turn other than the one the press is for: the toast names it ("from #12").
     const fromKey = q.from ?? key;
-    const fromTurn = !q.refuse && fromKey && fromKey !== target ? this.findTurn(fromKey)?.n ?? null : null;
-    const from = fromTurn != null ? ` from #${fromTurn}` : "";
+    const fromT = !q.refuse && fromKey && fromKey !== target ? this.findTurn(fromKey) : null;
+    const fromTurn = fromT?.n ?? null;
+    const from = fromT ? ` from #${this.no(fromT)}` : "";
     // Kept for the debug report and, with no text in it, in shared("threads.lastQuote") on
     // every build, so a quote that went wrong can be told apart afterwards.
     const record = (x) => {
@@ -9163,7 +8307,7 @@ export default class Threads extends View {
       const lines = linesTo(s.row, at);
       if (lines !== 0) run("terminal.scroll", { terminal: this.terminal, lines });
       note("shown", { row: s.row, lines, ...stats });
-      this.say(`${said} · at #${turn.n}`, "square-terminal", cx);
+      this.say(`${said} · at #${this.no(turn)}`, "square-terminal", cx);
     };
     step(cx);
   }
@@ -9567,7 +8711,8 @@ export default class Threads extends View {
         go(i >= 0 && i < steps.length ? i : at);
         return true;
       }
-      case "first": go(0); return true;
+      // The first turn of the oldest session shown, loaded back to when the pane holds only its newest.
+      case "first": if (this.filterText() || this.view === "pinned" || !this.reachFor(this.sessions[0], 1, cx)) go(0); return true;
       case "latest": this.jumpLatest(true); return true;
       // A search: the next match back in time (older) or forward (newer). With no match
       // selected, either goes to the newest. At either end the selection stays: the search
@@ -9590,6 +8735,11 @@ export default class Threads extends View {
           if (j >= 0 && j < keys.length) { go(j); this.follow = false; }
           return true;
         }
+        // Past the oldest match held: the next one back, in a turn that loads back (reachFor).
+        if (d < 0 && (mk.length ? i === 0 : this.olderMatches() > 0)) {
+          const s = this.current();
+          if (this.reachFor(s, olderHit(this.searchView(s, this.filterText())?.set, droppedOf(s)), cx)) return true;
+        }
         if (!mk.length) return false;
         const j = i < 0 ? mk.length - 1 : i + d;
         if (j < 0 || j >= mk.length) return true;
@@ -9601,7 +8751,8 @@ export default class Threads extends View {
       }
       case "open":
         // Enter in a "#12" jump: keep the turn selected and leave the field.
-        if (jumpTarget(this.query) != null) { this.setSearchField(""); this.query = ""; this.filtering = false; this.h.focus(); return true; }
+        // A number before the turns held: they load back to it (reachFor).
+        if (jumpTarget(this.query) != null) { const to = this.jumpAt(jumpTarget(this.query)); if (to && typeof to !== "string") this.reachFor(to, jumpTarget(this.query), cx); this.setSearchField(""); this.query = ""; this.filtering = false; this.h.focus(); return true; }
         // A search: Enter also hands the keys to the list, so p and the digits work on a result.
         if (this.filtering && this.query) this.toList();
         // Show earlier or Show later, selected by up or down at the window's edge.
@@ -9647,7 +8798,8 @@ export default class Threads extends View {
       case "statusLine": this.changePrefs({ statusLine: !this.prefs.statusLine }, cx); return true;
       case "serverLocal": {
         this.serverLocal = this.serverLocal !== true;
-        if (!this.serverLocal) this.wsLetGo();
+        // Turned on by hand: a computer found without the server's Node is asked again.
+        if (this.serverLocal) clearLocalNo(); else this.wsLetGo();
         this.changePrefs({}, cx, { serverLocal: this.serverLocal });
         if (this.current() && !this.current().on) this.read(cx);
         return true;
@@ -9902,7 +9054,7 @@ export default class Threads extends View {
     const at = Math.max(0, list.findIndex((x) => x.j === i));
     this.galleryOpened = { turn: turn.n, at, count: list.length };
     openOverlay({ mod: MOD, kind: "dialog", frame: "none", width: 1, height: 1,
-      props: { gallery: { images: list.map(({ j: _j, ...x }) => x), at, title: `#${turn.n}`, panel: this.prefs.viewerReply !== false, turn: this.viewerTurn(turn) } } });
+      props: { gallery: { images: list.map(({ j: _j, ...x }) => x), at, title: `#${this.no(turn)}`, panel: this.prefs.viewerReply !== false, turn: this.viewerTurn(turn) } } });
     return true;
   }
   // The turn as the viewer's panel shows it, a copy taken when the viewer opens (a turn still
@@ -9915,7 +9067,8 @@ export default class Threads extends View {
     const md = text.length > FULL_REPLY_CHARS ? cutMd(text, FULL_REPLY_CHARS) : text;
     const prompt = String(this.youSource(turn) ?? "").replace(/\s+$/, "");
     return {
-      n: turn.n, agent: Boolean(turn.agent), who: turn.agent ? senderLabel(turn.sender, 400) : "User", origin: senderOrigin(turn.sender),
+      // no: its number in a session held in part, where it is not n (no()).
+      n: turn.n, ...(this.no(turn) !== String(turn.n) ? { no: this.no(turn) } : {}), agent: Boolean(turn.agent), who: turn.agent ? senderLabel(turn.sender, 400) : "User", origin: senderOrigin(turn.sender),
       when: [turn.ts ? when(turn.ts) : null, fmtDuration(turn.durationMs)].filter(Boolean).join(" · "),
       running: !turn.done, asOf: fmtTime(Date.now()),
       cmd: commandParts(turn)?.name ?? null,
@@ -9996,7 +9149,7 @@ export default class Threads extends View {
     if (!c?.out) return false;
     const n = String(c.out).replace(/\n+$/, "").split("\n").length;
     openOverlay({ mod: MOD, kind: "dialog", frame: "none", width: 1, height: 1, props: { output: {
-      title: `#${r.turn?.n ?? ""} · ${r.name}`, cmd: this.short(callText(r.name, c.input)).slice(0, 400),
+      title: `#${r.turn ? this.no(r.turn) : r.no ?? ""} · ${r.name}`, cmd: this.short(callText(r.name, c.input)).slice(0, 400),
       text: String(c.out), lines: n, total: Math.max(n, Number(c.lines) || 0), lang: outLang(c.out, c.input, toolKind(r.name)),
     } } });
     this.outputOpened = { key: r.key, lines: n };
@@ -10013,7 +9166,7 @@ export default class Threads extends View {
     const text = d.art ? d.art.replace(/^ +/gm, (m) => "\u00a0".repeat(m.length)) : src;
     const n = text.split("\n").length;
     openOverlay({ mod: MOD, kind: "dialog", frame: "none", width: 1, height: 1, props: { output: {
-      title: `#${r.turn?.n ?? ""} · ${d.art ? "Diagram" : "Mermaid source"}`, cmd: "", note: d.error ?? "", wrap: !d.art, numbers: !d.art,
+      title: `#${r.turn ? this.no(r.turn) : ""} · ${d.art ? "Diagram" : "Mermaid source"}`, cmd: "", note: d.error ?? "", wrap: !d.art, numbers: !d.art,
       text, lines: n, total: n, lang: "text",
     } } });
     this.diagramOpened = { key: r.key, drawn: Boolean(d.art) };
@@ -10253,7 +9406,7 @@ export default class Threads extends View {
       .when(L.wide, (el) => el.w(L.panelW).h_full().border_l(1).border_color(t.border))
       .when(!L.wide, (el) => el.h(L.panelH).w_full().border_t(1).border_color(t.border))
       .child(pad(h_flex().h(VIEWER.HEAD).flex_none().gap(8).items_center().text_size(12.5).text_color(t.dim))
-        .child(div().flex_none().font_family(this.mono()).text_color(t.muted).child(`#${turn.n}`))
+        .child(div().flex_none().font_family(this.mono()).text_color(t.muted).child(`#${this.no(turn)}`))
         .child(div().flex_none().child("·"))
         .child(div().flex_none().font_medium().text_color(t.muted).child(turn.who))
         .child(div().flex_1().min_w(0).truncate().text_right().child(head)))
@@ -10850,7 +10003,7 @@ export default class Threads extends View {
     const sel = this.sel && this.pinnedList().some((p) => p.key === this.sel) ? this.findTurn(this.sel) : null;
     const pk = this.quoteKey === "p" ? "" : " (p)";
     // With no pin selected it stays in its place, dimmed and inert, so the header never shifts.
-    const pinBtn = ["th-pin", "pin-off", sel ? `Unpin #${sel.n}${pk}` : `Select a pin to unpin it${pk}`, "unpinSel", false, null, null, false, !sel];
+    const pinBtn = ["th-pin", "pin-off", sel ? `Unpin #${this.no(sel)}${pk}` : `Select a pin to unpin it${pk}`, "unpinSel", false, null, null, false, !sel];
     // The Pinned pane keeps it under 300 px too, where the count reads "1/7" beside it
     // (headerText).
     if (this.pinnedPane) return [pinBtn, ["th-pinned", null, "Back to Threads, all turns (v)", "pinned", false, null, "All turns"]];
@@ -11006,9 +10159,9 @@ export default class Threads extends View {
     // The selected turn's own cache counts too (its chip in the card cannot carry a tooltip).
     const sel = this.sel ? this.findTurn(this.sel) : null;
     const st = sel ? stats(sel) : null;
-    return [`Reading ${this.terminal} · session ${s.id.slice(0, 8)}`, s.agentName ? `agent ${s.agentName}` : null, `${fmtTokens(input + cc + output)} tokens`,
+    return [`Reading ${this.terminal} · session ${s.id.slice(0, 8)}`, s.agentName ? `agent ${s.agentName}` : null, `${fmtTokens(input + cc + output)} tokens${shownNote(s)}`,
       pct != null ? `cache ${fmtPct(pct)} (read ${fmtCount(cr)} · written ${fmtCount(cc)} · new input ${fmtCount(input)})` : null,
-      st?.cachePct != null ? `turn #${sel.n}: cache ${fmtPct(st.cachePct)} (${cacheLine(st).replace(/^cache /, "")})` : null]
+      st?.cachePct != null ? `turn #${this.no(sel)}: cache ${fmtPct(st.cachePct)} (${cacheLine(st).replace(/^cache /, "")})` : null]
       .filter(Boolean).join(" · ");
   }
 
@@ -11028,7 +10181,8 @@ export default class Threads extends View {
     // Refused, or stood back beside the other panes (budget.js): its session is left unread on
     // purpose, and the card under the header says why.
     if (this.refusedNow()) return "Too large";
-    if (!s.loaded) return s.error ? "Read failed" : `Reading…${this.readPct(s) != null && !this.openActive() ? ` ${this.readPct(s)}%` : ""}`;
+    // Shown by its tail (endwin.js): the rest is still read, and its count is not known.
+    if (!s.loaded || s.endTail) return s.error ? "Read failed" : `Reading…${this.readPct(s) != null && !this.openActive() ? ` ${this.readPct(s)}%` : ""}`;
     // Read, and the list still drawn hidden under the opening's loading state (which says how
     // much is read, so neither repeats the percentage).
     if (this.openActive()) return "Reading…";
@@ -11039,7 +10193,8 @@ export default class Threads extends View {
     // "98 turns · 43 hidden": the newest session's shown turns, then the agent messages
     // hidden in the whole list, the same number as the Agents button's count and tooltip
     // (from 300 px; below that only the button's count says it).
-    return [plural(c.shownCur, "turn"), c.hiddenAll && !this.narrow() ? `· ${c.hiddenAll.toLocaleString()} hidden` : "",
+    // The count is the session's, with the turns before the ones held (endwin.js, budget.js).
+    return [plural(c.shownCur + droppedOf(s), "turn"), c.hiddenAll && !this.narrow() ? `· ${c.hiddenAll.toLocaleString()} hidden` : "",
       s.title ? `· ${s.title}` : "", this.res.guess ? "· guessed" : ""].filter(Boolean).join(" ");
   }
 
@@ -11264,7 +10419,8 @@ export default class Threads extends View {
   // where it went.
   filterCount() {
     const n = jumpTarget(this.query);
-    if (n != null) return !n ? "turn #" : this.jumpKey(n) ? `turn ${n}` : `no turn ${n}`;
+    // A number before the turns held (endwin.js): Enter loads back to it (reachFor).
+    if (n != null) return !n ? "turn #" : this.jumpKey(n) ? `turn ${n}` : this.jumpAt(n) ? `turn ${n} · Enter loads it` : `no turn ${n}`;
     const q = this.filterText();
     if (!q) return null;
     // The matches so far, while the session is still being looked through (findStep): a count
@@ -11278,448 +10434,22 @@ export default class Threads extends View {
     }
     // The Pinned view shows every pin, agent message or not, and nothing else: the matches
     // are the pins the search matches.
-    const hit = this.view === "pinned" ? this.matchKeys().length : f.hit;
+    const hit = this.view === "pinned" ? this.matchKeys().length : f.hit + this.olderMatches();
     const hiddenHit = this.view === "pinned" ? 0 : f.hidden;
     const hidden = hiddenHit ? ` · ${hiddenHit} hidden` : "";
-    if (!hit) return `No matches${hidden}`;
+    const part = this.searchPart();
+    if (!hit) return `No matches${part}${hidden}`;
     let { at, n: all } = this.matchPlace();
     // The rows are still being built for this text (a count from a server's result is whole
     // many draws before they are): the place among them is not known yet, and the total is the
     // count's own, not what the rows of the text before happen to hold.
     if (this.view !== "pinned" && this.rowJob && all !== hit) { at = 0; all = hit; }
     const tight = this.pw() < 420;
-    if (!at) return `${all.toLocaleString()} ${all === 1 ? "match" : "matches"}${hidden}`;
-    const end = all === 1 ? "only mention" : at === all ? "first mention" : "newest first";
-    if (tight) return `${at} of ${all}${at === all && all > 1 ? " · first" : ""}`;
+    if (!at) return `${all.toLocaleString()} ${all === 1 ? "match" : "matches"}${part}${hidden}`;
+    // Among the turns held alone, the oldest match there is not known to be the first.
+    const end = part ? part.trim() : all === 1 ? "only mention" : at === all ? "first mention" : "newest first";
+    if (tight) return `${at} of ${all}${at === all && all > 1 && !part ? " · first" : ""}`;
     return `${at} of ${all} · ${end}${hidden}`;
-  }
-
-  // ---- the settings card (, or the sliders icon) ----
-  // A card over the list, under the icons at the top right, CARD_W wide at most (the pane
-  // less 12 px each side when narrower). The keys sheet's two pieces: a clear layer over the
-  // pane closes it on a press anywhere else in the pane, and the card stops the press. A press
-  // in another pane closes it too (on_mouse_down_out), if Herdr delivers it. One page: the
-  // title stays put while the rows scroll under it, and the session's line and "? keys" sit
-  // at the foot. It opens at the top. No preview: a change shows in the list behind the card.
-  // Spacing (settings-spacing): every band has the same side inset (cardPad), so the title,
-  // the labels and the foot share one left edge and the controls one right edge.
-  // While it is open nothing under it reacts (covered()), and the wheel moves only the card:
-  // the clear layer keeps the wheel from the list. No scrim, so the colors and the text size
-  // are chosen against the real list; the border and a deep shadow mark the layer.
-  // The card sits in a place held to the pane by its top and bottom (th-set-place): the card
-  // is as tall as its rows up to the height worked out from the pane's measured height
-  // (rootH), and when the pane is shorter than that the place's bottom holds it in, with the
-  // rows shrinking and scrolling. The head and the foot never shrink, and the place's top still
-  // comes from rootH, so a pane with no room for them under that top is not covered. Its scroll
-  // works from the height the card asks for, or from the view's measured height when the place
-  // held it in below that.
-  settingsCard(t, cx = null) {
-    const close = (_e, cx) => { cx.stop_propagation(); this.closeSettings(); cx.notify(); };
-    // A rules page (Link rules or Sender rules) has the head with Back, and no tabs or preview.
-    const page = this.setPage === "links" || this.setPage === "senders" ? this.setPage : null;
-    const h = this.rootH || 600;
-    const fixed = CARD_HEAD + CARD_FOOT + 2;
-    // Under the icons at the top, unless the pane is too short for the head and foot there:
-    // then the card moves up, so they stay inside the pane (TRD-7).
-    const top = Math.max(0, Math.min(this.floating() ? TOP_BAND : 46, h - CARD_GAP - fixed));
-    const under = Math.max(this.footSpace() + CARD_GAP, Math.min(CARD_STRIP, h - (CARD_STRIP_MIN - CARD_STRIP)));
-    // At least 180 px, over the key hints if it must, but never past the pane's bottom (less
-    // the gap): in a very short pane the rows shrink first, to nothing if need be.
-    const room = Math.max(Math.min(180, h - top - CARD_GAP), h - top - under);
-    const w = this.setCardW();
-    const pad = cardPad(w);
-    const bodyMax = Math.max(0, room - fixed);
-    // The rows' own height, as last drawn on this page and tab, up to the room left.
-    const key = page ?? "main";
-    const rowsH = this.cardBody?.key === key ? this.cardBody.h : null;
-    const bodyH = Math.min(bodyMax, rowsH ?? bodyMax);
-    // The place's bottom, from the pane's bottom: where the card ends at the most.
-    // At most the foot's space and the gap: the strip of list under the card comes from bodyH
-    // alone, so a rootH larger than the pane takes no more than this from the rows' room.
-    const inset = Math.min(this.footSpace() + CARD_GAP, Math.max(0, h - top - Math.max(room, fixed)));
-    // The view's height: what the card asks for, or less when the last report (h) was below
-    // what it asked for then (of), which is the place holding it in. A report equal to what
-    // was asked is no limit on rows that grow, and no other report need come for them.
-    const seen = this.cardViewH?.[key];
-    const viewH = seen && seen.h < seen.of - 1 ? Math.min(bodyH, seen.h) : bodyH;
-    // Built top to bottom (the foot last, in place), so the controls take their places in
-    // Tab's order as drawn.
-    this.cardStops = [];
-    const head = this.cardHead(t, page, close, pad);
-    const rows = () => (page === "links" ? this.linkRulesRows(t, w) : page === "senders" ? this.senderRulesRows(t, w) : this.settingsRows(t, w));
-    const place = this.cardPlace(key);
-    place.viewH = viewH;
-    // When the rows get shorter (a rule closes), the place stays inside them, as Herdr's own
-    // scroll does; a scroll to the ring is worked out from there.
-    if (rowsH != null) place.y = Math.max(0, Math.min(place.y, rowsH - viewH));
-    const handle = this.cardScrolls?.[key] ?? null;
-    const id = `th-set-body-${key}-${this.cardOpens}`;
-    // Child 0 is the rows; the marks after it are what the keys bring into view (cardMarks).
-    const marks = handle && rowsH ? cardMarks(rowsH) : [];
-    const wheel = (from) => (e) => this.cardWheel(e, key, from);
-    // Its height is bodyH, and it shrinks (to nothing at the least) when the place is shorter.
-    const view = (size, cx) => {
-      const vh = size.height / this.zoom();
-      const all = (this.cardViewH ??= {});
-      const was = all[key];
-      const moved = Math.abs((was?.h ?? -1) - vh) > 1;
-      all[key] = { h: vh, of: bodyH };
-      // The place holds the view in from now on: a reveal just done took the view for taller
-      // than it is, so it is asked for again, once (REVEAL_WAIT, and nothing moved since).
-      const d = this.ringDone;
-      if (vh < bodyH - 1 && !(was && was.h < was.of - 1) && d?.key === key && this.cardPageKey() === key && Date.now() - d.at <= REVEAL_WAIT) {
-        this.askReveal(d.id, d.head);
-        cx.notify();
-      }
-      if (moved) cx.notify();
-    };
-    const body = v_flex().id(id).flex_shrink(1).min_h(0).h(bodyH)
-      .when(this.cardBar, (el) => el.overflow_y_scroll()).when(!this.cardBar, (el) => el.overflow_y_scrollbar())
-      .when(Boolean(handle), (el) => el.track_scroll(handle))
-      .on_scroll_wheel(wheel("area"))
-      .child(this.cardCol(v_flex().id(`th-set-rows-${key}`).flex_none().px(pad).py(16).gap(20)
-        .on_size_change((size, cx) => {
-          const h = size.height / this.zoom();
-          if (this.cardBody?.key !== key || Math.abs(this.cardBody.h - h) > 1) { this.cardBody = { key, h, shape: this.cardRoot?.shape ?? null }; cx.notify(); }
-        })
-        .on_scroll_wheel(wheel("rows")), 20, 16, rows(), key))
-      .children(marks.map((y) => div().absolute().top(y).left(0).w(1).h(1)));
-    const card = div().id("th-set-catch").absolute().top(0).left(0).right(0).bottom(0)
-      .on_click(close)
-      // The card's own scroll runs first (it is drawn over this layer); the wheel stops here.
-      .on_scroll_wheel((_e, cx) => cx.stop_propagation())
-      // The place: no listeners, so a press under a short card still reaches the layer.
-      .child(v_flex().id("th-set-place").absolute().top(top).right(CARD_GAP).w(w).bottom(inset)
-      .child(v_flex().id("th-set-card").flex_shrink(1).min_h(fixed).max_h("100%")
-        .rounded(8).border_1().border_color(t.border).bg(this.solidFill(t)).shadow_2xl()
-        .on_click((_e, cx) => cx.stop_propagation())
-        // A pointer press anywhere on the card takes the keyboard ring away.
-        .on_mouse_down("left", (_e, cx) => { this.ringDone = null; this.ringShow = null; if (this.cardRing) { this.cardRing = null; cx.notify(); } })
-        .on_mouse_down_out((_e, cx) => { if (this.settingsOpen) { this.closeSettings(); cx.notify(); } })
-        .child(head)
-        // The always-drawn bar sits in a strip at the right edge, so it takes no press meant
-        // for a row.
-        .child(this.cardBar
-          ? v_flex().id(`th-set-strip-${key}-${this.cardOpens}`).relative().flex_shrink(1).min_h(0).h(bodyH).on_size_change(view).child(body)
-            .child(div().absolute().top(0).bottom(0).right(0).w(CARD_BAR_W).child(gpuiBase.Scrollbar.vertical(id).mode("always").absolute().top(0).bottom(0).left(0).right(0)))
-          : body.on_size_change(view))
-        .child(this.cardFoot(t, pad))));
-    this.placeRing(cx);
-    this.revealRing(cx, key);
-    return card;
-  }
-  // For the debug report: where the card's view is on its page (view: y from the rows' top,
-  // and its height) and where the control with the ring is in the rows (ringAt: top and
-  // bottom, or null in the head or foot or before it is measured).
-  cardView() {
-    const key = this.setPage === "links" || this.setPage === "senders" ? this.setPage : "main";
-    const place = this.cardPlace(key);
-    const i = this.cardRing ? (this.cardStops ?? []).findIndex((s) => s.id === this.cardRing) : -1;
-    return { view: { y: place.y, h: place.viewH }, ringAt: i >= 0 && this.cardRoot ? this.ringSpan(this.cardRoot, i) : null };
-  }
-  // A column of the card's rows whose controls the card can scroll into view for the ring.
-  // Its kids (elements, or functions that build an element or a list of them) are built in
-  // order, so the ring's stops each one adds are known (from and to in cardStops). A kid
-  // that is itself a column is linked (cols), and its height is the sum of its parts; every
-  // other part's height is kept as it draws, by the part (cardSizes) and by its place in the
-  // column (cardSlots). A part's key is its kid's place in the list it was built from, its
-  // place in what that kid returned, and the first control it holds, so a row that comes or
-  // goes elsewhere leaves the other parts' heights right. A part that is new and not measured
-  // yet takes the height last measured in its place, which Herdr may not report again when
-  // it did not change; revealRing checks the sum against the rows' measured height. pad is
-  // the column's padding and border at the top and again at the bottom; gap the space
-  // between its parts.
-  cardCol(el, gap, pad, kids, path = this.cardKidPath ?? "card") {
-    const node = { el: null, gap, pad, path, items: [], keys: [], cols: [], shape: "" };
-    const els = [];
-    const owners = [];
-    // A kid that returns CardParts is several kids, each its own part (a row with controls
-    // under it, such as Shorten long messages and its line steppers).
-    const add = (k, n) => {
-      const from = (this.cardStops ?? []).length;
-      const at = els.length;
-      this.cardKidPath = `${path}/${n}`;
-      this.cardColLast = null;
-      const out = typeof k === "function" ? k() : k;
-      if (out instanceof CardParts) { out.kids.forEach((x, m) => add(x, `${n}-${m}`)); return; }
-      const inner = this.cardColLast;
-      const list = [out].flat().filter(Boolean);
-      if (!list.length) return;
-      const to = (this.cardStops ?? []).length;
-      const first = to > from ? this.cardStops[from].id : "";
-      const col = list.length === 1 && inner?.el === list[0] ? inner : null;
-      const item = { from, to, first: at, last: at + list.length - 1, child: col };
-      list.forEach((_x, j) => { node.keys.push(`${path}/${n}.${j}:${first}`); node.cols.push(col); owners.push(item); });
-      els.push(...list);
-      node.items.push(item);
-    };
-    kids.forEach((k, n) => add(k, n));
-    this.cardKidPath = null;
-    node.shape = node.keys.map((k, j) => (node.cols[j] ? `${k}{${node.cols[j].shape}}` : k)).join(",");
-    const sizes = (this.cardSizes ??= {});
-    const slots = (this.cardSlots ??= {});
-    const sized = els.map((x, i) => {
-      if (node.cols[i]) return x;
-      const k = node.keys[i];
-      const slot = `${path}#${i}`;
-      const onSize = (size, cx) => {
-        const h = size.height / this.zoom();
-        slots[slot] = h;
-        if (Math.abs((sizes[k] ?? -1) - h) <= 0.5) return;
-        sizes[k] = h;
-        if (this.ringShow) cx.notify();
-      };
-      // For the tests: the part's key, its place, and the controls it holds (cardItem).
-      onSize.cardPath = k;
-      onSize.cardSlot = slot;
-      onSize.cardItem = owners[i];
-      return x.on_size_change(onSize);
-    });
-    node.el = el.children(sized);
-    this.cardColLast = node;
-    // The rows' own column (a page's key, no slash) is where a search for the ring starts.
-    if (!path.includes("/") && path !== "card") this.cardRoot = node;
-    return node.el;
-  }
-  // The height of a column's part j, and of a whole column: null while one it needs has not
-  // been measured.
-  cardPartH(node, j) {
-    if (node.cols[j]) return this.cardColH(node.cols[j]);
-    return this.cardSizes?.[node.keys[j]] ?? this.cardSlots?.[`${node.path}#${j}`] ?? null;
-  }
-  cardColH(node) {
-    let sum = 2 * node.pad;
-    for (let j = 0; j < node.keys.length; j++) {
-      const h = this.cardPartH(node, j);
-      if (h == null) return null;
-      sum += h + (j > 0 ? node.gap : 0);
-    }
-    return sum;
-  }
-  // Where the control at stop i is in the card's rows: [top, bottom] from the rows' top, or
-  // null when it is not in them (the head and foot always show) or a height it needs has not
-  // been measured yet.
-  ringSpan(node, i, y = 0, head = false) {
-    const it = node?.items.find((x) => i >= x.from && i < x.to);
-    if (!it) return null;
-    let at = y + node.pad;
-    for (let j = 0; j < it.first; j++) {
-      const h = this.cardPartH(node, j);
-      if (h == null) return null;
-      at += h + node.gap;
-    }
-    if (it.child) {
-      const span = this.ringSpan(it.child, i, at, head);
-      // With head, a control in an open rule stands for the whole rule, so a scroll to it
-      // shows as much of the rule as fits, from its first line.
-      if (!span || !head || !it.child.ruleShell) return span;
-      const h = this.cardColH(it.child);
-      return [at, h == null ? span[1] : Math.max(span[1], at + h)];
-    }
-    let end = at;
-    for (let j = it.first; j <= it.last; j++) {
-      const h = this.cardPartH(node, j);
-      if (h == null) return null;
-      end += h + (j < it.last ? node.gap : 0);
-    }
-    return [at, end];
-  }
-  // The ring moved: a scroll to it is pending (ringShow), for this page, from now. id: a
-  // control to show in place of the ring's; head: the whole open rule holding it (ruleShell),
-  // from its first line, as much as fits.
-  askReveal(id = null, head = false) { this.ringDone = null; this.ringShow = { key: this.cardPageKey(), at: Date.now(), id, head }; }
-  cardPageKey() { return this.setPage === "links" || this.setPage === "senders" ? this.setPage : "main"; }
-  // After the ring moves (ringShow), the card scrolls so the control with it shows in full
-  // (cardReveal), by bringing one mark into view as the keys do, from the next frame. Nothing
-  // moves when it shows already, or for a control in the head or foot. It waits for the
-  // heights it needs, for REVEAL_WAIT at the most; the user's own scroll (the wheel or the
-  // keys), another page or closing the card drops it. Nothing else shows.
-  revealRing(cx, key) {
-    const want = this.ringShow;
-    if (!want) return;
-    if (want.key !== key || Date.now() - want.at > REVEAL_WAIT) { this.ringShow = null; return; }
-    const id = want.id ?? this.cardRing;
-    const i = id ? this.cardStops.findIndex((s) => s.id === id) : -1;
-    const root = this.cardRoot;
-    const handle = this.cardScrolls?.[key] ?? null;
-    if (i < 0 || !handle || !root?.items.some((x) => i >= x.from && i < x.to)) { this.ringShow = null; return; }
-    // The rows' height as drawn, once it is known to fit their parts as they are now: measured
-    // since they last changed, or equal to the sum of their parts. Until then it waits, so a
-    // scroll is never worked out from a height a row that came or went has made stale.
-    const h = this.cardBody?.key === key ? this.cardBody.h : null;
-    const sum = this.cardColH(root);
-    const fresh = h != null && sum != null && (Math.abs(h - sum) <= 2 || this.cardBody.shape === root.shape);
-    const span = fresh ? this.ringSpan(root, i, 0, want.head) : null;
-    if (!span) return;
-    this.ringShow = null;
-    // Until the view is next found held in (settingsCard), or the reader scrolls or presses.
-    this.ringDone = { key, at: Date.now(), id: want.id, head: want.head };
-    const place = this.cardPlace(key);
-    const r = cardReveal(span[0], span[1], place.y, h, place.viewH);
-    if (!r) return;
-    place.y = r.y;
-    const go = () => handle.scroll_to_item(1 + r.mark);
-    if (cx?.timer) this.after(cx, 0, (cx) => { go(); cx.notify(); });
-    else go();
-  }
-  // The ring's control was not drawn this time (a press or a file change took it away, and no
-  // press said where the ring goes): the ring goes to the control that now follows where it
-  // was, after the last one before it that is still drawn, passing over text fields (which
-  // would take the keyboard). It shows from the next frame, which a frame's context asks for.
-  placeRing(cx) {
-    if (!this.cardRing) return;
-    const ids = this.cardStops.map((s) => s.id);
-    if (ids.includes(this.cardRing)) { this.ringIds = ids; return; }
-    const old = this.ringIds ?? [];
-    let j = old.indexOf(this.cardRing);
-    if (j < 0) j = old.length;
-    let i = 0;
-    while (--j >= 0) if (ids.includes(old[j])) { i = ids.indexOf(old[j]) + 1; break; }
-    const stops = this.cardStops;
-    while (i < stops.length && stops[i].field) i++;
-    this.cardRing = stops[i]?.id ?? [...stops].reverse().find((s) => !s.field)?.id ?? null;
-    this.askReveal();
-    this.ringIds = ids;
-    if (cx?.timer) this.after(cx, 0, (cx) => cx.notify());
-  }
-  setCardW() { return Math.max(200, Math.min(CARD_W, this.pw() - 2 * CARD_GAP)); }
-  // Where the card's view is on a page (y, from the top of its rows), as the keys left it and
-  // the wheel moved it since, and the view's height as last drawn. A new opening starts over.
-  cardPlace(key) { return ((this.cardPlaces ??= {})[key] ??= { y: 0, viewH: 0 }); }
-  // A key or a settingsScroll command: the view moves a line, a page, or to the top or end
-  // (cardScroll), by bringing one mark into view. Nothing happens on a Herdr with no
-  // ScrollHandle, or before the rows have been measured.
-  cardScrollBy(kind) {
-    this.ringShow = null;
-    this.ringDone = null;
-    const key = this.cardPageKey();
-    const handle = this.cardScrolls?.[key];
-    const h = this.cardBody?.key === key ? this.cardBody.h : null;
-    const place = this.cardPlace(key);
-    const r = handle && h ? cardScroll(kind, place.y, h, place.viewH) : null;
-    if (!r) return false;
-    place.y = r.y;
-    handle.scroll_to_item(1 + r.mark);
-    return true;
-  }
-  // The wheel or trackpad moved the card: its place follows, so the keys go on from there.
-  // The rows and the area both listen (the area's own scrolling may stop the event before
-  // the area's listener runs); the same event reaching both counts once.
-  cardWheel(e, key, from) {
-    const dy = Number(e?.delta?.y) || 0;
-    if (!dy) return;
-    this.ringShow = null;
-    this.ringDone = null;
-    const place = this.cardPlace(key);
-    const k = `${e?.position?.x},${e?.position?.y},${dy},${e?.touch_phase}`;
-    if (from === "area" && place.wheelKey === k) return;
-    place.wheelKey = from === "rows" ? k : null;
-    const h = this.cardBody?.key === key ? this.cardBody.h : 0;
-    place.y = Math.max(0, Math.min(Math.max(0, h - place.viewH), place.y - dy));
-  }
-
-  // The close and back buttons sit 5 px out, so their glyphs (not their boxes) are on the inset.
-  // The settings key (,) is in the sliders icon's tooltip and on the keys sheet.
-  cardHead(t, page, close, pad) {
-    const back = (_e, cx) => { this.dropField(); this.leaveLinks(); this.setPage = "main"; this.ringMove(page === "senders" ? "th-set-senders" : "th-set-links"); cx.notify(); };
-    return h_flex().flex_none().h(CARD_HEAD).px(pad).gap(8).items_center().border_b(1).border_color(t.border)
-      .when(Boolean(page), (el) => el.child(this.cardStop(this.iconButton(t, "th-set-back", "chevron-left", "Back to settings", back).ml(-5), t, "th-set-back", back, { radius: 5, label: "Back to settings" })))
-      .child(div().flex_1().min_w(0).truncate().text_size(14).font_semibold().text_color(t.foreground).child(page === "links" ? "Link rules" : page === "senders" ? "Sender rules" : "Settings"))
-      .child(this.cardStop(this.iconButton(t, "th-set-close", "x", "Close (Esc)", close).mr(-5), t, "th-set-close", close, { radius: 5, label: "Close" }));
-  }
-
-  // The card's foot, under the scroll: the mod's name and version (versionRow), and "? keys",
-  // the way to every key while the key hints are off. The chat's agent, counts and title
-  // were here with the floating top; the owner wants the version here, and the chat's stats
-  // are now the status line at the pane's foot (statusRow).
-  cardFoot(t, pad) {
-    const keys = (_e, cx) => { cx.stop_propagation(); this.action("keys", cx); cx.notify(); };
-    return h_flex().id("th-set-foot").flex_none().h(CARD_FOOT).px(pad).gap(8).items_center().border_t(1).border_color(t.border)
-      .child(this.versionRow(t))
-      .child(this.cardStop(h_flex().id("th-set-keys").flex_none().gap(4).items_center().cursor_pointer().tooltip("Every key (?)")
-        .on_click(keys)
-        .child(this.kbd(t, "?")).child(div().flex_none().text_size(12).text_color(t.muted).child("keys")), t, "th-set-keys", keys, { radius: 4, label: "Every key" }));
-  }
-
-  // The pieces every row of the card is made of. A row is 28 px high at least, 4 px from the
-  // next in its group; a group's label is 6 px over its first row, and groups are 20 px apart
-  // (the rows' gap). Text a person reads is muted at the faintest; dim is for decoration.
-  cardKit(t) {
-    const label = (text) => div().flex_1().min_w(0).text_size(13).text_color(t.foreground).child(text);
-    const note = (text, color = t.muted) => div().text_size(12).line_height("16px").text_color(color).child(text);
-    // A group is a column (cardCol); its kids may be functions that build them.
-    const group = (title, kids) => this.cardCol(v_flex().gap(4), 4, 0,
-      [div().pb(2).text_size(11).font_semibold().text_color(t.muted).child(title), ...kids]);
-    // 32 by 18 with a 14 px knob. Off, the track has a `muted` outline, since the track alone
-    // barely shows on the card (full `muted`, so the edge reaches 3:1 on light themes too); the
-    // outline takes a px of the padding so the knob stays put.
-    const toggle = (on) => div().flex_none().w(32).h(18).rounded(9).flex().items_center()
-      .when(on, (el) => el.p(2).justify_end().bg(t.ansi5))
-      .when(!on, (el) => el.p(1).bg(t.border).border_1().border_color(t.muted))
-      .child(div().size(14).rounded(7).bg(on ? t.background : t.muted));
-    // A switch row: the whole row flips it.
-    const sw = (id, text, on, act, value = null) => {
-      const press = (_e, cx) => { cx.stop_propagation(); this.action(act, cx); cx.notify(); };
-      return this.cardStop(h_flex().id(id).min_h(28).gap(8).items_center().cursor_pointer()
-        .on_click(press)
-        .child(label(text))
-        .when(Boolean(value), (el) => el.child(div().flex_none().text_size(12).text_color(t.muted).child(value)))
-        .child(toggle(on)), t, id, press, { role: "switch", label: text });
-    };
-    const step = (id, icon, act, ok, name) => {
-      const press = (_e, cx) => { cx.stop_propagation(); if (ok) this.action(act, cx); cx.notify(); };
-      return this.cardStop(div().id(id).flex_none().size(24).flex().items_center().justify_center().rounded(6)
-        .border_1().border_color(t.border).bg(t.background).cursor_pointer()
-        .when(!ok, (el) => el.opacity(0.4))
-        .hover((s) => s.bg(t.hover))
-        .on_click(press)
-        .child(svg(ICON(icon)).size(12).text_color(t.muted)), t, id, press, { label: name });
-    };
-    const stepper = (key, name) => {
-      const [lo, hi] = RANGES[key];
-      const v = this.prefs[key];
-      return h_flex().min_h(28).gap(6).items_center()
-        .child(label(name))
-        .child(step(`th-${key}-minus`, "minus", `${key}:-`, v > lo, `${name} down`))
-        .child(div().flex_none().w(20).text_center().text_size(13).font_family(this.mono()).text_color(t.foreground).child(String(v)))
-        .child(step(`th-${key}-plus`, "plus", `${key}:+`, v < hi, `${name} up`));
-    };
-    // A chooser: each choice its icon and its word, the chosen one filled. 28 px high, as a row.
-    const choose = (id, cur, opts, act) => h_flex().flex_none().p(2).gap(2).rounded(6).border_1().border_color(t.border).bg(t.background)
-      .children(opts.map(([v, word, icon]) => {
-        const press = (_e, cx) => { cx.stop_propagation(); this.action(`${act}:${v}`, cx); cx.notify(); };
-        return this.cardStop(h_flex().id(`${id}-${v}`).flex_none().h(22).px(8).gap(5).items_center().rounded(4).cursor_pointer()
-          .text_size(12).bg(v === cur ? t.hover : alpha(t.hover, 0)).text_color(v === cur ? t.foreground : t.muted)
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click(press)
-          .child(svg(ICON(icon)).size(13).flex_none())
-          .child(word), t, `${id}-${v}`, press, { radius: 4, role: "radio_button" });
-      }));
-    const row = (text, ctl) => h_flex().min_h(28).gap(8).items_center().flex_wrap().child(label(text)).child(ctl);
-    return { label, note, group, sw, stepper, choose, row, toggle };
-  }
-
-  // Reset to defaults, once, at the end of the page: every control on the card, faded when
-  // every one is at its default. Link rules, sender rules and the quote key are never
-  // touched, which the line under the button says.
-  resetRow(t) {
-    const differ = this.prefsDiffer();
-    const { note } = this.cardKit(t);
-    const reset = (_e, cx) => { if (differ) this.action("resetSettings", cx); cx.notify(); };
-    return v_flex().gap(6).items_start()
-      .child(this.cardStop(this.button(t, "th-set-reset", "Reset to defaults", reset, "refresh", CARD_BUTTON)
-        .when(!differ, (el) => el.opacity(0.45)), t, "th-set-reset", (e, cx) => { cx.stop_propagation(); reset(e, cx); }))
-      .child(note("Link rules, sender rules and the quote key stay."));
-  }
-  prefsDiffer() { return CARD_KEYS.some((k) => this.prefs[k] !== DEFAULTS[k]); }
-  // Under Reset: what the window's Threads panes hold by the mod's own estimate, beside the
-  // guard's limit (budget.js memoryLine). A plain line, not a control and not a setting; a pane
-  // outside the window's registry, or a window with no estimate yet, has no line at all.
-  memoryRow(t) {
-    let line = null;
-    try { line = this.mem ? memoryLine(windowBytes()) : null; } catch { line = null; }
-    if (!line) return null;
-    return div().id("th-set-memory").text_size(12).line_height("16px").text_color(t.muted).tooltip(line.tip).child(line.text);
   }
 
   // The card is one page (settings-structure-review, order B): Messages, Agent messages,
@@ -11763,77 +10493,6 @@ export default class Threads extends View {
     return [...unset, ...CARD_SECTIONS.map(([name, keys]) => () => group(name, keys.map((k) => () => rows[k]()))), () => this.resetRow(t), () => this.memoryRow(t)];
   }
 
-  // A row that opens a rules page: its name, how many rules the file holds (or None), how
-  // many are not working in the blocked color, and a chevron. Each page has its own row
-  // method, so the row can move to another section on its own (CARD_SECTIONS).
-  pageEntry(t, id, page, name, n, bad) {
-    const open = (_e, cx) => { cx.stop_propagation(); this.dropField(); this.leaveLinks(); this.setPage = page; this.ringMove("th-set-back"); cx.notify(); };
-    return this.cardStop(h_flex().id(id).min_h(28).gap(8).items_center().cursor_pointer().rounded(6)
-      .hover((s) => s.bg(t.hover))
-      .on_click(open)
-      .child(div().flex_1().min_w(0).text_size(13).text_color(t.foreground).child(name))
-      .child(div().flex_none().text_size(12).text_color(t.muted).child(n ? String(n) : "None"))
-      .when(bad > 0, (el) => el.child(div().flex_none().text_size(12).text_color(t.blocked).child(`${bad} not working`)))
-      .child(svg(ICON("chevron-right")).size(13).flex_none().text_color(t.dim)), t, id, open, { label: name });
-  }
-  linkRulesEntry(t) {
-    const bad = (this.linkList ?? []).filter((r) => r.why || r.rule?.slow).length;
-    return this.pageEntry(t, "th-set-links", "links", "Link rules", this.linkCount ?? 0, bad);
-  }
-  senderRulesEntry(t) {
-    const bad = (this.senderList ?? []).filter((r) => r.why).length;
-    return this.pageEntry(t, "th-set-senders", "senders", "Sender rules", this.senderCount ?? 0, bad);
-  }
-
-  // A message color: its name, then a dot for each preset (ui.js BUBBLES) and, when the file
-  // holds one, its own #rrggbb. The color's name is the dot's tooltip; the chosen one has a
-  // ring. Each dot is 24 px across (a 16 px color in a 2 px ring and 2 px of air), 2 px apart.
-  // On one line with the name when they fit beside its 96 px; else the name above and the dots
-  // 6 px under it, from the left edge. Plain, and a color drawn as an outline, get a muted
-  // edge, since their fill alone barely shows on the card.
-  colorRow(t, key, name, w) {
-    const cur = this.prefs[key];
-    const agent = key === "agentBubbleColor";
-    const names = Object.keys(BUBBLES);
-    const list = cur.startsWith("#") ? [...names, cur] : names;
-    const word = (v) => (v.startsWith("#") ? v : `${v[0].toUpperCase()}${v.slice(1)}`);
-    const dotsW = list.length * SWATCH + (list.length - 1) * 2;
-    const oneLine = 96 + 8 + dotsW <= w - 2 * cardPad(w);
-    const dots = h_flex().flex_none().gap(2).flex_wrap().children(list.map((v) => {
-      const st = bubbleStyle(v, t, agent);
-      const on = v === cur;
-      const press = (_e, cx) => { cx.stop_propagation(); this.action(`${key}:${v}`, cx); cx.notify(); };
-      return this.cardStop(div().id(`th-${key}-${v}`).flex_none().size(SWATCH).rounded(SWATCH / 2).p(2).cursor_pointer()
-        .border_2().border_color(on ? t.accent : alpha(t.accent, 0))
-        .tooltip(`${word(v)}${v === DEFAULTS[key] ? " · default" : ""}`)
-        .on_click(press)
-        .child(div().size_full().rounded(8).bg(st.fill).border_1().border_color(st.outline || v === "plain" ? t.muted : st.fill)),
-      // A rounded square, not a circle, so it is not taken for the chosen color's ring.
-      t, `th-${key}-${v}`, press, { radius: 5, role: "radio_button", label: `${name}: ${word(v)}` });
-    }));
-    const title = div().text_size(13).text_color(t.foreground).child(name);
-    return oneLine
-      ? h_flex().id(`th-${key}-row`).min_h(28).gap(8).items_center().child(title.flex_1().min_w(96)).child(dots)
-      : v_flex().id(`th-${key}-row`).gap(6).child(title).child(dots);
-  }
-
-  // The settings file: its path, cut at a slash from its start so it begins with a whole
-  // folder (cutPath), with the whole path in its tooltip, and Copy path, which says "Copied"
-  // in its own place. Under a 320 px card the button says Copy.
-  fileRow(t, w) {
-    const copied = this.copied?.id === "settings-path";
-    const word = copied ? "Copied" : w < 320 ? "Copy" : "Copy path";
-    const path = tilde(this.prefsPath());
-    // The button: its padding and border, the icon and its gap, and the word.
-    const button = 2 * CARD_BUTTON.px + 2 + CARD_BUTTON.icon + CARD_BUTTON.gap + Math.ceil(word.length * 12 * 0.55);
-    const room = w - 2 * cardPad(w) - 6 - button;
-    const copy = (_e, cx) => { this.copy(this.prefsPath(), "settings-path", null, cx, true); cx.notify(); };
-    return h_flex().gap(6).items_center()
-      .child(div().id("th-set-path").flex_1().min_w(0).truncate().text_size(11.5).font_family(this.mono()).text_color(t.muted)
-        .tooltip(path).child(cutPath(path, Math.floor(room / (11.5 * MONO_EM)))))
-      .child(this.cardStop(this.button(t, "th-set-copy", word, copy, copied ? "check" : "copy", CARD_BUTTON), t, "th-set-copy", (e, cx) => { cx.stop_propagation(); copy(e, cx); }, { label: "Copy the settings file's path" }));
-  }
-
   // The card's last row: the mod's name and version (version.js), with the commit install.sh
   // found. A plain line, not a control; a copy without a build says the commit is not known,
   // and its tooltip says why. It takes the room "? keys" leaves and truncates in a narrow card,
@@ -11841,394 +10500,6 @@ export default class Threads extends View {
   versionRow(t) {
     const line = versionLine(VERSION, this.build === undefined ? built : this.build);
     return div().id("th-set-version").flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).tooltip(line.tip ?? line.text).child(line.text);
-  }
-
-  // The quote key field's note: a letter that cannot be the quote key, and why it stays.
-  quoteNote() {
-    const d = this.quoteDraft;
-    const q = this.quoteKey;
-    if (d == null || d === q) return this.quoteFileNote ?? null;
-    if (d === "") return `Type one letter. The quote key stays ${q}.`;
-    if (/^[a-z]$/.test(d)) return `${d} is a Threads key already. The quote key stays ${q}.`;
-    return `One letter, a to z. The quote key stays ${q}.`;
-  }
-
-  // The Link rules page: what a link rule is, then each rule in the file with its type's
-  // icon, its name, its description, its example with the linked part marked and the address
-  // that opens, and its switch (or why the mod will not run it). A press on a row opens the
-  // rule in place, as Edit does; Delete takes it at once, with Undo. The rules change on the
-  // card and in the file alike. Rule cards are 8 px apart (boxes with borders).
-  linkRulesRows(t, w) {
-    const { note, group } = this.cardKit(t);
-    const list = this.linkList ?? [];
-    const e = this.ruleEdit?.kind === "links" ? this.ruleEdit : null;
-    const edit = this.rulesEditable("links");
-    // Notes on the link rules that are not about one rule ("links is not a list").
-    const other = (this.linkNotes ?? []).filter((n) => !/^Link rule \d+:/.test(n));
-    // Placed first and built in that order, so Tab takes them as drawn.
-    const slots = list.map((_r, i) => (e?.at === i ? "edit" : i));
-    if (e && e.at == null) slots.splice(Math.min(e.insertAt, slots.length), 0, "edit");
-    if (this.ruleUndo?.kind === "links") slots.splice(Math.min(this.ruleUndo.at, slots.length), 0, "undo");
-    const rows = slots.map((x) => () => (x === "edit" ? this.ruleEditor(t) : x === "undo" ? this.undoLine(t) : this.ruleRow(t, list[x], x, edit)));
-    const add = (_e, cx) => { this.openRule(null); cx.notify(); };
-    return [
-      note("A link rule turns text in a reply into a link. A rule can make ACME-412 open its ticket.", t.muted),
-      () => group(`Rules${list.length ? ` · ${list.length}` : ""}`, [() => (rows.length ? this.cardCol(v_flex().gap(8), 8, 0, rows) : note("No rules yet."))]),
-      () => (!list.length && !e && edit ? this.ruleExamples(t) : null),
-      ...other.map((n) => note(n, t.blocked)),
-      list.length >= 2 ? note("When two rules match the same text, the higher one wins.") : null,
-      () => (edit && !e && list.length < MAX_RULES
-        ? h_flex().child(this.cardStop(this.button(t, "th-rule-add", "Add rule", add, "plus", CARD_BUTTON), t, "th-rule-add", (e, cx) => { cx.stop_propagation(); add(e, cx); })) : null),
-      () => group("File", [
-        note(edit ? "Rules are kept under \"links\" in the settings file. A change made there shows here within a second."
-          : writable(this.prefsRaw) ? "\"links\" in the settings file is not a list now, so rules change only in the file until it is fixed."
-            : "The settings file does not read as settings now, so rules change only in the file until it is fixed."),
-        () => this.fileRow(t, w),
-        this.prefsError ? note(this.prefsError, t.blocked) : null,
-      ]),
-    ].filter(Boolean);
-  }
-
-  // A rule's card (settings-spacing 6): 12 px in, its lines 4 px apart. The type's icon, 8 px,
-  // the name, then Edit and Delete, always shown (a button that shows only under the pointer
-  // cannot be found and pushes the name aside), 4 px apart, then 12 px and the switch in a 36
-  // by 24 hit area, at the far right so the switches line up down the list. A rule Threads
-  // will not run has its warning mark in the switch's place.
-  ruleRow(t, r, i, edit = false) {
-    const { toggle } = this.cardKit(t);
-    const why = r.why ?? r.rule?.slow ?? null;
-    const bad = why != null;
-    const ex = this.ruleExample(r);
-    const open = (_e, cx) => { cx.stop_propagation(); this.openRule(i); cx.notify(); };
-    const del = (_e, cx) => { cx.stop_propagation(); this.removeRule(i, cx); cx.notify(); };
-    const flip = (_e, cx) => { cx.stop_propagation(); this.toggleRule(i, cx); cx.notify(); };
-    const end = (id) => div().when(Boolean(id), (el) => el.id(id)).flex_none().w(36).h(24).ml(4).flex().items_center().justify_center();
-    return v_flex().id(`th-rule-${r.n}`).p(12).gap(4).rounded(6).border_1()
-      .border_color(bad ? alpha(t.blocked, 0.55) : t.border).when(bad, (el) => el.bg(alpha(t.blocked, 0.07)))
-      .when(edit, (el) => el.cursor_pointer().on_click(open))
-      .child(h_flex().gap(8).items_center()
-        .child(svg(ICON(LINK_ICON[r.type] ?? "regex")).size(14).flex_none().text_color(t.dim).when(!bad && !r.on, (el) => el.opacity(0.55)))
-        .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().text_color(!bad && !r.on ? t.muted : t.foreground).child(r.name))
-        .when(!bad && !r.on, (el) => el.child(div().flex_none().text_size(12).text_color(t.muted).child("Off")))
-        .when(edit, (el) => el.child(h_flex().flex_none().gap(4)
-          .child(this.cardStop(this.ruleIcon(t, `th-rule-edit-btn-${r.n}`, "pencil", "Edit rule", open), t, `th-rule-edit-btn-${r.n}`, open, { radius: 5 }))
-          .child(this.cardStop(this.ruleIcon(t, `th-rule-delete-btn-${r.n}`, "trash", "Delete rule", del, true), t, `th-rule-delete-btn-${r.n}`, del, { radius: 5 }))))
-        .child(bad ? end(null).child(svg(ICON("alert")).size(14).text_color(t.blocked))
-          : edit ? this.cardStop(end(`th-rule-on-${r.n}`).cursor_pointer().tooltip(r.on ? "Switch off" : "Switch on")
-            .on_click(flip)
-            .child(toggle(r.on)), t, `th-rule-on-${r.n}`, flip, { radius: 5, role: "switch", label: `${r.name}: ${r.on ? "on" : "off"}` })
-            : div().flex_none().text_size(12).text_color(t.muted).child(r.on ? "On" : "Off")))
-      .child(v_flex().gap(4).when(!bad && !r.on, (el) => el.opacity(0.55))
-        .when(Boolean(r.description), (el) => el.child(div().text_size(12).text_color(t.muted).child(r.description)))
-        .child(this.examplePieces(t, ex))
-        .when(Boolean(ex.under), (el) => el.child(div().min_w(0).truncate().text_size(11).font_family(this.mono()).text_color(t.muted).child(ex.under))))
-      .when(bad, (el) => el.child(div().text_size(12).text_color(t.blocked).child(`Not working: ${why}`)));
-  }
-
-  // Edit and Delete on a rule's card: a 24 px icon button, the icon dim with no fill at rest;
-  // under the pointer the hover fill and the foreground, or for Delete the blocked color on a
-  // 12% tint of it. Its tooltip is also what a screen reader says.
-  ruleIcon(t, id, icon, tip, onClick, danger = false) {
-    // `muted` at rest, not `dim`: a control a person has to find needs 3:1 on light themes too.
-    return div().id(id).flex_none().size(24).flex().items_center().justify_center().rounded(5).cursor_pointer()
-      .text_color(t.muted)
-      .hover((s) => (danger ? s.bg(alpha(t.blocked, 0.12)).text_color(t.blocked) : s.bg(t.hover).text_color(t.foreground)))
-      .tooltip(tip).accessibility_label(tip).role("button")
-      .on_click((e, cx) => { cx.stop_propagation(); onClick(e, cx); })
-      .child(svg(ICON(icon)).size(14));
-  }
-
-  // An example as a reply would show it, the part a rule links underlined in the accent.
-  examplePieces(t, ex) {
-    return ex.pieces
-      ? h_flex().flex_wrap().text_size(12).text_color(t.muted).children(ex.pieces.map((p) => (p.url
-        ? div().flex_none().underline().text_color(t.accent).child(p.t)
-        : div().flex_none().whitespace_nowrap().child(p.t))))
-      : div().text_size(12).text_color(t.muted).child(ex.line);
-  }
-
-  // A small bordered button inside a rule (Use, Open, the type's Change): 24 px high, the
-  // least anything pressed is.
-  miniButton(t, id, label, onClick) {
-    return div().id(id).flex_none().h(24).px(8).flex().items_center().rounded(6).cursor_pointer()
-      .border_1().border_color(t.border).bg(t.background).text_size(12).text_color(t.muted)
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click((e, cx) => { cx.stop_propagation(); onClick(e, cx); })
-      .child(label);
-  }
-
-  // Where a deleted rule was: a quiet dashed line, 32 px high, with Undo as a 24 px text button.
-  // No confirm step: Undo is the way back.
-  undoLine(t) {
-    const undo = (_e, cx) => { cx.stop_propagation(); this.undoRemove(cx); cx.notify(); };
-    return h_flex().id("th-rule-undo-line").min_h(32).pl(12).pr(4).gap(8).items_center().rounded(6).border_1().border_dashed().border_color(t.border)
-      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(`Deleted ${this.ruleUndo.name}.`))
-      .child(this.cardStop(div().id("th-rule-undo").flex_none().h(24).px(8).flex().items_center().rounded(5).cursor_pointer()
-        .text_size(12).font_medium().text_color(t.foreground).hover((s) => s.bg(t.hover))
-        .on_click(undo)
-        .child("Undo"), t, "th-rule-undo", undo, { radius: 5 }));
-  }
-
-  // No rules: the two types that fill a rule, in dashed boxes. Use opens a new rule with that
-  // type pressed.
-  ruleExamples(t) {
-    return this.cardCol(v_flex().gap(6), 6, 0, [
-      div().text_size(11).font_semibold().text_color(t.muted).child("Templates, not rules until you keep one"),
-      ...["ticket", "pull-request"].map((k) => () => {
-        const tpl = LINK_TEMPLATES[k];
-        const use = (_e, cx) => { this.openRule(null); this.chooseType(k); cx.notify(); };
-        return h_flex().id(`th-rule-example-${k}`).p(12).gap(8).items_center().rounded(6).border_1().border_dashed().border_color(t.border)
-          .child(svg(ICON(LINK_ICON[k])).size(14).flex_none().text_color(t.dim))
-          .child(v_flex().flex_1().min_w(0).gap(4)
-            .child(div().text_size(13).font_semibold().text_color(t.foreground).child(tpl.word))
-            .child(div().text_size(12).text_color(t.muted).child(tpl.line)))
-          .child(this.miniStop(t, `th-rule-use-${k}`, "Use", use, `Use ${tpl.word}`));
-      })]);
-  }
-
-  // The open rule: Type, then Name, Description, Finds, Opens and Example, the line that says
-  // what the rule does to its example, and Keep rule with the rest. A Keep rule that was not
-  // saved has the File line's reason under the buttons too, while the File line shows it: a
-  // tall rule can push the foot of the page out of view (issue 114).
-  ruleEditor(t) {
-    const e = this.ruleEdit;
-    const d = e.draft;
-    const { note } = this.cardKit(t);
-    const isNew = e.at == null;
-    const label = (text) => this.ruleLabel(t, text);
-    // Built as each field draws, so Reference takes its place after Finds. The hint's text
-    // may shrink and wrap (min_w(0)), so in a narrow card it wraps inside the card, with
-    // Reference after it or on the line under it.
-    const hints = {
-      description: () => note("It shows under the name in the list."),
-      pattern: () => h_flex().flex_wrap().gap(4).text_size(12).text_color(t.muted)
-        .child(div().min_w(0).child("A JavaScript regular expression. Capitals count."))
-        .child(this.referenceLink(t)),
-      url: () => note("An address that starts with https://. $1 puts in what the first ( ) found; {repo} is this session's repository."),
-    };
-    const field = ([k, name]) => this.ruleField(t, e, k, name, hints[k]);
-    const typeRows = (isNew && !e.touched) || e.typeOpen;
-    const tpl = LINK_TEMPLATES[d.type] ?? LINK_TEMPLATES.custom;
-    const typeBlock = () => (typeRows
-      ? this.cardCol(v_flex().gap(4), 4, 0, [label("Type"), ...LINK_TYPES.map((k) => () => {
-          const on = d.type === k;
-          const x = LINK_TEMPLATES[k];
-          const choose = (_e, cx) => { cx.stop_propagation(); this.chooseType(k); cx.notify(); };
-          return this.cardStop(h_flex().id(`th-rule-type-${k}`).p(6).gap(8).items_center().rounded(5).cursor_pointer().border_1()
-            .border_color(on ? t.accent : t.border).bg(on ? t.hover : t.background)
-            .hover((s) => s.bg(t.hover))
-            .on_click(choose)
-            .child(svg(ICON(LINK_ICON[k])).size(13).flex_none().text_color(on ? t.foreground : t.dim))
-            .child(div().flex_none().text_size(12.5).font_medium().text_color(t.foreground).child(x.word))
-            .child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).child(x.line)), t, `th-rule-type-${k}`, choose, { radius: 5, role: "radio_button", label: x.word });
-        }), !isNew || e.touched ? note("The label changes; the fields stay.") : null])
-      : h_flex().gap(6).items_center()
-        .child(label("Type"))
-        .child(svg(ICON(LINK_ICON[d.type] ?? "regex")).size(13).flex_none().text_color(t.dim))
-        .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.foreground).child(tpl.word))
-        .child(this.miniStop(t, "th-rule-type-change", "Change", (_e, cx) => { e.typeOpen = true; this.ringMove(`th-rule-type-${d.type}`); cx.notify(); }, "Change the type")));
-    const fields = RULE_FIELDS.map((f) => () => field(f));
-    const r = e.stale ? e.lastGood : e.result;
-    const result = () => r
-      ? v_flex().id("th-rule-result").gap(2).when(e.stale, (el) => el.opacity(0.45))
-        .child(this.examplePieces(t, r))
-        .when(Boolean(r.under), (el) => el.child(h_flex().gap(6).items_center()
-          .child(div().flex_1().min_w(0).truncate().text_size(11).font_family(this.mono()).text_color(t.muted).child(r.under))
-          .when(Boolean(r.url) && !e.stale, (el2) => el2.child(this.miniStop(t, "th-rule-open", "Open", (_e, cx) => { cx.open_url?.(r.url); }, "Open the example's link")))))
-        .when(Boolean(r.beaten) && !e.stale, (el) => el.child(note(this.beatenLine(e, r.beaten, "takes this text first"), t.muted)))
-      : null;
-    return this.ruleShell(t, e, [typeBlock, ...fields, result, () => this.ruleButtons(t, e),
-      () => (this.refusedHere(e) ? this.cardKit(t).note(e.refused, t.blocked) : null)]);
-  }
-
-  // The parts both rule editors share. A field's label.
-  ruleLabel(t, text) { return div().text_size(11.5).font_medium().text_color(t.muted).child(text); }
-  // A mini button (Use, Open, Change) as a ring stop.
-  miniStop(t, id, word, press, name = null) { return this.cardStop(this.miniButton(t, id, word, press), t, id, press, { label: name }); }
-  // Reference under Finds or Pattern: MDN's regular expression cheat sheet.
-  referenceLink(t) {
-    const open = (_e, cx) => { cx.stop_propagation(); cx.open_url?.(REGEX_REFERENCE); };
-    return this.cardStop(div().id("th-rule-reference").flex_none().underline().cursor_pointer().tooltip(REGEX_REFERENCE)
-      .on_click(open)
-      .child("Reference"), t, "th-rule-reference", open, { radius: 3, role: "link", label: "Regular expression reference" });
-  }
-  // A field: its label, its box (the accent while it has the keys, the blocked color while
-  // its fault shows), its fault as "Not working: why", and its hint.
-  // The hint is a function, so a control in it takes its ring stop after the field's.
-  ruleField(t, e, k, name, hint) {
-    const { note } = this.cardKit(t);
-    const shown = e.shown[k] ?? null;
-    const tag = `${fieldTag(e.kind)}${k}`;
-    const input = this.inputsOf(e.kind)[k];
-    return v_flex().gap(3)
-      .child(this.ruleLabel(t, name))
-      .child(this.cardStop(h_flex().id(`th-rule-f-${k}`).h(26).px(7).items_center().rounded(5).border_1()
-        .border_color(shown ? t.blocked : this.fieldFocused === tag ? t.accent : t.border).bg(t.background)
-        .child(maybe(Input.new(input), "tab_stop", false).w_full().h_full().text_size(12.5).text_color(t.foreground)
-          .when(k === "pattern" || k === "url" || k === "prefix", (el) => el.font_family(this.mono()))),
-      t, `th-rule-f-${k}`, null, { field: { input, name: tag } }))
-      .when(Boolean(shown), (el) => el.child(note(`Not working: ${shown}`, t.blocked)))
-      .when(Boolean(hint), (el) => el.child(hint()));
-  }
-  // A rule higher in the list that takes the example first, and how to put this one above it.
-  beatenLine(e, name, what) {
-    return `${name} is higher in the list and ${what}. ${e.at != null && e.at > 0 ? "Move up puts this rule above it." : "Keep this rule, then Move up to put it above."}`;
-  }
-  // The open rule's box: the accent border, and over a new rule the line that says it is not kept.
-  // A column (cardCol), 10 px in and a 1 px edge, its parts 10 px apart.
-  ruleShell(t, e, kids) {
-    const isNew = e.at == null;
-    const el = this.cardCol(v_flex().id(isNew ? "th-rule-new" : `th-rule-edit-${e.at + 1}`).p(10).gap(10).rounded(6).border_1().border_color(t.accent), 10, 11, [
-      isNew ? div().text_size(11).font_semibold().text_color(e.lost ? t.blocked : t.muted)
-        .child(e.lost ? "This rule changed in the file or was removed. Keep rule adds it as a new rule."
-          : e.template ? `New rule from ${e.template}, not kept yet` : "New rule, not kept yet") : null,
-      ...kids]);
-    // Its column, for a scroll to its top (ringSpan head).
-    this.cardColLast.ruleShell = true;
-    return el;
-  }
-  // Keep rule, Discard, and on a kept rule Move up (not the first), Duplicate and Delete.
-  // Whether the open rule shows why its Keep rule was not saved: while the File line shows
-  // that same reason. It goes when the file is fixed, the next Keep is saved, or the rule
-  // closes. The same text in a second place, where the person is looking: a tall open rule
-  // can push the File line out of view.
-  refusedHere(e) { return Boolean(e.refused) && e.refused === this.prefsError; }
-  ruleButtons(t, e) {
-    const isNew = e.at == null;
-    const big = (id, word, press, icon) => this.cardStop(this.button(t, id, word, press, icon, CARD_BUTTON), t, id, press);
-    return h_flex().gap(6).flex_wrap()
-      .child(big("th-rule-keep", "Keep rule", (_e, cx) => { this.keepRule(cx); cx.notify(); }, "check"))
-      .child(big("th-rule-discard", "Discard", (_e, cx) => { this.closeRule(); cx.notify(); }, null))
-      .when(!isNew && e.at > 0, (el) => el.child(big("th-rule-up", "Move up", (_e, cx) => { this.moveRuleUp(cx); cx.notify(); }, "chevron-up")))
-      .when(!isNew, (el) => el
-        .child(big("th-rule-dup", "Duplicate", (_e, cx) => { this.duplicateRule(); cx.notify(); }, "copy"))
-        .child(big("th-rule-delete", "Delete", (_e, cx) => { this.removeRule(e.at, cx, e.kind); cx.notify(); }, "trash")));
-  }
-
-  // The Sender rules page, on the Link rules page's pattern: what a sender rule is, then
-  // each rule in the file as a card (senderRow), the two examples with Use when there are
-  // none, Add rule, a note not about one rule ("senders is not a list") in the blocked color
-  // above File, and File. A press on a card opens the rule in place, as Edit does; Delete
-  // takes it at once, with Undo.
-  senderRulesRows(t, w) {
-    const { note, group } = this.cardKit(t);
-    const list = this.senderList ?? [];
-    const e = this.ruleEdit?.kind === "senders" ? this.ruleEdit : null;
-    const edit = this.rulesEditable("senders");
-    const other = (this.senderNotes ?? []).filter((n) => !/^Sender rule \d+:/.test(n));
-    // Placed first and built in that order, so Tab takes them as drawn.
-    const slots = list.map((_r, i) => (e?.at === i ? "edit" : i));
-    if (e && e.at == null) slots.splice(Math.min(e.insertAt, slots.length), 0, "edit");
-    if (this.ruleUndo?.kind === "senders") slots.splice(Math.min(this.ruleUndo.at, slots.length), 0, "undo");
-    const rows = slots.map((x) => () => (x === "edit" ? this.senderEditor(t) : x === "undo" ? this.undoLine(t) : this.senderRow(t, list[x], x, edit)));
-    const add = (_e, cx) => { this.openRule(null, null, null, "senders"); cx.notify(); };
-    return [
-      note("A sender rule names who sent a prompt that was typed into the terminal. A rule can make \"[build-bot] nightly build green\" show as a message from build-bot.", t.muted),
-      () => group(`Rules${list.length ? ` · ${list.length}` : ""}`, [() => (rows.length ? this.cardCol(v_flex().gap(8), 8, 0, rows) : note("No rules yet."))]),
-      list.length >= 2 ? note("When two rules match the same prompt, the higher one wins.") : null,
-      () => (edit && !e && list.length < MAX_RULES ? this.senderExamples(t, list) : null),
-      () => (edit && !e && list.length < MAX_RULES
-        ? h_flex().child(this.cardStop(this.button(t, "th-rule-add", "Add rule", add, "plus", CARD_BUTTON), t, "th-rule-add", (e, cx) => { cx.stop_propagation(); add(e, cx); })) : null),
-      ...other.map((n) => note(n, t.blocked)),
-      () => group("File", [
-        note(edit ? "Rules are kept under \"senders\" in the settings file. A change made there shows here within a second."
-          : writable(this.prefsRaw) ? "\"senders\" in the settings file is not a list now, so rules change only in the file until it is fixed."
-            : "The settings file does not read as settings now, so rules change only in the file until it is fixed."),
-        () => this.fileRow(t, w),
-        this.prefsError ? note(this.prefsError, t.blocked) : null,
-      ]),
-    ].filter(Boolean);
-  }
-
-  // A sender rule's card, the box a link rule's has (ruleRow): 12 px in, lines 4 px apart.
-  // Line 1: its type's icon (text-cursor for Starts with, regex for Pattern), its name (its
-  // text when it has none), Off, Edit, Delete, and the switch at the far right, or the
-  // warning mark in its place on a rule the mod will not run. Then its example with the
-  // sender's name underlined, or "No example yet"; with the tag icon, what a match shows as,
-  // or "Finds no sender in its example"; "Starts with" or "Pattern" and its text in the code
-  // font, in a small box so a space at its end shows; and on a refused rule, why.
-  senderRow(t, r, i, edit = false) {
-    const { toggle } = this.cardKit(t);
-    const bad = r.why != null;
-    const off = !bad && !r.on;
-    const ex = this.senderExample(r);
-    const pattern = Boolean(r.pattern) && !r.prefix;
-    const open = (_e, cx) => { cx.stop_propagation(); this.openRule(i, null, null, "senders"); cx.notify(); };
-    const del = (_e, cx) => { cx.stop_propagation(); this.removeRule(i, cx, "senders"); cx.notify(); };
-    const flip = (_e, cx) => { cx.stop_propagation(); this.toggleRule(i, cx, "senders"); cx.notify(); };
-    const end = (id) => div().when(Boolean(id), (el) => el.id(id)).flex_none().w(36).h(24).ml(4).flex().items_center().justify_center();
-    const text = r.prefix || r.pattern;
-    return v_flex().id(`th-sender-${r.n}`).p(12).gap(4).rounded(6).border_1()
-      .border_color(bad ? alpha(t.blocked, 0.55) : t.border).when(bad, (el) => el.bg(alpha(t.blocked, 0.07)))
-      .when(edit, (el) => el.cursor_pointer().on_click(open))
-      .child(h_flex().gap(8).items_center()
-        .child(svg(ICON(pattern ? "regex" : "text-cursor")).size(14).flex_none().text_color(t.dim).when(off, (el) => el.opacity(0.55)))
-        .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().text_color(off ? t.muted : t.foreground).child(r.name))
-        .when(off, (el) => el.child(div().flex_none().text_size(12).text_color(t.muted).child("Off")))
-        .when(edit, (el) => el.child(h_flex().flex_none().gap(4)
-          .child(this.cardStop(this.ruleIcon(t, `th-sender-edit-btn-${r.n}`, "pencil", "Edit rule", open), t, `th-sender-edit-btn-${r.n}`, open, { radius: 5 }))
-          .child(this.cardStop(this.ruleIcon(t, `th-sender-delete-btn-${r.n}`, "trash", "Delete rule", del, true), t, `th-sender-delete-btn-${r.n}`, del, { radius: 5 }))))
-        .child(bad ? end(null).child(svg(ICON("alert")).size(14).text_color(t.blocked))
-          : edit ? this.cardStop(end(`th-sender-on-${r.n}`).cursor_pointer().tooltip(r.on ? "Switch off" : "Switch on")
-            .on_click(flip)
-            .child(toggle(r.on)), t, `th-sender-on-${r.n}`, flip, { radius: 5, role: "switch", label: `${r.name}: ${r.on ? "on" : "off"}` })
-            : div().flex_none().text_size(12).text_color(t.muted).child(r.on ? "On" : "Off")))
-      .child(v_flex().gap(4).when(off, (el) => el.opacity(0.55))
-        .child(this.examplePieces(t, ex))
-        .when(Boolean(ex.label), (el) => el.child(this.matchedLine(t, ex.label)))
-        .when(Boolean(ex.under), (el) => el.child(div().text_size(12).text_color(t.muted).child(ex.under)))
-        .when(Boolean(text), (el) => el.child(this.senderText(t, pattern ? "Pattern" : "Starts with", text))))
-      .when(bad, (el) => el.child(div().text_size(12).text_color(t.blocked).child(`Not working: ${r.why}`)));
-  }
-  // What a match shows as: the tag icon and the label, in the accent.
-  matchedLine(t, label, lead = null) {
-    return h_flex().gap(6).items_center().min_w(0)
-      .child(svg(ICON("tag")).size(13).flex_none().text_color(lead ? t.muted : t.accent))
-      .when(Boolean(lead), (el) => el.child(div().flex_none().text_size(12).text_color(t.muted).child(lead)))
-      .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().text_color(t.accent).child(label));
-  }
-  // "Starts with" or "Pattern", then the rule's text in the code font in a small box.
-  senderText(t, word, text) {
-    return h_flex().gap(6).items_center().min_w(0)
-      .child(div().flex_none().text_size(11.5).font_family(this.mono()).text_color(t.muted).child(word))
-      .child(div().min_w(0).truncate().px(4).rounded(3).border_1().border_color(t.border).bg(t.background)
-        .text_size(11.5).font_family(this.mono()).text_color(t.foreground).child(text));
-  }
-
-  // What a sender rule does to its own example, kept until the list changes, in the shape
-  // examplePieces draws: { pieces (the sender's name marked), label } on a match,
-  // { pieces, under: "Finds no sender in its example" }, or { line: "No example yet" }. A
-  // refused rule shows its example as it is.
-  senderExample(r) {
-    const k = this.senderListVer ?? 0;
-    if (this.senderExKey !== k) { this.senderExKey = k; this.senderExMemo = new Map(); }
-    const hit = this.senderExMemo.get(r);
-    if (hit) return hit;
-    let out;
-    if (!r.example) out = { line: "No example yet" };
-    else if (!r.rule) out = { pieces: [{ t: r.example }] };
-    else {
-      const m = ruleSender([r.rule], r.example);
-      out = m ? { pieces: senderPieces(r.rule, r.example) ?? [{ t: r.example }], label: m.name ? `${m.name} · matched by rule` : "matched by rule" }
-        : { pieces: [{ t: r.example }], under: "Finds no sender in its example" };
-    }
-    this.senderExMemo.set(r, out);
-    return out;
-  }
-
-  // The templates no rule in the file has, under the rules, in dashed boxes, each with Use;
-  // when every one is in use, a line says so.
-  senderExamples(t, list) {
-    const left = senderTemplatesLeft(list);
-    if (!left.length) return div().id("th-sender-templates-used").text_size(12.5).text_color(t.muted).child("Every template is in use.");
-    return this.cardCol(v_flex().gap(6), 6, 0, [
-      div().text_size(11).font_semibold().text_color(t.muted).child("Templates, not rules until you keep one"),
-      ...left.map(([k, x]) => () => h_flex().id(`th-sender-example-${k}`).p(12).gap(8).items_center().rounded(6).border_1().border_dashed().border_color(t.border)
-        .child(svg(ICON(SENDER_TYPES.find(([b]) => b === x.by)[2])).size(14).flex_none().text_color(t.dim))
-        .child(v_flex().flex_1().min_w(0).gap(4)
-          .child(div().text_size(13).font_semibold().text_color(t.foreground).child(x.rule.name))
-          .child(div().text_size(12).text_color(t.muted).child(x.line)))
-        .child(this.miniStop(t, `th-sender-use-${k}`, "Use", (_e, cx) => { this.useSenderExample(k); cx.notify(); }, "Start a new rule from this template")))]);
   }
 
   // The open sender rule: Type (two rows on a new rule, else one line with Change), Name,
@@ -12284,39 +10555,10 @@ export default class Threads extends View {
     // How many prompts typed here the rule matches (senderMatches), under the result.
     const count = () => {
       const n = this.senderMatches(e.rule);
-      return n ? div().id("th-sender-count").child(note(this.senderMatchLine(n))) : null;
+      return n ? div().id("th-sender-count").child(note(`${this.senderMatchLine(n)}${shownNote(this.current()) && ` Counted${shownNote(this.current())}.`}`)) : null;
     };
     return this.ruleShell(t, e, [typeBlock, ...fields, result, count, () => this.ruleButtons(t, e),
       () => (this.refusedHere(e) ? this.cardKit(t).note(e.refused, t.blocked) : null)]);
-  }
-
-  // Why a rule that needs the session's repository links nothing here, or null.
-  repoAway(rule) {
-    if (!rule?.repo) return null;
-    if (!this.remote.repo) return "This session has no repository, so this rule links nothing here.";
-    if (!repoFits(rule, this.linkCtx())) return `This repository is on ${this.remote.host}, not GitHub, so this rule links nothing here.`;
-    return null;
-  }
-
-  // What a rule does to its own example, kept until the rules or the repository change:
-  // { pieces, under } when it makes a link (the address under), or { line, under }.
-  ruleExample(r) {
-    const k = `${this.linksVer}|${this.linkListVer ?? 0}|${this.repoSig()}`;
-    if (this.ruleExKey !== k) { this.ruleExKey = k; this.ruleExMemo = new Map(); }
-    if (r.rule?.slow) return r.example ? { pieces: [{ t: r.example }], under: null } : { line: "No example yet", under: r.pattern || null };
-    const hit = this.ruleExMemo.get(r);
-    if (hit) return hit;
-    let out;
-    if (!r.example) out = { line: "No example yet", under: r.pattern || null };
-    else if (!r.rule) out = { pieces: [{ t: r.example }], under: null };
-    else if (this.repoAway(r.rule)) out = { pieces: [{ t: r.example }], under: this.repoAway(r.rule) };
-    else {
-      const pieces = linkPieces(r.example, [r.rule], this.linkCtx());
-      const url = pieces.find((p) => p.url)?.url ?? null;
-      out = url ? { pieces, under: url } : { pieces, under: "Finds nothing in its example" };
-    }
-    this.ruleExMemo.set(r, out);
-    return out;
   }
 
   // Whether the search matches a turn. A session read through its machine's session server is
@@ -12332,7 +10574,7 @@ export default class Threads extends View {
   }
   // What the server has for a search of this session, or null (search.js view).
   searchView(s, q) {
-    return this.srvSearch && s.srv && s.on && s.loaded && serverOn(s.on) ? this.srvSearch.view(s.file, q, searchStamp(s)) : null;
+    return this.srvSearch && searchOn(s) ? this.srvSearch.view(s.file, q, searchStamp(s)) : null;
   }
   // What a count of this session's matches was taken from, beside the session itself: the
   // server's result as it is now (which set, how much of it is in, how many turns it covers),
@@ -12357,7 +10599,7 @@ export default class Threads extends View {
     if (this.srvSearch) for (const s of this.sessions) this.srvSearch.leave(s.file, q);
     if (!q || !cx) return;
     for (const s of this.sessions) {
-      if (!(s.srv && s.on && s.loaded && serverOn(s.on))) continue;
+      if (!searchOn(s)) continue;
       const search = (this.srvSearch ??= new ServerSearch());
       const stamp = searchStamp(s);
       if (!search.wants(s.file, q, stamp)) {
@@ -12421,7 +10663,7 @@ export default class Threads extends View {
     if (this.searchView(s, q)) return this.turnMatches(s, turn, q);
     const memo = (this.hitMemo ??= new WeakMap());
     const n = turn.answeredIn ?? turn.answeredBy ?? 0;
-    const st = `${turn.v ?? 0}.${n}.${n ? (s.turns[n - 1]?.v ?? 0) : 0}.${s.turns[turn.n - 2]?.v ?? 0}.${this.sendersVer ?? 0}`;
+    const st = `${turn.v ?? 0}.${n}.${n ? (turnBy(s.turns, n)?.v ?? 0) : 0}.${turnBy(s.turns, turn.n - 1)?.v ?? 0}.${this.sendersVer ?? 0}`;
     const e = memo.get(turn);
     if (e && e.q === q && e.st === st) return e.m;
     const m = threadMatches(s.turns, turn, q);
@@ -12530,13 +10772,33 @@ export default class Threads extends View {
   matchPlace() {
     const mk = this.matchKeys();
     const i = mk.indexOf(this.sel);
-    return { at: i < 0 ? 0 : mk.length - i, n: mk.length };
+    return { at: i < 0 ? 0 : mk.length - i, n: mk.length + this.olderMatches() };
   }
 
   // Turn n of the newest session that has one.
+  // n is the whole session's number, as the rows show it (no): a turn the pane does not hold
+  // has no key, and jumpAt gives its session (reachFor loads back to it; endwin.js turnAt).
+  jumpAt(n) { return turnAt(this, n, (s) => capsOn(s.on)); }
   jumpKey(n) {
-    for (let si = this.sessions.length - 1; si >= 0; si--) if (this.sessions[si].turns[n - 1]) return `${si}:${n}`;
-    return null;
+    const to = this.jumpAt(n);
+    return typeof to === "string" ? to : null;
+  }
+  // Turn n of a session the pane shows is before the turns it holds: the pages before come
+  // until it is held (endwin.js reach), and then it is selected, or what land says is done
+  // (paneCheck), unless the reader has moved since. False when it is held, or the session's
+  // older turns cannot be asked for.
+  reachFor(s, n, cx, land = null) {
+    if (!cx || !s || !this.sessions.includes(s) || !canPage(s, capsOn(s.on)) || !reach(s, n, land, this)) return false;
+    this.olderCheck(cx);
+    return true;
+  }
+  // A search's matches in turns before the ones held of the pane's session, by its server's
+  // result (endwin.js olderHits): 0 with none, or with no result.
+  olderMatches() {
+    const s = this.current();
+    const q = this.filterText();
+    const cut = s && q && this.view !== "pinned" ? droppedOf(s) : 0;
+    return cut ? olderHits(this.searchView(s, q)?.set, cut) : 0;
   }
 
   // Sets the filter field's text. "#12" selects turn 12 and scrolls to it; a hidden agent
@@ -12660,6 +10922,12 @@ export default class Threads extends View {
     const out = this.bodyNow(t, focusedPanel, cx);
     const s = this.current();
     if (this.openActive() && !this.openDrew && (!s || s.loaded || s.error || this.refusedNow())) this.openFinish();
+    // A session held by its end: the page before when the reader is near it, asked for after
+    // this draw (a draw starts no task), once.
+    if (!this.olderDue && this.olderNow()) {
+      this.olderDue = true;
+      this.after(cx, 0, (cx) => { this.olderDue = false; this.olderCheck(cx); });
+    }
     return out;
   }
   bodyNow(t, focusedPanel, cx) {
@@ -13447,7 +11715,7 @@ export default class Threads extends View {
   metaText(turn, live = false) {
     const out = [];
     if (turn.agent) out.push(`[${senderLabel(turn.sender, this.width)}]`);
-    out.push(`#${turn.n}`, live ? "now" : fmtTime(turn.ts));
+    out.push(`#${this.no(turn)}`, live ? "now" : fmtTime(turn.ts));
     if (turn.followups > 0) out.push(`bell ${countLabel(turn.followups)}`);
     if (turn.tools > 0 && !this.narrow() && !live) out.push(`wrench ${turn.tools}`);
     const m = this.meta(turn);
@@ -13862,7 +12130,7 @@ export default class Threads extends View {
     const out = [];
     if (turn.followups > 0) out.push(["bell", plural(turn.followups, "background update")]);
     const by = this.borrowedFrom(turn);
-    if (by) out.push(["bot", `shared with agent message #${by.n}${by.sender?.name ? ` from ${by.sender.name}` : ""}`]);
+    if (by) out.push(["bot", `shared with agent message #${this.no(by)}${by.sender?.name ? ` from ${by.sender.name}` : ""}`]);
     return out;
   }
 
@@ -14182,9 +12450,9 @@ export default class Threads extends View {
   }
 
   noReplyText(turn) {
-    if (turn.answeredIn) return `Answered in #${turn.answeredIn}. This turn itself ended with: ${turn.errors.at(-1)}`;
+    if (turn.answeredIn) return `Answered in #${this.no(turn, turn.answeredIn)}. This turn itself ended with: ${turn.errors.at(-1)}`;
     return turn.interrupted ? `No reply · interrupted after ${plural(turn.tools, "tool call")}.`
-      : turn.errors.at(-1) ?? (turn.answeredBy ? `${this.agent().short} answered this together with #${turn.answeredBy}. Go to that reply` : "No final reply.");
+      : turn.errors.at(-1) ?? (turn.answeredBy ? `${this.agent().short} answered this together with #${this.no(turn, turn.answeredBy)}. Go to that reply` : "No final reply.");
   }
 
   // The list's items for the range on screen. An error thrown here blanks the whole list
@@ -14391,7 +12659,7 @@ export default class Threads extends View {
   // The text of the strip under a bubble: "#7 · 9:12 AM" on the selected turn, the time alone
   // under every other bubble with alwaysShowTime, else nothing.
   stripText(turn, sel, time = fmtTime(turn.ts)) {
-    if (sel) return [`#${turn.n}`, time].filter(Boolean).join(" · ");
+    if (sel) return [`#${this.no(turn)}`, time].filter(Boolean).join(" · ");
     return this.prefs.alwaysShowTime ? time : "";
   }
 
@@ -14499,7 +12767,7 @@ export default class Threads extends View {
     if (this.failed(turn)) return d ? `Failed after ${d}` : "Failed";
     // A turn the agent answered together with a later one has no time of its own: the line
     // says where its answer is, not a bare "Worked".
-    if (!d && turn.answeredBy) return `Answered with #${turn.answeredBy}`;
+    if (!d && turn.answeredBy) return `Answered with #${this.no(turn, turn.answeredBy)}`;
     return d ? `Worked for ${d}` : "Worked";
   }
   toggleLine(key, live = false) {
@@ -14539,7 +12807,7 @@ export default class Threads extends View {
   labelRoom(turn, tw) {
     const ch = 6.6;
     const time = Math.max(8, fmtTime(turn.ts).length) * ch;
-    const n = (`#${turn.n}`.length) * 7.2;
+    const n = (`#${this.no(turn)}`.length) * 7.2;
     const bell = turn.followups > 0 ? 13 + countLabel(turn.followups).length * ch : 0;
     const pin = (this.isPinnedTurn(turn) ? 12 + 5 : 0) + (this.pinNumber(turn) != null ? 12 : 0);
     // Six 5 px gaps: icon, label, "·", #n, "·", time, and the bell or pin between.
@@ -14727,7 +12995,7 @@ export default class Threads extends View {
           .when(!st && (turn.interrupted || this.failed(turn)), (el) => el.child(this.statusIcon(t, turn)))
           // The pin's number in the whole session, as its toasts and notes give it (turn.n is
           // the tail's, in a trimmed Chat).
-          .child(div().flex_none().font_family(this.mono()).text_color(t.muted).child(`#${r.pinN || turn.n}`))
+          .child(div().flex_none().font_family(this.mono()).text_color(t.muted).child(`#${r.pinN || this.no(turn)}`))
           .child(div().flex_none().child("·"))
           .when(turn.agent, (el) => el
             .child(svg(ICON(senderIcon(turn.sender))).size(12).flex_none().text_color(ac))
@@ -14792,7 +13060,7 @@ export default class Threads extends View {
         .children(btns.map(({ r, top, h }) => {
           const sel = this.sel === r.key;
           const drawn = sel || this.hoverPin === r.key;
-          const tip = `Unpin #${r.turn.n}${sel && this.quoteKey !== "p" ? " (p)" : ""}`;
+          const tip = `Unpin #${this.no(r.turn)}${sel && this.quoteKey !== "p" ? " (p)" : ""}`;
           return div().id(`th-unpin-row-${r.pinNo}`).absolute().top(top).left(0).w_full().h(h)
             .text_color(drawn ? t.dim : CLEAR)
             .on_hover((on, cx) => this.pinHover(r.key, on, cx))
@@ -14848,7 +13116,7 @@ export default class Threads extends View {
     return h_flex().w_full().h(outlineHeight(this.prefs.textSize)).relative().px(ROW.PAD_X).gap(8).items_center().min_w(0)
       .when(sel, (el) => el.bg(t.selected))
       .when(!sel && !this.covered(), (el) => el.hover((s) => s.bg(t.hover)))
-      .child(div().flex_none().w(r.numW).text_size(11.5).font_family(this.mono()).text_color(sel ? t.muted : t.dim).child(`#${turn.n}`))
+      .child(div().flex_none().w(r.numW).text_size(11.5).font_family(this.mono()).text_color(sel ? t.muted : t.dim).child(`#${this.no(turn)}`))
       .when(!this.narrow(), (el) => el.child(div().flex_none().w(62).text_size(11.5).whitespace_nowrap().text_color(r.running ? t.working : t.dim).child(r.running ? "now" : fmtTime(turn.ts))))
       .when(Boolean(icon), (el) => el.child(icon))
       .child(h_flex().flex_1().min_w(0).text_size(turn.agent ? rt.small : rt.size).when(!turn.agent, (el) => el.font_medium())
@@ -14921,7 +13189,7 @@ export default class Threads extends View {
   // (Claude Code's agent name, a Codex subagent's nickname), else "Agent".
   agentName(turn) {
     if (turn.by) return turn.by;
-    for (const s of this.sessions) if (s.turns[turn.n - 1] === turn) return s.agentName || "Agent";
+    for (const s of this.sessions) if (holds(s, turn)) return s.agentName || "Agent";
     return "Agent";
   }
 
@@ -15136,7 +13404,7 @@ export default class Threads extends View {
       .when(sel, (el) => el.bg(t.selected))
       .child(h_flex().gap(6).items_center().text_size(12).text_color(t.accent).min_w(0)
         .child(svg(ICON("chevron-up")).size(12).flex_none())
-        .child(div().min_w(0).truncate().child(`#${r.turn.n} starts above · show the prompt`)));
+        .child(div().min_w(0).truncate().child(`#${this.no(r.turn)} starts above · show the prompt`)));
   }
 
   // One slice of an open turn: exactly its slot's height, 16 px in from each side like a
@@ -15494,9 +13762,14 @@ export default class Threads extends View {
       const base = turnSums(s.turns, from, k, keep ? u.base : null);
       this.statusMemo = { v, s, list: s.turns, stable: k, mark: s.turns[k - 1] ?? null, base, stats: sumsStats(turnSums(s.turns, k, s.turns.length, base)) };
     }
-    return { turns: c.shownCur, hidden: c.hiddenCur, ...this.statusMemo.stats };
+    return { turns: c.shownCur + droppedOf(s), hidden: c.hiddenCur, ...this.statusMemo.stats };
   }
-  statusGroupsShown() { return statusGroups(this.statusStats(), this.pw()); }
+  // The totals are of the turns held: a session held in part says so after its tokens.
+  statusGroupsShown() {
+    const note = shownNote(this.current());
+    const groups = statusGroups(this.statusStats(), this.pw());
+    return note ? groups.map((g) => (g.key === "tokens" ? { ...g, text: `${g.text}${note}` } : g)) : groups;
+  }
   statusRow(t) {
     const groups = this.statusGroupsShown();
     return h_flex().id("th-status").flex_none().h(STATUS_H).px(12).gap(18).items_center().justify_center().overflow_hidden()
@@ -15654,6 +13927,8 @@ export default class Threads extends View {
   turnOfRow(key) {
     if (!key) return null;
     if (key.startsWith("tr:")) { const p = key.split(":"); return `${p[1]}:${p[2]}`; }
+    // A row of a turn that is not held (ledgerfeed.js): its heading's key.
+    if (isOld(key)) return oldTurn(key);
     return /^\d+:\d+$/.test(key) ? key : null;
   }
 
@@ -15767,7 +14042,11 @@ export default class Threads extends View {
       followed: this.res.kind === "found" && !this.res.guess, alive: this.res.ended == null, open: Boolean(newest && !newest.done),
       reports: this.agent().key === "claude", status,
     });
-    const key = `${this.sessions.map((x) => `${x.version}.${x.turns.length}.${x.agentVer ?? 0}.${x.loaded ? 1 : 0}`).join(",")}|${going ? 1 : 0}`;
+    // fed: for each session, how many turns before the ones held have their rows from its server
+    // (ledgerfeed.js), and which of those rows are here; "" for a session whose rows are all
+    // the pane's own.
+    const fed = this.sessions.map((x) => (this.fedNow(x) ? `${droppedOf(x)}.${feedStamp(x)}` : "")).join(",");
+    const key = `${this.sessions.map((x) => `${x.version}.${x.turns.length}.${x.agentVer ?? 0}.${x.loaded ? 1 : 0}`).join(",")}|${going ? 1 : 0}|${fed}`;
     const m = this.ledgerMemo;
     if (m?.key === key && m.sessions === this.sessions && !m.partial) return m;
     this.turnLedger ??= new WeakMap();
@@ -15783,6 +14062,9 @@ export default class Threads extends View {
       job = this.ledgerJob = {
         key, going, sessions: this.sessions, all, outs: new Array(all.length), next: all.length - 1, frame: null,
         endsOf: this.sessions.map((x) => claude || this.sessionEnds(x)),
+        // The turns before the ones held of each session: a row shows its turn's number in the
+        // whole session.
+        cuts: this.sessions.map((x) => droppedOf(x)),
       };
     }
     // One slice a draw: ledger() is asked for more than once in a draw.
@@ -15801,11 +14083,13 @@ export default class Threads extends View {
       // (ledgerTurn's reading): its rows claim nothing. Only done turns are kept.
       const reading = readingTurn(x, turn);
       const kept = turn.done ? this.turnLedger.get(turn) : null;
-      const fresh = kept?.si === si && kept.v === turn.v && kept.ends === ends && (!kept.sub || kept.agentVer === x.agentVer);
+      const cut = job.cuts[si];
+      const fresh = kept?.si === si && kept.v === turn.v && kept.ends === ends && kept.cut === cut && (!kept.sub || kept.agentVer === x.agentVer);
       let out = fresh ? kept.out : null;
       if (!out) {
         out = ledgerTurn(x, turn, si, going && job.next === last, { ends, reading });
-        if (turn.done) this.turnLedger.set(turn, { si, out, v: turn.v, ends, sub: out.steps.some((r) => r.sub), agentVer: x.agentVer });
+        if (cut) { out.head.no = turn.n + cut; for (const r of out.steps) r.no = turn.n + cut; }
+        if (turn.done) this.turnLedger.set(turn, { si, out, v: turn.v, ends, cut, sub: out.steps.some((r) => r.sub), agentVer: x.agentVer });
       }
       job.outs[job.next--] = out;
       if (job.next >= 0 && now() > until) break;
@@ -15819,15 +14103,44 @@ export default class Threads extends View {
     // replaced after it was read (read: restart, not fresh; an undo of OpenCode's finished turns too)
     // stays marked read, so its new array counts as whole while it is read again: the turns read so
     // far, at first none (after a clear, the turns before it).
-    this.ledgerMemo = { key, sessions: this.sessions, rows: this.ledgerJoin(job, 0), going, partial: false, whole: s?.loaded ? s.turns : null };
+    // The rows of the turns before the ones held, from each session's server: null for a
+    // session whose rows have not all come (feeding: the list has the held turns' rows alone,
+    // and its counts wait, ledgerHeld).
+    const olds = this.sessions.map((x, si) => (this.fedNow(x) ? feedRows(x, si) : []));
+    const feeding = olds.some((o) => o === null);
+    // Rows came in over the ones listed: the reader's place is kept, as after a trim.
+    if (m && m.fed !== fed) this.keepTop(this.sessions.indexOf(s));
+    this.ledgerMemo = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, olds), going, partial: false, feeding, whole: s?.loaded && !feeding ? s.turns : null };
     this.ledgerMemo.totals = ledgerTotals(this.ledgerMemo.rows);
     this.ledgerShown = null;
     return this.ledgerMemo;
   }
+  // Whether the rows of the turns before the ones held of x come from its server now: a session
+  // read through one to its end, with turns counted before the ones held.
+  fedNow(x) { return Boolean(x?.srv && x.loaded && !x.endTail && droppedOf(x) > 0 && this.fedBy(x)); }
   // The rows of a build's turns from the i-th on, with a divider before each session after
   // the first (core/ledger.js ledgerJoin: the heading, then its steps, kept apart, so they make
   // no cycle).
-  ledgerJoin(job, from) { return ledgerJoin(job.all, job.outs, from); }
+  // olds: for each session, the rows of its turns before the ones held (ledger), listed ahead
+  // of the held turns' rows.
+  ledgerJoin(job, from, olds = null) {
+    if (from > 0 || !olds?.some((o) => o?.length)) return ledgerJoin(job.all, job.outs, from);
+    const rows = [];
+    let at = -1;
+    for (let i = 0; i < job.all.length; i++) {
+      const { si, turn } = job.all[i];
+      if (si !== at) {
+        at = si;
+        const old = olds[si] ?? [];
+        if (si > 0) rows.push({ kind: "sess", key: `sess:${si}`, si, ts: old[0]?.ts ?? turn.ts ?? null });
+        for (const r of old) rows.push(r);
+      }
+      const o = job.outs[i];
+      rows.push(o.head);
+      for (const r of o.steps) rows.push(r);
+    }
+    return rows;
+  }
   // Before the first build is done: the newest turns its first slice built, kept until it is.
   ledgerPart(job) {
     if (job.part) return job.part;
@@ -15850,7 +14163,7 @@ export default class Threads extends View {
   // counts are of part of the session. Only the current session is read (read()): an earlier
   // one left mid-read by a clear, a restart or a resume is never read further, so it does not
   // hold them (statusShown looks at the current one too).
-  ledgerHeld(L) { return L.partial === true || this.unread(); }
+  ledgerHeld(L) { return L.partial === true || L.feeding === true || this.unread(); }
   unread() {
     const s = this.current();
     return this.res.kind === "resolving" || (s != null && !s.loaded);
@@ -15862,7 +14175,7 @@ export default class Threads extends View {
     const k = this.ledgerShown;
     if (k?.rows === L.rows && k.f === f) return k.shown;
     const shown = filterRows(L.rows, f).rows;
-    this.ledgerShown = { rows: L.rows, f, shown, partial: L.partial, sessions: L.sessions };
+    this.ledgerShown = { rows: L.rows, f, shown, partial: L.partial || L.feeding === true, sessions: L.sessions };
     return shown;
   }
   // The selected row, as shown: the one selected, or its turn's heading when the filter hides
@@ -15916,6 +14229,7 @@ export default class Threads extends View {
       this.tsel = r.key;
       this.tscrollTo = r.key;
       this.trajMoved();
+      this.reachRow(r.key, cx);
     };
     const step = (from, d) => {
       let j = from + d;
@@ -15945,7 +14259,7 @@ export default class Threads extends View {
       case "lview": {
         const r = shown[i];
         if (!this.detailOpen() || !this.dwant || !r?.call) return false;
-        return this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, name: r.tool });
+        return this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, no: r.no, name: r.tool });
       }
       case "timeline": return this.toggleTimeline();
       case "trajectory": return this.openTraj();
@@ -15974,7 +14288,7 @@ export default class Threads extends View {
     return true;
   }
   // A click on a row selects it; on the selected row it shows or hides the detail.
-  ledgerClick(key) {
+  ledgerClick(key, cx = null) {
     if (key.startsWith("sess:") || key.startsWith("gone:")) return false;
     const shown = this.ledgerRows();
     if (key === shown[this.ledgerSel(shown)]?.key) this.toggleDetail(key);
@@ -15982,6 +14296,7 @@ export default class Threads extends View {
     // A press is a pick, also on the row the follow selected (syncSel sends it unmarked).
     this.tselAuto = null;
     this.trajMoved();
+    this.reachRow(key, cx);
     return true;
   }
   ledgerFilter(key) {
@@ -16013,6 +14328,12 @@ export default class Threads extends View {
     const shape = this.trajShape();
     const cols = shape.cols;
     const L = this.ledger();
+    // The rows of the turns not held, due from the session's server, are asked for after this
+    // draw, as the Chat's body asks for a page before (olderCheck); the 1 s timer is the backstop.
+    if (!this.olderDue && this.olderNow()) {
+      this.olderDue = true;
+      this.after(cx, 0, (cx) => { this.olderDue = false; this.olderCheck(cx); });
+    }
     // A rows build left for later slices (ledger): the next frame goes on with it.
     if (this.ledgerJob && !this.buildNext) {
       this.buildNext = true;
@@ -16082,371 +14403,6 @@ export default class Threads extends View {
     return root;
   }
 
-  // ---- the timeline (TRD-23 slice 1; round 7 and round 8) ----
-  // Across the top of the pane from TL_MIN_W px wide, on the right and along the bottom, above
-  // the list and the detail. It starts hidden where it would leave fewer than TL_ROWS_MIN rows
-  // (ledger.js rowsLeft, from the list's height with no timeline, tlBase), and is not shown
-  // until that height is measured. b or the heading's button shows or hides it from then on
-  // (tlHidden). Slice 1 draws the whole session (Fit) on the clock scale.
-  tlCan() { return Boolean(this.traj) && this.pw() >= TL_MIN_W; }
-  tlShown() {
-    if (!this.tlCan()) return false;
-    if (this.tlHidden != null) return !this.tlHidden;
-    return this.tlFits(this.tlBase);
-  }
-  // Whether a list base px tall with no timeline keeps TL_ROWS_MIN rows under one.
-  tlFits(base) {
-    const left = rowsLeft(base, TL_H);
-    return left != null && left >= TL_ROWS_MIN;
-  }
-  // b, or the heading's button. false where the pane has no timeline, so the key passes on.
-  toggleTimeline() {
-    if (!this.tlCan()) return false;
-    this.tlHidden = this.tlShown();
-    return true;
-  }
-  // The debug report's traj.timeline: whether it shows and why, and what the last draw laid
-  // out (timeline.js timelineModel): the turns placed and drawn, the spans, the layers (one
-  // painted path each, the growing bars' own included), the running turn's growing bars, and
-  // the ms of the last draw that placed or laid out the turns again, and how many times every
-  // pane has placed (geo) and laid out (layout) turns since the mod loaded (timeline.js TL_MADE).
-  tlReport() {
-    const M = this.tlModel;
-    const T = M?.L;
-    const shown = this.tlShown();
-    let spans = 0;
-    for (const x of T?.spans.values() ?? []) spans += x.length;
-    return {
-      can: this.tlCan(), shown, hidden: this.tlHidden ?? null, rowsLeft: rowsLeft(this.tlBase, TL_H), waiting: shown && this.tlWait === true,
-      cw: M?.cw ?? null, turns: T?.turns.length ?? 0, drawn: T ? T.to - T.from + 1 : 0, spans,
-      layers: T ? T.spans.size + new Set(M.grow.map((g) => g.k)).size : 0, live: M?.geo.live ?? -1,
-      grow: (M?.grow ?? []).map((g) => ({ k: g.k, x0: Math.round(g.x0), x1: Math.round(g.x1) })), labels: T?.labels.length ?? 0, ms: this.tlMs ?? null,
-      made: { geo: TL_MADE.geo, layout: TL_MADE.layout, tail: TL_MADE.tail, tracks: TL_MADE.tracks, paths: TL_MADE.paths },
-    };
-  }
-  // A press on the lanes: the nearest step in that lane within 4 px, else its turn's heading
-  // (timeline.js timelineHit), with the running turn's growing bars as the last draw had them.
-  // local_position is in Herdr px from the lanes' corner. M and whole: the model and the turns
-  // (their array) of the frame pressed. A press that comes after the pane is on other turns (a
-  // pick, a clear, a session started over) and before its next frame does nothing: a row's key is
-  // its place ("tr:0:3:1"), so one of the strip pressed would name a row that took it (after a
-  // clear it would not, and does nothing all the same). In the same array, the row pressed must
-  // still be the one at its place (tlSame).
-  tlPress(e, cx, M, whole) {
-    const p = e?.local_position;
-    if (this.tlWait || p?.x == null || whole !== (this.current()?.turns ?? null)) return;
-    const z = this.zoom();
-    const li = p.y == null ? -1 : Math.floor(p.y / z / TL_LANE);
-    const lane = TL_LANES[li] ?? null;
-    const hit = timelineHit(M.L, M.heads, p.x / z, lane, M.nowMs, lane ? p.y / z - li * TL_LANE : null);
-    if (hit && this.tlSame(M.heads[M.L.index.get(hit.turn)], hit.key !== hit.turn) && this.tlPick(hit)) cx.notify();
-  }
-  // Whether the turn of heading h, as drawn, is still the session's turn at its place, so that the
-  // keys of its rows name the rows drawn. OpenCode's unfinished turn is cut back at each read and
-  // read again as another object: its heading's key then names the same turn where its time and
-  // words are the same, and a step's is not known to. Past STEP_MAX steps a call can take the place
-  // of words (turns.js addStep, stepsDropped): no step of that turn answers until its rows are made
-  // again.
-  tlSame(h, step) {
-    const t = this.sessions[h.si]?.turns[h.n - 1];
-    if (step) return t === h.turn && (t.stepsDropped ?? 0) === h.dropped;
-    return t === h.turn || (h.ts != null && t?.ts === h.ts && t.prompt === h.turn.prompt);
-  }
-  // The row a press picked, as a row click does (ledgerClick): selected, or on the selected
-  // row the detail shown or hidden; a step the filter hides gives its turn's heading. The list
-  // scrolls to it.
-  tlPick(hit) {
-    const shown = this.ledgerRows();
-    const listed = (k) => shown.some((r) => r.key === k);
-    const key = listed(hit.key) ? hit.key : listed(hit.turn) ? hit.turn : null;
-    if (!key) return false;
-    if (key === shown[this.ledgerSel(shown)]?.key) this.toggleDetail(key);
-    this.tsel = key;
-    this.tscrollTo = key;
-    this.trajMoved();
-    return true;
-  }
-  // The timeline: a gutter of lane names, then the strip: each turn's number (and its length
-  // where there is room) and the ticks, then Input, Model and Tools, a bar per step as long as
-  // it took, a tools call that ran while another ran half height on the lower half, the
-  // breaks between turns hatched, failed calls red (with a mark over the lane) and a
-  // subagent's calls at SUB_ALPHA. An unfinished call's end is torn; in the running turn it
-  // grows to now (tlGrow), and the rest stays as placed. The selected row's turn has a lighter
-  // band behind it and the selected step's bar an outline. Until the session is read and its
-  // rows are built (tlWait) the turns are only part of it, or others; then until the strip's own
-  // build is done (tlJob): the slot keeps its height, with one dim line for each.
-  timelineView(t, L, shown, i, inks) {
-    const box = (el) => el.id("th-timeline").flex_none().w_full().h(TL_H).overflow_hidden().border_b(1).border_color(t.border)
-      .bg(alpha(t.foreground, 0.025));
-    // One dim line in the slot: while the session is read and then while its rows are built, that
-    // it waits for the whole session; after that, while its own build runs over draws, that it is
-    // being laid out.
-    const waiting = (text) => box(h_flex()).items_center().pl(12)
-      .child(div().id("th-tl-wait").text_size(12).text_color(t.dim).child(text));
-    // Once a session is read, the ledger gives the rows it had (the transcript's before a pick, the
-    // session's before a clear, the turns read so far) until the whole one's are built, over draws
-    // of their own: the strip waits for those too. A session that grows keeps its turns' array.
-    this.tlWait = this.ledgerHeld(L) || L.whole !== (this.current()?.turns ?? null);
-    if (this.tlWait) {
-      // A build left from before is of the turns before the read, and would ask for a draw in
-      // every frame of it (trajFrame) while nothing takes its steps. It is begun again after.
-      // The model is of those turns too: kept, the draw that ends the wait would place and lay out
-      // every turn at once. With none the strip is built from nothing, over draws.
-      this.tlJob = null;
-      this.tlModel = null;
-      return waiting("The timeline shows once the whole session is read");
-    }
-    const cw = tlStrip(this.pw());
-    const prev = this.tlModel;
-    const t0 = now();
-    // The model, and a build left for later draws (timeline.js tlDraw), TL_BUILD_MS a draw;
-    // trajFrame asks for the next draw while one is left. From nothing (opened, after the wait
-    // above, or shown again after a hidden strip dropped its model) a waiting line shows
-    // meanwhile. Working off (or on, past the slack), the strip keeps its places but for the last
-    // turn's, and is placed again by the build from the next draw on, drawn as it was meanwhile.
-    // The build is taken off the pane before its step: Herdr's interrupt can stop the draw inside
-    // that step and close the build, and a closed build kept here would throw in every draw after.
-    const J0 = this.tlJob;
-    this.tlJob = null;
-    const D = tlDraw(prev, J0, L.totals.heads, cw, Date.now(), t0 + TL_BUILD_MS, now);
-    this.tlJob = D.J;
-    if (D.wait) {
-      this.tlWait = true;
-      return waiting("Laying out the timeline…");
-    }
-    const M = D.M;
-    this.tlModel = M;
-    if (M.L !== prev?.L) this.tlMs = Math.round((now() - t0) * 10) / 10;
-    const T = M.L;
-    const { whole } = L;
-    // Under the key sheet or the settings card the lanes take no press: Herdr gives them one made
-    // on the card, or beside it. As this frame is drawn and not at the press, as the settings card
-    // closes on a press beside it (on_mouse_down_out) before the lanes get that press. Not covered():
-    // the opening draws nothing over the Trajectory, and only the Chat's draws end it.
-    const under = this.settingsOpen || this.keysOpen;
-    const laneH = 3 * TL_LANE;
-    const color = (ink) => (ink === "sub" ? alpha(inks.sub, SUB_ALPHA) : inks[ink] ?? t.dim);
-    const at = (k) => { const [lane, ink, track] = k.split("|"); return { lane, ink, half: track === "1", li: TL_LANES.indexOf(lane), track }; };
-    const kids = [];
-    const hatch = this.hatchLayer(T.gaps, t.border, cw, laneH);
-    if (hatch) kids.push(hatch);
-    // Each lane's layers in the order a press reads them (timeline.js tlOver), then the running
-    // turn's unfinished bars, at now, torn, in that order too.
-    const inOrder = (layers) => Array.from(layers, ([k, spans]) => ({ spans, s: at(k) })).sort((a, b) => tlOver(a.s.ink, a.s.half) - tlOver(b.s.ink, b.s.half));
-    for (const { s, spans } of inOrder(T.spans)) {
-      if (s.li < 0) continue;
-      kids.push(this.rectLayer(spans, color(s.ink), `th-tl-${s.lane}-${s.ink}-${s.track}`, cw, s.li * TL_LANE + (s.half ? 8 : 2), s.half ? 6 : 12));
-    }
-    const grow = new Map();
-    for (const g of M.grow) { if (!grow.has(g.k)) grow.set(g.k, []); grow.get(g.k).push([g.x0, g.x1, 1]); }
-    let gi = 0;
-    for (const { s, spans } of inOrder(grow)) {
-      kids.push(this.rectLayer(spans, color(s.ink), `th-tl-grow-${gi++}`, cw, s.li * TL_LANE + (s.half ? 8 : 2), s.half ? 6 : 12));
-    }
-    // The selected row: its turn's band and, for a step, its bar's outline.
-    const sel = shown[i]?.key ?? null;
-    const ti = sel ? T.index.get(this.turnOfRow(sel)) : undefined;
-    const tb = ti != null ? tlBox(T, ti) : null;
-    const seen = tb && tb.x + tb.w >= 0 && tb.x <= cw;
-    if (seen && sel !== T.turns[ti].key) {
-      const h = M.heads[ti];
-      // The step's place among the turn's steps (h.steps).
-      const si = (h.steps ?? []).findIndex((r) => r?.key === sel);
-      const lane = si >= 0 ? LEDGER_KINDS[tlRow(h, si).lk]?.lane : null;
-      // The bar as drawn: on a turn under 2 px its lane's span (timeline.js tlBar), so the
-      // outline is around what the layers drew, not left of it.
-      const b = lane ? tlBar(T, M.heads, ti, si, M.nowMs) : null;
-      if (b && b.x1 >= 0 && b.x0 <= cw) {
-        kids.push(div().id("th-tl-sel").absolute().left(b.x0 - 2).w(b.x1 - b.x0 + 4).top(TL_LANES.indexOf(lane) * TL_LANE + (b.track ? 8 : 2) - 2)
-          .h((b.track ? 6 : 12) + 4).rounded(2).border_1().border_color(t.foreground));
-      }
-    }
-    const band = seen
-      ? div().id("th-tl-band").absolute().top(TL_PT).left(Math.max(0, tb.x)).w(Math.max(2, Math.min(cw, tb.x + tb.w) - Math.max(0, tb.x)))
-        .h(TL_AX + TL_TK + TL_LT + laneH).rounded(3).bg(alpha(t.foreground, 0.06))
-      : null;
-    const lanes = div().id("th-tl-lanes").relative().w(cw).h(laneH).cursor_pointer().overflow_hidden()
-      .on_mouse_down("left", (e, cx) => { if (!under) this.tlPress(e, cx, M, whole); })
-      .children(kids);
-    // Every number, tick and fail mark the layout gives: the numbers every k-th turn's, apart by
-    // their own width and a gap, the ticks 62 and the fail marks 6 px apart, so there are never
-    // more than fit (test/timeline.test.js). The selected turn's number is always there: it
-    // takes the place of any it touches. The marks are one layer.
-    const labels = div().id("th-tl-labels").relative().w(cw).h(TL_AX).overflow_hidden()
-      .children(tlNumbers(T, M.heads, ti).map((l) => h_flex().absolute().top(0).left(l.x).w(Math.min(l.w, 160)).h(TL_AX).pl(5).gap(5).items_center()
-        .border_l(1).border_color(t.border).text_size(10.5)
-        .child(div().flex_none().text_color(t.foreground).child(l.text))
-        .when(Boolean(l.total), (el) => el.child(div().flex_none().text_color(t.dim).child(l.total)))));
-    const ticks = div().id("th-tl-ticks").relative().w(cw).h(TL_TK).overflow_hidden()
-      .children(T.ticks.map((k) => div().absolute().top(0).left(k.x).h(TL_TK).pl(3).border_l(1).border_color(t.dim)
-        .text_size(9.5).font_family(this.mono()).text_color(t.dim).child(k.text)))
-      .child(this.rectLayer(this.failSpans(T.fails), inks.failed, "th-tl-fails", cw, TL_TK - 4, 4));
-    const name = (word) => div().h(TL_LANE).flex().items_center().text_size(10.5).text_color(t.dim).child(word);
-    return box(h_flex()).items_start()
-      .child(v_flex().id("th-tl-gutter").flex_none().w(TL_GUT).pl(12).pt(TL_PT + TL_AX + TL_TK + TL_LT)
-        .child(name("Input")).child(name("Model")).child(name("Tools")))
-      .child(v_flex().id("th-tl-area").relative().flex_none().w(cw).pt(TL_PT)
-        .when(Boolean(band), (el) => el.child(band))
-        .child(labels).child(ticks).child(div().h(TL_LT)).child(lanes));
-  }
-  // The fail marks as spans 6 px wide, made again only for a new layout's marks, so the kept
-  // path is found by identity.
-  failSpans(fails) {
-    if (this.tlFails?.src !== fails) this.tlFails = { src: fails, spans: fails.map((x) => [x - 3, x + 3]) };
-    return this.tlFails.spans;
-  }
-  // A layer of filled bars, each span [x0, x1] px of a strip cw px wide (a torn one [x0, x1, 1],
-  // timeline.js tornPoints), top px down the lanes and h px tall: one painted path where Herdr
-  // has one (its points in % of the layer), else at most 60 divs, and a torn end as its rows
-  // of whole px (a 12 px bar is 7 divs) for up to 40 of them, the ones after them plain bars
-  // among the 60. A growing layer's bars come in row order, not left to right, so where 40 torn
-  // ones and more than 60 plain ones are in view, some it joins are short (ledger.js coarse
-  // takes them in order). The path is kept by the layer's
-  // id while its spans, width, height and colour stay the same (timeline.js tlPathOf, tlKeep):
-  // building it was most of the strip's paint time.
-  rectLayer(spans, color, id, cw, top, h) {
-    const win = globalThis.window;
-    const PAINT = paintKit();
-    if (PAINT && typeof win?.paint_path === "function" && spans.length) {
-      try {
-        this.tlKeep ??= new Map();
-        const path = tlPathOf(this.tlKeep, id, spans, `${cw}|${h}|${colorKey(color)}`, (list) => fillPath(PAINT, list, cw, h));
-        return win.paint_path(path, color).absolute().left(0).top(top).w(cw).h(h);
-      } catch { this.tlKeep?.delete(id); /* the divs below */ }
-    }
-    const inView = spans.filter(([a, z]) => z > 0 && a < cw);
-    const plain = [];
-    const tears = [];
-    for (const sp of inView) {
-      if (sp[2] && sp[1] <= cw && tears.length < 40) tears.push(sp);
-      else plain.push([Math.max(0, sp[0]), Math.min(cw, sp[1])]);
-    }
-    const few = plain.length > 60 ? coarse(plain.map(([a, z]) => [a / cw, z / cw]), 60).map(([a, z]) => [a * cw, z * cw]) : plain;
-    const torn = tears.flatMap(([a, z]) => polyRows(tornPoints(a, z, h), h).filter((r) => r.x1 > 0));
-    return div().id(id).absolute().left(0).top(top).w(cw).h(h)
-      .children(few.map(([a, z]) => div().absolute().top(0).h_full().left(a).w(Math.max(1, z - a)).rounded(1).bg(color)))
-      .children(torn.map((r) => div().absolute().top(r.y).h(r.h).left(Math.max(0, r.x0)).w(Math.max(0.5, r.x1 - Math.max(0, r.x0))).bg(color)));
-  }
-  // The breaks between turns, hatched (timeline.js hatchLines: 45 degree lines 5 px apart in
-  // each break 4 px or wider, at most TL_HATCH_MAX), one stroked path; a faint fill where
-  // Herdr has no stroked path. The breaks in view 4 px or wider and the built path are kept
-  // with the layout's breaks (by identity) and the width, height and colour (tlHatch), so a
-  // draw that keeps the layout neither filters the breaks again nor builds the path.
-  hatchLayer(gaps, color, cw, h) {
-    const key = `${cw}|${h}|${colorKey(color)}`;
-    let k = this.tlHatch;
-    if (!k || k.gaps !== gaps || k.key !== key) {
-      const wide = gaps.filter(([a, z]) => z - a >= 4 && z > 0 && a < cw).map(([a, z]) => [Math.max(0, a), Math.min(cw, z)]);
-      k = this.tlHatch = { gaps, key, wide, path: null };
-    }
-    const wide = k.wide;
-    if (!wide.length) return null;
-    const win = globalThis.window;
-    const STROKE = strokeKit();
-    if (STROKE && typeof win?.paint_path === "function") {
-      try {
-        if (!k.path) {
-          TL_MADE.paths++;
-          const px = (v) => `${((v / cw) * 100).toFixed(3)}%`;
-          const py = (v) => `${((v / h) * 100).toFixed(3)}%`;
-          let b = STROKE.PathBuilder.stroke(1);
-          for (const [x0, y0, x1, y1] of hatchLines(gaps, cw, h).lines) b = b.move_to(px(x0), py(y0)).line_to(px(x1), py(y1));
-          k.path = b.build();
-        }
-        return win.paint_path(k.path, color).absolute().top(0).left(0).size_full();
-      } catch { k.path = null; /* the fills below */ }
-    }
-    return div().id("th-tl-gaps").absolute().top(0).left(0).size_full()
-      .children(coarse(wide.map(([a, z]) => [a / cw, z / cw]), 60).map(([a, z]) => div().absolute().top(0).h_full().left(a * cw).w(Math.max(1, (z - a) * cw)).bg(alpha(color, 0.5))));
-  }
-
-  // The heading, 40 px: the list icon and "Inspector", the failures with the
-  // previous and next arrows, then the timeline button from TL_MIN_W px, the settings button,
-  // and the Chat button when the Trajectory shows in the Chat's own pane.
-  // In a Trajectory pane that Herdr's own header names (syncName), the list icon and the word
-  // go: from FILTER_MIN px the whole row goes and its controls end the filter row (trajTools);
-  // narrower, the row keeps only its controls; under 200 px it is left out unless calls failed
-  // (its red dot).
-  trajHeading(t, L, shown, i, filters = false) {
-    const fails = this.failCount(L, shown, i);
-    const named = this.trajPane && Boolean(this.paneNamed);
-    if (named && filters && !trajCompact(this.trajPx())) return null;
-    // Below 200 px, the icon alone (ledger.js trajCompact), with a red dot at its corner when
-    // calls failed, and the count in its tooltip; f and Shift f still go through them.
-    // In the Chat's own pane (y in a Chat under 480 px) its way back stays: the settings and the
-    // Chat buttons as icons after it, the list icon given up for them when the three do not fit
-    // (HEAD_ICON_MIN inside the frame).
-    const form = trajCompact(this.trajPx());
-    if (form) {
-      const inChat = this.traj && !this.trajPane;
-      // Its own named pane with no failed call: no heading, and nothing built for it.
-      if (!inChat && named && !fails) return null;
-      const icon = () => div().id("th-traj-icon").flex_none().relative().tooltip(fails ? `Inspector · ${fails}` : "Inspector")
-        .child(svg(ICON("list")).size(14).text_color(t.muted))
-        .when(Boolean(fails), (el) => el.child(div().id("th-traj-icon-fails").absolute().top(-2).right(-3).size(6).rounded(3).bg(t.blocked)));
-      const head = h_flex().id("th-traj-heading").flex_none().h(LEDGER_HEAD).px(COMPACT_PAD).gap(2).items_center().border_b(1).border_color(t.border);
-      if (!inChat) return head.justify_center().child(icon());
-      return head
-        .when(form === "line" && this.pw() >= HEAD_ICON_MIN, (el) => el.child(icon()).child(div().flex_1()))
-        .when(form !== "line" || this.pw() < HEAD_ICON_MIN, (el) => el.justify_center())
-        .child(this.iconButton(t, "th-settings", "sliders-horizontal", "Settings (,)", this.headerClick("settings"), this.settingsOpen))
-        .child(this.iconButton(t, "th-traj-chat", "messages", "Back to the Chat (y)", (_e, cx) => { this.leaveTraj(); cx.notify(); }));
-    }
-    if (named) return h_flex().id("th-traj-heading").flex_none().h(LEDGER_HEAD).px(10).gap(8).items_center().border_b(1).border_color(t.border)
-      .children(this.trajTools(t, L, shown, i));
-    return h_flex().id("th-traj-heading").flex_none().h(LEDGER_HEAD).px(10).gap(8).items_center().border_b(1).border_color(t.border)
-      .child(svg(ICON("list")).size(14).flex_none().text_color(t.muted))
-      .child(div().flex_none().text_size(13.5).font_semibold().text_color(t.foreground).child("Inspector"))
-      .children(this.trajTools(t, L, shown, i));
-  }
-
-  // The heading's controls after its name: the failures with the previous and next arrows,
-  // a spacer, the timeline button from TL_MIN_W px, settings, and the Chat button in the
-  // Chat's own pane.
-  trajTools(t, L, shown, i) {
-    const fails = this.failCount(L, shown, i);
-    const arrow = (id, icon, tip, name) => this.iconButton(t, id, icon, tip, (_e, cx) => { this.ledgerAction(name, cx); cx.notify(); });
-    return [
-      ...(fails ? [h_flex().id("th-traj-fails").flex_none().gap(4).items_center().ml(4)
-        .child(div().flex_none().size(6).rounded(3).bg(t.blocked))
-        .child(div().flex_none().text_size(12).text_color(t.muted).child(fails))
-        .child(arrow("th-traj-fail-prev", "chevron-up", "Previous failed call (Shift f)", "lfailBack"))
-        .child(arrow("th-traj-fail-next", "chevron-down", "Next failed call (f)", "lfail"))] : []),
-      div().flex_1(),
-      ...(this.tlCan() ? [this.iconButton(t, "th-traj-timeline", "chart-gantt", this.tlShown() ? "Hide the timeline (b)" : "Show the timeline (b)",
-        (_e, cx) => { this.toggleTimeline(); cx.notify(); }, this.tlShown())] : []),
-      this.iconButton(t, "th-settings", "sliders-horizontal", "Settings (,)", this.headerClick("settings"), this.settingsOpen),
-      ...(this.traj && !this.trajPane ? [this.labelButton(t, "th-traj-chat", "Chat", "Back to the Chat (y)",
-        (_e, cx) => { this.leaveTraj(); cx.notify(); })] : []),
-    ];
-  }
-
-  // The filter buttons: Input, Model and Tools each with their swatch, Failed with a red dot,
-  // User with the user mark. From 900 px they say "Failed only" and "User only", with counts.
-  // tail: the heading's controls (trajTools), at the row's end, where the heading row is left out.
-  filterBar(t, totals, w, inks, held = false, tail = null) {
-    const sq = (c) => div().flex_none().size(8).rounded(2).bg(c);
-    const swatch = {
-      input: h_flex().flex_none().gap(1).child(sq(inks.user)).child(sq(inks.agent)).child(sq(inks.context)),
-      model: sq(inks.model), tools: sq(inks.tools),
-      failed: div().flex_none().size(6).rounded(3).bg(inks.failed),
-      user: svg(ICON("user")).flex_none().size(12).text_color(inks.user),
-    };
-    const f = this.tfilter;
-    return h_flex().id("th-traj-filters").flex_none().h(LEDGER_FILTERS).px(10).gap(6).items_center().border_b(1).border_color(t.border)
-      .children(filterButtons(totals, w, held).map((b) => {
-        const on = Boolean(f[b.key]);
-        return h_flex().id(`th-filter-${b.key}`).flex_none().h(24).px(8).gap(6).items_center().rounded(5).cursor_pointer()
-          .text_size(12).text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.raised))
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => { cx.stop_propagation(); this.ledgerFilter(b.key); cx.notify(); })
-          .child(swatch[b.key])
-          .child(div().flex_none().child(b.label))
-          .when(b.count != null, (el) => el.child(div().flex_none().text_color(t.dim).child(String(b.count))));
-      }))
-      .when(Boolean(tail), (el) => el.children(tail));
-  }
-
   // ledgerList: the Trajectory pane follows the newest turn, whether or not a Chat follows: the
   // newest turn heading of its own rows (a filter can leave a new turn none: the list follows once
   // it has one; an agent turn the Chat hides has one). tnewest: that heading's key, moved by a trim
@@ -16465,247 +14421,6 @@ export default class Threads extends View {
     this.tscrollTo = key;
   }
 
-  // The ledger: a uniform LEDGER_ROW px list, so Herdr places every row with no measuring.
-  // right: the detail sits at its right, in a row, where the list takes the row's height
-  // (h_flex centres its children, so it would have none).
-  ledgerList(t, shown, i, cols, inks, cx, right = false, folder = null) {
-    const sel = shown[i]?.key ?? null;
-    const at = home();
-    // The first draw shows the selected row (the newest heading when none is selected).
-    if (!this.tscrolled && shown.length) { this.tscrolled = true; this.tscrollTo ??= sel; }
-    // The list grew since: the newest turns alone until the first build ends, the turns read so
-    // far until the read does. At the end of each, once, the selected row is shown again, unless
-    // the reader moved the list or the selection meanwhile.
-    const built = shown.length > 0 && !this.ledgerShown?.partial;
-    const readDone = built && !this.unread() && !this.ledgerJob;
-    if (built && (!this.tbuilt || (readDone && !this.tread))) {
-      this.tbuilt = true;
-      if (readDone) this.tread = true;
-      if (!this.tmoved) this.tscrollTo ??= sel;
-    }
-    // A new turn came in after the newest one this list had (that one is still in the session, so
-    // not a pick or a restart), with the reader at the list's newest: the list shows it, selected.
-    if (this.trajPane && readDone) this.followTraj(shown);
-    // The row itself, or its turn's heading when the filter hides it.
-    const place = (key, list) => {
-      const at = list.findIndex((r) => r.key === key);
-      if (at >= 0) return at;
-      const head = this.turnOfRow(key);
-      return list.findIndex((r) => r.key === head);
-    };
-    const cut = this.tcut;
-    const moves = this.tmoves;
-    // The transcript these rows are of: after a pick, the one before's stay drawn while the new
-    // one's are built. Its keys name the new one's turns, so its list writes and selects nothing.
-    const src = this.ledgerShown?.sessions;
-    const ours = () => cut === this.tcut && src === this.sessions;
-    const goTo = this.tscrollTo;
-    const j = goTo ? place(goTo, shown) : -1;
-    // After a trim (keepTop): the reader's place, asked for when the rebuild has ended, if nothing
-    // else is. Kept until that list is laid out, so a draw Herdr stops asks again. A row asked for
-    // and shown before then is where the reader is. "center" is the one ask that lands a row at the
-    // same place from above it and from below: the row half a view under the reader's brings theirs
-    // to the top (less than a row past it).
-    const back = j >= 0 || !this.ledgerShown?.partial ? this.tback : null;
-    if (back && j < 0) {
-      const at = back.end ? shown.length - 1 : place(back.key, shown);
-      if (at >= 0) this.tAsk(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
-    }
-    if (goTo) {
-      this.tscrollTo = null;
-      // Now, and again once the list has its size (a timer asked for in a draw may not run
-      // before the list is laid out at a new width).
-      if (j >= 0) {
-        this.tAsk(j, "center");
-        this.after(cx, 16, (cx) => {
-          // By key: rows can have come in over it since. Not after a trim: the key then names
-          // another turn. Nor over the reader's move since.
-          if (cut !== this.tcut || moves !== this.tmoves) return;
-          const at = place(goTo, this.ledgerShown?.shown ?? []);
-          if (at >= 0) this.tAsk(at, "center");
-          cx.notify();
-        });
-      }
-    }
-    return div().id("th-traj-listbox").flex_1().min_h(0).min_w(0).w_full().relative().when(right, (el) => el.h_full())
-      // Its height, in design px, for the rows it keeps (ledger.js rowsLeft), and what it would
-      // be with no timeline above it (tlBase: TL_H px more when the frame drew one, tlSlot).
-      .on_size_change((size, cx) => {
-        const h = size.height / this.zoom();
-        const slot = Boolean(this.tlSlot);
-        const base = h + (slot ? TL_H : 0);
-        // A change in base under 1 px is taken only where it takes or gives the timeline its
-        // fourth row, and not at the first size measured after the timeline came or went: base is
-        // worked out in two ways there, and a part of a px between them would show and hide it by
-        // turns.
-        const last = this.tlSeen;
-        this.tlSeen = { slot, base };
-        const flips = last?.slot === slot && last.base !== base && this.tlFits(base) !== this.tlFits(this.tlBase);
-        const takes = flips || Math.abs(base - (this.tlBase ?? -9)) >= 1;
-        // Whether the detail came or went since the last size: its opening under the list makes
-        // the list shorter, and asks for the selected row itself.
-        const detail = this.detailOpen();
-        const opened = this.tdetailSized !== undefined && detail !== this.tdetailSized;
-        this.tdetailSized = detail;
-        if (!takes && Math.abs(h - (this.tlistH ?? -9)) < 1) return;
-        // At the list's end, a shorter list keeps the end (Herdr keeps the offset from the top,
-        // so the newest rows would go out of view). At the end by tatEnd (its end in view at a
-        // layout, and since then no move of the reader's and no ask of the pane's for a row),
-        // not by tend: the layout at the new height may come before this, with the end already
-        // off. Nor by tfollow, which stays on while the pane shows an older row (the detail
-        // opened under the list on the selected one). Not when the detail opens under it: that
-        // asks for the selected row, which wins.
-        if (h < (this.tlistH ?? 0) - 1 && this.tatEnd === true && !opened && !this.tscrollTo) this.tAsk("end");
-        this.tlistH = h;
-        if (takes) this.tlBase = base;
-        cx.notify();
-      })
-      .on_scroll_wheel(() => {
-        // Not covered(): the opening draws nothing over the Trajectory (timelineView).
-        if (this.settingsOpen || this.keysOpen) return;
-        this.trajMoved();
-      })
-      .child(v_virtual_list("th-traj-list", shown.length, LEDGER_ROW, (j) => shown[j]?.key ?? `gone:${j}`,
-        (range) => {
-          // gpui also asks for row 0 alone, to measure the list's width. A list from before a trim is
-          // laid out again when Herdr stops the next draw, or repaints with no draw between: its rows
-          // name turns by their old numbers, so it writes nothing.
-          if (ours() && !(range.start === 0 && range.end === 1 && shown.length > 1)) {
-            this.trajRead(shown);
-            this.ttop = shown[range.start]?.key ?? null;
-            // Where Herdr gives the offset (tpos), the end is in view only with the offset there:
-            // the rows drawn go on two past the bottom edge.
-            this.tend = range.end >= shown.length && (!this.tpos || this.tpos.end);
-            // Kept through a layout with the end off (tatEnd), for a list made shorter.
-            if (this.tend) this.tatEnd = true;
-            // The end of a whole list in view: the reader is at the newest (followTraj), until they
-            // move. Not of a list still built from the newest turn on: its end is always near.
-            if (this.tend && built) this.tfollow = true;
-            if (back === this.tback) this.tback = null;
-          }
-          const out = [];
-          for (let j = range.start; j < range.end; j++) out.push(this.ledgerRow(t, shown[j], shown[j]?.key === sel, cols, inks, folder, at));
-          return out;
-        })
-        .track_scroll(this.tscroll)
-        .on_item_click((key, cx) => {
-          // A key from before a trim of its session, or of the transcript before a pick, names another
-          // turn now: such a press is let go.
-          const turn = ours() ? null : shown.find((r) => r.key === key)?.turn;
-          if (!ours() && (!turn || this.findTurn(this.turnOfRow(key)) !== turn)) return;
-          if (this.ledgerClick(key)) cx.notify();
-        })
-        .size_full());
-  }
-
-  // The result a call's row shows the first line of (detail.js rowWords, fitted to the list's
-  // width by rowCols): the one the reader kept
-  // (Claude Code's), else the result read for the detail, for a call that has ended, under the
-  // key of the session's machine (callKey). A subagent's row has its state there instead.
-  rowOut(r) {
-    if (!r.call || r.sub || r.open || r.reading) return null;
-    if (r.out) return r.out;
-    const s = this.sessions?.[r.si];
-    return s?.file ? this.calls?.get(this.callKey(s, r.call))?.out ?? null : null;
-  }
-  // folder and at: the session's folder and the home folder, for a shell call's cd (cdRow).
-  ledgerRow(t, r, on, cols, inks, folder = null, at = null) {
-    if (!r) return div().h(LEDGER_ROW);
-    const mono = this.mono();
-    if (r.kind === "sess") {
-      return h_flex().id(r.key).h(LEDGER_ROW).px(10).items_center().text_size(11.5).text_color(t.dim)
-        .child(div().truncate().child(`New session${r.ts ? ` · ${fmtTime(r.ts)}` : ""}`));
-    }
-    const rw = this.rowW();
-    const c = compactRow(r, Math.round(rw) + PANE_FRAME, rw);
-    if (c && r.kind !== "sess") return this.ledgerCompact(t, r, on, inks, c);
-    if (r.kind === "trh") return this.ledgerHead(t, r, on, inks);
-    const k = LEDGER_KINDS[r.lk] ?? LEDGER_KINDS.text;
-    const ink = inks[k.ink] ?? t.dim;
-    const { start, dur } = rowTimes(r);
-    // rw (rowW): the list's width along the bottom, elsewhere the pane's (the list's under 900 px), never the window's.
-    const cd = r.tool && !r.sub && toolKind(r.tool) === "command" ? cdRow(r.text, folder, at, rw) : null;
-    const tip = cd ? cdTip(r.text, folder, at) : null;
-    const subText = r.sub?.state && !r.failed ? [r.sub.state, r.sub.tokens ? `${fmtTokens(r.sub.tokens)} tok` : null].filter(Boolean).join(" · ") : "";
-    // The columns the words have: the list's width less the row's other parts (detail.js rowCols).
-    const room = r.tool ? rowCols(this.trajShape().listW, cols, r.tool, cd?.dir, [subText, r.status].filter(Boolean).join("   ")) : Infinity;
-    const words = r.tool
-      ? h_flex().flex_1().min_w(0).gap(6).items_center()
-        .child(div().flex_none().font_family(mono).text_size(12).text_color(t.foreground).child(r.tool))
-        .when(Boolean(cd?.dir), (el) => el.child(div().flex_none().font_family(mono).text_size(12).text_color(t.dim).child(cd.dir)))
-        .child(div().flex_1().min_w(0).truncate().font_family(mono).text_size(12).text_color(k.faint ? t.dim : t.muted).child(rowWords(cd ? cd.text : r.text, this.rowOut(r), room) || " "))
-      : div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t[k.tone] ?? t.foreground)
-        .child(r.sender ? `${r.sender} · ${r.text}` : r.text);
-    return h_flex().id(r.key).h(LEDGER_ROW).px(10).gap(8).items_center().cursor_pointer()
-      .when(Boolean(tip), (el) => el.tooltip(tip))
-      .when(on, (el) => el.bg(t.raised)).hover((s) => s.bg(t.hover))
-      .when(cols.start, (el) => el.child(div().flex_none().w(40).font_family(mono).text_size(11.5).text_color(t.dim).child(start)))
-      .child(this.ledgerMark(t, k, ink))
-      .child(words)
-      .when(Boolean(subText), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(subText)))
-      .when(Boolean(r.status), (el) => el.child(div().flex_none().text_size(11.5)
-        .text_color(r.failed ? t.foreground : r.lk === "running" ? t.working : t.dim).child(r.status)))
-      .child(div().flex_none().w(52).font_family(mono).text_size(11.5).text_color(t.muted).text_right().child(dur))
-      .when(cols.bar, (el) => el.child(this.ledgerBar(r, ink, inks)));
-  }
-
-  // Below 200 px (ledger.js compactRow), a row on one LEDGER_ROW line: a step's mark, its turn's
-  // number and its duration; a heading's number and total on its band; below 64 px, the mark
-  // alone. The label and the time are in the tooltip.
-  ledgerCompact(t, r, on, inks, c) {
-    const mono = this.mono();
-    const head = r.kind === "trh";
-    const k = head ? null : LEDGER_KINDS[r.lk] ?? LEDGER_KINDS.text;
-    const row = h_flex().h(LEDGER_ROW).px(COMPACT_PAD).gap(COMPACT_PAD).items_center()
-      .when(c.mode === "icon", (el) => el.justify_center())
-      .when(Boolean(k), (el) => el.child(this.ledgerMark(t, k, inks[k.ink] ?? t.dim)))
-      .when(c.num != null, (el) => el.child(div().flex_none().font_family(mono).text_size(11.5).text_color(head ? t.muted : t.dim).child(c.num)))
-      .when(c.mode === "line", (el) => el.child(div().flex_1()))
-      .when(c.dur != null, (el) => el.child(div().flex_none().font_family(mono).text_size(11.5)
-        .text_color(r.failed ? t.blocked : head && r.going ? t.working : t.muted).text_right().child(c.dur)));
-    return div().id(r.key).h(LEDGER_ROW).w_full().relative().cursor_pointer().tooltip(c.tip || " ")
-      .when(on || head, (el) => el.bg(on ? t.raised : alpha(t.foreground, 0.035))).hover((s) => s.bg(t.hover))
-      .child(row);
-  }
-
-  // The kind's mark: an icon on a square tinted with its ink, or a drawn dot, ring or square.
-  ledgerMark(t, k, ink) {
-    const box = div().flex_none().size(16).rounded(4).flex().items_center().justify_center().bg(alpha(ink, 0.16));
-    if (!k.mark) return div().flex_none().size(16);
-    if (k.mark === "dot") return box.child(div().size(6).rounded(3).bg(ink));
-    if (k.mark === "ring") return box.child(div().size(7).rounded(4).border_1().border_color(k.faint ? t.dim : ink));
-    if (k.mark === "square") return box.child(div().size(6).rounded(1).bg(t.dim));
-    if (k.mark === "x") return box.bg(alpha(t.blocked, 0.16)).child(svg(ICON("x")).size(11).text_color(t.blocked));
-    return box.child(svg(ICON(k.mark)).size(11).text_color(ink));
-  }
-
-  // The row's small bar: BAR_W by BAR_H px, as long as the step took on the session's scale
-  // (ledger.js barFrac). An unfinished call, running or with no result, fills the track in the
-  // grey open ink, its right end one BAR_SLANT px slant; a failed call is red; a subagent's at
-  // SUB_ALPHA.
-  ledgerBar(r, ink, inks) {
-    const slot = div().flex_none().w(BAR_W).h(BAR_H);
-    if (r.open) return slot.child(this.slantBar(inks.open, BAR_W, BAR_H, BAR_SLANT));
-    if (!rowTimes(r).bar) return slot;
-    const c = r.failed ? inks.failed : r.lk === "subagent" ? alpha(inks.sub, SUB_ALPHA) : ink;
-    return slot.child(div().h(BAR_H).w(Math.max(2, Math.round(BAR_W * barFrac(r.dur)))).rounded(1).bg(c));
-  }
-  // A bar w by h px whose right end is one d px slant: a painted path where Herdr has one,
-  // else a plain bar.
-  slantBar(color, w, h, d) {
-    const win = globalThis.window;
-    const PAINT = paintKit();
-    if (PAINT && typeof win?.paint_path === "function") {
-      try {
-        const pts = slantPoints(0, w, h, d);
-        let b = PAINT.PathBuilder.fill().move_to(pts[0][0], pts[0][1]);
-        for (const [x, y] of pts.slice(1)) b = b.line_to(x, y);
-        return win.paint_path(b.close().build(), color).w(w).h(h);
-      } catch { /* the plain bar below */ }
-    }
-    return div().w(w).h(h).rounded(1).bg(color);
-  }
-
   // A turn's heading: its number and time, and the numbers at the right (headParts). Its calls
   // in time are on the timeline (TRD-23), which took the place of the thin line under it.
   ledgerHead(t, r, on, inks) {
@@ -16716,7 +14431,7 @@ export default class Threads extends View {
     return div().id(r.key).h(LEDGER_ROW).w_full().relative().cursor_pointer()
       .bg(on ? t.raised : alpha(t.foreground, 0.035)).hover((s) => s.bg(t.hover))
       .child(h_flex().h(LEDGER_ROW).px(10).gap(8).items_center()
-        .child(div().flex_none().font_family(mono).text_size(11.5).text_color(t.muted).child(`#${r.n}`))
+        .child(div().flex_none().font_family(mono).text_size(11.5).text_color(t.muted).child(`#${r.turn ? this.no(r.turn) : r.n}`))
         .when(Boolean(r.ts), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(fmtTime(r.ts))))
         .child(div().flex_1())
         .children(parts.map((x, j) => {
@@ -16789,7 +14504,7 @@ export default class Threads extends View {
     const field = ([label, value]) => h_flex().w(inner).gap(12).items_start()
       .child(div().flex_none().w(96).text_size(12).text_color(t.dim).child(label))
       .child(div().flex_1().min_w(0).text_size(12).text_color(label === "Result" && value === "failed" ? t.blocked : t.foreground).child(value));
-    const openView = () => this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, name: r.tool });
+    const openView = () => this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, no: r.no, name: r.tool });
     const cutLine = (id, part) => (part?.cut ? dim(id, `Showing ${part.shown} of ${part.total} lines`) : null);
     // Until the read lands, the row's own text (the reader's 120 characters) stands for the input.
     const early = c?.whole == null && c?.input == null && r.text ? String(r.text) : null;
@@ -16964,7 +14679,7 @@ export default class Threads extends View {
     return v_flex().id(hover ? "th-details-hover" : "th-details").w(this.cardW()).when(up, (el) => el.mb(4)).when(!up, (el) => el.mt(4))
       .rounded(10).border_1().border_color(t.border).bg(this.solidFill(t)).shadow_md()
       .child(h_flex().flex_none().h(34).px(12).gap(8).items_center()
-        .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground).child(`Turn #${turn.n}`))
+        .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground).child(`Turn #${this.no(turn)}`))
         .child(this.kbd(t, "i"))
         .when(!hover, (el) => el.child(div().flex_none().size(22).flex().items_center().justify_center().child(svg(ICON("x")).size(13).text_color(t.dim)))))
       .child(v_flex().px(12).pb(12).gap(8).children(this.detailRows(turn).map(row)));
@@ -17144,7 +14859,7 @@ export default class Threads extends View {
     const a = k.turns[0].turn;
     const text = String(a.prompt ?? "").replace(/\s+/g, " ").trim();
     const cut = text.length > 60 ? `${text.slice(0, 59)}…` : text;
-    return [`#${a.n}`, k.live ? "now" : fmtTime(a.ts), k.pinned ? "pinned" : null, cut || null].filter(Boolean).join(" · ");
+    return [`#${this.no(a)}`, k.live ? "now" : fmtTime(a.ts), k.pinned ? "pinned" : null, cut || null].filter(Boolean).join(" · ");
   }
   // The rail card (Herdr 0.1.15, Popup): a first line with the day, the time and the number
   // ("Yesterday · 3:48 PM · #7", the running turn "Today · now · #149") and a pin when the turn
@@ -17170,7 +14885,7 @@ export default class Threads extends View {
         this.railReplyMemo = { turn: a, text: reply };
       }
     }
-    return { day: railDay(a.ts), rest: [k.live ? "now" : fmtTime(a.ts), `#${a.n}`].join(" · "), pinned: k.pinned, body, reply, origin: senderOrigin(a.sender),
+    return { day: railDay(a.ts), rest: [k.live ? "now" : fmtTime(a.ts), `#${this.no(a)}`].join(" · "), pinned: k.pinned, body, reply, origin: senderOrigin(a.sender),
       who: a.agent ? senderLabel(a.sender, 400) : null, icon: a.agent ? senderIcon(a.sender) : null };
   }
   // The rail's side: "right" (the default) or "left" (settings railSide). Only the lane, the
@@ -17207,7 +14922,7 @@ export default class Threads extends View {
         .when(d.live, (el) => el.loop("opacity", { from: 0.35, to: 1, period: 1400 }));
       const place = left ? dot.left(look.right + 3) : dot.right(look.right + 3);
       if (quiet) return row.child(place);
-      return row.cursor_pointer().tooltip(`${d.live ? "Working" : "Pinned"} #${turn.n} ${above ? "above" : "below"}`)
+      return row.cursor_pointer().tooltip(`${d.live ? "Working" : "Pinned"} #${this.no(turn)} ${above ? "above" : "below"}`)
         .on_click((_e, cx) => { cx.stop_propagation(); this.railReveal(d.i, cx); })
         .child(place);
     };
@@ -17283,7 +14998,7 @@ export default class Threads extends View {
         // The pin: accent when pinned; a press pins or unpins the card's turn, as p does.
         .child(div().id("th-rail-card-pin").flex_none().size(15).flex().items_center().justify_center().rounded(3).cursor_pointer()
           .text_color(c.pinned ? f.accent : f.dim).hover((s) => s.bg(f.hover).text_color(c.pinned ? f.accent : f.ink))
-          .tooltip(`${c.pinned ? "Unpin" : "Pin"} #${k.turns[0].turn.n} (p)`)
+          .tooltip(`${c.pinned ? "Unpin" : "Pin"} #${this.no(k.turns[0].turn)} (p)`)
           .on_click((_e, cx) => { cx.stop_propagation(); this.readerMoved(); this.togglePin(k.key, cx); cx.notify(); })
           .child(svg(ICON("pin")).size(11))))
       // An agent message, sent or matched by a sender rule: its icon and label, as in the list.
@@ -17449,3 +15164,7 @@ export default class Threads extends View {
         .child(div().min_w(0).max_h(44).overflow_hidden().child(this.toast.text)));
   }
 }
+// Some of the pane's methods are written in files of their own (docs/develop.md), each in a class that
+// only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
+// above. No name may be written twice (test/parts.test.js).
+for (const part of [CardMethods, TrajViewMethods, HoldMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));

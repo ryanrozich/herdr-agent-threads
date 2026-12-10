@@ -139,12 +139,33 @@ export function trim(s, bytes, w) {
   let k = 0;
   let text = m.text;
   let fixed = m.fixed;
-  // The calls still waiting for their output are counted for the session (measure): each turn's
-  // go with it.
-  const calls = new Map();
-  if (s.calls) for (const c of s.calls.values()) if (c.turn) calls.set(c.turn, (calls.get(c.turn) ?? 0) + 1);
+  const calls = callsBy(s);
   while (k < s.turns.length - 1 && weigh(text, fixed, w) > bytes) {
     const t = s.turns[k++];
+    const b = SIZES.get(t) ?? [0, 0];
+    text -= b[0];
+    fixed -= b[1] + (calls.get(t) ?? 0) * PER_INFO;
+  }
+  return cutHead(s, k);
+}
+// The calls still waiting for their output are counted for the session (measure): each turn's
+// go with it.
+function callsBy(s) {
+  const calls = new Map();
+  if (s.calls) for (const c of s.calls.values()) if (c.turn) calls.set(c.turn, (calls.get(c.turn) ?? 0) + 1);
+  return calls;
+}
+// Lets go of the k oldest turns (trim's part once it has chosen k, and a window that lets go of
+// turns far from the view, endwin.js), keeping at least the newest turn. Returns how many went.
+export function cutHead(s, k) {
+  const m = meta(s);
+  k = Math.min(Math.max(0, Math.floor(k)), s.turns.length - 1);
+  if (k < 1) return 0;
+  const calls = callsBy(s);
+  let text = m.text;
+  let fixed = m.fixed;
+  for (let i = 0; i < k; i++) {
+    const t = s.turns[i];
     const b = SIZES.get(t) ?? [0, 0];
     text -= b[0];
     fixed -= b[1] + (calls.get(t) ?? 0) * PER_INFO;
@@ -217,7 +238,9 @@ function dropAgents(s) {
 // session's, a day band's, the hidden-rows note's, the session's own notes) stays as it is.
 // A key whose prefix is followed by a session index and a number that is not a turn's (a day,
 // a count of rows) would be read as a turn's and moved: its prefix goes here.
-const NOT_A_TURN = /^(day|hid|pday|pins|tail|empty|div|sess):/;
+// "old:": a row of a turn the pane does not hold, named by the whole session's number
+// (ledgerfeed.js), which no trim moves.
+const NOT_A_TURN = /^(day|hid|pday|pins|tail|empty|div|sess|old):/;
 export function shiftKey(key, si, k) {
   if (typeof key !== "string" || NOT_A_TURN.test(key)) return key;
   const m = /(^|:)(\d+):(\d+)(?=:|$)/.exec(key);
@@ -234,6 +257,56 @@ export function tailOf(s) {
 // How many of the session's oldest turns trim() let go: a turn numbered n in the tail is turn
 // n + droppedOf(s) of the whole session.
 export const droppedOf = (s) => META.get(s)?.dropped ?? 0;
+// A session opened at its end (endwin.js openEnd): the k turns before the ones it holds were
+// never here, and count as let go, so turns[n - 1] is turn n + k of the whole session. start:
+// when the session started (its first timed turn is not held).
+export function openTail(s, k, start = null) {
+  const m = meta(s);
+  m.dropped = Math.max(0, Math.floor(k) || 0);
+  m.gone = [0, 0];
+  m.ids = null;
+  if (m.dropped && start != null && Number.isFinite(start)) m.start = start;
+  else delete m.start;
+}
+// The other way from cutHead(): older, the turns just before the ones held (oldest first), are
+// put before them and numbered from 1, and the held ones are numbered on from them. The counts
+// carried for a repeated prompt (ids) were of the turns let go as they were then: they go, so a
+// turn that is back is not counted twice (a repeat within one second across the new edge is
+// counted from the turns held). Returns how many came: 0 when there are more than were let go.
+export function growHead(s, older) {
+  const k = older.length;
+  if (!k || k > droppedOf(s)) return 0;
+  const m = meta(s);
+  s.version++;
+  for (const t of s.turns) {
+    t.n += k;
+    t.v = s.version;
+    if (t.answeredIn) t.answeredIn += k;
+    if (t.answeredBy) t.answeredBy += k;
+    const b = SIZES.get(t);
+    if (b) b[2] = t.v;
+  }
+  let text = 0;
+  let fixed = 0;
+  for (let i = 0; i < k; i++) {
+    const t = older[i];
+    t.n = i + 1;
+    t.v = s.version;
+    const [x, f] = turnBytes(t);
+    SIZES.set(t, [x, f, t.v]);
+    text += x;
+    fixed += f;
+  }
+  s.turns.unshift(...older);
+  if (s.settled) s.settled += k;
+  m.dropped -= k;
+  m.text += text;
+  m.fixed += fixed;
+  m.gone = m.dropped ? [Math.max(0, m.gone[0] - text), Math.max(0, m.gone[1] - fixed)] : [0, 0];
+  m.ids = null;
+  if (!m.dropped) delete m.start;
+  return k;
+}
 // The fingerprint counts of the turns trim() let go (core/ids.js carryIds), or null.
 export const idsBefore = (s) => META.get(s)?.ids ?? null;
 export const tailNote = (t) => `This session is too large to show in full: showing the newest ${t.shown.toLocaleString()} of ${t.of.toLocaleString()} turns`;

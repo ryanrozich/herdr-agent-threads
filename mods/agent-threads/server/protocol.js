@@ -152,7 +152,7 @@ const ADDR = ["file", "harness", "db", "oid"];
 export const FIELDS = {
   hello: ["hash", "versions", "client"],
   open: [...ADDR, "wait_ms", "senders"],
-  turns: [...ADDR, "since", "next", "max", "wait_ms", "from", "limit", "summary", "after"],
+  turns: [...ADDR, "since", "next", "max", "wait_ms", "from", "limit", "summary", "after", "before"],
   turn: [...ADDR, "n", "at", "tv"],
   detail: [...ADDR, "call", "tail", "rev", "next", "from", "max"],
   calls: [...ADDR, "ids", "tail"],
@@ -240,6 +240,8 @@ export function check(req) {
       if (req.summary != null && typeof req.summary !== "boolean") return bad("summary must be a boolean");
       if (req.after != null && !(isInt(req.after) && req.after >= 0)) return bad("after must be an integer >= 0");
       if (req.after != null && (req.from !== "end" || req.next != null)) return bad('after goes with from: "end" and no next');
+      if (req.before != null && !(isInt(req.before) && req.before >= 2)) return bad("before must be an integer >= 2");
+      if (req.before != null && (req.from !== "end" || req.next != null || req.after != null)) return bad('before goes with from: "end" and no next or after');
       return waitMs(req);
     }
     case "turn":
@@ -347,7 +349,7 @@ export function capabilities(ws = false) {
   const caps = {
     hello: { rev: 1, max_versions: MAX_VERSIONS },
     open: { rev: 2, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, senders_max: SENDERS_MAX, rule_chars: RULE_CHARS },
-    turns: { rev: 2, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP, limit_max: LIMIT_MAX, limit_default: LIMIT_DEFAULT },
+    turns: { rev: 3, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP, limit_max: LIMIT_MAX, limit_default: LIMIT_DEFAULT },
     turn: { rev: 1 },
     detail: { rev: 2, max_min: MAX_MIN, max_max: CAP },
     calls: { rev: 1, max_ids: MAX_IDS },

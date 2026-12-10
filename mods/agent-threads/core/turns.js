@@ -47,6 +47,7 @@
 // an agent message too (ruleSender).
 
 import { burnCopy, sessionPrompt, sessionTokens } from "./burn.js";
+import { placeOf, turnBy } from "./held.js";
 
 const OWN_ROW = new Set(["human", "peer", "scheduled", "sdk"]);
 
@@ -512,7 +513,7 @@ const CUT_OFF = /^No response requested\b|\bhit your\b.*\blimit\b|\b(usage|rate)
 // that started by itself answers none, and one that stands between is stepped over.
 function linkAnswer(s, cur) {
   if (!hasReply(cur) || cur.self) return;
-  for (let i = cur.n - 2; i >= 0; i--) {
+  for (let i = placeOf(s.turns, cur.n) - 1; i >= 0; i--) {
     const t = s.turns[i];
     if (t.self) continue;
     if (hasReply(t) || t.interrupted || t.answeredBy || !t.errors.length || !t.errors.every((x) => CUT_OFF.test(x))) return;
@@ -1081,10 +1082,10 @@ export function matchPlace(turns, turn, q) {
   if (matches(turn, q)) return "turn";
   const needle = q.toLowerCase();
   const n = turn.answeredIn ?? turn.answeredBy;
-  if (n && reply(turns[n - 1] ?? { after: [] }).toLowerCase().includes(needle)) return "answer";
+  if (n && reply(turnBy(turns, n) ?? { after: [] }).toLowerCase().includes(needle)) return "answer";
   // Work that started by itself answers no other row, and can stand between (linkAnswer).
   if (turn.self) return null;
-  for (let i = turn.n - 2; i >= 0 && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--)
+  for (let i = placeOf(turns, turn.n) - 1; i >= 0 && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--)
     if (turns[i].prompt.toLowerCase().includes(needle)) return "question";
   return null;
 }
