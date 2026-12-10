@@ -144,7 +144,7 @@ import { needleOf, laterRepeats, hiddenRepeat, newSearch, searchSlice, rowCells,
 import {
   LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, ledgerTurn, headParts, ledgerTotals, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN,
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
-  BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds,
+  BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds, stopSign, lastSeen, STOP_QUIET_MS,
 } from "./ledger.js";
 import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, stepTab, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import {
@@ -612,9 +612,6 @@ function senderPieces(rule, text) {
 }
 // Whether an example runs past what a sender rule reads.
 const pastRuleText = (text) => { const t = text.trimStart(); return t.length > RULE_TEXT || t.slice(0, RULE_TEXT).includes("\n"); };
-// How long a transcript is still, beside a status that says the agent is not at work, before
-// its open turn's note says it may have been stopped (turnStopped).
-const STOP_QUIET_MS = 15000;
 // How long typing may stop before a rule's fault is shown (chat-look round 10).
 const REASON_PAUSE = 1500;
 // Why a change to the link or sender rules was not written, on the card's File line.
@@ -15029,12 +15026,26 @@ export default class Threads extends View {
   // this pane saw it: since it first showed the session, or the session last changed).
   turnStopped() {
     if (this.res.kind !== "found" || this.res.guess || this.res.ended != null) return true;
+    return this.stopSignNow();
+  }
+  // Herdr's status as a sign that the newest turn stopped (core/ledger.js stopSign): a status
+  // that says the agent is not at work with the transcript still for STOP_QUIET_MS. Still
+  // since its newest line's own time when the pane first shows the session (a session killed
+  // mid-turn and opened later is not called running for a while), and since the pane last saw
+  // it change after that (the pane's own clock: another machine's can differ).
+  stopSignNow() {
     const s = this.current();
-    const mark = s ? `${s.id}.${s.version}` : "";
-    if (this.quiet?.mark !== mark) this.quiet = { mark, at: Date.now() };
-    const st = this.status();
-    if (st == null || st === "working" || st === "blocked") return false;
-    return Date.now() - this.quiet.at >= (this.quietMs ?? STOP_QUIET_MS);
+    const mark = s ? `${s.id}.${s.version}.${s.loaded ? 1 : 0}` : "";
+    const was = this.quiet;
+    if (was?.mark !== mark) {
+      const now = Date.now();
+      // A change the pane watched (the session read to its end before and now): still since now.
+      // Otherwise (first shown, or being read) since its newest line's own time.
+      const watched = Boolean(was && was.s === s && was.read && s?.loaded);
+      const first = watched ? null : lastSeen(s?.turns[s.turns.length - 1] ?? null);
+      this.quiet = { s, read: Boolean(s?.loaded), mark, at: first == null ? now : Math.min(now, first) };
+    }
+    return stopSign({ status: this.status(), quiet: Date.now() - this.quiet.at, after: this.quietMs ?? STOP_QUIET_MS });
   }
 
   workingGeom(turn, sh = null) {
@@ -15782,13 +15793,15 @@ export default class Threads extends View {
   // sessions, and its totals. Built again only when a session changes or the running rule
   // turns; a done turn's rows are kept with the turn.
   ledger() {
-    const status = this.status();
     const s = this.current();
     const newest = s?.turns[s.turns.length - 1] ?? null;
     const going = turnRunning({
       // A session guessed from the folder may be another one there: not followed.
-      followed: this.res.kind === "found" && !this.res.guess, alive: this.res.ended == null, open: Boolean(newest && !newest.done),
-      reports: this.agent().key === "claude", status,
+      followed: this.res.kind === "found" && !this.res.guess, alive: this.res.ended == null,
+      // Open once the session is read to its end: until then the last turn read may have its end
+      // in a later chunk (as the Chat's isLive).
+      open: Boolean(s?.loaded && newest && !newest.done),
+      stopped: this.stopSignNow(),
     });
     const key = `${this.sessions.map((x) => `${x.version}.${x.turns.length}.${x.agentVer ?? 0}.${x.loaded ? 1 : 0}`).join(",")}|${going ? 1 : 0}`;
     const m = this.ledgerMemo;
