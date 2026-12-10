@@ -3174,10 +3174,19 @@ export default class Threads extends View {
     return r;
   }
   // Whether this pane wants every turn before the ones held of s, wherever its reader is: it
-  // shows its Trajectory, or searches with no server's result to draw from.
+  // shows its Trajectory, with no rows from the session's server (fedBy). A search does not:
+  // with no result of the server's to draw from (it has no search, refused this one, or
+  // failed), the pane searches the turns it holds and says so (searchPart).
   olderAll(s) {
+    return Boolean(this.traj && !this.fedBy(s));
+  }
+  // What a search's count covers when it is not the whole session: the pane's own search of
+  // the turns it holds of a session held by its end (" in the newest 50 turns"), or "".
+  searchPart() {
+    const s = this.current();
     const q = this.filterText();
-    return Boolean((this.traj && !this.fedBy(s)) || (q && !this.searchView(s, q)));
+    if (!s || !q || this.view === "pinned" || !droppedOf(s) || this.searchView(s, q)) return "";
+    return ` in the newest ${s.turns.length.toLocaleString("en-US")} turns`;
   }
   // Whether this pane's Trajectory gets the rows of the turns it does not hold of s from the
   // session's server (ledgerfeed.js), so those turns stay out of the pane: the server has the
@@ -10427,16 +10436,18 @@ export default class Threads extends View {
     const hit = this.view === "pinned" ? this.matchKeys().length : f.hit + this.olderMatches();
     const hiddenHit = this.view === "pinned" ? 0 : f.hidden;
     const hidden = hiddenHit ? ` · ${hiddenHit} hidden` : "";
-    if (!hit) return `No matches${hidden}`;
+    const part = this.searchPart();
+    if (!hit) return `No matches${part}${hidden}`;
     let { at, n: all } = this.matchPlace();
     // The rows are still being built for this text (a count from a server's result is whole
     // many draws before they are): the place among them is not known yet, and the total is the
     // count's own, not what the rows of the text before happen to hold.
     if (this.view !== "pinned" && this.rowJob && all !== hit) { at = 0; all = hit; }
     const tight = this.pw() < 420;
-    if (!at) return `${all.toLocaleString()} ${all === 1 ? "match" : "matches"}${hidden}`;
-    const end = all === 1 ? "only mention" : at === all ? "first mention" : "newest first";
-    if (tight) return `${at} of ${all}${at === all && all > 1 ? " · first" : ""}`;
+    if (!at) return `${all.toLocaleString()} ${all === 1 ? "match" : "matches"}${part}${hidden}`;
+    // Among the turns held alone, the oldest match there is not known to be the first.
+    const end = part ? part.trim() : all === 1 ? "only mention" : at === all ? "first mention" : "newest first";
+    if (tight) return `${at} of ${all}${at === all && all > 1 && !part ? " · first" : ""}`;
     return `${at} of ${all} · ${end}${hidden}`;
   }
 
