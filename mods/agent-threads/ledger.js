@@ -15,13 +15,13 @@
 import { fmtClock, fmtTokens, fmtDuration, fmtTime } from "./core/turns.js";
 import { callTime } from "./ui.js";
 import {
-  ROW_LANES, laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals,
+  ROW_LANES, laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals, workedAt,
   ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds,
 } from "./core/ledger.js";
 
 // The rows, totals and filters (core/ledger.js), under the names they had here.
 export {
-  laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals,
+  laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals, workedAt,
   ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds,
 };
 
@@ -259,13 +259,15 @@ export function filterButtons(totals, width, held = false) {
 // ---- the status line at the pane's foot ----
 // Turns and steps, failed, tokens, time worked: the groups that fit, as the Chat's status line
 // draws them ({ key, icon, text }). Time worked gives way under FILTER_MIN px, tokens under
-// 420 px. A turn still running makes the time "so far".
-export function ledgerStatus(t, width, going = false) {
+// 420 px. A turn still running makes the time "so far", and with now (ms) given the time counts
+// to it (core/ledger.js workedAt), so it moves with the clock while no event arrives.
+export function ledgerStatus(t, width, going = false, now = null) {
   const many = (x, w) => `${x.toLocaleString()} ${w}${x === 1 ? "" : "s"}`;
   const out = [{ key: "turns", icon: "list", text: `${many(t.turns, "turn")} · ${many(t.steps, "step")}` }];
   if (t.failed) out.push({ key: "failed", icon: "circle-x", text: `${t.failed}${t.partial.length ? "+" : ""} failed` });
   if (t.tokens && width >= 420) out.push({ key: "tokens", icon: "database", text: `${fmtTokens(t.tokens)} tokens` });
-  if (t.worked > 0 && width >= FILTER_MIN) out.push({ key: "worked", icon: "clock", text: `${durText(t.worked)} worked${going ? " so far" : ""}` });
+  const worked = workedAt(t, going, now);
+  if (worked > 0 && width >= FILTER_MIN) out.push({ key: "worked", icon: "clock", text: `${durText(worked)} worked${going ? " so far" : ""}` });
   return out;
 }
 
