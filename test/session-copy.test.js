@@ -260,6 +260,64 @@ test("a pin on the session shows on its copy", async () => {
   expect(v.pinnedAll().map((p) => p.key)).toEqual(["0:2"]);
 });
 
+// The pane was closed while the account changed: the new pane never showed the session the
+// pins were made in, and has them all the same.
+test("a pane opened after the move has the pins made before it", async () => {
+  const h = home();
+  h.record(PID, 1);
+  const { v, cx } = open(h);
+  await looked(v);
+  expect(v.togglePin("0:2", cx)).toBe(true);
+  await until(() => Object.keys(recordFiles).some((f) => f.endsWith("pins.json") && recordFiles[f].includes(ID(1))), "the pin's save");
+  v.close();
+  const c = h.copy(1, 2, 4);
+  h.grow(2, c.rest);
+  const f = open(h);
+  await looked(f.v);
+  expect(f.v.current().file).toBe(c.file);
+  await until(() => f.v.pinnedAll().length === 1, "the pins");
+  expect(f.v.pinnedAll().map((x) => [x.key, Boolean(x.turn)])).toEqual([["0:2", true]]);
+});
+
+// A copy whose prompts have new times: a pin names its turn by the prompt's time and text, so
+// it is found again by its number and text, and takes the copy's id for it.
+test("a pin shows on a copy whose lines were given new times", async () => {
+  const h = home();
+  h.record(PID, 1);
+  const { v, cx } = open(h);
+  await looked(v);
+  expect(v.togglePin("0:2", cx)).toBe(true);
+  const was = v.pinnedAll()[0].pin.id;
+  const c = h.copy(1, 2, 4, undefined, true);
+  h.grow(2, c.rest);
+  await again(v, cx);
+  expect(v.current().file).toBe(c.file);
+  const now = v.pinnedAll();
+  expect(now.map((x) => [x.key, Boolean(x.turn)])).toEqual([["0:2", true]]);
+  expect(now[0].pin.id).not.toBe(was);
+  expect(now[0].pin.id.split("|")[1]).toBe(was.split("|")[1]);
+});
+
+// Back in the session it left, the pane has the pins as they were changed in the copy.
+test("pins changed in the copy are the session's when the pane goes back to it", async () => {
+  const h = home();
+  h.record(PID, 1);
+  const { v, cx } = open(h);
+  await looked(v);
+  expect(v.togglePin("0:2", cx)).toBe(true);
+  const c = h.copy(1, 2, 4);
+  await again(v, cx);
+  expect(v.current().file).toBe(c.file);
+  await new Promise((r) => setTimeout(r, 5));
+  expect(v.togglePin("0:2", cx)).toBe(true);
+  expect(v.togglePin("0:3", cx)).toBe(true);
+  expect(v.pinnedAll().map((x) => x.key)).toEqual(["0:3"]);
+  h.grow(1, h.more(1, 4));
+  await again(v, cx);
+  expect(v.current().file).toBe(h.fileOf(1));
+  expect(v.pinnedAll().map((x) => x.key)).toEqual(["0:3"]);
+});
+
 test("a copy another live Claude Code holds is that one's, and the pane stays", async () => {
   const h = home();
   h.record(PID, 1);
@@ -382,7 +440,7 @@ for (const [server, named] of [[true, false], [true, true], [false, false]]) {
     expect(v.current().on).toBe("m1");
     expect(Boolean(v.current().srv)).toBe(server);
     expect(prompts(v)).toEqual([1, 2, 3, 4]);
-    expect(v.copied).toEqual({ n: 1, record: named ? "named" : "left", from: "0501", to: "0502" });
+    expect(v.movedOn).toEqual({ n: 1, record: named ? "named" : "left", from: "0501", to: "0502" });
   }, 60000);
 }
 

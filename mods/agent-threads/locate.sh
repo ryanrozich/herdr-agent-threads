@@ -69,11 +69,19 @@ alike() {
   case $a in *'"role":"assistant"'*) return 0 ;; esac
   return 1
 }
-# Whether file $2 went on from where file $1 ends: it holds what one of $1's last twenty
-# message lines says. A fork taken from an earlier turn starts as $1 does and holds none.
+# Whether file $2 went on from where file $1 ends: it holds what $1's last four message lines
+# say, one after the other. So does a copy taken one or two message lines before the end (a
+# command's own lines, written after it). A fork taken from an earlier turn holds none of them.
 goes_on() {
-  ends=$(tail -c 1048576 "$1" 2>/dev/null | said | tail -n 20 | LC_ALL=C awk '!(length($0) < 60)')
-  [ -n "$ends" ] && LC_ALL=C grep -qF -- "$ends" "$2" 2>/dev/null
+  ends=$(tail -c 16777216 "$1" 2>/dev/null | said | tail -n 6)
+  [ -n "$ends" ] || return 1
+  said < "$2" 2>/dev/null | ENDS=$ends LC_ALL=C awk '
+    BEGIN { n = split(ENVIRON["ENDS"], e, "\n") }
+    { for (o = 0; o < 3 && 0 < n - o - 3; o++) {
+        if ($0 == e[n - o - 3 + m[o]]) { if (++m[o] == 4) { ok = 1; exit } }
+        else m[o] = ($0 == e[n - o - 3]) ? 1 : 0
+      } }
+    END { exit !ok }'
 }
 case "$cmd" in
 find)

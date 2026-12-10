@@ -1137,6 +1137,7 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
       // another account), and its record can still name the id it left: the newest copy
       // written after that file, unless another live claude records it (issue 540).
       const copy = await locate(at, "copy", P.root, file, String(pid ?? ""));
+      const recorded = id;
       if (copy) {
         tried.copy = { what: "Copy Claude Code went on in", detail: `${idOf(copy).slice(0, 8)} · the session record still names ${id.slice(0, 8)}`, ok: true };
         id = idOf(copy);
@@ -1150,7 +1151,7 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
       // copied: which of the two the lookup saw, for the debug report ("left": the record
       // still names the session Claude Code left; "named": it names the copy; "back": it names
       // the session the pane had left for a copy).
-      return { kind: "found", id, file, via, ...who, guess: false, ...(moved ? { copyOf: current } : {}), ...(copy ? { copied: "left" } : back ? { copied: "back" } : moved ? { copied: "named" } : {}), tried: order() };
+      return { kind: "found", id, file, via, ...who, guess: false, ...(moved ? { copyOf: current } : {}), ...(copy ? { copied: "left", leftId: recorded } : back ? { copied: "back" } : moved ? { copied: "named" } : {}), tried: order() };
     }
     tried.file = { what: "Transcript for that id", detail: `${id.slice(0, 8)}….jsonl not written yet`, ok: false };
     // A fresh claude writes its transcript with the first prompt.
@@ -1944,7 +1945,7 @@ export default class Threads extends View {
       res: { kind: this.res.kind, guess: Boolean(this.res.guess), ended: this.res.ended ?? null, endedAt: this.res.endedAt ?? null, choices: this.res.choices?.length ?? 0, pendingId: this.res.pendingId ?? null, via: this.res.via ?? null, copied: this.res.copied ?? null },
       // The moves to a copy Claude Code went on in (moveOn): how many, and what the last one's
       // lookup saw in the session record ("left", "named" or "back").
-      copies: this.copied ?? null,
+      copies: this.movedOn ?? null,
       banners: this.bannerTitles(),
       // The window's rests (restCheck): how many this pane took, when it last woke, and what the
       // window's server link held (every push held so far, and the last rest's).
@@ -3065,7 +3066,14 @@ export default class Threads extends View {
       // pin not in the tail is older than it, not gone.
       const dropped = droppedOf(s);
       for (const pin of pins) {
-        const turn = ids.get(pin.id) ?? null;
+        let turn = ids.get(pin.id) ?? null;
+        // A pin brought to a copy (carryPins) whose prompts were given new times: the turn of
+        // the pin's number with the same prompt is its turn, and the pin takes its id.
+        if (!turn && s.leftFile && s.loaded && pin.n > dropped) {
+          const t = s.turns[pin.n - dropped - 1];
+          const id = t ? turnId(s.turns, t, idsBefore(s)) : null;
+          if (id && id.split("|")[1] === String(pin.id).split("|")[1]) { turn = t; pin.id = id; this.pinChangedLater(this.sessionKey(s)); }
+        }
         const key = turn ? `${si}:${turn.n}` : null;
         if (turn) pin.n = turn.n + dropped;
         const live = turn ? this.isLive(s, si, turn.n - 1) : false;
@@ -3355,7 +3363,12 @@ export default class Threads extends View {
     // Cursor records no turn times: the pane keeps the ones it watches (turns.js, clockStart).
     if (harnessOfFile(r.file) === "cursor" && !s.clock) s.clock = {};
     if (moved) this.moveOn(cur, s, r, cx);
-    else if (!this.sessions.includes(s)) this.sessions.push(s);
+    else {
+      if (!this.sessions.includes(s)) this.sessions.push(s);
+      // A pane opened after the move never showed the session Claude Code left: its pins come
+      // with the copy all the same.
+      if (r.leftId) this.carryPins(sessionKeyOn(r.on ?? null, harnessOfFile(r.file), r.leftId), this.sessionKey(s), cx);
+    }
     this.res = { ...r, ...this.endState(ended) };
     // A reader who left the newest turn stays where they are through a move to a copy.
     if (!moved) this.follow = true;
@@ -3373,11 +3386,13 @@ export default class Threads extends View {
   // (issue 540). The copy holds cur's turns under their numbers, so every key the pane keeps
   // ("si:n": the selection, the open turns) names the same turn once the copy is read; cur's
   // pins are the copy's too (a pin names its turn by the prompt's time and text, pins.js); and a
-  // reader who is not at the newest turn goes back to the row at the top (backTo, in read).
+  // reader who is not at the newest turn goes back to the row at the top (arrive).
   // Until the copy is read the pane shows it loading, as any session it has not read.
   moveOn(cur, s, r, cx) {
     const i = this.sessions.indexOf(cur);
-    this.backTo = !this.follow && !this.toBottom && !this.scrollTo ? (this.topKey ?? this.sel) : null;
+    // The reader's row, and how many of cur's oldest turns the memory guard had let go: the
+    // copy can be cut to another length, and the keys then move (arrive).
+    this.backTo = { s, key: !this.follow && !this.toBottom && !this.scrollTo ? (this.topKey ?? this.sel) : null, dropped: droppedOf(cur) };
     // Its rows and held place go, and a read of cur this pane has out stops (restartView).
     this.restartView(cur);
     const from = this.sessionKey(cur);
@@ -3386,23 +3401,41 @@ export default class Threads extends View {
     if (!s.loaded && holdersOf(s) <= 1) s.version = Math.max(s.version, cur.version + 1);
     this.sessions[i] = s;
     s.leftFile = cur.file;
-    this.copied = { n: (this.copied?.n ?? 0) + 1, record: r.copied ?? null, from: cur.id.slice(-4), to: s.id.slice(-4) };
-    // What is kept by the sessions' versions and counts alone (the rows, the pins) is made again.
+    this.movedOn = { n: (this.movedOn?.n ?? 0) + 1, record: r.copied ?? null, from: cur.id.slice(-4), to: s.id.slice(-4) };
+    // What is kept by the sessions' versions and counts alone (the rows, the pins, the
+    // Inspector's ledger) is made again.
     this.rowsKey = null;
     this.pinMemoKey = null;
+    this.ledgerMemo = null;
+    this.ledgerShown = null;
+    this.ledgerJob = null;
     if (this.mem) this.mem.bytes = this.heldBytes();
-    const to = this.sessionKey(s);
-    const pins = this.pinStore.sessions[from]?.pins ?? [];
-    if (pins.length && !this.pinStore.sessions[to]) {
-      this.pinStore.sessions[to] = { at: Date.now(), pins: pins.map((p) => ({ ...p })) };
-      this.pinChanged(to, cx);
-    }
-    if (s.loaded) this.goBack();
+    this.carryPins(from, this.sessionKey(s), cx);
+    this.arrive();
   }
-  // The row a move to a copy found at the top (moveOn), once the copy's turns are there.
-  goBack() {
-    const key = this.backTo;
+  // The pins of the session a move leaves are the pins of the one it goes to: taken when that
+  // one has none, or was changed before they were (a pane going back to the session it left
+  // for a copy brings what was pinned and unpinned there).
+  carryPins(from, to, cx) {
+    const src = this.pinStore.sessions[from];
+    const dst = this.pinStore.sessions[to];
+    if (!src || from === to || (dst ? !(src.at > dst.at) : !src.pins.length)) return;
+    this.pinStore.sessions[to] = { at: src.at, pins: src.pins.map((p) => ({ ...p })) };
+    this.pinChanged(to, cx);
+  }
+  // Once the copy a move went to is read (by this pane or the one it shares it with): the keys
+  // the pane kept name the same turns under the copy's numbers, and a reader who was not at the
+  // newest turn is back on the row that was at the top.
+  arrive() {
+    const m = this.backTo;
+    if (!m) return;
+    if (m.s !== this.current()) { this.backTo = null; return; }
+    if (!m.s.loaded) return;
     this.backTo = null;
+    const si = this.sessions.indexOf(m.s);
+    const k = droppedOf(m.s) - m.dropped;
+    if (k) this.shiftKeys(si, k);
+    const key = k ? shiftKey(m.key, si, k) : m.key;
     if (key && !this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key, how: "top" };
   }
 
@@ -3697,7 +3730,7 @@ export default class Threads extends View {
           if ((s.turns.length !== count || !this.sel) && this.follow) this.followNewest();
           else if (this.follow && wasLoaded && grew && this.view !== "pinned" && !this.outlined()) this.toBottom = true;
           else if (wasLoaded) this.noteNew(before);
-          if (this.backTo) this.goBack();
+          this.arrive();
           this.shareSeen = this.shareMark(s);
           this.tellSharers(s);
           // Read through this computer's server: its pushes follow the session from here.
@@ -4476,6 +4509,8 @@ export default class Threads extends View {
     if (!this.mem || !this.sessions) return false;
     const s = this.current();
     if (!s || this.reading || readerOf(s) === this) return false;
+    // A copy this pane moved to (moveOn) that another pane read.
+    this.arrive();
     const was = this.shareSeen;
     // A pane alone on its session follows no one, unless it was following a reader that has
     // just closed: what that reader read last is still noted.
