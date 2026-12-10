@@ -37,7 +37,7 @@ const said = (content, stopReason = "stop", u = usage(50, 10, 20, 5), extra = {}
   msg({ role: "assistant", content, api: "openai-completions", provider: "stub", model: "stub-1", usage: u, stopReason, thinkingLevel: "medium", ...extra });
 const text = (t) => ({ type: "text", text: t });
 const call = (name) => ({ type: "toolCall", id: "call_1", name, arguments: { command: "SECRET-ARGS" } });
-const result = () => msg({ role: "toolResult", toolCallId: "call_1", toolName: "bash", content: [text("SECRET-OUT")], isError: false });
+const result = () => msg({ role: "toolResult", toolCallId: "call_1", toolName: "bash", content: [text("1 test failed\nSECRET-OUT")], isError: false });
 
 function session() {
   n = 0;
@@ -92,7 +92,7 @@ test("builds turns from a Pi session file", () => {
   expect(reply(plain)).toBe("It rounds tax per line.");
   expect(plain.tools).toBe(1);
   expect(plain.toolNames).toEqual({ bash: 1 });
-  expect(plain.steps).toEqual([{ k: "text", t: "Looking at it.", cut: false }, { k: "group", calls: ["bash"], ids: ["call_1"], count: 1 }]);
+  expect(plain.steps).toEqual([{ k: "text", t: "Looking at it.", cut: false }, { k: "group", calls: ["bash"], ids: ["call_1"], count: 1, info: [{ at: Date.parse("2026-01-02T03:00:05.000Z"), in: null, rt: Date.parse("2026-01-02T03:00:06.000Z"), f: false, o: "1 test failed" }] }]);
   expect(plain.model).toBe("stub-1");
   expect(plain.effort).toBe("medium");
   expect(plain.done).toBe(true);
@@ -123,6 +123,8 @@ test("small chunks give the same turns as one read", () => {
 test("nothing but named fields leaves a Pi file", () => {
   const out = execFileSync("sh", [extractor, session(), "0", String(1 << 20), "pi"], { encoding: "utf8" });
   expect(out).not.toContain("SECRET");
+  // A result's first line is the one part of it that leaves the file.
+  expect(out).toContain("1 test failed");
   expect(out).not.toContain(PNG);
   expect(JSON.parse(out.split("\n")[0])).toMatchObject({ k: "file", head: ID });
 });
