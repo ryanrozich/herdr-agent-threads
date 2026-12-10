@@ -111,6 +111,11 @@ test("a press on a tab shows it, and the tab picked stays for the next heading, 
   expect(tabs(c)).toEqual(["Input", "Output 1"]);
   expect(v.trajReport().call.tab).toBe("result");
   expect(v.trajReport().tabs).toMatchObject({ kind: "call", list: ["input", "result"], tab: "result", sheet: null });
+  // [ and ] on the call go round its own two tabs, and leave the other kinds' picks alone.
+  expect(v.ledgerAction("ltabNext", cx)).toBe(true);
+  expect([v.dtab, v.dtabs]).toEqual(["input", { turn: "usage", model: "usage" }]);
+  expect(v.ledgerAction("ltabNext", cx)).toBe(true);
+  expect(v.dtab).toBe("result");
   // And the heading still has its pick.
   c = sel(1, "head");
   expect(body(c)[2]).toBe("200");
@@ -161,12 +166,19 @@ test("the sheet is made once and kept until the session moves", async () => {
   const one = v.dsheet.sheet;
   frame(v, cx);
   expect(v.dsheet.sheet).toBe(one);
-  // Another count for the turn: the next draw has it.
-  v.sessions[0].turns[1].usage.msg_2c = { i: 1000, o: 1, cr: 0, cc: 0 };
+  // A count that grew in place (a response still arriving): the session's version moved, so
+  // the next draw has it.
+  v.sessions[0].turns[1].usage.msg_2b = { i: 800, o: 7, cr: 2000, cc: 20 };
   v.sessions[0].version = (v.sessions[0].version ?? 0) + 1;
-  const c = frame(v, cx);
-  expect(v.dsheet.sheet).not.toBe(one);
-  expect(body(c)[2]).toBe("1,400");
+  let c = frame(v, cx);
+  const two = v.dsheet.sheet;
+  expect(two).not.toBe(one);
+  expect(body(c)[2]).toBe("1,000");
+  // Another count for the turn, with no version to say so: the count of counts does.
+  v.sessions[0].turns[1].usage.msg_2c = { i: 1000, o: 1, cr: 0, cc: 0 };
+  c = frame(v, cx);
+  expect(v.dsheet.sheet).not.toBe(two);
+  expect(body(c)[2]).toBe("2,000");
 });
 
 test("the key sheet names [ and ] wherever the detail shows a row with tabs", async () => {

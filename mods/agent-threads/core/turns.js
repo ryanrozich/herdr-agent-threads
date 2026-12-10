@@ -361,15 +361,19 @@ function say(w, e) {
   after.held = w.held ?? 0;
 }
 
-// by, on a text or final step: the response that wrote it, as its place among the turn's counts
-// (the values of turn.usage, in order), or its id while no count has come under it. The
-// Inspector's Usage tab reads it (core/usage.js responseOf).
+// by, on a text or final step: the response that wrote it. Its id where the text's line names
+// one (the key of its count in turn.usage, once that count has come), else its place among the
+// turn's counts (the values of turn.usage, in order). The Inspector's Usage tab reads it
+// (core/usage.js responseOf). An id is never swapped for a place: a key of digits alone sorts
+// before the others, so a place taken now could be another count's later. Where the count is
+// in hand, the step holds the key's own string, not a second copy of it.
 function byOf(w) {
   const b = w.afterBy;
   if (b == null) return null;
   if (typeof b !== "string") return { by: b };
-  const i = Object.keys(w.usage ?? {}).indexOf(b);
-  return { by: i >= 0 ? i : b };
+  const keys = Object.keys(w.usage ?? {});
+  const i = keys.indexOf(b);
+  return { by: i >= 0 ? keys[i] : b };
 }
 
 // Before a call, or a note: the marked texts leave `after` as one final, whole.

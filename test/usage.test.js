@@ -111,12 +111,30 @@ test("a text names its response whichever comes first in the file, its count or 
   ]);
   const t = s.turns[0];
   const texts = t.steps.filter((st) => st.k === "text");
-  expect(texts.map((st) => [st.t, st.by])).toEqual([["Count first.", 0], ["Text first.", 1], ["No count.", "msg_c"]]);
+  expect(texts.map((st) => [st.t, st.by])).toEqual([["Count first.", "msg_a"], ["Text first.", "msg_b"], ["No count.", "msg_c"]]);
   expect(texts.map((st) => responseOf(t, st.by)?.i ?? null)).toEqual([11, 22, null]);
   expect(responseOf(t, t.afterBy).i).toBe(44);
   const none = stepSheet(s, t, "msg_c");
   expect(none.blocks[0]).toEqual({ title: "This response", rows: [], note: "The session has no token count for the response that wrote this text" });
   expect(stepSheet(s, t, null).blocks[0].note).toBe("The session does not say which model response wrote this text");
+  expect(stepSheet(s, t, "msg_a").blocks[0].note).toBe("The model response that wrote this text. One response can also make calls.");
+});
+
+test("an answer set apart before a call, and a note after an answer, each keep their own response", () => {
+  const s = session([
+    { k: "p", o: "human", t: "Go", ts: at(0) },
+    // A marked answer, then a call: the answer is a step of its own kind (a final).
+    { k: "t", t: "Here is the answer.", ts: at(1), a: 1, id: "msg_a" }, m("msg_a", 11, 0, 0, 1), { k: "u", n: "Bash", id: "toolu_1", in: "ls", ts: at(2) },
+    // Another answer, then a note with no call between, then the last answer.
+    { k: "t", t: "Second answer.", ts: at(3), a: 1, id: "msg_b" }, m("msg_b", 22, 0, 0, 2),
+    { k: "t", t: "A note.", ts: at(4), id: "msg_c" }, m("msg_c", 33, 0, 0, 3),
+    { k: "t", t: "Last answer.", ts: at(5), a: 1, id: "msg_d" }, m("msg_d", 44, 0, 0, 4), { k: "s", ts: at(6) },
+  ]);
+  const t = s.turns[0];
+  expect(t.steps.filter((st) => st.k !== "group").map((st) => [st.k, st.t, responseOf(t, st.by)?.i ?? null])).toEqual([["final", "Here is the answer.", 11], ["final", "Second answer.", 22], ["text", "A note.", 33]]);
+  expect(responseOf(t, t.afterBy).i).toBe(44);
+  const rows = ledgerBuild([s], { agent: "claude" }).rows.filter((r) => r.by != null);
+  expect(rows.map((r) => [r.lk, r.text, responseOf(t, r.by).i])).toEqual([["reply", "Here is the answer.", 11], ["reply", "Second answer.", 22], ["text", "A note.", 33], ["reply", "Last answer.", 44]]);
 });
 
 test("a text whose line names no response is the next count's: Codex writes a response's count after its text", () => {
@@ -134,6 +152,8 @@ test("a text whose line names no response is the next count's: Codex writes a re
   const reply = rows.find((r) => r.lk === "reply");
   expect([text.by, reply.by]).toEqual([0, 1]);
   expect(rowsOf(stepSheet(s, t, text.by).blocks[0])["New input"]).toBe("900");
+  // The tab says how the count was found, since the session does not name the response.
+  expect(stepSheet(s, t, text.by).blocks[0].note).toBe("The next token count the session wrote after this text: this agent's session does not name the response a text is of.");
   expect(rowsOf(stepSheet(s, t, reply.by).blocks[0])).toMatchObject({ "New input": "6,000", "Cache read": "130,000", Context: "136k of 272k, 50% in this response's prompt" });
   // The turn's heading: how full the window was at the end of the turn.
   const now = turnSheet(s, t).blocks[0];
@@ -235,6 +255,10 @@ for (const [name, env] of [["jq", {}], ["Node, with no jq", { THREADS_NOJQ: "1" 
     const { s, events } = read(file, "pi", env);
     expect(events.filter((e) => e.k === "t").map((e) => [e.t, e.id])).toEqual([["Running the tests.", "e5f60718"], ["All green.", "12345678"]]);
     const { rows } = ledgerBuild([s], { agent: "pi" });
+    // The second count's key is digits alone, so it is the first of the turn's counts in an
+    // object's own order: a mark kept as a place would then read the other response's count.
+    expect(Object.keys(s.turns[0].usage)).toEqual(["12345678", "e5f60718"]);
+    expect(rows.filter((r) => r.by != null).map((r) => r.by)).toEqual(["e5f60718", "12345678"]);
     const by = Object.fromEntries(rows.filter((r) => r.by != null).map((r) => [r.text, responseOf(r.turn, r.by)?.i]));
     expect(by).toEqual({ "Running the tests.": 100, "All green.": 250 });
   });

@@ -58,6 +58,8 @@ export function sessionUsage(s, turn, dropped = 0) {
   let from = null;
   let to = null;
   for (const t of turns) {
+    // A turn the session no longer holds as this object (read again since) is found by its number.
+    if (t !== turn && turn?.n != null && t.n > turn.n) break;
     from ??= t.n != null ? t.n + dropped : null;
     to = t.n != null ? t.n + dropped : null;
     for (const u of Object.values(t.usage ?? {})) add(a, u);
@@ -67,8 +69,8 @@ export function sessionUsage(s, turn, dropped = 0) {
 }
 
 // The count of the response that wrote a text: by is the step's mark (turns.js byOf), the
-// response's place among the turn's counts, or its id. null when the turn has no such count:
-// the agent wrote none for it, or the reader had none when the text came.
+// response's id, or its place among the turn's counts. null when the turn has no such count:
+// the agent wrote none for it, or none has come yet.
 export function responseOf(turn, by) {
   if (by == null) return null;
   const usage = turn?.usage ?? {};
@@ -144,7 +146,12 @@ export function stepSheet(s, turn, by, { dropped = 0 } = {}) {
     const rows = kindRows(add(zero(), u));
     const ctx = contextText((u.i ?? 0) + (u.cr ?? 0) + (u.cc ?? 0), u.w > 0 ? u.w : null);
     if (ctx) rows.push({ label: "Context", value: `${ctx} in this response's prompt` });
-    blocks.push({ title: "This response", rows, note: "The model response that wrote this text. One response can also make calls." });
+    // A place, not an id: the session does not name a text's response, so it is taken as the
+    // next count written after the text. A response with no count of its own would give its
+    // text the count after it, so the line says how the count was found.
+    blocks.push({ title: "This response", rows, note: typeof by === "string"
+      ? "The model response that wrote this text. One response can also make calls."
+      : "The next token count the session wrote after this text: this agent's session does not name the response a text is of." });
   } else {
     blocks.push({ title: "This response", rows: [], note: by == null ? "The session does not say which model response wrote this text" : "The session has no token count for the response that wrote this text" });
   }

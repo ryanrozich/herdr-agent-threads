@@ -92,7 +92,8 @@ test("builds turns from a Pi session file", () => {
   expect(reply(plain)).toBe("It rounds tax per line.");
   expect(plain.tools).toBe(1);
   expect(plain.toolNames).toEqual({ bash: 1 });
-  expect(plain.steps).toEqual([{ k: "text", t: "Looking at it.", cut: false }, { k: "group", calls: ["bash"], ids: ["call_1"], count: 1 }]);
+  // by: the entry that wrote the text, whose usage is the response's count (core/turns.js byOf).
+  expect(plain.steps).toEqual([{ k: "text", t: "Looking at it.", cut: false, by: "00000005" }, { k: "group", calls: ["bash"], ids: ["call_1"], count: 1 }]);
   expect(plain.model).toBe("stub-1");
   expect(plain.effort).toBe("medium");
   expect(plain.done).toBe(true);

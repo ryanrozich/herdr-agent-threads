@@ -55,7 +55,7 @@
      {
       "kind": "message",
       "text": "Let me look at the test first.",
-      "by": 0,
+      "by": "msg_000002",
       "start": 1793524388000,
       "end": null
      },
