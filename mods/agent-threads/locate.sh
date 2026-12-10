@@ -13,8 +13,8 @@
 #                                                    is a copy of it written after it, and since
 #                                                    process own-pid started, which no other live
 #                                                    claude process records
-#   locate.sh same-start <file> <file>               exits 0 when one is a copy of the other that
-#                                                    went on from its end
+#   locate.sh same-start <file> <copy>               exits 0 when the second starts as the first
+#                                                    does and went on from its end
 #   locate.sh codex-dir                              the folder Codex keeps its sessions in
 #   locate.sh codex-open <pid>                       the session file a Codex process has open
 #   locate.sh codex-find <id>                        the session file for a Codex session id
@@ -45,17 +45,34 @@ threads_core=$(dirname "$0")/core
 . "$threads_core/lines.sh"
 cmd=${1:-}
 [ $# -gt 0 ] && shift
-# The time of a Claude Code transcript's first user line (a prompt, or the caveat a /clear
-# starts with). A copy of a conversation under a new session id (written after a login to
-# another account, or by a fork) keeps every line's time, so two files that start with the same
-# one hold the same conversation. The line's own time is its last: its text can hold another.
-first_stamp() {
-  head -c 33554432 "$1" 2>/dev/null | LC_ALL=C grep -m 1 '"type":"user"' | LC_ALL=C grep -o '"timestamp":"[^"]*"' | tail -n 1
+# What each message line read from stdin says: the start of its "message" value (the role, the
+# model's own message id, the first words), cut before any id or time of the line's own. A copy
+# of a conversation under a new session id (written after a login to another account, or by a
+# fork) says the same in the same order, whatever ids and times its lines were given.
+said() {
+  LC_ALL=C awk '{ i = index($0, "\"message\":"); if (!i) next; s = substr($0, i, 240)
+    n = split("\"uuid\": \"parentUuid\": \"sessionId\": \"timestamp\": \"promptId\": \"requestId\":", k, " ")
+    for (j = 1; j <= n; j++) { c = index(s, k[j]); if (c) s = substr(s, 1, c - 1) }
+    print s }'
 }
-# Whether file $2 went on from where file $1 ends: it holds one of the times of $1's last
-# lines. A fork taken from an earlier turn starts as $1 does and holds none of them.
+# A transcript's first eight message lines, as said prints them.
+lead() { head -c 4194304 "$1" 2>/dev/null | said | head -n 8; }
+# Whether two leads start alike: line for line as far as the shorter goes, over two lines at
+# the least with a reply among them (the lines a /clear starts with are the same everywhere).
+alike() {
+  na=$(printf '%s\n' "$1" | grep -c '')
+  nb=$(printf '%s\n' "$2" | grep -c '')
+  [ "$na" -le "$nb" ] || na=$nb
+  [ -n "$1" ] && [ -n "$2" ] && [ "$na" -ge 2 ] || return 1
+  a=$(printf '%s\n' "$1" | head -n "$na")
+  [ "$a" = "$(printf '%s\n' "$2" | head -n "$na")" ] || return 1
+  case $a in *'"role":"assistant"'*) return 0 ;; esac
+  return 1
+}
+# Whether file $2 went on from where file $1 ends: it holds what one of $1's last twenty
+# message lines says. A fork taken from an earlier turn starts as $1 does and holds none.
 goes_on() {
-  ends=$(tail -c 1048576 "$1" 2>/dev/null | LC_ALL=C grep -o '"timestamp":"[^"]*"' | tail -n 20)
+  ends=$(tail -c 1048576 "$1" 2>/dev/null | said | tail -n 20 | LC_ALL=C awk 'length($0) >= 60')
   [ -n "$ends" ] && LC_ALL=C grep -qF -- "$ends" "$2" 2>/dev/null
 }
 case "$cmd" in
@@ -111,7 +128,7 @@ copy)
   [ -f "$base" ] || exit 1
   newer=$(ls -t -- *.jsonl 2>/dev/null | awk -v b="$base" '$0 == b { exit } { print }' | head -n 50)
   [ -n "$newer" ] || exit 1
-  want=$(first_stamp "$base")
+  want=$(lead "$base")
   [ -n "$want" ] || exit 1
   # When the terminal's claude started, from how long it has run ([[dd-]hh:]mm:ss): a copy last
   # written before then is not one this process went on in (a claude resumed on the older
@@ -124,7 +141,7 @@ copy)
   while IFS= read -r f; do
     at=$(date -r "$f" +%s 2>/dev/null) || continue
     [ "$at" -ge "$since" ] || continue
-    [ "$(first_stamp "$f")" = "$want" ] || continue
+    alike "$want" "$(lead "$f")" || continue
     goes_on "$base" "$f" || continue
     # Another live claude records it (a fork of the session in another terminal): that one's.
     if [ -z "$asked" ]; then asked=1; held=$(sh "$0" held "$1" "${3:-}"); fi
@@ -136,10 +153,9 @@ $newer
 LIST
   exit 1 ;;
 same-start)
-  a=$(first_stamp "$1")
-  [ -n "$a" ] && [ "$a" = "$(first_stamp "$2")" ] || exit 1
-  if goes_on "$1" "$2" || goes_on "$2" "$1"; then echo same; exit 0; fi
-  exit 1 ;;
+  alike "$(lead "$1")" "$(lead "$2")" || exit 1
+  goes_on "$1" "$2" || exit 1
+  echo same ;;
 codex-dir)
   printf '%s\n' "${CODEX_HOME:-$HOME/.codex}/sessions" ;;
 codex-open)

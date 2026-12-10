@@ -1054,20 +1054,21 @@ async function heldIds(at, root, pid) {
 // then the transcripts for the folder (a guess, with up to five to choose from).
 // A terminal on another machine ("m1/t4") is looked up the same way on that machine, and what
 // is found carries its name (on).
-async function resolve(address, claudeHome, current = null, shown = null) {
+async function resolve(address, claudeHome, current = null, shown = null, left = null) {
   const { on } = splitAddress(address);
-  if (!on) return resolveOn(null, address, claudeHome, current, shown);
+  if (!on) return resolveOn(null, address, claudeHome, current, shown, left);
   if (!terminals().some((t) => t.address === address)) return { kind: "gone" };
   const m = await machineOf(on);
   if (!m) return { kind: "remote", on, unreachable: true };
   if (!m.ok) return { kind: "remote", on, missing: m.missing };
   if (!m.ready) return { kind: "remote", on, unwritable: true };
   const at = { on, home: m.home, dir: m.dir, m };
-  const r = await resolveOn(at, address, claudeHome, current, shown);
+  const r = await resolveOn(at, address, claudeHome, current, shown, left);
   return at.lost ? { kind: "remote", on, unreachable: true } : { ...r, on };
 }
-// shown: the file of the session the pane shows now (current: its id).
-async function resolveOn(at, address, claudeHome, current, shown) {
+// shown: the file of the session the pane shows now (current: its id). left: the file the pane
+// left for it, when it came to it as a copy.
+async function resolveOn(at, address, claudeHome, current, shown, left) {
   const term = terminals().find((t) => t.address === address);
   if (!term) return { kind: "gone" };
   const pane = panes().find((p) => p.terminal === address);
@@ -1137,14 +1138,19 @@ async function resolveOn(at, address, claudeHome, current, shown) {
       // written after that file, unless another live claude records it (issue 540).
       const copy = await locate(at, "copy", P.root, file, String(pid ?? ""));
       if (copy) {
-        tried.copy = { what: "Copy Claude Code went on in", detail: `${idOf(copy).slice(0, 8)} · a copy of ${id.slice(0, 8)}`, ok: true };
+        tried.copy = { what: "Copy Claude Code went on in", detail: `${idOf(copy).slice(0, 8)} · the session record still names ${id.slice(0, 8)}`, ok: true };
         id = idOf(copy);
         file = copy;
       }
       // Another file than the one shown that went on from its end is its copy (copyOf): it takes
       // that session's place in the pane (adopt), where a /clear's new session follows it.
-      const moved = shown && current && shown !== file && (await locate(at, "same-start", shown, file));
-      return { kind: "found", id, file, via, ...who, guess: false, ...(moved ? { copyOf: current } : {}), tried: order() };
+      const back = Boolean(shown && current && left && left === file && shown !== file);
+      const moved = back || (shown && current && shown !== file && (await locate(at, "same-start", shown, file)));
+      if (moved && !copy) tried.copy = back ? { what: "Session Claude Code went back to", detail: `${id.slice(0, 8)} · the pane left it for its copy`, ok: true } : { what: "Copy Claude Code went on in", detail: `${id.slice(0, 8)} · the session record names it`, ok: true };
+      // copied: which of the two the lookup saw, for the debug report ("left": the record
+      // still names the session Claude Code left; "named": it names the copy; "back": it names
+      // the session the pane had left for a copy).
+      return { kind: "found", id, file, via, ...who, guess: false, ...(moved ? { copyOf: current } : {}), ...(copy ? { copied: "left" } : back ? { copied: "back" } : moved ? { copied: "named" } : {}), tried: order() };
     }
     tried.file = { what: "Transcript for that id", detail: `${id.slice(0, 8)}….jsonl not written yet`, ok: false };
     // A fresh claude writes its transcript with the first prompt.
@@ -1935,7 +1941,10 @@ export default class Threads extends View {
       landed: this.landed ? { key: this.landed.key, j: this.landed.j, y: this.landed.y, lift: this.landed.lift ?? 0 } : null,
       outline: this.outlined(), outlineBack: this.outlineBack ? { sel: this.outlineBack.sel ?? null, top: this.outlineBack.top ?? null } : null,
       header: this.headerText(), state: this.agentStateNow()?.word ?? null, unseen: this.unseen, bottomShown: this.bottomShown, pill: this.pillShown(), follow: Boolean(this.follow), range: this.lastRange ?? null, keysOpen: this.keysOpen,
-      res: { kind: this.res.kind, guess: Boolean(this.res.guess), ended: this.res.ended ?? null, endedAt: this.res.endedAt ?? null, choices: this.res.choices?.length ?? 0, pendingId: this.res.pendingId ?? null, via: this.res.via ?? null },
+      res: { kind: this.res.kind, guess: Boolean(this.res.guess), ended: this.res.ended ?? null, endedAt: this.res.endedAt ?? null, choices: this.res.choices?.length ?? 0, pendingId: this.res.pendingId ?? null, via: this.res.via ?? null, copied: this.res.copied ?? null },
+      // The moves to a copy Claude Code went on in (moveOn): how many, and what the last one's
+      // lookup saw in the session record ("left", "named" or "back").
+      copies: this.copied ?? null,
       banners: this.bannerTitles(),
       // The window's rests (restCheck): how many this pane took, when it last woke, and what the
       // window's server link held (every push held so far, and the last rest's).
@@ -3270,7 +3279,7 @@ export default class Threads extends View {
           // pick() bumps the generation: a lookup that started before it is dropped and
           // the loop runs again for the picked file.
           const gen = this.resolveGen ?? 0;
-          const r = this.pinned ? this.pinnedResult() : await resolve(this.terminal, this.claudeHome, this.current()?.id ?? null, this.current()?.file ?? null);
+          const r = this.pinned ? this.pinnedResult() : await resolve(this.terminal, this.claudeHome, this.current()?.id ?? null, this.current()?.file ?? null, this.current()?.leftFile ?? null);
           // Closed meanwhile (forget): no session is adopted into a pane that is gone.
           if (this.forgotten) return;
           if (gen !== (this.resolveGen ?? 0)) { this.resolveAgain = true; continue; }
@@ -3345,7 +3354,7 @@ export default class Threads extends View {
     if (cur && holdersOf(s) <= 1) s.reason = moved ? cur.reason : "new";
     // Cursor records no turn times: the pane keeps the ones it watches (turns.js, clockStart).
     if (harnessOfFile(r.file) === "cursor" && !s.clock) s.clock = {};
-    if (moved) this.moveOn(cur, s, cx);
+    if (moved) this.moveOn(cur, s, r, cx);
     else if (!this.sessions.includes(s)) this.sessions.push(s);
     this.res = { ...r, ...this.endState(ended) };
     // A reader who left the newest turn stays where they are through a move to a copy.
@@ -3366,7 +3375,7 @@ export default class Threads extends View {
   // pins are the copy's too (a pin names its turn by the prompt's time and text, pins.js); and a
   // reader who is not at the newest turn goes back to the row at the top (backTo, in read).
   // Until the copy is read the pane shows it loading, as any session it has not read.
-  moveOn(cur, s, cx) {
+  moveOn(cur, s, r, cx) {
     const i = this.sessions.indexOf(cur);
     this.backTo = !this.follow && !this.toBottom && !this.scrollTo ? (this.topKey ?? this.sel) : null;
     // Its rows and held place go, and a read of cur this pane has out stops (restartView).
@@ -3376,6 +3385,8 @@ export default class Threads extends View {
     // Above cur's versions: no row kept for one of cur's turns is taken for the copy's.
     if (!s.loaded && holdersOf(s) <= 1) s.version = Math.max(s.version, cur.version + 1);
     this.sessions[i] = s;
+    s.leftFile = cur.file;
+    this.copied = { n: (this.copied?.n ?? 0) + 1, record: r.copied ?? null, from: cur.id.slice(-4), to: s.id.slice(-4) };
     // What is kept by the sessions' versions and counts alone (the rows, the pins) is made again.
     this.rowsKey = null;
     this.pinMemoKey = null;
