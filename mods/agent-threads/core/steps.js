@@ -117,6 +117,24 @@ export function stepList(st, { going = false } = {}) {
   return { steps, total: st.total, calls: st.calls, fails: st.fails };
 }
 
+// ---- a read's state as the session server sends it (server/index.js steps) ----
+// { missing, total, calls, fails, ended, steps: [{ kind, name, text, took, failed, open }] }:
+// took is the call's time in ms, or null. stepList takes it as it takes a read's state.
+export function stepsWire(st) {
+  return {
+    missing: Boolean(st.missing), total: st.total, calls: st.calls, fails: st.fails, ended: Boolean(st.ended),
+    steps: st.missing ? [] : st.steps.map((x) => ({ kind: x.kind, name: x.name, text: x.text, took: x.took ?? null, failed: Boolean(x.failed), open: Boolean(x.open) })),
+  };
+}
+export function stepsFromWire(ok) {
+  const steps = (Array.isArray(ok?.steps) ? ok.steps : []).filter((x) => x && (x.kind === "text" || x.kind === "call")).map((x) => ({
+    kind: x.kind, name: typeof x.name === "string" ? x.name : x.kind === "text" ? "Text" : "tool", text: typeof x.text === "string" ? x.text : "",
+    took: Number.isFinite(x.took) ? x.took : null, failed: x.failed === true, open: x.open === true,
+  }));
+  const int = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
+  return { missing: ok?.missing === true, total: Math.max(int(ok?.total), steps.length), calls: int(ok?.calls), fails: int(ok?.fails), ended: ok?.ended === true, steps };
+}
+
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // What the tab says, from a read's state (entry: { st: "wait" | "ok" | "err", list, missing })

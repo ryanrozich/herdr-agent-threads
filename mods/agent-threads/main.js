@@ -146,6 +146,8 @@ import {
 import { scriptPage, serverPage, msgRows, chars, OUT_CAP } from "./pages.js";
 import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, msgOf } from "./pagepane.js";
 import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, TABS_TIGHT_W, sheetTab, tabsExtra, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
+import { thinkingFromWire, PROMPT_HEAD } from "./core/thinking.js";
+import { stepsFromWire } from "./core/steps.js";
 import {
   timelineHit, tlBox, tornPoints, polyRows, tlStrip, hatchLines, tlNumbers, tlBar, tlOver, tlRow, tlPathOf, tlDraw, TL_MADE,
   TL_LANES, TL_MIN_W, TL_H, TL_GUT, TL_AX, TL_TK, TL_LT, TL_LANE, TL_PT, TL_ROWS_MIN,
@@ -869,6 +871,9 @@ async function wsConnect(url) {
 const srvUp = (on) => (on ? serverOn(on) : windowState().ws?.up === true);
 // The revision of detail that machine on's session server has, 0 where none is in use.
 const detailRev = (on) => (srvUp(on) && Number((on ? machines().get(on)?.m?.serverCaps : windowState().ws?.caps)?.detail?.rev)) || 0;
+// The revision of an op that machine on's session server has, 0 where none is in use or the
+// server is from before the op.
+const serverRev = (on, op) => (srvUp(on) && Number((on ? machines().get(on)?.m?.serverCaps : windowState().ws?.caps)?.[op]?.rev)) || 0;
 // A session's address in a request to the server: its file, harness, and for OpenCode its
 // database and id.
 function serverAddr(file) {
@@ -4994,6 +4999,24 @@ export default class Threads extends View {
       : await exec("sh", [SCRIPT("core/extract.sh"), file, String(offset), String(chunk), h, "reasoning"]);
     if (r.code !== 0) throw new Error(clean(r.stderr) || `extract.sh exit ${r.code}`);
     return r.stdout;
+  }
+
+  // The wanted turn's thinking from the session's server (its thinking op), for a session read
+  // through one that has the op: the answer as readThinking gives it, or null where there is no
+  // such server or it did not answer, and the pane reads with the script instead (thinkRun).
+  async thinkAsk(w) {
+    if (!w.srv || serverRev(w.on, "thinking") < 1) return null;
+    this.thinkAsks = (this.thinkAsks ?? 0) + 1;
+    try {
+      return thinkingFromWire(await rpcOn(w.on, "thinking", { ...serverAddr(w.file), ts: w.ts, n: w.n, ...(w.prompt != null ? { prompt_head: w.prompt.slice(0, PROMPT_HEAD) } : {}) }, this));
+    } catch { return null; }
+  }
+  // The wanted subagent's steps from the session's server (its steps op), the same way: a
+  // read's state as readSteps leaves it, or null.
+  async stepsAsk(w) {
+    if (!w.srv || !w.agent || serverRev(w.on, "steps") < 1) return null;
+    this.stepsAsks = (this.stepsAsks ?? 0) + 1;
+    try { return stepsFromWire(await rpcOn(w.on, "steps", { ...serverAddr(w.sfile), agent: w.agent }, this)); } catch { return null; }
   }
 
   // One chunk of a subagent's own transcript (core/steps.js readSteps), read as a session's

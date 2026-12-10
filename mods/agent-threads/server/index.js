@@ -18,6 +18,8 @@ import { countSender, parseSenders } from "../core/senders.js";
 import { CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
 import { watchSession, watchFolder } from "./watch.js";
 import { imagePage, imageStore } from "./image.js";
+import { readThinking, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
+import { newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
 
 // The read loop's chunk sizes, as main.js has them (test/server-protocol.test.js compares).
 export const CHUNK = 2 * 1024 * 1024;
@@ -35,6 +37,8 @@ const WATCH_KEEP_MS = 30000;
 // ACTIVE_MS the oldest go first; one with a follow out or a read going stays. A cursor from
 // before is answered as replaced (retired below).
 const KEEP_MS = 600000;
+// How many subagent transcripts' reads are kept for the steps op.
+const STEP_READS = 4;
 const ACTIVE_MS = 60000;
 const IDLE_KEEP = 4;
 // The big turns kept as text per session, so every piece of one comes from one version of it.
@@ -315,6 +319,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   let closed = false;
   let subs = 0;
   let images = null;
+  // The subagent transcripts read for steps, by file: { reader, at, q }. STEP_READS at most, the
+  // one asked for longest ago let go first.
+  const stepReads = new Map();
 
   const later = (ms, fn) => {
     const t = setTimeout(() => { timers.delete(t); fn(); }, ms);
@@ -889,6 +896,47 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     return JSON.stringify(reply(req.id, ok, req.v));
   }
 
+  // One chunk of a file through the extractor with a fifth argument (reasoning, sidechain), for
+  // the two reads below, which ask nothing of the session the server holds.
+  const chunkOf = (file, harness, mode, signal) => async (offset, chunk) => {
+    const r = await run([script("extract.sh"), file, String(offset), String(chunk), harness, mode], env, runMs, signal);
+    if (r.code !== 0) throw new ReadFailed(String(r.stderr || `extract.sh exit ${r.code}`).slice(0, READ_ERR_CHARS));
+    return r.stdout;
+  };
+  // One turn's thinking, by the Inspector's cell (core/thinking.js): the session is read again
+  // from its start with reasoning, to the turn, and nothing of it is kept.
+  async function thinking(req, signal) {
+    const got = await readThinking({
+      read: chunkOf(req.file, req.harness, "reasoning", signal), ts: req.ts ?? null, n: req.n ?? null,
+      prompt: req.prompt_head ?? null, head: req.prompt_head != null ? PROMPT_HEAD : null, alive: () => !signal.aborted,
+    });
+    if (!got) return null;
+    return JSON.stringify(reply(req.id, thinkingWire(got), req.v));
+  }
+  // What a subagent did (core/steps.js): its own transcript, read on from where the last request
+  // for it ended, as its newest steps and the whole run's counts.
+  async function steps(req, signal) {
+    const file = subFile(req.file, req.harness, req.agent);
+    let c = stepReads.get(file);
+    if (!c) {
+      c = { reader: newSteps(file), q: Promise.resolve(), at: 0 };
+      stepReads.set(file, c);
+      while (stepReads.size > STEP_READS) {
+        let old = null;
+        for (const [k, v] of stepReads) if (v !== c && (!old || v.at < stepReads.get(old).at)) old = k;
+        stepReads.delete(old);
+      }
+    }
+    c.at = now();
+    // One read of a file at a time: a second request waits for the first and reads on from it.
+    const job = c.q.then(() => readSteps(c.reader, chunkOf(file, req.harness, "sidechain", signal), () => !signal.aborted));
+    c.q = job.catch(() => {});
+    let ok;
+    try { ok = await job; } catch (err) { if (stepReads.get(file) === c) stepReads.delete(file); throw err; }
+    if (!ok) return null;
+    return JSON.stringify(reply(req.id, stepsWire(c.reader), req.v));
+  }
+
   // Follow: the session's watchers, kept while follows come.
   function wake(e) { for (const f of e.follows) f.check(); }
   function watchOn(e) {
@@ -1244,6 +1292,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           case "senders.check": return sendersCheck(req, signal);
           case "ledger": return ledger(req, signal);
           case "image": return image(req);
+          case "thinking": return thinking(req, signal);
+          case "steps": return steps(req, signal);
         }
         return JSON.stringify(failure(id, "unknown_op", "unknown op", v));
       })();

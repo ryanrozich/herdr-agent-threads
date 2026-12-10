@@ -38,8 +38,11 @@
 
 export const V = 1;
 export const VERSIONS = [1, 2];
+import { keepsThinking, PROMPT_HEAD } from "../core/thinking.js";
+import { keepsSteps, subFile, STEPS_MAX } from "../core/steps.js";
+
 export const CAP = 1048576;
-export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image"];
+export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image", "thinking", "steps"];
 export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token", "cancelled", "timeout"];
 // Whether the same request is worth sending again, by code: no, later, or restart (start the
 // pull over, from open or from turns with no next).
@@ -162,6 +165,8 @@ export const FIELDS = {
   "senders.check": [...ADDR, "rule", "from", "max", "wait_ms"],
   ledger: [...ADDR, "lv", "filter", "next", "limit", "max", "going", "wait_ms"],
   image: [...ADDR, "u", "i", "at", "max"],
+  thinking: [...ADDR, "ts", "prompt_head", "n"],
+  steps: [...ADDR, "agent"],
   subscribe: [...ADDR, "cursor", "credits"],
   unsubscribe: ["sub"],
   ack: ["upto"],
@@ -275,6 +280,20 @@ export function check(req) {
       if ("at" in req && req.at != null && !(isInt(req.at) && req.at >= 0)) return bad("at must be an integer >= 0");
       if ("max" in req && req.max != null && !(isInt(req.max) && req.max >= IMAGE_PAGE_MIN && req.max <= IMAGE_PAGE_MAX)) return bad(`max must be an integer ${IMAGE_PAGE_MIN}..${IMAGE_PAGE_MAX}`);
       return null;
+    case "thinking":
+      // The turn is named by its start (ts, as a turn carries it), the start of its prompt and
+      // its number from the session's first turn: whichever the client has, and one at least.
+      if (!keepsThinking(req.harness)) return bad("this agent's thinking is not read");
+      if (req.ts != null && !(isInt(req.ts) && req.ts >= 0)) return bad("ts must be an integer >= 0 or null");
+      if (req.prompt_head != null && !(isStr(req.prompt_head) && req.prompt_head.length <= PROMPT_HEAD)) return bad(`prompt_head must be a string of at most ${PROMPT_HEAD} characters`);
+      if (req.n != null && !(isInt(req.n) && req.n >= 1)) return bad("n must be an integer >= 1 or null");
+      if (req.ts == null && req.prompt_head == null && req.n == null) return bad("one of ts, prompt_head and n is needed");
+      return null;
+    case "steps":
+      if (!keepsSteps(req.harness)) return bad("this agent's subagents have no transcript to read");
+      if (!isStr(req.agent) || !/^[0-9A-Za-z_-]{1,80}$/.test(req.agent)) return bad("agent must name the subagent");
+      if (!subFile(req.file, req.harness, req.agent)) return bad("file must be a session's .jsonl");
+      return null;
     case "follow":
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
       return waitMs(req, true);
@@ -357,6 +376,8 @@ export function capabilities(ws = false) {
     "senders.check": { rev: 1, max_max: CHECK_MAX, rule_chars: RULE_CHARS, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
     ledger: { rev: 1, lv: LEDGER_V, limit_default: LEDGER_PAGE, limit_max: LEDGER_PAGE_MAX, max_min: MAX_MIN, max_max: CAP, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
     image: { rev: 1, max_min: IMAGE_PAGE_MIN, max_max: IMAGE_PAGE_MAX },
+    thinking: { rev: 1, prompt_chars: PROMPT_HEAD },
+    steps: { rev: 1, steps_max: STEPS_MAX },
   };
   if (ws) Object.assign(caps, { subscribe: { rev: 1, credits_default: CREDITS, credits_max: CREDITS_MAX }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });
   return caps;

@@ -86,8 +86,11 @@ function strip(turn) {
 // The session is read from its start, since a turn does not know where in the file it begins,
 // and the read stops at the first chunk that ends past the turn. Only the wanted turn's
 // thinking is held at the end: an earlier turn's is let go of as the read passes it.
-// Returns { found, cells }: found false when the session no longer has that turn.
-export async function readThinking({ read, ts = null, prompt = null, n = null, alive = null, base = 1 << 20 }) {
+// head: prompt is only the turn's first that many characters (a request to the session server
+// carries no more: PROMPT_HEAD), so a turn matches when its prompt starts with it.
+// Returns { found, cells }: found false when the session no longer has that turn, with
+// missing true when the session's file is not there.
+export async function readThinking({ read, ts = null, prompt = null, head = null, n = null, alive = null, base = 1 << 20 }) {
   const s = newSession("thinking", "");
   const named = ts != null || prompt != null;
   const at = () => {
@@ -95,7 +98,7 @@ export async function readThinking({ read, ts = null, prompt = null, n = null, a
     let first = -1;
     for (let i = 0; i < s.turns.length; i++) {
       const t = s.turns[i];
-      if ((ts != null && t.ts !== ts) || (prompt != null && t.prompt !== prompt)) continue;
+      if ((ts != null && t.ts !== ts) || (prompt != null && (head != null ? String(t.prompt ?? "").slice(0, head) : t.prompt) !== prompt)) continue;
       if (n == null || i >= n - 1) return i;
       if (first < 0) first = i;
     }
@@ -107,6 +110,7 @@ export async function readThinking({ read, ts = null, prompt = null, n = null, a
   for (let guard = 0; guard < 1e6 && chunk; guard++) {
     if (alive && !alive()) return null;
     const r = parseChunk(await read(s.offset, chunk));
+    if (r.missing) return { found: false, cells: new Map(), missing: true };
     s.size = r.size;
     for (const e of r.events) apply(s, e);
     s.offset += r.used;
@@ -118,6 +122,40 @@ export async function readThinking({ read, ts = null, prompt = null, n = null, a
   }
   const turn = s.turns[at()] ?? null;
   return { found: Boolean(turn), cells: turn ? turnThinking(turn) : new Map() };
+}
+
+// ---- a read's answer as the session server sends it (server/index.js thinking) ----
+// How much of a turn's prompt a request carries to name the turn.
+export const PROMPT_HEAD = 2000;
+// The most characters of thinking one answer carries, as JSON text, so that a reply stays under
+// the server's 1 MiB limit whatever its characters take in bytes (three at most each).
+export const WIRE_CHARS = 300000;
+const CUT_NOTE = "[The rest of this turn's thinking is not shown: it is over what one answer of the session server carries]";
+// { found, missing, cells: [{ cell, text, held, cut }] }, cells in the turn's order. Past max
+// characters a cell's text is cut (cut true) and the cells after it carry no text.
+export function thinkingWire(got, max = WIRE_CHARS) {
+  let left = max;
+  const cells = [...(got?.cells ?? [])].sort((a, b) => a[0] - b[0]).map(([cell, c]) => {
+    const text = c.text ?? "";
+    const size = JSON.stringify(text).length;
+    if (!text || size <= left) { left -= text ? size : 0; return { cell, text, held: c.held ?? 0 }; }
+    // A cut inside an escape or a surrogate pair is avoided by cutting the text, not its JSON.
+    let keep = Math.max(0, Math.min(text.length, Math.floor(left / 2)));
+    if (keep > 0 && text.charCodeAt(keep - 1) >= 0xd800 && text.charCodeAt(keep - 1) <= 0xdbff) keep--;
+    left = 0;
+    return { cell, text: text.slice(0, keep), held: c.held ?? 0, cut: true };
+  });
+  return { found: Boolean(got?.found), missing: Boolean(got?.missing), cells };
+}
+// The same answer as readThinking gives it, from the server's: a cut cell says so in its text.
+export function thinkingFromWire(ok) {
+  const cells = new Map();
+  for (const c of Array.isArray(ok?.cells) ? ok.cells : []) {
+    if (!Number.isInteger(c?.cell)) continue;
+    const text = typeof c.text === "string" ? c.text : "";
+    cells.set(c.cell, { text: c.cut ? [text, CUT_NOTE].filter(Boolean).join("\n\n") : text, held: Number.isInteger(c.held) ? c.held : 0 });
+  }
+  return { found: ok?.found === true, missing: ok?.missing === true, cells };
 }
 
 // What the tab says for one row, from a read's answer (entry: { st: "wait" | "ok" | "err",
