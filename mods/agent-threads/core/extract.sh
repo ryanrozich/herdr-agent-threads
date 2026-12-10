@@ -1,7 +1,10 @@
 #!/bin/sh
 # agent-threads: read one chunk of a Claude Code, Codex, Pi, Cursor or Antigravity transcript from a
 # byte offset.
-# Usage: extract.sh <file> <offset> <max-bytes> [claude|codex|pi|cursor|antigravity] [reasoning] [limit]
+# Usage: extract.sh <file> <offset> <max-bytes> [claude|codex|pi|cursor|antigravity] [reasoning|sidechain] [limit]
+# A fifth argument "sidechain" says the file is a Claude Code subagent's own transcript, whose
+# lines are all marked as a side chain and would be left out otherwise (THREADS_SIDECHAIN=1, as
+# the ATIF export sets it): the Inspector's Steps tab reads one so (core/steps.js).
 # A fifth argument "reasoning" keeps the model's reasoning for Claude Code and Codex: its text,
 # or a mark that it was withheld. The ATIF export reads with it, and so does the Inspector's
 # Thinking tab, for one turn when the tab is picked (core/thinking.js). The pane's own read of
@@ -26,6 +29,7 @@ max=$3
 harness=${4:-claude}
 reasoning=0
 [ "${5:-}" = reasoning ] && reasoning=1
+if [ "${5:-}" = sidechain ]; then THREADS_SIDECHAIN=1; export THREADS_SIDECHAIN; fi
 here=$(dirname "$0")
 # shellcheck disable=SC2034 # read by lines.sh, which also sets lines_note
 threads_core=$here

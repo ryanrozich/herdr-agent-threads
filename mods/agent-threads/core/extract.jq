@@ -232,7 +232,8 @@ def assistant_event:
     end;
 
 # A subagent's own transcript (subagents/agent-<id>.jsonl) marks every line isSidechain: the
-# ATIF export reads one with THREADS_SIDECHAIN=1. The panel never sets it.
+# ATIF export reads one with THREADS_SIDECHAIN=1, and so does the Inspector's Steps tab
+# (core/steps.js). The panel's read of a session never sets it.
 def event:
   if .isSidechain == true and ($ENV.THREADS_SIDECHAIN // "") != "1" then empty
   elif .type == "_x" then short_results
