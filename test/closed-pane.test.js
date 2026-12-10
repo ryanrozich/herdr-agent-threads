@@ -4,11 +4,12 @@
 // emptied calls map, and the test run reported it as an error between tests. On the render
 // harness (test/render-harness.js), with small made-up transcripts.
 import { test, expect } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { fixture, H, modDir, pane, settingsWrites, setup } from "./render-harness.js";
+import { fixture, H, pane, settingsWrites, setup } from "./render-harness.js";
+import { paneFiles } from "./pane-files.js";
 
 setup();
 
@@ -224,9 +225,18 @@ test("a rule save that ends after its pane closed does nothing", async () => {
 
 // Every one-shot timer in main.js goes through the pane's own after(), which is the one place
 // that asks Herdr for it, and every task that waits checks for the close before it goes on.
+// Some of the pane's methods are written in other files (test/pane-files.js), and one of those
+// asking Herdr itself would miss after()'s check for the close, so they are read too.
+const timerAsks = (files) => files.flatMap((f) => f.text.split("\n").filter((l) => /\.timer\??\.after\(/.test(l)).map((l) => `${f.file}: ${l.trim()}`));
 test("main.js asks Herdr for a one-shot timer in one place only", () => {
-  const src = readFileSync(join(modDir, "main.js"), "utf8");
-  const asks = src.split("\n").filter((l) => /\.timer\??\.after\(/.test(l));
+  const files = paneFiles();
+  const asks = timerAsks(files);
   expect(asks.length).toBe(1);
+  expect(asks[0]).toStartWith("main.js: ");
   expect(asks[0]).toContain("after(cx, ms, fn) {");
+  // A second one is found in whichever of the files it is written.
+  for (const f of files) {
+    const more = files.map((x) => (x === f ? { ...x, text: `${x.text}\n    cx.timer.after(0, () => {});\n` } : x));
+    expect(timerAsks(more).slice(1)).toEqual([`${f.file}: cx.timer.after(0, () => {});`]);
+  }
 });
