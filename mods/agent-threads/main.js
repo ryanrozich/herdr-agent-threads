@@ -14616,7 +14616,9 @@ export default class Threads extends View {
   // The detail's own height, from rootH: under the list as ledgerDetail sizes it, beside it the
   // list's measured height (tlistH).
   detailH(right) {
-    return right ? this.tlistH ?? Math.max(140, (this.rootH || 600) - 120) : Math.max(140, Math.min(300, Math.round((this.rootH || 600) * 0.42)));
+    if (right) return this.tlistH ?? Math.max(140, (this.rootH || 600) - 120);
+    // Under the list, no taller than the room the two share (trajview.js underH).
+    return this.underH();
   }
   ledgerDetail(t, d, inks, right, width = 300, r = null) {
     if (r?.call && this.dwant?.key) return this.callDetail(t, d, r, inks, right, width);
@@ -14628,7 +14630,7 @@ export default class Threads extends View {
       .child(div().flex_1().min_w(0).text_size(12).text_color(label === "Result" && value === "failed" ? t.blocked : t.foreground).child(value));
     const box = v_flex().id("th-traj-detail").flex_none().min_h(0).bg(t.background)
       .when(right, (el) => el.w(width ?? 300).h_full().border_l(1).border_color(t.border))
-      .when(!right, (el) => el.w_full().h(Math.max(140, Math.min(300, Math.round((this.rootH || 600) * 0.42)))).border_t(1).border_color(t.border));
+      .when(!right, (el) => el.w_full().h(this.detailH(false)).border_t(1).border_color(t.border));
     const m = r ? msgOf(this, r) : null;
     const text = m ? msgRows(m.text, m.n) : { text: String(d.text ?? "").slice(0, 4000), more: false };
     return box
