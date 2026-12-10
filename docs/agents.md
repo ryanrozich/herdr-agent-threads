@@ -14,6 +14,7 @@ Tested on Claude Code 2.1.318, Codex CLI 0.160.0, OpenCode 1.19.5 and 2.2.5, Pi 
 | Tokens by kind in the Inspector's Usage tab | Yes | Yes, with how full the context window is | Yes | Yes | No | Yes; it records no cache writes, so that line is 0 |
 | Which model response wrote a text, for its own tokens there | By the message's id | The next count after the text | The next count after the text | By the entry's id | No | The next count after the text |
 | Each call's start, end and wait in the Inspector's Timing tab | Yes | Yes | No | No | No | No |
+| What a subagent did, step by step, in the Inspector's Steps tab | Yes, from the subagent's own transcript beside the session | No, its child sessions are not read for this yet | No, its subagents run as sessions of their own | No | No | No |
 | What the model thought before a step, in the Inspector's Thinking tab | Yes, or a count of the blocks it withheld | Yes: the reasoning summary, or a count where it is encrypted | No, not read yet | No, not read yet | No, it joins its thinking onto the reply | No, not read yet |
 | Agent messages | Yes | Yes | No | No | No | No |
 | Subagent states (working, back, failed) and times | Yes | No | No | No | No | No |

@@ -210,22 +210,27 @@ export function tabKind(r, read = false) {
 // one a kind opens on (a call opens on its output).
 export const TAB_FIRST = Object.freeze({ turn: "turn", model: "message", call: "result" });
 // The tabs' words, but for Output's, which counts its lines (tabLabels).
-export const TAB_NAMES = Object.freeze({ turn: "Turn", message: "Message", input: "Input", result: "Output", usage: "Usage", timing: "Timing", thinking: "Thinking" });
+export const TAB_NAMES = Object.freeze({ turn: "Turn", message: "Message", input: "Input", result: "Output", usage: "Usage", timing: "Timing", thinking: "Thinking", steps: "Steps" });
 // A kind's tabs in order. has.usage: the row's session has token counts; without them (Cursor
 // records none) there is no Usage tab. A call has no tokens of its own in any session file,
 // so a call has none either. Timing is on a heading and on a call: a text the model wrote keeps
 // its start on its row and has no Timing tab.
+// has.steps: the call started a subagent whose own transcript the session names (core/steps.js
+// keepsSteps); then it has Steps, after Output.
 // has.thinking: the row's session is one the readers keep thinking of (core/thinking.js
 // keepsThinking); then a text the model wrote and a call have Thinking, read when it is picked.
 export function rowTabs(kind, has = {}) {
   if (kind === "turn") return ["turn", ...(has.usage ? ["usage"] : []), "timing"];
   if (kind === "model") return ["message", ...(has.usage ? ["usage"] : []), ...(has.thinking ? ["thinking"] : [])];
-  if (kind === "call") return [...DETAIL_TABS, "timing", ...(has.thinking ? ["thinking"] : [])];
+  if (kind === "call") return [...DETAIL_TABS, ...(has.steps ? ["steps"] : []), "timing", ...(has.thinking ? ["thinking"] : [])];
   return [];
 }
+// With five tabs, a detail under this many px draws them closer and a little smaller, so the
+// five names fit in 300 px.
+export const TABS_TIGHT_W = 360;
 // Whether a tab is one tabview.js draws whole (a sheet of figures from core/usage.js or
 // core/timing.js, or the step's thinking), not a text of the row's own.
-export const sheetTab = (tab) => tab === "usage" || tab === "timing" || tab === "thinking";
+export const sheetTab = (tab) => tab === "usage" || tab === "timing" || tab === "thinking" || tab === "steps";
 // How many characters of a step's thinking the tab draws at first; Show more takes four times
 // as many.
 export const THINK_PAGE = 24000;
