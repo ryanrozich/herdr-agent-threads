@@ -145,6 +145,21 @@ test("a session read through a server that has the ops gets its thinking and its
   expect([scripts("reasoning"), scripts("sidechain"), v.thinkReads ?? 0, v.stepsReads ?? 0]).toEqual([0, 0, 0, 0]);
 }, 60000);
 
+test("Usage and Timing, made from the turns the pane holds, say the same for a session that came from a server", async () => {
+  const { v, cx } = await serverPane("new");
+  expect(v.current().srv).toBe(true);
+  const head = v.ledgerRows().find((r) => r.kind === "trh");
+  v.tsel = head.key;
+  v.dtabs = { ...(v.dtabs ?? {}), turn: "usage" };
+  const usage = body(frame(v, cx));
+  // The two responses' tokens (1 in and 1 out each), by kind.
+  expect(usage.slice(0, 3)).toEqual(["This turn", "New input", "2"]);
+  expect(usage[usage.indexOf("Output") + 1]).toBe("2");
+  v.dtabs = { ...v.dtabs, turn: "timing" };
+  const timing = body(frame(v, cx));
+  expect([timing.includes("Where the time went") || timing.includes("In tools"), timing.some((w) => /39\.0s|39s/.test(w))]).toEqual([true, true]);
+}, 60000);
+
 test("with a server from before the ops the pane asks it for neither and reads with the script on the session's machine, to the same words", async () => {
   const { v, asked, thinking, steps, scripts } = await serverPane("old");
   expect(v.current().srv).toBe(true);
