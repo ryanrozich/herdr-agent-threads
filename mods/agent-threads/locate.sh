@@ -116,7 +116,8 @@ copy)
   held=
   asked=
   while IFS= read -r f; do
-    [ "$(date -r "$f" +%s)" -ge "$since" ] || continue
+    at=$(date -r "$f" +%s 2>/dev/null) || continue
+    [ "$at" -ge "$since" ] || continue
     [ "$(first_stamp "$f")" = "$want" ] || continue
     # Another live claude records it (a fork of the session in another terminal): that one's.
     if [ -z "$asked" ]; then asked=1; held=$(sh "$0" held "$1" "${3:-}"); fi
