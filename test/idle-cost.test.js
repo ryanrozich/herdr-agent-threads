@@ -163,8 +163,12 @@ test("a Trajectory detail not yet read is work for the 120 ms timer past its set
   expect(v.fastBusy()).toBe(true);
   v.calls.set("call-1", { st: "wait", waitAt: 0 });
   expect(v.fastBusy()).toBe(true);
-  // Read and shown: the timer may stop.
+  // Read, and its texts not looked at by the timer yet (a long one's pages are still to make,
+  // pagepane.js): still work, so a timer Herdr refused to make is asked for again for them.
   v.calls.set("call-1", { st: "ok", whole: null, out: "done", ver: s.version, view: {} });
+  expect(v.fastBusy()).toBe(true);
+  // Looked at, with no pages to read: the timer may stop.
+  v.detailTick(makeCx());
   expect(v.fastBusy()).toBe(false);
   // Another session took the place: nothing to read for this want.
   v.calls.delete("call-1");

@@ -257,7 +257,7 @@ In version 1 a request with no `call` takes its call id from the request's own `
 
 That is revision 1 of `detail`, and what a request with no `rev` gets. It holds the first 24 KB of the call's output, and its fields are inside the script's lines.
 
-**Revision 2** answers the call in named fields, and its whole output in pages. A client sends `rev: 2` when `hello` lists `detail` at revision 2 or higher. A server from before it ignores `rev` (version 1) and answers revision 1, so a client checks `hello` first.
+**Revision 2** answers the call in named fields, and its whole output in pages. A client sends `rev: 2` when `hello` lists `detail` at revision 2 or higher. A server from before it ignores `rev` (version 1) and answers revision 1, so a client checks `hello` first. The mod's Inspector detail does: it reads a call first with revision 1, then pages a long result with revision 2 (`main.js` `pageRead`), 65,536 bytes a page as the reader scrolls and 524,288 for Copy.
 
 | Request field | Value |
 | --- | --- |
