@@ -359,6 +359,17 @@ export class TrajViewMethods {
       .children(this.trajTools(t, L, shown, i));
   }
 
+  // A read that failed, said in the Inspector too (the Chat's banner and its empty state say it
+  // there): what failed, the reader's own words for it, and Retry, which reads the session again
+  // from the top (retryRead). With turns read before it failed, they stay listed under it. null
+  // with no failure, and while the pane's own refusal is shown.
+  readFault(t) {
+    const s = this.current();
+    if (!s?.error) return null;
+    const some = s.loaded || s.turns.length > 0;
+    return this.banner(t, t?.blocked, "alert", some ? "Could not read the transcript" : "Couldn't read this session", s.error, [this.retryButton(t)]);
+  }
+
   // The heading's controls after its name: the failures with the previous and next arrows,
   // a spacer, the timeline button from TL_MIN_W px, settings, and the Chat button in the
   // Chat's own pane.

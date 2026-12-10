@@ -64,6 +64,8 @@ Its keys are their own (`ui.js` `ledgerKey`): ↑/↓/j/k, Home, End/G, Enter/Sp
 
 The timeline's zoom is not built yet.
 
+A read that failed shows above the list (`trajview.js` `readFault`): the Chat's banner for it, in the reader's own words, with Retry (`retryRead`). The turns read before it failed stay listed.
+
 ## Open turn heights
 
 [RECIPE.md](../RECIPE.md#watch-out) keeps one line of this.
