@@ -72,7 +72,7 @@ alike() {
 # Whether file $2 went on from where file $1 ends: it holds what one of $1's last twenty
 # message lines says. A fork taken from an earlier turn starts as $1 does and holds none.
 goes_on() {
-  ends=$(tail -c 1048576 "$1" 2>/dev/null | said | tail -n 20 | LC_ALL=C awk 'length($0) >= 60')
+  ends=$(tail -c 1048576 "$1" 2>/dev/null | said | tail -n 20 | LC_ALL=C awk '!(length($0) < 60)')
   [ -n "$ends" ] && LC_ALL=C grep -qF -- "$ends" "$2" 2>/dev/null
 }
 case "$cmd" in
