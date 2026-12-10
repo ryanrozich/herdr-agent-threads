@@ -62,14 +62,14 @@ const USAGE_2 = [
   "From cache", "90% of the prompt", "Responses", "4 model responses", "Summed over turns 1 to 2.",
 ];
 
-test("a turn's heading has the tabs Turn and Usage in every place its detail is drawn, opens on Turn, and ] shows its tokens by kind", async () => {
+test("a turn's heading has the tabs Turn, Usage and Timing in every place its detail is drawn, opens on Turn, and ] shows its tokens by kind", async () => {
   for (const p of PLACES) {
     const { v, cx, sel } = await pane(p);
     let c = sel(2, "head");
-    expect([p[0], tabs(c)]).toEqual([p[0], ["Turn", "Usage"]]);
+    expect([p[0], tabs(c)]).toEqual([p[0], ["Turn", "Usage", "Timing"]]);
     // Turn is the detail as it was: the turn's fields.
     expect([p[0], body(c).slice(0, 4)]).toEqual([p[0], ["Started", body(c)[1], "Calls", "1"]]);
-    expect(v.trajReport().tabs).toMatchObject({ kind: "turn", list: ["turn", "usage"], tab: "turn", sheet: null });
+    expect(v.trajReport().tabs).toMatchObject({ kind: "turn", list: ["turn", "usage", "timing"], tab: "turn", sheet: null });
     expect(v.ledgerAction("ltabNext", cx)).toBe(true);
     c = frame(v, cx);
     // The detail's body from its first word (under the list, the pane's header and foot come after it).
@@ -77,7 +77,10 @@ test("a turn's heading has the tabs Turn and Usage in every place its detail is 
     expect(v.trajReport().tabs).toMatchObject({ kind: "turn", tab: "usage", sheet: { none: null } });
     // Round the end, and back the other way.
     expect(v.ledgerAction("ltabNext", cx)).toBe(true);
+    expect(v.trajReport().tabs.tab).toBe("timing");
+    expect(v.ledgerAction("ltabNext", cx)).toBe(true);
     expect(v.trajReport().tabs.tab).toBe("turn");
+    expect(v.ledgerAction("ltabPrev", cx)).toBe(true);
     expect(v.ledgerAction("ltabPrev", cx)).toBe(true);
     expect(v.trajReport().tabs.tab).toBe("usage");
   }
@@ -108,11 +111,11 @@ test("a press on a tab shows it, and the tab picked stays for the next heading, 
   c = sel(2, "tool");
   v.calls.set(v.dwant.key, { st: "ok", input: "bun test", whole: "bun test", wholeLen: 8, out: "ok", lines: 1, err: false, view: callView({ st: "ok", input: "bun test", whole: "bun test", wholeLen: 8, out: "ok", lines: 1 }, true) });
   c = frame(v, cx);
-  expect(tabs(c)).toEqual(["Input", "Output 1"]);
+  expect(tabs(c)).toEqual(["Input", "Output 1", "Timing"]);
   expect(v.trajReport().call.tab).toBe("result");
-  expect(v.trajReport().tabs).toMatchObject({ kind: "call", list: ["input", "result"], tab: "result", sheet: null });
-  // [ and ] on the call go round its own two tabs, and leave the other kinds' picks alone.
-  expect(v.ledgerAction("ltabNext", cx)).toBe(true);
+  expect(v.trajReport().tabs).toMatchObject({ kind: "call", list: ["input", "result", "timing"], tab: "result", sheet: null });
+  // [ and ] on the call go round its own tabs, and leave the other kinds' picks alone.
+  expect(v.ledgerAction("ltabPrev", cx)).toBe(true);
   expect([v.dtab, v.dtabs]).toEqual(["input", { turn: "usage", model: "usage" }]);
   expect(v.ledgerAction("ltabNext", cx)).toBe(true);
   expect(v.dtab).toBe("result");
@@ -130,16 +133,16 @@ test("a prompt's row has no tabs, and [ and ] do nothing there", async () => {
   expect(v.detailHasTabs()).toBe(false);
 });
 
-test("a session with no token counts has no Usage tab: a heading and a text show as before, with no tab line", async () => {
+test("a session with no token counts has no Usage tab: a heading opens on Turn beside Timing, and a text has no tab line", async () => {
   const { v, cx, sel } = await pane(PLACES[1], { counts: false });
   // A pick made in a session that had counts does not show a tab this session lacks.
   v.dtabs = { turn: "usage", model: "usage" };
   let c = sel(2, "head");
-  expect(tabs(c)).toBe(null);
+  expect(tabs(c)).toEqual(["Turn", "Timing"]);
   expect(body(c).slice(0, 1)).toEqual(["Started"]);
-  expect(v.trajReport().tabs).toMatchObject({ kind: "turn", list: ["turn"], tab: "turn" });
-  expect(v.ledgerAction("ltabNext", cx)).toBe(false);
+  expect(v.trajReport().tabs).toMatchObject({ kind: "turn", list: ["turn", "timing"], tab: "turn" });
   c = sel(2, "text");
+  expect(v.ledgerAction("ltabNext", cx)).toBe(false);
   expect(tabs(c)).toBe(null);
   expect(body(c)).toContain("Looking at 2.");
 });
