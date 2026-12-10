@@ -86,11 +86,14 @@ def brief:
 # in up to 80 characters, the last a "…" where the line is longer.
 # One search finds that line: a regex run on every line (jq compiles one at each call) took 7 of
 # the 8.6 s a read of 16 MiB of call results took, and 31 of 32.6 s when the results began with
-# lines of rules. No offset is used: the match is the line itself. After the runs of space are
-# one, at most one stands at each end.
+# lines of rules. No offset is used: the match is the line itself. A line whose words already
+# stand one space apart is taken as it is, since gsub costs at each run of space it finds (a
+# first line of 13 words: 3.4 s of such a read, 1.6 s taken as it is). After the runs of space
+# are one, at most one stands at each end.
 def first_line:
   if type == "string" then
-    (match("[^\n]*[\\p{L}\\p{N}][^\n]*") | .string | gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ")) // null
+    (match("[^\n]*[\\p{L}\\p{N}][^\n]*") | .string
+     | if test("^\\S+( \\S+)*$") then . else gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ") end) // null
     | if . == null then null elif length > 80 then .[0:79] + "…" else . end
   else null end;
 # Each call result in a line jq sees (a subagent's launch result) and in the short lines

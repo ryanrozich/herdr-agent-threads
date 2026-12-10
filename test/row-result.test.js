@@ -134,6 +134,15 @@ test("The first line with a word is the same from jq's one search as from a look
     "x",
     "  x  ",
     "_\n__\n_a_",
+    // Words one space apart are taken as they are; any other white space between or around
+    // them is still made one space.
+    "three plain words\nnext",
+    "three  plain words\nnext",
+    "three plain\twords\nnext",
+    "three plain words \nnext",
+    " three plain words\nnext",
+    "three\u00a0plain words\nnext",
+    "three plain\rwords\nnext",
   ];
   const jq = xEvents(results);
   const node = xEvents(results, { THREADS_NOJQ: "1" });
@@ -141,6 +150,7 @@ test("The first line with a word is the same from jq's one search as from a look
   expect(jq.map((e) => e.o ?? null)).toEqual([
     "one", "second line with tabs", "lead and wide spaces", "after the rules", null, "日本語の行 です", "٣ ملفات", "→ 7", "form feed", jq[9].o, null, null,
     `${"word ".repeat(16).slice(0, 79)}…`, "last line only, no newline", "x", "x", "_a_",
+    "three plain words", "three plain words", "three plain words", "three plain words", "three plain words", "three plain words", "three plain words",
   ]);
   // The fifth result's word is past the 600 characters the reader keeps of a result.
   expect(jq[9].o.startsWith("a")).toBe(true);
