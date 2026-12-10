@@ -303,3 +303,34 @@ for (const server of [true, false]) {
     expect(prompts(v)).toEqual([1, 2, 3, 4]);
   }, 60000);
 }
+
+// The Chat and the Inspector of one terminal hold one copy of the session in the window: each
+// goes on in Claude Code's copy at its own look, and they share that one too.
+test("a Chat and its Inspector both go on in the copy, and share it", async () => {
+  const h = home();
+  h.record(PID, 1);
+  const { v, cx } = open(h);
+  await looked(v);
+  const side = unsliced(new Threads());
+  const sideCx = makeCx();
+  side.init({ ...state.props, view: "trajectory" }, sideCx);
+  views.push(side);
+  await looked(side);
+  expect(side.current()).toBe(v.current());
+  const c = h.copy(1, 2, 4);
+  h.grow(2, c.rest);
+  await again(v, cx);
+  await again(side, sideCx);
+  expect(v.current().file).toBe(c.file);
+  expect(side.current()).toBe(v.current());
+  expect(side.sessions.length).toBe(1);
+  expect(prompts(side)).toEqual([1, 2, 3, 4]);
+  // A turn written to the copy next reaches both.
+  const d = h.copy(2, 3, 5);
+  h.grow(2, d.rest);
+  await again(v, cx);
+  await again(side, sideCx);
+  expect(v.current().file).toBe(c.file);
+  expect(prompts(v)).toEqual([1, 2, 3, 4, 5]);
+  expect(prompts(side)).toEqual([1, 2, 3, 4, 5]);
+});

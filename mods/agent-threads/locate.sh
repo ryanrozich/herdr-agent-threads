@@ -9,6 +9,12 @@
 #   locate.sh list <folder>                          "<mtime> <bytes> <path>", newest first, 20 at most
 #   locate.sh names <folder>                         every transcript path in the folder
 #   locate.sh held <claude-home> [own-pid]           session ids other live claude processes record
+#   locate.sh copy <claude-home> <file> [own-pid]    the newest transcript in the file's folder that
+#                                                    is a copy of it written after it, and since
+#                                                    process own-pid started, which no other live
+#                                                    claude process records
+#   locate.sh same-start <file> <file>               exits 0 when the two start alike (one is a
+#                                                    copy of the other)
 #   locate.sh codex-dir                              the folder Codex keeps its sessions in
 #   locate.sh codex-open <pid>                       the session file a Codex process has open
 #   locate.sh codex-find <id>                        the session file for a Codex session id
@@ -39,6 +45,13 @@ threads_core=$(dirname "$0")/core
 . "$threads_core/lines.sh"
 cmd=${1:-}
 [ $# -gt 0 ] && shift
+# The time of a Claude Code transcript's first user line (a prompt, or the caveat a /clear
+# starts with). A copy of a conversation under a new session id (written after a login to
+# another account, or by a fork) keeps every line's time, so two files that start with the same
+# one hold the same conversation. The line's own time is its last: its text can hold another.
+first_stamp() {
+  head -c 8388608 "$1" 2>/dev/null | LC_ALL=C grep -m 1 '"type":"user"' | LC_ALL=C grep -o '"timestamp":"[^"]*"' | tail -n 1
+}
 case "$cmd" in
 find)
   for f in "$1"/projects/*/"$2".jsonl; do
@@ -82,6 +95,42 @@ held)
     if [ "$threads_jq" = node ]; then printf '%s\0' "$f"; else jq -r '.sessionId // empty' "$f" 2>/dev/null; fi
   done | if [ "$threads_jq" = node ]; then nojq session-ids 2>/dev/null; else cat; fi
   exit 0 ;;
+copy)
+  # After a login to another account Claude Code writes the conversation again under a new
+  # session id, in the same folder, and goes on there, while its session record can still name
+  # the id it left. The files written after <file>, newest first, are few: only they are read.
+  cd -P "$(dirname "$2")" 2>/dev/null || exit 1
+  d=$(pwd -P)
+  base=$(basename "$2")
+  [ -f "$base" ] || exit 1
+  newer=$(ls -t -- *.jsonl 2>/dev/null | awk -v b="$base" '$0 == b { exit } { print }' | head -n 20)
+  [ -n "$newer" ] || exit 1
+  want=$(first_stamp "$base")
+  [ -n "$want" ] || exit 1
+  # When the terminal's claude started, from how long it has run ([[dd-]hh:]mm:ss): a copy last
+  # written before then is not one this process went on in (a claude resumed on the older
+  # session, with its copy in the folder, is in the older one).
+  since=0
+  ran=$(ps -o etime= -p "${3:-0}" 2>/dev/null | awk '{ d = 0; t = $1; if (split(t, a, "-") == 2) { d = a[1]; t = a[2] } n = split(t, p, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + p[i]; print d * 86400 + s }')
+  [ -n "$ran" ] && since=$(($(date +%s) - ran - 1))
+  held=
+  asked=
+  while IFS= read -r f; do
+    [ "$(date -r "$f" +%s)" -ge "$since" ] || continue
+    [ "$(first_stamp "$f")" = "$want" ] || continue
+    # Another live claude records it (a fork of the session in another terminal): that one's.
+    if [ -z "$asked" ]; then asked=1; held=$(sh "$0" held "$1" "${3:-}"); fi
+    printf '%s\n' "$held" | grep -qxF "${f%.jsonl}" && continue
+    printf '%s/%s\n' "$d" "$f"
+    exit 0
+  done <<LIST
+$newer
+LIST
+  exit 1 ;;
+same-start)
+  a=$(first_stamp "$1")
+  [ -n "$a" ] && [ "$a" = "$(first_stamp "$2")" ] && { echo same; exit 0; }
+  exit 1 ;;
 codex-dir)
   printf '%s\n' "${CODEX_HOME:-$HOME/.codex}/sessions" ;;
 codex-open)

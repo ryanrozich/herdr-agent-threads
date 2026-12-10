@@ -1054,19 +1054,20 @@ async function heldIds(at, root, pid) {
 // then the transcripts for the folder (a guess, with up to five to choose from).
 // A terminal on another machine ("m1/t4") is looked up the same way on that machine, and what
 // is found carries its name (on).
-async function resolve(address, claudeHome, current = null) {
+async function resolve(address, claudeHome, current = null, shown = null) {
   const { on } = splitAddress(address);
-  if (!on) return resolveOn(null, address, claudeHome, current);
+  if (!on) return resolveOn(null, address, claudeHome, current, shown);
   if (!terminals().some((t) => t.address === address)) return { kind: "gone" };
   const m = await machineOf(on);
   if (!m) return { kind: "remote", on, unreachable: true };
   if (!m.ok) return { kind: "remote", on, missing: m.missing };
   if (!m.ready) return { kind: "remote", on, unwritable: true };
   const at = { on, home: m.home, dir: m.dir, m };
-  const r = await resolveOn(at, address, claudeHome, current);
+  const r = await resolveOn(at, address, claudeHome, current, shown);
   return at.lost ? { kind: "remote", on, unreachable: true } : { ...r, on };
 }
-async function resolveOn(at, address, claudeHome, current) {
+// shown: the file of the session the pane shows now (current: its id).
+async function resolveOn(at, address, claudeHome, current, shown) {
   const term = terminals().find((t) => t.address === address);
   if (!term) return { kind: "gone" };
   const pane = panes().find((p) => p.terminal === address);
@@ -1127,10 +1128,24 @@ async function resolveOn(at, address, claudeHome, current) {
     tried.attach = { what: "Background session it attached to", detail: sid ? sid.slice(0, 8) : `no claude --bg session ${attach}`, ok: Boolean(sid) };
     if (sid) { id = sid; via = "attach"; }
   }
-  const order = () => ["program", "argv", "record", "attach", "file", "newest"].map((k) => tried[k]).filter(Boolean);
+  const order = () => ["program", "argv", "record", "attach", "copy", "file", "newest"].map((k) => tried[k]).filter(Boolean);
   if (id) {
-    const file = await locate(at, "find", P.root, id);
-    if (file) return { kind: "found", id, file, via, ...who, guess: false, tried: order() };
+    let file = await locate(at, "find", P.root, id);
+    if (file) {
+      // Claude Code went on in a copy of the conversation under a new id (after a login to
+      // another account), and its record can still name the id it left: the newest copy
+      // written after that file, unless another live claude records it (issue 540).
+      const copy = await locate(at, "copy", P.root, file, String(pid ?? ""));
+      if (copy) {
+        tried.copy = { what: "Copy Claude Code went on in", detail: `${idOf(copy).slice(0, 8)} · a copy of ${id.slice(0, 8)}`, ok: true };
+        id = idOf(copy);
+        file = copy;
+      }
+      // Another file than the one shown that starts as it does is its copy (copyOf): it takes
+      // that session's place in the pane (adopt), where a /clear's new session follows it.
+      const moved = shown && current && shown !== file && (await locate(at, "same-start", shown, file));
+      return { kind: "found", id, file, via, ...who, guess: false, ...(moved ? { copyOf: current } : {}), tried: order() };
+    }
     tried.file = { what: "Transcript for that id", detail: `${id.slice(0, 8)}….jsonl not written yet`, ok: false };
     // A fresh claude writes its transcript with the first prompt.
     if (live) return { kind: "pending", id, via, ...who, tried: order(), watch: P.projects };
@@ -3255,7 +3270,7 @@ export default class Threads extends View {
           // pick() bumps the generation: a lookup that started before it is dropped and
           // the loop runs again for the picked file.
           const gen = this.resolveGen ?? 0;
-          const r = this.pinned ? this.pinnedResult() : await resolve(this.terminal, this.claudeHome, this.current()?.id ?? null);
+          const r = this.pinned ? this.pinnedResult() : await resolve(this.terminal, this.claudeHome, this.current()?.id ?? null, this.current()?.file ?? null);
           // Closed meanwhile (forget): no session is adopted into a pane that is gone.
           if (this.forgotten) return;
           if (gen !== (this.resolveGen ?? 0)) { this.resolveAgain = true; continue; }
@@ -3323,13 +3338,18 @@ export default class Threads extends View {
     // that pane reads it, and this one follows its turns (followShared).
     const s = holdSession(this.mem, r.id, r.file, () => newSession(r.id, r.file, r.on ?? null), r.on ?? null);
     s.senders = this.senders;
+    // Claude Code's copy of the session shown, which it went on in (resolveOn copyOf): the copy
+    // takes that session's place, where any other new session follows it under a divider.
+    const moved = Boolean(cur && r.copyOf === cur.id && s !== cur);
     // Why the session starts is its first pane's to say: another pane may hold it as its first.
-    if (cur && holdersOf(s) <= 1) s.reason = "new";
+    if (cur && holdersOf(s) <= 1) s.reason = moved ? cur.reason : "new";
     // Cursor records no turn times: the pane keeps the ones it watches (turns.js, clockStart).
     if (harnessOfFile(r.file) === "cursor" && !s.clock) s.clock = {};
-    if (!this.sessions.includes(s)) this.sessions.push(s);
+    if (moved) this.moveOn(cur, s, cx);
+    else if (!this.sessions.includes(s)) this.sessions.push(s);
     this.res = { ...r, ...this.endState(ended) };
-    this.follow = true;
+    // A reader who left the newest turn stays where they are through a move to a copy.
+    if (!moved) this.follow = true;
     this.known.add(fileKey(r.on, r.file));
     this.watch(dirname(r.file), cx);
     // Another pane read it in full already: this one follows its turns, with no call of its own
@@ -3338,6 +3358,37 @@ export default class Threads extends View {
     // stands back (joined).
     if (s.loaded && holdersOf(s) > 1) { this.readFollowing = false; this.shareSeen = null; this.joined(s); cx.notify(); return; }
     this.read(cx);
+  }
+
+  // Session s, a copy of session cur that Claude Code went on in, takes cur's place in the list
+  // (issue 540). The copy holds cur's turns under their numbers, so every key the pane keeps
+  // ("si:n": the selection, the open turns) names the same turn once the copy is read; cur's
+  // pins are the copy's too (a pin names its turn by the prompt's time and text, pins.js); and a
+  // reader who is not at the newest turn goes back to the row at the top (backTo, in read).
+  // Until the copy is read the pane shows it loading, as any session it has not read.
+  moveOn(cur, s, cx) {
+    const i = this.sessions.indexOf(cur);
+    this.backTo = !this.follow && !this.toBottom && !this.scrollTo ? (this.topKey ?? this.sel) : null;
+    // Its rows and held place go, and a read of cur this pane has out stops (restartView).
+    this.restartView(cur);
+    const from = this.sessionKey(cur);
+    if (this.mem) letSession(this.mem, cur, false);
+    // Above cur's versions: no row kept for one of cur's turns is taken for the copy's.
+    if (!s.loaded && holdersOf(s) <= 1) s.version = Math.max(s.version, cur.version + 1);
+    this.sessions[i] = s;
+    const to = this.sessionKey(s);
+    const pins = this.pinStore.sessions[from]?.pins ?? [];
+    if (pins.length && !this.pinStore.sessions[to]) {
+      this.pinStore.sessions[to] = { at: Date.now(), pins: pins.map((p) => ({ ...p })) };
+      this.pinChanged(to, cx);
+    }
+    if (s.loaded) this.goBack();
+  }
+  // The row a move to a copy found at the top (moveOn), once the copy's turns are there.
+  goBack() {
+    const key = this.backTo;
+    this.backTo = null;
+    if (key && !this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key, how: "top" };
   }
 
   // Reads the transcript from s.offset in chunks. Herdr's interpreter interrupts a script
@@ -3631,6 +3682,7 @@ export default class Threads extends View {
           if ((s.turns.length !== count || !this.sel) && this.follow) this.followNewest();
           else if (this.follow && wasLoaded && grew && this.view !== "pinned" && !this.outlined()) this.toBottom = true;
           else if (wasLoaded) this.noteNew(before);
+          if (this.backTo) this.goBack();
           this.shareSeen = this.shareMark(s);
           this.tellSharers(s);
           // Read through this computer's server: its pushes follow the session from here.
