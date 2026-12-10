@@ -273,9 +273,11 @@ test("under the list a call's detail has its heading line, Input and Output tabs
 test("] and [ step the tabs, Input shows the whole input, and the tab picked stays for the next call", async () => {
   const { v, cx } = await callDetailPane(LINT);
   frame(v, cx);
-  // ] from Output is Timing, and ] from it goes round to Input.
+  // ] from Output is Timing, then Thinking (no text comes before this call), then round to Input.
   expect(v.ledgerAction("ltabNext", cx)).toBe(true);
   expect(v.dtab).toBe("timing");
+  expect(v.ledgerAction("ltabNext", cx)).toBe(true);
+  expect(v.dtab).toBe("thinking");
   expect(v.ledgerAction("ltabNext", cx)).toBe(true);
   let c = frame(v, cx);
   // The body's words: the input alone (the call's fields are the Timing tab's), tall or short.
@@ -304,6 +306,8 @@ test("] and [ step the tabs, Input shows the whole input, and the tab picked sta
   // Not read yet: the row's own text, and that it is reading.
   expect(parts().slice(0, 2)).toEqual(["src/cart.ts", "Reading…"]);
   expect(parts().filter((x) => x === "src/cart.ts").length).toBe(1);
+  expect(v.ledgerAction("ltabPrev", cx)).toBe(true);
+  expect(v.dtab).toBe("thinking");
   expect(v.ledgerAction("ltabPrev", cx)).toBe(true);
   expect(v.dtab).toBe("timing");
   expect(v.ledgerAction("ltabPrev", cx)).toBe(true);

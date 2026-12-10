@@ -1,0 +1,142 @@
+// bun test: the Inspector detail's Thinking tab as data (core/thinking.js): one turn's thinking
+// read from a session with the real extractor, by the Inspector's cell, with what the agent
+// withheld counted and nothing kept of the turns before. Made-up transcript lines only.
+import { test, expect } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { newSession, apply, parseChunk, nextChunk } from "../mods/agent-threads/core/turns.js";
+import { ledgerBuild } from "../mods/agent-threads/core/ledger.js";
+import { readThinking, turnThinking, thinkingView, heldText, keepsThinking } from "../mods/agent-threads/core/thinking.js";
+import { rowTabs } from "../mods/agent-threads/detail.js";
+
+const root = join(import.meta.dir, "..");
+const extractor = join(root, "mods/agent-threads/core/extract.sh");
+const dir = mkdtempSync(join(tmpdir(), "threads-think-"));
+const at = (s) => new Date(Date.UTC(2026, 10, 1, 9, 0) + s * 1000).toISOString();
+const user = (s, text) => ({ type: "user", timestamp: at(s), sessionId: "s", message: { role: "user", content: text } });
+const said = (s, id, content, stop = "tool_use") => ({ type: "assistant", timestamp: at(s), sessionId: "s", message: { id, role: "assistant", model: "model-a", content, stop_reason: stop } });
+const result = (s, id) => ({ type: "user", timestamp: at(s), sessionId: "s", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
+const think = (text) => ({ type: "thinking", thinking: text });
+const withheld = () => ({ type: "redacted_thinking", data: "xxxx" });
+const text = (t) => ({ type: "text", text: t });
+const use = (id, name) => ({ type: "tool_use", id, name, input: { command: "ls" } });
+const write = (name, lines) => { const f = join(dir, name); writeFileSync(f, `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`); return f; };
+// Forty lines of thinking in two blocks.
+const A = Array.from({ length: 25 }, (_, i) => `first block, line ${i + 1}`).join("\n");
+const B = Array.from({ length: 15 }, (_, i) => `second block, line ${i + 1}`).join("\n");
+// Three turns. The second: two thinking blocks then a text and a call; thinking, no text, a
+// call; a call with no thinking; three withheld blocks then a text; then thinking and the reply.
+const LINES = [
+  user(0, "First"), said(1, "m0", [think("An earlier turn's thought."), text("Done one.")], "end_turn"),
+  user(100, "Second"),
+  said(101, "m1", [think(A), think(B), text("Looking."), use("t1", "Read")]), result(102, "t1"),
+  said(103, "m2", [think("Straight to a command."), use("t2", "Bash")]), result(104, "t2"),
+  said(105, "m3", [use("t3", "Edit")]), result(106, "t3"),
+  said(107, "m4", [withheld(), withheld(), withheld(), text("A note."), use("t4", "Bash")]), result(108, "t4"),
+  said(109, "m5", [think("Before the answer."), text("All done.")], "end_turn"),
+  user(200, "Third"), said(201, "m6", [think("A later turn's thought."), text("Done three.")], "end_turn"),
+];
+const FILE = write("claude.jsonl", LINES);
+// The extractor on a file, with or without thinking, counting its runs.
+function reader(file, harness = "claude", reasoning = true) {
+  const r = { runs: 0, read: async (offset, chunk) => { r.runs++; return execFileSync("sh", [extractor, file, String(offset), String(chunk), harness, ...(reasoning ? ["reasoning"] : [])], { encoding: "utf8" }); } };
+  return r;
+}
+// The session as the pane reads it: no thinking kept.
+function plain(file, harness = "claude") {
+  const s = newSession("s", file);
+  const base = 1 << 20;
+  let chunk = base;
+  for (let g = 0; g < 1000 && chunk; g++) {
+    const r = parseChunk(execFileSync("sh", [extractor, file, String(s.offset), String(chunk), harness], { encoding: "utf8" }));
+    s.size = r.size;
+    for (const e of r.events) apply(s, e);
+    s.offset += r.used;
+    chunk = nextChunk(s, r.used, chunk, base);
+  }
+  return s;
+}
+const cellOf = (r) => Number(r.key.split(":").pop());
+
+test("one turn's thinking is read by the Inspector's own rows: a text's two blocks in order, a call's with no text before it, and the reply's", async () => {
+  const s = plain(FILE);
+  // The pane's reader keeps none of it.
+  expect(JSON.stringify(s.turns)).not.toContain("first block");
+  const rows = ledgerBuild([s], { agent: "claude" }).rows.filter((r) => r.kind === "tr" && r.turn.n === 2);
+  expect(rows.map((r) => [r.lk, r.tool ?? r.text])).toEqual([["you", "Second"], ["text", "Looking."], ["tool", "Read"], ["tool", "Bash"], ["tool", "Edit"], ["text", "A note."], ["tool", "Bash"], ["reply", "All done."]]);
+  const got = await readThinking({ read: reader(FILE).read, ts: s.turns[1].ts });
+  expect(got.found).toBe(true);
+  const of = (i) => thinkingView({ st: "ok", ...got }, cellOf(rows[i]));
+  // The 40 lines, in order.
+  expect(of(1)).toEqual({ st: "ok", text: `${A}\n\n${B}`, held: 0, note: null });
+  expect(of(1).text.split("\n").filter(Boolean).length).toBe(40);
+  // The Read came after the text, so its step's thinking is the text's; the Bash thought first.
+  expect(of(2).note).toBe("The session has no thinking before this step");
+  expect(of(3)).toEqual({ st: "ok", text: "Straight to a command.", held: 0, note: null });
+  expect(of(4)).toEqual({ st: "none", text: "", held: 0, note: "The session has no thinking before this step" });
+  expect(of(7)).toEqual({ st: "ok", text: "Before the answer.", held: 0, note: null });
+  // Nothing of the turns around it.
+  expect(JSON.stringify([...got.cells])).not.toMatch(/earlier turn|later turn/);
+});
+
+test("thinking the agent withheld is said with its count, not shown as empty", async () => {
+  const s = plain(FILE);
+  const rows = ledgerBuild([s], { agent: "claude" }).rows.filter((r) => r.kind === "tr" && r.turn.n === 2);
+  const got = await readThinking({ read: reader(FILE).read, ts: s.turns[1].ts });
+  expect(thinkingView({ st: "ok", ...got }, cellOf(rows[5]))).toEqual({ st: "ok", text: "", held: 3, note: "3 thinking blocks, withheld by the agent" });
+  expect([heldText(1), heldText(3)]).toEqual(["1 thinking block, withheld by the agent", "3 thinking blocks, withheld by the agent"]);
+  // Text and withheld blocks in one step: the text, then the count.
+  expect(thinkingView({ st: "ok", found: true, cells: new Map([[1, { text: "Some.", held: 2 }]]) }, 1).note).toBe("And 2 thinking blocks, withheld by the agent");
+});
+
+test("a read stops once the turn is whole, finds a turn by its number where the session has no times, and says when the turn is gone", async () => {
+  const s = plain(FILE);
+  // Chunks of 600 bytes: the first turn is whole within the first, and the read ends before the file does.
+  const small = reader(FILE);
+  const first = await readThinking({ read: small.read, ts: s.turns[0].ts, base: 600 });
+  expect([...first.cells.values()].map((c) => c.text)).toEqual(["An earlier turn's thought."]);
+  const all = reader(FILE);
+  await readThinking({ read: all.read, ts: s.turns[2].ts, base: 600 });
+  expect(small.runs).toBeLessThan(all.runs);
+  const byN = await readThinking({ read: reader(FILE).read, n: 3 });
+  expect([...byN.cells.values()].map((c) => c.text)).toEqual(["A later turn's thought."]);
+  expect(await readThinking({ read: reader(FILE).read, ts: "2020-01-01T00:00:00.000Z" })).toEqual({ found: false, cells: new Map() });
+  expect(thinkingView({ st: "ok", found: false, cells: new Map() }, 1).note).toBe("The session no longer has this turn");
+  // A read told to stop answers nothing.
+  expect(await readThinking({ read: reader(FILE).read, n: 3, alive: () => false })).toBe(null);
+  expect([thinkingView(null, 1).note, thinkingView({ st: "wait" }, 1).note, thinkingView({ st: "err" }, 1).note]).toEqual(["Reading…", "Reading…", "Couldn't read the thinking from the session"]);
+});
+
+test("a Codex session's reasoning summary is its step's thinking, and an empty one is withheld", async () => {
+  let ord = 0;
+  const line = (s, type, payload) => ({ timestamp: at(s), ordinal: ord++, type, payload });
+  const f = join(dir, "rollout-2026-11-01T09-00-00-00000000-0000-4000-8000-000000000001.jsonl");
+  writeFileSync(f, `${[
+    line(0, "session_meta", { id: "00000000-0000-4000-8000-000000000001", cwd: "/work/demo" }),
+    line(0, "turn_context", { model: "model-b", effort: "medium" }),
+    line(1, "event_msg", { type: "item_completed", turn_id: "turn-0001", item: { type: "UserMessage", content: [{ type: "text", text: "Fix it" }] } }),
+    line(2, "response_item", { type: "reasoning", summary: [{ type: "summary_text", text: "Check the test first." }] }),
+    line(3, "response_item", { type: "function_call", name: "shell", call_id: "c1", arguments: JSON.stringify({ cmd: "ls" }) }),
+    line(4, "response_item", { type: "function_call_output", call_id: "c1", output: JSON.stringify({ output: "ok", metadata: { exit_code: 0, duration_seconds: 1 } }) }),
+    line(5, "response_item", { type: "reasoning", summary: [], encrypted_content: "xxxx" }),
+    line(6, "response_item", { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: "Fixed." }] }),
+    line(7, "event_msg", { type: "task_complete", duration_ms: 6000 }),
+  ].map((l) => JSON.stringify(l)).join("\n")}\n`);
+  const s = plain(f, "codex");
+  const rows = ledgerBuild([s], { agent: "codex" }).rows.filter((r) => r.kind === "tr");
+  const got = await readThinking({ read: reader(f, "codex").read, ts: s.turns[0].ts });
+  const by = Object.fromEntries(rows.map((r) => [r.tool ?? r.text, thinkingView({ st: "ok", ...got }, cellOf(r))]));
+  expect(by.shell).toMatchObject({ text: "Check the test first.", held: 0 });
+  expect(by["Fixed."]).toMatchObject({ text: "", held: 1, note: "1 thinking block, withheld by the agent" });
+});
+
+test("only an agent whose thinking a reader keeps has the tab: Claude Code and Codex, on the model's texts and on calls", () => {
+  expect(["claude", "codex", "pi", "opencode", "antigravity", "cursor"].map(keepsThinking)).toEqual([true, true, false, false, false, false]);
+  expect(rowTabs("model", { usage: true, thinking: true })).toEqual(["message", "usage", "thinking"]);
+  expect(rowTabs("call", { thinking: true })).toEqual(["input", "result", "timing", "thinking"]);
+  expect(rowTabs("turn", { usage: true, thinking: true })).toEqual(["turn", "usage", "timing"]);
+  expect([rowTabs("model", {}), rowTabs("call", {})]).toEqual([["message"], ["input", "result", "timing"]]);
+  expect(turnThinking(null)).toEqual(new Map());
+});

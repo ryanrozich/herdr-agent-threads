@@ -1664,6 +1664,7 @@ export default class Threads extends View {
     if (this.shareDue) { this.shareDue = false; if (this.query) this.askSearch(cx); cx.notify(); asked = true; }
     // The Trajectory detail's call, once its selection has settled (detailTick).
     this.detailTick(cx);
+    this.thinkTick(cx);
     return asked;
   }
   // A draw Herdr stopped is asked for again. From the 120 ms timer, and from the 1 s clock too
@@ -1678,6 +1679,7 @@ export default class Threads extends View {
   // stopped draw, or a Trajectory detail still settling or being read.
   fastBusy() {
     if (this.renderOpen || this.scrollSeenAt || this.stickyDue || this.shareDue) return true;
+    if (this.thinkBusy()) return true;
     const w = this.traj ? this.dwant : null;
     if (!w) return false;
     if (now() - w.at < DETAIL_SETTLE_MS + FAST_MS) return true;
@@ -4980,6 +4982,17 @@ export default class Threads extends View {
       if (was.chat) this.callVer = (this.callVer ?? 0) + 1;
       cx.notify();
     });
+  }
+
+  // One chunk of a session read with its thinking kept (core/thinking.js readThinking): the
+  // extractor's output with its "reasoning" argument, run on the session's machine.
+  async thinkRun(file, on, offset, chunk) {
+    this.thinkReads = (this.thinkReads ?? 0) + 1;
+    const h = harnessOfFile(file);
+    const r = on ? await shOn(await atOf(on), "core/extract.sh", [file, String(offset), String(chunk), h, "reasoning", String(REMOTE_OUT)])
+      : await exec("sh", [SCRIPT("core/extract.sh"), file, String(offset), String(chunk), h, "reasoning"]);
+    if (r.code !== 0) throw new Error(clean(r.stderr) || `extract.sh exit ${r.code}`);
+    return r.stdout;
   }
 
   // ---- the detail's long texts, in pages (pages.js, pagepane.js) ----
@@ -14080,6 +14093,8 @@ export default class Threads extends View {
     const list = this.ledgerList(t, shown, i, cols, inks, cx, right, this.workFolder());
     // The call the detail shows, for its read (detailWant); null with the detail closed.
     this.dwant = detail ? this.detailWant(selRow) : null;
+    // The turn whose thinking the detail shows, for its read (tabview.js thinkWant).
+    this.twant = detail ? this.thinkWant(selRow) : null;
     if (!detail) this.dmsg = null;
     const panel = detail ? this.ledgerDetail(t, detail, inks, right, shape.detailW, selRow) : null;
     // The detail's inner edge, where it is beside the list: a drag moves it (detail-edge.js).
@@ -14334,6 +14349,9 @@ export default class Threads extends View {
       .when(right, (el) => el.w(width ?? 300).h_full().border_l(1).border_color(t.border))
       .when(!right, (el) => el.w_full().h(h).border_t(1).border_color(t.border));
     const L = { ...TAB_NAMES, ...tabLabels(v) };
+    // With four tabs, a detail under DETAIL_FIGS_MIN leaves the line count out of Output, so
+    // the four names fit.
+    if (tabs.length > 3 && bodyW < DETAIL_FIGS_MIN) L.result = TAB_NAMES.result;
     // Input holds the input alone: the call's fields (its turn, start, time and result) are the
     // Timing tab's (core/timing.js callTiming).
     return box.child(head())

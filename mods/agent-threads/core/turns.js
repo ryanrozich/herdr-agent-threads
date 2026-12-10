@@ -453,6 +453,11 @@ function addStep(s, turn, name, id = null, e = null, owner = turn) {
   if (g?.k !== "group") { g = { k: "group", calls: [], count: 0 }; if (agent) g.agent = true; steps.push(g); }
   if (!text && reason) g.r = g.r ? `${g.r}\n\n${reason}` : reason;
   if (held) g.h = (g.h ?? 0) + held;
+  // The same by call, for a read that wants one call's reasoning (core/thinking.js): what came
+  // before this call with no text between, under the call's place in the group (g.count, which
+  // goes on past the calls the group names).
+  if (!text && reason) (g.rc ??= {})[g.count] = reason;
+  if (held) (g.hc ??= {})[g.count] = held;
   if (g.calls.length < STEP_CALLS) {
     g.calls.push(String(name ?? "tool"));
     // The call's id in the transcript, for calls.sh to find its input and output on demand.

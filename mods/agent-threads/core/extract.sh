@@ -2,8 +2,10 @@
 # agent-threads: read one chunk of a Claude Code, Codex, Pi, Cursor or Antigravity transcript from a
 # byte offset.
 # Usage: extract.sh <file> <offset> <max-bytes> [claude|codex|pi|cursor|antigravity] [reasoning] [limit]
-# A fifth argument "reasoning" (the ATIF export only, never the pane) keeps the model's
-# reasoning for Claude Code and Codex: its text, or a mark that it was withheld.
+# A fifth argument "reasoning" keeps the model's reasoning for Claude Code and Codex: its text,
+# or a mark that it was withheld. The ATIF export reads with it, and so does the Inspector's
+# Thinking tab, for one turn when the tab is picked (core/thinking.js). The pane's own read of
+# a session never does.
 # A sixth sets the output ceiling in bytes (6291456 when absent or empty): a session on another
 # machine is read with 4194304, so its output stays well inside what Herdr brings back from there.
 # The jq programs run under Node on a machine without jq (jqp, lines.sh).
