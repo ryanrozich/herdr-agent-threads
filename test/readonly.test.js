@@ -54,7 +54,7 @@ const REMOTE_BOOT = `export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[
 // mod's own core/rpc.sh --daemon (node on server/daemon.js) there and nothing else; no agent,
 // no typing. This exact line, in main.js.
 const RPC_SH_WRITES = [
-  `trap 'kill "$w" "$j" 2> /dev/null; echo "!" >&3; rm -f "$box/r.$n" "$box/q.$n"; exit 7' HUP INT TERM`,
+  `[ -n "$pid" ] && trap 'kill \${w:+"$w"} \${j:+"$j"} 2> /dev/null; { echo "!" >&3; } 2> /dev/null; rm -f "$box/r.$n" "$box/q.$n"; exit 7' HUP INT TERM`,
   `printf '%s\\n' "$1" > "$box/q.$n"`,
   `exec 3<> "$box/r.$n"`,
   `printf '%s\\n' "$n" 1<> "$box/in"`,
