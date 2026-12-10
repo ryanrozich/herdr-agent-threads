@@ -13900,10 +13900,11 @@ export default class Threads extends View {
   // along the bottom also headParts: a heading's figures by the list's width), so the size
   // callback counts a 1 px change across any of them. "" in the Chat's own pane.
   dockForm(x) {
-    if (!this.trajPane) return "";
+    // The rows' mark is the kind's word from WIDE_MIN (ledger.js rowMark), in every pane.
+    if (!this.trajPane) return x >= WIDE_MIN ? "|w" : "";
     if (this.trajDock !== "bottom") {
       const R = trajLayout(x, "right");
-      return `|${R.side}${R.cols.start ? "s" : ""}${R.cols.bar ? "b" : ""}${R.cols.filters ? "f" : ""}`;
+      return `|${R.side}${R.cols.start ? "s" : ""}${R.cols.bar ? "b" : ""}${R.cols.filters ? "f" : ""}${x >= WIDE_MIN ? "w" : ""}`;
     }
     const L = trajLayout(x, "bottom", this.tdetail ?? true);
     const h = headParts({ calls: 1, tokens: 1 }, L.listW);
