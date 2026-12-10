@@ -355,8 +355,9 @@ test("read through this computer's server, the pane goes on in the copy at the s
 
 // A terminal on another machine: the copy is looked for there, and read there, through the
 // machine's session server or, without one, with the reader over exec.
-for (const server of [true, false]) {
-  test(`on another machine ${server ? "with" : "without"} a session server, the pane goes on in the copy`, async () => {
+// named: Claude Code's session record names the copy by the time the pane looks.
+for (const [server, named] of [[true, false], [true, true], [false, false]]) {
+  test(`on another machine ${server ? "with" : "without"} a session server, the pane goes on in the copy${named ? " its record names" : ""}`, async () => {
     const m = fakeMachine("m1", { server });
     const h = home(join(m.root, ".claude"));
     h.record(PID, 1);
@@ -370,6 +371,7 @@ for (const server of [true, false]) {
     // before it would be one of the files the folder already had.
     const follows = () => H.log.filter((e) => e[0] === "exec-on" && String(e[3]).endsWith("/core/rpc.sh") && JSON.parse(e[4]).op === "follow").length;
     if (server) expect(await waitFor(() => follows() >= 2, 20000)).toBe(true);
+    if (named) h.record(PID, 2);
     const c = h.copy(1, 2, 4, new Date());
     h.grow(2, c.rest, new Date());
     // With a server the pane is asked nothing: the server's follow names the new transcript,
@@ -380,6 +382,7 @@ for (const server of [true, false]) {
     expect(v.current().on).toBe("m1");
     expect(Boolean(v.current().srv)).toBe(server);
     expect(prompts(v)).toEqual([1, 2, 3, 4]);
+    expect(v.copied).toEqual({ n: 1, record: named ? "named" : "left", from: "0501", to: "0502" });
   }, 60000);
 }
 
