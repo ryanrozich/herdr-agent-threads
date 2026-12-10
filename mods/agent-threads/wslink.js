@@ -1,5 +1,5 @@
 // agent-threads: the window's one connection to this computer's session server, over its
-// WebSocket (server/ws.js), for local panes when the beta switch is on (settings serverLocal).
+// WebSocket (server/ws.js), for local panes unless the settings turn it off (serverLocal).
 // main.js keeps it in the window's state (budget.js windowState) and hands it what it needs:
 // info() (the server's host, port and token, starting the server when none runs), connect(url)
 // (gpui-kit's WebSocket.connect), sleep(ms) and spawn(fn) (a pane's cx: a Herdr mod has no
@@ -30,18 +30,37 @@
 //   of its own, so it takes one of those places itself until it is answered, and waits for one
 //   when all are taken: the server never owes more than IN_FLIGHT replies. A server without
 //   the op is sent nothing, and the requests end by themselves as before.
+// - A server that is there and says nothing (its process stopped, or another program on its
+//   port) closes no socket, so nothing above would ever end. Two waits are bounded, on the
+//   pane's own one-shot timer (after(ms, fn), main.js after) and the clock (now()):
+//   a request's reply is waited for until REPLY_SLACK_MS after the request's own wait (its
+//   wait_ms, else the server's default) and after the last message read, whichever is later,
+//   and then the socket is dropped as if it had closed (the reconnect schedule runs); one try at
+//   a connection (the server's info, the socket, its hello) is given OPEN_MS, and one that runs
+//   out ends the schedule, since the next would wait as long. A link given no after bounds
+//   neither.
 // No timer functions here: the module loads in Herdr (test/server-terminal.test.js).
-import { CREDITS, V, capsOf } from "./server/protocol.js";
+import { CREDITS, V, WAIT_DEFAULT, capsOf } from "./server/protocol.js";
 
 export const BACKOFF = [250, 1000, 2000, 5000, 10000];
 export const IN_FLIGHT = 3;
+export const REPLY_SLACK_MS = 8000;
+export const OPEN_MS = 15000;
+// What open() gives for a try that ran out of time.
+export const LATE = "late";
 
 const lostError = () => Object.assign(new Error("The connection to this computer's session server was lost"), { lost: true });
 const cancelledError = () => Object.assign(new Error("The request was cancelled"), { code: "cancelled", retry: "no" });
 
 export class WsLink {
-  constructor({ info, connect, sleep, spawn, backoff = BACKOFF }) {
-    Object.assign(this, { info, connect, sleep, spawn, backoff });
+  constructor({ info, connect, sleep, spawn, backoff = BACKOFF, after = null, now = Date.now }) {
+    Object.assign(this, { info, connect, sleep, spawn, backoff, after, now });
+    // The two bounds (see the top), when the last message was read, and when the timers out
+    // for an overdue reply are due.
+    this.replySlackMs = REPLY_SLACK_MS;
+    this.openMs = OPEN_MS;
+    this.heardAt = 0;
+    this.watches = [];
     // new, opening, up, retrying or down.
     this.state = "new";
     this.sock = null;
@@ -76,7 +95,7 @@ export class WsLink {
     this.spawn(async () => {
       const ok = await this.open().catch(() => false);
       if (this.state !== "opening") return;
-      this.settle(ok ? "up" : "down");
+      this.settle(ok === true ? "up" : "down");
     });
     return this.ready();
   }
@@ -91,13 +110,39 @@ export class WsLink {
     this.state = state;
     if (state === "down") {
       this.downAt = Date.now();
+      // For whoever keeps the link (localsrv.js): when it went down.
+      try { this.onDown?.(); } catch { /* the keeper's */ }
       for (const sub of this.subs.values()) { try { sub.lost(); } catch { /* the pane's */ } }
     }
     for (const w of this.waiters.splice(0)) w(state === "up");
   }
 
+  // Runs fn once the clock reads due, on the pane's timer: one that comes early is asked for
+  // again.
+  at(due, fn) {
+    const left = due - this.now();
+    if (left <= 0) fn();
+    else this.after(left, () => this.at(due, fn));
+  }
+  // One try at a connection: true, false, or LATE once openMs have passed with no end to it.
+  // The socket the try had by then is let go. Whoever asked takes the link down on LATE (start,
+  // retry), so what the try gets later finds it down and is closed (openNow).
+  open() {
+    const tried = this.openNow().catch(() => false);
+    if (!this.after) return tried;
+    return new Promise((resolve) => {
+      let over = false;
+      const end = (r) => { if (!over) { over = true; resolve(r); } };
+      tried.then(end);
+      this.at(this.now() + this.openMs, () => {
+        if (over) return;
+        if (this.sock) this.drop(this.sock, false);
+        end(LATE);
+      });
+    });
+  }
   // A connection: the server's info, the socket, its reader, then hello with the token.
-  async open() {
+  async openNow() {
     const info = await this.info();
     if (!info || this.state === "down") return false;
     const sock = await this.connect(`ws://${info.host}:${info.port}/`).catch(() => null);
@@ -125,6 +170,7 @@ export class WsLink {
     this.drop(sock, true);
   }
   take(text, sock) {
+    this.heardAt = this.now();
     let m = null;
     try { m = JSON.parse(typeof text === "string" ? text : String(text)); } catch { return; }
     if (!m || typeof m !== "object") return;
@@ -221,8 +267,31 @@ export class WsLink {
       if (q.target != null && !this.pending.has(q.target)) continue;
       this.pending.set(q.msg.id, q);
       this.out++;
+      // When the server's own wait for this request is over.
+      q.due = this.now() + (Number.isInteger(q.msg.wait_ms) ? q.msg.wait_ms : WAIT_DEFAULT);
       if (!this.put(q.sock, q.msg)) { this.drop(q.sock, true); return; }
     }
+    this.watch();
+  }
+  // While a request is out, a timer for the moment its reply is overdue: replySlackMs after
+  // the earliest wait among them ends, or after the last message read when that is later. Then
+  // the server is not answering, and the socket is dropped as one that closed. A timer already
+  // out for that moment or sooner asks again when it runs, so there is one at most times, and
+  // none while the link is idle.
+  watch() {
+    if (!this.after || !this.sock) return;
+    let due = Infinity;
+    for (const q of this.pending.values()) due = Math.min(due, q.due);
+    if (due === Infinity) return;
+    const at = Math.max(due, this.heardAt) + this.replySlackMs;
+    const now = this.now();
+    if (at <= now) { this.drop(this.sock, true); return; }
+    if (this.watches.some((t) => t <= at)) return;
+    this.watches.push(at);
+    this.after(at - now, () => {
+      this.watches.splice(this.watches.indexOf(at), 1);
+      this.watch();
+    });
   }
 
   // The socket is gone: every request out fails, and an up link tries again (retry).
@@ -245,8 +314,11 @@ export class WsLink {
     for (const ms of this.backoff) {
       await this.sleep(ms);
       if (this.state !== "retrying") return;
-      if (!(await this.open().catch(() => false))) continue;
+      const ok = await this.open().catch(() => false);
       if (this.state !== "retrying") return;
+      // A try that ran out of time ends the schedule: the next would wait as long.
+      if (ok === LATE) break;
+      if (!ok) continue;
       const sock = this.sock;
       for (const [key, sub] of this.subs) await this.subscribeNow(key, sub);
       if (this.sock !== sock) continue;

@@ -114,7 +114,7 @@ import { splitAddress, fileKey, sessionKeyOn, coreHash, parseHello, REMOTE_FILES
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
-import { WsLink, BACKOFF as WS_BACKOFF } from "./wslink.js";
+import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn } from "./localsrv.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
@@ -472,7 +472,7 @@ const CARD_SECTIONS = [
   ["Layout", ["railSide", "keyHints", "statusLine"]],
   ["Links and keys", ["linkRules", "quoteKey"]],
   ["File", ["file"]],
-  ["Beta", ["serverLocal"]],
+  ["Session server", ["serverLocal"]],
 ];
 // A text button's size: the usual, and the card's, which is the height of its rows' controls.
 const BUTTON = { h: 26, px: 9, gap: 5, icon: 13 };
@@ -718,6 +718,8 @@ async function askMachine(on) {
   if (!m) return null;
   const dir = coreDir(m.home, core.hash);
   if (!m.ok) return { ...m, dir, ready: false };
+  // This computer without the server's Node: no script is written here, no server asked.
+  if (!on && !canServe(m)) return { ...m, dir, ready: false, server: false, serverWhy: noServeWhy(m) };
   if (!m.hashOk || rewrite().has(on)) {
     const b = await exec("sh", bootArgs(dir, core.hash, core.texts), onOpt(on)).catch(() => null);
     if (b?.code !== 0) return { ...m, dir, ready: false, unwritable: true };
@@ -831,45 +833,21 @@ const capsOn = (on) => (on ? machines().get(on)?.m?.serverCaps : windowState().w
 // the pane's last read (a page of older turns put before the ones held changes nothing the
 // server searched). With no cursor: its turns, the oldest turns let go of, and its version.
 const searchStamp = (s) => `${s.turns.length}.${droppedOf(s)}.${s.version ?? 0}`;
-// This computer's session server, over its WebSocket (wslink.js), for local panes while the
-// settings card's beta switch is on (serverLocal). One link for the window: the server is
-// started here as a terminal, as on another machine (machineOf(null), startServer), its port and
-// token read with core/rpc.sh --ws, and the link opened. A link that went down is not opened
-// again for WS_RETRY_MS (or until the switch is turned off and on), and its panes read with the
-// local reader meanwhile. With the switch off nothing here runs.
-const WS_RETRY_MS = MACHINE_MS;
-function localLinkOf() {
-  return windowState().ws ?? { request: () => Promise.reject(Object.assign(new Error("No connection to this computer's session server"), { lost: true })), up: false };
-}
-// The link runs its reader on the cx of the pane that opened it (owner): when that pane closes,
-// the link is let go and its other panes open a new one on theirs (forget).
-function localLink(cx, owner, backoff = WS_BACKOFF) {
-  const w = windowState();
-  if (w.ws && !(w.ws.state === "down" && Date.now() - (w.ws.downAt ?? 0) > WS_RETRY_MS)) return w.ws;
-  w.ws = new WsLink({ info: localWsInfo, connect: wsConnect, sleep: (ms) => cx.sleep(ms), spawn: (fn) => cx.spawn(() => fn()), backoff });
-  w.ws.owner = owner;
-  // Opened while the window rests: its pushes are held from the first (Threads restCheck).
-  w.ws.rest(!windowShown());
-  w.ws.start();
-  return w.ws;
-}
-// The server's host, port and token, asked of this computer afresh (its server started when
-// none answers): null when there is none.
+// This computer's session server's host, port and token for the window's link (localsrv.js),
+// asked afresh (its server started when none answers): null when there is none. A computer
+// whose Node cannot run it is not asked again for an hour (setLocalNo).
 async function localWsInfo() {
   forgetMachine(null);
   const m = await machineOf(null).catch(() => null);
+  if (isNodeWhy(m?.serverWhy)) setLocalNo(m.serverWhy);
   if (!m?.ready || !m.server) return null;
   const r = await shOn({ on: null, dir: m.dir, m }, "core/rpc.sh", ["--ws"]).catch(() => null);
   let j = null;
   if (r?.code === 0) { try { j = JSON.parse(String(r.stdout).trim()); } catch { j = null; } }
   return j && j.host === "127.0.0.1" && Number.isInteger(j.port) && typeof j.token === "string" ? j : null;
 }
-// gpui-kit's WebSocket, loaded only once a link is opened: a Herdr without it refuses, and the
-// pane reads with the local reader.
-async function wsConnect(url) {
-  const { WebSocket } = await import("websocket");
-  return WebSocket.connect(url);
-}
+// gpui-kit's WebSocket, loaded only once a link is opened (localsrv.js does without one).
+const wsModule = () => import("websocket");
 // Whether sessions on machine on (this computer: null) are read through its session server now.
 const srvUp = (on) => (on ? serverOn(on) : windowState().ws?.up === true);
 // A session's address in a request to the server: its file, harness, and for OpenCode its
@@ -1618,6 +1596,7 @@ export default class Threads extends View {
       // (budget.js sweepGhosts), unless this timer itself was held up (a sleep).
       if (this.mem) { const at = Date.now(); if (this.lastTick == null || at - this.lastTick <= TICK_GAP) sweepGhosts(this.mem, at); this.mem.beat = at; pruneWindow(); }
       this.watchRead(cx);
+      if (this.readHeld && !this.prefsLoaded) { this.prefsLate = true; this.read(cx); }
       // While the window is not on screen, only the beat above, a read already under way and a
       // pin save that is due go on.
       if (this.restCheck(cx)) {
@@ -2026,6 +2005,7 @@ export default class Threads extends View {
       if (text === this.prefsRaw && this.prefsLoaded) return;
       this.prefsLoaded = true;
       this.applyPrefs(text, cx);
+      if (this.readHeld) this.read(cx);
       // A file from an earlier build: written once with the current mark (settings.js LOOK),
       // so what it reads as now (agent messages off the rail) is what it holds. Once per
       // text: a write that does not land is not tried again on the same text.
@@ -2042,10 +2022,20 @@ export default class Threads extends View {
     this.applyExtras(text, cx);
   }
 
+  // The Session server switch as the file has it: a local session is read again, through the
+  // server or with the local reader (read decides, and starts over when the reader changes).
+  serverSet(on, cx) {
+    const wasLocal = this.serverLocal === true;
+    const was = this.localOn();
+    this.serverLocal = on;
+    if (wasLocal && !on) this.wsLetGo();
+    if (cx && was !== this.localOn() && this.current() && !this.current().on) this.read(cx);
+  }
+
   // quoteKey, the link rules and the sender rules, compiled once here (never while drawing).
-  // A file that does not parse keeps the ones last read.
+  // A file that does not parse keeps the ones last read; the server switch goes by its text.
   applyExtras(text, cx = null) {
-    if (text != null && String(text).trim() !== "" && parseSettings(text).error) return;
+    if (text != null && String(text).trim() !== "" && parseSettings(text).error) { this.serverSet(serverWantedIn(text), cx); return; }
     const x = parseExtras(text);
     const quoteWas = this.quoteKey;
     this.quoteKey = x.quoteKey;
@@ -2054,12 +2044,7 @@ export default class Threads extends View {
     if (this.quoteKey !== quoteWas && this.fieldFocused !== "quote") { this.quoteDraft = null; this.setQuoteField(this.quoteKey); }
     this.prefsNotes = x.notes;
     this.trajPrefs = x.trajectory;
-    // The beta switch: a local session is read again, through the server or with the local
-    // reader (read decides, and starts over when the reader changes).
-    const wasLocal = this.serverLocal === true;
-    this.serverLocal = x.serverLocal;
-    if (wasLocal && !this.serverLocal) this.wsLetGo();
-    if (cx && wasLocal !== this.serverLocal && this.current() && !this.current().on) this.read(cx);
+    this.serverSet(x.serverLocal, cx);
     this.trajNotes = x.trajNotes;
     this.linkNotes = x.linkNotes;
     this.senderNotes = x.senderNotes;
@@ -2658,6 +2643,10 @@ export default class Threads extends View {
     // A refusal is for its session: another one (a /clear, a new session) is read.
     if (this.refused && this.refused.file !== s?.file) this.refused = null;
     if (!s || this.refused) return;
+    // A session of this computer waits for the settings, which say whether its server reads it:
+    // readPrefs starts the read, or the 1 s timer when they have not come (prefsLate).
+    if (!s.on && !this.prefsLoaded && !this.prefsLate && !localNo()) { this.readHeld = true; return; }
+    this.readHeld = false;
     // A Pinned or Trajectory pane on a session another pane found too large for the window
     // reads none of it (budget.js), counting the other panes and this pane's other sessions,
     // as the guard after each chunk does.
@@ -2753,8 +2742,9 @@ export default class Threads extends View {
             beat();
             try { return await this.wsUp(cx); } finally { if (live()) { this.readWaiting = false; beat(); } }
           };
-          // This computer's sessions: through its own server only with the beta switch on.
-          const srv = s.on ? serverOn(s.on) : this.serverLocal === true && (await linkUp());
+          // This computer's sessions: through its own server unless the switch is off or its
+          // Node cannot run one (localOn).
+          const srv = s.on ? serverOn(s.on) : this.localOn() && (await linkUp());
           if (!live()) return;
           if (!s.on && !srv && this.serverLocal !== true) this.wsLetGo();
           else if (!s.on && !srv && this.wsSubbed) { windowState().ws?.unsubscribe(this); this.wsSubbed = null; }
@@ -3190,10 +3180,13 @@ export default class Threads extends View {
   // draw that found it due (olderNow), and from the 1 s timer; never while the window rests.
   olderCheck(cx) { paneCheck(this, cx); }
   olderNow() { return paneDue(this); }
+  // Whether this computer's sessions are read through its server: the switch is on (it is
+  // unless the settings say false) and nothing says this computer cannot run one (localNo).
+  localOn() { return this.serverLocal === true && !localNo(); }
   // Whether this computer's link is up, opened for the window first if need be (localLink).
-  // With the beta switch off, never: no link is opened, and no server started here.
-  wsUp(cx) { return this.serverLocal === true ? localLink(cx, this, this.wsBackoff ?? WS_BACKOFF).ready() : Promise.resolve(false); }
-  // The beta switch turned off: this pane no longer follows through the link, and once no pane
+  // Never when localOn is false: no link is opened, and no server started here.
+  wsUp(cx) { return this.localOn() ? localLink(cx, this, { info: localWsInfo, mod: wsModule, shown: windowShown, backoff: this.wsBackoff }).ready() : Promise.resolve(false); }
+  // The switch turned off: this pane no longer follows through the link, and once no pane
   // does, the window lets it go. Left open, a link with nothing to follow would see the server
   // end after its idle time, and reconnecting would start the server here again, switch off.
   wsLetGo() {
@@ -8698,7 +8691,8 @@ export default class Threads extends View {
       case "statusLine": this.changePrefs({ statusLine: !this.prefs.statusLine }, cx); return true;
       case "serverLocal": {
         this.serverLocal = this.serverLocal !== true;
-        if (!this.serverLocal) this.wsLetGo();
+        // Turned on by hand: a computer found without the server's Node is asked again.
+        if (this.serverLocal) clearLocalNo(); else this.wsLetGo();
         this.changePrefs({}, cx, { serverLocal: this.serverLocal });
         if (this.current() && !this.current().on) this.read(cx);
         return true;
