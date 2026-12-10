@@ -127,6 +127,8 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       const isReply = i === replyAt;
       r.lk = isReply || c.final ? "reply" : "text";
       r.text = firstLine(c.text) || " ";
+      // The response that wrote it, for the detail's Usage tab (usage.js responseOf).
+      if (c.by != null) r.by = c.by;
       if (c.start != null && t0 != null) r.start = c.start - t0;
       else r.startQ = true;
       if (isReply) {

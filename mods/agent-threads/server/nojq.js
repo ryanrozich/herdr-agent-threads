@@ -309,10 +309,11 @@ function assistantEvent(l, emit, named) {
     return;
   }
   const end = endsReply(l);
+  const mid = get(l, "message", "id");
   const content = opt(() => get(l, "message", "content"));
   for (const b of each(content === NONE ? null : content)) {
     if (!isObj(b)) continue;
-    if (b.type === "text") emit({ k: "t", t: cap(alt(() => get(b, "text"), () => "")), ts, ...(end ? { a: 1 } : {}) });
+    if (b.type === "text") emit({ k: "t", t: cap(alt(() => get(b, "text"), () => "")), ts, ...(end ? { a: 1 } : {}), ...(typeof mid === "string" ? { id: mid } : {}) });
     else if ((named.reasoning ?? "") === "1" && (b.type === "thinking" || b.type === "reasoning" || b.type === "analysis" || b.type === "redacted_thinking")) {
       const r = b.type === "redacted_thinking" ? "" : gsub(tostr(alt(() => get(b, "text"), () => get(b, "thinking"), () => "")), TRIM, "");
       emit(len(r) > 0 ? { k: "h", t: cap(r), ts } : { k: "h", w: 1, ts });
@@ -501,7 +502,7 @@ function piReply(l, m, emit) {
   const stop = get(m, "stopReason");
   for (const b of each(opt(() => get(m, "content")) === NONE ? null : get(m, "content"))) {
     if (!isObj(b)) continue;
-    if (b.type === "text" && len(alt(() => get(b, "text"), () => "")) > 0) emit({ k: "t", t: cap(b.text), ...(stop === "stop" ? { a: 1 } : {}) });
+    if (b.type === "text" && len(alt(() => get(b, "text"), () => "")) > 0) emit({ k: "t", t: cap(b.text), ...(stop === "stop" ? { a: 1 } : {}), ...(typeof l.id === "string" ? { id: l.id } : {}) });
     else if (b.type === "toolCall") emit({ k: "u", n: alt(() => get(b, "name"), () => "tool"), id: get(b, "id") });
   }
   const u = alt(() => get(m, "usage"), () => null);
