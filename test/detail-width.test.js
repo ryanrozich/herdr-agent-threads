@@ -136,7 +136,7 @@ test("the detail's second tab is named Output: its label with the line count, an
   expect(tabLabels(callView({ st: "ok", input: "ls", out: "a\nb", lines: 36 }))).toEqual({ input: "Input", result: "Output 36" });
   expect(tabLabels(null)).toEqual({ input: "Input", result: "Output" });
   const rows = keySheet("q", { ledger: true, call: "tabs" }).flatMap(([, list]) => list).map(([, what]) => what);
-  expect(rows).toContain("The detail's Input or Output tab");
+  expect(rows).toContain("The detail's previous or next tab");
   expect(rows).toContain("Open the call's output in the viewer");
   expect(rows.filter((x) => /\bResult\b|call's result/.test(x))).toEqual([]);
 });
@@ -203,8 +203,8 @@ async function dragBy(v, cx, dx) {
   await settled(cx);
 }
 
-// On the try branch: with the detail read to its end (#536) the cut line and its second Open in
-// viewer are gone, so the one way into the viewer is the button under the text.
+// The detail reads the output to its end, so there is no cut line and no second Open in viewer:
+// the one way into the viewer is the button under the text.
 test("on the Output tab the way into the viewer and Copy say output in their tooltips, and the cut line's button is gone", async () => {
   for (const p of [...BESIDE, UNDER]) {
     const { v, cx } = await detailPane(p);

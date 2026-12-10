@@ -23,6 +23,7 @@
      {
       "kind": "message",
       "text": "Searching the templates.",
+      "by": "00000003",
       "start": null,
       "end": null
      },
@@ -47,6 +48,7 @@
      {
       "kind": "message",
       "text": "Three pages still load `legacy-analytics.js`:\n\n1. `pages/checkout.tsx`\n2. `pages/account/orders.tsx`\n3. `pages/help.tsx`",
+      "by": "00000005",
       "start": null,
       "end": 1793524816000
      }
@@ -78,6 +80,7 @@
      {
       "kind": "message",
       "text": "Removed the script tag from all three pages. Nothing else imports it, so `legacy-analytics.js` can go too.",
+      "by": "00000007",
       "start": null,
       "end": 1793524887000
      }

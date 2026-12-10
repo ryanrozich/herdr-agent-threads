@@ -11,6 +11,8 @@ Tested on Claude Code 2.1.318, Codex CLI 0.160.0, OpenCode 1.19.5 and 2.2.5, Pi 
 | Prompts, replies, search, copy, quote, links | Yes | Yes | Yes | Yes | Yes | Yes |
 | Pasted images | Yes | Yes | Yes | Yes, while the temporary file Pi saved is on disk | No, the word `[Image]` shows in their place | No |
 | Tokens, time, model, tool count, cache hit | Yes | Yes | Yes | Yes | Tool count, and the time of a turn the pane watched. No tokens, model or cache | Yes, with the model you chose in agy |
+| Tokens by kind in the Inspector's Usage tab | Yes | Yes, with how full the context window is | Yes | Yes | No | Yes; it records no cache writes, so that line is 0 |
+| Which model response wrote a text, for its own tokens there | By the message's id | The next count after the text | The next count after the text | By the entry's id | No | The next count after the text |
 | Agent messages | Yes | Yes | No | No | No | No |
 | Subagent states (working, back, failed) and times | Yes | No | No | No | No | No |
 | Each call's command and output, in an open group | Yes | Yes | Yes | Yes | No, Cursor records no call ids or output, so tool names only | Yes |
@@ -26,7 +28,11 @@ Where an agent has no data, the pane leaves the feature out:
 - **Cursor records no tokens, model or turn time.** The pane leaves out tokens, model and cache. A turn shows a time only when the pane watched it run, from when Cursor wrote the prompt (a few seconds after you sent it) to the turn's end. A turn read from the file later shows none. A prompt's clock time is Cursor's own, to the minute.
 - **Cursor keeps no pasted image in its transcript.** It writes the word `[Image]` where the image was, and the pane shows that word.
 - **Cursor joins thinking onto the reply.** Thinking it hides is the word `[REDACTED]` after the reply, and the pane drops it. Thinking it keeps has no mark that tells it apart from the reply, so the pane shows the reply as Cursor stored it. In testing, Composer's thinking was hidden and Grok 4.7 stored none.
-- **A Codex, OpenCode or Pi turn with no usage on record**, such as one you stopped right away, shows no token count. Claude Code's cards still show theirs.
+- **A Codex, OpenCode or Pi turn with no usage on record**, such as one you stopped right away, shows no token count. Claude Code's cards still show theirs. In the Inspector, such a turn's Usage tab says the session has no token count for it, where another turn of the session has one.
+- **Cursor has no Usage tab in the Inspector**, since its session records no tokens.
+- **Codex, OpenCode and Antigravity do not name the response a text is of.** They write a response's token count after its text, so the Usage tab of a text shows the next count written after it, and says so. If a response wrote no count at all, its text would show the count of the response after it.
+- **Only Codex states its context window**, so only its Usage tab says how full the context was ("136k of 272k, 50%"). The others give the size of the prompt alone.
+- **No agent records a price, when a response began to arrive, or tokens for a single tool call.** So the Usage tab shows no cost, no tokens per second and no time to first token, and a call has no Usage tab.
 - **Antigravity keeps no pasted image the pane can read.** Its prompts show as text.
 - **Antigravity's `--remote-agent` runs the conversation on a remote agent.** Its transcript is not on this computer, so the pane cannot find it.
 - **Codex, OpenCode, Pi, Cursor and Antigravity report no status to Herdr here**, so the pane looks for a new session every 3 seconds, and a quote pressed while they work has no "will queue it" message.
