@@ -217,5 +217,5 @@ test("the read loop's chunk sizes are the pane's", async () => {
   const idx = await import("../mods/agent-threads/server/index.js").catch(() => null);
   expect(idx?.CHUNK).toBe(constant("CHUNK"));
   expect(idx?.READ_CHUNK).toBe(constant("READ_CHUNK"));
-  expect(constant("CHUNK")).toBe(2 * 1024 * 1024);
+  expect([constant("CHUNK"), constant("READ_CHUNK")]).toEqual([2 * 1024 * 1024, 16 * 1024 * 1024]);
 });

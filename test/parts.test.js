@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { Threads, modDir } from "./render-harness.js";
 // The classes the loop names and the file of each (namedIn, fileOf) are read in
 // test/pane-files.js, which the tests that read the pane's whole text use too.
-import { fileOf, namedIn, paneFiles, partFiles } from "./pane-files.js";
+import { fileOf, importsOf, namedIn, paneFiles, partFiles } from "./pane-files.js";
 
 // The methods a class writes, read from its text: `  name(` at the class's own indent, from the
 // line that opens the class to the `}` that closes it.
@@ -62,18 +62,21 @@ test("no method of the pane is written twice: in main.js's class and in a file i
   expect(names).toEqual(paneNames());
   // A test that reads the pane's whole text reads main.js, each of these files and shared.js,
   // then every other file main.js loads: one it imports itself, one only a file of its methods
-  // imports, and one two imports away. Not a file only the session server loads, and not
-  // build.js, which main.js loads with import() and may be missing.
+  // imports, one two imports away, and build.js, which it loads with import(). Not a file only
+  // the session server loads.
   const read = paneFiles().map((f) => f.file);
   const first = ["main.js", ...files.map((f) => f.file), "shared.js"];
   expect(read.slice(0, first.length)).toEqual(first);
   expect(read.slice(first.length)).toEqual(read.slice(first.length).sort());
   expect(new Set(read).size).toBe(read.length);
-  expect(read).toEqual(expect.arrayContaining(["ui.js", "budget.js", "server/protocol.js", "core/turns.js", "core/ids.js"]));
-  expect(read.filter((f) => f === "build.js" || (f.startsWith("server/") && f !== "server/protocol.js"))).toEqual([]);
-  // Every relative import any of them names is one of them, so none is left unread.
-  const imports = (f) => [...f.text.matchAll(/\bfrom\s+"(\.{1,2}\/[^"]+)"/g)].map((m) => join(f.file, "..", m[1]));
-  expect(paneFiles().flatMap((f) => imports(f).filter((n) => !read.includes(n)).map((n) => `${f.file}: ${n}`))).toEqual([]);
+  expect(read).toEqual(expect.arrayContaining(["ui.js", "budget.js", "server/protocol.js", "core/turns.js", "core/ids.js", "build.js"]));
+  expect(read.filter((f) => f.startsWith("server/") && f !== "server/protocol.js")).toEqual([]);
+  // Every file any of them imports is one of them, so none is left unread.
+  expect(paneFiles().flatMap((f) => importsOf(f.text, f.file).filter((n) => !read.includes(n)).map((n) => `${f.file}: ${n}`))).toEqual([]);
+  // Each way a file can be loaded is read: names over one line or several, an export from,
+  // no names at all, import(), either quote, and a folder up.
+  const forms = 'import { a } from "./a.js";\nimport {\n  b,\n} from "./b.js";\nexport * from "./c.js";\nimport "./d.js";\nimport(\'./e.js\').then(() => {});\nimport { f } from "../f.js";\nimport { View } from "gpui-kit";\n';
+  expect(importsOf(forms, "core/x.js")).toEqual(["core/a.js", "core/b.js", "core/c.js", "core/d.js", "core/e.js", "f.js"]);
 });
 
 test("the check catches a name written in the class and in a file, a name written in two files, and a method the scan cannot read", () => {

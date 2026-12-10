@@ -6,7 +6,7 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { method, methodsText } from "./pane-files.js";
+import { method, methodFilesText } from "./pane-files.js";
 import { railDay, railSwell, RAIL } from "../mods/agent-threads/ui.js";
 
 import {
@@ -1155,7 +1155,7 @@ test("level 3 lines draw paths from the terminal's working folder, or from ~, an
   // The call line, the group's current call and each output line go through it; the
   // transcript and the call entries keep the full text.
   // Read from the pane's methods, in whichever file each is written (test/pane-files.js).
-  const src = methodsText();
+  const src = methodFilesText();
   expect(src).toContain("wrapCap(this.short(callText(r.name, c?.input))");
   expect(src).toContain("current: last?.input ? this.short(callText(");
   expect(src).toContain(".child(this.short(l) || \" \")");

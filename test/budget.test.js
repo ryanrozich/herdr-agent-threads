@@ -12,7 +12,7 @@ import {
 } from "../mods/agent-threads/budget.js";
 import { turnId, turnIds } from "../mods/agent-threads/pins.js";
 import { drawRange, fixture, H, makeCx, modDir, PINS, settle, setup, Threads, unsliced, until } from "./render-harness.js";
-import { methodsText } from "./pane-files.js";
+import { methodFilesText } from "./pane-files.js";
 
 setup();
 
@@ -761,7 +761,7 @@ test("every field of a pane that holds a turn's key, walked through Maps, Sets, 
   expect([...moved.map(([f]) => f), ...reset].filter((f) => TEXT_FIELDS.includes(f))).toEqual([]);
   // Each name on the lists is a field the pane's code names, in whichever file its methods are
   // written (test/pane-files.js); one init() does not make is marked lazy.
-  const source = methodsText();
+  const source = methodFilesText();
   for (const f of [...moved.map(([f]) => f), ...reset]) expect([f, new RegExp(`this\\.${f}\\b`).test(source)]).toEqual([f, true]);
   for (const [f, , opt] of moved) if (!opt?.lazy) expect([f, Object.hasOwn(v, f)]).toEqual([f, true]);
   // A session's worth of use: the outline, the Select view, a turn opened with its line, a

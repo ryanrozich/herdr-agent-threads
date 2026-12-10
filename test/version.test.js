@@ -106,10 +106,14 @@ test("main.js loads build.js only through a dynamic import that catches, so a mi
   // Nor does any other file main.js loads (test/pane-files.js), one in a folder of the mod
   // included: main.js loads each of those at its start, so a build.js missing under one would
   // stop the pane too.
-  const STATIC = /^import .* from "(?:\.\.?\/)+build\.js";$/m;
+  // Any static form: names from it (the line that ends a list over several lines too), an
+  // export from it, or an import with no names.
+  const STATIC = /(?:\bfrom\s*|^import\s+)["'](?:\.\.?\/)+build\.js["']/m;
   const files = paneFiles();
   expect(files.filter((f) => STATIC.test(f.text)).map((f) => f.file)).toEqual([]);
   for (const f of files) expect(files.filter((x) => STATIC.test(x === f ? `import { BUILD } from "./build.js";\n${x.text}` : x.text)).map((x) => x.file)).toEqual([f.file]);
+  for (const form of ['import {\n  BUILD,\n} from "../build.js";', 'export { BUILD } from "./build.js";', "import './build.js';"]) expect([form, STATIC.test(`const a = 1;\n${form}\n`)]).toEqual([form, true]);
+  expect(STATIC.test('import("./build.js")\n  .then((m) => m);\n')).toBe(false);
   expect(main).toMatch(/import\("\.\/build\.js"\)\s*\.then\(\(m\) => \{ built = parseBuild\(m\?\.BUILD\) \? m\.BUILD : null; \}\)\s*\.catch\(\(\) => \{ built = null; \}\);/);
 });
 
