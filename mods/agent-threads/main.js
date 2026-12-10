@@ -14783,7 +14783,8 @@ export default class Threads extends View {
     // Until the first build is done, the line is left empty: its counts would be of the
     // newest turns only. It keeps its height. Until the session is read, it is not drawn
     // (statusShown).
-    const groups = L.partial ? [] : ledgerStatus(L.totals, w, L.going);
+    // A running turn's time counts to now: the pane draws again each second while it runs (tick).
+    const groups = L.partial ? [] : ledgerStatus(L.totals, w, L.going, Date.now());
     return h_flex().id("th-status").flex_none().h(STATUS_H).px(12).gap(18).items_center().justify_center().overflow_hidden()
       .children(groups.map((g) => h_flex().id(`th-status-${g.key}`).gap(5).items_center().min_w(0).when(groups.length > 1, (el) => el.flex_none())
         .child(svg(ICON(g.icon)).flex_none().size(12).text_color(g.key === "failed" ? t.blocked : t.dim))

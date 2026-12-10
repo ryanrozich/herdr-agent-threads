@@ -273,6 +273,17 @@ export function addTotals(t, r) {
   for (const k of r.failKeys ?? []) t.fails.push(k);
   for (const k of r.userKeys ?? []) t.users.push(k);
 }
+// The time worked as the clock has it at now (ms): while the newest turn runs, that turn counts
+// from its start to now, not to its newest event, so the figure goes on through a long call
+// with no event, as the turn's own "Working for" clock does. Never less than what the events
+// say (a machine whose clock is behind the session's). With no running turn, or no now, the
+// totals' own figure.
+export function workedAt(t, going = false, now = null) {
+  const h = going && Number.isFinite(now) ? t.heads?.[t.heads.length - 1] : null;
+  if (!h?.going || h.t0 == null) return t.worked;
+  const kept = h.total ?? h.span ?? 0;
+  return t.worked - kept + Math.max(kept, now - h.t0);
+}
 
 // ---- every session's rows ----
 // Every turn of every session, oldest first, as { x, si, turn }: the session, its place among
