@@ -79,6 +79,8 @@ const LEDGER = {
   lprev: 0, lnext: 0, lfirst: 0, llast: 0, ldetail: 0, lfail: 0, lfailBack: 0, luser: 0, luserBack: 0,
   trajectory: 1, escape: 1, focus: 0, settings: 0, keys: 0, narrower: 0, wider: 0, timeline: 0,
   ltabPrev: 0, ltabNext: 0, lview: 0,
+  // e moves the Inspector's pane: the Chat's list is not moved by it.
+  dock: 0,
 };
 const RING = { next: 0, back: 0, press: 0 };
 const CARD = { down: 0, up: 0, pagedown: 0, pageup: 0, home: 0, end: 0 };

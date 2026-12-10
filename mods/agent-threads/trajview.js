@@ -355,7 +355,7 @@ export class TrajViewMethods {
   }
 
   // The heading's controls after its name: the failures with the previous and next arrows,
-  // a spacer, the timeline button from TL_MIN_W px, settings, and the Chat button in the
+  // a spacer, the timeline button from TL_MIN_W px, the dock button in its own pane, settings, and the Chat button in the
   // Chat's own pane.
   trajTools(t, L, shown, i) {
     const fails = this.failCount(L, shown, i);
@@ -369,6 +369,9 @@ export class TrajViewMethods {
       div().flex_1(),
       ...(this.tlCan() ? [this.iconButton(t, "th-traj-timeline", "chart-gantt", this.tlShown() ? "Hide the timeline (b)" : "Show the timeline (b)",
         (_e, cx) => { this.toggleTimeline(); cx.notify(); }, this.tlShown())] : []),
+      // In its own pane: to the bottom of the tab, or back to the right of the Chat.
+      ...(this.trajPane ? [this.iconButton(t, "th-traj-dock", this.trajDock === "bottom" ? "panel-right" : "panel-bottom",
+        this.trajDock === "bottom" ? "Move to the right of the Chat (e)" : "Move to the bottom of the tab (e)", (_e, cx) => { this.ledgerAction("dock", cx); cx.notify(); })] : []),
       this.iconButton(t, "th-settings", "sliders-horizontal", "Settings (,)", this.headerClick("settings"), this.settingsOpen),
       ...(this.traj && !this.trajPane ? [this.labelButton(t, "th-traj-chat", "Chat", "Back to the Chat (y)",
         (_e, cx) => { this.leaveTraj(); cx.notify(); })] : []),

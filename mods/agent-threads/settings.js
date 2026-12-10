@@ -53,8 +53,9 @@
 // "dock", where y opens it ("right", the default, or "bottom"), and "height", the bottom
 // dock's px height as the owner last dragged it (a whole number from TRAJ_MIN_H, none until
 // then). A null value is unset, with no note, as a null quoteKey, links or senders is.
-// Nothing writes it yet: a save keeps the object as written, like any key it does not
-// know. The chat's keys above are not the Trajectory's.
+// The Inspector writes both from a key, a button or its own timer, never from a draw
+// (trajectoryExtra): the dock when e moves it, the height once a drag has held still. A save
+// from the card keeps the object as written. The chat's keys above are not the Trajectory's.
 // This is the only file in the mod that writes, and it writes only this file and pins.json
 // beside it (pins.js has the format).
 
@@ -292,6 +293,15 @@ export function parseTrajectory(t) {
     if (height < TRAJ_MIN_H) { notes.push(`trajectory.height ${height} is under ${TRAJ_MIN_H} px; using ${TRAJ_MIN_H}`); height = TRAJ_MIN_H; }
   } else if (t.height != null) notes.push(`trajectory.height ${JSON.stringify(t.height)} is not a px height; using the default`);
   return { dock, height, notes };
+}
+
+// The file's "trajectory" object with a change on top ({ dock } or { height }), as the extra a
+// save writes (settingsText): the keys of the object this version does not know are kept, and
+// every other key of the file is the save's to keep. previous: the file's text.
+export function trajectoryExtra(patch, previous) {
+  let was = {};
+  try { const t = JSON.parse(previous ?? "")?.trajectory; if (t && typeof t === "object" && !Array.isArray(t)) was = t; } catch { /* none to keep */ }
+  return { trajectory: { ...was, ...patch } };
 }
 
 // quoteKey, links, senders and the Trajectory's object from the file's text, with their
