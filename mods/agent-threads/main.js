@@ -987,8 +987,7 @@ async function localWsInfo() {
   if (r?.code === 0) { try { j = JSON.parse(String(r.stdout).trim()); } catch { j = null; } }
   return j && j.host === "127.0.0.1" && Number.isInteger(j.port) && typeof j.token === "string" ? j : null;
 }
-// gpui-kit's WebSocket, loaded only once a link is opened: a Herdr without it has no link
-// (localsrv.js), and the pane reads with the local reader.
+// gpui-kit's WebSocket, loaded only once a link is opened (localsrv.js does without one).
 const wsModule = () => import("websocket");
 // Whether sessions on machine on (this computer: null) are read through its session server now.
 const srvUp = (on) => (on ? serverOn(on) : windowState().ws?.up === true);
@@ -2175,8 +2174,7 @@ export default class Threads extends View {
   }
 
   // quoteKey, the link rules and the sender rules, compiled once here (never while drawing).
-  // A file that does not parse keeps the ones last read, but for the Session server switch,
-  // which every pane takes from the file's text (localsrv.js serverWantedIn).
+  // A file that does not parse keeps the ones last read; the server switch goes by its text.
   applyExtras(text, cx = null) {
     if (text != null && String(text).trim() !== "" && parseSettings(text).error) { this.serverSet(serverWantedIn(text), cx); return; }
     const x = parseExtras(text);
