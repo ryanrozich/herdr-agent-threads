@@ -713,8 +713,8 @@ function lostBecause(on, why) { lostWhy().set(on, why); return null; }
 // The card's last line: why, and how many times it was tried.
 const lostFoot = (r) => (r.why ? `${r.why[0].toUpperCase()}${r.why.slice(1)}${/[.!?]$/.test(r.why) ? "" : "."}${r.tries > 1 ? ` Tried ${r.tries} times.` : ""}` : null);
 // The error of a read whose machine gave no answer: "m1 can't be reached", with lost for the
-// banner (on, and why when the last ask said).
-const unreached = (on) => Object.assign(new Error(`${on} can't be reached`), { lost: { on, why: lostWhy().get(on) ?? null } });
+// banner (on, why when the last ask said, and how many times the read asked).
+const unreached = (on, tries = null) => Object.assign(new Error(`${on} can't be reached`), { lost: { on, why: lostWhy().get(on) ?? null, tries } });
 // How long Herdr lets a call that waits on purpose run: its wait, and room for the call itself
 // (Herdr's own 30 s would leave a 25 s wait 5 s to start, answer and come back).
 const waitRoom = (ms) => ms + 30000;
@@ -2641,12 +2641,13 @@ export default class Threads extends View {
           // the loop runs again for the picked file.
           const gen = this.resolveGen ?? 0;
           const look = () => resolve(this.terminal, this.claudeHome, this.current()?.id ?? null, this.current()?.file ?? null, this.current()?.leftFile ?? null);
+          // The span of the tries is counted from before the first (LOST_SPAN_MS).
+          const t0 = Date.now();
           let r = this.pinned ? this.pinnedResult() : await look();
           // One command that could not run on the session's machine is not the machine gone:
           // the lookup is made again, quietly, before the pane says so (LOST_TRIES). A pane
           // that says so already looks once (the 5 s timer's look, every LOST_AGAIN_MS).
           let tries = 1;
-          const t0 = Date.now();
           // Retry is a person's ask: the full number of tries.
           const quiet = Boolean(this.res?.unreachable || this.lost) && !this.lostAsked;
           this.lostAsked = false;
@@ -2670,13 +2671,15 @@ export default class Threads extends View {
   }
 
   // What the window knows of machine on, asked again when it gave no answer: LOST_TRIES asks in
-  // all, as a lookup's (resolve). null when none answered.
+  // all, as a lookup's (resolve). null when none answered; reachTries is how many it made.
   async reach(on, cx, live = () => true) {
     const t0 = Date.now();
     let m = await machineOf(on).catch(() => null);
+    this.reachTries = 1;
     for (let n = 1; !m && n < LOST_TRIES && Date.now() - t0 < LOST_SPAN_MS && live() && !this.forgotten; n++) {
       await cx.sleep(LOST_WAIT_MS * n);
       m = await machineOf(on).catch(() => null);
+      this.reachTries = n + 1;
     }
     return m;
   }
@@ -2717,7 +2720,11 @@ export default class Threads extends View {
   adopt(r, cx) {
     const cur = this.current();
     // Any answer but "can't be reached" means the machine answered: the banner goes (lostNow).
-    if (!r.unreachable) this.lost = null;
+    // A read that got none reads on now, not at the timer's next turn.
+    if (!r.unreachable) {
+      this.lost = null;
+      if (cur?.lost && !this.reading) { cur.lost.at = Date.now(); this.read(cx); }
+    }
     if (r.kind === "pending") {
       // The record names a session whose transcript is not written yet: keep what is shown
       // and watch for that file.
@@ -2941,7 +2948,7 @@ export default class Threads extends View {
           if (s.on && s.srv && !serverOn(s.on)) {
             const m = await this.reach(s.on, cx, live);
             if (!live()) return;
-            if (!m?.ready) throw unreached(s.on);
+            if (!m?.ready) throw unreached(s.on, this.reachTries);
           }
           // Waiting on this computer's link (opened, or connected again on its schedule, about
           // 18 s at most) is a wait like the extractor's, not a stalled read (watchRead).
@@ -2992,7 +2999,7 @@ export default class Threads extends View {
               forgetMachine(s.on);
               const m = await this.reach(s.on, cx, live);
               if (!live()) return;
-              if (!m?.ready) throw unreached(s.on);
+              if (!m?.ready) throw unreached(s.on, this.reachTries);
               if (!m.server || tried) break;
             }
             if (got === null) return;

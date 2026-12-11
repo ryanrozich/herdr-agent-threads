@@ -417,3 +417,19 @@ test("a pane on the card looks again by itself after half a minute, once, and co
   expect(v.res?.kind).toBe("found");
   await done(v);
 }, 30000);
+
+test("commands that each take Herdr's 30 s get one more look, not two: the 40 s span counts from before the first", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m);
+  delete H.machines.m1;
+  const cx = makeCx();
+  waitsOf(cx);
+  // The clock moves 30 s with each hello made, as when Herdr stops each at its time.
+  const real = Date.now;
+  Date.now = () => real() + 30000 * hellos("m1").length;
+  let v;
+  try { ({ v } = await paneOn("m1/t4", cx)); } finally { Date.now = real; }
+  expect(hellos("m1").length).toBe(2);
+  expect(v.res).toMatchObject({ kind: "remote", on: "m1", unreachable: true, tries: 2 });
+  v.close();
+}, 30000);

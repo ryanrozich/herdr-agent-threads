@@ -214,7 +214,7 @@ test("a machine that gives no answer to a pane with turns on screen: the turns s
   // The lookup did not take the session away, and both said the same thing once.
   expect(v.res?.kind).toBe("found");
   expect(v.current()?.turns.length).toBe(n);
-  expect(v.current()?.lost?.on).toBe("m1");
+  expect(v.current()?.lost).toMatchObject({ on: "m1", why: "hc exec: machine m1 is not connected", tries: 3 });
   expect(v.lost).toMatchObject({ on: "m1", why: "hc exec: machine m1 is not connected", tries: 3 });
   expect(v.bannerTitles()).toEqual(["m1 can't be reached"]);
   const shown = texts(v, cx);
@@ -297,4 +297,22 @@ test("Retry on that banner asks the machine again and reads on from the pane's c
   expect(v.bannerTitles()).toEqual([]);
   expect(v.current()?.turns.length).toBe(n);
   expect(seen).toEqual([]);
+}, 60000);
+
+test("a lookup that finds the machine answering again starts the read that had failed, with no wait for the timer", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m, fixture("--only", "3"));
+  serve("m1");
+  const { v, cx } = await paneOn("m1/t4");
+  const n = v.current().turns.length;
+  delete H.machines.m1;
+  v.read(cx);
+  await waitFor(() => !v.reading && v.current()?.lost);
+  expect(v.bannerTitles()).toEqual(["m1 can't be reached"]);
+  H.machines.m1 = m;
+  v.resolve(cx);
+  await waitFor(() => !v.resolving && !v.reading && !v.current()?.lost);
+  expect([v.current()?.lost ?? null, v.current()?.error ?? null]).toEqual([null, null]);
+  expect(v.bannerTitles()).toEqual([]);
+  expect(v.current()?.turns.length).toBe(n);
 }, 60000);
