@@ -7,6 +7,7 @@
 import { panes, props, run, shared, setShared } from "herdr";
 import { MOD } from "./name.js";
 import { PANE_FRAME } from "./shared.js";
+import { droppedOf, mapKey } from "./budget.js";
 import { DOCK_HEAD, dockFresh, dockMode, dockSize, dockSplit, dockStep } from "./ledger.js";
 import { TRAJ_MIN_H, trajectoryExtra } from "./settings.js";
 
@@ -23,6 +24,9 @@ const KEEP_FRESH_MS = 30000;
 const DOCK_SETTLE_MS = 1500;
 // A dragged height is written once it has held still this long.
 const DOCK_STILL_MS = 1200;
+
+// The sets of keys a kept place holds (keepState).
+const KEEP_SETS = ["open", "full", "lineOpen", "lineTouched", "groupOpen", "groupTouched", "callOpen", "callAll"];
 
 const moveId = () => `${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
 
@@ -117,10 +121,11 @@ export class DockMethods {
     if (this.trajPane || this.dockAsk === "right" || this.trajPrefs?.dock !== "bottom") return false;
     return this.dockToBottom(cx, true);
   }
-  // The file's "trajectory" object with a change on top, from a key, a button or a timer.
+  // The file's "trajectory" object with a change on top, from a key, a button or a timer. The
+  // object is read from the file when the save writes (trajectoryExtra), not when it is asked for.
   saveTraj(patch, cx) {
     this.trajPrefs = { ...this.trajPrefs, ...patch };
-    return this.changePrefs({}, cx, trajectoryExtra(patch, this.prefsRaw));
+    return this.changePrefs({}, cx, trajectoryExtra(patch));
   }
 
   // ---- the pane a move opened ----
@@ -257,6 +262,9 @@ export class DockMethods {
       at: Date.now(), px, sel: this.sel ?? null, open: [...this.open], full: [...this.full], lineOpen: [...this.lineOpen], lineTouched: [...this.lineTouched],
       groupOpen: [...this.groupOpen], groupTouched: [...this.groupTouched], callOpen: [...this.callOpen], callAll: [...this.callAll],
       topKey: this.topKey ?? null, follow: Boolean(this.follow), pinOpen: Boolean(this.pinnedPaneOpen()),
+      // Which session each key's index names, and how many of its oldest turns this pane does
+      // not hold: the Chat opened in this one's stead may show fewer sessions, or other turns.
+      sessions: this.sessions.map((s) => ({ id: s.id ?? null, dropped: droppedOf(s) })),
     };
   }
   putKeep() {
@@ -277,24 +285,51 @@ export class DockMethods {
     if (k.pinOpen) this.openPin = Date.now();
     else this.pinColClosed = true;
   }
+  // The keys the closed Chat kept, as this pane names the same turns (budget.js mapKey): each
+  // session is found by its id, since this pane may show fewer sessions (after a /clear only
+  // the newest) or hold other turns of one. A key of a session this pane does not show is
+  // dropped, never read as another session's. A place kept with no sessions is taken as it is.
+  keepKeys(k) {
+    if (!Array.isArray(k.sessions)) return k;
+    const to = k.sessions.map((was) => {
+      const si = was?.id == null ? -1 : this.sessions.findIndex((s) => s.id === was.id);
+      return si < 0 ? null : { si, by: (was.dropped ?? 0) - droppedOf(this.sessions[si]) };
+    });
+    const mk = (key) => mapKey(key, to);
+    const out = { ...k, sel: mk(k.sel), topKey: mk(k.topKey) };
+    for (const name of KEEP_SETS) out[name] = (Array.isArray(k[name]) ? k[name] : []).map(mk).filter((x) => x != null);
+    return out;
+  }
   // The read ended (main.js read): the place the closed Chat had. Its turns open as they were;
   // a Chat that was not following is back on its selected turn, with the item it had at its top
-  // at the top again.
+  // at the top again. Also called from a draw (dockWatch), so it makes no editor: an opened
+  // turn's code blocks are made from flushCode's timer (codeDue).
   keepLand() {
-    const k = this.keepBack;
-    if (!k || !this.sessions.length || !this.sessions.every((x) => x.loaded)) return;
+    const was = this.keepBack;
+    if (!was || !this.sessions.length || !this.sessions.every((x) => x.loaded)) return;
     this.keepBack = null;
-    const live = (key) => typeof key === "string" && Boolean(this.findTurn(key.split(":").slice(-2).join(":")) || this.findTurn(key));
-    for (const key of Array.isArray(k.open) ? k.open : []) if (this.findTurn(key) && !this.open.has(key)) { this.open.add(key); this.makeCode(key); }
-    for (const name of ["full", "lineOpen", "lineTouched", "groupOpen", "groupTouched", "callOpen", "callAll"]) {
-      for (const key of Array.isArray(k[name]) ? k[name] : []) if (typeof key === "string") this[name].add(key);
+    const k = this.keepKeys(was);
+    // The item at the top is a turn's row or a part of one ("md:0:12:3"): its turn is held.
+    const live = (key) => { const m = typeof key === "string" ? /(^|:)(\d+):(\d+)(?=:|$)/.exec(key) : null; return Boolean(m && this.findTurn(`${m[2]}:${m[3]}`)); };
+    for (const key of k.open ?? []) if (typeof key === "string" && this.findTurn(key) && !this.open.has(key)) { this.open.add(key); (this.codeDue ??= new Set()).add(key); }
+    for (const name of KEEP_SETS) {
+      if (name === "open") continue;
+      for (const key of k[name] ?? []) if (typeof key === "string") this[name].add(key);
     }
     if (k.follow || !k.sel || !this.findTurn(k.sel)) return;
+    const place = { sel: k.sel, scrollTo: k.topKey && live(k.topKey) ? { key: k.topKey, how: "land", or: [k.sel] } : { key: k.sel, how: "center" } };
+    // The list is still opening under its loading state, which holds it at its end until it is
+    // measured: the place is taken as the opening ends (main.js openOver), not written over by it.
+    if (this.openActive()) { this.keepPlace = place; return; }
+    this.keepAt(place);
+  }
+  keepAt(place) {
     this.readerMoved();
     this.openWait = null;
-    this.sel = k.sel;
+    this.sel = place.sel;
     this.follow = false;
     this.toBottom = false;
-    this.scrollTo = k.topKey && live(k.topKey) ? { key: k.topKey, how: "land", or: [k.sel] } : { key: k.sel, how: "center" };
+    this.openHold = false;
+    this.scrollTo = place.scrollTo;
   }
 }

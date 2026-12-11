@@ -330,13 +330,14 @@ export function detailWidthPatch(dock, px) {
   };
 }
 
-// The file's "trajectory" object with a change on top ({ dock } or { height }), as the extra a
-// save writes (settingsText): the keys of the object this version does not know are kept, and
-// every other key of the file is the save's to keep. previous: the file's text.
-export function trajectoryExtra(patch, previous) {
-  let was = {};
-  try { const t = JSON.parse(previous ?? "")?.trajectory; if (t && typeof t === "object" && !Array.isArray(t)) was = t; } catch { /* none to keep */ }
-  return { trajectory: { ...was, ...patch } };
+// What a save writes for a change to the Inspector's dock or height ({ dock } or { height };
+// settingsText's extra, given the file as it is then): the file's "trajectory" object with the
+// change on top. The object's other keys are the file's own at the moment of the write, so a
+// save that waited its turn, or wrote again over a file that had changed, takes nothing back
+// that was saved in between (a height, a detail's width), and keys this version does not know
+// are kept.
+export function trajectoryExtra(patch) {
+  return (file) => ({ trajectory: { ...(isObj(file?.trajectory) ? file.trajectory : {}), ...patch } });
 }
 
 // quoteKey, links, senders and the Trajectory's object from the file's text, with their

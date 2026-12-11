@@ -11303,10 +11303,16 @@ export default class Threads extends View {
   // measured (openReady); then shown in the same frame, nothing on screen left to move.
   openOver(t, s, body, rows, cx) {
     const o = this.opening;
-    if (this.openReady(rows)) { this.openFinish(); return body; }
+    // A place kept from the Chat this one stands in for (dock.js keepLand): once the list is
+    // measured at its end it goes there under the loading state, and shows in the next frame.
+    if (o.placed) { this.openFinish(false); return body; }
+    const place = this.keepPlace && this.openReady(rows) ? this.keepPlace : null;
+    if (!place && this.openReady(rows)) { this.openFinish(); return body; }
     this.openDrew = true;
-    this.follow = true;
-    if (!this.bottomShown) this.toBottom = true;
+    if (place) { this.keepPlace = null; o.placed = true; this.keepAt(place); } else {
+      this.follow = true;
+      if (!this.bottomShown) this.toBottom = true;
+    }
     if (!o.next) { o.next = true; this.after(cx, 16, (cx) => { o.next = false; cx.notify(); }); }
     const quiet = !o.painted && Date.now() - o.at < OPEN_QUIET_MS;
     if (!quiet) o.painted = true;
@@ -11339,7 +11345,8 @@ export default class Threads extends View {
     }
     return false;
   }
-  openFinish() {
+  // atEnd false: the reader's place was taken already (openOver), so the end is not asked for.
+  openFinish(atEnd = true) {
     const o = this.opening;
     o.done = true;
     // The chart's memo goes with the loading state (loadChart).
@@ -11347,6 +11354,10 @@ export default class Threads extends View {
     o.shownAt = Date.now();
     this.shownList = this.sessions;
     // The end is held while parts above it wait, and in the next frame (render: partsDue).
+    if (!atEnd) return;
+    // A place still waiting (the opening ended with nothing drawn) is taken now.
+    const place = this.keepPlace;
+    if (place) { this.keepPlace = null; this.keepAt(place); return; }
     this.openHold = true;
     this.follow = true;
     this.toBottom = true;

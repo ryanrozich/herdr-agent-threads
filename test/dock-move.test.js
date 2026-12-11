@@ -11,7 +11,7 @@ import { app, fixture, frame, H, handlerAfterId, keyEv, makeCx, ownOf, pane, set
 
 setup();
 // settings.js imports Herdr: after the stand-in is in place.
-const { settingsPath, trajectoryExtra, TRAJ_MIN_H } = await import("../mods/agent-threads/settings.js");
+const { settingsPath, trajectoryExtra, detailWidthPatch, TRAJ_MIN_H } = await import("../mods/agent-threads/settings.js");
 
 const MOD = "agent-threads";
 const CHATS = "threads.byTerminal";
@@ -174,10 +174,37 @@ test("the steps under the Chat and its column: only the old Inspector closes, an
   expect(out).toEqual({ st: { stage: "size", at: 1100 }, cmds: [["close", "p3"]], done: false });
 });
 
-test("the settings extra keeps the trajectory object's other keys, and takes a file with none or one that is not an object", () => {
-  expect(trajectoryExtra({ dock: "bottom" }, '{"textSize": 15, "trajectory": {"height": 400, "later": [1]}}')).toEqual({ trajectory: { height: 400, later: [1], dock: "bottom" } });
-  expect(trajectoryExtra({ height: 320 }, '{"trajectory": {"dock": "bottom"}}')).toEqual({ trajectory: { dock: "bottom", height: 320 } });
-  for (const text of [null, "", "{}", '{"trajectory": 3}', '{"trajectory": [1]}', "not json"]) expect(trajectoryExtra({ dock: "right" }, text)).toEqual({ trajectory: { dock: "right" } });
+test("the settings extra is worked out from the file being written over: it keeps the trajectory object's other keys, and takes a file with none or one that is not an object", () => {
+  expect(trajectoryExtra({ dock: "bottom" })({ textSize: 15, trajectory: { height: 400, later: [1] } })).toEqual({ trajectory: { height: 400, later: [1], dock: "bottom" } });
+  expect(trajectoryExtra({ height: 320 })({ trajectory: { dock: "bottom" } })).toEqual({ trajectory: { dock: "bottom", height: 320 } });
+  for (const f of [{}, { trajectory: 3 }, { trajectory: [1] }, { trajectory: null }]) expect(trajectoryExtra({ dock: "right" })(f)).toEqual({ trajectory: { dock: "right" } });
+  // The same extra over two files: each write keeps what its own file holds.
+  const extra = trajectoryExtra({ dock: "bottom" });
+  expect([extra({ trajectory: { height: 300 } }), extra({ trajectory: { height: 512, detailWidth: { right: 420 } } })])
+    .toEqual([{ trajectory: { height: 300, dock: "bottom" } }, { trajectory: { height: 512, detailWidth: { right: 420 }, dock: "bottom" } }]);
+});
+
+test("a dock save asked for while another save waits keeps the width that save wrote", async () => {
+  const w = await world({ settings: '{"textSize": 15, "trajectory": {"height": 400}}' });
+  const insp = await inspector(w);
+  w.as(insp);
+  // A detail width is saved, and e is pressed before that save has written.
+  insp.v.changePrefs({}, insp.cx, detailWidthPatch("right", 420));
+  insp.v.saveTraj({ dock: "bottom" }, insp.cx);
+  await saved(2);
+  expect(file().trajectory).toEqual({ height: 400, detailWidth: { right: 420 }, dock: "bottom" });
+});
+
+test("a dock save that finds the file changed writes over the file as it is then, and keeps a height saved meanwhile", async () => {
+  const w = await world({ settings: '{"textSize": 15, "trajectory": {"height": 400}}' });
+  const insp = await inspector(w);
+  w.as(insp);
+  // Another pane saved a height and a width since this pane read the file.
+  H.recordFiles[SETTINGS] = '{"textSize": 15, "trajectory": {"height": 512, "detailWidth": {"bottom": 600}}}';
+  H.settingsStale = true;
+  insp.v.saveTraj({ dock: "bottom" }, insp.cx);
+  for (let i = 0; i < 200 && file().trajectory?.dock !== "bottom"; i++) await idle();
+  expect(file().trajectory).toEqual({ height: 512, detailWidth: { bottom: 600 }, dock: "bottom" });
 });
 
 test("e is the Inspector's dock key, and its sheet says which way it moves", () => {
