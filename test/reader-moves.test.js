@@ -15,6 +15,7 @@ import { cardKey, keyAction, ledgerKey, ringKey } from "../mods/agent-threads/ui
 import { trajCompact } from "../mods/agent-threads/ledger.js";
 import { turnId } from "../mods/agent-threads/core/ids.js";
 import { H, draw, drawRange, dropTimers, fixture, keyEv, openAt, pane, pinsShown, probeFrame, root, scripted, settleList, settleRows, setup, simList, state, stillAt } from "./render-harness.js";
+import { paneFiles } from "./pane-files.js";
 
 setup();
 
@@ -456,6 +457,12 @@ test("askScroll is called only from ownAsk", () => {
   };
   expect(Object.fromEntries(Object.entries(cases).map(([k, src]) => [k, namings(src, "askScroll").length]))).toEqual({ call: 1, bracket: 1, afterRegex: 1, trailing: 1, comment: 0 });
   expect(namings(SRC, "askScroll")).toEqual(["askScroll", "ownAsk"]);
+  // The pane's methods written outside main.js (test/pane-files.js) name it nowhere, and a
+  // call in one of those files is found.
+  const others = paneFiles().slice(1);
+  const named = (files) => files.map((f) => [f.file, namings(f.text, "askScroll")]);
+  expect(named(others)).toEqual(others.map((f) => [f.file, []]));
+  expect(named(others.map((f) => ({ ...f, text: `${f.text}\n    this.askScroll(i, how);\n` })))).toEqual(others.map((f) => [f.file, ["this.askScroll"]]));
 });
 
 test("the pane's own scrolls leave the count: a reply growing while following, a build, and a stopped render's scroll asked for again", async () => {

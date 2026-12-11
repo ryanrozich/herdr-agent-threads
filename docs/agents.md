@@ -13,6 +13,7 @@ Tested on Claude Code 2.1.318, Codex CLI 0.160.0, OpenCode 1.19.5 and 2.2.5, Pi 
 | Tokens, time, model, tool count, cache hit | Yes | Yes | Yes | Yes | Tool count, and the time of a turn the pane watched. No tokens, model or cache | Yes, with the model you chose in agy |
 | Agent messages | Yes | Yes | No | No | No | No |
 | Subagent states (working, back, failed) and times | Yes | No | No | No | No | No |
+| A call's start, how long it took and its failed mark, in the Inspector | Yes, with its result's first line | Yes | No | Yes, with its result's first line | No | No |
 | Each call's command and output, in an open group | Yes | Yes | Yes | Yes | No, Cursor records no call ids or output, so tool names only | Yes |
 | Reads its session from | A JSONL file | A JSONL file | A SQLite database, read-only | A JSONL file | A JSONL file | A JSONL file |
 | Finds the terminal's session by | The process's session record, then `--resume` or `--session-id` on its command line, or for `claude attach` the background session's record, else a guess from the folder's newest transcripts | The file the process has open, or the one Codex's app-server daemon has open for its folder | The terminal's title, then `-s` on its command line, then its folder (for `opencode attach`, the server's folder or `--dir`) | Its command line, then its folder | The chat the process has open, then its command line, then its folder | The conversation lock file the process has open, then its command line |
