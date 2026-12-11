@@ -6,11 +6,13 @@ import * as gpuiKit from "gpui-kit";
 import { v_flex, h_flex, v_virtual_list } from "gpui-base";
 import { home } from "herdr";
 import { fmtTokens, fmtTime } from "./core/turns.js";
+import { detailUnder } from "./ledger.js";
 import { alpha, toolKind } from "./ui.js";
 import { LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN, SUB_ALPHA, filterButtons, slantPoints, BAR_W, BAR_H, BAR_SLANT, rowsLeft } from "./ledger.js";
-import { cdRow, cdTip, rowWords, rowCols } from "./detail.js";
+import { cdRow, cdTip, rowWords, rowCols, rowTool } from "./detail.js";
 import { timelineHit, tlBox, tornPoints, polyRows, tlStrip, hatchLines, tlNumbers, tlBar, tlOver, tlRow, tlPathOf, tlDraw, TL_MADE, TL_LANES, TL_MIN_W, TL_H, TL_GUT, TL_AX, TL_TK, TL_LT, TL_LANE, TL_PT, TL_ROWS_MIN } from "./timeline.js";
 import { paintKit, ICON, PANE_FRAME, now } from "./shared.js";
+import { START_W } from "./ledger.js";
 // A stroked path (the timeline's hatched breaks, TRD-23), where Herdr has one.
 const strokeKit = () => (gpuiKit.PathBuilder?.stroke ? gpuiKit : null);
 // The timeline's build from nothing, a draw (timeline.js tlBuildGo): at 5,600 turns the whole
@@ -354,6 +356,17 @@ export class TrajViewMethods {
       .children(this.trajTools(t, L, shown, i));
   }
 
+  // A read that failed, said in the Inspector too (the Chat's banner and its empty state say it
+  // there): what failed, the reader's own words for it, and Retry, which reads the session again
+  // from the top (retryRead). With turns read before it failed, they stay listed under it. null
+  // with no failure, and while the pane's own refusal is shown.
+  readFault(t) {
+    const s = this.current();
+    if (!s?.error) return null;
+    const some = s.loaded || s.turns.length > 0;
+    return this.banner(t, t?.blocked, "alert", some ? "Could not read the transcript" : "Couldn't read this session", s.error, [this.retryButton(t)]);
+  }
+
   // The heading's controls after its name: the failures with the previous and next arrows,
   // a spacer, the timeline button from TL_MIN_W px, settings, and the Chat button in the
   // Chat's own pane.
@@ -401,6 +414,32 @@ export class TrajViewMethods {
       .when(Boolean(tail), (el) => el.children(tail));
   }
 
+  // The room the list and a detail under it share, for the detail's height (ledger.js
+  // detailUnder): the pane's height less what is above and below them (troomOff), less a
+  // timeline's height while one is shown. null until a list has been measured.
+  // The list's size callback gives the parts (noteRoom): the list's height with no timeline
+  // above it, and the height of the detail under it, which together are the room with no
+  // timeline. The pane's own height may be read before or after the list's in one layout, so the
+  // sum is kept and taken off the pane's height at the next draw, when both are that layout's.
+  // A list with no height says only that the room is no more than the detail's height: that is
+  // taken for the room where nothing better was measured, and else what was measured is kept,
+  // moved with the pane's height.
+  underRoom() {
+    const rootH = this.rootH || 600;
+    if (this.troomSum != null) { this.troomOff = rootH - this.troomSum; this.troomSum = null; }
+    if (this.troomOff == null) return null;
+    return rootH - this.troomOff - (this.tlSlot ? TL_H : 0);
+  }
+  // The height of a detail under the list (tdUnder: as drawn, for noteRoom).
+  underH() {
+    this.tdUnder = detailUnder(this.rootH || 600, this.underRoom());
+    return this.tdUnder;
+  }
+  noteRoom(h, base, under) {
+    const d = under ? this.tdUnder ?? 0 : 0;
+    if (h >= 1 || !d || this.troomOff == null) this.troomSum = base + d;
+  }
+
   // The ledger: a uniform LEDGER_ROW px list, so Herdr places every row with no measuring.
   // right: the detail sits at its right, in a row, where the list takes the row's height
   // (h_flex centres its children, so it would have none).
@@ -413,6 +452,8 @@ export class TrajViewMethods {
     // far until the read does. At the end of each, once, the selected row is shown again, unless
     // the reader moved the list or the selection meanwhile.
     const built = shown.length > 0 && !this.ledgerShown?.partial;
+    // Whether the first build was still going on at the last draw (tanchor, below).
+    const first = !this.tbuilt;
     const readDone = built && !this.unread() && !this.ledgerJob;
     if (built && (!this.tbuilt || (readDone && !this.tread))) {
       this.tbuilt = true;
@@ -447,6 +488,20 @@ export class TrajViewMethods {
       const at = back.end ? shown.length - 1 : place(back.key, shown);
       if (at >= 0) this.tAsk(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
     }
+    // The first build puts older turns in over the rows built so far, and Herdr keeps the list's
+    // place in px from its top, so a reader who moved in those rows would be on other rows at
+    // each draw and near the session's first turns at its end. The row a layout of that list
+    // had at its top (tanchor, with the list's length and the reader's moves then) is asked for
+    // again once rows have come in over it, in each such draw and in the one that ends the
+    // build, as after a trim ("center", above). Not over a move of the reader's since that
+    // layout (its top is not known until the next one), nor over another ask. The first build
+    // only: a list built again after a trim keeps its rows on screen and has its own ask (tback).
+    const anchor = this.tanchor;
+    if (anchor && first && !goTo && !back && this.tmoved && anchor.cut === cut && anchor.src === src && anchor.moves === this.tmoves && anchor.n !== shown.length) {
+      const at = place(anchor.key, shown);
+      if (at >= 0) this.tAsk(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
+    }
+    if (!this.ledgerShown?.partial) this.tanchor = null;
     if (goTo) {
       this.tscrollTo = null;
       // Now, and again once the list has its size (a timer asked for in a draw may not run
@@ -463,6 +518,8 @@ export class TrajViewMethods {
         });
       }
     }
+    // Whether this frame draws a detail under the list (trajFrame), for the room they share (noteRoom).
+    const under = !right && this.detailOpen() && Boolean(shown[i]);
     return div().id("th-traj-listbox").flex_1().min_h(0).min_w(0).w_full().relative().when(right, (el) => el.h_full())
       // Its height, in design px, for the rows it keeps (ledger.js rowsLeft), and what it would
       // be with no timeline above it (tlBase: TL_H px more when the frame drew one, tlSlot).
@@ -470,6 +527,7 @@ export class TrajViewMethods {
         const h = size.height / this.zoom();
         const slot = Boolean(this.tlSlot);
         const base = h + (slot ? TL_H : 0);
+        this.noteRoom(h, base, under);
         // A change in base under 1 px is taken only where it takes or gives the timeline its
         // fourth row, and not at the first size measured after the timeline came or went: base is
         // worked out in two ways there, and a part of a px between them would show and hide it by
@@ -509,6 +567,8 @@ export class TrajViewMethods {
           if (ours() && !(range.start === 0 && range.end === 1 && shown.length > 1)) {
             this.trajRead(shown);
             this.ttop = shown[range.start]?.key ?? null;
+            // The row at the top of a list still being built, for the draw that puts rows in over it.
+            if (!this.tbuilt && this.ledgerShown?.partial && this.ledgerShown.shown === shown && this.ttop) this.tanchor = { key: this.ttop, n: shown.length, moves: this.tmoves, cut, src };
             // Where Herdr gives the offset (tpos), the end is in view only with the offset there:
             // the rows drawn go on two past the bottom edge.
             this.tend = range.end >= shown.length && (!this.tpos || this.tpos.end);
@@ -561,13 +621,19 @@ export class TrajViewMethods {
     const { start, dur } = rowTimes(r);
     // rw (rowW): the list's width along the bottom, elsewhere the pane's (the list's under 900 px), never the window's.
     const cd = r.tool && !r.sub && toolKind(r.tool) === "command" ? cdRow(r.text, folder, at, rw) : null;
-    const tip = cd ? cdTip(r.text, folder, at) : null;
+    const cdSays = cd ? cdTip(r.text, folder, at) : null;
     const subText = r.sub?.state && !r.failed ? [r.sub.state, r.sub.tokens ? `${fmtTokens(r.sub.tokens)} tok` : null].filter(Boolean).join(" · ") : "";
     // The columns the words have: the list's width less the row's other parts (detail.js rowCols).
-    const room = r.tool ? rowCols(this.trajShape().listW, cols, r.tool, cd?.dir, [subText, r.status].filter(Boolean).join("   ")) : Infinity;
+    // The name is cut to the row first (rowTool), and its words have what it leaves.
+    const after = [subText, r.status].filter(Boolean).join("   ");
+    const listW = this.trajShape().listW;
+    const name = r.tool ? rowTool(r.tool, listW, cols, after) : null;
+    const room = r.tool ? rowCols(listW, cols, name, cd?.dir, after) : Infinity;
+    // A cut name is whole in the row's tooltip, before a cd's command.
+    const tip = name && name !== r.tool ? [r.tool, cdSays].filter(Boolean).join("\n") : cdSays;
     const words = r.tool
-      ? h_flex().flex_1().min_w(0).gap(6).items_center()
-        .child(div().flex_none().font_family(mono).text_size(12).text_color(t.foreground).child(r.tool))
+      ? h_flex().flex_1().min_w(0).gap(6).items_center().overflow_hidden()
+        .child(div().flex_none().font_family(mono).text_size(12).text_color(t.foreground).child(name))
         .when(Boolean(cd?.dir), (el) => el.child(div().flex_none().font_family(mono).text_size(12).text_color(t.dim).child(cd.dir)))
         .child(div().flex_1().min_w(0).truncate().font_family(mono).text_size(12).text_color(k.faint ? t.dim : t.muted).child(rowWords(cd ? cd.text : r.text, this.rowOut(r), room) || " "))
       : div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t[k.tone] ?? t.foreground)
@@ -575,7 +641,7 @@ export class TrajViewMethods {
     return h_flex().id(r.key).h(LEDGER_ROW).px(10).gap(8).items_center().cursor_pointer()
       .when(Boolean(tip), (el) => el.tooltip(tip))
       .when(on, (el) => el.bg(t.raised)).hover((s) => s.bg(t.hover))
-      .when(cols.start, (el) => el.child(div().flex_none().w(40).font_family(mono).text_size(11.5).text_color(t.dim).child(start)))
+      .when(cols.start, (el) => el.child(div().flex_none().w(cols.startW ?? START_W).whitespace_nowrap().font_family(mono).text_size(11.5).text_color(t.dim).child(start)))
       .child(this.ledgerMark(t, k, ink))
       .child(words)
       .when(Boolean(subText), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(subText)))
