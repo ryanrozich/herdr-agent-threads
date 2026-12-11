@@ -12,7 +12,7 @@
 import { test, expect } from "bun:test";
 import { readFileSync, readdirSync, mkdtempSync, cpSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
 // The only file-changing lines image.sh may have: its temp files, the cache file it writes,
 // and the trim of that cache.
@@ -54,7 +54,7 @@ const REMOTE_BOOT = `export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[
 // mod's own core/rpc.sh --daemon (node on server/daemon.js) there and nothing else; no agent,
 // no typing. This exact line, in main.js.
 const RPC_SH_WRITES = [
-  `trap 'kill "$w" "$j" 2> /dev/null; echo "!" >&3; rm -f "$box/r.$n" "$box/q.$n"; exit 7' HUP INT TERM`,
+  `[ -n "$pid" ] && trap 'kill \${w:+"$w"} \${j:+"$j"} 2> /dev/null; { echo "!" >&3; } 2> /dev/null; rm -f "$box/r.$n" "$box/q.$n"; exit 7' HUP INT TERM`,
   `printf '%s\\n' "$1" > "$box/q.$n"`,
   `exec 3<> "$box/r.$n"`,
   `printf '%s\\n' "$n" 1<> "$box/in"`,
@@ -63,6 +63,21 @@ const RPC_SH_WRITES = [
 const SERVER_RUN = '  const r = await hc(["run", ...(on ? ["--on", on] : []), "--bg", "--no-parent", "--rm", "--name", serverName(hash), "--json", "sh", `${dir}/core/rpc.sh`, "--daemon"]).catch(() => null);';
 // The one terminal.scroll: this pane's terminal, by a count of lines.
 const TERMINAL_SCROLL = '      if (lines !== 0) run("terminal.scroll", { terminal: this.terminal, lines });';
+// The one paste, inside quoteToTerminal().
+const TERMINAL_PASTE = '        if (ok) run("terminal.paste");';
+
+// Where each exception is written: a file by its path in the mod, the exact line, and how many
+// times that file has it. Nothing here says "any of the pane's files": a line that moves to
+// another file is allowed there only once its row names that file, in the same change. A row's
+// line in any other file, or more or fewer times in its own, fails.
+const QUOTE = { file: "main.js", method: "quoteToTerminal" };
+const ACTION = { file: "main.js", method: "action" };
+const ALLOWED = [
+  { file: QUOTE.file, line: TERMINAL_PASTE, count: 1, what: "the terminal.paste line" },
+  { file: "main.js", line: TERMINAL_SCROLL, count: 1, what: "the terminal.scroll line" },
+  { file: "main.js", line: SERVER_RUN, count: 1, what: "the hc run line" },
+  { file: "remote.js", line: REMOTE_BOOT, count: 1, what: "the BOOT line" },
+];
 
 const root = join(import.meta.dir, "..");
 const mod = join(root, "mods/agent-threads");
@@ -77,27 +92,39 @@ function methodRange(lines, name) {
 
 function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
   const out = [];
-  // The one paste: in main.js, inside quoteToTerminal(), exactly once, and nothing there
-  // that could submit or type.
-  const mainLines = readFileSync(join(modDir, "main.js"), "utf8").split("\n");
-  const qt = methodRange(mainLines, "quoteToTerminal");
-  if (!qt) out.push("main.js quoteToTerminal() not found");
-  const inQuote = (name, i) => name === "main.js" && qt && i > qt[0] && i < qt[1];
+  // A file of the mod as lines, by its path in the mod; none when it is not there.
+  const read = new Map();
+  const linesOf = (rel) => read.get(rel) ?? read.set(rel, existsSync(join(modDir, rel)) ? readFileSync(join(modDir, rel), "utf8").split("\n") : []).get(rel);
+  // The one paste: in its file (QUOTE), inside quoteToTerminal(), exactly once, and nothing
+  // there that could submit or type.
+  const quoteLines = linesOf(QUOTE.file);
+  const qt = methodRange(quoteLines, QUOTE.method);
+  if (!qt) out.push(`${QUOTE.file} ${QUOTE.method}() not found`);
+  const inQuote = (rel, i) => rel === QUOTE.file && qt && i > qt[0] && i < qt[1];
+  // An exception's exact line, in the file its row names.
+  const allowed = (rel, raw, line) => raw === line && ALLOWED.some((a) => a.file === rel && a.line === line);
   let pastes = 0;
-  let scrolls = 0;
   if (qt) {
     for (let i = qt[0]; i <= qt[1]; i++) {
-      const l = mainLines[i].replace(/^\s*\/\/.*$/, "");
-      if (/\b(send|keys|enter|submit|type)\b/i.test(l) || /\\r|\\x0d|\\u000d|\\n/i.test(l) || /\bhc\(/.test(l)) out.push(`main.js:${i + 1} quoteToTerminal() must only paste: ${l.trim()}`);
+      const l = quoteLines[i].replace(/^\s*\/\/.*$/, "");
+      if (/\b(send|keys|enter|submit|type)\b/i.test(l) || /\\r|\\x0d|\\u000d|\\n/i.test(l) || /\bhc\(/.test(l)) out.push(`${QUOTE.file}:${i + 1} ${QUOTE.method}() must only paste: ${l.trim()}`);
     }
   }
   // action() is reachable as a mod command ("agent-threads.<name>"): no quote there, except
-  // the debug-only debugQuote behind props.debug.
-  const act = methodRange(mainLines, "action");
+  // the debug-only debugQuote behind props.debug. Not found is a failure too: the lines below
+  // would otherwise be checked in nothing.
+  const actionLines = linesOf(ACTION.file);
+  const act = methodRange(actionLines, ACTION.method);
+  if (!act) out.push(`${ACTION.file} ${ACTION.method}() not found`);
   if (act) for (let i = act[0]; i <= act[1]; i++) {
-    const l = mainLines[i];
-    if (/case\s+["'`]quote["'`]|===\s*["'`]quote["'`]|["'`]quote["'`]\s*===/.test(l)) out.push(`main.js:${i + 1} action() has a quote case`);
-    if (/debugQuote/.test(l) && !/this\.debug\s*&&\s*name\s*===\s*"debugQuote"/.test(l)) out.push(`main.js:${i + 1} debugQuote without the debug guard`);
+    const l = actionLines[i];
+    if (/case\s+["'`]quote["'`]|===\s*["'`]quote["'`]|["'`]quote["'`]\s*===/.test(l)) out.push(`${ACTION.file}:${i + 1} action() has a quote case`);
+    if (/debugQuote/.test(l) && !/this\.debug\s*&&\s*name\s*===\s*"debugQuote"/.test(l)) out.push(`${ACTION.file}:${i + 1} debugQuote without the debug guard`);
+  }
+  // Each exception's line is in its file as many times as its row says.
+  for (const a of ALLOWED) {
+    const n = linesOf(a.file).filter((l) => l === a.line).length;
+    if (n !== a.count) out.push(`${a.file} has ${a.what} ${n} times; exactly ${a.count} allowed`);
   }
   // RECIPE's command list names no quote command.
   if (existsSync(recipe) && /agent-threads\.(quote|debugQuote)\b/.test(readFileSync(recipe, "utf8").replace(/`agent-threads\.debugQuote`[^\n]*debug/g, ""))) out.push("RECIPE.md names a quote command");
@@ -108,18 +135,20 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
   files.push(installSh);
   for (const file of files) {
     const name = file.split("/").pop();
+    // Its path in the mod, which is what a row of ALLOWED names: core/main.js is not main.js.
+    const rel = relative(modDir, file);
     const lines = readFileSync(file, "utf8").split("\n");
     let inImport = false;
     lines.forEach((raw, i) => {
       const line = raw.replace(/^\s*(\/\/|#).*$/, "");
       const at = `${name}:${i + 1}`;
       for (const m of line.matchAll(/["'`](terminal\.[a-z_]+)["'`]/g)) {
-        if (m[1] === "terminal.paste" && inQuote(name, i)) pastes++;
-        else if (m[1] === "terminal.scroll" && name === "main.js" && raw === TERMINAL_SCROLL) scrolls++;
+        if (m[1] === "terminal.paste" && inQuote(rel, i)) pastes++;
+        else if (m[1] === "terminal.scroll" && allowed(rel, raw, TERMINAL_SCROLL)) continue;
         else out.push(`${at} terminal command ${m[1]}`);
       }
       if (/\b(send_keys|sendKeys|send_text|type_text)\b/.test(line)) out.push(`${at} typing call`);
-      for (const m of line.matchAll(/\bhc\(\s*\[\s*["'`]([a-z_-]+)["'`]/g)) if (m[1] !== "get" && !(name === "main.js" && raw === SERVER_RUN)) out.push(`${at} hc ${m[1]}`);
+      for (const m of line.matchAll(/\bhc\(\s*\[\s*["'`]([a-z_-]+)["'`]/g)) if (m[1] !== "get" && !allowed(rel, raw, SERVER_RUN)) out.push(`${at} hc ${m[1]}`);
       if (/exec\(\s*["'`](hc|herdr-app|osascript|tmux)["'`]/.test(line)) out.push(`${at} exec of a controller`);
       for (const m of line.matchAll(/(?<![\w.$])exec\(\s*["'`]([^"'`]+)["'`]/g)) {
         if (m[1] === "git") { if (!/exec\("git", \["-C", cwd, "remote", "get-url", "origin"\]\)/.test(line)) out.push(`${at} git other than remote get-url`); }
@@ -128,7 +157,7 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
         else if (m[1] !== "sh") out.push(`${at} exec of ${m[1]}`);
       }
       if (/\bhc\s+(send|type|run|kill|label|write|paste|keys)\b/.test(line)) out.push(`${at} hc write verb in a shell`);
-      const remoteBoot = name === "remote.js" && raw === REMOTE_BOOT;
+      const remoteBoot = allowed(rel, raw, REMOTE_BOOT);
       if (/\b(writeFile|appendFile|mkdir|rmSync|unlink|fs\/promises)\b/.test(line) && !name.endsWith(".sh") && !remoteBoot) out.push(`${at} file write`);
       // writeTextFile only in settings.js, and only to the settings file and pins.json.
       if (/\bwriteTextFile\b/.test(line) && !name.endsWith(".sh")) {
@@ -139,7 +168,7 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
       // layout.resize sizes the Pinned pane that v splits off; it touches no terminal.
       // pane.rename names the mod's own pane (Herdr 0.1.17); it touches no terminal either.
       if (name.endsWith(".js") && /run\(\s*["'`](?!(pane\.(split|focus|close|rename)|layout\.resize)["'`])[^"'`]+["'`]/.test(line)
-        && !(inQuote(name, i) && /run\("terminal\.paste"\);/.test(line)) && !(name === "main.js" && raw === TERMINAL_SCROLL)) out.push(`${at} command other than pane.split/focus/close/rename or layout.resize`);
+        && !(inQuote(rel, i) && /run\("terminal\.paste"\);/.test(line)) && !allowed(rel, raw, TERMINAL_SCROLL)) out.push(`${at} command other than pane.split/focus/close/rename or layout.resize`);
       // Calls the literal checks above cannot read: a command name, hc argument list or
       // exec program held in a variable, or run/hc/exec passed around as a value.
       if (name.endsWith(".js") && /^\s*import\b/.test(line) && !/\bfrom\b/.test(line)) inImport = true;
@@ -171,8 +200,7 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
       }
     });
   }
-  if (qt && pastes !== 1) out.push(`main.js quoteToTerminal() pastes ${pastes} times; exactly one paste is allowed`);
-  if (scrolls > 1) out.push(`main.js scrolls ${scrolls} times; one terminal.scroll is allowed`);
+  if (qt && pastes !== 1) out.push(`${QUOTE.file} ${QUOTE.method}() pastes ${pastes} times; exactly one paste is allowed`);
   // OpenCode's database is opened read-only, always, and its SQL only selects.
   for (const f of readdirSync(modDir).filter((n) => n.endsWith(".sh"))) {
     readFileSync(join(modDir, f), "utf8").split("\n").forEach((raw, i) => {
@@ -192,7 +220,7 @@ test("the shipped mod pastes only in quoteToTerminal(), never types or submits, 
   // One terminal.* call site in the whole mod.
   const sites = readdirSync(mod).filter((f) => f.endsWith(".js")).flatMap((f) => readFileSync(join(mod, f), "utf8").split("\n")
     .filter((l) => !/^\s*\/\//.test(l) && /["'`]terminal\.[a-z_]+["'`]/.test(l)).map((l) => `${f}: ${l.trim()}`));
-  expect(sites).toEqual(['main.js: if (ok) run("terminal.paste");', `main.js: ${TERMINAL_SCROLL.trim()}`]);
+  expect(sites.sort()).toEqual([TERMINAL_PASTE, TERMINAL_SCROLL].map((l) => `${ALLOWED.find((a) => a.line === l).file}: ${l.trim()}`).sort());
 });
 
 test("the check catches a second paste, a submit in the quote, a quote command and git push", () => {
@@ -213,7 +241,7 @@ test("the check catches a second paste, a submit in the quote, a quote command a
     .some((x) => x.includes("action() has a quote case"))).toBe(true);
   expect(inject(src.replace('if (this.debug && name === "debugQuote")', 'if (name === "debugQuote")')).some((x) => x.includes("debug guard"))).toBe(true);
   // A second scroll, a scroll of another terminal, and a scroll in another file.
-  expect(inject(`${src}\n${TERMINAL_SCROLL}\n`).some((x) => x.includes("scrolls 2 times"))).toBe(true);
+  expect(inject(`${src}\n${TERMINAL_SCROLL}\n`).some((x) => x.includes("the terminal.scroll line 2 times"))).toBe(true);
   expect(inject(`${src}\nrun("terminal.scroll", { terminal: other, lines });\n`).some((x) => x.includes("terminal command terminal.scroll"))).toBe(true);
   expect(inject(`${src}\nrun("terminal.scroll", { to: "top" });\n`).some((x) => x.includes("terminal command terminal.scroll"))).toBe(true);
   writeFileSync(join(dir, "ui.js"), `${readFileSync(join(mod, "ui.js"), "utf8")}\n${TERMINAL_SCROLL}\n`);
