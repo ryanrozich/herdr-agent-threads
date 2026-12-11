@@ -14009,7 +14009,8 @@ export default class Threads extends View {
   // headParts: a heading's figures by the list's width), so the size callback counts a 1 px
   // change across any of them. "" in the Chat's own pane.
   dockForm(x) {
-    if (!this.trajPane) return "";
+    // The rows' mark is the kind's word from WIDE_MIN (ledger.js rowMark), in every pane.
+    if (!this.trajPane) return x >= WIDE_MIN ? "|w" : "";
     const L = this.shapeAt(x, this.tdetail ?? true);
     const h = headParts({ calls: 1, tokens: 1 }, L.listW);
     // The filter bar spans the pane, and from WIDE_MIN its Failed and User buttons say more.
