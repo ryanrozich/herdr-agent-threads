@@ -29,9 +29,11 @@ def text_of:
 # extract.jq). One search finds that line, so the lines before it and after it cost nothing,
 # and a line with single spaces only is taken as it is: gsub costs at every run of space it
 # finds, and a regex over each line of every result would be most of a read.
+# The search starts only at the start of a line, as in extract.jq: a long line with no word
+# is then gone over once, not once from each of its characters.
 def first_line:
   if type == "string" then
-    (match("[^\n]*[\\p{L}\\p{N}][^\n]*") | .string
+    (match("(?:\\A|(?<=\n))[^\n]*[\\p{L}\\p{N}][^\n]*") | .string
      | if test("^\\S+( \\S+)*$") then . else gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ") end) // null
     | if . == null then null elif length > 80 then .[0:79] + "…" else . end
   else null end;
