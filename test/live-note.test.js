@@ -125,3 +125,29 @@ test("the card says so once the transcript has been still for the while, and no 
   expect(v.rowsKey).toBe(key);
   expect(note(v)).toBe(STOPPED);
 });
+
+// The pane's own 1 s timer asks for the draw at which the note changes: the tick that first finds
+// the transcript still for the while, and the tick that finds it moving again. Between them a
+// stopped turn asks for nothing.
+test("the 1 s timer asks for a draw when the still transcript becomes a sign, and once more when it is none", async () => {
+  const { v, cx } = await live("claude", [PROMPT, call], "idle");
+  expect(note(v)).toBe(WAITS("Claude"));
+  expect(v.liveShown).toBe(true);
+  let asked = 0;
+  cx.notifyHook = () => { asked++; };
+  const tick = () => { asked = 0; for (const x of cx.everies) if (x.ms === 1000) x.fn(cx); return asked; };
+  // Not yet a sign: the tick draws, as it did.
+  expect(tick()).toBeGreaterThan(0);
+  // The while has passed with no new line: this tick asks for the draw that changes the note.
+  v.quiet.at -= 15000;
+  expect(tick()).toBeGreaterThan(0);
+  expect(note(v)).toBe(STOPPED);
+  // Still stopped: nothing to draw.
+  expect(tick()).toBe(0);
+  expect(tick()).toBe(0);
+  // A new line in the transcript: the note changes back, and the tick asks for that draw.
+  apply(v.sessions[0], { k: "u", n: "Read", ts: at(20) });
+  v.sessions[0].version++;
+  expect(tick()).toBeGreaterThan(0);
+  expect(note(v)).toBe(WAITS("Claude"));
+});

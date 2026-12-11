@@ -15,13 +15,13 @@
 import { fmtClock, fmtTokens, fmtDuration, fmtTime } from "./core/turns.js";
 import { callTime } from "./ui.js";
 import {
-  ROW_LANES, laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals,
+  ROW_LANES, laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals, workedAt,
   ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds, stopSign, lastSeen, STOP_QUIET_MS,
 } from "./core/ledger.js";
 
 // The rows, totals and filters (core/ledger.js), under the names they had here.
 export {
-  laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals,
+  laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals, workedAt,
   ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds, stopSign, lastSeen, STOP_QUIET_MS,
 };
 
@@ -78,6 +78,32 @@ export function trajInks(t, dark, user = USER_COLOR) {
 }
 // A start, from the turn's start: "0:27", "12:05", "1:02:10".
 export function startText(ms) { return fmtClock(Math.max(0, ms)); }
+// The start column's width, in px, for a list whose longest turn ran ms: START_W holds a time
+// under an hour ("59:59"), and a longer one ("1:06:39", "12:00:00") has the room its characters
+// take (11.5 px monospace, START_CH px each, and 4 px to spare), so no start breaks onto a second
+// line over the row below. One width for the whole list, so the rows' marks stay in a line.
+export const START_W = 40;
+const START_CH = 6.9;
+export function startWidth(ms) {
+  const n = startText(Number.isFinite(ms) ? ms : 0).length;
+  return n <= 5 ? START_W : Math.ceil(n * START_CH) + 4;
+}
+// That width for a session's totals: no step starts later in its turn than the turn ran (a
+// heading's span), so the longest turn sets it. Kept with the totals, which are made anew when
+// the rows are, so a draw does not walk the headings again.
+const START_COLS = new WeakMap();
+export function startCol(totals) {
+  const heads = totals?.heads;
+  if (!Array.isArray(heads)) return START_W;
+  let w = START_COLS.get(totals);
+  if (w === undefined || w.n !== heads.length) {
+    let longest = 0;
+    for (const h of heads) if (h.span > longest) longest = h.span;
+    w = { n: heads.length, px: startWidth(longest) };
+    START_COLS.set(totals, w);
+  }
+  return w.px;
+}
 // A duration: "<0.1s", "0.3s", "42s", "6m 12s" (ui.js callTime, as the chat's calls), and
 // "1h 04m" from an hour.
 export function durText(ms) {
@@ -195,6 +221,21 @@ export function rowsLeft(listH, timelineH = 0) {
   return Math.max(0, Math.floor((listH - timelineH) / LEDGER_ROW));
 }
 
+// The height of a detail under the list, in a pane rootH px tall whose list and detail share
+// room px (null: not measured yet). 42% of the pane, from DETAIL_UNDER_MIN to DETAIL_UNDER_MAX,
+// and no more than the room: the list keeps one row where that leaves the detail
+// DETAIL_UNDER_FLOOR px (its heading, its tabs and a line of text), and under that the detail
+// takes the room it has. So a detail under the list never ends outside the pane.
+export const DETAIL_UNDER_MIN = 140;
+export const DETAIL_UNDER_MAX = 300;
+export const DETAIL_UNDER_FLOOR = 90;
+export function detailUnder(rootH, room = null) {
+  const want = Math.max(DETAIL_UNDER_MIN, Math.min(DETAIL_UNDER_MAX, Math.round(rootH * 0.42)));
+  if (!Number.isFinite(room)) return want;
+  const have = Math.max(0, Math.floor(room));
+  return Math.min(want, Math.max(have - LEDGER_ROW, Math.min(have, DETAIL_UNDER_FLOOR)));
+}
+
 // At most n stretches ([[a, b]] in order): the closest neighbours are joined until n are
 // left, for a drawing that makes an element per stretch (the timeline's bars without vector
 // paths, main.js rectLayer).
@@ -259,13 +300,15 @@ export function filterButtons(totals, width, held = false) {
 // ---- the status line at the pane's foot ----
 // Turns and steps, failed, tokens, time worked: the groups that fit, as the Chat's status line
 // draws them ({ key, icon, text }). Time worked gives way under FILTER_MIN px, tokens under
-// 420 px. A turn still running makes the time "so far".
-export function ledgerStatus(t, width, going = false) {
+// 420 px. A turn still running makes the time "so far", and with now (ms) given the time counts
+// to it (core/ledger.js workedAt), so it moves with the clock while no event arrives.
+export function ledgerStatus(t, width, going = false, now = null) {
   const many = (x, w) => `${x.toLocaleString()} ${w}${x === 1 ? "" : "s"}`;
   const out = [{ key: "turns", icon: "list", text: `${many(t.turns, "turn")} · ${many(t.steps, "step")}` }];
   if (t.failed) out.push({ key: "failed", icon: "circle-x", text: `${t.failed}${t.partial.length ? "+" : ""} failed` });
   if (t.tokens && width >= 420) out.push({ key: "tokens", icon: "database", text: `${fmtTokens(t.tokens)} tokens` });
-  if (t.worked > 0 && width >= FILTER_MIN) out.push({ key: "worked", icon: "clock", text: `${durText(t.worked)} worked${going ? " so far" : ""}` });
+  const worked = workedAt(t, going, now);
+  if (worked > 0 && width >= FILTER_MIN) out.push({ key: "worked", icon: "clock", text: `${durText(worked)} worked${going ? " so far" : ""}` });
   return out;
 }
 
@@ -293,7 +336,9 @@ export function detailOf(r) {
   if (r.kind === "trh") {
     const p = headParts(r, 10000);
     const F = [["Started", r.ts ? fmtTime(r.ts) : "not recorded"]];
-    F.push(["Calls", r.calls ? `${r.calls}${r.partial ? " (some results not kept)" : ""}` : "none"]);
+    // The last turn read so far of a session still being read: its calls may be in the part not
+    // read yet, so with none read the line is blank, not "none".
+    F.push(["Calls", r.calls ? `${r.calls}${r.partial ? " (some results not kept)" : ""}` : r.reading ? "" : "none"]);
     if (r.fails) F.push(["Failed", `${r.fails}${r.partial ? "+" : ""}`]);
     if (p.tokens) F.push(["Tokens", p.tokens]);
     // A turn cut off mid-call has no time it took: it says so once, as its calls' detail does.
