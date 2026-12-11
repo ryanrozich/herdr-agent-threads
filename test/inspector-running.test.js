@@ -5,7 +5,7 @@
 // that says the agent is not at work with the transcript still for a while (core/ledger.js
 // stopSign, turnRunning). The header claims nothing either way for
 // such a turn. Everything here is made up; the pane is the render harness's.
-import { test, expect } from "bun:test";
+import { afterAll, beforeAll, test, expect, setSystemTime } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +17,12 @@ setup();
 
 const ID = "00000000-0000-4000-8000-0000000000f8";
 // Times a few seconds old, so the turn is one that has just begun; OLD is a day earlier.
-const T0 = Date.now() - 12000;
+// The clock stands still at NOW while this file runs: how long the tests before took is then no
+// part of how long a transcript has been still.
+const NOW = Date.UTC(2026, 10, 1, 9, 0, 30);
+beforeAll(() => { setSystemTime(new Date(NOW)); });
+afterAll(() => { setSystemTime(); });
+const T0 = NOW - 12000;
 const OLD = 86400000;
 let back = 0;
 const at = (s) => new Date(T0 - back + s * 1000).toISOString();
@@ -66,6 +71,26 @@ test("a turn's newest time is its prompt's, its calls' or their results'", () =>
   apply(s, result());
   expect(lastSeen(s.turns[0])).toBe(T0 + 9000);
   expect(lastSeen(null)).toBe(null);
+});
+
+// The reader keeps a model message's time apart from the calls' (afterAt, endTs, a text step's
+// at): a turn whose calls are old and whose text is new was seen at the text's time.
+test("a turn's newest time is also its newest text's or model message's", () => {
+  const s = newSession(ID, "/tmp/x.jsonl");
+  for (const e of made(0, PROMPT, call, result)) apply(s, e);
+  apply(s, { k: "t", t: "Looking at the totals.", ts: at(10) });
+  expect(lastSeen(s.turns[0])).toBe(T0 + 10000);
+  expect(lastSeen({ ts: 1, endTs: 7 })).toBe(7);
+  expect(lastSeen({ ts: 1, afterAt: 5 })).toBe(5);
+  expect(lastSeen({ ts: 1, steps: [{ k: "text", at: 4 }] })).toBe(4);
+  expect(lastSeen({ ts: 1, wakes: [{ afterAt: 9, steps: [{ info: [{ at: 3, rt: 8 }] }] }] })).toBe(9);
+});
+
+// Shown with old calls and text a few seconds old, beside an idle status: still running.
+test("an idle turn whose calls are old and whose text is new is running when the pane opens", async () => {
+  const ev = made(60000, PROMPT, call, result);
+  const { v } = await live([...ev, { k: "t", t: "Looking at the totals.", ts: at(10) }], "idle");
+  expect(v.ledger().going).toBe(true);
 });
 
 // Seen as a possibility for a terminal on another machine: no status reaches the pane.

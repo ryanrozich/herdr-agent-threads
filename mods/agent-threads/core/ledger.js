@@ -48,13 +48,20 @@ export function stopSign({ status = null, quiet = 0, after = STOP_QUIET_MS } = {
   if (status == null || status === "working" || status === "blocked") return false;
   return quiet >= after;
 }
-// The newest time a turn's lines carry (its prompt, its calls and their results, its newest
-// model message), in ms, or null.
+// The newest time a turn's lines carry, in ms, or null: its prompt, its calls and their
+// results, the text between and after them (a step's at, afterAt), its newest model message
+// (endTs) and its end, and the same of the work a task notification started in it (wakes).
 export function lastSeen(turn) {
   let at = Number.isFinite(turn?.ts) ? turn.ts : null;
   const take = (x) => { if (Number.isFinite(x) && (at == null || x > at)) at = x; };
+  const part = (w) => {
+    take(w?.afterAt);
+    for (const st of w?.steps ?? []) { take(st?.at); for (const x of st.info ?? []) { take(x?.at); take(x?.rt); } }
+  };
   take(turn?.end);
-  for (const st of turn?.steps ?? []) for (const x of st.info ?? []) { take(x?.at); take(x?.rt); }
+  take(turn?.endTs);
+  part(turn);
+  for (const w of turn?.wakes ?? []) part(w);
   return at;
 }
 

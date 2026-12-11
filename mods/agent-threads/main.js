@@ -1663,8 +1663,11 @@ export default class Threads extends View {
       if (this.pinDueAt != null && Date.now() >= this.pinDueAt) this.savePins(cx);
       // A running turn's clock, and the draw at which a still transcript becomes a sign that
       // the turn stopped (turnStopped), or stops being one: stopTick is what the last tick saw.
+      // The first tick of a running turn counts as after one with no sign: a turn shown just
+      // before its transcript has been still for the while has the sign by that tick, and
+      // nothing else would ask for the draw.
       const stop = this.liveShown ? this.turnStopped() : null;
-      if (this.liveShown && (["working", "blocked"].includes(this.status()) || (this.status() != null && !stop) || (this.stopTick != null && stop !== this.stopTick))) cx.notify();
+      if (this.liveShown && (["working", "blocked"].includes(this.status()) || (this.status() != null && !stop) || stop !== (this.stopTick ?? false))) cx.notify();
       this.stopTick = stop;
       // The other pane selected a turn (syncSel): show it.
       if (this.selMoved) { this.selMoved = false; cx.notify(); }
