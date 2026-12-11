@@ -48,7 +48,7 @@ const LEDGER_KEYS = {
   up: "lprev", k: "lprev", down: "lnext", j: "lnext", home: "lfirst", end: "llast", enter: "ldetail", space: "ldetail",
   f: "lfail", m: "luser", y: "trajectory", escape: "escape", t: "focus", ",": "settings", "?": "keys",
   "-": "narrower", "=": "wider", b: "timeline", e: "dock",
-  // A call's detail: its tabs, and its result in the viewer.
+  // A call's detail: its tabs, and its output in the viewer.
   "[": "ltabPrev", "]": "ltabNext", o: "lview",
 };
 export function ledgerKey(e) {
@@ -131,8 +131,8 @@ function paneKeys(quoteKey, { outline, ledger, call, inPane, bottom, timeline })
       [["↑", "↓", "j", "k"], "Move between steps"], [["Home", "End"], "First or last step"], [["↵", "Space"], "Show or hide the detail"],
       [["f", "Shift f"], "Next or previous failed call"], [["m", "Shift m"], "Next or previous user message"],
       ...(timeline ? [[["b"], "Show or hide the timeline"]] : []),
-      ...(call === "tabs" ? [[["[", "]"], "The detail's Input or Result tab"]] : []),
-      ...(call ? [[["o"], "Open the call's result in the viewer"]] : []),
+      ...(call === "tabs" ? [[["[", "]"], "The detail's Input or Output tab"]] : []),
+      ...(call ? [[["o"], "Open the call's output in the viewer"]] : []),
       [["y"], inPane ? "Back to the Chat" : "Go to the Chat"], [["Esc"], inPane ? "Close the detail, then back to the Chat" : "Close the detail"],
     ]],
     ["Pane", [

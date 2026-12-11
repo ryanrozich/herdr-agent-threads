@@ -4,6 +4,7 @@
 import { test, expect } from "bun:test";
 import { frameTree, scripted, setup, tooltips } from "./render-harness.js";
 import * as detail from "../mods/agent-threads/detail.js";
+import * as ledger from "../mods/agent-threads/ledger.js";
 
 setup();
 
@@ -70,4 +71,36 @@ test("A short name's row is as it was, with no tooltip", async () => {
   const { words, tips } = await drawn("Read", 300, "src/cart/totals.ts");
   expect(words.slice(0, 2)).toEqual(["Read", "src/cart/totals.ts"]);
   expect(tips).not.toContain("Read");
+});
+
+// From 900 px the row's mark is the kind's word, 67 px in place of the 16 px square, so the name
+// has 51 px less. The name is cut by the room that is left, and never runs under the next cell.
+test("At 900 px, where the mark is the kind's word, a 50 character tool name is cut to the room the word leaves", async () => {
+  const name = `mcp__acme_tracker__${"list_open_issues_by_label_x".padEnd(31, "y")}`;
+  expect([...name].length).toBe(50);
+  const at = (s) => new Date(Date.UTC(2026, 10, 1, 9, 0) + s * 1000).toISOString();
+  const { v, cx } = await scripted([{ k: "p", o: "human", t: "What is open?", ts: at(0) }, { k: "u", n: name, id: "toolu_1", in: "state:open", ts: at(1) },
+    { k: "x", id: "toolu_1", ts: at(2), f: false, o: "3 issues" }, { k: "t", t: "Three." }, { k: "d", ms: 9000, ts: at(9) }]);
+  v.debug = false;
+  for (const w of [900, 960, 1000]) {
+    v.width = w;
+    v.paneW = w;
+    v.enterTraj();
+    v.rootH = 720;
+    const row = v.ledgerRows().find((r) => r.tool);
+    const words = frameTree(v, cx)(row.key);
+    const listW = v.trajShape().listW;
+    const mark = ledger.rowMark(v.pw());
+    expect([w, mark.form]).toEqual([w, "word"]);
+    const cols = { ...ledger.ledgerCols(listW), markW: mark.w };
+    const room = detail.rowCols(listW, cols, "", "", "");
+    const shown = words.find((x) => typeof x === "string" && x.startsWith("mcp__acme"));
+    // The name drawn is never wider than the room, and is cut exactly where the room is under 50.
+    expect([w, [...shown].length <= room, shown !== name]).toEqual([w, true, room < 50]);
+    // At 900 px the room is under 50 columns, though it would hold the name with the square mark.
+    if (w === 900) expect([room < 50, detail.rowCols(listW, { ...cols, markW: 16 }, "", "", "") >= 50, shown.endsWith("…")]).toEqual([true, true, true]);
+    // With the 16 px square the same row would have had 51 px, 7 columns, more.
+    expect(detail.rowCols(listW, { ...cols, markW: 16 }, "", "", "") - room).toBe(7);
+    expect(words.at(-1)).toBe("1s");
+  }
 });

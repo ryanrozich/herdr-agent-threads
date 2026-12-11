@@ -15,6 +15,8 @@ import { paintKit, ICON, PANE_FRAME, now } from "./shared.js";
 import { START_W } from "./ledger.js";
 // A stroked path (the timeline's hatched breaks, TRD-23), where Herdr has one.
 const strokeKit = () => (gpuiKit.PathBuilder?.stroke ? gpuiKit : null);
+// A row's mark by the pane's width (the icon square, or the kind's word from 900 px).
+import { rowMark, TAG_SIZE } from "./ledger.js";
 // The timeline's build from nothing, a draw (timeline.js tlBuildGo): at 5,600 turns the whole
 // build took 26 ms on the test machine, and it grows with the turns, so it goes on over draws.
 const TL_BUILD_MS = 8;
@@ -448,6 +450,9 @@ export class TrajViewMethods {
   // (h_flex centres its children, so it would have none).
   ledgerList(t, shown, i, cols, inks, cx, right = false, folder = null) {
     const sel = shown[i]?.key ?? null;
+    // The rows' columns: with the kind's word for a mark, the words give up its room (detail.js rowCols).
+    const mark = rowMark(this.pw());
+    const rcols = mark.form === "word" ? { ...cols, markW: mark.w } : cols;
     const at = home();
     // The first draw shows the selected row (the newest heading when none is selected).
     if (!this.tscrolled && shown.length) { this.tscrolled = true; this.tscrollTo ??= sel; }
@@ -583,7 +588,7 @@ export class TrajViewMethods {
             if (back === this.tback) this.tback = null;
           }
           const out = [];
-          for (let j = range.start; j < range.end; j++) out.push(this.ledgerRow(t, shown[j], shown[j]?.key === sel, cols, inks, folder, at));
+          for (let j = range.start; j < range.end; j++) out.push(this.ledgerRow(t, shown[j], shown[j]?.key === sel, rcols, inks, folder, at));
           return out;
         })
         .track_scroll(this.tscroll)
@@ -674,7 +679,16 @@ export class TrajViewMethods {
   }
 
   // The kind's mark: an icon on a square tinted with its ink, or a drawn dot, ring or square.
+  // From 900 px (ledger.js rowMark, by the pane's width) the kind's word instead, on a pill
+  // tinted with its ink as the detail's heading has it, at the left of a column one width for
+  // every row. A failed call's ink is the blocked colour; a faint kind's word is dim.
   ledgerMark(t, k, ink) {
+    const m = rowMark(this.pw());
+    if (m.form === "word") {
+      const c = k.faint ? t.dim : ink;
+      return h_flex().flex_none().w(m.w).items_center()
+        .child(div().flex_none().px(6).h(18).flex().items_center().rounded(4).bg(alpha(c, 0.16)).whitespace_nowrap().text_size(TAG_SIZE).text_color(c).child(k.tag));
+    }
     const box = div().flex_none().size(16).rounded(4).flex().items_center().justify_center().bg(alpha(ink, 0.16));
     if (!k.mark) return div().flex_none().size(16);
     if (k.mark === "dot") return box.child(div().size(6).rounded(3).bg(ink));
