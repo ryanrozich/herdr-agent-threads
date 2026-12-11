@@ -147,8 +147,9 @@ test("The Trajectory row of a call with a result shows the arrow, and one still 
 test("The Trajectory row fits its words to the list: the whole path first, then the result in the rest", async () => {
   const edit = [ask, { k: "u", n: "Edit", id: "toolu_1", in: P, ts: at(1) }, { k: "x", id: "toolu_1", ts: at(1.5), f: false, o: R }, ...end];
   const shown = async (w) => (await rowWordsDrawn(edit, w))?.find((s) => s.includes("totals.ts")) ?? null;
-  // 1,000 px: the list beside the detail is 700 px, 61 columns.
-  expect(await shown(1000)).toBe(`${P} → export function…`);
+  // 1,000 px: the list beside the detail is 700 px, and each row starts with its kind's word
+  // (67 px where the icon square had 16), so 54 columns of the 61.
+  expect(await shown(1000)).toBe(`${P} → export f…`);
   // 600 px, 47 columns: the path fits, the result has no room, so no arrow.
   expect(await shown(600)).toBe(P);
   // 420 px, 32 columns: the path is cut and keeps its end.
