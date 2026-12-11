@@ -87,17 +87,20 @@ test("folding a running turn's line hides its steps and leaves its answer", asyn
 test("an answer shows as it is given, before a call, and several stand in order with a note among the steps", async () => {
   const { v, add } = await live([PROMPT, call(), answer("First answer.")]);
   expect(kinds(v)).toEqual(["wrow", "grp", "md", "wspin"]);
+  // A note after it is the newest step, where it stays once a call follows (test/said-since.test.js).
   add(said("Tidying up."));
-  expect([kinds(v), md(v)]).toEqual([["wrow", "grp", "md", "wspin"], "First answer."]);
+  expect([kinds(v), md(v)]).toEqual([["wrow", "grp", "itext", "md", "wspin"], "First answer."]);
   add(answer("Second answer."), call());
   expect([kinds(v), md(v)]).toEqual([["wrow", "grp", "itext", "grp", "md", "wspin"], "First answer.\n\nSecond answer."]);
   expect(mine(v).find((r) => r.kind === "itext").src).toBe("Tidying up.");
 });
 
-// Green on the base and after: which text is the reply is not known while the turn runs.
-test("a running turn with no marked answer shows its steps and no reply, as before", async () => {
+// Which text is the reply is not known while the turn runs: the text since the last call is
+// the newest step, and no reply.
+test("a running turn with no marked answer shows its steps, the newest text among them, and no reply", async () => {
   const { v, add } = await live([PROMPT, said("Looking."), call(), said("The tax is rounded twice.")]);
-  expect(kinds(v)).toEqual(["wrow", "itext", "grp", "wspin"]);
+  expect(kinds(v)).toEqual(["wrow", "itext", "grp", "itext", "wspin"]);
+  expect(mine(v).filter((r) => r.kind === "itext").map((r) => r.src)).toEqual(["Looking.", "The tax is rounded twice."]);
   expect(words(v, own(v))).toContain("no reply yet");
   v.sel = A;
   expect(words(v, v.rows().find((r) => r.kind === "working"))).toContain("No final reply yet. It appears here when Claude finishes this turn.");
