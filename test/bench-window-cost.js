@@ -7,6 +7,8 @@
 //   held after it and the milliseconds the draws took until the rows were built again.
 // side: an Inspector opens beside the Chat. It prints the turns requests, and the milliseconds
 //   both panes' draws took until the Inspector's list was whole.
+//   BENCH_NO_LEDGER=1: the server lists no ledger op, as one from before it, so the Inspector
+//   brings every turn. The two runs are the comparison.
 // The times are this runtime's (a JIT); Herdr's interpreter is many times slower, so read them
 // as shares of each other, not as what a person waits.
 import { afterEach, test } from "bun:test";
@@ -70,7 +72,7 @@ test(`bench-back: a reader scrolls a ${MB} MB session back to its first turn`, a
 test(`bench-side: an Inspector opens beside a Chat on a ${MB} MB session`, async () => {
   const m = fakeMachine("m1");
   claudeOn(m, big());
-  const st = endServer("m1");
+  const st = endServer("m1", { noLedger: Boolean(process.env.BENCH_NO_LEDGER) });
   const { v, cx } = await paneOn("m1/t4");
   const s = v.current();
   size(v);
