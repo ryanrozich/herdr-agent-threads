@@ -302,6 +302,8 @@ export class HoldMethods {
     if (!this.mem || !this.sessions) return false;
     const s = this.current();
     if (!s || this.reading || readerOf(s) === this) return false;
+    // A copy this pane moved to (moveOn) that another pane read.
+    this.arrive();
     const was = this.shareSeen;
     // A pane alone on its session follows no one, unless it was following a reader that has
     // just closed: what that reader read last is still noted.
