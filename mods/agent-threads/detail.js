@@ -90,6 +90,8 @@ export function rowCols(listW, cols = {}, tool = "", dir = "", status = "") {
   let px = listW - ROW_FIXED - (cols.start ? (cols.startW ?? ROW_START_W) + 8 : 0) - (cols.bar ? ROW_BAR : 0);
   px -= [...String(tool ?? "")].length * ROW_CH + 6;
   if (dir) px -= [...dir].length * ROW_CH + 6;
+  // A mark wider than the 16 px icon square (the kind's word from 900 px, ledger.js rowMark).
+  if (cols.markW > 16) px -= cols.markW - 16;
   if (status) px -= Math.ceil([...status].length * 11.5 * 0.62) + 8;
   return Math.max(0, Math.floor(px / ROW_CH + 1e-6));
 }

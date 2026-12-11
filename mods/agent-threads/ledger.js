@@ -181,6 +181,24 @@ export function compactRow(r, width, inner = width) {
   return { mode, num, dur: dur && room >= COMPACT_PAD + dur.length * COMPACT_CH ? dur : null, tip };
 }
 
+// ---- a row's mark: the kind's icon square, or its word from WIDE_MIN ----
+// Under WIDE_MIN px a row starts with its kind's icon on a MARK_W px tinted square. From WIDE_MIN
+// it starts with the kind's word (LEDGER_KINDS tag: User, Model, Tool, ...) on a tinted pill in
+// the kind's ink, as the detail's heading draws it, in a column TAG_W px wide for every row, so
+// the rows' words stay in a line: the longest tag's characters (11 px text, 0.62 of the size a
+// character by the widest font's estimate) and the pill's 12 px of padding. The pane's width
+// decides, as it does for the filter buttons' wide wording ("Failed only"), on the right, along
+// the bottom and in the Chat's own pane: the rule is about the room the pane has, and a list
+// beside its detail in a 900 px pane still has 600 px.
+export const MARK_W = 16;
+export const TAG_SIZE = 11;
+export const TAG_PAD = 12;
+export const tagWidth = (tag) => Math.ceil([...String(tag ?? "")].length * TAG_SIZE * 0.62) + TAG_PAD;
+export const TAG_W = Math.max(...Object.values(LOOKS).map((k) => tagWidth(k.tag)));
+export function rowMark(width) {
+  return Number.isFinite(width) && width >= WIDE_MIN ? { form: "word", w: TAG_W } : { form: "icon", w: MARK_W };
+}
+
 export function ledgerCols(width) {
   const w = Number.isFinite(width) ? width : 0;
   return { start: w >= 420, bar: w >= 500, filters: w >= FILTER_MIN, detailRight: w >= WIDE_MIN };
