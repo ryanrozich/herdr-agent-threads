@@ -1,0 +1,97 @@
+// bun test: the methods of the pane that are written outside main.js. After its class, main.js
+// copies each method of the classes its loop names (card.js CardMethods and the others) onto
+// the pane's class, with the method's own descriptor. A name written both in the class and in
+// one of those files, or in two of them, would be replaced without a word, since the copy made
+// last wins. So no name is written twice, and such a file holds nothing the loop would leave
+// behind: a static, a field or a class it extends.
+import { test, expect } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { Threads, modDir } from "./render-harness.js";
+// The classes the loop names and the file of each (namedIn, fileOf) are read in
+// test/pane-files.js, which the tests that read the pane's whole text use too.
+import { fileOf, namedIn, paneFiles, partFiles } from "./pane-files.js";
+
+// The methods a class writes, read from its text: `  name(` at the class's own indent, from the
+// line that opens the class to the `}` that closes it.
+function written(text, head) {
+  const lines = text.split("\n");
+  const a = lines.findIndex((l) => l.startsWith(head) && l.endsWith("{"));
+  const z = lines.findIndex((l, i) => i > a && l === "}");
+  const names = [];
+  for (let i = a + 1; a >= 0 && i < z; i++) {
+    const m = /^ {2}(?:async |get |set |static )*\*?([A-Za-z_$][\w$]*)\(/.exec(lines[i]);
+    if (m) names.push(m[1]);
+  }
+  return names;
+}
+// Every method name the pane's class and the files write, sorted, and each one written more
+// than once, with the two places.
+function scan(mainText, files) {
+  const where = new Map();
+  const twice = [];
+  const note = (n, at) => { if (where.has(n)) twice.push(`${n}: ${where.get(n)} and ${at}`); else where.set(n, at); };
+  for (const n of written(mainText, "export default class Threads ")) note(n, "main.js");
+  for (const f of files) for (const n of written(f.text, `export class ${f.name} `)) note(n, f.file);
+  return { names: [...where.keys()].sort(), twice };
+}
+// What a class holds that the loop does not copy onto the pane.
+function leftBehind(cls) {
+  const out = [];
+  const statics = Object.getOwnPropertyNames(cls).filter((k) => !["length", "name", "prototype"].includes(k));
+  if (statics.length) out.push(`static ${statics.join(", ")}`);
+  if (Object.getOwnPropertySymbols(cls.prototype).length) out.push("a method named by a symbol");
+  if (Object.getPrototypeOf(cls.prototype) !== Object.prototype) out.push("a class it extends");
+  const fields = Reflect.ownKeys(new cls());
+  if (fields.length) out.push(`field ${fields.map(String).join(", ")}`);
+  return out;
+}
+
+const main = readFileSync(join(modDir, "main.js"), "utf8");
+const files = partFiles(main);
+// The pane's methods as the loaded class has them.
+const paneNames = () => Object.getOwnPropertyNames(Threads.prototype).filter((k) => k !== "constructor").sort();
+
+test("no method of the pane is written twice: in main.js's class and in a file it copies from, or in two such files", () => {
+  expect(files.length).toBeGreaterThan(0);
+  expect(files.filter((f) => !f.file).map((f) => f.name)).toEqual([]);
+  const { names, twice } = scan(main, files);
+  expect(twice).toEqual([]);
+  // The scan misses no method, and the loop none either: the names read from the files are the
+  // ones the class has once the module is loaded.
+  expect(names).toEqual(paneNames());
+  // A test that reads the pane's whole text reads main.js, each of these files and shared.js.
+  expect(paneFiles().map((f) => f.file)).toEqual(["main.js", ...files.map((f) => f.file), "shared.js"]);
+});
+
+test("the check catches a name written in the class and in a file, a name written in two files, and a method the scan cannot read", () => {
+  const [f] = files;
+  const n = written(f.text, `export class ${f.name} `)[0];
+  const inClass = main.replace(/^export default class Threads [^\n]*\{\n/m, (m) => `${m}  ${n}() {}\n`);
+  expect(scan(inClass, files).twice).toEqual([`${n}: main.js and ${f.file}`]);
+  const other = { name: "Other", file: "other.js", text: `export class Other {\n  async ${n}(a) {\n    return a;\n  }\n}\n` };
+  expect(scan(main, [...files, other]).twice).toEqual([`${n}: ${f.file} and other.js`]);
+  // A method at another indent is not read, so the names fall short of the pane's.
+  const lines = f.text.split("\n");
+  const at = lines.findIndex((l) => new RegExp(`^ {2}(?:async )?${n}\\(`).test(l));
+  lines[at] = `  ${lines[at]}`;
+  const moved = files.map((x) => (x === f ? { ...f, text: lines.join("\n") } : x));
+  expect(scan(main, moved).names).toEqual(paneNames().filter((k) => k !== n));
+  // Without the loop, or with a class imported from nowhere, there is nothing to read.
+  expect(namedIn(main.replace(/^for \(const part of /m, "for (const x of "))).toEqual([]);
+  expect(fileOf(main, "Other")).toBe(null);
+});
+
+test("a file of the pane's methods holds nothing the loop leaves behind: no static, no field and no class it extends", async () => {
+  for (const f of files) {
+    const mod = await import(join(modDir, f.file));
+    expect([f.file, leftBehind(mod[f.name])]).toEqual([f.file, []]);
+  }
+  class Plain { a() {} async b() {} }
+  class Static { a() {} static s() {} }
+  class Field { n = 1; a() {} }
+  class Made { constructor() { this.n = 1; } a() {} }
+  class Child extends Plain { c() {} }
+  class Marked { [Symbol.iterator]() { return [][Symbol.iterator](); } }
+  expect([Plain, Static, Field, Made, Child, Marked].map(leftBehind)).toEqual([[], ["static s"], ["field n"], ["field n"], ["a class it extends"], ["a method named by a symbol"]]);
+});
