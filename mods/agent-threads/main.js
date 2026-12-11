@@ -2716,6 +2716,8 @@ export default class Threads extends View {
 
   adopt(r, cx) {
     const cur = this.current();
+    // Any answer but "can't be reached" means the machine answered: the banner goes (lostNow).
+    if (!r.unreachable) this.lost = null;
     if (r.kind === "pending") {
       // The record names a session whose transcript is not written yet: keep what is shown
       // and watch for that file.
@@ -2734,7 +2736,6 @@ export default class Threads extends View {
     // The session's machine gave no answer and the pane has turns on screen: they stay, under
     // one banner that says so (lostNow). The card is for a pane with nothing to show.
     if (r.unreachable && cur && (cur.loaded || cur.turns.length)) { this.lost = { on: r.on, why: r.why, tries: r.tries, at: Date.now() }; return; }
-    this.lost = null;
     if (r.kind !== "found") {
       // Keep what was read when the agent exits or the terminal goes.
       if (cur && (r.kind === "gone" || r.kind === "none")) this.res = { ...this.res, kind: "found", pendingId: null, ...this.endState(r.kind === "gone" ? "closed" : "exited") };
