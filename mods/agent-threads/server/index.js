@@ -908,6 +908,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   async function thinking(req, signal) {
     const got = await readThinking({
       read: chunkOf(req.file, req.harness, "reasoning", signal), ts: req.ts ?? null, n: req.n ?? null,
+      // From the turn's own line where its time names one (extract.sh seek), not the file's top.
+      seek: async (iso) => (await run([script("extract.sh"), req.file, "0", "0", req.harness, "seek", iso], env, runMs, signal)).stdout,
       prompt: req.prompt_head ?? null, head: req.prompt_head != null ? PROMPT_HEAD : null, alive: () => !signal.aborted,
     });
     if (!got) return null;

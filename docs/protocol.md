@@ -488,7 +488,7 @@ The server keeps a prompt's decoded images for two minutes after the last reques
 
 ### `thinking`
 
-Answers what the model thought in one turn, for the Inspector's Thinking tab or any client that shows thinking beside a turn's steps. A session as `open` and `turns` give it holds no thinking, to keep it small, so the server reads the transcript again for this, from its start to the turn, with the reasoning kept (`core/thinking.js` `readThinking`). It asks nothing of the session it holds and keeps nothing afterwards. For `claude` and `codex`: any other `harness` answers `bad_request`.
+Answers what the model thought in one turn, for the Inspector's Thinking tab or any client that shows thinking beside a turn's steps. A session as `open` and `turns` give it holds no thinking, to keep it small, so the server reads the transcript again for this, with the reasoning kept (`core/thinking.js` `readThinking`): from the turn's own first line where `ts` is a line's time, else from its start to the turn. It asks nothing of the session it holds and keeps nothing afterwards. For `claude` and `codex`: any other `harness` answers `bad_request`.
 
 | Request field | Value |
 | --- | --- |
@@ -508,7 +508,7 @@ Reply:
 
 One answer carries at most 300,000 characters of thinking as JSON text, so the reply stays under its limit. Past that a cell has `"cut": true` and what fitted of its text, and the cells after it have no text.
 
-In a long session a late turn takes as long as reading the transcript to it. `deadline_ms` and `cancel` end the read.
+With `ts` a late turn of a long session takes about a second. With none, or a `ts` no line has, it takes as long as reading the transcript to the turn. `deadline_ms` and `cancel` end the read.
 
 ### `steps`
 

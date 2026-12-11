@@ -65,6 +65,23 @@ test("thinking answers one turn's thinking by cell, the same as the pane's own r
   expect((await S.ask({ op: "thinking", file, harness: "claude", prompt_head: "Do" })).ok.found).toBe(false);
 });
 
+test("thinking for a late turn of a long session named by its time is answered from the turn's own line", async () => {
+  // 40 turns of about 100 KB each; the 38th's thinking has no text before its text.
+  const big = write(join(dir, "long.jsonl"), Array.from({ length: 40 }, (_, i) => [
+    user(i * 100, `Prompt ${i + 1}`),
+    said(i * 100 + 1, `l${i}a`, [i === 37 ? held() : think(`Thought ${i + 1}.`), text(`Looking ${i + 1}.`), use(`toolu_l${i}`)]),
+    { type: "user", timestamp: at(i * 100 + 2), sessionId: "s", message: { role: "user", content: [{ type: "tool_result", tool_use_id: `toolu_l${i}`, content: "x".repeat(100000) }] } },
+    said(i * 100 + 3, `l${i}b`, [think(`Sum ${i + 1}.`), text(`Done ${i + 1}.`)], "end_turn"),
+  ]).flat());
+  const byTime = await S.ask({ op: "thinking", file: big, harness: "claude", ts: Date.parse(at(3700)), prompt_head: "Prompt 38", n: 38 });
+  const byPlace = await S.ask({ op: "thinking", file: big, harness: "claude", n: 38 });
+  expect(byTime.ok).toEqual(byPlace.ok);
+  expect(byTime.ok.cells).toEqual([{ cell: 1, text: "", held: 1 }, { cell: 3, text: "Sum 38.", held: 0 }]);
+  // A time no line has: the read from the top finds it by its prompt.
+  expect((await S.ask({ op: "thinking", file: big, harness: "claude", ts: Date.parse(at(3700)) + 1, n: 38 })).ok.found).toBe(false);
+  expect((await S.ask({ op: "thinking", file: big, harness: "claude", prompt_head: "Prompt 38" })).ok.cells.length).toBe(2);
+});
+
 test("thinking says a turn or a transcript that is not there, and refuses what cannot name one", async () => {
   const file = thinks();
   expect((await S.ask({ op: "thinking", file, harness: "claude", n: 9 })).ok).toEqual({ found: false, missing: false, cells: [] });
