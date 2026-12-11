@@ -132,7 +132,7 @@ test("thinking the agent withheld is said with its count, and a step with none s
   v.dtabs = { model: "thinking" };
   sel(rows().find((r) => r.text === "A note."));
   let c = await read();
-  expect(body(c)[0]).toBe("3 thinking blocks, withheld by the agent");
+  expect(body(c)[0]).toBe("3 thinking blocks with no text: Claude Code saved only an encrypted copy of them. It saves thinking as text while its showThinkingSummaries setting is on");
   expect(has(c, "th-traj-think-text")).toBe(false);
   // The Read came straight after its step's text, so what the model thought there is the
   // text's: the call has no Thinking tab, and a pick of it made on another call shows Output.
@@ -153,6 +153,8 @@ test("no thinking is read until the tab is picked, one read serves every row of 
   expect(v.thinkReads ?? 0).toBe(0);
   await read();
   const once = v.thinkReads;
+  // One look for the turn's own line, then one chunk from there (the turn is the second).
+  expect([v.thinkSeeks, once]).toEqual([1, 1]);
   expect(once).toBeGreaterThan(0);
   // The reply of the same turn: the read already has it.
   let c = sel(rows().find((r) => r.lk === "reply"));

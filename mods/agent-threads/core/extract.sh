@@ -2,6 +2,7 @@
 # agent-threads: read one chunk of a Claude Code, Codex, Pi, Cursor or Antigravity transcript from a
 # byte offset.
 # Usage: extract.sh <file> <offset> <max-bytes> [claude|codex|pi|cursor|antigravity] [reasoning|sidechain] [limit]
+#        extract.sh <file> 0 0 <agent> seek <time>   (see "seek" below)
 # A fifth argument "sidechain" says the file is a Claude Code subagent's own transcript, whose
 # lines are all marked as a side chain and would be left out otherwise (THREADS_SIDECHAIN=1, as
 # the ATIF export sets it): the Inspector's Steps tab reads one so (core/steps.js). Such a file
@@ -41,6 +42,7 @@ threads_core=$here
 # shellcheck source=lines.sh
 . "$here/lines.sh"
 limit=${6:-6291456}
+[ "${5:-}" = seek ] && limit=6291456
 case $limit in "" | *[!0-9]*) echo "bad limit" >&2; exit 2 ;; esac
 # A line longer than this (64 MB, as the ATIF export) is skipped, not read: reading a 300 MB
 # line whole took chunks of 128 and 512 MB and jq held it (about 1.3 GB at its peak). A line
@@ -58,6 +60,19 @@ if [ "$side" = 1 ]; then
   if [ -L "$file" ] || [ "$(cd -P "$side_dir" 2>/dev/null && pwd -P)" != "$(cd -P "$side_up" 2>/dev/null && pwd -P)/subagents" ]; then
     echo '{"k":"missing"}'; exit 0
   fi
+fi
+# A fifth argument "seek" with a time as the sixth (a line's own "timestamp", as written) reads
+# no events: it answers {"k":"seek","offset":N}, the byte where the first line with that time
+# starts, or null with none. The Thinking tab starts its read of one turn there, not at the top
+# of the session (core/thinking.js). Two passes of the file with grep and head, with no jq:
+# about a second for 300 MB.
+if [ "${5:-}" = seek ]; then
+  case ${6:-} in "" | *[!0-9TZ:.+-]*) echo "bad time" >&2; exit 2 ;; esac
+  ln=$(LC_ALL=C grep -n -m 1 -o -F "\"timestamp\":\"$6\"" "$file" | head -n 1 | cut -d: -f1) || ln=""
+  case $ln in "" | *[!0-9]*) echo '{"k":"seek","offset":null}'; exit 0 ;; esac
+  if [ "$ln" -le 1 ]; then at=0; else at=$(head -n "$((ln - 1))" "$file" | wc -c | tr -d ' '); fi
+  echo "{\"k\":\"seek\",\"offset\":$at}"
+  exit 0
 fi
 size=$(wc -c < "$file" | tr -d ' ')
 # The first line uuid (a Codex file: its first timestamp, a Pi file: its header's id, an

@@ -4990,6 +4990,15 @@ export default class Threads extends View {
     });
   }
 
+  // Where the first line with a time starts in a session's file (core/extract.sh seek), so a
+  // turn's thinking is read from the turn's own line and not from the top of the session.
+  async thinkSeek(file, on, iso) {
+    this.thinkSeeks = (this.thinkSeeks ?? 0) + 1;
+    const args = [file, "0", "0", harnessOfFile(file), "seek", iso];
+    const r = on ? await shOn(await atOf(on), "core/extract.sh", args) : await exec("sh", [SCRIPT("core/extract.sh"), ...args]);
+    if (r.code !== 0) throw new Error(clean(r.stderr) || `extract.sh exit ${r.code}`);
+    return r.stdout;
+  }
   // One chunk of a session read with its thinking kept (core/thinking.js readThinking): the
   // extractor's output with its "reasoning" argument, run on the session's machine.
   async thinkRun(file, on, offset, chunk) {
