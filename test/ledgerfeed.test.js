@@ -242,6 +242,86 @@ test("the server is given the pane's sender rules once, and again when they chan
   expect(io.reqs.filter((r) => r.op === "open").map((r) => r.senders)).toEqual([[{ name: "Bot", prefix: "[bot]" }], []]);
 });
 
+test("a pull that failed after its first pages brings the turns before them the next time", async () => {
+  const s = sessionOf(40, 10);
+  let asked = 0;
+  const io = serverOf(40, 30, { fail: (r) => (r.op === "ledger" && ++asked === 3 ? "internal" : null) });
+  // The page of the held turns, the page of turns 21 to 30, then an error.
+  expect(await feedPull(s, io)).toBe("failed");
+  expect([feedOf(s).lo, feedOf(s).hi]).toEqual([21, 30]);
+  expect(feedReady(s)).toBe(false);
+  feedOf(s).wait = 0;
+  expect(feedWants(s, io.caps)).toBe(true);
+  expect(await feedPull(s, io)).toBe("ok");
+  expect([feedOf(s).lo, feedOf(s).hi]).toEqual([1, 30]);
+  expect(feedReady(s)).toBe(true);
+  expect(feedWants(s, io.caps)).toBe(false);
+  expect(texts(feedRows(s, 0))).toEqual(Array.from({ length: 30 }, (_, i) => [`p ${i + 1}`, `r ${i + 1}`]).flat());
+});
+
+test("rows that went while a pull for later turns was out are brought by it, so no turn between is left without rows", async () => {
+  const s = sessionOf(40, 20);
+  const o = {};
+  const io = serverOf(40, 500, o);
+  await feedPull(s, io);
+  expect([feedOf(s).lo, feedOf(s).hi]).toEqual([1, 20]);
+  // The rows of turns 21 to 30 are asked for ahead of letting the turns go. While the request
+  // is out, the pane takes turns 19 and 20 back, and their rows here go.
+  o.fail = (r) => {
+    if (r.op !== "ledger" || o.done) return null;
+    o.done = true;
+    s.turns.unshift({ n: -1 }, { n: 0 });
+    openTail(s, 18);
+    feedTidy(s);
+    return null;
+  };
+  expect(await feedPull(s, io, 30)).toBe("ok");
+  expect([feedOf(s).lo, feedOf(s).hi]).toEqual([1, 30]);
+  // Once turns up to 30 are let go, every one has its rows.
+  expect(feedReady(s, 30)).toBe(true);
+  expect(texts(feedRows(s, 0, 30))).toEqual(Array.from({ length: 30 }, (_, i) => [`p ${i + 1}`, `r ${i + 1}`]).flat());
+});
+
+test("a turn that changed while a pull was out is asked for again after it", async () => {
+  const s = sessionOf(40, 10);
+  const o = {};
+  const io = serverOf(40, 500, o);
+  await feedPull(s, io);
+  feedStale(s, 12);
+  // Turn 20 changes while the pull for turn 12 on is out: the reply may hold it as it was.
+  o.fail = (r) => { if (r.op === "ledger" && !o.done) { o.done = true; feedStale(s, 20); } return null; };
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(feedOf(s).redo).toBe(20);
+  expect(feedWants(s, io.caps)).toBe(true);
+  o.steps = (n) => [{ lk: "you", text: `p ${n}` }, { lk: "reply", text: n === 20 ? "changed" : `r ${n}` }];
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(feedRows(s, 0).find((r) => r.key === "old:0:20:1").text).toBe("changed");
+  expect(feedWants(s, io.caps)).toBe(false);
+});
+
+test("sender rules that change while the first pull is out have the rows asked for again under the new rules", async () => {
+  const s = sessionOf(40, 10);
+  const o = {};
+  const io = serverOf(40, 500, o);
+  io.senders = [{ name: "a", prefix: "A:" }];
+  // main.js setSenders marks turn 1 changed, before any row is here.
+  o.fail = (r) => { if (r.op === "ledger" && !o.done) { o.done = true; feedStale(s, 1); } return null; };
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(feedReady(s)).toBe(true);
+  expect(feedWants(s, io.caps)).toBe(true);
+  io.senders = [{ name: "b", prefix: "B:" }];
+  io.reqs.length = 0;
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(io.reqs.filter((r) => r.op === "open").map((r) => r.senders)).toEqual([[{ name: "b", prefix: "B:" }]]);
+  expect(io.reqs.filter((r) => r.op === "ledger").length).toBe(1);
+  expect(feedWants(s, io.caps)).toBe(false);
+  // A turn marked with no pull out and no rows here is nothing to ask again.
+  const t = sessionOf(40, 10);
+  feedOf(t);
+  feedStale(t, 1);
+  expect(feedOf(t).redo).toBe(0);
+});
+
 test("the key of a row of a turn that is not held names the turn by the session's number, and moves to and from the turn's own", () => {
   expect(oldKey(0, 37)).toBe("old:0:37");
   expect(oldKey(1, 37, "stop")).toBe("old:1:37:stop");

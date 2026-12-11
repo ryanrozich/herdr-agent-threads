@@ -43,7 +43,7 @@ export function feedOff(caps) { if (caps && typeof caps === "object") OFF.add(ca
 // the sender rules the server was last given. ver: counts every change, for a pane's memo.
 // subs: the turns with a subagent's row that has no end yet (a late notice changes it).
 const FEEDS = new WeakMap();
-const fresh = () => ({ groups: new Map(), lo: 0, hi: 0, redo: 0, out: false, fails: 0, wait: 0, gen: null, sent: null, ver: 0, subs: new Set(), agentVer: null, made: new Map() });
+const fresh = () => ({ groups: new Map(), lo: 0, hi: 0, redo: 0, late: 0, out: false, fails: 0, wait: 0, gen: null, sent: null, ver: 0, subs: new Set(), agentVer: null, made: new Map() });
 export function feedOf(s) {
   let f = FEEDS.get(s);
   if (!f) { f = fresh(); FEEDS.set(s, f); }
@@ -139,10 +139,14 @@ export function feedWants(s, caps, upto = droppedOf(s)) {
   return !(f.lo === 1 && f.hi >= upto) || f.redo > 0;
 }
 // Turn n of the whole session changed (the server sent it again): its rows and the later turns'
-// here are asked for again. Shown as they are until then.
+// here are asked for again. Shown as they are until then. While a pull is out the turn is noted
+// too (late), whether its rows are here yet or not: the pull may bring them as they were before
+// the change, and when it ends they are asked for again (feedPull).
 export function feedStale(s, n) {
   const f = FEEDS.get(s);
-  if (!f?.hi || !Number.isInteger(n) || n < 1 || n > f.hi) return;
+  if (!f || !Number.isInteger(n) || n < 1) return;
+  if (f.out) f.late = f.late ? Math.min(f.late, n) : n;
+  if (!f.hi || n > f.hi) return;
   f.redo = f.redo ? Math.min(f.redo, n) : Math.max(n, f.lo);
 }
 // The session's subagent records changed (a launch, a notice): a row here that still waits for
@@ -236,6 +240,7 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
   if (f.out) return "busy";
   f.out = true;
   f.stop = false;
+  f.late = 0;
   const live = () => io.live() && !f.stop && FEEDS.get(s) === f;
   const fail = (what) => {
     f.fails++;
@@ -253,8 +258,13 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
       f.sent = sig;
     }
     const redo = f.redo;
-    // The lowest turn this pull must reach: every turn from it to upto comes again.
-    const floor = f.hi ? Math.min(redo || f.hi + 1, f.hi + 1) : 1;
+    // The lowest turn this pull must reach: every turn from it to upto comes again. Turn 1 when
+    // the rows here do not start at it (a pull that failed after its first pages): the turns
+    // before them are still to come.
+    const floor = f.hi && f.lo === 1 ? Math.min(redo || f.hi + 1, f.hi + 1) : 1;
+    // The same once rows here have gone since (feedTidy, as the pane took their turns back):
+    // the turn after the newest still here, so no turn between is left without rows.
+    const lowest = () => Math.min(floor, f.hi + 1);
     const got = new Map();
     let next = null;
     let tries = 0;
@@ -285,7 +295,7 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
       // This page joins what is here (or nothing is here): kept now, so the list has it.
       if (!f.hi || low <= f.hi + 1) {
         // From the lowest turn wanted on: the rows of the turns before it stay the ones they are.
-        const from = Math.max(low, floor);
+        const from = Math.max(low, lowest());
         for (let n = from; n <= Math.min(top, cut); n++) {
           const g = got.get(n);
           if (!g?.head) { feedOff(io.caps); return "off"; }
@@ -303,11 +313,11 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
         for (const n of [...got.keys()]) if (n >= low) got.delete(n);
         top = low - 1;
       }
-      if (!next || low <= floor) break;
+      if (!next || low <= lowest()) break;
     }
     // The first row of the list came and turn 1 did not: not the list this pane can join.
     if (!next && f.hi && f.lo !== 1 && floor === 1) { feedReset(s); f.stop = false; feedOff(io.caps); return "off"; }
-    if (f.redo === redo) f.redo = 0;
+    f.redo = 0;
     f.fails = 0;
     f.wait = 0;
     f.agentVer ??= s.agentVer ?? 0;
@@ -321,5 +331,9 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
     return fail("failed");
   } finally {
     f.out = false;
+    // A turn marked changed while this pull was out (feedStale): its rows here may be the ones
+    // from before the change, so it and the turns after it are asked for again.
+    if (f.late && f.late <= f.hi) { const n = Math.max(f.late, f.lo); f.redo = f.redo ? Math.min(f.redo, n) : n; }
+    f.late = 0;
   }
 }
