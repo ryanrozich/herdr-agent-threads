@@ -1,4 +1,4 @@
-// bun test: a call's Input and Result keep their lines in the Trajectory's detail and scroll
+// bun test: a call's Input and Output keep their lines in the Trajectory's detail and scroll
 // sideways, in every place the detail is drawn (issue 392). Render harness, made-up calls only.
 import { test, expect } from "bun:test";
 import { frame, ownOf, scripted, setup } from "./render-harness.js";

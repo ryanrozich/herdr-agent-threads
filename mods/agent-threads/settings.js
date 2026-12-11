@@ -53,8 +53,11 @@
 // "dock", where y opens it ("right", the default, or "bottom"), and "height", the bottom
 // dock's px height as the owner last dragged it (a whole number from TRAJ_MIN_H, none until
 // then). A null value is unset, with no note, as a null quoteKey, links or senders is.
-// Nothing writes it yet: a save keeps the object as written, like any key it does not
-// know. The chat's keys above are not the Trajectory's.
+// A save keeps the object as written, like any key it does not know. "detailWidth" in it is
+// the one value the pane writes: the px width the reader dragged the detail to, for each dock
+// it was dragged in ({ "right": 420, "bottom": 560 }; parseDetailWidth reads it, detailWidthPatch
+// writes it; none until a drag, and a double press on the detail's edge takes the dock's away).
+// The chat's keys above are not the Trajectory's.
 // This is the only file in the mod that writes, and it writes only this file and pins.json
 // beside it (pins.js has the format).
 
@@ -294,6 +297,37 @@ export function parseTrajectory(t) {
   return { dock, height, notes };
 }
 
+// The widths the reader dragged the Inspector's detail to, from the file's trajectory object:
+// { widths: { right, bottom }, notes }. A width is a whole number of px, or null when the dock
+// has none; the layout holds it to what the pane has room for (ledger.js detailFit). A value
+// that is there and not used gets a note. A trajectory that is no object has parseTrajectory's.
+const isObj = (x) => Boolean(x) && typeof x === "object" && !Array.isArray(x);
+export function parseDetailWidth(t) {
+  const widths = { right: null, bottom: null };
+  const notes = [];
+  const d = isObj(t) ? t.detailWidth : null;
+  if (d == null) return { widths, notes };
+  if (!isObj(d)) return { widths, notes: ["trajectory.detailWidth is not an object; using the default widths"] };
+  for (const dock of TRAJ_DOCKS) {
+    const v = d[dock];
+    if (typeof v === "number" && Number.isFinite(v) && v > 0) widths[dock] = Math.round(v);
+    else if (v != null) notes.push(`trajectory.detailWidth.${dock} ${JSON.stringify(v)} is not a px width; using the default`);
+  }
+  return { widths, notes };
+}
+// What a save writes for a drag of the detail's edge (settingsText's extra, given the file as
+// it is then): the file's trajectory object with the dock's width set to px, or taken away
+// (null), and everything else in it as written.
+export function detailWidthPatch(dock, px) {
+  return (file) => {
+    const t = isObj(file.trajectory) ? file.trajectory : {};
+    const { [dock]: _was, ...rest } = isObj(t.detailWidth) ? t.detailWidth : {};
+    const { detailWidth: _all, ...others } = t;
+    const widths = px == null ? rest : { ...rest, [dock]: px };
+    return { trajectory: Object.keys(widths).length ? { ...others, detailWidth: widths } : others };
+  };
+}
+
 // quoteKey, links, senders and the Trajectory's object from the file's text, with their
 // notes. Text that does not parse gives the defaults (parseSettings reports that).
 export function parseExtras(text) {
@@ -305,10 +339,12 @@ export function parseExtras(text) {
   const links = parseLinks(raw.links);
   const senders = parseSenders(raw.senders);
   const traj = parseTrajectory(raw.trajectory);
+  const wide = parseDetailWidth(raw.trajectory);
+  const trajNotes = [...traj.notes, ...wide.notes];
   return {
     quoteKey: quote.key, quoteNote: quote.note, links: links.rules, linkList: links.list, senders: senders.rules, senderList: senders.list,
-    notes: [...(quote.note ? [quote.note] : []), ...links.notes, ...senders.notes, ...traj.notes], linkNotes: links.notes, senderNotes: senders.notes, trajNotes: traj.notes,
-    trajectory: { dock: traj.dock, height: traj.height },
+    notes: [...(quote.note ? [quote.note] : []), ...links.notes, ...senders.notes, ...trajNotes], linkNotes: links.notes, senderNotes: senders.notes, trajNotes,
+    trajectory: { dock: traj.dock, height: traj.height }, detailWidth: wide.widths,
     serverLocal: raw.serverLocal === true,
     linkCount: Array.isArray(raw.links) ? raw.links.length : 0,
     senderCount: Array.isArray(raw.senders) ? raw.senders.length : 0,
@@ -326,11 +362,12 @@ export function behindLook(text) {
 
 // The file's text for a set of values. Keys this version does not know are kept, so a
 // newer version's settings survive a change made here. extra: keys written as they are
-// (the card's quote key, { quoteKey: "y" }).
+// (the card's quote key, { quoteKey: "y" }), or a function that gives them for the file being
+// written over (detailWidthPatch), so a key it changes part of keeps the rest.
 export function settingsText(values, previous, extra = null) {
   let keep = fresh(previous) ? { links: defaultLinks() } : {};
   try { const p = JSON.parse(previous ?? ""); if (p && typeof p === "object" && !Array.isArray(p)) keep = p; } catch { /* replaced */ }
-  if (extra) keep = { ...keep, ...extra };
+  if (extra) keep = { ...keep, ...(typeof extra === "function" ? extra(keep) : extra) };
   const { values: v } = parseSettings(JSON.stringify({ ...keep, ...values, look: LOOK }));
   return `${JSON.stringify({ ...keep, ...v, look: LOOK }, null, 2)}\n`;
 }

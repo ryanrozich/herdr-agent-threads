@@ -58,7 +58,7 @@ const spaces = (c) => c.slice(idx(c, "th-traj-out-win"), idx(c, "th-traj-out-box
 // The scroll area's own identity: Herdr keeps a position for each.
 const scrollId = (c) => c.filter((e) => e[0] === "id" && String(e[1]).startsWith("th-traj-detail-scroll")).map((e) => e[1]);
 
-test("Input and Result are tabs in every place a call's detail is drawn, whatever the dock prop says", async () => {
+test("Input and Output are tabs in every place a call's detail is drawn, whatever the dock prop says", async () => {
   for (const p of PLACES) {
     const { v, cx } = await detailPane(p);
     let c = frame(v, cx);
@@ -97,7 +97,7 @@ test("the call's fields are on the Input tab: before the input where the buttons
   }
 });
 
-test("Result starts with one dim line of the call's state, only when there is one", async () => {
+test("Output starts with one dim line of the call's state, only when there is one", async () => {
   for (const p of PLACES) {
     for (const [row, want] of [
       [{ interrupted: true, noResult: true }, "The turn was interrupted"],
@@ -153,7 +153,7 @@ test("a body of 8 lines or more keeps the button line; under 8 lines the buttons
   expect(detailButtons(FLOOR, 400)).toBe("line");
   expect(detailButtons(FLOOR - 1, 400)).toBe("words");
   // Where the tabs line has no room for the words, icons.
-  // The tabs line: 20 px of padding, four 6 px gaps, and Input, "Result 123456", Copy and Viewer,
+  // The tabs line: 20 px of padding, four 6 px gaps, and Input, "Output 123456", Copy and Viewer,
   // each 16 px and its characters at 0.62 of 12 px: 316.4 px.
   expect(detailButtons(FLOOR - 1, 317)).toBe("words");
   expect(detailButtons(FLOOR - 1, 316)).toBe("icons");
@@ -168,7 +168,7 @@ test("on each side of the threshold the buttons are drawn once, where the rule s
     const ids = c.filter((e) => e[0] === "id").map((e) => e[1]);
     const n = (id) => ids.filter((x) => x === id).length;
     expect([bodyH, n("th-traj-tabs"), n("th-traj-detail-buttons"), n("th-traj-detail-copy"), n("th-traj-detail-view")]).toEqual([bodyH, 1, line ? 1 : 0, 1, 1]);
-    // On the tabs line they come after the Result tab and before the body; else after the body.
+    // On the tabs line they come after the Output tab and before the body; else after the body.
     const copy = idx(c, "th-traj-detail-copy");
     expect([bodyH, copy > idx(c, "th-traj-tab-result"), copy < idx(c, "th-traj-detail-body")]).toEqual([bodyH, true, !line]);
   }
@@ -188,7 +188,7 @@ test("where the tabs line is too narrow for words, the buttons are icons with to
   const c = frame(v, cx);
   const line = c.slice(idx(c, "th-traj-tabs"), idx(c, "th-traj-detail-body"));
   expect(["Copy", "Viewer", "Open in viewer"].filter((x) => words(line).includes(x))).toEqual([]);
-  expect(line.filter((e) => e[0] === "tooltip").map((e) => e[1])).toEqual(["Copy the output", "Open the result in the viewer (o)"]);
+  expect(line.filter((e) => e[0] === "tooltip").map((e) => e[1])).toEqual(["Copy the output", "Open the output in the viewer (o)"]);
   press(c, "th-traj-detail-copy", cx);
   expect(cx.clip).toBe(out(120));
   const n = overlays.length;
@@ -303,7 +303,7 @@ test("the $ line has two lines where the body, as it really is, holds six: the b
 });
 
 test("on the tabs line the viewer's button says Viewer, with the same tooltip and press; the button line keeps Open in viewer", async () => {
-  const tip = "Open the result in the viewer (o)";
+  const tip = "Open the output in the viewer (o)";
   // Under the list at 317 px, the narrowest with words, and the bottom dock's 360 px detail.
   for (const p of [["under", 317, false, "right"], ["bottom", 1213, true, "bottom"]]) {
     // 200 lines, more than one window draws: the viewer gets all of them.
@@ -322,7 +322,7 @@ test("on the tabs line the viewer's button says Viewer, with the same tooltip an
 });
 
 // In drawn order (frameTree), not in the order the parts were made.
-test("Result is the state line, the $ line, the text and the line that says which rows are shown, drawn in that order, tall and short", async () => {
+test("Output is the state line, the $ line, the text and the line that says which rows are shown, drawn in that order, tall and short", async () => {
   for (const p of PLACES) {
     for (const size of [{}, { bodyH: 165, rootH: 400 }]) {
       for (const [row, state] of [[{ interrupted: true, noResult: true }, ["The turn was interrupted"]], [null, []]]) {

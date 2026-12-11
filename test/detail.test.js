@@ -175,7 +175,7 @@ test("cd on a row: the tooltip is the whole command for a cd to another folder a
   }
 });
 
-// ---- slice 2: a call's Input and Result in the detail, as data ----
+// ---- slice 2: a call's Input and Output in the detail, as data ----
 const { DETAIL_LINES, DETAIL_LINE_CHARS, cutText, callView, tabLabels, stepTab, dollarRows, dollarText, bodyState, callHead } = detail;
 
 test("a detail's text is cut by source lines and characters, never by measuring, and says how much it has", () => {
@@ -214,9 +214,9 @@ test("a call's view: the whole input when calls.sh gave it, else the summary, th
   expect(callView(null)).toBe(null);
 });
 
-test("the tabs are Input and Result, Result with its line count, and [ and ] step them round", () => {
-  expect(tabLabels(callView({ st: "ok", input: "ls", out: "a\nb", lines: 36 }))).toEqual({ input: "Input", result: "Result 36" });
-  expect(tabLabels(null)).toEqual({ input: "Input", result: "Result" });
+test("the tabs are Input and Output, Output with its line count, and [ and ] step them round", () => {
+  expect(tabLabels(callView({ st: "ok", input: "ls", out: "a\nb", lines: 36 }))).toEqual({ input: "Input", result: "Output 36" });
+  expect(tabLabels(null)).toEqual({ input: "Input", result: "Output" });
   expect([stepTab("result", 1), stepTab("result", -1), stepTab("input", 1), stepTab("input", -1), stepTab(undefined, 1)])
     .toEqual(["input", "input", "result", "result", "result"]);
 });
