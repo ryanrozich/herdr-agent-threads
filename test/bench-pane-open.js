@@ -2,7 +2,7 @@
 // takes to show a large made-up session read through the real session server (the daemon, on
 // a made-up machine), and what the pane holds at four points: when its first turns show, when
 // its turns have the session's numbers, after one page before, and after every turn before
-// came (the first turn reached for; "part" and why, in place of "whole", when not every turn came). It also prints the turns requests and the bytes of their
+// came (the first turn reached for). It also prints the turns requests and the bytes of their
 // replies' turns as the pane holds them, and the daemon's resident memory at the end.
 //
 //   BENCH_MB=40 bun test ./test/bench-pane-open.js
@@ -92,11 +92,15 @@ for (const MB of SIZES) test(`bench-${MB}mb: a pane opens a ${MB} MB session thr
       await until(() => quiet(), t);
       if (win.winOf(s).floor === 0 && droppedOf(s) > 0) break;
     }
-    // "whole" only when every turn came. Else what is held and why the reach ended: the pane
-    // ended it (no room in the window's budget), or the tries here ran out.
-    const ms = Math.round(performance.now() - t);
-    if (droppedOf(s) === 0) { out.whole_ms = ms; out.whole = held(s); }
-    else { out.part_ms = ms; out.part = held(s); out.not_held = droppedOf(s); out.stopped = win.winOf(s).floor === 0 ? "reach ended" : "tries ran out"; }
+    // The whole session's time only when every turn came. Else what is held, and why the reach
+    // stopped: the window had no room for more, or the tries ran out.
+    if (droppedOf(s) === 0) {
+      out.whole_ms = Math.round(performance.now() - t);
+      out.whole = held(s);
+    } else {
+      out.part = held(s);
+      out.stopped = win.winOf(s).floor === 0 ? "no room" : "tries ran out";
+    }
   }
   const reqs = asked();
   out.turns_requests = reqs.length;

@@ -18,8 +18,7 @@
 // bench-rss: the server's resident memory with one and with three 8 MB sessions held.
 // bench-idle: three panes following three sessions with nothing written, for BENCH_IDLE_S
 // seconds (300): timer callbacks run, calls made, messages on the link, and the processor time
-// of this process and of the server. A pane's 120 ms timer stops once the pane is idle, as in
-// Herdr, so "every" counts the 1 s and 5 s timers for most of the run.
+// of this process and of the server.
 // On a checkout from before the default changed (no localsrv.js) the server runs are the beta
 // switch turned on, known to the pane before its first read.
 import { test, afterEach } from "bun:test";
@@ -96,6 +95,13 @@ function open(file, server) {
   const v = unsliced(new Threads());
   if (server && !FLIPPED) v.serverLocal = true;
   const cx = makeCx();
+  // A repeating timer gives a handle that stops it, as Herdr's does: the pane stops its 120 ms
+  // timer through it once it has been idle (fastStop), and a pane with no handle never does.
+  cx.timer.every = (ms, fn) => {
+    const e = { ms, fn, next: performance.now() + ms };
+    cx.everies.push(e);
+    return { cancel() { const i = cx.everies.indexOf(e); if (i >= 0) cx.everies.splice(i, 1); } };
+  };
   views.push(v);
   const t0 = performance.now();
   v.init(props, cx);
@@ -220,19 +226,6 @@ for (const server of [false, true]) test(`bench-idle-${server ? "server" : "read
     cx.timer.after = (ms, fn) => { queue.push({ at: performance.now() + ms, fn, cx }); };
     for (const e of cx.everies) e.next = performance.now() + e.ms;
   }
-  // Herdr's every() gives a handle whose cancel stops the timer, and a pane stops its 120 ms
-  // timer by it once it has been idle a while (fastStop). The harness's gives none, so here
-  // each pane gets one that does, and the 120 ms timer it already has is started again with it.
-  for (const { v, cx } of panes) {
-    cx.timer.every = (ms, fn) => {
-      const e = { ms, fn, next: performance.now() + ms };
-      cx.everies.push(e);
-      return { cancel() { const i = cx.everies.indexOf(e); if (i >= 0) cx.everies.splice(i, 1); }, is_done: () => !cx.everies.includes(e) };
-    };
-    cx.everies = cx.everies.filter((e) => e.ms !== 120);
-    v.fast = null;
-    v.fastWake(cx);
-  }
   calls.extract = 0;
   calls.locate = 0;
   H.log = [];
@@ -244,7 +237,7 @@ for (const server of [false, true]) test(`bench-idle-${server ? "server" : "read
   const start = performance.now();
   while (performance.now() - start < seconds * 1000) {
     const at = performance.now();
-    for (const { cx } of panes) for (const e of [...cx.everies]) if (e.next <= at) { e.next += e.ms; fired.every++; try { e.fn(cx); } catch { /* the pane's */ } }
+    for (const { cx } of panes) for (const e of [...cx.everies]) if (cx.everies.includes(e) && e.next <= at) { e.next += e.ms; fired.every++; try { e.fn(cx); } catch { /* the pane's */ } }
     for (let i = 0; i < queue.length;) {
       if (queue[i].at > at) { i++; continue; }
       const [t] = queue.splice(i, 1);
