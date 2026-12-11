@@ -78,6 +78,32 @@ export function trajInks(t, dark, user = USER_COLOR) {
 }
 // A start, from the turn's start: "0:27", "12:05", "1:02:10".
 export function startText(ms) { return fmtClock(Math.max(0, ms)); }
+// The start column's width, in px, for a list whose longest turn ran ms: START_W holds a time
+// under an hour ("59:59"), and a longer one ("1:06:39", "12:00:00") has the room its characters
+// take (11.5 px monospace, START_CH px each, and 4 px to spare), so no start breaks onto a second
+// line over the row below. One width for the whole list, so the rows' marks stay in a line.
+export const START_W = 40;
+const START_CH = 6.9;
+export function startWidth(ms) {
+  const n = startText(Number.isFinite(ms) ? ms : 0).length;
+  return n <= 5 ? START_W : Math.ceil(n * START_CH) + 4;
+}
+// That width for a session's totals: no step starts later in its turn than the turn ran (a
+// heading's span), so the longest turn sets it. Kept with the totals, which are made anew when
+// the rows are, so a draw does not walk the headings again.
+const START_COLS = new WeakMap();
+export function startCol(totals) {
+  const heads = totals?.heads;
+  if (!Array.isArray(heads)) return START_W;
+  let w = START_COLS.get(totals);
+  if (w === undefined || w.n !== heads.length) {
+    let longest = 0;
+    for (const h of heads) if (h.span > longest) longest = h.span;
+    w = { n: heads.length, px: startWidth(longest) };
+    START_COLS.set(totals, w);
+  }
+  return w.px;
+}
 // A duration: "<0.1s", "0.3s", "42s", "6m 12s" (ui.js callTime, as the chat's calls), and
 // "1h 04m" from an hour.
 export function durText(ms) {
