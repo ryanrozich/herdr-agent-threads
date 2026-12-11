@@ -3,7 +3,10 @@
 #   ctx    the model chosen for the turns after it  {m, e}
 #   p      a prompt  {o: "human", ts, t}, with pasted images {img: [media types], ids, src, u: "<entry id>"}
 #   t      assistant text  {t}, and a: 1 on a message Pi marks as finished (stopReason stop)
-#   u      tool call  {n: tool name}
+#   u      tool call  {n: tool name, id, ts}
+#   x      a call's result  {id, ts, f: failed, or null when the result does not say, o: its first line}.
+#          extract.sh makes each toolResult line a short "_x" line before jq, so a result's text
+#          is not parsed here; a whole toolResult line reads the same
 #   m      token use of one model response  {id, m, e, u: {i,o,cr,cc}, ts}
 #   e      error message  {t}
 #   d      end of a turn  {ts}, with no ms: the pane counts from the prompt
@@ -11,8 +14,8 @@
 #   c      compaction  {ts}
 #   title  the session's name (/name)  {t}
 # A Pi file is a tree (/tree branches it in place). Entries are read in file order, so a branch
-# left behind stays in the list. Thinking, tool input and output, system prompts and image data
-# stay out of the output. Texts are capped at 200 KB, as in extract.jq.
+# left behind stays in the list. Thinking, tool input, a result past its first line, system
+# prompts and image data stay out of the output. Texts are capped at 200 KB, as in extract.jq.
 
 def cap:
   if length > 200000 then .[0:200000] + "\n\n… (cut at 200 KB)" else . end;
@@ -20,6 +23,26 @@ def cap:
 def text_of:
   if type == "string" then .
   else [ .[]? | select(type == "object" and .type == "text") | (.text // "") ] | join("\n") end;
+
+# The first line of a result that has a letter or a digit, its runs of white space one space,
+# in up to 80 characters, the last a "…" where the line is longer (the same form as in
+# extract.jq). One search finds that line, so the lines before it and after it cost nothing,
+# and a line with single spaces only is taken as it is: gsub costs at every run of space it
+# finds, and a regex over each line of every result would be most of a read.
+# The search starts only at the start of a line, as in extract.jq: a long line with no word
+# is then gone over once, not once from each of its characters.
+def first_line:
+  if type == "string" then
+    (match("(?:\\A|(?<=\n))[^\n]*[\\p{L}\\p{N}][^\n]*") | .string
+     | if test("^\\S+( \\S+)*$") then . else gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ") end) // null
+    | if . == null then null elif length > 80 then .[0:79] + "…" else . end
+  else null end;
+
+def result($id; $ts; $err; $o):
+  if ($id | type) != "string" then empty
+  else {k: "x", id: $id, ts: $ts, f: (if ($err | type) == "boolean" then $err else null end)}
+    + (($o | first_line) as $f | if $f != null then {o: $f} else {} end)
+  end;
 
 def images:
   [ (if type == "array" then .[] else empty end) | select(type == "object" and .type == "image") | (.mimeType // "") ];
@@ -61,7 +84,7 @@ def prompt($l; $m):
 def reply($l; $m):
   ( $m.content[]? | select(type == "object")
     | if .type == "text" and ((.text // "") | length) > 0 then {k: "t", t: (.text | cap)} + (if $m.stopReason == "stop" then {a: 1} else {} end)
-      elif .type == "toolCall" then {k: "u", n: (.name // "tool"), id: .id}
+      elif .type == "toolCall" then {k: "u", n: (.name // "tool"), id: .id, ts: $l.timestamp}
       else empty end ),
   # input leaves out the cached tokens already, and output counts reasoning.
   ( $m.usage // null
@@ -80,7 +103,11 @@ def reply($l; $m):
     ($l.message // {}) as $m
     | if $m.role == "user" then prompt($l; $m)
       elif $m.role == "assistant" then reply($l; $m)
+      elif $m.role == "toolResult" then
+        result($m.toolCallId; $l.timestamp; $m.isError;
+          ($m.content | if type == "string" then . elif type == "array" and (.[0] | type) == "object" and .[0].type == "text" then .[0].text else null end))
       else empty end
+  elif $l.type == "_x" then result($l.ids[0]?; $l.ts; $l.err; $l.o)
   elif $l.type == "compaction" then {k: "c", ts: $l.timestamp}
   elif $l.type == "session_info" and ($l.name | type) == "string" and ($l.name | length) > 0 then {k: "title", t: $l.name}
   elif $l.type == "model_change" then {k: "ctx", m: ($l.modelId // null), e: null}

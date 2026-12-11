@@ -352,7 +352,12 @@ async function main(argv) {
       const r = parseChunk(sh("extract.sh", [path, String(s.offset), String(chunk), agent, ...(reasoning ? ["reasoning"] : [])], env));
       if (r.missing) return null;
       s.size = r.size;
-      for (const e of r.events) apply(s, e);
+      // Pi: the export takes each call's outcome and time from calls.sh alone (below), which
+      // reads the whole result. The reader's short result events and call times are for the pane.
+      for (const e of r.events) {
+        if (agent === "pi" && e.k === "x") continue;
+        apply(s, agent === "pi" && e.k === "u" ? { ...e, ts: undefined } : e);
+      }
       s.offset += r.used;
       chunk = nextChunk(s, r.used, chunk, base);
       // A line that did not fit and would need more than the ceiling: step past it rather than
