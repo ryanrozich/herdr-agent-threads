@@ -293,6 +293,9 @@ test("every file BOOT sends fits one argument (Linux takes 128 KiB), and all of 
 // pane's wait between tries (cx.sleep), as a machine that answers the next command.
 const waitsOf = (cx, during = () => {}) => { const ms = []; cx.sleepHook = (n) => { ms.push(n); during(ms.length); return new Promise((r) => setTimeout(r, 0)); }; return ms; };
 const hellos = (on) => onCalls(on).filter((e) => e[3] === "-c" && e[5] === "remote.sh");
+// A test that ends with its session found lets the read finish and closes the pane, so no read
+// of its own is still writing to the window when the next test starts.
+const done = async (v) => { await settle(() => v.current()?.loaded === true); v.close(); };
 
 test("a pane opened while one command on the machine fails looks again by itself and shows the session, with no card", async () => {
   const m = fakeMachine("m1");
@@ -308,6 +311,7 @@ test("a pane opened while one command on the machine fails looks again by itself
   expect(waits.filter((n) => n === 500)).toEqual([500]);
   expect(hellos("m1").length).toBe(2);
   expect(shown(v, cx).join(" ")).not.toContain("can't be reached");
+  await done(v);
 }, 30000);
 
 test("a look that fails once on a pane already showing its session keeps the session, and the card is never drawn", async () => {
@@ -326,6 +330,7 @@ test("a look that fails once on a pane already showing its session keeps the ses
   expect(seen[0]).toBe("found");
   expect(v.res?.kind).toBe("found");
   expect(v.res?.unreachable).toBeUndefined();
+  await done(v);
 }, 30000);
 
 test("a machine that stays out of reach gets three looks, half a second and a second apart, then the card with Herdr's own reason and the count", async () => {
@@ -348,6 +353,7 @@ test("a machine that stays out of reach gets three looks, half a second and a se
   await settle(() => !v.resolving && v.res?.kind !== "resolving");
   expect(v.res?.kind).toBe("found");
   expect(hellos("m1").length).toBe(n + 1);
+  await done(v);
 }, 30000);
 
 test("a command Herdr stopped at its time is said so on the card, and a first command that ends with an error gives its exit and message", async () => {
@@ -403,4 +409,5 @@ test("a pane on the card looks again by itself after half a minute, once, and co
   every.fn(cx);
   await settle(() => !v.resolving && v.res?.kind === "found");
   expect(v.res?.kind).toBe("found");
+  await done(v);
 }, 30000);
