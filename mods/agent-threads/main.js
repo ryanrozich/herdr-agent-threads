@@ -487,9 +487,6 @@ const STATUS_H = 24;
 // switch) and "search:" (a search set by command).
 const READER_ACTIONS = new Set(["prev", "next", "first", "latest", "olderMatch", "newerMatch", "open", "jump", "prevDay", "nextDay",
   "outline", "outline:on", "outline:off", "pinned", "trajectory", "select", "legend", "deeper", "shallower", "filter", "escape"]);
-// How long a transcript is still, beside a status that says the agent is not at work, before
-// its open turn's note says it may have been stopped (turnStopped).
-const STOP_QUIET_MS = 15000;
 // The edge on the bubble of a message a sender rule matched (the designer's option 2, which
 // the owner chose on 18 Nov): "dashed", a 1 px dashed line (bubbleEdge). "none" leaves the
 // words "matched by rule" and the tag icon to mark it alone (option 1).
@@ -3968,7 +3965,7 @@ export default class Threads extends View {
     // What the rows depend on besides the sessions: the open and shown parts of each turn
     // (turnSets, every key starting with its turn's key, which a splice can follow), then the rest.
     const other = [
-      this.filterText(), status, this.turnStopped() ? 1 : 0,
+      this.filterText(), status,
       Math.round(this.width), Boolean(this.res.ended),
       `${P.textSize}.${this.chars()}.${P.promptLines}.${P.replyLines}.${P.truncate ? 1 : 0}.${P.agentTurns ? 1 : 0}.${P.agentRail === true ? 1 : 0}`, this.selecting ?? "",
       this.linksVer, this.sendersVer, this.repoSig(), this.detailsOpen ? 1 : 0, this.imgVer ?? 0, this.pinVisit ?? "", this.resumeAt() ?? "",
