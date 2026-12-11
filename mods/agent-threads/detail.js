@@ -78,18 +78,32 @@ export const ROW_RESULT_MIN = 8;
 // The row's fixed parts, in px: its padding, the mark and its gap, the duration and its gap, the
 // start and its gap, the bar and its gap, and the gap after the tool's name (main.js ledgerRow).
 const ROW_FIXED = 20 + 16 + 8 + 52 + 8;
-const ROW_START = 40 + 8;
+// The start is 40 px wide, or the list's own width for it where a turn ran an hour or more
+// (cols.startW, ledger.js startCol).
+const ROW_START_W = 40;
 const ROW_BAR = 64 + 8;
 // The columns a call's row has for its words in a list listW px wide: cols is the list's columns
 // (ledgerCols), tool the tool's name, dir a cd's folder before the words, status the state text
 // after them (11.5 px, proportional). Infinity for a width not known.
 export function rowCols(listW, cols = {}, tool = "", dir = "", status = "") {
   if (!Number.isFinite(listW)) return Infinity;
-  let px = listW - ROW_FIXED - (cols.start ? ROW_START : 0) - (cols.bar ? ROW_BAR : 0);
+  let px = listW - ROW_FIXED - (cols.start ? (cols.startW ?? ROW_START_W) + 8 : 0) - (cols.bar ? ROW_BAR : 0);
   px -= [...String(tool ?? "")].length * ROW_CH + 6;
   if (dir) px -= [...dir].length * ROW_CH + 6;
+  // A mark wider than the 16 px icon square (the kind's word from 900 px, ledger.js rowMark).
+  if (cols.markW > 16) px -= cols.markW - 16;
   if (status) px -= Math.ceil([...status].length * 11.5 * 0.62) + 8;
   return Math.max(0, Math.floor(px / ROW_CH + 1e-6));
+}
+// The tool's name as its row shows it: whole where the row has the columns for it, else its start
+// and a "…" in the columns the row has, so the name never runs past the row's edge and under its
+// time. The room is the row's whole room for words (rowCols with no name), one column at least.
+// A width not known shows the name whole.
+export function rowTool(tool, listW, cols = {}, status = "") {
+  const name = String(tool ?? "");
+  const n = rowCols(listW, cols, "", "", status);
+  const a = [...name];
+  return a.length <= n ? name : `${a.slice(0, Math.max(1, n) - 1).join("")}…`;
 }
 // A path is one word with a "/" in it. Cut, it keeps its end, from a "/" on where that fits
 // ("…/src/cart/totals.ts"; never inside a link's "//"), else its last characters; any other text
@@ -121,7 +135,7 @@ export function rowWords(input, out, cols = Infinity) {
   return cutTo(text, cols);
 }
 
-// ---- a call's Input and Result in the detail (slice 2) ----
+// ---- a call's Input and Output in the detail (slice 2) ----
 // What the detail shows of a text, cut once when the read lands and kept with the call's entry,
 // never in a draw: at most DETAIL_LINES source lines, each at most DETAIL_LINE_CHARS characters
 // with a "…" where it is cut, and DETAIL_CHARS in all. Lines are source lines, so no measure is
@@ -174,10 +188,11 @@ export function callView(c, shell = false) {
   };
 }
 
-// The tab buttons' words: Input, and Result with the result's whole line count once known.
+// The tab buttons' words: Input, and Output with the result's whole line count once known. The
+// second tab's key stays "result" (dtab, the ids, the debug report): only its name changed.
 export function tabLabels(view) {
   const n = view?.result?.total;
-  return { input: "Input", result: n ? `Result ${n}` : "Result" };
+  return { input: "Input", result: n ? `Output ${n}` : "Output" };
 }
 // The tab after or before tab: two tabs, round the ends.
 export const DETAIL_TABS = ["input", "result"];
@@ -188,7 +203,7 @@ export function stepTab(tab, d) {
 
 // The fewest lines of text the body may have under the tabs with a button line below it, and the
 // narrowest detail whose tabs line has room for the buttons' words after the two tabs: 20 px of
-// padding, four gaps of 6, and Input, "Result 123456", Copy and Viewer, each 16 px and its
+// padding, four gaps of 6, and Input, "Output 123456", Copy and Viewer, each 16 px and its
 // characters at 0.62 of 12 px.
 export const DETAIL_BODY_MIN = 8;
 export const DETAIL_WORDS_MIN = 317;
@@ -203,7 +218,7 @@ export function detailButtons(h, w) {
   return w >= DETAIL_WORDS_MIN ? "words" : "icons";
 }
 
-// How many lines the Result tab's "$" line may take: two, or one where the body under the tabs
+// How many lines the Output tab's "$" line may take: two, or one where the body under the tabs
 // (the detail's height less its heading, tabs and padding, and its button line where it has one)
 // holds fewer than six lines.
 export function dollarRows(detailH) {
@@ -241,7 +256,7 @@ export function callHead(fields) {
   return [t, /^\d/.test(started) ? `at ${started}` : null].filter(Boolean);
 }
 
-// The call's state that Result says first, as one line: that its turn was interrupted, and its
+// The call's state that Output says first, as one line: that its turn was interrupted, and its
 // subagent's recorded state. null where there is neither. r is the row (ledger.js).
 export function callState(r) {
   const sub = r?.sub?.state ? [`Subagent ${r.sub.state}`, r.sub.tokens ? `${fmtTokens(r.sub.tokens)} tok` : null] : [];
