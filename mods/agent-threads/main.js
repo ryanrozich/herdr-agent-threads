@@ -675,7 +675,7 @@ async function readCore() {
 async function shOn(at, name, args) {
   let r;
   try { r = await exec("sh", [`${at.dir}/${name}`, ...args], onOpt(at.on)); }
-  catch (e) { at.lost = true; forgetMachine(at.on, at.m); throw e; }
+  catch (e) { at.lost = true; at.why = errLine(e); forgetMachine(at.on, at.m); throw e; }
   if (r && (r.code === 127 || String(r.stderr ?? "").includes(at.dir)) && forgetMachine(at.on, at.m)) rewrite().add(at.on);
   return r;
 }
@@ -699,6 +699,25 @@ const onOpt = (on) => (on ? { on } : undefined);
 // not kept, so the next look asks again.
 const MACHINE_MS = 10 * 60 * 1000;
 const machines = () => (windowState().machines ??= new Map());
+// Why the last ask of a machine got no answer, in one line for the card (remoteEmpty): what
+// Herdr said of the command (it took longer than its 30 s, the machine is not connected), or
+// what the command itself ended with. Kept only to be shown: nothing decides by it, and the
+// next ask is made whatever it says.
+const lostWhy = () => (windowState().lostWhy ??= new Map());
+const errLine = (e) => clean(String(e?.message ?? e ?? "")) || "the command failed with no message";
+function lostBecause(on, why) { lostWhy().set(on, why); return null; }
+// The card's last line: why, and how many times it was tried.
+const lostFoot = (r) => (r.why ? `${r.why[0].toUpperCase()}${r.why.slice(1)}${/[.!?]$/.test(r.why) ? "" : "."}${r.tries > 1 ? ` Tried ${r.tries} times.` : ""}` : null);
+// "m1 can't be reached", with why when the last ask said.
+const unreached = (on) => `${on} can't be reached${lostWhy().get(on) ? ` (${lostWhy().get(on)})` : ""}`;
+// A lookup on another machine that could not run a command there is made again before the pane
+// says so: LOST_TRIES lookups in all, LOST_WAIT_MS and twice that between them, and no new one
+// once LOST_SPAN_MS have gone by (a command Herdr stopped at its 30 s is tried once more, not
+// twice). A pane that shows the card looks again by itself every LOST_AGAIN_MS, once each time.
+const LOST_TRIES = 3;
+const LOST_WAIT_MS = 500;
+const LOST_SPAN_MS = 40000;
+const LOST_AGAIN_MS = 30000;
 // Forgets what the window knows of a machine, and says whether it did. With m, only when it still
 // knows that answer: a call that failed on scripts since put back (by another call's look) does
 // not undo that look, nor have the next one write them again.
@@ -713,10 +732,12 @@ const rewrite = () => (windowState().rewrite ??= new Set());
 async function askMachine(on) {
   const core = await readCore();
   const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
-  if (!hello) return null;
-  const r = await exec("sh", ["-c", hello, "remote.sh", "hello", core.hash], onOpt(on)).catch(() => null);
+  if (!hello) return lostBecause(on, "this computer could not read the mod's own scripts");
+  let threw = null;
+  const r = await exec("sh", ["-c", hello, "remote.sh", "hello", core.hash], onOpt(on)).catch((e) => { threw = e; return null; });
   const m = parseHello(r?.code === 0 ? r.stdout : null);
-  if (!m) return null;
+  if (!m) return lostBecause(on, threw ? errLine(threw) : r?.code !== 0 ? `its first command ended with exit ${r?.code}${clean(r?.stderr) ? `: ${clean(r.stderr)}` : ""}` : "its first answer could not be read");
+  lostWhy().delete(on);
   const dir = coreDir(m.home, core.hash);
   if (!m.ok) return { ...m, dir, ready: false };
   if (!m.hashOk || rewrite().has(on)) {
@@ -928,12 +949,12 @@ async function resolve(address, claudeHome, current = null, shown = null, left =
   if (!on) return resolveOn(null, address, claudeHome, current, shown, left);
   if (!terminals().some((t) => t.address === address)) return { kind: "gone" };
   const m = await machineOf(on);
-  if (!m) return { kind: "remote", on, unreachable: true };
+  if (!m) return { kind: "remote", on, unreachable: true, why: lostWhy().get(on) ?? null };
   if (!m.ok) return { kind: "remote", on, missing: m.missing };
   if (!m.ready) return { kind: "remote", on, unwritable: true };
   const at = { on, home: m.home, dir: m.dir, m };
   const r = await resolveOn(at, address, claudeHome, current, shown, left);
-  return at.lost ? { kind: "remote", on, unreachable: true } : { ...r, on };
+  return at.lost ? { kind: "remote", on, unreachable: true, why: at.why ?? null } : { ...r, on };
 }
 // shown: the file of the session the pane shows now (current: its id). left: the file the pane
 // left for it, when it came to it as a copy.
@@ -983,7 +1004,7 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
   if (live && pid) {
     const path = P.record(pid);
     // A read there that cannot run marks the lookup lost (a missing file is null, not a failure).
-    const text = await (at ? readTextFile(path, { on: at.on }) : readTextFile(path)).catch(() => { if (at) at.lost = true; return null; });
+    const text = await (at ? readTextFile(path, { on: at.on }) : readTextFile(path)).catch((e) => { if (at) { at.lost = true; at.why = errLine(e); } return null; });
     id = recordSession(text);
     tried.record = { what: "Live session record", detail: `${P.show(path)}${id ? ` · ${id.slice(0, 8)}` : text == null ? " missing" : " names no session"}`, ok: Boolean(id) };
     if (id) via = "record";
@@ -1313,7 +1334,7 @@ function readChunk(s, offset, chunk) {
 // folder came from; throws when the machine can't be reached or has no scripts in place.
 async function atOf(on) {
   const m = await machineOf(on);
-  if (!m?.ready) throw new Error(`${on} can't be reached`);
+  if (!m?.ready) throw new Error(unreached(on));
   return { on, home: m.home, dir: m.dir, m };
 }
 async function readOn(s, offset, chunk) {
@@ -1633,6 +1654,9 @@ export default class Threads extends View {
       if (this.forgotten || this.resting) return;
       if (this.status() === "working") { this.read(cx); cx.notify(); }
       if (this.res.kind === "pending" || this.res.pendingId) this.resolve(cx);
+      // The session's machine could not be reached: asked again now and then, so the pane
+      // comes back without a press on Retry.
+      if (this.res.unreachable && Date.now() - (this.lostAt ?? 0) >= LOST_AGAIN_MS) this.resolve(cx);
       // No folder watch for the settings (the folder could not be watched): read it here.
       if (this.prefsPoll) { this.readPrefs(cx); this.readPins(cx); }
     }));
@@ -2607,7 +2631,22 @@ export default class Threads extends View {
           // pick() bumps the generation: a lookup that started before it is dropped and
           // the loop runs again for the picked file.
           const gen = this.resolveGen ?? 0;
-          const r = this.pinned ? this.pinnedResult() : await resolve(this.terminal, this.claudeHome, this.current()?.id ?? null, this.current()?.file ?? null, this.current()?.leftFile ?? null);
+          const look = () => resolve(this.terminal, this.claudeHome, this.current()?.id ?? null, this.current()?.file ?? null, this.current()?.leftFile ?? null);
+          let r = this.pinned ? this.pinnedResult() : await look();
+          // One command that could not run on the session's machine is not the machine gone:
+          // the lookup is made again, quietly, before the pane says so (LOST_TRIES). A pane
+          // that says so already looks once (the 5 s timer's look, every LOST_AGAIN_MS).
+          let tries = 1;
+          const t0 = Date.now();
+          // Retry is a person's ask: the full number of tries.
+          const quiet = Boolean(this.res?.unreachable) && !this.lostAsked;
+          this.lostAsked = false;
+          while (r.unreachable && !quiet && tries < LOST_TRIES && Date.now() - t0 < LOST_SPAN_MS && !this.forgotten && gen === (this.resolveGen ?? 0)) {
+            await cx.sleep(LOST_WAIT_MS * tries);
+            tries++;
+            r = await look();
+          }
+          if (r.unreachable) { r = { ...r, tries: quiet ? (this.res.tries ?? 1) + 1 : tries }; this.lostAt = Date.now(); }
           // Closed meanwhile (forget): no session is adopted into a pane that is gone.
           if (this.forgotten) return;
           if (gen !== (this.resolveGen ?? 0)) { this.resolveAgain = true; continue; }
@@ -2856,7 +2895,7 @@ export default class Threads extends View {
           if (s.on && s.srv && !serverOn(s.on)) {
             const m = await machineOf(s.on).catch(() => null);
             if (!live()) return;
-            if (!m?.ready) throw new Error(`${s.on} can't be reached`);
+            if (!m?.ready) throw new Error(unreached(s.on));
           }
           // Waiting on this computer's link (opened, or connected again on its schedule, about
           // 18 s at most) is a wait like the extractor's, not a stalled read (watchRead).
@@ -2907,7 +2946,7 @@ export default class Threads extends View {
               forgetMachine(s.on);
               const m = await machineOf(s.on).catch(() => null);
               if (!live()) return;
-              if (!m?.ready) throw new Error(`${s.on} can't be reached`);
+              if (!m?.ready) throw new Error(unreached(s.on));
               if (!m.server || tried) break;
             }
             if (got === null) return;
@@ -11646,9 +11685,9 @@ export default class Threads extends View {
   // asks it again), or the session is found and not read yet.
   remoteEmpty(t, r) {
     const on = r.on ?? splitAddress(this.terminal).on ?? "That machine";
-    const retry = () => [this.button(t, "th-retry", "Retry", (_e, cx) => { forgetMachine(r.on); this.resolve(cx); }, "refresh")];
+    const retry = () => [this.button(t, "th-retry", "Retry", (_e, cx) => { forgetMachine(r.on); this.lostAsked = true; if (r.unreachable && !this.current()) this.res = { kind: "resolving" }; this.resolve(cx); cx.notify(); }, "refresh")];
     if (r.missing?.includes("jq")) return this.empty(t, "cpu", `${on} needs Node.js or jq to read sessions`, "Install either one there, then Retry.", null, retry());
-    if (r.unreachable) return this.empty(t, "cpu", `${on} can't be reached`, "Herdr could not run a command there. Check that it is connected, then Retry.", null, retry());
+    if (r.unreachable) return this.empty(t, "cpu", `${on} can't be reached`, "Herdr could not run a command there. Check that it is connected, then Retry.", lostFoot(r), retry());
     if (r.unwritable) return this.empty(t, "cpu", `${on} would not take the reader's scripts`, "They go in ~/.cache/agent-threads on that machine. Check that the folder can be written, then Retry.", null, retry());
     return this.empty(t, "messages", "Remote sessions aren't read yet", `${this.terminal} runs on another machine. This version reads sessions on this computer only.`);
   }
