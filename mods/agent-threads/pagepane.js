@@ -85,7 +85,7 @@ export function copyWhole(pane, cx, w, which) {
     if (pane.forgotten) return;
     if (pane.dcopy === mine) pane.dcopy = null;
     if (!r) pane.say(`Couldn't read the whole ${what}: nothing copied`, "circle-x", cx, 5000);
-    else pane.copy(r.text, "th-traj-detail-copy", r.whole ? `Copied the whole ${what}` : `Copied the first ${r.text.length.toLocaleString("en-US")} characters of the ${what}, not all of it`, cx);
+    else pane.copy(r.text, "th-traj-detail-copy", r.whole ? `Copied the whole ${what}` : `Copied the first ${r.chars.toLocaleString("en-US")} characters of the ${what}, not all of it`, cx);
     cx.notify();
   });
 }

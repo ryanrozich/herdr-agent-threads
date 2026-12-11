@@ -68,7 +68,7 @@ export function rowWhole(s, r) {
   if (!m || !r.turn || r.tool || r.notice || r.lk === "more") return null;
   const c = cellsOf(trajectory(s, r.turn))[Number(m[1])];
   if (!c || c.kind === "tool" || c.kind === "more") return null;
-  return { text: String(c.text ?? "").replace(/\s+$/, ""), cut: c.cut === true };
+  return { text: String(c.text ?? "").trimEnd(), cut: c.cut === true };
 }
 
 // One turn's rows, as { head, steps, fails, calls }: the heading, and a row per cell (steps,

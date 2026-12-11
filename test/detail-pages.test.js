@@ -234,6 +234,35 @@ test("a pager keeps only the pages near the view, so a long result is never all 
   expect(p.rows).toBe(6000);
 }, 60000);
 
+test("Copy as an icon, in a short narrow detail, shows the spinner while it reads the whole result", async () => {
+  const { v, cx, open } = await pagePane(0);
+  await open();
+  // The detail under the list, 140 px tall and 300 wide: its buttons are icons (detailButtons).
+  v.trajDock = "bottom";
+  v.rootH = 300;
+  v.width = 300;
+  v.paneW = 300;
+  const icons = (c) => c.filter((e) => e[0] === "svg").map((e) => String(e[1]).split("/").pop());
+  const after = (c, id) => c.slice(idx(c, id));
+  let c = frame(v, cx);
+  expect(words(c)).not.toContain("Copy");
+  expect(icons(after(c, "th-traj-detail-copy"))[0]).toBe("copy.svg");
+  // The read is held, so the frames while it runs are looked at before it ends.
+  let go;
+  const real = v.pageRead;
+  v.pageRead = async function (...a) { await new Promise((r) => { go = r; }); return real.apply(this, a); };
+  press(c, "th-traj-detail-copy", cx);
+  c = frame(v, cx);
+  expect(Boolean(v.dcopy)).toBe(true);
+  expect(icons(after(c, "th-traj-detail-copy"))[0]).toBe("spinner.svg");
+  expect(after(c, "th-traj-detail-copy").find((e) => e[0] === "tooltip")[1]).toBe("Copying…");
+  v.pageRead = real;
+  go();
+  expect(await waitFor(() => !v.dcopy)).toBe(true);
+  expect(icons(after(frame(v, cx), "th-traj-detail-copy"))[0]).toBe("copy.svg");
+  expect(v.toast?.text).toBe("Copied the whole output");
+}, 60000);
+
 test("Copy on a result the first read cut reads the whole result first, and says so", async () => {
   const { v, cx, open, reads } = await pagePane(0);
   await open();

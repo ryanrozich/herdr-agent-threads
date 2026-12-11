@@ -16892,7 +16892,8 @@ export default class Threads extends View {
     ].filter((a) => a[4]);
     // Added to the row that holds them: the line under the body, or the tabs line.
     const addButtons = (row, which) => acts(which).reduce((el, [id, icon, label, tip, , fn]) => el.child(place === "icons"
-      ? this.iconButton(t, id, icon, tip, (_e, cx) => { fn(cx); cx.notify(); })
+      // As icons Copy has no word to change: while it reads, its icon is the spinner, lit.
+      ? this.iconButton(t, id, copying && icon === "copy" ? "spinner" : icon, copying && icon === "copy" ? "Copying…" : tip, (_e, cx) => { fn(cx); cx.notify(); }, copying && icon === "copy")
       : button(id, label, tip, fn)), row);
     const figs = bodyW >= DETAIL_FIGS_MIN ? callHead(d.fields) : [];
     // Made inside the box's chain (head()), so its words come after the box's id.

@@ -408,3 +408,80 @@ test("msgRows draws a message MSG_PAGE characters at a time, to a line's end whe
   const flat = "f".repeat(MSG_PAGE + 1);
   expect(msgRows(flat, MSG_PAGE)).toEqual({ text: "f".repeat(MSG_PAGE), more: true });
 });
+
+// Six cases a review found, each from its own text.
+test("chars counts half a pair that has no other half as one, as the Node reader does", () => {
+  expect(chars("\ud83ex")).toBe(2);
+  expect(chars("\ud83e\ud83e\udd16")).toBe(2);
+  expect(chars("\udd16x\ud83e")).toBe(3);
+  expect(chars("\ud83e")).toBe(Array.from("\ud83e").length);
+});
+
+test("a Pager whose text is all read still says when a page let go cannot be read again, with Retry", async () => {
+  const text = lines(20000);
+  let fail = false;
+  const real = pagesOf(text);
+  const p = new Pager({ seed: text.slice(0, OUT_CAP), whole: false, fetch: (key, max) => { if (fail) throw new Error("no answer"); return real(key, max); } });
+  await drain(p, () => atEnd(p));
+  expect(p.done).toBe(true);
+  expect(p.window(atEnd(p)).note).toBe(null);
+  // Back at the top, the first page was let go and its read fails.
+  fail = true;
+  await drain(p, () => at(p, 0));
+  expect(p.err?.message).toBe("no answer");
+  expect(p.window(at(p, 0)).note).toEqual({ text: "Could not read some rows again", earlier: false, later: false, retry: true });
+  // Retry reads it from its start, and the line is gone once all of it is there.
+  fail = false;
+  p.retry();
+  await drain(p, () => atEnd(p));
+  expect([p.done, p.err ?? null, p.window(atEnd(p)).note]).toEqual([true, null, null]);
+});
+
+test("a Pager reads a text anew when a page comes back with other words in as many rows", async () => {
+  let text = lines(20000);
+  const p = new Pager({ seed: text.slice(0, OUT_CAP), whole: false, fetch: (key, max) => pagesOf(text)(key, max) });
+  await drain(p, () => atEnd(p));
+  expect(p.done).toBe(true);
+  // The same length and the same line ends, other words.
+  text = text.replaceAll("row", "ROW");
+  await drain(p, () => at(p, 0));
+  await drain(p, () => atEnd(p));
+  await drain(p, () => at(p, 0));
+  expect(p.window(at(p, 0)).text.split("\n")[0]).toBe("ROW 0 ");
+  const mid = Math.floor(p.rows / 2) * ROW_H;
+  await drain(p, () => at(p, mid));
+  expect(p.window(at(p, mid)).text.includes("row")).toBe(false);
+});
+
+test("readAll never gives more than COPY_MAX characters, however the pages fall", async () => {
+  // Pages a little under COPY_PAGE, as the server's are: the last one read crosses the limit
+  // and is also the text's last.
+  const page = COPY_PAGE - 4096;
+  const text = "s".repeat(COPY_MAX + 5000);
+  const short = async (key) => { const from = key ?? 0; return { text: text.slice(from, from + page), next: from + page < text.length ? from + page : null }; };
+  const part = await readAll(short);
+  expect([part.whole, part.text.length, part.chars]).toEqual([false, COPY_MAX, COPY_MAX]);
+  // Exactly the limit, and one under it, are whole.
+  for (const n of [COPY_MAX, COPY_MAX - 1]) {
+    const all = await readAll(pagesOf("e".repeat(n)));
+    expect([all.whole, all.text.length, all.chars]).toEqual([true, n, n]);
+  }
+});
+
+test("readAll counts its limit in characters, so a text of pairs under the limit is copied whole", async () => {
+  // 3,000,000 characters that are each a pair: 6,000,000 code units, under COPY_MAX characters.
+  const text = "\ud83e\udd16".repeat(3000000);
+  const byChars = async (key, max) => { const from = key ?? 0; return { text: text.slice(from * 2, (from + max) * 2), next: (from + max) * 2 < text.length ? from + max : null }; };
+  const all = await readAll(byChars);
+  expect([all.whole, all.chars, all.text.length]).toEqual([true, 3000000, 6000000]);
+  // Over the limit it stops at COPY_MAX characters, on a whole pair.
+  const more = "\ud83e\udd16".repeat(COPY_MAX + 10);
+  const big = async (key, max) => { const from = key ?? 0; return { text: more.slice(from * 2, (from + max) * 2), next: (from + max) * 2 < more.length ? from + max : null }; };
+  const part = await readAll(big);
+  expect([part.whole, part.chars, part.text.length, part.text.endsWith("\ud83e\udd16")]).toEqual([false, COPY_MAX, COPY_MAX * 2, true]);
+});
+
+test("serverPage takes a reply that says the session file is gone as a failed read, and an empty result as a page", () => {
+  expect(() => serverPage({ missing: true, output: "", next: null })).toThrow("the session file is gone");
+  expect(serverPage({ missing: false, output: "", next: null })).toEqual({ text: "", next: null, lines: 0 });
+});
