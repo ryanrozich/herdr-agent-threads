@@ -17,9 +17,15 @@ const THINKS = new Set(["claude", "codex"]);
 // Whether an agent's session is read for thinking (harness: the reader's name for the agent).
 export const keepsThinking = (harness) => THINKS.has(harness ?? "claude");
 
-// The line for blocks the session holds no text of.
-export function heldText(n) {
-  return `${n} thinking block${n === 1 ? "" : "s"}, withheld by the agent`;
+// The line for blocks the session holds no text of, by agent (harness). The model did think
+// there, and the session has the block, but its text field is empty: current Claude models send
+// thinking with no text unless a summary is asked for, which Claude Code does only with its
+// showThinkingSummaries setting on, and Codex keeps reasoning it has no summary of as an
+// encrypted copy. So the line says where the text went, and for Claude Code how to have it.
+export function heldText(n, harness = "claude") {
+  const blocks = `${n} thinking block${n === 1 ? "" : "s"}`;
+  if (harness === "codex") return `${blocks} with no text: Codex saved only an encrypted copy of ${n === 1 ? "it" : "them"}`;
+  return `${blocks} with no text: Claude Code saved only an encrypted copy of ${n === 1 ? "it" : "them"}. It saves thinking as text while its showThinkingSummaries setting is on`;
 }
 
 // One turn's thinking by the Inspector's cell (core/ledger.js: the prompt is cell 0, then each
@@ -86,9 +92,37 @@ function strip(turn) {
 // The session is read from its start, since a turn does not know where in the file it begins,
 // and the read stops at the first chunk that ends past the turn. Only the wanted turn's
 // thinking is held at the end: an earlier turn's is let go of as the read passes it.
+// seek(iso): optional; the extractor's answer to "where does the first line with this time
+// start" (extract.sh seek), as a promise of its text. With it and a ts the read starts at the
+// turn's own first line, so a late turn of a long session costs one chunk and not the whole
+// file. The top-of-file read is the fallback: for a turn whose time is not a line's (no such
+// line found), and when the read from there does not find the turn.
 // Returns { found, cells }: found false when the session no longer has that turn.
-export async function readThinking({ read, ts = null, prompt = null, n = null, alive = null, base = 1 << 20 }) {
+export async function readThinking({ read, seek = null, ts = null, prompt = null, n = null, alive = null, base = 1 << 20 }) {
+  if (seek && ts != null) {
+    let from = null;
+    try { from = seekOffset(await seek(new Date(ts).toISOString())); } catch { from = null; }
+    if (alive && !alive()) return null;
+    if (from != null && from > 0) {
+      // From its own line the turn is the first with its time and prompt: its number from the
+      // session's first turn means nothing here.
+      const got = await readFrom({ read, ts, prompt, n: null, alive, base, from });
+      if (!got || got.found) return got;
+    }
+  }
+  return readFrom({ read, ts, prompt, n, alive, base, from: 0 });
+}
+// The offset in a seek's answer, or null.
+export function seekOffset(text) {
+  for (const line of String(text ?? "").split("\n")) {
+    if (!line.includes('"seek"')) continue;
+    try { const j = JSON.parse(line); if (j?.k === "seek") return Number.isInteger(j.offset) && j.offset >= 0 ? j.offset : null; } catch { /* not this line */ }
+  }
+  return null;
+}
+async function readFrom({ read, ts, prompt, n, alive, base, from }) {
   const s = newSession("thinking", "");
+  s.offset = from;
   const named = ts != null || prompt != null;
   const at = () => {
     if (!named) return n != null && n <= s.turns.length ? n - 1 : -1;
@@ -123,11 +157,11 @@ export async function readThinking({ read, ts = null, prompt = null, n = null, a
 // What the tab says for one row, from a read's answer (entry: { st: "wait" | "ok" | "err",
 // found, cells }) and the row's cell: { st, text, held, note }. note is the one line of a tab
 // with no thinking text to show, said plainly.
-export function thinkingView(entry, cell) {
+export function thinkingView(entry, cell, harness = "claude") {
   if (!entry || entry.st === "wait") return { st: "wait", text: "", held: 0, note: "Reading…" };
   if (entry.st === "err") return { st: "err", text: "", held: 0, note: "Couldn't read the thinking from the session" };
   if (!entry.found) return { st: "none", text: "", held: 0, note: "The session no longer has this turn" };
   const c = entry.cells.get(cell);
   if (!c) return { st: "none", text: "", held: 0, note: "The session has no thinking before this step" };
-  return { st: "ok", text: c.text, held: c.held, note: c.held ? (c.text ? `And ${heldText(c.held)}` : heldText(c.held)) : null };
+  return { st: "ok", text: c.text, held: c.held, note: c.held ? (c.text ? `And ${heldText(c.held, harness)}` : heldText(c.held, harness)) : null };
 }
