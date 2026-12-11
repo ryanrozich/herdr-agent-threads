@@ -68,7 +68,7 @@ An eighth pin says "Pins are full (7). Unpin one first." Unpinning says "Unpinne
 
 While the cursor is in the search field, `p` and digits type. `Enter` or a click on a result gives the keys to the list, with the search kept. A return to a turn the search hides shows it with "Pinned, not in this search", until you select another turn.
 
-Pins follow the session: closing the pane, restarting Herdr and resuming keep them, and two panes on one session share them within a few seconds. A fork has none. After `/clear`, a pane that shows both sessions shows both sets, up to seven.
+Pins follow the session: closing the pane, restarting Herdr and resuming keep them, and two panes on one session share them within a few seconds. A fork has none, but a copy Claude Code moves the terminal's conversation to (after a login to another account) keeps them. After `/clear`, a pane that shows both sessions shows both sets, up to seven.
 
 **Where pins are saved.** `~/.config/herdr-app/data/agent-threads/pins.json` holds, per session, its id, a fingerprint of each pinned turn, your place in it and the first 80 characters of its prompt. Sessions untouched for 90 days are dropped. The file stays on your machine, and you can delete it at any time.
 
