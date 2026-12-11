@@ -42,15 +42,12 @@ export function localNo(now = Date.now()) {
 }
 export function setLocalNo(why, now = Date.now()) { windowState().localNo = { why, at: now }; }
 // By hand (the switch turned on): the answer is let go, and so are the count of links that
-// never came up and the wait since the last one went down (retryAfter). A down link the window
-// still holds (another pane is on it) has its own time of going down, which localLink reads:
-// that goes too, so the next pane to ask opens a new link now.
+// never came up and the wait since the last one went down (retryAfter).
 export function clearLocalNo() {
   const w = windowState();
   w.localNo = null;
   w.wsFails = 0;
   w.wsDownAt = null;
-  if (w.ws?.state === "down") w.ws.downAt = null;
 }
 
 // ---- the window's link ---------------------------------------------------------------------
