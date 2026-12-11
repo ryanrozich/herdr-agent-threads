@@ -17,8 +17,9 @@ export const rpcSh = join(modDir, "core/rpc.sh");
 const CHUNK = 2 * 1024 * 1024;
 const READ_CHUNK = 16 * 1024 * 1024;
 
-// The reference: the read loop of Threads.read() (main.js:2903 to 2965) over core/turns.js, with
-// the extractors run by execFileSync, from the top to the end of the file.
+// The reference: the read loop of Threads.read() (main.js, the loop that starts each read at
+// CHUNK) over core/turns.js, with the extractors run by execFileSync, from the top to the end
+// of the file.
 export function refBuild(file, harness = "claude", { db = null, oid = null, env = process.env } = {}) {
   const s = newSession(file, file);
   if (harness === "cursor") s.clock = {};
