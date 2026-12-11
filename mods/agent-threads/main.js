@@ -106,7 +106,7 @@ function hostScope(fn) {
 import {
   newSession, apply, rewindTail, newChunk, parseLine, nextChunk, readCap, replaced, reply, hasReply, answered, updatesText, stats, segments, threadMatches, remarkSenders, ruleSender, typedTurn, RULE_TEXT,
   fmtTokens, fmtDuration, fmtClock, fmtTime, fmtBytes, shortModel, fmtPct, cacheLine, cachePct, commandParts, fmtCount, turnSums, sumsStats,
-  noteSkip, skipNote, markTurn,
+  noteSkip, skipNote, markTurn, STEP_TEXT,
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
 import { ServerSearch, turnMatch } from "./search.js";
@@ -4894,12 +4894,31 @@ export default class Threads extends View {
     const open = this.lineIsOpen(item.key, true);
     if (open) this.stepRows(item, out, true);
     if (this.stepCut) return;
+    // What the agent has said since its last call, with no mark that it is the answer: shown
+    // as the newest step, where it will be once a call follows it (the key a text step has
+    // there). Not known to be the reply before the turn ends, and never left out.
+    const said = open ? this.saidSince(item.turn) : null;
+    if (said) out.push({ ...item, live: false, kind: "itext", key: `it:${item.key}:${item.turn.steps?.length ?? 0}`, src: said.t, ...this.stepLinks(said) });
     // An answer the agent has given is shown where it will be when the turn ends, under the
     // steps, with the line open or not.
     if (answered(item.turn)) this.replyRows({ ...item, live: false }, this.replyText(item.turn), out, { running: true });
     if (open && this.status() === "working") out.push({ ...item, live: false, kind: "wspin", key: `ws:${item.key}` });
   }
 
+  // A running turn's text since its last call that is not a marked answer, as a text step
+  // would hold it (core/turns.js textStep), or null. The same object while the text is the
+  // same, since a step's links are kept by its object (stepLinks).
+  saidSince(turn) {
+    if (!turn.after?.length || turn.after.marked) return null;
+    const text = turn.after.join("\n\n").trim();
+    if (!text) return null;
+    this.saidMemo ??= new WeakMap();
+    const was = this.saidMemo.get(turn);
+    if (was?.full === text) return was.step;
+    const step = { k: "text", t: text.length > STEP_TEXT ? `${text.slice(0, STEP_TEXT - 1)}…` : text };
+    this.saidMemo.set(turn, { full: text, step });
+    return step;
+  }
   // Past the slice's end, for stepRows, whose own `now` is a step's flag.
   stepsLate() { return now() > this.stepUntil; }
   // Level 1's steps, in order: each interim text, and each group's line; an open group
