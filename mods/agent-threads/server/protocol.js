@@ -39,7 +39,7 @@
 export const V = 1;
 export const VERSIONS = [1, 2];
 export const CAP = 1048576;
-export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger"];
+export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image"];
 export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token", "cancelled", "timeout"];
 // Whether the same request is worth sending again, by code: no, later, or restart (start the
 // pull over, from open or from turns with no next).
@@ -86,6 +86,9 @@ export const LEDGER_FILTERS = ["input", "model", "tools", "failed", "user"];
 // The totals' lists of row keys (fails, users, partial) go as null when the totals would take
 // over one part in this many of the reply's limit.
 export const LEDGER_LISTS = 4;
+// An image request's page, in bytes of the image before base64 (server/image.js keeps to them).
+export const IMAGE_PAGE_MIN = 3072;
+export const IMAGE_PAGE_MAX = 720000;
 
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
@@ -158,6 +161,7 @@ export const FIELDS = {
   search: [...ADDR, "q", "stream", "seq", "after", "since", "limit", "sv", "wait_ms"],
   "senders.check": [...ADDR, "rule", "from", "max", "wait_ms"],
   ledger: [...ADDR, "lv", "filter", "next", "limit", "max", "going", "wait_ms"],
+  image: [...ADDR, "u", "i", "at", "max"],
   subscribe: [...ADDR, "cursor", "credits"],
   unsubscribe: ["sub"],
   ack: ["upto"],
@@ -264,6 +268,13 @@ export function check(req) {
       if ("max" in req && req.max != null && !(isInt(req.max) && req.max >= MAX_MIN && req.max <= CAP)) return bad(`max must be an integer ${MAX_MIN}..${CAP}`);
       return null;
     }
+    case "image":
+      // u: the prompt's line (a turn's imgLine); i: which of its images; at: the byte to start at.
+      if (!isStr(req.u) || !/^[0-9A-Za-z_-]{1,200}$/.test(req.u)) return bad("u must name the prompt's line");
+      if (!isInt(req.i) || req.i < 0) return bad("i must be an integer >= 0");
+      if ("at" in req && req.at != null && !(isInt(req.at) && req.at >= 0)) return bad("at must be an integer >= 0");
+      if ("max" in req && req.max != null && !(isInt(req.max) && req.max >= IMAGE_PAGE_MIN && req.max <= IMAGE_PAGE_MAX)) return bad(`max must be an integer ${IMAGE_PAGE_MIN}..${IMAGE_PAGE_MAX}`);
+      return null;
     case "follow":
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
       return waitMs(req, true);
@@ -345,6 +356,7 @@ export function capabilities(ws = false) {
     search: { rev: 1, sv: SEARCH_V, max_q: MAX_Q, limit_default: SEARCH_PAGE, limit_max: SEARCH_PAGE_MAX, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
     "senders.check": { rev: 1, max_max: CHECK_MAX, rule_chars: RULE_CHARS, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
     ledger: { rev: 1, lv: LEDGER_V, limit_default: LEDGER_PAGE, limit_max: LEDGER_PAGE_MAX, max_min: MAX_MIN, max_max: CAP, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
+    image: { rev: 1, max_min: IMAGE_PAGE_MIN, max_max: IMAGE_PAGE_MAX },
   };
   if (ws) Object.assign(caps, { subscribe: { rev: 1, credits_default: CREDITS, credits_max: CREDITS_MAX }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });
   return caps;

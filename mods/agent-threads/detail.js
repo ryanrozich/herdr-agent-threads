@@ -78,18 +78,30 @@ export const ROW_RESULT_MIN = 8;
 // The row's fixed parts, in px: its padding, the mark and its gap, the duration and its gap, the
 // start and its gap, the bar and its gap, and the gap after the tool's name (main.js ledgerRow).
 const ROW_FIXED = 20 + 16 + 8 + 52 + 8;
-const ROW_START = 40 + 8;
+// The start is 40 px wide, or the list's own width for it where a turn ran an hour or more
+// (cols.startW, ledger.js startCol).
+const ROW_START_W = 40;
 const ROW_BAR = 64 + 8;
 // The columns a call's row has for its words in a list listW px wide: cols is the list's columns
 // (ledgerCols), tool the tool's name, dir a cd's folder before the words, status the state text
 // after them (11.5 px, proportional). Infinity for a width not known.
 export function rowCols(listW, cols = {}, tool = "", dir = "", status = "") {
   if (!Number.isFinite(listW)) return Infinity;
-  let px = listW - ROW_FIXED - (cols.start ? ROW_START : 0) - (cols.bar ? ROW_BAR : 0);
+  let px = listW - ROW_FIXED - (cols.start ? (cols.startW ?? ROW_START_W) + 8 : 0) - (cols.bar ? ROW_BAR : 0);
   px -= [...String(tool ?? "")].length * ROW_CH + 6;
   if (dir) px -= [...dir].length * ROW_CH + 6;
   if (status) px -= Math.ceil([...status].length * 11.5 * 0.62) + 8;
   return Math.max(0, Math.floor(px / ROW_CH + 1e-6));
+}
+// The tool's name as its row shows it: whole where the row has the columns for it, else its start
+// and a "…" in the columns the row has, so the name never runs past the row's edge and under its
+// time. The room is the row's whole room for words (rowCols with no name), one column at least.
+// A width not known shows the name whole.
+export function rowTool(tool, listW, cols = {}, status = "") {
+  const name = String(tool ?? "");
+  const n = rowCols(listW, cols, "", "", status);
+  const a = [...name];
+  return a.length <= n ? name : `${a.slice(0, Math.max(1, n) - 1).join("")}…`;
 }
 // A path is one word with a "/" in it. Cut, it keeps its end, from a "/" on where that fits
 // ("…/src/cart/totals.ts"; never inside a link's "//"), else its last characters; any other text

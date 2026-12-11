@@ -1083,6 +1083,20 @@ export const STEP_BACK = 16;
 // stops moving with the button still down usually moves on within it (the owner's report on
 // 300 ms, 21 Nov 2026). A resize inside a step lays nothing out again, so nothing waits.
 export const REWRAP_PAUSE_MS = 1200;
+// A size change this long after a release is still that drag's: the release reaches the mod
+// before the frame that lays out the pointer's last move.
+export const RELEASE_GRACE_MS = 100;
+// Whether a resize is still going on, so a costly re-wrap waits. sizeAt: the pane's last size
+// change; upAt: the last release of the left button anywhere in the window (Herdr 0.1.18 and
+// later: on_window_mouse_up), null where Herdr has no such signal or none has come. A release
+// with no size change more than RELEASE_GRACE_MS after it ends the drag at once. Without one
+// (an older Herdr, a resize by key or by the window's own edge, a pause with the button
+// down), the pane has to be still for REWRAP_PAUSE_MS.
+export function resizing(now, sizeAt, upAt = null) {
+  const at = sizeAt ?? 0;
+  if (now - at >= REWRAP_PAUSE_MS) return false;
+  return !(Number.isFinite(upAt) && at - upAt <= RELEASE_GRACE_MS);
+}
 export function columnStep(paneW, size = TEXT_SIZE, cur = null) {
   if (!Number.isFinite(paneW)) return cur ?? STEPS[0];
   const back = Math.round((STEP_BACK * readType(size).size) / TEXT_SIZE);
