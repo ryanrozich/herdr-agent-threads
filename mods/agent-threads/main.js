@@ -3882,10 +3882,16 @@ export default class Threads extends View {
     return r;
   }
   // Whether this pane wants every turn before the ones held of s, wherever its reader is: it
-  // shows its Trajectory, or searches with no server's result to draw from.
+  // shows its Trajectory, or searches with no server's result to draw from. Or it searches,
+  // and s is a session above the current one (before a /clear) whose result has a match in a
+  // turn not held: the count and the step to an older match are the current session's alone
+  // (olderMatches), so those turns come and are counted and stepped to as turns held.
   olderAll(s) {
     const q = this.filterText();
-    return Boolean(this.traj || (q && !this.searchView(s, q)));
+    if (this.traj) return true;
+    if (!q) return false;
+    const view = this.searchView(s, q);
+    return !view || (s !== this.current() && this.view !== "pinned" && olderHits(view.set, droppedOf(s)) > 0);
   }
   // What the line over a session held by its end depends on, and what olderPlan asks by.
   endOpts(s) {
@@ -9721,7 +9727,7 @@ export default class Threads extends View {
       case "open":
         // Enter in a "#12" jump: keep the turn selected and leave the field.
         // A number before the turns held: they load back to it (reachFor).
-        if (jumpTarget(this.query) != null) { const to = this.jumpAt(jumpTarget(this.query)); if (to && typeof to !== "string") this.reachFor(to, jumpTarget(this.query), cx); this.setSearchField(""); this.query = ""; this.filtering = false; this.h.focus(); return true; }
+        if (jumpTarget(this.query) != null) { const to = this.jumpAt(jumpTarget(this.query)); if (to && typeof to !== "string") this.reachFor(to, jumpTarget(this.query), cx, { jump: true }); this.setSearchField(""); this.query = ""; this.filtering = false; this.h.focus(); return true; }
         // A search: Enter also hands the keys to the list, so p and the digits work on a result.
         if (this.filtering && this.query) this.toList();
         // Show earlier or Show later, selected by up or down at the window's edge.
@@ -12703,9 +12709,15 @@ export default class Threads extends View {
     this.findLand = null;
     const key = n ? this.jumpKey(n) : null;
     if (!key) return;
-    if (cx && this.findTurn(key)?.agent && !this.prefs.agentTurns && !this.turnKeys(this.allRows()).includes(key)) this.setAgents(true, cx);
+    this.showJumped(key, cx);
     // The end asked for and not drawn yet (latest) would take the draw from this: dropped.
     this.sel = key; this.follow = false; this.toBottom = false; this.scrollTo = { key, how: "center", flash: true };
+  }
+
+  // A jump to a turn's number shows it: a hidden agent message turns agent messages on. Also
+  // for a turn that had to load back first (endwin.js paneLand).
+  showJumped(key, cx) {
+    if (cx && this.findTurn(key)?.agent && !this.prefs.agentTurns && !this.turnKeys(this.allRows()).includes(key)) this.setAgents(true, cx);
   }
 
   // The first turn of the day before or after the selected turn's day.
