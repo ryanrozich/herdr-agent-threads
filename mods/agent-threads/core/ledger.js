@@ -142,8 +142,11 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       r.status = STATUS[r.lk] ?? null;
       if (failed && r.sub?.tokens) r.status = `failed · ${fmtTokens(r.sub.tokens)} tok`;
       // A subagent the transcript last saw launched or running: only a running turn may say so
-      // (the running rule). Otherwise its outcome is unknown, so it has no result.
-      if (r.sub && !failed && !live && !reading && (r.sub.state === "running" || r.sub.state === "async_launched")) {
+      // (the running rule). Otherwise its outcome is unknown, so it has no result. So has one
+      // in the foreground that got no result and no state at all (its agent was killed while it
+      // ran): its row is unfinished (subOpen) and says so, as a direct call's does.
+      const subNone = subOpen && c.subagent.state == null;
+      if (r.sub && !failed && !live && !reading && (r.sub.state === "running" || r.sub.state === "async_launched" || subNone)) {
         r.sub = { ...r.sub, state: null };
         r.status = "no result";
         r.noResult = true;
@@ -257,6 +260,17 @@ export function addTotals(t, r) {
   for (const k of r.failKeys ?? []) t.fails.push(k);
   for (const k of r.userKeys ?? []) t.users.push(k);
 }
+// The time worked as the clock has it at now (ms): while the newest turn runs, that turn counts
+// from its start to now, not to its newest event, so the figure goes on through a long call
+// with no event, as the turn's own "Working for" clock does. Never less than what the events
+// say (a machine whose clock is behind the session's). With no running turn, or no now, the
+// totals' own figure.
+export function workedAt(t, going = false, now = null) {
+  const h = going && Number.isFinite(now) ? t.heads?.[t.heads.length - 1] : null;
+  if (!h?.going || h.t0 == null) return t.worked;
+  const kept = h.total ?? h.span ?? 0;
+  return t.worked - kept + Math.max(kept, now - h.t0);
+}
 
 // ---- every session's rows ----
 // Every turn of every session, oldest first, as { x, si, turn }: the session, its place among
@@ -314,9 +328,11 @@ export function passes(r, f) {
   return true;
 }
 // The listed rows, and how many steps are listed (n). A row that is not the ledger's (a
-// session divider, a note) is kept.
+// session divider, a note) is kept. With no filter set the rows are the ones given and nothing
+// walks them: n is counted only when it is read (the pane, which lists the rows at each
+// change of a long session, never reads it).
 export function filterRows(rows, f) {
-  if (!filterOn(f)) return { rows, n: rows.filter((r) => r.kind === "tr").length };
+  if (!filterOn(f)) return { rows, get n() { return rows.reduce((k, r) => k + (r.kind === "tr" ? 1 : 0), 0); } };
   const out = [];
   let head = -1;
   let n = 0;

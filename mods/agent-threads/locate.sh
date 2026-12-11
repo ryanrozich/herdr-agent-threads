@@ -9,6 +9,12 @@
 #   locate.sh list <folder>                          "<mtime> <bytes> <path>", newest first, 20 at most
 #   locate.sh names <folder>                         every transcript path in the folder
 #   locate.sh held <claude-home> [own-pid]           session ids other live claude processes record
+#   locate.sh copy <claude-home> <file> [own-pid]    the newest transcript in the file's folder that
+#                                                    is a copy of it written after it, and since
+#                                                    process own-pid started, which no other live
+#                                                    claude process records
+#   locate.sh same-start <file> <copy>               exits 0 when the second starts as the first
+#                                                    does and went on from its end
 #   locate.sh codex-dir                              the folder Codex keeps its sessions in
 #   locate.sh codex-open <pid>                       the session file a Codex process has open
 #   locate.sh codex-find <id>                        the session file for a Codex session id
@@ -39,6 +45,44 @@ threads_core=$(dirname "$0")/core
 . "$threads_core/lines.sh"
 cmd=${1:-}
 [ $# -gt 0 ] && shift
+# What each message line read from stdin says: the start of its "message" value (the role, the
+# model's own message id, the first words), cut before any id or time of the line's own. A copy
+# of a conversation under a new session id (written after a login to another account, or by a
+# fork) says the same in the same order, whatever ids and times its lines were given.
+said() {
+  LC_ALL=C awk '{ i = index($0, "\"message\":"); if (!i) next; s = substr($0, i, 240)
+    n = split("\"uuid\": \"parentUuid\": \"sessionId\": \"timestamp\": \"promptId\": \"requestId\":", k, " ")
+    for (j = 1; j <= n; j++) { c = index(s, k[j]); if (c) s = substr(s, 1, c - 1) }
+    print s }'
+}
+# A transcript's first eight message lines, as said prints them.
+lead() { head -c 4194304 "$1" 2>/dev/null | said | head -n 8; }
+# Whether two leads start alike: line for line as far as the shorter goes, over two lines at
+# the least with a reply among them (the lines a /clear starts with are the same everywhere).
+alike() {
+  na=$(printf '%s\n' "$1" | grep -c '')
+  nb=$(printf '%s\n' "$2" | grep -c '')
+  [ "$na" -le "$nb" ] || na=$nb
+  [ -n "$1" ] && [ -n "$2" ] && [ "$na" -ge 2 ] || return 1
+  a=$(printf '%s\n' "$1" | head -n "$na")
+  [ "$a" = "$(printf '%s\n' "$2" | head -n "$na")" ] || return 1
+  case $a in *'"role":"assistant"'*) return 0 ;; esac
+  return 1
+}
+# Whether file $2 went on from where file $1 ends: it holds what $1's last four message lines
+# say, one after the other. So does a copy taken one or two message lines before the end (a
+# command's own lines, written after it). A fork taken from an earlier turn holds none of them.
+goes_on() {
+  ends=$(tail -c 16777216 "$1" 2>/dev/null | said | tail -n 6)
+  [ -n "$ends" ] || return 1
+  said < "$2" 2>/dev/null | ENDS=$ends LC_ALL=C awk '
+    BEGIN { n = split(ENVIRON["ENDS"], e, "\n") }
+    { for (o = 0; o < 3 && 0 < n - o - 3; o++) {
+        if ($0 == e[n - o - 3 + m[o]]) { if (++m[o] == 4) { ok = 1; exit } }
+        else m[o] = ($0 == e[n - o - 3]) ? 1 : 0
+      } }
+    END { exit !ok }'
+}
 case "$cmd" in
 find)
   for f in "$1"/projects/*/"$2".jsonl; do
@@ -82,6 +126,44 @@ held)
     if [ "$threads_jq" = node ]; then printf '%s\0' "$f"; else jq -r '.sessionId // empty' "$f" 2>/dev/null; fi
   done | if [ "$threads_jq" = node ]; then nojq session-ids 2>/dev/null; else cat; fi
   exit 0 ;;
+copy)
+  # After a login to another account Claude Code writes the conversation again under a new
+  # session id, in the same folder, and goes on there, while its session record can still name
+  # the id it left. The files written after <file>, newest first, are few: only they are read.
+  cd -P "$(dirname "$2")" 2>/dev/null || exit 1
+  d=$(pwd -P)
+  base=$(basename "$2")
+  [ -f "$base" ] || exit 1
+  newer=$(ls -t -- *.jsonl 2>/dev/null | awk -v b="$base" '$0 == b { exit } { print }' | head -n 50)
+  [ -n "$newer" ] || exit 1
+  want=$(lead "$base")
+  [ -n "$want" ] || exit 1
+  # When the terminal's claude started, from how long it has run ([[dd-]hh:]mm:ss): a copy last
+  # written before then is not one this process went on in (a claude resumed on the older
+  # session, with its copy in the folder, is in the older one).
+  since=0
+  ran=$(ps -o etime= -p "${3:-0}" 2>/dev/null | awk '{ d = 0; t = $1; if (split(t, a, "-") == 2) { d = a[1]; t = a[2] } n = split(t, p, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + p[i]; print d * 86400 + s }')
+  [ -n "$ran" ] && since=$(($(date +%s) - ran - 1))
+  held=
+  asked=
+  while IFS= read -r f; do
+    at=$(date -r "$f" +%s 2>/dev/null) || continue
+    [ "$at" -ge "$since" ] || continue
+    alike "$want" "$(lead "$f")" || continue
+    goes_on "$base" "$f" || continue
+    # Another live claude records it (a fork of the session in another terminal): that one's.
+    if [ -z "$asked" ]; then asked=1; held=$(sh "$0" held "$1" "${3:-}"); fi
+    printf '%s\n' "$held" | grep -qxF "${f%.jsonl}" && continue
+    printf '%s/%s\n' "$d" "$f"
+    exit 0
+  done <<LIST
+$newer
+LIST
+  exit 1 ;;
+same-start)
+  alike "$(lead "$1")" "$(lead "$2")" || exit 1
+  goes_on "$1" "$2" || exit 1
+  echo same ;;
 codex-dir)
   printf '%s\n' "${CODEX_HOME:-$HOME/.codex}/sessions" ;;
 codex-open)
