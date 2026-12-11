@@ -385,7 +385,7 @@ test("a pane on the card looks again by itself after half a minute, once, and co
   const every = cx.everies.find((t) => t.ms === 5000);
   expect(every).toBeTruthy();
   // Before half a minute: no look.
-  let n = hellos("m1").length;
+  const n = hellos("m1").length;
   every.fn(cx);
   await settle(() => !v.resolving);
   expect(hellos("m1").length).toBe(n);
