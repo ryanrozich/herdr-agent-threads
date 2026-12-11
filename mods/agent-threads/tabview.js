@@ -211,7 +211,7 @@ export class TabViewMethods {
       let got = null;
       let failed = false;
       try {
-        got = await readThinking({ read: (offset, chunk) => this.thinkRun(w.file, w.on, offset, chunk), ts: w.ts, prompt: w.prompt, n: w.n, alive: () => !this.forgotten && this.thinkTok === tok });
+        got = await readThinking({ read: (offset, chunk) => this.thinkRun(w.file, w.on, offset, chunk), seek: (iso) => this.thinkSeek(w.file, w.on, iso), ts: w.ts, prompt: w.prompt, n: w.n, alive: () => !this.forgotten && this.thinkTok === tok });
       } catch { failed = true; }
       // Closed meanwhile, or another read took its place.
       if (this.forgotten || this.thinkTok !== tok || (!got && !failed)) return;
@@ -221,9 +221,9 @@ export class TabViewMethods {
   }
   // The Thinking tab's lines for row r: the step's thinking as the session has it, the first
   // THINK_PAGE characters with Show more under them, then one dim line for what there is no text
-  // of: blocks the agent withheld, a step with no thinking, a read still running or one that failed.
+  // of: blocks the session has no text of, a step with no thinking, a read still running or one that failed.
   thinkLines(t, r, inner) {
-    const v = thinkingView(this.thinkEntry(), cellOf(r));
+    const v = thinkingView(this.thinkEntry(), cellOf(r), harnessOfFile(this.sessions[r.si]?.file ?? ""));
     const page = this.dthinkN?.key === r.key ? this.dthinkN : (this.dthinkN = { key: r.key, n: THINK_PAGE });
     const text = v.text.length > page.n ? v.text.slice(0, page.n) : v.text;
     const out = [];

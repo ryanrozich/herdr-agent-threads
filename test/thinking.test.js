@@ -3,7 +3,7 @@
 // withheld counted and nothing kept of the turns before. Made-up transcript lines only.
 import { test, expect } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply, parseChunk, nextChunk } from "../mods/agent-threads/core/turns.js";
@@ -42,7 +42,7 @@ const LINES = [
 const FILE = write("claude.jsonl", LINES);
 // The extractor on a file, with or without thinking, counting its runs.
 function reader(file, harness = "claude", reasoning = true) {
-  const r = { runs: 0, read: async (offset, chunk) => { r.runs++; return execFileSync("sh", [extractor, file, String(offset), String(chunk), harness, ...(reasoning ? ["reasoning"] : [])], { encoding: "utf8" }); } };
+  const r = { runs: 0, offsets: [], read: async (offset, chunk) => { r.runs++; r.offsets.push(offset); return execFileSync("sh", [extractor, file, String(offset), String(chunk), harness, ...(reasoning ? ["reasoning"] : [])], { encoding: "utf8" }); } };
   return r;
 }
 // The session as the pane reads it: no thinking kept.
@@ -86,10 +86,10 @@ test("thinking the agent withheld is said with its count, not shown as empty", a
   const s = plain(FILE);
   const rows = ledgerBuild([s], { agent: "claude" }).rows.filter((r) => r.kind === "tr" && r.turn.n === 2);
   const got = await readThinking({ read: reader(FILE).read, ts: s.turns[1].ts });
-  expect(thinkingView({ st: "ok", ...got }, cellOf(rows[5]))).toEqual({ st: "ok", text: "", held: 3, note: "3 thinking blocks, withheld by the agent" });
-  expect([heldText(1), heldText(3)]).toEqual(["1 thinking block, withheld by the agent", "3 thinking blocks, withheld by the agent"]);
+  expect(thinkingView({ st: "ok", ...got }, cellOf(rows[5]))).toEqual({ st: "ok", text: "", held: 3, note: "3 thinking blocks with no text: Claude Code saved only an encrypted copy of them. It saves thinking as text while its showThinkingSummaries setting is on" });
+  expect([heldText(1), heldText(3), heldText(2, "codex")]).toEqual(["1 thinking block with no text: Claude Code saved only an encrypted copy of it. It saves thinking as text while its showThinkingSummaries setting is on", "3 thinking blocks with no text: Claude Code saved only an encrypted copy of them. It saves thinking as text while its showThinkingSummaries setting is on", "2 thinking blocks with no text: Codex saved only an encrypted copy of them"]);
   // Text and withheld blocks in one step: the text, then the count.
-  expect(thinkingView({ st: "ok", found: true, cells: new Map([[1, { text: "Some.", held: 2 }]]) }, 1).note).toBe("And 2 thinking blocks, withheld by the agent");
+  expect(thinkingView({ st: "ok", found: true, cells: new Map([[1, { text: "Some.", held: 2 }]]) }, 1).note).toBe("And 2 thinking blocks with no text: Claude Code saved only an encrypted copy of them. It saves thinking as text while its showThinkingSummaries setting is on");
 });
 
 test("a read stops once the turn is whole, finds a turn by its number where the session has no times, and says when the turn is gone", async () => {
@@ -128,9 +128,9 @@ test("a Codex session's reasoning summary is its step's thinking, and an empty o
   const s = plain(f, "codex");
   const rows = ledgerBuild([s], { agent: "codex" }).rows.filter((r) => r.kind === "tr");
   const got = await readThinking({ read: reader(f, "codex").read, ts: s.turns[0].ts });
-  const by = Object.fromEntries(rows.map((r) => [r.tool ?? r.text, thinkingView({ st: "ok", ...got }, cellOf(r))]));
+  const by = Object.fromEntries(rows.map((r) => [r.tool ?? r.text, thinkingView({ st: "ok", ...got }, cellOf(r), "codex")]));
   expect(by.shell).toMatchObject({ text: "Check the test first.", held: 0 });
-  expect(by["Fixed."]).toMatchObject({ text: "", held: 1, note: "1 thinking block, withheld by the agent" });
+  expect(by["Fixed."]).toMatchObject({ text: "", held: 1, note: "1 thinking block with no text: Codex saved only an encrypted copy of it" });
 });
 
 // A turn from events, as the pane reads it (no thinking) and as a read with reasoning does.
@@ -229,4 +229,69 @@ test("only an agent whose thinking a reader keeps has the tab: Claude Code and C
   expect(rowTabs("turn", { usage: true, thinking: true })).toEqual(["turn", "usage", "timing"]);
   expect([rowTabs("model", {}), rowTabs("call", {})]).toEqual([["message"], ["input", "result", "timing"]]);
   expect(turnThinking(null)).toEqual(new Map());
+});
+
+// ---- the read starts at the turn's own line (extract.sh seek) ----
+const extractSh = join(import.meta.dir, "../mods/agent-threads/core/extract.sh");
+const seeker = (file) => { const x = { asked: [] }; x.seek = async (iso) => { x.asked.push(iso); return execFileSync("sh", [extractSh, file, "0", "0", "claude", "seek", iso], { encoding: "utf8" }); }; return x; };
+// A thinking block as a current Claude model writes it with no summary asked for: an empty
+// text and a signature.
+const empty = () => ({ type: "thinking", thinking: "", signature: "c2lnbmVk" });
+// 40 turns, each with a result of 100,000 characters, so the file is about 4 MB: turn 38 has
+// two blocks with no text before its text and a thought with text before its reply.
+const LONG = write("long.jsonl", Array.from({ length: 40 }, (_, i) => [
+  user(i * 100, `Prompt ${i + 1}`),
+  said(i * 100 + 1, `l${i}a`, [...(i === 37 ? [empty(), empty()] : [think(`Thought ${i + 1}.`)]), text(`Looking ${i + 1}.`), use(`toolu_l${i}`, "Bash")]),
+  { type: "user", timestamp: at(i * 100 + 2), sessionId: "s", message: { role: "user", content: [{ type: "tool_result", tool_use_id: `toolu_l${i}`, content: "x".repeat(100000) }] } },
+  said(i * 100 + 3, `l${i}b`, [think(`Sum ${i + 1}.`), text(`Done ${i + 1}.`)], "end_turn"),
+]).flat());
+
+test("the extractor's seek answers the byte where the first line with a time starts, null with none, and refuses what is not a time", () => {
+  const ask = (iso) => JSON.parse(execFileSync("sh", [extractSh, LONG, "0", "0", "claude", "seek", iso], { encoding: "utf8" }).trim());
+  expect(ask(at(0))).toEqual({ k: "seek", offset: 0 });
+  const got = ask(at(3700));
+  const bytes = readFileSync(LONG);
+  expect(got.offset).toBeGreaterThan(3_000_000);
+  expect([bytes[got.offset - 1], JSON.parse(bytes.subarray(got.offset, bytes.indexOf(10, got.offset)).toString()).message.content]).toEqual([10, "Prompt 38"]);
+  expect(ask("2031-01-01T00:00:00.000Z")).toEqual({ k: "seek", offset: null });
+  expect(JSON.parse(execFileSync("sh", [extractSh, join(dir, "none.jsonl"), "0", "0", "claude", "seek", at(0)], { encoding: "utf8" }).trim())).toEqual({ k: "missing" });
+  let code = 0;
+  try { execFileSync("sh", [extractSh, LONG, "0", "0", "claude", "seek", 'x" /etc'], { stdio: "pipe" }); } catch (e) { code = e.status; }
+  expect(code).toBe(2);
+});
+
+test("with a seek, a late turn of a long session is read from its own line in one chunk, to the same answer as the read from the top", async () => {
+  const s = plain(LONG);
+  const turn = s.turns[37];
+  const top = reader(LONG);
+  const whole = await readThinking({ read: top.read, ts: turn.ts, prompt: turn.prompt, n: 38 });
+  const near = reader(LONG);
+  const sk = seeker(LONG);
+  const got = await readThinking({ read: near.read, seek: sk.seek, ts: turn.ts, prompt: turn.prompt, n: 38 });
+  expect([...got.cells]).toEqual([...whole.cells]);
+  expect([...got.cells]).toEqual([[1, { text: "", held: 2 }], [3, { text: "Sum 38.", held: 0 }]]);
+  expect([sk.asked, near.offsets.length, near.offsets[0] > 3_000_000, top.offsets.length > near.offsets.length]).toEqual([[at(3700)], 1, true, true]);
+  // The blocks with no text say where the text went, and the thought with text is shown.
+  expect(thinkingView({ st: "ok", ...got }, 1).note).toBe("2 thinking blocks with no text: Claude Code saved only an encrypted copy of them. It saves thinking as text while its showThinkingSummaries setting is on");
+  expect(thinkingView({ st: "ok", ...got }, 3)).toMatchObject({ text: "Sum 38.", note: null });
+});
+
+test("a seek that finds no line, fails, or lands where the turn is not, leaves the read to the top of the file", async () => {
+  const s = plain(LONG);
+  const turn = s.turns[37];
+  const want = [[1, { text: "", held: 2 }], [3, { text: "Sum 38.", held: 0 }]];
+  const none = reader(LONG);
+  expect([...(await readThinking({ read: none.read, seek: async () => '{"k":"seek","offset":null}\n', ts: turn.ts, prompt: turn.prompt, n: 38 })).cells]).toEqual(want);
+  expect(none.offsets[0]).toBe(0);
+  const thrown = reader(LONG);
+  expect([...(await readThinking({ read: thrown.read, seek: async () => { throw new Error("no"); }, ts: turn.ts, prompt: turn.prompt, n: 38 })).cells]).toEqual(want);
+  // A line past the turn: not found from there, so the whole file is read.
+  const past = reader(LONG);
+  const later = JSON.parse(execFileSync("sh", [extractSh, LONG, "0", "0", "claude", "seek", at(3900)], { encoding: "utf8" }).trim()).offset;
+  expect([...(await readThinking({ read: past.read, seek: async () => JSON.stringify({ k: "seek", offset: later }), ts: turn.ts, prompt: turn.prompt, n: 38 })).cells]).toEqual(want);
+  expect([past.offsets[0], past.offsets.includes(0)]).toEqual([later, true]);
+  // A turn with no time asks for no seek.
+  const sk = seeker(LONG);
+  await readThinking({ read: reader(LONG).read, seek: sk.seek, prompt: turn.prompt, n: 38 });
+  expect(sk.asked).toEqual([]);
 });
