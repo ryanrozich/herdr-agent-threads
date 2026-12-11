@@ -142,8 +142,11 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       r.status = STATUS[r.lk] ?? null;
       if (failed && r.sub?.tokens) r.status = `failed · ${fmtTokens(r.sub.tokens)} tok`;
       // A subagent the transcript last saw launched or running: only a running turn may say so
-      // (the running rule). Otherwise its outcome is unknown, so it has no result.
-      if (r.sub && !failed && !live && !reading && (r.sub.state === "running" || r.sub.state === "async_launched")) {
+      // (the running rule). Otherwise its outcome is unknown, so it has no result. So has one
+      // in the foreground that got no result and no state at all (its agent was killed while it
+      // ran): its row is unfinished (subOpen) and says so, as a direct call's does.
+      const subNone = subOpen && c.subagent.state == null;
+      if (r.sub && !failed && !live && !reading && (r.sub.state === "running" || r.sub.state === "async_launched" || subNone)) {
         r.sub = { ...r.sub, state: null };
         r.status = "no result";
         r.noResult = true;
