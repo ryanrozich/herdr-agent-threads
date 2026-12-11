@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, existsSync, writeFileSync, utimesSync, realp
 import { tmpdir } from "node:os";
 import { stats, segments, reply, newSession as newSessionForTest } from "../mods/agent-threads/core/turns.js";
 import { join } from "node:path";
+import { method } from "./pane-files.js";
 import { senderLabel, linkLineRows, cardMarks, cardReveal, statusGroups as statusGroupsForTest } from "../mods/agent-threads/ui.js";
 
 import {
@@ -38,7 +39,6 @@ import {
   marks,
   MD_MAX,
   mdSources,
-  modDir,
   never,
   openingPane,
   overlays,
@@ -214,7 +214,8 @@ test("the strip under the reply is copy and quote, and acts only on each icon", 
     expect(v.barHit(75)).toBe(null);
   } finally { H.herdrVersion = was; v.selectableMemo = null; }
   expect(icons()).toEqual(["copy.svg"]);
-  expect(readFileSync(join(modDir, "main.js"), "utf8")).toContain("barHit");
+  // Written as a method of the pane, once, in one of its files (test/pane-files.js).
+  expect(method("barHit")).not.toBeNull();
 });
 
 test("Select text swaps the formatted reply for a selectable source view, and back", async () => {
@@ -3716,8 +3717,7 @@ test("the Jump to latest pill, the rail card, the Turn card, the ? sheet and toa
   // An opaque popover over an opaque background is itself.
   expect(v.solidFill({ ...theme, background: "#1d1f22", popover: "#25272b" })).toBe("#25272b");
   // The rail card.
-  const src = readFileSync(join(modDir, "main.js"), "utf8");
-  expect(src.match(/railCardView\(t, k\) \{[\s\S]*?\n {2}\}/)[0]).toContain(".bg(f.fill)");
+  expect(method("railCardView")?.text).toContain(".bg(f.fill)");
 });
 
 // ---- round 3: B4 hardening -----------------------------------------------------------------
