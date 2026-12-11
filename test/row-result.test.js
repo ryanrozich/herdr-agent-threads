@@ -3,7 +3,7 @@
 // and the row as drawn (render harness). Made-up calls only.
 import { test, expect } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { frameTree, scripted, setup } from "./render-harness.js";
@@ -195,4 +195,22 @@ test("The Trajectory row fits its words to the list: the whole path first, then 
   expect(await shown(600)).toBe(P);
   // 420 px, 32 columns: the path is cut and keeps its end.
   expect(await shown(420)).toBe("…/acme-web/src/cart/totals.ts");
+});
+
+// A long line with no word in it, such as a rule of dashes in a subagent's result (which reaches
+// jq whole, with no cap): the search starts at the start of a line only. Started anywhere, it
+// went over the line again from each of its characters: 40,000 dashes took a minute, where this
+// takes a few hundredths of a second. Each reader's own first_line is run as it is written.
+test("jq's search for the first line with a word goes over a long line with no word once", () => {
+  for (const file of ["core/extract.jq", "core/extract-pi.jq"]) {
+    const text = readFileSync(join(import.meta.dir, "../mods/agent-threads", file), "utf8");
+    const def = text.match(/^def first_line:\n[\s\S]*?^  else null end;$/m)?.[0];
+    expect(def, file).toBeTruthy();
+    const run = (s) => JSON.parse(execFileSync("jq", ["-c", `${def} first_line`], { input: JSON.stringify(s), encoding: "utf8", timeout: 20000 }));
+    expect(run(`${"-".repeat(40000)}\n7  files \nnext`), file).toBe("7 files");
+    expect(run("-".repeat(40000)), file).toBe(null);
+    expect(run(`${"-".repeat(40000)} x`), file).toBe(`${"-".repeat(79)}…`);
+    // The first line is still found at the start of the text, after an empty line, and after \r\n.
+    expect([run("one\ntwo"), run("\n\n two\nthree"), run("--\r\ntwo\r\n")], file).toEqual(["one", "two", "two"]);
+  }
 });

@@ -90,9 +90,12 @@ def brief:
 # stand one space apart is taken as it is, since gsub costs at each run of space it finds (a
 # first line of 13 words: 3.4 s of such a read, 1.6 s taken as it is). After the runs of space
 # are one, at most one stands at each end.
+# The search starts only at the start of a line: started anywhere, a long line with no word
+# in it (a rule of 40,000 dashes in a subagent's result, which no cap shortens) was gone over
+# again from each of its characters, a minute where this takes 0.01 s.
 def first_line:
   if type == "string" then
-    (match("[^\n]*[\\p{L}\\p{N}][^\n]*") | .string
+    (match("(?:\\A|(?<=\n))[^\n]*[\\p{L}\\p{N}][^\n]*") | .string
      | if test("^\\S+( \\S+)*$") then . else gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ") end) // null
     | if . == null then null elif length > 80 then .[0:79] + "…" else . end
   else null end;
