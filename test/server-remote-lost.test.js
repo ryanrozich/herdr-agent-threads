@@ -194,3 +194,107 @@ test("a server that fails one call and is back at once (a new daemon) is read ag
   expect(s.turns.length).toBe(want.turns.length);
   expect(s.turns.map((t) => t.prompt)).toEqual(want.turns.map((t) => t.prompt));
 }, 60000);
+
+// ---- one message, and more than one ask ----
+// Seen in a window: a pane with its turns on screen showed a red "Could not read the transcript"
+// banner and, under it, the "can't be reached" card, each with a Retry, while the machine was up.
+// The read and the lookup had each asked the machine once and each said so in its own way.
+const texts = (v, cx) => { H.rec = []; v.render(cx); const c = H.rec; H.rec = null; return c.filter((e) => e[0] === "child" && typeof e[1] === "string").map((e) => e[1]); };
+
+test("a machine that gives no answer to a pane with turns on screen: the turns stay under one banner with the reason, and no card", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m, fixture("--only", "3"));
+  serve("m1");
+  const { v, cx } = await paneOn("m1/t4");
+  const n = v.current().turns.length;
+  delete H.machines.m1;
+  v.read(cx);
+  v.resolve(cx);
+  await waitFor(() => !v.reading && !v.resolving && v.lost);
+  // The lookup did not take the session away, and both said the same thing once.
+  expect(v.res?.kind).toBe("found");
+  expect(v.current()?.turns.length).toBe(n);
+  expect(v.current()?.lost?.on).toBe("m1");
+  expect(v.lost).toMatchObject({ on: "m1", why: "hc exec: machine m1 is not connected", tries: 3 });
+  expect(v.bannerTitles()).toEqual(["m1 can't be reached"]);
+  const shown = texts(v, cx);
+  expect(shown.filter((x) => x === "m1 can't be reached").length).toBe(1);
+  expect(shown).toContain("Hc exec: machine m1 is not connected. Tried 3 times. The turns read so far stay here, and Threads looks again every half minute.");
+  expect(shown.filter((x) => x.includes("Could not read the transcript") || x.includes("Check that it is connected"))).toEqual([]);
+  // The Inspector says the same, once.
+  H.rec = [];
+  v.readFault(new Proxy({}, { get: () => "#101010" }));
+  const said = H.rec.filter((e) => e[0] === "child" && typeof e[1] === "string").map((e) => e[1]);
+  H.rec = null;
+  expect(said.filter((x) => x === "m1 can't be reached").length).toBe(1);
+  expect(said.filter((x) => x.includes("Could not read the transcript"))).toEqual([]);
+  // Half a minute on, the pane's own timer looks and reads again; the machine answers, and the
+  // banner goes with no press.
+  H.machines.m1 = m;
+  v.lostAt = Date.now() - 31000;
+  v.current().lost.at = Date.now() - 31000;
+  cx.everies.find((t) => t.ms === 5000).fn(cx);
+  await waitFor(() => !v.reading && !v.resolving && !v.lost && !v.current()?.error);
+  expect([v.lost ?? null, v.current()?.lost ?? null, v.current()?.error ?? null]).toEqual([null, null, null]);
+  expect(v.bannerTitles()).toEqual([]);
+  expect(v.current()?.turns.length).toBe(n);
+}, 60000);
+
+test("a read that finds the machine silent once asks it again after half a second and goes on, with no banner", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m, fixture("--only", "3"));
+  serve("m1");
+  const { v, cx } = await paneOn("m1/t4");
+  delete H.machines.m1;
+  const waits = [];
+  cx.sleepHook = (ms) => { waits.push(ms); H.machines.m1 = m; return new Promise((r) => setTimeout(r, 0)); };
+  v.read(cx);
+  await waitFor(() => !v.reading);
+  expect(waits).toContain(500);
+  expect(v.current()?.error ?? null).toBe(null);
+  expect(v.current()?.lost ?? null).toBe(null);
+  expect(v.bannerTitles()).toEqual([]);
+}, 60000);
+
+test("the follow's wait of 25 s asks Herdr for 55 s, not Herdr's own 30", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m, fixture("--only", "3"));
+  serve("m1");
+  const { v } = await paneOn("m1/t4");
+  await waitFor(() => H.log.some((e) => e[0] === "exec-time"));
+  const asked = H.log.filter((e) => e[0] === "exec-time" && e[1] === "m1");
+  expect(asked.length).toBeGreaterThan(0);
+  expect(asked.map((e) => [e[2], e[3], JSON.parse(e[4]).op])).toEqual(asked.map(() => [(v.waitMs ?? 25000) + 30000, "rpc.sh", "follow"]));
+}, 60000);
+
+test("Retry on that banner asks the machine again and reads on from the pane's cursor, keeping its turns", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m, fixture("--only", "3"));
+  serve("m1");
+  const { v, cx } = await paneOn("m1/t4");
+  const n = v.current().turns.length;
+  delete H.machines.m1;
+  v.read(cx);
+  v.resolve(cx);
+  await waitFor(() => !v.reading && !v.resolving && v.lost);
+  H.machines.m1 = m;
+  H.rec = [];
+  v.render(cx);
+  const rec = H.rec;
+  H.rec = null;
+  const ids = rec.map((c, i) => (c[0] === "id" && c[1] === "th-retry" ? i : -1)).filter((i) => i >= 0);
+  expect(ids.length).toBe(1);
+  let click = null;
+  for (let j = ids[0] + 1; j < rec.length && rec[j][0] !== "id"; j++) if (rec[j][0] === "on_click") { click = rec[j].at(-1); break; }
+  expect(typeof click).toBe("function");
+  const seen = [];
+  const real = Threads.prototype.restart;
+  Threads.prototype.restart = function (...a) { seen.push("restart"); return real.apply(this, a); };
+  try {
+    click({}, cx);
+    await waitFor(() => !v.reading && !v.resolving && !v.lost && !v.current()?.error);
+  } finally { Threads.prototype.restart = real; }
+  expect(v.bannerTitles()).toEqual([]);
+  expect(v.current()?.turns.length).toBe(n);
+  expect(seen).toEqual([]);
+}, 60000);

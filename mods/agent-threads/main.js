@@ -675,9 +675,10 @@ async function readCore() {
 // resolve() says the machine can't be reached rather than that nothing was found) and forgets
 // the machine. A script missing there (exit 127, or the shell naming the folder) has the next
 // look write the scripts again, even with .hash in place.
-async function shOn(at, name, args) {
+// ms: how long Herdr lets the call run, for one that waits on purpose (its 30 s otherwise).
+async function shOn(at, name, args, ms = null) {
   let r;
-  try { r = await exec("sh", [`${at.dir}/${name}`, ...args], onOpt(at.on)); }
+  try { r = await exec("sh", [`${at.dir}/${name}`, ...args], ms && at.on ? { on: at.on, timeout: ms } : onOpt(at.on)); }
   catch (e) { at.lost = true; at.why = errLine(e); forgetMachine(at.on, at.m); throw e; }
   if (r && (r.code === 127 || String(r.stderr ?? "").includes(at.dir)) && forgetMachine(at.on, at.m)) rewrite().add(at.on);
   return r;
@@ -711,8 +712,12 @@ const errLine = (e) => clean(String(e?.message ?? e ?? "")) || "the command fail
 function lostBecause(on, why) { lostWhy().set(on, why); return null; }
 // The card's last line: why, and how many times it was tried.
 const lostFoot = (r) => (r.why ? `${r.why[0].toUpperCase()}${r.why.slice(1)}${/[.!?]$/.test(r.why) ? "" : "."}${r.tries > 1 ? ` Tried ${r.tries} times.` : ""}` : null);
-// "m1 can't be reached", with why when the last ask said.
-const unreached = (on) => `${on} can't be reached${lostWhy().get(on) ? ` (${lostWhy().get(on)})` : ""}`;
+// The error of a read whose machine gave no answer: "m1 can't be reached", with lost for the
+// banner (on, and why when the last ask said).
+const unreached = (on) => Object.assign(new Error(`${on} can't be reached`), { lost: { on, why: lostWhy().get(on) ?? null } });
+// How long Herdr lets a call that waits on purpose run: its wait, and room for the call itself
+// (Herdr's own 30 s would leave a 25 s wait 5 s to start, answer and come back).
+const waitRoom = (ms) => ms + 30000;
 // A lookup on another machine that could not run a command there is made again before the pane
 // says so: LOST_TRIES lookups in all, LOST_WAIT_MS and twice that between them, and no new one
 // once LOST_SPAN_MS have gone by (a command Herdr stopped at its 30 s is tried once more, not
@@ -828,10 +833,10 @@ function serverOn(on) {
 // say) and leaves the server on. owner: the pane the request is for, on this computer's link,
 // which ends the pane's requests when it closes (wslink.js cancel). On another machine each
 // request is a process of its own, and the server ends what that one asked when it goes away.
-async function rpcOn(on, op, fields, owner = null) {
+async function rpcOn(on, op, fields, owner = null, ms = null) {
   if (!on) return localLinkOf().request(op, fields, null, owner);
   const at = await atOf(on);
-  const send = () => shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields))]);
+  const send = () => shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields))], ms);
   let r = await send();
   // No server running there any more (its idle time ran out, or its terminal was ended): one
   // is started again as a terminal and the request sent once more.
@@ -1337,7 +1342,7 @@ function readChunk(s, offset, chunk) {
 // folder came from; throws when the machine can't be reached or has no scripts in place.
 async function atOf(on) {
   const m = await machineOf(on);
-  if (!m?.ready) throw new Error(unreached(on));
+  if (!m?.ready) throw unreached(on);
   return { on, home: m.home, dir: m.dir, m };
 }
 async function readOn(s, offset, chunk) {
@@ -1659,7 +1664,11 @@ export default class Threads extends View {
       if (this.res.kind === "pending" || this.res.pendingId) this.resolve(cx);
       // The session's machine could not be reached: asked again now and then, so the pane
       // comes back without a press on Retry.
-      if (this.res.unreachable && Date.now() - (this.lostAt ?? 0) >= LOST_AGAIN_MS) this.resolve(cx);
+      // A pane that kept its turns (lostNow) looks again the same way, and reads again when it
+      // was the read that got no answer.
+      if ((this.res.unreachable || this.lost) && Date.now() - (this.lostAt ?? 0) >= LOST_AGAIN_MS) this.resolve(cx);
+      const lostRead = this.current()?.lost;
+      if (lostRead && !this.reading && Date.now() - lostRead.at >= LOST_AGAIN_MS) { lostRead.at = Date.now(); this.read(cx); }
       // No folder watch for the settings (the folder could not be watched): read it here.
       if (this.prefsPoll) { this.readPrefs(cx); this.readPins(cx); }
     }));
@@ -2639,14 +2648,14 @@ export default class Threads extends View {
           let tries = 1;
           const t0 = Date.now();
           // Retry is a person's ask: the full number of tries.
-          const quiet = Boolean(this.res?.unreachable) && !this.lostAsked;
+          const quiet = Boolean(this.res?.unreachable || this.lost) && !this.lostAsked;
           this.lostAsked = false;
           while (r.unreachable && !quiet && tries < LOST_TRIES && Date.now() - t0 < LOST_SPAN_MS && !this.forgotten && gen === (this.resolveGen ?? 0)) {
             await cx.sleep(LOST_WAIT_MS * tries);
             tries++;
             r = await look();
           }
-          if (r.unreachable) { r = { ...r, tries: quiet ? (this.res.tries ?? 1) + 1 : tries }; this.lostAt = Date.now(); }
+          if (r.unreachable) { r = { ...r, tries: quiet ? ((this.lost ?? this.res).tries ?? 1) + 1 : tries }; this.lostAt = Date.now(); }
           // Closed meanwhile (forget): no session is adopted into a pane that is gone.
           if (this.forgotten) return;
           if (gen !== (this.resolveGen ?? 0)) { this.resolveAgain = true; continue; }
@@ -2658,6 +2667,38 @@ export default class Threads extends View {
         if (!this.forgotten) { this.resolving = false; cx.notify(); }
       }
     });
+  }
+
+  // What the window knows of machine on, asked again when it gave no answer: LOST_TRIES asks in
+  // all, as a lookup's (resolve). null when none answered.
+  async reach(on, cx, live = () => true) {
+    const t0 = Date.now();
+    let m = await machineOf(on).catch(() => null);
+    for (let n = 1; !m && n < LOST_TRIES && Date.now() - t0 < LOST_SPAN_MS && live() && !this.forgotten; n++) {
+      await cx.sleep(LOST_WAIT_MS * n);
+      m = await machineOf(on).catch(() => null);
+    }
+    return m;
+  }
+  // The machine this pane's session is on gave no answer, and the pane has turns to keep on
+  // screen: { on, why, tries, at } from its last lookup (this.lost) or its session's last read
+  // (s.lost), for the one banner that says so. A pane with nothing to show has the card
+  // instead (remoteEmpty), and never both.
+  lostNow() {
+    const s = this.current();
+    if (!s || !(s.loaded || s.turns.length)) return null;
+    return this.lost ?? s.lost ?? null;
+  }
+
+  // That banner (bannerSpecs; the Inspector's, trajview.js readFault): the machine, the reason
+  // and the count of asks, and Retry, which asks the machine again now and, when the read was
+  // what failed, reads on from the pane's cursor (not retryRead, which starts over). null with
+  // nothing lost.
+  lostSpec(t) {
+    const lost = this.lostNow();
+    if (!lost) return null;
+    return [t?.blocked, "alert", `${lost.on} can't be reached`, `${lostFoot(lost) ?? "Herdr could not run a command there."} The turns read so far stay here, and Threads looks again every half minute.`,
+      () => [this.button(t, "th-retry", "Retry", (_e, cx) => { forgetMachine(lost.on); this.lostAsked = true; this.resolve(cx); if (this.current()?.lost && !this.reading) this.read(cx); cx.notify(); }, "refresh")]];
   }
 
   pinnedResult() {
@@ -2690,6 +2731,10 @@ export default class Threads extends View {
       return;
     }
     this.watchFor = null;
+    // The session's machine gave no answer and the pane has turns on screen: they stay, under
+    // one banner that says so (lostNow). The card is for a pane with nothing to show.
+    if (r.unreachable && cur && (cur.loaded || cur.turns.length)) { this.lost = { on: r.on, why: r.why, tries: r.tries, at: Date.now() }; return; }
+    this.lost = null;
     if (r.kind !== "found") {
       // Keep what was read when the agent exits or the terminal goes.
       if (cur && (r.kind === "gone" || r.kind === "none")) this.res = { ...this.res, kind: "found", pendingId: null, ...this.endState(r.kind === "gone" ? "closed" : "exited") };
@@ -2893,9 +2938,9 @@ export default class Threads extends View {
           // machine is asked first. One that cannot be reached keeps the turns the pane has and
           // says so, where slice 1's reader would start over and fail with nothing to show.
           if (s.on && s.srv && !serverOn(s.on)) {
-            const m = await machineOf(s.on).catch(() => null);
+            const m = await this.reach(s.on, cx, live);
             if (!live()) return;
-            if (!m?.ready) throw new Error(unreached(s.on));
+            if (!m?.ready) throw unreached(s.on);
           }
           // Waiting on this computer's link (opened, or connected again on its schedule, about
           // 18 s at most) is a wait like the extractor's, not a stalled read (watchRead).
@@ -2944,9 +2989,9 @@ export default class Threads extends View {
               // new daemon): the same read through it once, which sends every turn again when it
               // is another server.
               forgetMachine(s.on);
-              const m = await machineOf(s.on).catch(() => null);
+              const m = await this.reach(s.on, cx, live);
               if (!live()) return;
-              if (!m?.ready) throw new Error(unreached(s.on));
+              if (!m?.ready) throw unreached(s.on);
               if (!m.server || tried) break;
             }
             if (got === null) return;
@@ -3081,6 +3126,7 @@ export default class Threads extends View {
           }
           s.loaded = true;
           s.error = null;
+          s.lost = null;
           this.readStalls = 0;
           if (this.lookWanted(s)) this.openStat(s, cx);
           // Following the newest turn (nothing moved the selection away): keep it on the newest.
@@ -3101,6 +3147,9 @@ export default class Threads extends View {
           // A throw mid-apply: drop the half-applied chunk so no later read repeats it.
           if (s.partial) this.restart(s, true);
           s.error = String(e?.message ?? e);
+          // Its machine gave no answer: said once, by the banner (lostNow), and read again
+          // by the 5 s timer every LOST_AGAIN_MS.
+          s.lost = e?.lost ? { ...e.lost, at: Date.now() } : null;
         }
       } finally {
         if (this.mem) { dropRead(this.mem, gen); releaseRead(this.mem, s, gen); }
@@ -3824,7 +3873,7 @@ export default class Threads extends View {
             // 1's reader took over): the read sets the cursor first.
             if (!s.srv && s.loaded && !this.reading) this.read(cx);
             if (!s.srv || !s.cursor) { await cx.sleep(250); continue; }
-            const f = await rpcOn(s.on, "follow", { ...serverAddr(s.file), cursor: s.cursor, wait_ms: this.waitMs ?? REMOTE_WAIT_MS }).catch(() => null);
+            const f = await rpcOn(s.on, "follow", { ...serverAddr(s.file), cursor: s.cursor, wait_ms: this.waitMs ?? REMOTE_WAIT_MS }, null, waitRoom(this.waitMs ?? REMOTE_WAIT_MS)).catch(() => null);
             if (this.forgotten || !live() || waits().get(key) !== this || this.current() !== s) break;
             // A change reported once the window rests is read on waking, and a new transcript,
             // which the server names once, is looked up then (lookDue, as watchChanged).
@@ -3845,7 +3894,7 @@ export default class Threads extends View {
           const db = harnessOfFile(s.file) === "opencode";
           if (db) await cx.sleep(REMOTE_DB_MS);
           const r = db ? { code: 0 } : m?.ready
-            ? await shOn({ on: s.on, dir: m.dir, m }, "core/remote.sh", ["wait", s.file, String(s.size ?? 0), String(this.waitMs ?? REMOTE_WAIT_MS)]).catch(() => null)
+            ? await shOn({ on: s.on, dir: m.dir, m }, "core/remote.sh", ["wait", s.file, String(s.size ?? 0), String(this.waitMs ?? REMOTE_WAIT_MS)], waitRoom(this.waitMs ?? REMOTE_WAIT_MS)).catch(() => null)
             : null;
           if (this.forgotten || !live() || waits().get(key) !== this || this.current() !== s) break;
           if (this.resting) continue;
@@ -10965,7 +11014,10 @@ export default class Threads extends View {
     const cur = this.current();
     if (cur?.missing)
       out.push([t?.blocked, "alert", "Transcript not found", `${cur.file.split("/").pop()} is no longer on disk. The turns read so far stay here; Threads reads it again if it comes back.`, () => []]);
-    if (cur?.error && (cur.loaded || cur.turns.length)) out.push([t?.blocked, "alert", "Could not read the transcript", cur.error, () => [this.retryButton(t)]]);
+    // The machine gave no answer: one banner, whether the lookup or the read found out.
+    const lost = this.lostSpec(t);
+    if (lost) out.push(lost);
+    else if (cur?.error && (cur.loaded || cur.turns.length)) out.push([t?.blocked, "alert", "Could not read the transcript", cur.error, () => [this.retryButton(t)]]);
     return out;
   }
 
@@ -11014,7 +11066,7 @@ export default class Threads extends View {
     if (r.kind === "pending" && !s) return noTurns();
     if (this.refusedNow()) return this.refusedView(t);
     if (s && !s.loaded && s.error && s.turns.length === 0)
-      return this.empty(t, "alert", "Couldn't read this session", s.error, null, [this.retryButton(t), ...this.closeButtons(t)]);
+      return this.empty(t, "alert", "Couldn't read this session", s.error, s.lost ? lostFoot(s.lost) : null, [this.retryButton(t), ...this.closeButtons(t)]);
     const gate = this.openGate(t, s, cx);
     if (gate) return gate;
     if (s && !s.loaded && s.turns.length === 0)

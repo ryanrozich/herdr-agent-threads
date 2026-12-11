@@ -218,16 +218,22 @@ test("one script gone from the machine while .hash stays is put back at the next
   expect(boots("m1").length).toBe(2);
 }, 30000);
 
-test("a machine lost after its hello: the next lookup says it can't be reached and offers Retry", async () => {
+test("a machine lost after its hello: the next lookup says it can't be reached over the session it keeps, and offers Retry", async () => {
   const m = fakeMachine("m1");
   claudeOn(m);
   const { v, cx } = await paneOn("m1/t4");
   expect(v.res?.found?.on ?? v.res?.on).toBe("m1");
+  await settle(() => v.current()?.loaded === true && !v.reading);
   // The machine is gone; what the window knows of it (hello's answer) is still fresh.
   delete H.machines.m1;
   v.resolve(cx);
   await settle(() => !v.resolving && v.res?.kind !== "resolving");
-  expect(v.res).toEqual({ kind: "remote", on: "m1", unreachable: true, why: "hc exec: machine m1 is not connected", tries: 3 });
+  // The pane has its session on screen: it stays, under a banner that says so with Retry
+  // (test/server-remote-lost.test.js has the banner's words). The card is for a pane with
+  // nothing to show.
+  expect(v.res?.kind).toBe("found");
+  expect(v.lost).toMatchObject({ on: "m1", why: "hc exec: machine m1 is not connected", tries: 3 });
+  expect(v.bannerTitles()).toEqual(["m1 can't be reached"]);
   expect(clickOf(frame(v, cx), "th-retry")).not.toBe(null);
 }, 30000);
 
