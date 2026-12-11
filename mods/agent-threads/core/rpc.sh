@@ -40,6 +40,12 @@ if [ -n "$one" ] && [ "${THREADS_FOLLOW:-on}" != off ]; then
   else
     pid=
   fi
+  # A signal from here on ends this shell with 7 and nothing of its own left in the box. The trap
+  # is set before the first file is made, so no moment has a file and no trap: it ends the two
+  # jobs below if they have started, ends the reader's wait with a "!" if the pipe is open, and
+  # removes this request's two files whether or not they are there yet.
+  w='' j=''
+  [ -n "$pid" ] && trap 'kill ${w:+"$w"} ${j:+"$j"} 2> /dev/null; { echo "!" >&3; } 2> /dev/null; rm -f "$box/r.$n" "$box/q.$n"; exit 7' HUP INT TERM
   if [ -n "$pid" ] && mkfifo "$box/r.$n" 2> /dev/null; then
     # The reply's pipe is held open here, so it is read whatever becomes of its name.
     exec 3<> "$box/r.$n"
@@ -60,15 +66,14 @@ if [ -n "$one" ] && [ "${THREADS_FOLLOW:-on}" != off ]; then
       case $out in "{"*"}") printf '%s\n' "$out" ;; *) exit 9 ;; esac
     ) &
     j=$!
-    trap 'kill "$w" "$j" 2> /dev/null; echo "!" >&3; rm -f "$box/r.$n" "$box/q.$n"; exit 7' HUP INT TERM
     printf '%s\n' "$n" 1<> "$box/in"
     wait "$j"
     rc=$?
     kill "$w" 2> /dev/null
     exec 3>&-
     rm -f "$box/r.$n" "$box/q.$n"
-    trap - HUP INT TERM
     [ "$rc" = 0 ] && exit 0
   fi
+  trap - HUP INT TERM
 fi
 exec "$node" "$here/../server/rpc.js" "$@"

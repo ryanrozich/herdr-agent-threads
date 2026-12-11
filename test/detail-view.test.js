@@ -200,11 +200,14 @@ test("a row whose cd goes to another folder has the whole command as its tooltip
     ["Read", OTHER], ["Edit", OTHER], ["Grep", OTHER], ["mcp__notes__add", OTHER],
   ];
   const none = calls.slice(4).map(() => []);
+  // At 200 px the 15 characters of the MCP tool's name have 12 columns, so the row cuts the name
+  // and has it whole as its tooltip (detail.js rowTool); every wider row shows it whole.
+  const at200 = [...none.slice(0, -1), ["mcp__notes__add"]];
   for (const bottom of [false, true]) {
     for (const w of [200, 329, 330, 420, 500, 699, 960]) {
       const { v, cx, drawn } = await rowsPane(calls, { w, bottom });
       frame(v, cx);
-      expect([bottom, w, tipsOf(v, drawn)]).toEqual([bottom, w, [[OTHER], [cut], [path], ["cd ~ && ls"], ...none]]);
+      expect([bottom, w, tipsOf(v, drawn)]).toEqual([bottom, w, [[OTHER], [cut], [path], ["cd ~ && ls"], ...(w === 200 ? at200 : none)]]);
     }
   }
   // With the detail open, at its right and under the list: the same.
@@ -235,7 +238,7 @@ test("a row's tooltip is the command as the reader keeps it: up to 120 character
   }
 });
 
-// ---- slice 2: a call's Input and Result in the detail ----
+// ---- slice 2: a call's Input and Output in the detail ----
 // The Trajectory w px wide with the detail open on the first call (under the list below 900 px,
 // with tabs), its read landed as entry (or not, with none).
 async function callDetailPane(entry, { w = 600, rootH = 720, i = 0 } = {}) {
@@ -252,22 +255,22 @@ const LINT = { st: "ok", input: "cd /work/docs-site && npm run lint", whole: "cd
 const after = (c, id) => c.slice(Math.max(0, c.findIndex((e) => e[0] === "id" && e[1] === id)));
 const has = (c, id) => c.some((e) => e[0] === "id" && e[1] === id);
 
-test("under the list a call's detail has its heading line, Input and Result tabs with the line count, and opens on Result", async () => {
+test("under the list a call's detail has its heading line, Input and Output tabs with the line count, and opens on Output", async () => {
   const { v, cx } = await callDetailPane(LINT);
   const c = frame(v, cx);
   expect(has(c, "th-traj-tabs")).toBe(true);
   expect(words(after(c, "th-traj-tab-input"))[0]).toBe("Input");
-  expect(words(after(c, "th-traj-tab-result"))[0]).toBe("Result 3");
+  expect(words(after(c, "th-traj-tab-result"))[0]).toBe("Output 3");
   // The heading: the tag, the tool's name, then the figures; no line count there.
   const head = words(after(c, "th-traj-detail")).slice(0, 4);
   expect(head[0]).toBe("Tool");
   expect(head[1]).toBe("Bash");
   expect(head.some((x) => /lines?$/.test(x))).toBe(false);
-  // Result: the dim $ line, then the output.
+  // Output: the dim $ line, then the output.
   const body = words(after(c, "th-traj-detail-body"));
   expect(body[0]).toBe("$ cd /work/docs-site && npm run lint");
   expect(body).toContain(LINT.out);
-  expect(v.trajReport().call).toMatchObject({ tabs: true, tab: "result", labels: { input: "Input", result: "Result 3" } });
+  expect(v.trajReport().call).toMatchObject({ tabs: true, tab: "result", labels: { input: "Input", result: "Output 3" } });
 });
 
 test("] and [ step the tabs, Input shows the whole input, and the tab picked stays for the next call", async () => {
@@ -307,7 +310,7 @@ test("] and [ step the tabs, Input shows the whole input, and the tab picked sta
   expect(v.dtab).toBe("result");
 });
 
-test("Copy on Result copies the output only, never the $ line; on Input the whole input", async () => {
+test("Copy on Output copies the output only, never the $ line; on Input the whole input", async () => {
   const { v, cx } = await callDetailPane(LINT);
   let c = frame(v, cx);
   handlerAfterId(c, "th-traj-detail-copy", "on_click")(null, cx);
@@ -318,7 +321,7 @@ test("Copy on Result copies the output only, never the $ line; on Input the whol
   expect(cx.clip).toBe(LINT.whole);
 });
 
-test("o and Open in viewer open the call's result in the viewer; with no result they do nothing", async () => {
+test("o and Open in viewer open the call's output in the viewer; with no result they do nothing", async () => {
   const { v, cx } = await callDetailPane(LINT);
   const c = frame(v, cx);
   const n = overlays.length;
