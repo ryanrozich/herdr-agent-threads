@@ -299,6 +299,23 @@ test("a turn that changed while a pull was out is asked for again after it", asy
   expect(feedWants(s, io.caps)).toBe(false);
 });
 
+test("a subagent that ends while the first pull is out has its row asked for again", async () => {
+  const s = sessionOf(20, 5);
+  const o = { steps: (n) => [{ lk: "you", text: `p ${n}` }, n === 7 ? { lk: "tool", text: "task", sub: { state: "running" }, open: true } : { lk: "reply", text: `r ${n}` }] };
+  const io = serverOf(20, 500, o);
+  // The records change after the pull started, and a draw looks at them before its rows are in.
+  o.fail = (r) => { if (r.op === "ledger" && !o.done) { o.done = true; s.agentVer = 1; feedAgents(s); } return null; };
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(feedWants(s, io.caps)).toBe(false);
+  feedAgents(s);
+  expect(feedOf(s).redo).toBe(7);
+  expect(feedWants(s, io.caps)).toBe(true);
+  o.steps = null;
+  expect(await feedPull(s, io)).toBe("ok");
+  feedAgents(s);
+  expect(feedWants(s, io.caps)).toBe(false);
+});
+
 test("sender rules that change while the first pull is out have the rows asked for again under the new rules", async () => {
   const s = sessionOf(40, 10);
   const o = {};
