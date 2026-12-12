@@ -45,10 +45,10 @@
 // (parseSenders), each with two optional keys: on (false skips the rule) and example (a
 // prompt shown on the Sender rules page). The card's Sender rules page writes the whole
 // list. No sender rules ship.
-// serverLocal: the settings card's beta switch, "Read this computer's sessions through the
-// server" (false, the default): local panes read and follow their session through this
-// computer's session server, over its WebSocket. Not one of DEFAULTS: written only by the
-// switch, and Reset to defaults leaves it.
+// serverLocal: the settings card's switch under Session server, "Read this computer's sessions
+// through the server" (on unless the file holds false: localsrv.js serverWanted): local panes
+// read and follow their session through this computer's session server, over its WebSocket.
+// Not one of DEFAULTS: written only by the switch, and Reset to defaults leaves it.
 // trajectory: the Trajectory's own settings, an object, read by parseTrajectory (TRD-24):
 // "dock", where y opens it ("right", the default, or "bottom"), and "height", the bottom
 // dock's px height as the owner last dragged it (a whole number from TRAJ_MIN_H, none until
@@ -64,6 +64,7 @@
 import { writeTextFile } from "herdr";
 import { TAKEN_LETTERS, bubbleValue, TEXT_SIZE, TEXT_RANGE } from "./ui.js";
 import { MOD, PREVIOUS } from "./name.js";
+import { serverWanted } from "./localsrv.js";
 // Sender rules and the pattern checks link rules share with them are in core/senders.js, which
 // has no Herdr in it, so the session server reads the same rules.
 import { MAX_RULES, EXAMPLE_MAX, riskyShape, senderCost, SENDER_OPEN, SENDER_STEPS, SENDER_TOTAL, parseSenders, checkSender } from "./core/senders.js";
@@ -345,7 +346,7 @@ export function parseExtras(text) {
     quoteKey: quote.key, quoteNote: quote.note, links: links.rules, linkList: links.list, senders: senders.rules, senderList: senders.list,
     notes: [...(quote.note ? [quote.note] : []), ...links.notes, ...senders.notes, ...trajNotes], linkNotes: links.notes, senderNotes: senders.notes, trajNotes,
     trajectory: { dock: traj.dock, height: traj.height }, detailWidth: wide.widths,
-    serverLocal: raw.serverLocal === true,
+    serverLocal: serverWanted(raw),
     linkCount: Array.isArray(raw.links) ? raw.links.length : 0,
     senderCount: Array.isArray(raw.senders) ? raw.senders.length : 0,
   };
