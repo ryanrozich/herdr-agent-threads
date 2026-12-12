@@ -45,25 +45,28 @@
 // (parseSenders), each with two optional keys: on (false skips the rule) and example (a
 // prompt shown on the Sender rules page). The card's Sender rules page writes the whole
 // list. No sender rules ship.
-// serverLocal: the settings card's beta switch, "Read this computer's sessions through the
-// server" (false, the default): local panes read and follow their session through this
-// computer's session server, over its WebSocket. Not one of DEFAULTS: written only by the
-// switch, and Reset to defaults leaves it.
+// serverLocal: the settings card's switch under Session server, "Read this computer's sessions
+// through the server" (on unless the file holds false: localsrv.js serverWanted): local panes
+// read and follow their session through this computer's session server, over its WebSocket.
+// Not one of DEFAULTS: written only by the switch, and Reset to defaults leaves it.
 // trajectory: the Trajectory's own settings, an object, read by parseTrajectory (TRD-24):
 // "dock", where y opens it ("right", the default, or "bottom"), and "height", the bottom
 // dock's px height as the owner last dragged it (a whole number from TRAJ_MIN_H, none until
 // then). A null value is unset, with no note, as a null quoteKey, links or senders is.
-// A save keeps the object as written, like any key it does not know. "detailWidth" in it is
-// the one value the pane writes: the px width the reader dragged the detail to, for each dock
-// it was dragged in ({ "right": 420, "bottom": 560 }; parseDetailWidth reads it, detailWidthPatch
+// The Inspector writes both from a key, a button or its own timer, never from a draw
+// (trajectoryExtra): the dock when e moves it, the height once a drag has held still.
+// "detailWidth" in it is the px width the reader dragged the detail to, for each dock it was
+// dragged in ({ "right": 420, "bottom": 560 }; parseDetailWidth reads it, detailWidthPatch
 // writes it; none until a drag, and a double press on the detail's edge takes the dock's away).
-// The chat's keys above are not the Trajectory's.
+// A save from the card keeps the object as written, like any key it does not know. The chat's
+// keys above are not the Trajectory's.
 // This is the only file in the mod that writes, and it writes only this file and pins.json
 // beside it (pins.js has the format).
 
 import { writeTextFile } from "herdr";
 import { TAKEN_LETTERS, bubbleValue, TEXT_SIZE, TEXT_RANGE } from "./ui.js";
 import { MOD, PREVIOUS } from "./name.js";
+import { serverWanted } from "./localsrv.js";
 // Sender rules and the pattern checks link rules share with them are in core/senders.js, which
 // has no Herdr in it, so the session server reads the same rules.
 import { MAX_RULES, EXAMPLE_MAX, riskyShape, senderCost, SENDER_OPEN, SENDER_STEPS, SENDER_TOTAL, parseSenders, checkSender } from "./core/senders.js";
@@ -328,6 +331,16 @@ export function detailWidthPatch(dock, px) {
   };
 }
 
+// What a save writes for a change to the Inspector's dock or height ({ dock } or { height };
+// settingsText's extra, given the file as it is then): the file's "trajectory" object with the
+// change on top. The object's other keys are the file's own at the moment of the write, so a
+// save that waited its turn, or wrote again over a file that had changed, takes nothing back
+// that was saved in between (a height, a detail's width), and keys this version does not know
+// are kept.
+export function trajectoryExtra(patch) {
+  return (file) => ({ trajectory: { ...(isObj(file?.trajectory) ? file.trajectory : {}), ...patch } });
+}
+
 // quoteKey, links, senders and the Trajectory's object from the file's text, with their
 // notes. Text that does not parse gives the defaults (parseSettings reports that).
 export function parseExtras(text) {
@@ -345,7 +358,7 @@ export function parseExtras(text) {
     quoteKey: quote.key, quoteNote: quote.note, links: links.rules, linkList: links.list, senders: senders.rules, senderList: senders.list,
     notes: [...(quote.note ? [quote.note] : []), ...links.notes, ...senders.notes, ...trajNotes], linkNotes: links.notes, senderNotes: senders.notes, trajNotes,
     trajectory: { dock: traj.dock, height: traj.height }, detailWidth: wide.widths,
-    serverLocal: raw.serverLocal === true,
+    serverLocal: serverWanted(raw),
     linkCount: Array.isArray(raw.links) ? raw.links.length : 0,
     senderCount: Array.isArray(raw.senders) ? raw.senders.length : 0,
   };

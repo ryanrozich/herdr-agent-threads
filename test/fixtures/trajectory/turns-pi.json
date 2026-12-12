@@ -1,7 +1,7 @@
 [
  {
   "n": 1,
-  "v": 9,
+  "v": 10,
   "ts": 1793524802000,
   "origin": "human",
   "prompt": "Which pages still load the old analytics script?",
@@ -34,6 +34,15 @@
     "count": 1,
     "ids": [
      "c1"
+    ],
+    "info": [
+     {
+      "in": null,
+      "at": 1793524807000,
+      "rt": 1793524809000,
+      "f": false,
+      "o": "3 matches"
+     }
     ]
    }
   ],
@@ -53,6 +62,7 @@
     "cc": 0
    }
   },
+  "usageLast": "00000005",
   "model": "kimi-k3",
   "effort": "medium",
   "durationMs": 14000,
@@ -72,7 +82,7 @@
  },
  {
   "n": 2,
-  "v": 12,
+  "v": 13,
   "ts": 1793524866000,
   "origin": "human",
   "prompt": "Remove it from all three",
@@ -99,6 +109,7 @@
     "cc": 0
    }
   },
+  "usageLast": "00000007",
   "model": "kimi-k3",
   "effort": "medium",
   "durationMs": 21000,

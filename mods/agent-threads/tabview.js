@@ -81,14 +81,19 @@ export class TabViewMethods {
     if (!sheetTab(tab) || tab === "thinking" || tab === "steps") return null;
     const s = this.sessions[r.si];
     const turn = r.turn;
-    if (!s || !turn) return null;
+    // A row of a turn the pane does not hold (ledgerfeed.js, r.old) has no turn: its times are
+    // on the row, so Timing is made from it, and its counts come with the turn once it is back.
+    if (!s || (!turn && !(tab === "timing" && r.old))) return null;
     const dropped = droppedOf(s);
-    const k = `${r.key}|${tab}|${s.file ?? ""}|${s.turns.length}.${dropped}.${s.version ?? 0}|${Object.keys(turn.usage ?? {}).length}|${turn.model ?? ""}|${turn.effort ?? ""}|${r.by ?? ""}`;
+    const k = `${r.key}|${tab}|${s.file ?? ""}|${s.turns.length}.${dropped}.${s.version ?? 0}|${Object.keys(turn?.usage ?? {}).length}|${turn?.model ?? ""}|${turn?.effort ?? ""}|${r.by ?? ""}`;
     if (this.dsheet?.k === k && this.dsheet.r === r) return this.dsheet.sheet;
     let sheet;
     if (tab === "timing") {
+      // A held turn is numbered after the turns let go; a row the server sent has the
+      // session's own number.
       const h = this.headOf(r);
-      sheet = r.kind === "trh" ? turnTiming({ ...h, n: h.n + dropped }) : callTiming(h ? { ...h, n: h.n + dropped } : null, r);
+      const hn = h ? { ...h, n: h.old ? h.n : h.n + dropped } : null;
+      sheet = r.kind === "trh" ? turnTiming(hn) : callTiming(hn, r);
     } else sheet = r.kind === "trh" ? turnSheet(s, turn, { dropped }) : stepSheet(s, turn, r.by ?? null, { dropped });
     this.dsheet = { k, r, sheet };
     return sheet;
@@ -96,7 +101,9 @@ export class TabViewMethods {
   // The heading of row r's turn: r itself, or the heading that holds r among its steps.
   headOf(r) {
     if (r.kind === "trh") return r;
-    return this.ledger().totals.heads.find((h) => h.turn === r.turn && h.si === r.si) ?? null;
+    const heads = this.ledger().totals.heads;
+    if (r.old) return heads.find((h) => h.old && h.si === r.si && h.no === r.no) ?? null;
+    return heads.find((h) => !h.old && h.turn === r.turn && h.si === r.si) ?? null;
   }
   // A press on a sheet's line that names a list row (a turn's longest calls): that row is
   // selected and scrolled into view, as a key's move does. A row the filters leave out is not
@@ -332,6 +339,13 @@ export class TabViewMethods {
       cx.notify();
     });
   }
+  // What was read is let go and a read still out answers no one, so the next tick reads again:
+  // Retry's press, and a session that starts over (main.js restartView).
+  thinkAgain() {
+    this.dthink = null;
+    this.thinkTok = (this.thinkTok ?? 0) + 1;
+    if (this.twant) this.twant.at = 0;
+  }
   // The Thinking tab's lines for row r: the step's thinking as the session has it, the first
   // THINK_PAGE characters with Show more under them, then one dim line for what there is no text
   // of: blocks the session has no text of, a step with no thinking, a read still running or one that failed.
@@ -346,6 +360,9 @@ export class TabViewMethods {
       .child(h_flex().id("th-traj-think-all").on_click((_e, cx) => { cx.stop_propagation(); page.n *= 4; cx.notify(); })
         .flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer().text_size(12).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).child("Show more")));
     if (v.note) out.push(div().id("th-traj-think-note").w(inner).text_size(11.5).text_color(t.dim).child(v.note));
+    // A read that failed is not tried again until the turn moves: Retry reads it now.
+    if (v.st === "err") out.push(h_flex().id("th-traj-think-retry").on_click((_e, cx) => { cx.stop_propagation(); this.thinkAgain(); if (cx?.timer) this.fastWake(cx); cx.notify(); })
+      .flex_none().self_start().h(24).px(8).items_center().rounded(5).cursor_pointer().text_size(12).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).child("Retry"));
     return out;
   }
   // The debug report's part.

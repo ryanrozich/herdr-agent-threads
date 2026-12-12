@@ -1,0 +1,636 @@
+// agent-threads: a session read through a session server opens at its end, and the pane holds a
+// window of it: the newest turns, with the ones before them counted and not held (budget.js
+// droppedOf, the same count a trim by the memory guard keeps). The turns before come back in
+// pages as the reader reaches them (turns { from: "end", before }, revision 3 of turns), and
+// the pane lets go of the ones far from the view once every reader is back at the newest turn.
+// No Herdr imports and no timers: main.js gives each read what it needs of the pane as io, and
+// asks here what to do (olderPlan, letGo). Tested under bun (test/endwin.test.js).
+//
+// io: ask(fields) sends one turns request for the session and resolves to its ok, or to null
+// when the read stopped meanwhile, or throws (an error reply has a code). big(n) fetches a turn
+// too large for one reply. mark(t) marks a turn by the sender rules. live() is whether the read
+// still stands. sleep(ms) waits. tick() asks for a draw and beats the read's heart. shifted(k)
+// moves every pane's keys after k turns went from the front (k below zero: came). guard() is
+// the window's memory guard, true when the read is to stop. done() gives the window's read turn
+// back and tells the other panes on the session. caps: the server's capabilities (hello).
+import { cutHead, droppedOf, growHead, measure, openTail, sharers, tailNote, tailOf } from "./budget.js";
+import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
+
+// How many turns a page holds, how many when the pane reaches for a turn far back or wants every
+// turn (a Trajectory with no rows from the server: the server's most), how many turns the
+// pane keeps when it lets go of the ones far from the view, how near the oldest turn held (in
+// turns) the reader is for the page before to be asked for, how full the window's budget may be
+// for one more page, how many times the first page is asked for while the server has nothing to
+// show, the pause before a tail that came back the same is asked for again, and the pauses
+// after a page before that failed (the last one from then on).
+export const WIN_PAGE = 50;
+export const WIN_BULK = LIMIT_MAX;
+export const WIN_KEEP = 200;
+export const OLDER_NEAR = 8;
+export const OLDER_ROOM = 0.8;
+export const END_TRIES = 3;
+export const END_AGAIN_MS = 250;
+export const OLDER_WAIT = Object.freeze([1000, 5000, 30000]);
+// The revision of turns that has before (server/protocol.js capabilities).
+export const END_REV = 3;
+const LINKS = ["answeredIn", "answeredBy"];
+// The keys whose numbers are not a turn's (budget.js shiftKey's own list).
+const NOT_A_TURN = /^(day|hid|pday|pins|tail|empty|div|sess|old):/;
+
+// The servers that refused a request from the end their hello said they take, by the
+// capabilities object of that hello: a new hello is a new object, and is asked again.
+const OFF = new WeakSet();
+// Whether a server with these capabilities is asked from the end: its turns has before.
+export const endOk = (caps) => Boolean(caps) && typeof caps === "object" && (caps.turns?.rev ?? 0) >= END_REV && !OFF.has(caps);
+export function endOff(caps) { if (caps && typeof caps === "object") OFF.add(caps); }
+// What a failed request from the end means: "lost" (no reply line: the server is gone, which
+// the read's own handling takes), "stop" (ended with its pane), "later" (worth asking again:
+// a timeout, a read that failed) or "off" (this server does not answer it: endOff).
+const LATER = new Set(["timeout", "read_failed", "internal", "bad_cursor"]);
+export function endRetry(e) {
+  if (!e?.code) return "lost";
+  if (e.code === "cancelled") return "stop";
+  return e.retry === "later" || e.retry === "restart" || (e.retry == null && LATER.has(e.code)) ? "later" : "off";
+}
+
+// A session's window state, kept here and not on the session: out (a page before is asked
+// for), fails and wait (the pause after one that failed, until that time), floor (the number
+// of a turn a pane reaches back for, 0 for none), land (what to do once it is held), by (the
+// pane that reaches, null for a reach that is nobody's) and at (that pane's count of its
+// reader's moves when it reached, main.js readerMoved).
+const WIN = new WeakMap();
+export function winOf(s) {
+  let w = WIN.get(s);
+  if (!w) WIN.set(s, (w = { out: false, fails: 0, wait: 0, floor: 0, land: null, by: null, at: 0 }));
+  return w;
+}
+// The session starts over, or is the local reader's again: no window, and no tail.
+export function forgetWin(s) {
+  WIN.delete(s);
+  if (s) delete s.endTail;
+}
+
+// How far the newest turn the pane held (old) moved in the turns that take their place (fresh):
+// the count of turns now before it, less the count before. Told by its time and prompt; with
+// no such turn, the newest of each are taken for the same one.
+export function endShift(old, fresh) {
+  const o = old[old.length - 1];
+  if (!o) return 0;
+  for (let i = fresh.length - 1; i >= 0; i--) if (fresh[i].ts === o.ts && fresh[i].prompt === o.prompt) return i - (old.length - 1);
+  return fresh.length - old.length;
+}
+
+// The newest page of session s, asked of its server before anything else. "page": the
+// session's newest turns by their numbers, with its count and cursor: the pane holds those,
+// counts the ones before as never here (budget.js openTail), and the read goes on from the
+// cursor. "tail": the server has not read the file whole, and sent the newest turns of its
+// last bytes, numbered back from the newest: the pane shows them numbered from 1 (s.endTail)
+// and asks again with the tail's size, until the page with the real numbers takes their place,
+// the keys of every pane on the session moved by how many turns are now before them
+// (endShift). "wait": nothing to show yet. "later": the server said to ask again. false: it
+// does not answer from the end after all (endOff), or the file is gone. null: the read stopped.
+// A tail's turn too large for one reply has no number turn takes: it is left out until the
+// session is read. was: how many turns were counted before the ones held when the session was
+// last open (a server that was replaced): the panes' keys move by the difference.
+export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
+  let r;
+  try {
+    r = await io.ask({ from: "end", limit, ...(s.endTail && s.turns.length ? { after: s.endTail.size } : {}) });
+  } catch (e) {
+    const why = endRetry(e);
+    if (why === "lost") throw e;
+    if (why === "stop" || !io.live()) return io.live() ? "later" : null;
+    if (why === "later") return "later";
+    endOff(io.caps);
+    return false;
+  }
+  if (r == null || !io.live()) return null;
+  if (r.from !== "end" || !Array.isArray(r.turns)) { endOff(io.caps); return false; }
+  if (r.missing) return false;
+  const tail = r.count == null;
+  const head = fromWire(r.session ?? {});
+  delete head.openN;
+  for (const k of MOD_KEYS) delete head[k];
+  // What the server has read so far, for the loading card's percentage and the tail's line.
+  const progress = () => Object.assign(s, { offset: head.offset ?? s.offset, size: head.size ?? s.size });
+  if (tail && !r.tail) {
+    if (!s.turns.length) progress();
+    return "wait";
+  }
+  // The same tail as the pane shows: nothing to put in its place. The server holds such a
+  // request until its wait runs out; one that answers at once is not asked again in the same
+  // breath.
+  if (tail && s.endTail && s.turns.length && r.tail.size === s.endTail.size) {
+    progress();
+    io.done();
+    io.tick();
+    await io.sleep(END_AGAIN_MS);
+    return io.live() ? "tail" : null;
+  }
+  const cut = tail ? 0 : Math.max(0, (r.turns[0]?.n ?? (r.count ?? 0) + 1) - 1);
+  const shift = tail ? r.turns.length + 1 : -cut;
+  // A tail turn left out moves every number after it: no link by number is kept then.
+  const holes = tail ? r.turns.filter((w) => w?.big).length : 0;
+  const fresh = [];
+  for (const w of r.turns) {
+    let t;
+    if (w?.big) {
+      if (tail) continue;
+      t = await io.big(w.n);
+      if (!t || !io.live()) return null;
+    } else t = fromWire(w);
+    t.n = fresh.length + 1;
+    for (const f of LINKS) if (t[f]) t[f] = !holes && t[f] + shift >= 1 ? t[f] + shift : null;
+    fresh.push(t);
+  }
+  const old = s.turns.slice();
+  const delta = endShift(old, fresh);
+  const shown = s.version;
+  Object.assign(s, head);
+  s.srvV = head.version ?? 0;
+  if (tail || old.length) {
+    // A tail's versions are its own, not the session's: every turn takes a version of the
+    // pane's, above what it showed, and so do the turns that take a tail's place. The
+    // server's later ones land above that (vbase).
+    s.version = shown + 1;
+    s.vbase = s.version - s.srvV;
+    for (const t of fresh) t.v = s.version;
+  } else {
+    // The session's own page, with nothing shown before: the server's versions, as in a pull.
+    s.version = shown;
+    if (s.version > s.srvV + (s.vbase ?? 0)) s.vbase = s.version - s.srvV;
+    for (const t of fresh) t.v = (t.v ?? 0) + (s.vbase ?? 0);
+    s.version = Math.max(s.version, s.srvV + (s.vbase ?? 0));
+  }
+  for (const t of fresh) io.mark(t);
+  s.turns.length = 0;
+  for (const t of fresh) s.turns.push(t);
+  s.open = [];
+  s.calls = new Map();
+  s.xTurn = null;
+  for (const k of ["updateAt", "guess"]) s[k] = null;
+  openTail(s, cut, tail ? null : (r.rest?.first ?? null));
+  if (tail) {
+    s.endTail = { size: r.tail.size, partial: Boolean(r.tail.partial), left: holes };
+    s.cursor = null;
+  } else {
+    delete s.endTail;
+    s.cursor = r.cursor;
+    const w = WIN.get(s);
+    if (w) Object.assign(w, { fails: 0, wait: 0 });
+  }
+  // Every pane on the session names its turns by their new numbers, now.
+  const k = was != null ? cut - was : old.length ? -delta : 0;
+  if (k) io.shifted(k);
+  measure(s);
+  if (io.guard()) return null;
+  io.done();
+  if (tail) io.tick();
+  return tail ? "tail" : "page";
+}
+// openEnd, asked again while the server has nothing to show yet or says to ask later, END_TRIES
+// times at most. null: the read stopped. "tail" or "page": as openEnd. false: the whole pull.
+export async function openAtEnd(s, io, limit = WIN_PAGE, was = null) {
+  let got = "wait";
+  for (let i = 0; i < END_TRIES && (got === "wait" || got === "later"); i++) {
+    if (got === "later") {
+      await io.sleep(END_AGAIN_MS);
+      if (!io.live()) return null;
+    }
+    got = await openEnd(s, io, limit, was);
+    if (got === "wait" || got === "later") io.tick();
+  }
+  return got === "wait" || got === "later" ? false : got;
+}
+
+// The page of turns just before the ones the pane holds of s, at most limit of them, put before
+// them (budget.js growHead): the turns held keep their place in every pane on the session,
+// under numbers moved up by the page's count, and a reader who is not following keeps the row
+// at the top. "came": the page is in. "moved": the session changed while the page was out (a
+// trim, a restart, a pane that closed, a read that brought the pane past the state the page was
+// made from, or the budget letting the session go once the page was in), and nothing was done,
+// or nothing is left to do. "wait": that server has not read
+// the session to its end (a new one, after the old one's idle exit). "failed": no page came,
+// or one of another server's or another file's, which a read finds out. "off": this server
+// does not answer a page before a number (endOff): the session is read whole again.
+export async function loadOlder(s, io, limit = WIN_PAGE) {
+  const cut = droppedOf(s);
+  if (cut < 1 || s.endTail || !s.cursor) return "moved";
+  // The window the page is asked for: a restart makes a new one, which may count as many turns
+  // before the ones it holds as this one did.
+  const win = WIN.get(s);
+  const same = () => io.live() && WIN.get(s) === win && droppedOf(s) === cut && Boolean(s.cursor) && !s.endTail && Boolean(s.srv);
+  // What the page's cursor says of the pane's, as the pane's is now: "failed" for another
+  // server's or another file's, "moved" for a page made before the state the pane has read to
+  // (a read since may have skipped a change to one of its turns, as one the pane did not hold:
+  // the page would put the turn back as it was), else null. main.js wsTake holds a push to the same.
+  const fits = (r) => {
+    const a = parseSeq(s.cursor.seq);
+    const b = parseSeq(r.cursor?.seq);
+    if (!a || !b || a.gen !== b.gen || (r.cursor.head ?? null) !== (s.cursor.head ?? null)) return "failed";
+    return b.version < a.version ? "moved" : null;
+  };
+  let r;
+  try {
+    r = await io.ask({ from: "end", before: cut + 1, limit: Math.max(1, Math.min(limit, cut, LIMIT_MAX)) });
+  } catch (e) {
+    const why = endRetry(e);
+    if (why === "off") { endOff(io.caps); return "off"; }
+    return why === "stop" ? "moved" : "failed";
+  }
+  if (r == null || !same()) return "moved";
+  if (r.from !== "end" || !Array.isArray(r.turns)) { endOff(io.caps); return "off"; }
+  if (r.count == null) return "wait";
+  const off = fits(r);
+  if (off) return off;
+  const k = r.turns.length;
+  if (!k || r.turns[k - 1]?.n !== cut || r.turns[0]?.n !== cut - k + 1) return "failed";
+  const base = cut - k;
+  const vbase = s.vbase ?? 0;
+  const older = [];
+  for (const w of r.turns) {
+    const t = w?.big ? await io.big(w.n) : fromWire(w);
+    if (!t || !same()) return "moved";
+    t.v = (t.v ?? 0) + vbase;
+    // A link is to a later turn, by its number: one the pane holds, or one of this page.
+    for (const f of LINKS) if (t[f]) t[f] = Math.max(0, t[f] - base) || null;
+    io.mark(t);
+    older.push(t);
+  }
+  // The cursor again, after the waits for a large turn: a read may have moved it meanwhile.
+  if (!same() || fits(r)) return "moved";
+  if (!growHead(s, older)) return "moved";
+  // A pane whose top row is the line over the turns (the reader is at the very top) keeps the
+  // turn that was first there: kept on that line, it would be at the top of the page that
+  // came, and ask for the one before it, and so on to turn 1 with no scroll.
+  for (const p of panesOn(s, io.pane)) {
+    const si = p.sessions.indexOf(s);
+    if (si >= 0 && (p.topKey == null || p.topKey === `tail:${si}` || p.topKey === `skip:${si}:head`)) p.topKey = `${si}:1`;
+  }
+  io.shifted(-k);
+  // The room was looked at before the page was asked for, not the page's size: the budget's
+  // guard now, as after a chunk of a read, so a page of large turns on a session nothing else
+  // is reading does not stay over it. True: the session was let go.
+  if (io.guard()) return "moved";
+  io.done();
+  return "came";
+}
+// One page before for session s, with the window's bookkeeping around it: one request at a
+// time for a session, whichever of its panes asked, and a pause after one that failed. The
+// answer is loadOlder's, with pause (ms until the next ask after a failure, else 0) and land
+// (what the asking pane was reaching for, once it is held: { n, ...what reach was given }). A
+// reach of another pane's is left for that pane to land (paneCheck), and one that no longer
+// stands (its reader moved, its pane went) ends here.
+export async function pageOlder(s, io, limit, waits = OLDER_WAIT) {
+  const w = winOf(s);
+  if (w.out) return { got: "moved", pause: 0, land: null };
+  w.out = true;
+  let got = "failed";
+  try { got = await loadOlder(s, io, limit); } catch { got = "failed"; } finally { w.out = false; }
+  // The window this was asked for is gone (a restart): its state is not this page's to change.
+  if (WIN.get(s) !== w) return { got: got === "came" ? "came" : "moved", pause: 0, land: null };
+  let pause = 0;
+  if (got === "failed" || got === "wait") {
+    w.fails++;
+    pause = got === "wait" ? END_AGAIN_MS : waits[Math.min(w.fails, waits.length) - 1];
+    w.wait = Date.now() + pause;
+  } else if (got === "came") Object.assign(w, { fails: 0, wait: 0 });
+  if (w.floor && (got === "off" || !stands(s, w))) unreach(s);
+  return { got, pause, land: landed(s, io.pane) };
+}
+
+// The panes that show s: the one asking, and every other pane of the window on it.
+function panesOn(s, pane = null) {
+  const all = sharers(s);
+  if (pane && !all.includes(pane)) all.unshift(pane);
+  return all;
+}
+// Whether a pane that looks at every turn is on s: a Trajectory or a Pinned pane, or a Chat
+// showing its Trajectory. Those keep every turn before coming, and nothing is let go.
+export function sideOn(s, pane = null) {
+  return panesOn(s, pane).some((p) => everyTurn(p, s));
+}
+// Whether pane p looks at every turn of s, so holds them all: a Pinned pane, or a Trajectory
+// (in its own pane, or a Chat showing it) whose rows for the turns not held do not come from
+// the session's server (main.js fedBy, ledgerfeed.js).
+function everyTurn(p, s) {
+  if (!p.traj && !(p.mem && p.mem.kind !== "chat")) return false;
+  return (p.mem?.kind === "pinned") || !p.fedBy?.(s);
+}
+// Whether the page before the turns held of s can be asked for at all: a session read through
+// a server whose turns has before, read to its end, with turns counted before the ones held.
+export function canPage(s, caps) {
+  return Boolean(s?.srv && s.loaded && s.cursor && !s.endTail && droppedOf(s) > 0 && endOk(caps));
+}
+// Pane by reaches back for turn n of the whole session (a jump to its number, the first turn, a
+// pin, a search's older match): the pages before come until it is held, and land says what that
+// pane does then. The reach is that reader's for as long as they do nothing else: a key, a
+// click, a scroll or the search field after it ends it (stands), so a turn that comes late
+// never pulls the reader from where they went since. With no pane (a window opened again,
+// keepPlaces) it is nobody's, and any pane's pages serve it. False when n is held already, or
+// is no turn before the ones held.
+export function reach(s, n, land = null, by = null) {
+  const cut = droppedOf(s);
+  if (!Number.isInteger(n) || n < 1 || n > cut) return false;
+  Object.assign(winOf(s), { floor: n, land, by, at: by ? movesOf(by) : 0, fails: 0, wait: 0 });
+  return true;
+}
+// The reach ends: nothing is reached for.
+export function unreach(s) {
+  const w = WIN.get(s);
+  if (w) Object.assign(w, { floor: 0, land: null, by: null });
+}
+// How many times pane p's reader moved, in its Chat (readerMoves) or its Trajectory (tmoves): a
+// reach is its reader's until either counts on.
+const movesOf = (p) => (p.readerMoves ?? 0) + (p.tmoves ?? 0);
+// Whether the reach on s (w.floor) still stands: its pane is still on s and its reader has not
+// moved since. One that is nobody's stands while a pane whose place it keeps does.
+function stands(s, w) {
+  const on = (p) => !p.forgotten && p.sessions.includes(s);
+  if (w.land?.places) return w.land.places.some((x) => on(x.p) && (x.p.readerMoves ?? 0) === x.moves);
+  return !w.by || (on(w.by) && movesOf(w.by) === w.at);
+}
+// The turn reached for on s is held: what pane p does then ({ n, ...what reach was given }),
+// and the reach is over. null while it is not held, and for a reach that is another pane's.
+function landed(s, p) {
+  const w = WIN.get(s);
+  if (!w?.floor || w.floor <= droppedOf(s) || (w.by && w.by !== p)) return null;
+  const land = { ...(w.land ?? {}), n: w.floor };
+  unreach(s);
+  return land;
+}
+// Whether pane p has a reach on s to end (it no longer stands) or to land (its turn is held).
+function reachDue(p, s) {
+  const w = WIN.get(s);
+  return Boolean(w?.floor) && (!stands(s, w) || (w.floor > droppedOf(s) && (!w.by || w.by === p)));
+}
+// What to ask for now, for pane p on session s: { limit } (a page before, of that many turns),
+// { stop: n } (the pane reaches for turn n and the window has no room: the caller says so and
+// ends the reach, unreach), or null. It changes nothing, so a draw can ask it. all: every turn
+// before is wanted wherever the reader is (a Trajectory with no rows from the server). room:
+// whether the window's budget has room for one more page. A reach counts for the pane that
+// made it only (and one that is nobody's for every pane): another pane asks by its own reader.
+export function olderPlan(p, s, { caps, all = false, room = true } = {}) {
+  if (!canPage(s, caps)) return null;
+  const cut = droppedOf(s);
+  const w = WIN.get(s);
+  if (w?.out || (w?.wait ?? 0) > Date.now()) return null;
+  // A turn reached for that is held already is no reach (its pane lands it, paneCheck).
+  const floor = w?.floor && w.floor <= cut && (!w.by || w.by === p) && stands(s, w) ? w.floor : 0;
+  if (floor) return room ? { limit: Math.min(WIN_BULK, cut - floor + 1) } : { stop: floor };
+  if (!room) return null;
+  if (all || sideOn(s, p)) return { limit: WIN_BULK };
+  return nearOldest(p, s) ? { limit: WIN_PAGE } : null;
+}
+// The number of the turn of session si a key names: a turn's key, or a part's with the turn's
+// "si:n" after its prefix (budget.js shiftKey). 0 for any other row, or another session's.
+function turnIn(key, si) {
+  if (typeof key !== "string" || NOT_A_TURN.test(key)) return 0;
+  const m = /(^|:)(\d+):(\d+)(?=:|$)/.exec(key);
+  return m && Number(m[2]) === si ? Number(m[3]) : 0;
+}
+// Whether pane p's reader is near the oldest turn held of s: the row at the top of its list,
+// or the selected turn of a reader who is not following, is one of the first OLDER_NEAR turns
+// or the line over them (which is nearer the top than any turn).
+function nearOldest(p, s) {
+  const si = p.sessions.indexOf(s);
+  const near = (key) => key === `tail:${si}` || key === `skip:${si}:head` || (turnIn(key, si) > 0 && turnIn(key, si) <= OLDER_NEAR);
+  // A list on its way somewhere (to its newest turn as it opens, to a turn after a page came)
+  // is not at the row its top shows yet. And the top row counts only while the end of the list
+  // is off screen: a list short enough to fit (few turns shown, a search's matches) has its
+  // top and its end on screen at once, with no reader near anything. Its top would ask for
+  // page after page, to turn 1, and for the same pages again each time letGo cut them.
+  const top = p.bottomShown === false && !p.toBottom && !p.scrollTo && near(p.topKey);
+  return top || (!p.follow && near(p.sel));
+}
+// How many of the oldest turns held of s the window lets go of now (budget.js cutHead), 0 for
+// none: every pane on it is a Chat following the newest turn with the end of its list on
+// screen and no search, nothing reaches back, no page is out, and more than WIN_KEEP and a
+// page are held. They come back as the reader reaches them, so only a session that can page.
+export function letGo(s, caps, pane = null, feed = true) {
+  if (!s?.srv || !s.loaded || !s.cursor || s.endTail || !endOk(caps)) return 0;
+  const extra = s.turns.length - WIN_KEEP;
+  if (extra <= WIN_PAGE) return 0;
+  const w = WIN.get(s);
+  if (w?.out || w?.floor) return 0;
+  for (const p of panesOn(s, pane)) {
+    if (everyTurn(p, s)) return 0;
+    // A Trajectory whose older rows come from the server: the turn of its selected row stays
+    // held, and the rows of the turns that go are here first (fedFor), unless only asked
+    // whether the turns would go (feed false).
+    if (p.traj && (p.fedKeeps?.(s, extra) || (feed && p.fedFor?.(s, extra) === false))) return 0;
+    // A Trajectory in its own pane has no Chat list to be at the end of.
+    if (p.mem && p.mem.kind !== "chat") continue;
+    if (p.current() !== s || !p.follow || p.bottomShown === false || p.query || p.view === "pinned") return 0;
+  }
+  return extra;
+}
+// Lets go of them: how many went (the caller moves the panes' keys, as after a trim).
+export const letGoNow = (s, k) => cutHead(s, k);
+
+// How many of a search's matches (set: turn numbers of the whole session, search.js) are in
+// turns before the ones held, and the newest of those, or 0.
+export function olderHits(set, cut) {
+  let n = 0;
+  if (set && cut > 0) for (const x of set) if (x <= cut) n++;
+  return n;
+}
+export function olderHit(set, cut) {
+  let best = 0;
+  if (set && cut > 0) for (const x of set) if (x <= cut && x > best) best = x;
+  return best;
+}
+
+const num = (n) => n.toLocaleString("en-US");
+// The line over a session the pane holds the end of. One whose numbers are not known yet says
+// the rest is being read, with how far the server is. One that pages says the older turns come
+// as the reader scrolls, or that the window has no room for them, or (all: a Trajectory wants
+// every turn) how far the loading is. Any other session the budget cut says so (budget.js
+// tailNote). null for a session held whole.
+export function endNote(s, { caps = null, room = true, all = false } = {}) {
+  if (s.endTail) {
+    const pct = s.size > 0 && s.offset >= 0 ? Math.min(99, Math.floor((100 * s.offset) / s.size)) : null;
+    // A turn too large for one reply is not among them until then (openEnd).
+    const left = s.endTail.left ? `. ${s.endTail.left === 1 ? "One very large turn is" : `${num(s.endTail.left)} very large turns are`} left out until then` : "";
+    return `Showing the newest ${s.turns.length === 1 ? "turn" : `${num(s.turns.length)} turns`} while the rest of this session is read${pct == null ? "" : ` (${pct}%)`}${left}`;
+  }
+  const t = tailOf(s);
+  if (!t) return null;
+  if (!canPage(s, caps)) return tailNote(t);
+  const head = `Showing the newest ${num(t.shown)} of ${num(t.of)} turns`;
+  if (!room) return `${head}. This window has no room for older ones`;
+  if (all) return `Loading older turns, ${num(t.shown)} of ${num(t.of)}`;
+  return `${head}. Older turns load as you scroll up`;
+}
+// A turn's number as the pane shows it: the whole session's, whatever part of it is held, and
+// "…" while only a tail is shown (its turns' numbers are not known yet). n: another turn's
+// number among the ones held (a link), in place of the turn's own.
+export function numOf(s, n) {
+  if (!s) return String(n);
+  return s.endTail ? "…" : String(n + droppedOf(s));
+}
+export const numLabel = (s, t) => `#${numOf(s, t.n)}`;
+// Turn n, by the number its row shows, in the newest of pane p's sessions that has one: its key
+// when the pane holds it, the session when it is before the turns held and loads back (reach),
+// else null. A session that counts turn n among those it does not hold is the one that has it:
+// an older session's turn of the same number is not what "#n" means. caps(s): its server's.
+export function turnAt(p, n, caps) {
+  for (let si = p.sessions.length - 1; si >= 0; si--) {
+    const s = p.sessions[si];
+    // A session shown by its tail does not know its turns' numbers yet: "#1" is not the first
+    // turn of the tail. Nothing is turn n until the page with the numbers is in.
+    if (s.endTail) return null;
+    const cut = droppedOf(s);
+    if (s.turns[n - cut - 1]) return `${si}:${n - cut}`;
+    // One of the turns this session does not hold: it loads back, or it cannot be gone to.
+    // An older session's turn of the same number is never it.
+    if (n >= 1 && n <= cut) return canPage(s, caps(s)) ? s : null;
+  }
+  return null;
+}
+// The words after a total that covers only the turns held: " in the newest 200 turns".
+export function shownNote(s) {
+  if (!s || s.endTail) return s?.endTail ? " so far" : "";
+  const t = tailOf(s);
+  return t ? ` in the newest ${num(t.shown)} turns` : "";
+}
+
+// ---- the pane's part (main.js pullEnd, olderCheck, olderNow), kept here for main.js's size ----
+// p is the pane. Of its own it gives: endIo(s, cx) (io above), endOpts(s) ({ caps, room, all }
+// for olderPlan), say, trimmedAll, heldBytes, restart, read, goPin, pinnedList, findTurn and
+// readerMoves (how many times its reader moved, main.js readerMoved).
+
+// Where each pane on s is, by the session's own numbers: the selected turn, the turn at the top
+// of the list of a reader who is not following, and the reader's moves so far. Taken while the
+// panes' keys are the whole session's (main.js restart), before its turns come again.
+function placesOf(s, pane) {
+  const out = [];
+  for (const p of panesOn(s, pane)) {
+    const si = p.sessions.indexOf(s);
+    const x = { p, sel: turnIn(p.sel, si), top: p.follow ? 0 : turnIn(p.topKey, si), moves: p.readerMoves ?? 0 };
+    if (x.sel || x.top) out.push(x);
+  }
+  return out;
+}
+// The session opened at its end again, and one reply did not hold as many turns as the panes
+// held before (the server's most, or its reply's bytes): a reader whose turn is not among
+// them gets the pages before until it is (a reach that is nobody's), and then has it selected
+// and at the top again (paneLand). places: placesOf, from before.
+function keepPlaces(s, places) {
+  const cut = droppedOf(s);
+  const lost = (places ?? []).filter((x) => (x.sel && x.sel <= cut) || (x.top && x.top <= cut));
+  const floor = Math.min(...lost.flatMap((x) => [x.sel, x.top].filter((n) => n && n <= cut)));
+  if (lost.length) reach(s, floor, { places: lost });
+}
+
+// A session with nothing read yet, in a Chat, on a server whose turns can be asked before a
+// number: its newest page first (openAtEnd), and the read goes on from its cursor. While the
+// server has not read the file whole, the pane shows the tail it sent and asks again
+// (readAgain). A session that held turns and started over (main.js restart: back) opens with
+// as many turns as it held, up to what one reply holds, its panes' keys moved to the new
+// numbers, and loads back to each reader's turn when that is not among them (keepPlaces).
+// Anything else (an older server, a refusal, nothing to show in time, a pane that looks at
+// every turn) is the whole pull. null: the read stopped. "tail": a tail is shown. true: the
+// page is in. false: the whole pull. io: makes the read's io, asked for only when the end is.
+export async function paneOpen(p, s, caps, io) {
+  if (s.cursor || s.srvKeep || !(s.endTail || (!s.turns.length && !droppedOf(s)))) return false;
+  if (everyTurn(p, s) || !endOk(caps)) return false;
+  const w = winOf(s);
+  // Taken once: a tail shown meanwhile puts rows of its own numbers at the top of the list.
+  if (w.back != null && !w.places) w.places = placesOf(s, p);
+  const got = await openAtEnd(s, io(), w.back ? Math.min(WIN_BULK, Math.max(WIN_PAGE, w.back)) : WIN_PAGE, w.back != null ? 0 : null);
+  if (got === null) return null;
+  if (got === "tail") { p.readAgain = true; return "tail"; }
+  const places = WIN.get(s)?.places;
+  delete winOf(s).back;
+  delete winOf(s).places;
+  if (got === "page") { keepPlaces(s, places); return true; }
+  // The tail it showed is not what a pull from the top goes on from.
+  if (s.endTail || s.turns.length) p.restart(s, true);
+  return false;
+}
+// For each session the pane shows that is read through a server (the one it follows, and an
+// older one above it, after a /clear): asks for the page before what the pane holds when one
+// is wanted (olderPlan: the reader is near the oldest turn held, reaches for a turn before it,
+// or every turn is wanted), one request at a time for the session. With none wanted, the turns
+// far from the view are let go once every reader is back at the newest (letGo). A page that
+// fails leaves the turns held as they are and is asked for again after a pause; the session is
+// read at once meanwhile, which says what the page could not (a server that is another one, a
+// machine that is not reached). A reach that no longer stands ends here, whichever pane sees
+// it, and one whose turn another pane's page brought is landed by its own pane.
+export function paneCheck(p, cx) {
+  if (p.resting || p.forgotten) return;
+  for (const s of [...p.sessions]) if (s?.srv && s.loaded) checkOne(p, s, cx);
+}
+function checkOne(p, s, cx) {
+  const w = WIN.get(s);
+  if (w?.floor && !stands(s, w)) unreach(s);
+  const held = landed(s, p);
+  if (held) { paneLand(p, s, held, cx); cx.notify(); }
+  const o = p.endOpts(s);
+  const plan = droppedOf(s) ? olderPlan(p, s, o) : null;
+  if (plan?.stop) {
+    // A reader's own reach is told so; a place kept from before (keepPlaces) just stays lost.
+    const quiet = Boolean(w?.land?.places);
+    unreach(s);
+    if (!quiet) p.say(`#${plan.stop} is older than this window can hold`, "circle-x", cx, 4000);
+    return;
+  }
+  if (!plan) {
+    const k = o.all ? 0 : cutHead(s, letGo(s, o.caps, p));
+    if (k) { p.trimmedAll(s, k); for (const x of panesOn(s, p)) if (x.mem) x.mem.bytes = x.heldBytes(); }
+    return;
+  }
+  cx.spawn(async (cx) => {
+    const { got, pause, land } = await pageOlder(s, p.endIo(s, cx), plan.limit, p.olderWait);
+    if (p.forgotten) return;
+    // A server that does not answer a page before a number after all: the whole session. An
+    // older session keeps the turns it holds (nothing reads it again), under the line a trim has.
+    if (got === "off" && p.current() === s) p.restart(s, true);
+    if ((got === "off" || got === "failed") && p.current() === s) p.read(cx);
+    if (land && p.sessions.includes(s)) paneLand(p, s, land, cx);
+    if (!p.resting) cx.notify();
+    // The draw after the pause asks again, with no key pressed.
+    if (!pause) return;
+    await cx.sleep(pause);
+    if (!p.forgotten && !p.resting) cx.notify();
+  });
+}
+// Whether paneCheck has something to do now for a session the pane shows: a page to ask for,
+// turns to let go, or a reach to end or land.
+export function paneDue(p) {
+  if (p.resting) return false;
+  return p.sessions.some((s) => {
+    if (!s?.srv || !s.loaded) return false;
+    const o = p.endOpts(s);
+    return Boolean(reachDue(p, s) || (droppedOf(s) && olderPlan(p, s, o)) || (!o.all && letGo(s, o.caps, p)));
+  });
+}
+// The turn reached for is held (reach). A pin is gone to as its key goes. The places kept
+// from before a window opened again (keepPlaces) are given back to each pane whose reader has
+// not moved since: its selected turn, and the turn at the top of its list. Any other turn is
+// selected and shown in pane p.
+function paneLand(p, s, land, cx) {
+  const cut = droppedOf(s);
+  if (land.places) {
+    for (const x of land.places) {
+      const si = x.p.sessions.indexOf(s);
+      if (x.p.forgotten || si < 0 || (x.p.readerMoves ?? 0) !== x.moves) continue;
+      if (x.sel > cut) x.p.sel = `${si}:${x.sel - cut}`;
+      if (x.top > cut && !x.p.follow) Object.assign(x.p, { toBottom: false, scrollTo: { key: `${si}:${x.top - cut}`, how: "top" } });
+    }
+    return;
+  }
+  if (land.pin) {
+    const i = p.pinnedList().findIndex((x) => x.pin === land.pin);
+    if (i >= 0) p.goPin(i, cx);
+    return;
+  }
+  const si = p.sessions.indexOf(s);
+  const key = `${si}:${land.n - cut}`;
+  if (si < 0 || !p.findTurn(key)) return;
+  // A jump to a number shows a hidden agent message, as it does for a turn held (setQuery):
+  // left hidden, the rows would move the selection to the nearest turn shown.
+  if (land.jump) p.showJumped(key, cx);
+  Object.assign(p, { sel: key, follow: false, toBottom: false, scrollTo: { key, how: "center", flash: true } });
+}

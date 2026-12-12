@@ -81,6 +81,22 @@ function strip(turn) {
   if (turn.reasoning?.length) turn.reasoning = [];
   for (const st of turn.steps ?? []) { if (st.r) delete st.r; if (st.rc) delete st.rc; }
 }
+// A turn the read has passed, let go of: its steps, texts and counts, which a read from the
+// top of a long session (no line has the turn's time) would otherwise hold for every turn
+// before the one wanted. Its time and prompt stay, since the wanted turn is found by them, and
+// so does its place among the turns.
+export function shed(turn) {
+  strip(turn);
+  turn.steps = [];
+  turn.after = [];
+  turn.errors = [];
+  turn.latest = "";
+  turn.latestParts = [];
+  turn.usage = {};
+  turn.toolNames = {};
+  if (turn.finals) turn.finals = [];
+  if (turn.wakes) turn.wakes = [];
+}
 
 // Reads one turn's thinking. read(offset, chunk): the extractor's output for that part of the
 // session, with reasoning, as a promise of its text. The turn is found by ts (its start as the
@@ -91,7 +107,7 @@ function strip(turn) {
 // chunks, and a false answer ends the read (null).
 // The session is read from its start, since a turn does not know where in the file it begins,
 // and the read stops at the first chunk that ends past the turn. Only the wanted turn's
-// thinking is held at the end: an earlier turn's is let go of as the read passes it.
+// thinking is held at the end: an earlier turn is let go of as the read passes it (shed).
 // seek(iso): optional; the extractor's answer to "where does the first line with this time
 // start" (extract.sh seek), as a promise of its text. With it and a ts the read starts at the
 // turn's own first line, so a late turn of a long session costs one chunk and not the whole
@@ -147,7 +163,7 @@ async function readFrom({ read, ts, prompt, n, alive, base, from }) {
     const i = at();
     // The turn after it has begun: the wanted one is whole.
     if (i >= 0 && i < s.turns.length - 1) break;
-    for (const end = i >= 0 ? i : s.turns.length - 1; passed < end; passed++) strip(s.turns[passed]);
+    for (const end = i >= 0 ? i : s.turns.length - 1; passed < end; passed++) shed(s.turns[passed]);
     chunk = nextChunk(s, r.used, chunk, base);
   }
   const turn = s.turns[at()] ?? null;

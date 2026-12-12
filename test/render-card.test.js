@@ -2718,6 +2718,8 @@ test("the status line ends with Codex's context ring and percent, and has none w
   expect(rings()).toEqual([]);
   const last = s.turns[s.turns.length - 1];
   last.usage = { ...last.usage, zz: { i: 51680, o: 4, cr: 0, cc: 0, w: 258400 } };
+  // The turn names its newest count (core/turns.js usageLast), as the reader does for one that comes.
+  last.usageLast = "zz";
   s.version++;
   expect(rings()).toEqual(["ring-2.svg"]);
   // The count and the percent in one group, behind the ring (TRD-17: the count always shows).
@@ -2733,6 +2735,7 @@ test("the status line ends with Codex's context ring and percent, and has none w
   v.paneW = 900;
   // A newer count with no window: the ring goes, the context count stays.
   last.usage = { ...last.usage, zzz: { i: 52000, o: 4, cr: 0, cc: 0 } };
+  last.usageLast = "zzz";
   s.version++;
   expect(rings()).toEqual([]);
   expect(texts().at(-1)).toBe("52k context");

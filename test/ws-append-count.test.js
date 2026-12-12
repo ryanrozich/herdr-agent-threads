@@ -39,7 +39,8 @@ const replyLine = (k) => `${JSON.stringify({ type: "assistant", uuid: `wc-a-${k}
 // Appends WRITES lines to file, the watcher's call after each, and counts what the pane did.
 async function count(server) {
   localMachine();
-  if (server) H.recordFiles[SETTINGS] = `${JSON.stringify({ serverLocal: true })}\n`;
+  // Written either way: with no file the server is the default.
+  H.recordFiles[SETTINGS] = `${JSON.stringify({ serverLocal: server })}\n`;
   const file = fixture("--only", "3");
   const { v, cx } = await paneWith(file, (_cx, v) => { v.wsBackoff = [20, 40, 80]; }, 0);
   views.push(v);

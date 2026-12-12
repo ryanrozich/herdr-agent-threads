@@ -110,8 +110,12 @@ export class HoldMethods {
     // so a reply that came with the trimming chunk is still noted as new (followShared).
     const was = this.shareSeen;
     if (was?.s === s) this.shareSeen = { ...was, n: Math.max(0, was.n - k), sig: shiftKey(was.sig, si, k) };
+    // The Trajectory's rows of turns that go, where the session's server gives them (fedBy), keep
+    // their place under the keys those rows have from there (feedKeys).
+    this.feedKeys(s, si, k, true);
     if (s === this.current()) this.trimmedCurrent(s, si, k);
     else this.trimmedOlder(s, si, k);
+    this.feedKeys(s, si, k, false);
   }
   trimmedCurrent(s, si, k) {
     // Every turn has a new number: every row and place is built again, and the row window
@@ -302,6 +306,8 @@ export class HoldMethods {
     if (!this.mem || !this.sessions) return false;
     const s = this.current();
     if (!s || this.reading || readerOf(s) === this) return false;
+    // A copy this pane moved to (moveOn) that another pane read.
+    this.arrive();
     const was = this.shareSeen;
     // A pane alone on its session follows no one, unless it was following a reader that has
     // just closed: what that reader read last is still noted.
