@@ -3740,8 +3740,8 @@ export default class Threads extends View {
       if (this.mem) { dropRead(this.mem); releaseRead(this.mem, s); }
     }
     // The thinking read for a turn of the session is of the old transcript (tabview.js): it
-    // goes, and a read still out answers no one.
-    if (this.dthink && this.twant && this.sessions[this.twant.si] === s) this.thinkAgain();
+    // goes, shown or not (its entry names its session), and a read still out answers no one.
+    if (this.dthink?.of === s) this.thinkAgain();
     // A Select view of the session holds its old reply's text: it ends, as on a refusal.
     const si = this.sessions.indexOf(s);
     if (si >= 0 && (this.selEditor?.key?.startsWith(`${si}:`) || this.selecting?.startsWith(`${si}:`))) this.endSelect();
@@ -5493,6 +5493,14 @@ export default class Threads extends View {
     // leaves out unless told the file is one (core/extract.sh).
     const r = on ? await shOn(await atOf(on), "core/extract.sh", [file, String(offset), String(chunk), "claude", "sidechain", String(REMOTE_OUT)])
       : await exec("sh", [SCRIPT("core/extract.sh"), file, String(offset), String(chunk), "claude", "sidechain"]);
+    if (r.code !== 0) throw new Error(clean(r.stderr) || `extract.sh exit ${r.code}`);
+    return r.stdout;
+  }
+  // Where a subagent's own records begin in its transcript (core/steps.js readSteps, extract.sh
+  // forkstart): after the records a fork copied from its caller, the session's file.
+  async stepsStart(file, on, caller) {
+    const args = [file, "0", "0", "claude", "forkstart", caller];
+    const r = on ? await shOn(await atOf(on), "core/extract.sh", args) : await exec("sh", [SCRIPT("core/extract.sh"), ...args]);
     if (r.code !== 0) throw new Error(clean(r.stderr) || `extract.sh exit ${r.code}`);
     return r.stdout;
   }

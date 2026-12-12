@@ -955,7 +955,10 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     }
     c.at = now();
     // One read of a file at a time: a second request waits for the first and reads on from it.
-    const job = c.q.then(() => readSteps(c.reader, chunkOf(file, req.harness, "sidechain", signal), () => !signal.aborted));
+    // A forked subagent's own records start after the ones it copied from its caller, the
+    // session's file (extract.sh forkstart).
+    const start = async () => (await run([script("extract.sh"), file, "0", "0", req.harness, "forkstart", req.file], env, runMs, signal)).stdout;
+    const job = c.q.then(() => readSteps(c.reader, chunkOf(file, req.harness, "sidechain", signal), () => !signal.aborted, start));
     c.q = job.catch(() => {});
     let ok;
     try { ok = await job; } catch (err) { if (stepReads.get(file) === c) stepReads.delete(file); throw err; }

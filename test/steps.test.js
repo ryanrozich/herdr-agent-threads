@@ -4,10 +4,10 @@
 // Made-up transcript lines only (test/steps-lines.js).
 import { test, expect } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { subFile, keepsSteps, newSteps, readSteps, stepList, stepsView, STEPS_MAX } from "../mods/agent-threads/core/steps.js";
+import { subFile, keepsSteps, newSteps, readSteps, stepList, stepsView, forkOffset, STEPS_MAX } from "../mods/agent-threads/core/steps.js";
 import { rowTabs } from "../mods/agent-threads/detail.js";
 import { writeSession, subPath, subLines, AGENT } from "./steps-lines.js";
 
@@ -116,4 +116,52 @@ test("a subagent's transcript is read only where it is: a link, or a subagents f
   const got = [];
   for (const f of [real, subPath(a), subPath(b)]) got.push((await listOf(f)).st.missing);
   expect(got).toEqual([false, true, true]);
+});
+
+// A fork: its file begins with copies of its caller's records, under the same uuids, then its
+// own. The copies are the caller's steps, so the list has only what the fork did.
+test("a forked subagent's steps begin after the records it copied from its caller, and a subagent that copied none is read from its top", async () => {
+  const start = (file, caller) => async () => execFileSync("sh", [extractor, file, "0", "0", "claude", "forkstart", caller], { encoding: "utf8" });
+  const file = writeSession(dir, "fork", { sub: null });
+  const at = (k) => new Date(Date.UTC(2026, 10, 1, 9, 0) + k * 1000).toISOString();
+  const rec = (uuid, k, type, message, more = {}) => JSON.stringify({ type, uuid, parentUuid: `p-${uuid}`, timestamp: at(k), sessionId: "s", message, ...more });
+  const said = (id, content, stop = "tool_use") => ({ id, role: "assistant", model: "model-a", content, stop_reason: stop });
+  // The caller: a prompt, a Grep call and its result, then the call that forks. Each has a uuid.
+  const caller = [
+    rec("u-1", 0, "user", { role: "user", content: "Review the range math" }),
+    rec("u-2", 1, "assistant", said("m1", [{ type: "tool_use", id: "toolu_grep", name: "Grep", input: { pattern: "endOfRange" } }])),
+    rec("u-3", 2, "user", { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_grep", content: "src/calendar/range.ts:12" }] }),
+    rec("u-4", 3, "assistant", said("m2", [{ type: "tool_use", id: "toolu_fork", name: "Agent", input: { description: "Fork", prompt: "Check the DST edges.", subagent_type: "fork" } }])),
+  ];
+  writeFileSync(file, `${caller.join("\n")}\n`);
+  const own = [
+    rec("f-1", 4, "user", { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_fork", content: "forked" }, { type: "text", text: "You are a fork.\n\nCheck the DST edges." }] }, { isSidechain: true, agentId: AGENT }),
+    rec("f-2", 5, "assistant", said("f1", [{ type: "text", text: "Looking at DST." }, { type: "tool_use", id: "toolu_read", name: "Read", input: { file_path: "src/calendar/dst.ts" } }]), { isSidechain: true, agentId: AGENT }),
+    rec("f-3", 7, "user", { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_read", content: "export const DST = true;" }] }, { isSidechain: true, agentId: AGENT }),
+    rec("f-4", 8, "assistant", said("f2", [{ type: "text", text: "DST is fine." }], "end_turn"), { isSidechain: true, agentId: AGENT }),
+  ];
+  const sub = subPath(file);
+  mkdirSync(join(sub, ".."), { recursive: true });
+  const copied = `${caller.join("\n")}\n`;
+  writeFileSync(sub, `${copied}${own.join("\n")}\n`);
+  // The answer is the byte after the last copied line (the lines have text of more than one byte each way).
+  expect(forkOffset(await start(sub, file)())).toBe(Buffer.byteLength(copied));
+  const st = newSteps(sub);
+  expect(await readSteps(st, reader(sub), null, start(sub, file))).toBe(true);
+  const list = stepList(st);
+  expect([st.from, list.calls, list.steps.map((x) => x.name)]).toEqual([Buffer.byteLength(copied), 1, ["Text", "Read", "Reply"]]);
+  // Read from the top, as before the start was asked, the caller's Grep and its fork call are listed too.
+  const whole = await listOf(sub);
+  expect(whole.list.calls).toBe(3);
+  // A subagent that copied nothing, a caller that is not there, and a caller that is a link: 0, the whole file.
+  const plain = subPath(writeSession(dir, "plain-sub"));
+  expect(forkOffset(await start(plain, join(dir, "plain-sub.jsonl"))())).toBe(0);
+  expect(forkOffset(await start(sub, join(dir, "no-such.jsonl"))())).toBe(0);
+  symlinkSync(file, join(dir, "fork-link.jsonl"));
+  expect(forkOffset(await start(sub, join(dir, "fork-link.jsonl"))())).toBe(0);
+  // An answer that fails leaves the read at the top.
+  const failed = newSteps(sub);
+  expect(await readSteps(failed, reader(sub), null, async () => { throw new Error("no"); })).toBe(true);
+  expect([failed.from, stepList(failed).calls]).toEqual([0, 3]);
+  void readFileSync;
 });

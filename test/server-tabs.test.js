@@ -5,7 +5,7 @@
 // its session is read. Made-up transcript lines only.
 import { afterAll, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdtempSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readThinking, thinkingWire, thinkingFromWire, WIRE_CHARS } from "../mods/agent-threads/core/thinking.js";
@@ -130,4 +130,31 @@ test("steps cuts a long run to its newest 200, says a transcript that is not the
   const bad = async (fields) => (await S.ask({ op: "steps", file: long, harness: "claude", agent: AGENT, ...fields })).error?.code;
   expect([await bad({ agent: "../../x" }), await bad({ agent: "" }), await bad({ agent: 7 }), await bad({ harness: "codex" }), await bad({ harness: "opencode" }), await bad({ file: join(dir, "long") })])
     .toEqual(["bad_request", "bad_request", "bad_request", "bad_request", "bad_request", "bad_request"]);
+});
+
+test("steps for a forked subagent begin after the records it copied from its session, as the pane's own read does", async () => {
+  const file = join(dir, "forked.jsonl");
+  const rec = (uuid, k, type, message, more = {}) => JSON.stringify({ type, uuid, timestamp: at(k), sessionId: "s", message, ...more });
+  const reply = (id, content, stop = "tool_use") => ({ id, role: "assistant", model: "model-a", content, stop_reason: stop });
+  const caller = [
+    rec("u-1", 0, "user", { role: "user", content: "Review the range math" }),
+    rec("u-2", 1, "assistant", reply("m1", [{ type: "tool_use", id: "toolu_grep", name: "Grep", input: { pattern: "endOfRange" } }])),
+    rec("u-3", 2, "user", { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_grep", content: "src/calendar/range.ts:12" }] }),
+    rec("u-4", 3, "assistant", reply("m2", [{ type: "tool_use", id: "toolu_fork", name: "Agent", input: { description: "Fork", prompt: "Check the DST edges.", subagent_type: "fork" } }])),
+  ];
+  writeFileSync(file, `${caller.join("\n")}\n`);
+  const side = { isSidechain: true, agentId: AGENT };
+  const own = [
+    rec("f-1", 4, "assistant", reply("f1", [{ type: "text", text: "Looking at DST." }, { type: "tool_use", id: "toolu_read", name: "Read", input: { file_path: "src/calendar/dst.ts" } }]), side),
+    rec("f-2", 6, "user", { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_read", content: "export const DST = true;" }] }, side),
+    rec("f-3", 7, "assistant", reply("f2", [{ type: "text", text: "DST is fine." }], "end_turn"), side),
+  ];
+  const sub = subPath(file);
+  mkdirSync(join(sub, ".."), { recursive: true });
+  writeFileSync(sub, `${caller.join("\n")}\n${own.join("\n")}\n`);
+  const mine = newSteps(sub);
+  await readSteps(mine, script(sub, "sidechain"), null, async () => execFileSync("sh", [extractor, sub, "0", "0", "claude", "forkstart", file], { encoding: "utf8" }));
+  const r = await S.ask({ op: "steps", file, harness: "claude", agent: AGENT });
+  expect(r.ok).toEqual(stepsWire(mine));
+  expect([r.ok.calls, r.ok.steps.map((x) => x.name ?? x.kind)]).toEqual([1, ["Text", "Read", "Text"]]);
 });

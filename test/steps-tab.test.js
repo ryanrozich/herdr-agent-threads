@@ -67,6 +67,7 @@ async function pane([, w, trajPane, dock], file, { working = false } = {}) {
   const read = async () => {
     if (v.swant) v.swant.at -= 2000;
     if (v.dsteps?.at) v.dsteps.at -= 2000;
+    if (v.dsteps?.from) v.dsteps.from -= 2000;
     cx.everies.find((x) => x.ms === 120).fn(cx);
     for (let k = 0; k < 1000 && v.stepsEntry()?.busy; k++) await Bun.sleep(5);
     return frame(v, cx);
@@ -198,6 +199,23 @@ test("a read that fails says so, is not tried again while the tab stays, and is 
   call(agent());
   c = await read();
   expect(body(c)[0]).toBe("15 steps, 12 calls · 1 failed · 4m 59s");
+});
+
+test("a read that began before the reader came back to the tab is read again, however late it ended", async () => {
+  const { v, cx, call, read, agent } = await pane(PLACES[1], writeSession(dir, "late"));
+  v.dtab = "steps";
+  call(agent());
+  await read();
+  const once = v.stepsReads;
+  // The read ended after the tab was come back to, but began before it: what was written in between is not in it.
+  v.swant.at = Date.now() - 1000;
+  v.dsteps = { ...v.dsteps, from: v.swant.at - 500, at: v.swant.at + 500 };
+  expect([v.stepsDue(), v.stepsBusy()]).toEqual([true, true]);
+  cx.everies.find((x) => x.ms === 120).fn(cx);
+  for (let k = 0; k < 1000 && v.stepsEntry()?.busy; k++) await Bun.sleep(5);
+  expect(v.stepsReads).toBeGreaterThan(once);
+  // One that began after it is the tab's own: nothing more is read.
+  expect([v.dsteps.from >= v.swant.at, v.stepsDue(), v.stepsBusy()]).toEqual([true, false, false]);
 });
 
 test("a session that came from a session server, whose subagent records are copies, still names its subagent's transcript", async () => {

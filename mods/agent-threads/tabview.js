@@ -209,7 +209,7 @@ export class TabViewMethods {
     const e = this.stepsEntry();
     if (!e) return true;
     if (e.busy) return Date.now() - e.busyAt > THINK_WAIT_MS;
-    if (e.at < w.at) return true;
+    if ((e.from ?? e.at) < w.at) return true;
     if (w.live) return Date.now() - e.at >= (e.st === "err" ? STEPS_ERR_MS : STEPS_AGAIN_MS);
     return Boolean(e.live) && e.st !== "err";
   }
@@ -218,7 +218,7 @@ export class TabViewMethods {
     const w = this.traj ? this.swant : null;
     if (!w?.file) return false;
     const e = this.stepsEntry();
-    return !e || Boolean(e.busy) || w.live || e.at < w.at || (Boolean(e.live) && e.st !== "err");
+    return !e || Boolean(e.busy) || w.live || (e.from ?? e.at) < w.at || (Boolean(e.live) && e.st !== "err");
   }
   // From the 120 ms timer: reads the wanted subagent's transcript on from where the last read
   // ended, and makes its list again. One subagent's read is kept, the last one shown.
@@ -231,6 +231,9 @@ export class TabViewMethods {
     // A read that never answered: if a server was asked, it is asked no more for this call.
     if (was?.busy) this.askLost(w);
     const live = w.live;
+    // When the read starts: one that began before the tab was come back to has not seen what
+    // was written since, however late it ends (stepsDue).
+    const from = Date.now();
     // A read lost on the way starts the transcript again: what it had applied is not known.
     // A state the server sent is not a read of this pane's: the script starts its own.
     const mine = was?.st === "ok" && !was.busy && was.reader?.offset != null ? was.reader : newSteps(w.file);
@@ -244,11 +247,11 @@ export class TabViewMethods {
         // requests); else, or when it does not answer, with the script, from this pane's own read.
         const got = await this.stepsAsk(w);
         if (got) { reader = got; ok = true; }
-        else if (!this.forgotten && this.stepsTok === tok) ok = await readSteps(reader, (offset, chunk) => this.stepsRun(w.file, w.on, offset, chunk), () => !this.forgotten && this.stepsTok === tok);
+        else if (!this.forgotten && this.stepsTok === tok) ok = await readSteps(reader, (offset, chunk) => this.stepsRun(w.file, w.on, offset, chunk), () => !this.forgotten && this.stepsTok === tok, () => this.stepsStart(w.file, w.on, w.sfile));
       } catch { failed = true; }
       if (this.forgotten || this.stepsTok !== tok || (!ok && !failed)) return;
-      this.dsteps = failed ? { key: w.key, st: "err", live, at: Date.now() }
-        : { key: w.key, st: "ok", reader, missing: reader.missing, list: reader.missing ? null : stepList(reader, { going: live }), live, at: Date.now() };
+      this.dsteps = failed ? { key: w.key, st: "err", live, from, at: Date.now() }
+        : { key: w.key, st: "ok", reader, missing: reader.missing, list: reader.missing ? null : stepList(reader, { going: live }), live, from, at: Date.now() };
       cx.notify();
     });
   }
@@ -336,20 +339,25 @@ export class TabViewMethods {
     const was = this.thinkEntry();
     // A read that never answered: if a server was asked, it is asked no more for this turn.
     if (was?.busy) this.askLost(w);
+    const of = this.sessions[w.si];
     // What a read before this one brought stays on screen while the turn is read again.
-    this.dthink = was?.st === "ok" ? { ...was, busy: tok, busyAt: Date.now() } : { key: w.key, st: "wait", busy: tok, busyAt: Date.now() };
+    this.dthink = was?.st === "ok" ? { ...was, busy: tok, busyAt: Date.now() } : { key: w.key, of, st: "wait", busy: tok, busyAt: Date.now() };
+    // Another turn the pane holds has this one's time and prompt: a read from the first line
+    // with that time would find the first of them, so the turn is read from the top, by its number.
+    const twin = w.ts != null && (of?.turns ?? []).some((x) => x !== w.turn && x.ts === w.ts && x.prompt === w.turn?.prompt);
     cx.spawn(async (cx) => {
       let got = null;
       let failed = false;
       try {
         // Through the session's server where the session is read through one that has the op;
         // else, or when it does not answer, with the script on the session's machine.
-        got = await this.thinkAsk(w);
-        if (!got && !this.forgotten && this.thinkTok === tok) got = await readThinking({ read: (offset, chunk) => this.thinkRun(w.file, w.on, offset, chunk), seek: (iso) => this.thinkSeek(w.file, w.on, iso), ts: w.ts, prompt: w.prompt, n: w.n, alive: () => !this.forgotten && this.thinkTok === tok });
+        // (Not for a turn with a twin: the server would find the first of the two by its time.)
+        got = twin ? null : await this.thinkAsk(w);
+        if (!got && !this.forgotten && this.thinkTok === tok) got = await readThinking({ read: (offset, chunk) => this.thinkRun(w.file, w.on, offset, chunk), seek: twin ? null : (iso) => this.thinkSeek(w.file, w.on, iso), ts: w.ts, prompt: w.prompt, n: w.n, alive: () => !this.forgotten && this.thinkTok === tok });
       } catch { failed = true; }
       // Closed meanwhile, or another read took its place.
       if (this.forgotten || this.thinkTok !== tok || (!got && !failed)) return;
-      this.dthink = got ? { key: w.key, st: "ok", found: got.found, cells: got.cells, mark, at: Date.now() } : { key: w.key, st: "err", mark, at: Date.now() };
+      this.dthink = got ? { key: w.key, of, st: "ok", found: got.found, cells: got.cells, mark, at: Date.now() } : { key: w.key, of, st: "err", mark, at: Date.now() };
       cx.notify();
     });
   }

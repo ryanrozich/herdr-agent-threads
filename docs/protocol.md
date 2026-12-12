@@ -515,7 +515,7 @@ With `ts` a late turn of a long session takes about a second. With none, or a `t
 
 ### `steps`
 
-Answers what a subagent did, for the Inspector's Steps tab: the subagent's own transcript, read as its steps (`core/steps.js`). For `claude`, whose subagents write `<session>/subagents/agent-<id>.jsonl` beside the session: any other `harness` answers `bad_request`. It asks nothing of the session the server holds.
+Answers what a subagent did, for the Inspector's Steps tab: the subagent's own transcript, read as its steps (`core/steps.js`). For `claude`, whose subagents write `<session>/subagents/agent-<id>.jsonl` beside the session: any other `harness` answers `bad_request`. A forked subagent's transcript begins with copies of the session's records, under the same uuids, and its steps begin after them. It asks nothing of the session the server holds.
 
 | Request field | Value |
 | --- | --- |

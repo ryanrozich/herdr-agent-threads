@@ -3,6 +3,7 @@
 # byte offset.
 # Usage: extract.sh <file> <offset> <max-bytes> [claude|codex|pi|cursor|antigravity] [reasoning|sidechain] [limit]
 #        extract.sh <file> 0 0 <agent> seek <time>   (see "seek" below)
+#        extract.sh <file> 0 0 claude forkstart <caller's file>   (see "forkstart" below)
 # A fifth argument "sidechain" says the file is a Claude Code subagent's own transcript, whose
 # lines are all marked as a side chain and would be left out otherwise (THREADS_SIDECHAIN=1, as
 # the ATIF export sets it): the Inspector's Steps tab reads one so (core/steps.js). Such a file
@@ -36,6 +37,8 @@ reasoning=0
 [ "${5:-}" = reasoning ] && reasoning=1
 side=0
 if [ "${5:-}" = sidechain ]; then side=1; THREADS_SIDECHAIN=1; THREADS_SHORT_ALL=1; export THREADS_SIDECHAIN THREADS_SHORT_ALL; fi
+# "forkstart" asks about a subagent's transcript too, which is found the same way.
+[ "${5:-}" = forkstart ] && side=1
 here=$(dirname "$0")
 # shellcheck disable=SC2034 # read by lines.sh, which also sets lines_note
 threads_core=$here
@@ -43,6 +46,7 @@ threads_core=$here
 . "$here/lines.sh"
 limit=${6:-6291456}
 [ "${5:-}" = seek ] && limit=6291456
+[ "${5:-}" = forkstart ] && limit=6291456
 case $limit in "" | *[!0-9]*) echo "bad limit" >&2; exit 2 ;; esac
 # A line longer than this (64 MB, as the ATIF export) is skipped, not read: reading a 300 MB
 # line whole took chunks of 128 and 512 MB and jq held it (about 1.3 GB at its peak). A line
@@ -72,6 +76,25 @@ if [ "${5:-}" = seek ]; then
   case $ln in "" | *[!0-9]*) echo '{"k":"seek","offset":null}'; exit 0 ;; esac
   if [ "$ln" -le 1 ]; then at=0; else at=$(head -n "$((ln - 1))" "$file" | wc -c | tr -d ' '); fi
   echo "{\"k\":\"seek\",\"offset\":$at}"
+  exit 0
+fi
+# A fifth argument "forkstart" with the caller's transcript as the sixth reads no events: it
+# answers {"k":"fork","offset":N}, the byte where a subagent's own records start. A forked
+# subagent's file begins with copies of its caller's records, under the same uuids (the ATIF
+# export skips them the same way, core/atif.js copiedPrefix): N is the end of the last line,
+# from the top, whose uuid the caller has too, and 0 for a subagent that copied none, or with
+# no caller to compare. The Steps tab starts its read there (core/steps.js). One pass of each
+# file with grep and awk, with no jq: about half a second for a caller of 300 MB.
+if [ "${5:-}" = forkstart ]; then
+  caller=${6:-}
+  case $caller in /*) ;; *) caller=./$caller ;; esac
+  if [ ! -f "$caller" ] || [ -L "$caller" ]; then echo '{"k":"fork","offset":0}'; exit 0; fi
+  at=$(LC_ALL=C grep -o '"uuid":"[^"]*"' "$caller" | LC_ALL=C awk '
+    NR == FNR { has[$0] = 1; next }
+    { if (!match($0, /"uuid":"[^"]*"/) || !(substr($0, RSTART, RLENGTH) in has)) exit; n += length($0) + 1 }
+    END { print n + 0 }' - "$file") || at=0
+  case $at in "" | *[!0-9]*) at=0 ;; esac
+  echo "{\"k\":\"fork\",\"offset\":$at}"
   exit 0
 fi
 size=$(wc -c < "$file" | tr -d ' ')
