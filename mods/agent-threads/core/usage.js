@@ -25,8 +25,16 @@ function add(a, u) {
   a.cacheRead += u.cr ?? 0;
   a.output += u.o ?? 0;
   a.responses++;
-  // The prompt of the newest response, and the window stated with that same count (Codex), or
-  // none: never a window from an earlier count.
+  return a;
+}
+// The prompt of a turn's newest response, and the window stated with that same count (Codex),
+// or none: never a window from an earlier count. The newest is the one the turn names
+// (usageLast), since an id of digits alone sorts first among the counts' keys; a turn that
+// names none (one read before it did) gives the last key's.
+function newest(a, turn) {
+  const all = turn?.usage ?? {};
+  const u = all[turn?.usageLast] ?? Object.values(all).at(-1);
+  if (!u) return a;
   a.context = (u.i ?? 0) + (u.cr ?? 0) + (u.cc ?? 0);
   a.window = u.w > 0 ? u.w : null;
   return a;
@@ -45,7 +53,7 @@ export function sessionCounted(s) {
 export function turnUsage(turn) {
   const a = zero();
   for (const u of Object.values(turn?.usage ?? {})) add(a, u);
-  return a;
+  return newest(a, turn);
 }
 
 // The session's counts from its first turn in hand up to and with turn: the same sum, with
@@ -63,6 +71,7 @@ export function sessionUsage(s, turn, dropped = 0) {
     from ??= t.n != null ? t.n + dropped : null;
     to = t.n != null ? t.n + dropped : null;
     for (const u of Object.values(t.usage ?? {})) add(a, u);
+    newest(a, t);
     if (t === turn) break;
   }
   return { ...a, from, to, whole: !(dropped > 0) && (from == null || from <= 1) };

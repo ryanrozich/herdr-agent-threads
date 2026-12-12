@@ -28,6 +28,7 @@
     "cc": 1800
    }
   },
+  "usageLast": "msg_000001",
   "model": "claude-opus-5-5",
   "effort": "high",
   "durationMs": 9000,
@@ -146,6 +147,7 @@
     "cc": 2400
    }
   },
+  "usageLast": "msg_000006",
   "model": "claude-opus-5-5",
   "effort": "high",
   "durationMs": 102000,
@@ -192,6 +194,7 @@
     "cc": 1800
    }
   },
+  "usageLast": "msg_000007",
   "model": "claude-opus-5-5",
   "effort": "high",
   "durationMs": 3000,
@@ -257,6 +260,7 @@
     "cc": 1800
    }
   },
+  "usageLast": "msg_000008",
   "model": "claude-opus-5-5",
   "effort": "high",
   "durationMs": 0,
@@ -345,6 +349,7 @@
     "cc": 9000
    }
   },
+  "usageLast": "msg_000011",
   "model": "claude-opus-5-5",
   "effort": "high",
   "durationMs": 185000,
@@ -419,6 +424,7 @@
     "cc": 1800
    }
   },
+  "usageLast": "msg_000013",
   "model": "claude-opus-5-5",
   "effort": "high",
   "durationMs": 19000,
@@ -577,6 +583,7 @@
     "cc": 1800
    }
   },
+  "usageLast": "msg_000019",
   "model": "claude-opus-5-5",
   "effort": "high",
   "durationMs": 132000,

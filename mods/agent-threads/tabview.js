@@ -71,14 +71,19 @@ export class TabViewMethods {
     if (!sheetTab(tab) || tab === "thinking") return null;
     const s = this.sessions[r.si];
     const turn = r.turn;
-    if (!s || !turn) return null;
+    // A row of a turn the pane does not hold (ledgerfeed.js, r.old) has no turn: its times are
+    // on the row, so Timing is made from it, and its counts come with the turn once it is back.
+    if (!s || (!turn && !(tab === "timing" && r.old))) return null;
     const dropped = droppedOf(s);
-    const k = `${r.key}|${tab}|${s.file ?? ""}|${s.turns.length}.${dropped}.${s.version ?? 0}|${Object.keys(turn.usage ?? {}).length}|${turn.model ?? ""}|${turn.effort ?? ""}|${r.by ?? ""}`;
+    const k = `${r.key}|${tab}|${s.file ?? ""}|${s.turns.length}.${dropped}.${s.version ?? 0}|${Object.keys(turn?.usage ?? {}).length}|${turn?.model ?? ""}|${turn?.effort ?? ""}|${r.by ?? ""}`;
     if (this.dsheet?.k === k && this.dsheet.r === r) return this.dsheet.sheet;
     let sheet;
     if (tab === "timing") {
+      // A held turn is numbered after the turns let go; a row the server sent has the
+      // session's own number.
       const h = this.headOf(r);
-      sheet = r.kind === "trh" ? turnTiming({ ...h, n: h.n + dropped }) : callTiming(h ? { ...h, n: h.n + dropped } : null, r);
+      const hn = h ? { ...h, n: h.old ? h.n : h.n + dropped } : null;
+      sheet = r.kind === "trh" ? turnTiming(hn) : callTiming(hn, r);
     } else sheet = r.kind === "trh" ? turnSheet(s, turn, { dropped }) : stepSheet(s, turn, r.by ?? null, { dropped });
     this.dsheet = { k, r, sheet };
     return sheet;
@@ -86,7 +91,9 @@ export class TabViewMethods {
   // The heading of row r's turn: r itself, or the heading that holds r among its steps.
   headOf(r) {
     if (r.kind === "trh") return r;
-    return this.ledger().totals.heads.find((h) => h.turn === r.turn && h.si === r.si) ?? null;
+    const heads = this.ledger().totals.heads;
+    if (r.old) return heads.find((h) => h.old && h.si === r.si && h.no === r.no) ?? null;
+    return heads.find((h) => !h.old && h.turn === r.turn && h.si === r.si) ?? null;
   }
   // A press on a sheet's line that names a list row (a turn's longest calls): that row is
   // selected and scrolled into view, as a key's move does. A row the filters leave out is not

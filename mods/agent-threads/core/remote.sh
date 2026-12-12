@@ -11,7 +11,8 @@
 # hello runs before the scripts are put there, so the mod sends this file's text with the call
 # (sh -c). jq, or Node 18 or later in its place (server/nojq.js runs the jq programs), is
 # required; perl, lsof, sqlite3, pgrep and ps are used when present. Node is in "have" only when
-# it runs and is 18 or later (THREADS_NODE names another node, as core/rpc.sh takes it). The scripts
+# it runs and is 18 or later (THREADS_NODE names another node, as core/rpc.sh takes it), and
+# "node22" is there too when it is 22.12 or later, the Node the session server needs. The scripts
 # are kept in $HOME/.cache/agent-threads/core-<hash>/ (put there by remote.js BOOT, not here).
 # Reads only; writes nothing. Exits 2 on a bad argument, 3 when wait's file is not there, 4 when
 # the home cannot be written as JSON.
@@ -37,12 +38,18 @@ hello)
     if command -v "$t" > /dev/null 2>&1; then have="$have${have:+,}\"$t\""; else missing="$missing${missing:+,}\"$t\""; fi
   done
   node=${THREADS_NODE:-node}
-  if command -v "$node" > /dev/null 2>&1 \
-    && "$node" -e 'process.exit(Number(process.versions.node.split(".")[0]) < 18 ? 1 : 0)' > /dev/null 2>&1; then
-    have="$have${have:+,}\"node\""
-  else
-    missing="$missing${missing:+,}\"node\""
+  # One run of node answers both: 0 for 22.12 or later, 3 for 18 or later, anything else for
+  # a node that is older or does not run.
+  nv=1
+  if command -v "$node" > /dev/null 2>&1; then
+    "$node" -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(Math.min(a * 100 + b, 2212) === 2212 ? 0 : Math.min(a, 18) === 18 ? 3 : 1)' > /dev/null 2>&1
+    nv=$?
   fi
+  case $nv in
+  0) have="$have${have:+,}\"node\",\"node22\"" ;;
+  3) have="$have${have:+,}\"node\"" ;;
+  *) missing="$missing${missing:+,}\"node\"" ;;
+  esac
   printf '{"home":"%s","os":"%s","hash_ok":%s,"missing":[%s],"have":[%s]}\n' "$home" "$os" "$ok" "$missing" "$have" ;;
 wait)
   f=${1:-} size=${2:-} ms=${3:-}

@@ -231,6 +231,8 @@ for (const [name, env] of [["jq", {}], ["Node, with no jq", { THREADS_NOJQ: "1" 
     const { rows } = ledgerBuild([s], { agent: "claude" });
     const by = Object.fromEntries(rows.filter((r) => r.by != null).map((r) => [r.text, responseOf(r.turn, r.by)?.i]));
     expect(by).toEqual({ "Running the tests.": 100, "All green.": 250 });
+    // The context is the newest response's prompt, not the last key's: 250, written second.
+    expect([turnUsage(s.turns[0]).context, sessionUsage(s, s.turns[0]).context, sessionStats(s.turns).context]).toEqual([250, 250, 250]);
   });
 }
 // Pi writes a message's text, calls and usage on one line, named by the line's id. An id of
@@ -261,5 +263,7 @@ for (const [name, env] of [["jq", {}], ["Node, with no jq", { THREADS_NOJQ: "1" 
     expect(rows.filter((r) => r.by != null).map((r) => r.by)).toEqual(["e5f60718", "12345678"]);
     const by = Object.fromEntries(rows.filter((r) => r.by != null).map((r) => [r.text, responseOf(r.turn, r.by)?.i]));
     expect(by).toEqual({ "Running the tests.": 100, "All green.": 250 });
+    // The context is the newest response's prompt, not the last key's: 250, written second.
+    expect([turnUsage(s.turns[0]).context, sessionUsage(s, s.turns[0]).context, sessionStats(s.turns).context]).toEqual([250, 250, 250]);
   });
 }
