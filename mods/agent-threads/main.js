@@ -3280,7 +3280,8 @@ export default class Threads extends View {
           const t = w?.big ? await this.serverTurn(s, addr, w.n, live) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
-          if (w.n <= cut) continue;
+          // Let go of while its pieces came (another pane's trim): its rows from the server too.
+          if (w.n <= cut) { feedStale(s, w.n); continue; }
           t.v += vbase;
           if (cut) {
             t.n -= cut;

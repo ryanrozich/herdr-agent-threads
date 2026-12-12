@@ -153,7 +153,9 @@ export function feedStale(s, n) {
 // its subagent's end is asked for again, with the turns after it.
 export function feedAgents(s) {
   const f = FEEDS.get(s);
-  if (!f || f.agentVer === (s.agentVer ?? 0)) return;
+  // Not while a pull is out: its rows may be from before the change, and the rows that wait for
+  // a subagent are known only once they are in. The pull's end leaves the change to be seen.
+  if (!f || f.out || f.agentVer === (s.agentVer ?? 0)) return;
   f.agentVer = s.agentVer ?? 0;
   let low = 0;
   for (const n of f.subs) if (!low || n < low) low = n;
@@ -241,6 +243,9 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
   f.out = true;
   f.stop = false;
   f.late = 0;
+  // The subagent records as they are before the first row is asked for: a change during the
+  // pull is one its rows may not have (feedAgents sees it after).
+  const agents = s.agentVer ?? 0;
   const live = () => io.live() && !f.stop && FEEDS.get(s) === f;
   const fail = (what) => {
     f.fails++;
@@ -320,7 +325,7 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
     f.redo = 0;
     f.fails = 0;
     f.wait = 0;
-    f.agentVer ??= s.agentVer ?? 0;
+    f.agentVer ??= agents;
     return "ok";
   } catch (e) {
     if (!live()) return "stop";
