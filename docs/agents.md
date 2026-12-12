@@ -13,6 +13,7 @@ Tested on Claude Code 2.1.318, Codex CLI 0.160.0, OpenCode 1.19.5 and 2.2.5, Pi 
 | Tokens, time, model, tool count, cache hit | Yes | Yes | Yes | Yes | Tool count, and the time of a turn the pane watched. No tokens, model or cache | Yes, with the model you chose in agy |
 | Tokens by kind in the Inspector's Usage tab | Yes | Yes, with how full the context window is | Yes | Yes | No | Yes; it records no cache writes, so that line is 0 |
 | Which model response wrote a text, for its own tokens there | By the message's id | The next count after the text | The next count after the text | By the entry's id | No | The next count after the text |
+| Each call's start, end and wait in the Inspector's Timing tab | Yes | Yes | No | No | No | No |
 | Agent messages | Yes | Yes | No | No | No | No |
 | Subagent states (working, back, failed) and times | Yes | No | No | No | No | No |
 | A call's start, how long it took and its failed mark, in the Inspector | Yes, with its result's first line | Yes | No | Yes, with its result's first line | No | No |
@@ -34,6 +35,7 @@ Where an agent has no data, the pane leaves the feature out:
 - **Codex, OpenCode and Antigravity do not name the response a text is of.** They write a response's token count after its text, so the Usage tab of a text shows the next count written after it, and says so. If a response wrote no count at all, its text would show the count of the response after it.
 - **Only Codex states its context window**, so only its Usage tab says how full the context was ("136k of 272k, 50%"). The others give the size of the prompt alone.
 - **No agent records a price, when a response began to arrive, or tokens for a single tool call.** So the Usage tab shows no cost, no tokens per second and no time to first token, and a call has no Usage tab.
+- **Only Claude Code and Codex record when a call started and ended.** For Pi, OpenCode, Antigravity and Cursor the Inspector's Timing tab says "This agent's session records no time for its calls", on the turn and on the call, and shows the turn's own start, end and time where the session has them. The pane's reader takes no call times from OpenCode's database.
 - **Antigravity keeps no pasted image the pane can read.** Its prompts show as text.
 - **Antigravity's `--remote-agent` runs the conversation on a remote agent.** Its transcript is not on this computer, so the pane cannot find it.
 - **Codex, OpenCode, Pi, Cursor and Antigravity report no status to Herdr here**, so the pane looks for a new session every 3 seconds, and a quote pressed while they work has no "will queue it" message.

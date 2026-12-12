@@ -133,6 +133,21 @@ test("the row of a turn that is not held, picked, brings the turns back to it, a
   void cx;
 }, 60000);
 
+test("the heading of a turn that is not held gives its Timing from the row the server sent, under the session's own number", async () => {
+  const { side, scx, s } = await chatAndSide(700);
+  expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+  const h = heads(side).find((r) => r.old && r.no === 600);
+  expect([h.turn, h.n]).toEqual([undefined, 600]);
+  const sheet = side.tabSheet(h, "timing");
+  expect(sheet.none).toBe(null);
+  expect(sheet.blocks[0].rows.map((r) => r.label)).toContain("Started");
+  // A step of that turn finds its own heading, not the first one the server sent.
+  const step = side.ledger().rows.find((r) => r.key === "old:0:600:1");
+  expect(side.headOf(step)).toBe(h);
+  // Its counts are in the turn, which is not here: no sheet until the turn is back.
+  expect(side.tabSheet(h, "usage")).toBe(null);
+}, 60000);
+
 test("a pick of another row ends the reach for the row picked before it", async () => {
   const { side, scx, s, st } = await chatAndSide(700);
   expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);

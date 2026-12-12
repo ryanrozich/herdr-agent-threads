@@ -174,8 +174,8 @@ test("a session with no token counts has no Usage tab, and one with counts has i
   expect(sessionCounted(cursor)).toBe(false);
   expect(turnSheet(cursor, cursor.turns[0])).toEqual({ blocks: [], none: "This agent's session records no token counts" });
   const tabsOf = (s, agent) => ledgerBuild([s], { agent }).rows.map((r) => [r.kind === "trh" ? "head" : r.lk, rowTabs(tabKind(r, Boolean(r.call)), { usage: sessionCounted(s) })]);
-  expect(tabsOf(cursor, "cursor")).toEqual([["head", ["turn"]], ["you", []], ["text", ["message"]], ["tool", []], ["reply", ["message"]]]);
-  expect(tabsOf(eight(1), "claude")).toEqual([["head", ["turn", "usage"]], ["you", []], ["text", ["message", "usage"]], ["tool", ["input", "result"]], ["reply", ["message", "usage"]]]);
+  expect(tabsOf(cursor, "cursor")).toEqual([["head", ["turn", "timing"]], ["you", []], ["text", ["message"]], ["tool", []], ["reply", ["message"]]]);
+  expect(tabsOf(eight(1), "claude")).toEqual([["head", ["turn", "usage", "timing"]], ["you", []], ["text", ["message", "usage"]], ["tool", ["input", "result", "timing"]], ["reply", ["message", "usage"]]]);
 });
 
 test("a turn with no count in a session that has some says so, and the session block still shows", () => {
@@ -231,6 +231,8 @@ for (const [name, env] of [["jq", {}], ["Node, with no jq", { THREADS_NOJQ: "1" 
     const { rows } = ledgerBuild([s], { agent: "claude" });
     const by = Object.fromEntries(rows.filter((r) => r.by != null).map((r) => [r.text, responseOf(r.turn, r.by)?.i]));
     expect(by).toEqual({ "Running the tests.": 100, "All green.": 250 });
+    // The context is the newest response's prompt, not the last key's: 250, written second.
+    expect([turnUsage(s.turns[0]).context, sessionUsage(s, s.turns[0]).context, sessionStats(s.turns).context]).toEqual([250, 250, 250]);
   });
 }
 // Pi writes a message's text, calls and usage on one line, named by the line's id. An id of
@@ -261,5 +263,7 @@ for (const [name, env] of [["jq", {}], ["Node, with no jq", { THREADS_NOJQ: "1" 
     expect(rows.filter((r) => r.by != null).map((r) => r.by)).toEqual(["e5f60718", "12345678"]);
     const by = Object.fromEntries(rows.filter((r) => r.by != null).map((r) => [r.text, responseOf(r.turn, r.by)?.i]));
     expect(by).toEqual({ "Running the tests.": 100, "All green.": 250 });
+    // The context is the newest response's prompt, not the last key's: 250, written second.
+    expect([turnUsage(s.turns[0]).context, sessionUsage(s, s.turns[0]).context, sessionStats(s.turns).context]).toEqual([250, 250, 250]);
   });
 }

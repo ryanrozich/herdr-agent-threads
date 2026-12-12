@@ -10,8 +10,9 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { droppedOf } from "./budget.js";
-import { rowTabs, tabKind, tabNow, stepTab, TAB_FIRST } from "./detail.js";
+import { rowTabs, tabKind, tabNow, stepTab, sheetTab, TAB_FIRST } from "./detail.js";
 import { sessionCounted, turnSheet, stepSheet } from "./core/usage.js";
+import { turnTiming, callTiming } from "./core/timing.js";
 
 export class TabViewMethods {
   // The tabs the detail of row r has, in order, and the one shown: { kind, tabs, tab }. kind is
@@ -43,19 +44,49 @@ export class TabViewMethods {
     this.pickTab(kind, stepTab(tab, d, tabs));
     return true;
   }
-  // The sheet a figures tab shows for row r (core/usage.js), made once and kept until the
-  // session, its turns or the turn's counts change. null for a tab that is no sheet.
+  // The sheet a figures tab shows for row r (core/usage.js, core/timing.js), made once and kept
+  // until the session, its turns, the turn's counts or the row itself change (a turn's rows are
+  // made again when the turn moves on). null for a tab that is no sheet.
   tabSheet(r, tab) {
-    if (tab !== "usage") return null;
+    if (!sheetTab(tab)) return null;
     const s = this.sessions[r.si];
     const turn = r.turn;
-    if (!s || !turn) return null;
+    // A row of a turn the pane does not hold (ledgerfeed.js, r.old) has no turn: its times are
+    // on the row, so Timing is made from it, and its counts come with the turn once it is back.
+    if (!s || (!turn && !(tab === "timing" && r.old))) return null;
     const dropped = droppedOf(s);
-    const k = `${r.key}|${tab}|${s.file ?? ""}|${s.turns.length}.${dropped}.${s.version ?? 0}|${Object.keys(turn.usage ?? {}).length}|${turn.model ?? ""}|${turn.effort ?? ""}|${r.by ?? ""}`;
-    if (this.dsheet?.k === k) return this.dsheet.sheet;
-    const sheet = r.kind === "trh" ? turnSheet(s, turn, { dropped }) : stepSheet(s, turn, r.by ?? null, { dropped });
-    this.dsheet = { k, sheet };
+    const k = `${r.key}|${tab}|${s.file ?? ""}|${s.turns.length}.${dropped}.${s.version ?? 0}|${Object.keys(turn?.usage ?? {}).length}|${turn?.model ?? ""}|${turn?.effort ?? ""}|${r.by ?? ""}`;
+    if (this.dsheet?.k === k && this.dsheet.r === r) return this.dsheet.sheet;
+    let sheet;
+    if (tab === "timing") {
+      // A held turn is numbered after the turns let go; a row the server sent has the
+      // session's own number.
+      const h = this.headOf(r);
+      const hn = h ? { ...h, n: h.old ? h.n : h.n + dropped } : null;
+      sheet = r.kind === "trh" ? turnTiming(hn) : callTiming(hn, r);
+    } else sheet = r.kind === "trh" ? turnSheet(s, turn, { dropped }) : stepSheet(s, turn, r.by ?? null, { dropped });
+    this.dsheet = { k, r, sheet };
     return sheet;
+  }
+  // The heading of row r's turn: r itself, or the heading that holds r among its steps.
+  headOf(r) {
+    if (r.kind === "trh") return r;
+    const heads = this.ledger().totals.heads;
+    if (r.old) return heads.find((h) => h.old && h.si === r.si && h.no === r.no) ?? null;
+    return heads.find((h) => !h.old && h.turn === r.turn && h.si === r.si) ?? null;
+  }
+  // A press on a sheet's line that names a list row (a turn's longest calls): that row is
+  // selected and scrolled into view, as a key's move does. A row the filters leave out is not
+  // listed, so the pane says so and nothing moves.
+  pickRow(key, cx) {
+    if (!this.ledgerRows().some((r) => r.key === key)) {
+      this.say("That call is not in the list: a filter leaves it out", "info", cx, 4000);
+      return false;
+    }
+    this.tsel = key;
+    this.tscrollTo = key;
+    this.trajMoved();
+    return true;
   }
   // The debug report's traj.tabs: the selected row's kind, its tabs, the one shown, and the
   // sheet a figures tab shows.
@@ -79,7 +110,7 @@ export class TabViewMethods {
   // the value; a number is set at the right of its column, in the pane's monospace font, so a
   // column of them lines up) and its note. A sheet with nothing to show is its one dim line.
   // pick(key): a press on a row that names a list row.
-  sheetLines(t, sheet, inner, pick = null) {
+  sheetLines(t, sheet, inner, pick = (key, cx) => this.pickRow(key, cx)) {
     const dim = (id, text) => div().id(id).w(inner).text_size(11.5).text_color(t.dim).child(text);
     if (!sheet || sheet.none) return [dim("th-traj-sheet-none", sheet?.none ?? "Nothing recorded")];
     const mono = this.mono();
@@ -89,9 +120,9 @@ export class TabViewMethods {
       b.rows.forEach((row, ri) => {
         const id = `th-traj-sheet-row-${bi}-${ri}`;
         const line = (row.key && pick
-          ? h_flex().id(id).on_click((_e, cx) => { cx.stop_propagation(); pick(row.key); cx.notify(); }).cursor_pointer().rounded(4).hover((s) => s.bg(t.hover))
+          ? h_flex().id(id).on_click((_e, cx) => { cx.stop_propagation(); pick(row.key, cx); cx.notify(); }).cursor_pointer().rounded(4).hover((s) => s.bg(t.hover)).tooltip("Go to this call")
           : h_flex().id(id)).w(inner).gap(12).items_start()
-          .child(div().flex_none().w(96).text_size(12).text_color(t.dim).child(row.label));
+          .child(div().flex_none().w(96).truncate().text_size(12).text_color(t.dim).child(row.label));
         out.push(row.num
           ? line.child(h_flex().flex_none().w(Math.max(60, Math.min(96, inner - 108))).justify_end().font_family(mono).text_size(12).text_color(t.foreground).child(row.value))
           : line.child(div().flex_1().min_w(0).text_size(12).text_color(row.bad ? t.blocked : t.foreground).child(row.value)));
@@ -102,9 +133,9 @@ export class TabViewMethods {
   }
   // The body of a detail's figures tab: the sheet's lines in a scroll area of the row's and the
   // tab's own, so each starts at the top and a redraw keeps its place.
-  sheetBody(t, r, tab, inner, pick = null) {
+  sheetBody(t, r, tab, inner) {
     return v_flex().id("th-traj-detail-body").flex_1().min_h(0)
       .child(v_flex().id(`th-traj-detail-scroll:${r.key}:${tab}`).flex_1().min_h(0).overflow_y_scrollbar().px(12).py(8).gap(6)
-        .children(this.sheetLines(t, this.tabSheet(r, tab), inner, pick)));
+        .children(this.sheetLines(t, this.tabSheet(r, tab), inner)));
   }
 }
