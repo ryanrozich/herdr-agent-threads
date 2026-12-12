@@ -117,6 +117,19 @@ test("a call never answered in a finished turn, and calls the reader only counts
   expect(block(m, "Calls by tool").rows).toEqual([{ label: "250 calls", value: "Bash 250" }]);
 });
 
+test("a call whose line has no time leaves the split out, is counted in the note, and the call after it says no wait", () => {
+  // Call a has no time on its line or its result's; b ran from 0:10 to 0:12 in a turn of 20s.
+  const s = session([{ k: "p", o: "human", t: "Go", ts: at(0) }, { k: "u", n: "Bash", id: "a", in: "x" }, { k: "x", id: "a", f: false }, { k: "t", t: "Next.", ts: at(5) }, ...call("b", "Bash", 10, 12), { k: "t", t: "Done.", ts: at(19), a: 1 }, { k: "d", ms: 20000, ts: at(20) }]);
+  const h = head(s);
+  expect(calls(h).map((r) => [r.start != null, r.dur != null])).toEqual([[false, false], [true, true]]);
+  const sheet = turnTiming(h);
+  const t = rowsOf(sheet.blocks[0]);
+  expect([t["In tools"], t["In the model"]]).toEqual(["at least 2.0s", undefined]);
+  expect(sheet.blocks[0].note).toContain("1 call has no recorded time");
+  // The call with no time may have been running when b started, so b names no wait.
+  expect(rowsOf(callTiming(h, calls(h)[1]).blocks[0]).Waited).toBe(undefined);
+});
+
 test("a call after a subagent's says no wait: the subagent's time is its own figure, not when its call came back", () => {
   const s = session([{ k: "p", o: "human", t: "Go", ts: at(0) }, { k: "u", n: "Task", id: "ag", in: "look", ts: at(10) }, { k: "x", id: "ag", ts: at(12), f: false },
     { k: "n", id: "ag", st: "completed", ms: 500000 }, ...call("b", "Bash", 20, 30), { k: "t", t: "Done.", ts: at(39), a: 1 }, { k: "d", ms: 40000, ts: at(40) }]);

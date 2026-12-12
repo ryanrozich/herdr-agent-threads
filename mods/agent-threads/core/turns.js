@@ -286,6 +286,9 @@ function newTurn(s, e) {
     // The response that wrote the newest of those texts (say, byOf).
     afterBy: null,
     usage: {},
+    // The id of the newest count in usage: an id of digits alone sorts first among an object's
+    // keys, so the newest is not always the last of them (core/usage.js).
+    usageLast: null,
     // Codex names the model before the prompt it applies to (a "ctx" event).
     model: s.ctx?.m ?? null,
     effort: s.ctx?.e ?? null,
@@ -710,6 +713,7 @@ function applyOne(s, e) {
       const was = cur.usage[e.id];
       // w: the context window the agent stated with this count (Codex only), kept beside it.
       cur.usage[e.id] = e.w > 0 ? { ...e.u, w: e.w } : e.u;
+      cur.usageLast = e.id;
       if (e.m) cur.model = e.m;
       // The loading chart (core/burn.js): only what this count adds, since an id can come again
       // (Claude Code streams a message; Codex repeats a count).
@@ -959,6 +963,13 @@ export function turnSums(turns, from = 0, to = turns.length, base = null) {
       a.context = (u.i ?? 0) + (u.cr ?? 0) + (u.cc ?? 0);
       // The window stated with the same count, or none: never one from an earlier count.
       a.window = u.w > 0 ? u.w : null;
+    }
+    // The newest count is the one the turn names: an id of digits alone sorts first among
+    // the keys, so the last value is not always the newest.
+    const last = t.usage?.[t.usageLast];
+    if (last) {
+      a.context = (last.i ?? 0) + (last.cr ?? 0) + (last.cc ?? 0);
+      a.window = last.w > 0 ? last.w : null;
     }
   }
   return a;

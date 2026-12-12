@@ -85,10 +85,10 @@ export function turnTiming(h) {
   if (timed) {
     const span = h.total ?? h.span ?? null;
     const tools = toolTime(steps, span);
-    // Calls whose time is not known: one with a start and no end (never answered, or still
-    // running), and those the reader counts and does not keep. With any, the time in tools is
+    // Calls whose time is not known: one with no end (never answered, or still running) or
+    // no start (its line has no time), and those the reader counts and does not keep. With any, the time in tools is
     // a floor and the rest of the turn is not all the model's, so no In the model is shown.
-    const open = calls.filter((r) => r.start != null && r.dur == null).length + Math.max(0, (h.calls ?? calls.length) - calls.length);
+    const open = calls.filter((r) => r.start == null || r.dur == null).length + Math.max(0, (h.calls ?? calls.length) - calls.length);
     rows.push({ label: "In tools", value: !open ? spanText(tools) : tools > 0 ? `at least ${spanText(tools)}` : "not recorded" });
     if (h.total != null && !open) rows.push({ label: "In the model", value: spanText(h.total - tools) });
     const shared = "In tools is the time some call was running, a stretch two calls share counted once.";
@@ -147,7 +147,7 @@ export function callTiming(h, r) {
 // the latest one, among those listed before it, that had ended when the call started: a call's
 // end, or the time a text or the prompt was written. A call that started while an earlier one
 // was still running did not wait on it, and the line says so. null where it cannot be told:
-// the times are not recorded, or an earlier call has no end the rows know (one never answered,
+// the times are not recorded, or an earlier call has no start or no end the rows know (one never answered,
 // or a subagent, whose time is its own figure for its run and not when its call came back), so
 // it may have been running still.
 function waited(steps, r) {
@@ -156,7 +156,7 @@ function waited(steps, r) {
   let over = false;
   for (const x of steps) {
     if (x.key === r.key) break;
-    if (isCall(x) && x.start != null && (x.dur == null || x.sub)) return null;
+    if (isCall(x) && (x.start == null || x.dur == null || x.sub)) return null;
     if (x.lk === "more") return null;
     if (x.start == null) continue;
     const end = isCall(x) ? x.start + x.dur : x.start;
