@@ -9,7 +9,15 @@ import { rowWhole } from "./core/ledger.js";
 
 // The pages belong to Input and Output. Any other pick (Timing, Thinking, or one a call does
 // not have, where the detail shows Output) goes with Output's.
-const tabOf = (pane) => (pane.dtab === "input" ? "input" : "result");
+// The text the detail shows: "input" or "result", or null on a tab that shows neither (a tab
+// of figures, Thinking), where no page is read. The frame notes the tab shown on the want
+// (main.js trajFrame, with the pick it was found for); with none noted for the pick as it is
+// now, it is the tab picked.
+const tabOf = (pane) => {
+  const w = pane.dwant;
+  const t = (w?.tab && w.tabFor === pane.dtab ? w.tab : pane.dtab) ?? "result";
+  return t === "input" || t === "result" ? t : null;
+};
 
 // A text of the wanted call that one window does not hold (its cut texts say so, detail.js
 // callView) gets a Pager and a scroll place of its own for its tab, made here from the entry
@@ -52,7 +60,7 @@ export function pageTick(pane, cx, w, c, newHandle) {
 // first window between the two.
 export function pageNow(pane) {
   const d = pane.dpage;
-  return d && d.key === pane.dwant?.key ? d[tabOf(pane)] : null;
+  return d && d.key === pane.dwant?.key ? d[tabOf(pane)] ?? null : null;
 }
 // Whether the wanted call's pages have work for the timer: texts it has not looked at yet, a
 // page of the shown tab to read or being read, or a window to draw where the view went.
@@ -78,18 +86,28 @@ export function pageReport(pane) {
 // Copy on a text the first read brought only the start of: the whole of it is read first, in
 // pages (pages.js readAll), while the button says "Copying…". The toast then says what was
 // copied: all of it, or how much when it is over what one copy takes, or nothing.
+// The newest Copy wins: a second press on the same text while it reads starts no second read,
+// and a Copy asked for since (another text's, or a short one's, copyNow) leaves this one's
+// text and toast unwritten when its read ends.
 export function copyWhole(pane, cx, w, which) {
-  if (pane.dcopy) return;
-  const mine = (pane.dcopy = { key: w.key });
+  if (pane.dcopy?.key === w.key && pane.dcopy.which === which) return;
+  const mine = (pane.dcopy = { key: w.key, which });
   const what = which === "input" ? "input" : "output";
   cx.spawn(async (cx) => {
     const r = await readAll((key, max) => pane.pageRead(w, which === "input" ? "in" : "out", key, max), () => !pane.forgotten).catch(() => null);
-    if (pane.forgotten) return;
-    if (pane.dcopy === mine) pane.dcopy = null;
+    if (pane.forgotten || pane.dcopy !== mine) return;
+    pane.dcopy = null;
     if (!r) pane.say(`Couldn't read the whole ${what}: nothing copied`, "circle-x", cx, 5000);
-    else pane.copy(r.text, "th-traj-detail-copy", r.whole ? `Copied the whole ${what}` : `Copied the first ${r.text.length.toLocaleString("en-US")} characters of the ${what}, not all of it`, cx);
+    else pane.copy(r.text, "th-traj-detail-copy", r.whole ? `Copied the whole ${what}` : `Copied the first ${r.chars.toLocaleString("en-US")} characters of the ${what}, not all of it`, cx);
     cx.notify();
   });
+}
+
+// Copy on a text that is all there: written at once, and a whole-text Copy still reading is
+// let go, so its older text does not land on the clipboard after this one.
+export function copyNow(pane, cx, text) {
+  pane.dcopy = null;
+  cx.write_to_clipboard(String(text));
 }
 
 // A message row's whole text (core/ledger.js rowWhole) for its detail, looked up once for a

@@ -1,8 +1,9 @@
 // bun test: this computer's sessions read through its own session server over a WebSocket
-// (slice 2, phase 4), behind the settings card's beta switch "Read this computer's sessions
-// through the server" (serverLocal in settings.json, off by default). Off, a local pane reads
-// as it always has and opens no WebSocket. On, the mod starts the server here as a background
-// terminal (as it does on another machine), reads its port and token (core/rpc.sh --ws),
+// (slice 2, phase 4), by the settings card's switch "Read this computer's sessions through the
+// server" (serverLocal in settings.json, on unless it holds false: test/local-default.test.js
+// has the default itself). Off, a local pane reads as it always has and opens no WebSocket. On,
+// the mod starts the server here as a background terminal (as it does on another machine),
+// reads its port and token (core/rpc.sh --ws),
 // connects once for the window, and a local pane reads its session through it (turns) and
 // follows it by the server's pushes (subscribe). A server that cannot start, or a connection
 // that drops and cannot come back, leaves the pane on the reader it always had.
@@ -52,7 +53,7 @@ function turnText(k) {
   return `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`;
 }
 
-// The beta switch on in settings.json, as the card writes it.
+// The switch on in settings.json, as the card writes it.
 const switchOn = () => { H.recordFiles[SETTINGS] = `${JSON.stringify({ serverLocal: true })}\n`; };
 // A local pane on file, with a short reconnect schedule.
 async function localPane(file, prep) {
@@ -64,8 +65,10 @@ const settled = (v) => Boolean(v.prefsLoaded && v.current()?.loaded && !v.readin
 // Read through the server and following it: loaded, read through it, and subscribed.
 const onServer = (v, subs = 1) => settled(v) && v.current()?.srv === true && written("subscribe").length >= subs;
 
-test("off by default: the card has the beta switch, off, and a local pane reads as before with no WebSocket", async () => {
+test("off in the settings: the card has the switch under Session server, off, and a local pane reads as before with no WebSocket", async () => {
   localMachine();
+  // As the card writes it when the switch is turned off; with no file the server is the default.
+  H.recordFiles[SETTINGS] = `${JSON.stringify({ serverLocal: false })}\n`;
   const file = fixture("--only", "3");
   const { v, cx } = await localPane(file);
   expect(await waitFor(() => settled(v))).toBe(true);
@@ -76,7 +79,7 @@ test("off by default: the card has the beta switch, off, and a local pane reads 
   expect(wsLog).toEqual([]);
   expect(H.log.filter((e) => e[0] === "exec-local")).toEqual([]);
   expect(H.terminalStarts).toEqual([]);
-  // The card: a Beta section with the switch, off.
+  // The card: a Session server section with the switch, off.
   v.width = 545; v.paneW = 573; v.rootH = 700;
   v.action("settings", cx);
   H.rec = [];
@@ -84,9 +87,10 @@ test("off by default: the card has the beta switch, off, and a local pane reads 
   const card = H.rec;
   H.rec = null;
   const strs = card.filter((e) => e[0] === "child" && typeof e[1] === "string").map((e) => e[1]);
-  expect(strs).toContain("Beta");
+  expect(strs).toContain("Session server");
+  expect(strs).not.toContain("Beta");
   expect(strs).toContain(LABEL);
-  expect(strs.indexOf(LABEL)).toBeGreaterThan(strs.indexOf("Beta"));
+  expect(strs.indexOf(LABEL)).toBeGreaterThan(strs.indexOf("Session server"));
   const own = ownOf(card, "th-set-server");
   expect(own.length > 0).toBe(true);
   expect(own.some((e) => e[0] === "justify_end")).toBe(false);

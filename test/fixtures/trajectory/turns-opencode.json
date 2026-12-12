@@ -44,6 +44,7 @@
     "cc": 0
    }
   },
+  "usageLast": "msg_a1",
   "model": "glm-5.3",
   "effort": null,
   "durationMs": 38000,
@@ -104,6 +105,7 @@
     "cc": 0
    }
   },
+  "usageLast": "msg_a2",
   "model": "glm-5.3",
   "effort": null,
   "durationMs": 17000,

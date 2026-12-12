@@ -15,14 +15,14 @@
 import { fmtClock, fmtTokens, fmtDuration, fmtTime } from "./core/turns.js";
 import { callTime } from "./ui.js";
 import {
-  ROW_LANES, laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals,
-  ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds,
+  ROW_LANES, laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals, workedAt,
+  ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds, stopSign, lastSeen, STOP_QUIET_MS,
 } from "./core/ledger.js";
 
 // The rows, totals and filters (core/ledger.js), under the names they had here.
 export {
-  laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals,
-  ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds,
+  laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals, workedAt,
+  ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds, stopSign, lastSeen, STOP_QUIET_MS,
 };
 
 export const LEDGER_ROW = 24;
@@ -78,6 +78,32 @@ export function trajInks(t, dark, user = USER_COLOR) {
 }
 // A start, from the turn's start: "0:27", "12:05", "1:02:10".
 export function startText(ms) { return fmtClock(Math.max(0, ms)); }
+// The start column's width, in px, for a list whose longest turn ran ms: START_W holds a time
+// under an hour ("59:59"), and a longer one ("1:06:39", "12:00:00") has the room its characters
+// take (11.5 px monospace, START_CH px each, and 4 px to spare), so no start breaks onto a second
+// line over the row below. One width for the whole list, so the rows' marks stay in a line.
+export const START_W = 40;
+const START_CH = 6.9;
+export function startWidth(ms) {
+  const n = startText(Number.isFinite(ms) ? ms : 0).length;
+  return n <= 5 ? START_W : Math.ceil(n * START_CH) + 4;
+}
+// That width for a session's totals: no step starts later in its turn than the turn ran (a
+// heading's span), so the longest turn sets it. Kept with the totals, which are made anew when
+// the rows are, so a draw does not walk the headings again.
+const START_COLS = new WeakMap();
+export function startCol(totals) {
+  const heads = totals?.heads;
+  if (!Array.isArray(heads)) return START_W;
+  let w = START_COLS.get(totals);
+  if (w === undefined || w.n !== heads.length) {
+    let longest = 0;
+    for (const h of heads) if (h.span > longest) longest = h.span;
+    w = { n: heads.length, px: startWidth(longest) };
+    START_COLS.set(totals, w);
+  }
+  return w.px;
+}
 // A duration: "<0.1s", "0.3s", "42s", "6m 12s" (ui.js callTime, as the chat's calls), and
 // "1h 04m" from an hour.
 export function durText(ms) {
@@ -137,7 +163,8 @@ export function compactRow(r, width, inner = width) {
   const mode = trajCompact(width);
   if (!mode || !r) return null;
   const head = r.kind === "trh";
-  const n = head ? r.n : r.turn?.n;
+  // no: the turn's number in the whole session, on a row of a session held by its end.
+  const n = r.no ?? (head ? r.n : r.turn?.n);
   const num = n != null ? `#${n}` : "";
   const t = rowTimes(r);
   const dur = head ? (r.total != null ? durText(r.total) : "") : t.dur;
@@ -153,6 +180,24 @@ export function compactRow(r, width, inner = width) {
   if (mode === "icon") return { mode, num: null, dur: null, tip };
   const room = inner - 2 * COMPACT_PAD - (head ? 0 : 16 + COMPACT_PAD) - num.length * COMPACT_CH;
   return { mode, num, dur: dur && room >= COMPACT_PAD + dur.length * COMPACT_CH ? dur : null, tip };
+}
+
+// ---- a row's mark: the kind's icon square, or its word from WIDE_MIN ----
+// Under WIDE_MIN px a row starts with its kind's icon on a MARK_W px tinted square. From WIDE_MIN
+// it starts with the kind's word (LEDGER_KINDS tag: User, Model, Tool, ...) on a tinted pill in
+// the kind's ink, as the detail's heading draws it, in a column TAG_W px wide for every row, so
+// the rows' words stay in a line: the longest tag's characters (11 px text, 0.62 of the size a
+// character by the widest font's estimate) and the pill's 12 px of padding. The pane's width
+// decides, as it does for the filter buttons' wide wording ("Failed only"), on the right, along
+// the bottom and in the Chat's own pane: the rule is about the room the pane has, and a list
+// beside its detail in a 900 px pane still has 600 px.
+export const MARK_W = 16;
+export const TAG_SIZE = 11;
+export const TAG_PAD = 12;
+export const tagWidth = (tag) => Math.ceil([...String(tag ?? "")].length * TAG_SIZE * 0.62) + TAG_PAD;
+export const TAG_W = Math.max(...Object.values(LOOKS).map((k) => tagWidth(k.tag)));
+export function rowMark(width) {
+  return Number.isFinite(width) && width >= WIDE_MIN ? { form: "word", w: TAG_W } : { form: "icon", w: MARK_W };
 }
 
 export function ledgerCols(width) {
@@ -198,11 +243,113 @@ export function trajLayout(width, dock = "right", open = true, kept = null) {
   const list = ledgerCols(listW);
   return { side, detailW, listW, cols: { start: list.start, bar: list.bar, filters: pane.filters, detailRight: side === "right" } };
 }
+// ---- the dock move (e, or the dock button) ----
+// The Inspector's pane moves between the right of the Chat and the bottom of the tab. Herdr
+// splits one pane at a time and moves none, so a move is a new pane split off where the
+// Inspector is to sit, which then closes the old one. The steps are worked out here, as data,
+// and the pane runs them (dock.js).
+// The bottom dock's share of the tab's height until the reader drags it. Herdr sizes it by a
+// weight beside the top row's 1: 0.45 of the whole is 0.818 of the rest.
+export const DOCK_SHARE = 0.45;
+export function dockWeight(share = DOCK_SHARE) { return Math.round((share / (1 - share)) * 1000) / 1000; }
+// What the bottom pane asks Herdr for: the height the reader left it at (never under min), or
+// the share.
+export function dockSize(height, min) {
+  return Number.isFinite(height) && height > 0 ? { px: Math.max(min, Math.round(height)) } : { weight: dockWeight() };
+}
+// What Herdr's px height for a pane adds to the height the mod measures (the pane's header and
+// frame), until a pane sized by px has shown the real figure (dock.js dockHeight).
+export const DOCK_HEAD = 32;
+// A move is dropped when it is this old, and only a younger one holds the keys and keeps a
+// side pane open with its Chat gone. The Chat has DOCK_SAVE_MS to keep its place before it is
+// closed; a Chat asked for that has not come by DOCK_RETRY_MS is asked for once more.
+export const DOCK_HOLD_MS = 15000;
+export const DOCK_SAVE_MS = 3000;
+export const DOCK_RETRY_MS = 4000;
+export const dockFresh = (plan, now) => Boolean(plan) && now - (plan.at ?? 0) < DOCK_HOLD_MS;
+// Where a bottom pane goes for a terminal, by the tab's panes: "tab", under the whole tab,
+// when the terminal is the tab's only one and it has a Chat (the Chat closes and opens again
+// beside the terminal); "chat", under the Chat and its Pinned column, when the tab holds
+// another terminal or the Chat's terminal is in another tab (no terminal is ever closed);
+// "alone", under the terminal, for an Inspector with no Chat. null with neither.
+// panes: Herdr's; chat: the Chat's pane id or null.
+export function dockMode(panes, terminal, chat) {
+  const c = chat ? panes.find((p) => p.pane === chat) : null;
+  const own = panes.find((p) => p.terminal === terminal && !p.mod && (!c || p.tab === c.tab)) ?? null;
+  if (!c) return own ? { mode: "alone", term: own.pane } : null;
+  const terms = panes.filter((p) => p.tab === c.tab && p.terminal && !p.mod).length;
+  return own && terms === 1 ? { mode: "tab", term: own.pane } : { mode: "chat", term: null };
+}
+// The pane a move's first split is made from, and its direction.
+export function dockSplit(plan) {
+  if (plan.to === "bottom") return { pane: plan.mode === "chat" ? plan.chat : plan.term, direction: "down" };
+  return { pane: plan.term, direction: "right" };
+}
+// One step of a move, for the pane the move opened. plan: the move ({ id, to, mode, at, phase,
+// from, chat, pin, term, chatPx, before }); st: where this pane is in it (null at first);
+// alive: the ids of the panes open now; self: this pane's own id once it knows it; chat: the
+// pane the terminal's Chat is registered as; made: whether a Threads pane the move did not see
+// before, other than this one, is open (a Chat asked for and not registered yet).
+// Returns { st, cmds, done }: cmds in order, each ["close", pane], ["chat", pane] (split it
+// right for a Chat), ["resize", pane, size], ["pinned"] (ask the Chat for its column, which the
+// move closed so the split down ran under both), ["size"]
+// (this pane's own height), ["fit"] (its width, alone on the right), ["focus", pane] or
+// ["alone"] (no Chat came: this pane stays as the terminal's Inspector with none); done when
+// the move is over. Nothing closes before this pane is up, and the Chat closes only in "tab".
+export function dockStep(plan, st, { alive, self = null, chat = null, made = false, now }) {
+  const has = (id) => id != null && alive.has(id);
+  if (!st) {
+    if (!self) return { st, cmds: [], done: false };
+    st = { stage: "close", at: now };
+  }
+  const wait = { st, cmds: [], done: false };
+  if (!dockFresh(plan, now)) return { st, cmds: st.stage === "chat" ? [["alone"]] : [], done: true };
+  if (plan.to === "right") return { st, cmds: [...(has(plan.from) ? [["close", plan.from]] : []), ["fit"]], done: true };
+  switch (st.stage) {
+    case "close": {
+      if (plan.mode === "tab") {
+        if (plan.phase !== "saved" && now - plan.at < DOCK_SAVE_MS) return wait;
+        return { st: { stage: "gone", at: now }, cmds: [plan.from, plan.pin, plan.chat].filter(has).map((id) => ["close", id]), done: false };
+      }
+      const next = plan.mode === "chat" && plan.pin ? "pin" : "size";
+      return { st: { stage: next, at: now }, cmds: has(plan.from) ? [["close", plan.from]] : [], done: false };
+    }
+    case "gone":
+      if ([plan.from, plan.pin, plan.chat].some(has)) return wait;
+      return { st: { stage: "chat", at: now, tries: 1 }, cmds: [["chat", plan.term]], done: false };
+    case "chat":
+      if (chat && chat !== plan.chat && chat !== self && has(chat)) return { st: { stage: "size", at: now }, cmds: plan.chatPx ? [["resize", chat, { px: plan.chatPx }]] : [], done: false };
+      if (!made && st.tries < 2 && now - st.at >= DOCK_RETRY_MS && has(plan.term)) return { st: { ...st, at: now, tries: st.tries + 1 }, cmds: [["chat", plan.term]], done: false };
+      return wait;
+    case "pin":
+      if (has(plan.from) || has(plan.pin)) return wait;
+      return { st: { stage: "size", at: now, pin: true }, cmds: [], done: false };
+    default:
+      // The column is asked for as the move ends: v, and so the ask, waits while one is under way.
+      return { st, cmds: [["size"], ["focus", self], ...(st.pin ? [["pinned"]] : [])], done: true };
+  }
+}
+
 // The whole LEDGER_ROW rows a list of this height keeps, less a timeline's height above it
 // (TRD-23 shows the timeline only where enough rows are left). null when not measured yet.
 export function rowsLeft(listH, timelineH = 0) {
   if (!Number.isFinite(listH)) return null;
   return Math.max(0, Math.floor((listH - timelineH) / LEDGER_ROW));
+}
+
+// The height of a detail under the list, in a pane rootH px tall whose list and detail share
+// room px (null: not measured yet). 42% of the pane, from DETAIL_UNDER_MIN to DETAIL_UNDER_MAX,
+// and no more than the room: the list keeps one row where that leaves the detail
+// DETAIL_UNDER_FLOOR px (its heading, its tabs and a line of text), and under that the detail
+// takes the room it has. So a detail under the list never ends outside the pane.
+export const DETAIL_UNDER_MIN = 140;
+export const DETAIL_UNDER_MAX = 300;
+export const DETAIL_UNDER_FLOOR = 90;
+export function detailUnder(rootH, room = null) {
+  const want = Math.max(DETAIL_UNDER_MIN, Math.min(DETAIL_UNDER_MAX, Math.round(rootH * 0.42)));
+  if (!Number.isFinite(room)) return want;
+  const have = Math.max(0, Math.floor(room));
+  return Math.min(want, Math.max(have - LEDGER_ROW, Math.min(have, DETAIL_UNDER_FLOOR)));
 }
 
 // At most n stretches ([[a, b]] in order): the closest neighbours are joined until n are
@@ -269,13 +416,15 @@ export function filterButtons(totals, width, held = false) {
 // ---- the status line at the pane's foot ----
 // Turns and steps, failed, tokens, time worked: the groups that fit, as the Chat's status line
 // draws them ({ key, icon, text }). Time worked gives way under FILTER_MIN px, tokens under
-// 420 px. A turn still running makes the time "so far".
-export function ledgerStatus(t, width, going = false) {
+// 420 px. A turn still running makes the time "so far", and with now (ms) given the time counts
+// to it (core/ledger.js workedAt), so it moves with the clock while no event arrives.
+export function ledgerStatus(t, width, going = false, now = null) {
   const many = (x, w) => `${x.toLocaleString()} ${w}${x === 1 ? "" : "s"}`;
   const out = [{ key: "turns", icon: "list", text: `${many(t.turns, "turn")} · ${many(t.steps, "step")}` }];
   if (t.failed) out.push({ key: "failed", icon: "circle-x", text: `${t.failed}${t.partial.length ? "+" : ""} failed` });
   if (t.tokens && width >= 420) out.push({ key: "tokens", icon: "database", text: `${fmtTokens(t.tokens)} tokens` });
-  if (t.worked > 0 && width >= FILTER_MIN) out.push({ key: "worked", icon: "clock", text: `${durText(t.worked)} worked${going ? " so far" : ""}` });
+  const worked = workedAt(t, going, now);
+  if (worked > 0 && width >= FILTER_MIN) out.push({ key: "worked", icon: "clock", text: `${durText(worked)} worked${going ? " so far" : ""}` });
   return out;
 }
 
@@ -303,21 +452,24 @@ export function detailOf(r) {
   if (r.kind === "trh") {
     const p = headParts(r, 10000);
     const F = [["Started", r.ts ? fmtTime(r.ts) : "not recorded"]];
-    F.push(["Calls", r.calls ? `${r.calls}${r.partial ? " (some results not kept)" : ""}` : "none"]);
+    // The last turn read so far of a session still being read: its calls may be in the part not
+    // read yet, so with none read the line is blank, not "none".
+    F.push(["Calls", r.calls ? `${r.calls}${r.partial ? " (some results not kept)" : ""}` : r.reading ? "" : "none"]);
     if (r.fails) F.push(["Failed", `${r.fails}${r.partial ? "+" : ""}`]);
     if (p.tokens) F.push(["Tokens", p.tokens]);
     // A turn cut off mid-call has no time it took: it says so once, as its calls' detail does.
     if (r.stale) F.push(["Result", "No result"]);
     else F.push(["Took", p.total ?? (r.reading ? "" : "not recorded")]);
     if (r.lastAt != null) F.push(["Last activity", fmtTime(r.lastAt)]);
-    return { kind: null, tag: "Turn", title: `Turn ${r.n}`, fields: F, text: null, code: false };
+    return { kind: null, tag: "Turn", title: `Turn ${r.no ?? r.n}`, fields: F, text: null, code: false };
   }
   const k = LEDGER_KINDS[r.lk] ?? LEDGER_KINDS.text;
   const F = [];
   if (r.lk === "you") F.push(["From", "the user"]);
   else if (r.lk === "agent") F.push(["From", r.notice ? `the harness · ${r.turn?.self ? "work that started by itself" : "a background task finished"}, nobody typed this` : `${r.sender ?? "an agent"} · another agent, not the user`]);
   else if (r.lk === "context") F.push(["From", "the harness · nobody typed this"]);
-  if (r.turn?.n != null) F.push(["Turn", `${r.turn.n}`]);
+  const tn = r.no ?? r.turn?.n;
+  if (tn != null) F.push(["Turn", `${tn}`]);
   F.push(["Started", r.start != null ? `${startText(r.start)} into the turn` : r.startQ ? "not recorded" : "no times in this turn"]);
   const call = laneOf(r.lk) === "tools" && r.lk !== "more";
   // A call with no result took no time the transcript knows: Took is left out, and Result says

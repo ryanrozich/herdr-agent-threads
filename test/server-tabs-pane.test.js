@@ -179,3 +179,24 @@ test("a server that lists the ops and does not answer them leaves the tabs to th
   expect(body(c)[0]).toBe("5 steps, 3 calls · 1 failed · 39s");
   expect([asked.some((r) => r.op === "thinking"), asked.some((r) => r.op === "steps"), scripts("reasoning") > 0, scripts("sidechain") > 0]).toEqual([true, true, true, true]);
 }, 60000);
+
+test("a read the server never answered is given up after a minute, and the tab reads with the script from then on", async () => {
+  const { v, cx, asked, thinking, steps, scripts } = await serverPane("new");
+  const tick = () => cx.everies.find((x) => x.ms === 120).fn(cx);
+  let c = await thinking();
+  expect([body(c)[0], asked.filter((r) => r.op === "thinking").length, scripts("reasoning")]).toEqual(["A reviewer can do this.", 1, 0]);
+  // The same read, as one the server left unanswered for over a minute.
+  v.dthink = { key: v.twant.key, st: "wait", busy: 999, busyAt: Date.now() - 61000 };
+  tick();
+  expect(v.twant.noSrv).toBe(true);
+  await waitFor(() => v.thinkEntry() && !v.thinkEntry().busy);
+  expect([body(frame(v, cx))[0], asked.filter((r) => r.op === "thinking").length, scripts("reasoning") > 0]).toEqual(["A reviewer can do this.", 1, true]);
+  // The Steps tab, the same way.
+  c = await steps();
+  expect([body(c)[0], asked.filter((r) => r.op === "steps").length, scripts("sidechain")]).toEqual(["5 steps, 3 calls · 1 failed · 39s", 1, 0]);
+  v.dsteps = { key: v.swant.key, st: "wait", busy: 999, busyAt: Date.now() - 61000 };
+  tick();
+  expect(v.swant.noSrv).toBe(true);
+  await waitFor(() => v.stepsEntry() && !v.stepsEntry().busy);
+  expect([body(frame(v, cx))[0], asked.filter((r) => r.op === "steps").length, scripts("sidechain") > 0]).toEqual(["5 steps, 3 calls · 1 failed · 39s", 1, true]);
+}, 60000);

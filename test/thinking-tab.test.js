@@ -206,6 +206,29 @@ test("a running turn is read again only when it has a new step and five seconds 
   expect(v.dthink).toBe(null);
 });
 
+test("a read that failed says so with Retry, which reads again, and a session that starts over lets go of what was read", async () => {
+  const { v, cx, rows, sel, read } = await pane();
+  v.dtabs = { model: "thinking" };
+  sel(rows().find((r) => r.text === "Looking."));
+  const real = v.thinkRun;
+  v.thinkRun = async () => { throw new Error("no reader"); };
+  let c = await read();
+  expect([body(c).slice(0, 2), has(c, "th-traj-think-retry")]).toEqual([["Couldn't read the thinking from the session", "Retry"], true]);
+  // The turn has ended, so nothing reads it again on its own.
+  const failed = v.thinkReads ?? 0;
+  await read();
+  expect([v.dthink.st, v.thinkReads ?? 0]).toEqual(["err", failed]);
+  v.thinkRun = real;
+  press(c, "th-traj-think-retry", cx);
+  expect(v.dthink).toBe(null);
+  c = await read();
+  expect([body(c)[0].startsWith("first block, line 1"), has(c, "th-traj-think-retry")]).toEqual([true, false]);
+  // The transcript starts over (replaced, or cut): the thinking read from the old one goes.
+  v.restartView(v.sessions[0]);
+  expect(v.dthink).toBe(null);
+  expect(body(frame(v, cx))[0]).toBe("Reading…");
+});
+
 test("a session that keeps no thinking apart has no Thinking tab: Cursor's reply has no tabs, and its calls keep three", async () => {
   // Cursor's own place for a chat, with a made-up id.
   const id = "00000000-0000-4000-8000-0000000000c5";

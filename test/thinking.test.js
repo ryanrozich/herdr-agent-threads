@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply, parseChunk, nextChunk } from "../mods/agent-threads/core/turns.js";
 import { ledgerBuild } from "../mods/agent-threads/core/ledger.js";
-import { readThinking, turnThinking, mayThink, thinkingView, heldText, keepsThinking } from "../mods/agent-threads/core/thinking.js";
+import { readThinking, turnThinking, mayThink, thinkingView, heldText, keepsThinking, shed } from "../mods/agent-threads/core/thinking.js";
 import { pageNow } from "../mods/agent-threads/pagepane.js";
 import { rowTabs } from "../mods/agent-threads/detail.js";
 
@@ -216,10 +216,28 @@ test("a turn is found among turns that share its time, by its prompt and its num
   expect(out(await readThinking({ read: reader(g).read, ts: sg.turns[0].ts, prompt: "again", n: 1 }))).toEqual(["first"]);
 });
 
-test("the pager's tab is Output for any pick but Input, so a pick a call does not have leaves Output its pages", () => {
+test("the pager reads the text the detail shows: Output for a pick the call does not have, and nothing under Timing or Thinking", () => {
   const pages = { key: "k", input: { id: "in" }, result: { id: "out" } };
-  const of = (dtab) => pageNow({ dtab, dpage: pages, dwant: { key: "k" } })?.id;
-  expect([of(undefined), of("result"), of("input"), of("timing"), of("thinking")]).toEqual(["out", "out", "in", "out", "out"]);
+  // tab: the tab the frame found the detail shows (main.js trajFrame); dtab: the one picked.
+  const of = (dtab, tab) => pageNow({ dtab, dpage: pages, dwant: { key: "k", ...(tab ? { tab, tabFor: dtab } : {}) } })?.id ?? null;
+  expect([of(undefined), of("result", "result"), of("input", "input")]).toEqual(["out", "out", "in"]);
+  // Thinking picked on a call that has none: the detail shows Output, and it has its pages.
+  expect(of("thinking", "result")).toBe("out");
+  // A tab of figures, or Thinking, is shown: no text of the call is, so none is paged.
+  expect([of("timing", "timing"), of("thinking", "thinking")]).toEqual([null, null]);
+  // A pick made since the frame: the tab noted was for the pick before, so the new pick is read by.
+  expect(pageNow({ dtab: "input", dpage: pages, dwant: { key: "k", tab: "timing", tabFor: "timing" } })?.id).toBe("in");
+});
+
+test("a turn the read has passed keeps its time, prompt and place, and lets go of its steps, texts and counts", () => {
+  const s = newSession("s", "");
+  for (const e of [{ k: "p", o: "human", t: "Go", ts: at(0) }, { k: "h", t: "A thought." }, { k: "t", t: "Looking.", ts: at(1), id: "m1" }, { k: "u", n: "Bash", id: "c1", in: "ls", ts: at(2) }, { k: "x", id: "c1", ts: at(3), f: false },
+    { k: "m", id: "m1", u: { i: 5, o: 6, cr: 0, cc: 0 } }, { k: "t", t: "Done.", ts: at(4), a: 1, id: "m2" }, { k: "d", ms: 5000, ts: at(5) }]) apply(s, e);
+  const turn = s.turns[0];
+  expect([turn.steps.length > 0, Object.keys(turn.usage).length, turn.after.length > 0]).toEqual([true, 1, true]);
+  shed(turn);
+  expect([turn.n, turn.ts, turn.prompt]).toEqual([1, Date.parse(at(0)), "Go"]);
+  expect([turn.steps, [...turn.after], turn.usage, turn.toolNames, turn.reasoning ?? [], turn.latest]).toEqual([[], [], {}, {}, [], ""]);
 });
 
 test("only an agent whose thinking a reader keeps has the tab: Claude Code and Codex, on the model's texts and on calls", () => {
