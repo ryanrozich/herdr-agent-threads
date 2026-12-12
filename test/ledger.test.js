@@ -259,7 +259,7 @@ test("ledger filters: the lane chips take rows out, Failed only and User only li
   expect(passes({ kind: "tr", lk: "stop" }, { ...ALL_ROWS, tools: false, model: false, input: false })).toBe(true);
 });
 
-test("running rule: running only with a followed terminal, a live process and an open turn; Claude Code also needs working or blocked", () => {
+test("running rule: running only with a followed terminal, a live process, an open turn and no sign that it stopped", () => {
   const ok = { followed: true, alive: true, open: true };
   expect(turnRunning(ok)).toBe(true);
   // Any one missing: unknown, never running.
@@ -267,12 +267,9 @@ test("running rule: running only with a followed terminal, a live process and an
   expect(turnRunning({ ...ok, alive: false })).toBe(false);
   expect(turnRunning({ ...ok, open: false })).toBe(false);
   expect(turnRunning()).toBe(false);
-  // Claude Code reports a status: only working or blocked (a turn waiting on an approval) count.
-  expect(turnRunning({ ...ok, reports: true, status: "working" })).toBe(true);
-  expect(turnRunning({ ...ok, reports: true, status: "blocked" })).toBe(true);
-  for (const status of ["idle", "done", null]) expect(turnRunning({ ...ok, reports: true, status })).toBe(false);
-  // Other agents never report one: a live process with no end record is the best evidence.
-  expect(turnRunning({ ...ok, reports: false, status: null })).toBe(true);
+  // A sign that it stopped (core/ledger.js stopSign; test/inspector-running.test.js).
+  expect(turnRunning({ ...ok, stopped: true })).toBe(false);
+  expect(turnRunning({ ...ok, stopped: false })).toBe(true);
 });
 
 test("ledger: a turn with no end record that is not running says 'no result' and the last activity, and never 'running'", () => {

@@ -2,7 +2,7 @@
 // it asks m1 hello (core/remote.sh, sent as text): m1's home, and whether jq and the mod's
 // scripts are there. The scripts are put in <home>/.cache/agent-threads/core-<hash>/ on m1 once
 // (remote.js BOOT), and every lookup after that runs them from there. Without jq, or with m1 out
-// of reach, the pane says so and offers Retry.
+// of reach, the pane says so and offers Retry, after it looked three times, with why on the card.
 import { test, expect } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -136,7 +136,7 @@ test("Retry asks the machine again: jq installed meanwhile, the session is found
 
 test("a machine that cannot be reached: the pane says so and offers Retry", async () => {
   const { v, cx } = await paneOn("m9/t4");
-  expect(v.res).toEqual({ kind: "remote", on: "m9", unreachable: true });
+  expect(v.res).toEqual({ kind: "remote", on: "m9", unreachable: true, why: "hc exec: machine m9 is not connected", tries: 3 });
   const text = shown(v, cx);
   expect(text).toContain("m9 can't be reached");
   expect(clickOf(frame(v, cx), "th-retry")).not.toBe(null);
@@ -218,16 +218,22 @@ test("one script gone from the machine while .hash stays is put back at the next
   expect(boots("m1").length).toBe(2);
 }, 30000);
 
-test("a machine lost after its hello: the next lookup says it can't be reached and offers Retry", async () => {
+test("a machine lost after its hello: the next lookup says it can't be reached over the session it keeps, and offers Retry", async () => {
   const m = fakeMachine("m1");
   claudeOn(m);
   const { v, cx } = await paneOn("m1/t4");
   expect(v.res?.found?.on ?? v.res?.on).toBe("m1");
+  await settle(() => v.current()?.loaded === true && !v.reading);
   // The machine is gone; what the window knows of it (hello's answer) is still fresh.
   delete H.machines.m1;
   v.resolve(cx);
   await settle(() => !v.resolving && v.res?.kind !== "resolving");
-  expect(v.res).toEqual({ kind: "remote", on: "m1", unreachable: true });
+  // The pane has its session on screen: it stays, under a banner that says so with Retry
+  // (test/server-remote-lost.test.js has the banner's words). The card is for a pane with
+  // nothing to show.
+  expect(v.res?.kind).toBe("found");
+  expect(v.lost).toMatchObject({ on: "m1", why: "hc exec: machine m1 is not connected", tries: 3 });
+  expect(v.bannerTitles()).toEqual(["m1 can't be reached"]);
   expect(clickOf(frame(v, cx), "th-retry")).not.toBe(null);
 }, 30000);
 
@@ -284,3 +290,146 @@ test("every file BOOT sends fits one argument (Linux takes 128 KiB), and all of 
   expect(total).toBeLessThan(1048576);
   expect(REMOTE_FILES).toContain("server/rpc.js");
 });
+
+// ---- one command that fails is not the machine gone ----
+// Herdr's exec on another machine throws for one command (it took longer than its 30 s, the
+// link dropped that call) while the machine is up. The pane used to say "can't be reached" at
+// the first such throw, and stayed on the card until Retry. H.machines without m1 is the
+// harness's failed command ("hc exec: machine m1 is not connected"); a test puts it back in the
+// pane's wait between tries (cx.sleep), as a machine that answers the next command.
+const waitsOf = (cx, during = () => {}) => { const ms = []; cx.sleepHook = (n) => { ms.push(n); during(ms.length); return new Promise((r) => setTimeout(r, 0)); }; return ms; };
+const hellos = (on) => onCalls(on).filter((e) => e[3] === "-c" && e[5] === "remote.sh");
+// A test that ends with its session found lets the read finish and closes the pane, so no read
+// of its own is still writing to the window when the next test starts.
+const done = async (v) => { await settle(() => v.current()?.loaded === true); v.close(); };
+
+test("a pane opened while one command on the machine fails looks again by itself and shows the session, with no card", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m);
+  const kept = H.machines.m1;
+  delete H.machines.m1;
+  const cx = makeCx();
+  const waits = waitsOf(cx, () => { H.machines.m1 = kept; });
+  const { v } = await paneOn("m1/t4", cx);
+  expect(v.res?.kind).toBe("found");
+  expect(v.res?.on).toBe("m1");
+  // One wait, of half a second, between the look that failed and the one that answered.
+  expect(waits.filter((n) => n === 500)).toEqual([500]);
+  expect(hellos("m1").length).toBe(2);
+  expect(shown(v, cx).join(" ")).not.toContain("can't be reached");
+  await done(v);
+}, 30000);
+
+test("a look that fails once on a pane already showing its session keeps the session, and the card is never drawn", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m);
+  const { v, cx } = await paneOn("m1/t4");
+  expect(v.res?.kind).toBe("found");
+  const kept = H.machines.m1;
+  delete H.machines.m1;
+  const seen = [];
+  const waits = waitsOf(cx, () => { seen.push(v.res?.kind); H.machines.m1 = kept; });
+  v.resolve(cx);
+  await settle(() => !v.resolving);
+  expect(waits.includes(500)).toBe(true);
+  // While it waited to look again the pane still had its session, and it has it after.
+  expect(seen[0]).toBe("found");
+  expect(v.res?.kind).toBe("found");
+  expect(v.res?.unreachable).toBeUndefined();
+  await done(v);
+}, 30000);
+
+test("a machine that stays out of reach gets three looks, half a second and a second apart, then the card with Herdr's own reason and the count", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m);
+  delete H.machines.m1;
+  const cx = makeCx();
+  const waits = waitsOf(cx);
+  const { v } = await paneOn("m1/t4", cx);
+  expect(v.res).toEqual({ kind: "remote", on: "m1", unreachable: true, why: "hc exec: machine m1 is not connected", tries: 3 });
+  expect(waits.filter((n) => n === 500 || n === 1000)).toEqual([500, 1000]);
+  expect(hellos("m1").length).toBe(3);
+  const text = shown(v, cx);
+  expect(text).toContain("m1 can't be reached");
+  expect(text).toContain("Hc exec: machine m1 is not connected. Tried 3 times.");
+  // Nothing is kept of the failure: with the machine back, Retry's first look finds the session.
+  H.machines.m1 = m;
+  const n = hellos("m1").length;
+  clickOf(frame(v, cx), "th-retry")({}, cx);
+  await settle(() => !v.resolving && v.res?.kind !== "resolving");
+  expect(v.res?.kind).toBe("found");
+  expect(hellos("m1").length).toBe(n + 1);
+  await done(v);
+}, 30000);
+
+test("a command Herdr stopped at its time is said so on the card, and a first command that ends with an error gives its exit and message", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m);
+  const real = H.machines.m1;
+  // A machine whose every command throws the way Herdr's exec does for one it stopped.
+  H.machines.m1 = new Proxy(real, { get() { throw new Error("sh took longer than 30 s on m1 and was stopped"); } });
+  const cx = makeCx();
+  waitsOf(cx);
+  const { v } = await paneOn("m1/t4", cx);
+  expect(v.res?.why).toBe("sh took longer than 30 s on m1 and was stopped");
+  expect(shown(v, cx)).toContain("Sh took longer than 30 s on m1 and was stopped. Tried 3 times.");
+  H.machines.m1 = real;
+  // A machine whose first command runs and ends with an error (hello refuses a home with a
+  // quote in it, exit 4): the exit and the command's own message.
+  const odd = fakeMachine("m2");
+  odd.root = join(odd.root, 'a"b');
+  mkdirSync(odd.root);
+  const cx2 = makeCx();
+  waitsOf(cx2);
+  const two = await paneOn("m2/t4", cx2);
+  expect(two.v.res).toEqual({ kind: "remote", on: "m2", unreachable: true, why: "its first command ended with exit 4: home has a character JSON needs escaped", tries: 3 });
+  expect(shown(two.v, cx2)).toContain("Its first command ended with exit 4: home has a character JSON needs escaped. Tried 3 times.");
+}, 30000);
+
+test("a pane on the card looks again by itself after half a minute, once, and comes back when the machine answers", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m);
+  delete H.machines.m1;
+  const cx = makeCx();
+  const waits = waitsOf(cx);
+  const { v } = await paneOn("m1/t4", cx);
+  expect(v.res?.unreachable).toBe(true);
+  const every = cx.everies.find((t) => t.ms === 5000);
+  expect(every).toBeTruthy();
+  // Before half a minute: no look.
+  const n = hellos("m1").length;
+  every.fn(cx);
+  await settle(() => !v.resolving);
+  expect(hellos("m1").length).toBe(n);
+  // After it, still out of reach: one look, no wait for a second, and the count goes up.
+  v.lostAt = Date.now() - 31000;
+  waits.length = 0;
+  every.fn(cx);
+  await settle(() => !v.resolving && hellos("m1").length > n);
+  expect(hellos("m1").length).toBe(n + 1);
+  expect(waits.filter((x) => x === 500)).toEqual([]);
+  expect(v.res?.tries).toBe(4);
+  // The machine answers: the next of those looks shows the session.
+  H.machines.m1 = m;
+  v.lostAt = Date.now() - 31000;
+  every.fn(cx);
+  await settle(() => !v.resolving && v.res?.kind === "found");
+  expect(v.res?.kind).toBe("found");
+  await done(v);
+}, 30000);
+
+test("commands that each take Herdr's 30 s get one more look, not two: the 40 s span counts from before the first", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m);
+  delete H.machines.m1;
+  const cx = makeCx();
+  waitsOf(cx);
+  // The clock moves 30 s with each hello made, as when Herdr stops each at its time.
+  const real = Date.now;
+  Date.now = () => real() + 30000 * hellos("m1").length;
+  let v;
+  try { ({ v } = await paneOn("m1/t4", cx)); } finally { Date.now = real; }
+  expect(hellos("m1").length).toBe(2);
+  expect(v.res).toMatchObject({ kind: "remote", on: "m1", unreachable: true, tries: 2 });
+  v.close();
+}, 30000);
