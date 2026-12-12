@@ -325,17 +325,21 @@ export class TabViewMethods {
     const mark = turnMark(w.turn);
     const tok = (this.thinkTok = (this.thinkTok ?? 0) + 1);
     const was = this.thinkEntry();
+    const of = this.sessions[w.si];
     // What a read before this one brought stays on screen while the turn is read again.
-    this.dthink = was?.st === "ok" ? { ...was, busy: tok, busyAt: Date.now() } : { key: w.key, st: "wait", busy: tok, busyAt: Date.now() };
+    this.dthink = was?.st === "ok" ? { ...was, busy: tok, busyAt: Date.now() } : { key: w.key, of, st: "wait", busy: tok, busyAt: Date.now() };
+    // Another turn the pane holds has this one's time and prompt: a read from the first line
+    // with that time would find the first of them, so the turn is read from the top, by its number.
+    const twin = w.ts != null && (of?.turns ?? []).some((x) => x !== w.turn && x.ts === w.ts && x.prompt === w.turn?.prompt);
     cx.spawn(async (cx) => {
       let got = null;
       let failed = false;
       try {
-        got = await readThinking({ read: (offset, chunk) => this.thinkRun(w.file, w.on, offset, chunk), seek: (iso) => this.thinkSeek(w.file, w.on, iso), ts: w.ts, prompt: w.prompt, n: w.n, alive: () => !this.forgotten && this.thinkTok === tok });
+        got = await readThinking({ read: (offset, chunk) => this.thinkRun(w.file, w.on, offset, chunk), seek: twin ? null : (iso) => this.thinkSeek(w.file, w.on, iso), ts: w.ts, prompt: w.prompt, n: w.n, alive: () => !this.forgotten && this.thinkTok === tok });
       } catch { failed = true; }
       // Closed meanwhile, or another read took its place.
       if (this.forgotten || this.thinkTok !== tok || (!got && !failed)) return;
-      this.dthink = got ? { key: w.key, st: "ok", found: got.found, cells: got.cells, mark, at: Date.now() } : { key: w.key, st: "err", mark, at: Date.now() };
+      this.dthink = got ? { key: w.key, of, st: "ok", found: got.found, cells: got.cells, mark, at: Date.now() } : { key: w.key, of, st: "err", mark, at: Date.now() };
       cx.notify();
     });
   }

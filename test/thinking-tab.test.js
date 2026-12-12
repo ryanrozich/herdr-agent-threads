@@ -227,6 +227,32 @@ test("a read that failed says so with Retry, which reads again, and a session th
   v.restartView(v.sessions[0]);
   expect(v.dthink).toBe(null);
   expect(body(frame(v, cx))[0]).toBe("Reading…");
+  // And with another tab shown, so that no turn's thinking is wanted: read, then Message, then the restart.
+  c = await read();
+  expect(body(c)[0].startsWith("first block, line 1")).toBe(true);
+  v.dtabs = { model: "message" };
+  frame(v, cx);
+  expect([v.twant, v.dthink?.st]).toEqual([null, "ok"]);
+  v.restartView(v.sessions[0]);
+  expect(v.dthink).toBe(null);
+});
+
+test("of two turns with the same time and prompt, each shows its own thinking: neither is read from the first line with that time", async () => {
+  const file = write(join(dir, "twins.jsonl"), [user(0, "First"), said(1, "m0", [think("Early."), text("Done one.")], "end_turn"),
+    user(100, "Again"), said(101, "m1", [think("The first of two."), text("One.")], "end_turn"),
+    user(100, "Again"), said(102, "m2", [think("The second of two."), text("Two.")], "end_turn")]);
+  const { v, rows, sel, read } = await pane(PLACES[1], plain(file));
+  v.dtabs = { model: "thinking" };
+  const before = v.thinkSeeks ?? 0;
+  sel(rows(3).find((r) => r.text === "Two."));
+  expect(body(await read())[0]).toBe("The second of two.");
+  sel(rows(2).find((r) => r.text === "One."));
+  expect(body(await read())[0]).toBe("The first of two.");
+  expect(v.thinkSeeks ?? 0).toBe(before);
+  // A turn with a time of its own is still read from its line.
+  sel(rows(1).find((r) => r.text === "Done one."));
+  expect(body(await read())[0]).toBe("Early.");
+  expect(v.thinkSeeks ?? 0).toBe(before + 1);
 });
 
 test("a session that keeps no thinking apart has no Thinking tab: Cursor's reply has no tabs, and its calls keep three", async () => {
