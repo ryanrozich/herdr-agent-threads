@@ -354,8 +354,6 @@ test("a tab with nothing to show says why, drawn from the entry", async () => {
   // No whole input (an agent calls.sh reads none for): the summary, said so.
   const sum = await say({ st: "ok", input: "cd /work/docs-site && npm run lint", out: "ok", lines: 1 }, "input");
   expect(sum).toContain("The summary only: Threads does not read this agent's whole input");
-  const cut = await say({ ...LINT, whole: "z".repeat(16384), wholeLen: 41200 }, "input");
-  expect(cut).toContain("Cut at 16,384 of 41,200 characters");
 });
 
 test("the $ line takes two lines in a tall detail and one in the 291 px pane's", async () => {

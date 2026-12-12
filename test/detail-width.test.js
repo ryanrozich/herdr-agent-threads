@@ -203,7 +203,9 @@ async function dragBy(v, cx, dx) {
   await settled(cx);
 }
 
-test("on the Output tab both ways into the viewer say output in their tooltips: the cut line's button and the button under the text", async () => {
+// The detail reads the output to its end, so there is no cut line and no second Open in viewer:
+// the one way into the viewer is the button under the text.
+test("on the Output tab the way into the viewer and Copy say output in their tooltips, and the cut line's button is gone", async () => {
   for (const p of [...BESIDE, UNDER]) {
     const { v, cx } = await detailPane(p);
     const c = frame(v, cx);
@@ -213,9 +215,8 @@ test("on the Output tab both ways into the viewer say output in their tooltips: 
       if (end < 0) end = c.length;
       return i < 0 ? null : c.slice(i, end).find((e) => e[0] === "tooltip")?.[1] ?? null;
     };
-    // 120 lines of output: 60 shown, so the cut line has its Open in viewer.
     expect([p[0], v.trajReport().call.tab, v.trajReport().call.labels.result]).toEqual([p[0], "result", "Output 120"]);
-    expect([p[0], tipOf("th-traj-out-more"), tipOf("th-traj-detail-view"), tipOf("th-traj-detail-copy")]).toEqual([p[0], "Open the output in the viewer (o)", "Open the output in the viewer (o)", "Copy the output"]);
+    expect([p[0], tipOf("th-traj-out-more"), tipOf("th-traj-detail-view"), tipOf("th-traj-detail-copy")]).toEqual([p[0], null, "Open the output in the viewer (o)", "Copy the output"]);
   }
 });
 
