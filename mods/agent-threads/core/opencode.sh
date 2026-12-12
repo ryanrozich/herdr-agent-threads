@@ -122,12 +122,17 @@ calls)
   [ "${THREADS_WHOLE:-}" = 1 ] && cap=4194304 mark=1
   # The session server's paged detail (THREADS_WHOLE=2): the whole of it, cut there in pages.
   [ "${THREADS_WHOLE:-}" = 2 ] && cap=2147483647 mark=0
+  # calls.sh --page out:<from>:<max> (the detail's pages): that page of the result, with its
+  # whole length in characters on the same line ("chars"). calls.sh has checked the numbers.
+  off=0 page=0
+  [ "${THREADS_PART:-}" = out ] && off=${THREADS_FROM:-0} cap=${THREADS_MAX:-24576} mark=0 page=1
   sql=opencode-calls.sql
   if v2 "$db" && [ "$(q "$db" "select count(*) from (select 1 from session_message where session_id='$sid' limit 1);")" = 1 ]; then
     sql=opencode-calls-v2.sql
   fi
   sqlite3 -readonly -batch -noheader -cmd ".timeout 3000" -cmd ".parameter set :sid '$sid'" \
-    -cmd ".parameter set :ids '[$ids]'" -cmd ".parameter set :cap $cap" -cmd ".parameter set :mark $mark" "$db" < "$here/$sql" ;;
+    -cmd ".parameter set :ids '[$ids]'" -cmd ".parameter set :cap $cap" -cmd ".parameter set :mark $mark" \
+    -cmd ".parameter set :off $off" -cmd ".parameter set :page $page" "$db" < "$here/$sql" ;;
 *)
   echo "usage: opencode.sh db|sessions|peers|read|calls ..." >&2
   exit 2 ;;
