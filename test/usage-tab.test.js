@@ -97,9 +97,9 @@ test("a press on a tab shows it, and the tab picked stays for the next heading, 
   expect(body(c)[2]).toBe("400");
   // A text the model wrote has its own pick: it opens on Message, with the row's fields and words.
   c = sel(2, "text");
-  expect(tabs(c)).toEqual(["Message", "Usage"]);
+  expect(tabs(c)).toEqual(["Message", "Usage", "Thinking"]);
   expect(body(c)).toContain("Looking at 2.");
-  expect(v.trajReport().tabs).toMatchObject({ kind: "model", list: ["message", "usage"], tab: "message" });
+  expect(v.trajReport().tabs).toMatchObject({ kind: "model", list: ["message", "usage", "thinking"], tab: "message" });
   press(c, "th-traj-tab-usage", cx);
   c = frame(v, cx);
   expect(body(c).slice(0, 13)).toEqual(["This response", "New input", "200", "Cache write", "10", "Cache read", "1,000", "Output", "5", "Total", "215", "Context", "1,210 tokens in this response's prompt"]);
@@ -133,8 +133,8 @@ test("a prompt's row has no tabs, and [ and ] do nothing there", async () => {
   expect(v.detailHasTabs()).toBe(false);
 });
 
-test("a session with no token counts has no Usage tab: a heading opens on Turn beside Timing, and a text has no tab line", async () => {
-  const { v, cx, sel } = await pane(PLACES[1], { counts: false });
+test("a session with no token counts has no Usage tab: a heading opens on Turn beside Timing, and a text on Message", async () => {
+  const { v, sel } = await pane(PLACES[1], { counts: false });
   // A pick made in a session that had counts does not show a tab this session lacks.
   v.dtabs = { turn: "usage", model: "usage" };
   let c = sel(2, "head");
@@ -142,8 +142,8 @@ test("a session with no token counts has no Usage tab: a heading opens on Turn b
   expect(body(c).slice(0, 1)).toEqual(["Started"]);
   expect(v.trajReport().tabs).toMatchObject({ kind: "turn", list: ["turn", "timing"], tab: "turn" });
   c = sel(2, "text");
-  expect(v.ledgerAction("ltabNext", cx)).toBe(false);
-  expect(tabs(c)).toBe(null);
+  expect(tabs(c)).toEqual(["Message", "Thinking"]);
+  expect(v.trajReport().tabs).toMatchObject({ kind: "model", list: ["message", "thinking"], tab: "message" });
   expect(body(c)).toContain("Looking at 2.");
 });
 

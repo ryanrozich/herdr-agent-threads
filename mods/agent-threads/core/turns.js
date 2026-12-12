@@ -447,6 +447,8 @@ function addStep(s, turn, name, id = null, e = null, owner = turn) {
   const steps = turn.steps;
   const text = turn.after.join("\n\n").trim();
   const reason = turn.reasoning?.join("\n\n") || "";
+  // Blocks with no text, before textStep adds to them the reasoning of a text it drops.
+  const withheld = turn.held ?? 0;
   const held = textStep(turn, text, reason);
   // A text step ends the group before it; past STEP_MAX no text is added, so calls join it.
   // Subagent calls make a group of their own, apart from the commands and reads around them.
@@ -456,6 +458,12 @@ function addStep(s, turn, name, id = null, e = null, owner = turn) {
   if (g?.k !== "group") { g = { k: "group", calls: [], count: 0 }; if (agent) g.agent = true; steps.push(g); }
   if (!text && reason) g.r = g.r ? `${g.r}\n\n${reason}` : reason;
   if (held) g.h = (g.h ?? 0) + held;
+  // The same by call, for a read that wants one call's reasoning (core/thinking.js): what came
+  // before this call with no text between, or with a text that was dropped past STEP_MAX (its
+  // reasoning is text the session has, not withheld), under the call's place in the group
+  // (g.count, which goes on past the calls the group names).
+  if ((!text || held > withheld) && reason) (g.rc ??= {})[g.count] = reason;
+  if (Math.min(withheld, held)) (g.hc ??= {})[g.count] = Math.min(withheld, held);
   if (g.calls.length < STEP_CALLS) {
     g.calls.push(String(name ?? "tool"));
     // The call's id in the transcript, for calls.sh to find its input and output on demand.

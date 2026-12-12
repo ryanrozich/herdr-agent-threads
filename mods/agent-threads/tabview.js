@@ -10,9 +10,32 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { droppedOf } from "./budget.js";
-import { rowTabs, tabKind, tabNow, stepTab, sheetTab, TAB_FIRST } from "./detail.js";
-import { sessionCounted, turnSheet, stepSheet } from "./core/usage.js";
+import { rowTabs, tabKind, tabNow, stepTab, sheetTab, TAB_FIRST, THINK_PAGE } from "./detail.js";
+import { harnessOfFile } from "./harness.js";
+import { keepsThinking, mayThink, readThinking, thinkingView } from "./core/thinking.js";
+import { keepsSteps, subFile, newSteps, readSteps, stepList, stepsView } from "./core/steps.js";
+import { LEDGER_KINDS } from "./ledger.js";
+import { sessionCounted, turnSheet, stepSheet, num } from "./core/usage.js";
 import { turnTiming, callTiming } from "./core/timing.js";
+
+// How long a Thinking tab stays shown before its turn is read, in ms: stepping through rows
+// with the tab picked reads nothing for the rows passed.
+const THINK_SETTLE_MS = 200;
+// A running turn's thinking is read again when the turn has a new step, and no sooner than
+// this after the read before, in ms: each read starts from the top of the session.
+const THINK_AGAIN_MS = 5000;
+// A read that has not answered in this long is lost (a machine that went away): the tab reads
+// again, and the lost read stops at its next chunk.
+const THINK_WAIT_MS = 60000;
+// How often a running subagent's transcript is read on, in ms: a new step shows within two
+// seconds of being written.
+const STEPS_AGAIN_MS = 1500;
+// After a read that failed, a running subagent's transcript is tried again this often.
+const STEPS_ERR_MS = 10000;
+// What of a turn a new step changes: its steps, the last group's calls, the texts since, its end.
+const turnMark = (t) => `${t?.steps?.length ?? 0}.${t?.steps?.at(-1)?.count ?? 0}.${t?.after?.length ?? 0}.${t?.done ? 1 : 0}`;
+// A step row's cell in its turn (core/ledger.js: the last part of its key).
+const cellOf = (r) => Number(String(r?.key).split(":").pop());
 
 export class TabViewMethods {
   // The tabs the detail of row r has, in order, and the one shown: { kind, tabs, tab }. kind is
@@ -21,7 +44,14 @@ export class TabViewMethods {
   rowTabs(r, read = Boolean(r?.call && this.dwant?.key)) {
     const kind = tabKind(r, read);
     if (!kind) return { kind: null, tabs: [], tab: null };
-    const tabs = rowTabs(kind, { usage: sessionCounted(this.sessions[r.si]) });
+    const s = this.sessions[r.si];
+    // Thinking: for an agent whose thinking a reader keeps, on a text and on a call that no
+    // text comes straight before (core/thinking.js mayThink).
+    const thinking = kind !== "turn" && Boolean(s?.file) && keepsThinking(harnessOfFile(s.file)) && mayThink(r.turn, cellOf(r));
+    // Steps: on a call that started a subagent, for an agent that writes the subagent's own
+    // transcript where the session names it (core/steps.js keepsSteps).
+    const steps = kind === "call" && Boolean(r.sub) && Boolean(s?.file) && keepsSteps(harnessOfFile(s.file));
+    const tabs = rowTabs(kind, { usage: sessionCounted(s), thinking, steps });
     const picked = kind === "call" ? this.dtab : this.dtabs?.[kind];
     return { kind, tabs, tab: tabNow(tabs, picked, TAB_FIRST[kind]) };
   }
@@ -48,7 +78,7 @@ export class TabViewMethods {
   // until the session, its turns, the turn's counts or the row itself change (a turn's rows are
   // made again when the turn moves on). null for a tab that is no sheet.
   tabSheet(r, tab) {
-    if (!sheetTab(tab)) return null;
+    if (!sheetTab(tab) || tab === "thinking" || tab === "steps") return null;
     const s = this.sessions[r.si];
     const turn = r.turn;
     // A row of a turn the pane does not hold (ledgerfeed.js, r.old) has no turn: its times are
@@ -92,15 +122,16 @@ export class TabViewMethods {
   // sheet a figures tab shows.
   tabReport(r) {
     const { kind, tabs, tab } = this.rowTabs(r);
-    return { kind, list: tabs, tab, sheet: tab ? this.tabSheet(r, tab) : null };
+    return { kind, list: tabs, tab, sheet: tab ? this.tabSheet(r, tab) : null, thinking: tab === "thinking" ? this.thinkReport() : null, steps: tab === "steps" ? this.stepsReport() : null };
   }
   // The tab buttons of a detail, in a row's chain: each takes a press, and the one shown is
   // raised. labels: each tab's words (detail.js tabLabels).
-  tabButtons(t, kind, tabs, tab, labels) {
+  // tight: five tabs in a narrow detail, drawn closer and a little smaller (detail.js TABS_TIGHT_W).
+  tabButtons(t, kind, tabs, tab, labels, tight = false) {
     return tabs.map((key) => {
       const on = tab === key;
-      return h_flex().id(`th-traj-tab-${key}`).flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer()
-        .text_size(12).text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.raised))
+      return h_flex().id(`th-traj-tab-${key}`).flex_none().h(24).px(tight ? 5 : 8).items_center().rounded(5).cursor_pointer()
+        .text_size(tight ? 11.5 : 12).text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.raised))
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click((_e, cx) => { cx.stop_propagation(); this.pickTab(kind, key); cx.notify(); })
         .child(labels[key]);
@@ -133,9 +164,232 @@ export class TabViewMethods {
   }
   // The body of a detail's figures tab: the sheet's lines in a scroll area of the row's and the
   // tab's own, so each starts at the top and a redraw keeps its place.
-  sheetBody(t, r, tab, inner) {
+  sheetBody(t, r, tab, inner, inks = null) {
     return v_flex().id("th-traj-detail-body").flex_1().min_h(0)
-      .child(v_flex().id(`th-traj-detail-scroll:${r.key}:${tab}`).flex_1().min_h(0).overflow_y_scrollbar().px(12).py(8).gap(6)
-        .children(this.sheetLines(t, this.tabSheet(r, tab), inner)));
+      .child(v_flex().id(`th-traj-detail-scroll:${r.key}:${tab}`).flex_1().min_h(0).overflow_y_scrollbar().px(12).py(8).gap(tab === "steps" ? 2 : 6)
+        .children(tab === "thinking" ? this.thinkLines(t, r, inner) : tab === "steps" ? this.stepLines(t, r, inner, inks) : this.sheetLines(t, this.tabSheet(r, tab), inner)));
+  }
+
+  // ---- Steps: what a subagent did, read from its own transcript when its tab is picked ----
+  // The subagent whose steps the detail shows, stored by the frame that draws it (trajFrame) as
+  // one plain assignment, or null when no Steps tab shows. The 120 ms timer acts on it
+  // (stepsTick), as it does for a call's detail and for Thinking. file is null where the session
+  // does not name the subagent (no launch record read for the call).
+  stepsWant(r) {
+    if (!r || this.rowTabs(r).tab !== "steps") return null;
+    const s = this.sessions[r.si];
+    if (!s?.file) return null;
+    const a = s.agents?.get(r.call) ?? null;
+    let id = null;
+    // The subagent's record under its id is the call's own record; in a session that came from
+    // a session server the two are copies, told by the call's id on the record.
+    if (a) for (const [k, v] of s.agentIds ?? []) if (v === a || (v?.id != null && v.id === r.call)) { id = k; break; }
+    const file = subFile(s.file, harnessOfFile(s.file), id);
+    const key = `${s.on ?? ""}|${file ?? `${s.file}#${r.call}`}`;
+    // Running by the row's own words, which follow the running rule (core/ledger.js): a
+    // subagent the session last saw running, in a session nothing is at work in, is not read
+    // again and again.
+    const live = Boolean(r.open) || r.sub?.state === "running" || r.sub?.state === "async_launched";
+    const w = this.swant;
+    if (w?.key === key) { w.live = live; w.srv = Boolean(s.srv); return w; }
+    return { key, file, sfile: s.file, agent: id, on: s.on ?? null, srv: Boolean(s.srv), si: r.si, live, at: Date.now() };
+  }
+  stepsEntry() {
+    const w = this.swant;
+    return w && this.dsteps?.key === w.key ? this.dsteps : null;
+  }
+  // Whether the wanted subagent's transcript is to be read now: not read yet; not read since
+  // its tab was shown again (so coming back reads what was added, or tries a failed read
+  // again); running, and STEPS_AGAIN_MS since the last read (STEPS_ERR_MS after one that
+  // failed); or ended since the last read, once more. A read that never answered is taken as
+  // lost after THINK_WAIT_MS.
+  stepsDue() {
+    const w = this.traj ? this.swant : null;
+    if (!w?.file) return false;
+    const e = this.stepsEntry();
+    if (!e) return true;
+    if (e.busy) return Date.now() - e.busyAt > THINK_WAIT_MS;
+    if ((e.from ?? e.at) < w.at) return true;
+    if (w.live) return Date.now() - e.at >= (e.st === "err" ? STEPS_ERR_MS : STEPS_AGAIN_MS);
+    return Boolean(e.live) && e.st !== "err";
+  }
+  // For the 120 ms timer's own test (fastBusy).
+  stepsBusy() {
+    const w = this.traj ? this.swant : null;
+    if (!w?.file) return false;
+    const e = this.stepsEntry();
+    return !e || Boolean(e.busy) || w.live || (e.from ?? e.at) < w.at || (Boolean(e.live) && e.st !== "err");
+  }
+  // From the 120 ms timer: reads the wanted subagent's transcript on from where the last read
+  // ended, and makes its list again. One subagent's read is kept, the last one shown.
+  stepsTick(cx) {
+    const w = this.swant;
+    if (this.dsteps && (!this.traj || (w && w.key !== this.dsteps.key))) { this.dsteps = null; this.stepsTok = (this.stepsTok ?? 0) + 1; }
+    if (!this.stepsDue() || Date.now() - w.at < THINK_SETTLE_MS) return;
+    const tok = (this.stepsTok = (this.stepsTok ?? 0) + 1);
+    const was = this.stepsEntry();
+    // A read that never answered: if a server was asked, it is asked no more for this call.
+    if (was?.busy) this.askLost(w);
+    const live = w.live;
+    // When the read starts: one that began before the tab was come back to has not seen what
+    // was written since, however late it ends (stepsDue).
+    const from = Date.now();
+    // A read lost on the way starts the transcript again: what it had applied is not known.
+    // A state the server sent is not a read of this pane's: the script starts its own.
+    const mine = was?.st === "ok" && !was.busy && was.reader?.offset != null ? was.reader : newSteps(w.file);
+    this.dsteps = was?.st === "ok" ? { ...was, busy: tok, busyAt: Date.now() } : { key: w.key, st: "wait", busy: tok, busyAt: Date.now() };
+    cx.spawn(async (cx) => {
+      let ok = false;
+      let failed = false;
+      let reader = mine;
+      try {
+        // Through the session's server where it has the op (it keeps the read between
+        // requests); else, or when it does not answer, with the script, from this pane's own read.
+        const got = await this.stepsAsk(w);
+        if (got) { reader = got; ok = true; }
+        else if (!this.forgotten && this.stepsTok === tok) ok = await readSteps(reader, (offset, chunk) => this.stepsRun(w.file, w.on, offset, chunk), () => !this.forgotten && this.stepsTok === tok, () => this.stepsStart(w.file, w.on, w.sfile));
+      } catch { failed = true; }
+      if (this.forgotten || this.stepsTok !== tok || (!ok && !failed)) return;
+      this.dsteps = failed ? { key: w.key, st: "err", live, from, at: Date.now() }
+        : { key: w.key, st: "ok", reader, missing: reader.missing, list: reader.missing ? null : stepList(reader, { going: live }), live, from, at: Date.now() };
+      cx.notify();
+    });
+  }
+  // The Steps tab's lines for row r: one dim line of what the subagent did in all, then its
+  // steps, oldest first, one line each: the kind's mark in its colour, the tool's name (or
+  // Text, Reply), the first words and how long it took. A failed call has the failed colour, as
+  // in the Inspector's own list. inks: the Inspector's colours (ledger.js trajInks).
+  stepLines(t, r, inner, inks) {
+    const w = this.swant;
+    const v = stepsView(this.stepsEntry(), r, { file: Boolean(w?.file), live: Boolean(w?.live) });
+    const mono = this.mono();
+    const out = [];
+    const dim = (id, text) => div().id(id).w(inner).text_size(11.5).text_color(t.dim).child(text);
+    if (v.head) out.push(dim("th-traj-steps-head", v.head).pb(4));
+    if (v.note) out.push(dim("th-traj-steps-note", v.note).pb(v.steps.length ? 4 : 0));
+    v.steps.forEach((st, i) => {
+      const k = LEDGER_KINDS[st.lk];
+      const ink = st.failed ? t.blocked : inks?.[k?.ink] ?? t.dim;
+      out.push(h_flex().id(`th-traj-step-${i}`).w(inner).h(20).gap(6).items_center()
+        .child(div().flex_none().w(6).h(6).rounded(3).bg(ink))
+        .child(div().flex_none().max_w(96).truncate().text_size(12).text_color(st.failed ? t.blocked : t.muted).when(st.kind === "call", (el) => el.font_family(mono)).child(st.name))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(st.failed ? t.blocked : t.foreground).child(st.text))
+        .when(Boolean(st.took), (el) => el.child(div().flex_none().font_family(mono).text_size(11.5).text_color(st.failed ? t.blocked : t.dim).child(st.failed ? `failed · ${st.took}` : st.took)))
+        .when(st.failed && !st.took, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.blocked).child("failed"))));
+    });
+    return out;
+  }
+  stepsReport() {
+    const e = this.stepsEntry();
+    return this.swant ? { key: this.swant.key, file: this.swant.file, live: this.swant.live, st: e?.st ?? null, busy: Boolean(e?.busy), missing: Boolean(e?.missing), total: e?.list?.total ?? null, shown: e?.list?.steps.length ?? null, reads: this.stepsReads ?? 0 } : null;
+  }
+
+  // ---- Thinking: what the model thought before a step, read when its tab is picked ----
+  // The turn whose thinking the detail shows, stored by the frame that draws it (trajFrame) as
+  // one plain assignment, or null when no Thinking tab shows. The 120 ms timer acts on it
+  // (thinkTick): nothing is read at a selection or in a draw, and nothing at all for a row whose
+  // Thinking tab is not the one shown.
+  thinkWant(r) {
+    if (!r || this.rowTabs(r).tab !== "thinking") return null;
+    const s = this.sessions[r.si];
+    const turn = r.turn;
+    if (!s?.file || !turn) return null;
+    const n = turn.n != null ? turn.n + droppedOf(s) : null;
+    const key = `${s.on ?? ""}|${s.file}|${turn.ts ?? ""}|${n ?? ""}`;
+    const w = this.twant;
+    if (w?.key === key) { w.turn = turn; w.srv = Boolean(s.srv); return w; }
+    return { key, file: s.file, on: s.on ?? null, srv: Boolean(s.srv), si: r.si, turn, ts: turn.ts ?? null, prompt: typeof turn.prompt === "string" ? turn.prompt : null, n, at: Date.now() };
+  }
+  // The read's answer for the wanted turn, or null: { key, st, found, cells, mark, at, busy }.
+  thinkEntry() {
+    const w = this.twant;
+    return w && this.dthink?.key === w.key ? this.dthink : null;
+  }
+  // Whether the wanted turn's thinking is to be read now: none read yet, or the turn has a new
+  // step since the read (so a turn that ended is read once more and then no more), and for a
+  // read after the first, THINK_AGAIN_MS since the one before. A read that failed waits for the
+  // turn to move too. One that never answered is taken as lost after THINK_WAIT_MS.
+  thinkDue() {
+    const w = this.traj ? this.twant : null;
+    if (!w) return false;
+    const s = this.sessions[w.si];
+    if (s?.file !== w.file || (s?.on ?? null) !== (w.on ?? null)) return false;
+    const e = this.thinkEntry();
+    if (!e) return true;
+    if (e.busy) return Date.now() - e.busyAt > THINK_WAIT_MS;
+    return e.mark !== turnMark(w.turn) && Date.now() - e.at >= THINK_AGAIN_MS;
+  }
+  // For the 120 ms timer's own test (fastBusy): a read still running, or one to start (now, or
+  // once THINK_AGAIN_MS has gone by).
+  thinkBusy() {
+    const w = this.traj ? this.twant : null;
+    const e = w ? this.thinkEntry() : null;
+    return Boolean(w) && (!e || Boolean(e.busy) || e.mark !== turnMark(w.turn));
+  }
+  // From the 120 ms timer: reads the wanted turn's thinking once its tab has stayed put for
+  // THINK_SETTLE_MS. One turn's thinking is kept, the last one read.
+  thinkTick(cx) {
+    const w = this.twant;
+    // Out of the Inspector, or on to another turn: what was read is let go (a read still
+    // running ends at its next chunk, its answer for no one).
+    if (this.dthink && (!this.traj || (w && w.key !== this.dthink.key))) { this.dthink = null; this.thinkTok = (this.thinkTok ?? 0) + 1; }
+    if (!this.thinkDue() || Date.now() - w.at < THINK_SETTLE_MS) return;
+    const mark = turnMark(w.turn);
+    const tok = (this.thinkTok = (this.thinkTok ?? 0) + 1);
+    const was = this.thinkEntry();
+    // A read that never answered: if a server was asked, it is asked no more for this turn.
+    if (was?.busy) this.askLost(w);
+    const of = this.sessions[w.si];
+    // What a read before this one brought stays on screen while the turn is read again.
+    this.dthink = was?.st === "ok" ? { ...was, busy: tok, busyAt: Date.now() } : { key: w.key, of, st: "wait", busy: tok, busyAt: Date.now() };
+    // Another turn the pane holds has this one's time and prompt: a read from the first line
+    // with that time would find the first of them, so the turn is read from the top, by its number.
+    const twin = w.ts != null && (of?.turns ?? []).some((x) => x !== w.turn && x.ts === w.ts && x.prompt === w.turn?.prompt);
+    cx.spawn(async (cx) => {
+      let got = null;
+      let failed = false;
+      try {
+        // Through the session's server where the session is read through one that has the op;
+        // else, or when it does not answer, with the script on the session's machine.
+        // (Not for a turn with a twin: the server would find the first of the two by its time.)
+        got = twin ? null : await this.thinkAsk(w);
+        if (!got && !this.forgotten && this.thinkTok === tok) got = await readThinking({ read: (offset, chunk) => this.thinkRun(w.file, w.on, offset, chunk), seek: twin ? null : (iso) => this.thinkSeek(w.file, w.on, iso), ts: w.ts, prompt: w.prompt, n: w.n, alive: () => !this.forgotten && this.thinkTok === tok });
+      } catch { failed = true; }
+      // Closed meanwhile, or another read took its place.
+      if (this.forgotten || this.thinkTok !== tok || (!got && !failed)) return;
+      this.dthink = got ? { key: w.key, of, st: "ok", found: got.found, cells: got.cells, mark, at: Date.now() } : { key: w.key, of, st: "err", mark, at: Date.now() };
+      cx.notify();
+    });
+  }
+  // What was read is let go and a read still out answers no one, so the next tick reads again:
+  // Retry's press, and a session that starts over (main.js restartView).
+  thinkAgain() {
+    this.dthink = null;
+    this.thinkTok = (this.thinkTok ?? 0) + 1;
+    if (this.twant) this.twant.at = 0;
+  }
+  // The Thinking tab's lines for row r: the step's thinking as the session has it, the first
+  // THINK_PAGE characters with Show more under them, then one dim line for what there is no text
+  // of: blocks the session has no text of, a step with no thinking, a read still running or one that failed.
+  thinkLines(t, r, inner) {
+    const v = thinkingView(this.thinkEntry(), cellOf(r), harnessOfFile(this.sessions[r.si]?.file ?? ""));
+    const page = this.dthinkN?.key === r.key ? this.dthinkN : (this.dthinkN = { key: r.key, n: THINK_PAGE });
+    const text = v.text.length > page.n ? v.text.slice(0, page.n) : v.text;
+    const out = [];
+    if (text) out.push(div().id("th-traj-think-text").w(inner).text_size(12).text_color(t.foreground).child(text));
+    if (text.length < v.text.length) out.push(h_flex().id("th-traj-think-more").w(inner).gap(8).items_center()
+      .child(div().text_size(11.5).text_color(t.dim).child(`Showing the first ${num(text.length)} of ${num(v.text.length)} characters`))
+      .child(h_flex().id("th-traj-think-all").on_click((_e, cx) => { cx.stop_propagation(); page.n *= 4; cx.notify(); })
+        .flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer().text_size(12).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).child("Show more")));
+    if (v.note) out.push(div().id("th-traj-think-note").w(inner).text_size(11.5).text_color(t.dim).child(v.note));
+    // A read that failed is not tried again until the turn moves: Retry reads it now.
+    if (v.st === "err") out.push(h_flex().id("th-traj-think-retry").on_click((_e, cx) => { cx.stop_propagation(); this.thinkAgain(); if (cx?.timer) this.fastWake(cx); cx.notify(); })
+      .flex_none().self_start().h(24).px(8).items_center().rounded(5).cursor_pointer().text_size(12).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).child("Retry"));
+    return out;
+  }
+  // The debug report's part.
+  thinkReport() {
+    const e = this.thinkEntry();
+    return this.twant ? { key: this.twant.key, st: e?.st ?? null, busy: Boolean(e?.busy), cells: e?.cells ? [...e.cells.keys()] : null, reads: this.thinkReads ?? 0 } : null;
   }
 }
