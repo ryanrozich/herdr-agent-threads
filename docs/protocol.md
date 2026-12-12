@@ -433,6 +433,7 @@ A step (`tr`) also has:
 | `failed` | The call failed. |
 | `call` | For a call: its id, for `calls` and `detail`. |
 | `out` | For a call: the first line of its result, when the reader kept one. |
+| `by` | For a `text` or a `reply`: the model response that wrote it. A string is that response's id, the key of its count in the turn's `usage` (which may not hold it: a response with no count); a number is its place among the turn's token counts (the values of `usage`, in order), for an agent whose session does not name a text's response. Left out when the session does not say. |
 | `sub` | For a subagent call: `{ "state", "tokens" }`. |
 | `sender` | For a prompt from another agent: its name, else `null`. |
 | `notice` | `true` for a turn that started by itself (a task notification, a goal). |

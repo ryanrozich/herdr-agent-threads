@@ -83,7 +83,7 @@ def prompt($l; $m):
 
 def reply($l; $m):
   ( $m.content[]? | select(type == "object")
-    | if .type == "text" and ((.text // "") | length) > 0 then {k: "t", t: (.text | cap)} + (if $m.stopReason == "stop" then {a: 1} else {} end)
+    | if .type == "text" and ((.text // "") | length) > 0 then {k: "t", t: (.text | cap)} + (if $m.stopReason == "stop" then {a: 1} else {} end) + (if ($l.id | type) == "string" then {id: $l.id} else {} end)
       elif .type == "toolCall" then {k: "u", n: (.name // "tool"), id: .id, ts: $l.timestamp}
       else empty end ),
   # input leaves out the cached tokens already, and output counts reasoning.

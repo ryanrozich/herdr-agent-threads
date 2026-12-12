@@ -35,6 +35,7 @@
    }
   ],
   "afterAt": null,
+  "afterBy": 2,
   "usage": {
    "step-1": {
     "i": 11400,
@@ -105,6 +106,7 @@
    }
   ],
   "afterAt": null,
+  "afterBy": 1,
   "usage": {
    "step-7": {
     "i": 2600,

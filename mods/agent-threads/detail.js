@@ -188,11 +188,42 @@ export function tabLabels(view) {
   const n = view?.result?.total;
   return { input: "Input", result: n ? `Output ${n}` : "Output" };
 }
-// The tab after or before tab: two tabs, round the ends.
+// The tab after or before tab among tabs, round the ends.
 export const DETAIL_TABS = ["input", "result"];
-export function stepTab(tab, d) {
-  const i = Math.max(0, DETAIL_TABS.indexOf(tab));
-  return DETAIL_TABS[(i + d + DETAIL_TABS.length) % DETAIL_TABS.length];
+export function stepTab(tab, d, tabs = DETAIL_TABS) {
+  const i = Math.max(0, tabs.indexOf(tab));
+  return tabs[(i + d + tabs.length) % tabs.length];
+}
+
+// ---- the tabs of each kind of row ----
+// A row's detail has tabs by its kind: "turn", a turn's heading; "model", a text the model
+// wrote (a text between calls, or the reply); "call", a call the detail reads (read: the pane
+// has a read for it, main.js detailWant). Any other row (a prompt, a notice, an interrupted
+// mark, a count of calls not kept, a call of an agent whose calls are not read) has none.
+export function tabKind(r, read = false) {
+  if (r?.kind === "trh") return "turn";
+  if (r?.kind !== "tr") return null;
+  if (r.lk === "text" || r.lk === "reply") return "model";
+  return r.call && read ? "call" : null;
+}
+// Each kind's first tab, the one that shows what the detail showed before it had tabs, and the
+// one a kind opens on (a call opens on its output).
+export const TAB_FIRST = Object.freeze({ turn: "turn", model: "message", call: "result" });
+// The tabs' words, but for Output's, which counts its lines (tabLabels).
+export const TAB_NAMES = Object.freeze({ turn: "Turn", message: "Message", input: "Input", result: "Output", usage: "Usage" });
+// A kind's tabs in order. has.usage: the row's session has token counts; without them (Cursor
+// records none) there is no Usage tab. A call has no tokens of its own in any session file,
+// so a call has none either.
+export function rowTabs(kind, has = {}) {
+  if (kind === "turn") return ["turn", ...(has.usage ? ["usage"] : [])];
+  if (kind === "model") return ["message", ...(has.usage ? ["usage"] : [])];
+  if (kind === "call") return [...DETAIL_TABS];
+  return [];
+}
+// The tab shown: the one picked for this kind of row where this row has it, else the kind's
+// opening tab. A pick this row lacks is kept for the next row that has it.
+export function tabNow(tabs, picked, first) {
+  return tabs.includes(picked) ? picked : tabs.includes(first) ? first : tabs[0] ?? null;
 }
 
 // The fewest lines of text the body may have under the tabs with a button line below it, and the

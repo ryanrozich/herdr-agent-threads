@@ -44,7 +44,7 @@ test("assembles turns from the fixture", () => {
   // Each step with its time, each call with its input in short, when it was made, when its
   // result came and whether it failed.
   const ms = (t) => Date.parse(`2026-11-01T09:13:${t}.000Z`);
-  expect(fix.steps).toEqual([{ k: "text", t: "Let me look at the test first.", cut: false, at: ms("08") }, { k: "group", calls: ["Read", "Bash", "Edit"], ids: ["toolu_000002_Read", "toolu_000003_Bash", "toolu_000004_Edit"], count: 3,
+  expect(fix.steps).toEqual([{ k: "text", t: "Let me look at the test first.", cut: false, at: ms("08"), by: "msg_000002" }, { k: "group", calls: ["Read", "Bash", "Edit"], ids: ["toolu_000002_Read", "toolu_000003_Bash", "toolu_000004_Edit"], count: 3,
     info: [{ in: "tests/login.spec.ts", at: ms(12), rt: ms(14), f: false }, { in: "bun test login", at: ms(18), rt: ms(20), f: false, o: "1 fail" }, { in: "tests/login.spec.ts", at: ms(24), rt: ms(26), f: false, o: "ok" }] }]);
   expect(reply(fix)).toStartWith("The test raced the redirect.");
   expect(reply(fix)).not.toContain("Let me look");
@@ -238,7 +238,7 @@ test("the new extractor gives the old event stream, less repeated usage, non-own
   const file = made("--peer", "--notify");
   const norm = (list) => {
     const seen = new Set();
-    return list.filter((e) => e.k !== "s" && e.k !== "b" && e.k !== "an" && e.k !== "x" && (e.k !== "m" || (!seen.has(e.id) && seen.add(e.id)))).map((e) => (e.cmd ? { ...e, u: undefined } : e)).map((e) => (e.k === "u" ? { ...e, id: undefined, ts: undefined, in: undefined } : e)).map((e) => (e.k === "t" ? { ...e, ts: undefined, a: undefined } : e)).map((e) => JSON.stringify({ ...e, t: e.k === "p" && e.o === "task-notification" ? null : e.t }));
+    return list.filter((e) => e.k !== "s" && e.k !== "b" && e.k !== "an" && e.k !== "x" && (e.k !== "m" || (!seen.has(e.id) && seen.add(e.id)))).map((e) => (e.cmd ? { ...e, u: undefined } : e)).map((e) => (e.k === "u" ? { ...e, id: undefined, ts: undefined, in: undefined } : e)).map((e) => (e.k === "t" ? { ...e, id: undefined } : e)).map((e) => (e.k === "t" ? { ...e, ts: undefined, a: undefined } : e)).map((e) => JSON.stringify({ ...e, t: e.k === "p" && e.o === "task-notification" ? null : e.t }));
   };
   expect(norm(events(file))).toEqual(norm(events(file, before)));
 });
@@ -701,8 +701,9 @@ test("steps: interim text and groups of calls in order, the reply apart, and cap
   for (const e of ev) apply(s, e);
   const t = s.turns[0];
   expect(t.steps).toEqual([
-    { k: "text", t: "Looking at the cart.", cut: false }, { k: "group", calls: ["Read", "Grep"], count: 2 },
-    { k: "text", t: "Found it. Running the tests.\n\nSecond paragraph.", cut: false }, { k: "group", calls: ["Bash", "Bash"], count: 2 },
+    // by: the response that wrote the text, here the count that would come next (none does).
+    { k: "text", t: "Looking at the cart.", cut: false, by: 0 }, { k: "group", calls: ["Read", "Grep"], count: 2 },
+    { k: "text", t: "Found it. Running the tests.\n\nSecond paragraph.", cut: false, by: 0 }, { k: "group", calls: ["Bash", "Bash"], count: 2 },
   ]);
   expect(reply(t)).toBe("Fixed the rounding.");
   // Caps: a long text keeps STEP_TEXT characters, a long group STEP_CALLS names and its count.
