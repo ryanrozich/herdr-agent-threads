@@ -67,7 +67,7 @@ test("REMOTE_FILES is every script the mod runs on a machine: locate.sh, image.s
   const core = readdirSync(join(modDir, "core")).filter((n) => !n.endsWith(".js")).map((n) => `core/${n}`);
   const server = readdirSync(join(modDir, "server")).filter((n) => n.endsWith(".js")).map((n) => `server/${n}`);
   expect(core).toContain("core/rpc.sh");
-  expect(server.length).toBe(10);
+  expect(server.length).toBe(11);
   expect([...REMOTE_FILES].sort()).toEqual(["image.sh", "locate.sh", ...core, "core/turns.js", "core/burn.js", "core/senders.js", "core/ledger.js", "core/trajectory.js", "core/words.js", "core/ids.js", ...server].sort());
 }, 30000);
 
