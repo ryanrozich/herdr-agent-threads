@@ -41,7 +41,7 @@
 #                                       tok}, from a user line (which is also a "p") or a
 #                                       queued one
 #   h  the model's reasoning, only with --arg reasoning 1 (extract.sh's "reasoning" argument,
-#      the ATIF export only): {t} its text, or {w: 1} for a block with none (a signature
+#      for the ATIF export and the Inspector's Thinking tab): {t} its text, or {w: 1} for a block with none (a signature
 #      only, or redacted), whose content is never read
 # Thinking blocks (without that argument), tool input past its summary, tool results' text and
 # bookkeeping lines are dropped. Texts are

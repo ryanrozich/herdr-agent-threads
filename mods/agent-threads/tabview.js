@@ -10,9 +10,25 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { droppedOf } from "./budget.js";
-import { rowTabs, tabKind, tabNow, stepTab, sheetTab, TAB_FIRST } from "./detail.js";
-import { sessionCounted, turnSheet, stepSheet } from "./core/usage.js";
+import { rowTabs, tabKind, tabNow, stepTab, sheetTab, TAB_FIRST, THINK_PAGE } from "./detail.js";
+import { harnessOfFile } from "./harness.js";
+import { keepsThinking, mayThink, readThinking, thinkingView } from "./core/thinking.js";
+import { sessionCounted, turnSheet, stepSheet, num } from "./core/usage.js";
 import { turnTiming, callTiming } from "./core/timing.js";
+
+// How long a Thinking tab stays shown before its turn is read, in ms: stepping through rows
+// with the tab picked reads nothing for the rows passed.
+const THINK_SETTLE_MS = 200;
+// A running turn's thinking is read again when the turn has a new step, and no sooner than
+// this after the read before, in ms: each read starts from the top of the session.
+const THINK_AGAIN_MS = 5000;
+// A read that has not answered in this long is lost (a machine that went away): the tab reads
+// again, and the lost read stops at its next chunk.
+const THINK_WAIT_MS = 60000;
+// What of a turn a new step changes: its steps, the last group's calls, the texts since, its end.
+const turnMark = (t) => `${t?.steps?.length ?? 0}.${t?.steps?.at(-1)?.count ?? 0}.${t?.after?.length ?? 0}.${t?.done ? 1 : 0}`;
+// A step row's cell in its turn (core/ledger.js: the last part of its key).
+const cellOf = (r) => Number(String(r?.key).split(":").pop());
 
 export class TabViewMethods {
   // The tabs the detail of row r has, in order, and the one shown: { kind, tabs, tab }. kind is
@@ -21,7 +37,11 @@ export class TabViewMethods {
   rowTabs(r, read = Boolean(r?.call && this.dwant?.key)) {
     const kind = tabKind(r, read);
     if (!kind) return { kind: null, tabs: [], tab: null };
-    const tabs = rowTabs(kind, { usage: sessionCounted(this.sessions[r.si]) });
+    const s = this.sessions[r.si];
+    // Thinking: for an agent whose thinking a reader keeps, on a text and on a call that no
+    // text comes straight before (core/thinking.js mayThink).
+    const thinking = kind !== "turn" && Boolean(s?.file) && keepsThinking(harnessOfFile(s.file)) && mayThink(r.turn, cellOf(r));
+    const tabs = rowTabs(kind, { usage: sessionCounted(s), thinking });
     const picked = kind === "call" ? this.dtab : this.dtabs?.[kind];
     return { kind, tabs, tab: tabNow(tabs, picked, TAB_FIRST[kind]) };
   }
@@ -48,7 +68,7 @@ export class TabViewMethods {
   // until the session, its turns, the turn's counts or the row itself change (a turn's rows are
   // made again when the turn moves on). null for a tab that is no sheet.
   tabSheet(r, tab) {
-    if (!sheetTab(tab)) return null;
+    if (!sheetTab(tab) || tab === "thinking") return null;
     const s = this.sessions[r.si];
     const turn = r.turn;
     // A row of a turn the pane does not hold (ledgerfeed.js, r.old) has no turn: its times are
@@ -92,7 +112,7 @@ export class TabViewMethods {
   // sheet a figures tab shows.
   tabReport(r) {
     const { kind, tabs, tab } = this.rowTabs(r);
-    return { kind, list: tabs, tab, sheet: tab ? this.tabSheet(r, tab) : null };
+    return { kind, list: tabs, tab, sheet: tab ? this.tabSheet(r, tab) : null, thinking: tab === "thinking" ? this.thinkReport() : null };
   }
   // The tab buttons of a detail, in a row's chain: each takes a press, and the one shown is
   // raised. labels: each tab's words (detail.js tabLabels).
@@ -136,6 +156,109 @@ export class TabViewMethods {
   sheetBody(t, r, tab, inner) {
     return v_flex().id("th-traj-detail-body").flex_1().min_h(0)
       .child(v_flex().id(`th-traj-detail-scroll:${r.key}:${tab}`).flex_1().min_h(0).overflow_y_scrollbar().px(12).py(8).gap(6)
-        .children(this.sheetLines(t, this.tabSheet(r, tab), inner)));
+        .children(tab === "thinking" ? this.thinkLines(t, r, inner) : this.sheetLines(t, this.tabSheet(r, tab), inner)));
+  }
+
+  // ---- Thinking: what the model thought before a step, read when its tab is picked ----
+  // The turn whose thinking the detail shows, stored by the frame that draws it (trajFrame) as
+  // one plain assignment, or null when no Thinking tab shows. The 120 ms timer acts on it
+  // (thinkTick): nothing is read at a selection or in a draw, and nothing at all for a row whose
+  // Thinking tab is not the one shown.
+  thinkWant(r) {
+    if (!r || this.rowTabs(r).tab !== "thinking") return null;
+    const s = this.sessions[r.si];
+    const turn = r.turn;
+    if (!s?.file || !turn) return null;
+    const n = turn.n != null ? turn.n + droppedOf(s) : null;
+    const key = `${s.on ?? ""}|${s.file}|${turn.ts ?? ""}|${n ?? ""}`;
+    const w = this.twant;
+    if (w?.key === key) { w.turn = turn; return w; }
+    return { key, file: s.file, on: s.on ?? null, si: r.si, turn, ts: turn.ts ?? null, prompt: typeof turn.prompt === "string" ? turn.prompt : null, n, at: Date.now() };
+  }
+  // The read's answer for the wanted turn, or null: { key, st, found, cells, mark, at, busy }.
+  thinkEntry() {
+    const w = this.twant;
+    return w && this.dthink?.key === w.key ? this.dthink : null;
+  }
+  // Whether the wanted turn's thinking is to be read now: none read yet, or the turn has a new
+  // step since the read (so a turn that ended is read once more and then no more), and for a
+  // read after the first, THINK_AGAIN_MS since the one before. A read that failed waits for the
+  // turn to move too. One that never answered is taken as lost after THINK_WAIT_MS.
+  thinkDue() {
+    const w = this.traj ? this.twant : null;
+    if (!w) return false;
+    const s = this.sessions[w.si];
+    if (s?.file !== w.file || (s?.on ?? null) !== (w.on ?? null)) return false;
+    const e = this.thinkEntry();
+    if (!e) return true;
+    if (e.busy) return Date.now() - e.busyAt > THINK_WAIT_MS;
+    return e.mark !== turnMark(w.turn) && Date.now() - e.at >= THINK_AGAIN_MS;
+  }
+  // For the 120 ms timer's own test (fastBusy): a read still running, or one to start (now, or
+  // once THINK_AGAIN_MS has gone by).
+  thinkBusy() {
+    const w = this.traj ? this.twant : null;
+    const e = w ? this.thinkEntry() : null;
+    return Boolean(w) && (!e || Boolean(e.busy) || e.mark !== turnMark(w.turn));
+  }
+  // From the 120 ms timer: reads the wanted turn's thinking once its tab has stayed put for
+  // THINK_SETTLE_MS. One turn's thinking is kept, the last one read.
+  thinkTick(cx) {
+    const w = this.twant;
+    // Out of the Inspector, or on to another turn: what was read is let go (a read still
+    // running ends at its next chunk, its answer for no one).
+    if (this.dthink && (!this.traj || (w && w.key !== this.dthink.key))) { this.dthink = null; this.thinkTok = (this.thinkTok ?? 0) + 1; }
+    if (!this.thinkDue() || Date.now() - w.at < THINK_SETTLE_MS) return;
+    const mark = turnMark(w.turn);
+    const tok = (this.thinkTok = (this.thinkTok ?? 0) + 1);
+    const was = this.thinkEntry();
+    const of = this.sessions[w.si];
+    // What a read before this one brought stays on screen while the turn is read again.
+    this.dthink = was?.st === "ok" ? { ...was, busy: tok, busyAt: Date.now() } : { key: w.key, of, st: "wait", busy: tok, busyAt: Date.now() };
+    // Another turn the pane holds has this one's time and prompt: a read from the first line
+    // with that time would find the first of them, so the turn is read from the top, by its number.
+    const twin = w.ts != null && (of?.turns ?? []).some((x) => x !== w.turn && x.ts === w.ts && x.prompt === w.turn?.prompt);
+    cx.spawn(async (cx) => {
+      let got = null;
+      let failed = false;
+      try {
+        got = await readThinking({ read: (offset, chunk) => this.thinkRun(w.file, w.on, offset, chunk), seek: twin ? null : (iso) => this.thinkSeek(w.file, w.on, iso), ts: w.ts, prompt: w.prompt, n: w.n, alive: () => !this.forgotten && this.thinkTok === tok });
+      } catch { failed = true; }
+      // Closed meanwhile, or another read took its place.
+      if (this.forgotten || this.thinkTok !== tok || (!got && !failed)) return;
+      this.dthink = got ? { key: w.key, of, st: "ok", found: got.found, cells: got.cells, mark, at: Date.now() } : { key: w.key, of, st: "err", mark, at: Date.now() };
+      cx.notify();
+    });
+  }
+  // What was read is let go and a read still out answers no one, so the next tick reads again:
+  // Retry's press, and a session that starts over (main.js restartView).
+  thinkAgain() {
+    this.dthink = null;
+    this.thinkTok = (this.thinkTok ?? 0) + 1;
+    if (this.twant) this.twant.at = 0;
+  }
+  // The Thinking tab's lines for row r: the step's thinking as the session has it, the first
+  // THINK_PAGE characters with Show more under them, then one dim line for what there is no text
+  // of: blocks the session has no text of, a step with no thinking, a read still running or one that failed.
+  thinkLines(t, r, inner) {
+    const v = thinkingView(this.thinkEntry(), cellOf(r), harnessOfFile(this.sessions[r.si]?.file ?? ""));
+    const page = this.dthinkN?.key === r.key ? this.dthinkN : (this.dthinkN = { key: r.key, n: THINK_PAGE });
+    const text = v.text.length > page.n ? v.text.slice(0, page.n) : v.text;
+    const out = [];
+    if (text) out.push(div().id("th-traj-think-text").w(inner).text_size(12).text_color(t.foreground).child(text));
+    if (text.length < v.text.length) out.push(h_flex().id("th-traj-think-more").w(inner).gap(8).items_center()
+      .child(div().text_size(11.5).text_color(t.dim).child(`Showing the first ${num(text.length)} of ${num(v.text.length)} characters`))
+      .child(h_flex().id("th-traj-think-all").on_click((_e, cx) => { cx.stop_propagation(); page.n *= 4; cx.notify(); })
+        .flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer().text_size(12).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).child("Show more")));
+    if (v.note) out.push(div().id("th-traj-think-note").w(inner).text_size(11.5).text_color(t.dim).child(v.note));
+    // A read that failed is not tried again until the turn moves: Retry reads it now.
+    if (v.st === "err") out.push(h_flex().id("th-traj-think-retry").on_click((_e, cx) => { cx.stop_propagation(); this.thinkAgain(); if (cx?.timer) this.fastWake(cx); cx.notify(); })
+      .flex_none().self_start().h(24).px(8).items_center().rounded(5).cursor_pointer().text_size(12).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).child("Retry"));
+    return out;
+  }
+  // The debug report's part.
+  thinkReport() {
+    const e = this.thinkEntry();
+    return this.twant ? { key: this.twant.key, st: e?.st ?? null, busy: Boolean(e?.busy), cells: e?.cells ? [...e.cells.keys()] : null, reads: this.thinkReads ?? 0 } : null;
   }
 }
