@@ -364,6 +364,9 @@ export class TrajViewMethods {
   // with no failure, and while the pane's own refusal is shown.
   readFault(t) {
     const s = this.current();
+    // Its machine gave no answer (the lookup found out, or the read): the one banner for that.
+    const lost = this.lostSpec(t);
+    if (lost) return this.banner(t, lost[0], lost[1], lost[2], lost[3], lost[4]());
     if (!s?.error) return null;
     const some = s.loaded || s.turns.length > 0;
     return this.banner(t, t?.blocked, "alert", some ? "Could not read the transcript" : "Couldn't read this session", s.error, [this.retryButton(t)]);
