@@ -22,6 +22,7 @@
   },
   {
    "step_id": 2,
+   "timestamp": "2026-11-01T09:20:07.000Z",
    "source": "agent",
    "model_name": "kimi-k3",
    "reasoning_effort": "medium",
@@ -30,7 +31,10 @@
     {
      "tool_call_id": "c1",
      "function_name": "bash",
-     "arguments": {}
+     "arguments": {},
+     "extra": {
+      "started": "2026-11-01T09:20:07.000Z"
+     }
     }
    ],
    "observation": {
@@ -38,7 +42,8 @@
      {
       "source_call_id": "c1",
       "extra": {
-       "no_result": true
+       "result_ts": "2026-11-01T09:20:09.000Z",
+       "tool_result_is_error": false
       }
      }
     ]

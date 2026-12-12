@@ -503,7 +503,7 @@ function piReply(l, m, emit) {
   for (const b of each(opt(() => get(m, "content")) === NONE ? null : get(m, "content"))) {
     if (!isObj(b)) continue;
     if (b.type === "text" && len(alt(() => get(b, "text"), () => "")) > 0) emit({ k: "t", t: cap(b.text), ...(stop === "stop" ? { a: 1 } : {}), ...(typeof l.id === "string" ? { id: l.id } : {}) });
-    else if (b.type === "toolCall") emit({ k: "u", n: alt(() => get(b, "name"), () => "tool"), id: get(b, "id") });
+    else if (b.type === "toolCall") emit({ k: "u", n: alt(() => get(b, "name"), () => "tool"), id: get(b, "id"), ts });
   }
   const u = alt(() => get(m, "usage"), () => null);
   if (isObj(u) && gt0(alt(() => get(u, "totalTokens"), () => 0))) {
@@ -516,6 +516,11 @@ function piReply(l, m, emit) {
   if (stop === "aborted") emit({ k: "i", ts });
   else if (stop === "stop" || stop === "length" || stop === "error") emit({ k: "d", ts });
 }
+function piResult(id, ts, err, o, emit) {
+  if (typeof id !== "string") return;
+  const f = firstLine(o);
+  emit({ k: "x", id, ts, f: typeof err === "boolean" ? err : null, ...(f !== null ? { o: f } : {}) });
+}
 function extractPi(l, emit) {
   const ty = get(l, "type");
   if (ty === "message") {
@@ -523,6 +528,14 @@ function extractPi(l, emit) {
     const role = get(m, "role");
     if (role === "user") piPrompt(l, m, emit);
     else if (role === "assistant") piReply(l, m, emit);
+    else if (role === "toolResult") {
+      const c = get(m, "content");
+      const o = typeof c === "string" ? c : Array.isArray(c) && isObj(c[0]) && c[0].type === "text" ? get(c[0], "text") : null;
+      piResult(get(m, "toolCallId"), get(l, "timestamp"), get(m, "isError"), o, emit);
+    }
+  } else if (ty === "_x") {
+    const ids = get(l, "ids");
+    piResult(Array.isArray(ids) ? ids[0] : undefined, get(l, "ts"), get(l, "err"), get(l, "o"), emit);
   } else if (ty === "compaction") emit({ k: "c", ts: get(l, "timestamp") });
   else if (ty === "session_info" && typeof get(l, "name") === "string" && len(l.name) > 0) emit({ k: "title", t: l.name });
   else if (ty === "model_change") emit({ k: "ctx", m: alt(() => get(l, "modelId"), () => null), e: null });
@@ -994,6 +1007,8 @@ const X_TS = /"timestamp":"(\d{4}-\d\d-\d\dT[0-9:.]{1,20}Z?)"/;
 const X_TEXT = /"content":(?:"|\[\{"type":"text","text":")((?:[^"\\]|\\[^\n]){0,600})/;
 const X_HALF = /(?<!\\)((?:\\\\)*)\\u(?:[dD][89abAB][0-9A-Fa-f]{2}|[0-9A-Fa-f]{0,3})$/;
 const CODEX_OUT = /"type":"(?:function_call_output|custom_tool_call_output)"/;
+const PI_ID = /"toolCallId":"([0-9A-Za-z_.:|-]{1,200})"/;
+const PI_ERR = /"isError":(true|false)/;
 const CODEX_ID = /"call_id":"([0-9A-Za-z_.:|-]{1,200})"/;
 const CODEX_TS = /^\{"timestamp":"([^"\\]{1,40})"/;
 const CODEX_ORD = /^\{"timestamp":"[^"\\]{0,40}","ordinal":(\d+)/;
@@ -1019,6 +1034,26 @@ const BYTES = {
       o = `,"o":"${t}"`;
     }
     return `{"type":"_x","ts":${ts ? `"${ts[1]}"` : "null"},"ids":[${ids.map((i) => `"${i}"`).join(",")}],"err":${l.includes('"is_error":true')}${o}}\n`;
+  },
+  // extract.sh, Pi: a toolResult line becomes a short "_x" line (its time, its call's id,
+  // isError or null, and the first 600 characters of its text as written).
+  "pre-pi": () => (l) => {
+    if (!l.includes('"role":"toolResult"')) return l;
+    const id = PI_ID.exec(l);
+    if (!id) return "";
+    const ts = X_TS.exec(l);
+    let o = "";
+    const m = X_TEXT.exec(l);
+    if (m) {
+      let t = m[1];
+      if (l[m.index + m[0].length] !== '"') {
+        t = t.replace(/[\xC0-\xFF][\x80-\xBF]*$/, "");
+        while (X_HALF.test(t)) t = t.replace(X_HALF, "$1");
+      }
+      o = `,"o":"${t}"`;
+    }
+    const err = PI_ERR.exec(l);
+    return `{"type":"_x","ts":${ts ? `"${ts[1]}"` : "null"},"ids":["${id[1]}"],"err":${err ? err[1] : "null"}${o}}\n`;
   },
   // extract.sh, Codex: a call's output line becomes a short "_x" line, and the lines the
   // reader has no use for are dropped. The first argument keeps reasoning lines when it is

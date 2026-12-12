@@ -79,18 +79,32 @@ export const ROW_RESULT_MIN = 8;
 // The row's fixed parts, in px: its padding, the mark and its gap, the duration and its gap, the
 // start and its gap, the bar and its gap, and the gap after the tool's name (main.js ledgerRow).
 const ROW_FIXED = 20 + 16 + 8 + 52 + 8;
-const ROW_START = 40 + 8;
+// The start is 40 px wide, or the list's own width for it where a turn ran an hour or more
+// (cols.startW, ledger.js startCol).
+const ROW_START_W = 40;
 const ROW_BAR = 64 + 8;
 // The columns a call's row has for its words in a list listW px wide: cols is the list's columns
 // (ledgerCols), tool the tool's name, dir a cd's folder before the words, status the state text
 // after them (11.5 px, proportional). Infinity for a width not known.
 export function rowCols(listW, cols = {}, tool = "", dir = "", status = "") {
   if (!Number.isFinite(listW)) return Infinity;
-  let px = listW - ROW_FIXED - (cols.start ? ROW_START : 0) - (cols.bar ? ROW_BAR : 0);
+  let px = listW - ROW_FIXED - (cols.start ? (cols.startW ?? ROW_START_W) + 8 : 0) - (cols.bar ? ROW_BAR : 0);
   px -= [...String(tool ?? "")].length * ROW_CH + 6;
   if (dir) px -= [...dir].length * ROW_CH + 6;
+  // A mark wider than the 16 px icon square (the kind's word from 900 px, ledger.js rowMark).
+  if (cols.markW > 16) px -= cols.markW - 16;
   if (status) px -= Math.ceil([...status].length * 11.5 * 0.62) + 8;
   return Math.max(0, Math.floor(px / ROW_CH + 1e-6));
+}
+// The tool's name as its row shows it: whole where the row has the columns for it, else its start
+// and a "…" in the columns the row has, so the name never runs past the row's edge and under its
+// time. The room is the row's whole room for words (rowCols with no name), one column at least.
+// A width not known shows the name whole.
+export function rowTool(tool, listW, cols = {}, status = "") {
+  const name = String(tool ?? "");
+  const n = rowCols(listW, cols, "", "", status);
+  const a = [...name];
+  return a.length <= n ? name : `${a.slice(0, Math.max(1, n) - 1).join("")}…`;
 }
 // A path is one word with a "/" in it. Cut, it keeps its end, from a "/" on where that fits
 // ("…/src/cart/totals.ts"; never inside a link's "//"), else its last characters; any other text
@@ -157,7 +171,7 @@ export function callView(c, shell = false) {
   const inputOf = whole != null && Number(c.wholeLen) > chars(whole) ? Number(c.wholeLen) : null;
   // calls.sh keeps a result's first OUT_CAP characters and does not say when it cut one: a
   // result that long may have more, which its pages settle.
-  const outMore = c.out != null && String(c.out).length >= OUT_CAP && chars(String(c.out)) >= OUT_CAP;
+  const outMore = c.out != null && outLong(c.out);
   return {
     input: input != null ? cutText(input, 0, inputOf != null) : null,
     summary: whole == null && input != null,
@@ -245,6 +259,8 @@ export function dollarText(cmd, w, rows) {
   return `$ ${c.length > room ? `${c.slice(0, Math.max(0, room - 1))}…` : c}`;
 }
 
+// Whether a result is as long as the first read keeps, so it may go on past it.
+const outLong = (out) => String(out).length >= OUT_CAP && chars(String(out)) >= OUT_CAP;
 // What a tab's body says while it has no text to show, from the entry's state and the row's:
 // "Reading…" (no entry yet, or a read under way), "Could not read this call" (the read failed,
 // or found nothing for a call that ended), "No result yet" (a call with no result in the
@@ -254,7 +270,9 @@ export function bodyState(c, tab, { open = false } = {}) {
   if (c.st === "err") return "Could not read this call";
   if (tab === "input") return c.whole != null || c.input != null ? null : c.st === "wait" ? "Reading…" : "No input recorded";
   if (c.out == null) return c.st === "wait" ? "Reading…" : open || c.st === "ok" ? "No result yet" : "Could not read this call";
-  return String(c.out).trim() ? null : "No output";
+  // A result as long as the first read keeps (OUT_CAP) may have more than its white space:
+  // its pages show what it has (callView outMore).
+  return String(c.out).trim() || outLong(c.out) ? null : "No output";
 }
 
 // The heading line's figures from the detail's fields (ledger.js detailOf): how long the call
