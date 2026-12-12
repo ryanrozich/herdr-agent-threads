@@ -200,11 +200,14 @@ test("a row whose cd goes to another folder has the whole command as its tooltip
     ["Read", OTHER], ["Edit", OTHER], ["Grep", OTHER], ["mcp__notes__add", OTHER],
   ];
   const none = calls.slice(4).map(() => []);
+  // At 200 px the 15 characters of the MCP tool's name have 12 columns, so the row cuts the name
+  // and has it whole as its tooltip (detail.js rowTool); every wider row shows it whole.
+  const at200 = [...none.slice(0, -1), ["mcp__notes__add"]];
   for (const bottom of [false, true]) {
     for (const w of [200, 329, 330, 420, 500, 699, 960]) {
       const { v, cx, drawn } = await rowsPane(calls, { w, bottom });
       frame(v, cx);
-      expect([bottom, w, tipsOf(v, drawn)]).toEqual([bottom, w, [[OTHER], [cut], [path], ["cd ~ && ls"], ...none]]);
+      expect([bottom, w, tipsOf(v, drawn)]).toEqual([bottom, w, [[OTHER], [cut], [path], ["cd ~ && ls"], ...(w === 200 ? at200 : none)]]);
     }
   }
   // With the detail open, at its right and under the list: the same.

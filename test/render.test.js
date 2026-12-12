@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, existsSync, writeFileSync, utimesSync, realp
 import { tmpdir } from "node:os";
 import { stats, segments, reply, newSession as newSessionForTest } from "../mods/agent-threads/core/turns.js";
 import { join } from "node:path";
+import { method } from "./pane-files.js";
 import { senderLabel, linkLineRows, cardMarks, cardReveal, statusGroups as statusGroupsForTest } from "../mods/agent-threads/ui.js";
 
 import {
@@ -38,7 +39,6 @@ import {
   marks,
   MD_MAX,
   mdSources,
-  modDir,
   never,
   openingPane,
   overlays,
@@ -214,7 +214,8 @@ test("the strip under the reply is copy and quote, and acts only on each icon", 
     expect(v.barHit(75)).toBe(null);
   } finally { H.herdrVersion = was; v.selectableMemo = null; }
   expect(icons()).toEqual(["copy.svg"]);
-  expect(readFileSync(join(modDir, "main.js"), "utf8")).toContain("barHit");
+  // Written as a method of the pane, once, in one of its files (test/pane-files.js).
+  expect(method("barHit")).not.toBeNull();
 });
 
 test("Select text swaps the formatted reply for a selectable source view, and back", async () => {
@@ -3716,8 +3717,7 @@ test("the Jump to latest pill, the rail card, the Turn card, the ? sheet and toa
   // An opaque popover over an opaque background is itself.
   expect(v.solidFill({ ...theme, background: "#1d1f22", popover: "#25272b" })).toBe("#25272b");
   // The rail card.
-  const src = readFileSync(join(modDir, "main.js"), "utf8");
-  expect(src.match(/railCardView\(t, k\) \{[\s\S]*?\n {2}\}/)[0]).toContain(".bg(f.fill)");
+  expect(method("railCardView")?.text).toContain(".bg(f.fill)");
 });
 
 // ---- round 3: B4 hardening -----------------------------------------------------------------
@@ -4272,7 +4272,7 @@ test("card ring: a move to a control out of view scrolls the card to show it in 
     const place = v.cardPlace("main");
     expect(place.viewH).toBeLessThan(rowsH);
     // By hand: Text size sits under the first heading; Copy path under the File heading, after
-    // four sections and their 20 px gaps; Reset after the six (Beta is the sixth).
+    // four sections and their 20 px gaps; Reset after the six (the server's is the sixth).
     const before = (n) => 16 + top.slice(0, n).reduce((s, k) => s + H[k] + 20, 0);
     const at = (id) => v.ringSpan(v.cardRoot, v.cardStops.findIndex((s) => s.id === id));
     expect(at("th-textSize-minus")).toEqual([16 + 16 + 4, 16 + 16 + 4 + 28]);
@@ -5696,22 +5696,37 @@ test("the opening ends when the sessions are dropped and resolving finds none", 
 });
 
 test("the opening: a frame when the quiet time ends paints the loading state, with nothing else asking for one (openTick)", async () => {
-  const { v, cx } = await openingPane(busy());
-  const o = v.opening;
-  expect(o.painted).toBe(false);
-  expect(Date.now() - o.at).toBeLessThan(300);
-  // One timer for the end of the quiet time, and nothing else drawing meanwhile.
-  const tick = cx.timers.filter((x) => x.ms >= 250 && x.ms <= 320);
-  expect(tick.length).toBe(1);
-  let notified = 0;
-  cx.notifyHook = () => { notified++; };
-  o.at -= 400;
-  cx.timers = cx.timers.filter((x) => x !== tick[0]);
-  tick[0].fn(cx);
-  expect(notified).toBe(1);
-  cx.notifyHook = null;
-  expect(drawnText(frame(v, cx))).toContain("Reading this session");
-  expect(o.painted).toBe(true);
+  // The quiet time is 300 ms of the clock (OPEN_QUIET_MS), and this test is about what happens
+  // inside it and at its end. On the real clock a slow machine took longer than that to open the
+  // pane (318 ms, seen in CI), and the quiet time was over before the test looked. So the clock
+  // stands still here (setSystemTime; the harness's own waits count rounds, not time) and
+  // moves only where the test moves it.
+  const t0 = Date.now();
+  setSystemTime(new Date(t0));
+  try {
+    const { v, cx } = await openingPane(busy());
+    const o = v.opening;
+    // Inside the quiet time: nothing painted yet.
+    expect(o.at).toBe(t0);
+    expect(o.painted).toBe(false);
+    // One timer for the end of the quiet time, and nothing else drawing meanwhile.
+    const tick = cx.timers.filter((x) => x.ms === 310);
+    expect(tick.length).toBe(1);
+    let notified = 0;
+    cx.notifyHook = () => { notified++; };
+    // A frame 1 ms before its end still paints nothing.
+    setSystemTime(new Date(t0 + 299));
+    expect(drawnText(frame(v, cx))).not.toContain("Reading this session");
+    expect(o.painted).toBe(false);
+    // Its end: the timer asks for a frame, and that frame paints the loading state.
+    setSystemTime(new Date(t0 + 310));
+    cx.timers = cx.timers.filter((x) => x !== tick[0]);
+    tick[0].fn(cx);
+    expect(notified).toBe(1);
+    cx.notifyHook = null;
+    expect(drawnText(frame(v, cx))).toContain("Reading this session");
+    expect(o.painted).toBe(true);
+  } finally { setSystemTime(); }
 });
 
 test("the opening: a read started over part way never shows less than was shown (MB with the bar, turns, prompts, tool calls, tokens)", async () => {

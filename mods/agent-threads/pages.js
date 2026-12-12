@@ -32,11 +32,25 @@ export const COPY_MAX = 4194304;
 export const MSG_PAGE = 6000;
 
 const high = (c) => c >= 0xd800 && c <= 0xdbff;
-// A string's length in characters (code points), as jq and the server count them.
+const low = (c) => c >= 0xdc00 && c <= 0xdfff;
+// A string's length in characters (code points), as jq and the server count them: a pair is one,
+// and half a pair with no other half after it is one by itself.
 export function chars(s) {
   let n = s.length;
-  for (let i = 0; i < s.length; i++) if (high(s.charCodeAt(i)) && i + 1 < s.length) { n--; i++; }
+  for (let i = 0; i + 1 < s.length; i++) if (high(s.charCodeAt(i)) && low(s.charCodeAt(i + 1))) { n--; i++; }
   return n;
+}
+// The first n characters (code points) of s.
+function firstChars(s, n) {
+  let i = 0;
+  for (let k = 0; k < n && i < s.length; k++) i += high(s.charCodeAt(i)) && i + 1 < s.length && low(s.charCodeAt(i + 1)) ? 2 : 1;
+  return s.slice(0, i);
+}
+// A page's text in a number, to tell a page that came back changed with as many rows as before.
+function sigOf(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return (h >>> 0) + s.length * 4294967296;
 }
 
 // The rows of carry + text: { rows, carry, nls, mid }. final: the text ends here, so what is
@@ -250,7 +264,9 @@ export class Pager {
     const state = this.err ? " · Could not read more" : this.busy ? " · Reading more…" : "";
     const retry = Boolean(this.err);
     if (!pos && R > WIN_ROWS) return { text: `Rows ${num(a + 1)} to ${num(b)} of ${num(R)}${this.done ? "" : " read so far"}${state}`, earlier: a > 0, later: b < R, retry };
-    if (this.done) return null;
+    // All of it is read, but a page let go could not be read again: its rows are empty, and
+    // the line says so, with Retry.
+    if (this.done) return this.err ? { text: "Could not read some rows again", earlier: false, later: false, retry } : null;
     const s = this.pages.length ? this : this.seed;
     // An input's lines are not counted by what reads it: the note says only that it is a part.
     return { text: `${this.lines ? showNote(s.nls, this.lines, s.mid) : "Showing the first part"}${state}`, earlier: false, later: false, retry };
@@ -312,17 +328,18 @@ export class Pager {
     const next = r?.next ?? null;
     if (Number(r?.lines) > 0) this.lines = Number(r.lines);
     if (i < this.pages.length) {
-      // Read again: the same rows as before, or the text has changed and is read anew.
+      // Read again: the same text as before, or it has changed and is read anew (a text of as
+      // many rows can still be another: Antigravity writes a step's record again).
       const p = this.pages[i];
       const f = foldRows(text, p.carry, p.last);
-      if (f.rows.length !== p.n) return false;
+      if (f.rows.length !== p.n || sigOf(text) !== p.sig) return false;
       p.rows = f.rows;
       return true;
     }
     // A page with no text and more to come would never end.
     if (!text && next != null) return false;
     const f = foldRows(text, this.carry, next == null);
-    this.pages.push({ key: i === 0 ? null : this.nextKey, carry: this.carry, rows: f.rows, n: f.rows.length, nls: f.nls, last: next == null });
+    this.pages.push({ key: i === 0 ? null : this.nextKey, carry: this.carry, rows: f.rows, n: f.rows.length, nls: f.nls, last: next == null, sig: sigOf(text) });
     this.n += f.rows.length;
     this.nls += f.nls;
     this.mid = f.mid;
@@ -333,8 +350,10 @@ export class Pager {
   }
 }
 
-// The whole text for Copy, read in pages of COPY_PAGE: { text, whole }. whole is false when it
-// stopped at COPY_MAX characters. alive(): asked after each page; false ends the read with null.
+// The whole text for Copy, read in pages of COPY_PAGE: { text, whole, chars }. whole is false
+// when it stopped at COPY_MAX characters: the text is then its first COPY_MAX, never more, however
+// the pages fell. Characters are code points, as the readers count them (chars). alive(): asked
+// after each page; false ends the read with null.
 export async function readAll(fetch, alive = () => true) {
   for (let tries = 0; ; tries++) {
     const parts = [];
@@ -345,10 +364,12 @@ export async function readAll(fetch, alive = () => true) {
         const r = await fetch(key, COPY_PAGE);
         if (!alive()) return null;
         const text = String(r?.text ?? "");
+        const n = chars(text);
+        if (size + n > COPY_MAX) return { text: parts.join("") + firstChars(text, COPY_MAX - size), whole: false, chars: COPY_MAX };
         parts.push(text);
-        size += text.length;
-        if (r?.next == null) return { text: parts.join(""), whole: true };
-        if (size >= COPY_MAX || !text) return { text: parts.join(""), whole: false };
+        size += n;
+        if (r?.next == null) return { text: parts.join(""), whole: true, chars: size };
+        if (size >= COPY_MAX || !text) return { text: parts.join(""), whole: false, chars: size };
         key = r.next;
       }
     } catch (e) {
@@ -375,7 +396,14 @@ export function scriptPage(stdout, id, part, from = 0) {
   return { text, next: text && end < total ? end : null, lines: Number(x.lines) || 0 };
 }
 // One page from the session server's detail, revision 2: its output and the token of the next.
+// A reply that says the session file is gone has no page: it is a failed read, not an empty
+// result, so Copy copies nothing and the pager says it could not read. So is a reply for a
+// call that has no result.
 export function serverPage(r) {
+  if (r?.missing === true) throw new Error("the session file is gone");
+  // A call with no result yet ("pending"), or one the transcript does not have ("none"), has
+  // an empty output that is no result: not a whole, empty page.
+  if (r?.state === "pending" || r?.state === "none") throw new Error("the call has no result");
   if (!r || typeof r.output !== "string") throw new Error("no page");
   return { text: r.output, next: typeof r.next === "string" ? r.next : null, lines: Number(r.lines) || 0 };
 }

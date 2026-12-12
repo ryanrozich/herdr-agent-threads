@@ -120,6 +120,8 @@ test("a marked text of spaces alone is no answer", async () => {
 // Red at c37c64f3: "No final reply yet", "no reply yet" and "No reply yet".
 test("a running turn that has answered says so, selected or not, whatever its state", async () => {
   const { v, cx } = await live([PROMPT, call(), answer("The tax is rounded twice."), call()]);
+  // The transcript counts as still at once here: an idle status is then a sign the turn stopped.
+  v.quietMs = 0;
   const says = (status) => {
     state.terminals[0].status = status;
     v.rowsKey = null;
@@ -147,6 +149,8 @@ test("a running turn that has answered says so, selected or not, whatever its st
 // Red at c37c64f3: "No reply yet".
 test("a running turn that is pinned says it has answered", async () => {
   const { v, cx, s } = await live([PROMPT, call(), answer("The tax is rounded twice."), call()]);
+  // The transcript counts as still at once here: an idle status is then a sign the turn stopped.
+  v.quietMs = 0;
   const says = (status) => {
     state.terminals[0].status = status;
     v.rowsKey = null;
