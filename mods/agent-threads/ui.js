@@ -47,7 +47,7 @@ export function keyAction(e, filtering = false, quoteKey = "q") {
 const LEDGER_KEYS = {
   up: "lprev", k: "lprev", down: "lnext", j: "lnext", home: "lfirst", end: "llast", enter: "ldetail", space: "ldetail",
   f: "lfail", m: "luser", y: "trajectory", escape: "escape", t: "focus", ",": "settings", "?": "keys",
-  "-": "narrower", "=": "wider", b: "timeline",
+  "-": "narrower", "=": "wider", b: "timeline", e: "dock",
   // A call's detail: its tabs, and its output in the viewer.
   "[": "ltabPrev", "]": "ltabNext", o: "lview",
 };
@@ -136,6 +136,7 @@ function paneKeys(quoteKey, { outline, ledger, call, inPane, bottom, timeline })
       [["y"], inPane ? "Back to the Chat" : "Go to the Chat"], [["Esc"], inPane ? "Close the detail, then back to the Chat" : "Close the detail"],
     ]],
     ["Pane", [
+      ...(inPane ? [] : [[["e"], bottom ? "Move the Inspector back to the right of the Chat" : "Move the Inspector to the bottom of the tab"]]),
       ...(inPane || bottom ? [] : [[["-", "="], "Make the Inspector pane narrower or wider"]]),
       [["t"], "Show the turn in the terminal"], [[","], "Settings"], [["?"], "Show or hide this sheet"],
     ]],

@@ -131,6 +131,7 @@ import { maybe, paintKit, ICON, TOP_BAND, CARD_BAR_W, CARD_KEYS, PANE_FRAME, til
 import { CardMethods, CardParts, RULE_FIELDS, SENDER_FIELDS, SENDER_TYPES, fieldTag } from "./card.js";
 import { TrajViewMethods } from "./trajview.js";
 import { HoldMethods } from "./hold.js";
+import { DockMethods } from "./dock.js";
 import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergeDirty, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime } from "./pins.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
@@ -1374,7 +1375,7 @@ export default class Threads extends View {
         remember(plan.terminal, self.pane, TRAJ_MAP_KEY, { alone: true });
         // Fresh from the split (not a pane Herdr restored): the kept width once its own is
         // known (aloneSize). The widths on the way there are not the owner's.
-        if (!self.terminal) { this.aloneFit = true; this.holdTrajWidth(5000); }
+        if (!self.terminal) { this.aloneFit = true; this.dockNew = true; this.holdTrajWidth(5000); }
         this.start({ ...p, terminal: plan.terminal, view: "trajectory", alone: true }, cx);
         // Its pane in the window's registry now (findSelf skips a pane already known), so
         // another opener's copy does not take this pane too (openerSelf, held).
@@ -1412,10 +1413,13 @@ export default class Threads extends View {
     // alone: the Inspector opened for a terminal with no Chat (initOpener). It stays when a
     // Chat that opened beside it later closes.
     this.alone = this.trajPane && p?.alone === true;
-    // Its dock (TRD-24): props().dock "bottom", a pane along the bottom of the tab, under the
-    // Chat's row; else "right", beside the Chat in its row. Nothing opens a bottom pane yet.
+    // Its dock: props().dock "bottom", a pane along the bottom of the tab, under the Chat's
+    // row; else "right", beside the Chat in its row. e moves it (dock.js).
     this.trajDock = this.trajPane && p?.dock === "bottom" ? "bottom" : "right";
-    // settings.json "trajectory" (settings.js parseTrajectory): read and checked only, for now.
+    // props().move: this pane was opened by a dock move, which it carries out (dockTick).
+    this.moveId = this.trajPane && typeof p?.move === "string" ? p.move : null;
+    // settings.json "trajectory" (settings.js parseTrajectory): where y opens the Inspector
+    // and the bottom dock's height, written by saveTraj.
     this.trajPrefs = { dock: "right", height: null };
     // The detail's width as the reader dragged it, by dock (settings.js parseDetailWidth), and
     // a drag of its edge while it is held (detail-edge.js).
@@ -1604,6 +1608,10 @@ export default class Threads extends View {
     this.loadPrefs(cx);
     this.readPins(cx);
     this.resolve(cx);
+    // A dock move: the pane it opened runs its steps, and a Chat opened in the stead of the
+    // one it closed takes that one's place.
+    if (this.moveId) { const tick = (cx) => { this.dockTick(cx); if (!this.moveDone) this.after(cx, 150, tick); }; this.after(cx, 0, tick); }
+    this.restoreKeep();
     // While the agent works, re-read every few seconds in case a folder event is missed.
     // While a session id has no transcript yet, look for it. Idle panes do nothing here.
     cx.timer.every(5000, (cx) => hostScope(() => {
@@ -2538,6 +2546,9 @@ export default class Threads extends View {
   me() {
     const own = props()?.pane ?? this.myPane;
     if (own) return panes().find((p) => p.pane === own) ?? null;
+    // The pane a dock move opened: the map still names the pane it replaces.
+    const moved = this.dockSelf();
+    if (moved !== undefined) return moved;
     if (this.sideKey()) return this.sideSelf(this.sideKey());
     const known = shared(MAP_KEY)?.[this.terminal];
     const mine = known ? panes().find((p) => p.pane === known.pane) : null;
@@ -3041,6 +3052,7 @@ export default class Threads extends View {
           else if (this.follow && wasLoaded && grew && this.view !== "pinned" && !this.outlined()) this.toBottom = true;
           else if (wasLoaded) this.noteNew(before);
           this.arrive();
+          this.keepLand();
           this.shareSeen = this.shareMark(s);
           this.tellSharers(s);
           // Read through this computer's server: its pushes follow the session from here.
@@ -3848,9 +3860,13 @@ export default class Threads extends View {
     this.askSeen = ask.at;
     this.after(cx, 0, () => { const { [this.terminal]: _mine, ...rest } = shared(OPEN_ASK_KEY) ?? {}; setShared(OPEN_ASK_KEY, rest); });
     if (Date.now() - ask.at > OPENER_ASK_MS) return;
-    if (ask.what === "pinned") this.after(cx, OPENER_WAIT_MS, (cx) => { if (!this.forgotten) this.showPinned(cx); });
+    // The Inspector asks to be opened on the right again (dock.js dockToRight), once it is gone.
+    if (ask.dock === "right") { this.dockBack = { at: Date.now() }; this.after(cx, OPENER_WAIT_MS, (cx) => this.dockWatch(cx)); }
+    else if (ask.what === "pinned") this.after(cx, OPENER_WAIT_MS, (cx) => { if (!this.forgotten) this.showPinned(cx); });
     else this.after(cx, OPENER_WAIT_MS, (cx) => { if (!this.forgotten) this.showInspector(cx); });
   }
+  // An ask for this terminal's Chat (openAsked), from a key or a timer.
+  askChat(extra = {}) { setShared(OPEN_ASK_KEY, { ...(shared(OPEN_ASK_KEY) ?? {}), [this.terminal]: { at: Date.now(), ...extra } }); }
   // The Inspector shown, never closed. From the Pinned view in the Chat's own pane (a pane too
   // narrow for the column), where y does nothing, the pane goes back to the list first.
   showInspector(cx) {
@@ -3903,6 +3919,7 @@ export default class Threads extends View {
     if (!this.terminal || this.launcher) return;
     this.findSelf(cx);
     this.openAsked(cx);
+    this.dockWatch(cx);
     this.fitOnOpen();
     this.aloneSize();
     this.openDue(cx);
@@ -5300,7 +5317,8 @@ export default class Threads extends View {
     const me = this.me();
     // With the Trajectory open on the right the column splits off it, so the row is the Chat,
     // the Trajectory, then the column, whichever opened first. A bottom one is not in the row.
-    // (TRD-24 PR 3: v does nothing while a dock move is under way.)
+    // v does nothing while a dock move is under way.
+    if (this.dockMoving()) return true;
     const traj = this.trajRightOpen();
     // A close's weights under way: the panes it left to px at their targets first, before the
     // fit reads the widths the close is passing through. With no record left the column's
@@ -6428,11 +6446,11 @@ export default class Threads extends View {
   autoPinned(cx) {
     if (this.pinnedPane || this.trajPane) {
       // The column goes with its Threads pane: once the main pane has been seen, its closing
-      // closes the column, so opening Threads again brings both back together. (TRD-24 PR 3:
-      // a dock move closes the Chat and opens it again, so a pane the move names must not
-      // close itself here while it is under way; and a move that stops halfway must still
-      // leave a Chat open.)
+      // closes the column, so opening Threads again brings both back together. A dock
+      // move closes the Chat and opens it again, so no side pane closes itself here while one
+      // is under way.
       const main = this.mainPane();
+      if (this.dockMoving()) return;
       // The Inspector opened with no Chat is not that Chat's: it stays when the Chat closes.
       if (this.alone) return;
       if (main) this.mainSeen = true;
@@ -8805,7 +8823,7 @@ export default class Threads extends View {
       case "unpinSel": if (this.sel) this.unpinButton(this.sel, cx); return true;
       case "pinned": return this.openPinned(cx);
       // Not from the Pinned view or the Pinned column: nothing there offers it.
-      case "trajectory": return this.pinnedPane || this.view === "pinned" ? false : this.openTraj();
+      case "trajectory": return this.pinnedPane || this.view === "pinned" ? false : this.openTraj(cx);
       case "narrower": return this.resizeColumn(-PIN_STEP, cx);
       case "wider": return this.resizeColumn(PIN_STEP, cx);
       case "fit": return this.fitToReading(cx);
@@ -11282,10 +11300,16 @@ export default class Threads extends View {
   // measured (openReady); then shown in the same frame, nothing on screen left to move.
   openOver(t, s, body, rows, cx) {
     const o = this.opening;
-    if (this.openReady(rows)) { this.openFinish(); return body; }
+    // A place kept from the Chat this one stands in for (dock.js keepLand): once the list is
+    // measured at its end it goes there under the loading state, and shows in the next frame.
+    if (o.placed) { this.openFinish(false); return body; }
+    const place = this.keepPlace && this.openReady(rows) ? this.keepPlace : null;
+    if (!place && this.openReady(rows)) { this.openFinish(); return body; }
     this.openDrew = true;
-    this.follow = true;
-    if (!this.bottomShown) this.toBottom = true;
+    if (place) { this.keepPlace = null; o.placed = true; this.keepAt(place); } else {
+      this.follow = true;
+      if (!this.bottomShown) this.toBottom = true;
+    }
     if (!o.next) { o.next = true; this.after(cx, 16, (cx) => { o.next = false; cx.notify(); }); }
     const quiet = !o.painted && Date.now() - o.at < OPEN_QUIET_MS;
     if (!quiet) o.painted = true;
@@ -11318,7 +11342,8 @@ export default class Threads extends View {
     }
     return false;
   }
-  openFinish() {
+  // atEnd false: the reader's place was taken already (openOver), so the end is not asked for.
+  openFinish(atEnd = true) {
     const o = this.opening;
     o.done = true;
     // The chart's memo goes with the loading state (loadChart).
@@ -11326,6 +11351,10 @@ export default class Threads extends View {
     o.shownAt = Date.now();
     this.shownList = this.sessions;
     // The end is held while parts above it wait, and in the next frame (render: partsDue).
+    if (!atEnd) return;
+    // A place still waiting (the opening ended with nothing drawn) is taken now.
+    const place = this.keepPlace;
+    if (place) { this.keepPlace = null; this.keepAt(place); return; }
     this.openHold = true;
     this.follow = true;
     this.toBottom = true;
@@ -13866,7 +13895,9 @@ export default class Threads extends View {
   // right from TRAJ_SPLIT_MIN px wide, or focused when it is open already. Narrower, the
   // Trajectory shows in this pane with no notice, and y, Esc or its Chat
   // button goes back. In the Trajectory pane, y goes to the Chat. The bottom dock is TRD-24.
-  openTraj() {
+  openTraj(cx = null) {
+    // y does nothing while a dock move for this terminal is under way.
+    if (this.dockMoving()) return true;
     if (this.trajPane) {
       const main = this.mainPane();
       // With no Chat (the Inspector opened alone), back to the terminal.
@@ -13881,9 +13912,10 @@ export default class Threads extends View {
     // The ask's room probe ended at this press with no room: its pane is closing and the
     // Trajectory is in this pane (settleTraj). Nothing more to focus or split.
     if (this.traj) return true;
-    // TRD-24 PR 3: y does nothing while a dock move for this terminal is under way.
     const open = this.trajPaneOpen();
     if (open) { run("pane.focus", { pane: open.pane }); return true; }
+    // Last left along the bottom: it opens there (dock.js).
+    if (cx && !this.splitAsk && this.dockOpen(cx)) return true;
     const me = this.me();
     if (!me || this.pw() < TRAJ_SPLIT_MIN) { this.enterTraj(); return true; }
     if (this.splitAsk) return true;
@@ -13914,7 +13946,7 @@ export default class Threads extends View {
   closeInspector(cx) {
     const me = this.me();
     if (!me) return false;
-    if (this.closing) return true;
+    if (this.closing || this.dockMoving()) return true;
     const main = this.mainPane();
     if (main) run("pane.focus", { pane: main.pane });
     else this.focusTerminal(cx);
@@ -14274,7 +14306,8 @@ export default class Threads extends View {
         return this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, name: r.tool });
       }
       case "timeline": return this.toggleTimeline();
-      case "trajectory": return this.openTraj();
+      case "trajectory": return this.openTraj(cx);
+      case "dock": return this.dockMove(cx);
       case "escape":
         if (this.keysOpen || this.settingsOpen) return this.action("escape", cx);
         if (this.detailOpen()) { this.tdetail = false; return true; }
@@ -14380,6 +14413,9 @@ export default class Threads extends View {
       .when(this.settingsOpen, (el) => this.cardKeyContext(el))
       .on_size_change((size, cx) => {
         const h = size.height / this.zoom();
+        // Along the bottom: a height the reader dragged it to is noted, and written later from
+        // a timer (dock.js noteDockH).
+        this.noteDockH(h);
         if (Math.abs(h - this.rootH) > 1) { this.rootH = h; cx.notify(); }
         const pw = size.width / this.zoom();
         if (this.mem) this.mem.size = { w: pw, h };
@@ -15184,4 +15220,4 @@ export default class Threads extends View {
 // Some of the pane's methods are written in files of their own (docs/develop.md), each in a class that
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
-for (const part of [CardMethods, TrajViewMethods, HoldMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
+for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
