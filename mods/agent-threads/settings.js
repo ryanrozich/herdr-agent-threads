@@ -53,11 +53,13 @@
 // "dock", where y opens it ("right", the default, or "bottom"), and "height", the bottom
 // dock's px height as the owner last dragged it (a whole number from TRAJ_MIN_H, none until
 // then). A null value is unset, with no note, as a null quoteKey, links or senders is.
-// A save keeps the object as written, like any key it does not know. "detailWidth" in it is
-// the one value the pane writes: the px width the reader dragged the detail to, for each dock
-// it was dragged in ({ "right": 420, "bottom": 560 }; parseDetailWidth reads it, detailWidthPatch
+// The Inspector writes both from a key, a button or its own timer, never from a draw
+// (trajectoryExtra): the dock when e moves it, the height once a drag has held still.
+// "detailWidth" in it is the px width the reader dragged the detail to, for each dock it was
+// dragged in ({ "right": 420, "bottom": 560 }; parseDetailWidth reads it, detailWidthPatch
 // writes it; none until a drag, and a double press on the detail's edge takes the dock's away).
-// The chat's keys above are not the Trajectory's.
+// A save from the card keeps the object as written, like any key it does not know. The chat's
+// keys above are not the Trajectory's.
 // This is the only file in the mod that writes, and it writes only this file and pins.json
 // beside it (pins.js has the format).
 
@@ -327,6 +329,16 @@ export function detailWidthPatch(dock, px) {
     const widths = px == null ? rest : { ...rest, [dock]: px };
     return { trajectory: Object.keys(widths).length ? { ...others, detailWidth: widths } : others };
   };
+}
+
+// What a save writes for a change to the Inspector's dock or height ({ dock } or { height };
+// settingsText's extra, given the file as it is then): the file's "trajectory" object with the
+// change on top. The object's other keys are the file's own at the moment of the write, so a
+// save that waited its turn, or wrote again over a file that had changed, takes nothing back
+// that was saved in between (a height, a detail's width), and keys this version does not know
+// are kept.
+export function trajectoryExtra(patch) {
+  return (file) => ({ trajectory: { ...(isObj(file?.trajectory) ? file.trajectory : {}), ...patch } });
 }
 
 // quoteKey, links, senders and the Trajectory's object from the file's text, with their

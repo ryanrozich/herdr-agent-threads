@@ -249,6 +249,25 @@ export function shiftKey(key, si, k) {
   if (n < 1) return null;
   return `${key.slice(0, m.index)}${m[1]}${si}:${n}${key.slice(m.index + m[0].length)}`;
 }
+// A pane's key as another pane holds it, where the two do not hold the same sessions or the
+// same turns of them (a Chat opened in another's stead, dock.js keepLand). to: for each session
+// index the key's pane had, { si, by } (its index in this pane, and how far its turns' numbers
+// moved), or null for a session this pane does not show. A turn's "si:n" in the key is written
+// for this pane; a key of a session not shown, or of a turn before the ones held, is null. A
+// key with a session's index and no turn's number (NOT_A_TURN) is kept only where nothing
+// moved, and a key with neither stays as it is.
+export function mapKey(key, to) {
+  if (typeof key !== "string") return null;
+  const same = to.every((x, i) => x && x.si === i && x.by === 0);
+  if (NOT_A_TURN.test(key)) return same ? key : null;
+  const m = /(^|:)(\d+):(\d+)(?=:|$)/.exec(key);
+  if (!m) return key;
+  const x = to[Number(m[2])];
+  if (!x) return null;
+  const n = Number(m[3]) + x.by;
+  if (n < 1) return null;
+  return `${key.slice(0, m.index)}${m[1]}${x.si}:${n}${key.slice(m.index + m[0].length)}`;
+}
 // { shown, of } for a session trim() cut, else null; and the line the list shows over it.
 export function tailOf(s) {
   const d = META.get(s)?.dropped ?? 0;
