@@ -32,7 +32,9 @@ function big() {
   execFileSync("bun", [join(modDir, "../../test/make-big.js"), src, String(MB), "dense"], { stdio: "ignore" });
   return src;
 }
-const size = (v) => { v.width = 600; v.paneW = 628; v.rootH = 700; v.report = () => {}; H.listWindow = (n) => ({ start: 0, end: Math.min(n, 40) }); };
+// The 40 rows a pane shows: a list's first rows (a reader going back), or with end its last (a
+// Chat and an Inspector at the newest turn). One window for every list drawn, so a test sets one.
+const size = (v, end = false) => { v.width = 600; v.paneW = 628; v.rootH = 700; v.report = () => {}; H.listWindow = (n) => (end ? { start: Math.max(0, n - 40), end: n } : { start: 0, end: Math.min(n, 40) }); };
 // Frames until the pane has nothing more to build or measure: { ms, frames, parts }.
 function settle(v, cx) {
   const t = performance.now();
@@ -78,11 +80,11 @@ test(`bench-side: an Inspector opens beside a Chat on a ${MB} MB session`, async
   const st = endServer("m1", { noLedger: Boolean(process.env.BENCH_NO_LEDGER) });
   const { v, cx } = await paneOn("m1/t4");
   const s = v.current();
-  size(v);
+  size(v, true);
   settle(v, cx);
   const t0 = performance.now();
   const side = await secondPane("m1/t4", "trajectory");
-  size(side.v);
+  size(side.v, true);
   let chat = 0;
   let insp = 0;
   const rows = () => side.v.ledger?.();
