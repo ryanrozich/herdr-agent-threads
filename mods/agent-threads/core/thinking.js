@@ -1,0 +1,183 @@
+// agent-threads: the Inspector detail's Thinking tab, as data. What the model thought before a
+// step, read from the session when it is asked for and never before: the pane's reader drops
+// thinking, to keep memory down, so this reads the session again with the extractor's
+// "reasoning" argument (core/extract.sh), through a read function the caller gives. Plain
+// JavaScript with no Herdr imports, no pane and nothing of its own that touches a file, so the
+// pane, the session server or another client can run it with its own way of reading
+// (test/thinking.test.js).
+//
+// Which agents: the extractors keep thinking for Claude Code and Codex, as text or as a mark
+// that the agent withheld it (an encrypted or empty block). Pi, OpenCode and Antigravity record
+// thinking that no reader here takes yet, and Cursor joins its thinking onto the reply, so
+// those four have no Thinking tab.
+
+import { newSession, apply, parseChunk, nextChunk, reply } from "./turns.js";
+
+const THINKS = new Set(["claude", "codex"]);
+// Whether an agent's session is read for thinking (harness: the reader's name for the agent).
+export const keepsThinking = (harness) => THINKS.has(harness ?? "claude");
+
+// The line for blocks the session holds no text of, by agent (harness). The model did think
+// there, and the session has the block, but its text field is empty: current Claude models send
+// thinking with no text unless a summary is asked for, which Claude Code does only with its
+// showThinkingSummaries setting on, and Codex keeps reasoning it has no summary of as an
+// encrypted copy. So the line says where the text went, and for Claude Code how to have it.
+export function heldText(n, harness = "claude") {
+  const blocks = `${n} thinking block${n === 1 ? "" : "s"}`;
+  if (harness === "codex") return `${blocks} with no text: Codex saved only an encrypted copy of ${n === 1 ? "it" : "them"}`;
+  return `${blocks} with no text: Claude Code saved only an encrypted copy of ${n === 1 ? "it" : "them"}. It saves thinking as text while its showThinkingSummaries setting is on`;
+}
+
+// One turn's thinking by the Inspector's cell (core/ledger.js: the prompt is cell 0, then each
+// text, each call a group names, the count of the calls it does not, and the reply), from a
+// turn read with reasoning: Map of cell index to { text, held }. A text's is what came before
+// it and between it and its first call; a call's is what came before it with no text between.
+// Left out: thinking with no step after it to carry it (a turn that ends on it), and that of a
+// call past the ones a group names, which has no row to show it on.
+export function turnThinking(turn) {
+  const out = new Map();
+  const put = (i, text, held) => {
+    if (!text && !held) return;
+    const was = out.get(i);
+    out.set(i, { text: [was?.text, text].filter(Boolean).join("\n\n"), held: (was?.held ?? 0) + (held ?? 0) });
+  };
+  let i = 1;
+  for (const st of turn?.steps ?? []) {
+    if (st.k === "text" || st.k === "final") { put(i, st.r ?? "", st.h ?? 0); i++; continue; }
+    if (st.k !== "group") continue;
+    const named = st.calls.length;
+    for (const [j, text] of Object.entries(st.rc ?? {})) if (Number(j) < named) put(i + Number(j), text, 0);
+    for (const [j, held] of Object.entries(st.hc ?? {})) if (Number(j) < named) put(i + Number(j), "", held);
+    i += named + (st.count > named ? 1 : 0);
+  }
+  const last = turn?.finals?.length ? (turn.after ?? []).join("\n\n").trim() : turn ? reply(turn) : "";
+  if (last) put(i, (turn.reasoning ?? []).join("\n\n"), turn.held ?? 0);
+  return out;
+}
+
+// Whether a cell of a turn as the pane holds it (no thinking kept) can have thinking of its own:
+// a text, the reply, and a call with no text straight before it. A group's first call that
+// follows a text cannot, since what the model thought there is the text's (turns.js addStep).
+// One that follows a marked answer can: the answer keeps only what came before it (takeFinal).
+// So a call's detail has the tab only where the session can hold something for it; whether it
+// does is known once it is read.
+export function mayThink(turn, cell) {
+  let i = 1;
+  let afterText = false;
+  for (const st of turn?.steps ?? []) {
+    if (st.k === "text" || st.k === "final") { if (i === cell) return true; i++; afterText = st.k === "text"; continue; }
+    if (st.k !== "group") continue;
+    const named = st.calls.length;
+    if (cell >= i && cell < i + named) return !(cell === i && afterText);
+    i += named + (st.count > named ? 1 : 0);
+    afterText = false;
+  }
+  // The reply, after the steps.
+  return i === cell;
+}
+
+// A turn's reasoning let go of, once a later turn is the one wanted.
+function strip(turn) {
+  if (turn.reasoning?.length) turn.reasoning = [];
+  for (const st of turn.steps ?? []) { if (st.r) delete st.r; if (st.rc) delete st.rc; }
+}
+// A turn the read has passed, let go of: its steps, texts and counts, which a read from the
+// top of a long session (no line has the turn's time) would otherwise hold for every turn
+// before the one wanted. Its time and prompt stay, since the wanted turn is found by them, and
+// so does its place among the turns.
+export function shed(turn) {
+  strip(turn);
+  turn.steps = [];
+  turn.after = [];
+  turn.errors = [];
+  turn.latest = "";
+  turn.latestParts = [];
+  turn.usage = {};
+  turn.toolNames = {};
+  if (turn.finals) turn.finals = [];
+  if (turn.wakes) turn.wakes = [];
+}
+
+// Reads one turn's thinking. read(offset, chunk): the extractor's output for that part of the
+// session, with reasoning, as a promise of its text. The turn is found by ts (its start as the
+// reader has it, turn.ts) and prompt (turn.prompt), whichever are given, and among several
+// such turns by n, its number from the session's first turn: the one at that place, else the
+// first after it, since a read with reasoning can hold a turn the pane's does not (thinking
+// that came with no prompt opens one) and so never fewer before it. alive: asked between
+// chunks, and a false answer ends the read (null).
+// The session is read from its start, since a turn does not know where in the file it begins,
+// and the read stops at the first chunk that ends past the turn. Only the wanted turn's
+// thinking is held at the end: an earlier turn is let go of as the read passes it (shed).
+// seek(iso): optional; the extractor's answer to "where does the first line with this time
+// start" (extract.sh seek), as a promise of its text. With it and a ts the read starts at the
+// turn's own first line, so a late turn of a long session costs one chunk and not the whole
+// file. The top-of-file read is the fallback: for a turn whose time is not a line's (no such
+// line found), and when the read from there does not find the turn.
+// Returns { found, cells }: found false when the session no longer has that turn.
+export async function readThinking({ read, seek = null, ts = null, prompt = null, n = null, alive = null, base = 1 << 20 }) {
+  if (seek && ts != null) {
+    let from = null;
+    try { from = seekOffset(await seek(new Date(ts).toISOString())); } catch { from = null; }
+    if (alive && !alive()) return null;
+    if (from != null && from > 0) {
+      // From its own line the turn is the first with its time and prompt: its number from the
+      // session's first turn means nothing here.
+      const got = await readFrom({ read, ts, prompt, n: null, alive, base, from });
+      if (!got || got.found) return got;
+    }
+  }
+  return readFrom({ read, ts, prompt, n, alive, base, from: 0 });
+}
+// The offset in a seek's answer, or null.
+export function seekOffset(text) {
+  for (const line of String(text ?? "").split("\n")) {
+    if (!line.includes('"seek"')) continue;
+    try { const j = JSON.parse(line); if (j?.k === "seek") return Number.isInteger(j.offset) && j.offset >= 0 ? j.offset : null; } catch { /* not this line */ }
+  }
+  return null;
+}
+async function readFrom({ read, ts, prompt, n, alive, base, from }) {
+  const s = newSession("thinking", "");
+  s.offset = from;
+  const named = ts != null || prompt != null;
+  const at = () => {
+    if (!named) return n != null && n <= s.turns.length ? n - 1 : -1;
+    let first = -1;
+    for (let i = 0; i < s.turns.length; i++) {
+      const t = s.turns[i];
+      if ((ts != null && t.ts !== ts) || (prompt != null && t.prompt !== prompt)) continue;
+      if (n == null || i >= n - 1) return i;
+      if (first < 0) first = i;
+    }
+    // Only ones before its place: the one wanted is not read yet, unless the file has ended.
+    return s.size != null && s.offset >= s.size ? first : -1;
+  };
+  let chunk = base;
+  let passed = 0;
+  for (let guard = 0; guard < 1e6 && chunk; guard++) {
+    if (alive && !alive()) return null;
+    const r = parseChunk(await read(s.offset, chunk));
+    s.size = r.size;
+    for (const e of r.events) apply(s, e);
+    s.offset += r.used;
+    const i = at();
+    // The turn after it has begun: the wanted one is whole.
+    if (i >= 0 && i < s.turns.length - 1) break;
+    for (const end = i >= 0 ? i : s.turns.length - 1; passed < end; passed++) shed(s.turns[passed]);
+    chunk = nextChunk(s, r.used, chunk, base);
+  }
+  const turn = s.turns[at()] ?? null;
+  return { found: Boolean(turn), cells: turn ? turnThinking(turn) : new Map() };
+}
+
+// What the tab says for one row, from a read's answer (entry: { st: "wait" | "ok" | "err",
+// found, cells }) and the row's cell: { st, text, held, note }. note is the one line of a tab
+// with no thinking text to show, said plainly.
+export function thinkingView(entry, cell, harness = "claude") {
+  if (!entry || entry.st === "wait") return { st: "wait", text: "", held: 0, note: "Reading…" };
+  if (entry.st === "err") return { st: "err", text: "", held: 0, note: "Couldn't read the thinking from the session" };
+  if (!entry.found) return { st: "none", text: "", held: 0, note: "The session no longer has this turn" };
+  const c = entry.cells.get(cell);
+  if (!c) return { st: "none", text: "", held: 0, note: "The session has no thinking before this step" };
+  return { st: "ok", text: c.text, held: c.held, note: c.held ? (c.text ? `And ${heldText(c.held, harness)}` : heldText(c.held, harness)) : null };
+}

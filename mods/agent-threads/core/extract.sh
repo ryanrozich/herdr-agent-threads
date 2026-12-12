@@ -1,9 +1,20 @@
 #!/bin/sh
 # agent-threads: read one chunk of a Claude Code, Codex, Pi, Cursor or Antigravity transcript from a
 # byte offset.
-# Usage: extract.sh <file> <offset> <max-bytes> [claude|codex|pi|cursor|antigravity] [reasoning] [limit]
-# A fifth argument "reasoning" (the ATIF export only, never the pane) keeps the model's
-# reasoning for Claude Code and Codex: its text, or a mark that it was withheld.
+# Usage: extract.sh <file> <offset> <max-bytes> [claude|codex|pi|cursor|antigravity] [reasoning|sidechain] [limit]
+#        extract.sh <file> 0 0 <agent> seek <time>   (see "seek" below)
+#        extract.sh <file> 0 0 claude forkstart <caller's file>   (see "forkstart" below)
+# A fifth argument "sidechain" says the file is a Claude Code subagent's own transcript, whose
+# lines are all marked as a side chain and would be left out otherwise (THREADS_SIDECHAIN=1, as
+# the ATIF export sets it): the Inspector's Steps tab reads one so (core/steps.js). Such a file
+# is read only where it is: a link, or a file whose folder is not really its session's
+# subagents folder, is answered as missing. Every line of one names an agentId, which keeps a
+# result line whole in a session's read, so here every result line is made short
+# (THREADS_SHORT_ALL): the tab wants a result's time and whether it failed, not its text.
+# A fifth argument "reasoning" keeps the model's reasoning for Claude Code and Codex: its text,
+# or a mark that it was withheld. The ATIF export reads with it, and so does the Inspector's
+# Thinking tab, for one turn when the tab is picked (core/thinking.js). The pane's own read of
+# a session never does.
 # A sixth sets the output ceiling in bytes (6291456 when absent or empty): a session on another
 # machine is read with 4194304, so its output stays well inside what Herdr brings back from there.
 # The jq programs run under Node on a machine without jq (jqp, lines.sh).
@@ -24,12 +35,18 @@ max=$3
 harness=${4:-claude}
 reasoning=0
 [ "${5:-}" = reasoning ] && reasoning=1
+side=0
+if [ "${5:-}" = sidechain ]; then side=1; THREADS_SIDECHAIN=1; THREADS_SHORT_ALL=1; export THREADS_SIDECHAIN THREADS_SHORT_ALL; fi
+# "forkstart" asks about a subagent's transcript too, which is found the same way.
+[ "${5:-}" = forkstart ] && side=1
 here=$(dirname "$0")
 # shellcheck disable=SC2034 # read by lines.sh, which also sets lines_note
 threads_core=$here
 # shellcheck source=lines.sh
 . "$here/lines.sh"
 limit=${6:-6291456}
+[ "${5:-}" = seek ] && limit=6291456
+[ "${5:-}" = forkstart ] && limit=6291456
 case $limit in "" | *[!0-9]*) echo "bad limit" >&2; exit 2 ;; esac
 # A line longer than this (64 MB, as the ATIF export) is skipped, not read: reading a 300 MB
 # line whole took chunks of 128 and 512 MB and jq held it (about 1.3 GB at its peak). A line
@@ -41,6 +58,45 @@ case $limit in "" | *[!0-9]*) echo "bad limit" >&2; exit 2 ;; esac
 line_max=${THREADS_LINE_MAX:-67108864}
 if [ "$harness" != cursor ] && [ "$max" -gt "$line_max" ]; then max=$line_max; fi
 [ -f "$file" ] || { echo '{"k":"missing"}'; exit 0; }
+if [ "$side" = 1 ]; then
+  side_dir=$(dirname "$file")
+  side_up=$(dirname "$side_dir")
+  if [ -L "$file" ] || [ "$(cd -P "$side_dir" 2>/dev/null && pwd -P)" != "$(cd -P "$side_up" 2>/dev/null && pwd -P)/subagents" ]; then
+    echo '{"k":"missing"}'; exit 0
+  fi
+fi
+# A fifth argument "seek" with a time as the sixth (a line's own "timestamp", as written) reads
+# no events: it answers {"k":"seek","offset":N}, the byte where the first line with that time
+# starts, or null with none. The Thinking tab starts its read of one turn there, not at the top
+# of the session (core/thinking.js). Two passes of the file with grep and head, with no jq:
+# about a second for 300 MB.
+if [ "${5:-}" = seek ]; then
+  case ${6:-} in "" | *[!0-9TZ:.+-]*) echo "bad time" >&2; exit 2 ;; esac
+  ln=$(LC_ALL=C grep -n -m 1 -o -F "\"timestamp\":\"$6\"" "$file" | head -n 1 | cut -d: -f1) || ln=""
+  case $ln in "" | *[!0-9]*) echo '{"k":"seek","offset":null}'; exit 0 ;; esac
+  if [ "$ln" -le 1 ]; then at=0; else at=$(head -n "$((ln - 1))" "$file" | wc -c | tr -d ' '); fi
+  echo "{\"k\":\"seek\",\"offset\":$at}"
+  exit 0
+fi
+# A fifth argument "forkstart" with the caller's transcript as the sixth reads no events: it
+# answers {"k":"fork","offset":N}, the byte where a subagent's own records start. A forked
+# subagent's file begins with copies of its caller's records, under the same uuids (the ATIF
+# export skips them the same way, core/atif.js copiedPrefix): N is the end of the last line,
+# from the top, whose uuid the caller has too, and 0 for a subagent that copied none, or with
+# no caller to compare. The Steps tab starts its read there (core/steps.js). One pass of each
+# file with grep and awk, with no jq: about half a second for a caller of 300 MB.
+if [ "${5:-}" = forkstart ]; then
+  caller=${6:-}
+  case $caller in /*) ;; *) caller=./$caller ;; esac
+  if [ ! -f "$caller" ] || [ -L "$caller" ]; then echo '{"k":"fork","offset":0}'; exit 0; fi
+  at=$(LC_ALL=C grep -o '"uuid":"[^"]*"' "$caller" | LC_ALL=C awk '
+    NR == FNR { has[$0] = 1; next }
+    { if (!match($0, /"uuid":"[^"]*"/) || !(substr($0, RSTART, RLENGTH) in has)) exit; n += length($0) + 1 }
+    END { print n + 0 }' - "$file") || at=0
+  case $at in "" | *[!0-9]*) at=0 ;; esac
+  echo "{\"k\":\"fork\",\"offset\":$at}"
+  exit 0
+fi
 size=$(wc -c < "$file" | tr -d ' ')
 # The first line uuid (a Codex file: its first timestamp, a Pi file: its header's id, an
 # Antigravity file: its first step's time) names the file's contents: a replaced file has
@@ -154,7 +210,7 @@ while :; do
       # (extract.jq), the same line jq gets from a whole result line.
       head -c "$used" "$tmp" \
         | LC_ALL=C grep -E -v '^\{"type":"([^uasc]|u[^s]|a[^gst]|ag[^e]|s[^y]|c[^u])|"attachment":\{"type":"([^q]|q[^u])' \
-        | if [ -z "$threads_perl" ]; then prefilter pre-claude; else LC_ALL=C perl -ne 'if (index($_, q("type":"tool_result")) < 0 || index($_, q("agentId":")) != -1) { print; next }
+        | if [ -z "$threads_perl" ]; then prefilter pre-claude; else LC_ALL=C perl -ne 'if (index($_, q("type":"tool_result")) < 0 || (index($_, q("agentId":")) != -1 && !$ENV{THREADS_SHORT_ALL})) { print; next }
             my @ids = /"tool_use_id":"([0-9A-Za-z_.:|-]{1,200})"/g; next unless @ids;
             my ($ts) = /"timestamp":"(\d{4}-\d\d-\d\dT[0-9:.]{1,20}Z?)"/;
             my $o = "";

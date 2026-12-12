@@ -146,7 +146,7 @@ import {
 } from "./ledger.js";
 import { scriptPage, serverPage, msgRows, chars, OUT_CAP } from "./pages.js";
 import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, copyNow, msgOf } from "./pagepane.js";
-import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, sheetTab, tabsExtra, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
+import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, TABS_TIGHT_W, sheetTab, tabsExtra, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import {
   timelineHit, tlBox, tornPoints, polyRows, tlStrip, hatchLines, tlNumbers, tlBar, tlOver, tlRow, tlPathOf, tlDraw, TL_MADE,
   TL_LANES, TL_MIN_W, TL_H, TL_GUT, TL_AX, TL_TK, TL_LT, TL_LANE, TL_PT, TL_ROWS_MIN,
@@ -1730,6 +1730,8 @@ export default class Threads extends View {
     if (this.shareDue) { this.shareDue = false; if (this.query) this.askSearch(cx); cx.notify(); asked = true; }
     // The Trajectory detail's call, once its selection has settled (detailTick).
     this.detailTick(cx);
+    this.thinkTick(cx);
+    this.stepsTick(cx);
     return asked;
   }
   // A draw Herdr stopped is asked for again. From the 120 ms timer, and from the 1 s clock too
@@ -1744,6 +1746,7 @@ export default class Threads extends View {
   // stopped draw, or a Trajectory detail still settling or being read.
   fastBusy() {
     if (this.renderOpen || this.scrollSeenAt || this.stickyDue || this.shareDue) return true;
+    if (this.thinkBusy() || this.stepsBusy()) return true;
     const w = this.traj ? this.dwant : null;
     if (!w) return false;
     if (now() - w.at < DETAIL_SETTLE_MS + FAST_MS) return true;
@@ -3725,6 +3728,9 @@ export default class Threads extends View {
       this.readClaim = null;
       if (this.mem) { dropRead(this.mem); releaseRead(this.mem, s); }
     }
+    // The thinking read for a turn of the session is of the old transcript (tabview.js): it
+    // goes, shown or not (its entry names its session), and a read still out answers no one.
+    if (this.dthink?.of === s) this.thinkAgain();
     // A Select view of the session holds its old reply's text: it ends, as on a refusal.
     const si = this.sessions.indexOf(s);
     if (si >= 0 && (this.selEditor?.key?.startsWith(`${si}:`) || this.selecting?.startsWith(`${si}:`))) this.endSelect();
@@ -5418,6 +5424,46 @@ export default class Threads extends View {
       if (was.chat) this.callVer = (this.callVer ?? 0) + 1;
       cx.notify();
     });
+  }
+
+  // Where the first line with a time starts in a session's file (core/extract.sh seek), so a
+  // turn's thinking is read from the turn's own line and not from the top of the session.
+  async thinkSeek(file, on, iso) {
+    this.thinkSeeks = (this.thinkSeeks ?? 0) + 1;
+    const args = [file, "0", "0", harnessOfFile(file), "seek", iso];
+    const r = on ? await shOn(await atOf(on), "core/extract.sh", args) : await exec("sh", [SCRIPT("core/extract.sh"), ...args]);
+    if (r.code !== 0) throw new Error(clean(r.stderr) || `extract.sh exit ${r.code}`);
+    return r.stdout;
+  }
+  // One chunk of a session read with its thinking kept (core/thinking.js readThinking): the
+  // extractor's output with its "reasoning" argument, run on the session's machine.
+  async thinkRun(file, on, offset, chunk) {
+    this.thinkReads = (this.thinkReads ?? 0) + 1;
+    const h = harnessOfFile(file);
+    const r = on ? await shOn(await atOf(on), "core/extract.sh", [file, String(offset), String(chunk), h, "reasoning", String(REMOTE_OUT)])
+      : await exec("sh", [SCRIPT("core/extract.sh"), file, String(offset), String(chunk), h, "reasoning"]);
+    if (r.code !== 0) throw new Error(clean(r.stderr) || `extract.sh exit ${r.code}`);
+    return r.stdout;
+  }
+
+  // One chunk of a subagent's own transcript (core/steps.js readSteps), read as a session's
+  // file is, on the session's machine.
+  async stepsRun(file, on, offset, chunk) {
+    this.stepsReads = (this.stepsReads ?? 0) + 1;
+    // "sidechain": a subagent's transcript marks every line as a side chain, which the extractor
+    // leaves out unless told the file is one (core/extract.sh).
+    const r = on ? await shOn(await atOf(on), "core/extract.sh", [file, String(offset), String(chunk), "claude", "sidechain", String(REMOTE_OUT)])
+      : await exec("sh", [SCRIPT("core/extract.sh"), file, String(offset), String(chunk), "claude", "sidechain"]);
+    if (r.code !== 0) throw new Error(clean(r.stderr) || `extract.sh exit ${r.code}`);
+    return r.stdout;
+  }
+  // Where a subagent's own records begin in its transcript (core/steps.js readSteps, extract.sh
+  // forkstart): after the records a fork copied from its caller, the session's file.
+  async stepsStart(file, on, caller) {
+    const args = [file, "0", "0", "claude", "forkstart", caller];
+    const r = on ? await shOn(await atOf(on), "core/extract.sh", args) : await exec("sh", [SCRIPT("core/extract.sh"), ...args]);
+    if (r.code !== 0) throw new Error(clean(r.stderr) || `extract.sh exit ${r.code}`);
+    return r.stdout;
   }
 
   // ---- the detail's long texts, in pages (pages.js, pagepane.js) ----
@@ -14114,7 +14160,7 @@ export default class Threads extends View {
       listH: this.tlistH != null ? Math.round(this.tlistH) : null, rowsLeft: rowsLeft(this.tlistH),
       rows: shown.length, sel: shown[i]?.key ?? null, fails: this.failCount(L, shown, i), filter: this.tfilter,
       detail: this.detailOpen() && shown[i] ? detailOf(shown[i]) : null,
-      call: this.dwant ? this.callReport() : null,
+      call: this.dwant ? this.callReport(shown[i]) : null,
       // The selected row's tabs and the one shown, and what a figures tab says (tabview.js).
       tabs: this.detailOpen() && shown[i] ? this.tabReport(shown[i]) : null,
       heads: L.totals.heads.slice(-5).map((h) => ({ n: h.n, total: headParts(h, w).total, stale: h.stale, lastAt: h.lastAt })),
@@ -14123,11 +14169,12 @@ export default class Threads extends View {
     };
   }
   // The debug report's traj.call: the detail's call, its read and what its tabs say.
-  callReport() {
+  callReport(r = null) {
     const w = this.dwant;
     const c = this.calls.get(w.key);
     const v = c?.view;
-    return { id: w.id, st: c?.st ?? null, tabs: this.detailTabs(), tab: this.dtab ?? "result", labels: tabLabels(v),
+    // tab: the one shown, which is Output where the pick is a tab this call does not have.
+    return { id: w.id, st: c?.st ?? null, tabs: this.detailTabs(), tab: (r ? this.rowTabs(r, true).tab : null) ?? this.dtab ?? "result", labels: tabLabels(v),
       input: v?.input ? { shown: v.input.shown, total: v.input.total, cut: v.input.cut, summary: v.summary, of: v.inputOf } : null,
       result: v?.result ? { shown: v.result.shown, total: v.result.total, cut: v.result.cut } : null, page: pageReport(this) };
   }
@@ -14678,6 +14725,12 @@ export default class Threads extends View {
     const list = this.ledgerList(t, shown, i, cols, inks, cx, right, this.workFolder());
     // The call the detail shows, for its read (detailWant); null with the detail closed.
     this.dwant = detail ? this.detailWant(selRow) : null;
+    // The tab its detail shows, for the pager (pagepane.js): a tab of figures or Thinking reads no page.
+    if (this.dwant) { this.dwant.tab = this.rowTabs(selRow, true).tab; this.dwant.tabFor = this.dtab; }
+    // The turn whose thinking the detail shows, for its read (tabview.js thinkWant).
+    this.twant = detail ? this.thinkWant(selRow) : null;
+    // The subagent whose steps the detail shows (tabview.js stepsWant).
+    this.swant = detail ? this.stepsWant(selRow) : null;
     if (!detail) this.dmsg = null;
     const panel = detail ? this.ledgerDetail(t, detail, inks, right, shape.detailW, selRow) : null;
     // The detail's inner edge, where it is beside the list: a drag moves it (detail-edge.js).
@@ -14817,7 +14870,7 @@ export default class Threads extends View {
         .child(this.iconButton(t, "th-traj-detail-close", "x", "Close the detail (Esc)", (_e, cx) => { this.tdetail = false; cx.notify(); })))
       .when(tabs.length > 1, (el) => el.child(h_flex().id("th-traj-tabs").flex_none().h(32).px(10).gap(6).items_center().border_b(1).border_color(t.border)
         .children(this.tabButtons(t, kind, tabs, tab, TAB_NAMES))));
-    if (tabs.length > 1 && tab !== tabs[0]) return headed.child(this.sheetBody(t, r, tab, Math.max(0, (right ? width ?? 300 : this.pw()) - 24)));
+    if (tabs.length > 1 && tab !== tabs[0]) return headed.child(this.sheetBody(t, r, tab, Math.max(0, (right ? width ?? 300 : this.pw()) - 24), inks));
     return headed
       // A message's row shows the whole message (msgOf), MSG_PAGE characters at first and four
       // times as many at each Show more; any other row its own words. Each row's text scrolls on
@@ -14941,12 +14994,16 @@ export default class Threads extends View {
       .when(right, (el) => el.w(width ?? 300).h_full().border_l(1).border_color(t.border))
       .when(!right, (el) => el.w_full().h(h).border_t(1).border_color(t.border));
     const L = { ...TAB_NAMES, ...tabLabels(v) };
+    // With four tabs, a detail under DETAIL_FIGS_MIN leaves the line count out of Output, so
+    // the four names fit.
+    if (tabs.length > 3 && bodyW < DETAIL_FIGS_MIN) L.result = TAB_NAMES.result;
+    const tight = tabs.length > 4 && bodyW < TABS_TIGHT_W;
     // Input holds the input alone: the call's fields (its turn, start, time and result) are the
     // Timing tab's (core/timing.js callTiming).
     return box.child(head())
-      .child(h_flex().id("th-traj-tabs").flex_none().h(32).px(10).gap(6).items_center().border_b(1).border_color(t.border).children(this.tabButtons(t, kind, tabs, tab, L))
+      .child(h_flex().id("th-traj-tabs").flex_none().h(32).px(10).gap(tight ? 3 : 6).items_center().border_b(1).border_color(t.border).children(this.tabButtons(t, kind, tabs, tab, L, tight))
         .when(place !== "line" && !sheet, (el) => addButtons(el.child(div().flex_1().min_w(0)), tab)))
-      .child(sheet ? this.sheetBody(t, r, tab, inner) : v_flex().id("th-traj-detail-body").flex_1().min_h(0)
+      .child(sheet ? this.sheetBody(t, r, tab, inner, inks) : v_flex().id("th-traj-detail-body").flex_1().min_h(0)
         .child(v_flex().id(`th-traj-detail-scroll:${this.dwant.key}:${tab}`).flex_1().min_h(0).overflow_scrollbar().px(12).py(8).gap(6)
           .when(Boolean(pg?.handle), (el) => el.track_scroll(pg.handle).on_scroll_wheel(wake))
           .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out"))))
