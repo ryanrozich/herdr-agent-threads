@@ -172,6 +172,7 @@ test("the sheet is made once and kept until the session moves", async () => {
   // A count that grew in place (a response still arriving): the session's version moved, so
   // the next draw has it.
   v.sessions[0].turns[1].usage.msg_2b = { i: 800, o: 7, cr: 2000, cc: 20 };
+  v.sessions[0].turns[1].usageLast = "msg_2b";
   v.sessions[0].version = (v.sessions[0].version ?? 0) + 1;
   let c = frame(v, cx);
   const two = v.dsheet.sheet;
@@ -179,6 +180,7 @@ test("the sheet is made once and kept until the session moves", async () => {
   expect(body(c)[2]).toBe("1,000");
   // Another count for the turn, with no version to say so: the count of counts does.
   v.sessions[0].turns[1].usage.msg_2c = { i: 1000, o: 1, cr: 0, cc: 0 };
+  v.sessions[0].turns[1].usageLast = "msg_2c";
   c = frame(v, cx);
   expect(v.dsheet.sheet).not.toBe(two);
   expect(body(c)[2]).toBe("2,000");
