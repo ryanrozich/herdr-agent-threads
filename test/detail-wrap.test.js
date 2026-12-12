@@ -81,7 +81,7 @@ test("The Input tab keeps a 140 character command on one line that scrolls sidew
   }
 });
 
-test("Around a text wider than the detail, the fields, the line that says which rows are shown and the $ line keep the detail's width", async () => {
+test("Around a text wider than the detail, the Timing tab's rows, the line that says which rows are shown and the $ line keep the detail's width", async () => {
   // 200 lines: more than the detail's window of 160 rows, so a line under them says which rows
   // these are, once the pane's 120 ms timer has made the result's pages (pagepane.js pageTick).
   const long = Array.from({ length: 200 }, (_, i) => `${String(i + 1).padStart(3)}  ${"wide column ".repeat(12)}`).join("\n");
@@ -99,9 +99,11 @@ test("Around a text wider than the detail, the fields, the line that says which 
     expect([p[0], typeof cutW, cutW === dollarW, cutW > 0 && cutW < p[1]]).toEqual([p[0], "number", true, true]);
     // Under the list the detail is the pane's width, less 12 px of padding at each side.
     if (p[0] === "under") expect(cutW).toBe(600 - 24);
+    v.dtab = "timing";
+    c = frame(v, cx);
+    expect([p[0], want("th-traj-sheet-row-0-0")]).toEqual([p[0], cutW]);
     v.dtab = "input";
     c = frame(v, cx);
-    expect([p[0], want("th-traj-detail-fields")]).toEqual([p[0], cutW]);
     // The button line (Copy and Open in viewer) is outside the area that scrolls sideways.
     const scroll = c.findIndex((e) => e[0] === "id" && String(e[1]).startsWith("th-traj-detail-scroll"));
     const buttons = c.findIndex((e) => e[0] === "id" && e[1] === "th-traj-detail-buttons");

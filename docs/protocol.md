@@ -434,7 +434,7 @@ A step (`tr`) also has:
 | `call` | For a call: its id, for `calls` and `detail`. |
 | `out` | For a call: the first line of its result, when the reader kept one. |
 | `by` | For a `text` or a `reply`: the model response that wrote it. A string is that response's id, the key of its count in the turn's `usage` (which may not hold it: a response with no count); a number is its place among the turn's token counts (the values of `usage`, in order), for an agent whose session does not name a text's response. Left out when the session does not say. |
-| `sub` | For a subagent call: `{ "state", "tokens" }`. |
+| `sub` | For a subagent call: `{ "state", "tokens", "span" }`. `span` is the time in ms from the call's line to its result's, or `null` when either has no time; the row's `dur` is the subagent's own figure for its run where it gave one, which can be longer. A row from a server before `span` has none. |
 | `sender` | For a prompt from another agent: its name, else `null`. |
 | `notice` | `true` for a turn that started by itself (a task notification, a goal). |
 | `open` | `true` for a call with no result yet. |
@@ -600,6 +600,8 @@ A header and a turn are the mod's own objects (`newSession` and the turns `apply
 | `{ "$turn": n }` | In a header: turn `n` of the session |
 
 A key of the data that starts with `$` gets one more `$` in front, so it never reads as a marker. `fromWire` in `server/protocol.js` decodes all of it, and `toWire` encodes.
+
+A turn's `usage` holds its token counts by the id of the response each came with, and `usageLast` is the id of the count applied last, or `null` with none. A key of digits alone sorts first among an object's keys, so the last key is not always the newest count; a reader of a turn with no `usageLast` (one from a mod before it) takes the last key.
 
 The header is every field of the session but its turns, its calls and the reader's working state (`DROP` in `server/protocol.js`), plus `openN`, the numbers of the turns still open. A client decodes the turns first, then the header with them.
 
