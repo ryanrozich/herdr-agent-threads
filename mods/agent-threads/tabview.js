@@ -226,6 +226,13 @@ export class TabViewMethods {
       cx.notify();
     });
   }
+  // What was read is let go and a read still out answers no one, so the next tick reads again:
+  // Retry's press, and a session that starts over (main.js restartView).
+  thinkAgain() {
+    this.dthink = null;
+    this.thinkTok = (this.thinkTok ?? 0) + 1;
+    if (this.twant) this.twant.at = 0;
+  }
   // The Thinking tab's lines for row r: the step's thinking as the session has it, the first
   // THINK_PAGE characters with Show more under them, then one dim line for what there is no text
   // of: blocks the session has no text of, a step with no thinking, a read still running or one that failed.
@@ -240,6 +247,9 @@ export class TabViewMethods {
       .child(h_flex().id("th-traj-think-all").on_click((_e, cx) => { cx.stop_propagation(); page.n *= 4; cx.notify(); })
         .flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer().text_size(12).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).child("Show more")));
     if (v.note) out.push(div().id("th-traj-think-note").w(inner).text_size(11.5).text_color(t.dim).child(v.note));
+    // A read that failed is not tried again until the turn moves: Retry reads it now.
+    if (v.st === "err") out.push(h_flex().id("th-traj-think-retry").on_click((_e, cx) => { cx.stop_propagation(); this.thinkAgain(); if (cx?.timer) this.fastWake(cx); cx.notify(); })
+      .flex_none().self_start().h(24).px(8).items_center().rounded(5).cursor_pointer().text_size(12).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).child("Retry"));
     return out;
   }
   // The debug report's part.

@@ -3727,6 +3727,9 @@ export default class Threads extends View {
       this.readClaim = null;
       if (this.mem) { dropRead(this.mem); releaseRead(this.mem, s); }
     }
+    // The thinking read for a turn of the session is of the old transcript (tabview.js): it
+    // goes, and a read still out answers no one.
+    if (this.dthink && this.twant && this.sessions[this.twant.si] === s) this.thinkAgain();
     // A Select view of the session holds its old reply's text: it ends, as on a refusal.
     const si = this.sessions.indexOf(s);
     if (si >= 0 && (this.selEditor?.key?.startsWith(`${si}:`) || this.selecting?.startsWith(`${si}:`))) this.endSelect();
@@ -14701,6 +14704,8 @@ export default class Threads extends View {
     const list = this.ledgerList(t, shown, i, cols, inks, cx, right, this.workFolder());
     // The call the detail shows, for its read (detailWant); null with the detail closed.
     this.dwant = detail ? this.detailWant(selRow) : null;
+    // The tab its detail shows, for the pager (pagepane.js): a tab of figures or Thinking reads no page.
+    if (this.dwant) { this.dwant.tab = this.rowTabs(selRow, true).tab; this.dwant.tabFor = this.dtab; }
     // The turn whose thinking the detail shows, for its read (tabview.js thinkWant).
     this.twant = detail ? this.thinkWant(selRow) : null;
     if (!detail) this.dmsg = null;
