@@ -133,6 +133,18 @@ test("the row of a turn that is not held, picked, brings the turns back to it, a
   void cx;
 }, 60000);
 
+test("a pick of another row ends the reach for the row picked before it", async () => {
+  const { side, scx, s, st } = await chatAndSide(700);
+  expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+  // Turn 100 is two pages away. The reader picks a row of a turn held before the first is in.
+  expect(side.ledgerClick("old:0:100:1", scx)).toBe(true);
+  expect(side.ledgerClick("tr:0:50:1", scx)).toBe(true);
+  await checkUntil(side, scx, () => false, 12);
+  expect(older(st).length).toBeLessThan(2);
+  expect(droppedOf(s)).toBeGreaterThan(100);
+  expect(nos(side)).toEqual(seq(1, 700));
+}, 60000);
+
 test("the turns far from the view are let go with a Trajectory open, once their rows are here, and the list keeps every turn", async () => {
   const { v, cx, side, scx, s, st } = await chatAndSide(700);
   expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);

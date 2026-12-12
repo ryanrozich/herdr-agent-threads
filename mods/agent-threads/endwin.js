@@ -332,7 +332,7 @@ export function canPage(s, caps) {
 export function reach(s, n, land = null, by = null) {
   const cut = droppedOf(s);
   if (!Number.isInteger(n) || n < 1 || n > cut) return false;
-  Object.assign(winOf(s), { floor: n, land, by, at: by?.readerMoves ?? 0, fails: 0, wait: 0 });
+  Object.assign(winOf(s), { floor: n, land, by, at: by ? movesOf(by) : 0, fails: 0, wait: 0 });
   return true;
 }
 // The reach ends: nothing is reached for.
@@ -340,12 +340,15 @@ export function unreach(s) {
   const w = WIN.get(s);
   if (w) Object.assign(w, { floor: 0, land: null, by: null });
 }
+// How many times pane p's reader moved, in its Chat (readerMoves) or its Trajectory (tmoves): a
+// reach is its reader's until either counts on.
+const movesOf = (p) => (p.readerMoves ?? 0) + (p.tmoves ?? 0);
 // Whether the reach on s (w.floor) still stands: its pane is still on s and its reader has not
 // moved since. One that is nobody's stands while a pane whose place it keeps does.
 function stands(s, w) {
-  const there = (p, at) => !p.forgotten && p.sessions.includes(s) && (p.readerMoves ?? 0) === at;
-  if (w.land?.places) return w.land.places.some((x) => there(x.p, x.moves));
-  return !w.by || there(w.by, w.at);
+  const on = (p) => !p.forgotten && p.sessions.includes(s);
+  if (w.land?.places) return w.land.places.some((x) => on(x.p) && (x.p.readerMoves ?? 0) === x.moves);
+  return !w.by || (on(w.by) && movesOf(w.by) === w.at);
 }
 // The turn reached for on s is held: what pane p does then ({ n, ...what reach was given }),
 // and the reach is over. null while it is not held, and for a reach that is another pane's.
