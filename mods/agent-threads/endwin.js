@@ -17,7 +17,7 @@ import { cutHead, droppedOf, growHead, measure, openTail, sharers, tailNote, tai
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
 
 // How many turns a page holds, how many when the pane reaches for a turn far back or wants every
-// turn (a Trajectory, a search with no server to ask: the server's most), how many turns the
+// turn (a Trajectory with no rows from the server: the server's most), how many turns the
 // pane keeps when it lets go of the ones far from the view, how near the oldest turn held (in
 // turns) the reader is for the page before to be asked for, how full the window's budget may be
 // for one more page, how many times the first page is asked for while the server has nothing to
@@ -367,7 +367,7 @@ function reachDue(p, s) {
 // What to ask for now, for pane p on session s: { limit } (a page before, of that many turns),
 // { stop: n } (the pane reaches for turn n and the window has no room: the caller says so and
 // ends the reach, unreach), or null. It changes nothing, so a draw can ask it. all: every turn
-// before is wanted wherever the reader is (a Trajectory, a search no server answers). room:
+// before is wanted wherever the reader is (a Trajectory with no rows from the server). room:
 // whether the window's budget has room for one more page. A reach counts for the pane that
 // made it only (and one that is nobody's for every pane): another pane asks by its own reader.
 export function olderPlan(p, s, { caps, all = false, room = true } = {}) {

@@ -280,7 +280,7 @@ test("a page before is asked for when the reader is near the oldest turn held, a
   // The selected turn counts for a reader who is not following.
   expect(olderPlan(chat(s, { sel: "0:2" }), s, o)).toBe(null);
   expect(olderPlan(chat(s, { sel: "0:2", follow: false }), s, o)).toEqual({ limit: WIN_PAGE });
-  // Every turn is wanted (a Trajectory, a search with no server): the server's most, wherever the reader is.
+  // Every turn is wanted (a Trajectory with no rows from the server): the server's most, wherever the reader is.
   expect(olderPlan(chat(s), s, { ...o, all: true })).toEqual({ limit: WIN_BULK });
   expect(olderPlan(chat(s, { traj: true }), s, o)).toEqual({ limit: WIN_BULK });
   expect(sideOn(s, chat(s, { mem: { kind: "trajectory" } }))).toBe(true);
