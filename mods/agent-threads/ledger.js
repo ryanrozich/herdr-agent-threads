@@ -16,13 +16,13 @@ import { fmtClock, fmtTokens, fmtDuration, fmtTime } from "./core/turns.js";
 import { callTime } from "./ui.js";
 import {
   ROW_LANES, laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals, workedAt,
-  ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds,
+  ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds, stopSign, lastSeen, STOP_QUIET_MS,
 } from "./core/ledger.js";
 
 // The rows, totals and filters (core/ledger.js), under the names they had here.
 export {
   laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals, workedAt,
-  ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds,
+  ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds, stopSign, lastSeen, STOP_QUIET_MS,
 };
 
 export const LEDGER_ROW = 24;
@@ -243,6 +243,93 @@ export function trajLayout(width, dock = "right", open = true, kept = null) {
   const list = ledgerCols(listW);
   return { side, detailW, listW, cols: { start: list.start, bar: list.bar, filters: pane.filters, detailRight: side === "right" } };
 }
+// ---- the dock move (e, or the dock button) ----
+// The Inspector's pane moves between the right of the Chat and the bottom of the tab. Herdr
+// splits one pane at a time and moves none, so a move is a new pane split off where the
+// Inspector is to sit, which then closes the old one. The steps are worked out here, as data,
+// and the pane runs them (dock.js).
+// The bottom dock's share of the tab's height until the reader drags it. Herdr sizes it by a
+// weight beside the top row's 1: 0.45 of the whole is 0.818 of the rest.
+export const DOCK_SHARE = 0.45;
+export function dockWeight(share = DOCK_SHARE) { return Math.round((share / (1 - share)) * 1000) / 1000; }
+// What the bottom pane asks Herdr for: the height the reader left it at (never under min), or
+// the share.
+export function dockSize(height, min) {
+  return Number.isFinite(height) && height > 0 ? { px: Math.max(min, Math.round(height)) } : { weight: dockWeight() };
+}
+// What Herdr's px height for a pane adds to the height the mod measures (the pane's header and
+// frame), until a pane sized by px has shown the real figure (dock.js dockHeight).
+export const DOCK_HEAD = 32;
+// A move is dropped when it is this old, and only a younger one holds the keys and keeps a
+// side pane open with its Chat gone. The Chat has DOCK_SAVE_MS to keep its place before it is
+// closed; a Chat asked for that has not come by DOCK_RETRY_MS is asked for once more.
+export const DOCK_HOLD_MS = 15000;
+export const DOCK_SAVE_MS = 3000;
+export const DOCK_RETRY_MS = 4000;
+export const dockFresh = (plan, now) => Boolean(plan) && now - (plan.at ?? 0) < DOCK_HOLD_MS;
+// Where a bottom pane goes for a terminal, by the tab's panes: "tab", under the whole tab,
+// when the terminal is the tab's only one and it has a Chat (the Chat closes and opens again
+// beside the terminal); "chat", under the Chat and its Pinned column, when the tab holds
+// another terminal or the Chat's terminal is in another tab (no terminal is ever closed);
+// "alone", under the terminal, for an Inspector with no Chat. null with neither.
+// panes: Herdr's; chat: the Chat's pane id or null.
+export function dockMode(panes, terminal, chat) {
+  const c = chat ? panes.find((p) => p.pane === chat) : null;
+  const own = panes.find((p) => p.terminal === terminal && !p.mod && (!c || p.tab === c.tab)) ?? null;
+  if (!c) return own ? { mode: "alone", term: own.pane } : null;
+  const terms = panes.filter((p) => p.tab === c.tab && p.terminal && !p.mod).length;
+  return own && terms === 1 ? { mode: "tab", term: own.pane } : { mode: "chat", term: null };
+}
+// The pane a move's first split is made from, and its direction.
+export function dockSplit(plan) {
+  if (plan.to === "bottom") return { pane: plan.mode === "chat" ? plan.chat : plan.term, direction: "down" };
+  return { pane: plan.term, direction: "right" };
+}
+// One step of a move, for the pane the move opened. plan: the move ({ id, to, mode, at, phase,
+// from, chat, pin, term, chatPx, before }); st: where this pane is in it (null at first);
+// alive: the ids of the panes open now; self: this pane's own id once it knows it; chat: the
+// pane the terminal's Chat is registered as; made: whether a Threads pane the move did not see
+// before, other than this one, is open (a Chat asked for and not registered yet).
+// Returns { st, cmds, done }: cmds in order, each ["close", pane], ["chat", pane] (split it
+// right for a Chat), ["resize", pane, size], ["pinned"] (ask the Chat for its column, which the
+// move closed so the split down ran under both), ["size"]
+// (this pane's own height), ["fit"] (its width, alone on the right), ["focus", pane] or
+// ["alone"] (no Chat came: this pane stays as the terminal's Inspector with none); done when
+// the move is over. Nothing closes before this pane is up, and the Chat closes only in "tab".
+export function dockStep(plan, st, { alive, self = null, chat = null, made = false, now }) {
+  const has = (id) => id != null && alive.has(id);
+  if (!st) {
+    if (!self) return { st, cmds: [], done: false };
+    st = { stage: "close", at: now };
+  }
+  const wait = { st, cmds: [], done: false };
+  if (!dockFresh(plan, now)) return { st, cmds: st.stage === "chat" ? [["alone"]] : [], done: true };
+  if (plan.to === "right") return { st, cmds: [...(has(plan.from) ? [["close", plan.from]] : []), ["fit"]], done: true };
+  switch (st.stage) {
+    case "close": {
+      if (plan.mode === "tab") {
+        if (plan.phase !== "saved" && now - plan.at < DOCK_SAVE_MS) return wait;
+        return { st: { stage: "gone", at: now }, cmds: [plan.from, plan.pin, plan.chat].filter(has).map((id) => ["close", id]), done: false };
+      }
+      const next = plan.mode === "chat" && plan.pin ? "pin" : "size";
+      return { st: { stage: next, at: now }, cmds: has(plan.from) ? [["close", plan.from]] : [], done: false };
+    }
+    case "gone":
+      if ([plan.from, plan.pin, plan.chat].some(has)) return wait;
+      return { st: { stage: "chat", at: now, tries: 1 }, cmds: [["chat", plan.term]], done: false };
+    case "chat":
+      if (chat && chat !== plan.chat && chat !== self && has(chat)) return { st: { stage: "size", at: now }, cmds: plan.chatPx ? [["resize", chat, { px: plan.chatPx }]] : [], done: false };
+      if (!made && st.tries < 2 && now - st.at >= DOCK_RETRY_MS && has(plan.term)) return { st: { ...st, at: now, tries: st.tries + 1 }, cmds: [["chat", plan.term]], done: false };
+      return wait;
+    case "pin":
+      if (has(plan.from) || has(plan.pin)) return wait;
+      return { st: { stage: "size", at: now, pin: true }, cmds: [], done: false };
+    default:
+      // The column is asked for as the move ends: v, and so the ask, waits while one is under way.
+      return { st, cmds: [["size"], ["focus", self], ...(st.pin ? [["pinned"]] : [])], done: true };
+  }
+}
+
 // The whole LEDGER_ROW rows a list of this height keeps, less a timeline's height above it
 // (TRD-23 shows the timeline only where enough rows are left). null when not measured yet.
 export function rowsLeft(listH, timelineH = 0) {

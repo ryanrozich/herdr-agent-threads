@@ -368,13 +368,16 @@ export class TrajViewMethods {
   // with no failure, and while the pane's own refusal is shown.
   readFault(t) {
     const s = this.current();
+    // Its machine gave no answer (the lookup found out, or the read): the one banner for that.
+    const lost = this.lostSpec(t);
+    if (lost) return this.banner(t, lost[0], lost[1], lost[2], lost[3], lost[4]());
     if (!s?.error) return null;
     const some = s.loaded || s.turns.length > 0;
     return this.banner(t, t?.blocked, "alert", some ? "Could not read the transcript" : "Couldn't read this session", s.error, [this.retryButton(t)]);
   }
 
   // The heading's controls after its name: the failures with the previous and next arrows,
-  // a spacer, the timeline button from TL_MIN_W px, settings, and the Chat button in the
+  // a spacer, the timeline button from TL_MIN_W px, the dock button in its own pane, settings, and the Chat button in the
   // Chat's own pane.
   trajTools(t, L, shown, i) {
     const fails = this.failCount(L, shown, i);
@@ -388,6 +391,9 @@ export class TrajViewMethods {
       div().flex_1(),
       ...(this.tlCan() ? [this.iconButton(t, "th-traj-timeline", "chart-gantt", this.tlShown() ? "Hide the timeline (b)" : "Show the timeline (b)",
         (_e, cx) => { this.toggleTimeline(); cx.notify(); }, this.tlShown())] : []),
+      // In its own pane: to the bottom of the tab, or back to the right of the Chat.
+      ...(this.trajPane ? [this.iconButton(t, "th-traj-dock", this.trajDock === "bottom" ? "panel-right" : "panel-bottom",
+        this.trajDock === "bottom" ? "Move to the right of the Chat (e)" : "Move to the bottom of the tab (e)", (_e, cx) => { this.ledgerAction("dock", cx); cx.notify(); })] : []),
       this.iconButton(t, "th-settings", "sliders-horizontal", "Settings (,)", this.headerClick("settings"), this.settingsOpen),
       ...(this.traj && !this.trajPane ? [this.labelButton(t, "th-traj-chat", "Chat", "Back to the Chat (y)",
         (_e, cx) => { this.leaveTraj(); cx.notify(); })] : []),

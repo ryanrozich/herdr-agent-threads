@@ -7,7 +7,7 @@
 // exited, a guessed session, or a status that says the agent is not at work while the transcript
 // has been still for a while (main.js turnStopped).
 // Everything here is made up; the rows are the pane's own, on the render harness.
-import { test, expect } from "bun:test";
+import { afterAll, beforeAll, test, expect, setSystemTime } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +17,15 @@ import { itemWords, pane, settleRows, setup, state } from "./render-harness.js";
 setup();
 
 const ID = "00000000-0000-4000-8000-0000000000f7";
-const at = (s) => new Date(Date.UTC(2026, 10, 1, 9, 0, s)).toISOString();
+// A turn that began a few seconds ago: an old one beside an idle status has a sign that it
+// stopped from the first draw (test/inspector-running.test.js).
+// The clock stands still at NOW while this file runs and moves only where a test moves it: how
+// long the tests before took is then no part of how long a transcript has been still.
+const NOW = Date.UTC(2026, 10, 1, 9, 0, 30);
+beforeAll(() => { setSystemTime(new Date(NOW)); });
+afterAll(() => { setSystemTime(); });
+const T0 = NOW - 8000;
+const at = (s) => new Date(T0 + s * 1000).toISOString();
 const PROMPT = { k: "p", o: "human", t: "Why does the cart test fail?", ts: at(0) };
 const call = { k: "u", n: "Bash", ts: at(3) };
 const answer = { k: "t", a: 1, t: "The tax is rounded twice.", ts: at(4) };
@@ -104,16 +112,24 @@ test("a status that says the agent is not at work, with the transcript still for
   expect(note(v)).toBe(WAITS("Claude"));
 });
 
-test("the rows are built again once the transcript has been still for the while", async () => {
+// The sign comes with no row changed: only the card's own size is taken again, and no row is
+// built again for it.
+test("the card says so once the transcript has been still for the while, and no row is built again", async () => {
   const { v, cx } = await live("claude", [PROMPT, call], "idle");
   v.quietMs = 1200;
+  // The transcript's newest line is written now.
+  v.turnStopped();
+  v.quiet.at = Date.now();
   expect(note(v)).toBe(WAITS("Claude"));
   const key = v.rowsKey;
-  await new Promise((r) => setTimeout(r, 1300));
+  const card = () => v.rows().find((r) => r.kind === "working");
+  expect(Boolean(card().stopped)).toBe(false);
+  setSystemTime(new Date(NOW + 1300));
   cx.flush?.(0);
-  v.rows();
-  expect(v.rowsKey).not.toBe(key);
+  expect(card().stopped).toBe(true);
+  expect(v.rowsKey).toBe(key);
   expect(note(v)).toBe(STOPPED);
+  setSystemTime(new Date(NOW));
 });
 
 // The pane's own 1 s timer asks for the draw at which the note changes: the tick that first finds
@@ -140,4 +156,20 @@ test("the 1 s timer asks for a draw when the still transcript becomes a sign, an
   v.sessions[0].version++;
   expect(tick()).toBeGreaterThan(0);
   expect(note(v)).toBe(WAITS("Claude"));
+});
+
+// A turn first shown just before its transcript has been still for the while: the first tick
+// finds the sign with no tick before it to compare with, and still asks for the draw.
+test("the first tick of a turn that is shown asks for a draw when it already finds the sign", async () => {
+  const { v, cx } = await live("claude", [PROMPT, call], "idle");
+  expect(note(v)).toBe(WAITS("Claude"));
+  expect(v.liveShown).toBe(true);
+  expect(v.stopTick ?? null).toBe(null);
+  v.quiet.at -= 15000;
+  let asked = 0;
+  cx.notifyHook = () => { asked++; };
+  for (const x of cx.everies) if (x.ms === 1000) x.fn(cx);
+  cx.notifyHook = null;
+  expect(asked).toBeGreaterThan(0);
+  expect(note(v)).toBe(STOPPED);
 });
