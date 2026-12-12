@@ -38,12 +38,15 @@ const spanText = (ms) => (ms > 0 ? tookText(ms) : "0s");
 
 // A row that is one call: not the count of calls the reader did not keep.
 const isCall = (r) => r?.kind === "tr" && laneOf(r.lk) === "tools" && r.lk !== "more";
+// How long a call was out: from its line to its result's. A subagent's dur is its own figure
+// for its run, so its call's time is the stretch its row keeps apart (sub.span), or none.
+const outFor = (r) => (r.sub ? r.sub.span ?? null : r.dur ?? null);
 // A call's stretch of its turn, in ms from the turn's start: [start, end], or null when either
-// is not recorded. span: the turn's own length, which a subagent's figure for its run is held
-// to (it may have gone on after the turn).
+// is not recorded. span: the turn's own length, which no stretch goes past.
 function stretch(r, span) {
-  if (r.start == null || r.dur == null) return null;
-  const end = r.start + r.dur;
+  const out = outFor(r);
+  if (r.start == null || out == null) return null;
+  const end = r.start + out;
   return [r.start, Number.isFinite(span) ? Math.min(end, Math.max(span, r.start)) : end];
 }
 // The time some call was running, a stretch two calls share counted once.
@@ -85,10 +88,11 @@ export function turnTiming(h) {
   if (timed) {
     const span = h.total ?? h.span ?? null;
     const tools = toolTime(steps, span);
-    // Calls whose time is not known: one with no end (never answered, or still running) or
-    // no start (its line has no time), and those the reader counts and does not keep. With any, the time in tools is
+    // Calls whose time is not known: one with no end (never answered, or still running; for
+    // a subagent's call, no time on its result's line) or no start (its line has no time),
+    // and those the reader counts and does not keep. With any, the time in tools is
     // a floor and the rest of the turn is not all the model's, so no In the model is shown.
-    const open = calls.filter((r) => r.start == null || r.dur == null).length + Math.max(0, (h.calls ?? calls.length) - calls.length);
+    const open = calls.filter((r) => r.start == null || outFor(r) == null).length + Math.max(0, (h.calls ?? calls.length) - calls.length);
     rows.push({ label: "In tools", value: !open ? spanText(tools) : tools > 0 ? `at least ${spanText(tools)}` : "not recorded" });
     if (h.total != null && !open) rows.push({ label: "In the model", value: spanText(h.total - tools) });
     const shared = "In tools is the time some call was running, a stretch two calls share counted once.";

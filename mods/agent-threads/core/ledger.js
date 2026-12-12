@@ -184,7 +184,10 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       if ((open && !c.subagent && !failed) || subOpen) r.open = true;
       if (c.subagent) {
         r.tool = "Agent";
-        r.sub = { state: c.subagent.state ?? null, tokens: c.subagent.tokens ?? null };
+        // span: from the call's line to its result's, where both have a time. A subagent's
+        // dur is its own figure for its run when it gave one, which is not that stretch: one
+        // launched in the background comes back at once and runs on (core/timing.js).
+        r.sub = { state: c.subagent.state ?? null, tokens: c.subagent.tokens ?? null, span: c.start != null && c.end != null ? c.end - c.start : null };
       }
       r.status = STATUS[r.lk] ?? null;
       if (failed && r.sub?.tokens) r.status = `failed · ${fmtTokens(r.sub.tokens)} tok`;

@@ -130,17 +130,30 @@ test("a call whose line has no time leaves the split out, is counted in the note
   expect(rowsOf(callTiming(h, calls(h)[1]).blocks[0]).Waited).toBe(undefined);
 });
 
-test("a call after a subagent's says no wait: the subagent's time is its own figure, not when its call came back", () => {
+test("a subagent's row takes its own figure for its run, and the turn's split counts only the time its call was out", () => {
+  // The call launches a subagent at 0:10 and comes back at 0:12; the subagent says it ran 500 s.
   const s = session([{ k: "p", o: "human", t: "Go", ts: at(0) }, { k: "u", n: "Task", id: "ag", in: "look", ts: at(10) }, { k: "x", id: "ag", ts: at(12), f: false },
-    { k: "n", id: "ag", st: "completed", ms: 500000 }, ...call("b", "Bash", 20, 30), { k: "t", t: "Done.", ts: at(39), a: 1 }, { k: "d", ms: 40000, ts: at(40) }]);
+    { k: "r", id: "ag", a: "A1", st: "async_launched" }, { k: "n", a: "A1", st: "completed", ms: 500000 }, ...call("b", "Bash", 20, 30), { k: "t", t: "Done.", ts: at(39), a: 1 }, { k: "d", ms: 40000, ts: at(40) }]);
   const h = head(s);
   const [agent, bash] = calls(h);
-  expect([agent.tool, Boolean(agent.sub)]).toEqual(["Agent", true]);
+  expect([agent.tool, agent.dur, agent.sub]).toEqual(["Agent", 500000, { state: "completed", tokens: null, span: 2000 }]);
+  // A call after a subagent's says no wait: the row's time is the run's, not when its call came back.
   expect(rowsOf(callTiming(h, bash).blocks[0]).Waited).toBe(undefined);
-  // The subagent's own row: no end is worked out from its figure.
+  // The subagent's own row: its figure as Took, and no end worked out from it.
   const a = rowsOf(callTiming(h, agent).blocks[0]);
-  expect([a.Ended, a.Started]).toEqual([undefined, `${clock(10)}, 0:10 into the turn`]);
+  expect([a.Ended, a.Started, a.Took]).toEqual([undefined, `${clock(10)}, 0:10 into the turn`, "8m 20s"]);
   expect(callTiming(h, agent).blocks[0].note).toContain("the subagent's own figure");
+  // In tools: the 2 s the launch was out and the 10 s of Bash, not the 500 s the subagent ran.
+  expect(toolTime(h.steps, h.total)).toBe(12000);
+  const t = rowsOf(turnTiming(h).blocks[0]);
+  expect([t["In tools"], t["In the model"]]).toEqual(["12s", "28s"]);
+  // A subagent's call with no time on its result's line: its run's figure is not the call's time, so no split.
+  const q = session([{ k: "p", o: "human", t: "Go", ts: at(0) }, { k: "u", n: "Task", id: "ag", in: "look", ts: at(10) }, { k: "x", id: "ag", f: false },
+    { k: "r", id: "ag", a: "A1", st: "completed" }, { k: "n", a: "A1", st: "completed", ms: 500000 }, ...call("b", "Bash", 20, 30), { k: "t", t: "Done.", ts: at(39), a: 1 }, { k: "d", ms: 40000, ts: at(40) }]);
+  const hq = head(q);
+  expect([calls(hq)[0].dur, calls(hq)[0].sub.span]).toEqual([500000, null]);
+  const tq = rowsOf(turnTiming(hq).blocks[0]);
+  expect([tq["In tools"], tq["In the model"]]).toEqual(["at least 10s", undefined]);
 });
 
 test("a turn still being read claims no end", () => {
