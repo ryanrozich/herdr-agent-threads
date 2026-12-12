@@ -166,7 +166,7 @@ test("the running rule and a session still being read reach the rows through the
   const still = ledgerBuild([session([done, open()])]);
   expect([call(still).lk, call(still).status, still.totals.heads[1].stale, still.totals.heads[1].going]).toEqual(["noresult", "no result", true, false]);
   // Running, by turnRunning: only the newest turn.
-  const going = turnRunning({ followed: true, alive: true, open: true, reports: true, status: "working" });
+  const going = turnRunning({ followed: true, alive: true, open: true });
   expect(going).toBe(true);
   const live = ledgerBuild([session([done, open()])], { going });
   expect([call(live).lk, call(live).status, live.totals.heads[1].going, live.totals.heads[0].going]).toEqual(["running", "running", true, false]);
@@ -231,14 +231,16 @@ test("the pane's own build and the core's one call give the same rows for two se
   const made = (turns, loaded = true) => ({ ...session(turns, loaded), version: ++version, agentVer: 0 });
   const cases = [
     // [what, the sessions, the agent, Herdr's status, followed, running, the last row's kind]
+    // An agent other than Claude Code has no status (null). These turns are old, so an idle
+    // status beside them is a sign that the turn stopped (core/ledger.js stopSign).
     ["two sessions, nothing running", () => [made([done(1), done(2)]), made([done(1), open(2)])], "claude", "idle", true, false, "noresult"],
     ["two sessions, the newest turn running", () => [made([done(1)]), made([done(1), open(2)])], "claude", "working", true, true, "running"],
     ["Claude Code killed in its first call", () => [made([open(1)])], "claude", "idle", true, false, "noresult"],
-    ["another agent in its first call", () => [made([open(1)])], "codex", "idle", true, true, "running"],
-    ["another agent killed in its first call, not followed", () => [made([open(1)])], "codex", "idle", false, false, "tool"],
-    ["another agent, a result time seen, not followed", () => [made([done(1), open(2)])], "codex", "idle", false, false, "noresult"],
+    ["another agent in its first call", () => [made([open(1)])], "codex", null, true, true, "running"],
+    ["another agent killed in its first call, not followed", () => [made([open(1)])], "codex", null, false, false, "tool"],
+    ["another agent, a result time seen, not followed", () => [made([done(1), open(2)])], "codex", null, false, false, "noresult"],
     ["a session still being read", () => [made([done(1)]), made([done(1), open(2)], false)], "claude", "idle", true, false, "tool"],
-    ["an earlier session left part read", () => [made([done(1), open(2)], false), made([done(1)])], "codex", "idle", true, false, "reply"],
+    ["an earlier session left part read", () => [made([done(1), open(2)], false), made([done(1)])], "codex", null, true, false, "reply"],
   ];
   for (const [what, sessions, agent, status, followed, going, lk] of cases) {
     const list = sessions();

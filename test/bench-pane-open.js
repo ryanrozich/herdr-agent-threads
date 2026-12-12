@@ -92,8 +92,15 @@ for (const MB of SIZES) test(`bench-${MB}mb: a pane opens a ${MB} MB session thr
       await until(() => quiet(), t);
       if (win.winOf(s).floor === 0 && droppedOf(s) > 0) break;
     }
-    out.whole_ms = Math.round(performance.now() - t);
-    out.whole = held(s);
+    // The whole session's time only when every turn came. Else what is held, and why the reach
+    // stopped: the window had no room for more, or the tries ran out.
+    if (droppedOf(s) === 0) {
+      out.whole_ms = Math.round(performance.now() - t);
+      out.whole = held(s);
+    } else {
+      out.part = held(s);
+      out.stopped = win.winOf(s).floor === 0 ? "no room" : "tries ran out";
+    }
   }
   const reqs = asked();
   out.turns_requests = reqs.length;

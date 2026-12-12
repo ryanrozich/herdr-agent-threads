@@ -704,9 +704,9 @@ test("timeline view: working on and off on the last turn at 2,000 turns places n
   shownFrame(b, cb);
   const { t0, span } = b.ledger().totals.heads.at(-1);
   try {
-    // A second after the open turn's last event, while Herdr says idle: not running, so its own
-    // length on the strip.
-    setSystemTime(new Date(t0 + span + 1000));
+    // Twenty seconds after the open turn's last event, while Herdr says idle: a sign that it
+    // stopped (core/ledger.js stopSign), so it is not running and has its own length on the strip.
+    setSystemTime(new Date(t0 + span + 20000));
     b.ledgerMemo = null;
     frame(b, cb);
     const m0 = b.tlModel;
