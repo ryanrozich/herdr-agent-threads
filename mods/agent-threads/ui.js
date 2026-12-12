@@ -117,21 +117,22 @@ export function keyInstaller(bindings) {
 // bottom: the Trajectory pane along the bottom of the tab, where - and = do nothing.
 // timeline: the pane is wide enough for the timeline (TRD-23), which b shows and hides.
 // call: the detail shows a call, whose result o opens in the viewer; "tabs" where it has tabs,
-// which [ and ] step.
+// which [ and ] step. tabs: the detail shows another row that has tabs (a turn's heading, a text
+// the model wrote).
 // herdr: the keys that reach the mod from anywhere (modKeys), as a last group. Left out, the
 // sheet has no such group.
-export function keySheet(quoteKey = "q", { outline = true, ledger = false, call = false, inPane = false, bottom = false, timeline = false, herdr = null } = {}) {
-  const groups = paneKeys(quoteKey, { outline, ledger, call, inPane, bottom, timeline });
+export function keySheet(quoteKey = "q", { outline = true, ledger = false, call = false, tabs = false, inPane = false, bottom = false, timeline = false, herdr = null } = {}) {
+  const groups = paneKeys(quoteKey, { outline, ledger, call, tabs, inPane, bottom, timeline });
   return herdr?.length ? [...groups, ["From anywhere in Herdr", herdr.map((k) => [k.keys, k.row])]] : groups;
 }
-function paneKeys(quoteKey, { outline, ledger, call, inPane, bottom, timeline }) {
+function paneKeys(quoteKey, { outline, ledger, call, tabs, inPane, bottom, timeline }) {
   const pin = (k) => quoteKey !== k;
   if (ledger) return [
     ["Inspector", [
       [["↑", "↓", "j", "k"], "Move between steps"], [["Home", "End"], "First or last step"], [["↵", "Space"], "Show or hide the detail"],
       [["f", "Shift f"], "Next or previous failed call"], [["m", "Shift m"], "Next or previous user message"],
       ...(timeline ? [[["b"], "Show or hide the timeline"]] : []),
-      ...(call === "tabs" ? [[["[", "]"], "The detail's Input or Output tab"]] : []),
+      ...(call === "tabs" || tabs ? [[["[", "]"], "The detail's previous or next tab"]] : []),
       ...(call ? [[["o"], "Open the call's output in the viewer"]] : []),
       [["y"], inPane ? "Back to the Chat" : "Go to the Chat"], [["Esc"], inPane ? "Close the detail, then back to the Chat" : "Close the detail"],
     ]],

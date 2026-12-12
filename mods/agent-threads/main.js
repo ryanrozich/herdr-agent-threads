@@ -132,6 +132,7 @@ import { CardMethods, CardParts, RULE_FIELDS, SENDER_FIELDS, SENDER_TYPES, field
 import { TrajViewMethods } from "./trajview.js";
 import { HoldMethods } from "./hold.js";
 import { DockMethods } from "./dock.js";
+import { TabViewMethods } from "./tabview.js";
 import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergeDirty, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime } from "./pins.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
@@ -145,7 +146,7 @@ import {
 } from "./ledger.js";
 import { scriptPage, serverPage, msgRows, chars, OUT_CAP } from "./pages.js";
 import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, copyNow, msgOf } from "./pagepane.js";
-import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, stepTab, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
+import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import {
   timelineHit, tlBox, tornPoints, polyRows, tlStrip, hatchLines, tlNumbers, tlBar, tlOver, tlRow, tlPathOf, tlDraw, TL_MADE,
   TL_LANES, TL_MIN_W, TL_H, TL_GUT, TL_AX, TL_TK, TL_LT, TL_LANE, TL_PT, TL_ROWS_MIN,
@@ -14103,6 +14104,8 @@ export default class Threads extends View {
       rows: shown.length, sel: shown[i]?.key ?? null, fails: this.failCount(L, shown, i), filter: this.tfilter,
       detail: this.detailOpen() && shown[i] ? detailOf(shown[i]) : null,
       call: this.dwant ? this.callReport() : null,
+      // The selected row's tabs and the one shown, and what a figures tab says (tabview.js).
+      tabs: this.detailOpen() && shown[i] ? this.tabReport(shown[i]) : null,
       heads: L.totals.heads.slice(-5).map((h) => ({ n: h.n, total: headParts(h, w).total, stale: h.stale, lastAt: h.lastAt })),
       status: ledgerStatus(L.totals, w, L.going).map((g) => g.text),
       timeline: this.tlReport(),
@@ -14561,11 +14564,10 @@ export default class Threads extends View {
       case "luser": if (held) return false; seek((r) => r.lk === "you", 1); return true;
       case "luserBack": if (held) return false; seek((r) => r.lk === "you", -1); return true;
       case "ldetail": return this.toggleDetail(shown[i]?.key ?? null);
-      // The detail's tabs and viewer, while it shows a call that was read.
+      // The detail's tabs, while it shows a row that has more than one (tabview.js).
       case "ltabNext": case "ltabPrev": {
-        if (!this.detailTabs() || !this.dwant) return false;
-        this.dtab = stepTab(this.dtab ?? "result", name === "ltabNext" ? 1 : -1);
-        return true;
+        if (!this.detailTabs() || !this.detailOpen()) return false;
+        return this.stepRowTab(shown[i], name === "ltabNext" ? 1 : -1);
       }
       case "lview": {
         const r = shown[i];
@@ -14794,11 +14796,18 @@ export default class Threads extends View {
       .when(!right, (el) => el.w_full().h(this.detailH(false)).border_t(1).border_color(t.border));
     const m = r ? msgOf(this, r) : null;
     const text = m ? msgRows(m.text, m.n) : { text: String(d.text ?? "").slice(0, 4000), more: false };
-    return box
+    // A turn's heading and a text the model wrote have tabs where there is more to show than
+    // the row's own words (tabview.js): the first tab is the detail as it was, the others figures.
+    const { kind, tabs, tab } = r ? this.rowTabs(r, false) : { kind: null, tabs: [], tab: null };
+    const headed = box
       .child(h_flex().flex_none().h(34).px(12).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().flex_none().px(6).h(18).flex().items_center().rounded(4).bg(alpha(tagInk, 0.16)).text_size(11).text_color(tagInk).child(d.tag))
         .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_semibold().when(d.code, (el) => el.font_family(this.mono())).child(d.title))
         .child(this.iconButton(t, "th-traj-detail-close", "x", "Close the detail (Esc)", (_e, cx) => { this.tdetail = false; cx.notify(); })))
+      .when(tabs.length > 1, (el) => el.child(h_flex().id("th-traj-tabs").flex_none().h(32).px(10).gap(6).items_center().border_b(1).border_color(t.border)
+        .children(this.tabButtons(t, kind, tabs, tab, TAB_NAMES))));
+    if (tabs.length > 1 && tab !== tabs[0]) return headed.child(this.sheetBody(t, r, tab, Math.max(0, (right ? width ?? 300 : this.pw()) - 24)));
+    return headed
       // A message's row shows the whole message (msgOf), MSG_PAGE characters at first and four
       // times as many at each Show more; any other row its own words. Each row's text scrolls on
       // its own and starts at the top.
@@ -14829,7 +14838,7 @@ export default class Threads extends View {
     const c = this.calls.get(this.dwant.key) ?? null;
     const v = c?.view ?? null;
     const open = Boolean(r.open) || r.lk === "running" || r.lk === "noresult";
-    const tab = this.dtab ?? "result";
+    const { kind, tabs, tab } = this.rowTabs(r, true);
     const h = this.detailH(right);
     const bodyW = right ? width ?? 300 : this.pw();
     // The body scrolls down and sideways: a text keeps its lines (each source line is one line,
@@ -14920,21 +14929,13 @@ export default class Threads extends View {
     const box = v_flex().id("th-traj-detail").flex_none().min_h(0).bg(t.background)
       .when(right, (el) => el.w(width ?? 300).h_full().border_l(1).border_color(t.border))
       .when(!right, (el) => el.w_full().h(h).border_t(1).border_color(t.border));
-    const L = tabLabels(v);
-    const tabBtn = (key) => {
-      const on = tab === key;
-      return h_flex().id(`th-traj-tab-${key}`).flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer()
-        .text_size(12).text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.raised))
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => { cx.stop_propagation(); this.dtab = key; cx.notify(); })
-        .child(L[key]);
-    };
+    const L = { ...TAB_NAMES, ...tabLabels(v) };
     const fields = (el, before) => {
       const gap = () => div().id("th-traj-detail-fields").w(inner).h(4);
       return before ? el.children(d.fields.map(field)).child(gap()) : el.child(gap()).children(d.fields.map(field));
     };
     return box.child(head())
-      .child(h_flex().id("th-traj-tabs").flex_none().h(32).px(10).gap(6).items_center().border_b(1).border_color(t.border).child(tabBtn("input")).child(tabBtn("result"))
+      .child(h_flex().id("th-traj-tabs").flex_none().h(32).px(10).gap(6).items_center().border_b(1).border_color(t.border).children(this.tabButtons(t, kind, tabs, tab, L))
         .when(place !== "line", (el) => addButtons(el.child(div().flex_1().min_w(0)), tab)))
       .child(v_flex().id("th-traj-detail-body").flex_1().min_h(0)
         .child(v_flex().id(`th-traj-detail-scroll:${this.dwant.key}:${tab}`).flex_1().min_h(0).overflow_scrollbar().px(12).py(8).gap(6)
@@ -14996,7 +14997,7 @@ export default class Threads extends View {
     const row = ([keys, what]) => h_flex().gap(8).items_start().min_w(0)
       .child(h_flex().flex_none().w(col).gap(3).flex_wrap().children(keys.map((k) => this.kbd(t, k))))
       .child(div().flex_1().min_w(0).text_size(12).text_color(t.foreground).child(what));
-    const groups = keySheet(this.quoteKey, { outline: !this.pinnedPane, ledger: this.traj, call: this.traj && this.detailOpen() && this.dwant ? (this.detailTabs() ? "tabs" : true) : false, inPane: this.traj && !this.trajPane, bottom: this.trajPane && this.trajDock === "bottom", timeline: this.tlCan(), herdr: this.modKeys ?? this.readModKeys() });
+    const groups = keySheet(this.quoteKey, { outline: !this.pinnedPane, ledger: this.traj, call: this.traj && this.detailOpen() && this.dwant ? (this.detailTabs() ? "tabs" : true) : false, tabs: this.detailHasTabs(), inPane: this.traj && !this.trajPane, bottom: this.trajPane && this.trajDock === "bottom", timeline: this.tlCan(), herdr: this.modKeys ?? this.readModKeys() });
     const sheetH = this.keySheetH(groups);
     // Taller than its room: the list scrolls, and where Herdr has Scrollbar and its mode the bar
     // is drawn all the time, in a strip at the right edge, so the sheet shows there is more.
@@ -15527,4 +15528,4 @@ export default class Threads extends View {
 // Some of the pane's methods are written in files of their own (docs/develop.md), each in a class that
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
-for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
+for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));

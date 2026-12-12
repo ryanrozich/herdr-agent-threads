@@ -15,6 +15,8 @@
 // - A subagent call's cell carries its run: its agent id, its state, tokens and time, from
 //   the launch result and the notification the reader already keeps (s.agents). Its own
 //   steps live in its own transcript, so they are null here.
+// - A message cell the model wrote carries by, the response that wrote it (turns.js byOf): its
+//   place among the turn's token counts, or its id.
 // - Every cell has a start and an end: a time in ms where the transcript gives one, else
 //   null, never made up. A text starts when its first line was written; a call starts when
 //   it was made and ends when its result was written.
@@ -49,12 +51,12 @@ export function trajectory(s, turn, id = null) {
   const addSteps = (list) => {
   for (const st of list ?? []) {
     if (st.k === "text") {
-      open().cells.push({ kind: "message", text: st.t, ...(st.r ? { reason: st.r } : {}), ...(st.cut ? { cut: true } : {}), start: at(st.at), end: null });
+      open().cells.push({ kind: "message", text: st.t, ...(st.r ? { reason: st.r } : {}), ...(st.cut ? { cut: true } : {}), ...(st.by != null ? { by: st.by } : {}), start: at(st.at), end: null });
       if (st.h) step.held = st.h;
       continue;
     }
     if (st.k === "final") {
-      open().cells.push({ kind: "message", final: true, text: st.t, ...(st.r ? { reason: st.r } : {}), start: at(st.at), end: null });
+      open().cells.push({ kind: "message", final: true, text: st.t, ...(st.r ? { reason: st.r } : {}), ...(st.by != null ? { by: st.by } : {}), start: at(st.at), end: null });
       if (st.h) step.held = st.h;
       continue;
     }
@@ -89,7 +91,7 @@ export function trajectory(s, turn, id = null) {
   addSteps(turn.steps);
   // With marked answers among the steps, the rest: what was said since the last call.
   const text = turn.finals?.length ? turn.after.join("\n\n").trim() : reply(turn);
-  if (text || turn.reasoning?.length) open().cells.push({ kind: "message", text, ...(turn.reasoning?.length ? { reason: turn.reasoning.join("\n\n") } : {}), start: at(turn.afterAt), end: at(turn.endTs) });
+  if (text || turn.reasoning?.length) open().cells.push({ kind: "message", text, ...(turn.reasoning?.length ? { reason: turn.reasoning.join("\n\n") } : {}), ...(text && turn.afterBy != null ? { by: turn.afterBy } : {}), start: at(turn.afterAt), end: at(turn.endTs) });
   // Withheld reasoning after the turn's last step is counted on that step. With no step to
   // carry it, no step is made for it: the trajectory counts it (heldOut) for the notes.
   let heldOut = 0;

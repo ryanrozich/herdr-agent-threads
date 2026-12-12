@@ -13,7 +13,8 @@
 #                                       has no such line. o: "scheduled" on a scheduled line
 #   i  "[Request interrupted"           {ts}
 #   t  assistant text block             {t, ts}, and a: 1 on a message that ends the reply
-#                                       (ends_reply, by its stop_reason)
+#                                       (ends_reply, by its stop_reason); id, its message's id
+#                                       (an "m" event's), so a text names the response it is of
 #   w  work Claude Code starts by       {o: "scheduled", ts}: a meta line whose turnOrigin is
 #      itself, with no prompt line      scheduled (a loop's tick, a schedule come due), or a
 #                                       queued meta line whose origin is. Its text is never read
@@ -229,7 +230,7 @@ def assistant_event:
       ($l | ends_reply) as $end
       | ( $l.message.content[]?
         | select(type == "object")
-        | if .type == "text" then {k: "t", t: ((.text // "") | cap), ts: $l.timestamp} + (if $end then {a: 1} else {} end)
+        | if .type == "text" then {k: "t", t: ((.text // "") | cap), ts: $l.timestamp} + (if $end then {a: 1} else {} end) + (if ($l.message.id | type) == "string" then {id: $l.message.id} else {} end)
           elif ($ARGS.named.reasoning // "") == "1" and (.type == "thinking" or .type == "reasoning" or .type == "analysis" or .type == "redacted_thinking") then
             (if .type == "redacted_thinking" then "" else (.text // .thinking // "") | tostring | gsub("^\\s+|\\s+$"; "") end) as $r
             | if ($r | length) > 0 then {k: "h", t: ($r | cap), ts: $l.timestamp} else {k: "h", w: 1, ts: $l.timestamp} end
