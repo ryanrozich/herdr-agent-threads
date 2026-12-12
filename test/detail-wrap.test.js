@@ -81,15 +81,20 @@ test("The Input tab keeps a 140 character command on one line that scrolls sidew
   }
 });
 
-test("Around a text wider than the detail, the fields, the cut line and the $ line keep the detail's width", async () => {
-  const long = Array.from({ length: 80 }, (_, i) => `${String(i + 1).padStart(3)}  ${"wide column ".repeat(12)}`).join("\n");
+test("Around a text wider than the detail, the fields, the line that says which rows are shown and the $ line keep the detail's width", async () => {
+  // 200 lines: more than the detail's window of 160 rows, so a line under them says which rows
+  // these are, once the pane's 120 ms timer has made the result's pages (pagepane.js pageTick).
+  const long = Array.from({ length: 200 }, (_, i) => `${String(i + 1).padStart(3)}  ${"wide column ".repeat(12)}`).join("\n");
   for (const p of PLACES) {
     const { v, cx } = await detailPane(p, { out: long });
     v.dtab = "result";
+    v.dwant.at -= 200;
+    cx.everies.find((x) => x.ms === 120).fn(cx);
     let c = frame(v, cx);
     const want = (id) => ownOf(c, id).find((e) => e[0] === "w")?.[1] ?? null;
-    // The cut line, with Open in viewer, stays in the detail's width while the lines run past it.
-    const cutW = want("th-traj-out-cut");
+    // That line stays in the detail's width while the lines run past it.
+    expect([p[0], childOf(c, "th-traj-out-text")]).toEqual([p[0], long.split("\n").slice(0, 160).join("\n")]);
+    const cutW = want("th-traj-out-page");
     const dollarW = want("th-traj-out-dollar");
     expect([p[0], typeof cutW, cutW === dollarW, cutW > 0 && cutW < p[1]]).toEqual([p[0], "number", true, true]);
     // Under the list the detail is the pane's width, less 12 px of padding at each side.

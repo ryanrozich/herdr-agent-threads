@@ -143,6 +143,8 @@ import {
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
   BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds, startCol, stopSign, lastSeen, STOP_QUIET_MS,
 } from "./ledger.js";
+import { scriptPage, serverPage, msgRows, chars, OUT_CAP } from "./pages.js";
+import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, copyNow, msgOf } from "./pagepane.js";
 import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, stepTab, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import {
   timelineHit, tlBox, tornPoints, polyRows, tlStrip, hatchLines, tlNumbers, tlBar, tlOver, tlRow, tlPathOf, tlDraw, TL_MADE,
@@ -207,7 +209,7 @@ const TURN_KEYED_RESET = Object.freeze([
   "codeInfo", "landed", "diagramOpened", "outputOpened", "drawingRow", "drawError", "lastRange",
   "stickyShown", "stickyNow", "buildRail", "railMemo", "dayOfRows", "stickRows", "staleRows", "buildStale", "hoverPin", "unpinDown", "railHover", "railQuiet", "railHeld",
   "dayAbove", "railSeen", "focusedEd", "ledgerShown", "ledgerJob", "tlFails", "shareSeen",
-  "find", "found", "matchMemo",
+  "find", "found", "matchMemo", "dmsg",
 ]);
 
 // The turn a list row belongs to, or null (a day band, the spacer, the tail).
@@ -883,6 +885,8 @@ async function localWsInfo() {
 const wsModule = () => import("websocket");
 // Whether sessions on machine on (this computer: null) are read through its session server now.
 const srvUp = (on) => (on ? serverOn(on) : windowState().ws?.up === true);
+// The revision of detail that machine on's session server has, 0 where none is in use.
+const detailRev = (on) => (srvUp(on) && Number((on ? machines().get(on)?.m?.serverCaps : windowState().ws?.caps)?.detail?.rev)) || 0;
 // A session's address in a request to the server: its file, harness, and for OpenCode its
 // database and id.
 function serverAddr(file) {
@@ -1750,7 +1754,8 @@ export default class Threads extends View {
     if (!c || c.st === "wait") return true;
     const whole = NO_WHOLE.has(harnessOfFile(w.file)) || c.whole !== undefined;
     const settled = c.st !== "ok" ? c.ver === s.version : whole && (c.out != null || c.ver === s.version);
-    return !settled || !c.view;
+    // Its pages too (pagepane.js).
+    return !settled || !c.view || pageBusy(this);
   }
   // Something happened in the pane: the 120 ms timer runs from now, for FAST_IDLE_MS at least.
   fastWake(cx) {
@@ -2049,7 +2054,7 @@ export default class Threads extends View {
         link?.cancel(this);
       }
     } catch { /* no link */ }
-    try { this.dropKept(); this.dropCode(); this.endSelect(); } catch { /* half-made pane */ }
+    try { this.dropKept(); this.dropCode(); this.endSelect(); dropPages(this); } catch { /* half-made pane */ }
     for (const k of Object.keys(this)) delete this[k];
     this.forgotten = true;
   }
@@ -5338,7 +5343,7 @@ export default class Threads extends View {
     const key = this.callKey(s, r.call);
     const w = this.dwant;
     if (w?.key === key) return w;
-    return { key, file: s.file, on: s.on ?? null, id: r.call, si: r.si, at: now(), shell: toolKind(r.tool) === "command", tail: r.lk === "running" };
+    return { key, file: s.file, on: s.on ?? null, srv: Boolean(s.srv), id: r.call, si: r.si, at: now(), shell: toolKind(r.tool) === "command", tail: r.lk === "running" };
   }
   // From the 120 ms timer: reads the wanted call once its selection is DETAIL_SETTLE_MS old and
   // its entry has no result, no whole input or no cut texts. An entry with a result is final at
@@ -5347,6 +5352,8 @@ export default class Threads extends View {
   // asked again. Nothing here runs in a draw.
   detailTick(cx) {
     const w = this.dwant;
+    // The pages read of another call, or of one whose detail is gone, are let go.
+    if (this.dpage && (!this.traj || this.dpage.key !== w?.key)) dropPages(this);
     // Back in the Chat (leaveTraj), the want stays, so pruneCalls keeps its entry for the way
     // back, but nothing is read for a detail no one sees.
     if (!this.traj || !w || now() - w.at < DETAIL_SETTLE_MS) return;
@@ -5359,7 +5366,9 @@ export default class Threads extends View {
     // A read that found nothing, or failed, waits for the session to move before another.
     const settled = c && c.st !== "wait" && (c.st !== "ok" ? c.ver === s.version : whole && (c.out != null || c.ver === s.version));
     if (settled) {
-      if (!c.view) { this.calls.set(w.key, { ...c, view: callView(c, w.shell) }); cx.notify(); }
+      const seen = c.view ? c : { ...c, view: callView(c, w.shell) };
+      if (seen !== c) { this.calls.set(w.key, seen); cx.notify(); }
+      pageTick(this, cx, w, seen, () => gpuiBase.ScrollHandle?.new?.() ?? null);
       return;
     }
     // --tail only for an entry whose whole input is known (or a running call): a call the Chat
@@ -5399,6 +5408,23 @@ export default class Threads extends View {
       if (was.chat) this.callVer = (this.callVer ?? 0) + 1;
       cx.notify();
     });
+  }
+
+  // ---- the detail's long texts, in pages (pages.js, pagepane.js) ----
+  // One page of the wanted call's input or output: its output from the session's server where
+  // that pages it (detail, revision 2), else by calls.sh --page on the session's machine. A key
+  // that is a token is the server's; a number is the script's, a place in characters. A first
+  // page the server does not give is read by the script, and so are the ones after it.
+  async pageRead(w, part, key, max) {
+    if (part === "out" && (typeof key === "string" || (key == null && w.srv && detailRev(w.on) >= 2))) {
+      try { return serverPage(await rpcOn(w.on, "detail", { ...serverAddr(w.file), call: w.id, rev: 2, max, ...(key ? { next: key } : {}) }, this)); }
+      catch (e) { if (key != null) throw Object.assign(e, { restart: e?.code === "bad_cursor" }); }
+    }
+    const from = Number(key) || 0;
+    const args = ["--detail", "--page", `${part}:${from}:${max}`, w.file, harnessOfFile(w.file), w.id];
+    const r = w.on ? await shOn(await atOf(w.on), "core/calls.sh", args) : await exec("sh", [SCRIPT("core/calls.sh"), ...args]);
+    if (r.code !== 0) throw new Error(clean(r.stderr) || `calls.sh exit ${r.code}`);
+    return scriptPage(r.stdout, w.id, part, from);
   }
 
   // A call row's click: its output box opens or closes (level 3).
@@ -9378,7 +9404,7 @@ export default class Threads extends View {
     const n = String(c.out).replace(/\n+$/, "").split("\n").length;
     openOverlay({ mod: MOD, kind: "dialog", frame: "none", width: 1, height: 1, props: { output: {
       title: `#${r.turn ? this.no(r.turn) : r.no ?? ""} · ${r.name}`, cmd: this.short(callText(r.name, c.input)).slice(0, 400),
-      text: String(c.out), lines: n, total: Math.max(n, Number(c.lines) || 0), lang: outLang(c.out, c.input, toolKind(r.name)),
+      text: String(c.out), lines: n, total: Math.max(n, Number(c.lines) || 0), more: chars(String(c.out)) >= OUT_CAP, lang: outLang(c.out, c.input, toolKind(r.name)),
     } } });
     this.outputOpened = { key: r.key, lines: n };
     return true;
@@ -9406,7 +9432,7 @@ export default class Threads extends View {
     this.h = cx.focus_handle();
     this.after(cx, 0, () => this.h.focus());
     this.outv = { overlay: p.overlay ?? null, title: String(o.title ?? ""), cmd: String(o.cmd ?? ""), text: String(o.text ?? ""),
-      lines: Number(o.lines) || 0, total: Number(o.total) || 0, st: null, note: String(o.note ?? ""), wrap: o.wrap !== false, numbers: o.numbers !== false };
+      lines: Number(o.lines) || 0, total: Number(o.total) || 0, more: o.more === true, st: null, note: String(o.note ?? ""), wrap: o.wrap !== false, numbers: o.numbers !== false };
     try {
       this.outv.st = EditorState.new({
         language: o.lang || "text", value: this.outv.text, readonly: true, line_numbers: this.outv.numbers, folding: false, soft_wrap: this.outv.wrap,
@@ -9421,7 +9447,9 @@ export default class Threads extends View {
     const t = theme();
     const o = this.outv;
     const mono = this.mono();
-    const lines = o.total > o.lines ? `the first ${o.lines.toLocaleString()} of ${o.total.toLocaleString()} lines` : plural(o.lines, "line");
+    // A result as long as the reader keeps (24 KB) has every line, and may be cut inside its
+    // last one or be exactly that long: the reader does not say which, so neither do these words.
+    const lines = o.total > o.lines ? `the first ${o.lines.toLocaleString()} of ${o.total.toLocaleString()} lines` : o.more ? `${plural(o.lines, "line")} in the first 24 KB` : plural(o.lines, "line");
     // The wheel over the output scrolls it alone: the box stops the event (as the rail does).
     // If that stop does not hold, the output still scrolls; there is no list under it.
     const body = o.st ? Editor.new(o.st).size_full()
@@ -9436,8 +9464,8 @@ export default class Threads extends View {
         .child(div().flex_1().min_w(0).truncate().text_size(12).font_family(mono).text_color(t.muted).child(o.cmd))
         .child(div().flex_none().text_size(12).text_color(t.dim).child(lines))
         .child(this.galleryButton(t, "th-output-close", "x", "Close (Esc)", null, false, null, () => this.outputClose())))
-      .when(o.total > o.lines, (el) => el.child(div().flex_none().px(16).py(6).text_size(12).text_color(t.dim)
-        .child("Threads reads the first 24 KB of a tool's output from the transcript; the rest is not shown here.")))
+      .when(o.total > o.lines || o.more, (el) => el.child(div().flex_none().px(16).py(6).text_size(12).text_color(t.dim)
+        .child("Threads reads the first 24 KB of a tool's output from the transcript; anything after that is not shown here.")))
       .when(Boolean(o.note), (el) => el.child(div().flex_none().px(16).py(6).text_size(12).text_color(t.dim).child(o.note)))
       .child(div().id("th-output-body").flex_1().min_h(0).p(12)
         .on_scroll_wheel((_e, cx) => cx.stop_propagation())
@@ -14087,7 +14115,7 @@ export default class Threads extends View {
     const v = c?.view;
     return { id: w.id, st: c?.st ?? null, tabs: this.detailTabs(), tab: this.dtab ?? "result", labels: tabLabels(v),
       input: v?.input ? { shown: v.input.shown, total: v.input.total, cut: v.input.cut, summary: v.summary, of: v.inputOf } : null,
-      result: v?.result ? { shown: v.result.shown, total: v.result.total, cut: v.result.cut } : null };
+      result: v?.result ? { shown: v.result.shown, total: v.result.total, cut: v.result.cut } : null, page: pageReport(this) };
   }
   // y or the Trajectory button in the Chat: the Trajectory pane beside it, split off to the
   // right from TRAJ_SPLIT_MIN px wide, or focused when it is open already. Narrower, the
@@ -14637,6 +14665,7 @@ export default class Threads extends View {
     const list = this.ledgerList(t, shown, i, cols, inks, cx, right, this.workFolder());
     // The call the detail shows, for its read (detailWant); null with the detail closed.
     this.dwant = detail ? this.detailWant(selRow) : null;
+    if (!detail) this.dmsg = null;
     const panel = detail ? this.ledgerDetail(t, detail, inks, right, shape.detailW, selRow) : null;
     // The detail's inner edge, where it is beside the list: a drag moves it (detail-edge.js).
     const edge = panel && right ? edgeStrip(this, t, shape.detailW, div, alpha) : null;
@@ -14763,15 +14792,26 @@ export default class Threads extends View {
     const box = v_flex().id("th-traj-detail").flex_none().min_h(0).bg(t.background)
       .when(right, (el) => el.w(width ?? 300).h_full().border_l(1).border_color(t.border))
       .when(!right, (el) => el.w_full().h(this.detailH(false)).border_t(1).border_color(t.border));
+    const m = r ? msgOf(this, r) : null;
+    const text = m ? msgRows(m.text, m.n) : { text: String(d.text ?? "").slice(0, 4000), more: false };
     return box
       .child(h_flex().flex_none().h(34).px(12).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().flex_none().px(6).h(18).flex().items_center().rounded(4).bg(alpha(tagInk, 0.16)).text_size(11).text_color(tagInk).child(d.tag))
         .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_semibold().when(d.code, (el) => el.font_family(this.mono())).child(d.title))
         .child(this.iconButton(t, "th-traj-detail-close", "x", "Close the detail (Esc)", (_e, cx) => { this.tdetail = false; cx.notify(); })))
-      .child(v_flex().id("th-traj-detail-body").flex_1().min_h(0).overflow_y_scrollbar().px(12).py(10).gap(6)
-        .children(d.fields.map(field))
-        .when(Boolean(d.text), (el) => el.child(div().pt(8).text_size(12).text_color(t.foreground)
-          .when(d.code, (x) => x.font_family(this.mono())).child(String(d.text).slice(0, 4000)))));
+      // A message's row shows the whole message (msgOf), MSG_PAGE characters at first and four
+      // times as many at each Show more; any other row its own words. Each row's text scrolls on
+      // its own and starts at the top.
+      .child(v_flex().id("th-traj-detail-body").flex_1().min_h(0)
+        .child(v_flex().id(`th-traj-detail-scroll:${r?.key ?? ""}`).flex_1().min_h(0).overflow_y_scrollbar().px(12).py(10).gap(6)
+          .children(d.fields.map(field))
+          .when(Boolean(text.text), (el) => el.child(div().id("th-traj-detail-text").pt(8).text_size(12).text_color(t.foreground)
+            .when(d.code, (x) => x.font_family(this.mono())).child(text.text)))
+          .when(text.more, (el) => el.child(h_flex().id("th-traj-detail-more").flex_none().gap(8).items_center()
+            .child(div().text_size(11.5).text_color(t.dim).child(`Showing the first ${text.text.length.toLocaleString("en-US")} of ${m.text.length.toLocaleString("en-US")} characters`))
+            .child(h_flex().id("th-traj-detail-all").on_click((_e, cx) => { cx.stop_propagation(); m.n *= 4; cx.notify(); })
+              .flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer().text_size(12).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).child("Show more"))))
+          .when(Boolean(m?.cut) && !text.more, (el) => el.child(div().id("th-traj-detail-kept").text_size(11.5).text_color(t.dim).child("Threads keeps the first 3,400 characters of a note between calls")))));
   }
 
   // A read call's detail: the heading line (its tag, name, time, start and close; a narrow one
@@ -14793,8 +14833,8 @@ export default class Threads extends View {
     const h = this.detailH(right);
     const bodyW = right ? width ?? 300 : this.pw();
     // The body scrolls down and sideways: a text keeps its lines (each source line is one line,
-    // as wide as it is), and what is around it (the fields, the states, the $ line, the cut line
-    // with Open in viewer) keeps the detail's width less its padding, so it stays in view while
+    // as wide as it is), and what is around it (the fields, the states, the $ line, the line that
+    // says what is shown) keeps the detail's width less its padding, so it stays in view while
     // the lines run past the edge.
     const inner = Math.max(0, bodyW - 24);
     const dim = (id, text) => div().id(id).w(inner).text_size(11.5).text_color(t.dim).child(text);
@@ -14803,16 +14843,34 @@ export default class Threads extends View {
       .child(div().flex_none().w(96).text_size(12).text_color(t.dim).child(label))
       .child(div().flex_1().min_w(0).text_size(12).text_color(label === "Result" && value === "failed" ? t.blocked : t.foreground).child(value));
     const openView = () => this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, no: r.no, name: r.tool });
-    const cutLine = (id, part) => (part?.cut ? dim(id, `Showing ${part.shown} of ${part.total} lines`) : null);
+    // The tab's text in pages (pagepane.js), once it has them: [the rows drawn, between two
+    // spaces as tall as the rows left out; the line that says what is shown, or null]. The rows
+    // are measured, so the spaces fit at any zoom and the widest row keeps the sideways scroll.
+    const pg = pageNow(this);
+    const wake = (_e, cx) => { if (cx?.timer) this.fastWake(cx); };
+    const paged = (pre) => {
+      const P = pg.pager;
+      const win = pageWindow(pg);
+      const n = win.note;
+      const act = (id, label, tip, fn) => (el) => el.child(button(`${pre}-${id}`, label, tip, fn));
+      return [v_flex().id(`${pre}-win`).flex_none().self_start().min_w(P.wide).on_scroll_wheel(wake)
+        .child(div().flex_none().h(win.top))
+        .child(textBox(`${pre}-text`, win.text).on_size_change((size, cx) => { if (P.measure(win, size.width / this.zoom(), size.height / this.zoom())) cx.notify(); }))
+        .child(div().flex_none().h(win.bottom)),
+      n && h_flex().id(`${pre}-page`).w(inner).gap(6).items_center().flex_wrap().min_w(0)
+        .child(div().text_size(11.5).text_color(t.dim).child(n.text))
+        .when(n.retry, act("retry", "Retry", "Read it again", () => P.retry()))
+        .when(n.earlier, act("earlier", "Earlier", "The rows before these", () => P.step(-1)))
+        .when(n.later, act("later", "Later", "The rows after these", () => P.step(1)))];
+    };
     // Until the read lands, the row's own text (the reader's 120 characters) stands for the input.
     const early = c?.whole == null && c?.input == null && r.text ? String(r.text) : null;
     const inputPart = (pre) => {
       const st = bodyState(c, "input", { open });
       if (st && early) return [textBox(`${pre}-text`, early), dim(`${pre}-state`, st)];
       if (st) return [dim(`${pre}-state`, st)];
+      if (pg) return paged(pre).filter(Boolean);
       return [textBox(`${pre}-text`, v?.input?.text ?? String(c?.whole ?? c?.input ?? "")),
-        cutLine(`${pre}-cut`, v?.input),
-        v?.inputOf ? dim(`${pre}-of`, `Cut at 16,384 of ${v.inputOf.toLocaleString("en-US")} characters`) : null,
         v?.summary ? dim(`${pre}-summary`, "The summary only: Threads does not read this agent's whole input") : null].filter(Boolean);
     };
     const resultPart = (pre) => {
@@ -14824,30 +14882,32 @@ export default class Threads extends View {
       if (cmd) out.push(div().id(`${pre}-dollar`).w(inner).text_size(12).font_family(mono).text_color(t.dim).child(dollarText(cmd, bodyW, dollarRows(h))));
       // An interrupted call with no result: its state line has said so, and no result is to come.
       const over = r.interrupted && st === "No result yet";
+      const [rows, note] = !st && pg ? paged(pre) : [];
       if (st && !over) out.push(dim(`${pre}-state`, st));
       else if (!st) out.push(h_flex().id(`${pre}-box`).flex_none().self_start().gap(8).items_start()
         .when(c?.err === true, (el) => el.child(div().flex_none().w(2).h_full().bg(t.blocked)))
-        .child(textBox(`${pre}-text`, v?.result?.text ?? "")));
-      // The viewer shows more of it, as much as was read (calls.sh keeps 24,576 characters).
-      if (!st && v?.result?.cut) out.push(h_flex().id(`${pre}-cut`).w(inner).gap(6).items_center().flex_wrap().min_w(0)
-        .child(div().text_size(11.5).text_color(t.dim).child(`Showing ${v.result.shown} of ${v.result.total} lines`))
-        .child(button(`${pre}-more`, "Open in viewer", "Open the output in the viewer (o)", openView)));
+        .child(rows ?? textBox(`${pre}-text`, v?.result?.text ?? "")), note);
       return out.filter(Boolean);
     };
-    // Copy on Output copies the output alone, never the $ line; on Input, the whole input read.
+    // Copy on Output copies the output alone, never the $ line; on Input, the whole input. A
+    // text the read brought only the start of is read to its end first (copyWhole).
     const copyText = (which) => (which === "input" ? c?.whole ?? c?.input : c?.out);
+    const part = (which) => (which === "input" ? v?.inputOf != null : Boolean(v?.outMore));
+    const copying = this.dcopy?.key === this.dwant.key;
     // The click right after the id, where test/render-harness.js handlerAfterId finds it.
     const button = (id, label, tip, fn) => h_flex().id(id).on_click((_e, cx) => { cx.stop_propagation(); fn(cx); cx.notify(); })
       .flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer()
       .text_size(12).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip).child(label);
     const place = detailButtons(h, bodyW);
     const acts = (which) => [
-      ["th-traj-detail-copy", "copy", "Copy", which === "input" ? "Copy the input" : "Copy the output", copyText(which) != null && copyText(which) !== "", (cx) => cx.write_to_clipboard(String(copyText(which)))],
+      ["th-traj-detail-copy", "copy", copying ? "Copying…" : "Copy", which === "input" ? "Copy the input" : "Copy the output", copyText(which) != null && copyText(which) !== "",
+        (cx) => (part(which) ? copyWhole(this, cx, this.dwant, which) : copyNow(this, cx, copyText(which)))],
       ["th-traj-detail-view", "file-search", place === "words" ? "Viewer" : "Open in viewer", "Open the output in the viewer (o)", which === "result" && c?.out != null && c.out !== "", openView],
     ].filter((a) => a[4]);
     // Added to the row that holds them: the line under the body, or the tabs line.
     const addButtons = (row, which) => acts(which).reduce((el, [id, icon, label, tip, , fn]) => el.child(place === "icons"
-      ? this.iconButton(t, id, icon, tip, (_e, cx) => { fn(cx); cx.notify(); })
+      // As icons Copy has no word to change: while it reads, its icon is the spinner, lit.
+      ? this.iconButton(t, id, copying && icon === "copy" ? "spinner" : icon, copying && icon === "copy" ? "Copying…" : tip, (_e, cx) => { fn(cx); cx.notify(); }, copying && icon === "copy")
       : button(id, label, tip, fn)), row);
     const figs = bodyW >= DETAIL_FIGS_MIN ? callHead(d.fields) : [];
     // Made inside the box's chain (head()), so its words come after the box's id.
@@ -14878,6 +14938,7 @@ export default class Threads extends View {
         .when(place !== "line", (el) => addButtons(el.child(div().flex_1().min_w(0)), tab)))
       .child(v_flex().id("th-traj-detail-body").flex_1().min_h(0)
         .child(v_flex().id(`th-traj-detail-scroll:${this.dwant.key}:${tab}`).flex_1().min_h(0).overflow_scrollbar().px(12).py(8).gap(6)
+          .when(Boolean(pg?.handle), (el) => el.track_scroll(pg.handle).on_scroll_wheel(wake))
           .when(tab === "input" && place === "line", (el) => fields(el, true))
           .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out"))
           .when(tab === "input" && place !== "line", (el) => fields(el, false))))

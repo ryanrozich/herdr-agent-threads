@@ -81,6 +81,25 @@ export function sessionHasEnds(s) {
 // does. Any other shows it by a result time somewhere in the session (sessionHasEnds).
 export const agentWritesEnds = (agent) => agent === "claude";
 
+// A trajectory's cells in order, one for each step row. A message cell with no words (one that
+// holds only the model's reasoning, which the pane's reader never keeps) is no step of its own.
+function cellsOf(tr) {
+  const cells = [];
+  for (const g of tr.groups) for (const c of g.cells) if (!(c.kind === "message" && !String(c.text ?? "").trim())) cells.push(c);
+  return cells;
+}
+// The whole text of a message's row (a prompt, a note between calls, a reply, a background
+// update), as the session holds it: { text, cut }, cut when the reader kept only its start (a
+// note between calls keeps 3,400 characters, turns.js STEP_TEXT). null for any other row, and
+// for a notice, whose row says what kind of turn it is and has no message.
+export function rowWhole(s, r) {
+  const m = /^tr:\d+:\d+:(\d+)$/.exec(String(r?.key ?? ""));
+  if (!m || !r.turn || r.tool || r.notice || r.lk === "more") return null;
+  const c = cellsOf(trajectory(s, r.turn))[Number(m[1])];
+  if (!c || c.kind === "tool" || c.kind === "more") return null;
+  return { text: String(c.text ?? "").trimEnd(), cut: c.cut === true };
+}
+
 // One turn's rows, as { head, steps, fails, calls }: the heading, and a row per cell (steps,
 // which the heading holds too; listed after it in the ledger). si and the turn make the keys: the
 // heading's key is the turn's own ("<session>:<number>", as in the chat), so the selected
@@ -100,10 +119,7 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
   const key = `${si}:${turn.n}`;
   const t0 = tr.start;
   const hasReply = Boolean(reply(turn));
-  const cells = [];
-  // A message cell with no words (one that holds only the model's reasoning, which the pane's
-  // reader never keeps) is no step of its own.
-  for (const g of tr.groups) for (const c of g.cells) if (!(c.kind === "message" && !String(c.text ?? "").trim())) cells.push(c);
+  const cells = cellsOf(tr);
   // The reply is the last message cell when the turn has one (trajectory puts it last but
   // for a background update). With marked answers in their places (final), each is a reply, and
   // the last message is one only when it holds an answer too, not a note after them.
