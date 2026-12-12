@@ -1,0 +1,364 @@
+// bun test: ledgerfeed.js alone, with a made-up server: the pull's pages (newest first, a turn
+// cut by a page's end, a reply that is not built yet), what it keeps and asks for again, the
+// replies it gives up on, and the keys of the rows of turns a pane does not hold.
+import { expect, test } from "bun:test";
+import { openTail } from "../mods/agent-threads/budget.js";
+import { FEED_PAUSE, feedAgents, feedOf, feedOk, feedProgress, feedPull, feedReady, feedReset, feedRows, feedStale, feedStamp, feedTidy, feedWants, goneKey, heldKey, isOld, oldKey, oldParts, oldTurn } from "../mods/agent-threads/ledgerfeed.js";
+
+const CAPS = () => ({ ledger: { rev: 1 }, turns: { rev: 3 } });
+// A session of n turns of which the pane holds the newest `held`, read through a server.
+function sessionOf(n, held) {
+  const s = { srv: true, loaded: true, cursor: { seq: "g1.1" }, turns: Array.from({ length: held }, (_, i) => ({ n: i + 1 })), agentVer: 0 };
+  openTail(s, n - held);
+  return s;
+}
+// Turn n's rows as the server lists them: its heading and two steps ("p n", "r n"), or what
+// steps(n) gives.
+function rowsOf(n, steps = null) {
+  const list = steps?.(n) ?? [{ lk: "you", text: `p ${n}` }, { lk: "reply", text: `r ${n}` }];
+  const rows = list.map((r, i) => ({ kind: "tr", key: `tr:0:${n}:${i}`, n, si: 0, ...r }));
+  const fails = rows.filter((r) => r.failed).map((r) => r.key);
+  return [{ kind: "trh", key: `0:${n}`, n, si: 0, calls: 0, cnt: { steps: rows.length }, failKeys: fails, userKeys: [rows[0].key] }, ...rows];
+}
+// A made-up server of n turns that pages its list `page` rows at a time, newest first. reqs:
+// every request. o.gen, o.steps, o.partial (that many ledger replies say the rows are not
+// built), o.fail (a function of the request that returns an error's code, or null).
+function serverOf(n, page, o = {}) {
+  const reqs = [];
+  const io = {
+    caps: o.caps ?? CAPS(), senders: o.senders ?? null, reqs,
+    live: () => !o.gone,
+    sleep: async () => {},
+    tick: () => { io.ticks = (io.ticks ?? 0) + 1; o.onTick?.(); },
+    ask: async (op, f) => {
+      reqs.push({ op, ...f });
+      const code = o.fail?.({ op, ...f });
+      if (code) throw Object.assign(new Error(code), { code });
+      if (op === "open") return { loaded: true };
+      const all = [];
+      for (let k = 1; k <= (o.n ?? n); k++) all.push(...rowsOf(k, o.steps));
+      const seq = `${o.gen ?? "g1"}.5`;
+      if (o.partial > 0) { o.partial--; return { lv: 1, rows: [], partial: true, loaded: true, next: f.next ?? `t@${all.length}`, seq }; }
+      const end = f.next ? Number(String(f.next).split("@")[1]) : all.length;
+      const from = Math.max(0, end - page);
+      return { lv: 1, rows: all.slice(from, end).map((r) => (o.big?.(r) ? { kind: r.kind, key: r.key, n: r.n, big: true } : r)), partial: false, loaded: o.loaded ?? true, next: from > 0 ? `t@${from}` : null, seq };
+    },
+  };
+  return io;
+}
+const texts = (rows) => rows.filter((r) => r.kind === "tr").map((r) => r.text);
+
+test("a pull brings the rows of every turn before the ones held, over pages that cut a turn in two", async () => {
+  const s = sessionOf(40, 10);
+  const io = serverOf(40, 7);
+  expect(feedWants(s, io.caps)).toBe(true);
+  expect(feedReady(s)).toBe(false);
+  expect(feedRows(s, 0)).toBe(null);
+  expect(feedProgress(s)).toEqual({ have: 0, of: 30 });
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(feedReady(s)).toBe(true);
+  expect(feedWants(s, io.caps)).toBe(false);
+  expect(feedProgress(s)).toBe(null);
+  const rows = feedRows(s, 0);
+  expect(rows.length).toBe(90);
+  expect(rows.slice(0, 3).map((r) => r.key)).toEqual(["old:0:1", "old:0:1:0", "old:0:1:1"]);
+  expect(rows.at(-1).key).toBe("old:0:30:1");
+  expect(texts(rows)).toEqual(Array.from({ length: 30 }, (_, i) => [`p ${i + 1}`, `r ${i + 1}`]).flat());
+  // A heading has its steps, and its keys are the pane's.
+  expect(rows[0].steps).toEqual([rows[1], rows[2]]);
+  expect(rows[0].userKeys).toEqual(["old:0:1:0"]);
+  expect(rows.every((r) => r.old && r.turn === undefined && r.si === 0)).toBe(true);
+  expect(rows[3].no).toBe(2);
+  // The same rows the next time, and in another pane's place the same under its keys.
+  expect(feedRows(s, 0)[5]).toBe(rows[5]);
+  expect(feedRows(s, 2)[1].key).toBe("old:2:1:0");
+  // Every page went back from the one before, all 120 rows: the newest are the held turns'.
+  expect(io.reqs.filter((r) => r.op === "ledger").length).toBe(18);
+  expect(io.reqs.filter((r) => r.op === "ledger").every((r) => r.going === false)).toBe(true);
+  expect(io.reqs.some((r) => r.op === "open")).toBe(false);
+});
+
+test("the rows are listed as they come, from the session's end, while a pull goes on", async () => {
+  const s = sessionOf(40, 10);
+  const seen = [];
+  const io = serverOf(40, 30, { onTick: () => seen.push([feedOf(s).lo, feedOf(s).hi]) });
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(seen.at(-1)).toEqual([1, 30]);
+  expect(seen.length).toBeGreaterThan(1);
+  expect(seen.every(([lo, hi], i) => hi === 30 && (i === 0 || lo < seen[i - 1][0]))).toBe(true);
+});
+
+test("a turn that changed is asked for again with the turns after it, and its rows stay listed meanwhile", async () => {
+  const s = sessionOf(40, 10);
+  const o = {};
+  const io = serverOf(40, 500, o);
+  await feedPull(s, io);
+  const was = feedRows(s, 0);
+  // A turn the pane holds is none of its rows.
+  feedStale(s, 35);
+  expect(feedWants(s, io.caps)).toBe(false);
+  feedStale(s, 12);
+  expect(feedWants(s, io.caps)).toBe(true);
+  expect(feedRows(s, 0)).toEqual(was);
+  o.steps = (n) => [{ lk: "you", text: `p ${n}` }, { lk: "reply", text: n === 12 ? "changed" : `r ${n}` }];
+  const stamp = feedStamp(s);
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(feedStamp(s)).not.toBe(stamp);
+  const rows = feedRows(s, 0);
+  expect(rows.find((r) => r.key === "old:0:12:1").text).toBe("changed");
+  // The turns before it are the rows they were.
+  expect(rows[0]).toBe(was[0]);
+  expect(feedWants(s, io.caps)).toBe(false);
+});
+
+test("a subagent's row with no end is asked for again when the session's subagent records change", async () => {
+  const s = sessionOf(20, 5);
+  const o = { steps: (n) => [{ lk: "you", text: `p ${n}` }, n === 7 ? { lk: "tool", text: "task", sub: { state: "running" }, open: true } : { lk: "reply", text: `r ${n}` }] };
+  const io = serverOf(20, 500, o);
+  await feedPull(s, io);
+  feedAgents(s);
+  expect(feedWants(s, io.caps)).toBe(false);
+  s.agentVer = 1;
+  feedAgents(s);
+  expect(feedWants(s, io.caps)).toBe(true);
+  expect(feedOf(s).redo).toBe(7);
+  o.steps = null;
+  await feedPull(s, io);
+  s.agentVer = 2;
+  feedAgents(s);
+  expect(feedWants(s, io.caps)).toBe(false);
+});
+
+test("turns that came into the pane leave the rows here, and turns about to go have theirs asked for first", async () => {
+  const s = sessionOf(40, 10);
+  const io = serverOf(40, 500);
+  await feedPull(s, io);
+  // Ten turns before came: the pane makes their rows.
+  s.turns = Array.from({ length: 20 }, (_, i) => ({ n: i + 1 }));
+  openTail(s, 20);
+  expect(feedRows(s, 0).length).toBe(60);
+  feedTidy(s);
+  expect(feedOf(s).hi).toBe(20);
+  expect(feedWants(s, io.caps)).toBe(false);
+  // Fifteen of the turns held are about to go: not here yet.
+  expect(feedReady(s, 35)).toBe(false);
+  expect(feedWants(s, io.caps, 35)).toBe(true);
+  expect(await feedPull(s, io, 35)).toBe("ok");
+  expect(feedReady(s, 35)).toBe(true);
+  expect(feedRows(s, 0).length).toBe(60);
+  openTail(s, 35);
+  expect(feedRows(s, 0).length).toBe(105);
+  expect(feedRows(s, 0).at(-1).key).toBe("old:0:35:1");
+});
+
+test("a reply that is not built yet is asked for again, and a session the server has not read is left for later", async () => {
+  const s = sessionOf(40, 10);
+  const io = serverOf(40, 500, { partial: 2 });
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(io.reqs.filter((r) => r.op === "ledger").length).toBe(3);
+  expect(feedReady(s)).toBe(true);
+
+  const s2 = sessionOf(40, 10);
+  const io2 = serverOf(40, 500, { loaded: false });
+  expect(await feedPull(s2, io2)).toBe("later");
+  expect(feedReady(s2)).toBe(false);
+  expect(feedWants(s2, io2.caps)).toBe(false);
+  expect(feedOf(s2).wait - Date.now()).toBeLessThanOrEqual(FEED_PAUSE[0]);
+});
+
+test("an error leaves the rows as they are for a pause, and a server that cannot give the rows is not asked again", async () => {
+  const s = sessionOf(40, 10);
+  let code = "internal";
+  const io = serverOf(40, 500, { fail: (r) => (r.op === "ledger" ? code : null) });
+  expect(await feedPull(s, io)).toBe("failed");
+  expect(feedOf(s).fails).toBe(1);
+  expect(feedWants(s, io.caps)).toBe(false);
+  feedOf(s).wait = 0;
+  expect(feedWants(s, io.caps)).toBe(true);
+  expect(feedOk(io.caps)).toBe(true);
+  code = "unknown_op";
+  expect(await feedPull(s, io)).toBe("off");
+  expect(feedOk(io.caps)).toBe(false);
+  expect(feedWants(s, io.caps)).toBe(false);
+  // Another hello's capabilities are asked again.
+  expect(feedOk(CAPS())).toBe(true);
+  expect(feedOk({ turns: { rev: 3 } })).toBe(false);
+  expect(feedOk(null)).toBe(false);
+
+  // A row too large for a reply: the turns come to the pane instead.
+  const s2 = sessionOf(40, 10);
+  const io2 = serverOf(40, 500, { big: (r) => r.key === "tr:0:9:1" });
+  expect(await feedPull(s2, io2)).toBe("off");
+  expect(feedReady(s2)).toBe(false);
+});
+
+test("rows of another run of the server, or a next token it no longer takes, start the pull over", async () => {
+  const s = sessionOf(40, 10);
+  const o = {};
+  const io = serverOf(40, 500, o);
+  await feedPull(s, io);
+  o.gen = "g2";
+  feedStale(s, 3);
+  expect(await feedPull(s, io)).toBe("later");
+  expect(feedReady(s)).toBe(false);
+  feedOf(s).wait = 0;
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(feedReady(s)).toBe(true);
+
+  const s2 = sessionOf(40, 10);
+  let n = 0;
+  const io2 = serverOf(40, 30, { fail: (r) => (r.op === "ledger" && r.next && ++n === 1 ? "bad_cursor" : null) });
+  expect(await feedPull(s2, io2)).toBe("later");
+  expect(feedOf(s2).hi).toBe(0);
+  feedOf(s2).wait = 0;
+  expect(await feedPull(s2, io2)).toBe("ok");
+  expect(feedRows(s2, 0).length).toBe(90);
+});
+
+test("a session that starts over, or a pane that goes, ends a pull with nothing kept", async () => {
+  const s = sessionOf(40, 10);
+  const o = {};
+  const io = serverOf(40, 30, o);
+  o.onTick = () => feedReset(s);
+  expect(await feedPull(s, io)).toBe("stop");
+  expect(feedReady(s)).toBe(false);
+  expect(feedOf(s).out).toBe(false);
+  o.onTick = () => { o.gone = true; };
+  expect(await feedPull(s, io)).toBe("stop");
+});
+
+test("the server is given the pane's sender rules once, and again when they change", async () => {
+  const s = sessionOf(40, 10);
+  const o = { senders: [{ name: "Bot", prefix: "[bot]" }] };
+  const io = serverOf(40, 500, o);
+  await feedPull(s, io);
+  expect(io.reqs[0]).toMatchObject({ op: "open", senders: [{ name: "Bot", prefix: "[bot]" }] });
+  feedStale(s, 1);
+  await feedPull(s, io);
+  expect(io.reqs.filter((r) => r.op === "open").length).toBe(1);
+  io.senders = [];
+  feedStale(s, 1);
+  await feedPull(s, io);
+  expect(io.reqs.filter((r) => r.op === "open").map((r) => r.senders)).toEqual([[{ name: "Bot", prefix: "[bot]" }], []]);
+});
+
+test("a pull that failed after its first pages brings the turns before them the next time", async () => {
+  const s = sessionOf(40, 10);
+  let asked = 0;
+  const io = serverOf(40, 30, { fail: (r) => (r.op === "ledger" && ++asked === 3 ? "internal" : null) });
+  // The page of the held turns, the page of turns 21 to 30, then an error.
+  expect(await feedPull(s, io)).toBe("failed");
+  expect([feedOf(s).lo, feedOf(s).hi]).toEqual([21, 30]);
+  expect(feedReady(s)).toBe(false);
+  feedOf(s).wait = 0;
+  expect(feedWants(s, io.caps)).toBe(true);
+  expect(await feedPull(s, io)).toBe("ok");
+  expect([feedOf(s).lo, feedOf(s).hi]).toEqual([1, 30]);
+  expect(feedReady(s)).toBe(true);
+  expect(feedWants(s, io.caps)).toBe(false);
+  expect(texts(feedRows(s, 0))).toEqual(Array.from({ length: 30 }, (_, i) => [`p ${i + 1}`, `r ${i + 1}`]).flat());
+});
+
+test("rows that went while a pull for later turns was out are brought by it, so no turn between is left without rows", async () => {
+  const s = sessionOf(40, 20);
+  const o = {};
+  const io = serverOf(40, 500, o);
+  await feedPull(s, io);
+  expect([feedOf(s).lo, feedOf(s).hi]).toEqual([1, 20]);
+  // The rows of turns 21 to 30 are asked for ahead of letting the turns go. While the request
+  // is out, the pane takes turns 19 and 20 back, and their rows here go.
+  o.fail = (r) => {
+    if (r.op !== "ledger" || o.done) return null;
+    o.done = true;
+    s.turns.unshift({ n: -1 }, { n: 0 });
+    openTail(s, 18);
+    feedTidy(s);
+    return null;
+  };
+  expect(await feedPull(s, io, 30)).toBe("ok");
+  expect([feedOf(s).lo, feedOf(s).hi]).toEqual([1, 30]);
+  // Once turns up to 30 are let go, every one has its rows.
+  expect(feedReady(s, 30)).toBe(true);
+  expect(texts(feedRows(s, 0, 30))).toEqual(Array.from({ length: 30 }, (_, i) => [`p ${i + 1}`, `r ${i + 1}`]).flat());
+});
+
+test("a turn that changed while a pull was out is asked for again after it", async () => {
+  const s = sessionOf(40, 10);
+  const o = {};
+  const io = serverOf(40, 500, o);
+  await feedPull(s, io);
+  feedStale(s, 12);
+  // Turn 20 changes while the pull for turn 12 on is out: the reply may hold it as it was.
+  o.fail = (r) => { if (r.op === "ledger" && !o.done) { o.done = true; feedStale(s, 20); } return null; };
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(feedOf(s).redo).toBe(20);
+  expect(feedWants(s, io.caps)).toBe(true);
+  o.steps = (n) => [{ lk: "you", text: `p ${n}` }, { lk: "reply", text: n === 20 ? "changed" : `r ${n}` }];
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(feedRows(s, 0).find((r) => r.key === "old:0:20:1").text).toBe("changed");
+  expect(feedWants(s, io.caps)).toBe(false);
+});
+
+test("a subagent that ends while the first pull is out has its row asked for again", async () => {
+  const s = sessionOf(20, 5);
+  const o = { steps: (n) => [{ lk: "you", text: `p ${n}` }, n === 7 ? { lk: "tool", text: "task", sub: { state: "running" }, open: true } : { lk: "reply", text: `r ${n}` }] };
+  const io = serverOf(20, 500, o);
+  // The records change after the pull started, and a draw looks at them before its rows are in.
+  o.fail = (r) => { if (r.op === "ledger" && !o.done) { o.done = true; s.agentVer = 1; feedAgents(s); } return null; };
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(feedWants(s, io.caps)).toBe(false);
+  feedAgents(s);
+  expect(feedOf(s).redo).toBe(7);
+  expect(feedWants(s, io.caps)).toBe(true);
+  o.steps = null;
+  expect(await feedPull(s, io)).toBe("ok");
+  feedAgents(s);
+  expect(feedWants(s, io.caps)).toBe(false);
+});
+
+test("sender rules that change while the first pull is out have the rows asked for again under the new rules", async () => {
+  const s = sessionOf(40, 10);
+  const o = {};
+  const io = serverOf(40, 500, o);
+  io.senders = [{ name: "a", prefix: "A:" }];
+  // main.js setSenders marks turn 1 changed, before any row is here.
+  o.fail = (r) => { if (r.op === "ledger" && !o.done) { o.done = true; feedStale(s, 1); } return null; };
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(feedReady(s)).toBe(true);
+  expect(feedWants(s, io.caps)).toBe(true);
+  io.senders = [{ name: "b", prefix: "B:" }];
+  io.reqs.length = 0;
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(io.reqs.filter((r) => r.op === "open").map((r) => r.senders)).toEqual([[{ name: "b", prefix: "B:" }]]);
+  expect(io.reqs.filter((r) => r.op === "ledger").length).toBe(1);
+  expect(feedWants(s, io.caps)).toBe(false);
+  // A turn marked with no pull out and no rows here is nothing to ask again.
+  const t = sessionOf(40, 10);
+  feedOf(t);
+  feedStale(t, 1);
+  expect(feedOf(t).redo).toBe(0);
+});
+
+test("the key of a row of a turn that is not held names the turn by the session's number, and moves to and from the turn's own", () => {
+  expect(oldKey(0, 37)).toBe("old:0:37");
+  expect(oldKey(1, 37, "stop")).toBe("old:1:37:stop");
+  expect(oldParts("old:1:37:stop")).toEqual({ si: 1, n: 37, i: "stop" });
+  expect(oldParts("old:0:37")).toEqual({ si: 0, n: 37, i: undefined });
+  expect(oldParts("0:37")).toBe(null);
+  expect(isOld("old:0:1")).toBe(true);
+  expect(isOld("tr:0:1:0")).toBe(false);
+  expect(oldTurn("old:0:37:2")).toBe("old:0:37");
+  // 30 turns are not held: turn 37 is the pane's seventh.
+  expect(heldKey("old:0:37", 30)).toBe("0:7");
+  expect(heldKey("old:0:37:2", 30)).toBe("tr:0:7:2");
+  expect(heldKey("old:0:30:2", 30)).toBe("old:0:30:2");
+  expect(heldKey("tr:0:7:2", 30)).toBe("tr:0:7:2");
+  // The first 5 held go, with 30 not held before: the pane's turn 3 is the session's 33.
+  expect(goneKey("0:3", 0, 5, 30)).toBe("old:0:33");
+  expect(goneKey("tr:0:3:stop", 0, 5, 30)).toBe("old:0:33:stop");
+  expect(goneKey("tr:0:6:1", 0, 5, 30)).toBe("tr:0:6:1");
+  expect(goneKey("0:3", 1, 5, 30)).toBe("0:3");
+  expect(goneKey("sess:0", 0, 5, 30)).toBe("sess:0");
+  expect(goneKey("old:0:3", 0, 5, 30)).toBe("old:0:3");
+  expect(goneKey(null, 0, 5, 30)).toBe(null);
+});

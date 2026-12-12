@@ -78,6 +78,8 @@ let views = [];
 // request from the end is refused), later (that many first pages answer timeout), failOlder
 // (that many pages before a number answer an error), gate (a promise a page before a number
 // waits on), max (the bytes one turns reply holds, 65536 at least, where the pane asks for none),
+// noLedger (hello lists no ledger op, as a server from before it), failLedger (that many ledger
+// requests answer an error), ledgerGate (a promise a ledger request waits on),
 // opts (createServer's own). st.reqs is every request, st.replace() ends the server and starts
 // another.
 export function endServer(on, st = {}) {
@@ -95,11 +97,15 @@ export function endServer(on, st = {}) {
     if (end && req.before == null && st.later > 0) { st.later--; return failure(req.id, "timeout", "a made-up timeout"); }
     if (end && req.before != null && st.failOlder > 0) { st.failOlder--; return failure(req.id, "internal", "a made-up failure"); }
     if (end && req.before != null && st.gate) await st.gate;
+    if (req.op === "ledger" && st.noLedger) return failure(req.id, "unknown_op", "ledger is not an op here");
+    if (req.op === "ledger" && st.failLedger > 0) { st.failLedger--; return failure(req.id, "internal", "a made-up failure"); }
+    if (req.op === "ledger" && st.ledgerGate) await st.ledgerGate;
     const line = await st.srv.handle(st.max && req.op === "turns" && req.max == null ? { ...req, max: st.max } : req);
     const r = line ? JSON.parse(line) : failure(req.id, "cancelled", "the request was ended");
     if (req.op === "hello" && r.ok) {
       r.ok.hash = req.hash;
       if (st.rev != null && r.ok.capabilities?.turns) r.ok.capabilities.turns.rev = st.rev;
+      if (st.noLedger) { delete r.ok.capabilities?.ledger; r.ok.ops = (r.ok.ops ?? []).filter((o) => o !== "ledger"); }
     }
     return r;
   };
