@@ -1089,6 +1089,19 @@ export function matchPlace(turns, turn, q) {
   return null;
 }
 
+// Every text matchPlace looks at for a row, so q matches the row exactly when one of these
+// holds it, case aside: its prompt, reply and sender, its answer on another row, and the
+// questions it answers. The session server's search index keeps these (server/searchindex.js).
+export function searchTexts(turns, turn) {
+  const out = [turn.prompt, reply(turn)];
+  if (turn.sender?.name) out.push(turn.sender.name);
+  const n = turn.answeredIn ?? turn.answeredBy;
+  if (n) out.push(reply(turns[n - 1] ?? { after: [] }));
+  if (turn.self) return out;
+  for (let i = turn.n - 2; i >= 0 && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--) out.push(turns[i].prompt);
+  return out;
+}
+
 // How many of a session's oldest turns a search need not look at again: none of them changed
 // after version v (a turn's v is the version it last changed at), and none has its answer on
 // a later turn, where it could have changed. Every turn after them is searched again, since a
