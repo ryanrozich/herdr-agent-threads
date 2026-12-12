@@ -10,6 +10,7 @@ import { detailUnder } from "./ledger.js";
 import { alpha, toolKind } from "./ui.js";
 import { LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN, SUB_ALPHA, filterButtons, slantPoints, BAR_W, BAR_H, BAR_SLANT, rowsLeft } from "./ledger.js";
 import { cdRow, cdTip, rowWords, rowCols, rowTool } from "./detail.js";
+import { feedHas } from "./ledgerfeed.js";
 import { timelineHit, tlBox, tornPoints, polyRows, tlStrip, hatchLines, tlNumbers, tlBar, tlOver, tlRow, tlPathOf, tlDraw, TL_MADE, TL_LANES, TL_MIN_W, TL_H, TL_GUT, TL_AX, TL_TK, TL_LT, TL_LANE, TL_PT, TL_ROWS_MIN } from "./timeline.js";
 import { paintKit, ICON, PANE_FRAME, now } from "./shared.js";
 import { START_W } from "./ledger.js";
@@ -97,7 +98,7 @@ export class TrajViewMethods {
     const li = p.y == null ? -1 : Math.floor(p.y / z / TL_LANE);
     const lane = TL_LANES[li] ?? null;
     const hit = timelineHit(M.L, M.heads, p.x / z, lane, M.nowMs, lane ? p.y / z - li * TL_LANE : null);
-    if (hit && this.tlSame(M.heads[M.L.index.get(hit.turn)], hit.key !== hit.turn) && this.tlPick(hit)) cx.notify();
+    if (hit && this.tlSame(M.heads[M.L.index.get(hit.turn)], hit.key !== hit.turn) && this.tlPick(hit, cx)) cx.notify();
   }
   // Whether the turn of heading h, as drawn, is still the session's turn at its place, so that the
   // keys of its rows name the rows drawn. OpenCode's unfinished turn is cut back at each read and
@@ -106,6 +107,8 @@ export class TrajViewMethods {
   // of words (turns.js addStep, stepsDropped): no step of that turn answers until its rows are made
   // again.
   tlSame(h, step) {
+    // A turn that is not held: its rows are the session's server's, the same ones still listed.
+    if (h.old) return feedHas(this.sessions[h.si], h);
     const t = this.sessions[h.si]?.turns[h.n - 1];
     if (step) return t === h.turn && (t.stepsDropped ?? 0) === h.dropped;
     return t === h.turn || (h.ts != null && t?.ts === h.ts && t.prompt === h.turn.prompt);
@@ -113,7 +116,7 @@ export class TrajViewMethods {
   // The row a press picked, as a row click does (ledgerClick): selected, or on the selected
   // row the detail shown or hidden; a step the filter hides gives its turn's heading. The list
   // scrolls to it.
-  tlPick(hit) {
+  tlPick(hit, cx = null) {
     const shown = this.ledgerRows();
     const listed = (k) => shown.some((r) => r.key === k);
     const key = listed(hit.key) ? hit.key : listed(hit.turn) ? hit.turn : null;
@@ -122,6 +125,7 @@ export class TrajViewMethods {
     this.tsel = key;
     this.tscrollTo = key;
     this.trajMoved();
+    this.reachRow(key, cx);
     return true;
   }
   // The timeline: a gutter of lane names, then the strip: each turn's number (and its length
@@ -600,7 +604,7 @@ export class TrajViewMethods {
           // turn now: such a press is let go.
           const turn = ours() ? null : shown.find((r) => r.key === key)?.turn;
           if (!ours() && (!turn || this.findTurn(this.turnOfRow(key)) !== turn)) return;
-          if (this.ledgerClick(key)) cx.notify();
+          if (this.ledgerClick(key, cx)) cx.notify();
         })
         .size_full());
   }

@@ -694,8 +694,10 @@ function* numbersGen(out, heads, nti, nx, nw) {
       if (++read === TL_BUILD_CHUNK) { read = 0; yield 0; }
       const ti = nti[j];
       const h = heads[ti];
-      if (ti === 0 || h.n % k) continue;
-      const w = tlNumW(h.n);
+      // no: the turn's number in the whole session, where the pane holds its end (ledger).
+      const no = h.no ?? h.n;
+      if (ti === 0 || no % k) continue;
+      const w = tlNumW(no);
       if (nx[j] + w > cw) continue;
       if (nx[j] < end) ok = false;
       end = nx[j] + w + TL_NUM_GAP;
@@ -709,10 +711,11 @@ function* numbersGen(out, heads, nti, nx, nw) {
     if (++read === TL_BUILD_CHUNK) { read = 0; yield 0; }
     const ti = nti[j];
     const h = heads[ti];
-    if (ti !== 0 && h.n % k) continue;
-    const w = tlNumW(h.n);
+    const no = h.no ?? h.n;
+    if (ti !== 0 && no % k) continue;
+    const w = tlNumW(no);
     if (ti !== 0 && (nx[j] + w > cw || nx[j] < end)) continue;
-    list.push({ ti, x: ti === 0 ? Math.min(nx[j], Math.max(0, cw - w)) : nx[j], tw: nw[j], text: `${h.n}`, w: 0, total: null });
+    list.push({ ti, x: ti === 0 ? Math.min(nx[j], Math.max(0, cw - w)) : nx[j], tw: nw[j], text: `${no}`, w: 0, total: null });
     end = list.at(-1).x + w + TL_NUM_GAP;
   }
   // The session's last turn, in view, always has its number: end-aligned inside the strip, in
