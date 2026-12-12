@@ -2,6 +2,7 @@
 // JavaScript with no Herdr imports, tested under bun (test/detail.test.js); main.js draws what
 // this returns.
 import { fmtTokens } from "./core/turns.js";
+import { FOLD, WIN_ROWS, OUT_CAP, chars, firstRows } from "./pages.js";
 
 // The most characters of a folder's name a row shows, its "…" among them. A list 390 px wide has
 // 33 columns for a Bash row's words: 12 for the folder and a gap leave the command 20, and 13
@@ -136,13 +137,14 @@ export function rowWords(input, out, cols = Infinity) {
 }
 
 // ---- a call's Input and Output in the detail (slice 2) ----
-// What the detail shows of a text, cut once when the read lands and kept with the call's entry,
-// never in a draw: at most DETAIL_LINES source lines, each at most DETAIL_LINE_CHARS characters
-// with a "…" where it is cut, and DETAIL_CHARS in all. Lines are source lines, so no measure is
-// needed: a one-line 24 KB result costs no more than DETAIL_LINE_CHARS to lay out.
-export const DETAIL_LINES = 60;
-export const DETAIL_LINE_CHARS = 400;
-export const DETAIL_CHARS = 4000;
+// What the detail shows of a text until its pages are in hand (pages.js), made once when the
+// read lands and kept with the call's entry, never in a draw: its first DETAIL_LINES rows. A
+// row is a source line, and a line over DETAIL_LINE_CHARS characters goes on in the next rows,
+// so no measure is needed and no row costs more than that to lay out. A text with more rows, or
+// one the reader kept only the start of, is cut here, and the pane then reads and draws it in
+// pages (main.js pageTick).
+export const DETAIL_LINES = WIN_ROWS;
+export const DETAIL_LINE_CHARS = FOLD;
 // The detail body's line, in px: Herdr's line height is 1.618 of the text size (12 px), rounded,
 // whatever the font.
 export const DETAIL_LINE_H = 19;
@@ -151,24 +153,11 @@ export const DETAIL_PAD_H = 16;
 // The heading (34), the tab row (32) and the button line (35).
 export const DETAIL_CHROME_H = 34 + 32 + 35;
 
-// { text, shown, total, cut }: the text to draw, how many source lines it holds, how many the
-// whole text has (lines, when the reader counted more than it kept), and whether any is left out.
-export function cutText(text, lines = 0) {
-  const all = String(text ?? "").replace(/\n+$/, "").split("\n");
-  const total = Math.max(all.length, Number(lines) || 0);
-  const out = [];
-  let chars = 0;
-  let cut = false;
-  for (const line of all) {
-    if (out.length >= DETAIL_LINES || chars >= DETAIL_CHARS) { cut = true; break; }
-    const room = Math.min(DETAIL_LINE_CHARS, DETAIL_CHARS - chars);
-    const l = line.length > room ? `${line.slice(0, Math.max(0, room - 1))}…` : line;
-    if (l !== line) cut = true;
-    out.push(l);
-    chars += l.length + 1;
-  }
-  if (total > out.length) cut = true;
-  return { text: out.join("\n"), shown: out.length, total, cut };
+// { text, shown, total, cut, mid }: the text to draw, how many whole source lines it holds, how
+// many the whole text has (lines, when the reader counted more than it kept), whether any is
+// left out, and whether it stops inside a line. more: the reader kept only the text's start.
+export function cutText(text, lines = 0, more = false) {
+  return firstRows(text, lines, more);
 }
 
 // A read call's texts for the detail, made once from its cache entry (main.js callEntry) when
@@ -178,12 +167,17 @@ export function callView(c, shell = false) {
   if (!c) return null;
   const whole = typeof c.whole === "string" ? c.whole : null;
   const input = whole ?? (c.input != null ? String(c.input) : null);
+  // The whole input's length past what calls.sh printed (16,384 characters), else null.
+  const inputOf = whole != null && Number(c.wholeLen) > chars(whole) ? Number(c.wholeLen) : null;
+  // calls.sh keeps a result's first OUT_CAP characters and does not say when it cut one: a
+  // result that long may have more, which its pages settle.
+  const outMore = c.out != null && outLong(c.out);
   return {
-    input: input != null ? cutText(input) : null,
+    input: input != null ? cutText(input, 0, inputOf != null) : null,
     summary: whole == null && input != null,
-    // The whole input's length past what calls.sh printed (16,384 characters), else null.
-    inputOf: whole != null && Number(c.wholeLen) > whole.length ? Number(c.wholeLen) : null,
-    result: c.out != null ? cutText(c.out, c.lines) : null,
+    inputOf,
+    outMore,
+    result: c.out != null ? cutText(c.out, c.lines, outMore) : null,
     command: shell && input != null ? input.replace(/\s+/g, " ").trim() : null,
   };
 }
@@ -234,6 +228,8 @@ export function dollarText(cmd, w, rows) {
   return `$ ${c.length > room ? `${c.slice(0, Math.max(0, room - 1))}…` : c}`;
 }
 
+// Whether a result is as long as the first read keeps, so it may go on past it.
+const outLong = (out) => String(out).length >= OUT_CAP && chars(String(out)) >= OUT_CAP;
 // What a tab's body says while it has no text to show, from the entry's state and the row's:
 // "Reading…" (no entry yet, or a read under way), "Could not read this call" (the read failed,
 // or found nothing for a call that ended), "No result yet" (a call with no result in the
@@ -243,7 +239,9 @@ export function bodyState(c, tab, { open = false } = {}) {
   if (c.st === "err") return "Could not read this call";
   if (tab === "input") return c.whole != null || c.input != null ? null : c.st === "wait" ? "Reading…" : "No input recorded";
   if (c.out == null) return c.st === "wait" ? "Reading…" : open || c.st === "ok" ? "No result yet" : "Could not read this call";
-  return String(c.out).trim() ? null : "No output";
+  // A result as long as the first read keeps (OUT_CAP) may have more than its white space:
+  // its pages show what it has (callView outMore).
+  return String(c.out).trim() || outLong(c.out) ? null : "No output";
 }
 
 // The heading line's figures from the detail's fields (ledger.js detailOf): how long the call
