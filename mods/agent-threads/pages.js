@@ -397,9 +397,13 @@ export function scriptPage(stdout, id, part, from = 0) {
 }
 // One page from the session server's detail, revision 2: its output and the token of the next.
 // A reply that says the session file is gone has no page: it is a failed read, not an empty
-// result, so Copy copies nothing and the pager says it could not read.
+// result, so Copy copies nothing and the pager says it could not read. So is a reply for a
+// call that has no result.
 export function serverPage(r) {
   if (r?.missing === true) throw new Error("the session file is gone");
+  // A call with no result yet ("pending"), or one the transcript does not have ("none"), has
+  // an empty output that is no result: not a whole, empty page.
+  if (r?.state === "pending" || r?.state === "none") throw new Error("the call has no result");
   if (!r || typeof r.output !== "string") throw new Error("no page");
   return { text: r.output, next: typeof r.next === "string" ? r.next : null, lines: Number(r.lines) || 0 };
 }

@@ -15,7 +15,7 @@ import { capabilities } from "../mods/agent-threads/server/protocol.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { chars, PAGE, WIN_ROWS, IN_CAP, OUT_CAP, COPY_MAX, MSG_PAGE, KEEP } from "../mods/agent-threads/pages.js";
 import { pageBusy } from "../mods/agent-threads/pagepane.js";
-import { callView } from "../mods/agent-threads/detail.js";
+import { callView, bodyState } from "../mods/agent-threads/detail.js";
 import { scrollPos } from "../mods/agent-threads/ui.js";
 
 setup();
@@ -534,7 +534,60 @@ test("a pane that closes lets go of its pages", async () => {
   expect([p.held, p.rows, p.fetch, released]).toEqual([0, 0, null, 1]);
 }, 60000);
 
-test("the viewer says a result cut inside its last line is the first 24 KB of it", async () => {
+test("a short Copy made while a whole-text Copy still reads is the one on the clipboard, and the older read writes nothing", async () => {
+  const { v, cx, open, calls } = await pagePane(0);
+  await open();
+  let go;
+  const real = v.pageRead;
+  v.pageRead = async function (...a) { await new Promise((r) => { go = r; }); return real.apply(this, a); };
+  press(frame(v, cx), "th-traj-detail-copy", cx);
+  expect(Boolean(v.dcopy)).toBe(true);
+  // The reader moves to the short result and copies it, while the long one still reads.
+  v.pageRead = real;
+  v.tsel = calls()[1].key;
+  const ok = await waitFor(() => { frame(v, cx); v.dwant.at -= 200; cx.everies.find((x) => x.ms === 120).fn(cx); return v.calls.get(v.dwant.key)?.view != null; });
+  expect(ok).toBe(true);
+  v.toast = null;
+  press(frame(v, cx), "th-traj-detail-copy", cx);
+  expect([cx.clip, v.dcopy ?? null]).toEqual(["clean\nno problems", null]);
+  // The long read ends: its text and its toast do not land.
+  go();
+  await new Promise((r) => setTimeout(r, 600));
+  expect(cx.clip).toBe("clean\nno problems");
+  expect(v.toast?.text ?? null).not.toBe("Copied the whole output");
+  expect(words(frame(v, cx))).not.toContain("Copying…");
+}, 60000);
+
+test("a whole-text Copy of another call takes over from one still reading", async () => {
+  const { v, cx, open, calls, tick } = await pagePane(0);
+  await open();
+  const gates = [];
+  const real = v.pageRead;
+  v.pageRead = async function (w, ...a) { if (w.id === "toolu_p1") await new Promise((r) => gates.push(r)); return real.call(this, w, ...a); };
+  press(frame(v, cx), "th-traj-detail-copy", cx);
+  const first = v.dcopy;
+  v.tsel = calls()[2].key;
+  expect(await waitFor(() => { frame(v, cx); v.dwant.at -= 200; tick(cx); return v.calls.get(v.dwant.key)?.view != null; })).toBe(true);
+  press(frame(v, cx), "th-traj-detail-copy", cx);
+  expect(v.dcopy !== first && v.dcopy?.key === v.dwant.key).toBe(true);
+  expect(await waitFor(() => !v.dcopy)).toBe(true);
+  expect(cx.clip).toBe(LINE);
+  for (const g of gates) g();
+  await new Promise((r) => setTimeout(r, 600));
+  expect(cx.clip).toBe(LINE);
+}, 60000);
+
+test("a result whose first 24 KB is white space is paged, not said to be no output", async () => {
+  const blank = `${" \n".repeat(OUT_CAP / 2)}`;
+  expect(blank.length).toBe(OUT_CAP);
+  expect(bodyState({ st: "ok", out: blank }, "result")).toBe(null);
+  expect(callView({ st: "ok", out: blank }).outMore).toBe(true);
+  // One character short of what the read keeps is all there is: no output.
+  expect(bodyState({ st: "ok", out: blank.slice(1) }, "result")).toBe("No output");
+  expect(bodyState({ st: "ok", out: "" }, "result")).toBe("No output");
+});
+
+test("the viewer says of a result as long as the first read keeps how many lines are in its first 24 KB, never that it was cut", async () => {
   // One line of 100,000 characters: the first read has 24 KB of it, and every line there is.
   const draw = async (i) => {
     const { v, cx, firstRead } = await pagePane(i);
@@ -550,11 +603,12 @@ test("the viewer says a result cut inside its last line is the first 24 KB of it
     g.init(H.state.props, gcx);
     return { output, said: words(frame(g, gcx)) };
   };
-  const NOTE = "Threads reads the first 24 KB of a tool's output from the transcript; the rest is not shown here.";
+  const NOTE = "Threads reads the first 24 KB of a tool's output from the transcript; anything after that is not shown here.";
   const cut = await draw(2);
   expect(cut.output).toMatchObject({ lines: 1, total: 1, more: true });
   expect(cut.output.text).toBe(LINE.slice(0, OUT_CAP));
-  expect(cut.said).toContain("the first 24 KB of 1 line");
+  expect(cut.said).toContain("1 line in the first 24 KB");
+  expect(cut.said.some((x) => /the rest is not shown|^the first 24 KB of/.test(x))).toBe(false);
   expect(cut.said).toContain(NOTE);
   // A short result is all there, and nothing says otherwise.
   const whole = await draw(1);

@@ -171,7 +171,7 @@ export function callView(c, shell = false) {
   const inputOf = whole != null && Number(c.wholeLen) > chars(whole) ? Number(c.wholeLen) : null;
   // calls.sh keeps a result's first OUT_CAP characters and does not say when it cut one: a
   // result that long may have more, which its pages settle.
-  const outMore = c.out != null && String(c.out).length >= OUT_CAP && chars(String(c.out)) >= OUT_CAP;
+  const outMore = c.out != null && outLong(c.out);
   return {
     input: input != null ? cutText(input, 0, inputOf != null) : null,
     summary: whole == null && input != null,
@@ -228,6 +228,8 @@ export function dollarText(cmd, w, rows) {
   return `$ ${c.length > room ? `${c.slice(0, Math.max(0, room - 1))}…` : c}`;
 }
 
+// Whether a result is as long as the first read keeps, so it may go on past it.
+const outLong = (out) => String(out).length >= OUT_CAP && chars(String(out)) >= OUT_CAP;
 // What a tab's body says while it has no text to show, from the entry's state and the row's:
 // "Reading…" (no entry yet, or a read under way), "Could not read this call" (the read failed,
 // or found nothing for a call that ended), "No result yet" (a call with no result in the
@@ -237,7 +239,9 @@ export function bodyState(c, tab, { open = false } = {}) {
   if (c.st === "err") return "Could not read this call";
   if (tab === "input") return c.whole != null || c.input != null ? null : c.st === "wait" ? "Reading…" : "No input recorded";
   if (c.out == null) return c.st === "wait" ? "Reading…" : open || c.st === "ok" ? "No result yet" : "Could not read this call";
-  return String(c.out).trim() ? null : "No output";
+  // A result as long as the first read keeps (OUT_CAP) may have more than its white space:
+  // its pages show what it has (callView outMore).
+  return String(c.out).trim() || outLong(c.out) ? null : "No output";
 }
 
 // The heading line's figures from the detail's fields (ledger.js detailOf): how long the call

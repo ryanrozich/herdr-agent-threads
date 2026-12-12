@@ -143,7 +143,7 @@ import {
   BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds, startCol,
 } from "./ledger.js";
 import { scriptPage, serverPage, msgRows, chars, OUT_CAP } from "./pages.js";
-import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, msgOf } from "./pagepane.js";
+import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, copyNow, msgOf } from "./pagepane.js";
 import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, stepTab, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import {
   timelineHit, tlBox, tornPoints, polyRows, tlStrip, hatchLines, tlNumbers, tlBar, tlOver, tlRow, tlPathOf, tlDraw, TL_MADE,
@@ -9237,8 +9237,9 @@ export default class Threads extends View {
     const t = theme();
     const o = this.outv;
     const mono = this.mono();
-    // A result the reader cut inside its last line has every line and not all of that one.
-    const lines = o.total > o.lines ? `the first ${o.lines.toLocaleString()} of ${o.total.toLocaleString()} lines` : o.more ? `the first 24 KB of ${plural(o.lines, "line")}` : plural(o.lines, "line");
+    // A result as long as the reader keeps (24 KB) has every line, and may be cut inside its
+    // last one or be exactly that long: the reader does not say which, so neither do these words.
+    const lines = o.total > o.lines ? `the first ${o.lines.toLocaleString()} of ${o.total.toLocaleString()} lines` : o.more ? `${plural(o.lines, "line")} in the first 24 KB` : plural(o.lines, "line");
     // The wheel over the output scrolls it alone: the box stops the event (as the rail does).
     // If that stop does not hold, the output still scrolls; there is no list under it.
     const body = o.st ? Editor.new(o.st).size_full()
@@ -9254,7 +9255,7 @@ export default class Threads extends View {
         .child(div().flex_none().text_size(12).text_color(t.dim).child(lines))
         .child(this.galleryButton(t, "th-output-close", "x", "Close (Esc)", null, false, null, () => this.outputClose())))
       .when(o.total > o.lines || o.more, (el) => el.child(div().flex_none().px(16).py(6).text_size(12).text_color(t.dim)
-        .child("Threads reads the first 24 KB of a tool's output from the transcript; the rest is not shown here.")))
+        .child("Threads reads the first 24 KB of a tool's output from the transcript; anything after that is not shown here.")))
       .when(Boolean(o.note), (el) => el.child(div().flex_none().px(16).py(6).text_size(12).text_color(t.dim).child(o.note)))
       .child(div().id("th-output-body").flex_1().min_h(0).p(12)
         .on_scroll_wheel((_e, cx) => cx.stop_propagation())
@@ -14605,7 +14606,7 @@ export default class Threads extends View {
     const place = detailButtons(h, bodyW);
     const acts = (which) => [
       ["th-traj-detail-copy", "copy", copying ? "Copying…" : "Copy", which === "input" ? "Copy the input" : "Copy the output", copyText(which) != null && copyText(which) !== "",
-        (cx) => (part(which) ? copyWhole(this, cx, this.dwant, which) : cx.write_to_clipboard(String(copyText(which))))],
+        (cx) => (part(which) ? copyWhole(this, cx, this.dwant, which) : copyNow(this, cx, copyText(which)))],
       ["th-traj-detail-view", "file-search", place === "words" ? "Viewer" : "Open in viewer", "Open the output in the viewer (o)", which === "result" && c?.out != null && c.out !== "", openView],
     ].filter((a) => a[4]);
     // Added to the row that holds them: the line under the body, or the tabs line.

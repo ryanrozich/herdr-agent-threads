@@ -400,6 +400,12 @@ test("serverPage reads a page from the server's detail at revision 2", () => {
   expect(() => serverPage(null)).toThrow("no page");
 });
 
+test("serverPage takes a call with no result, pending or not in the transcript, as a failed read and never as an empty page", () => {
+  for (const state of ["pending", "none"]) expect(() => serverPage({ state, output: "", next: null, lines: 0, missing: false })).toThrow("the call has no result");
+  // A result that is empty is a page: the three states a result can have.
+  for (const state of ["ok", "failed", "unknown"]) expect(serverPage({ state, output: "", next: null })).toEqual({ text: "", next: null, lines: 0 });
+});
+
 test("msgRows draws a message MSG_PAGE characters at a time, to a line's end where one is near", () => {
   expect(msgRows("short", MSG_PAGE)).toEqual({ text: "short", more: false });
   const text = `${"w".repeat(MSG_PAGE - 100)}\n${"v".repeat(900)}`;
