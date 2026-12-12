@@ -102,6 +102,9 @@ export let hcOut = JSON.stringify({ foreground: { name: "claude", argv: ["claude
 export let hcBy = {};
 // A promise hc get waits on before it answers (a slow machine), or null.
 export let hcWait = null;
+// A promise this computer's read of settings.json waits on before it answers (a slow disk), or
+// null.
+export let settingsWait = null;
 export let recordFiles = {};
 // Machines other than this one, for sessions read through exec and readTextFile with { on }.
 // machines: name -> { name, root, path }, made by fakeMachine(): root is a temp folder standing
@@ -193,10 +196,19 @@ export function nameTaken(name) {
 // BOOT, core/rpc.sh) run with that home (machineEnv), and hc run with no --on starts the
 // server there as a terminal (hcRun). Unset (the default), those calls fail at once, so no test
 // writes in the home of the person running it. termEnv: what a terminal started here has in its
-// environment on top of the window's (startOn).
+// environment on top of the window's (startOn). path: its PATH, when not this one's (a computer
+// without Node: noNode(); one whose Node is too old for the server: oldNode()).
 export let local = null;
-export function localMachine({ server = true, termEnv = null } = {}) {
-  local = { name: null, root: realpathSync(mkdtempSync(join(tmpdir(), "threads-local-"))), path: null, server: Boolean(server), termEnv };
+// This computer's sessions are read through its own session server unless the settings say no
+// or its Node cannot run one (localsrv.js). The files that test the pane's own reader give
+// their tests no computer to start a server on, so each test starts with the window's answer
+// already "this computer cannot run one" (localPinned, put back by reset()): the pane asks
+// nothing of this computer, logs nothing, and reads as it did before the server was the
+// default. localMachine() lets the pin go, so its test runs what a person's window runs.
+export let localPinned = true;
+export function localMachine({ server = true, termEnv = null, path = null } = {}) {
+  local = { name: null, root: realpathSync(mkdtempSync(join(tmpdir(), "threads-local-"))), path, server: Boolean(server), termEnv };
+  localPinned = false;
   return local;
 }
 // Whether a call of this computer's is one of the session server's (see local).
@@ -293,20 +305,42 @@ function wsConnect(url) {
   });
 }
 function wsCloseAll() { for (const s of wsSockets) { try { s.close(); } catch { /* closed */ } } }
+// The "websocket" module a mod imports: the stand-in above, or (off) one whose WebSocket is
+// null, for a Herdr that has no such module (there the import itself fails, and the mod takes
+// both the same way: localsrv.js; a module already imported keeps an export a later stand-in
+// leaves out, so it is named). "refuse": the module is there and every connect fails. setup()
+// puts the stand-in back.
+export function wsModule(on = true) {
+  mock.module("websocket", () => ({ WebSocket: on ? { connect: (url) => (on === "refuse" ? Promise.reject(new Error("WebSocket connect failed")) : wsConnect(url)) } : null }));
+}
 // A PATH for fakeMachine with every program of this one's PATH but node: each linked into one
 // temp folder, so jq, perl and sh stay and core/rpc.sh finds no node (exit 5).
-export function noNode() {
+export function noNode() { return pathLess(["node", "nodejs"]); }
+// The same for any programs: a PATH with every program of this one's but those named.
+export function pathLess(without) {
   const bin = join(mkdtempSync(join(tmpdir(), "threads-nonode-")), "bin");
   mkdirSync(bin);
   for (const dir of String(process.env.PATH ?? "").split(":")) {
     let names = [];
     try { names = readdirSync(dir); } catch { continue; }
     for (const n of names) {
-      if (n === "node" || n === "nodejs" || existsSync(join(bin, n))) continue;
+      if (without.includes(n) || existsSync(join(bin, n))) continue;
       try { symlinkSync(join(dir, n), join(bin, n)); } catch { /* a name taken meanwhile */ }
     }
   }
   return bin;
+}
+// A PATH for localMachine whose node answers as Node 20.11 does: this one's node, run with a
+// file loaded first that gives process.versions.node that number, so the mod's own checks
+// (core/remote.sh hello, server/rpc.js) read it as they would on such a computer.
+export function oldNode(version = "20.11.0") {
+  const dir = mkdtempSync(join(tmpdir(), "threads-oldnode-"));
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const real = execFileSync("sh", ["-c", "command -v node"], { encoding: "utf8" }).trim();
+  writeFileSync(join(dir, "version.cjs"), `Object.defineProperty(process.versions, "node", { value: ${JSON.stringify(version)}, enumerable: true });\n`);
+  writeFileSync(join(bin, "node"), `#!/bin/sh\nexec "${real}" --require "${join(dir, "version.cjs")}" "$@"\n`, { mode: 0o755 });
+  return `${bin}:${process.env.PATH ?? ""}`;
 }
 export let focusNow = null;
 // After pane.focus: the focused pane's terminal, from the panes the test set.
@@ -439,6 +473,7 @@ export function herdrRest() { return {
   updates: () => ({ app: { version: herdrVersion } }),
   readTextFile: async (p, opts) => {
     const on = opts?.on ?? null;
+    if (settingsWait && on == null && String(p).endsWith("/settings.json")) await settingsWait;
     // The mod's own scripts, which it reads to send to another machine, are read from the copy
     // in app (as Herdr reads them from the mod's folder).
     if (on == null) return recordFiles[p] ?? (String(p).startsWith(`${app}/mods/`) ? readMod(p) : null);
@@ -515,10 +550,12 @@ export function reset() {
   hcOut = JSON.stringify({ foreground: { name: "claude", argv: ["claude"], pid: 42 } });
   hcBy = {};
   hcWait = null;
+  settingsWait = null;
   recordFiles = {};
   machines = {};
   remoteFiles = {};
   local = null;
+  localPinned = true;
   wsCloseAll();
   wsSockets.length = 0;
   wsLog.length = 0;
@@ -607,7 +644,7 @@ export function setup() {
     },
     TextView: { html: (id, html) => { const calls = []; views.push({ id, html, calls }); if (rec) rec.push(["TextView", id]); return viewEl(calls); }, markdown: (id, md) => { mdSources.push([id, md]); const calls = []; views.push({ id, md, calls }); if (rec) rec.push(["TextView", id]); return viewEl(calls); } }, Editor: { new: () => el }, EditorState: { new: (opts) => { const st = { opts, handlers: {}, release() {}, on(ev, f) { st.handlers[ev] = f; return true; } }; editors.push(st); return st; } },
   }));
-  mock.module("websocket", () => ({ WebSocket: { connect: (url) => wsConnect(url) } }));
+  wsModule(true);
   herdrStandIn = () => ({
     exec: async (cmd, args, opts) => {
       // An exec on another machine is logged as ["exec-on", machine, cmd, ...args], and runs on
@@ -662,6 +699,12 @@ export function setup() {
   mock.module("herdr", herdrStandIn);
 }
 setup();
+// localsrv.js as the mod has it, but for localNo, which answers for the pin while it is set
+// (localPinned). The module's own functions are taken before the stand-in goes in, so the
+// stand-in's localNo calls the mod's, not itself.
+const localsrvPath = join(modDir, "localsrv.js");
+const localsrv = { ...(await import(localsrvPath)) };
+mock.module(localsrvPath, () => ({ ...localsrv, localNo: (...a) => (localPinned ? "pinned" : localsrv.localNo(...a)) }));
 // Before every test, in every file: test/preload.js runs this hook (a hook registered here
 // would bind only to the file that loaded this module first).
 export const { default: Threads } = await import("../mods/agent-threads/main.js");
@@ -980,12 +1023,16 @@ export const H = {
   set hcBy(x) { hcBy = x; },
   get hcWait() { return hcWait; },
   set hcWait(x) { hcWait = x; },
+  get settingsWait() { return settingsWait; },
+  set settingsWait(x) { settingsWait = x; },
   get recordFiles() { return recordFiles; },
   set recordFiles(x) { recordFiles = x; },
   get machines() { return machines; },
   set machines(x) { machines = x; },
   get local() { return local; },
   set local(x) { local = x; },
+  get localPinned() { return localPinned; },
+  set localPinned(x) { localPinned = x; },
   get remoteFiles() { return remoteFiles; },
   set remoteFiles(x) { remoteFiles = x; },
   get focusNow() { return focusNow; },
