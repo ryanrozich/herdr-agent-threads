@@ -5457,6 +5457,14 @@ export default class Threads extends View {
     if (r.code !== 0) throw new Error(clean(r.stderr) || `extract.sh exit ${r.code}`);
     return r.stdout;
   }
+  // Where a subagent's own records begin in its transcript (core/steps.js readSteps, extract.sh
+  // forkstart): after the records a fork copied from its caller, the session's file.
+  async stepsStart(file, on, caller) {
+    const args = [file, "0", "0", "claude", "forkstart", caller];
+    const r = on ? await shOn(await atOf(on), "core/extract.sh", args) : await exec("sh", [SCRIPT("core/extract.sh"), ...args]);
+    if (r.code !== 0) throw new Error(clean(r.stderr) || `extract.sh exit ${r.code}`);
+    return r.stdout;
+  }
 
   // ---- the detail's long texts, in pages (pages.js, pagepane.js) ----
   // One page of the wanted call's input or output: its output from the session's server where

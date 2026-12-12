@@ -35,7 +35,15 @@ export function subFile(file, harness, id) {
 // rest, so a run of any length takes the same memory: the pane's own reader is not used, since
 // it names a step's first calls and only counts the later ones, and the tab wants the newest.
 export function newSteps(file, max = STEPS_MAX) {
-  return { file, max, offset: 0, size: null, head: null, chunk: BASE, missing: false, reads: 0, steps: [], open: new Map(), total: 0, calls: 0, fails: 0, text: null, ended: false };
+  return { file, max, offset: 0, from: null, size: null, head: null, chunk: BASE, missing: false, reads: 0, steps: [], open: new Map(), total: 0, calls: 0, fails: 0, text: null, ended: false };
+}
+// The offset in a forkstart's answer (extract.sh), or 0.
+export function forkOffset(text) {
+  for (const line of String(text ?? "").split("\n")) {
+    if (!line.includes('"fork"')) continue;
+    try { const j = JSON.parse(line); if (j?.k === "fork") return Number.isInteger(j.offset) && j.offset > 0 ? j.offset : 0; } catch { /* not this line */ }
+  }
+  return 0;
 }
 
 const ms = (ts) => { const n = Date.parse(ts ?? ""); return Number.isFinite(n) ? n : null; };
@@ -83,9 +91,21 @@ function take(st, e) {
 // of the file, as a promise of its text. alive: asked between chunks, and a false answer ends
 // the read (false). A transcript that is not there sets missing; one written again from its
 // top (smaller than what was read) is read again from the start.
-export async function readSteps(st, read, alive = null) {
+// start(): optional; the extractor's answer to where the subagent's own records begin
+// (extract.sh forkstart), as a promise of its text. A forked subagent's file begins with
+// copies of its caller's records, which are the caller's steps and not its own, so a read from
+// the top begins after them (st.from, asked once for each read from the top; 0 when the
+// answer fails, which reads the whole file as before).
+export async function readSteps(st, read, alive = null, start = null) {
   for (let guard = 0; guard < 1e6; guard++) {
     if (alive && !alive()) return false;
+    if (start && st.from == null && st.offset === 0) {
+      let at = 0;
+      try { at = forkOffset(await start()); } catch { at = 0; }
+      if (alive && !alive()) return false;
+      st.from = at;
+      st.offset = at;
+    }
     const r = parseChunk(await read(st.offset, st.chunk));
     st.reads++;
     if (r.missing) { st.missing = true; return true; }

@@ -192,7 +192,7 @@ export class TabViewMethods {
     const live = Boolean(r.open) || r.sub?.state === "running" || r.sub?.state === "async_launched";
     const w = this.swant;
     if (w?.key === key) { w.live = live; return w; }
-    return { key, file, on: s.on ?? null, si: r.si, live, at: Date.now() };
+    return { key, file, sfile: s.file, on: s.on ?? null, si: r.si, live, at: Date.now() };
   }
   stepsEntry() {
     const w = this.swant;
@@ -209,7 +209,7 @@ export class TabViewMethods {
     const e = this.stepsEntry();
     if (!e) return true;
     if (e.busy) return Date.now() - e.busyAt > THINK_WAIT_MS;
-    if (e.at < w.at) return true;
+    if ((e.from ?? e.at) < w.at) return true;
     if (w.live) return Date.now() - e.at >= (e.st === "err" ? STEPS_ERR_MS : STEPS_AGAIN_MS);
     return Boolean(e.live) && e.st !== "err";
   }
@@ -218,7 +218,7 @@ export class TabViewMethods {
     const w = this.traj ? this.swant : null;
     if (!w?.file) return false;
     const e = this.stepsEntry();
-    return !e || Boolean(e.busy) || w.live || e.at < w.at || (Boolean(e.live) && e.st !== "err");
+    return !e || Boolean(e.busy) || w.live || (e.from ?? e.at) < w.at || (Boolean(e.live) && e.st !== "err");
   }
   // From the 120 ms timer: reads the wanted subagent's transcript on from where the last read
   // ended, and makes its list again. One subagent's read is kept, the last one shown.
@@ -229,17 +229,20 @@ export class TabViewMethods {
     const tok = (this.stepsTok = (this.stepsTok ?? 0) + 1);
     const was = this.stepsEntry();
     const live = w.live;
+    // When the read starts: one that began before the tab was come back to has not seen what
+    // was written since, however late it ends (stepsDue).
+    const from = Date.now();
     // A read lost on the way starts the transcript again: what it had applied is not known.
     const reader = was?.st === "ok" && !was.busy ? was.reader : newSteps(w.file);
     this.dsteps = was?.st === "ok" ? { ...was, busy: tok, busyAt: Date.now() } : { key: w.key, st: "wait", busy: tok, busyAt: Date.now() };
     cx.spawn(async (cx) => {
       let ok = false;
       let failed = false;
-      try { ok = await readSteps(reader, (offset, chunk) => this.stepsRun(w.file, w.on, offset, chunk), () => !this.forgotten && this.stepsTok === tok); }
+      try { ok = await readSteps(reader, (offset, chunk) => this.stepsRun(w.file, w.on, offset, chunk), () => !this.forgotten && this.stepsTok === tok, () => this.stepsStart(w.file, w.on, w.sfile)); }
       catch { failed = true; }
       if (this.forgotten || this.stepsTok !== tok || (!ok && !failed)) return;
-      this.dsteps = failed ? { key: w.key, st: "err", live, at: Date.now() }
-        : { key: w.key, st: "ok", reader, missing: reader.missing, list: reader.missing ? null : stepList(reader, { going: live }), live, at: Date.now() };
+      this.dsteps = failed ? { key: w.key, st: "err", live, from, at: Date.now() }
+        : { key: w.key, st: "ok", reader, missing: reader.missing, list: reader.missing ? null : stepList(reader, { going: live }), live, from, at: Date.now() };
       cx.notify();
     });
   }
