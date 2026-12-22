@@ -173,16 +173,23 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}
       cap = READ_CHUNK;
       continue;
     }
-    if (c.head && !s.head) s.head = c.head;
-    s.size = c.size;
-    if (c.rewind) rewindTail(s);
-    if (c.skipped) { s.skipped = { lines: (s.skipped?.lines ?? 0) + 1, bytes: (s.skipped?.bytes ?? 0) + c.skipped }; noteSkip(s, c.skipped); }
-    if (s.clock && s.loaded) {
-      const at = now();
-      for (const ev of c.events) if (ev.k === "p" || ev.k === "d" || ev.k === "i") ev.at = at;
+    try {
+      if (c.head && !s.head) s.head = c.head;
+      s.size = c.size;
+      if (c.rewind) rewindTail(s);
+      if (c.skipped) { s.skipped = { lines: (s.skipped?.lines ?? 0) + 1, bytes: (s.skipped?.bytes ?? 0) + c.skipped }; noteSkip(s, c.skipped); }
+      if (s.clock && s.loaded) {
+        const at = now();
+        for (const ev of c.events) if (ev.k === "p" || ev.k === "d" || ev.k === "i") ev.at = at;
+      }
+      for (const ev of c.events) apply(s, ev);
+      s.offset += c.used;
+    } catch (err) {
+      // Part of the chunk is in and the offset has not moved: the session starts over, so no
+      // later read adds that part twice and no client is sent half of it.
+      restart(e);
+      throw err;
     }
-    for (const ev of c.events) apply(s, ev);
-    s.offset += c.used;
     if (s.offset < s.size) cap = readCap(cap, c.cut, chunk, CHUNK);
     chunk = nextChunk(s, c.used, chunk, Math.min(cap, chunk * 2));
     onChunk?.();
