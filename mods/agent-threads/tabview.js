@@ -287,14 +287,17 @@ export class TabViewMethods {
     if (!s?.file || !turn) return null;
     const n = turn.n != null ? turn.n + droppedOf(s) : null;
     const key = `${s.on ?? ""}|${s.file}|${turn.ts ?? ""}|${n ?? ""}`;
+    const prompt = typeof turn.prompt === "string" ? turn.prompt : null;
     const w = this.twant;
-    if (w?.key === key) { w.turn = turn; return w; }
-    return { key, file: s.file, on: s.on ?? null, si: r.si, turn, ts: turn.ts ?? null, prompt: typeof turn.prompt === "string" ? turn.prompt : null, n, at: Date.now() };
+    // A transcript written again can hold another prompt at the same time and number: that turn
+    // is asked for anew (thinkTick lets go of the answer the old one had, by its prompt).
+    if (w?.key === key && w.prompt === prompt) { w.turn = turn; return w; }
+    return { key, file: s.file, on: s.on ?? null, si: r.si, turn, ts: turn.ts ?? null, prompt, n, at: Date.now() };
   }
   // The read's answer for the wanted turn, or null: { key, st, found, cells, mark, at, busy }.
   thinkEntry() {
     const w = this.twant;
-    return w && this.dthink?.key === w.key ? this.dthink : null;
+    return w && this.dthink?.key === w.key && this.dthink.prompt === w.prompt ? this.dthink : null;
   }
   // Whether the wanted turn's thinking is to be read now: none read yet, or the turn has a new
   // step since the read (so a turn that ended is read once more and then no more), and for a
@@ -323,14 +326,14 @@ export class TabViewMethods {
     const w = this.twant;
     // Out of the Inspector, or on to another turn: what was read is let go (a read still
     // running ends at its next chunk, its answer for no one).
-    if (this.dthink && (!this.traj || (w && w.key !== this.dthink.key))) { this.dthink = null; this.thinkTok = (this.thinkTok ?? 0) + 1; }
+    if (this.dthink && (!this.traj || (w && (w.key !== this.dthink.key || w.prompt !== this.dthink.prompt)))) { this.dthink = null; this.thinkTok = (this.thinkTok ?? 0) + 1; }
     if (!this.thinkDue() || Date.now() - w.at < THINK_SETTLE_MS) return;
     const mark = turnMark(w.turn);
     const tok = (this.thinkTok = (this.thinkTok ?? 0) + 1);
     const was = this.thinkEntry();
     const of = this.sessions[w.si];
     // What a read before this one brought stays on screen while the turn is read again.
-    this.dthink = was?.st === "ok" ? { ...was, busy: tok, busyAt: Date.now() } : { key: w.key, of, st: "wait", busy: tok, busyAt: Date.now() };
+    this.dthink = was?.st === "ok" ? { ...was, busy: tok, busyAt: Date.now() } : { key: w.key, prompt: w.prompt, of, st: "wait", busy: tok, busyAt: Date.now() };
     // Another turn the pane holds has this one's time and prompt: a read from the first line
     // with that time would find the first of them, so the turn is read from the top, by its number.
     const twin = w.ts != null && (of?.turns ?? []).some((x) => x !== w.turn && x.ts === w.ts && x.prompt === w.turn?.prompt);
@@ -342,7 +345,7 @@ export class TabViewMethods {
       } catch { failed = true; }
       // Closed meanwhile, or another read took its place.
       if (this.forgotten || this.thinkTok !== tok || (!got && !failed)) return;
-      this.dthink = got ? { key: w.key, of, st: "ok", found: got.found, cells: got.cells, mark, at: Date.now() } : { key: w.key, of, st: "err", mark, at: Date.now() };
+      this.dthink = got ? { key: w.key, prompt: w.prompt, of, st: "ok", found: got.found, cells: got.cells, mark, at: Date.now() } : { key: w.key, prompt: w.prompt, of, st: "err", mark, at: Date.now() };
       cx.notify();
     });
   }

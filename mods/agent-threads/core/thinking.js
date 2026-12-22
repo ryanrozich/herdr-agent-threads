@@ -112,7 +112,8 @@ export function shed(turn) {
 // start" (extract.sh seek), as a promise of its text. With it and a ts the read starts at the
 // turn's own first line, so a late turn of a long session costs one chunk and not the whole
 // file. The top-of-file read is the fallback: for a turn whose time is not a line's (no such
-// line found), and when the read from there does not find the turn.
+// line found), when the read from there does not find the turn, and when another turn with the
+// same time and prompt follows it there: which of them is wanted is told by n alone.
 // Returns { found, cells }: found false when the session no longer has that turn.
 export async function readThinking({ read, seek = null, ts = null, prompt = null, n = null, alive = null, base = 1 << 20 }) {
   if (seek && ts != null) {
@@ -123,7 +124,7 @@ export async function readThinking({ read, seek = null, ts = null, prompt = null
       // From its own line the turn is the first with its time and prompt: its number from the
       // session's first turn means nothing here.
       const got = await readFrom({ read, ts, prompt, n: null, alive, base, from });
-      if (!got || got.found) return got;
+      if (!got || (got.found && !(got.twin && n != null))) return got;
     }
   }
   return readFrom({ read, ts, prompt, n, alive, base, from: 0 });
@@ -140,12 +141,12 @@ async function readFrom({ read, ts, prompt, n, alive, base, from }) {
   const s = newSession("thinking", "");
   s.offset = from;
   const named = ts != null || prompt != null;
+  const isIt = (t) => (ts == null || t.ts === ts) && (prompt == null || t.prompt === prompt);
   const at = () => {
     if (!named) return n != null && n <= s.turns.length ? n - 1 : -1;
     let first = -1;
     for (let i = 0; i < s.turns.length; i++) {
-      const t = s.turns[i];
-      if ((ts != null && t.ts !== ts) || (prompt != null && t.prompt !== prompt)) continue;
+      if (!isIt(s.turns[i])) continue;
       if (n == null || i >= n - 1) return i;
       if (first < 0) first = i;
     }
@@ -166,8 +167,10 @@ async function readFrom({ read, ts, prompt, n, alive, base, from }) {
     for (const end = i >= 0 ? i : s.turns.length - 1; passed < end; passed++) shed(s.turns[passed]);
     chunk = nextChunk(s, r.used, chunk, base);
   }
-  const turn = s.turns[at()] ?? null;
-  return { found: Boolean(turn), cells: turn ? turnThinking(turn) : new Map() };
+  const i = at();
+  const turn = s.turns[i] ?? null;
+  const twin = Boolean(turn) && named && s.turns.slice(i + 1).some(isIt);
+  return { found: Boolean(turn), cells: turn ? turnThinking(turn) : new Map(), ...(twin ? { twin } : null) };
 }
 
 // What the tab says for one row, from a read's answer (entry: { st: "wait" | "ok" | "err",
