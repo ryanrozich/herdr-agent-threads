@@ -559,9 +559,9 @@ test("atif: past 4,194,304 characters a result is cut for the export too, with a
   expect(out).toBe(`${"h".repeat(4194304)}\n\n… (cut at 4,194,304 characters of 4194404)`);
 });
 
-// The OpenCode reader starts a session over in place when the database replaces it
-// (Object.assign with a new session): newSession has no keepWakes, so that keeps the export's
-// switch, and the export sets it again after each start anyway.
+// The export starts a session over when its file was replaced (core/read.js restart), from a new
+// session that must have the export's switch too: newSession has none. test/atif-reader.test.js
+// has a replaced file whose wake-up keeps its steps.
 test("atif: the export's keepWakes survives a session started over in place", () => {
   const s = newSession("s", "f");
   expect(Object.keys(s)).not.toContain("keepWakes");
@@ -569,7 +569,8 @@ test("atif: the export's keepWakes survives a session started over in place", ()
   Object.assign(s, newSession("s", "f"));
   expect(s.keepWakes).toBe(true);
   const src = readFileSync(join(core, "atif.js"), "utf8");
-  expect(src).toMatch(/if \(replaced\(s, r\)\) \{ Object\.assign\(s, newSession\(sid, path\)\); s\.keepWakes = true; continue; \}/);
+  expect(src).toMatch(/const fresh = \(\) => Object\.assign\(newSession\(id, path\), \{ keepWakes: true, /);
+  expect(src).toMatch(/const restart = .*return fresh\(\); \};/);
 });
 
 // A subagent's id read from result text could be forged by what a subagent returns. Only the
