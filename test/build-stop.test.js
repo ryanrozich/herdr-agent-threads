@@ -395,9 +395,10 @@ test("a resumed build Herdr stops in the running turn's last row, whose done eve
   delete v.buildStep;
   const rows = v.baseRows;
   const wrong = [...v.baseIndex].filter(([k, i]) => rows[i]?.key !== k).map(([k]) => k);
-  // The turn's interim text and its step group were in the index at the stop, the same job went
-  // on to its record, and it built the turn closed: one row, and no entry for the rows it had.
+  // The turn's interim text, its step group and what it said since (test/said-since.test.js)
+  // were in the index at the stop, the same job went on to its record, and it built the turn
+  // closed: one row, and no entry for the rows it had.
   expect([live, armed, stops, held, ended === job, v.baseIndex.size === rows.length, wrong, rows.filter((x) => x.key.includes("0:121")).map((x) => x.key)]).toEqual([
-    ["0:121", "it:0:121:0", "gp:0:121:1", "ws:0:121"], false, 1, ["it:0:121:0", "gp:0:121:1"], true, true, [], ["0:121"],
+    ["0:121", "it:0:121:0", "gp:0:121:1", "it:0:121:2", "ws:0:121"], false, 1, ["it:0:121:0", "gp:0:121:1", "it:0:121:2"], true, true, [], ["0:121"],
   ]);
 }, 60000);
