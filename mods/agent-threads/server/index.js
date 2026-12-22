@@ -144,7 +144,7 @@ function readArgs(e, offset, chunk) {
 
 // Reads s from its offset to the end, chunk by chunk, as main.js Threads.read does (the loop at
 // main.js:2903): parse, missing stops, a replaced file starts over, head, size, rewind, skipped,
-// times stamped once loaded (Cursor), apply, offset. No budget, no slicing: the session is
+// times stamped once read in full (Cursor), apply, offset. No budget, no slicing: the session is
 // whole between two awaits. onChunk runs after each applied chunk.
 export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}) {
   const s = e.s;
@@ -173,21 +173,31 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}
       cap = READ_CHUNK;
       continue;
     }
-    if (c.head && !s.head) s.head = c.head;
-    s.size = c.size;
-    if (c.rewind) rewindTail(s);
-    if (c.skipped) { s.skipped = { lines: (s.skipped?.lines ?? 0) + 1, bytes: (s.skipped?.bytes ?? 0) + c.skipped }; noteSkip(s, c.skipped); }
-    if (s.clock && s.loaded) {
-      const at = now();
-      for (const ev of c.events) if (ev.k === "p" || ev.k === "d" || ev.k === "i") ev.at = at;
+    try {
+      if (c.head && !s.head) s.head = c.head;
+      s.size = c.size;
+      if (c.rewind) rewindTail(s);
+      if (c.skipped) { s.skipped = { lines: (s.skipped?.lines ?? 0) + 1, bytes: (s.skipped?.bytes ?? 0) + c.skipped }; noteSkip(s, c.skipped); }
+      // Once read in full, a prompt or end of turn that turns up was seen as it happened, also in a
+      // file written again from the top (restartSession: not loaded, but watched), as the pane has it.
+      if (s.clock && e.watched) {
+        const at = now();
+        for (const ev of c.events) if (ev.k === "p" || ev.k === "d" || ev.k === "i") ev.at = at;
+      }
+      for (const ev of c.events) apply(s, ev);
+      s.offset += c.used;
+    } catch (err) {
+      // Part of the chunk is in and the offset has not moved: the session starts over, so no
+      // later read adds that part twice and no client is sent half of it.
+      restart(e);
+      throw err;
     }
-    for (const ev of c.events) apply(s, ev);
-    s.offset += c.used;
     if (s.offset < s.size) cap = readCap(cap, c.cut, chunk, CHUNK);
     chunk = nextChunk(s, c.used, chunk, Math.min(cap, chunk * 2));
     onChunk?.();
   }
   s.loaded = true;
+  e.watched = true;
   s.error = null;
 }
 
