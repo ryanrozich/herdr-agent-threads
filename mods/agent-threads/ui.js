@@ -1,7 +1,7 @@
 // agent-threads: small pure helpers for drawing (no Herdr imports), tested under bun.
 
 import { MOD } from "./name.js";
-import { harnessOf } from "./harness.js";
+import { harnessOf, runsScript } from "./harness.js";
 import { fmtTokens, fmtPct, fmtDuration, fmtTime, shortModel, fmtBytes, hasReply } from "./core/turns.js";
 import { PASTE_OPEN, PASTE_CLOSE, pasteEnd, pasteSplit, around, outlineText, flattenMd, noticeTurn, kindWords } from "./core/words.js";
 
@@ -2055,12 +2055,15 @@ export function foreground(info, pane) {
 // answer's own status. That machine clears the status once the shell the agent ran from is
 // back in front, so an agent that exited does not count. Only a working agent counts this
 // way: an idle or blocked one may have opened an editor that would take the text, and a
-// shell in front is a shell whatever the status says.
+// shell in front is a shell whatever the status says. The exception is a script under node,
+// bun or deno: a launcher that stays in front of the agent it started is named for as long as
+// the agent runs, so there the agent counts in every state (canQuote still refuses a blocked one).
 export function quoteForeground(info, pane, remote) {
   if (!remote) return foreground(info, pane);
   const own = foreground(info, null);
   const st = info?.status;
-  if (own.harness || own.shell || st?.state !== "working" || !st.app) return own;
+  if (own.harness || own.shell || !st?.app || !st.state) return own;
+  if (st.state !== "working" && !runsScript(info.foreground)) return own;
   const lent = foreground(info, { app: st.app });
   return lent.harness ? { ...lent, viaStatus: true } : own;
 }
