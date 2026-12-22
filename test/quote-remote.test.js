@@ -82,7 +82,21 @@ async function heldQuote() {
   r.v.quote(r.cx, "button");
   const t0 = r.v.quoteAt;
   await Promise.resolve();
-  const at = (ms, then = () => {}) => { Date.now = () => t0 + ms; try { r.cx.flush(2500, 1); return then(); } finally { Date.now = real; } };
+  // Each timer by its own deadline, those a callback starts too.
+  let last = 0;
+  const at = (ms) => {
+    try {
+      for (;;) {
+        for (const x of r.cx.timers) x.due ??= last + x.ms;
+        const x = r.cx.timers.filter((y) => y.due <= ms).sort((a, b) => a.due - b.due)[0];
+        if (!x) break;
+        r.cx.timers = r.cx.timers.filter((y) => y !== x);
+        last = x.due;
+        Date.now = () => t0 + last;
+        x.fn(r.cx);
+      }
+    } finally { Date.now = real; last = ms; }
+  };
   const come = async (ms) => { Date.now = () => t0 + ms; try { answer(); await settleCx(r.cx); r.cx.flush(); } finally { Date.now = real; } };
   return { ...r, at, come };
 }
@@ -118,6 +132,12 @@ test("an answer after 10 seconds pastes nothing and leaves focus where it is", a
   await slow.come(11000);
   expect(writes()).toEqual(["clipboard"]);
   expect(slow.v.toast.text).toBe("mac/t4 did not answer. Quote copied.");
+  // And one that late still leaves a newer copy alone.
+  const newer = await heldQuote();
+  newer.cx.clip = "something else";
+  await newer.come(11000);
+  expect(writes()).toEqual([]);
+  expect(newer.cx.clip).toBe("something else");
 });
 
 test("a late answer pastes nothing once the reader has gone on to something else", async () => {

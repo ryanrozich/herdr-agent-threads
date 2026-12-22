@@ -8468,8 +8468,9 @@ export default class Threads extends View {
       if (this.forgotten) return;
       if (this.quoting !== mine) return;
       const took = Date.now() - at;
-      if (took > (remote ? QUOTE_LONG : QUOTE_WAIT)) { copyOnly("noanswer", cx); return; }
+      // First, since it also sees a newer copy, which no way of ending may replace.
       if (remote && left(cx)) { copyOnly("left", cx); return; }
+      if (took > (remote ? QUOTE_LONG : QUOTE_WAIT)) { copyOnly("noanswer", cx); return; }
       const p = this.pane();
       const me = this.me();
       // A remote terminal with no answer, or one that names no program, is refused, and what
