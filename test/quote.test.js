@@ -2,7 +2,7 @@
 // command colour, the action bar, the quote text pasted into a terminal and its gate.
 import { test, expect } from "bun:test";
 import {
-  promptParts, quoteRows, rowShape, clipYou, promptMd, escapeMd, quoteText, inReply, atLeast, canQuote, foreground,
+  promptParts, quoteRows, rowShape, clipYou, promptMd, escapeMd, quoteText, inReply, atLeast, canQuote, foreground, quoteForeground,
   commandColor, contrast, actsLayout, keyAction, TAKEN_LETTERS, rowTextWidth, rowHeight,
   HYPHEN_BREAK, hyphenBreaks, hyphenSpots, breakSpans,
 } from "../mods/agent-threads/ui.js";
@@ -287,6 +287,34 @@ test("foreground: the same claude test resolve() uses", () => {
   const sh = foreground({ foreground: { name: "zsh", argv: ["-zsh"] } });
   expect([sh.claude, sh.shell]).toEqual([false, true]);
   expect(foreground({}).claude).toBe(false);
+});
+
+test("quoteForeground: a remote answer alone, with a working agent's own status standing in for a command it runs", () => {
+  const child = { foreground: { name: "sleep", argv: ["sleep", "90"] } };
+  const working = { app: "claude-code", state: "working" };
+  // On this computer the pane's report counts; on another machine it never does.
+  expect(quoteForeground(child, { app: "claude-code" }, false).claude).toBe(true);
+  expect(quoteForeground(child, { app: "claude-code" }, true).harness).toBe(null);
+  // The machine's own status of a working agent counts, for that agent.
+  expect(quoteForeground({ ...child, status: working }, null, true)).toMatchObject({ claude: true, viaStatus: true });
+  expect(quoteForeground({ ...child, status: { app: "codex", state: "working" } }, null, true).harness).toBe("codex");
+  for (const state of ["idle", "done", "blocked", "error", undefined]) {
+    expect(quoteForeground({ ...child, status: { app: "claude-code", state } }, null, true).harness, String(state)).toBe(null);
+  }
+  expect(quoteForeground({ ...child, status: { app: "an-unknown-app", state: "working" } }, null, true).harness).toBe(null);
+  // A launcher that stays in front of its agent (Linux names node's process MainThread): the
+  // agent counts in every state it reports, and not without a report.
+  const launcher = { foreground: { name: "MainThread", argv: ["node", "/usr/local/bin/launch", "seat"] } };
+  for (const state of ["working", "idle", "done", "blocked", "error"]) {
+    expect(quoteForeground({ ...launcher, status: { app: "claude-code", state } }, null, true), state).toMatchObject({ claude: true, viaStatus: true });
+  }
+  expect(quoteForeground(launcher, { app: "claude-code" }, true).harness).toBe(null);
+  expect(quoteForeground({ ...launcher, status: { app: "claude-code" } }, null, true).harness).toBe(null);
+  // node with no script is a prompt of its own, not a launcher.
+  expect(quoteForeground({ foreground: { name: "node", argv: ["node"] }, status: { app: "claude-code", state: "idle" } }, null, true).harness).toBe(null);
+  // A shell in front stays a shell, and the agent in front needs no status.
+  expect(quoteForeground({ foreground: { name: "zsh", argv: ["-zsh"] }, status: working }, null, true)).toMatchObject({ harness: null, shell: true });
+  expect(quoteForeground({ foreground: { name: "2.1.345", argv: ["claude"] } }, null, true).claude).toBe(true);
 });
 
 test("the quote key: q by default, configurable, never a key already taken", () => {

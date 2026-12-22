@@ -58,7 +58,9 @@ function census(v, cx, tasks) {
   };
   const out = {};
   for (const k of ["sessions", ...Object.keys(v).filter((k) => k !== "sessions")]) out[k] = walk(v[k]);
-  out["(the window's registry)"] = walk(globalThis.__agentThreadsWindow);
+  // The registry by its own fields, so a failure names the one that grew.
+  const reg = globalThis.__agentThreadsWindow ?? {};
+  for (const k of Object.keys(reg)) out[`(the window's registry) ${k}`] = walk(reg[k]);
   out["(timers asked for)"] = cx.timers.length;
   out["(repeating timers)"] = cx.everies.length;
   out["(tasks under way)"] = tasks.n;
@@ -168,7 +170,7 @@ test("the census names a list of numbers, a map of numbers, a text that is appen
   const after = census(v, cx, tasks);
   delete globalThis.__agentThreadsWindow.madeUp;
   const names = grown(before, after).map((g) => g.split(":")[0]);
-  for (const k of ["leakNums", "leakMap", "leakText", "(the window's registry)", "(timers asked for)", "(tasks under way)"]) expect(names).toContain(k);
+  for (const k of ["leakNums", "leakMap", "leakText", "(the window's registry) madeUp", "(timers asked for)", "(tasks under way)"]) expect(names).toContain(k);
 }, 120000);
 
 test("with a search text and a pane width no round had before, only the two memos that empty themselves at 4,000 entries grow", async () => {
@@ -181,8 +183,7 @@ test("with a search text and a pane width no round had before, only the two memo
   for (let i = 30; i < 70; i++) { round(i); await tick(); }
   await rest();
   const after = census(v, cx, tasks);
-  const names = grown(before, after).map((g) => g.split(":")[0]).filter((k) => k !== "probeTries" && k !== "mdHeights");
-  expect(names).toEqual([]);
+  expect(grown(before, after).filter((g) => !/^(probeTries|mdHeights):/.test(g))).toEqual([]);
   // And they do empty: filled past 4,000, each is under it again a round later.
   for (let j = 0; j < 4100; j++) { v.probeTries.set(`made-up ${j}`, 1); v.mdHeights.map.set(`made-up ${j}`, 1); }
   round(70);

@@ -116,24 +116,16 @@ test("a server replaced while the pane held more turns than one reply holds give
   st.replace();
   v.read(cx);
   expect(await waitFor(() => parseSeq(s.cursor?.seq)?.gen === "endwin-2" && idle(v))).toBe(true);
-  // One reply holds the newest 500, asked for at its end and never from the top. The turns'
-  // keys are their places among those: turn 230 is the 30th, and is not what is selected.
+  // One reply holds the newest 500, asked for at its end and never from the top, and the page
+  // before them comes too before any of it is shown: the reader's turns never go.
   expect(ends(st).filter((r) => r.before == null).at(-1)).toMatchObject({ limit: 500 });
-  expect(prompts(s)).toEqual(range(201, 700));
-  expect(v.jumpKey(230)).toBe("0:30");
-  expect(!v.sel || v.findTurn(v.sel)?.prompt !== "prompt 230").toBe(true);
+  expect(older(st).slice(before)).toEqual([expect.objectContaining({ before: 201, limit: 200 })]);
   expect(pulls(st).every((r) => r.since != null)).toBe(true);
-  // The reader's two turns are before those: they load back with no key pressed, and the reader
-  // has the same turn selected and the same turn at the top of the list.
-  expect(winOf(s).floor).toBe(28);
-  expect(await pageUntil(v, cx, () => winOf(s).floor === 0)).toBe(true);
-  expect(older(st).slice(before)).toEqual([expect.objectContaining({ before: 201, limit: 173 })]);
-  expect(droppedOf(s)).toBe(27);
+  expect(prompts(s)).toEqual(range(1, 700));
+  expect(droppedOf(s)).toBe(0);
+  expect(winOf(s).floor).toBe(0);
+  expect([v.sel, v.topKey, v.scrollTo, v.follow]).toEqual(["0:30", "0:28", null, false]);
   expect(v.findTurn(v.sel).prompt).toBe("prompt 30");
-  expect(v.findTurn(v.scrollTo.key).prompt).toBe("prompt 28");
-  expect(v.scrollTo.how).toBe("top");
-  expect(v.follow).toBe(false);
-  expect(note(v)).toBe("Showing the newest 673 of 700 turns. Older turns load as you scroll up");
 }, 60000);
 
 test("a server replaced while its replies hold few turns gives the reader their turn back, and a reader who moved meanwhile stays", async () => {
@@ -157,7 +149,20 @@ test("a server replaced while its replies hold few turns gives the reader their 
   st.replace();
   v.read(cx);
   expect(await waitFor(() => parseSeq(s.cursor?.seq)?.gen === "endwin-2" && idle(v))).toBe(true);
-  // One reply held fewer turns than the pane had: the rest come back to the reader's turn.
+  // One reply held fewer turns than the pane had: the rest came before any of it was shown.
+  expect(prompts(s)).toEqual(range(cut + 1, 300));
+  expect(s.turns.length).toBe(held);
+  expect(v.findTurn(v.sel).prompt).toBe(sel);
+  expect(v.findTurn(v.topKey).prompt).toBe(top);
+  expect(v.scrollTo).toBe(null);
+  expect(pulls(st).every((r) => r.since != null)).toBe(true);
+
+  // Again, and a page before fails: the turns held are fewer, and the rest come back to the
+  // reader's turn.
+  st.failOlder = 1;
+  st.replace();
+  v.read(cx);
+  expect(await waitFor(() => parseSeq(s.cursor?.seq)?.gen === "endwin-3" && idle(v))).toBe(true);
   expect(s.turns.length).toBeLessThan(held);
   expect(winOf(s).floor).toBe(cut + 8);
   expect(await pageUntil(v, cx, () => winOf(s).floor === 0)).toBe(true);
@@ -165,14 +170,14 @@ test("a server replaced while its replies hold few turns gives the reader their 
   expect(prompts(s)).toEqual(range(cut + 8, 300));
   expect(v.findTurn(v.sel).prompt).toBe(sel);
   expect(v.findTurn(v.scrollTo.key).prompt).toBe(top);
-  expect(pulls(st).every((r) => r.since != null)).toBe(true);
 
   // Again, and this time the reader presses End while the turns come back: they stay there.
   place(v, "0:8", "0:10");
   const from = droppedOf(s);
+  st.failOlder = 1;
   st.replace();
   v.read(cx);
-  expect(await waitFor(() => parseSeq(s.cursor?.seq)?.gen === "endwin-3" && idle(v))).toBe(true);
+  expect(await waitFor(() => parseSeq(s.cursor?.seq)?.gen === "endwin-4" && idle(v))).toBe(true);
   expect(winOf(s).floor).toBe(from + 8);
   v.action("latest", cx);
   const asked = older(st).length;
@@ -185,7 +190,7 @@ test("a server replaced while its replies hold few turns gives the reader their 
   expect(v.findTurn(v.sel).prompt).toBe("prompt 300");
 }, 60000);
 
-test("a server replaced by one that has not read the file yet shows the file's tail, then the window with the reader's turn", async () => {
+test("a server replaced by one that has not read the file yet leaves the window as it is until the read is done", async () => {
   const m = fakeMachine("m1");
   claudeOn(m, session(400, { reply: (k) => `reply ${k} ${"x".repeat(200)}` }));
   // The first server reads the file at once: the hold is for the one that takes its place.
@@ -204,9 +209,13 @@ test("a server replaced by one that has not read the file yet shows the file's t
     held.hold();
     st.replace();
     v.read(cx);
-    expect(await waitFor(() => Boolean(s.endTail))).toBe(true);
-    expect(s.turns.at(-1).prompt).toBe("prompt 400");
-    expect(new Set(numbers(v))).toEqual(new Set(["…"]));
+    // Its tail came, whose turns have no numbers yet: the pane keeps what it has, and says so.
+    expect(await waitFor(() => ends(st).at(-1)?.after != null)).toBe(true);
+    expect(s.endTail).toBe(undefined);
+    expect(prompts(s)).toEqual(range(301, 400));
+    expect(numbers(v).at(-1)).toBe("400");
+    expect(v.catchingUp()).toBe(true);
+    expect(v.headerText()).toBe("400 turns");
     expect(pulls(st).every((r) => r.since != null)).toBe(true);
     held.release();
     expect(await waitFor(() => whole(v) && parseSeq(s.cursor?.seq)?.gen === "endwin-2", 30000)).toBe(true);

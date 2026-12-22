@@ -249,9 +249,11 @@ test("a server replaced while the Trajectory lists a session held by its end giv
   expect(droppedOf(s)).toBe(80);
   expect(side.tsel).toBe("old:0:20:1");
   expect(side.tscrollTo).toBe("tr:0:3:0");
-  // The rows it had were another server's: they are asked for again.
-  expect(feedReady(s)).toBe(false);
-  expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+  // The rows it had were another server's: they stay listed, and are asked for again.
+  expect(nos(side)).toEqual(seq(1, 130));
+  expect(ledgers(st).length).toBe(1);
+  expect(await checkUntil(side, scx, () => ledgers(st).length === 2 && !feedOf(s).out)).toBe(true);
+  expect(feedOf(s)).toMatchObject({ gen: "endwin-2", redo: 0, lo: 1, hi: 80 });
   expect(nos(side)).toEqual(seq(1, 130));
   expect(ledgers(st).length).toBe(2);
   const shown = side.ledgerRows();
