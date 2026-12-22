@@ -13,7 +13,8 @@
 // moves every pane's keys after k turns went from the front (k below zero: came). guard() is
 // the window's memory guard, true when the read is to stop. done() gives the window's read turn
 // back and tells the other panes on the session. caps: the server's capabilities (hello).
-import { cutHead, droppedOf, growHead, measure, openTail, sharers, tailNote, tailOf } from "./budget.js";
+import { cutHead, droppedOf, dropLook, forgetSize, growHead, measure, openTail, sharers, startOf, tailNote, tailOf } from "./budget.js";
+import { feedAgain, feedReset } from "./ledgerfeed.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
 import { firstKey, heldBefore } from "./core/held.js";
 
@@ -70,6 +71,13 @@ export function forgetWin(s) {
   WIN.delete(s);
   if (s) delete s.endTail;
 }
+
+// The read (by) that reads s again while its panes keep the turns they have, until it ends: they
+// say so (main.js catchingUp), and no page before is asked for meanwhile, since the turns held
+// are the old server's.
+export function catchUp(s, by) { winOf(s).again = by; }
+export function caughtUp(s, by) { const w = WIN.get(s); if (w?.again === by) w.again = null; }
+export const catching = (s) => Boolean(WIN.get(s)?.again);
 
 // How far the newest turn the pane held (old) moved in the turns that take their place (fresh):
 // the count of turns now before it, less the count before. Told by its time and prompt; with
@@ -375,7 +383,7 @@ export function olderPlan(p, s, { caps, all = false, room = true } = {}) {
   if (!canPage(s, caps)) return null;
   const cut = droppedOf(s);
   const w = WIN.get(s);
-  if (w?.out || (w?.wait ?? 0) > Date.now()) return null;
+  if (w?.out || w?.again || (w?.wait ?? 0) > Date.now()) return null;
   // A turn reached for that is held already is no reach (its pane lands it, paneCheck).
   const floor = w?.floor && w.floor <= cut && (!w.by || w.by === p) && stands(s, w) ? w.floor : 0;
   if (floor) return room ? { limit: Math.min(WIN_BULK, cut - floor + 1) } : { stop: floor };
@@ -413,7 +421,7 @@ export function letGo(s, caps, pane = null, feed = true) {
   const extra = s.turns.length - WIN_KEEP;
   if (extra <= WIN_PAGE) return 0;
   const w = WIN.get(s);
-  if (w?.out || w?.floor) return 0;
+  if (w?.out || w?.again || w?.floor) return 0;
   for (const p of panesOn(s, pane)) {
     if (everyTurn(p, s)) return 0;
     // A Trajectory whose older rows come from the server: the turn of its selected row stays
@@ -550,6 +558,110 @@ export async function paneOpen(p, s, caps, io) {
   if (s.endTail || s.turns.length) p.restart(s, true);
   return false;
 }
+// ---- a server that was replaced: s keeps its turns while a copy of it (t) is read ----
+// Opens the copy at its end, as paneOpen does a session with nothing read, with as many turns as
+// s holds. A tail (the server has not read the file whole) is not shown: its turns have no
+// numbers yet. Then the pages before, until the copy starts where s does, so no turn a reader
+// looks at goes when the copy takes its place (renewIn). A pane that only follows waits for one
+// page of those: that many turns came since. null: the read stopped. true: the copy is open at
+// its end. false: the whole pull, into the copy, with nothing in it.
+export async function renewOpen(p, s, t, caps, io) {
+  if (everyTurn(p, s) || !endOk(caps)) return false;
+  let got;
+  do got = await openAtEnd(t, io, Math.min(WIN_BULK, Math.max(WIN_PAGE, s.turns.length))); while (got === "tail");
+  if (got === null) return null;
+  if (got !== "page") {
+    forgetWin(t);
+    forgetSize(t);
+    Object.assign(t, { turns: [], cursor: null });
+    return false;
+  }
+  for (let i = 0; droppedOf(t) > droppedOf(s) && (i === 0 || stays(s, p)); i++) {
+    const more = await loadOlder(t, io, Math.min(WIN_BULK, droppedOf(t) - droppedOf(s)));
+    if (!io.live() || io.guard()) return null;
+    if (more !== "came") break;
+  }
+  return true;
+}
+// Whether a pane on s looks at turns before the newest: one that wants every turn, or a reader
+// who is not following.
+const stays = (s, p) => sideOn(s, p) || panesOn(s, p).some((x) => !x.follow);
+
+const clock = () => globalThis.performance?.now?.() ?? Date.now();
+// Whether two values are the same, all the way down.
+function alike(a, b) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || a.constructor !== b.constructor) return false;
+  if (a instanceof Map || a instanceof Set) return a.size === b.size && alike([...a], [...b]);
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((k) => Object.hasOwn(b, k) && alike(a[k], b[k]));
+}
+// Whether two turns are, but for their version (v, which is their session's) and the day the
+// pane noted on one it drew (main.js buildRows).
+const sameTurn = ({ v: _a, day: _b, ...a }, { v: _c, day: _d, ...b }) => alike(a, b);
+// How long the comparing takes at most, in ms: it runs in one go with the swap.
+export const ALIKE_MS = 8;
+// The copy t, read, takes the place of s's turns, in one go: no frame is drawn between. On the
+// same file, a turn that did not change stays the object it is, at its version, so its rows and
+// their measures stay too, and every pane's place is still right. t's turns before the ones s
+// holds are not taken. On another file, or with no turn in common (more came than one reply
+// holds), every pane starts its list over (restartView), its place kept by the turns' numbers.
+// Its panes that follow are held at the end while the new rows are measured (openHold). A
+// reader whose turn is not in the copy after all gets it back page by page (keepPlaces).
+// Whether anything changed. The caller takes the header from the last reply (main.js linkHead).
+export function renewIn(p, s, t) {
+  const panes = panesOn(s, p);
+  const places = placesOf(s, p);
+  const cut = droppedOf(s);
+  for (const x of places) for (const k of ["sel", "top"]) if (x[k]) x[k] += cut;
+  const held = cut + s.turns.length;
+  const start = droppedOf(t);
+  const both = Math.min(held, start + t.turns.length);
+  const [a, b] = [s.turns[both - cut - 1], t.turns[both - start - 1]];
+  const same = Boolean(s.cursor?.head) && s.cursor.head === t.cursor?.head && Boolean(a && b) && a.ts === b.ts && a.prompt === b.prompt;
+  let grew = false;
+  if (same) {
+    cutHead(t, cut - start);
+    const k = cutHead(s, start - cut);
+    if (k) p.trimmedAll(s, k);
+    // Newest first: past the time, it is the older turns that are built again.
+    const until = clock() + ALIKE_MS;
+    const v = Math.max(s.version, t.version) + 1;
+    const turns = t.turns.slice();
+    for (let i = turns.length - 1; i >= 0; i--) {
+      if (s.turns[i] && clock() < until && sameTurn(s.turns[i], turns[i])) { turns[i] = s.turns[i]; continue; }
+      turns[i].v = v;
+      grew = true;
+    }
+    if (turns.length !== s.turns.length) grew = true;
+    s.turns.length = 0;
+    for (const x of turns) s.turns.push(x);
+    s.version = v;
+    feedAgain(s);
+  } else {
+    grew = true;
+    for (const x of panes) x.restartView(s, x === p);
+    if (cut) p.trimmedAll(s, -cut);
+    forgetSize(s);
+    feedReset(s);
+    dropLook(s);
+    s.version = Math.max(s.version, t.version) + 1;
+    s.turns.length = 0;
+    for (const x of t.turns) { x.v = s.version; s.turns.push(x); }
+    openTail(s, start, tailStart(t));
+    if (start) p.trimmedAll(s, start);
+    for (const x of panes) if (x.follow && x.current() === s) x.sel = null;
+  }
+  forgetWin(s);
+  forgetSize(t);
+  delete s.srvKeep;
+  keepPlaces(s, places.filter((x) => !x.p.follow));
+  if (grew) for (const x of panes) if (x.follow && x.current() === s) x.openHold = true;
+  return grew;
+}
+const tailStart = (t) => (droppedOf(t) ? startOf(t) : null);
+
 // For each session the pane shows that is read through a server (the one it follows, and an
 // older one above it, after a /clear): asks for the page before what the pane holds when one
 // is wanted (olderPlan: the reader is near the oldest turn held, reaches for a turn before it,
