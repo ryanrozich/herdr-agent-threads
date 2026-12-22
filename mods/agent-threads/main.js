@@ -8338,10 +8338,11 @@ export default class Threads extends View {
       const me = this.me();
       // A remote terminal with no answer, or one that names no program, is refused, and what
       // runs there is told from the answer alone (quoteForeground): the pane's last agent
-      // report can be stale when the machine is slow or out of reach.
+      // report can be stale when the machine is slow or out of reach. So is its state, where
+      // the answer has one: a paste let in as working is not then judged by an older state.
       const gate = canQuote({
         panelOpen: this.settingsOpen || this.choosing, exists: Boolean(this.term()), ended: this.res.ended,
-        pane: Boolean(pane), moved: Boolean(me && p && p.tab !== me.tab), answered: answered || !remote, fg: quoteForeground(info, p, remote), status: this.status(),
+        pane: Boolean(pane), moved: Boolean(me && p && p.tab !== me.tab), answered: answered || !remote, fg: quoteForeground(info, p, remote), status: (remote ? info.status?.state : null) ?? this.status(),
       });
       if (!gate.ok) {
         if (gate.why === "panel") { this.quoting = null; record({ ...base("panel"), pasted: false }); return; }

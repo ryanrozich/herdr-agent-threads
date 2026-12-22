@@ -199,3 +199,30 @@ test("a remote terminal where the agent no longer runs gets no paste, though the
   cx.flush();
   expect(v.lastQuote).toMatchObject({ gate: "shell", pasted: false });
 });
+
+test("the agent's state for a remote terminal is the one in its machine's answer, not an older one the pane holds", async () => {
+  const agent = { name: "claude", argv: ["claude"], pid: 42 };
+  const press = async (held, answer) => {
+    const { v, cx } = await remoteQuotePane();
+    state.terminals = [{ address: "mac/t4", status: held }];
+    state.panes[0].app = "claude-code";
+    state.panes[0].status = held;
+    H.hcOut = JSON.stringify(answer);
+    v.quote(cx, "button");
+    await settleCx(cx);
+    cx.flush();
+    return v;
+  };
+  // Held as idle or blocked, at work by the answer: pasted, and the toast says it is queued.
+  for (const held of ["idle", "blocked"]) {
+    const v = await press(held, BUSY_CHILD);
+    expect(v.lastQuote, held).toMatchObject({ pasted: true });
+    expect(v.toast.text, held).toContain("will queue it");
+  }
+  // Held as idle, waiting on a prompt by the answer: only copied.
+  const asks = await press("idle", { foreground: agent, status: { app: "claude-code", state: "blocked" } });
+  expect(asks.lastQuote).toMatchObject({ gate: "blocked", pasted: false });
+  // An answer with no state leaves what the pane holds.
+  const bare = await press("blocked", { foreground: agent });
+  expect(bare.lastQuote).toMatchObject({ gate: "blocked", pasted: false });
+});
