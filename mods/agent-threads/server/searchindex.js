@@ -45,6 +45,7 @@ import { chmodSync, lstatSync, mkdirSync, readdirSync, statSync, unlinkSync, uti
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { searchHead, searchTexts } from "../core/turns.js";
+import { turnBy } from "../core/held.js";
 
 // The version of the file's layout and of what a row's text is: another version's file is removed.
 export const INDEX_V = 1;
@@ -325,7 +326,7 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
   // characters: the text's length when it was written or is too long for a row (it was joined
   // and measured all the same), a sixteenth of it when the row was current already.
   function writeRow(ix, turns, n) {
-    const turn = turns[n - 1];
+    const turn = turnBy(turns, n);
     const text = turn ? rowText(turns, turn) : "";
     const big = text.length > rowMax;
     const h = big ? null : hashOf(text);
