@@ -144,7 +144,7 @@ function readArgs(e, offset, chunk) {
 
 // Reads s from its offset to the end, chunk by chunk, as main.js Threads.read does (the loop at
 // main.js:2903): parse, missing stops, a replaced file starts over, head, size, rewind, skipped,
-// times stamped once loaded (Cursor), apply, offset. No budget, no slicing: the session is
+// times stamped once read in full (Cursor), apply, offset. No budget, no slicing: the session is
 // whole between two awaits. onChunk runs after each applied chunk.
 export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}) {
   const s = e.s;
@@ -178,7 +178,9 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}
       s.size = c.size;
       if (c.rewind) rewindTail(s);
       if (c.skipped) { s.skipped = { lines: (s.skipped?.lines ?? 0) + 1, bytes: (s.skipped?.bytes ?? 0) + c.skipped }; noteSkip(s, c.skipped); }
-      if (s.clock && s.loaded) {
+      // Once read in full, a prompt or end of turn that turns up was seen as it happened, also in a
+      // file written again from the top (restartSession: not loaded, but watched), as the pane has it.
+      if (s.clock && e.watched) {
         const at = now();
         for (const ev of c.events) if (ev.k === "p" || ev.k === "d" || ev.k === "i") ev.at = at;
       }
@@ -195,6 +197,7 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}
     onChunk?.();
   }
   s.loaded = true;
+  e.watched = true;
   s.error = null;
 }
 
