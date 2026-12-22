@@ -30,7 +30,10 @@ async function watch(v, cx, done, ms = 30000) {
     if (t.includes(SIGN)) seen.sign = true;
     if (t.includes("No turns yet") || t.some((x) => x.startsWith("Reading session"))) seen.empty = true;
   };
-  expect(await waitFor(() => { look(); return done(); }, ms)).toBe(true);
+  // Also after each answer of the server: on a fast machine a whole read fits between two looks.
+  const hook = H.rpcHook;
+  H.rpcHook = async (on, req) => { const r = await hook(on, req); look(); return r; };
+  try { expect(await waitFor(() => { look(); return done(); }, ms)).toBe(true); } finally { H.rpcHook = hook; }
   look();
   return seen;
 }
