@@ -344,11 +344,17 @@ export function reach(s, n, land = null, by = null) {
   Object.assign(winOf(s), { floor: n, land, by, at: by ? movesOf(by) : 0, fails: 0, wait: 0 });
   return true;
 }
-// The reach ends: nothing is reached for.
+// The reach ends: nothing is reached for, but the places of other panes that waited for it
+// (kept, renewIn), which are nobody's reach from here on (also when their turns are held by now:
+// landed gives them back).
 export function unreach(s) {
   const w = WIN.get(s);
-  if (w) Object.assign(w, { floor: 0, land: null, by: null });
+  if (!w) return;
+  const kept = w.kept?.length ? w.kept : null;
+  Object.assign(w, { floor: kept ? firstOf(kept) : 0, land: kept ? { places: kept } : null, by: null, kept: null });
 }
+// The first turn that places (placesOf) name.
+const firstOf = (places) => Math.min(...places.flatMap((x) => [x.sel, x.top].filter(Boolean)));
 // How many times pane p's reader moved, in its Chat (readerMoves) or its Trajectory (tmoves): a
 // reach is its reader's until either counts on.
 const movesOf = (p) => (p.readerMoves ?? 0) + (p.tmoves ?? 0);
@@ -525,9 +531,10 @@ function placesOf(s, pane) {
 // held before (the server's most, or its reply's bytes): a reader whose turn is not among
 // them gets the pages before until it is (a reach that is nobody's), and then has it selected
 // and at the top again (paneLand). places: placesOf, from before.
+const lostOf = (s, places) => { const cut = droppedOf(s); return (places ?? []).filter((x) => (x.sel && x.sel <= cut) || (x.top && x.top <= cut)); };
 function keepPlaces(s, places) {
   const cut = droppedOf(s);
-  const lost = (places ?? []).filter((x) => (x.sel && x.sel <= cut) || (x.top && x.top <= cut));
+  const lost = lostOf(s, places);
   const floor = Math.min(...lost.flatMap((x) => [x.sel, x.top].filter((n) => n && n <= cut)));
   if (lost.length) reach(s, floor, { places: lost });
 }
@@ -623,7 +630,7 @@ export function renewIn(p, s, t) {
   const [a, b] = [s.turns[both - cut - 1], t.turns[both - start - 1]];
   const file = Boolean(s.cursor?.head) && s.cursor.head === t.cursor?.head;
   const w = WIN.get(s);
-  const reached = file && w?.floor && stands(s, w) ? { floor: w.floor, land: w.land, by: w.by, at: w.at } : null;
+  const reached = file && w?.floor && stands(s, w) ? { floor: w.floor, land: w.land, by: w.by, at: w.at, kept: w.kept ?? [] } : null;
   const same = file && Boolean(a && b) && a.ts === b.ts && a.prompt === b.prompt;
   let grew = false;
   if (same) {
@@ -662,9 +669,12 @@ export function renewIn(p, s, t) {
   forgetSize(t);
   delete s.srvKeep;
   // The jump is the newer word on where that reader goes, so it is not replaced by the place
-  // they had.
-  if (reached) Object.assign(winOf(s), reached);
-  else keepPlaces(s, places.filter((x) => !x.p.follow));
+  // they had. The other panes get theirs back once the jump is over (unreach).
+  const stay = places.filter((x) => !x.p.follow);
+  if (reached) {
+    const has = new Set([reached.by, ...(reached.land?.places ?? []).map((x) => x.p), ...reached.kept.map((x) => x.p)]);
+    Object.assign(winOf(s), reached, { kept: [...reached.kept, ...lostOf(s, stay.filter((x) => !has.has(x.p)))] });
+  } else keepPlaces(s, stay);
   if (grew) for (const x of panes) if (x.follow && x.current() === s) x.openHold = true;
   return grew;
 }

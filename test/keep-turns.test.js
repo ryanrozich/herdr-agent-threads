@@ -70,8 +70,14 @@ test("a new server with nothing new leaves the pane's turns, rows and place as t
   const rows = v.rows();
   v.toBottom = false;
   st.replace();
-  v.read(cx);
-  await watch(v, cx, () => renewed(v));
+  // The clock held, so the comparing is not cut short (ALIKE_MS) by a stall of the test machine.
+  const real = performance.now;
+  const t = real.call(performance);
+  performance.now = () => t;
+  try {
+    v.read(cx);
+    await watch(v, cx, () => renewed(v));
+  } finally { performance.now = real; }
   expect(s.turns.length).toBe(50);
   expect(s.turns.every((t, i) => t === turns[i])).toBe(true);
   // Every row of a turn is the one drawn before, but the newest turn's, which any change builds.
@@ -314,8 +320,9 @@ test("a window with no room for a second copy starts the session over with its l
 
 // The pane's session read again from a new server, held just before its new page, with `then`
 // done meanwhile. more: turns that came since.
-async function duringReread(more, then) {
+async function duringReread(more, then, before = null) {
   const p = await shown(130);
+  await before?.(p);
   const { file, st, v, cx, s } = p;
   const hook = H.rpcHook;
   let go;
@@ -364,3 +371,33 @@ test("a jump asked for during the read is over once the reader moves on", async 
   expect(v.follow).toBe(true);
   expect(st.reqs.filter((r) => r.before === 81).length).toBe(0);
 }, 60000);
+
+// The page before the new end fails, so the copy does not reach back to where the other pane's
+// reader is, and the list starts over.
+for (const [how, ends] of [["lands", false], ["is given up", true]]) {
+  test(`another pane's reader gets their place back after a jump asked for during the read ${how}`, async () => {
+    let b;
+    const { v, cx, s } = await duringReread(570, ({ st, v, cx, s }) => {
+      place(b.v, "0:8", "0:10");
+      st.failOlder = 1;
+      expect(v.reachFor(s, 1, cx, { jump: true })).toBe(true);
+    }, async () => { b = await secondPane("m1/t4"); });
+    expect(b.v.current()).toBe(s);
+    expect(droppedOf(s)).toBeGreaterThan(90);
+    expect(winOf(s).by === v).toBe(true);
+    if (ends) v.action("latest", cx);
+    const back = () => Boolean(b.v.sel) && b.v.findTurn(b.v.sel)?.prompt === "prompt 90";
+    // Both panes draw, as they do in Herdr.
+    for (let i = 0; i < 20 && !back(); i++) {
+      v.olderCheck(cx);
+      await waitFor(() => idle(v), 5000);
+      b.v.olderCheck(b.cx);
+      await waitFor(() => idle(b.v), 5000);
+    }
+    expect(back()).toBe(true);
+    expect(b.v.findTurn(b.v.scrollTo?.key ?? "0:0")?.prompt).toBe("prompt 88");
+    expect(b.v.follow).toBe(false);
+    expect(v.findTurn(v.sel).prompt).toBe(ends ? "prompt 700" : "prompt 1");
+    expect(winOf(s).floor).toBe(0);
+  }, 60000);
+}
