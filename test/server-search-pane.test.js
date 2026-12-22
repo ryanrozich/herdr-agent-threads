@@ -198,6 +198,10 @@ test("while the server's first result is out the field says Searching, with the 
   expect(shown(v, s, "cart")).toEqual([]);
   expect(await waitFor(() => v.searchView(s, "cart")?.set.size === 3)).toBe(true);
   expect(searches(fake).length).toBe(1);
+  // The count is worked out a slice at a time, FIND_MS of the clock each (findStep): on a slow
+  // machine one slice can end before the 30 turns are looked through, and the field then has
+  // no count yet (seen in CI). Each ask here runs one more slice, so ask until it is done.
+  expect(await waitFor(() => v.findStep().done)).toBe(true);
   expect(v.filterCount()).toBe("Searching… 3 so far");
   expect(shown(v, s, "cart").length).toBe(3);
   expect(result(v, s, "cart")).toBeNull();
@@ -313,7 +317,8 @@ test("a count taken while the server's first result was out is not shown as the 
   };
   v.setQuery("cart", cx);
   expect(v.filterCount()).toBe("Searching…");
-  expect(v.findStep().done).toBe(true);
+  // A slice at a time, as above.
+  expect(await waitFor(() => v.findStep().done)).toBe(true);
   release();
   expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
   // The count of the result, a turn a slice as on a long session: until it is whole the field

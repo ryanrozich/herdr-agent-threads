@@ -2,8 +2,10 @@
 // or removes a folder, or renames, except in daemon.js's ownDir, writePid, writeWs (the
 // WebSocket's port and token, in the lock folder) and dropOwn, which take
 // every path from paths() (built from runDir(): the run folder) and name no other, and in
-// follow.js's makeBox, dropBox, takeReq and answer, which write only in the box they are given.
-// core/rpc.sh writes only in that box. test/readonly.test.js leaves server/ to this file, since none of it runs in
+// searchindex.js's ownFolder, dropFiles and touch, which write only the search index's own
+// folder and files in it named as an index is, and follow.js's makeBox, dropBox, takeReq and
+// answer, which write only in the box they are given. core/rpc.sh writes only in that box.
+// test/readonly.test.js leaves server/ to this file, since none of it runs in
 // Herdr.
 import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -12,8 +14,8 @@ import { join } from "node:path";
 
 const mod = join(import.meta.dir, "../mods/agent-threads");
 const ALLOWED = ["ownDir", "writePid", "writeWs", "dropOwn"];
-const ALLOWED_IN = { "daemon.js": ALLOWED, "follow.js": ["makeBox", "dropBox", "takeReq", "answer"] };
-const WRITES = /\b(writeFile|writeFileSync|appendFile|appendFileSync|mkdir|mkdirSync|mkdtemp|mkdtempSync|rm|rmSync|rmdir|rmdirSync|unlink|unlinkSync|rename|renameSync|copyFile|copyFileSync|symlink|symlinkSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|createWriteStream|fs\/promises|cp|cpSync)\b/;
+const WRITERS = { "daemon.js": ALLOWED, "searchindex.js": ["ownFolder", "dropFiles", "touch"], "follow.js": ["makeBox", "dropBox", "takeReq", "answer"] };
+const WRITES = /\b(writeFile|writeFileSync|appendFile|appendFileSync|mkdir|mkdirSync|mkdtemp|mkdtempSync|rm|rmSync|rmdir|rmdirSync|unlink|unlinkSync|rename|renameSync|copyFile|copyFileSync|symlink|symlinkSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|utimes|utimesSync|createWriteStream|fs\/promises|cp|cpSync)\b/;
 
 // [name, first line, last line] of every top-level function in a file.
 function functions(lines) {
@@ -34,11 +36,11 @@ function serverWrites(dir) {
   for (const name of files) {
     const lines = readFileSync(join(dir, name), "utf8").split("\n");
     const fns = functions(lines);
-    const inAllowed = (i) => fns.some(([n, a, b]) => (ALLOWED_IN[name] ?? []).includes(n) && i > a && i < b);
+    const inAllowed = (i) => fns.some(([n, a, b]) => (WRITERS[name] ?? []).includes(n) && i > a && i < b);
     lines.forEach((raw, i) => {
       const line = raw.replace(/\/\/.*$/, "").replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '""');
       if (/^\s*import\b/.test(raw)) {
-        if (!ALLOWED_IN[name] && WRITES.test(raw.replace(/from\s+"node:[a-z/_]+"/, "").replace(/"\.\.?\/[^"]*"/g, ""))) out.push(`${name}:${i + 1} imports a write: ${raw.trim()}`);
+        if (!WRITERS[name] && WRITES.test(raw.replace(/from\s+"node:[a-z/_]+"/, "").replace(/"\.\.?\/[^"]*"/g, ""))) out.push(`${name}:${i + 1} imports a write: ${raw.trim()}`);
         return;
       }
       if (WRITES.test(line) && !inAllowed(i)) out.push(`${name}:${i + 1} ${raw.trim()}`);
@@ -47,7 +49,7 @@ function serverWrites(dir) {
   return out;
 }
 
-test("no server file writes outside daemon.js ownDir, writePid and dropOwn", () => {
+test("no server file writes outside daemon.js ownDir, writePid and dropOwn, and searchindex.js ownFolder, dropFiles and touch", () => {
   const dir = join(mod, "server");
   expect(existsSync(join(dir, "daemon.js"))).toBe(true);
   expect(serverWrites(dir)).toEqual([]);
@@ -91,6 +93,39 @@ test("the check catches a write anywhere else in the server", () => {
   // In daemon.js, outside the three functions.
   put("daemon.js", '\nunlinkSync("/tmp/x");\n');
   expect(serverWrites(copy).some((x) => x.startsWith("daemon.js:"))).toBe(true);
+  put("daemon.js");
+  // In searchindex.js, outside its three.
+  put("searchindex.js", '\nutimesSync("/tmp/x", 0, 0);\n');
+  expect(serverWrites(copy).some((x) => x.startsWith("searchindex.js:"))).toBe(true);
+});
+
+test("the search index writes only its own folder: files named as an index is, and one database in it", () => {
+  const dir = join(mod, "server");
+  const lines = existsSync(join(dir, "searchindex.js")) ? readFileSync(join(dir, "searchindex.js"), "utf8").split("\n") : [];
+  const fns = functions(lines);
+  for (const name of WRITERS["searchindex.js"]) {
+    const f = fns.find(([n]) => n === name);
+    expect(f ? name : null).toBe(name);
+    if (!f) continue;
+    const body = lines.slice(f[1] + 1, f[2]).map((l) => l.replace(/\/\/.*$/, ""));
+    // A file is touched or removed only under a name that is an index's.
+    if (name !== "ownFolder") expect(body[0].trim()).toBe("if (!NAME.test(name)) return;");
+    for (const l of body) {
+      expect(/process\.env|homedir|HOME|tmpdir|"\/|`\//.test(l) ? `${name}: ${l.trim()}` : null).toBe(null);
+      // Every path a write takes is the folder, or a name in it.
+      const calls = [...l.matchAll(new RegExp(`${WRITES.source}\\(`, "g"))].length;
+      const good = [...l.matchAll(/\b(?:mkdirSync|chmodSync|unlinkSync|utimesSync)\((?:dir\b|join\(dir, (?:name|`\$\{name\}\$\{tail\}`)\))/g)].length;
+      expect(calls === good ? null : `${name}: ${l.trim()}`).toBe(null);
+    }
+  }
+  expect(lines.some((l) => /^const NAME = \/\^\(\[0-9a-f\]\{32\}\)\\\.v\(\\d\+\)\\\.sqlite/.test(l))).toBe(true);
+  // A database is opened in two places in the whole server: in memory (the probe), and the index's file.
+  const opens = [];
+  for (const n of readdirSync(dir).filter((x) => x.endsWith(".js")))
+    for (const l of readFileSync(join(dir, n), "utf8").split("\n")) for (const m of l.replace(/^\s*\/\/.*$/, "").matchAll(/new (?:Db|DatabaseSync)\(([^;]*?)\);/g)) opens.push(`${n}: ${m[1]}`);
+  expect(opens.sort()).toEqual(['searchindex.js: ":memory:"', "searchindex.js: join(dir, name)"]);
+  // The folder is the one the daemon names: the user's cache folder, never beside a transcript.
+  expect(readFileSync(join(dir, "daemon.js"), "utf8")).toContain("{ dir: cacheDir(), ");
 });
 
 test("core/rpc.sh writes only in the follow box and runs only node", () => {

@@ -24,7 +24,8 @@
     "k": "text",
     "t": "Checking how the cart adds up tax.",
     "cut": false,
-    "at": 1793523604000
+    "at": 1793523604000,
+    "by": 0
    },
    {
     "k": "group",
@@ -54,6 +55,7 @@
    }
   ],
   "afterAt": 1793523617000,
+  "afterBy": 1,
   "usage": {
    "t48820": {
     "i": 7200,
@@ -63,6 +65,7 @@
     "w": 258400
    }
   },
+  "usageLast": "t48820",
   "model": "gpt-5.5-codex",
   "effort": "medium",
   "durationMs": 41000,
@@ -130,6 +133,7 @@
    }
   ],
   "afterAt": 1793523705000,
+  "afterBy": 1,
   "usage": {
    "t53010": {
     "i": 5100,
@@ -139,6 +143,7 @@
     "w": 258400
    }
   },
+  "usageLast": "t53010",
   "model": "gpt-5.5-codex",
   "effort": "medium",
   "durationMs": 63000,

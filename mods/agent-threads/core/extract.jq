@@ -13,7 +13,8 @@
 #                                       has no such line. o: "scheduled" on a scheduled line
 #   i  "[Request interrupted"           {ts}
 #   t  assistant text block             {t, ts}, and a: 1 on a message that ends the reply
-#                                       (ends_reply, by its stop_reason)
+#                                       (ends_reply, by its stop_reason); id, its message's id
+#                                       (an "m" event's), so a text names the response it is of
 #   w  work Claude Code starts by       {o: "scheduled", ts}: a meta line whose turnOrigin is
 #      itself, with no prompt line      scheduled (a loop's tick, a schedule come due), or a
 #                                       queued meta line whose origin is. Its text is never read
@@ -84,8 +85,20 @@ def brief:
 # A result's start, for its row ("o"): its first line with words in it (a letter or a digit, as
 # detail.js rowWords takes it), runs of space as one,
 # in up to 80 characters, the last a "…" where the line is longer.
+# One search finds that line: a regex run on every line (jq compiles one at each call) took 7 of
+# the 8.6 s a read of 16 MiB of call results took, and 31 of 32.6 s when the results began with
+# lines of rules. No offset is used: the match is the line itself. A line whose words already
+# stand one space apart is taken as it is, since gsub costs at each run of space it finds (a
+# first line of 13 words: 3.4 s of such a read, 1.6 s taken as it is). After the runs of space
+# are one, at most one stands at each end.
+# The search starts only at the start of a line: started anywhere, a long line with no word
+# in it (a rule of 40,000 dashes in a subagent's result, which no cap shortens) was gone over
+# again from each of its characters, a minute where this takes 0.01 s.
 def first_line:
-  if type == "string" then [split("\n")[] | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "") | select(test("\\p{L}|\\p{N}"))] | (first // null) | if . == null then null elif length > 80 then .[0:79] + "…" else . end
+  if type == "string" then
+    (match("(?:\\A|(?<=\n))[^\n]*[\\p{L}\\p{N}][^\n]*") | .string
+     | if test("^\\S+( \\S+)*$") then . else gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ") end) // null
+    | if . == null then null elif length > 80 then .[0:79] + "…" else . end
   else null end;
 # Each call result in a line jq sees (a subagent's launch result) and in the short lines
 # extract.sh makes of the rest ("_x": ts, ids, err). A line with one result also has its
@@ -217,7 +230,7 @@ def assistant_event:
       ($l | ends_reply) as $end
       | ( $l.message.content[]?
         | select(type == "object")
-        | if .type == "text" then {k: "t", t: ((.text // "") | cap), ts: $l.timestamp} + (if $end then {a: 1} else {} end)
+        | if .type == "text" then {k: "t", t: ((.text // "") | cap), ts: $l.timestamp} + (if $end then {a: 1} else {} end) + (if ($l.message.id | type) == "string" then {id: $l.message.id} else {} end)
           elif ($ARGS.named.reasoning // "") == "1" and (.type == "thinking" or .type == "reasoning" or .type == "analysis" or .type == "redacted_thinking") then
             (if .type == "redacted_thinking" then "" else (.text // .thinking // "") | tostring | gsub("^\\s+|\\s+$"; "") end) as $r
             | if ($r | length) > 0 then {k: "h", t: ($r | cap), ts: $l.timestamp} else {k: "h", w: 1, ts: $l.timestamp} end

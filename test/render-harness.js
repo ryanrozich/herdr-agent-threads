@@ -653,6 +653,8 @@ export function setup() {
       const m = on == null ? null : machines[on];
       if (on != null) {
         log.push(["exec-on", on, cmd, ...(args ?? [])]);
+        // The time a call asked Herdr for, when it asked for one, with the script it ran.
+        if (opts?.timeout != null) log.push(["exec-time", on, opts.timeout, String(args?.[0] ?? "").split("/").pop(), args?.[1] ?? null]);
         if (!m) throw new Error(`hc exec: machine ${on} is not connected`);
       }
       // A link the pane opens is logged, never opened.

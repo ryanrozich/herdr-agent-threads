@@ -28,12 +28,41 @@ const STATUS = { failed: "failed", running: "running", noresult: "no result" };
 // A missing result does not prove the agent is still at work: a session killed with no turn
 // end written would read as running for ever. So a turn is running only with evidence beyond
 // that: the pane follows a terminal, the agent's process is alive there, the newest turn has
-// no end record, and, for Claude Code (the one agent that reports a status), Herdr's status
-// for the terminal is working or blocked. Anything else is unknown, and never shown as
-// running: a call with no result then stops at the last thing the transcript recorded.
-export function turnRunning({ followed = false, alive = false, open = false, reports = false, status = null } = {}) {
-  if (!followed || !alive || !open) return false;
-  return !reports || status === "working" || status === "blocked";
+// no end record, and there is no sign that it stopped (stopSign). Anything else is unknown,
+// and never shown as running: a call with no result then stops at the last thing the
+// transcript recorded.
+export function turnRunning({ followed = false, alive = false, open = false, stopped = false } = {}) {
+  return Boolean(followed && alive && open && !stopped);
+}
+// How long a transcript is still, beside a status that says the agent is not at work, before
+// that counts as a sign that its open turn stopped.
+export const STOP_QUIET_MS = 15000;
+// Whether Herdr's status for the terminal is a sign that an open turn stopped with no end
+// written. No working status alone is not one: most agents report none, a terminal's status
+// may not have reached the pane (status null), and it turns to working a moment after the
+// prompt is in the transcript. A status that says the agent is not at work (idle, done) counts
+// once the transcript has been still for `after` ms (quiet: how long it has been). A call
+// waiting for its result does not undo the sign: a session killed in a call and resumed has
+// one for ever, beside an agent that is alive and idle.
+export function stopSign({ status = null, quiet = 0, after = STOP_QUIET_MS } = {}) {
+  if (status == null || status === "working" || status === "blocked") return false;
+  return quiet >= after;
+}
+// The newest time a turn's lines carry, in ms, or null: its prompt, its calls and their
+// results, the text between and after them (a step's at, afterAt), its newest model message
+// (endTs) and its end, and the same of the work a task notification started in it (wakes).
+export function lastSeen(turn) {
+  let at = Number.isFinite(turn?.ts) ? turn.ts : null;
+  const take = (x) => { if (Number.isFinite(x) && (at == null || x > at)) at = x; };
+  const part = (w) => {
+    take(w?.afterAt);
+    for (const st of w?.steps ?? []) { take(st?.at); for (const x of st.info ?? []) { take(x?.at); take(x?.rt); } }
+  };
+  take(turn?.end);
+  take(turn?.endTs);
+  part(turn);
+  for (const w of turn?.wakes ?? []) part(w);
+  return at;
 }
 
 // The first line of a text, flattened from Markdown, at most 200 characters.
@@ -51,6 +80,25 @@ export function sessionHasEnds(s) {
 // Whether an agent, by its key, writes a result time for every call that ended: Claude Code
 // does. Any other shows it by a result time somewhere in the session (sessionHasEnds).
 export const agentWritesEnds = (agent) => agent === "claude";
+
+// A trajectory's cells in order, one for each step row. A message cell with no words (one that
+// holds only the model's reasoning, which the pane's reader never keeps) is no step of its own.
+function cellsOf(tr) {
+  const cells = [];
+  for (const g of tr.groups) for (const c of g.cells) if (!(c.kind === "message" && !String(c.text ?? "").trim())) cells.push(c);
+  return cells;
+}
+// The whole text of a message's row (a prompt, a note between calls, a reply, a background
+// update), as the session holds it: { text, cut }, cut when the reader kept only its start (a
+// note between calls keeps 3,400 characters, turns.js STEP_TEXT). null for any other row, and
+// for a notice, whose row says what kind of turn it is and has no message.
+export function rowWhole(s, r) {
+  const m = /^tr:\d+:\d+:(\d+)$/.exec(String(r?.key ?? ""));
+  if (!m || !r.turn || r.tool || r.notice || r.lk === "more") return null;
+  const c = cellsOf(trajectory(s, r.turn))[Number(m[1])];
+  if (!c || c.kind === "tool" || c.kind === "more") return null;
+  return { text: String(c.text ?? "").trimEnd(), cut: c.cut === true };
+}
 
 // One turn's rows, as { head, steps, fails, calls }: the heading, and a row per cell (steps,
 // which the heading holds too; listed after it in the ledger). si and the turn make the keys: the
@@ -71,10 +119,7 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
   const key = `${si}:${turn.n}`;
   const t0 = tr.start;
   const hasReply = Boolean(reply(turn));
-  const cells = [];
-  // A message cell with no words (one that holds only the model's reasoning, which the pane's
-  // reader never keeps) is no step of its own.
-  for (const g of tr.groups) for (const c of g.cells) if (!(c.kind === "message" && !String(c.text ?? "").trim())) cells.push(c);
+  const cells = cellsOf(tr);
   // The reply is the last message cell when the turn has one (trajectory puts it last but
   // for a background update). With marked answers in their places (final), each is a reply, and
   // the last message is one only when it holds an answer too, not a note after them.
@@ -111,6 +156,8 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       const isReply = i === replyAt;
       r.lk = isReply || c.final ? "reply" : "text";
       r.text = firstLine(c.text) || " ";
+      // The response that wrote it, for the detail's Usage tab (usage.js responseOf).
+      if (c.by != null) r.by = c.by;
       if (c.start != null && t0 != null) r.start = c.start - t0;
       else r.startQ = true;
       if (isReply) {
@@ -137,13 +184,19 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       if ((open && !c.subagent && !failed) || subOpen) r.open = true;
       if (c.subagent) {
         r.tool = "Agent";
-        r.sub = { state: c.subagent.state ?? null, tokens: c.subagent.tokens ?? null };
+        // span: from the call's line to its result's, where both have a time. A subagent's
+        // dur is its own figure for its run when it gave one, which is not that stretch: one
+        // launched in the background comes back at once and runs on (core/timing.js).
+        r.sub = { state: c.subagent.state ?? null, tokens: c.subagent.tokens ?? null, span: c.start != null && c.end != null ? c.end - c.start : null };
       }
       r.status = STATUS[r.lk] ?? null;
       if (failed && r.sub?.tokens) r.status = `failed · ${fmtTokens(r.sub.tokens)} tok`;
       // A subagent the transcript last saw launched or running: only a running turn may say so
-      // (the running rule). Otherwise its outcome is unknown, so it has no result.
-      if (r.sub && !failed && !live && !reading && (r.sub.state === "running" || r.sub.state === "async_launched")) {
+      // (the running rule). Otherwise its outcome is unknown, so it has no result. So has one
+      // in the foreground that got no result and no state at all (its agent was killed while it
+      // ran): its row is unfinished (subOpen) and says so, as a direct call's does.
+      const subNone = subOpen && c.subagent.state == null;
+      if (r.sub && !failed && !live && !reading && (r.sub.state === "running" || r.sub.state === "async_launched" || subNone)) {
         r.sub = { ...r.sub, state: null };
         r.status = "no result";
         r.noResult = true;
@@ -257,6 +310,17 @@ export function addTotals(t, r) {
   for (const k of r.failKeys ?? []) t.fails.push(k);
   for (const k of r.userKeys ?? []) t.users.push(k);
 }
+// The time worked as the clock has it at now (ms): while the newest turn runs, that turn counts
+// from its start to now, not to its newest event, so the figure goes on through a long call
+// with no event, as the turn's own "Working for" clock does. Never less than what the events
+// say (a machine whose clock is behind the session's). With no running turn, or no now, the
+// totals' own figure.
+export function workedAt(t, going = false, now = null) {
+  const h = going && Number.isFinite(now) ? t.heads?.[t.heads.length - 1] : null;
+  if (!h?.going || h.t0 == null) return t.worked;
+  const kept = h.total ?? h.span ?? 0;
+  return t.worked - kept + Math.max(kept, now - h.t0);
+}
 
 // ---- every session's rows ----
 // Every turn of every session, oldest first, as { x, si, turn }: the session, its place among
@@ -314,9 +378,11 @@ export function passes(r, f) {
   return true;
 }
 // The listed rows, and how many steps are listed (n). A row that is not the ledger's (a
-// session divider, a note) is kept.
+// session divider, a note) is kept. With no filter set the rows are the ones given and nothing
+// walks them: n is counted only when it is read (the pane, which lists the rows at each
+// change of a long session, never reads it).
 export function filterRows(rows, f) {
-  if (!filterOn(f)) return { rows, n: rows.filter((r) => r.kind === "tr").length };
+  if (!filterOn(f)) return { rows, get n() { return rows.reduce((k, r) => k + (r.kind === "tr" ? 1 : 0), 0); } };
   const out = [];
   let head = -1;
   let n = 0;

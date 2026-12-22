@@ -23,6 +23,7 @@
      {
       "kind": "message",
       "text": "Looking at the checkout styles.",
+      "by": 0,
       "start": null,
       "end": null
      },
@@ -52,6 +53,7 @@
      {
       "kind": "message",
       "text": "Added a phone rule to `checkout.module.css`:\n\n```css\n@media (max-width: 480px) {\n  .payButton { width: 100%; }\n}\n```\n\nThe button keeps its width on tablets and up.",
+      "by": 0,
       "start": null,
       "end": null
      }
@@ -83,6 +85,7 @@
      {
       "kind": "message",
       "text": "Yes. Both now span the full width below 480 px, with the same 16 px side margin.",
+      "by": 0,
       "start": null,
       "end": null
      }

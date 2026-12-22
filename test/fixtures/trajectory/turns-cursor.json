@@ -24,7 +24,8 @@
    {
     "k": "text",
     "t": "Looking at the checkout styles.",
-    "cut": false
+    "cut": false,
+    "by": 0
    },
    {
     "k": "group",
@@ -36,7 +37,9 @@
    }
   ],
   "afterAt": null,
+  "afterBy": 0,
   "usage": {},
+  "usageLast": null,
   "model": null,
   "effort": null,
   "durationMs": 0,
@@ -74,7 +77,9 @@
   "toolNames": {},
   "steps": [],
   "afterAt": null,
+  "afterBy": 0,
   "usage": {},
+  "usageLast": null,
   "model": null,
   "effort": null,
   "durationMs": 0,

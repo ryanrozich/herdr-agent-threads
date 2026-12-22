@@ -5,7 +5,7 @@ import { frame, frameTree, overlays, scripted, setup } from "./render-harness.js
 import * as detail from "../mods/agent-threads/detail.js";
 
 const { callView } = detail;
-const detailButtons = (h, w) => detail.detailButtons?.(h, w) ?? null;
+const detailButtons = (h, w, extra) => detail.detailButtons?.(h, w, extra) ?? null;
 
 setup();
 
@@ -48,23 +48,33 @@ const words = (c) => c.filter((e) => e[0] === "child" && typeof e[1] === "string
 const body = (c) => words(c.slice(idx(c, "th-traj-detail-body")));
 // The click on the element with this id: the first one recorded after it.
 const press = (c, id, cx) => c.slice(idx(c, id)).find((e) => e[0] === "on_click")[1]({}, cx);
+// The pane's 120 ms timer, once the selection has settled: it makes the pages of a text that
+// one window does not hold (pagepane.js pageTick), and the draws after it show them.
+const tick = (v, cx) => { v.dwant.at -= 200; cx.everies.find((x) => x.ms === 120).fn(cx); };
+// A Herdr that says where the detail's scroll area is: 400 px of the result in view from y.
+const scrolledTo = (v, y, rows) => Object.assign(v.dpage.result.handle, { offset: () => ({ x: 0, y }), viewport_size: () => ({ width: 500, height: 400 }), content_size: () => ({ width: 500, height: rows * 19 }) });
+// The heights of the two spaces around the rows drawn: the rows left out above, and below.
+const spaces = (c) => c.slice(idx(c, "th-traj-out-win"), idx(c, "th-traj-out-box")).filter((e) => e[0] === "h").map((e) => e[1]);
 // The scroll area's own identity: Herdr keeps a position for each.
 const scrollId = (c) => c.filter((e) => e[0] === "id" && String(e[1]).startsWith("th-traj-detail-scroll")).map((e) => e[1]);
 
-test("Input and Result are tabs in every place a call's detail is drawn, whatever the dock prop says", async () => {
+test("Input and Output are tabs in every place a call's detail is drawn, whatever the dock prop says", async () => {
   for (const p of PLACES) {
     const { v, cx } = await detailPane(p);
     let c = frame(v, cx);
     expect([p[0], has(c, "th-traj-tabs"), v.trajReport().call.tabs]).toEqual([p[0], true, true]);
     expect([p[0], has(c, "th-traj-in-label"), has(c, "th-traj-out-label")]).toEqual([p[0], false, false]);
     expect([p[0], body(c)[0], body(c).includes("bun test")]).toEqual([p[0], "$ bun test", false]);
+    // ] from Output is Timing, the third tab, and ] from it goes round to Input.
     expect(v.ledgerAction("ltabNext", cx)).toBe(true);
+    expect([p[0], v.dtab, body(frame(v, cx))[0]]).toEqual([p[0], "timing", "This call"]);
+    expect(v.ledgerAction("ltabNext", cx)).toBe(true);
+    expect([p[0], v.dtab]).toEqual([p[0], "input"]);
     c = frame(v, cx);
-    // Tall: the fields, then the whole input, once. Short: the input first, then the fields.
+    // Input holds the input alone, tall or short: the call's fields are the Timing tab's.
     const placed = (tall) => {
       const b = body(c);
-      const end = words(c.slice(idx(c, "th-traj-detail-fields")));
-      expect([p[0], tall, idx(c, "th-traj-detail-fields") > idx(c, "th-traj-detail-body"), b[0], end[0]]).toEqual([p[0], tall, true, ...(tall ? ["Turn", "bun test"] : ["bun test", "Turn"])]);
+      expect([p[0], tall, has(c, "th-traj-detail-fields"), b[0], b.includes("Turn")]).toEqual([p[0], tall, false, "bun test", false]);
       expect([p[0], tall, b.filter((x) => x === "bun test").length, b.filter((x) => /line \d/.test(x))]).toEqual([p[0], tall, 1, []]);
     };
     placed(true);
@@ -75,22 +85,25 @@ test("Input and Result are tabs in every place a call's detail is drawn, whateve
   }
 });
 
-test("the call's fields are on the Input tab: before the input where the buttons have a line of their own, after it in a short pane", async () => {
+test("the call's turn, start, time and result are on the Timing tab, tall or short, and on no other tab", async () => {
   for (const p of PLACES) {
     for (const [bodyH, rootH, tall] of [[526, 720, true], [165, 400, false]]) {
       const { v, cx } = await detailPane(p, { bodyH, rootH });
-      expect([p[0], tall, body(frame(v, cx)).includes("Started")]).toEqual([p[0], tall, false]);
+      const NAMES = ["Turn", "Started", "Ended", "Took", "Result"];
+      expect([p[0], tall, NAMES.filter((x) => frameTree(v, cx)("th-traj-detail-scroll").includes(x))]).toEqual([p[0], tall, []]);
       v.dtab = "input";
-      const b = body(frame(v, cx));
-      const i = b.indexOf("bun test");
-      const f = ["Turn", "Started", "Took"].map((x) => b.indexOf(x));
-      expect([p[0], tall, ["Turn", "Started", "Took"].map((x) => b.filter((y) => y === x).length)]).toEqual([p[0], tall, [1, 1, 1]]);
-      expect([p[0], tall, i >= 0, f.every((k) => k >= 0), f.every((k) => (tall ? k < i : k > i))]).toEqual([p[0], tall, true, true, true]);
+      expect([p[0], tall, frameTree(v, cx)("th-traj-detail-scroll")]).toEqual([p[0], tall, ["bun test"]]);
+      v.dtab = "timing";
+      const c = frame(v, cx);
+      const b = frameTree(v, cx)("th-traj-detail-scroll");
+      expect([p[0], tall, NAMES.map((x) => b.filter((y) => y === x).length), b.includes("bun test")]).toEqual([p[0], tall, [1, 1, 1, 1, 1], false]);
+      // A sheet has nothing to copy or open: no buttons, on a line of their own or on the tabs'.
+      expect([p[0], tall, has(c, "th-traj-detail-buttons"), has(c, "th-traj-detail-copy"), has(c, "th-traj-detail-view")]).toEqual([p[0], tall, false, false, false]);
     }
   }
 });
 
-test("Result starts with one dim line of the call's state, only when there is one", async () => {
+test("Output starts with one dim line of the call's state, only when there is one", async () => {
   for (const p of PLACES) {
     for (const [row, want] of [
       [{ interrupted: true, noResult: true }, "The turn was interrupted"],
@@ -116,12 +129,12 @@ test("Result starts with one dim line of the call's state, only when there is on
 
 // The detail's own widths: 300 px on the right, 360 to 640 along the bottom, the pane's under it.
 const head = (c) => c.slice(idx(c, "th-traj-detail"), idx(c, "th-traj-tabs"));
-test("under 340 px the heading leaves out the time and the start, which are in the fields; from 340 px it has them", async () => {
+test("under 340 px the heading leaves out the time and the start, which are on the Timing tab; from 340 px it has them", async () => {
   for (const [p, figs] of [[["right", 960, false, "right"], false], [["bottom by hand", 1213, true, "right"], false], [["under", 339, false, "right"], false], [["under", 340, false, "right"], true], [["bottom", 1213, true, "bottom"], true]]) {
     const { v, cx } = await detailPane(p);
     const h = head(frame(v, cx));
     expect([p, has(h, "th-traj-detail-fig-0"), has(h, "th-traj-detail-fig-1")]).toEqual([p, figs, figs]);
-    v.dtab = "input";
+    v.dtab = "timing";
     const b = body(frame(v, cx));
     expect([p, b.includes("Started"), b.includes("Took")]).toEqual([p, true, true]);
   }
@@ -146,11 +159,13 @@ test("a body of 8 lines or more keeps the button line; under 8 lines the buttons
   expect(detailButtons(FLOOR, 400)).toBe("line");
   expect(detailButtons(FLOOR - 1, 400)).toBe("words");
   // Where the tabs line has no room for the words, icons.
-  // The tabs line: 20 px of padding, four 6 px gaps, and Input, "Result 123456", Copy and Viewer,
+  // The tabs line: 20 px of padding, four 6 px gaps, and Input, "Output 123456", Copy and Viewer,
   // each 16 px and its characters at 0.62 of 12 px: 316.4 px.
   expect(detailButtons(FLOOR - 1, 317)).toBe("words");
   expect(detailButtons(FLOOR - 1, 316)).toBe("icons");
   expect(detailButtons(FLOOR, 300)).toBe("line");
+  // What the tabs past Input and Output take of the line moves the width words need.
+  expect([detailButtons(FLOOR - 1, 383, 67), detailButtons(FLOOR - 1, 384, 67)]).toEqual(["icons", "words"]);
 });
 
 test("on each side of the threshold the buttons are drawn once, where the rule says, with the tabs kept", async () => {
@@ -161,7 +176,7 @@ test("on each side of the threshold the buttons are drawn once, where the rule s
     const ids = c.filter((e) => e[0] === "id").map((e) => e[1]);
     const n = (id) => ids.filter((x) => x === id).length;
     expect([bodyH, n("th-traj-tabs"), n("th-traj-detail-buttons"), n("th-traj-detail-copy"), n("th-traj-detail-view")]).toEqual([bodyH, 1, line ? 1 : 0, 1, 1]);
-    // On the tabs line they come after the Result tab and before the body; else after the body.
+    // On the tabs line they come after the Output tab and before the body; else after the body.
     const copy = idx(c, "th-traj-detail-copy");
     expect([bodyH, copy > idx(c, "th-traj-tab-result"), copy < idx(c, "th-traj-detail-body")]).toEqual([bodyH, true, !line]);
   }
@@ -181,7 +196,7 @@ test("where the tabs line is too narrow for words, the buttons are icons with to
   const c = frame(v, cx);
   const line = c.slice(idx(c, "th-traj-tabs"), idx(c, "th-traj-detail-body"));
   expect(["Copy", "Viewer", "Open in viewer"].filter((x) => words(line).includes(x))).toEqual([]);
-  expect(line.filter((e) => e[0] === "tooltip").map((e) => e[1])).toEqual(["Copy the output", "Open the result in the viewer (o)"]);
+  expect(line.filter((e) => e[0] === "tooltip").map((e) => e[1])).toEqual(["Copy the output", "Open the output in the viewer (o)"]);
   press(c, "th-traj-detail-copy", cx);
   expect(cx.clip).toBe(out(120));
   const n = overlays.length;
@@ -208,19 +223,41 @@ test("where the buttons are goes by the pane's height: no body, tab, call or red
   }
 });
 
-test("a cut result says how many lines it shows, with Open in viewer a press beside it; a whole one has neither", async () => {
+test("a result of more rows than one window has every row to scroll to, with no read and no cut line; a short one has no line either", async () => {
+  const all = out(200).split("\n");
   for (const p of PLACES) {
-    const { v, cx } = await detailPane(p);
-    const c = frame(v, cx);
-    const from = idx(c, "th-traj-out-cut");
-    expect([p[0], words(c.slice(from))[0], idx(c, "th-traj-out-more") > from]).toEqual([p[0], "Showing 60 of 120 lines", true]);
-    const n = overlays.length;
-    press(c, "th-traj-out-more", cx);
-    expect([p[0], overlays.length]).toEqual([p[0], n + 1]);
-    expect([p[0], overlays.at(-1).props.output.text]).toEqual([p[0], out(120)]);
+    // 200 lines, all of them read: more than the detail's window of 160 rows.
+    const { v, cx } = await detailPane(p, { n: 200 });
+    let reads = 0;
+    v.pageRead = async () => { reads++; throw new Error("no read"); };
+    tick(v, cx);
+    // On a Herdr that does not say where the view is: which rows these are, and Later to the rest.
+    let c = frame(v, cx);
+    expect([p[0], words(c.slice(idx(c, "th-traj-out-page")))[0], has(c, "th-traj-out-later"), has(c, "th-traj-out-earlier")]).toEqual([p[0], "Rows 1 to 160 of 200", true, false]);
+    expect([p[0], frameTree(v, cx)("th-traj-out-text")]).toEqual([p[0], [all.slice(0, 160).join("\n")]]);
+    press(c, "th-traj-out-later", cx);
+    c = frame(v, cx);
+    expect([p[0], words(c.slice(idx(c, "th-traj-out-page")))[0], has(c, "th-traj-out-later"), has(c, "th-traj-out-earlier")]).toEqual([p[0], "Rows 41 to 200 of 200", false, true]);
+    expect([p[0], frameTree(v, cx)("th-traj-out-text")]).toEqual([p[0], [all.slice(40).join("\n")]]);
+    // On one that does: the rows at the view between two spaces as tall as the rows left out,
+    // and no line under them. At the top the 40 rows left out are below, at the end above.
+    const at = await detailPane(p, { n: 200 });
+    at.v.pageRead = v.pageRead;
+    tick(at.v, at.cx);
+    scrolledTo(at.v, 0, 200);
+    c = frame(at.v, at.cx);
+    expect([p[0], spaces(c), has(c, "th-traj-out-page")]).toEqual([p[0], [0, 40 * 19], false]);
+    expect([p[0], frameTree(at.v, at.cx)("th-traj-out-text")]).toEqual([p[0], [all.slice(0, 160).join("\n")]]);
+    scrolledTo(at.v, 200 * 19 - 400, 200);
+    c = frame(at.v, at.cx);
+    expect([p[0], spaces(c), has(c, "th-traj-out-page")]).toEqual([p[0], [40 * 19, 0], false]);
+    expect([p[0], frameTree(at.v, at.cx)("th-traj-out-text")]).toEqual([p[0], [all.slice(40).join("\n")]]);
+    // Nothing says cut, nothing was read, and a result one window holds has no pages at all.
+    expect([p[0], has(c, "th-traj-out-cut"), has(c, "th-traj-out-more"), reads]).toEqual([p[0], false, false, 0]);
     const whole = await detailPane(p, { n: 12 });
+    tick(whole.v, whole.cx);
     const w = frame(whole.v, whole.cx);
-    expect([p[0], has(w, "th-traj-out-cut"), has(w, "th-traj-out-more")]).toEqual([p[0], false, false]);
+    expect([p[0], has(w, "th-traj-out-win"), has(w, "th-traj-out-page"), has(w, "th-traj-out-cut")]).toEqual([p[0], false, false, false]);
   }
 });
 
@@ -273,18 +310,22 @@ test("the $ line has two lines where the body, as it really is, holds six: the b
   }
 });
 
-test("on the tabs line the viewer's button says Viewer, with the same tooltip and press; the button line and the cut line keep Open in viewer", async () => {
-  const tip = "Open the result in the viewer (o)";
-  // Under the list at 317 px, the narrowest with words, and the bottom dock's 360 px detail.
-  for (const p of [["under", 317, false, "right"], ["bottom", 1213, true, "bottom"]]) {
-    const { v, cx } = await detailPane(p, { bodyH: 165, rootH: 400 });
+test("on the tabs line the viewer's button says Viewer, with the same tooltip and press; the button line keeps Open in viewer", async () => {
+  const tip = "Open the output in the viewer (o)";
+  // The narrowest with words: 317 px and what the Timing tab takes of the line.
+  const MIN = 317 + detail.tabsExtra(["input", "result", "timing"]);
+  expect(MIN).toBe(384);
+  // Under the list at that width and a pixel under it, and the bottom dock's 360 px detail.
+  for (const [p, wordy] of [[["under", MIN, false, "right"], true], [["under", MIN - 1, false, "right"], false], [["bottom", 1213, true, "bottom"], false]]) {
+    // 200 lines, more than one window draws: the viewer gets all of them.
+    const { v, cx } = await detailPane(p, { bodyH: 165, rootH: 400, n: 200 });
+    tick(v, cx);
     const c = frame(v, cx);
     const line = c.slice(idx(c, "th-traj-tabs"), idx(c, "th-traj-detail-body"));
-    expect([p, words(line).slice(2), line.filter((e) => e[0] === "tooltip").map((e) => e[1])]).toEqual([p, ["Copy", "Viewer"], ["Copy the output", tip]]);
+    expect([p, words(line).slice(2), line.filter((e) => e[0] === "tooltip").map((e) => e[1])]).toEqual([p, ["Timing", ...(wordy ? ["Copy", "Viewer"] : [])], ["Copy the output", tip]]);
     const n = overlays.length;
     press(c, "th-traj-detail-view", cx);
-    expect([p, overlays.length]).toEqual([p, n + 1]);
-    expect([p, words(c.slice(idx(c, "th-traj-out-more")))[0]]).toEqual([p, "Open in viewer"]);
+    expect([p, overlays.length, overlays.at(-1).props.output.text]).toEqual([p, n + 1, out(200)]);
   }
   const { v, cx } = await detailPane(PLACES.at(-1));
   const c = frame(v, cx);
@@ -292,27 +333,25 @@ test("on the tabs line the viewer's button says Viewer, with the same tooltip an
 });
 
 // In drawn order (frameTree), not in the order the parts were made.
-test("Result is the state line, the $ line, the text and the cut line, drawn in that order, tall and short", async () => {
+test("Output is the state line, the $ line, the text and the line that says which rows are shown, drawn in that order, tall and short", async () => {
   for (const p of PLACES) {
     for (const size of [{}, { bodyH: 165, rootH: 400 }]) {
       for (const [row, state] of [[{ interrupted: true, noResult: true }, ["The turn was interrupted"]], [null, []]]) {
-        const { v, cx } = await detailPane(p, { ...size, row });
+        const { v, cx } = await detailPane(p, { ...size, row, n: 200 });
+        tick(v, cx);
         const drawn = frameTree(v, cx)("th-traj-detail-scroll");
-        expect([p[0], size, drawn]).toEqual([p[0], size, [...state, "$ bun test", callView(entry(120), true).result.text, "Showing 60 of 120 lines", "Open in viewer"]]);
+        expect([p[0], size, drawn]).toEqual([p[0], size, [...state, "$ bun test", callView(entry(200), true).result.text, "Rows 1 to 160 of 200", "Later"]]);
       }
     }
   }
 });
 
-test("Input is the fields and then the input in a tall detail, the input and then the fields in a short one, as drawn", async () => {
+test("Input is the input alone, as drawn, in a tall detail and in a short one", async () => {
   for (const p of PLACES) {
     for (const [size, tall] of [[{}, true], [{ bodyH: 165, rootH: 400 }, false]]) {
       const { v, cx } = await detailPane(p, size);
       v.dtab = "input";
-      const drawn = frameTree(v, cx)("th-traj-detail-scroll");
-      const rest = (drawn ?? []).filter((x) => x !== "bun test");
-      expect([p[0], tall, rest[0], rest.length >= 6]).toEqual([p[0], tall, "Turn", true]);
-      expect([p[0], tall, drawn]).toEqual([p[0], tall, tall ? [...rest, "bun test"] : ["bun test", ...rest]]);
+      expect([p[0], tall, frameTree(v, cx)("th-traj-detail-scroll")]).toEqual([p[0], tall, ["bun test"]]);
     }
   }
 });

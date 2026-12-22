@@ -19,6 +19,7 @@
   "toolNames": {},
   "steps": [],
   "afterAt": 1793524354000,
+  "afterBy": "msg_000001",
   "usage": {
    "msg_000001": {
     "i": 6,
@@ -27,6 +28,7 @@
     "cc": 1800
    }
   },
+  "usageLast": "msg_000001",
   "model": "claude-opus-5-5",
   "effort": "high",
   "durationMs": 9000,
@@ -71,7 +73,8 @@
     "k": "text",
     "t": "Let me look at the test first.",
     "cut": false,
-    "at": 1793524388000
+    "at": 1793524388000,
+    "by": "msg_000002"
    },
    {
     "k": "group",
@@ -111,6 +114,7 @@
    }
   ],
   "afterAt": 1793524412000,
+  "afterBy": "msg_000006",
   "usage": {
    "msg_000002": {
     "i": 6,
@@ -143,6 +147,7 @@
     "cc": 2400
    }
   },
+  "usageLast": "msg_000006",
   "model": "claude-opus-5-5",
   "effort": "high",
   "durationMs": 102000,
@@ -180,6 +185,7 @@
   "toolNames": {},
   "steps": [],
   "afterAt": 1793524436000,
+  "afterBy": "msg_000007",
   "usage": {
    "msg_000007": {
     "i": 6,
@@ -188,6 +194,7 @@
     "cc": 1800
    }
   },
+  "usageLast": "msg_000007",
   "model": "claude-opus-5-5",
   "effort": "high",
   "durationMs": 3000,
@@ -244,6 +251,7 @@
    }
   ],
   "afterAt": null,
+  "afterBy": null,
   "usage": {
    "msg_000008": {
     "i": 6,
@@ -252,6 +260,7 @@
     "cc": 1800
    }
   },
+  "usageLast": "msg_000008",
   "model": "claude-opus-5-5",
   "effort": "high",
   "durationMs": 0,
@@ -319,6 +328,7 @@
    }
   ],
   "afterAt": 1793524577000,
+  "afterBy": "msg_000011",
   "usage": {
    "msg_000009": {
     "i": 6,
@@ -339,6 +349,7 @@
     "cc": 9000
    }
   },
+  "usageLast": "msg_000011",
   "model": "claude-opus-5-5",
   "effort": "high",
   "durationMs": 185000,
@@ -398,6 +409,7 @@
    }
   ],
   "afterAt": 1793524620000,
+  "afterBy": "msg_000013",
   "usage": {
    "msg_000012": {
     "i": 6,
@@ -412,6 +424,7 @@
     "cc": 1800
    }
   },
+  "usageLast": "msg_000013",
   "model": "claude-opus-5-5",
   "effort": "high",
   "durationMs": 19000,
@@ -531,6 +544,7 @@
    }
   ],
   "afterAt": 1793524744000,
+  "afterBy": "msg_000019",
   "usage": {
    "msg_000014": {
     "i": 6,
@@ -569,6 +583,7 @@
     "cc": 1800
    }
   },
+  "usageLast": "msg_000019",
   "model": "claude-opus-5-5",
   "effort": "high",
   "durationMs": 132000,

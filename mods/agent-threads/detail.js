@@ -2,6 +2,7 @@
 // JavaScript with no Herdr imports, tested under bun (test/detail.test.js); main.js draws what
 // this returns.
 import { fmtTokens } from "./core/turns.js";
+import { FOLD, WIN_ROWS, OUT_CAP, chars, firstRows } from "./pages.js";
 
 // The most characters of a folder's name a row shows, its "…" among them. A list 390 px wide has
 // 33 columns for a Bash row's words: 12 for the folder and a gap leave the command 20, and 13
@@ -78,18 +79,32 @@ export const ROW_RESULT_MIN = 8;
 // The row's fixed parts, in px: its padding, the mark and its gap, the duration and its gap, the
 // start and its gap, the bar and its gap, and the gap after the tool's name (main.js ledgerRow).
 const ROW_FIXED = 20 + 16 + 8 + 52 + 8;
-const ROW_START = 40 + 8;
+// The start is 40 px wide, or the list's own width for it where a turn ran an hour or more
+// (cols.startW, ledger.js startCol).
+const ROW_START_W = 40;
 const ROW_BAR = 64 + 8;
 // The columns a call's row has for its words in a list listW px wide: cols is the list's columns
 // (ledgerCols), tool the tool's name, dir a cd's folder before the words, status the state text
 // after them (11.5 px, proportional). Infinity for a width not known.
 export function rowCols(listW, cols = {}, tool = "", dir = "", status = "") {
   if (!Number.isFinite(listW)) return Infinity;
-  let px = listW - ROW_FIXED - (cols.start ? ROW_START : 0) - (cols.bar ? ROW_BAR : 0);
+  let px = listW - ROW_FIXED - (cols.start ? (cols.startW ?? ROW_START_W) + 8 : 0) - (cols.bar ? ROW_BAR : 0);
   px -= [...String(tool ?? "")].length * ROW_CH + 6;
   if (dir) px -= [...dir].length * ROW_CH + 6;
+  // A mark wider than the 16 px icon square (the kind's word from 900 px, ledger.js rowMark).
+  if (cols.markW > 16) px -= cols.markW - 16;
   if (status) px -= Math.ceil([...status].length * 11.5 * 0.62) + 8;
   return Math.max(0, Math.floor(px / ROW_CH + 1e-6));
+}
+// The tool's name as its row shows it: whole where the row has the columns for it, else its start
+// and a "…" in the columns the row has, so the name never runs past the row's edge and under its
+// time. The room is the row's whole room for words (rowCols with no name), one column at least.
+// A width not known shows the name whole.
+export function rowTool(tool, listW, cols = {}, status = "") {
+  const name = String(tool ?? "");
+  const n = rowCols(listW, cols, "", "", status);
+  const a = [...name];
+  return a.length <= n ? name : `${a.slice(0, Math.max(1, n) - 1).join("")}…`;
 }
 // A path is one word with a "/" in it. Cut, it keeps its end, from a "/" on where that fits
 // ("…/src/cart/totals.ts"; never inside a link's "//"), else its last characters; any other text
@@ -121,14 +136,15 @@ export function rowWords(input, out, cols = Infinity) {
   return cutTo(text, cols);
 }
 
-// ---- a call's Input and Result in the detail (slice 2) ----
-// What the detail shows of a text, cut once when the read lands and kept with the call's entry,
-// never in a draw: at most DETAIL_LINES source lines, each at most DETAIL_LINE_CHARS characters
-// with a "…" where it is cut, and DETAIL_CHARS in all. Lines are source lines, so no measure is
-// needed: a one-line 24 KB result costs no more than DETAIL_LINE_CHARS to lay out.
-export const DETAIL_LINES = 60;
-export const DETAIL_LINE_CHARS = 400;
-export const DETAIL_CHARS = 4000;
+// ---- a call's Input and Output in the detail (slice 2) ----
+// What the detail shows of a text until its pages are in hand (pages.js), made once when the
+// read lands and kept with the call's entry, never in a draw: its first DETAIL_LINES rows. A
+// row is a source line, and a line over DETAIL_LINE_CHARS characters goes on in the next rows,
+// so no measure is needed and no row costs more than that to lay out. A text with more rows, or
+// one the reader kept only the start of, is cut here, and the pane then reads and draws it in
+// pages (main.js pageTick).
+export const DETAIL_LINES = WIN_ROWS;
+export const DETAIL_LINE_CHARS = FOLD;
 // The detail body's line, in px: Herdr's line height is 1.618 of the text size (12 px), rounded,
 // whatever the font.
 export const DETAIL_LINE_H = 19;
@@ -137,24 +153,11 @@ export const DETAIL_PAD_H = 16;
 // The heading (34), the tab row (32) and the button line (35).
 export const DETAIL_CHROME_H = 34 + 32 + 35;
 
-// { text, shown, total, cut }: the text to draw, how many source lines it holds, how many the
-// whole text has (lines, when the reader counted more than it kept), and whether any is left out.
-export function cutText(text, lines = 0) {
-  const all = String(text ?? "").replace(/\n+$/, "").split("\n");
-  const total = Math.max(all.length, Number(lines) || 0);
-  const out = [];
-  let chars = 0;
-  let cut = false;
-  for (const line of all) {
-    if (out.length >= DETAIL_LINES || chars >= DETAIL_CHARS) { cut = true; break; }
-    const room = Math.min(DETAIL_LINE_CHARS, DETAIL_CHARS - chars);
-    const l = line.length > room ? `${line.slice(0, Math.max(0, room - 1))}…` : line;
-    if (l !== line) cut = true;
-    out.push(l);
-    chars += l.length + 1;
-  }
-  if (total > out.length) cut = true;
-  return { text: out.join("\n"), shown: out.length, total, cut };
+// { text, shown, total, cut, mid }: the text to draw, how many whole source lines it holds, how
+// many the whole text has (lines, when the reader counted more than it kept), whether any is
+// left out, and whether it stops inside a line. more: the reader kept only the text's start.
+export function cutText(text, lines = 0, more = false) {
+  return firstRows(text, lines, more);
 }
 
 // A read call's texts for the detail, made once from its cache entry (main.js callEntry) when
@@ -164,31 +167,76 @@ export function callView(c, shell = false) {
   if (!c) return null;
   const whole = typeof c.whole === "string" ? c.whole : null;
   const input = whole ?? (c.input != null ? String(c.input) : null);
+  // The whole input's length past what calls.sh printed (16,384 characters), else null.
+  const inputOf = whole != null && Number(c.wholeLen) > chars(whole) ? Number(c.wholeLen) : null;
+  // calls.sh keeps a result's first OUT_CAP characters and does not say when it cut one: a
+  // result that long may have more, which its pages settle.
+  const outMore = c.out != null && outLong(c.out);
   return {
-    input: input != null ? cutText(input) : null,
+    input: input != null ? cutText(input, 0, inputOf != null) : null,
     summary: whole == null && input != null,
-    // The whole input's length past what calls.sh printed (16,384 characters), else null.
-    inputOf: whole != null && Number(c.wholeLen) > whole.length ? Number(c.wholeLen) : null,
-    result: c.out != null ? cutText(c.out, c.lines) : null,
+    inputOf,
+    outMore,
+    result: c.out != null ? cutText(c.out, c.lines, outMore) : null,
     command: shell && input != null ? input.replace(/\s+/g, " ").trim() : null,
   };
 }
 
-// The tab buttons' words: Input, and Result with the result's whole line count once known.
+// The tab buttons' words: Input, and Output with the result's whole line count once known. The
+// second tab's key stays "result" (dtab, the ids, the debug report): only its name changed.
 export function tabLabels(view) {
   const n = view?.result?.total;
-  return { input: "Input", result: n ? `Result ${n}` : "Result" };
+  return { input: "Input", result: n ? `Output ${n}` : "Output" };
 }
-// The tab after or before tab: two tabs, round the ends.
+// The tab after or before tab among tabs, round the ends.
 export const DETAIL_TABS = ["input", "result"];
-export function stepTab(tab, d) {
-  const i = Math.max(0, DETAIL_TABS.indexOf(tab));
-  return DETAIL_TABS[(i + d + DETAIL_TABS.length) % DETAIL_TABS.length];
+export function stepTab(tab, d, tabs = DETAIL_TABS) {
+  const i = Math.max(0, tabs.indexOf(tab));
+  return tabs[(i + d + tabs.length) % tabs.length];
+}
+
+// ---- the tabs of each kind of row ----
+// A row's detail has tabs by its kind: "turn", a turn's heading; "model", a text the model
+// wrote (a text between calls, or the reply); "call", a call the detail reads (read: the pane
+// has a read for it, main.js detailWant). Any other row (a prompt, a notice, an interrupted
+// mark, a count of calls not kept, a call of an agent whose calls are not read) has none.
+export function tabKind(r, read = false) {
+  if (r?.kind === "trh") return "turn";
+  if (r?.kind !== "tr") return null;
+  if (r.lk === "text" || r.lk === "reply") return "model";
+  return r.call && read ? "call" : null;
+}
+// Each kind's first tab, the one that shows what the detail showed before it had tabs, and the
+// one a kind opens on (a call opens on its output).
+export const TAB_FIRST = Object.freeze({ turn: "turn", model: "message", call: "result" });
+// The tabs' words, but for Output's, which counts its lines (tabLabels).
+export const TAB_NAMES = Object.freeze({ turn: "Turn", message: "Message", input: "Input", result: "Output", usage: "Usage", timing: "Timing" });
+// A kind's tabs in order. has.usage: the row's session has token counts; without them (Cursor
+// records none) there is no Usage tab. A call has no tokens of its own in any session file,
+// so a call has none either. Timing is on a heading and on a call: a text the model wrote keeps
+// its start on its row and has no Timing tab.
+export function rowTabs(kind, has = {}) {
+  if (kind === "turn") return ["turn", ...(has.usage ? ["usage"] : []), "timing"];
+  if (kind === "model") return ["message", ...(has.usage ? ["usage"] : [])];
+  if (kind === "call") return [...DETAIL_TABS, "timing"];
+  return [];
+}
+// Whether a tab shows a sheet of figures (core/usage.js, core/timing.js), not a text.
+export const sheetTab = (tab) => tab === "usage" || tab === "timing";
+// The px a call's tabs past Input and Output take on the tabs line, each 16 px, its characters
+// at 0.62 of 12 px and a gap of 6: what detailButtons needs to know the buttons' words still fit.
+export function tabsExtra(tabs) {
+  return tabs.filter((k) => !DETAIL_TABS.includes(k)).reduce((n, k) => n + 16 + Math.ceil(String(TAB_NAMES[k] ?? k).length * 12 * 0.62) + 6, 0);
+}
+// The tab shown: the one picked for this kind of row where this row has it, else the kind's
+// opening tab. A pick this row lacks is kept for the next row that has it.
+export function tabNow(tabs, picked, first) {
+  return tabs.includes(picked) ? picked : tabs.includes(first) ? first : tabs[0] ?? null;
 }
 
 // The fewest lines of text the body may have under the tabs with a button line below it, and the
 // narrowest detail whose tabs line has room for the buttons' words after the two tabs: 20 px of
-// padding, four gaps of 6, and Input, "Result 123456", Copy and Viewer, each 16 px and its
+// padding, four gaps of 6, and Input, "Output 123456", Copy and Viewer, each 16 px and its
 // characters at 0.62 of 12 px.
 export const DETAIL_BODY_MIN = 8;
 export const DETAIL_WORDS_MIN = 317;
@@ -198,12 +246,13 @@ export const DETAIL_FIGS_MIN = 340;
 // where that would leave the body under DETAIL_BODY_MIN lines, "words" or (too narrow for them)
 // "icons" at the right end of the tabs line. h is the pane's doing alone (main.js detailH), so
 // where the buttons are never changes what decides it.
-export function detailButtons(h, w) {
+// extra: the px the tabs past Input and Output take there (tabsExtra).
+export function detailButtons(h, w, extra = 0) {
   if (h - DETAIL_CHROME_H - DETAIL_PAD_H >= DETAIL_BODY_MIN * DETAIL_LINE_H) return "line";
-  return w >= DETAIL_WORDS_MIN ? "words" : "icons";
+  return w >= DETAIL_WORDS_MIN + extra ? "words" : "icons";
 }
 
-// How many lines the Result tab's "$" line may take: two, or one where the body under the tabs
+// How many lines the Output tab's "$" line may take: two, or one where the body under the tabs
 // (the detail's height less its heading, tabs and padding, and its button line where it has one)
 // holds fewer than six lines.
 export function dollarRows(detailH) {
@@ -219,6 +268,8 @@ export function dollarText(cmd, w, rows) {
   return `$ ${c.length > room ? `${c.slice(0, Math.max(0, room - 1))}…` : c}`;
 }
 
+// Whether a result is as long as the first read keeps, so it may go on past it.
+const outLong = (out) => String(out).length >= OUT_CAP && chars(String(out)) >= OUT_CAP;
 // What a tab's body says while it has no text to show, from the entry's state and the row's:
 // "Reading…" (no entry yet, or a read under way), "Could not read this call" (the read failed,
 // or found nothing for a call that ended), "No result yet" (a call with no result in the
@@ -228,7 +279,9 @@ export function bodyState(c, tab, { open = false } = {}) {
   if (c.st === "err") return "Could not read this call";
   if (tab === "input") return c.whole != null || c.input != null ? null : c.st === "wait" ? "Reading…" : "No input recorded";
   if (c.out == null) return c.st === "wait" ? "Reading…" : open || c.st === "ok" ? "No result yet" : "Could not read this call";
-  return String(c.out).trim() ? null : "No output";
+  // A result as long as the first read keeps (OUT_CAP) may have more than its white space:
+  // its pages show what it has (callView outMore).
+  return String(c.out).trim() || outLong(c.out) ? null : "No output";
 }
 
 // The heading line's figures from the detail's fields (ledger.js detailOf): how long the call
@@ -241,7 +294,7 @@ export function callHead(fields) {
   return [t, /^\d/.test(started) ? `at ${started}` : null].filter(Boolean);
 }
 
-// The call's state that Result says first, as one line: that its turn was interrupted, and its
+// The call's state that Output says first, as one line: that its turn was interrupted, and its
 // subagent's recorded state. null where there is neither. r is the row (ledger.js).
 export function callState(r) {
   const sub = r?.sub?.state ? [`Subagent ${r.sub.state}`, r.sub.tokens ? `${fmtTokens(r.sub.tokens)} tok` : null] : [];

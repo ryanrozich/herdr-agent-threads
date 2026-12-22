@@ -95,8 +95,21 @@ while :; do
     elif [ "$harness" = pi ]; then
       # Tool results and system prompts (with every tool's schema) are most of a Pi file. A
       # quote inside a string is escaped, so these patterns only match a message's own role.
+      # A toolResult line becomes a short "_x" line, as Claude Code's does below: its time, its
+      # call's id, isError (null when it has none) and the first 600 characters of its text as
+      # written, so jq never parses a result's text. extract-pi.jq reads a whole toolResult
+      # line the same way when neither perl nor Node made it short.
       head -c "$used" "$tmp" \
-        | LC_ALL=C grep -E -v '"role":"(toolResult|system|bashExecution)"' \
+        | LC_ALL=C grep -E -v '"role":"(system|bashExecution)"' \
+        | if [ -z "$threads_perl" ]; then prefilter pre-pi; else LC_ALL=C perl -ne 'if (index($_, q("role":"toolResult")) < 0) { print; next }
+            my ($id) = /"toolCallId":"([0-9A-Za-z_.:|-]{1,200})"/; next unless defined $id;
+            my ($ts) = /"timestamp":"(\d{4}-\d\d-\d\dT[0-9:.]{1,20}Z?)"/;
+            my $o = "";
+            if (/"content":(?:"|\[\{"type":"text","text":")((?:[^"\\]|\\.){0,600})/) {
+              my $t = $1;
+              if (substr($_, $+[1], 1) ne q(")) { $t =~ s/[\xC0-\xFF][\x80-\xBF]*\z//; 1 while $t =~ s/(?<!\\)((?:\\\\)*)\\u(?:[dD][89abAB][0-9A-Fa-f]{2}|[0-9A-Fa-f]{0,3})\z/$1/ }
+              $o = qq(,"o":"$t") }
+            printf qq({"type":"_x","ts":%s,"ids":["%s"],"err":%s%s}\n), defined $ts ? qq("$ts") : "null", $id, /"isError":(true|false)/ ? $1 : "null", $o'; fi \
         | lines | jqp extract-pi -c -f "$here/extract-pi.jq" > "$out"
     elif [ "$harness" = antigravity ]; then
       # Tool output (GENERIC steps) is most of an Antigravity file. A quote inside a string is

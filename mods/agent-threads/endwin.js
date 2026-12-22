@@ -208,14 +208,29 @@ export async function openAtEnd(s, io, limit = WIN_PAGE, was = null) {
 // them (budget.js growHead): the turns held keep their place in every pane on the session,
 // under numbers moved up by the page's count, and a reader who is not following keeps the row
 // at the top. "came": the page is in. "moved": the session changed while the page was out (a
-// trim, a restart, a pane that closed), and nothing was done. "wait": that server has not read
+// trim, a restart, a pane that closed, a read that brought the pane past the state the page was
+// made from, or the budget letting the session go once the page was in), and nothing was done,
+// or nothing is left to do. "wait": that server has not read
 // the session to its end (a new one, after the old one's idle exit). "failed": no page came,
 // or one of another server's or another file's, which a read finds out. "off": this server
 // does not answer a page before a number (endOff): the session is read whole again.
 export async function loadOlder(s, io, limit = WIN_PAGE) {
   const cut = droppedOf(s);
   if (cut < 1 || s.endTail || !s.cursor) return "moved";
-  const same = () => io.live() && droppedOf(s) === cut && Boolean(s.cursor) && !s.endTail && Boolean(s.srv);
+  // The window the page is asked for: a restart makes a new one, which may count as many turns
+  // before the ones it holds as this one did.
+  const win = WIN.get(s);
+  const same = () => io.live() && WIN.get(s) === win && droppedOf(s) === cut && Boolean(s.cursor) && !s.endTail && Boolean(s.srv);
+  // What the page's cursor says of the pane's, as the pane's is now: "failed" for another
+  // server's or another file's, "moved" for a page made before the state the pane has read to
+  // (a read since may have skipped a change to one of its turns, as one the pane did not hold:
+  // the page would put the turn back as it was), else null. main.js wsTake holds a push to the same.
+  const fits = (r) => {
+    const a = parseSeq(s.cursor.seq);
+    const b = parseSeq(r.cursor?.seq);
+    if (!a || !b || a.gen !== b.gen || (r.cursor.head ?? null) !== (s.cursor.head ?? null)) return "failed";
+    return b.version < a.version ? "moved" : null;
+  };
   let r;
   try {
     r = await io.ask({ from: "end", before: cut + 1, limit: Math.max(1, Math.min(limit, cut, LIMIT_MAX)) });
@@ -227,9 +242,8 @@ export async function loadOlder(s, io, limit = WIN_PAGE) {
   if (r == null || !same()) return "moved";
   if (r.from !== "end" || !Array.isArray(r.turns)) { endOff(io.caps); return "off"; }
   if (r.count == null) return "wait";
-  const a = parseSeq(s.cursor.seq);
-  const b = parseSeq(r.cursor?.seq);
-  if (!a || !b || a.gen !== b.gen || (r.cursor.head ?? null) !== (s.cursor.head ?? null)) return "failed";
+  const off = fits(r);
+  if (off) return off;
   const k = r.turns.length;
   if (!k || r.turns[k - 1]?.n !== cut || r.turns[0]?.n !== cut - k + 1) return "failed";
   const base = cut - k;
@@ -244,6 +258,8 @@ export async function loadOlder(s, io, limit = WIN_PAGE) {
     io.mark(t);
     older.push(t);
   }
+  // The cursor again, after the waits for a large turn: a read may have moved it meanwhile.
+  if (!same() || fits(r)) return "moved";
   if (!growHead(s, older)) return "moved";
   // A pane whose top row is the line over the turns (the reader is at the very top) keeps the
   // turn that was first there: kept on that line, it would be at the top of the page that
@@ -253,6 +269,10 @@ export async function loadOlder(s, io, limit = WIN_PAGE) {
     if (si >= 0 && (p.topKey == null || p.topKey === `tail:${si}` || p.topKey === `skip:${si}:head`)) p.topKey = firstKey(s, si);
   }
   io.shifted(-k);
+  // The room was looked at before the page was asked for, not the page's size: the budget's
+  // guard now, as after a chunk of a read, so a page of large turns on a session nothing else
+  // is reading does not stay over it. True: the session was let go.
+  if (io.guard()) return "moved";
   io.done();
   return "came";
 }
@@ -313,7 +333,7 @@ export function canPage(s, caps) {
 export function reach(s, n, land = null, by = null) {
   const cut = droppedOf(s);
   if (!Number.isInteger(n) || n < 1 || n > cut) return false;
-  Object.assign(winOf(s), { floor: n, land, by, at: by?.readerMoves ?? 0, fails: 0, wait: 0 });
+  Object.assign(winOf(s), { floor: n, land, by, at: by ? movesOf(by) : 0, fails: 0, wait: 0 });
   return true;
 }
 // The reach ends: nothing is reached for.
@@ -321,12 +341,15 @@ export function unreach(s) {
   const w = WIN.get(s);
   if (w) Object.assign(w, { floor: 0, land: null, by: null });
 }
+// How many times pane p's reader moved, in its Chat (readerMoves) or its Trajectory (tmoves): a
+// reach is its reader's until either counts on.
+const movesOf = (p) => (p.readerMoves ?? 0) + (p.tmoves ?? 0);
 // Whether the reach on s (w.floor) still stands: its pane is still on s and its reader has not
 // moved since. One that is nobody's stands while a pane whose place it keeps does.
 function stands(s, w) {
-  const there = (p, at) => !p.forgotten && p.sessions.includes(s) && (p.readerMoves ?? 0) === at;
-  if (w.land?.places) return w.land.places.some((x) => there(x.p, x.moves));
-  return !w.by || there(w.by, w.at);
+  const on = (p) => !p.forgotten && p.sessions.includes(s);
+  if (w.land?.places) return w.land.places.some((x) => on(x.p) && (x.p.readerMoves ?? 0) === x.moves);
+  return !w.by || (on(w.by) && movesOf(w.by) === w.at);
 }
 // The turn reached for on s is held: what pane p does then ({ n, ...what reach was given }),
 // and the reach is over. null while it is not held, and for a reach that is another pane's.
@@ -455,9 +478,14 @@ export const numLabel = (s, t) => `#${numOf(s, t.n)}`;
 export function turnAt(p, n, caps) {
   for (let si = p.sessions.length - 1; si >= 0; si--) {
     const s = p.sessions[si];
-    const cut = s.endTail ? 0 : droppedOf(s);
+    // A session shown by its tail does not know its turns' numbers yet: "#1" is not the first
+    // turn of the tail. Nothing is turn n until the page with the numbers is in.
+    if (s.endTail) return null;
+    const cut = droppedOf(s);
     if (s.turns[n - cut - 1]) return `${si}:${n - cut}`;
-    if (n >= 1 && n <= cut && canPage(s, caps(s))) return s;
+    // One of the turns this session does not hold: it loads back, or it cannot be gone to.
+    // An older session's turn of the same number is never it.
+    if (n >= 1 && n <= cut) return canPage(s, caps(s)) ? s : null;
   }
   return null;
 }
@@ -594,9 +622,6 @@ function paneLand(p, s, land, cx) {
     }
     return;
   }
-  // A Trajectory's row of a turn that was not held: its key is the turn's own now (main.js
-  // feedKeys), and nothing else moves.
-  if (land.row) return;
   if (land.pin) {
     const i = p.pinnedList().findIndex((x) => x.pin === land.pin);
     if (i >= 0) p.goPin(i, cx);
@@ -605,5 +630,8 @@ function paneLand(p, s, land, cx) {
   const si = p.sessions.indexOf(s);
   const key = `${si}:${land.n - cut}`;
   if (si < 0 || !p.findTurn(key)) return;
+  // A jump to a number shows a hidden agent message, as it does for a turn held (setQuery):
+  // left hidden, the rows would move the selection to the nearest turn shown.
+  if (land.jump) p.showJumped(key, cx);
   Object.assign(p, { sel: key, follow: false, toBottom: false, scrollTo: { key, how: "center", flash: true } });
 }

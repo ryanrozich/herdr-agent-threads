@@ -2,8 +2,8 @@
 // newest turn when nothing was moved, and, in the cases tested here, on the row the reader was at.
 // After a trim the list is built again from the newest turn on, as it always was, and the row is
 // asked for once when that build ends, unless the reader moved since the trim.
-// Not for a reader who moved during the first build (an issue of its own): rows then come in
-// over the row they were at. Made-up sessions only.
+// A reader who moved during the first build keeps the row at the view's top while older turns
+// come in over it. Made-up sessions only.
 import { test, expect } from "bun:test";
 import * as budget from "../mods/agent-threads/budget.js";
 import { apply, newSession } from "../mods/agent-threads/core/turns.js";
@@ -252,6 +252,75 @@ test("the reader wheeled while the session was read: the row at the top stays th
   s.version++;
   list.settle();
   expect(same(list.top(), top)).toBe(true);
+}, 20000);
+
+// A reader who moved during the first build (issue 355). Until the build is done the list holds
+// the newest turns its first slice built (here one turn of 40 calls, two views of rows), and the
+// draw that ends the build puts every older turn in over them.
+async function building() {
+  const p = await ledgerPane(60);
+  const i = 60;
+  apply(p.s, { k: "p", o: "human", ts: ts(i), t: `prompt ${i + 1}` });
+  for (let c = 0; c < 40; c++) apply(p.s, { k: "u", n: "Read", id: `toolu_m${c}`, ts: ts(i) });
+  for (const e of [{ k: "t", ts: ts(i), t: `reply ${i + 1}` }, { k: "d", ts: ts(i), ms: 1000 }]) apply(p.s, e);
+  p.list.layout();
+  p.cx.flush(20, 1);
+  p.list.layout();
+  expect(p.v.ledgerJob).toBeTruthy();
+  expect(p.list.rows.length).toBeGreaterThan(2 * (VIEW / LEDGER_ROW));
+  expect(p.list.rows.length).toBeLessThan(60);
+  return p;
+}
+test("the reader wheeled while the first build went on: the row at the top stays there when the older turns come in over it", async () => {
+  const { v, list } = await building();
+  list.wheel(-6 * LEDGER_ROW);
+  list.layout();
+  const top = list.top();
+  expect(top.turn).toBeTruthy();
+  expect(v.ledgerJob).toBeTruthy();
+  list.settle();
+  expect(v.ledgerJob).toBeNull();
+  expect(list.rows.length).toBeGreaterThan(300);
+  expect(same(list.top(), top)).toBe(true);
+  // Once: the list is not taken there again in later draws.
+  list.off += 3 * LEDGER_ROW;
+  list.layout();
+  list.layout();
+  expect(same(list.top(), top)).toBe(false);
+}, 20000);
+
+test("a second wheel during the build is the reader's too: the list ends where it took them", async () => {
+  const { cx, list } = await building();
+  list.wheel(-6 * LEDGER_ROW);
+  list.layout();
+  cx.flush(20, 1);
+  list.wheel(-3 * LEDGER_ROW);
+  list.layout();
+  const top = list.top();
+  list.settle();
+  expect(same(list.top(), top)).toBe(true);
+}, 20000);
+
+test("a wheel in the very draw that ends the build is not undone by the row from before it", async () => {
+  const { v, cx, list } = await building();
+  list.wheel(-6 * LEDGER_ROW);
+  list.layout();
+  const before = list.top();
+  // The build's last slice is the next draw: the reader moves first.
+  v.buildMax = () => 1e9;
+  cx.flush(20, 1);
+  list.wheel(-2 * LEDGER_ROW);
+  list.settle();
+  expect(v.ledgerJob).toBeNull();
+  expect(same(list.top(), before)).toBe(false);
+}, 20000);
+
+test("a reader who did not move during the first build is on the newest turn when it ends, as before", async () => {
+  const { v, s, list } = await building();
+  expect(v.tmoved).toBe(false);
+  list.settle();
+  expect(v.tanchor).toBeNull();
+  expect(list.shows(newest(s))).toBe(true);
 }, 20000);
 
 // ---- (2) the place across a trim, whose rows are built again ----

@@ -3,7 +3,7 @@
 // and the row as drawn (render harness). Made-up calls only.
 import { test, expect } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { frameTree, scripted, setup } from "./render-harness.js";
@@ -73,7 +73,7 @@ test("A result over several lines shows its first line", () => {
 // The Claude Code reader: a result line keeps the first line of its text, as "o" on the call's
 // "x" event, at most 80 characters.
 const extractor = join(import.meta.dir, "../mods/agent-threads/core/extract.sh");
-function xEvents(results) {
+function xEvents(results, env = {}) {
   const dir = mkdtempSync(join(tmpdir(), "threads-rowres-"));
   const file = join(dir, "s.jsonl");
   const base = { isSidechain: false, userType: "external", cwd: "/work/acme-web", sessionId: "00000000-0000-4000-8000-000000000042", version: "2.1.316" };
@@ -84,7 +84,7 @@ function xEvents(results) {
   });
   // U+E000 in a result stands for an emoji written as its JSON escape pair, as some writers do.
   writeFileSync(file, `${lines.join("\n").replaceAll("\u{E000}", "\\ud83d\\ude00")}\n`);
-  const out = execFileSync("sh", [extractor, file, "0", String(1 << 20), "claude"], { encoding: "utf8" });
+  const out = execFileSync("sh", [extractor, file, "0", String(1 << 20), "claude"], { encoding: "utf8", env: { ...process.env, ...env } });
   return out.trim().split("\n").map((l) => JSON.parse(l)).filter((e) => e.k === "x");
 }
 test("The Claude Code reader keeps the first line of each call's result", () => {
@@ -112,6 +112,48 @@ test("The Claude Code reader keeps the first line of each call's result", () => 
   // A first line longer than 80 characters ends in "…" within them, so a wide row shows it as cut.
   expect(x.map((e) => e.o ?? null)).toEqual(["/home/dev/code/acme-web", "3 files changed", "said \"hi\" twice", null, `${"é".repeat(71)}${"\u{1F600}".repeat(8)}…`, `${"a".repeat(79)}…`, `c${"\u0001".repeat(78)}…`, `xx${"\u{1F600}".repeat(77)}…`, `${"a".repeat(79)}…`, "x".repeat(80), "3 files changed", null, `${"a".repeat(78)}\u{1F600}…`]);
   expect(x.map((e) => e.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((i) => `toolu_${i}`));
+});
+// jq finds the line in one search of the result's start (extract.jq first_line), and Node's
+// stand-in looks at each line in turn (server/nojq.js firstLine): the same line either way.
+test("The first line with a word is the same from jq's one search as from a look at each line", () => {
+  const results = [
+    "one\r\ntwo\r\n",
+    "\r\n\r\n  second   line\twith\ttabs  \r\nthird",
+    "\t\t\n \n\u00a0\u00a0lead\u00a0and\u2003wide\u3000spaces\u00a0\nnext",
+    `${"-------\n\n".repeat(60)}after the rules`,
+    `${"=====\n".repeat(120)}too far to see`,
+    "***\n日本語の行 です\nnext",
+    "---\n٣ ملفات\nnext",
+    "…\n→ 7\nnext",
+    "\f\v form feed \v\f\nnext",
+    "a\u2028b\u2029c\nnext",
+    " \n\t\n",
+    "\n\n\n",
+    `   ${"word ".repeat(40)}`,
+    "last line only, no newline",
+    "x",
+    "  x  ",
+    "_\n__\n_a_",
+    // Words one space apart are taken as they are; any other white space between or around
+    // them is still made one space.
+    "three plain words\nnext",
+    "three  plain words\nnext",
+    "three plain\twords\nnext",
+    "three plain words \nnext",
+    " three plain words\nnext",
+    "three\u00a0plain words\nnext",
+    "three plain\rwords\nnext",
+  ];
+  const jq = xEvents(results);
+  const node = xEvents(results, { THREADS_NOJQ: "1" });
+  expect(jq.map((e) => e.o ?? null)).toEqual(node.map((e) => e.o ?? null));
+  expect(jq.map((e) => e.o ?? null)).toEqual([
+    "one", "second line with tabs", "lead and wide spaces", "after the rules", null, "日本語の行 です", "٣ ملفات", "→ 7", "form feed", jq[9].o, null, null,
+    `${"word ".repeat(16).slice(0, 79)}…`, "last line only, no newline", "x", "x", "_a_",
+    "three plain words", "three plain words", "three plain words", "three plain words", "three plain words", "three plain words", "three plain words",
+  ]);
+  // The fifth result's word is past the 600 characters the reader keeps of a result.
+  expect(jq[9].o.startsWith("a")).toBe(true);
 });
 test("The call's record keeps the reader's whole line, its \"…\" with it", () => {
   const s = turns.newSession("s", "s.jsonl");
@@ -147,10 +189,29 @@ test("The Trajectory row of a call with a result shows the arrow, and one still 
 test("The Trajectory row fits its words to the list: the whole path first, then the result in the rest", async () => {
   const edit = [ask, { k: "u", n: "Edit", id: "toolu_1", in: P, ts: at(1) }, { k: "x", id: "toolu_1", ts: at(1.5), f: false, o: R }, ...end];
   const shown = async (w) => (await rowWordsDrawn(edit, w))?.find((s) => s.includes("totals.ts")) ?? null;
-  // 1,000 px: the list beside the detail is 700 px, 61 columns.
-  expect(await shown(1000)).toBe(`${P} → export function…`);
+  // 1,000 px: the list beside the detail is 700 px, and each row starts with its kind's word
+  // (67 px where the icon square had 16), so 54 columns of the 61.
+  expect(await shown(1000)).toBe(`${P} → export f…`);
   // 600 px, 47 columns: the path fits, the result has no room, so no arrow.
   expect(await shown(600)).toBe(P);
   // 420 px, 32 columns: the path is cut and keeps its end.
   expect(await shown(420)).toBe("…/acme-web/src/cart/totals.ts");
+});
+
+// A long line with no word in it, such as a rule of dashes in a subagent's result (which reaches
+// jq whole, with no cap): the search starts at the start of a line only. Started anywhere, it
+// went over the line again from each of its characters: 40,000 dashes took a minute, where this
+// takes a few hundredths of a second. Each reader's own first_line is run as it is written.
+test("jq's search for the first line with a word goes over a long line with no word once", () => {
+  for (const file of ["core/extract.jq", "core/extract-pi.jq"]) {
+    const text = readFileSync(join(import.meta.dir, "../mods/agent-threads", file), "utf8");
+    const def = text.match(/^def first_line:\n[\s\S]*?^  else null end;$/m)?.[0];
+    expect(def, file).toBeTruthy();
+    const run = (s) => JSON.parse(execFileSync("jq", ["-c", `${def} first_line`], { input: JSON.stringify(s), encoding: "utf8", timeout: 20000 }));
+    expect(run(`${"-".repeat(40000)}\n7  files \nnext`), file).toBe("7 files");
+    expect(run("-".repeat(40000)), file).toBe(null);
+    expect(run(`${"-".repeat(40000)} x`), file).toBe(`${"-".repeat(79)}…`);
+    // The first line is still found at the start of the text, after an empty line, and after \r\n.
+    expect([run("one\ntwo"), run("\n\n two\nthree"), run("--\r\ntwo\r\n")], file).toEqual(["one", "two", "two"]);
+  }
 });

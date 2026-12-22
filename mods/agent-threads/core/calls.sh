@@ -1,6 +1,6 @@
 #!/bin/sh
 # agent-threads: one step group's tool calls, read from the transcript when the group opens.
-# Usage: calls.sh [--tail] [--detail] <transcript> <harness> <call id>...
+# Usage: calls.sh [--tail] [--detail] [--page <in|out>:<from>:<max>] <transcript> <harness> <call id>...
 # Prints one JSON line per part found, by call id: {"id","k":"in","ts","in"} for the call (its
 # command, file, pattern or query, at most 400 characters) and {"id","k":"out","ts","err",
 # "out","lines"} for its result (at most 24 KB of text, and its whole line count). The panel
@@ -10,6 +10,11 @@
 # "in","len"}: a shell call's command, a string input as it is, else the input as compact JSON,
 # at most 16,384 characters, and len its whole length in characters. Claude Code, Codex, Pi
 # and Antigravity; OpenCode prints none (its Input is the 400-character summary).
+# --page out:<from>:<max> (the detail's pages, pages.js) prints the result's characters from
+# <from> on, <max> of them at most, in place of its first 24 KB, and its whole length in
+# characters as "chars" on the same line. --page in:<from>:<max>, with --detail, does the same
+# for the whole input ("len" is its whole length already). Characters are counted as jq counts
+# them: one for each code point. One call id at a time.
 # With THREADS_WHOLE=1 (the ATIF export) a result is cut only past 4,194,304 characters, with
 # a marker that gives its whole length: an eval reader needs all of it.
 # With THREADS_WHOLE=2 (the session server's paged detail, server/index.js) a result is not cut
@@ -25,15 +30,28 @@
 set -eu
 tail=
 THREADS_DETAIL=
+THREADS_PART=
+THREADS_FROM=0
+THREADS_MAX=0
 while :; do
   case ${1:-} in
     --tail) tail=1; shift ;;
     --detail) THREADS_DETAIL=1; shift ;;
+    --page)
+      # <part>:<from>:<max>, digits only, and a page of at least one character.
+      THREADS_PART=${2%%:*}
+      THREADS_MAX=${2##*:}
+      THREADS_FROM=${2#*:}
+      THREADS_FROM=${THREADS_FROM%:*}
+      case $THREADS_PART:${2:-} in in:in:*:* | out:out:*:*) ;; *) echo "bad page" >&2; exit 2 ;; esac
+      case $THREADS_FROM:$THREADS_MAX in *[!0-9:]* | : | :* | *: | *:0 | *:*:*) echo "bad page" >&2; exit 2 ;; esac
+      case $THREADS_FROM$THREADS_MAX in ?????????????????????*) echo "bad page" >&2; exit 2 ;; esac
+      shift 2 ;;
     *) break ;;
   esac
 done
-export THREADS_DETAIL
-[ $# -ge 2 ] || { echo "usage: calls.sh [--tail] [--detail] transcript harness call-id..." >&2; exit 2; }
+export THREADS_DETAIL THREADS_PART THREADS_FROM THREADS_MAX
+[ $# -ge 2 ] || { echo "usage: calls.sh [--tail] [--detail] [--page part:from:max] transcript harness call-id..." >&2; exit 2; }
 file=$1
 harness=$2
 shift 2
@@ -68,8 +86,12 @@ pick_ids() {
 # it up to 4,194,304 characters, and past that a marker with its whole length. For the server's
 # paged detail (THREADS_WHOLE=2) the whole of it.
 # The whole input for --detail: its text cut at 16,384 characters, and its whole length.
-whole='def whole($id): tostring as $w | {id: $id, k: "whole", in: $w[0:16384], len: ($w | length)};'
-outcap='def outcap: if $ENV.THREADS_WHOLE == "2" then . elif $ENV.THREADS_WHOLE == "1" then (if length <= 4194304 then . else .[0:4194304] + "\n\n… (cut at 4,194,304 characters of \(length))" end) else .[0:24576] end;'
+# With --page, the part asked for is that page of it (page), and a result's line also says how
+# many characters the whole result has (outmore).
+whole='def page: ($ENV.THREADS_FROM | tonumber) as $f | .[$f:$f + ($ENV.THREADS_MAX | tonumber)];
+def whole($id): tostring as $w | {id: $id, k: "whole", in: (if $ENV.THREADS_PART == "in" then ($w | page) else $w[0:16384] end), len: ($w | length)};
+def outmore: if $ENV.THREADS_PART == "out" then {chars: length} else {} end;'
+outcap='def outcap: if $ENV.THREADS_PART == "out" then page elif $ENV.THREADS_WHOLE == "2" then . elif $ENV.THREADS_WHOLE == "1" then (if length <= 4194304 then . else .[0:4194304] + "\n\n… (cut at 4,194,304 characters of \(length))" end) else .[0:24576] end;'
 case $harness in
   claude)
     # One pass over the file for every id, then the blocks that carry them, on the
@@ -91,7 +113,7 @@ case $harness in
             + (if .input == null then {} else {raw: .input} end))
         elif .type == "tool_result" and (.tool_use_id as $i | $want | index($i)) != null then
           (.content | text) as $o
-          | {id: .tool_use_id, k: "out", ts: $l.timestamp, err: (.is_error == true), out: ($o | outcap), lines: ($o | split("\n") | length)}
+          | {id: .tool_use_id, k: "out", ts: $l.timestamp, err: (.is_error == true), out: ($o | outcap), lines: ($o | split("\n") | length)} + ($o | outmore)
         else empty end'
     ;;
   codex)
@@ -147,7 +169,7 @@ case $harness in
           | (if ($o | type) == "object" and ($o | has("output")) then ($o.output | text) else ($o | text) end) as $t
           | ((($o | type) == "object" and ((($o.metadata.exit_code? // 0) != 0) or $o.success? == false))
              or ($t | split("\n") | .[0:8] | any(test("^(Script failed|aborted)|tool failed|^Process exited with code [1-9]|^Exit code: [1-9]|^\\{\"chunk_id\".*\"exit_code\":[1-9]")))) as $err
-          | {id: $p.call_id, k: "out", ts: $l.timestamp, err: $err, out: ($t | outcap), lines: ($t | split("\n") | length)}
+          | {id: $p.call_id, k: "out", ts: $l.timestamp, err: $err, out: ($t | outcap), lines: ($t | split("\n") | length)} + ($t | outmore)
         else empty end'
     ;;
   pi)
@@ -172,7 +194,7 @@ case $harness in
                  | if . == "\u0000unread" then {unread: true} elif type == "object" then {args: .} else {args: {value: .}} end))
         elif $m.role == "toolResult" and (($m.toolCallId // "") as $i | $want | index($i)) != null then
           ($m.content | text) as $o
-          | {id: $m.toolCallId, k: "out", ts: $l.timestamp, err: (if ($m.isError | type) == "boolean" then $m.isError else null end), out: ($o | outcap), lines: ($o | split("\n") | length)}
+          | {id: $m.toolCallId, k: "out", ts: $l.timestamp, err: (if ($m.isError | type) == "boolean" then $m.isError else null end), out: ($o | outcap), lines: ($o | split("\n") | length)} + ($o | outmore)
             + (if ($m.durationMs | type) == "number" then {ms: $m.durationMs} else {} end)
         else empty end'
     ;;
@@ -205,7 +227,7 @@ case $harness in
           | ([$lines | to_entries[] | select(.value | test("^(Created|Completed) At: ") | not) | .key] | first // ($lines | length)) as $body
           | ($lines[$body:] | join("\n") | if . == "" and $failed then ($l.error // "" | tostring) else . end) as $o
           | {id: $w.id, k: "out", ts: (($lines[:$body] | head("Completed") | last) // $l.created_at),
-             err: (if $failed then true else null end), out: ($o | outcap), lines: ($o | split("\n") | length)}
+             err: (if $failed then true else null end), out: ($o | outcap), lines: ($o | split("\n") | length)} + ($o | outmore)
         else empty end' -n
     ;;
   *) echo "not read for $harness yet" >&2; exit 4 ;;

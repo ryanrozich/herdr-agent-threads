@@ -200,11 +200,14 @@ test("a row whose cd goes to another folder has the whole command as its tooltip
     ["Read", OTHER], ["Edit", OTHER], ["Grep", OTHER], ["mcp__notes__add", OTHER],
   ];
   const none = calls.slice(4).map(() => []);
+  // At 200 px the 15 characters of the MCP tool's name have 12 columns, so the row cuts the name
+  // and has it whole as its tooltip (detail.js rowTool); every wider row shows it whole.
+  const at200 = [...none.slice(0, -1), ["mcp__notes__add"]];
   for (const bottom of [false, true]) {
     for (const w of [200, 329, 330, 420, 500, 699, 960]) {
       const { v, cx, drawn } = await rowsPane(calls, { w, bottom });
       frame(v, cx);
-      expect([bottom, w, tipsOf(v, drawn)]).toEqual([bottom, w, [[OTHER], [cut], [path], ["cd ~ && ls"], ...none]]);
+      expect([bottom, w, tipsOf(v, drawn)]).toEqual([bottom, w, [[OTHER], [cut], [path], ["cd ~ && ls"], ...(w === 200 ? at200 : none)]]);
     }
   }
   // With the detail open, at its right and under the list: the same.
@@ -235,7 +238,7 @@ test("a row's tooltip is the command as the reader keeps it: up to 120 character
   }
 });
 
-// ---- slice 2: a call's Input and Result in the detail ----
+// ---- slice 2: a call's Input and Output in the detail ----
 // The Trajectory w px wide with the detail open on the first call (under the list below 900 px,
 // with tabs), its read landed as entry (or not, with none).
 async function callDetailPane(entry, { w = 600, rootH = 720, i = 0 } = {}) {
@@ -252,47 +255,49 @@ const LINT = { st: "ok", input: "cd /work/docs-site && npm run lint", whole: "cd
 const after = (c, id) => c.slice(Math.max(0, c.findIndex((e) => e[0] === "id" && e[1] === id)));
 const has = (c, id) => c.some((e) => e[0] === "id" && e[1] === id);
 
-test("under the list a call's detail has its heading line, Input and Result tabs with the line count, and opens on Result", async () => {
+test("under the list a call's detail has its heading line, Input and Output tabs with the line count, and opens on Output", async () => {
   const { v, cx } = await callDetailPane(LINT);
   const c = frame(v, cx);
   expect(has(c, "th-traj-tabs")).toBe(true);
   expect(words(after(c, "th-traj-tab-input"))[0]).toBe("Input");
-  expect(words(after(c, "th-traj-tab-result"))[0]).toBe("Result 3");
+  expect(words(after(c, "th-traj-tab-result"))[0]).toBe("Output 3");
   // The heading: the tag, the tool's name, then the figures; no line count there.
   const head = words(after(c, "th-traj-detail")).slice(0, 4);
   expect(head[0]).toBe("Tool");
   expect(head[1]).toBe("Bash");
   expect(head.some((x) => /lines?$/.test(x))).toBe(false);
-  // Result: the dim $ line, then the output.
+  // Output: the dim $ line, then the output.
   const body = words(after(c, "th-traj-detail-body"));
   expect(body[0]).toBe("$ cd /work/docs-site && npm run lint");
   expect(body).toContain(LINT.out);
-  expect(v.trajReport().call).toMatchObject({ tabs: true, tab: "result", labels: { input: "Input", result: "Result 3" } });
+  expect(v.trajReport().call).toMatchObject({ tabs: true, tab: "result", labels: { input: "Input", result: "Output 3" } });
 });
 
 test("] and [ step the tabs, Input shows the whole input, and the tab picked stays for the next call", async () => {
   const { v, cx } = await callDetailPane(LINT);
   frame(v, cx);
+  // ] from Output is Timing, and ] from it goes round to Input.
+  expect(v.ledgerAction("ltabNext", cx)).toBe(true);
+  expect(v.dtab).toBe("timing");
   expect(v.ledgerAction("ltabNext", cx)).toBe(true);
   let c = frame(v, cx);
-  // The body's words, and those from the end of the fields on: the fields come before the input
-  // here, and after it in a short pane.
+  // The body's words: the input alone (the call's fields are the Timing tab's), tall or short.
   const at = (id) => c.findIndex((e) => e[0] === "id" && e[1] === id);
   const parts = () => {
-    expect(at("th-traj-detail-fields")).toBeGreaterThan(at("th-traj-detail-body"));
+    expect(at("th-traj-detail-fields")).toBe(-1);
     expect(at("th-traj-detail-body")).toBeGreaterThan(-1);
-    return [words(c.slice(at("th-traj-detail-body"))), words(c.slice(at("th-traj-detail-fields")))];
+    return words(c.slice(at("th-traj-detail-body")));
   };
-  const whole = (first) => {
-    const [b, end] = parts();
-    expect([b[0], end[0]]).toEqual(first);
+  const whole = () => {
+    const b = parts();
+    expect(b[0]).toBe(LINT.whole);
     expect([b.filter((x) => x === LINT.whole).length, b.filter((x) => x.includes(LINT.out.split("\n")[0]))]).toEqual([1, []]);
   };
-  whole(["Turn", LINT.whole]);
+  whole();
   const sizes = [v.tlistH, v.rootH];
   [v.tlistH, v.rootH] = [165, 400];
   c = frame(v, cx);
-  whole([LINT.whole, "Turn"]);
+  whole();
   [v.tlistH, v.rootH] = sizes;
   c = frame(v, cx);
   expect(words(after(c, "th-traj-detail-body")).some((x) => x.startsWith("$ "))).toBe(false);
@@ -300,14 +305,15 @@ test("] and [ step the tabs, Input shows the whole input, and the tab picked sta
   c = frame(v, cx);
   expect(v.dtab).toBe("input");
   // Not read yet: the row's own text, and that it is reading.
-  expect(parts()[0][0]).toBe("Turn");
-  expect(parts()[1].slice(0, 2)).toEqual(["src/cart.ts", "Reading…"]);
-  expect(parts()[0].filter((x) => x === "src/cart.ts").length).toBe(1);
+  expect(parts().slice(0, 2)).toEqual(["src/cart.ts", "Reading…"]);
+  expect(parts().filter((x) => x === "src/cart.ts").length).toBe(1);
+  expect(v.ledgerAction("ltabPrev", cx)).toBe(true);
+  expect(v.dtab).toBe("timing");
   expect(v.ledgerAction("ltabPrev", cx)).toBe(true);
   expect(v.dtab).toBe("result");
 });
 
-test("Copy on Result copies the output only, never the $ line; on Input the whole input", async () => {
+test("Copy on Output copies the output only, never the $ line; on Input the whole input", async () => {
   const { v, cx } = await callDetailPane(LINT);
   let c = frame(v, cx);
   handlerAfterId(c, "th-traj-detail-copy", "on_click")(null, cx);
@@ -318,7 +324,7 @@ test("Copy on Result copies the output only, never the $ line; on Input the whol
   expect(cx.clip).toBe(LINT.whole);
 });
 
-test("o and Open in viewer open the call's result in the viewer; with no result they do nothing", async () => {
+test("o and Open in viewer open the call's output in the viewer; with no result they do nothing", async () => {
   const { v, cx } = await callDetailPane(LINT);
   const c = frame(v, cx);
   const n = overlays.length;
@@ -351,8 +357,6 @@ test("a tab with nothing to show says why, drawn from the entry", async () => {
   // No whole input (an agent calls.sh reads none for): the summary, said so.
   const sum = await say({ st: "ok", input: "cd /work/docs-site && npm run lint", out: "ok", lines: 1 }, "input");
   expect(sum).toContain("The summary only: Threads does not read this agent's whole input");
-  const cut = await say({ ...LINT, whole: "z".repeat(16384), wholeLen: 41200 }, "input");
-  expect(cut).toContain("Cut at 16,384 of 41,200 characters");
 });
 
 test("the $ line takes two lines in a tall detail and one in the 291 px pane's", async () => {
@@ -365,11 +369,12 @@ test("the $ line takes two lines in a tall detail and one in the 291 px pane's",
   }
 });
 
-test("a turn's heading row has no call: its detail keeps today's fields and no tabs", async () => {
+test("a turn's heading row has no call: its detail opens on its fields, with Turn and Timing as its tabs", async () => {
   const { v, cx } = await callDetailPane(LINT);
   v.tsel = v.ledgerRows().find((r) => r.kind === "trh").key;
   const c = frame(v, cx);
   expect(v.dwant).toBe(null);
   expect(has(c, "th-traj-detail")).toBe(true);
-  expect(has(c, "th-traj-tabs")).toBe(false);
+  expect(v.trajReport().tabs).toMatchObject({ kind: "turn", list: ["turn", "timing"], tab: "turn" });
+  expect(has(c, "th-traj-tab-input")).toBe(false);
 });

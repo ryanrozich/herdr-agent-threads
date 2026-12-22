@@ -1,5 +1,5 @@
 // bun test: the ATIF export (core/atif.js) of a Pi session says whether each call failed and
-// when it finished. Pi's reader gives no result events (extract.sh drops its toolResult lines),
+// when it finished. The export leaves out the reader's short result events for Pi (they are for the pane),
 // so the export takes each call's outcome from calls.sh: the toolResult message's text, its
 // isError, and its line's time. Pi's bash tool gives isError true when its command exits with a
 // code other than 0, as it does when a tool throws. A call still running when its turn was

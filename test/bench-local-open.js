@@ -95,6 +95,13 @@ function open(file, server) {
   const v = unsliced(new Threads());
   if (server && !FLIPPED) v.serverLocal = true;
   const cx = makeCx();
+  // A repeating timer gives a handle that stops it, as Herdr's does: the pane stops its 120 ms
+  // timer through it once it has been idle (fastStop), and a pane with no handle never does.
+  cx.timer.every = (ms, fn) => {
+    const e = { ms, fn, next: performance.now() + ms };
+    cx.everies.push(e);
+    return { cancel() { const i = cx.everies.indexOf(e); if (i >= 0) cx.everies.splice(i, 1); } };
+  };
   views.push(v);
   const t0 = performance.now();
   v.init(props, cx);
@@ -230,7 +237,7 @@ for (const server of [false, true]) test(`bench-idle-${server ? "server" : "read
   const start = performance.now();
   while (performance.now() - start < seconds * 1000) {
     const at = performance.now();
-    for (const { cx } of panes) for (const e of cx.everies) if (e.next <= at) { e.next += e.ms; fired.every++; try { e.fn(cx); } catch { /* the pane's */ } }
+    for (const { cx } of panes) for (const e of [...cx.everies]) if (cx.everies.includes(e) && e.next <= at) { e.next += e.ms; fired.every++; try { e.fn(cx); } catch { /* the pane's */ } }
     for (let i = 0; i < queue.length;) {
       if (queue[i].at > at) { i++; continue; }
       const [t] = queue.splice(i, 1);

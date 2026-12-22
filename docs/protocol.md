@@ -195,7 +195,7 @@ The reply has `from: "end"` too. A server from before these fields ignores them 
 
 The turns are the newest `limit`, oldest first, fewer when they would pass the reply's limit in bytes. `next` is a token for the page before them, `null` when the page starts at turn 1. Send it back with `from: "end"`.
 
-A client that holds a session's turns from number `n` on, and no token for the page before them (it let go of older turns it once had, or the token is from before the session was read again), asks with `before: n`. The reply is the page a `next` token would give, of the session as it is now, with its `cursor`: the turns up to `n - 1`, or up to the last turn when the session has fewer. The server waits up to `wait_ms` for the whole session, since a number means nothing before that, and answers no turns with `count: null` when the wait runs out. A server whose `turns` is under revision 3 ignores `before` and answers its newest page, so a client asks only when hello says revision 3, and checks that the page ends at `n - 1`.
+A client that holds a session's turns from number `n` on, and no token for the page before them (it let go of older turns it once had, or the token is from before the session was read again), asks with `before: n`. The reply is the page a `next` token would give, of the session as it is now, with its `cursor`: the turns up to `n - 1`, or up to the last turn when the session has fewer. The server waits up to `wait_ms` for the whole session, since a number means nothing before that, and answers no turns with `count: null` when the wait runs out. A server whose `turns` is under revision 3 does not have `before`: on version 1 it ignores the field and answers its newest page, and on version 2 it refuses the request with `bad_request`, as it does any field an op does not have. So a client asks only when hello says revision 3, and checks that the page ends at `n - 1`.
 
 `rest` is what the page leaves out, the turns before it: `count`, `size` (about the characters of those turns' JSON), and `first` and `last`, the first and last of their times in milliseconds, each `null` when no turn has one.
 
@@ -260,7 +260,7 @@ In version 1 a request with no `call` takes its call id from the request's own `
 
 That is revision 1 of `detail`, and what a request with no `rev` gets. It holds the first 24 KB of the call's output, and its fields are inside the script's lines.
 
-**Revision 2** answers the call in named fields, and its whole output in pages. A client sends `rev: 2` when `hello` lists `detail` at revision 2 or higher. A server from before it ignores `rev` (version 1) and answers revision 1, so a client checks `hello` first.
+**Revision 2** answers the call in named fields, and its whole output in pages. A client sends `rev: 2` when `hello` lists `detail` at revision 2 or higher. A server from before it ignores `rev` (version 1) and answers revision 1, so a client checks `hello` first. The mod's Inspector detail does: it reads a call first with revision 1, then pages a long result with revision 2 (`main.js` `pageRead`), 65,536 bytes a page as the reader scrolls and 524,288 for Copy.
 
 | Request field | Value |
 | --- | --- |
@@ -433,7 +433,8 @@ A step (`tr`) also has:
 | `failed` | The call failed. |
 | `call` | For a call: its id, for `calls` and `detail`. |
 | `out` | For a call: the first line of its result, when the reader kept one. |
-| `sub` | For a subagent call: `{ "state", "tokens" }`. |
+| `by` | For a `text` or a `reply`: the model response that wrote it. A string is that response's id, the key of its count in the turn's `usage` (which may not hold it: a response with no count); a number is its place among the turn's token counts (the values of `usage`, in order), for an agent whose session does not name a text's response. Left out when the session does not say. |
+| `sub` | For a subagent call: `{ "state", "tokens", "span" }`. `span` is the time in ms from the call's line to its result's, or `null` when either has no time; the row's `dur` is the subagent's own figure for its run where it gave one, which can be longer. A row from a server before `span` has none. |
 | `sender` | For a prompt from another agent: its name, else `null`. |
 | `notice` | `true` for a turn that started by itself (a task notification, a goal). |
 | `open` | `true` for a call with no result yet. |
@@ -599,6 +600,8 @@ A header and a turn are the mod's own objects (`newSession` and the turns `apply
 | `{ "$turn": n }` | In a header: turn `n` of the session |
 
 A key of the data that starts with `$` gets one more `$` in front, so it never reads as a marker. `fromWire` in `server/protocol.js` decodes all of it, and `toWire` encodes.
+
+A turn's `usage` holds its token counts by the id of the response each came with, and `usageLast` is the id of the count applied last, or `null` with none. A key of digits alone sorts first among an object's keys, so the last key is not always the newest count; a reader of a turn with no `usageLast` (one from a mod before it) takes the last key.
 
 The header is every field of the session but its turns, its calls and the reader's working state (`DROP` in `server/protocol.js`), plus `openN`, the numbers of the turns still open. A client decodes the turns first, then the header with them.
 

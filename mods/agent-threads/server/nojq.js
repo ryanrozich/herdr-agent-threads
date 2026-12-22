@@ -309,10 +309,11 @@ function assistantEvent(l, emit, named) {
     return;
   }
   const end = endsReply(l);
+  const mid = get(l, "message", "id");
   const content = opt(() => get(l, "message", "content"));
   for (const b of each(content === NONE ? null : content)) {
     if (!isObj(b)) continue;
-    if (b.type === "text") emit({ k: "t", t: cap(alt(() => get(b, "text"), () => "")), ts, ...(end ? { a: 1 } : {}) });
+    if (b.type === "text") emit({ k: "t", t: cap(alt(() => get(b, "text"), () => "")), ts, ...(end ? { a: 1 } : {}), ...(typeof mid === "string" ? { id: mid } : {}) });
     else if ((named.reasoning ?? "") === "1" && (b.type === "thinking" || b.type === "reasoning" || b.type === "analysis" || b.type === "redacted_thinking")) {
       const r = b.type === "redacted_thinking" ? "" : gsub(tostr(alt(() => get(b, "text"), () => get(b, "thinking"), () => "")), TRIM, "");
       emit(len(r) > 0 ? { k: "h", t: cap(r), ts } : { k: "h", w: 1, ts });
@@ -501,8 +502,8 @@ function piReply(l, m, emit) {
   const stop = get(m, "stopReason");
   for (const b of each(opt(() => get(m, "content")) === NONE ? null : get(m, "content"))) {
     if (!isObj(b)) continue;
-    if (b.type === "text" && len(alt(() => get(b, "text"), () => "")) > 0) emit({ k: "t", t: cap(b.text), ...(stop === "stop" ? { a: 1 } : {}) });
-    else if (b.type === "toolCall") emit({ k: "u", n: alt(() => get(b, "name"), () => "tool"), id: get(b, "id") });
+    if (b.type === "text" && len(alt(() => get(b, "text"), () => "")) > 0) emit({ k: "t", t: cap(b.text), ...(stop === "stop" ? { a: 1 } : {}), ...(typeof l.id === "string" ? { id: l.id } : {}) });
+    else if (b.type === "toolCall") emit({ k: "u", n: alt(() => get(b, "name"), () => "tool"), id: get(b, "id"), ts });
   }
   const u = alt(() => get(m, "usage"), () => null);
   if (isObj(u) && gt0(alt(() => get(u, "totalTokens"), () => 0))) {
@@ -515,6 +516,11 @@ function piReply(l, m, emit) {
   if (stop === "aborted") emit({ k: "i", ts });
   else if (stop === "stop" || stop === "length" || stop === "error") emit({ k: "d", ts });
 }
+function piResult(id, ts, err, o, emit) {
+  if (typeof id !== "string") return;
+  const f = firstLine(o);
+  emit({ k: "x", id, ts, f: typeof err === "boolean" ? err : null, ...(f !== null ? { o: f } : {}) });
+}
 function extractPi(l, emit) {
   const ty = get(l, "type");
   if (ty === "message") {
@@ -522,6 +528,14 @@ function extractPi(l, emit) {
     const role = get(m, "role");
     if (role === "user") piPrompt(l, m, emit);
     else if (role === "assistant") piReply(l, m, emit);
+    else if (role === "toolResult") {
+      const c = get(m, "content");
+      const o = typeof c === "string" ? c : Array.isArray(c) && isObj(c[0]) && c[0].type === "text" ? get(c[0], "text") : null;
+      piResult(get(m, "toolCallId"), get(l, "timestamp"), get(m, "isError"), o, emit);
+    }
+  } else if (ty === "_x") {
+    const ids = get(l, "ids");
+    piResult(Array.isArray(ids) ? ids[0] : undefined, get(l, "ts"), get(l, "err"), get(l, "o"), emit);
   } else if (ty === "compaction") emit({ k: "c", ts: get(l, "timestamp") });
   else if (ty === "session_info" && typeof get(l, "name") === "string" && len(l.name) > 0) emit({ k: "title", t: l.name });
   else if (ty === "model_change") emit({ k: "ctx", m: alt(() => get(l, "modelId"), () => null), e: null });
@@ -616,11 +630,19 @@ function extractAgy(l, emit) {
 
 // ---- calls.sh ----
 
-function whole(id, x) {
-  const w = tostr(x);
-  return { id, k: "whole", in: slice(w, 0, 16384), len: len(w) };
+// calls.sh --page: the part asked for is one page of it, and a result's line says how many
+// characters the whole result has.
+function page(s, env) {
+  const f = Number(env.THREADS_FROM);
+  return slice(s, f, f + Number(env.THREADS_MAX));
 }
+function whole(id, x, env) {
+  const w = tostr(x);
+  return { id, k: "whole", in: env.THREADS_PART === "in" ? page(w, env) : slice(w, 0, 16384), len: len(w) };
+}
+const outmore = (s, env) => (env.THREADS_PART === "out" ? { chars: len(s) } : {});
 function outcap(s, env) {
+  if (env.THREADS_PART === "out") return page(s, env);
   if (env.THREADS_WHOLE === "2") return s;
   if (env.THREADS_WHOLE === "1") return len(s) <= 4194304 ? s : `${slice(s, 0, 4194304)}\n\n… (cut at 4,194,304 characters of ${len(s)})`;
   return slice(s, 0, 24576);
@@ -638,11 +660,11 @@ function callsClaude(l, emit, named, env) {
       const input = alt(() => get(b, "input"), () => ({}));
       const pick = isObj(input) ? alt(...["command", "file_path", "path", "pattern", "query", "url", "description", "prompt"].map((k) => () => get(input, k)), () => tojson(input)) : input;
       emit({ id: b.id, k: "in", ts: get(l, "timestamp"), in: slice(tostr(pick), 0, 400) });
-      if (env.THREADS_DETAIL === "1") emit(whole(b.id, isObj(input) && typeof get(input, "command") === "string" ? input.command : typeof input === "string" ? input : tojson(input)));
+      if (env.THREADS_DETAIL === "1") emit(whole(b.id, isObj(input) && typeof get(input, "command") === "string" ? input.command : typeof input === "string" ? input : tojson(input), env));
       if (env.THREADS_ARGS === "1") emit({ id: b.id, k: "args", args: isObj(input) ? input : { value: input }, ...(get(b, "input") === null ? {} : { raw: b.input }) });
     } else if (b.type === "tool_result" && inWant(want, get(b, "tool_use_id"))) {
       const o = text(get(b, "content"));
-      emit({ id: b.tool_use_id, k: "out", ts: get(l, "timestamp"), err: get(b, "is_error") === true, out: outcap(o, env), lines: lineCount(o) });
+      emit({ id: b.tool_use_id, k: "out", ts: get(l, "timestamp"), err: get(b, "is_error") === true, out: outcap(o, env), lines: lineCount(o), ...outmore(o, env) });
     }
   }
 }
@@ -706,7 +728,7 @@ function callsCodex(l, emit, named, env) {
   const ty = get(p, "type");
   if (ty === "function_call" || ty === "custom_tool_call" || ty === "local_shell_call") {
     emit({ id, k: "in", ts, in: codexInput(p) });
-    if (env.THREADS_DETAIL === "1") emit(whole(id, codexWholeIn(p)));
+    if (env.THREADS_DETAIL === "1") emit(whole(id, codexWholeIn(p), env));
     if (env.THREADS_ARGS === "1") emit({ id, k: "args", ...codexArgs(p) });
   } else if (ty === "function_call_output" || ty === "custom_tool_call_output") {
     const raw = get(p, "output");
@@ -714,7 +736,7 @@ function callsCodex(l, emit, named, env) {
     const t = isObj(o) && has(o, "output") ? codexText(o.output) : codexText(o);
     const err = (isObj(o) && (!eq(alt(() => opt(() => get(o, "metadata", "exit_code")), () => 0), 0) || get(o, "success") === false))
       || split(t, "\n").slice(0, 8).some((s) => CODEX_ERR.test(s));
-    emit({ id, k: "out", ts, err, out: outcap(t, env), lines: lineCount(t) });
+    emit({ id, k: "out", ts, err, out: outcap(t, env), lines: lineCount(t), ...outmore(t, env) });
   }
 }
 function callsPi(l, emit, named, env) {
@@ -731,7 +753,7 @@ function callsPi(l, emit, named, env) {
       const a = typeof raw === "string" ? parseOr(raw) : raw;
       const pick = isObj(a) ? alt(...["command", "path", "file_path", "pattern", "query", "url"].map((k) => () => get(a, k)), () => tojson(a)) : a;
       emit({ id: get(b, "id"), k: "in", ts, in: slice(tostr(pick), 0, 400) });
-      if (env.THREADS_DETAIL === "1") emit(whole(b.id, isObj(a) && typeof get(a, "command") === "string" ? a.command : typeof a === "string" ? a : tojson(a)));
+      if (env.THREADS_DETAIL === "1") emit(whole(b.id, isObj(a) && typeof get(a, "command") === "string" ? a.command : typeof a === "string" ? a : tojson(a), env));
       if (env.THREADS_ARGS === "1") {
         const x = typeof raw === "string" ? tryParse(raw) : raw;
         emit({ id: b.id, k: "args", ...(x === UNREAD ? { unread: true } : isObj(x) ? { args: x } : { args: { value: x } }) });
@@ -741,7 +763,7 @@ function callsPi(l, emit, named, env) {
     const o = text(get(m, "content"));
     const isErr = get(m, "isError");
     const ms = get(m, "durationMs");
-    emit({ id: m.toolCallId, k: "out", ts, err: typeof isErr === "boolean" ? isErr : null, out: outcap(o, env), lines: lineCount(o), ...(typeof ms === "number" ? { ms } : {}) });
+    emit({ id: m.toolCallId, k: "out", ts, err: typeof isErr === "boolean" ? isErr : null, out: outcap(o, env), lines: lineCount(o), ...outmore(o, env), ...(typeof ms === "number" ? { ms } : {}) });
   }
 }
 const AGY_ID = new RegExp(`^s([0-9]+)\\.([0-9]+)${END}`, "u");
@@ -772,7 +794,7 @@ function callsAgy(l, emit, named, env, state) {
       const a = alt(() => get(tc, "args"), () => ({}));
       const pick = isObj(a) ? alt(...["CommandLine", "Path", "query", "Query", "Url", "Message", "TaskId"].map((k) => () => get(a, k)), () => tojson(a)) : a;
       emit({ id: w.id, k: "in", ts: get(l, "created_at"), in: slice(tostr(pick), 0, 400) });
-      if (env.THREADS_DETAIL === "1") emit(whole(w.id, isObj(a) && typeof get(a, "CommandLine") === "string" ? a.CommandLine : typeof a === "string" ? a : tojson(a)));
+      if (env.THREADS_DETAIL === "1") emit(whole(w.id, isObj(a) && typeof get(a, "CommandLine") === "string" ? a.CommandLine : typeof a === "string" ? a : tojson(a), env));
       if (env.THREADS_ARGS === "1") emit({ id: w.id, k: "args", args: isObj(a) ? a : { value: a } });
     }
   } else if (l.type === "GENERIC" && st !== "RUNNING" && st !== "PENDING") {
@@ -784,7 +806,7 @@ function callsAgy(l, emit, named, env, state) {
       let o = lines.slice(body).join("\n");
       if (o === "" && failed) o = tostr(alt(() => get(l, "error"), () => ""));
       const done = lines.slice(0, body).filter((s) => s.startsWith("Completed At: ")).map((s) => slice(s, 14));
-      emit({ id: w.id, k: "out", ts: alt(() => (done.length ? done[done.length - 1] : null), () => get(l, "created_at")), err: failed ? true : null, out: outcap(o, env), lines: lineCount(o) });
+      emit({ id: w.id, k: "out", ts: alt(() => (done.length ? done[done.length - 1] : null), () => get(l, "created_at")), err: failed ? true : null, out: outcap(o, env), lines: lineCount(o), ...outmore(o, env) });
     }
   }
 }
@@ -985,6 +1007,8 @@ const X_TS = /"timestamp":"(\d{4}-\d\d-\d\dT[0-9:.]{1,20}Z?)"/;
 const X_TEXT = /"content":(?:"|\[\{"type":"text","text":")((?:[^"\\]|\\[^\n]){0,600})/;
 const X_HALF = /(?<!\\)((?:\\\\)*)\\u(?:[dD][89abAB][0-9A-Fa-f]{2}|[0-9A-Fa-f]{0,3})$/;
 const CODEX_OUT = /"type":"(?:function_call_output|custom_tool_call_output)"/;
+const PI_ID = /"toolCallId":"([0-9A-Za-z_.:|-]{1,200})"/;
+const PI_ERR = /"isError":(true|false)/;
 const CODEX_ID = /"call_id":"([0-9A-Za-z_.:|-]{1,200})"/;
 const CODEX_TS = /^\{"timestamp":"([^"\\]{1,40})"/;
 const CODEX_ORD = /^\{"timestamp":"[^"\\]{0,40}","ordinal":(\d+)/;
@@ -1010,6 +1034,26 @@ const BYTES = {
       o = `,"o":"${t}"`;
     }
     return `{"type":"_x","ts":${ts ? `"${ts[1]}"` : "null"},"ids":[${ids.map((i) => `"${i}"`).join(",")}],"err":${l.includes('"is_error":true')}${o}}\n`;
+  },
+  // extract.sh, Pi: a toolResult line becomes a short "_x" line (its time, its call's id,
+  // isError or null, and the first 600 characters of its text as written).
+  "pre-pi": () => (l) => {
+    if (!l.includes('"role":"toolResult"')) return l;
+    const id = PI_ID.exec(l);
+    if (!id) return "";
+    const ts = X_TS.exec(l);
+    let o = "";
+    const m = X_TEXT.exec(l);
+    if (m) {
+      let t = m[1];
+      if (l[m.index + m[0].length] !== '"') {
+        t = t.replace(/[\xC0-\xFF][\x80-\xBF]*$/, "");
+        while (X_HALF.test(t)) t = t.replace(X_HALF, "$1");
+      }
+      o = `,"o":"${t}"`;
+    }
+    const err = PI_ERR.exec(l);
+    return `{"type":"_x","ts":${ts ? `"${ts[1]}"` : "null"},"ids":["${id[1]}"],"err":${err ? err[1] : "null"}${o}}\n`;
   },
   // extract.sh, Codex: a call's output line becomes a short "_x" line, and the lines the
   // reader has no use for are dropped. The first argument keeps reasoning lines when it is

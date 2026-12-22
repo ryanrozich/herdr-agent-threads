@@ -23,6 +23,7 @@
      {
       "kind": "message",
       "text": "Checking how the cart adds up tax.",
+      "by": 0,
       "start": 1793523604000,
       "end": null
      },
@@ -60,6 +61,7 @@
      {
       "kind": "message",
       "text": "Tax is rounded on each line and then summed, so three lines can round up three times.\n\n- `cart/total.ts` rounds in `lineTax()`\n- The receipt sums the rounded values\n\nRounding once, on the order's tax total, fixes it. Want me to change it?",
+      "by": 1,
       "start": 1793523617000,
       "end": 1793523617000
      }
@@ -122,6 +124,7 @@
      {
       "kind": "message",
       "text": "Done. `totalTax()` now rounds once, and `cart/total.test.ts` checks three items at $3.33 come to $10.79 with tax. All 214 tests pass.",
+      "by": 1,
       "start": 1793523705000,
       "end": 1793523705000
      }

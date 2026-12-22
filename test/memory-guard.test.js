@@ -147,6 +147,13 @@ async function follow({ open, files, step, steps, long = false }) {
     // What the harness itself keeps of what a pane drew is not the pane's.
     H.log = [];
     for (const l of [mdSources, overlays, closed, views, editors, scrollHandles]) l.length = 0;
+    // One turn of the event loop before the reading. Turns a trim let go of can still be named
+    // by work the loop has queued and not run (seen: the turns of up to 14 steps in a row, 14,000
+    // to 29,000 objects, none of them reachable from a pane, all gone after one setImmediate;
+    // a microtask or a 0 ms timer did not free them, nor did collecting twice more). Read then,
+    // they made one run in ten fail the objects bound below. The loop runs them here, so the
+    // collection in heapObjects() takes what a trim let go of.
+    await new Promise((r) => setImmediate(r));
     const objects = heapObjects();
     out.push({
       est: windowBytes(), weight: weight(panes), objects,
@@ -180,7 +187,8 @@ function level(samples, least) {
   expect(most(late, "weight")).toBeLessThanOrEqual(most(early, "weight") * 1.02);
   // The heap's count is not the panes' alone: the engine makes some thousand objects of its own
   // at a moment that moves from run to run (seen: 1,300 in one run of five, 4% of the heap here),
-  // so it is held to 10%. The two readings above are exact and carry the 2% bound.
+  // so it is held to 10%. The two readings above are exact and carry the 2% bound. Each
+  // reading is taken after a turn of the event loop (follow), or queued work holds turns in it.
   expect(most(late, "objects")).toBeLessThanOrEqual(most(early, "objects") * 1.1);
   // One record under its call and one under its agent for each turn still held, and no more.
   expect(most(late, "agents")).toBeLessThanOrEqual(most(early, "agents") * 1.02);

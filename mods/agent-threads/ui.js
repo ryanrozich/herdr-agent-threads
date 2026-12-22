@@ -48,8 +48,8 @@ export function keyAction(e, filtering = false, quoteKey = "q") {
 const LEDGER_KEYS = {
   up: "lprev", k: "lprev", down: "lnext", j: "lnext", home: "lfirst", end: "llast", enter: "ldetail", space: "ldetail",
   f: "lfail", m: "luser", y: "trajectory", escape: "escape", t: "focus", ",": "settings", "?": "keys",
-  "-": "narrower", "=": "wider", b: "timeline",
-  // A call's detail: its tabs, and its result in the viewer.
+  "-": "narrower", "=": "wider", b: "timeline", e: "dock",
+  // A call's detail: its tabs, and its output in the viewer.
   "[": "ltabPrev", "]": "ltabNext", o: "lview",
 };
 export function ledgerKey(e) {
@@ -118,25 +118,27 @@ export function keyInstaller(bindings) {
 // bottom: the Trajectory pane along the bottom of the tab, where - and = do nothing.
 // timeline: the pane is wide enough for the timeline (TRD-23), which b shows and hides.
 // call: the detail shows a call, whose result o opens in the viewer; "tabs" where it has tabs,
-// which [ and ] step.
+// which [ and ] step. tabs: the detail shows another row that has tabs (a turn's heading, a text
+// the model wrote).
 // herdr: the keys that reach the mod from anywhere (modKeys), as a last group. Left out, the
 // sheet has no such group.
-export function keySheet(quoteKey = "q", { outline = true, ledger = false, call = false, inPane = false, bottom = false, timeline = false, herdr = null } = {}) {
-  const groups = paneKeys(quoteKey, { outline, ledger, call, inPane, bottom, timeline });
+export function keySheet(quoteKey = "q", { outline = true, ledger = false, call = false, tabs = false, inPane = false, bottom = false, timeline = false, herdr = null } = {}) {
+  const groups = paneKeys(quoteKey, { outline, ledger, call, tabs, inPane, bottom, timeline });
   return herdr?.length ? [...groups, ["From anywhere in Herdr", herdr.map((k) => [k.keys, k.row])]] : groups;
 }
-function paneKeys(quoteKey, { outline, ledger, call, inPane, bottom, timeline }) {
+function paneKeys(quoteKey, { outline, ledger, call, tabs, inPane, bottom, timeline }) {
   const pin = (k) => quoteKey !== k;
   if (ledger) return [
     ["Inspector", [
       [["↑", "↓", "j", "k"], "Move between steps"], [["Home", "End"], "First or last step"], [["↵", "Space"], "Show or hide the detail"],
       [["f", "Shift f"], "Next or previous failed call"], [["m", "Shift m"], "Next or previous user message"],
       ...(timeline ? [[["b"], "Show or hide the timeline"]] : []),
-      ...(call === "tabs" ? [[["[", "]"], "The detail's Input or Result tab"]] : []),
-      ...(call ? [[["o"], "Open the call's result in the viewer"]] : []),
+      ...(call === "tabs" || tabs ? [[["[", "]"], "The detail's previous or next tab"]] : []),
+      ...(call ? [[["o"], "Open the call's output in the viewer"]] : []),
       [["y"], inPane ? "Back to the Chat" : "Go to the Chat"], [["Esc"], inPane ? "Close the detail, then back to the Chat" : "Close the detail"],
     ]],
     ["Pane", [
+      ...(inPane ? [] : [[["e"], bottom ? "Move the Inspector back to the right of the Chat" : "Move the Inspector to the bottom of the tab"]]),
       ...(inPane || bottom ? [] : [[["-", "="], "Make the Inspector pane narrower or wider"]]),
       [["t"], "Show the turn in the terminal"], [[","], "Settings"], [["?"], "Show or hide this sheet"],
     ]],

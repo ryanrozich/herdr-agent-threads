@@ -134,8 +134,9 @@ test("the same transcript path on two machines gives two results, one for each m
 test("a machine that cannot be reached leaves the pane saying the session is not read", async () => {
   const here = localLocates();
   const [v] = await panesOn(["m9/t4"], { name: "claude", argv: ["claude"], pid: PID, cwd: CWD });
-  expect(v.res).toEqual({ kind: "remote", on: "m9", unreachable: true });
-  expect(H.log.filter((e) => e[0] === "exec-on").map((e) => e[1])).toEqual(["m9"]);
+  // Asked three times before the pane says so (test/remote-hello.test.js), with why.
+  expect(v.res).toEqual({ kind: "remote", on: "m9", unreachable: true, why: "hc exec: machine m9 is not connected", tries: 3 });
+  expect(H.log.filter((e) => e[0] === "exec-on").map((e) => e[1])).toEqual(["m9", "m9", "m9"]);
   expect(here).toEqual([]);
 });
 

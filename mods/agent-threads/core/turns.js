@@ -284,7 +284,12 @@ function newTurn(s, e) {
     steps: [],
     // When the text after the last call began (the reply's or the next text step's start).
     afterAt: null,
+    // The response that wrote the newest of those texts (say, byOf).
+    afterBy: null,
     usage: {},
+    // The id of the newest count in usage: an id of digits alone sorts first among an object's
+    // keys, so the newest is not always the last of them (core/usage.js).
+    usageLast: null,
     // Codex names the model before the prompt it applies to (a "ctx" event).
     model: s.ctx?.m ?? null,
     effort: s.ctx?.e ?? null,
@@ -347,6 +352,10 @@ function say(w, e) {
   } else if (e.a && w.after.note) noteStep(w);
   const after = w.after;
   if (!after.length) w.afterAt = ms(e.ts);
+  // The response that wrote it: its id where the text's line names one (Claude Code, Pi), else
+  // how many counts the turn has so far, since the next count to come is then its response's
+  // (Codex, OpenCode and Antigravity write a response's count after its text).
+  if (w.usage) w.afterBy = typeof e.id === "string" && e.id ? e.id : Object.keys(w.usage).length;
   after.push(e.t);
   if (e.a) after.marked = after.length;
   // Once the row has ended, a note after its answer is work at once: no end need follow it.
@@ -356,6 +365,21 @@ function say(w, e) {
   after.held = w.held ?? 0;
 }
 
+// by, on a text or final step: the response that wrote it. Its id where the text's line names
+// one (the key of its count in turn.usage, once that count has come), else its place among the
+// turn's counts (the values of turn.usage, in order). The Inspector's Usage tab reads it
+// (core/usage.js responseOf). An id is never swapped for a place: a key of digits alone sorts
+// before the others, so a place taken now could be another count's later. Where the count is
+// in hand, the step holds the key's own string, not a second copy of it.
+function byOf(w) {
+  const b = w.afterBy;
+  if (b == null) return null;
+  if (typeof b !== "string") return { by: b };
+  const keys = Object.keys(w.usage ?? {});
+  const i = keys.indexOf(b);
+  return { by: i >= 0 ? keys[i] : b };
+}
+
 // Before a call, or a note: the marked texts leave `after` as one final, whole.
 function takeFinal(w) {
   const { marked, thought, held } = w.after;
@@ -363,7 +387,7 @@ function takeFinal(w) {
   const t = w.after.join("\n\n").trim();
   if (t) {
     const reason = w.reasoning?.slice(0, thought).join("\n\n") || "";
-    const step = { k: "final", t, ...(reason ? { r: reason } : {}), ...(held ? { h: held } : {}), ...(w.afterAt != null ? { at: w.afterAt } : {}) };
+    const step = { k: "final", t, ...(reason ? { r: reason } : {}), ...(held ? { h: held } : {}), ...(w.afterAt != null ? { at: w.afterAt } : {}), ...byOf(w) };
     w.steps.push(step);
     (w.finals ??= []).push(step);
     if (w.reasoning) w.reasoning = w.reasoning.slice(thought);
@@ -371,6 +395,7 @@ function takeFinal(w) {
   }
   w.after = [];
   w.afterAt = null;
+  if (w.afterBy != null) w.afterBy = null;
 }
 
 // A note that another answer follows, with no call between: a step of the work, with the
@@ -389,6 +414,7 @@ function noteStep(w) {
   }
   w.after = [];
   w.afterAt = null;
+  if (w.afterBy != null) w.afterBy = null;
 }
 
 // The text since the last call as a step of the work. Returns what reasoning the step does not
@@ -401,7 +427,7 @@ function textStep(turn, text, reason) {
     turn.stepsDropped = (turn.stepsDropped ?? 0) + 1;
     return held + (reason ? turn.reasoning.length : 0);
   }
-  turn.steps.push({ k: "text", t: text.length > STEP_TEXT ? `${text.slice(0, STEP_TEXT - 1)}…` : text, cut: text.length > STEP_TEXT, ...(reason ? { r: reason } : {}), ...(held ? { h: held } : {}), ...(turn.afterAt != null ? { at: turn.afterAt } : {}) });
+  turn.steps.push({ k: "text", t: text.length > STEP_TEXT ? `${text.slice(0, STEP_TEXT - 1)}…` : text, cut: text.length > STEP_TEXT, ...(reason ? { r: reason } : {}), ...(held ? { h: held } : {}), ...(turn.afterAt != null ? { at: turn.afterAt } : {}), ...byOf(turn) });
   return 0;
 }
 
@@ -412,6 +438,7 @@ function foldNote(turn) {
   if (held || turn.held) turn.held = held;
   turn.after = [];
   turn.afterAt = null;
+  turn.afterBy = null;
   if (turn.reasoning) turn.reasoning = [];
 }
 
@@ -673,7 +700,7 @@ function applyOne(s, e) {
       // A background wake-up's tool calls are counted apart from the prompt's own.
       // toolNames counts the prompt's own calls by name, so its kinds add up to tools.
       if (s.seg === "follow") { cur.followTools++; cur.wakeTools++; } else { cur.tools++; cur.toolNames[e.n] = (cur.toolNames[e.n] ?? 0) + 1; }
-      if (s.seg === "own") { addStep(s, cur, e.n, e.id, e); cur.after = []; cur.afterAt = null; if (cur.reasoning) cur.reasoning = []; if (cur.held) cur.held = 0; }
+      if (s.seg === "own") { addStep(s, cur, e.n, e.id, e); cur.after = []; cur.afterAt = null; cur.afterBy = null; if (cur.reasoning) cur.reasoning = []; if (cur.held) cur.held = 0; }
       else {
         // A marked text of this wake-up keeps its place: what it says next takes one of its own.
         if (cur.latestParts.marked) s.updateAt = null;
@@ -687,6 +714,7 @@ function applyOne(s, e) {
       const was = cur.usage[e.id];
       // w: the context window the agent stated with this count (Codex only), kept beside it.
       cur.usage[e.id] = e.w > 0 ? { ...e.u, w: e.w } : e.u;
+      cur.usageLast = e.id;
       if (e.m) cur.model = e.m;
       // The loading chart (core/burn.js): only what this count adds, since an id can come again
       // (Claude Code streams a message; Codex repeats a count).
@@ -776,7 +804,7 @@ function applyOne(s, e) {
       s.calls.delete(e.id);
       c.info.rt = ms(e.ts);
       c.info.f = typeof e.f === "boolean" ? e.f : null;
-      // The first line of its result (Claude Code's reader only), for the Trajectory's row.
+      // The first line of its result (Claude Code's and Pi's readers), for the Trajectory's row.
       if (typeof e.o === "string" && e.o) c.info.o = [...e.o].slice(0, 80).join(""); // characters, as extract.jq counts them
       s.xTurn = c.turn;
       return;
@@ -937,6 +965,13 @@ export function turnSums(turns, from = 0, to = turns.length, base = null) {
       // The window stated with the same count, or none: never one from an earlier count.
       a.window = u.w > 0 ? u.w : null;
     }
+    // The newest count is the one the turn names: an id of digits alone sorts first among
+    // the keys, so the last value is not always the newest.
+    const last = t.usage?.[t.usageLast];
+    if (last) {
+      a.context = (last.i ?? 0) + (last.cr ?? 0) + (last.cc ?? 0);
+      a.window = last.w > 0 ? last.w : null;
+    }
   }
   return a;
 }
@@ -1088,6 +1123,19 @@ export function matchPlace(turns, turn, q) {
   for (let i = placeOf(turns, turn.n) - 1; i >= 0 && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--)
     if (turns[i].prompt.toLowerCase().includes(needle)) return "question";
   return null;
+}
+
+// Every text matchPlace looks at for a row, so q matches the row exactly when one of these
+// holds it, case aside: its prompt, reply and sender, its answer on another row, and the
+// questions it answers. The session server's search index keeps these (server/searchindex.js).
+export function searchTexts(turns, turn) {
+  const out = [turn.prompt, reply(turn)];
+  if (turn.sender?.name) out.push(turn.sender.name);
+  const n = turn.answeredIn ?? turn.answeredBy;
+  if (n) out.push(reply(turnBy(turns, n) ?? { after: [] }));
+  if (turn.self) return out;
+  for (let i = placeOf(turns, turn.n) - 1; i >= 0 && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--) out.push(turns[i].prompt);
+  return out;
 }
 
 // How many of a session's oldest turns a search need not look at again: none of them changed

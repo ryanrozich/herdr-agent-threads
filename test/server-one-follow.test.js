@@ -7,7 +7,7 @@
 // answers the same through the client as without it.
 import { afterAll, expect, test } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { followBox } from "../mods/agent-threads/server/daemon.js";
@@ -256,13 +256,31 @@ async function waiting(env) {
   return { p, done };
 }
 const inBox = (box) => readdirSync(box).sort();
+// A waiting request the daemon's client has taken from the box: its q file was there and is
+// gone. core/rpc.sh makes the reply's pipe, writes the q file, starts its watcher and its reader,
+// sets its signal trap, and only then tells the client, which removes the q file. So from here
+// the trap is set. The pipe alone says less: a signal between the pipe and the trap ends the
+// shell with no trap run (seen in CI as exit code null where 7 was expected). The box is
+// watched from before the request starts, so the q file is not missed however slow this
+// process is.
+async function taken(env, box) {
+  const seen = new Set();
+  const w = watch(box, (_, name) => { if (name) seen.add(String(name)); });
+  try {
+    const r = await waiting(env);
+    const q = `q.${r.p.pid}`;
+    const gone = () => seen.has(q) && !existsSync(join(box, q));
+    for (let i = 0; i < 1000 && !gone(); i++) await sleep(10);
+    expect(gone()).toBe(true);
+    return r;
+  } finally { w.close(); }
+}
 
 test("a request ended by a signal ends at once and leaves nothing in the box", async () => {
   const h = home();
   const { env, box } = await up(h);
-  const { p, done } = await waiting(env);
-  for (let i = 0; i < 100 && inBox(box).length < 3; i++) await sleep(20);
-  expect(inBox(box)).toContain(`r.${p.pid}`);
+  const { p, done } = await taken(env, box);
+  expect(inBox(box)).toEqual(["in", "pid", `r.${p.pid}`]);
   const t0 = Date.now();
   p.kill("SIGTERM");
   const end = await done;
@@ -276,9 +294,8 @@ test("a request ended by a signal ends at once and leaves nothing in the box", a
 test("a request killed outright has its pipe cleared from the box by its own watcher", async () => {
   const h = home();
   const { env, box } = await up(h);
-  const { p, done } = await waiting(env);
-  for (let i = 0; i < 100 && inBox(box).length < 3; i++) await sleep(20);
-  expect(inBox(box)).toContain(`r.${p.pid}`);
+  const { p, done } = await taken(env, box);
+  expect(inBox(box)).toEqual(["in", "pid", `r.${p.pid}`]);
   p.kill("SIGKILL");
   await done;
   for (let i = 0; i < 80 && inBox(box).length > 2; i++) await sleep(50);

@@ -17,7 +17,7 @@ Run them in this order, the order CI runs them (`.github/workflows/ci.yml`). The
 | Lint file size | `sh test/lint-size.sh` | every file Biome lints is under its 1 MiB limit, so Biome skips none | seconds |
 | Shell scripts | `shellcheck -S warning $(git ls-files '*.sh')` | the installer and the scripts have no warnings | seconds |
 | Extractor syntax | `for f in mods/*/core/extract*.jq; do echo '"x"' \| jq -R -f "$f" > /dev/null; done` | every jq extractor parses | instant |
-| Tests | `sh test/leftover-check.sh` | `bun test` passes and leaves nothing behind | about a minute in CI |
+| Tests | `sh test/leftover-check.sh` | `bun test` passes and leaves nothing behind | about 15 minutes in CI |
 
 `test/leftover-check.sh` runs `bun test` with `TMPDIR` set to a fresh folder. It fails, naming what it found, when anything is left in that folder after the run, whatever call made it, or when a process of the run is still alive 10 seconds after it ends. A temp folder a test made with `mkdtempSync(join(tmpdir(), ...))` and never removed is exactly such a leftover. A file written to a fixed path outside the temp folder is not seen by the check at all, so write temp files only under `tmpdir()`. Fix the test that left it; never loosen the check.
 

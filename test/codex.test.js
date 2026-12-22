@@ -101,7 +101,7 @@ test("builds turns from a Codex rollout", () => {
   expect(reply(plain)).toBe("It rounds tax per line.");
   expect(plain.tools).toBe(1);
   // A text step and a call carry their times; this call records no id, so no result joins it.
-  expect(plain.steps).toEqual([{ k: "text", t: "Looking at the cart test.", cut: false, at: Date.parse("2026-01-02T03:00:04.000Z") },
+  expect(plain.steps).toEqual([{ k: "text", t: "Looking at the cart test.", cut: false, at: Date.parse("2026-01-02T03:00:04.000Z"), by: 0 },
     { k: "group", calls: ["exec_command"], count: 1, info: [{ in: null, at: Date.parse("2026-01-02T03:00:05.000Z"), rt: null, f: null }] }]);
   expect(plain.model).toBe("gpt-5.5-codex");
   expect(plain.effort).toBe("medium");

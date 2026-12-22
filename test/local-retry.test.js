@@ -165,8 +165,17 @@ test("the count takes a link that went down without coming up, and not one close
   expect(w.localNo?.why).toBe("no node");
   expect(w.wsDownAt).toBe(c.downAt);
   // The switch turned on by hand lets all of it go.
+  // The down link is still the window's (another pane is on it), and inside its wait.
+  w.ws = c;
+  expect(localLink(fakeCx(), owner, { info: async () => null, mod: wsOk, shown: () => true })).toBe(c);
   clearLocalNo();
   expect([w.wsFails, w.localNo, w.wsDownAt]).toEqual([0, null, null]);
+  // So the next pane to ask opens a new link at once, not the down one for its ten minutes.
+  let again = 0;
+  const d = localLink(fakeCx(), owner, { info: async () => { again++; return null; }, mod: wsOk, shown: () => true });
+  expect(d).not.toBe(c);
+  expect(await d.ready()).toBe(false);
+  expect(again).toBe(1);
 });
 
 test("a down link let go by the window keeps its wait: no link is opened inside it, one is after it, and a link that comes up ends it", async () => {
