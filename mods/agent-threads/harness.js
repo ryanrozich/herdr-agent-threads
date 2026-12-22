@@ -38,6 +38,8 @@ export const MARKS = {
 
 const base = (p) => (p ?? "").split("/").pop().replace(/^-/, "");
 const WRAPPERS = new Set(["node", "bun", "deno"]);
+// Whether a foreground program is one of those running a script, as an agent's launcher does.
+export const runsScript = (fg) => WRAPPERS.has(base(fg?.argv?.[0] ?? fg?.name)) && (fg?.argv?.length ?? 0) > 1;
 
 // Which agent a terminal's foreground program is, or null. A package manager's launcher runs
 // under node, so the script it runs counts too. A process named for a version ("2.1.316") is

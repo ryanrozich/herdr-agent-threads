@@ -302,6 +302,16 @@ test("quoteForeground: a remote answer alone, with a working agent's own status 
     expect(quoteForeground({ ...child, status: { app: "claude-code", state } }, null, true).harness, String(state)).toBe(null);
   }
   expect(quoteForeground({ ...child, status: { app: "an-unknown-app", state: "working" } }, null, true).harness).toBe(null);
+  // A launcher that stays in front of its agent (Linux names node's process MainThread): the
+  // agent counts in every state it reports, and not without a report.
+  const launcher = { foreground: { name: "MainThread", argv: ["node", "/usr/local/bin/launch", "seat"] } };
+  for (const state of ["working", "idle", "done", "blocked", "error"]) {
+    expect(quoteForeground({ ...launcher, status: { app: "claude-code", state } }, null, true), state).toMatchObject({ claude: true, viaStatus: true });
+  }
+  expect(quoteForeground(launcher, { app: "claude-code" }, true).harness).toBe(null);
+  expect(quoteForeground({ ...launcher, status: { app: "claude-code" } }, null, true).harness).toBe(null);
+  // node with no script is a prompt of its own, not a launcher.
+  expect(quoteForeground({ foreground: { name: "node", argv: ["node"] }, status: { app: "claude-code", state: "idle" } }, null, true).harness).toBe(null);
   // A shell in front stays a shell, and the agent in front needs no status.
   expect(quoteForeground({ foreground: { name: "zsh", argv: ["-zsh"] }, status: working }, null, true)).toMatchObject({ harness: null, shell: true });
   expect(quoteForeground({ foreground: { name: "2.1.345", argv: ["claude"] } }, null, true).claude).toBe(true);

@@ -226,3 +226,17 @@ test("the agent's state for a remote terminal is the one in its machine's answer
   const bare = await press("blocked", { foreground: agent });
   expect(bare.lastQuote).toMatchObject({ gate: "blocked", pasted: false });
 });
+
+test("a remote agent behind the launcher that started it is quoted into when its turn is done, and not while it waits on a prompt", async () => {
+  const launched = (state) => ({ foreground: { name: "MainThread", argv: ["node", "/usr/local/bin/launch", "seat"], pid: 44 }, status: { app: "claude-code", state } });
+  for (const [state, want] of [["done", true], ["idle", true], ["working", true], ["blocked", false]]) {
+    const { v, cx } = await remoteQuotePane();
+    H.hcOut = JSON.stringify(launched(state));
+    v.quote(cx, "button");
+    await settleCx(cx);
+    cx.flush();
+    expect(v.lastQuote, state).toMatchObject({ pasted: want });
+    expect(writes().includes("terminal.paste"), state).toBe(want);
+    if (!want) expect(v.toast.text).toContain("is waiting on a prompt");
+  }
+});
