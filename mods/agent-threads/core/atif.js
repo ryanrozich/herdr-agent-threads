@@ -299,7 +299,8 @@ async function main(argv) {
   const fs = await import("node:fs");
   const { join, dirname, basename, resolve, sep } = await import("node:path");
   const { fileURLToPath } = await import("node:url");
-  const { newSession, apply, parseChunk, nextChunk, replaced, rewindTail } = await import("./turns.js");
+  const { newSession } = await import("./turns.js");
+  const { readSession } = await import("./read.js");
   const here = dirname(fileURLToPath(import.meta.url));
   const sh = (script, args, env = {}) => cp.execFileSync("sh", [join(here, script), ...args], { encoding: "utf8", maxBuffer: 256 << 20, env: { ...process.env, ...env } });
   // A file's first line (a Codex rollout's session_meta), from its first 256 KB.
@@ -325,52 +326,48 @@ async function main(argv) {
     } catch { return null; } finally { if (fd != null) fs.closeSync(fd); }
   };
 
-  const read = (path, env, from = 0) => {
-    let s;
-    if (agent === "opencode") {
-      const [db, sid] = path.split("#");
-      s = newSession(sid, path);
-      s.keepWakes = true;
-      for (let guard = 0; guard < 100000; guard++) {
-        const r = parseChunk(sh("opencode.sh", ["read", db, sid, String(s.offset), "40"]));
-        if (replaced(s, r)) { Object.assign(s, newSession(sid, path)); s.keepWakes = true; continue; }
-        s.size = r.size;
-        if (r.rewind) rewindTail(s);
-        for (const e of r.events) apply(s, e);
-        s.offset += r.used;
-        if (s.offset >= r.size || r.used === 0) break;
-      }
-      return s;
-    }
+  // A session read whole through the one reader (core/read.js), its calls run one after the
+  // other; null when its file is gone. from: the byte offset it starts at, a function, since a
+  // file replaced meanwhile starts somewhere else.
+  const read = (path, env, from = () => 0) => {
+    const [db, sid] = agent === "opencode" ? path.split("#") : [];
     const agyId = agent === "antigravity" ? AGY_FILE.exec(resolve(path))?.[1] : undefined;
-    s = newSession(agyId ?? basename(path).replace(/\.jsonl$/, ""), path);
-    s.keepWakes = true;
-    s.offset = from;
-    const base = 1 << 20;
-    let chunk = base;
-    for (let guard = 0; guard < 100000 && chunk; guard++) {
-      const r = parseChunk(sh("extract.sh", [path, String(s.offset), String(chunk), agent, ...(reasoning ? ["reasoning"] : [])], env));
-      if (r.missing) return null;
-      s.size = r.size;
-      // Pi: the export takes each call's outcome and time from calls.sh alone (below), which
-      // reads the whole result. The reader's short result events and call times are for the pane.
-      for (const e of r.events) {
-        if (agent === "pi" && e.k === "x") continue;
-        apply(s, agent === "pi" && e.k === "u" ? { ...e, ts: undefined } : e);
+    const id = sid ?? agyId ?? basename(path).replace(/\.jsonl$/, "");
+    const fresh = () => Object.assign(newSession(id, path), { keepWakes: true, offset: from() });
+    // A replaced file's skipped lines are not the new one's.
+    const restart = () => { for (const k of skipped) if (k.startsWith(`${path}:`)) skipped.delete(k); return fresh(); };
+    // Pi: the export takes each call's outcome and time from calls.sh alone (below), which
+    // reads the whole result. The reader's short result events and call times are for the pane.
+    const event = agent === "pi" ? (e) => (e.k === "x" ? null : e.k === "u" ? { ...e, ts: undefined } : e) : null;
+    const extract = (s, chunk) => {
+      if (agent === "opencode") return sh("opencode.sh", ["read", db, sid, String(s.offset), String(chunk)]);
+      return (agent === "cursor" && chunk > LINE_MAX && stepPast(s, path))
+        || sh("extract.sh", [path, String(s.offset), String(chunk), agent, ...(reasoning ? ["reasoning"] : [])], env);
+    };
+    const steps = readSession(fresh(), { restart, event });
+    let r = steps.next();
+    while (!r.done) {
+      const y = r.value;
+      if (y.k === "call") {
+        let out = null;
+        let failed = null;
+        try { out = extract(y.s, y.chunk); } catch (err) { failed = err; }
+        r = failed ? steps.throw(failed) : steps.next(out);
+        continue;
       }
-      s.offset += r.used;
-      chunk = nextChunk(s, r.used, chunk, base);
-      // A line that did not fit and would need more than the ceiling: step past it rather than
-      // read it whole.
-      if (r.used === 0 && chunk > LINE_MAX) {
-        const end = nextNewline(path, s.offset);
-        if (end < 0) break;
-        skipped.add(`${path}:${end}`);
-        s.offset = end;
-        chunk = base;
-      }
+      if (y.k === "chunk" && y.skipped) skipped.add(`${path}:${y.s.offset}`);
+      r = steps.next();
     }
-    return s;
+    return r.value.end === "missing" ? null : r.value.s;
+  };
+  // extract.sh reads a Cursor line of any length. The export has a ceiling for it as for every
+  // other agent: what extract.sh prints for a line it skips, when the line at s.offset is over
+  // the ceiling, else null. The next chunk's check of the bytes before it has no mark to go by.
+  const stepPast = (s, path) => {
+    const end = nextNewline(path, s.offset);
+    if (end < 0 || end - s.offset <= LINE_MAX) return null;
+    s.anchor = null;
+    return `{"k":"file","size":${fs.statSync(path).size},"head":""}\n{"k":"chunk","used":${end - s.offset},"skipped":${end - s.offset}}`;
   };
 
   const fill = (s, path) => {
@@ -577,7 +574,7 @@ const LINE_MAX = Number(process.env.THREADS_LINE_MAX) > 0 ? Number(process.env.T
     const own = agent === "codex" && opts.env?.THREADS_FROM_ORDINAL === undefined
       && Number.isInteger(meta?.payload?.subagent_history_start_ordinal)
       ? { THREADS_FROM_ORDINAL: String(meta.payload.subagent_history_start_ordinal) } : {};
-    const s = read(path, { ...opts.env, ...own }, opts.from ?? 0);
+    const s = read(path, { ...opts.env, ...own }, opts.from);
     if (!s) return null;
     const results = fill(s, path);
     const thread = meta?.type === "session_meta" && typeof meta.payload?.id === "string" ? meta.payload.id : null;
@@ -635,7 +632,7 @@ const LINE_MAX = Number(process.env.THREADS_LINE_MAX) > 0 ? Number(process.env.T
           const want = typeof r.args?.prompt === "string" ? r.args.prompt.trim() : null;
           const fork = r.args?.subagent_type === "fork";
           // A fork's file starts with copies of its caller's records; its own start after them.
-          if (fork) child.from = copiedPrefix(child.file, path);
+          if (fork) { child.start = () => copiedPrefix(child.file, path); child.from = child.start(); }
           const got = want ? firstPrompt(child.file, child.from)?.trim() || null : null;
           if (want === "") { r.subReason = "the call's prompt is empty"; child = null; }
           else if (want != null && got != null && !(fork ? got.endsWith(want) : got === want)) { r.subReason = "its first prompt is not the call's prompt"; child = null; }
@@ -650,7 +647,7 @@ const LINE_MAX = Number(process.env.THREADS_LINE_MAX) > 0 ? Number(process.env.T
         }
       }
       const t = child && depth < SUB_DEPTH && !seen.has(child.file) && fs.existsSync(child.file)
-        ? build(child.file, { env: child.env, from: child.from ?? 0, root, id: root, trajectoryId: child.id, subs: opts.subs ?? (agent === "claude" ? join(path.replace(/\.jsonl$/, ""), "subagents") : undefined) }, depth + 1, new Set([...seen, child.file]))
+        ? build(child.file, { env: child.env, from: child.start, root, id: root, trajectoryId: child.id, subs: opts.subs ?? (agent === "claude" ? join(path.replace(/\.jsonl$/, ""), "subagents") : undefined) }, depth + 1, new Set([...seen, child.file]))
         : null;
       if (t) r.sub = t; else r.subMissing = true;
       results.set(c.call, r);
