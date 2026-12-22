@@ -13,6 +13,7 @@ import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apply, matchPlace, searchHead, newSession, nextChunk, noteSkip, parseChunk, readCap, remarkSenders, replaced, rewindTail } from "../core/turns.js";
+import { turnBy } from "../core/held.js";
 import { ALL_ROWS, agentWritesEnds, filterRows, ledgerItems, ledgerJoin, ledgerTotals, ledgerTurn, readingTurn, sessionHasEnds } from "../core/ledger.js";
 import { countSender, parseSenders } from "../core/senders.js";
 import { CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
@@ -208,7 +209,7 @@ function pageOf(s, from, since, max, base, summary = false) {
   let used = base;
   let n = from;
   for (; n <= s.turns.length; n++) {
-    const t = s.turns[n - 1];
+    const t = turnBy(s.turns, n);
     if (!t || (since != null && !(t.v > since))) continue;
     let json = JSON.stringify(summary ? summaryOf(t) : toWire(t));
     let size = Buffer.byteLength(json) + 1;
@@ -672,7 +673,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     // A later piece (at past 0, with the tv the first piece gave) is cut from the text that piece
     // was, kept in e.snaps, even when the turn changed since; the first piece, or one whose text
     // is no longer kept, from the turn as it is now, with its version as tv.
-    const t = s.turns[req.n - 1];
+    const t = turnBy(s.turns, req.n);
     const key = (v) => `${req.n}.${v}`;
     const old = (req.at ?? 0) > 0 && req.tv != null ? e.snaps.get(key(req.tv)) : undefined;
     const tv = old === undefined ? t.v : req.tv;
@@ -1041,7 +1042,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       if (!got) break;
       const n0 = n;
       for (const c of got.list) {
-        const t = s.turns[c - 1];
+        const t = turnBy(s.turns, c);
         const place = t ? matchPlace(s.turns, t, req.q) : null;
         n = c;
         if (place) matches.push({ n, in: place });

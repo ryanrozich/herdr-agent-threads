@@ -164,6 +164,7 @@ import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBy
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
+import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
 import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, renewOpen, renewIn, paneOpen, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
@@ -2432,13 +2433,13 @@ export default class Threads extends View {
         // A pin brought to a copy (carryPins) whose prompts were given new times: the turn of
         // the pin's number with the same prompt is its turn, and the pin takes its id.
         if (!turn && s.leftFile && s.loaded && pin.n > dropped) {
-          const t = s.turns[pin.n - dropped - 1];
+          const t = turnBy(s.turns, pin.n - dropped);
           const id = t ? turnId(s.turns, t, idsBefore(s)) : null;
           if (id && id.split("|")[1] === String(pin.id).split("|")[1]) { turn = t; pin.id = id; this.pinChangedLater(this.sessionKey(s)); }
         }
         const key = turn ? `${si}:${turn.n}` : null;
         if (turn) pin.n = turn.n + dropped;
-        const live = turn ? this.isLive(s, si, turn.n - 1) : false;
+        const live = turn ? this.isLive(s, si, placeOf(s.turns, turn.n)) : false;
         // An open, selected turn is being read, so nothing in it is new.
         if (turn && !live && key === this.sel && this.open.has(key)) {
           const seen = seenOf(turn);
@@ -3888,7 +3889,7 @@ export default class Threads extends View {
   keepTop(si) {
     this.tcut = (this.tcut ?? 0) + 1;
     if (!this.tback && this.tend != null) this.tback = { end: this.tend, key: this.ttop };
-    if (this.tback) this.tback.key ??= `${si}:1`;
+    if (this.tback) this.tback.key ??= firstKey(this.sessions[si], si);
   }
   // The reader moved the Trajectory's list or its selection: nothing takes them back.
   // tmoves: a count of them, for a scroll's repeat (ledgerList).
@@ -5007,7 +5008,7 @@ export default class Threads extends View {
       while (z + 1 < this.baseRows.length && this.baseRows[z + 1].turn === r.turn) z++;
       // Its place in its session, found before any row changes: a turn the session no longer
       // holds gives the splice up with every row as it was.
-      const ti = r.s.turns[r.turn.n - 1] === r.turn ? r.turn.n - 1 : r.s.turns.indexOf(r.turn);
+      const ti = holds(r.s, r.turn) ? placeOf(r.s.turns, r.turn.n) : r.s.turns.indexOf(r.turn);
       if (ti < 0) return false;
       runs.push({ k, a, z, r, ti });
     }
@@ -5272,7 +5273,7 @@ export default class Threads extends View {
     const s = this.sessions[si];
     // In the middle of a read an OpenCode turn is not there yet (rewindTail): as it was.
     if (this.midRead(key)) return true;
-    return Boolean(s?.turns[n - 1]) && this.isLive(s, si, n - 1);
+    return Boolean(turnBy(s?.turns, n)) && this.isLive(s, si, placeOf(s.turns, n));
   }
   // Whether the turn of key is in a session read only in part, in the middle of a read of its
   // running turn (OpenCode makes it again at each read, rewindTail): the newest session only, as
@@ -5585,14 +5586,14 @@ export default class Threads extends View {
         return;
       }
       const si = this.sessions.indexOf(p.s);
-      const live = this.isLive(p.s, si, p.turn.n - 1, status);
+      const live = this.isLive(p.s, si, placeOf(p.s.turns, p.turn.n), status);
       const item = { kind: "turn", key: p.key, turn: p.turn, s: p.s, si, last: false, live, pinNo: i + 1 };
       // Opened, a pin is drawn as in the list: the card, or the running turn's rows.
       if (this.open.has(p.key)) { if (live) this.liveRows(item, out); else this.expanded(item, out); }
       // Closed, a running pin is compact too, with its live state on the reply line. live
       // stays off on that item: rows() turns a live last item into the running turn's card.
       else out.push({ ...item, live: false, running: live, fresh: p.state === "new", compact: true, pinN: p.pin.n, shape: this.pinShape(p.turn, live) });
-      if (this.waking(p.s, si, p.turn.n - 1, status)) out.push({ kind: "wake", key: `wk:${p.key}`, turn: p.turn, s: p.s });
+      if (this.waking(p.s, si, placeOf(p.s.turns, p.turn.n), status)) out.push({ kind: "wake", key: `wk:${p.key}`, turn: p.turn, s: p.s });
     });
     return out;
   }
@@ -7273,8 +7274,8 @@ export default class Threads extends View {
   borrowedFrom(turn) {
     const n = turn?.answeredBy ?? turn?.answeredIn;
     if (!n || hasReply(turn) || this.prefs.agentTurns) return null;
-    const s = this.sessions.find((x) => x.turns[turn.n - 1] === turn);
-    const by = s?.turns[n - 1];
+    const s = this.sessions.find((x) => holds(x, turn));
+    const by = turnBy(s?.turns, n);
     return by?.agent && reply(by) ? by : null;
   }
 
@@ -7288,7 +7289,7 @@ export default class Threads extends View {
   // A turn answered together with a later one (answeredBy) goes to that turn the same way:
   // opened, with the start of its reply at the top of the pane.
   goToAnswer(turn) {
-    const si = this.sessions.findIndex((x) => x.turns[turn.n - 1] === turn);
+    const si = this.sessions.findIndex((x) => holds(x, turn));
     const n = turn.answeredIn ?? turn.answeredBy;
     if (si < 0 || !n) return;
     const key = `${si}:${n}`;
@@ -7309,12 +7310,12 @@ export default class Threads extends View {
   }
   findTurn(key) {
     const [si, n] = key.split(":").map(Number);
-    return this.sessions[si]?.turns[n - 1] ?? null;
+    return turnBy(this.sessions[si]?.turns, n) ?? null;
   }
   // A turn's number as the pane shows it: the whole session's, whatever part of it is held
   // (endwin.js numOf). n: another turn's number among those held (a link), in place of its own.
   // In an overlay (the image viewer) the turn is a copy that carries its number (viewerTurn).
-  no(turn, n = turn.n) { return turn.no ?? numOf(this.sessions?.find((s) => s.turns?.[turn.n - 1] === turn), n); }
+  no(turn, n = turn.n) { return turn.no ?? numOf(this.sessions?.find((s) => holds(s, turn)), n); }
 
   // Whether up and down stop at this turn: whether it has a tick on the rail (the rows'
   // rule). An agent message has one only with agentRail on; the running turn always does.
@@ -11015,7 +11016,7 @@ export default class Threads extends View {
     if (this.searchView(s, q)) return this.turnMatches(s, turn, q);
     const memo = (this.hitMemo ??= new WeakMap());
     const n = turn.answeredIn ?? turn.answeredBy ?? 0;
-    const st = `${turn.v ?? 0}.${n}.${n ? (s.turns[n - 1]?.v ?? 0) : 0}.${s.turns[turn.n - 2]?.v ?? 0}.${this.sendersVer ?? 0}`;
+    const st = `${turn.v ?? 0}.${n}.${n ? (turnBy(s.turns, n)?.v ?? 0) : 0}.${turnBy(s.turns, turn.n - 1)?.v ?? 0}.${this.sendersVer ?? 0}`;
     const e = memo.get(turn);
     if (e && e.q === q && e.st === st) return e.m;
     const m = threadMatches(s.turns, turn, q);
@@ -13568,7 +13569,7 @@ export default class Threads extends View {
   // (Claude Code's agent name, a Codex subagent's nickname), else "Agent".
   agentName(turn) {
     if (turn.by) return turn.by;
-    for (const s of this.sessions) if (s.turns[turn.n - 1] === turn) return s.agentName || "Agent";
+    for (const s of this.sessions) if (holds(s, turn)) return s.agentName || "Agent";
     return "Agent";
   }
 
