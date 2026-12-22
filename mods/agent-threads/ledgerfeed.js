@@ -57,6 +57,15 @@ export function feedReset(s) {
   Object.assign(f, fresh(), { out, ver: ver + 1, stop: out });
 }
 
+// The session's server is another one, on the same file: the rows here stay shown until a pull
+// from it brings every one again. A pull still out was the old server's, and stops.
+export function feedAgain(s) {
+  const f = FEEDS.get(s);
+  if (!f) return;
+  if (f.out) f.stop = true;
+  Object.assign(f, { gen: null, sent: null, fails: 0, wait: 0, redo: f.hi ? f.lo : 0 });
+}
+
 // ---- keys ----
 // A row of a turn the pane does not hold is named by the whole session's number, which no trim
 // and no page moves: "old:<session>:<number>" for a heading, "old:<session>:<number>:<i>" for a
