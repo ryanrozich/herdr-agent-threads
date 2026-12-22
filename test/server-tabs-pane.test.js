@@ -186,7 +186,7 @@ test("a read the server never answered is given up after a minute, and the tab r
   let c = await thinking();
   expect([body(c)[0], asked.filter((r) => r.op === "thinking").length, scripts("reasoning")]).toEqual(["A reviewer can do this.", 1, 0]);
   // The same read, as one the server left unanswered for over a minute.
-  v.dthink = { key: v.twant.key, st: "wait", busy: 999, busyAt: Date.now() - 61000 };
+  v.dthink = { key: v.twant.key, prompt: v.twant.prompt, st: "wait", busy: 999, busyAt: Date.now() - 61000 };
   tick();
   expect(v.twant.noSrv).toBe(true);
   await waitFor(() => v.thinkEntry() && !v.thinkEntry().busy);
