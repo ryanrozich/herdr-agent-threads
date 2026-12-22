@@ -106,7 +106,7 @@ function hostScope(fn) {
 import {
   newSession, apply, rewindTail, newChunk, parseLine, nextChunk, readCap, replaced, reply, hasReply, answered, updatesText, stats, segments, threadMatches, remarkSenders, ruleSender, typedTurn, RULE_TEXT,
   fmtTokens, fmtDuration, fmtClock, fmtTime, fmtBytes, shortModel, fmtPct, cacheLine, cachePct, commandParts, fmtCount, turnSums, sumsStats,
-  noteSkip, skipNote, markTurn,
+  noteSkip, skipNote, markTurn, STEP_TEXT,
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
 import { ServerSearch, turnMatch } from "./search.js";
@@ -120,7 +120,7 @@ import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
   rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, isShown, agentReplied, countLabel,
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, linkify, escapeMd,
-  quoteText, inReply, atLeast, foreground, canQuote, QUOTE_WAIT, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, toastStyle, floatStyle, toastTone, TOAST_TONES, over, bubbleStyle, bubbleValue, BUBBLES,
+  quoteText, inReply, atLeast, quoteForeground, canQuote, QUOTE_WAIT, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, toastStyle, floatStyle, toastTone, TOAST_TONES, over, bubbleStyle, bubbleValue, BUBBLES,
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
   REWRAP_PAUSE_MS, resizing, keySheet, modKeys, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
@@ -5115,12 +5115,31 @@ export default class Threads extends View {
     const open = this.lineIsOpen(item.key, true);
     if (open) this.stepRows(item, out, true);
     if (this.stepCut) return;
+    // What the agent has said since its last call, with no mark that it is the answer: shown
+    // as the newest step, where it will be once a call follows it (the key a text step has
+    // there). Not known to be the reply before the turn ends, and never left out.
+    const said = open ? this.saidSince(item.turn) : null;
+    if (said) out.push({ ...item, live: false, kind: "itext", key: `it:${item.key}:${item.turn.steps?.length ?? 0}`, src: said.t, ...this.stepLinks(said) });
     // An answer the agent has given is shown where it will be when the turn ends, under the
     // steps, with the line open or not.
     if (answered(item.turn)) this.replyRows({ ...item, live: false }, this.replyText(item.turn), out, { running: true });
     if (open && this.status() === "working") out.push({ ...item, live: false, kind: "wspin", key: `ws:${item.key}` });
   }
 
+  // A running turn's text since its last call that is not a marked answer, as a text step
+  // would hold it (core/turns.js textStep), or null. The same object while the text is the
+  // same, since a step's links are kept by its object (stepLinks).
+  saidSince(turn) {
+    if (!turn.after?.length || turn.after.marked) return null;
+    const text = turn.after.join("\n\n").trim();
+    if (!text) return null;
+    this.saidMemo ??= new WeakMap();
+    const was = this.saidMemo.get(turn);
+    if (was?.full === text) return was.step;
+    const step = { k: "text", t: text.length > STEP_TEXT ? `${text.slice(0, STEP_TEXT - 1)}…` : text };
+    this.saidMemo.set(turn, { full: text, step });
+    return step;
+  }
   // Past the slice's end, for stepRows, whose own `now` is a step's flag.
   stepsLate() { return now() > this.stepUntil; }
   // Level 1's steps, in order: each interim text, and each group's line; an open group
@@ -8338,11 +8357,12 @@ export default class Threads extends View {
       const p = this.pane();
       const me = this.me();
       // A remote terminal with no answer, or one that names no program, is refused, and what
-      // runs there is told from the answer alone: the pane's last agent report (which
-      // foreground() falls back on) can be stale when the machine is slow or out of reach.
+      // runs there is told from the answer alone (quoteForeground): the pane's last agent
+      // report can be stale when the machine is slow or out of reach. So is its state, where
+      // the answer has one: a paste let in as working is not then judged by an older state.
       const gate = canQuote({
         panelOpen: this.settingsOpen || this.choosing, exists: Boolean(this.term()), ended: this.res.ended,
-        pane: Boolean(pane), moved: Boolean(me && p && p.tab !== me.tab), answered: answered || !remote, fg: foreground(info, remote ? null : p), status: this.status(),
+        pane: Boolean(pane), moved: Boolean(me && p && p.tab !== me.tab), answered: answered || !remote, fg: quoteForeground(info, p, remote), status: (remote ? info.status?.state : null) ?? this.status(),
       });
       if (!gate.ok) {
         if (gate.why === "panel") { this.quoting = null; record({ ...base("panel"), pasted: false }); return; }
