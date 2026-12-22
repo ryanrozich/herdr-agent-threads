@@ -152,3 +152,50 @@ test("a look at the focus that throws in a retry ends the press: the quote is co
   expect(v.toast.text).toBe("Could not focus mac/t4. Quote copied.");
   expect(v.quoting).toBe(null);
 });
+
+// What Herdr's hc get answered on another machine, observed with made-up terminals there: a
+// program named like the agent that runs a child which takes the terminal (an interactive
+// shell running sleep) is answered with the child as the foreground. Its own status, which
+// that machine clears when the shell the agent ran from comes back, still names the agent.
+const BUSY_CHILD = { foreground: { name: "sleep", argv: ["sleep", "90"], pid: 43 }, status: { app: "claude-code", state: "working" } };
+
+test("an agent at work in a remote terminal is quoted into while a command of its own holds the terminal", async () => {
+  const { v, cx } = await remoteQuotePane();
+  state.terminals = [{ address: "mac/t4", status: "working" }];
+  state.panes[0].app = "claude-code";
+  H.hcOut = JSON.stringify(BUSY_CHILD);
+  v.quote(cx, "button");
+  await settleCx(cx);
+  cx.flush();
+  expect(writes()).toEqual(["clipboard", 'pane.focus {"pane":"p1"}', "terminal.paste"]);
+  expect(v.lastQuote).toMatchObject({ pasted: true });
+});
+
+test("a remote terminal where the agent no longer runs gets no paste, though the pane last reported an agent", async () => {
+  for (const [what, answer] of [
+    // The agent exited and an editor runs: that machine cleared the status.
+    ["an editor, no status", { foreground: { name: "vim", argv: ["vim", "notes.txt"] } }],
+    // The agent waits on an editor it opened: not at work, so the editor would take the text.
+    ["an editor under an idle agent", { foreground: { name: "vim", argv: ["vim"] }, status: { app: "claude-code", state: "idle" } }],
+    ["a child under a blocked agent", { ...BUSY_CHILD, status: { app: "claude-code", state: "blocked" } }],
+    // A status that names no agent.
+    ["a status with no app", { ...BUSY_CHILD, status: { state: "working" } }],
+  ]) {
+    const { v, cx } = await remoteQuotePane();
+    state.panes[0].app = "claude-code";
+    H.hcOut = JSON.stringify(answer);
+    v.quote(cx, "button");
+    await settleCx(cx);
+    cx.flush();
+    expect(writes(), what).toEqual(["clipboard"]);
+    expect(v.lastQuote, what).toMatchObject({ gate: "other", pasted: false });
+    expect(v.toast.text, what).toBe("mac/t4 is not running claude. Quote copied.");
+  }
+  // A shell in the foreground is a shell, whatever the status says.
+  const { v, cx } = await remoteQuotePane();
+  H.hcOut = JSON.stringify({ ...BUSY_CHILD, foreground: { name: "zsh", argv: ["-zsh"] } });
+  v.quote(cx, "button");
+  await settleCx(cx);
+  cx.flush();
+  expect(v.lastQuote).toMatchObject({ gate: "shell", pasted: false });
+});
