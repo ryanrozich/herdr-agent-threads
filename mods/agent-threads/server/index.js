@@ -12,7 +12,8 @@ import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { apply, matchPlace, searchHead, newSession, nextChunk, noteSkip, parseChunk, readCap, remarkSenders, replaced, rewindTail } from "../core/turns.js";
+import { apply, matchPlace, searchHead, newSession, remarkSenders } from "../core/turns.js";
+import { CHUNK, READ_CHUNK, readSession } from "../core/read.js";
 import { turnBy } from "../core/held.js";
 import { ALL_ROWS, agentWritesEnds, filterRows, ledgerItems, ledgerJoin, ledgerTotals, ledgerTurn, readingTurn, sessionHasEnds } from "../core/ledger.js";
 import { countSender, parseSenders } from "../core/senders.js";
@@ -21,9 +22,7 @@ import { createSearchIndex, indexable } from "./searchindex.js";
 import { watchSession, watchFolder } from "./watch.js";
 import { imagePage, imageStore } from "./image.js";
 
-// The read loop's chunk sizes, as main.js has them (test/server-protocol.test.js compares).
-export const CHUNK = 2 * 1024 * 1024;
-export const READ_CHUNK = 16 * 1024 * 1024;
+export { CHUNK, READ_CHUNK };
 // An extractor's output is under 6 MiB; this only keeps a runaway from taking the machine.
 const MAX_BUFFER = 256 * 1024 * 1024;
 // calls.sh's stderr in a reply, and an extractor's in an error message.
@@ -142,63 +141,41 @@ function readArgs(e, offset, chunk) {
   return [script("extract.sh"), e.file, String(offset), String(chunk), e.harness];
 }
 
-// Reads s from its offset to the end, chunk by chunk, as main.js Threads.read does (the loop at
-// main.js:2903): parse, missing stops, a replaced file starts over, head, size, rewind, skipped,
-// times stamped once read in full (Cursor), apply, offset. No budget, no slicing: the session is
-// whole between two awaits. onChunk runs after each applied chunk.
+// Reads e's session from its offset to the end (core/read.js), with the extractor run as a child
+// process. No budget and no pauses: the session is whole between two awaits. onChunk runs after
+// each applied chunk.
 export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}) {
   const s = e.s;
-  let chunk = CHUNK;
-  let cap = READ_CHUNK;
-  let retried = false;
-  while (chunk) {
-    let c;
-    try {
-      const r = await run(readArgs(e, s.offset, chunk), e.env, e.runMs);
-      if (r.code !== 0) throw new ReadFailed(r.code, r.stderr);
-      c = parseChunk(r.stdout);
-    } catch (err) {
-      // One more try with a quarter of the bytes before the error, as the mod does.
-      if (retried) throw err;
-      retried = true;
-      chunk = Math.max(1 << 20, Math.floor(chunk / 4));
-      continue;
-    }
-    retried = false;
-    if (c.missing) { s.missing = true; break; }
-    s.missing = false;
-    if (replaced(s, c)) {
-      restart(e);
-      chunk = CHUNK;
-      cap = READ_CHUNK;
-      continue;
-    }
-    try {
-      if (c.head && !s.head) s.head = c.head;
-      s.size = c.size;
-      if (c.rewind) rewindTail(s);
-      if (c.skipped) { s.skipped = { lines: (s.skipped?.lines ?? 0) + 1, bytes: (s.skipped?.bytes ?? 0) + c.skipped }; noteSkip(s, c.skipped); }
-      // Once read in full, a prompt or end of turn that turns up was seen as it happened, also in a
-      // file written again from the top (restartSession: not loaded, but watched), as the pane has it.
-      if (s.clock && e.watched) {
-        const at = now();
-        for (const ev of c.events) if (ev.k === "p" || ev.k === "d" || ev.k === "i") ev.at = at;
+  const read = readSession(s, { now, seen: e.watched === true, restart: () => { restart(e); } });
+  try {
+    let r = read.next();
+    while (!r.done) {
+      if (r.value.k === "call") {
+        let out = null;
+        let failed = null;
+        try { out = await extract(e, r.value.chunk); } catch (err) { failed = err; }
+        r = failed ? read.throw(failed) : read.next(out);
+        continue;
       }
-      for (const ev of c.events) apply(s, ev);
-      s.offset += c.used;
-    } catch (err) {
-      // Part of the chunk is in and the offset has not moved: the session starts over, so no
-      // later read adds that part twice and no client is sent half of it.
-      restart(e);
-      throw err;
+      if (r.value.k === "chunk") onChunk?.();
+      r = read.next();
     }
-    if (s.offset < s.size) cap = readCap(cap, c.cut, chunk, CHUNK);
-    chunk = nextChunk(s, c.used, chunk, Math.min(cap, chunk * 2));
-    onChunk?.();
+  } catch (err) {
+    // Part of a chunk is in and the offset has not moved: the session starts over, so no later
+    // read adds that part twice and no client is sent half of it.
+    if (s.partial) restart(e);
+    throw err;
   }
   s.loaded = true;
+  // From here on what turns up is seen as it happens, also in a file written again from the top
+  // (restartSession: not loaded, but watched), as the pane has it.
   e.watched = true;
   s.error = null;
+}
+async function extract(e, chunk) {
+  const r = await run(readArgs(e, e.s.offset, chunk), e.env, e.runMs);
+  if (r.code !== 0) throw new ReadFailed(r.code, r.stderr);
+  return r.stdout;
 }
 
 // A new session as the mod makes one: Cursor's turn times are the reader's own (main.js), and
@@ -312,7 +289,7 @@ function withList(req, ok, key, parts) {
 // on up, so a cursor from before it is replaced, and it is not loaded until that read ends.
 export function restartSession(e) {
   const s = e.s;
-  Object.assign(s, newSession(s.id, s.file), { version: s.version + 1, clock: s.clock, senders: s.senders ?? null, loaded: false });
+  Object.assign(s, newSession(s.id, s.file), { version: s.version + 1, clock: s.clock, senders: s.senders ?? null, loaded: false, partial: false });
   e.base = s.version;
   // The old file's tail is not the new file's.
   if (e.tail) e.tail = null;
