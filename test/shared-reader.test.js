@@ -113,3 +113,12 @@ test("a turn is given the time it was seen only in a session read in full before
   expect(watched(true)).toBe(1000);
   expect(watched(false)).toBe(null);
 });
+
+test("a caller can change an event or leave it out, and is told of a line that was left out", () => {
+  const s = newSession("s", "f");
+  const event = (e) => (e.t === "Out" ? null : { ...e, t: `${e.t}!` });
+  const r = drive(readSession(s, { event }), (_y, i) => (i === 0 ? out(30, 10, [prompt("In"), prompt("Out")]) : out(30, 20, [], { skipped: 20 })));
+  expect(s.turns.map((t) => t.prompt)).toEqual(["In!"]);
+  expect(r.chunks.map((c) => c.skipped)).toEqual([0, 20]);
+  expect(s.turns[0].skipped).toEqual({ lines: 1, bytes: 20 });
+});
