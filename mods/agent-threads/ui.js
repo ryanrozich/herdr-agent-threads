@@ -2048,6 +2048,23 @@ export function foreground(info, pane) {
   return { claude, harness, version, shell: !harness && (SHELL_NAMES.has(cmd) || SHELL_NAMES.has(base(fg.name))), name: cmd || fg.name || null, pid: fg.pid ?? null };
 }
 
+// What runs in a terminal at a quote press. On this computer the pane's report of the agent
+// counts as well (pane.app). For a terminal on another machine only hc get's answer counts,
+// because the pane's report can be stale when that machine is slow: its foreground, or, when
+// a command the agent runs holds the terminal (hc get then names that command), the
+// answer's own status. That machine clears the status once the shell the agent ran from is
+// back in front, so an agent that exited does not count. Only a working agent counts this
+// way: an idle or blocked one may have opened an editor that would take the text, and a
+// shell in front is a shell whatever the status says.
+export function quoteForeground(info, pane, remote) {
+  if (!remote) return foreground(info, pane);
+  const own = foreground(info, null);
+  const st = info?.status;
+  if (own.harness || own.shell || st?.state !== "working" || !st.app) return own;
+  const lent = foreground(info, { app: st.app });
+  return lent.harness ? { ...lent, viaStatus: true } : own;
+}
+
 // How long a quote press waits for hc get before it only copies, ms.
 export const QUOTE_WAIT = 2500;
 
