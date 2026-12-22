@@ -436,7 +436,14 @@ export let drawBetweenAsks = false;
 // process, which says nothing of which call it was (once in CI). The script runs in a process
 // group of its own under this perl, which kills the group: a timeout on the call alone stops
 // only sh, and the extractor's sh waits for its pipeline before it heeds a TERM.
+// The limit is of the wall clock, so it is for scripts that take a fraction of a second. A test
+// that reads megabytes on purpose asks for more (H.execLimit, in seconds; the S1 child takes
+// THREADS_EXEC_LIMIT_S): a 16 MiB extractor call takes 3 s on a fast machine and went past 4 s
+// on a CI runner, where the pane then asked again for a quarter and the test counted a call
+// too many. Such a test has a limit of its own of a minute or more, so a hung call is still
+// named before bun ends the test.
 export const EXEC_LIMIT_S = 4;
+let execLimit = Number(process.env.THREADS_EXEC_LIMIT_S) > 0 ? Number(process.env.THREADS_EXEC_LIMIT_S) : EXEC_LIMIT_S;
 export const EXEC_GUARD = `my $s = shift; my $late = 0;
 my $pid = fork() // die "fork: $!";
 if (!$pid) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV; exit 127 }
@@ -447,21 +454,21 @@ exit($st & 127 ? 128 + ($st & 127) : $st >> 8);`;
 // perl by its full path, for an exec whose PATH is a fake machine's own (which need not hold it).
 const PERL = execFileSync("sh", ["-c", "command -v perl"], { encoding: "utf8" }).trim() || "perl";
 export function execReal(cmd, args, { env, cwd } = {}) {
-    const opts = { encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "pipe"], timeout: (EXEC_LIMIT_S + 2) * 1000, ...(env ? { env } : {}), ...(cwd ? { cwd } : {}) };
-    try { return { code: 0, stdout: execFileSync(env ? PERL : "perl", ["-e", EXEC_GUARD, String(EXEC_LIMIT_S), cmd, ...args], opts), stderr: "" }; }
+    const opts = { encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "pipe"], timeout: (execLimit + 2) * 1000, ...(env ? { env } : {}), ...(cwd ? { cwd } : {}) };
+    try { return { code: 0, stdout: execFileSync(env ? PERL : "perl", ["-e", EXEC_GUARD, String(execLimit), cmd, ...args], opts), stderr: "" }; }
     catch (e) {
-      if (e.status === 124 || e.code === "ETIMEDOUT") console.error(`exec: ${cmd} ${args.join(" ")} ran past ${EXEC_LIMIT_S} s and was killed`);
+      if (e.status === 124 || e.code === "ETIMEDOUT") console.error(`exec: ${cmd} ${args.join(" ")} ran past ${execLimit} s and was killed`);
       return { code: e.status ?? 1, stdout: String(e.stdout ?? ""), stderr: String(e.stderr ?? "") };
     }
 }
 // The same, without blocking: a call on a fake machine, as Herdr's exec { on } does not block
 // the pane (the follow's wait there runs for seconds while the pane goes on).
 export function execRealAsync(cmd, args, { env, cwd } = {}) {
-  const opts = { encoding: "utf8", maxBuffer: 1 << 28, timeout: (EXEC_LIMIT_S + 2) * 1000, ...(env ? { env } : {}), ...(cwd ? { cwd } : {}) };
+  const opts = { encoding: "utf8", maxBuffer: 1 << 28, timeout: (execLimit + 2) * 1000, ...(env ? { env } : {}), ...(cwd ? { cwd } : {}) };
   return new Promise((done) => {
-    const child = execFile(env ? PERL : "perl", ["-e", EXEC_GUARD, String(EXEC_LIMIT_S), cmd, ...args], opts, (e, stdout, stderr) => {
+    const child = execFile(env ? PERL : "perl", ["-e", EXEC_GUARD, String(execLimit), cmd, ...args], opts, (e, stdout, stderr) => {
       if (!e) { done({ code: 0, stdout, stderr: "" }); return; }
-      if (e.killed || e.code === 124) console.error(`exec: ${cmd} ${args.join(" ")} ran past ${EXEC_LIMIT_S} s and was killed`);
+      if (e.killed || e.code === 124) console.error(`exec: ${cmd} ${args.join(" ")} ran past ${execLimit} s and was killed`);
       done({ code: typeof e.code === "number" ? e.code : 1, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
     });
     child.stdin?.end();
@@ -1067,6 +1074,8 @@ export const H = {
   set pinWrites(x) { pinWrites = x; },
   get extractCalls() { return extractCalls; },
   set extractCalls(x) { extractCalls = x; },
+  get execLimit() { return execLimit; },
+  set execLimit(x) { execLimit = x; },
   get extractHook() { return extractHook; },
   set extractHook(x) { extractHook = x; },
   get locateHook() { return locateHook; },
@@ -1163,13 +1172,15 @@ export function endInChunk2() {
   return file;
 }
 // Runs the S1 child (with env added) and gives what it wrote.
+// The harness's limit for a script in a test that reads megabytes on purpose (EXEC_LIMIT_S).
+export const BIG_READ_LIMIT_S = 40;
 export async function s1Child(env = {}) {
   const out = join(mkdtempSync(join(tmpdir(), "threads-timing-")), "out.json");
   // Not execFileSync: while the child runs, this process stays free to take a signal, so a
   // stopped run ends the child too (test/preload.js) instead of leaving it reading.
   await new Promise((resolve, reject) => {
     const child = spawn("bun", ["test", join(root, "test/render.test.js"), "-t", "S1 child"], {
-      env: { ...process.env, THREADS_CHILD: "read-timing", THREADS_OUT: out, ...env }, stdio: "ignore",
+      env: { ...process.env, THREADS_CHILD: "read-timing", THREADS_OUT: out, THREADS_EXEC_LIMIT_S: String(BIG_READ_LIMIT_S), ...env }, stdio: "ignore",
     });
     const timer = setTimeout(() => child.kill(), 120000);
     child.on("error", reject);

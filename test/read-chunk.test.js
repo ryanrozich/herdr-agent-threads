@@ -8,9 +8,15 @@ import { appendFileSync, mkdtempSync, readFileSync, statSync, writeFileSync } fr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { draw, endInChunk2, extractCalls, H, openingPane, s1Child, settle, setup } from "./render-harness.js";
+import { BIG_READ_LIMIT_S, draw, endInChunk2, extractCalls, H, openingPane, s1Child, settle, setup } from "./render-harness.js";
 
 setup();
+// Every test here reads megabytes with the real extractor, and counts its calls. The harness
+// ends a script after 4 s of the clock, and the pane asks again for a quarter after a call that
+// failed: on a slow machine a 16 MiB call was ended, and the count was one too many (seen in
+// CI as 6 calls where the bar had 5 values). So these calls get the longer limit, and each test
+// a minute or more of its own.
+H.execLimit = BIG_READ_LIMIT_S;
 
 test("a read takes 2 MiB first, so the first figures come at once, then twice the last call up to 16 MiB and no more; a read of new bytes starts at 2 MiB again", async () => {
   H.extractCalls = [];
@@ -43,7 +49,7 @@ test("a read takes 2 MiB first, so the first figures come at once, then twice th
     expect(extractCalls[0]).toEqual([size, 2 * 2 ** 20]);
     draw(v, cx);
   } finally { H.extractCalls = null; }
-});
+}, 60000);
 
 test("a read whose call the extractor had to cut (dense text) asks for half from then on", async () => {
   H.extractCalls = [];
@@ -73,7 +79,7 @@ test("a read whose call the extractor had to cut (dense text) asks for half from
     expect(read.map(([, n]) => n / MiB)).toEqual([2, 4, 8, 4, 4]);
     expect(v.current().turns.length).toBe(140);
   } finally { H.extractCalls = null; }
-});
+}, 60000);
 
 // Tool results of 100 KB each, as endInChunk2's, appended to file until it is past bytes.
 function padTools(file, bytes) {
