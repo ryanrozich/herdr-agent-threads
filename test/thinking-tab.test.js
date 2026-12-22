@@ -253,6 +253,30 @@ test("of two turns with the same time and prompt, each shows its own thinking: n
   sel(rows(1).find((r) => r.text === "Done one."));
   expect(body(await read())[0]).toBe("Early.");
   expect(v.thinkSeeks ?? 0).toBe(before + 1);
+  // The first of the two let go by the pane (a trim), so it cannot see that the other has a twin.
+  const s = v.sessions[0];
+  const gone = s.turns[1];
+  const other = { ts: gone.ts, prompt: gone.prompt };
+  Object.assign(gone, { ts: gone.ts - 1, prompt: "Not held" });
+  v.dthink = null;
+  sel(rows(3).find((r) => r.text === "Two."));
+  expect(body(await read())[0]).toBe("The second of two.");
+  expect(v.thinkSeeks ?? 0).toBe(before + 2);
+  Object.assign(gone, other);
+});
+
+test("a transcript written again with another prompt at the same time and number shows the new turn's thinking", async () => {
+  const lines = (prompt, thought) => [user(0, prompt), said(1, "m0", [think(thought), text("Done.")], "end_turn")];
+  const file = write(join(dir, "again.jsonl"), lines("One prompt", "The old thought."));
+  const { v, cx, rows, sel, read } = await pane(PLACES[1], plain(file));
+  v.dtabs = { model: "thinking" };
+  sel(rows(1).find((r) => r.text === "Done."));
+  expect(body(await read())[0]).toBe("The old thought.");
+  write(file, lines("Another prompt", "The new thought."));
+  v.sessions = [plain(file)];
+  sel(rows(1).find((r) => r.text === "Done."));
+  expect(body(frame(v, cx))[0]).toBe("Reading…");
+  expect(body(await read())[0]).toBe("The new thought.");
 });
 
 test("a session that keeps no thinking apart has no Thinking tab: Cursor's reply has no tabs, and its calls keep three", async () => {
