@@ -120,7 +120,7 @@ import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
   rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, isShown, agentReplied, countLabel,
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, linkify, escapeMd,
-  quoteText, inReply, atLeast, quoteForeground, canQuote, QUOTE_WAIT, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, toastStyle, floatStyle, toastTone, TOAST_TONES, over, bubbleStyle, bubbleValue, BUBBLES,
+  quoteText, inReply, atLeast, quoteForeground, canQuote, QUOTE_WAIT, QUOTE_LONG, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, toastStyle, floatStyle, toastTone, TOAST_TONES, over, bubbleStyle, bubbleValue, BUBBLES,
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
   REWRAP_PAUSE_MS, resizing, keySheet, modKeys, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
@@ -599,6 +599,8 @@ const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? "" : "s"}`;
 // One stderr line for a banner, with folders cut to the file name.
 const clean = (s) => (s ?? "").trim().split("\n")[0].replace(/\/[^\s:'"]+/g, (p) => p.split("/").pop()).slice(0, 200);
 const when = (ts) => (dayKey(ts) === dayKey(Date.now()) ? fmtTime(ts) : `${dayLabel(ts)} ${fmtTime(ts)}`);
+// The terminal the keyboard is on, or null (on a mod's pane, or not known).
+const focusedOn = () => { try { return focused()?.terminal ?? null; } catch { return null; } };
 const readClip = (cx) => { try { return cx.read_from_clipboard?.() ?? ""; } catch { return ""; } };
 
 // ---- launcher ---------------------------------------------------------------------------
@@ -8389,13 +8391,22 @@ export default class Threads extends View {
     }
     const t4 = this.terminal;
     const remote = t4.includes("/");
-    const mine = { at };
+    const mine = { at, moves: this.readerMoves ?? 0, focus: focusedOn(), copied: false };
     this.quoting = mine;
+    // Whether the reader has gone on to something else since the press: moved in this pane, put
+    // the keyboard in another terminal or, once the quote was copied (mine.copied), moved it
+    // anywhere or copied something. A paste would then land in what they are doing now.
+    const left = (cx) => {
+      const f = focusedOn();
+      return (this.readerMoves ?? 0) !== mine.moves || this.terminal !== t4 || Boolean(f && f !== mine.focus)
+        || (mine.copied && (f !== mine.focusThen || readClip(cx) !== mine.clip));
+    };
     const base = (gate) => ({ source: q.source, how: q.how ?? null, lines: out.lines, capped: out.capped, cut: out.cut, chars: out.text.length, gate });
     // The end of a press that pastes nothing: the quote is copied and the toast says why.
     const copyOnly = (why, cx) => {
       this.quoting = null;
-      cx.write_to_clipboard(out.text);
+      // Copied already by a wait that ran long: not again, over what they may have copied since.
+      if (!mine.copied) cx.write_to_clipboard(out.text);
       this.clipAtPress = null;
       const agent = this.agent();
       const text = {
@@ -8403,18 +8414,38 @@ export default class Threads extends View {
         other: `${t4} is not running ${agent.cmd}. Quote copied.`, closed: `${t4} is closed. Quote copied.`,
         exited: `${agent.cmd} exited in ${t4}. Quote copied.`, moved: `${t4} is in another tab. Quote copied.`,
         nopane: "No terminal for this pane. Quote copied.", noanswer: `${t4} did not answer. Quote copied.`,
+        left: `${t4} was slow to answer. Quote copied, not pasted.`,
       }[why] ?? "Quote copied.";
       record({ ...base(why), pasted: false, toast: text });
       this.say(text, "alert", cx, 3000);
       cx.notify();
     };
     // hc get for a terminal on another machine crosses the link to it, and Herdr lets the
-    // call run up to 30 s. So the press shows it is checking, and the wait ends at
-    // QUOTE_WAIT: an answer after that pastes nothing and moves no focus.
+    // call run up to 30 s. So the press shows it is checking. At QUOTE_WAIT the quote is
+    // copied and the toast says it still waits: a busy machine can hold an answer for seconds.
+    // The wait ends at QUOTE_LONG, or as the reader goes on to something else (left): an
+    // answer after that pastes nothing and moves no focus.
     if (remote) this.say(`Checking ${t4} …`, "quote", cx, QUOTE_WAIT + 500);
     // Once the checks have passed and the paste is on its way (mine.pasting), the wait is over:
     // ending it then would put the plain quote on the clipboard under the paste.
-    this.after(cx, QUOTE_WAIT, (cx) => { if (this.quoting === mine && !mine.pasting) copyOnly("noanswer", cx); });
+    const waits = () => this.quoting === mine && !mine.pasting;
+    const watch = (cx) => {
+      if (!waits()) return;
+      if (left(cx)) copyOnly("left", cx);
+      else if (Date.now() - at >= QUOTE_LONG) copyOnly("noanswer", cx);
+      else this.after(cx, 250, watch);
+    };
+    this.after(cx, QUOTE_WAIT, (cx) => {
+      if (!waits()) return;
+      if (!remote) { copyOnly("noanswer", cx); return; }
+      if (left(cx)) { copyOnly("left", cx); return; }
+      cx.write_to_clipboard(out.text);
+      this.clipAtPress = null;
+      Object.assign(mine, { copied: true, clip: readClip(cx), focusThen: focusedOn() });
+      this.say(`${t4} is slow to answer. Quote copied, still waiting to paste …`, "quote", cx, QUOTE_LONG - QUOTE_WAIT + 500);
+      cx.notify();
+      this.after(cx, 250, watch);
+    });
     cx.spawn(async (cx) => {
       // Checked at the press: the terminal, its pane in this tab, and what runs in it now.
       const term = this.term();
@@ -8433,7 +8464,9 @@ export default class Threads extends View {
       // Closed while the terminal was asked (forget): nothing is pasted for a pane that is gone.
       if (this.forgotten) return;
       if (this.quoting !== mine) return;
-      if (Date.now() - at > QUOTE_WAIT) { copyOnly("noanswer", cx); return; }
+      const took = Date.now() - at;
+      if (took > (remote ? QUOTE_LONG : QUOTE_WAIT)) { copyOnly("noanswer", cx); return; }
+      if (took > QUOTE_WAIT && left(cx)) { copyOnly("left", cx); return; }
       const p = this.pane();
       const me = this.me();
       // A remote terminal with no answer, or one that names no program, is refused, and what
