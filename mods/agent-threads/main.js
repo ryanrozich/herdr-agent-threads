@@ -8391,22 +8391,25 @@ export default class Threads extends View {
     }
     const t4 = this.terminal;
     const remote = t4.includes("/");
-    const mine = { at, moves: this.readerMoves ?? 0, focus: focusedOn(), copied: false };
+    const mine = { at, moves: this.readerMoves ?? 0, focus: focusedOn(), clip: readClip(cx), copied: false, left: false, newer: false };
     this.quoting = mine;
     // Whether the reader has gone on to something else since the press: moved in this pane, put
-    // the keyboard in another terminal or, once the quote was copied (mine.copied), moved it
-    // anywhere or copied something. A paste would then land in what they are doing now.
+    // the keyboard in a terminal (also when it has left again by a later look), or copied
+    // something (newer). A paste would then land in what they are doing now. Looked at every
+    // 250 ms while the answer is out, and once it is in.
     const left = (cx) => {
       const f = focusedOn();
-      return (this.readerMoves ?? 0) !== mine.moves || this.terminal !== t4 || Boolean(f && f !== mine.focus)
-        || (mine.copied && (f !== mine.focusThen || readClip(cx) !== mine.clip));
+      if (readClip(cx) !== mine.clip) mine.newer = true;
+      if (mine.newer || (f && f !== mine.focus) || (this.readerMoves ?? 0) !== mine.moves || this.terminal !== t4) mine.left = true;
+      mine.focus = f;
+      return mine.left;
     };
     const base = (gate) => ({ source: q.source, how: q.how ?? null, lines: out.lines, capped: out.capped, cut: out.cut, chars: out.text.length, gate });
     // The end of a press that pastes nothing: the quote is copied and the toast says why.
     const copyOnly = (why, cx) => {
       this.quoting = null;
-      // Copied already by a wait that ran long: not again, over what they may have copied since.
-      if (!mine.copied) cx.write_to_clipboard(out.text);
+      // Not over something the reader copied since the press, and not twice.
+      if (!mine.copied && !mine.newer) cx.write_to_clipboard(out.text);
       this.clipAtPress = null;
       const agent = this.agent();
       const text = {
@@ -8414,7 +8417,7 @@ export default class Threads extends View {
         other: `${t4} is not running ${agent.cmd}. Quote copied.`, closed: `${t4} is closed. Quote copied.`,
         exited: `${agent.cmd} exited in ${t4}. Quote copied.`, moved: `${t4} is in another tab. Quote copied.`,
         nopane: "No terminal for this pane. Quote copied.", noanswer: `${t4} did not answer. Quote copied.`,
-        left: `${t4} was slow to answer. Quote copied, not pasted.`,
+        left: mine.newer ? `${t4} was slow to answer. Not quoted: you copied something else.` : `${t4} was slow to answer. Quote copied, not pasted.`,
       }[why] ?? "Quote copied.";
       record({ ...base(why), pasted: false, toast: text });
       this.say(text, "alert", cx, 3000);
@@ -8441,11 +8444,11 @@ export default class Threads extends View {
       if (left(cx)) { copyOnly("left", cx); return; }
       cx.write_to_clipboard(out.text);
       this.clipAtPress = null;
-      Object.assign(mine, { copied: true, clip: readClip(cx), focusThen: focusedOn() });
+      Object.assign(mine, { copied: true, clip: readClip(cx) });
       this.say(`${t4} is slow to answer. Quote copied, still waiting to paste …`, "quote", cx, QUOTE_LONG - QUOTE_WAIT + 500);
       cx.notify();
-      this.after(cx, 250, watch);
     });
+    if (remote) this.after(cx, 250, watch);
     cx.spawn(async (cx) => {
       // Checked at the press: the terminal, its pane in this tab, and what runs in it now.
       const term = this.term();
@@ -8466,7 +8469,7 @@ export default class Threads extends View {
       if (this.quoting !== mine) return;
       const took = Date.now() - at;
       if (took > (remote ? QUOTE_LONG : QUOTE_WAIT)) { copyOnly("noanswer", cx); return; }
-      if (took > QUOTE_WAIT && left(cx)) { copyOnly("left", cx); return; }
+      if (remote && left(cx)) { copyOnly("left", cx); return; }
       const p = this.pane();
       const me = this.me();
       // A remote terminal with no answer, or one that names no program, is refused, and what
