@@ -72,37 +72,83 @@ test("one quote is in flight at a time: a press while the other machine is asked
   expect(writes()).toEqual(["clipboard", 'pane.focus {"pane":"p1"}', "terminal.paste"]);
 });
 
-test("an answer that comes late pastes nothing and leaves focus where it is: the quote was copied when the wait ran out", async () => {
-  const { v, cx } = await remoteQuotePane();
+// A quote whose answer is held: answer() lets it come, at(ms) runs the pane's timers as they
+// are due that long after the press.
+async function heldQuote() {
+  const r = await remoteQuotePane();
   let answer;
-  H.hcWait = new Promise((r) => { answer = r; });
-  v.quote(cx, "button");
+  H.hcWait = new Promise((done) => { answer = done; });
+  const real = Date.now;
+  const t0 = real();
+  r.v.quote(r.cx, "button");
   await Promise.resolve();
+  const at = (ms, then = () => {}) => { Date.now = () => t0 + ms; try { r.cx.flush(2500, 1); return then(); } finally { Date.now = real; } };
+  const come = async (ms) => { Date.now = () => t0 + ms; try { answer(); await settleCx(r.cx); r.cx.flush(); } finally { Date.now = real; } };
+  return { ...r, at, come };
+}
+const PASTED = ["clipboard", 'pane.focus {"pane":"p1"}', "terminal.paste"];
+
+test("a machine that answers after 6 seconds still gets the quote: it is copied at 2.5 s, and the pane says it waits", async () => {
+  const { v, cx, at, come } = await heldQuote();
   expect(cx.timers.some((x) => x.ms === 2500)).toBe(true);
-  // The wait runs out: copied, and the toast says why.
-  cx.flush(2500);
+  at(2500);
+  expect(writes()).toEqual(["clipboard"]);
+  expect(v.toast.text).toBe("mac/t4 is slow to answer. Quote copied, still waiting to paste …");
+  at(4000);
+  expect(writes()).toEqual(["clipboard"]);
+  await come(6000);
+  expect(writes()).toEqual(["clipboard", ...PASTED]);
+  expect(v.lastQuote).toMatchObject({ gate: "ok", pasted: true });
+  expect(v.quoting).toBe(null);
+});
+
+test("an answer after 10 seconds pastes nothing and leaves focus where it is", async () => {
+  const { v, at, come } = await heldQuote();
+  at(2500);
+  at(10000);
+  // Copied once, when the wait ran long.
   expect(writes()).toEqual(["clipboard"]);
   expect(v.lastQuote).toMatchObject({ gate: "noanswer", pasted: false });
   expect(v.toast.text).toBe("mac/t4 did not answer. Quote copied.");
-  // The person has moved on to another terminal when the answer arrives.
-  H.focusNow = { terminal: "t9" };
-  answer();
-  await settleCx(cx);
-  cx.flush(2500);
+  await come(11000);
   expect(writes()).toEqual(["clipboard"]);
-  expect(H.focusNow).toEqual({ terminal: "t9" });
+  expect(H.focusNow).toBe(null);
   // An answer whose timer never ran (a stalled window) is late by the clock too.
-  const slow = await remoteQuotePane();
-  let late;
-  H.hcWait = new Promise((r) => { late = r; });
-  slow.v.quote(slow.cx, "button");
-  await Promise.resolve();
-  const now = Date.now;
-  Date.now = () => now() + 3000;
-  try { late(); await settleCx(slow.cx); } finally { Date.now = now; }
-  slow.cx.flush();
+  const slow = await heldQuote();
+  await slow.come(11000);
   expect(writes()).toEqual(["clipboard"]);
   expect(slow.v.toast.text).toBe("mac/t4 did not answer. Quote copied.");
+});
+
+test("a late answer pastes nothing once the reader has gone on to something else", async () => {
+  const on = {
+    "a scroll": ({ v }) => v.readerMoved(),
+    "another terminal": () => { H.focusNow = { terminal: "t9" }; },
+    "the terminal itself, where they may have pasted it": () => { H.focusNow = { terminal: "mac/t4" }; },
+    "another copy": ({ cx }) => { cx.clip = "something else"; },
+  };
+  for (const [what, go] of Object.entries(on)) {
+    // Seen by the pane's next look, and by the answer when it comes before that look.
+    for (const looks of [true, false]) {
+      const q = await heldQuote();
+      q.at(2500);
+      go(q);
+      const was = { focus: H.focusNow, clip: q.cx.clip };
+      if (looks) q.at(4000);
+      await q.come(4100);
+      expect(writes(), what).toEqual(["clipboard"]);
+      expect(q.v.lastQuote, what).toMatchObject({ gate: "left", pasted: false });
+      expect(q.v.toast.text, what).toBe("mac/t4 was slow to answer. Quote copied, not pasted.");
+      expect({ focus: H.focusNow, clip: q.cx.clip }, what).toEqual(was);
+    }
+  }
+  // Gone before the quote was copied: it is copied, so nothing they pressed for is lost.
+  const early = await heldQuote();
+  H.focusNow = { terminal: "t9" };
+  early.at(2500);
+  await early.come(4000);
+  expect(writes()).toEqual(["clipboard"]);
+  expect(early.v.lastQuote).toMatchObject({ gate: "left", pasted: false });
 });
 
 test("an answer just inside the wait is pasted once, as the agent's paste, though the wait runs out while focus is still moving", async () => {
