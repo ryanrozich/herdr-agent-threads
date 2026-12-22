@@ -3,6 +3,7 @@
 // panes, and the refusal. The loop at the end of main.js copies each method of HoldMethods onto the
 // pane's class, so `this` is the pane, as in a method written there. Nothing here keeps state.
 import { newSession } from "./core/turns.js";
+import { firstKey } from "./core/held.js";
 import { fileKey } from "./remote.js";
 import { BUDGET, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, trim, shiftKey, windowBytes, noteFile, letSession, sharers, chatHolds, shareWeight, sharedBytes, readerOf, holdersOf } from "./budget.js";
 export class HoldMethods {
@@ -128,7 +129,7 @@ export class HoldMethods {
     // kept instead.
     this.shiftKeys(si, k);
     // The top row's turn went: the tail's first turn is at the top now.
-    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? `${si}:1`, how: "top" };
+    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? firstKey(s, si), how: "top" };
     this.shiftRows(s, si, k);
     this.dropBuilt();
     this.keepTop(si);
@@ -164,7 +165,7 @@ export class HoldMethods {
     // a reader who is not following keeps the row at the top, in either session, as in guard.
     // Asked once the keys moved, so a jump to a turn that went leaves the top row kept.
     this.shiftKeys(si, k);
-    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? `${si}:1`, how: "top" };
+    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? firstKey(s, si), how: "top" };
     this.shiftRows(s, si, k);
     this.dropBuilt();
     this.keepTop(si);
@@ -176,7 +177,7 @@ export class HoldMethods {
     // first kept turn, so the newer session's rows stay in the window; only an end that went
     // starts the window over.
     if (its(this.win.from) || its(this.win.to)) {
-      const from = its(this.win.from) ? (shiftKey(this.win.from, si, k) ?? `${si}:1`) : this.win.from;
+      const from = its(this.win.from) ? (shiftKey(this.win.from, si, k) ?? firstKey(s, si)) : this.win.from;
       const to = its(this.win.to) ? shiftKey(this.win.to, si, k) : this.win.to;
       if (this.win.to != null && to == null) this.win.reset();
       else { this.win.from = from; this.win.to = to; this.win.at = null; }
