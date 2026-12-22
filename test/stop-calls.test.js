@@ -5,7 +5,7 @@
 // error thrown from one chosen call inside the render and caught out of the draw by stopped(),
 // which leaves renderOpen set as Herdr does (render()'s own catch clears it). On the render
 // harness (test/render-harness.js), with a small made-up transcript.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,11 @@ import { draw, dropTimers, editors, fixture, H, handlerAfterId, pane, pinPane, s
 import { columnWidth, REWRAP_PAUSE_MS } from "../mods/agent-threads/ui.js";
 
 setup();
+// Every test here opens a pane that reads its fixture with the real extractor. The harness ends
+// a script after 4 s of the clock and the pane then asks again, so with bun's 5 s for a test
+// one script ended that way left no time for the second try (the pane's first read, once in
+// CI, in the test of a call read that lands late). A minute, as the longer tests here have.
+setDefaultTimeout(60000);
 
 const STOP = new Error("stopped by Herdr");
 // Out of a draw a STOP ended: the render is left open, as Herdr leaves it. Counts 1; any other
