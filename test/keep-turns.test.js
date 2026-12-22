@@ -8,6 +8,7 @@ import { setup, fakeMachine, localMachine, frame, H } from "./render-harness.js"
 import { cleanup, claudeOn, endServer, heldRead, idle, pageUntil, paneOn, place, prompts, pulls, range, secondPane, session, turnLines, waitFor } from "./endwin-harness.js";
 import { cleanup as localCleanup, localPane, onServer, servers } from "./local-harness.js";
 import { droppedOf, windowState } from "../mods/agent-threads/budget.js";
+import { winOf } from "../mods/agent-threads/endwin.js";
 import { failure, parseSeq } from "../mods/agent-threads/server/protocol.js";
 
 setup();
@@ -29,7 +30,7 @@ async function watch(v, cx, done, ms = 30000) {
     if (t.includes(SIGN)) seen.sign = true;
     if (t.includes("No turns yet") || t.some((x) => x.startsWith("Reading session"))) seen.empty = true;
   };
-  await waitFor(() => { look(); return done(); }, ms);
+  expect(await waitFor(() => { look(); return done(); }, ms)).toBe(true);
   look();
   return seen;
 }
@@ -101,7 +102,7 @@ test("a reader who scrolled up keeps the turn at the top and the turn selected",
   st.replace();
   v.read(cx);
   const at = new Set();
-  await waitFor(() => { at.add(`${v.findTurn(v.sel)?.prompt}|${v.findTurn(v.topKey)?.prompt}`); return renewed(v); });
+  expect(await waitFor(() => { at.add(`${v.findTurn(v.sel)?.prompt}|${v.findTurn(v.topKey)?.prompt}`); return renewed(v); })).toBe(true);
   expect([...at]).toEqual([`prompt ${cut + 10}|prompt ${cut + 8}`]);
   expect(v.follow).toBe(false);
   expect(v.toBottom).toBe(false);
@@ -303,7 +304,60 @@ test("a window with no room for a second copy starts the session over with its l
   st.replace();
   v.read(cx);
   const said = new Set();
-  await waitFor(() => { said.add(v.headerText().replace(/ \d+%$/, "")); expect(texts(v, cx)).not.toContain("No turns yet"); return renewed(v); });
+  expect(await waitFor(() => { said.add(v.headerText().replace(/ \d+%$/, "")); expect(texts(v, cx)).not.toContain("No turns yet"); return renewed(v); })).toBe(true);
   expect([...said].every((x) => x === "130 turns" || x === "Reading…")).toBe(true);
   expect(prompts(s)).toEqual(range(81, 130));
+}, 60000);
+
+// The pane's session read again from a new server, held just before its new page, with `then`
+// done meanwhile. more: turns that came since.
+async function duringReread(more, then) {
+  const p = await shown(130);
+  const { file, st, v, cx, s } = p;
+  const hook = H.rpcHook;
+  let go;
+  const gate = new Promise((r) => { go = r; });
+  let out = false;
+  H.rpcHook = async (on, req) => {
+    if (req.op === "turns" && req.from === "end" && req.before == null) { out = true; await gate; }
+    return hook(on, req);
+  };
+  if (more) appendFileSync(file, turnLines(131, 130 + more));
+  st.replace();
+  v.read(cx);
+  expect(await waitFor(() => out && v.catchingUp())).toBe(true);
+  then(p);
+  go();
+  await watch(v, cx, () => renewed(v));
+  expect(s.turns.at(-1).prompt).toBe(`prompt ${130 + more}`);
+  return p;
+}
+
+// With a few turns more, the copy is put in the turns' place; with more than a reply holds, no
+// turn is in both and the list starts over.
+for (const more of [0, 2, 570]) {
+  test(`a jump to an older turn asked for during the read lands after it, with ${more} turns more`, async () => {
+    const { v, cx, s } = await duringReread(more, ({ v, cx, s }) => {
+      v.setQuery("#1", cx);
+      v.action("open", cx);
+      expect(winOf(s).floor).toBe(1);
+    });
+    expect(winOf(s).floor).toBe(1);
+    expect(winOf(s).by === v).toBe(true);
+    expect(await pageUntil(v, cx, () => winOf(s).floor === 0)).toBe(true);
+    expect(v.findTurn(v.sel).prompt).toBe("prompt 1");
+    expect(v.scrollTo?.key).toBe("0:1");
+    expect(v.follow).toBe(false);
+  }, 60000);
+}
+
+test("a jump asked for during the read is over once the reader moves on", async () => {
+  const { v, s, st } = await duringReread(2, ({ v, cx, s }) => {
+    expect(v.reachFor(s, 1, cx, { jump: true })).toBe(true);
+    v.action("latest", cx);
+  });
+  expect(winOf(s).floor).toBe(0);
+  expect(v.findTurn(v.sel).prompt).toBe("prompt 132");
+  expect(v.follow).toBe(true);
+  expect(st.reqs.filter((r) => r.before === 81).length).toBe(0);
 }, 60000);

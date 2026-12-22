@@ -608,7 +608,9 @@ export const ALIKE_MS = 8;
 // holds are not taken. On another file, or with no turn in common (more came than one reply
 // holds), every pane starts its list over (restartView), its place kept by the turns' numbers.
 // Its panes that follow are held at the end while the new rows are measured (openHold). A
-// reader whose turn is not in the copy after all gets it back page by page (keepPlaces).
+// reader whose turn is not in the copy after all gets it back page by page (keepPlaces). A turn
+// a pane reaches back for (a jump asked for meanwhile) is still reached for after it, unless its
+// reader has moved since (stands) or the file is another one, whose turn of that number it is not.
 // Whether anything changed. The caller takes the header from the last reply (main.js linkHead).
 export function renewIn(p, s, t) {
   const panes = panesOn(s, p);
@@ -619,7 +621,10 @@ export function renewIn(p, s, t) {
   const start = droppedOf(t);
   const both = Math.min(held, start + t.turns.length);
   const [a, b] = [s.turns[both - cut - 1], t.turns[both - start - 1]];
-  const same = Boolean(s.cursor?.head) && s.cursor.head === t.cursor?.head && Boolean(a && b) && a.ts === b.ts && a.prompt === b.prompt;
+  const file = Boolean(s.cursor?.head) && s.cursor.head === t.cursor?.head;
+  const w = WIN.get(s);
+  const reached = file && w?.floor && stands(s, w) ? { floor: w.floor, land: w.land, by: w.by, at: w.at } : null;
+  const same = file && Boolean(a && b) && a.ts === b.ts && a.prompt === b.prompt;
   let grew = false;
   if (same) {
     cutHead(t, cut - start);
@@ -656,7 +661,10 @@ export function renewIn(p, s, t) {
   forgetWin(s);
   forgetSize(t);
   delete s.srvKeep;
-  keepPlaces(s, places.filter((x) => !x.p.follow));
+  // The jump is the newer word on where that reader goes, so it is not replaced by the place
+  // they had.
+  if (reached) Object.assign(winOf(s), reached);
+  else keepPlaces(s, places.filter((x) => !x.p.follow));
   if (grew) for (const x of panes) if (x.follow && x.current() === s) x.openHold = true;
   return grew;
 }
