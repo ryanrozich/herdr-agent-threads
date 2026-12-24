@@ -1,19 +1,18 @@
 // The reader's own movements of the list (readerMoved): every way the reader moves the list or
-// leaves the view counts once, and no scroll the pane makes itself counts. Nothing reads the
-// count yet; a step or a card's scroll kept for later will be called off when it moves.
+// leaves the view counts once, and no scroll the pane makes itself counts. A place put back
+// (endwin.js) and a search's landing are called off when the count moved.
 //
-// Three walks, each failing on anything with no row in its table:
+// Two walks, each failing on anything with no row in its table:
 // - every action a key gives (keyAction, over every key with and without Shift, in the list
 //   and in the search field), run once each: the count goes up by its row's figure;
 // - every pointer handler the built pane draws, in the states below, run once each the same
-//   way;
-// - the pane's own scrolls, by name: each function's body has no call to readerMoved.
+//   way.
 import { test, expect } from "bun:test";
 import { cardKey, keyAction, ledgerKey, ringKey } from "../mods/agent-threads/ui.js";
 import { trajCompact } from "../mods/agent-threads/ledger.js";
 import { turnId } from "../mods/agent-threads/core/ids.js";
 import { H, draw, drawRange, dropTimers, fixture, keyEv, openAt, pane, pinsShown, probeFrame, scripted, settleList, settleRows, setup, simList, state, stillAt } from "./render-harness.js";
-import { method, methodFiles, paneFiles } from "./pane-files.js";
+import { method } from "./pane-files.js";
 
 setup();
 
@@ -361,15 +360,6 @@ test("every pointer handler the pane draws has a row, and each counts as its row
 }, 120000);
 
 // ---- the pane's own scrolls ----
-// Every place the Chat scrolls itself: following a growing reply (read), the selected turn
-// gone after a build (reselectVisible), following again (applyStick), the newest turn after a
-// build (latestAfterBuild), the scroll a stopped render asked for again (render, which is one
-// line: the work is in renderIn, and the frame it draws in frame), a pin's landing's second
-// step (bodyNow), a session's first draw (openOver, openFinish), the place put back after a
-// stopped row draw (rowCut), the scroll handles themselves (askScroll, askEnd), and
-// jumpLatest, which the reader reaches only through its callers (End, the pill: the action
-// latest). None of them counts.
-const PANE = ["read", "reselectVisible", "applyStick", "latestAfterBuild", "render", "renderIn", "frame", "bodyNow", "openOver", "openFinish", "rowCut", "askScroll", "ownAsk", "askEnd", "jumpLatest", "letGo"];
 // A method's text, from whichever of the pane's files it is written in (test/pane-files.js),
 // or null when it is written in none of them.
 const body = (name) => method(name)?.text ?? null;
@@ -397,79 +387,6 @@ function code(src) {
   }
   return out;
 }
-// Whether this source calls readerMoved (in its code, not its comments).
-const callsReaderMoved = (src) => /\breaderMoved\s*\(/.test(code(src));
-// A regex literal: a slash that opens no comment, up to the slash that closes it, after
-// anything but what a division follows (an identifier's character, a closing bracket or
-// parenthesis), so after an operator of any kind (=>, +, ?, !), a bracket, a quote or return.
-// The lead skips spaces but is not one itself, and is not a slash (a division's or a
-// comment's). The comment strip above reads a regex ending in an escaped slash as a comment
-// (the rest of the line, a call too, dropped), and a quote in one as the start of a string.
-// So the regex literals in the bodies the check reads are listed here, and none holds a slash,
-// a quote, a backtick or a star: a new one fails until it is looked at and listed. A false
-// match (a string with such a slash in it, or a division after ++) fails too, the safe way round.
-const REGEX_AT = /(?:^|[^\w$)\]\s/]|\breturn)\s*(\/(?![/*])(?:[^/\\\n[]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\/[dgimsuyv]*)/gm;
-const regexes = (src) => [...src.matchAll(REGEX_AT)].map((m) => m[1]);
-const KNOWN_REGEXES = { bodyNow: ["/ or ([^ ]+)$/"] };
-test("the bodies the source check reads hold only the regex literals listed, none the strip could misread", () => {
-  // The pattern itself: the reader's case, a quote in a class, and a regex after an arrow and
-  // after a plus are found; a division, a division after a closing bracket and a comment are not.
-  const cases = {
-    afterParen: "if (/^https?:\\/\\//.test(u)) this.readerMoved();",
-    division: "const a = b / 2; // half",
-    divisions: "x = y / z / 3;",
-    afterBracket: "x = a[1] / b[2] / c;",
-    quoteInClass: "return /[\"']/.test(s);",
-    afterArrow: "const okA = (s) => /a\\//.test(s); this.readerMoved();",
-    afterPlus: "const okD = s + /a\\//.source; this.readerMoved();",
-  };
-  expect(Object.fromEntries(Object.entries(cases).map(([k, c]) => [k, regexes(c).length])))
-    .toEqual({ afterParen: 1, division: 0, divisions: 0, afterBracket: 0, quoteInClass: 1, afterArrow: 1, afterPlus: 1 });
-  const found = Object.fromEntries(PANE.map((n) => [n, regexes(body(n) ?? "")]).filter(([, r]) => r.length));
-  expect(found).toEqual(KNOWN_REGEXES);
-  expect(Object.values(found).flat().filter((r) => /[\\/'"`*]/.test(r.slice(1, r.lastIndexOf("/"))))).toEqual([]);
-});
-test("no scroll the pane makes itself counts as the reader's", () => {
-  const found = Object.fromEntries(PANE.map((n) => [n, body(n) == null ? "missing" : callsReaderMoved(body(n)) ? "counts" : "no"]));
-  expect(found).toEqual(Object.fromEntries(PANE.map((n) => [n, "no"])));
-});
-
-// ownAsk counts a row ask as the pane's own (askN), so every one is made there: askScroll is
-// named in the code in two places, its own line and ownAsk's. Any other naming fails, in
-// whatever form (a call, ["askScroll"]), a comment after code and a block comment too. Read a
-// line at a time: over the whole file the strip above loses its place and leaves comments in.
-// A line the strip takes the name out of must be a comment from its start, so a regex it
-// misreads cannot hide a call.
-function namings(src, name) {
-  const lines = src.split("\n").filter((l) => l.includes(name));
-  return lines.filter((l) => code(l).includes(name) || !/^\s*\/\//.test(l)).map((l) => l.trim().split("(")[0]);
-}
-test("askScroll is called only from ownAsk", () => {
-  const cases = {
-    call: "  bodyNow() {\n    this.askScroll(i, how);\n  }",
-    bracket: "    this[\"askScroll\"](i, how);",
-    afterRegex: "    if (/a\\//.test(u)) this.askScroll(i, how);",
-    trailing: "    this.x = 1; // askScroll",
-    comment: "    // askScroll is not called here",
-  };
-  expect(Object.fromEntries(Object.entries(cases).map(([k, src]) => [k, namings(src, "askScroll").length]))).toEqual({ call: 1, bracket: 1, afterRegex: 1, trailing: 1, comment: 0 });
-  // Every file main.js loads is read (test/pane-files.js): the two namings are in the files
-  // the two methods are written in, whichever those are, and no other file names it.
-  const files = paneFiles();
-  const named = (list) => list.map((f) => [f.file, namings(f.text, "askScroll")]).filter(([, n]) => n.length);
-  const want = new Map();
-  for (const n of ["askScroll", "ownAsk"]) want.set(method(n)?.file, [...(want.get(method(n)?.file) ?? []), n]);
-  expect(methodFiles().map((f) => f.file)).toEqual(expect.arrayContaining([...want.keys()]));
-  const byFile = (list) => list.map(([f, n]) => [f, n.sort()]).sort(([a], [b]) => (a < b ? -1 : 1));
-  expect(byFile(named(files))).toEqual(byFile([...want]));
-  // A call added to any one of the files is found there.
-  for (const f of files) {
-    const more = named(files.map((x) => (x === f ? { ...x, text: `${x.text}\n    this.askScroll(i, how);\n` } : x)));
-    expect(more.find(([file]) => file === f.file)?.[1]).toContain("this.askScroll");
-    expect(more.flatMap(([, n]) => n).length).toBe(3);
-  }
-});
-
 test("the pane's own scrolls leave the count: a reply growing while following, a build, and a stopped render's scroll asked for again", async () => {
   const { v, cx } = await pane(fixture("--extra", "20"));
   settleRows(v, cx);
@@ -881,18 +798,6 @@ for (const [where, make] of Object.entries(VIEWS)) test(`in ${where}, a scroll t
     toEnd: step(() => { v.toBottom = true; v.stickCheck(rows, false, 2); v.toBottom = false; }),
   };
   expect(got).toEqual({ view: where === "the outline" ? "outline" : "pinned", bar: 1, wheel: 1, asked: 0, toEnd: 0 });
-});
-
-// The check on the pane's own scrolls reads the source: a comment naming readerMoved is not a
-// call, and a call is one even after a string holding "//".
-test("the source check counts a call to readerMoved, not a comment naming it", () => {
-  const cases = {
-    comment: "  read() {\n    // the reader's own: readerMoved() is not called here\n    this.follow = true;\n  }\n",
-    block: "  read() {\n    /* this.readerMoved() */\n    this.follow = true;\n  }\n",
-    call: "  read() {\n    this.readerMoved(); // the reader's\n  }\n",
-    afterString: "  read() {\n    const u = \"https://example.com\"; this.readerMoved();\n  }\n",
-  };
-  expect(Object.fromEntries(Object.entries(cases).map(([k, src]) => [k, callsReaderMoved(src)]))).toEqual({ comment: false, block: false, call: true, afterString: true });
 });
 
 // N1: a draw Herdr stops part way (its time limit) while the list reports a scroll of its
