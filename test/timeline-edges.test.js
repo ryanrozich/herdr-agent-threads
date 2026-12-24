@@ -427,6 +427,37 @@ test("timeline view: a read that fails with part of its bytes applied after the 
 }, 30000);
 
 // ---- what the wait is for, and how it ends ----
+test("timeline view: a read that stalls twice after the whole session was read, its rows built a slice a draw: the strip stays, of the turns it had, and after a read that ends is drawn in every frame and of them all", async () => {
+  const file = fixture("--extra", "30");
+  const { b, cb, lines } = await wholeThen(file, Math.floor(linesOf(file).length / 2));
+  const was = b.tlModel.heads;
+  writeLines(file, lines);
+  const gates = [];
+  H.extractHook = async (args) => {
+    if (args[1] === file) await new Promise((r) => gates.push(r));
+    return null;
+  };
+  b.read(cb);
+  for (const stalls of [1, 2]) {
+    await until(() => gates.length === stalls, "the read's call to be out");
+    expect(stripFrames(b, cb).map((x) => told(x, [[was, "the turns it had"]]))).toEqual(["the turns it had"]);
+    // No heartbeat for long: the 1 s timer drops the read, and starts it again the first time.
+    b.readBeat = 1;
+    b.watchRead(cb);
+    expect([b.readStalls, b.reading]).toEqual([stalls, stalls === 1]);
+    expect(stripFrames(b, cb).map((x) => told(x, [[was, "the turns it had"]]))).toEqual(["the turns it had"]);
+  }
+  expect([Boolean(b.current().error), b.current().loaded]).toEqual([true, true]);
+  H.extractHook = null;
+  for (const go of gates.splice(0)) go();
+  b.read(cb);
+  await until(() => !b.reading && !b.current().error, "the read to end");
+  const seen = stripFrames(b, cb);
+  const heads = b.ledgerMemo.totals.heads;
+  expect(seen.map((x) => told(x, [[was, "the turns it had"], [heads, "them all"]]))).toEqual([...new Array(seen.length - 1).fill("the turns it had"), "them all"]);
+  wholeStrip(b, cb);
+}, 30000);
+
 test("timeline view: a pane with no session waits for nothing: an empty strip in every frame, and no draw asked", async () => {
   const { b, cb } = await dockPane(fixture("--extra", "30"));
   shownFrame(b, cb);

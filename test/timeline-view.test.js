@@ -668,6 +668,27 @@ test("timeline paint: each layer's path is built once for a layout and painted a
   }
 });
 
+test("timeline paint: the hatch is one stroked path, kept with the layout's breaks, so a selection change neither filters the breaks nor builds it again", async () => {
+  const { b, cb } = await dockPane(fixture("--subagents"), "bottom", 1440);
+  paintKit(true);
+  try {
+    shownFrame(b, cb);
+    const one = paintedFrame(b, cb);
+    const hatch = one.filter((p) => p.path.cmds[0][0] === "stroke");
+    expect(hatch.length).toBe(1);
+    expect(hatch[0].path.cmds.length).toBe(1 + 2 * TL.hatchLines(b.tlModel.L.gaps, b.tlModel.cw, 3 * TL.TL_LANE).lines.length);
+    const p0 = TL.TL_MADE.paths;
+    for (const r of b.ledgerRows().filter((x) => x.kind === "tr").slice(0, 3)) {
+      b.tsel = r.key;
+      const n = paintedFrame(b, cb);
+      expect(n.filter((p) => p.path === hatch[0].path).length).toBe(1);
+    }
+    expect(TL.TL_MADE.paths).toBe(p0);
+  } finally {
+    paintKit(false);
+  }
+});
+
 test("timeline view: shown from nothing, the strip is placed and laid out over frames inside its budget, a frame asked for each time, its slot holding a dim line meanwhile that says the timeline is being laid out", async () => {
   const { b, cb } = await dockPane(fixture("--extra", "2000"), "bottom", 1440);
   shownFrame(b, cb);
