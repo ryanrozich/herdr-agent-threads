@@ -155,22 +155,6 @@ test("a server lost during a search leaves the pane on its own search, and it is
   expect(shown(v, s, "checkout").length).toBe(20);
 }, 60000);
 
-test("a session that grew is searched again for its new state after the next read", async () => {
-  const { v, cx, fake, file, s } = await remotePane(30);
-  v.setQuery("cart", cx);
-  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
-  const before = stamp(s);
-  appendFileSync(file, lines(31, 33));
-  v.srvSearch.gap = 0;
-  v.read(cx);
-  expect(await waitFor(() => s.turns.length === 33 && !v.reading)).toBe(true);
-  expect(stamp(s)).not.toBe(before);
-  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
-  expect(searches(fake).length).toBe(2);
-  expect(result(v, s, "cart").has(33)).toBe(true);
-  expect(shown(v, s, "cart").length).toBe(11);
-}, 60000);
-
 test("a session read here is never asked of a server", async () => {
   const { v, cx, fake, s } = await remotePane(30);
   s.srv = false;

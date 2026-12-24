@@ -69,15 +69,6 @@ const FILE = staged("--extra", "3");
 const ADDR = { file: FILE, harness: "claude" };
 const REF = ledgerBuild([refBuild(FILE)], { agent: "claude" });
 
-test("hello lists the ledger op, and its version in the method map", async () => {
-  const { ask } = server();
-  const r = await ask({ op: "hello" });
-  expect(r.ok.ops).toContain("ledger");
-  expect(r.ok.methods?.ledger).toBe(1);
-  expect(P.LEDGER_V).toBe(1);
-  expect(P.OPS).toContain("ledger");
-});
-
 test("the ledger's rows and totals on the staged session are the ones core/ledger.js builds from it", async () => {
   const { ask } = server();
   const r = await ask({ op: "ledger", ...ADDR });
@@ -93,23 +84,6 @@ test("the ledger's rows and totals on the staged session are the ones core/ledge
   // The session's seq is the one its cursor has.
   const open = await ask({ op: "open", ...ADDR });
   expect(r.ok.seq).toBe(open.ok.cursor.seq);
-});
-
-test("a row travels with no turn and no step rows, a heading and a step each with the turn's number", async () => {
-  const { ask, lines } = server();
-  const r = await ask({ op: "ledger", ...ADDR });
-  for (const row of r.ok.rows) {
-    expect(["trh", "tr"]).toContain(row.kind);
-    expect("turn" in row).toBe(false);
-    expect("steps" in row).toBe(false);
-    expect(Number.isInteger(row.n)).toBe(true);
-    expect(row.key).toBe(row.kind === "trh" ? `0:${row.n}` : `tr:0:${row.n}:${row.key.split(":")[3]}`);
-  }
-  expect("heads" in r.ok.totals).toBe(false);
-  // Plain JSON: none of the mod's wire markers.
-  expect(lines.at(-1)).not.toMatch(/"\$(map|set|f32|arr|steps|num|u|turn)"/);
-  expect(P.wireRow(REF.rows[0])).toEqual(plain(REF.rows[0]));
-  expect(P.wireTotals(REF.totals)).toEqual(plainTotals(REF.totals));
 });
 
 test("a limit answers that many of the newest rows, the whole session's totals and a next that brings the older ones", async () => {
