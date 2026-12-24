@@ -2,11 +2,12 @@
 // leaves the view counts once, and no scroll the pane makes itself counts. A place put back
 // (endwin.js) and a search's landing are called off when the count moved.
 //
-// Two walks, each failing on anything with no row in its table:
+// Three walks, the first two failing on anything with no row in its table:
 // - every action a key gives (keyAction, over every key with and without Shift, in the list
 //   and in the search field), run once each: the count goes up by its row's figure;
 // - every pointer handler the built pane draws, in the states below, run once each the same
-//   way.
+//   way;
+// - the pane's own scrolls, by name: each function's body has no call to readerMoved.
 import { test, expect } from "bun:test";
 import { cardKey, keyAction, ledgerKey, ringKey } from "../mods/agent-threads/ui.js";
 import { trajCompact } from "../mods/agent-threads/ledger.js";
@@ -360,6 +361,15 @@ test("every pointer handler the pane draws has a row, and each counts as its row
 }, 120000);
 
 // ---- the pane's own scrolls ----
+// Every place the Chat scrolls itself: following a growing reply (read), the selected turn
+// gone after a build (reselectVisible), following again (applyStick), the newest turn after a
+// build (latestAfterBuild), the scroll a stopped render asked for again (render, which is one
+// line: the work is in renderIn, and the frame it draws in frame), a pin's landing's second
+// step (bodyNow), a session's first draw (openOver, openFinish), the place put back after a
+// stopped row draw (rowCut), the scroll handles themselves (askScroll, askEnd), and
+// jumpLatest, which the reader reaches only through its callers (End, the pill: the action
+// latest). None of them counts.
+const PANE = ["read", "reselectVisible", "applyStick", "latestAfterBuild", "render", "renderIn", "frame", "bodyNow", "openOver", "openFinish", "rowCut", "askScroll", "ownAsk", "askEnd", "jumpLatest", "letGo"];
 // A method's text, from whichever of the pane's files it is written in (test/pane-files.js),
 // or null when it is written in none of them.
 const body = (name) => method(name)?.text ?? null;
@@ -387,6 +397,13 @@ function code(src) {
   }
   return out;
 }
+// Whether this source calls readerMoved (in its code, not its comments).
+const callsReaderMoved = (src) => /\breaderMoved\s*\(/.test(code(src));
+test("no scroll the pane makes itself counts as the reader's", () => {
+  const found = Object.fromEntries(PANE.map((n) => [n, body(n) == null ? "missing" : callsReaderMoved(body(n)) ? "counts" : "no"]));
+  expect(found).toEqual(Object.fromEntries(PANE.map((n) => [n, "no"])));
+});
+
 test("the pane's own scrolls leave the count: a reply growing while following, a build, and a stopped render's scroll asked for again", async () => {
   const { v, cx } = await pane(fixture("--extra", "20"));
   settleRows(v, cx);

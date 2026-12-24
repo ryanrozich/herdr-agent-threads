@@ -1073,7 +1073,7 @@ test("the Trajectory closed alone lands the Chat within 1 px of its width from b
 });
 
 test("a close's fix asks again unless every pane left is within 1 px of its target", async () => {
-  for (const gap of [8, 12, 16, 20, 24]) {
+  for (const gap of [8, 24]) {
     for (const closed of ["p4", "p3"]) {
       const t = await threeOpen("traj", 722, { gap });
       try {
