@@ -66,22 +66,7 @@ function nudge(v, cx, sim, px) {
 }
 const newest = (v) => v.turnKeys(v.rows()).at(-1);
 
-test("a reader back at the end after a small scroll up stays at the end when the agent starts and its working line appears", async () => {
-  const { file, prompt } = session();
-  const { v, cx, sim } = await atTheEnd(file);
-  nudge(v, cx, sim, 40);
-  state.terminals[0].status = "working";
-  await write(v, cx, file, prompt);
-  const pills = frames(v, cx, 12);
-  expect(v.current().turns.length).toBe(956);
-  expect(pills).toEqual(Array(12).fill(false));
-  expect({ follow: v.follow, end: atEnd(v, sim), sel: v.sel }).toEqual({ follow: true, end: true, sel: "0:956" });
-  // The running turn's own row is drawn, under the prompt.
-  expect(v.rows().some((r) => r.live && r.key === "0:956")).toBe(true);
-  H.listWindow = null;
-}, 120000);
-
-test("a reader back at the end after a small scroll up sees each new turn and tool call without a click", async () => {
+test("a reader back at the end after a small scroll up sees the agent's working line and each new turn and tool call without a click", async () => {
   const { file, prompt, rest } = session();
   const { v, cx, sim } = await atTheEnd(file);
   nudge(v, cx, sim, 40);
@@ -89,6 +74,8 @@ test("a reader back at the end after a small scroll up sees each new turn and to
   const pills = [];
   await write(v, cx, file, prompt);
   pills.push(...frames(v, cx, 6));
+  // The running turn's own row is drawn, under the prompt.
+  expect(v.rows().some((r) => r.live && r.key === "0:956")).toBe(true);
   for (const line of rest.split("\n").filter(Boolean)) {
     await write(v, cx, file, `${line}\n`);
     pills.push(...frames(v, cx, 4));
