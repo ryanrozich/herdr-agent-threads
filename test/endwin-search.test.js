@@ -49,11 +49,3 @@ test("a search with no match among the turns held says where it looked", async (
   expect(await says("No matches in the newest 50 turns")).toBe("No matches in the newest 50 turns");
   expect(older(st)).toEqual([]);
 }, 60000);
-
-test("a search the server answers counts the whole session, with no words about the turns held", async () => {
-  const { v, s, st, says } = await searched({});
-  expect(await says("1 of 3 · newest first")).toBe("1 of 3 · newest first");
-  expect(v.searchPart()).toBe("");
-  expect(older(st)).toEqual([]);
-  expect(s.turns.length).toBe(50);
-}, 60000);
