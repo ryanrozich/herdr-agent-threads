@@ -860,6 +860,26 @@ test("with the Trajectory dragged to 60 px: a key that grows it takes it to its 
   } finally { t.restore(); }
 }, 30000);
 
+test("columnResize keeps the stepped pane's own 200 px floor when the other pane's floor asks for more than it has", async () => {
+  const { columnResize } = await import("../mods/agent-threads/ui.js");
+  // The column at 220 against the Trajectory at 60: the column gives what it has over 200.
+  expect(columnResize(220, 60, -40, Infinity, 200)).toEqual({ column: 200, main: 80 });
+  // At its floor already: nothing.
+  expect(columnResize(200, 60, -40, Infinity, 200)).toBe(null);
+  // Room: the Trajectory to its floor in one press.
+  expect(columnResize(380, 60, -40, Infinity, 200)).toEqual({ column: 240, main: 200 });
+});
+
+test("closeWeights counts what each pane left gives up or takes against its target", async () => {
+  const { closeWeights } = await import("../mods/agent-threads/ui.js");
+  // The Trajectory (482) closed, the Chat going from 702 back to 722 and the column staying:
+  // the terminals hold k S + 482 - 20.
+  const r = closeWeights({ k: 400, S: 0.5, n: { a: 702, b: 482, c: 380 }, closed: "b", targets: { a: 722, c: 380 } });
+  expect(r.k).toBeCloseTo((200 + 482 - 20) / 0.5, 9);
+  expect(r.w.a).toBeCloseTo(722 / r.k, 4);
+  expect(r.w.c).toBeCloseTo(380 / r.k, 4);
+});
+
 test("the Trajectory closed in a row where the Chat gave it room: the Chat goes back to its width from before the Trajectory, not the one it had beside it", async () => {
   const t = await threeRow(900, { total: 1400 });
   try {
@@ -985,6 +1005,19 @@ test("a close whose fix lands more than 2 px off (the record's terminals wrong) 
     expect([now.p2, now.p4]).toEqual([722, was.p4]);
     expect(allPx(t, ["p2", "p4"])).toBe(true);
     expect(t.v.rowFalls.at(-1).why).toBe("a close's fix missed by more than 2 px");
+  } finally { t.restore(); }
+});
+
+test("a window scale moves the record's px per weight by the whole row's factor, not one pane's", async () => {
+  const t = await threeOpen("traj");
+  try {
+    const rp = t.v.rowPanes();
+    const ent = { k: 400, S: 0.5, ids: rp.ids, n: { p2: 700, p4: 200, p3: 400 } };
+    // Each pane within 1.5 px of the row's factor (1362 / 1300), the Chat's own a little more.
+    t.v.rowTrack(ent, { p2: 734, p4: 209, p3: 419 }, rp, t.cx);
+    t.cx.flush?.(0);
+    expect(Math.abs(rowRec().k - (400 * 1362) / 1300)).toBeLessThan(1e-9);
+    expect(rowRec().S).toBe(0.5);
   } finally { t.restore(); }
 });
 
@@ -1873,6 +1906,18 @@ test("w with the pair on weights puts both back to px and drops the pair at once
     expect(state.shared["threads.pinPair"].t4.k).toBeGreaterThan(0);
     expect(t.row.size.p2.weight).toBeGreaterThan(0);
     expect(t.row.size.p3.weight).toBeGreaterThan(0);
+  } finally { t.restore(); }
+});
+
+test("a drag of the pane's outer edge keeps the terminals' weight up to date with the pair", async () => {
+  const t = await pairPanes();
+  try {
+    t.run(4000);
+    for (const dx of [-100, 60]) {
+      t.row.drag("p1", dx);
+      t.run(1000);
+      expect(Math.abs(state.shared["threads.pinPair"].t4.S - t.row.size.p1.weight)).toBeLessThan(0.04);
+    }
   } finally { t.restore(); }
 });
 
