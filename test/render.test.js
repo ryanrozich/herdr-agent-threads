@@ -5229,9 +5229,14 @@ function openFrames(v, cx, n = 300) {
   return frames;
 }
 
+// Where these tests hold the read: once the first chunk's look at the file is asked for, not at
+// its offset. A slow machine can let the draws in between the two, and a read held there has
+// asked for nothing.
+const askedLook = (v) => Boolean(v.opening?.peek);
+
 test("the opening: while the session is read there are no rows and no scrolling, only the loading state; a turn whose end is in a later chunk is never running", async () => {
-  const { v, cx, go } = await openingPane(endInChunk2(), (v) => v.current()?.offset > 0);
-  go((v) => v.current()?.offset > 0);
+  const { v, cx, go } = await openingPane(endInChunk2(), askedLook);
+  go(askedLook);
   await until(() => v.current().offset > 0 && v.opening?.peek, "the first chunk");
   const s = v.current();
   expect(s.loaded).toBeFalsy();
@@ -5394,9 +5399,13 @@ test("the opening: a list ready within the quiet time is shown at once, and the 
   const { v, cx, go } = await openingPane(fixture("--extra", "3"));
   go(() => false);
   await settle(v);
-  expect(Date.now() - v.opening.at).toBeLessThan(300);
+  // Within the quiet time, however long this machine took: the clock stands from here on.
+  const real = Date.now;
+  const now = v.opening.at + 200;
+  Date.now = () => now;
+  let said;
   // Drawn hidden under the background alone until what it shows is measured, then shown.
-  const said = openFrames(v, cx).flatMap(drawnText);
+  try { said = openFrames(v, cx).flatMap(drawnText); } finally { Date.now = real; }
   expect(v.openActive()).toBe(false);
   expect(v.opening.painted).toBe(false);
   expect(said).not.toContain("Reading this session");
@@ -5404,8 +5413,8 @@ test("the opening: a list ready within the quiet time is shown at once, and the 
 });
 
 test("the opening: the loading state's tokens are the status line's, and the newest prompt from the file's end is the newest one typed", async () => {
-  const { v, go } = await openingPane(busy(), (v) => v.current()?.offset > 0);
-  go((v) => v.current()?.offset > 0);
+  const { v, go } = await openingPane(busy(), askedLook);
+  go(askedLook);
   await until(() => v.opening?.newest, "the newest prompt");
   const s = v.current();
   expect(s.loaded).toBeFalsy();
@@ -5484,8 +5493,8 @@ function openEnded(v, cx, text) {
 
 test("the opening ends when every turn read is hidden (No user messages yet): Done shows, and keys act", async () => {
   const file = fixture("--only", "0", "--agents");
-  const { v, cx, go } = await openingPane(file, (v) => v.current()?.offset > 0);
-  go((v) => v.current()?.offset > 0);
+  const { v, cx, go } = await openingPane(file, askedLook);
+  go(askedLook);
   await until(() => v.current().offset > 0, "the first chunk");
   expect(v.openActive()).toBe(true);
   // Only agent turns with no reply, and agent messages off: every turn is hidden.
@@ -5529,7 +5538,7 @@ test("the opening ends when the read fails before any turn (Couldn't read this s
 });
 
 test("the opening ends when the sessions are dropped and resolving finds none", async () => {
-  const { v, cx, go } = await openingPane(busy(), (v) => v.current()?.offset > 0);
+  const { v, cx, go } = await openingPane(busy(), askedLook);
   expect(v.openActive()).toBe(true);
   // What a pick leaves (pick: the sessions dropped), then a resolution that found nothing.
   v.resolveGen = (v.resolveGen ?? 0) + 1;
@@ -5581,8 +5590,8 @@ test("the opening: a frame when the quiet time ends paints the loading state, wi
 
 test("the opening: a read started over part way never shows less than was shown (MB with the bar, turns, prompts, tool calls, tokens)", async () => {
   const { openLines } = await import("../mods/agent-threads/ui.js");
-  const { v, go } = await openingPane(busy(), (v) => v.current()?.offset > 0 && v.current().turns.length > 3);
-  go((v) => v.current()?.offset > 0 && v.current().turns.length > 3);
+  const { v, go } = await openingPane(busy(), (v) => askedLook(v) && v.current().turns.length > 3);
+  go((v) => askedLook(v) && v.current().turns.length > 3);
   await until(() => v.current().offset > 0 && v.current().turns.length > 3, "the first chunks");
   const s = v.current();
   // busy() has no tool counts in its status figures: 7 before, as a session with tools would.
@@ -5610,8 +5619,8 @@ test("the opening: last active is the file's last write at the first chunk, and 
   // A copy of the shared busy fixture, whose time is changed below.
   const file = join(mkdtempSync(join(tmpdir(), "threads-open-")), "b.jsonl");
   writeFileSync(file, readFileSync(busy()));
-  const { v, go } = await openingPane(file, (v) => v.current()?.offset > 0);
-  go((v) => v.current()?.offset > 0);
+  const { v, go } = await openingPane(file, askedLook);
+  go(askedLook);
   await until(() => v.opening?.mtime, "the first stat");
   const first = v.opening.mtime;
   // A write while it is read (as a live session's), with the size the same.
@@ -5641,8 +5650,8 @@ test("the opening: read, with its first rows still being built, keeps the loadin
 
 test("the opening: a new session on the list while the first is read starts from its own figures, not the first one's peaks", async () => {
   const { openLines } = await import("../mods/agent-threads/ui.js");
-  const { v, go } = await openingPane(busy(), (v) => v.current()?.offset > 0 && v.current().turns.length > 3);
-  go((v) => v.current()?.offset > 0 && v.current().turns.length > 3);
+  const { v, go } = await openingPane(busy(), (v) => askedLook(v) && v.current().turns.length > 3);
+  go((v) => askedLook(v) && v.current().turns.length > 3);
   await until(() => v.current().offset > 0 && v.current().turns.length > 3 && v.opening?.mtime && v.opening?.newest, "the first chunks, stat and peek");
   const was = v.openInfo(v.current());
   expect(was.turns).toBeGreaterThan(3);
@@ -5666,8 +5675,8 @@ test("the opening: a new session on the list while the first is read starts from
 });
 
 test("the opening: a new session on the list with the same version and turn count as the first sums its own figures, never keeps the first one's", async () => {
-  const { v, go } = await openingPane(busy(), (v) => v.current()?.offset > 0 && v.current().turns.length > 3);
-  go((v) => v.current()?.offset > 0 && v.current().turns.length > 3);
+  const { v, go } = await openingPane(busy(), (v) => askedLook(v) && v.current().turns.length > 3);
+  go((v) => askedLook(v) && v.current().turns.length > 3);
   await until(() => v.current().offset > 0 && v.current().turns.length > 3, "the first chunks");
   const first = v.current();
   const stats = v.statusStats.bind(v);
@@ -5692,8 +5701,8 @@ test("the opening: a new session on the list with the same version and turn coun
 
 test("the opening: a new session on the list while the first is read shows its own last write and newest prompt, never the first one's", async () => {
   const { openLines } = await import("../mods/agent-threads/ui.js");
-  const { v, cx, go } = await openingPane(busy(), (v) => v.current()?.offset > 0);
-  go((v) => v.current()?.offset > 0);
+  const { v, cx, go } = await openingPane(busy(), askedLook);
+  go(askedLook);
   await until(() => v.opening?.mtime && v.opening?.newest, "the first session's stat and peek");
   const first = v.current();
   const was = { mtime: v.opening.mtime, newest: v.opening.newest.text };
@@ -5713,8 +5722,8 @@ test("the opening: a new session on the list while the first is read shows its o
   const second = v.current();
   expect(second).not.toBe(first);
   // Its first chunk: stat and peek again, for this session.
-  go((v) => v.current() === second && second.offset > 0);
-  await until(() => second.offset > 0 && v.opening.newest && v.opening.mtime, "the second session's stat and peek");
+  go((v) => v.opening?.peek === second);
+  await until(() => v.opening.peek === second && v.opening.newest && v.opening.mtime, "the second session's stat and peek");
   expect(atPeek.map((x) => [x.s === second, x.mtime, x.newest])).toEqual([[true, null, null]]);
   expect(v.openActive()).toBe(true);
   const info = v.openInfo(second);
@@ -5739,7 +5748,7 @@ test("the opening: the first session's stat and peek that come back after anothe
       v.sessions.push(n);
       v.openInfo(n);
     }
-    return true;
+    return switched;
   };
   const { v, go } = await openingPane(busy(), hold);
   go(hold);
