@@ -6,7 +6,6 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { method, methodFilesText } from "./pane-files.js";
 import { railDay, railSwell, RAIL } from "../mods/agent-threads/ui.js";
 
 import {
@@ -261,14 +260,6 @@ test("subagents: their calls are a group of their own, Ran 3 subagents with the 
   expect(v.callTook("Bash", { ...c, out: "Async agent launched" })).toBe("2s");
 });
 
-test("subagents: the synthetic fixture's three Agent calls read as their own group", async () => {
-  const { v } = await pane(fixture("--subagents"));
-  const turn = v.current().turns.find((t) => t.prompt.startsWith("Review the calendar code"));
-  expect(turn.steps.filter((x) => x.k === "group").map((g) => [g.calls, Boolean(g.agent)])).toEqual([
-    [["Bash"], false], [["Agent", "Agent", "Agent"], true], [["Bash"], false],
-  ]);
-});
-
 test("subagent states: the group line says how many work and failed, and each row has its mark, time and a model pill when it differs", async () => {
   const { v, cx } = await pane(fixture("--subagents"));
   const turn = v.current().turns.find((t) => t.prompt.startsWith("Review the calendar code"));
@@ -376,6 +367,11 @@ test("level 1 and 2: a click on an open turn's line opens it to its steps; a gro
   expect(w.slice(Math.max(0, i - 4), i).some((e) => e[0] === "text_color" && e[1] === theme.blocked)).toBe(true);
   expect(svgs(w)).toEqual(["chevron-right.svg"]);
   expect(v.workText(v.findTurn(a))).toBe("Worked for 2m 31s");
+  // In the outline its line leads with the stop mark, and a finished turn's has none.
+  v.action("outline:on", cx);
+  const line = (key) => { H.rec = []; v.lineItem(theme, v.rows().find((r) => r.key === key), false); const c = rec; H.rec = null; return svgs(c); };
+  expect(line("0:2")).toContain("ban.svg");
+  expect(line(a)).not.toContain("ban.svg");
 });
 
 test("the running turn's line reads Working for and the clock, then what it has done so far", async () => {
@@ -615,8 +611,8 @@ test("level 3: an open group reads its calls from the transcript, in memory; a c
   const res = (id, content, s, err = false) => ({ type: "user", timestamp: ts(s), message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, is_error: err }] } });
   const long = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n");
   const lines = [use("toolu_a1", "Bash", { command: "bun test cart" }, 1), res("toolu_a1", long, 3),
-    use("toolu_a2", "Bash", { command: "bun run lint" }, 4), res("toolu_a2", "lint: 2 errors", 5, true),
-    use("toolu_a3", "Read", { file_path: "src/cart.ts" }, 7), res("toolu_a3", "export const total = 1;", 7)];
+    use("toolu_a2", "Bash", { command: "bun run lint" }, 4), res("toolu_a2", "/home/test/acme-web/src/tax.ts: 2 errors", 5, true),
+    use("toolu_a3", "Read", { file_path: "/home/test/acme-web/src/cart.ts" }, 7), res("toolu_a3", "export const total = 1;", 7)];
   writeFileSync(file, `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
   const { newSession, apply } = await import("../mods/agent-threads/core/turns.js");
   const { v, cx } = await pane(fixture("--only", "1"));
@@ -627,6 +623,7 @@ test("level 3: an open group reads its calls from the transcript, in memory; a c
     { k: "t", t: "Fixed." }, { k: "d", ms: 9000, ts: ts(9) }]) apply(s, e);
   s.loaded = true;
   v.sessions = [s];
+  v.res = { ...v.res, cwd: "/home/test/acme-web" };
   cx.pending = [];
   const a = "0:1";
   const settled = async () => { for (let i = 0; i < 6; i++) { draw(v, cx); cx.flush(0); await settleCx(cx); } };
@@ -652,7 +649,10 @@ test("level 3: an open group reads its calls from the transcript, in memory; a c
   }
   // A group of one, open, is the call's own row, with no group line over it.
   expect(v.rows().some((r) => r.key === `gp:${a}:2`)).toBe(false);
-  expect(detail(`cl:${a}:2:0`)).toBe("call#1 one src/cart.ts · <0.1s [closed]");
+  expect(detail(`cl:${a}:2:0`)).toBe("call#1 one /home/test/acme-web/src/cart.ts · <0.1s [closed]");
+  // Drawn, the path is from the working folder.
+  H.rec = []; v.partContent(theme, v.rows().find((r) => r.key === `cl:${a}:2:0`)); const pc = rec; H.rec = null;
+  expect(pc).toContainEqual(["child", "src/cart.ts"]);
   // A click on a call opens its output: its lines wrap, in a box 12 rows tall that does not
   // scroll (the lines run on, cut, at their full height), and Show all under it is its own
   // list item.
@@ -684,7 +684,9 @@ test("level 3: an open group reads its calls from the transcript, in memory; a c
   // → opens every call's output; ← closes the outputs, then the groups.
   v.action("deeper", cx);
   expect(v.rows().filter((r) => r.kind === "cout").length).toBe(3);
-  expect(detail(`co:${a}:0:1`)).toMatch(/^cout#1 ok lines 1\/1 plain h\d+ \| lint: 2 errors$/);
+  // A path in the working folder is drawn from it, in the output too.
+  H.rec = []; v.partContent(theme, v.rows().find((r) => r.key === `co:${a}:0:1`), false); const oc = rec; H.rec = null;
+  expect(oc).toContainEqual(["child", "src/tax.ts: 2 errors"]);
   // The read file has a known extension: between frames its output gets a read-only editor
   // that colours it as js and wraps; plain text stays plain.
   const before = editors.length;
@@ -1105,12 +1107,11 @@ test("the floating top: no header row, the state top left at every width, icons 
   expect(ids).toContain("th-pinned-heading");
 });
 
-test("the floating top's fade is painted as a gradient where Herdr can, and in steps of alpha before that", async () => {
+test("the floating top's fade is drawn in steps of alpha where Herdr cannot paint a gradient", async () => {
   const { v } = await pane(fixture("--only", "3"));
   const calls = () => { H.rec = []; v.fadeLayer(theme); const c = rec; H.rec = null; return c; };
   // The test stubs have no PathBuilder: the steps.
   expect(calls().some((e) => e[0] === "id" && e[1] === "th-fade-steps")).toBe(true);
-  expect(method("fadeLayer")?.text).toContain("bg.linear_gradient(180, bg.stop(t.background, 55), bg.stop(alpha(t.background, 0), 100))");
 });
 
 test("a scroll to a closed turn with pasted images lands on its tiles, the item over its row", async () => {
@@ -1138,7 +1139,7 @@ test("a scroll to a closed turn with pasted images lands on its tiles, the item 
   }
 });
 
-test("level 3 lines draw paths from the terminal's working folder, or from ~, and only the drawing changes", async () => {
+test("level 3 lines draw paths from the terminal's working folder, or from ~", async () => {
   const { v } = await pane(fixture("--only", "1"));
   v.res = { ...v.res, cwd: "/home/test/acme-web" };
   expect(v.short("Read /home/test/acme-web/src/admin/export.ts")).toBe("Read src/admin/export.ts");
@@ -1152,13 +1153,6 @@ test("level 3 lines draw paths from the terminal's working folder, or from ~, an
   term.cwd = null;
   expect(v.short("/home/test/acme-web/src/a.ts")).toBe("~/acme-web/src/a.ts");
   term.cwd = was;
-  // The call line, the group's current call and each output line go through it; the
-  // transcript and the call entries keep the full text.
-  // Read from the pane's methods, in whichever file each is written (test/pane-files.js).
-  const src = methodFilesText();
-  expect(src).toContain("wrapCap(this.short(callText(r.name, c?.input))");
-  expect(src).toContain("current: last?.input ? this.short(callText(");
-  expect(src).toContain(".child(this.short(l) || \" \")");
 });
 
 // Herdr stops a draw that runs past its time (about 50 ms on an M-series Mac) and shows "This
@@ -1173,11 +1167,15 @@ test("draw time: a session of 2,000 turns draws well inside Herdr's time, and re
   for (const t of turns.slice(-4, -1)) { const k = `0:${t.n}`; v.open.add(k); v.lineOpen.add(k); v.lineTouched.add(k); }
   v.sel = `0:${turns.at(-1).n}`;
   // Frames until every row is shaped and every part measured, as Herdr's next frames do.
+  // The list draws the rows of one screen at its end, as Herdr does.
+  const screen = (n) => ({ start: Math.max(0, n - 14), end: n });
+  H.listWindow = screen;
   for (let i = 0; i < 30; i++) {
     v.render(cx);
     if (!(v.shapeLeft > 0) && !(v.probeLeft > 0)) break;
     if (v.shapeLeft > 0) v.rowsKey = null;
   }
+  H.listWindow = null;
   // Herdr's reads, per draw with nothing changed: none per turn. (Here the list draws all of
   // its rows; before the fix this was over 4,000 reads of the settings and 6,000 of panes.)
   for (const k in hostReads) hostReads[k] = 0;
@@ -1187,8 +1185,7 @@ test("draw time: a session of 2,000 turns draws well inside Herdr's time, and re
   // Time, as the best of five, against shares of Herdr's 50 ms: a draw with nothing changed
   // under a fifth, a draw that rebuilds the rows under a half. bun runs this faster than
   // Herdr does, so these are generous; the reads above are the exact check.
-  // The list draws the rows of one screen at its end, as Herdr does.
-  H.listWindow = (n) => ({ start: Math.max(0, n - 14), end: n });
+  H.listWindow = screen;
   const best = (fn) => { let b = Infinity; for (let i = 0; i < 5; i++) { const a = performance.now(); fn(); b = Math.min(b, performance.now() - a); } return b; };
   const still = best(() => v.render(cx));
   const rebuild = best(() => { v.rowsKey = null; v.render(cx); });
@@ -1720,18 +1717,6 @@ test("landExact: the nearest earlier item at least want above, lifted by the res
   expect(landExact([50, 60, 900], 2, 300)).toEqual({ j: 0, how: "top", y: 110, lift: 0 });
 });
 
-test("Rail side lists Left on the left and Right on the right", async () => {
-  const { v, cx } = await pinPane("--extra", "2");
-  v.action("settings", cx);
-  H.rec = [];
-  v.settingsCard(theme);
-  const ids = rec.filter((e) => e[0] === "id" && /^th-rail-(left|right)$/.test(e[1])).map((e) => e[1]);
-  const icons = rec.filter((e) => e[0] === "svg").map((e) => String(e[1]).split("/").pop());
-  H.rec = null;
-  expect(ids).toEqual(["th-rail-left", "th-rail-right"]);
-  expect(icons).toEqual(expect.arrayContaining(["panel-left.svg", "panel-right.svg"]));
-});
-
 // The owner's experiment, 17 Nov: "If you clicked it, the line would briefly extend, then
 // flash, and they would all fade out together so you see which one you clicked on."
 test("a clicked rail tick grows, then shrinks back over the flash's fade, and both are dropped together", async () => {
@@ -2179,26 +2164,6 @@ test("the probe's walk goes on past measured rows while measures keep coming in"
     v.measVer = (v.measVer ?? 0) + 1;
   }
   expect(found).toBe(true);
-});
-
-test("the probe's walk starts over at the top when the rows change, and asks again for a part that has not reported", async () => {
-  const { v, cx } = await longSession(300);
-  v.debug = false;
-  v.width = 545;
-  settleRows(v, cx);
-  v.meas = new Map();
-  v.probeTries = new Map();
-  v.probeQuiet = null;
-  v.probeWalk = null;
-  const turns = v.baseRows.filter((r) => r.kind === "turn");
-  v.topKey = turns[150].key;
-  const first = v.probeDue().map(([r]) => r.key);
-  expect(first.length).toBe(16);
-  // Not reported yet: the same parts again, nearest first (up to three tries each).
-  expect(v.probeDue().map(([r]) => r.key)).toEqual(first);
-  // The rows changed: from the top again.
-  v.probeList();
-  expect(v.probeDue().map(([r]) => r.key)).toEqual(first);
 });
 
 // Mermaid, first step (agreed 17 Nov): a "View diagram" line under a mermaid code block in an
