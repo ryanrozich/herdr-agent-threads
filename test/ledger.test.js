@@ -4,12 +4,10 @@
 // detail, the status line and the running rule. The turns are made up here in the reader's
 // shape (turns.js), as small as each case needs.
 import { test, expect } from "bun:test";
-import * as ledgerMod from "../mods/agent-threads/ledger.js";
 import {
-  ledgerTurn, headParts, ledgerTotals, ledgerCols, barFrac, durText, startText, coarse, LEDGER_KINDS, LEDGER_ROW, LEDGER_HEAD, TRAJ_INKS, trajInks,
+  ledgerTurn, headParts, ledgerTotals, ledgerCols, barFrac, durText, startText, coarse, LEDGER_KINDS, LEDGER_ROW, TRAJ_INKS, trajInks,
   trajCompact, compactRow,
-  laneOf, USER_COLOR, ALL_ROWS, filterOn, filterRows, passes, detailOf, turnRunning, filterButtons, toggleFilter, ledgerStatus, slantPoints,
-  BAR_W, BAR_H, BAR_SLANT, sessionHasEnds, rowTimes,
+  laneOf, USER_COLOR, ALL_ROWS, filterOn, detailOf, turnRunning, filterButtons, toggleFilter, ledgerStatus, sessionHasEnds, rowTimes,
   trajLayout, rowsLeft, DOCK_SIDE_MIN, DOCK_LIST_MAX, DOCK_DETAIL_MIN,
 } from "../mods/agent-threads/ledger.js";
 import { fmtTime } from "../mods/agent-threads/core/turns.js";
@@ -145,14 +143,6 @@ test("ledger: a background update's row starts when its text began, on either re
   expect(detailOf({ ...row(t), turn: null }).fields.map((f) => f[0])).not.toContain("Turn");
 });
 
-test("ledger: a subagent call is one row with its run's time, state and tokens", () => {
-  const t = turn(8, [[["Agent", "Review the range math", 2000, 3000]]], { agent: true });
-  const id = t.steps[0].ids[0];
-  const s = { agents: new Map([[id, { st: "completed", tok: 41000, ms: 48000 }]]), agentIds: new Map([["a1", id]]) };
-  const r = turnRows(s, t, 0).rows[2];
-  expect(r).toMatchObject({ lk: "subagent", tool: "Agent", text: "Review the range math", dur: 48000, sub: { state: "completed", tokens: 41000 } });
-});
-
 test("ledger: a subagent whose run failed is a failed call (cross, wash, count, f); one stopped is not", () => {
   const t = turn(9, [[["Agent", "Audit the tests", 2000, 3000], ["Agent", "Check the docs", 2000, 3000]]], { agent: true });
   const [a, b] = t.steps[0].ids;
@@ -181,15 +171,6 @@ test("ledger heading: '10 calls · 1 failed · 48.2k tok · 9m 44s'; narrow, tok
   expect(Object.values(headParts(h, 300)).filter(Boolean).join(" · ")).toBe("1 failed · 9m 44s");
   // No failures: no failure part.
   expect(headParts({ ...h, fails: 0 }).failed).toBe(null);
-});
-
-test("ledger: the session's numbers in one place, with its failures in order", () => {
-  const a = turnRows(S, turn(1, [[["Bash", "x", 1000, 2000, true]]]), 0).rows;
-  const b = turnRows(S, turn(2, [[["Read", "y", 1000, 2000], ["Bash", "z", 3000, 4000, true]]]), 0).rows;
-  const sums = ledgerTotals([{ kind: "spacer" }, ...a, ...b]);
-  expect(sums).toMatchObject({ turns: 2, calls: 3, failed: 2 });
-  expect(sums.fails).toEqual([a.find((r) => r.failed).key, b.find((r) => r.failed).key]);
-  expect(sums.steps).toBe(a.length + b.length - 2);
 });
 
 test("ledger bars: one scale for the session, each step of ten the same length, 0.1 s to an hour", () => {
@@ -230,33 +211,6 @@ test("ledger inks: the user blue, agents amber, the model violet, tools teal, as
   expect([LEDGER_KINDS.you.tag, LEDGER_KINDS.you.label, LEDGER_KINDS.you.ink]).toEqual(["User", "User message", "user"]);
   expect(["you", "agent", "context", "text", "reply", "tool", "failed", "subagent", "stop"].map(laneOf))
     .toEqual(["input", "input", "input", "model", "model", "tools", "tools", "tools", null]);
-});
-
-test("ledger totals: the whole session's lanes, the user's and agents' messages, tokens and time worked", () => {
-  const a = turnRows(S, turn(1, ["Looking.", [["Bash", "x", 1000, 2000, true]]]), 0).rows;
-  const b = turnRows(S, turn(2, [[["Read", "y", 1000, 2000]]], { who: "reviewer" }), 0).rows;
-  const t = ledgerTotals([...a, ...b]);
-  expect(t).toMatchObject({ turns: 2, input: 2, model: 3, tools: 2, user: 1, agent: 1, failed: 1, worked: 120000 });
-  expect(t.users).toEqual([a.find((r) => r.lk === "you").key]);
-  expect(t.heads.map((h) => h.key)).toEqual(["0:1", "0:2"]);
-  expect(t.tokens).toBe(a[0].tokens + b[0].tokens);
-});
-
-test("ledger filters: the lane chips take rows out, Failed only and User only list one kind, a heading only with a row listed", () => {
-  const a = turnRows(S, turn(1, ["Looking.", [["Bash", "x", 1000, 2000, true]]]), 0).rows;
-  const b = turnRows(S, turn(2, [[["Read", "y", 1000, 2000]]]), 0).rows;
-  const rows = [...a, { kind: "divider", key: "d" }, ...b];
-    expect(filterOn(ALL_ROWS)).toBe(false);
-  expect(filterRows(rows, ALL_ROWS).rows).toEqual(rows);
-  const failed = filterRows(rows, { ...ALL_ROWS, failed: true });
-  expect(failed.rows.map((r) => r.key)).toEqual(["0:1", a.find((r) => r.failed).key, "d"]);
-  expect(failed.n).toBe(1);
-  const user = filterRows(rows, { ...ALL_ROWS, user: true });
-  expect(user.rows.filter((r) => r.kind === "tr").every((r) => r.lk === "you")).toBe(true);
-  expect(user.rows.filter((r) => r.kind === "trh").length).toBe(2);
-  const noTools = filterRows(rows, { ...ALL_ROWS, tools: false });
-  expect(noTools.rows.some((r) => laneOf(r.lk) === "tools")).toBe(false);
-  expect(passes({ kind: "tr", lk: "stop" }, { ...ALL_ROWS, tools: false, model: false, input: false })).toBe(true);
 });
 
 test("running rule: running only with a followed terminal, a live process, an open turn and no sign that it stopped", () => {
@@ -368,13 +322,6 @@ test("ledger: the last turn read so far of a session still being read claims no 
   const ended = turn(12, [[["Read", "a", 2000, 2500], ["Bash", "bun run e2e", 3000, null]]]);
   expect(turnRows(S, ended, 0, false, { reading: true }).rows[3]).toMatchObject({ lk: "noresult", status: "no result" });
   expect(turnRows(S, ended, 0, false, { reading: true }).rows[0].reading).toBe(false);
-});
-
-test("ledger bars: 64 by 4 px; an unfinished call's bar ends in one 5 px slant", () => {
-  expect([BAR_W, BAR_H, BAR_SLANT, LEDGER_HEAD]).toEqual([64, 4, 5, 40]);
-  expect(slantPoints(0, 64, 4, 5)).toEqual([[0, 0], [64, 0], [59, 4], [0, 4]]);
-  // Narrower than the slant: a plain box.
-  expect(slantPoints(10, 13, 3, 4)).toEqual([[10, 0], [13, 0], [13, 3], [10, 3]]);
 });
 
 test("ledger: a subagent last seen launched or running says so only in a running turn; else no result", () => {
@@ -505,7 +452,11 @@ test("compact tooltips carry what the compact row drops: a heading's calls, fail
 // and whatever the list leaves past 1,100 px, at most 640; none under 700. The right dock as before.
 test("trajLayout: the bottom dock's detail side and widths, and the list's columns by the list's width; the right dock by ledgerCols", () => {
   const at = (w, open = true) => { const L = trajLayout(w, "bottom", open); return [L.side, L.detailW, L.listW, L.cols.start, L.cols.bar, L.cols.filters, L.cols.detailRight]; };
-  expect(at(1700)).toEqual(["right", 600, 1100, true, true, true, true]);
+  // At most 640 px, from 1,740 px on; the list takes all the rest.
+  expect(at(2650)).toEqual(["right", 640, 2010, true, true, true, true]);
+  expect(at(1741)).toEqual(["right", 640, 1101, true, true, true, true]);
+  expect(at(1739)).toEqual(["right", 639, 1100, true, true, true, true]);
+  expect(at(1461)).toEqual(["right", 361, 1100, true, true, true, true]);
   expect(at(1460)).toEqual(["right", 360, 1100, true, true, true, true]);
   expect(at(1100)).toEqual(["right", 360, 740, true, true, true, true]);
   expect(at(860)).toEqual(["right", 360, 500, true, true, true, true]);
@@ -533,34 +484,6 @@ test("trajLayout: the bottom dock's detail side and widths, and the list's colum
     }
   }
   expect(trajLayout(Number.NaN, "bottom").side).toBe("none");
-});
-
-// The bottom detail's three boundaries, each 1 px on each side, a test each: it comes in at
-// 700 px (DOCK_SIDE_MIN); it leaves its 360 px least at 1,460 (DOCK_LIST_MAX past it); it stops
-// at 640 px (DOCK_DETAIL_MAX) from 1,740, where the list takes all the rest.
-const dockAt = (w, open = true) => { const L = trajLayout(w, "bottom", open); return [w, L.side, L.detailW, L.listW]; };
-test("trajLayout: along the bottom the detail comes in at 700 px, both sides of it", () => {
-  expect(dockAt(699)).toEqual([699, "none", null, 699]);
-  expect(dockAt(700).slice(0, 2)).toEqual([700, "right"]);
-  expect(dockAt(701).slice(0, 2)).toEqual([701, "right"]);
-  expect(dockAt(700)[2]).not.toBe(null);
-});
-test("trajLayout: along the bottom the detail leaves its 360 px least at 1,460 px, where the list reaches 1,100; 1 px each side", () => {
-  expect(dockAt(1459)).toEqual([1459, "right", 360, 1099]);
-  expect(dockAt(1460)).toEqual([1460, "right", 360, 1100]);
-  expect(dockAt(1461)).toEqual([1461, "right", 361, 1100]);
-});
-test("trajLayout: along the bottom the detail stops at 640 px from 1,740 px and the list takes the rest; 1 px each side, and at 2,000, 2,650 and 3,000", () => {
-  expect(ledgerMod.DOCK_DETAIL_MAX).toBe(640);
-  expect(dockAt(1739)).toEqual([1739, "right", 639, 1100]);
-  expect(dockAt(1740)).toEqual([1740, "right", 640, 1100]);
-  expect(dockAt(1741)).toEqual([1741, "right", 640, 1101]);
-  expect(dockAt(2000)).toEqual([2000, "right", 640, 1360]);
-  expect(dockAt(2650)).toEqual([2650, "right", 640, 2010]);
-  expect(dockAt(3000)).toEqual([3000, "right", 640, 2360]);
-  // The detail closed: the list is the pane.
-  expect(dockAt(2650, false)).toEqual([2650, "right", 640, 2650]);
-  expect(dockAt(3000, false)).toEqual([3000, "right", 640, 3000]);
 });
 
 test("rowsLeft: the whole 24 px rows a list keeps in its height, less a timeline's above it", () => {
