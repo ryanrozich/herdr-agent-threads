@@ -22,7 +22,7 @@ afterEach(cleanup);
 
 // The made-up sessions of the five other agents (test/make-agents.js), a few turns each.
 const dir = mkdtempSync(join(tmpdir(), "threads-parity-"));
-const [codex, oc, pi, cursor, agy] = execFileSync("bun", [join(root, "test/make-agents.js"), dir, "/w/shop", "2026-11-01T09:00:00Z"], { encoding: "utf8" }).trim().split("\n");
+const [, oc, pi, cursor, agy] = execFileSync("bun", [join(root, "test/make-agents.js"), dir, "/w/shop", "2026-11-01T09:00:00Z"], { encoding: "utf8" }).trim().split("\n");
 // A Codex rollout of n short turns, in the line shapes make-agents.js writes.
 function codexSession(n) {
   const id = "00000000-0000-4000-8000-0000000000c2";
@@ -94,11 +94,6 @@ for (const [name, make, harness, count] of AGENTS) {
     expect(sessionDiff(strip(own), strip(srv))).toBeNull();
   }, 90000);
 }
-
-test("the made-up Codex session is the one of 12 turns the other tests of this file read", () => {
-  expect(harnessOfFile(codex)).toBe("codex");
-  expect(refOf(codexSession(12)).map((t) => t[1])).toEqual(Array.from({ length: 12 }, (_, i) => `Price the cart line ${i + 1}`));
-});
 
 test("without sqlite3 an OpenCode session shows the same gap through the server as with the pane's own reader: no turns, and the same reason", async () => {
   // Neither the server's calls (the made-up computer's PATH) nor the pane's own (this

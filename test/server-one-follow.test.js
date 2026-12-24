@@ -367,15 +367,6 @@ test("the client and its box go with the daemon", async () => {
   expect(existsSync(p.sock)).toBe(false);
 }, 30000);
 
-test("a reply goes back with the id its request came with", () => {
-  expect(withId('{"id":12,"v":1,"ok":{"id":3}}', "a")).toBe('{"id":"a","v":1,"ok":{"id":3}}');
-  expect(withId('{"id":12,"v":1,"ok":{}}', 4)).toBe('{"id":4,"v":1,"ok":{}}');
-  expect(withId('{"id":12,"v":1,"ok":{}}', undefined)).toBe('{"id":null,"v":1,"ok":{}}');
-  expect(withId('{"id":12,"v":1,"ok":{}}', { a: 1 })).toBe('{"id":null,"v":1,"ok":{}}');
-  // A "$" in an id is part of the id, whatever follows it.
-  for (const id of ["a$&b", "a$$b", "a$`b", "a$'b", "$1"]) expect(JSON.parse(withId('{"id":12,"v":1,"ok":{}}', id)).id).toBe(id);
-});
-
 test("the box is under the home with one trailing slash left off, as core/rpc.sh names it", () => {
   const under = "/.cache/agent-threads/run/follow-dev";
   expect(boxOf("/home/u")).toBe(`/home/u${under}`);

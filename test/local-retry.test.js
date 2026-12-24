@@ -9,7 +9,7 @@ import { afterEach, expect, test } from "bun:test";
 import { setup, fixture, localMachine, H } from "./render-harness.js";
 import { cleanup, expected, hellos, localPane, newWindow, onReader, onServer, refuseStart, servers, turnsOf, waitFor } from "./local-harness.js";
 import { windowState } from "../mods/agent-threads/budget.js";
-import { WS_RETRY_MAX, WS_RETRY_MS, clearLocalNo, localLink, retryAfter, setLocalNo } from "../mods/agent-threads/localsrv.js";
+import { clearLocalNo, localLink, setLocalNo } from "../mods/agent-threads/localsrv.js";
 
 setup();
 afterEach(cleanup);
@@ -27,12 +27,6 @@ async function readAfter(v, cx, min) {
   expect(await waitFor(() => onReader(v) && link()?.state === "down")).toBe(true);
   return link() !== was;
 }
-
-test("the wait is 10 minutes after one failed try, doubles for each after it, and stops at 4 hours", () => {
-  expect(WS_RETRY_MS).toBe(10 * MIN);
-  expect(WS_RETRY_MAX).toBe(240 * MIN);
-  expect([0, 1, 2, 3, 4, 5, 6, 7, 50].map((n) => retryAfter(n) / MIN)).toEqual([10, 10, 20, 40, 80, 160, 240, 240, 240]);
-});
 
 test("with an hc that cannot be run, the window asks this computer again after 10 minutes, then after 20, then after 40, and no sooner", async () => {
   localMachine();

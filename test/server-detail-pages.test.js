@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CAP, MAX_MIN, capabilities, check } from "../mods/agent-threads/server/protocol.js";
+import { CAP, MAX_MIN, check } from "../mods/agent-threads/server/protocol.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { modDir } from "./server-harness.js";
 
@@ -55,10 +55,6 @@ function bigText(bytes = FIVE_MB) {
   for (let i = 0; i < Math.ceil(bytes / per); i++) s += row(i);
   return s;
 }
-
-test("hello lists detail at revision 2, with the bounds of its page size", () => {
-  expect(capabilities().detail).toEqual({ rev: 2, max_min: MAX_MIN, max_max: CAP });
-});
 
 test("a detail with rev 2 answers the call's name, input, output, exit state and times as named fields", async () => {
   const a = session([["toolu_01", "Bash", { command: "seq -f 'line %g' 1 20", description: "Twenty lines" }, TWENTY]]);

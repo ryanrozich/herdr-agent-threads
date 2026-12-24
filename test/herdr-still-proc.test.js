@@ -129,36 +129,25 @@ test("the script's copy ran: its cleanup looks through /proc, and every process 
   for (const n of NAMES) expect(pid[n]).toBeGreaterThan(1);
 }, TIME);
 
-test("the cleanup stops the core, whose command line names the rig only: it works where the app was started", () => {
-  expect(cleanedUp().up.core).toBe(false);
-}, TIME);
-
-test("the cleanup stops a left process that has the run's folder in its command line", () => {
-  expect(cleanedUp().up.holder).toBe(false);
-}, TIME);
-
-test("the cleanup stops a left process that works in the run's folder", () => {
-  expect(cleanedUp().up.shell).toBe(false);
-}, TIME);
-
-test("the cleanup stops a left process that works in the run's folder after it was deleted", () => {
-  expect(cleanedUp().up.gone).toBe(false);
-}, TIME);
-
-test("the cleanup takes a process that ran before by its whole id: a new one whose id is the start of an old one is stopped", () => {
-  expect(cleanedUp().up.late).toBe(false);
-}, TIME);
-
-test("the cleanup leaves alone a process that works in a folder whose path only begins with the run's", () => {
-  expect(cleanedUp().up.beside).toBe(true);
-}, TIME);
-
-test("the cleanup leaves alone a process that has the run's folder in its environment only", () => {
-  expect(cleanedUp().up.other).toBe(true);
-}, TIME);
-
-test("the cleanup leaves alone a process that ran before the script began", () => {
-  expect(cleanedUp().up.before).toBe(true);
+test("the cleanup stops the run's own processes and leaves every other alone", () => {
+  expect(cleanedUp().up).toEqual({
+    // Its command line names the rig only, and it works where the app was started.
+    core: false,
+    // The run's folder is in its command line.
+    holder: false,
+    // It works in the run's folder.
+    shell: false,
+    // It works in the run's folder, deleted since.
+    gone: false,
+    // New, and its id is the start of one that ran before: those are taken by their whole ids.
+    late: false,
+    // It works in a folder whose path only begins with the run's.
+    beside: true,
+    // The run's folder is in its environment only.
+    other: true,
+    // It ran before the script began.
+    before: true,
+  });
 }, TIME);
 
 test("the script names no process's environ", () => {

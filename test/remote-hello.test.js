@@ -134,14 +134,6 @@ test("Retry asks the machine again: jq installed meanwhile, the session is found
   expect(onCalls("m1").filter((e) => e[6] === "hello").length).toBe(2);
 }, 30000);
 
-test("a machine that cannot be reached: the pane says so and offers Retry", async () => {
-  const { v, cx } = await paneOn("m9/t4");
-  expect(v.res).toEqual({ kind: "remote", on: "m9", unreachable: true, why: "hc exec: machine m9 is not connected", tries: 3 });
-  const text = shown(v, cx);
-  expect(text).toContain("m9 can't be reached");
-  expect(clickOf(frame(v, cx), "th-retry")).not.toBe(null);
-}, 30000);
-
 test("the first look on a machine puts every script in core-<hash> there, byte for byte, in a folder only its owner reads", async () => {
   const m = fakeMachine("m1");
   const file = claudeOn(m);

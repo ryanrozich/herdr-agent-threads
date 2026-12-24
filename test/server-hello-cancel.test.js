@@ -1,9 +1,9 @@
-// bun test: what a client learns on connecting, and how a request is ended early. hello names
-// the versions the server speaks and, for each op, its revision and limits; a client naming no
-// shared version is told which exist; today's hello still gets every field it got; version 2
-// refuses a field it does not know by name. cancel ends a request in flight on its own
-// connection, a deadline ends one by time, a closed connection ends everything it started, and
-// every error says whether to try again.
+// bun test: what a client learns on connecting, and how a request is ended early. hello names the
+// versions the server speaks and, for each op, its revision and limits; a client naming no shared
+// version is told which exist (a hello with v 1 is in test/server-golden.test.js); version 2
+// refuses a field it does not know by name. cancel ends a request in flight on its own connection,
+// a deadline ends one by time, a closed connection ends everything it started, and every error
+// says whether to try again.
 import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -102,20 +102,6 @@ test("a client that speaks no shared version gets bad_version naming versions 1 
   // The highest shared one is picked, whatever the order and whatever else is named.
   expect((await S.ask({ op: "hello", versions: [9, 1] }))?.ok?.v).toBe(1);
   expect((await S.ask({ op: "hello", versions: [] }))?.error?.code).toBe("bad_request");
-});
-
-test("today's hello with v 1 still holds every field it held", async () => {
-  const r = await S.ask({ op: "hello", hash: "0123abcd" });
-  expect(r?.v).toBe(1);
-  const ok = r?.ok ?? {};
-  expect(ok.server).toBe("agent-threads");
-  expect(ok.v).toBe(1);
-  expect(ok.hash).toBe("dev");
-  expect(typeof ok.gen).toBe("string");
-  expect(typeof ok.node).toBe("string");
-  expect(Number.isInteger(ok.pid)).toBe(true);
-  expect(ok.cap).toBe(1048576);
-  expect(ok.ops.slice(0, 7)).toEqual(["hello", "open", "turns", "turn", "detail", "calls", "follow"]);
 });
 
 test("version 2 refuses a request field it does not know by name, and version 1 still ignores it", async () => {

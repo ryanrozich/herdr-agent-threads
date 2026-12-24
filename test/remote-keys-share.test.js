@@ -1,12 +1,11 @@
 // bun test: sessions on another machine, part 4. Every key a session is kept by carries its
 // machine: the window's shared record (budget.js holdSession), its byte estimate, its pins
 // ("m1|claude:<id>"), and its calls. So the same path and session id on two machines are two
-// sessions, while two panes on one machine's session share one. An image in a session on
-// another machine is not decoded there yet; its tile says so, and image.sh is not run.
+// sessions, while two panes on one machine's session share one.
 import { test, expect } from "bun:test";
 import { mkdirSync, writeFileSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
-import { setup, fakeMachine, fixture, frame, makeCx, unsliced, pane, Threads, H } from "./render-harness.js";
+import { setup, fakeMachine, fixture, makeCx, unsliced, pane, Threads, H } from "./render-harness.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { windowState } from "../mods/agent-threads/budget.js";
 
@@ -93,22 +92,6 @@ test("a local session's pins key is unchanged", async () => {
   const { v } = await pane(fixture());
   expect(v.current().on).toBe(undefined);
   expect(v.sessionKey(v.current())).toBe(`claude:${v.current().id}`);
-}, 40000);
-
-test("an image in a session on m1 shows a tile that says so, and image.sh is not run", async () => {
-  const m = fakeMachine("m1");
-  claudeOn(m, fixture("--extra", "2", "--images"));
-  const [{ v, cx }] = await panesOn(["m1/t4"]);
-  v.debug = false;
-  v.width = 380;
-  const turns = (v.current()?.turns ?? []).filter((t) => t.images.length);
-  expect(turns.length).toBeGreaterThan(0);
-  const words = frame(v, cx).filter((e) => e[0] === "child" && typeof e[1] === "string").map((e) => e[1]);
-  expect(turns.map((t) => v.imgState(t))).toEqual(turns.map(() => "remote"));
-  expect(words).toContain("Image on m1, not shown yet");
-  expect(v.imgDue ?? []).toEqual([]);
-  // A run of image.sh there (its path first; the scripts' first look names it among the files it writes).
-  expect(H.log.filter((e) => e[0] === "exec-on" && String(e[3]).endsWith("/image.sh"))).toEqual([]);
 }, 40000);
 
 test("calls on m1 are read there, at most 40 ids a call, and kept under m1's key", async () => {

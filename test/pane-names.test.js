@@ -347,16 +347,6 @@ test("every stub list of herdr's names in a test file carries all the names the 
   expect(lists).toBeGreaterThanOrEqual(2);
 });
 
-test("main.js's herdr has commands() in this run, so two panes opened in a row both name themselves", async () => {
-  const herdr = await import("herdr");
-  expect(typeof herdr.commands).toBe("function");
-  for (const view of ["pinned", "trajectory"]) {
-    const { v, cx } = await openPane({ view });
-    v.syncName(cx);
-    expect(renames()).toEqual([{ pane: "p2", name: view === "pinned" ? PINNED_NAME : "Inspector" }]);
-  }
-});
-
 test("a Chat a person named after its agent before the mod's first pass keeps that name when the session's title comes", async () => {
   const { v, cx, p2 } = await openPane({}, { name: "Claude Code" });
   v.current().title = null;

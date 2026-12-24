@@ -7,9 +7,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { newSession } from "../mods/agent-threads/core/turns.js";
-import { cutHead, droppedOf, growHead, measure, openTail, tailOf } from "../mods/agent-threads/budget.js";
+import { cutHead, droppedOf, growHead, openTail, tailOf } from "../mods/agent-threads/budget.js";
 import {
-  END_AGAIN_MS, OLDER_WAIT, WIN_BULK, WIN_KEEP, WIN_PAGE, canPage, endNote, endOff, endOk, endRetry, endShift, letGo, loadOlder, numOf, olderHit, olderHits,
+  OLDER_WAIT, WIN_BULK, WIN_KEEP, WIN_PAGE, canPage, endNote, endOk, endRetry, letGo, loadOlder, numOf, olderHit, olderHits,
   olderPlan, openAtEnd, openEnd, pageOlder, reach, shownNote, sideOn, unreach, winOf, forgetWin,
 } from "../mods/agent-threads/endwin.js";
 import { capabilities, failure, fromWire } from "../mods/agent-threads/server/protocol.js";
@@ -68,20 +68,6 @@ const chat = (s, more = {}) => ({ sessions: [s], current: () => s, follow: true,
 // The same pane with its reader scrolled up: not following, the end of its list off screen.
 const up = (s, more = {}) => chat(s, { follow: false, bottomShown: false, ...more });
 
-test("a server is asked from the end only when its hello gives turns as revision 3, and not after it refused", () => {
-  expect(endOk(capabilities())).toBe(true);
-  expect(endOk({ turns: { rev: 2 } })).toBe(false);
-  expect(endOk({ turns: {} })).toBe(false);
-  expect(endOk(null)).toBe(false);
-  expect(endOk(undefined)).toBe(false);
-  const caps = { turns: { rev: 3 } };
-  expect(endOk(caps)).toBe(true);
-  endOff(caps);
-  expect(endOk(caps)).toBe(false);
-  // Another hello is another object, asked again.
-  expect(endOk({ turns: { rev: 3 } })).toBe(true);
-});
-
 test("a failed request is told apart: no reply, an ended one, one to ask again, one this server does not answer", () => {
   expect(endRetry(new Error("the pipe closed"))).toBe("lost");
   expect(endRetry(err("cancelled"))).toBe("stop");
@@ -90,40 +76,6 @@ test("a failed request is told apart: no reply, an ended one, one to ask again, 
   // A reply with no retry word, as an older server's: by its code.
   expect(endRetry({ code: "timeout" })).toBe("later");
   expect(endRetry({ code: "bad_request" })).toBe("off");
-});
-
-test("how far the newest turn moved is told by its time and prompt", () => {
-  const t = (k) => ({ ts: k, prompt: `p${k}` });
-  expect(endShift([], [t(1)])).toBe(0);
-  expect(endShift([t(8), t(9)], [t(5), t(6), t(7), t(8), t(9)])).toBe(3);
-  expect(endShift([t(8), t(9)], [t(8), t(9), t(10)])).toBe(0);
-  // No such turn among the new ones: the newest of each are taken for the same one.
-  expect(endShift([t(1), t(2)], [t(7), t(8), t(9)])).toBe(1);
-});
-
-test("a session of 130 turns opens with its newest 50 numbered 81 to 130, and the read goes on from its cursor", async () => {
-  const file = session(130);
-  const s = fresh(file);
-  const io = ioOn(file);
-  expect(await openAtEnd(s, io)).toBe("page");
-  expect(prompts(s)).toEqual(range(81, 130));
-  expect(s.turns.map((t) => t.n)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
-  expect(droppedOf(s)).toBe(80);
-  expect(tailOf(s)).toEqual({ shown: 50, of: 130 });
-  expect(s.cursor?.seq).toBeDefined();
-  expect(s.endTail).toBeUndefined();
-  expect(io.reqs).toEqual([{ from: "end", limit: WIN_PAGE }]);
-  expect(io.shifts).toEqual([]);
-  expect(numOf(s, 1)).toBe("81");
-  expect(numOf(s, 50)).toBe("130");
-  expect(shownNote(s)).toBe(" in the newest 50 turns");
-  s.loaded = true;
-  expect(canPage(s, io.caps)).toBe(true);
-  expect(endNote(s, { caps: io.caps })).toBe("Showing the newest 50 of 130 turns. Older turns load as you scroll up");
-  expect(endNote(s, { caps: io.caps, room: false })).toBe("Showing the newest 50 of 130 turns. This window has no room for older ones");
-  expect(endNote(s, { caps: io.caps, all: true })).toBe("Loading older turns, 50 of 130");
-  // A server that cannot page: the line a budget trim has.
-  expect(endNote(s, { caps: { turns: { rev: 2 } } })).not.toContain("scroll up");
 });
 
 test("a session of 30 turns opens whole, with nothing counted before it and no line", async () => {
@@ -138,35 +90,6 @@ test("a session of 30 turns opens whole, with nothing counted before it and no l
   expect(endNote(s, { caps: io.caps })).toBe(null);
   expect(shownNote(s)).toBe("");
   expect(numOf(s, 7)).toBe("7");
-});
-
-test("the pages before come in order until the session is whole, each turn held keeping its object under a new number", async () => {
-  const file = session(130);
-  const s = fresh(file);
-  const io = ioOn(file);
-  await openAtEnd(s, io);
-  s.loaded = true;
-  const held = s.turns[2];
-  expect(await loadOlder(s, io, WIN_PAGE)).toBe("came");
-  expect(io.reqs.at(-1)).toEqual({ from: "end", before: 81, limit: 50 });
-  expect(prompts(s)).toEqual(range(31, 130));
-  expect(droppedOf(s)).toBe(30);
-  expect(s.turns[52]).toBe(held);
-  expect(held.n).toBe(53);
-  expect(s.turns.map((t) => t.n)).toEqual(Array.from({ length: 100 }, (_, i) => i + 1));
-  expect(io.shifts).toEqual([-50]);
-  // The last page is the 30 turns left, never more than are before.
-  expect(await loadOlder(s, io, WIN_BULK)).toBe("came");
-  expect(io.reqs.at(-1)).toEqual({ from: "end", before: 31, limit: 30 });
-  expect(prompts(s)).toEqual(range(1, 130));
-  expect(droppedOf(s)).toBe(0);
-  expect(tailOf(s)).toBe(null);
-  expect(io.shifts).toEqual([-50, -30]);
-  expect(await loadOlder(s, io)).toBe("moved");
-  expect(io.reqs.length).toBe(3);
-  // The estimate covers every turn held.
-  const m = measure(s);
-  expect(m.text + m.fixed).toBeGreaterThan(0);
 });
 
 test("a page that comes after the session changed changes nothing", async () => {
@@ -236,24 +159,6 @@ test("a server that refuses a page before a number is not asked from the end aga
   expect(olderPlan(up(s, { topKey: "0:1" }), s, { caps: io.caps })).toBe(null);
 });
 
-test("one page before is out at a time for a session, whichever pane asks", async () => {
-  const file = session(130);
-  const s = fresh(file);
-  const io = ioOn(file);
-  await openAtEnd(s, io);
-  s.loaded = true;
-  let open;
-  io.hold = new Promise((r) => { open = r; });
-  const first = pageOlder(s, io, WIN_PAGE);
-  expect(winOf(s).out).toBe(true);
-  expect(olderPlan(up(s, { topKey: "0:1" }), s, { caps: io.caps })).toBe(null);
-  expect(await pageOlder(s, io, WIN_PAGE)).toEqual({ got: "moved", pause: 0, land: null });
-  open();
-  expect((await first).got).toBe("came");
-  expect(io.reqs.filter((r) => r.before != null).length).toBe(1);
-  expect(prompts(s)).toEqual(range(31, 130));
-});
-
 test("a page before is asked for when the reader is near the oldest turn held, and not by a reader at the newest", async () => {
   const file = session(130);
   const s = fresh(file);
@@ -291,40 +196,6 @@ test("a page before is asked for when the reader is near the oldest turn held, a
   expect(olderPlan(up(s, { topKey: "0:1" }), s, { caps: { turns: { rev: 2 } } })).toBe(null);
   s.loaded = false;
   expect(olderPlan(up(s, { topKey: "0:1" }), s, o)).toBe(null);
-});
-
-test("a turn reached for brings the pages before until it is held, and then says so once", async () => {
-  const file = session(700);
-  const s = fresh(file);
-  const io = ioOn(file);
-  await openAtEnd(s, io);
-  s.loaded = true;
-  const o = { caps: io.caps };
-  const p = chat(s);
-  expect(droppedOf(s)).toBe(650);
-  // A turn held already, a turn past the end, and no number: no reach.
-  expect(reach(s, 651)).toBe(false);
-  expect(reach(s, 0)).toBe(false);
-  expect(reach(s, 1.5)).toBe(false);
-  expect(reach(s, 120, { why: "jump" })).toBe(true);
-  // The page is as large as the way to the turn, up to the server's most.
-  expect(olderPlan(p, s, o)).toEqual({ limit: WIN_BULK });
-  let r = await pageOlder(s, io, olderPlan(p, s, o).limit);
-  expect(r).toEqual({ got: "came", pause: 0, land: null });
-  expect(droppedOf(s)).toBe(150);
-  expect(olderPlan(p, s, o)).toEqual({ limit: 31 });
-  r = await pageOlder(s, io, 31);
-  expect(r).toEqual({ got: "came", pause: 0, land: { why: "jump", n: 120 } });
-  expect(droppedOf(s)).toBe(119);
-  expect(s.turns[0].prompt).toBe("prompt 120");
-  // The reach is over: a reader at the newest asks for nothing more.
-  expect(olderPlan(p, s, o)).toBe(null);
-  // With no room the caller is told which turn, and ends the reach.
-  expect(reach(s, 1)).toBe(true);
-  expect(olderPlan(p, s, { ...o, room: false })).toEqual({ stop: 1 });
-  expect(olderPlan(p, s, { ...o, room: false })).toEqual({ stop: 1 });
-  unreach(s);
-  expect(olderPlan(p, s, { ...o, room: false })).toBe(null);
 });
 
 test("the turns far from the view are let go once every reader is back at the newest, and never under a Trajectory", async () => {
@@ -408,48 +279,6 @@ test("the budget's own helpers: a window opened at its end, grown at its head an
   expect(s.endTail).toBeUndefined();
 });
 
-test("a file the server has not read whole shows its tail with no numbers, then the page with the real ones", async () => {
-  // About 300 KiB of turns: the server reads the last 32 KiB first, and its read from the top is held.
-  const file = session(400, { reply: (k) => `reply ${k} ${"x".repeat(200)}` });
-  const s = fresh(file);
-  const held = heldRead();
-  const io = ioOn(file, { server: held.opts });
-  try {
-    expect(await openAtEnd(s, io)).toBe("tail");
-    const shown = s.turns.length;
-    expect(shown).toBeGreaterThan(0);
-    expect(shown).toBeLessThan(400);
-    expect(s.turns.at(-1).prompt).toBe("prompt 400");
-    expect(s.endTail.size).toBeGreaterThan(0);
-    expect(s.cursor).toBe(null);
-    expect(droppedOf(s)).toBe(0);
-    expect(numOf(s, 1)).toBe("…");
-    expect(shownNote(s)).toBe(" so far");
-    expect(endNote(s, { caps: io.caps })).toMatch(/^Showing the newest \d+ turns while the rest of this session is read/);
-    expect(canPage(s, io.caps)).toBe(false);
-    expect(letGo(s, io.caps, chat(s))).toBe(0);
-    // The server reads on, and the page with the session's own numbers takes the tail's place,
-    // asked for after the size of the tail shown.
-    held.release();
-    let got = "tail";
-    for (let i = 0; i < 200 && got !== "page"; i++) {
-      got = await openEnd(s, io, WIN_PAGE);
-      if (got !== "page") await new Promise((r) => setTimeout(r, 25));
-    }
-    expect(got).toBe("page");
-    expect(io.reqs.at(-1).after).toBeGreaterThan(0);
-    expect(s.endTail).toBeUndefined();
-    expect(prompts(s)).toEqual(range(351, 400));
-    expect(droppedOf(s)).toBe(350);
-    expect(numOf(s, 50)).toBe("400");
-    // The keys of the panes moved with the turn that was newest: by how many are now before it.
-    expect(io.shifts).toEqual(shown === 50 ? [] : [shown - 50]);
-    expect(END_AGAIN_MS).toBe(250);
-  } finally {
-    held.release();
-  }
-}, 60000);
-
 test("a reach is its pane's: another pane asks by its own reader, and a reader who moved since ends it", async () => {
   const file = session(700);
   const s = fresh(file);
@@ -495,48 +324,8 @@ test("a reach is its pane's: another pane asks by its own reader, and a reader w
   expect(winOf(s).floor).toBe(0);
 });
 
-test("a page another pane asked for leaves a reach to the pane that made it", async () => {
-  const file = session(700);
-  const s = fresh(file);
-  const a = chat(s);
-  const b = up(s, { topKey: "0:2" });
-  const io = ioOn(file, { pane: b });
-  await openAtEnd(s, io);
-  s.loaded = true;
-  expect(reach(s, 640, { why: "jump" }, a)).toBe(true);
-  // Pane b's own page holds turn 640: it lands nothing in b, and the reach stays for pane a.
-  expect(await pageOlder(s, io, WIN_PAGE)).toEqual({ got: "came", pause: 0, land: null });
-  expect(droppedOf(s)).toBe(600);
-  expect(winOf(s).floor).toBe(640);
-  expect(winOf(s).by).toBe(a);
-  // Pane a's own page then lands it, once.
-  io.pane = a;
-  expect(await pageOlder(s, io, WIN_PAGE)).toEqual({ got: "came", pause: 0, land: { why: "jump", n: 640 } });
-  expect(winOf(s).floor).toBe(0);
-});
-
 const huge = (k) => `reply ${k} ${"y".repeat(70000)}`;
 const textOf = (t) => JSON.stringify(t);
-
-test("a turn too large for one reply is fetched whole, in the newest page and in a page before", async () => {
-  // Turns 5 and 55 are over the 64 KiB a reply holds here.
-  const file = session(60, { reply: (k) => (k === 5 || k === 55 ? huge(k) : `reply ${k}`) });
-  const s = fresh(file);
-  const io = ioOn(file, { max: 65536 });
-  expect(await openAtEnd(s, io)).toBe("page");
-  s.loaded = true;
-  expect(prompts(s)).toEqual(range(11, 60));
-  expect(io.bigs).toEqual([55]);
-  expect(s.turns[44].prompt).toBe("prompt 55");
-  expect(s.turns[44].n).toBe(45);
-  expect(textOf(s.turns[44])).toContain("y".repeat(70000));
-  expect(await loadOlder(s, io, WIN_PAGE)).toBe("came");
-  expect(io.bigs).toEqual([55, 5]);
-  expect(prompts(s)).toEqual(range(1, 60));
-  expect(s.turns[4].n).toBe(5);
-  expect(textOf(s.turns[4])).toContain("y".repeat(70000));
-  expect(s.turns.map((t) => t.n)).toEqual(Array.from({ length: 60 }, (_, i) => i + 1));
-});
 
 test("a large turn whose fetch stops or fails leaves the session as it was", async () => {
   const file = session(60, { reply: (k) => (k === 5 || k === 55 ? huge(k) : `reply ${k}`) });

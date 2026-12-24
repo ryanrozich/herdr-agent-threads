@@ -1,13 +1,13 @@
-// bun test: turns from the newest turn (from: "end") beside hello's capabilities, version 2,
-// cancel and a deadline. hello gives turns as revision 3 with the bounds of limit; a version 2
-// request may carry from, limit, summary and after; and a request from the end that waits for
-// a read is ended by cancel, and answers at its deadline with what it has.
+// bun test: turns from the newest turn (from: "end") beside version 2, cancel and a deadline (what
+// hello says of turns is in test/server-golden.test.js). A version 2 request may carry from,
+// limit, summary and after; and a request from the end that waits for a read is ended by cancel,
+// and answers at its deadline with what it has.
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
-import { LIMIT_DEFAULT, LIMIT_MAX, capabilities, check } from "../mods/agent-threads/server/protocol.js";
+import { check } from "../mods/agent-threads/server/protocol.js";
 import { root, sleep } from "./server-harness.js";
 
 const servers = [];
@@ -29,13 +29,6 @@ function slowServer() {
   writeFileSync(join(bin, "sh"), `#!${Bun.which("sh")}\nexec sleep 5\n`, { mode: 0o755 });
   return made({ runMs: 1000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
 }
-
-test("hello gives turns as revision 3, with the most and the usual number of turns a page from the end holds", () => {
-  const turns = capabilities().turns;
-  expect(turns.rev).toBe(3);
-  expect(turns.limit_max).toBe(LIMIT_MAX);
-  expect(turns.limit_default).toBe(LIMIT_DEFAULT);
-});
 
 test("a version 2 turns request from the end is served and answered as version 2", async () => {
   const addr = { file: FIXTURE, harness: "claude" };
