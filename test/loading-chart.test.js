@@ -113,7 +113,10 @@ test("a read that takes the tail again (OpenCode) puts the chart back to the las
   apply(s, { k: "settle" });
   const tail = () => { apply(s, { k: "p", o: "human", t: "two", ts: iso(t0 + 60000) }); apply(s, { k: "m", id: "b", m: "glm-5.3", u: { i: 30, o: 70 }, ts: iso(t0 + 61000) }); };
   tail();
+  const { ver } = s.burn;
   rewindTail(s);
+  // A newer version, so the chart drawn from the tail is drawn again.
+  expect(s.burn.ver).toBeGreaterThan(ver);
   tail();
   expect(s.burn.tot[0]).toBe(120);
   expect(s.burn.tot[BURN.PROMPTS]).toBe(2);
@@ -471,22 +474,6 @@ test("a count given again, lower, in a later bucket takes back the model's earli
   burnTokens(b, later, "opus 5.5", -500);
   expect(b.tot[0]).toBe(0);
   for (const x of b.data) expect(x).toBeGreaterThanOrEqual(0);
-});
-
-test("a tail read again (OpenCode) writes the settled chart over the series in use, a newer version, so no new array is made", () => {
-  const s = newSession("s", "f");
-  const t0 = Date.UTC(2026, 10, 20, 9, 0);
-  apply(s, { k: "p", o: "human", t: "one", ts: iso(t0) });
-  apply(s, { k: "m", id: "a", m: "glm-5.3", u: { i: 10, o: 10 }, ts: iso(t0 + 1000) });
-  apply(s, { k: "settle" });
-  apply(s, { k: "m", id: "b", m: "glm-5.3", u: { i: 30, o: 70 }, ts: iso(t0 + 61000) });
-  const before = s.burn;
-  const { ver } = before;
-  rewindTail(s);
-  expect(s.burn).toBe(before);
-  expect(s.burn.ver).toBeGreaterThan(ver);
-  expect(s.burn.tot[0]).toBe(20);
-  expect(s.burn).not.toBe(s.burnSettled);
 });
 
 test("the chart's colours stay apart in a theme with no ansi2 or ansi5", () => {

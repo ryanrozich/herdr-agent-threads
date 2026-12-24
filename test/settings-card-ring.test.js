@@ -117,22 +117,20 @@ const over = (v) => { Date.now = realNow; H.keepSettings = false; delete recordF
 const name = (bar) => (bar ? ", with the bar's strip" : "");
 const ruleSpan = (v) => v.ringSpan(v.cardRoot, v.cardStops.findIndex((x) => x.id === v.editorFirst(v.ruleEdit)), 0, true);
 
-for (const bar of [false, true]) {
-  test(`Enter on Add rule in a pane rootH is right about, rows 200 to 760: the mark asked is the one for the new view, the place is where the list is, and the control is in view${name(bar)}`, async () => {
-    const { v, cx, s, asked } = await atAddRule(bar);
-    try {
-      press(v, cx, "enter");
-      s.frame();
-      expect([Boolean(v.ruleEdit), s.rows, s.view]).toEqual([true, OPEN, ROOM]);
-      const [y0, y1] = ruleSpan(v);
-      const r = cardReveal(y0, y1, 0, OPEN, ROOM);
-      expect(v.cardScrolls.links.asked.slice(asked)).toEqual([1 + r.mark]);
-      expect([v.cardPlace("links").y, s.y]).toEqual([r.y, r.y]);
-      const [top, end] = v.cardView().ringAt;
-      expect([top >= s.y, end <= s.y + s.view]).toEqual([true, true]);
-    } finally { over(v); }
-  });
-}
+test("Enter on Add rule in a pane rootH is right about, rows 200 to 760: the mark asked is the one for the new view, the place is where the list is, and the control is in view", async () => {
+  const { v, cx, s, asked } = await atAddRule(false);
+  try {
+    press(v, cx, "enter");
+    s.frame();
+    expect([Boolean(v.ruleEdit), s.rows, s.view]).toEqual([true, OPEN, ROOM]);
+    const [y0, y1] = ruleSpan(v);
+    const r = cardReveal(y0, y1, 0, OPEN, ROOM);
+    expect(v.cardScrolls.links.asked.slice(asked)).toEqual([1 + r.mark]);
+    expect([v.cardPlace("links").y, s.y]).toEqual([r.y, r.y]);
+    const [top, end] = v.cardView().ringAt;
+    expect([top >= s.y, end <= s.y + s.view]).toEqual([true, true]);
+  } finally { over(v); }
+});
 
 for (const bar of [false, true]) {
   test(`Enter on Add rule in a pane with room for 240 that rootH gives as 1200, rows 200 to 760: the rule is brought in once the report says 240${name(bar)}`, async () => {

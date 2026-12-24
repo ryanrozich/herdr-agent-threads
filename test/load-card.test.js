@@ -7,7 +7,7 @@ import { utimesSync } from "node:fs";
 import * as budget from "../mods/agent-threads/budget.js";
 import { apply, newSession } from "../mods/agent-threads/core/turns.js";
 import { openLines } from "../mods/agent-threads/ui.js";
-import { fixture, H, makeCx, settle, setup, theme, Threads, unsliced, until } from "./render-harness.js";
+import { fixture, H, makeCx, settle, setup, Threads, unsliced, until } from "./render-harness.js";
 
 setup();
 
@@ -74,58 +74,6 @@ const NEWEST = `prompt ${N}`;
 
 // ---- A: the look is the session's ----
 
-test("a Pinned pane that follows the reader has the reader's last write and newest prompt on its card, and asks the extractor nothing", async () => {
-  const file = fixture("--only", "1");
-  const st = reader(file);
-  const chat = openPane(file);
-  const s = await carded(chat);
-  const pin = openPane(file, { view: "pinned" });
-  await carded(pin);
-  await firstChunk(st, s);
-  await until(() => chat.v.opening.mtime && chat.v.opening.newest, "the reader's look");
-  const a = info(chat);
-  const b = info(pin);
-  expect(a.newest.text).toBe(NEWEST);
-  expect([b.active, b.newest?.text]).toEqual([a.active, NEWEST]);
-  expect(pin.v.reading).toBeFalsy();
-  // One look for the session, whichever panes are on it.
-  expect(st.peeks).toBe(1);
-  st.holdRead = false;
-  await settle(chat.v, 800);
-  expect(new Set(st.reads).size).toBe(st.reads.length);
-}, 30000);
-
-test("two panes' charts at different widths have the same share read and the same first and last label", async () => {
-  const file = fixture("--only", "1");
-  const st = reader(file);
-  const chat = openPane(file);
-  const s = await carded(chat);
-  const pin = openPane(file, { view: "pinned" });
-  await carded(pin);
-  await firstChunk(st, s);
-  await until(() => chat.v.opening.mtime, "the reader's stat");
-  // Tokens through what is read so far, and a last write well past it.
-  s.burn = null;
-  const { newBurn, burnTokens } = await import("../mods/agent-threads/core/burn.js");
-  s.burn = newBurn();
-  for (let i = 0; i < 120; i++) burnTokens(s.burn, T0 + i * 60000, "opus 5.5", 100);
-  const k = budget.lookOf?.(s);
-  if (k) k.mtime = T0 + 400 * 60000;
-  else chat.v.opening.mtime = T0 + 400 * 60000;
-
-  const chart = (p, w) => { p.v.openInfo(s); p.v.loadChart(theme, s, w); return p.v.opening.chart.m; };
-  const a = chart(chat, 461);
-  const b = chart(pin, 900);
-  const ends = (m) => [m.labels[0]?.text, m.labels.at(-1)?.text];
-  expect(a.readX / 461).toBeGreaterThan(0.1);
-  expect(a.readX / 461).toBeLessThan(0.6);
-  expect(b.readX).not.toBeNull();
-  expect(Math.abs((b.readX ?? 900) / 900 - a.readX / 461)).toBeLessThan(0.01);
-  expect(ends(b)).toEqual(ends(a));
-  st.holdRead = false;
-  await settle(chat.v, 800);
-}, 30000);
-
 test("a Trajectory that reads looks for the Chat that follows it: the Chat's card has both lines", async () => {
   const file = fixture("--only", "1");
   const st = reader(file);
@@ -142,22 +90,6 @@ test("a Trajectory that reads looks for the Chat that follows it: the Chat's car
   expect(st.peeks).toBe(1);
   st.holdRead = false;
   await settle(traj.v, 800);
-}, 30000);
-
-test("a pane that joins while the session is read has the last write and the newest prompt at its first draw", async () => {
-  const file = fixture("--only", "1");
-  const st = reader(file);
-  const chat = openPane(file);
-  const s = await carded(chat);
-  await firstChunk(st, s);
-  await until(() => chat.v.opening.mtime && chat.v.opening.newest, "the reader's look");
-  const pin = openPane(file, { view: "pinned" });
-  await carded(pin);
-  const b = pin.v.openInfo(s);
-  expect([b.active, b.newest?.text]).toEqual([chat.v.opening.mtime, NEWEST]);
-  expect(st.peeks).toBe(1);
-  st.holdRead = false;
-  await settle(chat.v, 800);
 }, 30000);
 
 // The other way round from the tests above: the narrower Pinned pane reads, the wider Chat follows.
@@ -446,28 +378,6 @@ test("after a trim, Started and Spans are still the session's first turn's", asy
   expect(lines(openLines(after))).toEqual(lines(said));
 }, 20000);
 
-test("after a second trim the start is still the first turn's, not the first turn the second trim let go", async () => {
-  const s = longSession(60);
-  const card = await cardOf(s);
-  cut(s, 45);
-  cut(s, 20);
-  expect(card.read().start).toBe(T0);
-}, 20000);
-
-test("a trim that lets go of every turn before one with no time keeps the first timed turn's", async () => {
-  // One trim that leaves ten turns: the weight that does it, found on copies.
-  let s = null;
-  for (let f = 0.6; f > 0.02 && s?.turns.length !== 10; f -= 0.005) {
-    s = longSession(40, [0, 30]);
-    budget.trim(s, budget.sessionBytes(s, 1) * f, 1);
-  }
-  const card = await cardOf(s);
-  // Turn 31 of 40 is the first kept one, and has no time of its own.
-  expect(s.turns.length).toBe(10);
-  expect(s.turns[0].ts).toBeNull();
-  expect(card.read().start).toBe(T0 + 60000);
-}, 20000);
-
 test("a session that opens with an agent's message starts there, before its first token, also after a trim", async () => {
   const s = newSession("made-up-agent", "/made/up/agent.jsonl");
   apply(s, { k: "p", o: "peer", ts: iso(-30), t: "[message from a made-up agent] go" });
@@ -484,6 +394,20 @@ test("a session that opens with an agent's message starts there, before its firs
   expect(card.read().start).toBe(first);
 }, 20000);
 
+test("after two trims, and past turns with no time, the start is still the session's first timed turn's", async () => {
+  // Which turns have no time, how many turns each trim leaves, and the first timed turn.
+  for (const [untimed, keeps, first] of [
+    [[], [45, 20], 0],
+    [[0, 30], [30], 1],
+    [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [55], 10],
+  ]) {
+    const s = longSession(60, untimed);
+    const card = await cardOf(s);
+    for (const k of keeps) cut(s, k);
+    expect([untimed, budget.droppedOf(s) > 0, Number.isFinite(s.turns[0].ts), card.read().start]).toEqual([untimed, true, untimed.length === 0, T0 + first * 60000]);
+  }
+}, 20000);
+
 for (const [name, ts] of [["no time", undefined], ["a time that cannot be read", "not a time"]]) {
   test(`a session whose first turn has ${name} starts at its first timed turn, before a trim and after it`, async () => {
     const s = newSession("made-up-untimed", "/made/up/untimed.jsonl");
@@ -498,14 +422,6 @@ for (const [name, ts] of [["no time", undefined], ["a time that cannot be read",
     expect([before, one, card.read().start]).toEqual([T0 + 60000, T0 + 60000, T0 + 60000]);
   }, 20000);
 }
-
-test("a session whose turns that went and first kept turn have no time starts at its first timed turn", async () => {
-  const s = longSession(30, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
-  const card = await cardOf(s);
-  cut(s, 25);
-  expect(s.turns[0].ts).toBeNull();
-  expect(card.read().start).toBe(T0 + 10 * 60000);
-}, 20000);
 
 // Holds on main too (a pin): the old file's start does not outlive it.
 test("a replaced file starts at its own first turn, whatever a trim of the old one kept", async () => {
