@@ -1,13 +1,13 @@
-// bun test: the sender ops beside hello's capabilities, version 2, cancel and a deadline. hello
-// lists senders.check and gives open as revision 2 with the bounds of a senders list; a version
-// 2 open may carry senders and a version 2 senders.check its own fields, and any other field is
-// refused by name; a senders.check that waits for a read is ended by cancel and by a deadline.
+// bun test: the sender ops beside version 2, cancel and a deadline (what hello says of them is in
+// test/server-golden.test.js). A version 2 open may carry senders and a version 2 senders.check
+// its own fields, and any other field is refused by name; a senders.check that waits for a read is
+// ended by cancel and by a deadline.
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
-import { CHECK_MAX, OPS, RULE_CHARS, SENDERS_MAX, capabilities, check } from "../mods/agent-threads/server/protocol.js";
+import { check } from "../mods/agent-threads/server/protocol.js";
 import { root, sleep } from "./server-harness.js";
 
 const servers = [];
@@ -31,18 +31,6 @@ function slowServer() {
   writeFileSync(join(bin, "sh"), `#!${Bun.which("sh")}\nexec sleep 5\n`, { mode: 0o755 });
   return made({ runMs: 1000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
 }
-
-test("hello lists senders.check, and gives open as revision 2 with the bounds of a senders list", async () => {
-  expect(OPS).toContain("senders.check");
-  const caps = capabilities();
-  expect(caps.open.rev).toBe(2);
-  expect(caps.open.senders_max).toBe(SENDERS_MAX);
-  expect(caps.open.rule_chars).toBe(RULE_CHARS);
-  expect(caps["senders.check"]).toMatchObject({ rev: 1, max_max: CHECK_MAX, rule_chars: RULE_CHARS });
-  const hello = await sent(made().connection(), { id: "h", op: "hello", versions: [1, 2] });
-  expect(hello.ok?.capabilities?.["senders.check"]?.rev).toBe(1);
-  expect(hello.ok?.ops).toContain("senders.check");
-});
 
 test("version 2 takes senders on open and senders.check's own fields, and refuses any other by name", async () => {
   expect(check({ id: 1, v: 2, op: "open", ...ADDR, senders: [RULE] })).toBe(null);
