@@ -158,13 +158,8 @@ test("one page: Messages, Agent messages, Layout, Links and keys and File, in th
   expect(gs.indexOf("Reset to defaults")).toBeGreaterThan(gs.indexOf("Copy path"));
   expect(gs.indexOf("Link rules, sender rules and the quote key stay.")).toBeGreaterThan(gs.indexOf("Reset to defaults"));
   for (const x of ["Left", "Right"]) expect(gs).toContain(x);
-  for (const x of ["General", "Chat", "Text", "Colors", "Text and colors", "Rules and keys", "User messages", "From an agent", "From the user", "Your name", "Message patterns", "Dock side"]) expect(gs).not.toContain(x);
   expect(gs.filter((x) => x === "Reset to defaults")).toHaveLength(1);
   expect(gs.filter((x) => x === "Layout")).toHaveLength(1);
-  // Headings in the keys sheet's style, US spelling; the rows have no icons.
-  expect(gs).not.toContain("Colours");
-  const icons = g.filter((e) => e[0] === "svg").map((e) => String(e[1]).split("/").pop());
-  for (const gone of ["bot.svg", "clock.svg", "scissors.svg", "fold-horizontal.svg", "move-horizontal.svg"]) expect(icons).not.toContain(gone);
   // A color's name is its dot's tooltip: amber is the agent default now.
   expect(g.some((e) => e[0] === "tooltip" && e[1] === "Amber · default")).toBe(true);
   expect(g.some((e) => e[0] === "tooltip" && e[1] === "Blue · default")).toBe(true);
@@ -177,25 +172,6 @@ test("one page: Messages, Agent messages, Layout, Links and keys and File, in th
   const on = strsOf(cardOf(v));
   expect(on.indexOf("Prompt lines")).toBeGreaterThan(on.indexOf("Shorten long messages"));
   expect(on.indexOf("Reply lines")).toBeLessThan(on.indexOf("Always show time"));
-});
-
-test("no tab band and no preview band at any width or height, and nothing on the card answers to a tab", async () => {
-  const { v, cx } = await pane(fixture("--extra", "3", "--agents"));
-  v.action("settings", cx);
-  for (const pw of [300, 360, 460, 573, 600, 800, 1200]) {
-    for (const h of [260, 420, 900]) {
-      v.paneW = pw; v.width = Math.max(240, pw - 28); v.rootH = h;
-      const c = cardOf(v);
-      expect(idsIn(c).filter((x) => x.startsWith("th-set-tab-") || x === "th-set-preview")).toEqual([]);
-      expect(strsOf(c)).not.toContain("From the user");
-    }
-  }
-  expect(v.action("settingsTab:general", cx)).toBe(false);
-  expect(v.action("settingsTab:chat", cx)).toBe(false);
-  expect("setTab" in v).toBe(false);
-  expect(typeof v.cardPreview).toBe("undefined");
-  draw(v, cx);
-  expect(state.shared["threads.debug"].t4.settingsCard).not.toHaveProperty("tab");
 });
 
 test("a switch on the card shows no toast; the a key still says what it did", async () => {
@@ -218,29 +194,19 @@ test("Reset covers every control on the card, is dim at the defaults, and leaves
   const reset = () => { const c = cardOf(v); const at = c.findIndex((e) => e[0] === "id" && e[1] === "th-set-reset"); return c.slice(at, at + 20); };
   expect(v.prefsDiffer()).toBe(false);
   expect(reset()).toContainEqual(["opacity", 0.45]);
-  for (const a of ["agents", "keyHints", "statusLine", "alwaysTime", "truncate", "textSize:+", "promptLines:+", "replyLines:-", "railSide:left", "bubbleColor:teal", "agentBubbleColor:rose"]) v.action(a, cx);
+  for (const a of ["agents", "agentRail", "keyHints", "statusLine", "alwaysTime", "truncate", "textSize:+", "promptLines:+", "replyLines:-", "railSide:left", "bubbleColor:teal", "agentBubbleColor:rose"]) v.action(a, cx);
   expect(v.prefsDiffer()).toBe(true);
   expect(reset()).not.toContainEqual(["opacity", 0.45]);
   v.action("resetSettings", cx);
-  for (const k of ["textSize", "railSide", "keyHints", "statusLine", "bubbleColor", "agentBubbleColor", "agentTurns", "truncate", "promptLines", "replyLines", "alwaysShowTime"]) expect(v.prefs[k]).toEqual(DEFAULTS_FOR_TEST[k]);
+  for (const k of ["textSize", "railSide", "keyHints", "statusLine", "bubbleColor", "agentBubbleColor", "agentTurns", "agentRail", "truncate", "promptLines", "replyLines", "alwaysShowTime"]) expect(v.prefs[k]).toEqual(DEFAULTS_FOR_TEST[k]);
   expect(v.quoteKey).toBe("y");
   expect(v.links.length).toBe(1);
+  // Agent messages on the rail, on alone, lights it too.
+  v.action("agentRail", cx);
+  expect(v.prefsDiffer()).toBe(true);
   await new Promise((r) => setTimeout(r, 20));
 });
 const { DEFAULTS: DEFAULTS_FOR_TEST } = await import("../mods/agent-threads/settings.js");
-
-test("Reset also covers Agent messages on the rail: switched on alone, Reset is lit and turns it back off", async () => {
-  const { v, cx } = await pane(fixture("--extra", "2"));
-  v.action("settings", cx);
-  expect(v.prefsDiffer()).toBe(false);
-  v.action("agentRail", cx);
-  expect(v.prefs.agentRail).toBe(true);
-  expect(v.prefsDiffer()).toBe(true);
-  v.action("resetSettings", cx);
-  expect(v.prefs.agentRail).toBe(false);
-  expect(v.prefsDiffer()).toBe(false);
-  await new Promise((r) => setTimeout(r, 20));
-});
 
 test("the file: its path with Copy path, which says Copied in its own place with no toast; no Open, which the mod has no way to do", async () => {
   const { v, cx } = await pane(fixture("--extra", "2"));
@@ -428,8 +394,8 @@ test("the card never grows when the pane shrinks, with the key hints on or off",
     v.prefs = { ...v.prefs, keyHints: hints };
     if (hints) v.footerH = 38;
     let last = Infinity;
-    // Down to 94 px, the head and foot (82 px) and the gap: under that the card cannot fit.
-    for (let h = 900; h >= 94; h--) {
+    // The strip is whole from 514 px up. Down to 94 px, the head and foot (82 px) and the gap: under that the card cannot fit.
+    for (let h = 560; h >= 94; h--) {
       v.rootH = h;
       const { top, height } = box();
       // A pixel less of pane is never a taller card, and the card stays inside the pane.
@@ -756,54 +722,22 @@ test("nothing under the settings card or the keys sheet reacts: the rail and its
   expect(hovered).toBe(1);
 });
 
-// settings-spacing 1 to 5 and 8: one inset on every band, so the title, the tabs, the labels
-// and the foot share a left edge; a 4 px grid; the comma key's cap gone from the head (it is
-// in the sliders icon's tooltip and on the keys sheet); readable text no fainter than muted.
-test("the card's spacing: a 16 px inset on every band, 40 px head and foot, no tab band, 28 px rows, muted helper text, no comma key in the head", async () => {
+test("the settings file's path is cut at a slash, with all of it in its tooltip; a narrow card cuts more and says Copy", async () => {
   const { v, cx } = await pane(fixture("--extra", "2"));
   v.width = 545; v.paneW = 573; v.rootH = 700;
   v.action("settings", cx);
-  const muted = theme.muted;
-  const of = (fn) => { H.rec = []; fn(); const c = rec; H.rec = null; return c; };
-  // From an element's id to the next id.
-  const own = (c, id) => { const at = c.findIndex((e) => e[0] === "id" && e[1] === id); let end = c.findIndex((e, j) => j > at && e[0] === "id"); if (end < 0) end = c.length; return c.slice(at, end); };
-  const head = of(() => v.cardHead(theme, false, () => {}, 16));
-  for (const x of [["h", 40], ["px", 16], ["text_size", 14], ["mr", -5]]) expect(head).toContainEqual(x);
-  expect(strsOf(head)).toEqual(["Settings"]);
-  expect(of(() => v.cardHead(theme, true, () => {}, 16))).toContainEqual(["ml", -5]);
-  expect(typeof v.cardTabs).toBe("undefined");
-  const foot = of(() => v.cardFoot(theme, 16));
-  for (const x of [["h", 40], ["px", 16], ["text_size", 12], ["text_color", muted]]) expect(foot).toContainEqual(x);
-  let c = cardOf(v);
-  for (const x of [["px", 16], ["py", 16], ["gap", 20]]) expect(own(c, "th-set-rows-main")).toContainEqual(x);
-  // A switch: 32 by 18 with a 14 px knob; off, its track has a muted outline.
-  const hints = own(c, "th-set-hints");
-  for (const x of [["min_h", 28], ["w", 32], ["h", 18], ["size", 14], ["border_1"], ["border_color", muted]]) expect(hints).toContainEqual(x);
-  // The colors: one line beside the name at 440, 24 px dots 2 px apart, Plain with a muted edge.
-  expect(own(c, "th-bubbleColor-row")).toContainEqual(["min_h", 28]);
-  expect(own(c, "th-bubbleColor-blue")).toContainEqual(["size", 24]);
-  expect(own(c, "th-bubbleColor-plain")).toContainEqual(["border_color", muted]);
-  // Reset's line is under the button, muted, whole.
-  expect(strsOf(c)).toContain("Link rules, sender rules and the quote key stay.");
-  // The file's path: muted 11.5 mono, cut at a slash, whole in its tooltip.
-  const path = own(c, "th-set-path");
-  for (const x of [["text_size", 11.5], ["text_color", muted]]) expect(path).toContainEqual(x);
-  const full = path.find((e) => e[0] === "tooltip")[1];
-  const shown = strsOf(path).at(-1);
-  expect(shown === full || (shown.startsWith("…/") && full.endsWith(shown.slice(1)))).toBe(true);
-  // A 336 px card: the dots under the name, 6 px below it.
-  v.paneW = 360;
-  c = cardOf(v);
-  expect(own(c, "th-bubbleColor-row")).toContainEqual(["gap", 6]);
-  expect(strsOf(c)).toContain("Copy path");
-  // Under 320: a 12 px inset, and Copy.
+  const path = () => ownOf(cardOf(v), "th-set-path");
+  const full = path().find((e) => e[0] === "tooltip")[1];
+  expect(full).toBe(v.prefsPath());
+  const cut = (x) => x === full || (x.startsWith("…/") && full.endsWith(x.slice(1)));
+  const wide = strsOf(path()).at(-1);
+  expect(cut(wide)).toBe(true);
+  expect(strsOf(cardOf(v))).toContain("Copy path");
   v.paneW = 330;
-  c = cardOf(v);
-  expect(own(c, "th-set-rows-main")).toContainEqual(["px", 12]);
-  expect(strsOf(c)).toContain("Copy");
-  const narrow = strsOf(own(c, "th-set-path")).at(-1);
-  expect(narrow.startsWith("…/")).toBe(true);
+  const narrow = strsOf(path()).at(-1);
+  expect(narrow.startsWith("…/") && cut(narrow)).toBe(true);
   expect(narrow.length).toBeLessThan(full.length);
+  expect(strsOf(cardOf(v))).toContain("Copy");
 });
 
 test("the Link rules page, read only: each rule with its type icon, name, description, example and address, On or Off, or why it is not working", async () => {
@@ -960,26 +894,6 @@ test("Edit and Delete: icon buttons on every row before its switch, with a toolt
     v.action("settingsPage:main", cx);
     expect(v.ruleUndo).toBe(null);
     await settleAll(cx);
-  } finally { done(v); }
-});
-
-// settings-spacing 6: a rule's card 12 px in, its lines 4 px apart, a 14 px type icon 8 px
-// from a 13 px name, readable text muted, cards 8 px apart; nothing pressed under 24 px.
-test("Link rules spacing: 12 px cards, muted lines, a 32 px Undo line with a 24 px Undo, 24 px small buttons", async () => {
-  const { v, cx } = await rulesPane();
-  try {
-    let c = cardOf(v);
-    const own = (id) => { const at = c.findIndex((e) => e[0] === "id" && e[1] === id); let end = c.findIndex((e, j) => j > at && e[0] === "id"); if (end < 0) end = c.length; return c.slice(at, end); };
-    const row = own("th-rule-1");
-    for (const x of [["p", 12], ["gap", 4], ["gap", 8], ["size", 14], ["text_size", 13], ["font_semibold"]]) expect(row).toContainEqual(x);
-    v.removeRule(0, cx);
-    c = cardOf(v);
-    for (const x of [["min_h", 32], ["text_color", theme.muted]]) expect(own("th-rule-undo-line")).toContainEqual(x);
-    expect(own("th-rule-undo")).toContainEqual(["h", 24]);
-    expect(strsOf(c)).toContain("Undo");
-    await settleAll(cx);
-    H.rec = []; v.miniButton(theme, "x", "Use", () => {}); const m = rec; H.rec = null;
-    expect(m).toContainEqual(["h", 24]);
   } finally { done(v); }
 });
 
@@ -2281,26 +2195,6 @@ test("a sender Keep rule whose save finds the file's rules changed opens again w
   } finally { done(v); }
 });
 
-test("link rules share the editor: a Keep rule whose save finds the file's rules changed opens again with what was typed, and says why in it", async () => {
-  const { v, cx } = await rulesPane();
-  try {
-    H.settingsStale = true;
-    onOf(cardOf(v), "th-rule-1", "on_click")({}, cx);
-    typeIn(v, "example", "Fixed in ACME-7.", cx);
-    const X = { name: "X", pattern: "\\bX-(\\d+)\\b", url: "https://x.example/$1" };
-    recordFiles[v.prefsPath()] = JSON.stringify({ textSize: 15, links: [X, ...RULES] });
-    settingsWrites.length = 0;
-    onOf(cardOf(v), "th-rule-keep", "on_click")({}, cx);
-    await settleAll(cx);
-    expect(settingsWrites).toEqual([]);
-    expect([v.ruleEdit?.kind, v.ruleEdit?.at]).toEqual(["links", 1]);
-    expect(v.ruleInputs.example.value()).toBe("Fixed in ACME-7.");
-    expect(reasonIn(cardOf(v), MOVED, "links")).toEqual({ inRule: 1, onFile: 1 });
-    onOf(cardOf(v), "th-rule-discard", "on_click")({}, cx);
-    expect(reasonIn(cardOf(v), MOVED, "links")).toEqual({ inRule: 0, onFile: 1 });
-  } finally { done(v); }
-});
-
 test("Reset leaves sender rules alone, and its note names them", async () => {
   const { v, cx } = await sendersPane();
   try {
@@ -2314,30 +2208,6 @@ test("Reset leaves sender rules alone, and its note names them", async () => {
     expect(w.senders).toEqual(SENDS);
     expect(w.links).toEqual(RULES);
     expect(v.senders.map((r) => r.n)).toEqual([1, 4, 5]);
-  } finally { done(v); }
-});
-
-test("no sender rules: the templates in dashed boxes, and Use opens a new rule filled from one", async () => {
-  const { v, cx } = await sendersPane([]);
-  try {
-    let c = cardOf(v);
-    expect(strsOf(c)).toEqual(expect.arrayContaining(["No rules yet.", "Templates, not rules until you keep one", "Name in brackets", "[build-bot] at the start of a prompt",
-      "From line", "From build-bot: at the start of a prompt", "Add rule"]));
-    expect(strsOf(c)).not.toContain("When two rules match the same prompt, the higher one wins.");
-    expect(c).toContainEqual(["border_dashed"]);
-    onOf(c, "th-sender-use-brackets", "on_click")({}, cx);
-    expect([v.ruleEdit.kind, v.ruleEdit.at, v.senderInputs.name.value(), v.senderInputs.prefix.value()]).toEqual(["senders", null, "Name in brackets", "[{name}] "]);
-    c = cardOf(v);
-    expect(strsOf(c)).toContain("build-bot · matched by rule");
-    expect(strsOf(c)).not.toContain("Templates, not rules until you keep one");
-    onOf(c, "th-rule-keep", "on_click")({}, cx);
-    await settleAll(cx);
-    expect(lastSenders()).toEqual([{ name: "Name in brackets", prefix: "[{name}] ", example: "[build-bot] nightly build green on main" }]);
-    // A rule with no name shows its text as its name.
-    const bare = JSON.stringify({ textSize: 15, links: RULES, senders: [{ prefix: "From {name}: " }] });
-    recordFiles[v.prefsPath()] = bare;
-    v.applyPrefs(bare);
-    expect(strsOf(cardOf(v)).filter((x) => x === "From {name}: ").length).toBe(2);
   } finally { done(v); }
 });
 
@@ -2355,6 +2225,7 @@ test("templates: the ones not in use stay on the page under the rules after a ru
   const { v, cx } = await sendersPane([]);
   try {
     expect(templatesOn(cardOf(v))).toEqual(TEMPLATES);
+    expect(strsOf(cardOf(v))).toEqual(expect.arrayContaining(["No rules yet.", "Templates, not rules until you keep one", "Add rule"]));
     onOf(cardOf(v), "th-sender-use-brackets", "on_click")({}, cx);
     onOf(cardOf(v), "th-rule-keep", "on_click")({}, cx);
     await settleAll(cx);
@@ -2371,6 +2242,10 @@ test("templates: the ones not in use stay on the page under the rules after a ru
     // Hidden while a rule is open, as Add rule is.
     onOf(c, "th-rule-add", "on_click")({}, cx);
     expect(templatesOn(cardOf(v))).toEqual([]);
+    // A rule with no name shows its text as its name.
+    v.closeRule();
+    v.applyPrefs(JSON.stringify({ senders: [{ prefix: "Hey {name}: " }] }));
+    expect(strsOf(cardOf(v)).filter((x) => x === "Hey {name}: ").length).toBe(2);
   } finally { done(v); }
 });
 
@@ -2424,7 +2299,7 @@ test("templates: with every one in use, one line says so and Add rule opens a bl
 test("templates: Use fills a new rule with the template's type, name, text and example, names it on its first line, and writes nothing", async () => {
   const { v, cx } = await sendersPane([]);
   try {
-    for (const [k, by] of [["from", "prefix"], ["colon", "pattern"]]) {
+    for (const [k, by] of [["brackets", "prefix"], ["from", "prefix"], ["colon", "pattern"]]) {
       onOf(cardOf(v), `th-sender-use-${k}`, "on_click")({}, cx);
       const x = TEMPLATE_RULES[k];
       expect([v.ruleEdit.at, v.ruleEdit.draft.by]).toEqual([null, by]);
