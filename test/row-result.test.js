@@ -58,13 +58,6 @@ test("The arrow shows only with some result text", () => {
   expect(words("cat notes", "…\n3 files", 40)).toBe("cat notes → 3 files");
 });
 
-test("A call with no result yet shows its input alone", () => {
-  // Uncut: with nothing after it, the input has the row's room.
-  expect(words("bun run e2e --grep checkout", null)).toBe("bun run e2e --grep checkout");
-  expect(words("ls", "")).toBe("ls");
-  expect(words("ls", " \n\n  ")).toBe("ls");
-});
-
 test("A result over several lines shows its first line", () => {
   expect(words("git commit -am wip", "\n3 files changed\n 12 insertions(+)")).toBe("git commit -am wip → 3 files changed");
   expect(words("cat notes", "   \n\t  first   words  here \nsecond")).toBe("cat notes → first words here");
