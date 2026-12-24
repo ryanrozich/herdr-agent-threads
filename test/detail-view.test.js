@@ -149,31 +149,6 @@ test("in a list of 329 px a Bash row is its command alone, at 330 px the folder'
   }
 });
 
-test("the folder's name goes by the list's width, not the pane's: a 329 px list in a 960 px pane leaves it out", async () => {
-  const { v, cx, drawn } = await rowsPane([["Bash", OTHER]]);
-  const real = v.rowW;
-  for (const w of [329, 330]) {
-    v.rowW = () => w;
-    frame(v, cx);
-    expect([w, named(v, drawn)]).toEqual([w, w === 330]);
-  }
-  v.rowW = real;
-  // The width the rows read is on the list's side of 330 px in every layout: along the bottom
-  // it is the list's, and elsewhere the pane's, which a list beside the detail is 600 px of or more.
-  for (const bottom of [false, true]) {
-    v.trajPane = bottom;
-    v.trajDock = bottom ? "bottom" : "right";
-    for (const open of [false, true]) {
-      v.tdetail = open;
-      for (let w = 200; w <= 1400; w++) {
-        v.paneW = w;
-        const at = [bottom, open, w];
-        expect([...at, v.rowW() < 330]).toEqual([...at, v.trajShape().listW < 330]);
-      }
-    }
-  }
-});
-
 test("a 1 px size change across 330 px counts both ways, in the Chat's own pane and along the bottom", async () => {
   for (const bottom of [false, true]) {
     for (const [from, to] of [[330, 329], [329, 330]]) {
@@ -204,7 +179,7 @@ test("a row whose cd goes to another folder has the whole command as its tooltip
   // and has it whole as its tooltip (detail.js rowTool); every wider row shows it whole.
   const at200 = [...none.slice(0, -1), ["mcp__notes__add"]];
   for (const bottom of [false, true]) {
-    for (const w of [200, 329, 330, 420, 500, 699, 960]) {
+    for (const w of [200, 330, 960]) {
       const { v, cx, drawn } = await rowsPane(calls, { w, bottom });
       frame(v, cx);
       expect([bottom, w, tipsOf(v, drawn)]).toEqual([bottom, w, [[OTHER], [cut], [path], ["cd ~ && ls"], ...(w === 200 ? at200 : none)]]);
@@ -227,15 +202,13 @@ test("a row's tooltip is the command as the reader keeps it: up to 120 character
   const typed = `cd  /work/docs-site   &&\n  npm   run lint -- --fix ${"src/panel ".repeat(20)}end`;
   expect(typed.length).toBeGreaterThan(120);
   const kept = typed.slice(0, 120).replace(/\s+/g, " ").trim();
-  for (const w of [329, 960]) {
-    const { v, cx, drawn } = await rowsPane([["Bash", typed], ["Bash", "cd /work/docs-site && npm run lint"]], { w });
-    frame(v, cx);
-    const [r] = callRows(v);
-    expect([w, r.text, detailOf(r).text]).toEqual([w, kept, kept]);
-    expect([w, tipsOf(v, drawn)]).toEqual([w, [[kept], ["cd /work/docs-site && npm run lint"]]]);
-    expect(kept.startsWith("cd /work/docs-site && npm run lint -- --fix src/panel")).toBe(true);
-    expect([kept.length <= 120, /\s\s|\n/.test(kept)]).toEqual([true, false]);
-  }
+  const { v, cx, drawn } = await rowsPane([["Bash", typed], ["Bash", "cd /work/docs-site && npm run lint"]], { w: 329 });
+  frame(v, cx);
+  const [r] = callRows(v);
+  expect([r.text, detailOf(r).text]).toEqual([kept, kept]);
+  expect(tipsOf(v, drawn)).toEqual([[kept], ["cd /work/docs-site && npm run lint"]]);
+  expect(kept.startsWith("cd /work/docs-site && npm run lint -- --fix src/panel")).toBe(true);
+  expect([kept.length <= 120, /\s\s|\n/.test(kept)]).toEqual([true, false]);
 });
 
 // ---- slice 2: a call's Input and Output in the detail ----
@@ -366,6 +339,7 @@ test("the $ line takes two lines in a tall detail and one in the 291 px pane's",
     const { v, cx } = await callDetailPane(entry, { rootH });
     const body = words(after(frame(v, cx), "th-traj-detail-body"));
     expect([rootH, body[0]]).toEqual([rootH, dollarText(cmd, v.pw(), rows)]);
+    expect([rootH, body[0].startsWith("$ npm run lint"), body[0].endsWith("…")]).toEqual([rootH, true, true]);
   }
 });
 

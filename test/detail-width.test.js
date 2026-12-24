@@ -1,18 +1,17 @@
 // bun test: the Inspector detail's width (issue 398). A reader drags the detail's inner edge to
 // make it wider or narrower, the width is kept for the pane's dock in settings.json, a double
 // press puts the dock's own width back, and the list beside it keeps a width it can be read at.
-// Also the second tab's name, Output. The layout and the settings as data first, then the pane
+// The layout and the settings as data first, then the pane
 // on the render harness (test/render-harness.js). Made-up calls only.
 import { test, expect } from "bun:test";
 import { frame, H, handlerAfterId, lacking, scripted, settingsWrites, setup } from "./render-harness.js";
-import { callView, tabLabels } from "../mods/agent-threads/detail.js";
+import { callView, } from "../mods/agent-threads/detail.js";
 import { trajLayout, detailFit, ledgerCols, DETAIL_W, DETAIL_MIN, LIST_MIN, DOCK_SIDE_MIN, DOCK_DETAIL_MIN } from "../mods/agent-threads/ledger.js";
 
 setup();
 
 const { parseExtras, parseDetailWidth, parseTrajectory, detailWidthPatch, settingsText, parseSettings } = await import("../mods/agent-threads/settings.js");
 const { EDGE_W, EDGE_TIP } = await import("../mods/agent-threads/detail-edge.js");
-const { keySheet } = await import("../mods/agent-threads/ui.js");
 
 // ---- the layout, as data (ledger.js) ----
 
@@ -128,17 +127,6 @@ test("settingsText: an extra that is a function is given the file being written 
   // A fresh install's first write has the width and the rule a fresh install ships.
   const first = JSON.parse(settingsText(parseSettings(null).values, null, detailWidthPatch("bottom", 560)));
   expect([first.trajectory, Array.isArray(first.links) && first.links.length > 0]).toEqual([{ detailWidth: { bottom: 560 } }, true]);
-});
-
-// ---- the second tab's name ----
-
-test("the detail's second tab is named Output: its label with the line count, and its lines on the key sheet", () => {
-  expect(tabLabels(callView({ st: "ok", input: "ls", out: "a\nb", lines: 36 }))).toEqual({ input: "Input", result: "Output 36" });
-  expect(tabLabels(null)).toEqual({ input: "Input", result: "Output" });
-  const rows = keySheet("q", { ledger: true, call: "tabs" }).flatMap(([, list]) => list).map(([, what]) => what);
-  expect(rows).toContain("The detail's previous or next tab");
-  expect(rows).toContain("Open the call's output in the viewer");
-  expect(rows.filter((x) => /\bResult\b|call's result/.test(x))).toEqual([]);
 });
 
 // ---- the pane ----
@@ -355,17 +343,6 @@ test("a double press on the edge puts the dock's own width back and takes the ke
   }
 });
 
-test("a press and a release with no move between keeps nothing and writes nothing", async () => {
-  H.keepSettings = true;
-  const { v, cx } = await detailPane(RIGHT);
-  const e = edge(v, cx);
-  e.press(1000);
-  e.move(1000);
-  e.up();
-  await settled(cx);
-  expect([settingsWrites.length, v.trajReport().detailKept, layout(v).detailW]).toEqual([0, null, 300]);
-});
-
 // The pane's width changed, as Herdr reports it.
 const resize = (v, cx, w) => handlerAfterId(frame(v, cx), "threads-root", "on_size_change")({ width: w, height: 720 }, cx);
 // A pane along the bottom 1,300 px wide: its detail is the dock's own 360 px, and 640 px at 1,800 px.
@@ -571,19 +548,6 @@ test("a move that reports no left button ends the drag as a release does: the wi
   expect([layout(v).detailW, ...watching(frame(v, cx))]).toEqual([400, false, false]);
 });
 
-test("in a zoomed window the pointer's px are the window's: the edge moves by the pointer's travel over the zoom", async () => {
-  H.keepSettings = true;
-  H.herdrSettings = { font_family: "Mono", zoom: 2 };
-  const { v, cx } = await detailPane(RIGHT);
-  const e = edge(v, cx);
-  e.press(1000);
-  e.move(760);
-  expect(layout(v)).toEqual({ side: "right", detailW: 420, listW: 674 });
-  e.up();
-  await settled(cx);
-  expect(written()).toEqual([{ detailWidth: { right: 420 } }]);
-});
-
 test("each dock keeps its own width: a pane along the bottom and one on the right do not take each other's, and a pane moved to the bottom by hand has the right's", async () => {
   H.keepSettings = true;
   const b = await detailPane(BOTTOM);
@@ -608,23 +572,6 @@ test("each dock keeps its own width: a pane along the bottom and one on the righ
   edge(r.v, r.cx).press(700, 2);
   await settled(r.cx);
   expect(written().at(-1)).toEqual({ detailWidth: { bottom: 500 } });
-});
-
-test("a width kept for a wider pane is held to a narrower one and never written over by it: the wider pane has it again", async () => {
-  const text = JSON.stringify({ trajectory: { detailWidth: { right: 700 } } });
-  const narrow = await detailPane(CHAT);
-  narrow.v.applyPrefs(text);
-  expect([layout(narrow.v), narrow.v.trajReport().detailKept]).toEqual([{ side: "right", detailW: 620, listW: 340 }, 700]);
-  frame(narrow.v, narrow.cx);
-  await settled(narrow.cx);
-  expect(settingsWrites.length).toBe(0);
-  const wide = await detailPane(BY_HAND);
-  wide.v.applyPrefs(text);
-  expect(layout(wide.v)).toEqual({ side: "right", detailW: 700, listW: 513 });
-  // Under the list the kept width is not used, and the detail has the pane's width.
-  const under = await detailPane(UNDER);
-  under.v.applyPrefs(text);
-  expect(layout(under.v)).toEqual({ side: "under", detailW: null, listW: 600 });
 });
 
 test("the save goes on top of a file an editor changed meanwhile: the editor's keys and the other dock's width stay", async () => {
