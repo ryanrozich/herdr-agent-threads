@@ -141,6 +141,8 @@ Reply:
 | `senders.check` | `max_max`, `rule_chars`, `wait_max`, `wait_default` |
 | `ledger` | `lv`, `limit_default`, `limit_max`, `max_min`, `max_max`, `wait_max`, `wait_default` |
 | `image` | `max_min`, `max_max` |
+| `thinking` | `prompt_chars` |
+| `steps` | `steps_max` |
 | `subscribe` | `credits_default`, `credits_max` |
 
 A server from before `capabilities` answers the fields above it only. A client that finds no `capabilities` treats every op in `ops` as revision 1, and sends neither `cancel` nor `deadline_ms`.
@@ -486,6 +488,50 @@ Reply: `u`, `i`, `count` (the prompt's images), and for an image that has bytes 
 An `i` past the prompt's last image answers `bad_request`. A prompt whose line is not in the transcript, or an agent whose images are not served, answers `read_failed` with `retry` `no`: asking again will not help. A transcript that could not be searched answers `internal`, which may pass on another try.
 
 The server keeps a prompt's decoded images for two minutes after the last request for them, so later pages do not read the transcript again.
+
+### `thinking`
+
+Answers what the model thought in one turn, for the Inspector's Thinking tab or any client that shows thinking beside a turn's steps. A session as `open` and `turns` give it holds no thinking, to keep it small, so the server reads the transcript again for this, with the reasoning kept (`core/thinking.js` `readThinking`): from the turn's own first line where `ts` is a line's time, else from its start to the turn. It asks nothing of the session it holds and keeps nothing afterwards. For `claude` and `codex`: any other `harness` answers `bad_request`.
+
+| Request field | Value |
+| --- | --- |
+| `ts` | Optional. The turn's start as a turn carries it (`ts`), in milliseconds since 1970. |
+| `prompt_head` | Optional. The first 2,000 characters of the turn's prompt (hello's `prompt_chars`), or the whole prompt when it is shorter. |
+| `n` | Optional. The turn's number from the session's first turn, from 1. |
+
+One of the three is needed. A turn is found by `ts` and `prompt_head`, whichever are given, and among several such turns by `n`: the one at that place, else the first after it, since a read with reasoning can hold a turn that `turns` does not. With `n` alone it is the turn at that place.
+
+Reply:
+
+| Field | Value |
+| --- | --- |
+| `found` | Whether the transcript has the turn. |
+| `missing` | The transcript is not there. Not an error, as elsewhere. |
+| `cells` | The turn's thinking, in order: `{ "cell", "text", "held" }`. `cell` is the step's place in the turn as the ledger numbers its rows (the prompt is 0, then each text, each call a step names, one for the calls it only counts, and the reply). `text` is the thinking before that step, and for a text also what came between it and its first call. `held` counts blocks the agent withheld (encrypted or empty in the transcript). A step with no thinking has no entry. |
+
+One answer carries at most 300,000 characters of thinking as JSON text, so the reply stays under its limit. Past that a cell has `"cut": true` and what fitted of its text, and the cells after it have no text.
+
+With `ts` a late turn of a long session takes about a second. With none, or a `ts` no line has, it takes as long as reading the transcript to the turn. `deadline_ms` and `cancel` end the read.
+
+### `steps`
+
+Answers what a subagent did, for the Inspector's Steps tab: the subagent's own transcript, read as its steps (`core/steps.js`). For `claude`, whose subagents write `<session>/subagents/agent-<id>.jsonl` beside the session: any other `harness` answers `bad_request`. A forked subagent's transcript begins with copies of the session's records, under the same uuids, and its steps begin after them. It asks nothing of the session the server holds.
+
+| Request field | Value |
+| --- | --- |
+| `file` | The session's transcript, as for every op, not the subagent's. |
+| `agent` | The subagent's id, as the session gives it on the call's result. Letters, digits, `-` and `_`, at most 80. |
+
+Reply:
+
+| Field | Value |
+| --- | --- |
+| `missing` | The subagent's transcript is not there, or is a link, or its folder is not really the session's `subagents` folder. |
+| `total`, `calls`, `fails` | The whole run's steps, calls and failed calls. |
+| `ended` | The transcript's last record ends the run. |
+| `steps` | The newest steps, oldest first, 200 at most (hello's `steps_max`): `{ "kind", "name", "text", "took", "failed", "open" }`. `kind` is `text` or `call`; `name` is the tool's name (`Text` for a text); `text` is the step's first line, at most 200 characters; `took` is a call's time in milliseconds, or `null`; `open` is a call with no result yet. Texts with no call between them are one step. |
+
+The server keeps the read of the last four subagents asked for, so a second request for a running one reads only what was added. It reads the whole transcript on the first.
 
 ## Sender rules
 
