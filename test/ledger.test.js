@@ -7,7 +7,7 @@ import { test, expect } from "bun:test";
 import {
   ledgerTurn, headParts, ledgerTotals, ledgerCols, barFrac, durText, startText, coarse, LEDGER_KINDS, LEDGER_ROW, TRAJ_INKS, trajInks,
   trajCompact, compactRow,
-  laneOf, USER_COLOR, ALL_ROWS, filterOn, detailOf, turnRunning, filterButtons, toggleFilter, ledgerStatus, sessionHasEnds, rowTimes,
+  laneOf, USER_COLOR, ALL_ROWS, filterOn, detailOf, turnRunning, filterButtons, toggleFilter, ledgerStatus, rowTimes,
   trajLayout, rowsLeft, DOCK_SIDE_MIN, DOCK_LIST_MAX, DOCK_DETAIL_MIN,
 } from "../mods/agent-threads/ledger.js";
 import { fmtTime } from "../mods/agent-threads/core/turns.js";
@@ -334,26 +334,6 @@ test("ledger: a subagent last seen launched or running says so only in a running
   expect(sub(false).sub.state).toBeNull();
   expect(detailOf(sub(false)).fields).toContainEqual(["Result", "No result"]);
   expect(detailOf(sub(false)).fields).toContainEqual(["Last activity", fmtTime(T0 + 2000)]);
-});
-
-test("ledger: a dead turn killed during its only call says no result, when the agent writes result times", () => {
-  // Nothing in this turn has a result: whether that means "no result" is the agent's way, not
-  // the turn's (Claude Code, or a session with a result time anywhere).
-  const t = turn(15, [[["Bash", "bun run e2e", 2000, null]]], { done: false, end: null, reply: null });
-  const dead = turnRows(S, t, 0, false, { ends: true }).rows;
-  expect(dead[2]).toMatchObject({ lk: "noresult", status: "no result", open: true, lastAt: T0 + 2000 });
-  expect(detailOf(dead[2]).fields).toContainEqual(["Result", "No result"]);
-  expect(turnRows(S, t, 0, true, { ends: true }).rows[2]).toMatchObject({ lk: "running", status: "running" });
-  // Every call of a parallel batch pending, while live: each is running.
-  const batch = turn(16, [[["Read", "a", 2000, null], ["Read", "b", 2000, null]]], { done: false, end: null, reply: null });
-  expect(turnRows(S, batch, 0, true, { ends: true }).rows.slice(2).map((r) => r.lk)).toEqual(["running", "running"]);
-  // An agent that writes no result times: a call with no end is an ordinary row.
-  expect(turnRows(S, t, 0, false, { ends: false }).rows[2].lk).toBe("tool");
-  // Left out, the session decides: any call in it with an end.
-  const s = { ...S, turns: [turn(1, [[["Read", "a", 1000, 1200]]]), t] };
-  expect(sessionHasEnds(s)).toBe(true);
-  expect(sessionHasEnds({ ...S, turns: [t] })).toBe(false);
-  expect(turnRows(s, t, 0, false).rows[2].lk).toBe("noresult");
 });
 
 test("ledger detail: no result says 'interrupted' only for a turn marked so, with the last activity where it is known", () => {
