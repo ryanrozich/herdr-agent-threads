@@ -2,8 +2,11 @@
 # agent-threads: read one chunk of a Claude Code, Codex, Pi, Cursor or Antigravity transcript from a
 # byte offset.
 # Usage: extract.sh <file> <offset> <max-bytes> [claude|codex|pi|cursor|antigravity] [reasoning] [limit]
-# A fifth argument "reasoning" (the ATIF export only, never the pane) keeps the model's
-# reasoning for Claude Code and Codex: its text, or a mark that it was withheld.
+#        extract.sh <file> 0 0 <agent> seek <time>   (see "seek" below)
+# A fifth argument "reasoning" keeps the model's reasoning for Claude Code and Codex: its text,
+# or a mark that it was withheld. The ATIF export reads with it, and so does the Inspector's
+# Thinking tab, for one turn when the tab is picked (core/thinking.js). The pane's own read of
+# a session never does.
 # A sixth sets the output ceiling in bytes (6291456 when absent or empty): a session on another
 # machine is read with 4194304, so its output stays well inside what Herdr brings back from there.
 # The jq programs run under Node on a machine without jq (jqp, lines.sh).
@@ -30,6 +33,7 @@ threads_core=$here
 # shellcheck source=lines.sh
 . "$here/lines.sh"
 limit=${6:-6291456}
+[ "${5:-}" = seek ] && limit=6291456
 case $limit in "" | *[!0-9]*) echo "bad limit" >&2; exit 2 ;; esac
 # A line longer than this (64 MB, as the ATIF export) is skipped, not read: reading a 300 MB
 # line whole took chunks of 128 and 512 MB and jq held it (about 1.3 GB at its peak). A line
@@ -41,6 +45,19 @@ case $limit in "" | *[!0-9]*) echo "bad limit" >&2; exit 2 ;; esac
 line_max=${THREADS_LINE_MAX:-67108864}
 if [ "$harness" != cursor ] && [ "$max" -gt "$line_max" ]; then max=$line_max; fi
 [ -f "$file" ] || { echo '{"k":"missing"}'; exit 0; }
+# A fifth argument "seek" with a time as the sixth (a line's own "timestamp", as written) reads
+# no events: it answers {"k":"seek","offset":N}, the byte where the first line with that time
+# starts, or null with none. The Thinking tab starts its read of one turn there, not at the top
+# of the session (core/thinking.js). Two passes of the file with grep and head, with no jq:
+# about a second for 300 MB.
+if [ "${5:-}" = seek ]; then
+  case ${6:-} in "" | *[!0-9TZ:.+-]*) echo "bad time" >&2; exit 2 ;; esac
+  ln=$(LC_ALL=C grep -n -m 1 -o -F "\"timestamp\":\"$6\"" "$file" | head -n 1 | cut -d: -f1) || ln=""
+  case $ln in "" | *[!0-9]*) echo '{"k":"seek","offset":null}'; exit 0 ;; esac
+  if [ "$ln" -le 1 ]; then at=0; else at=$(head -n "$((ln - 1))" "$file" | wc -c | tr -d ' '); fi
+  echo "{\"k\":\"seek\",\"offset\":$at}"
+  exit 0
+fi
 size=$(wc -c < "$file" | tr -d ' ')
 # The first line uuid (a Codex file: its first timestamp, a Pi file: its header's id, an
 # Antigravity file: its first step's time) names the file's contents: a replaced file has
