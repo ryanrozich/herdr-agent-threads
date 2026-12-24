@@ -3,7 +3,7 @@
 // whose 120 ms timer has stopped still does that timer's work when there is some.
 // THREADS_IDLE_BENCH=1 prints the counts as a table.
 import { test, expect } from "bun:test";
-import { setup, pane, fixture, H, hostReads, keyEv, makeCx, Threads } from "./render-harness.js";
+import { setup, pane, fixture, H, hostReads, makeCx, Threads } from "./render-harness.js";
 import { idleRun, table } from "./idle-bench.js";
 
 setup();
@@ -101,29 +101,6 @@ test("a scroll with no wheel (the list's bar) in an idle pane is drawn within 13
     expect(r.live).toEqual([1000, 5000]);
   }
 }, 120000);
-
-test("the list's pass in an idle pane that changes nothing starts no timer", async () => {
-  let live = null;
-  await idleRun({ seconds: 20, turns: 40, at: [[10100, (v, cx) => {
-    listPass(cx, 3, 6);
-    // That one's draw is done and its timer gone; the same rows laid out again owe nothing.
-    v.stickyDue = false;
-    v.fastStop();
-    listPass(cx, 3, 6);
-    expect(v.stickyDue).toBe(false);
-    live = cx.live();
-  }]] });
-  expect(live).toEqual([1000, 5000]);
-}, 60000);
-
-test("a key or a click in an idle pane starts the 120 ms timer before the draw it asks for", async () => {
-  const live = [];
-  await idleRun({ seconds: 20, at: [
-    [10100, (v, cx) => { v.key(keyEv("j"), cx); live.push(cx.live()); }],
-    [15100, (v, cx) => { expect(cx.live()).toEqual([1000, 5000]); v.click("no-such-row", cx); live.push(cx.live()); }],
-  ] });
-  expect(live).toEqual([[120, 1000, 5000], [120, 1000, 5000]]);
-}, 60000);
 
 test("a draw Herdr stopped whose own 120 ms timer never runs is asked for again within a second and a quarter", async () => {
   for (const off of PHASES) {

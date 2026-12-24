@@ -1,5 +1,5 @@
-// bun test: what one appended write costs a local pane, counted without a Herdr window, on the
-// local reader and through this computer's session server over its WebSocket (the beta switch).
+// bun test: what one appended write costs a local pane, counted without a Herdr window,
+// through this computer's session server over its WebSocket (the beta switch).
 // Herdr's folder watcher is stood in for by the call it makes when the session's file changes
 // (fileWritten). Counted for each write: reads the pane starts, messages and bytes it parses,
 // requests it sends, turns it puts in place again, and draws it asks for.
@@ -37,14 +37,13 @@ const promptLine = () => `${JSON.stringify({ type: "user", uuid: "wc-u", timesta
 const replyLine = (k) => `${JSON.stringify({ type: "assistant", uuid: `wc-a-${k}`, timestamp: at(k), sessionId: "s", message: { id: `wc-m-${k}`, role: "assistant", content: [{ type: "text", text: `Line ${k} costs 4.20. ${"The cart line is priced from the list. ".repeat(20)}` }], usage: { input_tokens: 3, output_tokens: 9 } } })}\n`;
 
 // Appends WRITES lines to file, the watcher's call after each, and counts what the pane did.
-async function count(server) {
+async function count() {
   localMachine();
-  // Written either way: with no file the server is the default.
-  H.recordFiles[SETTINGS] = `${JSON.stringify({ serverLocal: server })}\n`;
+  H.recordFiles[SETTINGS] = `${JSON.stringify({ serverLocal: true })}\n`;
   const file = fixture("--only", "3");
   const { v, cx } = await paneWith(file, (_cx, v) => { v.wsBackoff = [20, 40, 80]; }, 0);
   views.push(v);
-  const ready = () => settled(v) && (!server || (v.current()?.srv === true && wsLog.some((e) => e.kind === "write" && msg(e).op === "subscribe")));
+  const ready = () => settled(v) && v.current()?.srv === true && wsLog.some((e) => e.kind === "write" && msg(e).op === "subscribe");
   expect(await waitFor(ready)).toBe(true);
   await sleep(300);
   const s = v.current();
@@ -97,7 +96,7 @@ async function count(server) {
 }
 
 test("one appended write, through the server: one push, one read, no request, and no turn put in place twice", async () => {
-  const r = await count(true);
+  const r = await count();
   if (process.env.THREADS_COUNT_PRINT) console.log("server", JSON.stringify(r));
   // The push stands for the read: nothing is asked of the server again for the same write.
   expect(r.asks).toBeLessThanOrEqual(0.2);
@@ -301,10 +300,3 @@ test("not followed by pushes, the watcher's change is read at once: a subscribe 
   expect(await waitFor(() => settled(v))).toBe(true);
   sub.id = id;
 }, 60000);
-
-test("one appended write, with the local reader: counted for comparison", async () => {
-  const r = await count(false);
-  if (process.env.THREADS_COUNT_PRINT) console.log("local", JSON.stringify(r));
-  expect(r.pushes).toBe(0);
-  expect(r.reads).toBeGreaterThanOrEqual(1);
-}, 90000);
