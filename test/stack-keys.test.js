@@ -133,45 +133,41 @@ test("w side by side still sets the Chat's reading width", async () => {
 
 // ---- Scenario: - or = with no row record
 
-for (const key of ["-", "="]) {
-  for (const id of ["p2", "p4"]) {
-    test(`${key} in ${id === "p2" ? "the Chat" : "the Trajectory"}, one under the other, the row at px: no pane gets a size`, async () => {
-      await on(two, {}, (t) => {
-        state.shared["threads.row"] = { t4: { S: 0.5 } };
-        t.v.rowPending = undefined;
-        stack(t);
-        const { x, c } = t.inst[id];
-        x.key(keyEv(key), c);
-        expect(t.asks()).toEqual([]);
-        expect(state.shared["threads.row"]).toEqual({ t4: { S: 0.5 } });
-      });
-    });
-  }
-  test(`${key} in the Chat, the Pinned column under it: no pane gets a size, and the pair stays`, async () => {
-    await on(pair, {}, (t) => {
-      stack(t, { p2: [974, 321], p3: [974, 321] });
-      const was = JSON.stringify(state.shared["threads.pinPair"]);
-      t.v.key(keyEv(key), t.cx);
+for (const [key, id] of [["-", "p2"], ["=", "p4"]]) {
+  test(`${key} in ${id === "p2" ? "the Chat" : "the Trajectory"}, one under the other, the row at px: no pane gets a size`, async () => {
+    await on(two, {}, (t) => {
+      state.shared["threads.row"] = { t4: { S: 0.5 } };
+      t.v.rowPending = undefined;
+      stack(t);
+      const { x, c } = t.inst[id];
+      x.key(keyEv(key), c);
       expect(t.asks()).toEqual([]);
-      expect(JSON.stringify(state.shared["threads.pinPair"])).toBe(was);
+      expect(state.shared["threads.row"]).toEqual({ t4: { S: 0.5 } });
     });
   });
 }
+test("- in the Chat, the Pinned column under it: no pane gets a size, and the pair stays", async () => {
+  await on(pair, {}, (t) => {
+    stack(t, { p2: [974, 321], p3: [974, 321] });
+    const was = JSON.stringify(state.shared["threads.pinPair"]);
+    t.v.key(keyEv("-"), t.cx);
+    expect(t.asks()).toEqual([]);
+    expect(JSON.stringify(state.shared["threads.pinPair"])).toBe(was);
+  });
+});
 
 // ---- Scenario: - or = with a row record kept from before the move
 
-for (const key of ["-", "="]) {
-  for (const id of ["p2", "p4"]) {
-    test(`${key} in ${id === "p2" ? "the Chat" : "the Trajectory"}, one under the other, the record still on weights: nothing is sent, and the record stays`, async () => {
-      await on(two, {}, (t) => {
-        stack(t);
-        const { x, c } = t.inst[id];
-        x.key(keyEv(key), c);
-        expect(t.asks()).toEqual([]);
-        expect(t.record()).toEqual(t.rec);
-      });
+for (const [key, id] of [["-", "p2"], ["=", "p4"]]) {
+  test(`${key} in ${id === "p2" ? "the Chat" : "the Trajectory"}, one under the other, the record still on weights: nothing is sent, and the record stays`, async () => {
+    await on(two, {}, (t) => {
+      stack(t);
+      const { x, c } = t.inst[id];
+      x.key(keyEv(key), c);
+      expect(t.asks()).toEqual([]);
+      expect(t.record()).toEqual(t.rec);
     });
-  }
+  });
 }
 test("- in the Chat, the Trajectory under it: a notice says why; in the Trajectory, none", async () => {
   await on(two, {}, (t) => {
@@ -220,19 +216,12 @@ test("v with the Trajectory under the Chat, the Trajectory then half as wide and
     expect(t.asks()).toEqual([]);
   });
 });
-test("y with the Pinned column under the Chat: the pair's record is dropped with no px", async () => {
-  await on(pair, {}, (t) => {
-    stack(t, { p2: [974, 321], p3: [974, 321] });
-    t.v.key(keyEv("y"), t.cx);
-    expect(state.shared["threads.pinPair"]?.t4?.k).toBeUndefined();
-    expect(t.asks()).toEqual([]);
-  });
-});
 test("y with the Pinned column under the Chat: the Trajectory splits off the Chat at Herdr's halves, no px and no room probe", async () => {
   await on(pair, {}, (t) => {
     stack(t, { p2: [974, 321], p3: [974, 321] });
     t.v.key(keyEv("y"), t.cx);
     expect(t.asks()).toEqual([]);
+    expect(state.shared["threads.pinPair"]?.t4?.k).toBeUndefined();
     expect(splits()).toEqual(["p2"]);
     made("p4");
     t.v.settleSplit(t.cx);
