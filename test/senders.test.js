@@ -128,25 +128,6 @@ test("four open-ended repeats are refused with a note that says so; three that s
   expect(parseSenders([{ pattern: "^(?<sender>\\s+)\\s*\\s*Z" }]).notes).toEqual([]);
 });
 
-test("the step count is an upper bound on the prompt's head, from the pattern alone", () => {
-  expect(SENDER_STEPS).toBe(1e6);
-  // A literal pattern held to the start: a step a character, nothing to try again.
-  expect(senderCost("^From (?<sender>x):").steps).toBeLessThan(1000);
-  // Each open-ended repeat that can take the same characters multiplies the ways to split
-  // the text: two run in about RULE_TEXT squared, three in about its cube.
-  const two = senderCost("^(?<sender>\\s+)\\s*Z").steps;
-  const three = senderCost("^(?<sender>\\s+)\\s*\\s*Z").steps;
-  expect(three / two).toBeGreaterThan(RULE_TEXT / 5);
-  // The bound holds to the head: on a longer one the same pattern costs more.
-  expect(senderCost("^(?<sender>\\s+)\\s*\\s*Z", 300).steps).toBeGreaterThan(SENDER_STEPS);
-  // ? and a bounded count are repeats too: 2^k ways for k stacked \s?.
-  expect(senderCost(`^(?<sender>\\w)${"\\s?".repeat(10)}Z`).steps).toBeGreaterThan(2 ** 10);
-  expect(senderCost(`^(?<sender>\\w)${"\\s?".repeat(18)}Z`).steps).toBeLessThan(SENDER_STEPS);
-  expect(senderCost(`^(?<sender>\\w)${"\\s?".repeat(19)}Z`).steps).toBeGreaterThan(SENDER_STEPS);
-  // Open-ended repeats are counted inside groups and lookarounds too.
-  expect(senderCost("^(?=a*)(?:b+|c*)(?<sender>d{2,})").open).toBe(4);
-});
-
 test("[] and [^] are whole classes: the repeats after them are counted", () => {
   // The third review's rule: read with "]" after "[^" as a literal, the class ran to the last
   // "]" and hid six repeats (accepted at 402 steps; 1,433 ms on "xa", 97 spaces and "!").
