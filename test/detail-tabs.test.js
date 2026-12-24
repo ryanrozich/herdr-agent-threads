@@ -18,7 +18,9 @@ const PLACES = [["under", 600, false, "right"], ["right", 960, false, "right"], 
 // bodyH is the height the detail's place has (the list's, beside it).
 // row: what the first call's row has over what its events say.
 async function detailPane([, w, trajPane, dock], { n = 120, bodyH = 526, rootH = 720, row = null, tool = "Bash" } = {}) {
-  const ev = [{ k: "p", o: "human", t: "Run the checks", ts: at(0) }];
+  // A text first: the call straight after it has no thinking of its own, so no Thinking tab
+  // (test/thinking-tab.test.js has the calls that do).
+  const ev = [{ k: "p", o: "human", t: "Run the checks", ts: at(0) }, { k: "t", t: "Running them.", ts: at(0.5) }];
   for (let i = 0; i < 3; i++) ev.push({ k: "u", n: tool, id: `toolu_${i}`, in: "bun test", ts: at(i + 1) }, { k: "x", id: `toolu_${i}`, ts: at(i + 1.5), f: false });
   ev.push({ k: "t", t: "All done." }, { k: "d", ms: 9000, ts: at(9) });
   const { v, cx } = await scripted(ev);
