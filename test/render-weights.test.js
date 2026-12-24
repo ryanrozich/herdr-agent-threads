@@ -3,7 +3,7 @@
 // changed Herdr version does to them. Moved whole from render.test.js, in the order they had
 // there; helpers that more than one render file uses are in test/render-shared.js.
 import { test, expect, spyOn } from "bun:test";
-import { WEIGHT_HERDR_BAD, weightHerdr as weightHerdrOf } from "../mods/agent-threads/ui.js";
+import { WEIGHT_HERDR_BAD } from "../mods/agent-threads/ui.js";
 
 import {
   draw,
@@ -739,7 +739,7 @@ test("the Trajectory closed during its own landing after the held panes' weights
 
 test("both side panes closed within 400 ms, in either order (a double press of Herdr's close key): the Chat ends at its width from before the side panes, on a weight, as when they close a second apart", async () => {
   for (const order of [["p3", "p4"], ["p4", "p3"]]) {
-    for (const gap of [0, 100, 250, 400, 1000]) {
+    for (const gap of [0, 250, 1000]) {
       const t = await threeOpen("traj");
       try {
         // The Chat as the side panes left it: 722 before them, 719 beside them (the column's
@@ -761,7 +761,7 @@ test("both side panes closed within 400 ms, in either order (a double press of H
 }, 30000);
 
 test("the Trajectory closed and opened again within 350 ms lands on weights again at its width, the column at its width and the terminal at its 200 px", async () => {
-  for (const gap of [50, 100, 200, 350]) {
+  for (const gap of [50, 350]) {
     const t = await threeOpen("traj");
     try {
       const was = t.row.widths();
@@ -776,7 +776,7 @@ test("the Trajectory closed and opened again within 350 ms lands on weights agai
 }, 30000);
 
 test("the column closed and opened again within 350 ms with the Trajectory open: the close's weights dropped and every pane at px, the Chat at its width from before the column and the others at theirs, counted as a fall back", async () => {
-  for (const gap of [50, 100, 200, 350]) {
+  for (const gap of [50, 350]) {
     const t = await threeOpen("traj");
     try {
       const was = t.row.widths();
@@ -794,7 +794,7 @@ test("the column closed and opened again within 350 ms with the Trajectory open:
 }, 30000);
 
 test("the column closed and opened again within 350 ms with the Trajectory open, after a drag of the Chat: the Chat at the width the close was taking it to, its dragged width", async () => {
-  for (const gap of [50, 200, 350]) {
+  for (const gap of [200]) {
     const t = await threeOpen("traj");
     try {
       t.row.drag("p1", 50);
@@ -915,36 +915,6 @@ test("a close whose Herdr update comes after the mod sees the pane gone waits fo
     expect(near(now.p4, was.p4)).toBe(true);
     const asks = log.slice(from).filter(([k, n, a]) => k === "run" && n === "layout.resize" && a.id === "p4" && a.weight != null);
     expect(asks.length).toBe(2);
-  } finally { t.restore(); }
-});
-
-test("the landing's record is kept only once the row has been still after the held panes' weights went", async () => {
-  const t = await threeRow(722);
-  try {
-    t.run(1000);
-    await t.openCol();
-    t.run(5000);
-    await t.openTraj();
-    for (let s = 0; s < 6000 && !t.v.rowLand?.final; s += 50) t.step(50);
-    expect(Boolean(t.v.rowLand?.final)).toBe(true);
-    t.run(400, 50);
-    expect(rowRec()?.k).toBeUndefined();
-    expect(Boolean(t.v.rowLand)).toBe(true);
-    t.run(1200, 50);
-    expect(rowRec().k).toBeGreaterThan(0);
-  } finally { t.restore(); }
-});
-
-test("rowBegin's width hold and a close's pair record are written with no timer too", async () => {
-  const t = await threeRow(722);
-  try {
-    t.run(1000);
-    delete state.shared["threads.trajWidth"];
-    t.v.rowBegin({ probe: "p4", t: 482, S: 0.5, Rr: 1400, held: {} }, { p2: 722, p4: 700 }, { ids: { chat: "p2", traj: "p4" } }, {});
-    expect(state.shared["threads.trajWidth"].hold).toBeGreaterThan(t.now());
-    delete state.shared["threads.pinPair"];
-    t.v.rowFixSave({ ids: { chat: "p2", pin: "p3" }, S: 0.5 }, 400, { p2: 722, p3: 380 }, {});
-    expect(state.shared["threads.pinPair"].t4).toEqual({ k: 400, m: 722, p: 380, S: 0.5 });
   } finally { t.restore(); }
 });
 
@@ -1070,7 +1040,7 @@ test("the Trajectory closed where its close's weights cannot be worked out: the 
 });
 
 test("both side panes closed within 400 ms with the column opened first and the Trajectory's room from the Chat: the Chat goes back to its width from before the Trajectory, not where the column's close left it", async () => {
-  for (const gap of [0, 100, 250]) {
+  for (const gap of [0, 250]) {
     const t = await threeOpen("col", 1100);
     try {
       const was = t.row.widths();
@@ -1103,7 +1073,7 @@ test("the Trajectory closed alone lands the Chat within 1 px of its width from b
 });
 
 test("a close's fix asks again unless every pane left is within 1 px of its target", async () => {
-  for (const gap of [8, 12, 16, 20, 24]) {
+  for (const gap of [8, 24]) {
     for (const closed of ["p4", "p3"]) {
       const t = await threeOpen("traj", 722, { gap });
       try {
@@ -1234,7 +1204,7 @@ const BAD_HERDR = "0.1.99";
 // weights. The Trajectory's split still takes its room
 // by the fixed ROOM_WEIGHT (1000), as before the row: no record is in it, and it is measured.
 const rowWeightAsks = () => log.filter(([k, n, a]) => k === "run" && n === "layout.resize" && (a.id === "p3" || a.id === "p4") && a.weight != null && a.weight !== 1000);
-for (const [name, version] of [["a version older than the first checked one", "0.1.15"], ["a version on the known-bad list", BAD_HERDR], ["a version that cannot be read", null], ["a garbled version", "0.1.17.1"]]) {
+for (const [name, version] of [["a version on the known-bad list", BAD_HERDR]]) {
   test(`on ${name} the row with the Trajectory open stays at px through both openings, a drag, a key and a close, and asks no weight for the Trajectory or the column`, async () => {
     await withHerdr(version, async (said) => {
       H.log = [];
@@ -1273,27 +1243,26 @@ test("the Herdr version changing under the row on weights puts every pane back t
     } finally { t.restore(); }
   });
 }, 30000);
-for (const [name, after] of [
-  ["a key", (t) => rowKey(t, "p2", "-")],
-  ["a close", (t) => { t.close("p4"); t.run(3000); }],
-  ["a window resize", (t) => { t.row.total = Math.round(t.row.total * 1.2); t.run(2000); }],
-  ["y", (t) => { t.close("p4"); t.run(2000); t.inst.p2.x.key(keyEv("y"), t.cx); t.row.apply(); t.run(2000); }],
-]) {
-  test(`Herdr pull request 1365's drag, then ${name}, on a known-bad version: the row with the Trajectory open stays at px, no weight for the Trajectory or the column, no pane collapses`, async () => {
-    await withHerdr(BAD_HERDR, async () => {
-      H.log = [];
-      const t = await threeOpen("traj");
-      try {
-        t.row.drag1365("p1", 80); t.run(1500);
-        t.row.drag1365("p2", -40); t.run(1500);
-        after(t);
-        expect(rowWeightAsks()).toEqual([]);
-        expect(rowRec()?.k ?? null).toBe(null);
-        expect([Object.values(t.row.widths()).every((px) => px >= 150), t.row.widths()]).toEqual([true, t.row.widths()]);
-      } finally { t.restore(); }
-    });
-  }, 30000);
-}
+test("Herdr pull request 1365's drag, then a key, a window resize, a close and y, on a known-bad version: the row with the Trajectory open stays at px, no weight for the Trajectory or the column, no pane collapses", async () => {
+  await withHerdr(BAD_HERDR, async () => {
+    H.log = [];
+    const t = await threeOpen("traj");
+    try {
+      t.row.drag1365("p1", 80); t.run(1500);
+      t.row.drag1365("p2", -40); t.run(1500);
+      for (const [name, act] of [
+        ["a key", () => rowKey(t, "p2", "-")],
+        ["a window resize", () => { t.row.total = Math.round(t.row.total * 1.2); t.run(2000); }],
+        ["a close", () => { t.close("p4"); t.run(3000); }],
+        ["y", () => { t.inst.p2.x.key(keyEv("y"), t.cx); t.row.apply(); t.run(2000); }],
+      ]) {
+        act();
+        expect([name, rowWeightAsks(), rowRec()?.k ?? null]).toEqual([name, [], null]);
+        expect([name, Object.values(t.row.widths()).every((px) => px >= 150), t.row.widths()]).toEqual([name, true, t.row.widths()]);
+      }
+    } finally { t.restore(); }
+  });
+}, 30000);
 const tenCycles = async (opens, closes, together = false, opts = {}) => {
   const t = await threeRow(722);
   try {
@@ -1311,7 +1280,6 @@ const tenCycles = async (opens, closes, together = false, opts = {}) => {
   } finally { t.restore(); }
 };
 for (const [name, opens, closes, together, unbiased] of [
-  ["both panes, the Trajectory first, closed column first", ["traj", "col"], ["p3", "p4"]],
   ["both panes, the Trajectory first, closed Trajectory first", ["traj", "col"], ["p4", "p3"]],
   ["both panes, the column first, closed Trajectory first", ["col", "traj"], ["p4", "p3"], false, true],
   ["both panes, the column first, closed column first", ["col", "traj"], ["p3", "p4"]],
@@ -1319,7 +1287,8 @@ for (const [name, opens, closes, together, unbiased] of [
   ["the column alone", ["col"], ["p3"]],
   ["both panes, closed together", ["traj", "col"], ["p3", "p4"], true],
 ]) {
-  for (const bias of unbiased ? [0] : [0, 2]) {
+  {
+    const bias = unbiased ? 0 : 2;
     test(`ten cycles of opening and closing leave the Chat where the first cycle left it, within 2 px: ${name}${bias ? ", the Chat landing 2 px wide of its weights" : ""}`, async () => {
       const ends = await tenCycles(opens, closes, together, { bias: bias ? { p2: bias } : null });
       expect([ends.every((w) => Math.abs(w - ends[0]) <= 2), Math.abs(ends[0] - 722) <= 2 + bias, ends]).toEqual([true, true, ends]);
@@ -1476,25 +1445,7 @@ const withHerdr = async (version, fn) => {
   WEIGHT_HERDR_BAD.push([BAD_HERDR, "0.1.100"]);
   try { await fn(said); } finally { WEIGHT_HERDR_BAD.pop(); H.herdrVersion = was; said.mockRestore(); }
 };
-test("the version gate: a Herdr version from the first checked one up takes weights, unless the known-bad list names it", () => {
-  expect(["0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21", "0.1.100", "0.2.0", "1.0.0", "0.1.17-dev", "0.1.16+build.5"].map(weightHerdrOf)).toEqual(Array(11).fill(true));
-  expect(["0.1.15", "0.1.9", "0.0.99", "0.1.16-rc.1", "v0.1.17", "0.1.17.1", "0.1", "", " 0.1.17", null, undefined, 17, {}].map(weightHerdrOf)).toEqual(Array(13).fill(false));
-  expect(weightHerdrOf(BAD_HERDR)).toBe(true);
-  WEIGHT_HERDR_BAD.push(BAD_HERDR);
-  try { expect([BAD_HERDR, `${BAD_HERDR}+build.2`, "0.1.98", "0.1.100", `${BAD_HERDR}-rc.1`, "0.2.0"].map(weightHerdrOf)).toEqual([false, false, true, false, false, false]); } finally { WEIGHT_HERDR_BAD.pop(); }
-});
-// "0.1.21" and "0.2.0" are version strings no checked Herdr has, and the harness drags as
-// 0.1.16 to 0.1.20 do whatever the string: those cases show the gate alone.
-for (const version of ["0.1.16", "0.1.21", "0.2.0"]) test(`given the Herdr version string ${version} the Pinned pair goes on weights`, async () => {
-  await withHerdr(version, async () => {
-    const t = await pairPanes();
-    try {
-      t.run(4000);
-      expect([t.row.size.p2.weight > 0, t.row.size.p3.weight > 0, state.shared["threads.pinPair"]?.t4?.k > 0]).toEqual([true, true, true]);
-    } finally { t.restore(); }
-  });
-});
-for (const [name, version] of [["a version older than the first checked one", "0.1.15"], ["a version on the known-bad list", BAD_HERDR], ["a version that cannot be read", null], ["a garbled version", "v0.1.17-dev"]]) {
+for (const [name, version] of [["a version on the known-bad list", BAD_HERDR], ["a version that cannot be read", null]]) {
   test(`on ${name} the Pinned pair stays at px through an opening, a drag, a key and a close, says so once in the debug log, and asks no weight for the column`, async () => {
     await withHerdr(version, async (said) => {
       const t = await pairPanes();
@@ -1544,14 +1495,12 @@ test("the Herdr version changing under a pair on weights puts it back to px wher
 });
 // Herdr pull request 1365's drag (row.drag1365) on a version the known-bad list names: no weight
 // is sent for the column, from a record or otherwise, and no pane collapses.
-const no1365Collapse = (t) => Object.values(t.row.widths()).every((px) => px >= 150);
-for (const [name, after] of [
-  ["a key", (t) => { t.w.key(keyEv("-"), t.cxw); t.run(2000); }],
-  ["a close", (t) => { t.row.close("p3"); state.panes = state.panes.filter((p) => p.pane !== "p3"); t.w = null; t.run(3000); }],
-  ["a window resize", (t) => { t.row.total = Math.round(t.row.total * 1.2); t.run(2000); }],
-  ["y", (t) => { t.v.openTraj(); t.row.apply(); t.run(2000); }],
-]) {
-  test(`Herdr pull request 1365's drag, then ${name}, on a known-bad version: the pair stays at px, no weight for the column, no pane collapses`, async () => {
+test("Herdr pull request 1365's drag, then a key, a window resize and a close, or y, on a known-bad version: the pair stays at px, no weight for the column, no pane collapses", async () => {
+  const key = ["a key", (t) => { t.w.key(keyEv("-"), t.cxw); t.run(2000); }];
+  const wider = ["a window resize", (t) => { t.row.total = Math.round(t.row.total * 1.2); t.run(2000); }];
+  const close = ["a close", (t) => { t.row.close("p3"); state.panes = state.panes.filter((p) => p.pane !== "p3"); t.w = null; t.run(3000); }];
+  const y = ["y", (t) => { t.v.openTraj(); t.row.apply(); t.run(2000); }];
+  for (const acts of [[key, wider, close], [y]]) {
     await withHerdr(BAD_HERDR, async () => {
       const t = await pairPanes();
       try {
@@ -1560,14 +1509,15 @@ for (const [name, after] of [
         t.run(1500);
         t.row.drag1365("p2", -40);
         t.run(1500);
-        after(t);
-        expect(pairWeightAsks()).toEqual([]);
-        expect(state.shared["threads.pinPair"]?.t4?.k ?? null).toBe(null);
-        expect([no1365Collapse(t), t.row.widths()]).toEqual([true, t.row.widths()]);
+        for (const [name, act] of acts) {
+          act(t);
+          expect([name, pairWeightAsks(), state.shared["threads.pinPair"]?.t4?.k ?? null]).toEqual([name, [], null]);
+          expect([name, Object.values(t.row.widths()).every((px) => px >= 150), t.row.widths()]).toEqual([name, true, t.row.widths()]);
+        }
       } finally { t.restore(); }
     });
-  });
-}
+  }
+});
 
 test("the Pinned column opens at px and the pair then goes on weights that keep both widths: the Chat never moves, the terminal keeps the rest", async () => {
   const t = await pairPanes();

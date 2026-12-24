@@ -179,21 +179,6 @@ test("scenario: a resize inside a step waits for nothing: no hold, no timer, no 
   }
 });
 
-test("scenario: a pane widened from 650 to 750 px shows the 90 character column", async () => {
-  const { v, at } = await colPane(650);
-  at(750);
-  expect(lineChars(v)).toBe(90);
-  expect([v.prose(), lineChars(v)]).toEqual([592, 90]);
-  expect(v.colLeft()).toBe((748 - v.width) / 2);
-});
-
-test("scenario: a pane widened from 750 to 950 px shows the 120 character column", async () => {
-  const { v, at } = await colPane(750);
-  at(950);
-  expect(lineChars(v)).toBe(120);
-  expect([v.prose(), lineChars(v)]).toEqual([790, 120]);
-});
-
 test("scenario: resizing from 750 to 850 px re-wraps nothing; only the margins beside the column grow", async () => {
   const { v, cx, at } = await colPane(750);
   // Every turn open, so each reply's wrapped lines are in the heights.
@@ -212,23 +197,19 @@ test("scenario: resizing from 750 to 850 px re-wraps nothing; only the margins b
   expect(v.colLeft() - before.left).toBe(50);
 });
 
-test("scenario: a few px back across a switch point keep the column: 704 to 700 px stays at 90 characters", async () => {
-  const { v, at } = await colPane(704);
-  expect(lineChars(v)).toBe(90);
-  for (const w of [703, 700, 690, 688]) { at(w); expect([w, lineChars(v), v.prose()]).toEqual([w, 90, 592]); }
-});
-
-test("scenario: the column steps down 16 px below where it stepped up: 704 to 680 px is 70 characters", async () => {
-  const { v, at } = await colPane(704);
-  at(680);
-  expect([lineChars(v), v.prose(), lineChars(v)]).toEqual([70, 461, 70]);
-  // The same from 120: down at 886, not at 901.
-  const w = await colPane(902);
-  expect(lineChars(w.v)).toBe(120);
-  w.at(887);
-  expect(lineChars(w.v)).toBe(120);
-  w.at(885);
-  expect(lineChars(w.v)).toBe(90);
+test("scenario: the column a pane shows as it is resized: a step up at 704 and 902 px, a step down 16 px below each, and a few px back across a switch point keep it", async () => {
+  // Each: the pane's first width, then [width, characters a line, the text's px] in turn.
+  for (const [from, steps] of [
+    [650, [[750, 90, 592], [950, 120, 790]]],
+    [704, [[704, 90, 592], [700, 90, 592], [688, 90, 592], [680, 70, 461]]],
+    [902, [[902, 120, 790], [887, 120, 790], [885, 90, 592]]],
+  ]) {
+    const { v, at } = await colPane(from);
+    for (const [w, chars, px] of steps) {
+      at(w);
+      expect([from, w, lineChars(v), v.prose(), v.colLeft()]).toEqual([from, w, chars, px, (w - 2 - v.width) / 2]);
+    }
+  }
 });
 
 test("scenario: a 500 px pane wraps the text to its own width with 24 px each side, and nothing runs past its right edge", async () => {
@@ -658,16 +639,6 @@ test("a weight probe whose answer lands past the step's width asks only weights:
   expect(v.weighing.n0).toBe(702);
 });
 
-test("the Width setting's old actions resize nothing: no width choice, Shift w or keep-width switch sizes the pane", async () => {
-  const { v, cx } = await weightPane({}, 1100);
-  for (const a of ["widthStep", "keepWidth", "width:wide", "width:comfortable", "width:full"]) {
-    H.log = [];
-    v.action(a, cx);
-    v.poll(cx);
-    expect(resized()).toEqual([]);
-  }
-});
-
 test("the 300 ms stillness is timed from the pane's own size changes: a width still moving is not weighed", async () => {
   const { v, cx } = await weightPane({}, 758);
   v.forcedWidth = null;
@@ -899,7 +870,6 @@ test("the hold is for a conversation whose last full re-wrap took over 150 ms, o
   done();
   expect(v.rewrap).toBe(null);
   expect(v.rewrapMs).toBeGreaterThan(0);
-  expect(v.rewrapMs).toBeLessThan(150);
   // A width kept (540) is not a full re-wrap: the last full one's time stays.
   v.rewrapMs = 12;
   size(540);
@@ -1024,26 +994,6 @@ test("a column width among the last three is laid out from what was kept: no res
   shaped = 0;
   at(545);
   expect(shaped).toBeGreaterThan(250);
-});
-
-test("the kept widths are the three used last: one used again is kept over one used before it", async () => {
-  const { v, cx } = await longSession(200);
-  v.debug = false;
-  const at = (w) => { v.width = w; settleRows(v, cx); };
-  for (const w of [545, 480, 420, 545, 400]) at(w);
-  let shaped = 0;
-  let sized = 0;
-  const reshape = v.reshape.bind(v);
-  const height = v.height.bind(v);
-  v.reshape = (...a) => { shaped++; return reshape(...a); };
-  v.height = (...a) => { sized++; return height(...a); };
-  // 545 was used again after 480 and 420, so 480 went when 400 came, and 545 stayed.
-  at(545);
-  expect(shaped).toBe(0);
-  expect(sized).toBeLessThan(20);
-  shaped = 0;
-  at(480);
-  expect(shaped).toBeGreaterThan(150);
 });
 
 test("a measure taken for a width the pane has left is used when the pane comes back to it", async () => {

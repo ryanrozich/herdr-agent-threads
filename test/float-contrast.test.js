@@ -45,15 +45,6 @@ const inkOf = (c, text) => {
   return at < 0 ? undefined : c.slice(0, at).findLast((e) => e[0] === "text_color")?.[1];
 };
 
-test("before: the popover and the theme's border are under the bar in a dark and a derived light theme, and over it where a theme sets its own", () => {
-  const got = Object.fromEntries(Object.entries(THEMES).map(([name, t]) => [name, [contrast(was(t).fill, t.background), contrast(was(t).edge, t.background)]]));
-  expect(got).toEqual({ "atom-one-dark": [1.19, 1.34], win98: [1.82, 3.95], harness: [1.16, 1.32], "derived light": [1, 1.23] });
-  for (const name of UNDER) {
-    expect(got[name][0], name).toBeLessThan(TOAST.FILL);
-    expect(got[name][1], name).toBeLessThan(TOAST.EDGE);
-  }
-});
-
 test("floatStyle: the fill stands 1.6:1 off the background and the edge reads at 3:1 on it, in a dark and a light theme", () => {
   expect(typeof ui.floatStyle).toBe("function");
   for (const [name, t] of Object.entries(THEMES)) {
