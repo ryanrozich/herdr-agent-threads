@@ -208,6 +208,25 @@ test("the list is taken to the selected row at a build's end once", async () => 
   expect(list.off).toBe(40 * LEDGER_ROW);
 }, 20000);
 
+// The list at the newest turn follows the next one, until the reader picks a row far from it.
+test("a row picked far up by a key or a press on the timeline stays selected and in view when a new turn comes in", async () => {
+  for (const [name, move] of [
+    ["no move", null],
+    ["a key", (v) => v.ledgerAction("lfirst", null)],
+    ["a press on the timeline", (v, list) => v.tlPick({ key: list.rows[0].key, turn: list.rows[0].key })],
+  ]) {
+    const { v, s, list } = await ledgerPane(60);
+    v.trajPane = true;
+    list.settle();
+    if (move) { move(v, list); list.settle(); }
+    const picked = move ? list.rows[0].key : null;
+    add(s, 60, 61);
+    list.settle();
+    expect([name, list.shows(newest(s))]).toEqual([name, !move]);
+    if (move) expect([name, v.tsel, list.off]).toEqual([name, picked, 0]);
+  }
+}, 20000);
+
 // Holds on main too (a pin): the reader's wheel is not undone when the read ends.
 test("the reader wheeled while the session was read: the row at the top stays there when the read ends", async () => {
   const { s, list } = await ledgerPane(40, false);
