@@ -139,7 +139,9 @@ function cleanup() {
 }
 
 // bun test does not fire process "exit"; an afterAll in a preload runs once, after every file.
-afterAll(cleanup);
+// Its time is its own: stopping what is left takes several ps calls and up to a few seconds'
+// wait, which on a busy machine is over the 5 s a hook has by default.
+afterAll(cleanup, 60000);
 
 // Once test/render-harness.js is loaded it sets a hook that puts every setting a test can
 // write back to its start before each test (the pins and settings records, the logs, the

@@ -60,7 +60,10 @@ function census(v, cx, tasks) {
   for (const k of ["sessions", ...Object.keys(v).filter((k) => k !== "sessions")]) out[k] = walk(v[k]);
   // The registry by its own fields, so a failure names the one that grew.
   const reg = globalThis.__agentThreadsWindow ?? {};
-  for (const k of Object.keys(reg)) out[`(the window's registry) ${k}`] = walk(reg[k]);
+  // A map or a set with nothing in it counts as nothing: the registry makes some of them the
+  // first time they are asked for (waits, by a timer), which can fall between two counts.
+  const empty = (x) => (x instanceof Map || x instanceof Set) && x.size === 0;
+  for (const k of Object.keys(reg)) out[`(the window's registry) ${k}`] = empty(reg[k]) ? 0 : walk(reg[k]);
   out["(timers asked for)"] = cx.timers.length;
   out["(repeating timers)"] = cx.everies.length;
   out["(tasks under way)"] = tasks.n;
@@ -161,6 +164,7 @@ test("the census names a list of numbers, a map of numbers, a text that is appen
     (v.leakMap ??= new Map()).set(i, i * 2);
     v.leakText = (v.leakText ?? "") + "x".repeat(1000);
     (globalThis.__agentThreadsWindow.madeUp ??= []).push(i);
+    (globalThis.__agentThreadsWindow.madeUpMap ??= new Map()).set(i, i);
     cx.timer.after(1e12, () => {});
     cx.spawn(() => new Promise(() => {}));
   };
@@ -169,8 +173,9 @@ test("the census names a list of numbers, a map of numbers, a text that is appen
   for (let i = 3; i < 6; i++) { round(i); leak(i); await tick(); }
   const after = census(v, cx, tasks);
   delete globalThis.__agentThreadsWindow.madeUp;
+  delete globalThis.__agentThreadsWindow.madeUpMap;
   const names = grown(before, after).map((g) => g.split(":")[0]);
-  for (const k of ["leakNums", "leakMap", "leakText", "(the window's registry) madeUp", "(timers asked for)", "(tasks under way)"]) expect(names).toContain(k);
+  for (const k of ["leakNums", "leakMap", "leakText", "(the window's registry) madeUp", "(the window's registry) madeUpMap", "(timers asked for)", "(tasks under way)"]) expect(names).toContain(k);
 }, 120000);
 
 test("with a search text and a pane width no round had before, only the two memos that empty themselves at 4,000 entries grow", async () => {
