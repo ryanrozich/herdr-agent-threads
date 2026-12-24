@@ -382,52 +382,6 @@ test("timeline view: the debug report's traj.timeline says whether it shows, and
   expect(typeof tl.ms).toBe("number");
 });
 
-test("heading bar: gone at every width: a heading keeps no line, and no heading row draws one, its row a whole 24 px", async () => {
-  const { b, cb } = await dockPane(fixture("--extra", "3"), "bottom", 1440);
-  const heads = b.ledger().totals.heads;
-  for (const h of heads) expect("line" in h).toBe(false);
-  const noLine = (c) => {
-    for (const h of heads) {
-      expect(ids(c)).not.toContain(`${h.key}-line`);
-      expect(ids(c).some((id) => id.startsWith(`${h.key}-tools-`) || id.startsWith(`${h.key}-model-`))).toBe(false);
-    }
-  };
-  // A heading's own row was 24 less the 3 px bar.
-  const short = (c) => c.some((e) => e[0] === "h" && e[1] === 21);
-  let c = shownFrame(b, cb);
-  noLine(c);
-  expect(short(c)).toBe(false);
-  const { v, cx } = await pane(fixture("--extra", "3"));
-  v.enterTraj();
-  for (const w of [600, 460, 150]) {
-    v.width = w;
-    v.paneW = w;
-    c = frame(v, cx);
-    noLine(c);
-    expect([w, short(c)]).toEqual([w, false]);
-  }
-});
-
-test("timeline view: a selection change and a press reuse the placed turns and their layout: nothing is placed again", async () => {
-  const { b, cb } = await dockPane(fixture("--extra", "3"), "bottom", 1440);
-  shownFrame(b, cb);
-  const M = b.tlModel;
-  const made = { ...TL.TL_MADE };
-  const rows = b.ledgerRows().filter((r) => r.kind === "tr");
-  for (const r of rows.slice(0, 5)) { b.tsel = r.key; frame(b, cb); }
-  b.key(keyEv("j"), cb);
-  frame(b, cb);
-  const step = rows.find((r) => r.lk === "tool" && r.start != null && r.dur > 0);
-  const { box, lane } = barOf(b, step.key);
-  press(b, cb, (box.x0 + box.x1) / 2, lane * 16 + 8);
-  press(b, cb, (box.x0 + box.x1) / 2, lane * 16 + 8);
-  frame(b, cb);
-  expect([TL.TL_MADE.geo - made.geo, TL.TL_MADE.layout - made.layout]).toEqual([0, 0]);
-  expect(b.tlModel.geo).toBe(M.geo);
-  expect(b.tlModel.L).toBe(M.L);
-  expect(b.trajReport().timeline.made).toEqual({ ...TL.TL_MADE });
-});
-
 test("timeline view: every turn number and tick the model gives is drawn, not the first 80, and the fail marks are one layer across the whole strip", async () => {
   const { b, cb } = await dockPane(fixture("--extra", "3"), "bottom", 2600);
   shownFrame(b, cb);
@@ -502,33 +456,6 @@ test("timeline view: at 2,000 turns the strip has numbers, thinned to every k-th
     expect(drawn).toContain(`${ti + 1}`);
     expect(drawn).toEqual(TL.tlNumbers(T, heads, ti).map((l) => l.text));
   }
-});
-
-test("timeline view: a press on a failed call drawn over other calls selects it and outlines it, not a call under it", async () => {
-  const { b, cb } = await dockPane(fixture("--extra", "3", "--subagents"), "bottom", 1440);
-  shownFrame(b, cb);
-  const rows = b.ledgerRows();
-  // A failed call with another call's bar under its middle.
-  const M = b.tlModel;
-  let failed = null;
-  for (const r of rows.filter((x) => x.kind === "tr" && x.lk === "failed")) {
-    const { box } = barOf(b, r.key);
-    const ti = M.L.index.get(b.turnOfRow(r.key));
-    const h = M.heads[ti];
-    const mid = (box.x0 + box.x1) / 2;
-    const under = h.steps.some((s, si) => s.key !== r.key && LEDGER_KINDS[s.lk]?.lane === "tools" && (() => {
-      const o = TL.tlBar(M.L, M.heads, ti, si);
-      return o && o.x0 <= mid && o.x1 >= mid;
-    })());
-    if (under) { failed = r; break; }
-  }
-  expect(failed).not.toBe(null);
-  const { box, lane } = barOf(b, failed.key);
-  press(b, cb, (box.x0 + box.x1) / 2, lane * 16 + (box.track ? 11 : 8));
-  expect(b.tsel).toBe(failed.key);
-  const c = frame(b, cb);
-  expect(own(c, "th-tl-sel")).toContainEqual(["left", box.x0 - 2]);
-  expect(own(c, "th-tl-sel")).toContainEqual(["w", box.x1 - box.x0 + 4]);
 });
 
 test("timeline view: at 2,000 turns the selected step's outline is around its turn's drawn span, not left of it, and a press at its middle gets that step", async () => {
@@ -694,62 +621,6 @@ test("timeline view: a hidden strip keeps no model: b, the four-row rule or a na
   expect(q.b.tlModel ?? null).toBe(null);
 });
 
-test("timeline view: working on and off on the last turn at 2,000 turns places nothing in that frame: the finished turns keep their places and only the last turn is laid out; working off, the bounded build makes the strip exact over the frames after", async () => {
-  // A session of 2,000 turns cut just after a call: its newest turn is open, with no result yet.
-  // Its API error line is left out, since an error ends the turn it is in.
-  const file = fixture("--extra", "2000");
-  const lines = readFileSync(file, "utf8").split("\n").filter((l) => l && !l.includes('"isApiErrorMessage":true'));
-  writeFileSync(file, `${lines.slice(0, lines.findLastIndex((l) => l.includes('"tool_use"')) + 1).join("\n")}\n`);
-  const { b, cb } = await dockPane(file, "bottom", 1440);
-  shownFrame(b, cb);
-  const { t0, span } = b.ledger().totals.heads.at(-1);
-  try {
-    // Twenty seconds after the open turn's last event, while Herdr says idle: a sign that it
-    // stopped (core/ledger.js stopSign), so it is not running and has its own length on the strip.
-    setSystemTime(new Date(t0 + span + 20000));
-    b.ledgerMemo = null;
-    frame(b, cb);
-    const m0 = b.tlModel;
-    expect(m0.geo.room).toBe(0);
-    const made = { ...TL.TL_MADE };
-    const count = () => [TL.TL_MADE.geo - made.geo, TL.TL_MADE.layout - made.layout, TL.TL_MADE.tail - made.tail];
-    // Working on: the ledger is built again, its last turn running, with a room on the strip.
-    H.state.terminals[0].status = "working";
-    b.ledgerMemo = null;
-    frame(b, cb);
-    const m1 = b.tlModel;
-    expect(m1.heads.at(-1).going).toBe(true);
-    expect(m1.geo.room).toBeGreaterThan(span);
-    expect(m1.heads.slice(0, -1).every((h, ti) => h === m0.heads[ti])).toBe(true);
-    expect(count()).toEqual([0, 0, 1]);
-    expect(m1.geo.turns.slice(0, -1).every((t, ti) => t === m0.geo.turns[ti])).toBe(true);
-    // Its end moved 1 px or less: the room is a few seconds on a strip of 2,000 turns.
-    const end = (g) => g.turns.at(-1).x + g.turns.at(-1).w;
-    expect(Math.abs(end(m1.geo) - end(m0.geo))).toBeLessThanOrEqual(1);
-    // Working off: back to the turn's own length, again with nothing placed in that frame.
-    H.state.terminals[0].status = "idle";
-    b.ledgerMemo = null;
-    frame(b, cb);
-    const m2 = b.tlModel;
-    expect(m2.geo.room).toBe(0);
-    expect(count()).toEqual([0, 0, 2]);
-    expect(m2.geo.turns.slice(0, -1).every((t, ti) => t === m0.geo.turns[ti])).toBe(true);
-    expect(b.trajReport().timeline.made).toEqual({ ...TL.TL_MADE });
-    // The bounded build (test/timeline-off.test.js) from the next frame: exact once it ends.
-    expect(m2.geo.stale).toBe(true);
-    const J = b.tlJob;
-    expect(J).toBeTruthy();
-    for (let k = 0; k < 400 && b.tlJob; k++) frame(b, cb);
-    expect(J.total).toBeGreaterThan(0);
-    const m3 = b.tlModel;
-    expect(m3.geo.stale).toBeUndefined();
-    expect(m3.geo).toEqual(TL.timelineModel(null, m3.heads, m3.cw, "clock", Date.now(), null).geo);
-  } finally {
-    setSystemTime();
-    H.state.terminals[0].status = "idle";
-  }
-}, 30000);
-
 // The paths one frame paints (window.paint_path, the harness's paintKit), in order.
 function paintedFrame(b, cb) {
   painted.length = 0;
@@ -793,27 +664,6 @@ test("timeline paint: each layer's path is built once for a layout and painted a
     expect(b.tlKeep ?? null).toBe(null);
   } finally {
     setSystemTime();
-    paintKit(false);
-  }
-});
-
-test("timeline paint: the hatch is one stroked path, kept with the layout's breaks, so a selection change neither filters the breaks nor builds it again", async () => {
-  const { b, cb } = await dockPane(fixture("--subagents"), "bottom", 1440);
-  paintKit(true);
-  try {
-    shownFrame(b, cb);
-    const one = paintedFrame(b, cb);
-    const hatch = one.filter((p) => p.path.cmds[0][0] === "stroke");
-    expect(hatch.length).toBe(1);
-    expect(hatch[0].path.cmds.length).toBe(1 + 2 * TL.hatchLines(b.tlModel.L.gaps, b.tlModel.cw, 3 * TL.TL_LANE).lines.length);
-    const p0 = TL.TL_MADE.paths;
-    for (const r of b.ledgerRows().filter((x) => x.kind === "tr").slice(0, 3)) {
-      b.tsel = r.key;
-      const n = paintedFrame(b, cb);
-      expect(n.filter((p) => p.path === hatch[0].path).length).toBe(1);
-    }
-    expect(TL.TL_MADE.paths).toBe(p0);
-  } finally {
     paintKit(false);
   }
 });

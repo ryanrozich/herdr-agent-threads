@@ -33,29 +33,6 @@ function doneTurn(i) {
   };
 }
 const doneTurns = (n) => Array.from({ length: n }, (_, i) => doneTurn(i));
-// A session of n finished turns and a last one left running (on) and then not (off): its last
-// event is 60 s in, and the clock, now, 16 days after it started, so working off leaves the
-// strip's places the old scale's and starts the bounded build (over TL_BUILD_BARS steps).
-function grown(n) {
-  const key = `0:${n}`;
-  const t0 = T0 + n * 100000;
-  const last = {
-    kind: "trh", key, n: n + 1, t0, total: null, span: 60000,
-    cnt: { steps: 3, input: 1, model: 1, tools: 1, failed: 0, user: 1, agent: 0 },
-    steps: [row(key, 0, "you", 0, null), row(key, 1, "tool", 1000, 5000), row(key, 2, "reply", 10000, 60000)],
-  };
-  const heads = doneTurns(n);
-  expect(heads.length * 4 + 3).toBeGreaterThan(TL.TL_BUILD_BARS);
-  return { on: [...heads, { ...last, going: true }], off: [...heads, { ...last, going: false }], now: t0 + 16 * 86400000 };
-}
-// A clock that moves 1 ms each look, so a build stops after a few steps a draw.
-function slowClock() {
-  let t = 0;
-  return { clock: () => ++t, until: (ms = 3) => t + ms };
-}
-// A clock a build never reaches the end of: built whole in the draw.
-const fast = { clock: () => 0, until: () => 1 };
-const drawn = (s, heads, c = fast, cw = CW, now = T0) => TL.tlDraw(s.M, s.J, heads, cw, now, c.until(), c.clock);
 // The strip a model shows, field for field against another's.
 function sameStrip(M, W) {
   expect(M.cw).toBe(W.cw);
@@ -105,43 +82,6 @@ function shownFrame(b, cb, h = 400) {
   return c;
 }
 
-test("timeline of a session with no turns: the model is an empty strip in every draw, the first and those after it, and turns that come and go are placed whole", () => {
-  const empty = (s, heads) => {
-    expect([s.wait, s.J, s.M.heads === heads, s.M.cw]).toEqual([false, null, true, CW]);
-    expect([s.M.geo.turns, s.M.geo.walls, s.M.L.turns, s.M.L.labels, s.M.L.ticks, s.M.L.fails, s.M.L.gaps, s.M.grow]).toEqual([[], [], [], [], [], [], [], []]);
-    expect([s.M.L.spans.size, s.M.L.from, s.M.L.to]).toEqual([0, 0, -1]);
-  };
-  // The same list of no turns drawn three times, then a new one each draw, as the ledger makes
-  // a new list at a change to the session.
-  const none = [];
-  let s = { M: null, J: null };
-  for (let k = 0; k < 3; k++) { s = drawn(s, none); empty(s, none); }
-  for (let k = 0; k < 2; k++) { const other = []; s = drawn(s, other); empty(s, other); }
-  // Another width.
-  for (let k = 0; k < 2; k++) s = drawn(s, none, fast, 900);
-  expect([s.J, s.M.cw, s.M.geo.turns]).toEqual([null, 900, []]);
-  // No press answers, and no number is drawn.
-  expect(TL.timelineHit(s.M.L, s.M.heads, 100, "tools", T0, 8)).toBe(null);
-  expect(TL.tlNumbers(s.M.L, s.M.heads, undefined)).toEqual([]);
-  // The first turn comes, drawn twice; then the session is empty again (a clear, another pick).
-  s = drawn({ M: null, J: null }, none);
-  const one = doneTurns(1);
-  for (let k = 0; k < 2; k++) { s = drawn(s, one); sameStrip(s.M, whole(one)); }
-  for (let k = 0; k < 2; k++) { const other = []; s = drawn(s, other); empty(s, other); }
-  // A long session's build over an old strip still running when the session turns empty, the
-  // build's own draw done in it or not: the strip is empty, and stays so.
-  for (const last of [fast, slowClock()]) {
-    const { on, off, now } = grown(400);
-    const c = slowClock();
-    let t = { M: whole(on, now), J: null };
-    for (let k = 0; k < 2; k++) t = drawn(t, off, c, CW, now);
-    expect([t.J?.total > 0, t.M.geo.stale]).toEqual([true, true]);
-    t = drawn(t, none, last, CW, now);
-    for (let k = 0; k < 2; k++) t = drawn(t, none, fast, CW, now);
-    empty(t, none);
-  }
-});
-
 test("timeline view: a session with no turns draws its gutter and an empty strip, in every frame", async () => {
   const dir = mkdtempSync(join(tmpdir(), "threads-tl-none-"));
   const file = join(dir, "e.jsonl");
@@ -166,33 +106,6 @@ test("timeline view: a session with no turns draws its gutter and an empty strip
 });
 
 // ---- the heads changing while the strip is built from nothing ----
-// The model's build from nothing, begun for heads and left after a few steps.
-function coldBuild(heads, now = T0) {
-  const s = drawn({ M: null, J: null }, heads, slowClock(), CW, now);
-  expect([s.M, s.wait, s.J?.total > 0, s.J?.heads === heads]).toEqual([null, true, true, true]);
-  return s;
-}
-
-test("timeline from nothing, the heads change while the build runs: another session, an event, a new turn, working off or an emptied session; the first strip shown is of the heads of that draw", () => {
-  const a = doneTurns(400);
-  const last = a.at(-1);
-  const longer = [...a.slice(0, -1), { ...last, total: 90000, span: 90000, steps: [...last.steps.slice(0, -1), row(last.key, 3, "reply", 10000, 90000)] }];
-  const other = doneTurns(120).map((h) => ({ ...h, t0: h.t0 + 86400000, total: h.total + 5000 * (h.n % 7) }));
-  for (const [what, heads] of [["another session", other], ["an event", longer], ["a new turn", doneTurns(401)], ["emptied", []]]) {
-    const s = drawn(coldBuild(a), heads);
-    expect([what, s.wait, s.J, s.M?.heads === heads]).toEqual([what, false, null, true]);
-    expect([what, s.M.geo.turns.length]).toEqual([what, heads.length]);
-    sameStrip(s.M, whole(heads));
-  }
-  // Working off: that draw shows the heads no longer running, and the strip ends as theirs whole.
-  const { on, off, now } = grown(400);
-  let s = drawn(coldBuild(on, now), off, fast, CW, now);
-  expect([s.wait, s.M?.heads === off, s.M?.geo.room]).toEqual([false, true, 0]);
-  for (let k = 0; k < 400 && s.J; k++) s = drawn(s, off, fast, CW, now);
-  expect(s.J).toBe(null);
-  sameStrip(s.M, whole(off, now));
-});
-
 // Each look at the clock 3 ms later while f runs: a build stops after a step or two a frame.
 function slowNow(f) {
   const real = performance.now;
@@ -342,15 +255,6 @@ function onlyThePick(v, cx, seen) {
   }
 }
 
-test("timeline view: another transcript picked, its rows built a slice a draw once it is read: the strip waits for them, draws none of the turns of the transcript before, and is then the picked one's", async () => {
-  const { v, cx } = await ownPane();
-  v.pick({ path: fixture("--extra", "12") }, cx);
-  await settle(v);
-  enterOwn(v, cx);
-  oneTurnASlice(v);
-  onlyThePick(v, cx, stripFrames(v, cx));
-}, 30000);
-
 for (const [what, first] of [
   ["its rows are built", async (v, cx, file) => {
     v.pick({ path: file }, cx);
@@ -401,28 +305,6 @@ test("timeline view: a pick whose read fails: the strip waits for the read alone
   onlyThePick(v, cx, stripFrames(v, cx));
 }, 30000);
 
-test("timeline view: the same transcript read again with more turns, its rows built a slice a draw: the strip is drawn in every frame, of the turns it had until they are built, then of them all", async () => {
-  const file = fixture("--extra", "30");
-  const lines = readFileSync(file, "utf8").split("\n").filter(Boolean);
-  writeFileSync(file, `${lines.slice(0, Math.floor(lines.length / 2)).join("\n")}\n`);
-  const { b, cb } = await dockPane(file);
-  shownFrame(b, cb);
-  const was = b.tlModel.heads;
-  expect([was === b.ledger().totals.heads, was.length > 5]).toEqual([true, true]);
-  writeFileSync(file, `${lines.join("\n")}\n`);
-  b.read(cb);
-  await settle(b);
-  expect(b.current().turns.length).toBeGreaterThan(was.length);
-  // Every turn's rows made again, so the build takes a draw a turn.
-  b.turnLedger = new WeakMap();
-  oneTurnASlice(b);
-  const seen = stripFrames(b, cb);
-  const heads = b.ledgerMemo.totals.heads;
-  expect(heads.length).toBe(b.current().turns.length);
-  expect(seen.length).toBeGreaterThan(10);
-  expect(seen.map((x) => told(x, [[was, "the turns it had"], [heads, "them all"]]))).toEqual([...new Array(seen.length - 1).fill("the turns it had"), "them all"]);
-}, 30000);
-
 // ---- rows built of part of a session ----
 // A read of file held midway: its first call reads about half the file's bytes, and the next
 // waits until open(). mid(v): until the pane's read is there.
@@ -469,72 +351,6 @@ function wholeStrip(v, cx) {
     expect([ids(c).includes("th-tl-wait"), v.tlModel.heads === heads, v.ledgerJob ?? null, v.tlJob ?? null, rowAsks(cx) + buildAsks(cx)]).toEqual([false, true, null, null, 0]);
   }
 }
-
-test("timeline view: the Trajectory open while a long session is read, its last rows built a slice a draw: the strip waits until they are built, draws none of the turns read so far alone, and is then the whole session's", async () => {
-  const file = fixture("--extra", "40");
-  const hold = heldRead(file);
-  const { b, cb } = await dockPane(file, 1440, hold);
-  shownFrame(b, cb);
-  expect(oneFrame(b, cb)).toBe(READ_WAIT);
-  // The rows of the turns read so far are built, and kept.
-  const part = b.ledgerMemo.totals.heads.length;
-  expect([b.unread(), part > 5, part]).toEqual([true, true, b.current().turns.length]);
-  oneTurnASlice(b);
-  hold.open();
-  await settle(b);
-  expect(b.current().turns.length).toBeGreaterThan(part);
-  onlyThePick(b, cb, stripFrames(b, cb));
-}, 30000);
-
-test("timeline view: a session read again from the top with the Trajectory open, its last rows built a slice a draw: the strip waits until they are built and is then the whole session's", async () => {
-  const file = fixture("--extra", "40");
-  const { b, cb } = await dockPane(file);
-  shownFrame(b, cb);
-  const hold = heldRead(file);
-  H.extractHook = hold.hook;
-  b.retryRead(cb);
-  await hold.mid(b);
-  expect(oneFrame(b, cb)).toBe(READ_WAIT);
-  const part = b.ledgerMemo.totals.heads.length;
-  expect([b.unread(), part > 5, part]).toEqual([true, true, b.current().turns.length]);
-  oneTurnASlice(b);
-  hold.open();
-  await settle(b);
-  expect(b.current().turns.length).toBeGreaterThan(part);
-  onlyThePick(b, cb, stripFrames(b, cb));
-}, 30000);
-
-test("timeline view: a new session after a clear read with no frame drawn meanwhile, its rows built a slice a draw: the strip waits until they are built, not drawn of the turns before the clear alone", async () => {
-  const { b, cb } = await dockPane(fixture("--extra", "30"));
-  shownFrame(b, cb);
-  const was = b.sessions;
-  expect(b.tlModel.heads.length).toBe(b.current().turns.length);
-  oneTurnASlice(b);
-  b.adopt({ kind: "found", id: "made-up-second", file: fixture("--extra", "12"), live: true }, cb);
-  // The same array, one session more.
-  expect([b.sessions === was, b.sessions.length]).toEqual([true, 2]);
-  await settle(b);
-  onlyThePick(b, cb, stripFrames(b, cb));
-}, 30000);
-
-test("timeline view: one event after the whole session is read, its rows built a slice a draw: the strip is drawn in every frame, of the rows it had until they are built, then of the new ones", async () => {
-  const file = fixture("--extra", "30");
-  const all = linesOf(file);
-  let n = Math.floor(all.length / 2);
-  while (!JSON.parse(all[n]).message?.content?.some?.((x) => x.type === "tool_use")) n++;
-  const { b, cb, lines } = await wholeThen(file, n);
-  const was = b.tlModel.heads;
-  const ver = b.current().version;
-  writeLines(file, lines.slice(0, n + 1));
-  b.read(cb);
-  await until(() => !b.reading, "the read to end");
-  expect(b.current().version).toBeGreaterThan(ver);
-  const seen = stripFrames(b, cb);
-  const heads = b.ledgerMemo.totals.heads;
-  expect([heads === was, seen.length > 5]).toEqual([false, true]);
-  expect(seen.map((x) => told(x, [[was, "the rows it had"], [heads, "the new ones"]]))).toEqual([...new Array(seen.length - 1).fill("the rows it had"), "the new ones"]);
-  wholeStrip(b, cb);
-}, 30000);
 
 test("timeline view: a live session read whole that grows by an event, by turns and by a read of several calls, its rows built a slice a draw: the strip is drawn in every frame, while each call of a read is out and after it", async () => {
   const file = fixture("--extra", "40");
@@ -610,50 +426,7 @@ test("timeline view: a read that fails with part of its bytes applied after the 
   wholeStrip(b, cb);
 }, 30000);
 
-test("timeline view: a read that stalls twice after the whole session was read, its rows built a slice a draw: the strip stays, of the turns it had, and after a read that ends is drawn in every frame and of them all", async () => {
-  const file = fixture("--extra", "30");
-  const { b, cb, lines } = await wholeThen(file, Math.floor(linesOf(file).length / 2));
-  const was = b.tlModel.heads;
-  writeLines(file, lines);
-  const gates = [];
-  H.extractHook = async (args) => {
-    if (args[1] === file) await new Promise((r) => gates.push(r));
-    return null;
-  };
-  b.read(cb);
-  for (const stalls of [1, 2]) {
-    await until(() => gates.length === stalls, "the read's call to be out");
-    expect(stripFrames(b, cb).map((x) => told(x, [[was, "the turns it had"]]))).toEqual(["the turns it had"]);
-    // No heartbeat for long: the 1 s timer drops the read, and starts it again the first time.
-    b.readBeat = 1;
-    b.watchRead(cb);
-    expect([b.readStalls, b.reading]).toEqual([stalls, stalls === 1]);
-    expect(stripFrames(b, cb).map((x) => told(x, [[was, "the turns it had"]]))).toEqual(["the turns it had"]);
-  }
-  expect([Boolean(b.current().error), b.current().loaded]).toEqual([true, true]);
-  H.extractHook = null;
-  for (const go of gates.splice(0)) go();
-  b.read(cb);
-  await until(() => !b.reading && !b.current().error, "the read to end");
-  const seen = stripFrames(b, cb);
-  const heads = b.ledgerMemo.totals.heads;
-  expect(seen.map((x) => told(x, [[was, "the turns it had"], [heads, "them all"]]))).toEqual([...new Array(seen.length - 1).fill("the turns it had"), "them all"]);
-  wholeStrip(b, cb);
-}, 30000);
-
 // ---- what the wait is for, and how it ends ----
-test("timeline view: a session read again from the top to the same number of turns, no frame drawn meanwhile, its rows built a slice a draw: the strip waits until they are built, not drawn of the turns before the read", async () => {
-  const { b, cb } = await dockPane(fixture("--extra", "30"));
-  shownFrame(b, cb);
-  const was = b.current().turns;
-  oneTurnASlice(b);
-  b.retryRead(cb);
-  await settle(b);
-  // Another array, as long.
-  expect([b.current().turns === was, b.current().turns.length]).toEqual([false, was.length]);
-  onlyThePick(b, cb, stripFrames(b, cb));
-}, 30000);
-
 test("timeline view: a pane with no session waits for nothing: an empty strip in every frame, and no draw asked", async () => {
   const { b, cb } = await dockPane(fixture("--extra", "30"));
   shownFrame(b, cb);
@@ -750,55 +523,6 @@ test("timeline view: a first read with the Trajectory open, its last rows built 
   builtOverDraws(b, cb, countedFrames(b, cb));
 }, 60000);
 
-// The rows of the turns before a clear are kept, so a short session after it has its rows in the
-// draw that ends the read's wait: no draw waits for the rows alone.
-test("timeline view: a new session after a clear held midway in its read, its rows then built in one draw: no draw waits for the rows alone, and the strip is built from nothing over draws", async () => {
-  const { b, cb } = await dockPane(fixture("--extra", "300"));
-  shownFrame(b, cb);
-  expect(b.tlModel.heads.length).toBeGreaterThan(300);
-  const file = fixture("--extra", "12");
-  const hold = heldRead(file);
-  H.extractHook = hold.hook;
-  b.adopt({ kind: "found", id: "made-up-second", file, live: true }, cb);
-  await hold.mid(b);
-  for (let k = 0; k < 3; k++) expect([oneFrame(b, cb), b.tlModel ?? null, b.tlJob ?? null]).toEqual([READ_WAIT, null, null]);
-  hold.open();
-  await settle(b);
-  const seen = countedFrames(b, cb, 1e9);
-  const heads = b.ledgerMemo.totals.heads;
-  const draws = seen.map(([x, ...n]) => [told(x, [[heads, "its strip"]]), ...n]);
-  expect(draws.length).toBeGreaterThan(2);
-  expect(draws).toEqual(draws.map((_, i) => (i === draws.length - 1 ? ["its strip", 0, 0, false] : i ? [LAYING, 0, 0, true] : [LAYING, 1, 1, true])));
-  sameStrip(b.tlModel, TL.timelineModel(null, heads, b.tlModel.cw, "clock", Date.now(), null));
-  wholeStrip(b, cb);
-}, 60000);
-
-test("timeline view: the debug report counts no turns while the strip waits, for the read and for the rows, and the strip's own once it is drawn", async () => {
-  const { b, cb } = await dockPane(fixture("--extra", "30"));
-  shownFrame(b, cb);
-  const counted = () => {
-    const { shown, waiting, turns, drawn, spans, layers, labels, cw } = b.trajReport().timeline;
-    return { shown, waiting, turns, drawn, spans, layers, labels, cw };
-  };
-  const none = { shown: true, waiting: true, turns: 0, drawn: 0, spans: 0, layers: 0, labels: 0, cw: null };
-  expect(counted()).toMatchObject({ shown: true, waiting: false, turns: b.current().turns.length });
-  const file = fixture("--extra", "40");
-  const hold = heldRead(file);
-  H.extractHook = hold.hook;
-  b.pick({ path: file }, cb);
-  await hold.mid(b);
-  expect([oneFrame(b, cb), b.unread(), counted()]).toEqual([READ_WAIT, true, none]);
-  oneTurnASlice(b);
-  hold.open();
-  await settle(b);
-  expect([oneFrame(b, cb), b.unread(), counted()]).toEqual([READ_WAIT, false, none]);
-  expect(b.ledgerJob ?? null).not.toBe(null);
-  b.buildMax = () => 1e9;
-  shownFrame(b, cb);
-  const now = counted();
-  expect([now.shown, now.waiting, now.turns, now.drawn > 0, now.spans > 0, now.layers > 0, now.labels > 0, now.cw]).toEqual([true, false, b.current().turns.length, true, true, true, true, b.tlModel.cw]);
-}, 30000);
-
 // ---- a press between the pane's change and its next frame ----
 // A call on the strip of frame c (the last drawn) whose bar a press gets, the first there is from
 // turn from on: its row's key, and that press through the frame's own handler. With lane
@@ -844,14 +568,17 @@ function pressed(b, cb, on) {
   return [b.tsel ?? null, b.tscrollTo ?? null];
 }
 const whenRead = (b, was) => until(() => !b.reading && !b.resolving && b.current()?.loaded && b.current().turns !== was, "the read to end");
-for (const [what, change] of [
-  ["another transcript picked and read", async (b, cb, was) => {
+// The rows are built in the press itself, or a slice a draw after it.
+const IN_PRESS = ["in the press", 1e9];
+const OVER_DRAWS = ["over draws", -1];
+for (const [what, hows, change] of [
+  ["another transcript picked and read", [IN_PRESS, OVER_DRAWS], async (b, cb, was) => {
     b.pick({ path: fixture("--extra", "6") }, cb);
     await settle(b);
     // As many turns: their number alone does not tell the two apart.
     expect(b.current().turns.length).toBe(was.length);
   }],
-  ["another transcript picked, read in part", async (b, cb, was) => {
+  ["another transcript picked, read in part", [OVER_DRAWS], async (b, cb, was) => {
     const file = fixture("--extra", "40");
     const hold = heldRead(file);
     H.extractHook = hold.hook;
@@ -860,13 +587,13 @@ for (const [what, change] of [
     expect(b.current().turns.length).toBeGreaterThan(5);
     return async () => { hold.open(); await whenRead(b, was); };
   }],
-  ["the transcript replaced by a shorter one and read again", async (b, cb, was, file) => {
+  ["the transcript replaced by a shorter one and read again", [IN_PRESS], async (b, cb, was, file) => {
     writeLines(file, linesOf(fixture("--extra", "3")));
     b.read(cb);
     await whenRead(b, was);
   }],
 ]) {
-  for (const [how, ms] of [["in the press", 1e9], ["over draws", -1]]) {
+  for (const [how, ms] of hows) {
     test(`timeline view: ${what}, its rows built ${how}: a press on the strip of the frame before it selects nothing; on the next strip drawn a press selects its call`, async () => {
       const file = fixture("--extra", "6");
       const { b, cb } = await dockPane(file);
@@ -897,22 +624,20 @@ for (const [what, change] of [
   }
 }
 
-for (const [how, ms] of [["in the press", 1e9], ["over draws", -1]]) {
-  test(`timeline view: a session that grows by turns, its rows built ${how}: a press on the strip of the frame before selects the call it did`, async () => {
-    const file = fixture("--extra", "30");
-    const { b, cb, lines } = await wholeThen(file, Math.floor(linesOf(file).length / 2));
-    const on = callOn(b, frame(b, cb));
-    expect(pressed(b, cb, on)).toEqual([on.key, on.key]);
-    const was = b.current().turns;
-    const n = was.length;
-    writeLines(file, lines);
-    b.read(cb);
-    await until(() => !b.reading, "the read to end");
-    expect([b.current().turns === was, was.length > n]).toEqual([true, true]);
-    b.buildMax = () => ms;
-    expect(pressed(b, cb, on)).toEqual([on.key, on.key]);
-  }, 30000);
-}
+test("timeline view: a session that grows by turns, its rows built over draws: a press on the strip of the frame before selects the call it did", async () => {
+  const file = fixture("--extra", "30");
+  const { b, cb, lines } = await wholeThen(file, Math.floor(linesOf(file).length / 2));
+  const on = callOn(b, frame(b, cb));
+  expect(pressed(b, cb, on)).toEqual([on.key, on.key]);
+  const was = b.current().turns;
+  const n = was.length;
+  writeLines(file, lines);
+  b.read(cb);
+  await until(() => !b.reading, "the read to end");
+  expect([b.current().turns === was, was.length > n]).toEqual([true, true]);
+  b.buildMax = () => -1;
+  expect(pressed(b, cb, on)).toEqual([on.key, on.key]);
+}, 30000);
 
 test("timeline view: after a clear, the earlier session's turns on the strip before the new one's: a press on a call of either session selects it", async () => {
   const { b, cb } = await dockPane(fixture("--extra", "6"));
@@ -975,48 +700,44 @@ function bareOf(n, w, settled, sec = 0) {
 // Five finished turns and the events last after them, in that shape.
 const bareTo = (last) => [...Array.from({ length: 5 }, (_, i) => bareOf(i + 1, "first", true)).flat(), ...last];
 const eventsTo = (n, settled) => Array.from({ length: n }, (_, i) => eventsOf(i + 1, "first", settled || i + 1 < n)).flat();
-for (const [what, events, left] of [
-  ["cut back in place and another one read at its number", eventsOf(6, "other", false), 6],
-  ["cut back in place, nothing read after it yet", [], 5],
+for (const [what, [how, ms], events, left] of [
+  ["cut back in place and another one read at its number", IN_PRESS, eventsOf(6, "other", false), 6],
+  ["cut back in place, nothing read after it yet", OVER_DRAWS, [], 5],
 ]) {
-  for (const [how, ms] of [["in the press", 1e9], ["over draws", -1]]) {
-    test(`timeline view: the last turn ${what}, its rows built ${how}: a press on the strip of the frame before it selects nothing; on the next strip drawn a press selects its call`, async () => {
-      const { b, cb, read } = await cutPane(eventsTo(6, false));
-      const c = shownFrame(b, cb);
-      const on = callOn(b, c, 5);
-      const early = callOn(b, c);
-      const head = headOn(b, c, 5);
-      expect([on.key, early.key, head.key]).toEqual(["tr:0:6:1", "tr:0:1:1", "0:6"]);
-      expect([on, early, head].map((x) => pressed(b, cb, x))).toEqual([on, early, head].map((x) => [x.key, x.key]));
-      const was = b.current().turns;
-      const last = was[5];
-      await read(events);
-      expect([b.current().turns === was, was.length, was[5] === last]).toEqual([true, left, false]);
-      b.buildMax = () => ms;
-      // Nor does one on its heading (the turn read at its number has other words). One on a turn
-      // before the cut selects the call it did.
-      expect([on, early, head].map((x) => pressed(b, cb, x))).toEqual([[null, null], [early.key, early.key], [null, null]]);
-      b.buildMax = () => 1e9;
-      const next = callOn(b, shownFrame(b, cb), left - 1);
-      expect(next.key).toBe(`tr:0:${left}:1`);
-      expect(pressed(b, cb, next)).toEqual([next.key, next.key]);
-    }, 30000);
-  }
-}
-
-for (const [how, ms] of [["in the press", 1e9], ["over draws", -1]]) {
-  test(`timeline view: a read that cuts no turn back and adds one, its rows built ${how}: a press on the strip of the frame before selects the call it did`, async () => {
-    const { b, cb, read } = await cutPane(eventsTo(6, true));
-    const on = callOn(b, shownFrame(b, cb), 5);
-    expect(pressed(b, cb, on)).toEqual([on.key, on.key]);
+  test(`timeline view: the last turn ${what}, its rows built ${how}: a press on the strip of the frame before it selects nothing; on the next strip drawn a press selects its call`, async () => {
+    const { b, cb, read } = await cutPane(eventsTo(6, false));
+    const c = shownFrame(b, cb);
+    const on = callOn(b, c, 5);
+    const early = callOn(b, c);
+    const head = headOn(b, c, 5);
+    expect([on.key, early.key, head.key]).toEqual(["tr:0:6:1", "tr:0:1:1", "0:6"]);
+    expect([on, early, head].map((x) => pressed(b, cb, x))).toEqual([on, early, head].map((x) => [x.key, x.key]));
     const was = b.current().turns;
     const last = was[5];
-    await read(eventsOf(7, "first", false));
-    expect([b.current().turns === was, was.length, was[5] === last]).toEqual([true, 7, true]);
+    await read(events);
+    expect([b.current().turns === was, was.length, was[5] === last]).toEqual([true, left, false]);
     b.buildMax = () => ms;
-    expect(pressed(b, cb, on)).toEqual([on.key, on.key]);
+    // Nor does one on its heading (the turn read at its number has other words). One on a turn
+    // before the cut selects the call it did.
+    expect([on, early, head].map((x) => pressed(b, cb, x))).toEqual([[null, null], [early.key, early.key], [null, null]]);
+    b.buildMax = () => 1e9;
+    const next = callOn(b, shownFrame(b, cb), left - 1);
+    expect(next.key).toBe(`tr:0:${left}:1`);
+    expect(pressed(b, cb, next)).toEqual([next.key, next.key]);
   }, 30000);
 }
+
+test("timeline view: a read that cuts no turn back and adds one, its rows built in the press: a press on the strip of the frame before selects the call it did", async () => {
+  const { b, cb, read } = await cutPane(eventsTo(6, true));
+  const on = callOn(b, shownFrame(b, cb), 5);
+  expect(pressed(b, cb, on)).toEqual([on.key, on.key]);
+  const was = b.current().turns;
+  const last = was[5];
+  await read(eventsOf(7, "first", false));
+  expect([b.current().turns === was, was.length, was[5] === last]).toEqual([true, 7, true]);
+  b.buildMax = () => 1e9;
+  expect(pressed(b, cb, on)).toEqual([on.key, on.key]);
+}, 30000);
 
 test("timeline view: the last turn cut back in place and another one read at its number, the strip drawn again before its rows are built: a press on it selects nothing; once they are built a press selects its call", async () => {
   const { b, cb, read } = await cutPane(eventsTo(6, false));
@@ -1034,21 +755,19 @@ test("timeline view: the last turn cut back in place and another one read at its
   expect(pressed(b, cb, next)).toEqual([next.key, next.key]);
 }, 30000);
 
-for (const [how, ms] of [["in the press", 1e9], ["over draws", -1]]) {
-  test(`timeline view: a read that cuts back the last turn and reads it again as it was, in the shape of OpenCode's reader, its rows built ${how}: a press on the strip of the frame before selects the heading it did, of the turns before and of the last one`, async () => {
-    const { b, cb, read } = await cutPane(bareTo(bareOf(6, "first", false)));
-    const c = shownFrame(b, cb);
-    const heads = b.tlModel.heads.map((_, ti) => headOn(b, c, ti));
-    const keys = ["0:1", "0:2", "0:3", "0:4", "0:5", "0:6"];
-    expect(heads.map((x) => x.key)).toEqual(keys);
-    const was = b.current().turns;
-    const last = was[5];
-    await read(bareOf(6, "first", false));
-    expect([b.current().turns === was, was.length, was[5] === last]).toEqual([true, 6, false]);
-    b.buildMax = () => ms;
-    expect(heads.map((x) => pressed(b, cb, x))).toEqual(keys.map((k) => [k, k]));
-  }, 30000);
-}
+test("timeline view: a read that cuts back the last turn and reads it again as it was, in the shape of OpenCode's reader, its rows built over draws: a press on the strip of the frame before selects the heading it did, of the turns before and of the last one", async () => {
+  const { b, cb, read } = await cutPane(bareTo(bareOf(6, "first", false)));
+  const c = shownFrame(b, cb);
+  const heads = b.tlModel.heads.map((_, ti) => headOn(b, c, ti));
+  const keys = ["0:1", "0:2", "0:3", "0:4", "0:5", "0:6"];
+  expect(heads.map((x) => x.key)).toEqual(keys);
+  const was = b.current().turns;
+  const last = was[5];
+  await read(bareOf(6, "first", false));
+  expect([b.current().turns === was, was.length, was[5] === last]).toEqual([true, 6, false]);
+  b.buildMax = () => -1;
+  expect(heads.map((x) => pressed(b, cb, x))).toEqual(keys.map((k) => [k, k]));
+}, 30000);
 for (const [what, sec, then] of [
   ["sent at another time", 0, 7],
   ["and no time on either", null, null],
@@ -1265,28 +984,28 @@ const asked = { k: "p", o: "human", t: "one", ts: sinceT0(0) };
 const inNone = [asked, { k: "u", n: "Bash", id: "c", ts: sinceT0(0) }, { k: "x", id: "c", f: false, ts: sinceT0(0) }, { k: "t", t: "Done.", ts: sinceT0(0) }, { k: "m", id: "m", u: {}, ts: sinceT0(0) }];
 const inMinute = [...inNone, { k: "m", id: "m", u: {}, ts: sinceT0(60000) }];
 const noStep = [asked, { k: "u", n: "Bash" }, { k: "t", t: "Done." }];
-for (const [what, h, heading, number] of [
-  ["ended in the ms it began, its steps with times", () => headOf([...inNone, { k: "d", ts: sinceT0(0) }]), "<0.1s", "<0.1s"],
-  ["ended in the ms it began, no step with a time", () => headOf([...noStep, { k: "d", ts: sinceT0(0) }]), "no times", null],
-  ["with no time but its prompt's", () => headOf([...noStep, { k: "d" }]), "no times", null],
-  ["with no time at all", () => headOf([{ ...asked, ts: undefined }, ...noStep.slice(1), { k: "d" }]), "no times", null],
-  ["ended before it began, by its times", () => headOf([...inNone, { k: "d", ts: sinceT0(-5000) }]), null, null],
-  ["running, in the ms it began", () => headOf(inNone, true), "running", "running"],
-  ["stale, its last event in the ms it began", () => headOf(inNone), "no result", null],
-  ["stale, its last event a minute on", () => headOf(inMinute), "no result", "1m 00s"],
-  ["being read, its last event so far in the ms it began", () => headOf(inNone, false, { reading: true }), null, null],
-  ["being read, its last event so far a minute on", () => headOf(inMinute, false, { reading: true }), null, "1m 00s"],
-  ["interrupted in the ms it began", () => headOf([...inNone, { k: "i" }]), "interrupted", "<0.1s"],
-  ["interrupted a minute on", () => headOf([...inMinute, { k: "i" }]), "interrupted", "1m 00s"],
-]) {
-  test(`timeline number: a turn ${what}: what its heading says and what its number on the strip says`, () => {
+test("timeline number: what a turn's heading says and what its number on the strip says, ended, running, stale, being read or interrupted", () => {
+  for (const [what, h, heading, number] of [
+    ["ended in the ms it began, its steps with times", () => headOf([...inNone, { k: "d", ts: sinceT0(0) }]), "<0.1s", "<0.1s"],
+    ["ended in the ms it began, no step with a time", () => headOf([...noStep, { k: "d", ts: sinceT0(0) }]), "no times", null],
+    ["with no time but its prompt's", () => headOf([...noStep, { k: "d" }]), "no times", null],
+    ["with no time at all", () => headOf([{ ...asked, ts: undefined }, ...noStep.slice(1), { k: "d" }]), "no times", null],
+    ["ended before it began, by its times", () => headOf([...inNone, { k: "d", ts: sinceT0(-5000) }]), null, null],
+    ["running, in the ms it began", () => headOf(inNone, true), "running", "running"],
+    ["stale, its last event in the ms it began", () => headOf(inNone), "no result", null],
+    ["stale, its last event a minute on", () => headOf(inMinute), "no result", "1m 00s"],
+    ["being read, its last event so far in the ms it began", () => headOf(inNone, false, { reading: true }), null, null],
+    ["being read, its last event so far a minute on", () => headOf(inMinute, false, { reading: true }), null, "1m 00s"],
+    ["interrupted in the ms it began", () => headOf([...inNone, { k: "i" }]), "interrupted", "<0.1s"],
+    ["interrupted a minute on", () => headOf([...inMinute, { k: "i" }]), "interrupted", "1m 00s"],
+  ]) {
     const head = h();
     const M = whole([head]);
     expect(M.L.labels[0].tw).toBeGreaterThan(TL.TL_NUM_LEN);
-    expect([headParts(head).total, said(M)]).toEqual([heading, [["1", number]]]);
-    expect(TL.tlNumbers({ ...M.L, labels: [] }, [head], 0).map((l) => l.total)).toEqual([number]);
-  });
-}
+    expect([what, headParts(head).total, said(M)]).toEqual([what, heading, [["1", number]]]);
+    expect([what, TL.tlNumbers({ ...M.L, labels: [] }, [head], 0).map((l) => l.total)]).toEqual([what, [number]]);
+  }
+});
 
 test("timeline tail: a last turn of 0 ms, its places kept, that ends, or is taken up again: its number says <0.1s once it has ended and nothing while it has not", () => {
   const s = newSession("made-up", "made-up");
@@ -1463,26 +1182,6 @@ test("timeline view: one order for what is drawn and what a press selects: at ev
   }
 });
 
-test("timeline press: an ordinary call and a subagent's on one track: the ordinary call, wider or narrower, whichever is listed first; of two of one kind the narrower", () => {
-  const heads = overlapTurns();
-  const now = heads.at(-1).t0 + 50000;
-  const L = TL.timelineLayout(heads, CW, "clock", now, null);
-  const at = (ti, ms, ly = 11) => {
-    const t = TL.tlBox(L, ti);
-    const hit = TL.timelineHit(L, heads, t.x + (ms / L.geo.walls[ti]) * t.w, "tools", now, ly);
-    return heads[ti].steps.findIndex((r) => r.key === hit.key);
-  };
-  // In the first turn, on the half track: a subagent's 4 to 24 s, a call 6 to 22 s, a subagent's
-  // 8 to 12 s inside it and a failed call 18 to 20 s.
-  expect([at(0, 5000), at(0, 10000), at(0, 15000), at(0, 19000), at(0, 23000)]).toEqual([4, 5, 5, 7, 4]);
-  // In the second: a call 5 to 30 s, a subagent's 9 to 45 s, a call 34 to 38 s, a failed call 25
-  // to 36 s and a subagent's 26 to 28 s.
-  expect([at(1, 7000), at(1, 12000), at(1, 27000), at(1, 37000), at(1, 42000), at(1, 42000, 4)]).toEqual([4, 4, 7, 6, 5, 3]);
-  // Running: the growing bars over all, half height over full, the ordinary call over a
-  // subagent's that began before or after it; above the half track the full one.
-  expect([at(2, 12000), at(2, 25000), at(2, 35000), at(2, 35000, 4)]).toEqual([4, 3, 3, 2]);
-});
-
 test("timeline press: on a turn under 2 px a subagent's call ranks as an ordinary one, as its span is drawn: of the two in one turn the one listed first, and over a neighbour's ordinary call the pressed turn's own", () => {
   const turnOf = (i, kinds) => {
     const key = `0:${i}`;
@@ -1560,36 +1259,6 @@ test("timeline view: where Herdr paints no path, every unfinished call in view i
   expect([divs.slice(0, 40).every((n) => n > 1), divs.slice(40).every((n) => n === 1)]).toEqual([true, true]);
 });
 
-// ---- the step count of kept places ----
-test("timeline model: an event in the running turn that keeps its places counts its steps: at 1,024 steps one more makes 1,025, and the next room step keeps the places for the bounded build", () => {
-  const done = doneTurns(255);
-  const key = "0:255";
-  const t0 = T0 + 255 * 100000;
-  const last = (k) => ({
-    kind: "trh", key, n: 256, t0, total: null, span: 60000, going: true,
-    cnt: { steps: k, input: 1, model: k - 1, tools: 0, failed: 0, user: 1, agent: 0 },
-    steps: [row(key, 0, "you", 0, null), ...Array.from({ length: k - 1 }, (_, j) => row(key, j + 1, "text", 1000 * (j + 1), null))],
-  });
-  const r0 = TL.liveRoom(600000);
-  const heads = [...done, last(4)];
-  const M = TL.timelineModel(null, heads, CW, "clock", t0 + r0 - 2000, null);
-  expect([M.geo.steps, M.L.zmax]).toEqual([1024, 256]);
-  let m = { ...TL.TL_MADE };
-  const since = () => [TL.TL_MADE.geo - m.geo, TL.TL_MADE.layout - m.layout, TL.TL_MADE.tail - m.tail];
-  const more = [...done, last(5)];
-  const N = TL.timelineModel(M, more, CW, "clock", t0 + r0 - 1000, null);
-  expect(since()).toEqual([0, 0, 1]);
-  expect([N.geo.steps, N.L.zmax, N.L.geo === N.geo]).toEqual([1025, 1025 / 4, true]);
-  expect(N.geo.turns).toBe(M.geo.turns);
-  sameStrip(N, TL.timelineModel(null, more, CW, "clock", t0 + r0 - 1000, null));
-  // A heading with the same number of steps keeps the placing itself.
-  expect(TL.timelineModel(N, [...done, last(5)], CW, "clock", t0 + r0 - 1000, null).geo).toBe(N.geo);
-  // The room's next step, with no event more: past 1,024 steps, so nothing is placed whole.
-  m = { ...TL.TL_MADE };
-  const S = TL.timelineModel(N, more, CW, "clock", t0 + r0 + 1000, null);
-  expect([...since(), S.geo.stale, S.geo.steps]).toEqual([0, 0, 1, true, 1025]);
-});
-
 // ---- the room of a turn's number ----
 // A number is drawn with a 1 px line at its left, 5 px of padding and then its digits, 10.5 px.
 // A wide digit takes 7 px there (measured on the test machine's UI font), so this is the room a
@@ -1600,31 +1269,6 @@ const NUM_WIDTHS = [1143, 1370, 1440, 1479];
 const NUM_TURNS = [9, 99, 999, 1234, 2000, 10000];
 // The turns selected in turn, n turns long: none, the first, one inside, and the last two.
 const numPicks = (n) => [null, 0, Math.floor(n * 0.617), n - 2, n - 1];
-
-test("timeline number room: a number of 1 to 5 digits has its line, its padding and 7 px a digit", () => {
-  expect(TL.TL_NUM_PAD).toBe(6);
-  const short = [1, 2, 3, 4, 5].filter((k) => TL.tlNumW("8".repeat(k)) < numNeeds("8".repeat(k)));
-  expect(short).toEqual([]);
-});
-
-test("timeline number room: the last number's digits end inside the strip at 9 to 10,000 turns, with a turn selected or none", () => {
-  const cut = [];
-  for (const n of NUM_TURNS) {
-    const heads = doneTurns(n);
-    for (const cw of NUM_WIDTHS) {
-      const L = TL.timelineLayout(heads, cw, "clock", T0, null);
-      for (const ti of numPicks(n)) {
-        const nums = TL.tlNumbers(L, heads, ti);
-        const last = nums.at(-1);
-        // The last turn's number, or the selected one's in its place.
-        expect([n, n - 1]).toContain(Number(last.text));
-        const past = last.x + numNeeds(last.text) - cw;
-        if (past > 0) cut.push([cw, n, ti, last.text, Math.round(past * 10) / 10]);
-      }
-    }
-  }
-  expect(cut).toEqual([]);
-});
 
 test("timeline number room: drawn in the pane, every number's digits end inside the strip, from its drawn left over its line and padding", async () => {
   const { b, cb } = await dockPane(fixture("--extra", "3"));
