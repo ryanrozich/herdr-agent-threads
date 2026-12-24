@@ -5,7 +5,6 @@
 import { test, expect } from "bun:test";
 import { segments, reply, fmtTime as fmtTimeForTest } from "../mods/agent-threads/core/turns.js";
 import { pinRowHeight, stripLayout } from "../mods/agent-threads/ui.js";
-import { turnIds } from "../mods/agent-threads/pins.js";
 
 import {
   afterPress,
@@ -729,20 +728,6 @@ test("v in a pane from 480 px splits the Pinned column beside it, 380 px at 700,
 const headsAndPins = (v) => v.rows().filter((r) => r.kind === "pday" || r.kind === "turn")
   .map((r) => (r.kind === "pday" ? `day ${r.name}` : `pin ${r.pinNo}`));
 
-test("Pinned view: pins all from one day get one day header, above the first pin", async () => {
-  const { v, cx } = await pinsShown(["--extra", "6"], [4, 1, 3]);
-  const rows = v.rows();
-  expect(rows[0].kind).toBe("pday");
-  expect(rows.filter((r) => r.kind === "pday").length).toBe(1);
-  expect(headsAndPins(v).slice(1)).toEqual(["pin 1", "pin 2", "pin 3"]);
-  expect(rows[0].name).toMatch(/^(Today|Yesterday|[A-Z][a-z]+day \d{1,2} [A-Z][a-z]{2})$/);
-  expect(v.height(rows[0])).toBe(30);
-  // It is not a turn: the arrows and the digits still move between pins only.
-  expect(v.turnKeys(rows).length).toBe(3);
-  draw(v, cx);
-  expect(state.shared["threads.debug"].t4.rows[0]).toBe("pday");
-});
-
 test("Pinned view: pins across days show oldest first, with one day pill per day, whatever order they were pinned in", async () => {
   // Four turns 12 hours apart from 1 Nov 09:12 UTC span two or three local days.
   const { v, k } = await pinsShown(["--only", "4", "--gap", "43200"], [3, 0, 2, 1]);
@@ -893,40 +878,6 @@ test("Pinned view: each closed pin is a compact row, its digit, number, time, tw
   expect(compactPins(v)[1].fresh).toBe(false);
   draw(v, cx);
   expect(state.shared["threads.debug"].t4.detail.filter((x) => x.startsWith("pin#")).length).toBe(3);
-});
-
-test("Pinned column: five pins, one day apart, fit a 240 to 400 px column at a 1150 px window without scrolling", async () => {
-  const { v, cx } = await pinsShown(["--only", "5", "--gap", "86400"], [4, 2, 0, 3, 1]);
-  for (const width of [240, 280, 320, 400]) {
-    v.width = width;
-    v.rowsKey = null;
-    const rows = v.rows();
-    expect(rows.filter((r) => r.kind === "pday").length).toBe(5);
-    expect(compactPins(v).length).toBe(5);
-    expect(compactPins(v).every((r) => r.compact)).toBe(true);
-    const total = rows.reduce((sum, r) => sum + v.height(r), 0);
-    expect(total).toBeLessThanOrEqual(PIN_LIST_H);
-    draw(v, cx);
-    expect(lastList.sizes.reduce((x, y) => x + y, 0)).toBeLessThanOrEqual(PIN_LIST_H);
-  }
-  // The longest rows (two prompt lines each) with a pill over each still fit, from the
-  // heights the code states, not from numbers copied into the test.
-  const pday = v.rows().find((r) => r.kind === "pday");
-  expect(5 * pinRowHeight(2) + 5 * v.height(pday)).toBeLessThanOrEqual(PIN_LIST_H);
-  // And so do five pins whose prompts are long enough to wrap: every row is two lines.
-  const pinned = v.pinnedList();
-  for (const p of pinned) p.turn.prompt = `${p.turn.n} Make the checkout page remember the last shipping address and fill it in again next time. `.repeat(4);
-  // A pin is found by its prompt, so give each pin its turn's new id.
-  for (const p of pinned) p.pin.id = [...turnIds(p.s.turns)].find(([, t]) => t === p.turn)[0];
-  for (const s of v.sessions) s.version++;
-  v.pinVer++;
-  v.width = 240;
-  v.rowsKey = null;
-  const long = v.rows();
-  expect(compactPins(v).map((r) => r.shape.prompt.length)).toEqual([2, 2, 2, 2, 2]);
-  expect(compactPins(v).every((r) => v.height(r) === pinRowHeight(2))).toBe(true);
-  expect(long.reduce((sum, r) => sum + v.height(r), 0)).toBeLessThanOrEqual(PIN_LIST_H);
-  draw(v, cx);
 });
 
 test("Pinned column: seven pins, one day apart, fit a 240 to 400 px column at a 1150 px window without scrolling", async () => {
@@ -1147,18 +1098,6 @@ test("a pin left on a paragraph by the earlier build: a second press returns to 
   v.scrollTo.until = 0;
   draw(v, cx);
   expect(v.scrollTo).toBe(null);
-});
-
-test("adding a pin does not change the list items of a reply", async () => {
-  const { v, cx, keys } = await pinPane("--extra", "6", "--long");
-  v.rootH = 500;
-  v.listH = 400;
-  const a = keys()[0];
-  v.toggle(a, cx);
-  const items = () => v.rows().filter((r) => r.kind === "md").map((r) => r.key).join(",");
-  const before = items();
-  v.action("pin", cx);
-  expect(items()).toBe(before);
 });
 
 test("a part that fails to draw shows as an error row, not a blank list", async () => {

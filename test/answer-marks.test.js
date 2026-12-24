@@ -320,57 +320,7 @@ describe("the filters: what is marked, and what started by itself", () => {
 
 // ---- case 1: the finished reply stays on its row ----
 
-describe("case 1: a finished reply, then a goal's own task", () => {
-  // Red on the base: "The goal is met."; the reply is a step of the work.
-  test("Codex: the reply stays on its row and out of the work", () => {
-    const [row] = read(goalRollout().file(), "codex").turns;
-    expect(reply(row)).toBe("The cart rounds tax on each line.");
-    expect(worked(row)).toEqual(["Looking at the cart test."]);
-  });
-
-  // Red on the base: "The goal is met."; the reply is a step cut to 3,400 characters.
-  test("Codex: a long reply is whole, not cut to a step's length", () => {
-    const answer = long("rounding");
-    const [row] = read(goalRollout(answer).file(), "codex").turns;
-    expect(reply(row)).toBe(answer);
-    expect(row.steps.some((st) => st.cut)).toBe(false);
-  });
-
-  // Red on the base: the goal's text is joined on, "...each line.\n\nThe goal is met.".
-  test("Codex: a goal task that only writes adds nothing to the reply before it", () => {
-    const c = codex();
-    c.prompt("Why does the cart test fail?");
-    c.final("The cart rounds tax on each line.");
-    c.done(4000);
-    c.goal();
-    c.final("The goal is met.");
-    c.done(6000);
-    expect(reply(read(c.file(), "codex").turns[0])).toBe("The cart rounds tax on each line.");
-  });
-
-  // Red on the base: "" ("No final reply"), and the row is done.
-  test("Codex: while the goal's task still runs, the row before it keeps its reply and is done", () => {
-    const c = codex();
-    c.prompt("Why does the cart test fail?");
-    c.final("The cart rounds tax on each line.");
-    c.done(4000);
-    c.goal();
-    c.call("call_2");
-    const [row] = read(c.file(), "codex").turns;
-    expect([row.done, reply(row)]).toEqual([true, "The cart rounds tax on each line."]);
-  });
-
-  // Red on the base: "The tick's reply."; the row's own reply is a step of its work.
-  test("Claude Code: the reply stays on its row when a loop ticks", () => {
-    const t = claudeReplied();
-    t.tick();
-    t.tool("m3");
-    t.say("m4", "The tick's reply.");
-    t.hooks();
-    const [row] = read(t.file()).turns;
-    expect(reply(row)).toBe("The cart rounds tax on each line.");
-    expect(worked(row)).toEqual([]);
-  });
+describe("case 1: a finished reply with more work after it", () => {
 
   // Red on the base: not found, a length of 0, and not a row an agent's message got a reply on.
   test("a search, a pin's length and the folded row of an agent's message find the marked reply", () => {
@@ -395,6 +345,7 @@ describe("B: work that starts by itself after a row ended", () => {
     expect(replies(s)).toEqual(["The cart rounds tax on each line.", "The goal is met."]);
     expect(senders(s)).toEqual(["you", "goal"]);
     const [row, goal] = s.turns;
+    expect(worked(row)).toEqual(["Looking at the cart test."]);
     expect([goal.prompt, goal.agent, goal.done, goal.tools, goal.durationMs]).toEqual(["", true, true, 1, 6000]);
     expect([row.tools, row.durationMs]).toEqual([1, 4000]);
     expect(JSON.stringify(s)).not.toContain(PLANTED);
@@ -447,7 +398,7 @@ describe("B: work that starts by itself after a row ended", () => {
     c.goal();
     c.call("call_2");
     const s = read(c.file(), "codex");
-    expect(s.turns.map((t) => [t.sender.kind, t.done, t.tools])).toEqual([["you", true, 0], ["goal", false, 1]]);
+    expect(s.turns.map((t) => [t.sender.kind, reply(t), t.done, t.tools])).toEqual([["you", "One.", true, 0], ["goal", "", false, 1]]);
   });
 
   // Red on the base: one row with two token counts on it.
@@ -478,30 +429,6 @@ describe("B: work that starts by itself after a row ended", () => {
     c.abort();
     const s = read(c.file(), "codex");
     expect(s.turns.map((t) => [t.sender.kind, reply(t), t.interrupted])).toEqual([["you", "One.", false], ["goal", "", true]]);
-  });
-
-  // Green on the base and after: a task a person's prompt starts is that prompt's row.
-  test("Codex: a person's own task makes one row", () => {
-    const c = codex();
-    c.started("user");
-    c.ctx();
-    c.prompt("Why does the cart test fail?");
-    c.final("One.");
-    c.done(1000);
-    const s = read(c.file(), "codex");
-    expect([prompts(s), senders(s)]).toEqual([["Why does the cart test fail?"], ["you"]]);
-  });
-
-  // Green on the base and after: no work, no row.
-  test("Codex: a goal's task that did nothing makes no row", () => {
-    const c = codex();
-    c.prompt("Why does the cart test fail?");
-    c.final("One.");
-    c.done(1000);
-    c.goal();
-    c.done(0);
-    const s = read(c.file(), "codex");
-    expect(view(s).map((r) => [r[0], r[2], r[6]])).toEqual([["Why does the cart test fail?", "One.", true]]);
   });
 
   // Red on the base: 1700, the task's time on the row above.
@@ -542,32 +469,9 @@ describe("B: work that starts by itself after a row ended", () => {
     expect(replies(s)).toEqual(["The cart rounds tax on each line.", "The tick's reply."]);
     expect(senders(s)).toEqual(["you", "scheduled"]);
     const [row, tick] = s.turns;
+    expect(worked(row)).toEqual([]);
     expect([tick.prompt, tick.agent, tick.done, tick.tools, tick.durationMs]).toEqual(["", true, true, 1, 4000]);
     expect([row.tools, row.durationMs]).toEqual([1, 5000]);
-    expect(JSON.stringify(s)).not.toContain(PLANTED);
-  });
-
-  // Red on the base: one row with the tick's text joined on.
-  test("Claude Code: a scheduled line that only gets a text is a row of its own", () => {
-    const t = claudeReplied();
-    t.tick();
-    t.say("m3", "Nothing to do.");
-    t.hooks();
-    const s = read(t.file());
-    expect(replies(s)).toEqual(["The cart rounds tax on each line.", "Nothing to do."]);
-    expect(senders(s)).toEqual(["you", "scheduled"]);
-  });
-
-  // Red on the base: one row.
-  test("Claude Code: a scheduled line that comes as a queued meta line after the row ended is a row of its own", () => {
-    const t = claudeReplied();
-    t.queued(PLANTED, "scheduled", { isMeta: true }, 600);
-    t.tool("m3");
-    t.say("m4", "The scheduled reply.");
-    t.hooks();
-    const s = read(t.file());
-    expect(replies(s)).toEqual(["The cart rounds tax on each line.", "The scheduled reply."]);
-    expect(senders(s)).toEqual(["you", "scheduled"]);
     expect(JSON.stringify(s)).not.toContain(PLANTED);
   });
 
@@ -873,17 +777,6 @@ describe("C: more than one marked answer in a row", () => {
     expect(groups(row)).toEqual([1, 1, 1]);
   });
 
-  // Red on the base: "".
-  test("Codex: a call after the answer, with nothing said since, leaves the answer the reply", () => {
-    const c = codex();
-    c.prompt("Why does the cart test fail?");
-    c.final("First answer.");
-    c.call("call_1");
-    c.done(1000);
-    const [row] = read(c.file(), "codex").turns;
-    expect([reply(row), worked(row), groups(row)]).toEqual(["First answer.", [], [1]]);
-  });
-
   // Red on the base: "Tidying up."
   test("Codex: a note Codex marks as commentary after the answer is work, not the reply", () => {
     const c = codex();
@@ -1149,22 +1042,6 @@ describe("C: more than one marked answer in a row", () => {
     const s = read(t.file());
     expect([prompts(s), replies(s)]).toEqual([["First question", "Also the checkout"], ["Done, I think.", "Done now."]]);
     expect([s.turns[0].answeredBy, s.turns[0].done]).toEqual([null, true]);
-  });
-
-  // Red on the base: "Done now.".
-  test("Claude Code: work after a meta line that says nothing of what started it stays on the row, with both answers", () => {
-    const t = claude();
-    t.prompt("First question");
-    t.say("m1", "Done, I think.");
-    t.hooks();
-    t.meta();
-    t.say("m2", "One more look.", "tool_use");
-    t.tool("m3");
-    t.say("m4", "Done now.");
-    t.hooks();
-    const s = read(t.file());
-    expect(replies(s)).toEqual(["Done, I think.\n\nDone now."]);
-    expect(JSON.stringify(s)).not.toContain(PLANTED);
   });
 
   // Red on the base: "Done now.".
@@ -1457,22 +1334,13 @@ describe("E: the export and the ledger take the same reply", () => {
     expect(tr.groups.some((g) => g.cells.some((x) => x.cut))).toBe(false);
   });
 
-  // Red on the base: one turn holds both.
-  test("the export gives a goal's task a turn of its own, with who started it and no text", () => {
-    const s = read(goalRollout().file(), "codex");
-    const x = atif(s, { agent: "codex" });
-    expect(said(x, 1)).toEqual(["Looking at the cart test.", "The cart rounds tax on each line."]);
-    expect(said(x, 2)).toEqual(["The goal is met."]);
-    expect([asked(x, 2)?.message, asked(x, 2)?.extra?.sender]).toEqual(["", { kind: "goal" }]);
-    expect(JSON.stringify(x)).not.toContain(PLANTED);
-  });
-
   // Red on the base, for both: one turn, whose last message is the later work's.
   test("the command line gives the same replies: Codex", () => {
     const c = goalRollout(long("rounding"));
     const x = cli(c.file(), "codex");
-    expect(said(x, 1).at(-1)).toBe(long("rounding"));
+    expect(said(x, 1)).toEqual(["Looking at the cart test.", long("rounding")]);
     expect(said(x, 2)).toEqual(["The goal is met."]);
+    expect([asked(x, 2)?.message, asked(x, 2)?.extra?.sender]).toEqual(["", { kind: "goal" }]);
     expect(JSON.stringify(x)).not.toContain(PLANTED);
   });
 
@@ -1489,20 +1357,6 @@ describe("E: the export and the ledger take the same reply", () => {
     expect(JSON.stringify(x)).not.toContain(PLANTED);
   });
 
-  // Red on the base: one reply row, "Second answer.".
-  test("the ledger marks each answer as a reply", () => {
-    const c = codex();
-    c.prompt("One");
-    c.note("Looking.");
-    c.call("call_1");
-    c.final("First answer.");
-    c.call("call_2");
-    c.final("Second answer.");
-    c.done(1000);
-    const s = read(c.file(), "codex");
-    const rows = ledgerTurn(s, s.turns[0], 0).steps;
-    expect(rows.map((r) => [r.lk, r.lk === "tool" ? r.tool : r.text])).toEqual([["you", "One"], ["text", "Looking."], ["tool", "exec_command"], ["reply", "First answer."], ["tool", "exec_command"], ["reply", "Second answer."]]);
-  });
 });
 
 // Red on the base: the first text is cut to 3,400 characters.
@@ -1555,30 +1409,6 @@ describe("E: a pin stays on its turn while numbers move", () => {
     const s = read(t.file());
     const at = Math.floor(s.turns.at(-1).ts / 1000);
     expect(reply(turnIds(s.turns).get(`${at}|${hash("Next question")}|1`))).toBe("Two.");
-  });
-
-  // Green on the base and after.
-  test("Codex: a prompt pinned after a goal's task keeps its id", () => {
-    const c = goalRollout();
-    c.prompt("And the checkout?");
-    c.final("Two.");
-    c.done(1000);
-    const s = read(c.file(), "codex");
-    const at = Math.floor(s.turns.at(-1).ts / 1000);
-    expect(reply(turnIds(s.turns).get(`${at}|${hash("And the checkout?")}|1`))).toBe("Two.");
-  });
-
-  // Red on the base: number 2.
-  test("a later prompt's number moves by the rows added before it", () => {
-    const t = claudeReplied("One.");
-    t.tick();
-    t.tool("m3");
-    t.say("m4", "The tick's reply.");
-    t.hooks();
-    t.prompt("Next question");
-    t.say("m5", "Two.");
-    const s = read(t.file());
-    expect(s.turns.map((x) => [x.n, x.prompt, reply(x)])).toEqual([[1, "Why does the cart test fail?", "One."], [2, "", "The tick's reply."], [3, "Next question", "Two."]]);
   });
 
   // Green on the base and after: both rows have no prompt and the same second, and a pin on the

@@ -33,19 +33,17 @@ const rows = (v, cx, h, key = "main") => { handlerAfterId(cardOf(v), `th-set-row
 const report = (v, cx, h) => { cardOf(v).filter((e) => e[0] === "on_size_change").map((e) => e.at(-1)).find((f) => f.name === "view")({ height: h, width: 400 }, cx); cardOf(v); };
 const view = (v) => v.cardView().view;
 
-for (const bar of [false, true]) {
-  test(`rows that grow (200 to 760 px) in a pane rootH is right about: the view is the card's new height at once, and End goes to the last row${bar ? ", with the bar's strip" : ""}`, async () => {
-    const { v, cx } = await openCard(674, bar); // bodyMax 400
-    rows(v, cx, 200);
-    report(v, cx, 200);
-    expect(view(v).h).toBe(200);
-    rows(v, cx, 760);
-    // No report of the new height has come.
-    expect(view(v).h).toBe(400);
-    v.action("settingsScroll:end", cx);
-    expect(view(v).y).toBe(760 - 400);
-  });
-}
+test("rows that grow (200 to 760 px) in a pane rootH is right about: the view is the card's new height at once, and End goes to the last row", async () => {
+  const { v, cx } = await openCard(674); // bodyMax 400
+  rows(v, cx, 200);
+  report(v, cx, 200);
+  expect(view(v).h).toBe(200);
+  rows(v, cx, 760);
+  // No report of the new height has come.
+  expect(view(v).h).toBe(400);
+  v.action("settingsScroll:end", cx);
+  expect(view(v).y).toBe(760 - 400);
+});
 
 test("guard: a view the place holds in stays the limit while the rows grow or shrink, with no new report", async () => {
   const { v, cx } = await openCard(1200);

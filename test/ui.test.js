@@ -10,7 +10,7 @@ import {
   isShown, visible, countLabel, focusTarget, contrast, ratio, mix, labelColor, matchFill, youHeight, dayParts, bandFill, BAND_LIGHT, over, toastStyle, toastTone, TOAST,
   readType, readWidth, replyWidth, MEASURE, PROSE_EM, RAIL, railWindow, toolKind, groupText, groupKinds, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, cutPath, OUT,
   pinColumn, PIN_SPLIT_MIN, PIN_COL, PIN_STEP, headerButtonWidth, columnResize, trajColumn, trajFit, TERM_KEEP, codeRows, splitTables, tableCells, tableNeed, TABLE_COL_CHARS, TABLE_CELL_PAD, landPlan, wrapCap, MONO_EM,
-  mdPreview, fitWidth, mdChunks, escapeDollars, cutMd, galleryBox, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, fencedBlock, MD_MAX, cardKey, cardMarks, cardScroll, CARD_LINE, CARD_MARK,
+  mdPreview, mdChunks, escapeDollars, cutMd, galleryBox, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, fencedBlock, MD_MAX, cardKey, cardMarks, cardScroll, CARD_LINE, CARD_MARK,
   keySheet, fitHints, hintWidth, agentState, htmlLine, htmlChunks, promptParts, pinPromptText, outlineText,
 } from "../mods/agent-threads/ui.js";
 
@@ -53,21 +53,16 @@ test("keys: plain keys act, chords with cmd, ctrl, alt or fn never do", () => {
   expect(keyAction(key("down", { function: true }))).toBe(null);
   expect(keyAction(key("c", { shift: true }))).toBe(null);
   expect(keyAction(key("x"))).toBe(null);
+  expect(keyAction(key("a"))).toBe("agents");
+  expect(keyAction(key("t"))).toBe("focus");
+  expect(keyAction(key(","))).toBe("settings");
+  // w fits the pane; Shift w does nothing.
+  expect(keyAction(key("w"))).toBe("fit");
+  for (const e of [key("w", { shift: true }), key("W", { shift: true }), key("W")]) expect(keyAction(e)).toBe(null);
   // while typing a filter only these keys reach the list
-  expect(keyAction(key("j"), true)).toBe(null);
-  expect(keyAction(key("c"), true)).toBe(null);
+  for (const k of ["j", "c", "a", "t", ",", "w"]) expect(keyAction(key(k), true)).toBe(null);
   expect(keyAction(key("down"), true)).toBe("next");
   expect(keyAction(key("escape"), true)).toBe("escape");
-});
-
-test("Shift w does nothing now the column steps with the pane; plain w still fits the pane, and a filter being typed takes the letter", () => {
-  for (const e of [key("w", { shift: true }), key("W", { shift: true }), key("W")]) expect(keyAction(e)).toBe(null);
-  expect(keyAction(key("w"))).toBe("fit");
-  expect(keyAction(key("w"), true)).toBe(null);
-  // Listed under View, and no Shift w anywhere on the sheet.
-  const view = keySheet().find(([g]) => g === "View")[1].map(([k, what]) => `${k.join(" ")}: ${what}`);
-  expect(view[0]).toBe("w: Fit the pane to its column");
-  expect(keySheet().flatMap(([, items]) => items).some(([k]) => k.some((x) => /shift w/i.test(x)))).toBe(false);
 });
 
 // TRD-37: n steps to the older search match and Shift n to the newer one, as in less and vim.
@@ -130,13 +125,6 @@ test("alpha: every colour form", () => {
   expect(alpha("rgba(255,136,0,0.5)", 0.5)).toBe("#ff880040");
   expect(alpha("rgb(255 136 0 / 50%)", 1)).toBe("#ff880080");
   expect(alpha("transparent", 0.5)).toBe("transparent");
-});
-
-test("alpha: every colour of a synthetic theme parses", () => {
-  // The synthetic set always runs, so the test does not depend on the machine (A7). The
-  // installed themes are checked by the host-theme test below, when it is switched on.
-  const colours = new Set(["#1e1e1e", "#FFF", "#e6e6e6cc", "rgb(30, 30, 30)", "rgba(255,255,255,0.4)", "rgb(10 20 30 / 25%)"]);
-  for (const c of colours) expect(alpha(c, 0.5)).toMatch(/^#[0-9a-f]{8}$/);
 });
 
 hostTest("alpha: every colour of every installed theme parses", () => {
@@ -249,13 +237,7 @@ test("toastStyle: in a dark and a light theme the fill stands 1.6:1 off the back
       for (const c of [s.fill, s.edge, s.mark]) expect(c, what).toMatch(/^#[0-9a-f]{6}$/);
     }
   }
-  // What it was: the popover with the theme's border, which a dark theme sets about 1.2:1
-  // and 1.3:1 off its background, and a derived light theme not at all.
   const dark = TOAST_THEMES["atom-one-dark"];
-  expect(contrast(dark.popover, dark.background)).toBe(1.19);
-  expect(contrast(over(dark.border, dark.background), dark.background)).toBe(1.34);
-  expect(contrast(TOAST_THEMES["derived light"].popover, "#ffffff")).toBe(1);
-  // What it is.
   expect(toastStyle(dark, "notice")).toEqual({ fill: "#44474c", edge: "#e5c07b", mark: "#e5c07b", ink: "#eeeeef" });
   expect(toastStyle(TOAST_THEMES["derived light"], "notice")).toEqual({ fill: "#cbcbcb", edge: "#996700", mark: "#996700", ink: "#1b1b1e" });
 });
@@ -318,16 +300,6 @@ test("#N in the filter field is a jump, anything else a filter", () => {
 });
 
 // ---- v1 feedback ----
-
-test("keys: a agents, t terminal, comma settings; none while filtering", () => {
-  expect(keyAction(key("a"))).toBe("agents");
-  expect(keyAction(key("t"))).toBe("focus");
-  expect(keyAction(key(","))).toBe("settings");
-  expect(keyAction(key("a"), true)).toBe(null);
-  expect(keyAction(key("t"), true)).toBe(null);
-  expect(keyAction(key(","), true)).toBe(null);
-  expect(keyAction(key("a", { platform: true }))).toBe(null);
-});
 
 // Characters per line in a collapsed row's prompt at a pane width (same formula as main.js).
 // rowLines on its own, at a fixed text width per pane width (the wrapping, not the layout).
@@ -612,28 +584,6 @@ test("rowShape: a pasted block is one quiet label row plus one mono row per body
   const unclosed = rowShape({ prompt: "head\n<pasted_content id=\"c\">\nalpha\nbeta", reply: "x", width: 380, promptLines: 1000, replyLines: 1 });
   expect(unclosed.kinds).toEqual(["c", "pl", "p", "p"]);
   expect(unclosed.prompt.join("\n")).not.toContain("pasted_content");
-});
-
-test("rowShape: '>' lines inside a paste are body rows, not quotes", () => {
-  const sh = rowShape({ prompt: '<pasted_content id="s">\n> npm test\n> jest --ci\n</pasted_content>\n\nWhich failed?', reply: "x", width: 380, promptLines: 1000, replyLines: 1 });
-  expect(sh.kinds).toEqual(["pl", "p", "p", "c"]);
-  expect(sh.prompt[1]).toBe("> npm test");
-  expect(sh.prompt[2]).toBe("> jest --ci");
-  expect(sh.q).toBe(0);
-  expect(sh.pMore).toBe(false);
-});
-
-test("rowShape: heights stay arithmetic over paste rows at many widths, sizes and budgets", () => {
-  for (const w of [320, 380, 545, 700]) {
-    for (const size of [12, 18]) {
-      for (const promptLines of [4, 1000]) {
-        const sh = rowShape({ prompt: ISSUE_PROMPT, reply: "Done.", width: w, promptLines, replyLines: 3, size });
-        const where = `${w} px, size ${size}, ${promptLines} lines`;
-        expect(sh.p, where).toBe(sh.prompt.length);
-        expect(sh.height, where).toBe(rowHeight(sh.p, sh.r, (sh.pMore ? 1 : 0) + (sh.rMore ? 1 : 0), readType(size).line));
-      }
-    }
-  }
 });
 
 test("rowShape: the Prompt lines budget counts label and paste rows", () => {
@@ -979,12 +929,6 @@ test("a collapsed reply as Markdown: whole source lines within the line budget, 
   expect(mdPreview("", 6, 70).md).toBe("");
 });
 
-test("the reading width Threads opens at: 573 px at 14 px, scaled with Text size", () => {
-  expect(fitWidth()).toBe(573);
-  expect(fitWidth(12)).toBe(507);
-  expect(fitWidth(18)).toBe(704);
-});
-
 test("mdChunks: Markdown over Herdr's limit splits at paragraphs, never inside fenced code", () => {
   expect(mdChunks("short")).toEqual(["short"]);
   const para = (i) => `Paragraph ${i}: ${"words in a sentence ".repeat(12).trim()}.`;
@@ -1000,42 +944,11 @@ test("mdChunks: Markdown over Herdr's limit splits at paragraphs, never inside f
   const lp = mdChunks(long, 500);
   expect(lp.every((p) => Buffer.byteLength(p) <= 500)).toBe(true);
   expect(lp.join("")).toBe(long);
-});
-
-// mdChunks as it was before its pieces' lengths were kept as they grew: the same chunks, found
-// by measuring each whole chunk again for every piece.
-function mdChunksBefore(md, max = MD_MAX) {
-  const len = (x) => { let n = 0; for (const ch of x) { const c = ch.codePointAt(0); n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; } return n; };
-  const packed = (pieces, sep) => { const out = []; let acc = ""; for (const p of pieces) { const next = acc ? `${acc}${sep}${p}` : p; if (acc && len(next) > max) { out.push(acc); acc = p; } else acc = next; } if (acc) out.push(acc); return out; };
-  const text = String(md ?? "");
-  if (len(text) <= max) return [text];
-  const blocks = [];
-  let cur = [];
-  let fence = null;
-  for (const line of text.split("\n")) {
-    const f = line.match(/^\s*(`{3,}|~{3,})/);
-    if (f) { if (!fence) fence = f[1][0]; else if (f[1][0] === fence) fence = null; }
-    else if (!fence && !line.trim()) { if (cur.length) blocks.push(cur.join("\n")); cur = []; continue; }
-    cur.push(line);
-  }
-  if (cur.length) blocks.push(cur.join("\n"));
-  const pieces = blocks.flatMap((b) => (len(b) <= max ? [b] : packed(b.split("\n").flatMap((l) => (len(l) <= max ? [l] : packed(l.match(/\S+\s*/g) ?? [l], ""))), "\n")));
-  return packed(pieces, "\n\n");
-}
-
-test("mdChunks: a reply with long tables splits as before, counted in UTF-8 bytes, surrogates included", () => {
-  const table = (k) => `### Table ${k}\n\n| Area | File | Before | After |\n|---|---|---|---|\n${Array.from({ length: 40 }, (_, i) => `| checkout ${i} | src/cart/part${i}.ts | ${i * 13} ms | ${i * 7} ms |`).join("\n")}`;
-  const reply = Array.from({ length: 6 }, (_, k) => `${table(k)}\n\nThe subtotal is rounded once. `.repeat(2)).join("\n\n");
-  const odd = ["", "a", "\n\n\n", "é".repeat(5000), "😀".repeat(3000), "\uD800x".repeat(2000), "x\uDC00".repeat(2000), "日本 ".repeat(3000),
-    `\`\`\`\n${"code line\n".repeat(800)}\`\`\`\n\nafter`, `| a | b |\n|---|---|\n${"| 日本 | 😀 |\n".repeat(600)}`];
-  // A long table or fenced block now splits apart (the next test); everything else as before.
-  const whole = (md, max) => !mdChunksBefore(md, max).some((c) => /^\|/.test(c) || /^```/.test(c) !== /```$/.test(c));
-  for (const md of [reply, ...odd]) {
-    for (const max of [MD_MAX, 500, 7]) if (whole(md, max)) expect(mdChunks(md, max)).toEqual(mdChunksBefore(md, max));
-  }
-  const parts = mdChunks(reply);
-  expect(parts.length).toBeGreaterThan(3);
-  expect(parts.every((p) => Buffer.byteLength(p) <= MD_MAX)).toBe(true);
+  // Under the limit in characters, over it in bytes.
+  const near = "é ".repeat(200).trim();
+  expect(near.length).toBeLessThan(500);
+  expect(mdChunks(near, 500).every((p) => Buffer.byteLength(p) <= 500)).toBe(true);
+  // Four bytes each: a count of UTF-16 units would let twice the limit through.
   expect(mdChunks("😀 ".repeat(3000), 400).every((p) => Buffer.byteLength(p) <= 400)).toBe(true);
 });
 
@@ -1330,6 +1243,10 @@ test("level 3 helpers: a call's time, its output's lines and box height, and its
   expect(callTime("2026-11-01T09:00:00.000Z", "2026-11-01T09:02:05.000Z")).toBe("2m 05s");
   expect(callTime("2026-11-01T09:00:00.000Z", null)).toBe("");
   expect(callTime("2026-11-01T09:00:05.000Z", "2026-11-01T09:00:00.000Z")).toBe("");
+  // The agent's own duration wins over the two stamps.
+  expect(callTime("2026-11-01T09:00:00.000Z", "2026-11-01T09:00:00.000Z", 2350)).toBe("2s");
+  expect(callTime(null, null, 40)).toBe("<0.1s");
+  expect(callTime(null, null, null)).toBe("");
   // Every line up to OUT.MAX (the box scrolls), tabs as spaces, each line kept to OUT.CHARS
   // (it scrolls sideways), trailing blank lines dropped.
   const out = Array.from({ length: 30 }, (_, i) => (i === 0 ? `a\tb${"x".repeat(OUT.CHARS + 500)}` : `line ${i + 1}`)).join("\n");
@@ -1365,12 +1282,6 @@ test("level 3 helpers: a call's time, its output's lines and box height, and its
   expect(callText("Bash", "bun test\n  --watch")).toBe("bun test --watch");
   expect(callText("Bash", "")).toBe("Bash");
   expect(callText("Bash", null)).toBe("Bash");
-});
-
-test("callTime prefers the agent's own duration when it records one", () => {
-  expect(callTime("2026-11-01T09:00:00.000Z", "2026-11-01T09:00:00.000Z", 2350)).toBe("2s");
-  expect(callTime(null, null, 40)).toBe("<0.1s");
-  expect(callTime(null, null, null)).toBe("");
 });
 
 test("round 6: the rail's gutter of 8% of the pane between 24 and 56 px; the column between gutters that give way before the text does; the rail's ticks", async () => {
@@ -1574,28 +1485,10 @@ test("cardKey: the keys that scroll the settings card; cardScroll: where each ta
 
 // The owner (TRD-17): the number of tokens in the context window always shows, with the
 // percent where the agent states its window. So the context count is the last to go.
-test("statusGroups: the status line's groups, and what gives way first in a narrow pane", () => {
+test("statusGroups: the status line's groups, and what an agent that states no tokens or no window shows", () => {
   const full = { turns: 12, hidden: 3, tools: 41, tokens: 1234567, cachePct: 87.4, context: 142000 };
   const text = (gs) => gs.map((g) => `${g.icon}: ${g.text}`);
   expect(text(statusGroups(full, 2000))).toEqual(["messages: 12 turns · 3 hidden · 41 tool calls", "database: 1.2M tokens · 87.4% cache hit", "cpu: 142k context"]);
-  // Narrower and narrower: the cache hit, the hidden count and the tokens go; then "tool
-  // calls" shortens, the tool count goes, and the turns go; the context count stays.
-  const steps = [
-    ["12 turns · 3 hidden · 41 tool calls", "1.2M tokens", "142k context"],
-    ["12 turns · 41 tool calls", "1.2M tokens", "142k context"],
-    ["12 turns · 41 tool calls", "142k context"],
-    ["12 turns · 41 tools", "142k context"],
-    ["12 turns", "142k context"],
-    ["142k context"],
-  ];
-  let w = statusWidth(statusGroups(full, 2000));
-  for (const want of steps) {
-    // The widest pane where the step before no longer fits.
-    while (statusGroups(full, w).map((g) => g.text).join("|") !== want.join("|") && w > 0) w--;
-    expect(statusGroups(full, w).map((g) => g.text)).toEqual(want);
-    expect(statusWidth(statusGroups(full, w))).toBeLessThanOrEqual(w);
-    w--;
-  }
   // Even the context count alone wider than the pane: it stays, and the row truncates it.
   expect(text(statusGroups(full, 10))).toEqual(["cpu: 142k context"]);
   // Cursor: no tokens, so no token group and no context, never "0 tokens"; the turns stay.

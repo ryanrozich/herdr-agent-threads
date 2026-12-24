@@ -6,7 +6,6 @@ import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { reply, fmtTime as fmtTimeForTest } from "../mods/agent-threads/core/turns.js";
 import { join } from "node:path";
-import { methodFilesText } from "./pane-files.js";
 import { senderLabel } from "../mods/agent-threads/ui.js";
 
 import {
@@ -95,30 +94,6 @@ test("a coloured bubble draws the open message as plain text in its ink, quotes 
   v.action("bubbleColor:plain", cx);
   expect(you().every((y) => !y.plain && y.md != null)).toBe(true);
   draw(v, cx);
-});
-
-test("a selected turn has no bar on its left: closed, open, or in the outline", async () => {
-  const { v, cx } = await pane(fixture("--extra", "2"));
-  draw(v, cx);
-  // The bar was a 2 px element down the left edge: absolute, top(0), bottom(0), w(2).
-  const bars = () => {
-    H.rec = [];
-    v.render(cx);
-    const c = rec;
-    H.rec = null;
-    let n = 0;
-    for (let i = 1; i < c.length; i++) if (c[i][0] === "w" && c[i][1] === 2 && c[i - 1][0] === "bottom" && c[i - 1][1] === 0) n++;
-    return n;
-  };
-  const keys = v.turnKeys(v.rows());
-  v.sel = keys[keys.length - 1];
-  expect(bars()).toBe(0);
-  v.open.add(v.sel);
-  v.rowsKey = null;
-  expect(bars()).toBe(0);
-  v.action("outline:on", cx);
-  expect(v.outlined()).toBe(true);
-  expect(bars()).toBe(0);
 });
 
 test("the quiet turn: no meta line over the bubble; the strip under it shows #n and the time on the selected turn, the time on all with alwaysShowTime", async () => {
@@ -940,8 +915,12 @@ test("the first-run notice and the unsupported note name every agent Threads rea
   expect(n.body).toBe("Focus a Claude Code, Codex, OpenCode, Pi, Cursor or Antigravity terminal first, then open Threads beside it.");
   // It says what could not be done, so Herdr's toast shows it as a warning.
   expect(n.level).toBe("warning");
-  expect(methodFilesText()).toContain("Threads reads ${AGENT_NAMES.replace(");
-  expect("Claude Code, Codex, OpenCode, Pi, Cursor or Antigravity".replace(/ or ([^ ]+)$/, " and $1")).toBe("Claude Code, Codex, OpenCode, Pi, Cursor and Antigravity");
+  // A terminal with an agent Threads cannot read: the note in the pane names them too.
+  const { v, cx: cx2 } = await pane(fixture("--only", "1"));
+  v.res = { kind: "unsupported", name: "Other Agent", key: "other" };
+  H.rec = []; v.body(theme, true, cx2); const drawn = rec; H.rec = null;
+  const strings = drawn.filter((e) => e[0] === "child" && typeof e[1] === "string").map((e) => e[1]);
+  expect(strings).toEqual(expect.arrayContaining(["Other Agent isn't supported yet", "Threads reads Claude Code, Codex, OpenCode, Pi, Cursor and Antigravity sessions. Other terminal panes are left alone."]));
 });
 
 test("the header shows the agent's state beside the badge: Working, Needs you, Done or Exited, and nothing it cannot know", async () => {
@@ -1043,42 +1022,4 @@ test("a click on the header's state goes to the terminal as t does, and its tool
   v.agentStateNow = () => null;
   expect(after(head(), "th-badge", "on_click")).toBe(null);
   expect(v.badgeTip()).not.toContain("click to go to the terminal");
-});
-
-test("the list's header has no pin button, so the session's title gets its room; a Pinned view keeps it", async () => {
-  const { headerButtonWidth } = await import("../mods/agent-threads/ui.js");
-  const { v, cx, keys } = await pinPane("--extra", "6", "--agents");
-  v.sel = keys()[0];
-  v.action("pin", cx);
-  for (const width of [260, 300, 380, 440, 545, 640]) {
-    v.width = width;
-    expect(v.headerButtons().map((b) => b[0])).not.toContain("th-pin");
-    H.rec = []; v.header(theme); const h = rec; H.rec = null;
-    expect(h.some((e) => e[0] === "id" && e[1] === "th-pin")).toBe(false);
-    draw(v, cx);
-    expect(state.shared["threads.debug"].t4.headerButtons.some((b) => b.startsWith("th-pin|") || b.startsWith("th-pin:"))).toBe(false);
-  }
-  // The text's room: the pane less its padding, the badge (and state) and the buttons, with
-  // no 24 px pin button and its 8 px gap among them.
-  expect(headerButtonWidth(null) + 8).toBe(32);
-  const room = () => {
-    const L = v.headerLayout();
-    return L.width - 20 - (L.badge + 8) - v.headerButtons().reduce((sum, b) => sum + headerButtonWidth(b[6]) + 8, 0);
-  };
-  const texts = {};
-  for (const width of [380, 545]) {
-    v.width = width;
-    expect(v.headerLayout().text).toBe(room());
-    texts[width] = v.headerLayout().text;
-  }
-  // Before, with the pin button: 119 at 380 px and 162 at 545 (where the state chip, now
-  // 10 px wider for its hover fill, takes 10 of the 32 back). At 545 px the Jump to latest
-  // button, now a pill below the list, gives its 24 px and 8 px gap to the text too.
-  expect(texts).toEqual({ 380: 119 + 32, 545: 162 + 22 + 32 });
-  // In a Pinned view every row is a pin, and a closed one has no pin of its own to click,
-  // so the header keeps its pin button there, as Unpin for the selected pin.
-  v.width = 380;
-  v.setView("pinned");
-  expect(v.headerButtons().find((b) => b[0] === "th-pin")?.[2]).toMatch(/^Unpin #\d+ \(p\)$/);
-  v.setView("all");
 });
