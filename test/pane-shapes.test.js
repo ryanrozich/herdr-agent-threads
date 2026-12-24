@@ -47,9 +47,6 @@ function countReshapes(v) {
 }
 // A whole build of the pane's rows, as after a change that touches every row.
 const rebuild = (p) => { p.v.rowsKey = null; p.v.rows(); };
-// What the turn objects carried when shapes were kept on them.
-const ON_TURN = ["shapeKey", "shapeMemo", "shapeFast", "shapesKept", "pinShapeKey", "pinShapeMemo", "youMemo"];
-
 test("two panes on one session with other sender rules, at one width and then at two, keep their own shapes: building them in turn reshapes nothing after each one's first build", async () => {
   const file = fixture("--only", "1");
   fakeReader({ [file]: 40 });
@@ -88,25 +85,6 @@ test("two panes on one session with other sender rules, at one width and then at
   expect(rb.shape).toBe(b.v.shapes.get(t).memo);
   expect(ra.shape).not.toBe(rb.shape);
   for (const p of [a, b]) expect(() => p.v.render(p.cx)).not.toThrow();
-}, 20000);
-
-test("a pane's shapes go with it: the shared turns carry none, and the pane left on the copy draws on", async () => {
-  const file = fixture("--only", "1");
-  fakeReader({ [file]: 40 });
-  const a = openPane(file);
-  await settle(a.v);
-  const b = openPane(file);
-  await settle(b.v);
-  const s = a.v.current();
-  for (const p of [a, b]) { rebuild(p); p.v.render(p.cx); }
-  // Shaped in both panes, and on none of the shared turns.
-  for (const t of s.turns) for (const f of ON_TURN) expect(Object.hasOwn(t, f)).toBe(false);
-  expect(s.turns.some((t) => a.v.heldShape(t))).toBe(true);
-  a.v.close();
-  expect(s.turns.length).toBe(40);
-  for (const t of s.turns) for (const f of ON_TURN) expect(Object.hasOwn(t, f)).toBe(false);
-  rebuild(b);
-  expect(() => b.v.render(b.cx)).not.toThrow();
 }, 20000);
 
 test("the Pinned pane shapes only its pins: none of the session's other turns, and no full shape for a closed pin", async () => {

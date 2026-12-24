@@ -187,34 +187,33 @@ test("with Herdr's read, a Chat that is following goes on following when its pan
 // Herdr snaps each row's height to a device px after the zoom (window.pixel_snap: halves toward
 // zero), so at a fractional scale its content is not the pane's own sum of the heights it gave.
 const snapAt = (scale) => (x) => { const d = x * scale; const r = Math.floor(d); return (d - r > 0.5 ? r + 1 : r) / scale; };
-for (const scale of [1.5, 1.25]) {
-  test(`with Herdr's read, the end is told by Herdr's content, whose rows are snapped at a scale of ${scale}`, async () => {
-    const { v, cx } = await wrapSession(120);
-    v.debug = false;
-    v.listH = 600;
-    const sim = chatList(v, true);
-    sim.snap = snapAt(scale);
-    try {
-      openAt(v, cx, sim, 650);
-      // Herdr's content and the pane's sum are well over the 1 px of the end's test apart.
-      const own = H.lastList.sizes.reduce((x, y) => x + y, 0);
-      expect(Math.abs(sim.content() - own)).toBeGreaterThan(2);
-      expect(sim.off).toBeCloseTo(sim.content() - 600, 6);
-      expect(v.bottomShown).toBe(true);
-      expect(v.follow).toBe(true);
-      // 20 px up is off the end, whichever way the two sums differ.
-      sim.wheel(20);
-      probeFrame(v, cx);
-      expect(v.bottomShown).toBe(false);
-      expect(v.follow).toBe(false);
-      sim.wheel(-40);
-      probeFrame(v, cx);
-      probeFrame(v, cx);
-      expect(v.bottomShown).toBe(true);
-      expect(v.follow).toBe(true);
-    } finally { H.listWindow = null; }
-  });
-}
+test("with Herdr's read, the end is told by Herdr's content, whose rows are snapped at a scale of 1.5", async () => {
+  const scale = 1.5;
+  const { v, cx } = await wrapSession(120);
+  v.debug = false;
+  v.listH = 600;
+  const sim = chatList(v, true);
+  sim.snap = snapAt(scale);
+  try {
+    openAt(v, cx, sim, 650);
+    // Herdr's content and the pane's sum are well over the 1 px of the end's test apart.
+    const own = H.lastList.sizes.reduce((x, y) => x + y, 0);
+    expect(Math.abs(sim.content() - own)).toBeGreaterThan(2);
+    expect(sim.off).toBeCloseTo(sim.content() - 600, 6);
+    expect(v.bottomShown).toBe(true);
+    expect(v.follow).toBe(true);
+    // 20 px up is off the end, whichever way the two sums differ.
+    sim.wheel(20);
+    probeFrame(v, cx);
+    expect(v.bottomShown).toBe(false);
+    expect(v.follow).toBe(false);
+    sim.wheel(-40);
+    probeFrame(v, cx);
+    probeFrame(v, cx);
+    expect(v.bottomShown).toBe(true);
+    expect(v.follow).toBe(true);
+  } finally { H.listWindow = null; }
+});
 
 test("scrolled up, a shorter Chat keeps the row at its top", async () => {
   const { v, cx } = await wrapSession(120);

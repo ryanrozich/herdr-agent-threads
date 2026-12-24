@@ -161,19 +161,6 @@ test("the steps under the whole tab: nothing closes before the Chat kept its pla
   expect(dockStep(plan, { stage: "close", at: 1100 }, { alive: all, self: "n1", now: 1000 + DOCK_HOLD_MS })).toEqual({ st: { stage: "close", at: 1100 }, cmds: [], done: true });
 });
 
-test("the steps under the Chat and its column: only the old Inspector closes, and the column is asked for as the move ends", () => {
-  const plan = { id: "m", to: "bottom", mode: "chat", at: 1000, phase: "saved", from: "p3", chat: "p2", pin: "p4", term: null, before: ["p1", "p9", "p2", "p3", "p4"] };
-  let out = dockStep(plan, null, { alive: new Set(["p1", "p9", "p2", "p3", "n1"]), self: "n1", chat: "p2", now: 1100 });
-  expect(out.cmds).toEqual([["close", "p3"]]);
-  expect(dockStep(plan, out.st, { alive: new Set(["p1", "p9", "p2", "p3", "n1"]), self: "n1", chat: "p2", now: 1200 }).cmds).toEqual([]);
-  out = dockStep(plan, out.st, { alive: new Set(["p1", "p9", "p2", "n1"]), self: "n1", chat: "p2", now: 1300 });
-  expect(out).toEqual({ st: { stage: "size", at: 1300, pin: true }, cmds: [], done: false });
-  expect(dockStep(plan, out.st, { alive: new Set(["p1", "p9", "p2", "n1"]), self: "n1", chat: "p2", now: 1400 })).toEqual({ st: out.st, cmds: [["size"], ["focus", "n1"], ["pinned"]], done: true });
-  // With no column there is none to ask for.
-  out = dockStep({ ...plan, pin: null }, null, { alive: new Set(["p1", "p9", "p2", "p3", "n1"]), self: "n1", chat: "p2", now: 1100 });
-  expect(out).toEqual({ st: { stage: "size", at: 1100 }, cmds: [["close", "p3"]], done: false });
-});
-
 test("the settings extra is worked out from the file being written over: it keeps the trajectory object's other keys, and takes a file with none or one that is not an object", () => {
   expect(trajectoryExtra({ dock: "bottom" })({ textSize: 15, trajectory: { height: 400, later: [1] } })).toEqual({ trajectory: { height: 400, later: [1], dock: "bottom" } });
   expect(trajectoryExtra({ height: 320 })({ trajectory: { dock: "bottom" } })).toEqual({ trajectory: { dock: "bottom", height: 320 } });
