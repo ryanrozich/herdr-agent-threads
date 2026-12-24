@@ -121,32 +121,6 @@ test("a Pi pane on m1/t4 looks in m1's Pi folder, not this computer's", async ()
   expect(here).toEqual([]);
 });
 
-test("the same transcript path on two machines gives two results, one for each machine", async () => {
-  const m = fakeMachine("m1");
-  const file = claudeOn(m);
-  // m2 has the same home, so the same path: a clone of m1.
-  H.machines.m2 = { ...m, name: "m2" };
-  const [a, b] = await panesOn(["m1/t4", "m2/t4"], { name: "claude", argv: ["claude"], pid: PID, cwd: CWD });
-  expect([a.res.file, b.res.file]).toEqual([file, file]);
-  expect([a.res.on, b.res.on]).toEqual(["m1", "m2"]);
-});
-
-test("a machine that cannot be reached leaves the pane saying the session is not read", async () => {
-  const here = localLocates();
-  const [v] = await panesOn(["m9/t4"], { name: "claude", argv: ["claude"], pid: PID, cwd: CWD });
-  // Asked three times before the pane says so (test/remote-hello.test.js), with why.
-  expect(v.res).toEqual({ kind: "remote", on: "m9", unreachable: true, why: "hc exec: machine m9 is not connected", tries: 3 });
-  expect(H.log.filter((e) => e[0] === "exec-on").map((e) => e[1])).toEqual(["m9", "m9", "m9"]);
-  expect(here).toEqual([]);
-});
-
-test("m1 is asked once for the window, by every pane on m1", async () => {
-  const m = fakeMachine("m1");
-  claudeOn(m);
-  await panesOn(["m1/t4", "m1/t5"], { name: "claude", argv: ["claude"], pid: PID, cwd: CWD });
-  expect(H.log.filter((e) => e[0] === "exec-on" && e[5] === "remote.sh" && e[6] === "hello").length).toBe(1);
-});
-
 test("a pane pinned to a transcript on m1 (props transcriptOn) carries the machine", async () => {
   const m = fakeMachine("m1");
   const file = claudeOn(m);

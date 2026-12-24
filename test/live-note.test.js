@@ -55,17 +55,23 @@ const note = (v) => {
   return words.at(-1);
 };
 
-test("a running Codex turn's note says where the reply will appear, not that it may have been stopped", async () => {
-  for (const status of [null, "idle"]) {
-    const { v } = await live("codex", [PROMPT, call], status);
-    expect(v.agent().key).toBe("codex");
-    expect(note(v)).toBe(WAITS("Codex"));
+// Beside Claude Code: seen about 6 s into a running turn, the prompt was in the transcript and the
+// status the pane had for the terminal was not working yet.
+test("a running turn's note says where the reply will appear, or that the agent has answered, not that it may have been stopped", async () => {
+  const answered = [PROMPT, call, answer, call];
+  for (const [name, events, status, says] of [
+    ["codex", [PROMPT, call], null, WAITS("Codex")],
+    ["codex", [PROMPT, call], "idle", WAITS("Codex")],
+    ["codex", answered, null, "Codex has answered. This turn has not ended yet."],
+    ["claude", [PROMPT, call], null, WAITS("Claude")],
+    ["claude", [PROMPT, call], "done", WAITS("Claude")],
+    ["claude", [PROMPT, call], "working", WAITS("Claude")],
+    ["claude", [PROMPT, call], "blocked", "Claude is waiting for you in the terminal."],
+    ["claude", answered, "idle", "Claude has answered. This turn has not ended yet."],
+  ]) {
+    const { v } = await live(name, events, status);
+    expect([name, status, note(v)]).toEqual([name, status, says]);
   }
-});
-
-test("a running Codex turn that has answered is not said to have been stopped", async () => {
-  const { v } = await live("codex", [PROMPT, call, answer, call], null);
-  expect(note(v)).toBe("Codex has answered. This turn has not ended yet.");
 });
 
 test("a Codex turn left open by an agent that exited, or in a guessed session, may have been stopped", async () => {
@@ -76,24 +82,6 @@ test("a Codex turn left open by an agent that exited, or in a guessed session, m
   expect(note(v)).toBe(STOPPED);
   v.res = { ...v.res, guess: false };
   expect(note(v)).toBe(WAITS("Codex"));
-});
-
-test("beside Claude Code a working or blocked status is said as before", async () => {
-  const { v } = await live("claude", [PROMPT, call], "working");
-  expect(note(v)).toBe(WAITS("Claude"));
-  state.terminals[0].status = "blocked";
-  expect(note(v)).toBe("Claude is waiting for you in the terminal.");
-});
-
-// Seen about 6 s into a running Claude Code turn: the prompt was in the transcript and the
-// status the pane had for the terminal was not working yet.
-test("a Claude Code turn whose status is not working yet is not said to have been stopped", async () => {
-  for (const status of [null, "idle", "done"]) {
-    const { v } = await live("claude", [PROMPT, call], status);
-    expect(note(v)).toBe(WAITS("Claude"));
-  }
-  const { v } = await live("claude", [PROMPT, call, answer, call], "idle");
-  expect(note(v)).toBe("Claude has answered. This turn has not ended yet.");
 });
 
 test("a status that says the agent is not at work, with the transcript still for a while, may mean the turn stopped", async () => {

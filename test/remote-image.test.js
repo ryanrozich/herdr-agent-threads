@@ -517,6 +517,8 @@ test("with no session server on m1 the tile still says where the image is", asyn
   const { v, cx } = await paneOn("m1/t4");
   expect(words(v, cx)).toContain("Image on m1, not shown yet");
   expect(v.imgDue ?? []).toEqual([]);
+  // No image.sh is run there (its path first; the scripts' first look names it among the files it writes).
+  expect(H.log.filter((e) => e[0] === "exec-on" && String(e[3]).endsWith("/image.sh"))).toEqual([]);
 }, 60000);
 
 // The fake machine's server with a say over each image request: what(req) gives a reply line's

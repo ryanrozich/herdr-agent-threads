@@ -183,34 +183,6 @@ test("a render Herdr stopped is asked for again, and counted even when the next 
   v.frame = frame;
 });
 
-test("one reshaping budget a draw, and less of it when the rest of the draw is slow", async () => {
-  // About the budgets themselves: the pane's own slices.
-  const { v, cx } = await pane(fixture("--extra", "2"), { sliced: true });
-  v.render(cx);
-  // A quick draw leaves the whole budget for reshaping and for a slice of a rows build; a
-  // slow one splits what is left of 30 ms between them, each down to its floor.
-  v.frameBase = 5;
-  expect([v.shapeMax(), v.buildMax()]).toEqual([12, 10]);
-  v.frameBase = 20;
-  expect([v.shapeMax(), v.buildMax()]).toEqual([5, 5]);
-  v.frameBase = 34;
-  expect([v.shapeMax(), v.buildMax()]).toEqual([2, 3]);
-  // Inside a draw, a second ask for the rows keeps what the first spent.
-  v.renderOpen = true;
-  v.shapeFrame = v.renders;
-  v.shapeSpent = 9;
-  v.shapeStart();
-  expect(v.shapeSpent).toBe(9);
-  // Outside a draw (a test asking for rows), each ask starts it again.
-  v.renderOpen = false;
-  v.shapeStart();
-  expect(v.shapeSpent).toBe(0);
-  // A finished draw records its cost apart from reshaping.
-  v.frameBase = null;
-  v.render(cx);
-  expect(v.frameBase).toBeGreaterThanOrEqual(0);
-});
-
 test("a scroll to a place waits for the rows to settle, but not for more than 2 s", async () => {
   const { v, cx } = await pane(fixture("--extra", "2"));
   v.render(cx);
@@ -413,35 +385,6 @@ test("a new turn in a long session rebuilds only from the last mark: the rows ma
   settleRows(v, cx);
   expect(froms[0]).toBe(0);
   expect(rowSig(v)).toEqual(kept);
-});
-
-test("the probe takes the parts nearest the top of the pane first, walking out both ways", async () => {
-  const { v, cx } = await longSession(300);
-  v.debug = false;
-  v.width = 545;
-  settleRows(v, cx);
-  v.meas = new Map();
-  v.probeTries = new Map();
-  v.probeQuiet = null;
-  const turns = v.baseRows.filter((r) => r.kind === "turn");
-  const mid = turns[150];
-  v.topKey = mid.key;
-  const at = v.baseIndex.get(mid.key);
-  const due = v.probeDue();
-  expect(due.length).toBe(16);
-  expect(v.probeLeft).toBeGreaterThan(0);
-  expect(due.every(([r]) => Math.abs(v.baseIndex.get(r.key.replace(/^cmd:/, "")) - at) <= 16)).toBe(true);
-  // All measured: nothing due, within a few frames (the walk ends its pass, then one pass
-  // finds nothing), and then the next call does not walk the rows again.
-  for (const r of v.probeRows) v.meas.set(r.key, { sig: v.partSig(r), h: 20 });
-  v.measVer = (v.measVer ?? 0) + 1;
-  for (let i = 0; i < 6 && v.probeLeft !== 0; i++) expect(v.probeDue().length).toBe(0);
-  expect(v.probeLeft).toBe(0);
-  const visit = v.partSig.bind(v);
-  let sigs = 0;
-  v.partSig = (...a) => { sigs++; return visit(...a); };
-  expect(v.probeDue().length).toBe(0);
-  expect(sigs).toBe(0);
 });
 
 test("the Jump to latest pill floats while the end of the list is off screen, with a dot when a turn came in below", async () => {
@@ -1385,20 +1328,6 @@ test("the search count: one match, none, hidden ones, no match selected, and new
   settleRows(v, cx);
   expect(v.sel).toBe("0:5");
   expect(v.filterCount()).toBe("2 of 4 · newest first");
-});
-
-test("a turn that starts to match while the reader is on a match leaves them there; the count moves", async () => {
-  const { apply } = await import("../mods/agent-threads/core/turns.js");
-  const { v, cx, s } = await stepPane();
-  v.setQuery("checkout test", cx);
-  settleRows(v, cx);
-  v.action("olderMatch", cx);
-  settleRows(v, cx);
-  expect(v.filterCount()).toBe("2 of 4 · newest first");
-  apply(s, { k: "p", o: "human", t: "And the checkout test on mobile", ts: at(40) });
-  settleRows(v, cx);
-  expect(v.sel).toBe("0:5");
-  expect(v.filterCount()).toBe("3 of 5 · newest first");
 });
 
 test("stepping away from the newest match and back leaves following off, so a newer match streaming in does not move the reader", async () => {

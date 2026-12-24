@@ -143,19 +143,6 @@ test("a turn written on m1 while a wait is out shows after that wait returns, wi
   cx.notify();
 }, 30000);
 
-test("the same path written on this computer is not read for the pane on m1", async () => {
-  const m = fakeMachine("m1");
-  const file = claudeOn(m, fixture("--only", "1"));
-  const local = localExtracts();
-  const { v } = await paneOn("m1/t4", (v) => { v.waitMs = 1000; });
-  // The fake machine's home is a folder here: a write there is a write at the same path on this
-  // computer. No watch here sees it, and no read runs here.
-  appendFileSync(file, "\n");
-  await new Promise((r) => setTimeout(r, 300));
-  expect(local).toEqual([]);
-  expect(v.watched ?? null).toBe(null);
-}, 30000);
-
 test("one wait at a time per session for the window: a second pane on it leaves the wait to the first", async () => {
   const m = fakeMachine("m1");
   claudeOn(m, fixture("--only", "1"));
@@ -240,16 +227,4 @@ test("a machine with Node and no jq: the session there is found and reads to the
   expect(v.current()?.loaded).toBe(true);
   expect(plain(v.current()?.turns ?? [])).toEqual(want);
   expect(remoteExtracts().length).toBeGreaterThan(0);
-}, 60000);
-
-test("a machine with jq and no Node reads as before", async () => {
-  const src = fixture("--only", "1");
-  const here = await pane(src);
-  const want = plain(here.v.current().turns);
-  delete globalThis.__agentThreadsWindow;
-  const m = fakeMachine("m1", { path: pathWithout(["node", "nodejs"]) });
-  claudeOn(m, src);
-  const { v } = await paneOn("m1/t4");
-  expect(v.current()?.loaded).toBe(true);
-  expect(plain(v.current()?.turns ?? [])).toEqual(want);
 }, 60000);

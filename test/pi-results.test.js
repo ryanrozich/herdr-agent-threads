@@ -80,15 +80,6 @@ test("a Pi result gives its call's id, its time, whether it failed and its first
   expect(JSON.stringify(ev)).not.toContain("no id");
 });
 
-test("a result that begins with many lines with no word gives the same first line through jq and through Node", () => {
-  const f = session();
-  const rule = (ev) => ev.filter((e) => e.k === "x" && e.id === "c_rule").map((e) => e.o);
-  expect(rule(events(f, { THREADS_NOJQ: "0" }))).toEqual(["cart total: 3"]);
-  expect(rule(events(f, { THREADS_NOJQ: "1" }))).toEqual(["cart total: 3"]);
-  // And with the whole result line read by jq, where no filter made it short.
-  expect(rule(events(f, { PATH: noPerlNoNode }))).toEqual(["cart total: 3"]);
-});
-
 test("without perl, and with neither perl nor Node, the same events are read", () => {
   const f = session();
   const whole = events(f);

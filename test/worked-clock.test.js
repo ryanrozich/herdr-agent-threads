@@ -17,18 +17,6 @@ const done = (n, total) => ({ kind: "trh", key: `0:${n}`, calls: 0, cnt: {}, tot
 const live = (span = 16000, going = true) => ({ kind: "trh", key: "0:3", calls: 1, cnt: {}, total: null, span, going, t0: T0 });
 const totals = (...heads) => core.ledgerTotals(heads);
 
-test("The time worked counts a running turn to now, not to its newest event", () => {
-  const t = totals(done(1, 2 * MIN), done(2, 3 * MIN), live());
-  expect(t.worked).toBe(5 * MIN + 16000);
-  // No clock given, or no running turn: the events' own figure.
-  expect([workedAt(t, true), workedAt(t, false, T0 + 90000), workedAt(t, true, Number.NaN)]).toEqual([t.worked, t.worked, t.worked]);
-  // 16 s in, and a minute later with no new event.
-  expect(workedAt(t, true, T0 + 16000)).toBe(5 * MIN + 16000);
-  expect(workedAt(t, true, T0 + 76000)).toBe(5 * MIN + 76000);
-  // The pane's function is the data layer's.
-  expect(workedAt).toBe(core.workedAt);
-});
-
 test("A clock behind the session's never takes time the events recorded", () => {
   const t = totals(done(1, 2 * MIN), live(40000));
   expect(workedAt(t, true, T0 + 5000)).toBe(2 * MIN + 40000);

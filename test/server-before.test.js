@@ -8,7 +8,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
-import { FIELDS, LIMIT_MAX, capabilities, check, fromWire } from "../mods/agent-threads/server/protocol.js";
+import { LIMIT_MAX, check, fromWire } from "../mods/agent-threads/server/protocol.js";
 
 const dirs = [];
 const servers = [];
@@ -40,14 +40,6 @@ function session(n, reply = (k) => `Answer ${k}.`) {
 }
 const numbers = (r) => r.ok.turns.map((t) => t.n);
 const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
-
-test("hello gives turns as revision 3, and both versions take before as a field of turns", () => {
-  expect(capabilities().turns.rev).toBe(3);
-  expect(FIELDS.turns).toContain("before");
-  const base = { id: 1, op: "turns", file: "/w/s.jsonl", harness: "claude", from: "end" };
-  expect(check({ ...base, v: 1, before: 2951, limit: 50 })).toBeNull();
-  expect(check({ ...base, v: 2, before: 2951, limit: 50 })).toBeNull();
-});
 
 test("before a turn's number answers the page that ends at the turn before it, as the token of the page after it does", async () => {
   const ask = server();

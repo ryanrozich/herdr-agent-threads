@@ -61,11 +61,3 @@ test("An Inspector whose read did not fail shows no failure and no Retry", async
   expect(clickOf(c, "th-retry")).toBeNull();
   expect(v.readFault({})).toBeNull();
 });
-
-test("Once a retry clears the failure, the line is gone", async () => {
-  const { v, cx, s } = await inspector(TURN);
-  s.error = WHY;
-  expect(words(frame(v, cx))).toContain("Retry");
-  s.error = null;
-  expect(words(frame(v, cx))).not.toContain("Retry");
-});

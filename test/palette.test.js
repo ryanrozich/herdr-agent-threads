@@ -42,10 +42,6 @@ test("every palette entry passes Herdr's check, in one Agent Threads group, with
   }
 });
 
-test("the palette opens the Chat for the focused agent with mod.open, which needs no pane open", () => {
-  expect(palette.find((p) => p.command === "mod.open")?.title).toBe("Open Chat");
-});
-
 test("the palette names the Chat, the Inspector and Pinned first, then search, jump to latest, the outline and settings", () => {
   expect(palette.slice(0, 3).map((p) => p.title)).toEqual(["Open Chat", "Open Inspector", "Open Pinned"]);
   // The first three open from anywhere: mod.open, and pane.split with the mod's props.

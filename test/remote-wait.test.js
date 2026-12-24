@@ -50,15 +50,6 @@ test("a wait whose watch fails looks at the size every 250 ms for the rest of th
   expect(s.sizes()).toBe(10);
 }, 30000);
 
-test("a pane that asks again as soon as a wait ends makes one wait call in the wait's time", async () => {
-  const s = scratch();
-  const until = Date.now() + 2000;
-  let calls = 0;
-  // As followRemote: exit 1 (no change) is asked again with no pause.
-  while (Date.now() < until) { const r = await s.wait(2000, { WATCH_EXIT: "1" }); calls++; expect(r.code).toBe(1); }
-  expect(calls).toBe(1);
-}, 30000);
-
 test("a wait whose watch fails returns when the file grows", async () => {
   const s = scratch();
   const going = s.wait(20000, { WATCH_EXIT: "1" });

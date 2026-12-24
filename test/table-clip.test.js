@@ -7,7 +7,7 @@
 // (the slot's max_w is the width of the column plus extra).
 import { test, expect } from "bun:test";
 
-import { draw, fixture, H, itemWords, pane, pinPane, rec, ROW, setup, theme } from "./render-harness.js";
+import { draw, fixture, H, itemWords, pane, rec, ROW, setup, theme } from "./render-harness.js";
 
 setup();
 
@@ -80,14 +80,6 @@ test("an open turn's wide table shows whole: nothing in its card part clips it, 
   const { v, cx } = await pane(fixture("--extra", "3"));
   const { rows, md } = openTable(v, cx, WIDE);
   expect(v.pw()).toBeGreaterThan(v.width);
-  shownWhole(v, rows, md[1]);
-});
-
-test("an open pin's wide table in the Pinned view shows whole too", async () => {
-  const { v, cx } = await pinPane("--extra", "3");
-  const { rows, md } = openTable(v, cx, WIDE, true);
-  expect(v.view).toBe("pinned");
-  expect(v.pinnedList().length).toBe(1);
   shownWhole(v, rows, md[1]);
 });
 

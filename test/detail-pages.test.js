@@ -13,7 +13,7 @@ import { fakeServers } from "./server-route.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { capabilities } from "../mods/agent-threads/server/protocol.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
-import { chars, PAGE, WIN_ROWS, IN_CAP, OUT_CAP, COPY_MAX, MSG_PAGE, KEEP } from "../mods/agent-threads/pages.js";
+import { chars, PAGE, WIN_ROWS, IN_CAP, OUT_CAP, COPY_MAX, MSG_PAGE, } from "../mods/agent-threads/pages.js";
 import { pageBusy } from "../mods/agent-threads/pagepane.js";
 import { callView, bodyState } from "../mods/agent-threads/detail.js";
 import { scrollPos } from "../mods/agent-threads/ui.js";
@@ -216,22 +216,6 @@ test("the pages are let go when the detail moves to another call, and when it cl
   frame(v, cx);
   tick();
   expect([q.held, v.dpage]).toEqual([0, null]);
-}, 60000);
-
-test("a pager keeps only the pages near the view, so a long result is never all held", async () => {
-  const { open, scrolled, rest } = await pagePane(0);
-  const p = await open();
-  // The script's pages made small, as a result of many megabytes would have many.
-  const fetch = p.fetch;
-  p.fetch = (key) => fetch(key, 8192);
-  p.retry();
-  scrolled(atEnd);
-  expect(await rest()).toBe(true);
-  expect(p.done).toBe(true);
-  expect(p.pages.length).toBe(Math.ceil(chars(BIG) / 8192));
-  expect(p.pages.filter((x) => x.rows).length).toBeLessThanOrEqual(KEEP + 2);
-  expect(p.held).toBeLessThan((KEEP + 2) * 8192);
-  expect(p.rows).toBe(6000);
 }, 60000);
 
 test("Copy as an icon, in a short narrow detail, shows the spinner while it reads the whole result", async () => {

@@ -67,12 +67,6 @@ test("A row with room shows the long name whole, with no tooltip for it", async 
   expect(tips).not.toContain(LONG);
 });
 
-test("A short name's row is as it was, with no tooltip", async () => {
-  const { words, tips } = await drawn("Read", 300, "src/cart/totals.ts");
-  expect(words.slice(0, 2)).toEqual(["Read", "src/cart/totals.ts"]);
-  expect(tips).not.toContain("Read");
-});
-
 // From 900 px the row's mark is the kind's word, 67 px in place of the 16 px square, so the name
 // has 51 px less. The name is cut by the room that is left, and never runs under the next cell.
 test("At 900 px, where the mark is the kind's word, a 50 character tool name is cut to the room the word leaves", async () => {

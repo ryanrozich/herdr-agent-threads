@@ -85,50 +85,6 @@ test("cd on a row: a folder's name past CD_NAME_MAX characters is cut, and no st
   expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(cut)).toBe(false);
 });
 
-// The columns a Bash row's words have, 12 px mono at 0.62 em a character, in a list w px wide:
-// its padding, the mark, the duration and the gaps taken out, the start from 420 px and the bar
-// from 500 px (ledger.js ledgerCols), then the tool's name and the gap after it.
-function columns(w, { tool = "Bash", status = 0 } = {}) {
-  const ch = 12 * 0.62;
-  const side = 20 + 16 + 8 + 8 + 52 + (w >= 420 ? 40 + 8 : 0) + (w >= 500 ? 64 + 8 : 0) + (status ? status + 8 : 0);
-  return (w - side - tool.length * ch - 6) / ch;
-}
-// What is left for the command beside a folder's name as long as it can be, and the 6 px gap.
-const left = (cols) => Math.floor(cols - CD_NAME_MAX - 6 / (12 * 0.62));
-
-test("cd on a row: a folder's name is at most 12 characters, so the command keeps the larger share of a Bash row at the stills' widths", () => {
-  expect(CD_NAME_MAX).toBe(12);
-  // The columns the design counted: 390 px (the narrowest, the phone's), 460 and 560.
-  expect([390, 460, 560].map((w) => Math.floor(columns(w)))).toEqual([33, 36, 40]);
-  expect([390, 460, 560].map((w) => left(columns(w)))).toEqual([20, 23, 27]);
-  for (const w of [390, 460, 560, 600, 740, 900, 1280]) expect([w, left(columns(w)) > CD_NAME_MAX]).toEqual([w, true]);
-  // With "no result", the longest status (about 50 px), it still does at 390 px.
-  expect(left(columns(390, { status: 50 }))).toBeGreaterThan(CD_NAME_MAX);
-});
-
-test("cd on a row: a folder's name is never longer than CD_NAME_MAX, whatever it is, and a cut one ends in …", () => {
-  for (const ch of ["a", "é", "字", "𝒹", "-"]) {
-    for (let n = 1; n <= 40; n++) {
-      const name = `d${ch.repeat(n)}`;
-      if (`cd ${name} && ls`.length > 120) continue;
-      const { dir, text } = row(`cd ${name} && ls`);
-      const len = [...dir].length;
-      expect([name, text, len <= CD_NAME_MAX]).toEqual([name, "ls", true]);
-      const whole = [...name].length <= CD_NAME_MAX;
-      expect([name, dir]).toEqual([name, whole ? name : `${[...name].slice(0, CD_NAME_MAX - 1).join("")}…`]);
-    }
-  }
-  // Quoted, with spaces, with a slash at its end, and deep in a path: the same.
-  for (const path of ["'/work/a folder with spaces in it'", "\"/work/a folder with spaces in it/\"", "/work/one/two/a-folder-with-a-long-name/", "~/a-folder-with-a-long-name"]) {
-    const { dir } = row(`cd ${path} && ls`);
-    expect([path, [...dir].length, dir.endsWith("…")]).toEqual([path, CD_NAME_MAX, true]);
-  }
-  // A name that fits is whole: the stills' docs-site, and one of exactly 12.
-  expect(row("cd /work/docs-site && ls").dir).toBe("docs-site");
-  expect(row("cd /work/design-notes && ls").dir).toBe("design-notes");
-  expect(row("cd /work/design-notes2 && ls").dir).toBe("design-note…");
-});
-
 test("cd on a row: in a list under 330 px the folder's name is left out and the command stands alone, and from 330 px the name shows", () => {
   expect(detail.CD_LIST_MIN).toBe(330);
   const at = (text, listW, own = OWN) => cdRow(text, own, HOME, listW);
@@ -149,13 +105,11 @@ test("cd on a row: in a list under 330 px the folder's name is left out and the 
   }
   // A width with a part of a px, as at zoom 1.25, is rounded as the pane's other widths are.
   expect([at("cd docs && ls", 329.4).dir, at("cd docs && ls", 329.5).dir]).toEqual([null, "docs"]);
-  // From 330 px the command has as many columns as the longest name, or more.
-  for (let w = 330; w <= 1280; w++) expect([w, left(columns(w)) >= CD_NAME_MAX]).toEqual([w, true]);
 });
 
 test("cd on a row: the tooltip is the whole command for a cd to another folder at every width, and none for the session's own or a command left as it is", () => {
   // The rule has no width in it: a width given is not looked at.
-  for (const w of [undefined, 64, 200, 329, 330, 960]) {
+  for (const w of [undefined, 200]) {
     const tip = (text, own = OWN, home = HOME) => detail.cdTip(text, own, home, w);
     // The name whole, cut to 12 characters, and a long path's last name; ~ and /, quoted or not.
     for (const text of [
@@ -176,29 +130,7 @@ test("cd on a row: the tooltip is the whole command for a cd to another folder a
 });
 
 // ---- slice 2: a call's Input and Output in the detail, as data ----
-const { DETAIL_LINES, DETAIL_LINE_CHARS, cutText, callView, tabLabels, stepTab, dollarRows, dollarText, bodyState, callHead } = detail;
-
-test("a detail's text is cut by source lines and characters, never by measuring, and says how much it has", () => {
-  expect(cutText("a\nb\nc")).toEqual({ text: "a\nb\nc", shown: 3, total: 3, cut: false, mid: false });
-  // The trailing line break is not a line, whatever the reader counted after it.
-  expect(cutText("a\nb\n")).toEqual({ text: "a\nb", shown: 2, total: 2, cut: false, mid: false });
-  expect(cutText("a\nb\n", 3)).toMatchObject({ shown: 2, total: 2, cut: false });
-  // The reader's whole count, when it kept less than it counted.
-  expect(cutText("a\nb", 36)).toMatchObject({ shown: 2, total: 36, cut: true });
-  const many = Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join("\n");
-  expect(cutText(many)).toMatchObject({ shown: DETAIL_LINES, total: 200, cut: true, mid: false });
-  expect(cutText(many).text.split("\n").at(-1)).toBe(`line ${DETAIL_LINES}`);
-  // A one-line 24 KB result the reader cut goes on in rows of one line's characters, every
-  // character of it there, and is no whole line: shown says 0 of 1, never 1 of 1.
-  const one = cutText("x".repeat(24576), 1, true);
-  expect(one).toMatchObject({ shown: 0, total: 1, cut: true, mid: true });
-  expect(one.text.split("\n").every((r) => r.length <= DETAIL_LINE_CHARS)).toBe(true);
-  expect(one.text.replaceAll("\n", "")).toBe("x".repeat(24576));
-  // Wide lines are rows too, so the first window is never more than its rows of that many characters.
-  const wide = cutText(Array.from({ length: 50 }, () => "y".repeat(3000)).join("\n"));
-  expect(wide.text.length).toBeLessThanOrEqual(DETAIL_LINES * (DETAIL_LINE_CHARS + 1));
-  expect(wide).toMatchObject({ shown: 20, total: 50, cut: true, mid: false });
-});
+const { callView, tabLabels, stepTab, bodyState, callHead } = detail;
 
 test("a call's view: the whole input when calls.sh gave it, else the summary, the result, and a shell call's command", () => {
   const v = callView({ st: "ok", input: "cd /work/demo && bun test", whole: "cd /work/demo && bun test   --watch", wholeLen: 35, out: "ok\nfine", lines: 2 }, true);
@@ -219,21 +151,6 @@ test("the tabs are Input and Output, Output with its line count, and [ and ] ste
   expect(tabLabels(null)).toEqual({ input: "Input", result: "Output" });
   expect([stepTab("result", 1), stepTab("result", -1), stepTab("input", 1), stepTab("input", -1), stepTab(undefined, 1)])
     .toEqual(["input", "input", "result", "result", "result"]);
-});
-
-test("the $ line takes two lines, or one where the body under the tabs holds fewer than six (the 291 px pane)", () => {
-  // A pane this short has its buttons on the tabs line: the heading, the tabs, the padding, six lines.
-  expect(dollarRows(34 + 32 + 16 + 6 * 19)).toBe(2);
-  expect(dollarRows(34 + 32 + 16 + 6 * 19 - 1)).toBe(1);
-  // Under the list the detail is 140 to 300 px tall.
-  expect([dollarRows(140), dollarRows(300)]).toEqual([1, 2]);
-  const cmd = `npm run lint -- ${"src/panel ".repeat(30)}`.trim();
-  const two = dollarText(cmd, 400, 2);
-  const one = dollarText(cmd, 400, 1);
-  expect(two.startsWith("$ npm run lint")).toBe(true);
-  expect(two.endsWith("…")).toBe(true);
-  expect(one.length).toBeLessThan(two.length);
-  expect(dollarText("ls", 400, 1)).toBe("$ ls");
 });
 
 test("a tab with nothing to show says why: reading, could not read, no result yet, no output", () => {

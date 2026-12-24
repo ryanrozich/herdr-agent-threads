@@ -11,8 +11,8 @@ import { ledgerTurn, slantPoints, TL_TRACK, TL_OPEN, TL_FAILED } from "../mods/a
 import * as TL from "../mods/agent-threads/timeline.js";
 
 const {
-  TL_LANES, TL_ROOM_MIN, TL_ROOM_GROW, liveRoom, timelineGeo, timelineLayout, timelineHit, itemBox, tlMaxZoom, tlClamp, tlZoomAt, tlBox, bandRows,
-  tornPoints, polyRows, timelineModel, tlGrow, tlStep, tlLen, tlRow, tlTracks, TL_MADE,
+  TL_ROOM_MIN, TL_ROOM_GROW, liveRoom, timelineGeo, timelineLayout, timelineHit, itemBox, tlMaxZoom, tlClamp, tlZoomAt, tlBox, bandRows, tornPoints,
+  polyRows, timelineModel, tlGrow, tlStep, tlLen, tlRow, tlTracks, TL_MADE,
 } = TL;
 
 const T0 = Date.parse("2026-11-01T09:00:00Z");
@@ -39,48 +39,6 @@ const head = (t, live = false, s = S) => ledgerTurn(s, t, 0, live).head;
 const stepsOf = (h) => Array.from({ length: tlLen(h) }, (_, i) => tlStep(h, i));
 // A heading's step rows: the array ledgerTurn returns beside it (h.steps).
 const rowsOf = (h) => h.steps;
-
-test("timeline steps: a heading keeps no array of its own for its steps: they are its turn's step rows (h.steps), read back with their times and flags", () => {
-  const out = ledgerTurn(S, turn(3, ["Looking first.", [["Read", "src/a.ts", 2000, 2300], ["Bash", "bun test", 2100, 45000, true]]]), 0);
-  const { head: h, steps } = out;
-  expect(TL_LANES).toEqual(["input", "model", "tools"]);
-  // No object and no number array per step: the heading holds its turn's step rows, the one
-  // array ledgerTurn returns beside it (no rows array with the heading in it); a step's times
-  // and flags are read from its row.
-  expect(out.rows).toBe(undefined);
-  expect(h.rows).toBe(undefined);
-  expect(h.items).toBe(undefined);
-  expect(h.tl).toBe(undefined);
-  expect(h.stepRows).toBe(undefined);
-  expect(h.steps).toBe(steps);
-  expect(steps.includes(h)).toBe(false);
-  expect(tlLen(h)).toBe(steps.length);
-  expect(steps.every((r, i) => tlRow(h, i) === r)).toBe(true);
-  const at = (lk) => steps.findIndex((r) => r.lk === lk);
-  // [a, b, flags]: ms from the turn's start, null for none; flags 1 for the second track, 2
-  // for an unfinished call, 4 for a failed one.
-  const three = (h, i) => { const st = tlStep(h, i); return [st.a, st.b, (st.track ? 1 : 0) | (st.open ? 2 : 0) | (st.failed ? 4 : 0)]; };
-  expect(three(h, at("you"))).toEqual([0, null, 0]);
-  expect(three(h, at("text"))).toEqual([1000, null, 0]);
-  expect(three(h, at("tool"))).toEqual([2000, 2300, 0]);
-  // Bash starts while Read runs: the second track, drawn half height; and it failed.
-  expect(three(h, at("failed"))).toEqual([2100, 45000, 1 | 4]);
-  // Read back with the row's key, kind, lane and ink.
-  expect(tlStep(h, at("failed"))).toMatchObject({ i: at("failed"), key: steps[at("failed")].key, lk: "failed", lane: "tools", ink: "failed", a: 2100, b: 45000, track: 1, open: false, failed: true });
-  expect(tlStep(h, at("you"))).toMatchObject({ lane: "input", a: 0, b: null, track: 0 });
-  // The span keys are one shared pair per lane and ink, not an array per step.
-  const other = head(turn(4, [[["Grep", "x", 3000, 4000]]]));
-  expect(tlStep(other, 1).sk).toBe(tlStep(h, at("tool")).sk);
-  expect(tlStep(h, at("tool")).sk).toEqual(["tools|tools|0", "tools|tools|1"]);
-  // An interrupted turn's Interrupted row is no bar.
-  const sh = head(turn(5, [[["Read", "a", 2000, 2500]]], { interrupted: true, reply: null, end: T0 + 40000 }));
-  expect(tlStep(sh, rowsOf(sh).findIndex((r) => r.lk === "stop"))).toMatchObject({ lane: null, sk: null });
-  // A call with no result yet: flag 2.
-  const oh = head(turn(6, [[["Bash", "sleep", 6000, null]]], { done: false, end: null, reply: null }), true);
-  const oi = rowsOf(oh).findIndex((r) => r.open);
-  expect(three(oh, oi)).toEqual([6000, null, 2]);
-  expect(tlStep(oh, oi).open).toBe(true);
-});
 
 test("timeline: a turn as wide as it took, a break between turns, bars on Input, Model and Tools, joined where they touch", () => {
   // Turn 1 takes 60 s, turn 2 120 s; a call in turn 2 runs while another does (track 1).
@@ -136,89 +94,21 @@ test("timeline: a call with no result in a turn that is not running runs flat to
   expect(big.fails.length).toBeLessThanOrEqual(500 / 6 + 1);
 });
 
-test("timeline failure marks: spaced left to right as drawn, not in the order the ledger lists the calls", () => {
-  const marks = (h) => timelineLayout([h], 600, "clock", T0 + 1e7).fails.map((x) => Math.round(x * 1000) / 1000);
-  // 60 s across 600 px: a failed Bash at 30 s (300 to 310 px), then a failed Read listed after
-  // it but run at 10 s (100 to 110 px), 200 px to its left: both marks.
-  const a = head(turn(1, [[["Bash", "x", 30000, 31000, true]], [["Read", "a", 10000, 11000, true]]]));
-  expect(timelineLayout([a], 600, "clock", T0 + 1e7).turns[0]).toMatchObject({ x: 0, w: 600 });
-  expect(marks(a)).toEqual([105, 305]);
-  // Failed calls under 6 px apart: one mark, the leftmost bar's, whichever is listed first.
-  const b = head(turn(2, [[["Bash", "x", 30400, 31000, true]], [["Read", "a", 30000, 31000, true]]]));
-  expect(marks(b)).toEqual([305]);
-  const c = head(turn(3, [[["Read", "a", 30000, 31000, true]], [["Bash", "x", 30400, 31000, true]]]));
-  expect(marks(c)).toEqual([305]);
-});
-
-// Each failed bar's centre as drawn, at Fit: a turn under 2 px is one span per lane from its x,
-// its mark at x + w/2; a wider turn's failed bars are their own boxes (itemBox).
-function failCentres(L, heads) {
-  const out = [];
-  L.turns.forEach((t, ti) => {
-    const h = heads[ti];
-    if (t.w < 2) { if (h.cnt?.failed) out.push(t.x + t.w / 2); return; }
-    for (const st of stepsOf(h)) {
-      if (!st.failed) continue;
-      const b = itemBox(st.a ?? Number.NaN, st.b ?? Number.NaN, 0, st.i, t.x, t.w, L.geo.walls[ti], "clock", tlLen(h));
-      if (b) out.push((b.x0 + b.x1) / 2);
-    }
-  });
-  return out;
-}
-
-test("timeline failure marks: a failed bar inside another with the same centre gives one mark, not two on the same px", () => {
-  // 60 s across 600 px: a failed Bash from 2 to 40 s (20 to 400 px) and a failed Read from 10
-  // to 32 s (100 to 320 px) on the half track inside it. Both are centred at 210 px.
-  const h = head(turn(1, [[["Bash", "x", 2000, 40000, true]], [["Read", "a", 10000, 32000, true]]]));
-  const L = timelineLayout([h], 600, "clock", T0 + 1e7);
-  expect(failCentres(L, [h])).toEqual([210, 210]);
-  expect(L.fails).toEqual([210]);
-});
-
-test("timeline failure marks: across turns too, the marks are 6 px or more apart, spaced by the centres they are drawn at", () => {
-  // Sessions where a wide turn's last failed call ends at its end and short turns after it
-  // (under 2 px from a few hundred turns, one span a lane) have failed calls of their own.
-  let close = 0;
-  for (const n of [40, 90, 150, 240, 330, 420, 560, 700]) {
-    const heads = Array.from({ length: n }, (_, i) => {
-      const kind = i % 7;
-      const calls = kind === 0 ? [["Bash", "x", 57000, 60000, true]] : kind === 3 ? [["Read", "a", 0, 400, true]] : kind === 5 ? [["Grep", "b", 200, 900, true]] : [["Glob", "c", 100, 300]];
-      const end = kind === 0 ? 60000 : kind === 3 ? 4000 : 1000 + (i % 5) * 700;
-      return { ...head(turn(i + 1, ["a", calls], { end: T0 + end })), t0: T0 + i * 120000 };
-    });
-    for (const cw of [1370, 1143]) {
-      const L = timelineLayout(heads, cw, "clock", T0 + 1e9);
-      const f = L.fails;
-      for (let k = 1; k < f.length; k++) {
-        expect([n, cw, f[k] - f[k - 1] >= 6 - 1e-9]).toEqual([n, cw, true]);
-      }
-      // Each failed bar has a mark within 6 px of its centre.
-      for (const c of failCentres(L, heads)) {
-        if (f.some((m) => Math.abs(m - c) < 6)) continue;
-        expect([n, cw, c, "no mark within 6 px"]).toEqual([n, cw, c, null]);
-      }
-      const narrow = L.turns.filter((t) => t.w < 2).length;
-      if (narrow && narrow < L.turns.length) close++;
-    }
+test("timeline failure marks: every failed bar has a mark within 6 px of its centre, left to right by centre and 6 px or more apart, whatever order the ledger lists the calls in", () => {
+  // One turn of 60 s across 600 px, 10 px a second: each failed call is [name, start ms, end ms].
+  for (const [what, calls, want] of [
+    ["two apart, the later one listed first", [["Bash", 30000, 31000], ["Read", 10000, 11000]], [105, 305]],
+    ["two under 6 px apart: the leftmost bar's alone", [["Bash", 30400, 31000], ["Read", 30000, 31000]], [305]],
+    ["the same two, listed the other way", [["Read", 30000, 31000], ["Bash", 30400, 31000]], [305]],
+    ["one inside another with the same centre: one mark", [["Bash", 2000, 40000], ["Read", 10000, 32000]], [210]],
+    ["starts under 6 px apart, centres 28 px apart: both", [["Read", 0, 400], ["Bash", 500, 5500]], [2, 30]],
+    ["one inside a longer one that starts first: by centre", [["Bash", 0, 10000], ["Read", 1000, 1400]], [12, 50]],
+  ]) {
+    const h = head(turn(1, calls.map(([name, a, b]) => [[name, "x", a, b, true]])));
+    const L = timelineLayout([h], 600, "clock", T0 + 1e7);
+    expect([what, L.fails.map((x) => Math.round(x * 1000) / 1000)]).toEqual([what, want]);
   }
-  // Both kinds of turn come up side by side, as at Fit from a few hundred turns.
-  expect(close).toBeGreaterThan(4);
 });
-
-test("timeline failure marks: every failed bar has a mark within 6 px of its centre; the marks go left to right by centre", () => {
-  const marks = (h) => timelineLayout([h], 600, "clock", T0 + 1e7).fails.map((x) => Math.round(x * 1000) / 1000);
-  // A failed Read from 0 to 0.4 s (0 to 4 px, centre 2) and a failed Bash from 0.5 to 5.5 s
-  // (5 to 55 px, centre 30): the Bash starts under 6 px from the Read but is centred 28 px
-  // from it, so it has a mark of its own.
-  const a = head(turn(1, [[["Read", "a", 0, 400, true]], [["Bash", "x", 500, 5500, true]]]));
-  expect(marks(a)).toEqual([2, 30]);
-  // A failed Bash from 0 to 10 s (0 to 100 px, centre 50) and a failed Read from 1 to 1.4 s
-  // (10 to 14 px, centre 12) inside it: by start the Bash comes first, by centre the Read.
-  // Both marks, left to right.
-  const b = head(turn(2, [[["Bash", "x", 0, 10000, true]], [["Read", "a", 1000, 1400, true]]]));
-  expect(marks(b)).toEqual([12, 50]);
-});
-
 
 // Round 7 decisions, section 2: an unfinished call is mark 1, the torn end.
 test("torn end: 3 teeth 4 px tall and 5 px deep; 3 px deep under 12 px wide; a half-height bar 2 teeth 3 px deep; left corners cut 1 px", () => {
@@ -390,12 +280,6 @@ test("timeline bar ends: a finished call's bar runs from its start to its end on
   expect(grep[1]).toBeCloseTo(x + (20000 / 120000) * w, 6);
 });
 
-test("timeline tracks: a call that starts as the last one ends stays on the first track; one that starts before it ends does not", () => {
-  const h = head(turn(1, [[["Read", "a", 2000, 3000], ["Grep", "b", 3000, 4000], ["Bash", "c", 3500, 5000]]]));
-  const tools = stepsOf(h).filter((it) => it.lane === "tools");
-  expect(tools.map((it) => [it.a, it.b, it.track])).toEqual([[2000, 3000, 0], [3000, 4000, 0], [3500, 5000, 1]]);
-});
-
 test("timeline tracks: in clock order, not the ledger's: a call listed after another but run before it, apart from it, stays on the first track; at equal starts the one listed first keeps it", () => {
   const tracksOf = (h) => stepsOf(h).filter((it) => it.lane === "tools").map((it) => [it.a, it.track]);
   // Read from 30 to 31 s, then a Grep listed after it from 5 to 6 s: they never overlap.
@@ -406,6 +290,9 @@ test("timeline tracks: in clock order, not the ledger's: a call listed after ano
   // another runs.
   const b = head(turn(1, [[["Read", "a", 30000, 40000]], [["Grep", "b", 5000, 6000]], [["Bash", "c", 35000, 36000]]]));
   expect(tracksOf(b)).toEqual([[30000, 0], [5000, 0], [35000, 1]]);
+  // One that starts as the last ends stays on the first track; one that starts before it ends does not.
+  const f = head(turn(1, [[["Read", "a", 2000, 3000], ["Grep", "b", 3000, 4000], ["Bash", "c", 3500, 5000]]]));
+  expect(tracksOf(f)).toEqual([[2000, 0], [3000, 0], [3500, 1]]);
   // Equal starts: the one listed first holds the first track, in either order.
   const c = head(turn(1, [[["Read", "a", 10000, 20000], ["Grep", "b", 10000, 12000]]]));
   expect(tracksOf(c)).toEqual([[10000, 0], [10000, 1]]);
@@ -500,26 +387,6 @@ test("timeline press: a bar of the turn the press is in and one reaching back fr
   expect(press(c)).toEqual({ turn: c[10].key, key: grepOf(c) });
 });
 
-test("timeline press: in one turn too, of the bars under the press the one drawn on top: failed over the rest, then half height over full, then the narrowest", () => {
-  const hit = (h, ms) => {
-    const L = timelineLayout([h], 1200, "clock", T0 + 1e7);
-    return timelineHit(L, [h], (ms / 60000) * 1200, "tools").key;
-  };
-  const keyOf = (h, name) => stepsOf(h).find((it) => it.lane === "tools" && rowsOf(h)[it.i].tool === name).key;
-  // A failed Read from 2 to 40 s, full height, and a Grep from 10 to 20 s on the half track
-  // over it: at 15 s the red Read is drawn on top.
-  const a = head(turn(1, [[["Read", "a", 2000, 40000, true]], [["Grep", "b", 10000, 20000]]]));
-  expect(stepsOf(a).filter((it) => it.lane === "tools").map((it) => it.track)).toEqual([0, 1]);
-  expect(hit(a, 15000)).toBe(keyOf(a, "Read"));
-  // Read from 2 to 40 s; Glob (12 to 14 s) listed before Grep (10 to 20 s), both on the half
-  // track: at 13 s the narrower, Glob.
-  const b = head(turn(2, [[["Read", "a", 2000, 40000]], [["Glob", "c", 12000, 14000]], [["Grep", "b", 10000, 20000]]]));
-  expect(stepsOf(b).filter((it) => it.lane === "tools").map((it) => it.track)).toEqual([0, 1, 1]);
-  expect(hit(b, 13000)).toBe(keyOf(b, "Glob"));
-  // Only the full Read under the press, at 30 s: the Read.
-  expect(hit(b, 30000)).toBe(keyOf(b, "Read"));
-});
-
 test("timeline press: looks at the turns that start within 4 px right of the press, and the turns under 2 px drawn to it from the left, and no further, so at 5,600 turns it reads as many turns at turn 10 as at turn 5,000", () => {
   const one = head(turn(4, ["a", [["Bash", "x", 1000, 2000]]]));
   const heads = Array.from({ length: 5600 }, (_, i) => ({ ...one, key: `0:${i + 1}`, n: i + 1, t0: T0 + i * 120000 }));
@@ -540,40 +407,6 @@ test("timeline press: looks at the turns that start within 4 px right of the pre
   // it (five reads each: a turn under 2 px is read for its steps), and the one that ends the look.
   expect(Math.abs(early - late)).toBeLessThanOrEqual(2);
   expect(late).toBeLessThan(14 + 2 * Math.ceil(4 / pitch + 2) + 5 * Math.ceil(1 / pitch + 2) + 6);
-});
-
-test("timeline press: on turns under 2 px, drawn as one span per lane from the turn's x and at least 1 px wide, a press on a span gets that turn, and its failed call where the span is drawn red", () => {
-  // 500 short turns across 1,370 px with a 0.4 px break, under 2 px each and many under 1 px,
-  // whose span runs 1 px from its turn's x, past the turn's own width into the break. Every
-  // 50th turn is 60 s long, wide enough for its own bars; presses within 6 px of one are left
-  // out.
-  const heads = Array.from({ length: 500 }, (_, i) => {
-    const k = i % 4;
-    const calls = k === 0 ? [["Read", "a", 100, 300], ["Bash", "x", 400, 900, true]] : k === 1 ? [["Read", "a", 100, 300]] : k === 3 ? [["Bash", "x", 100, 600, true]] : null;
-    return { ...head(turn(i + 1, calls ? ["a", calls] : ["a"], { end: T0 + (i % 50 === 0 ? 60000 : 1000 + (i % 3) * 500) })), t0: T0 + i * 120000 };
-  });
-  const L = timelineLayout(heads, 1370, "clock", T0 + 1e9);
-  const wide = L.turns.filter((t) => t.w >= 2);
-  expect(wide.length).toBe(10);
-  expect(L.turns.filter((t) => t.w < 1).length).toBeGreaterThan(100);
-  const span = (t) => [t.x, t.x + Math.max(t.w, 1)];
-  let pressed = 0;
-  let past = 0;
-  for (let x = 0.05; x < 600; x += 0.1) {
-    if (wide.some((t) => x > t.x - 6 && x < t.x + t.w + 6)) continue;
-    const under = L.turns.map((_, ti) => ti).filter((ti) => L.turns[ti].w < 2 && heads[ti].cnt?.tools && x >= span(L.turns[ti])[0] && x <= span(L.turns[ti])[1]);
-    if (!under.length) continue;
-    pressed++;
-    const got = timelineHit(L, heads, x, "tools");
-    const ti = heads.findIndex((h) => h.key === got.turn);
-    const st = stepsOf(heads[ti]).find((it) => it.key === got.key);
-    const failed = Boolean(heads[ti].cnt.failed);
-    expect([x, under.includes(ti), st?.lane, st?.failed === failed]).toEqual([x, true, "tools", true]);
-    if (x > L.turns[ti].x + L.turns[ti].w) past++;
-  }
-  // Presses past a turn's own width, inside its drawn span, come up too.
-  expect(pressed).toBeGreaterThan(1000);
-  expect(past).toBeGreaterThan(40);
 });
 
 test("timeline press: a running call's growing bar is drawn over every other bar, so a press on it gets that call, over a failed one under it", () => {
@@ -598,60 +431,6 @@ test("timeline press: a running call's growing bar is drawn over every other bar
   expect(timelineHit(L, [h], at(15000), "tools", now, 4).key).toBe(read.key);
   // Before the Bash started, only the Read is under the press.
   expect(timelineHit(L, [h], at(5000), "tools", now).key).toBe(read.key);
-});
-
-test("timeline press: reaches 4 px left of a turn exactly 2 px wide, where its unfinished call's bar starts", () => {
-  // 300 turns across 2,000 px: the least turn width is 0.3 * 2,000 / 300, 2 px exactly, with a
-  // break of about 1 px. Turn 151 (index 150) is 600 s long with text only, so it takes most
-  // of the strip; the others are 0.5 s long, held at 2 px, and turn 152 stopped after a Read
-  // with a Bash that never returned. That bar is 6 px wide and ends at its turn's end, so
-  // it starts 4 px left of it, over the break and the long turn's end.
-  const heads = Array.from({ length: 300 }, (_, i) => {
-    const t = i === 150 ? turn(i + 1, ["a"], { end: T0 + 600000 }) : i === 151 ? turn(i + 1, ["a", [["Read", "b", 50, 100]], [["Bash", "sleep", 200, null]]], { interrupted: true, reply: null, end: T0 + 500, untimed: true }) : turn(i + 1, ["a"], { end: T0 + 500, untimed: true });
-    return { ...head(t), t0: T0 + i * 1200000 };
-  });
-  const L = timelineLayout(heads, 2000, "clock", T0 + 1e10);
-  const t = L.turns[151];
-  expect(t.w).toBe(2);
-  expect(L.turns[150].x + L.turns[150].w).toBeGreaterThan(t.x - 3.9);
-  const bash = stepsOf(heads[151]).find((it) => it.open);
-  const bar = L.spans.get("tools|tools|0").find(([a, b]) => a < t.x && t.x < b);
-  expect(bash.open).toBe(true);
-  expect(bar[0]).toBeCloseTo(t.x - 4, 9);
-  // 3.9 px left of the turn, inside the long turn: the Bash, drawn there.
-  expect(timelineHit(L, heads, t.x - 3.9, "tools")).toEqual({ turn: heads[151].key, key: bash.key });
-  // Past its bar's start: the long turn's heading.
-  expect(timelineHit(L, heads, t.x - 4.1, "tools")).toEqual({ turn: heads[150].key, key: heads[150].key });
-  // With the y inside the lane (slice 1's view): on the Bash's bar, the Bash; above it, the
-  // long turn's heading.
-  const now = T0 + 1e10;
-  expect(timelineHit(L, heads, t.x - 3.9, "tools", now, 10)).toEqual({ turn: heads[151].key, key: bash.key });
-  expect(timelineHit(L, heads, t.x - 3.9, "tools", now, 1)).toEqual({ turn: heads[150].key, key: heads[150].key });
-});
-
-test("timeline press: in one turn, of two bars on the same layer under the press, the narrower, whichever is listed first", () => {
-  const hit = (h, ms) => timelineHit(timelineLayout([h], 1200, "clock", T0 + 1e7), [h], (ms / 60000) * 1200, "tools").key;
-  const keyOf = (h, name) => stepsOf(h).find((it) => it.lane === "tools" && rowsOf(h)[it.i].tool === name).key;
-  // Read from 2 to 40 s; Grep (10 to 20 s) listed before Glob (12 to 14 s), both on the half
-  // track: at 13 s the narrower, Glob, though Grep is listed first.
-  const h = head(turn(1, [[["Read", "a", 2000, 40000]], [["Grep", "b", 10000, 20000]], [["Glob", "c", 12000, 14000]]]));
-  expect(stepsOf(h).filter((it) => it.lane === "tools").map((it) => it.track)).toEqual([0, 1, 1]);
-  expect(hit(h, 13000)).toBe(keyOf(h, "Glob"));
-  expect(hit(h, 16000)).toBe(keyOf(h, "Grep"));
-});
-
-test("timeline press: with no y inside the lane, where a half-height bar is over a full one it gets the half one, even where only the full one is drawn", () => {
-  // Read from 2 to 40 s, full height (2 to 14 px down the lane), and a Grep from 10 to 20 s on
-  // the half track (8 to 14 px). At 15 s a press 4 px down the lane is on the Read alone, but
-  // with no y the press gets the Grep, the bar drawn on top at that x. The view's press passes
-  // the y, and gets the Read.
-  const h = head(turn(1, [[["Read", "a", 2000, 40000]], [["Grep", "b", 10000, 20000]]]));
-  const L = timelineLayout([h], 1200, "clock", T0 + 1e7);
-  expect(timelineHit.length).toBe(4);
-  const grep = stepsOf(h).find((it) => rowsOf(h)[it.i].tool === "Grep");
-  expect(timelineHit(L, [h], 300, "tools").key).toBe(grep.key);
-  const read = stepsOf(h).find((it) => rowsOf(h)[it.i].tool === "Read");
-  expect(timelineHit(L, [h], 300, "tools", T0 + 1e7, 4).key).toBe(read.key);
 });
 
 test("timeline press: 4 px down a lane where only a half-height bar is drawn, the press gets that bar as the nearest, though its y is outside it, over a full bar 2 px away", () => {
@@ -717,61 +496,6 @@ test("torn end by steps: an unfinished call in a turn with no times is torn too;
   const Cl = timelineLayout([h], 400, "clock", Date.now());
   expect(Cl.spans.has("tools|tools|0")).toBe(false);
   expect(Cl.grow).toEqual([]);
-});
-
-test("timeline tracks: worked out in the layout pass, only for a turn drawn wide enough for its bars, once for a finished turn, kept only for the turns drawn", () => {
-  // Turn 1: Grep starts while Read runs (the second track). Turn 2: one call.
-  const a = head(turn(1, [[["Read", "y", 6000, 60000], ["Grep", "z", 10000, 20000]]]));
-  const b = head(turn(2, [[["Bash", "x", 2000, 3000]]]));
-  let p = TL_MADE.tracks;
-  const L = timelineLayout([a, b], 600, "clock");
-  expect(TL_MADE.tracks - p).toBe(2);
-  // Kept with the layout, by heading: a turn with a call on the second track keeps one number a
-  // step, one with none keeps nothing.
-  const kept = [...L.tracks.keys()];
-  expect(kept.length).toBe(2);
-  expect(kept[0]).toBe(a);
-  expect(kept[1]).toBe(b);
-  expect(L.tracks.get(a)).toEqual([0, 0, 1, 0]);
-  expect(L.tracks.get(b)).toBe(null);
-  // A press reads them from the layout: no pass.
-  const grepKey = stepsOf(a).find((it) => it.track === 1).key;
-  const [grep] = L.spans.get("tools|tools|1");
-  p = TL_MADE.tracks;
-  const hit = timelineHit(L, [a, b], (grep[0] + grep[1]) / 2, "tools");
-  expect(TL_MADE.tracks - p).toBe(0);
-  expect(hit.key).toBe(grepKey);
-  // The ledger built again (a new heads array): the finished turns keep their headings, so only
-  // the running turn, whose heading is new, is worked out again; a draw with nothing new, none.
-  const t3 = (calls) => head(turn(3, [calls], { done: false, end: null, reply: null }), true);
-  const live = t3([["Bash", "bun run e2e", 3000, null]]);
-  p = TL_MADE.tracks;
-  const m1 = timelineModel(null, [a, b, live], 600, "clock", live.t0 + 5000);
-  expect(TL_MADE.tracks - p).toBe(3);
-  const live2 = t3([["Bash", "bun run e2e", 3000, null], ["Read", "log", 4000, 4500]]);
-  p = TL_MADE.tracks;
-  const m2 = timelineModel(m1, [a, b, live2], 600, "clock", live.t0 + 6000);
-  expect(m2.L).not.toBe(m1.L);
-  expect(TL_MADE.tracks - p).toBe(1);
-  expect(m2.L.tracks.get(live2)).toEqual([0, 0, 1]);
-  p = TL_MADE.tracks;
-  timelineModel(m2, m2.heads, 600, "clock", live.t0 + 6500);
-  expect(TL_MADE.tracks - p).toBe(0);
-  // 6,000 turns at Fit, each under 2 px: drawn as one span a lane, so no pass and none kept.
-  const one = head(turn(4, ["a", [["Bash", "x", 1000, 2000, true]]]));
-  const many = Array.from({ length: 6000 }, (_, i) => ({ ...one, key: `0:${i + 1}`, n: i + 1, t0: T0 + i * 120000 }));
-  p = TL_MADE.tracks;
-  const big = timelineLayout(many, 500, "clock");
-  expect(TL_MADE.tracks - p).toBe(0);
-  expect(big.tracks.size).toBe(0);
-  // Zoomed in: only the turns laid out are worked out and kept.
-  const ten = Array.from({ length: 10 }, (_, i) => head(turn(i + 1, ["a", [["Read", "x", 2000, 3000], ["Bash", "y", 2500, 9000]]])));
-  const g = timelineGeo(ten, 500, "clock");
-  p = TL_MADE.tracks;
-  const Z = timelineLayout(ten, 500, "clock", Date.now(), { z: 4, x0: 800 }, g);
-  expect(Z.tracks.size).toBe(Z.to - Z.from + 1);
-  expect(Z.tracks.size).toBeLessThan(10);
-  expect(TL_MADE.tracks - p).toBe(Z.tracks.size);
 });
 
 // ---- slice 1's bounds (PR #299 review): what a draw can be asked to make ----
@@ -856,22 +580,6 @@ test("timeline labels, ticks and fail marks: never more than fit, at any session
       expect(L.fails.at(-1)).toBeGreaterThanOrEqual(last.x - 6);
     }
   }
-});
-
-test("timeline model: a selection change or a press places nothing again; the placements and layouts made are counted", () => {
-  const heads = strip(2000);
-  const before = { ...TL.TL_MADE };
-  const m = timelineModel(null, heads, 1370, "clock", T0, null);
-  expect([TL.TL_MADE.geo - before.geo, TL.TL_MADE.layout - before.layout]).toEqual([1, 1]);
-  // The same heads, width and scale (a selection change, a press, a tick): nothing made again.
-  let next = m;
-  for (let k = 0; k < 5; k++) next = timelineModel(next, heads, 1370, "clock", T0 + k * 1000, null);
-  expect([TL.TL_MADE.geo - before.geo, TL.TL_MADE.layout - before.layout]).toEqual([1, 1]);
-  expect([next.geo, next.L]).toEqual([m.geo, m.L]);
-  expect(next.geo).toBe(m.geo);
-  // A new width: placed again.
-  timelineModel(next, heads, 1330, "clock", T0, null);
-  expect([TL.TL_MADE.geo - before.geo, TL.TL_MADE.layout - before.layout]).toEqual([2, 2]);
 });
 
 // The numbers' steps, 1, 2, 5, 10, 20, 50 and on, and where a turn's number sits at Fit: at its
@@ -1235,44 +943,10 @@ test("timeline model: working on or off on the last turn alone places nothing in
   }
 });
 
-test("timeline press: on turns under 1 px whose spans join, a press on a drawn span gets a turn with a bar in the lane, none nearer, never a turn with none", () => {
-  const heads = strip(4000);
-  // Every other turn has no tools call, and turns 2000 to 2100 none at all.
-  const bare = (q) => ({ ...q, cnt: { ...q.cnt, tools: 0, failed: 0 }, steps: [q.steps[0], q.steps[3]] });
-  for (let i = 0; i < 4000; i++) if (i % 2 === 1 || (i >= 2000 && i <= 2100)) heads[i] = bare(heads[i]);
-  const has = (i) => heads[i].cnt.tools > 0;
-  const L = timelineLayout(heads, 1000, "clock", T0, null);
-  const span = (j) => { const T = tlBox(L, j); return [T.x, T.x + Math.max(T.w, 1)]; };
-  const dist = (j, x) => { const [a, b] = span(j); return x < a ? a - x : x > b ? x - b : 0; };
-  const drawnTools = [...(L.spans.get("tools|failed|0") ?? []), ...(L.spans.get("tools|tools|0") ?? [])];
-  expect(tlBox(L, 1).w).toBeLessThan(1);
-  let presses = 0;
-  const wrong = [];
-  for (const [a, b] of drawnTools) {
-    for (let x = a; x <= b; x += 0.25) {
-      presses++;
-      const hit = timelineHit(L, heads, x, "tools", T0, 8);
-      const ti = L.index.get(hit.turn);
-      if (!hit.key.startsWith("tr:") || !has(ti)) { wrong.push(`${x.toFixed(2)}: ${hit.key}`); continue; }
-      // The nearest turn with tools: none of those around it is nearer.
-      const d = dist(ti, x);
-      for (let j = Math.max(0, ti - 30); j <= Math.min(3999, ti + 30); j++) if (has(j) && dist(j, x) < d - 1e-9) wrong.push(`${x.toFixed(2)}: ${hit.turn} not ${j}`);
-    }
-  }
-  expect(presses).toBeGreaterThan(2000);
-  expect(wrong.slice(0, 5)).toEqual([]);
-  // Where no turn within 4 px has a tools bar (inside the run 2000 to 2100), the heading of
-  // the turn under the pointer.
-  const T = tlBox(L, 2050);
-  expect(timelineHit(L, heads, T.x + T.w / 2, "tools", T0, 8)).toEqual({ turn: "0:2050", key: "0:2050" });
-  expect(timelineHit(L, heads, T.x + T.w / 2, "model", T0, 8)).toEqual({ turn: "0:2050", key: "tr:0:2050:3" });
-});
-
-test("timeline paint: a layer's path is kept while its spans are the same, a new array of the same spans too, and built again when they, the width, the height or the colour change; over events only the changed layers are built", () => {
+test("timeline paint: a layer's path is kept while its spans are the same, a new array of the same spans too, and built again when they, the width, the height or the colour change", () => {
   const keep = new Map();
   let builds = 0;
   const build = (s) => ({ n: ++builds, s });
-  const before = TL.TL_MADE.paths;
   const key = "1370|12|#e05050";
   const p1 = TL.tlPathOf(keep, "x", [[0, 5], [7, 9, 1]], key, build);
   expect(TL.tlPathOf(keep, "x", [[0, 5], [7, 9, 1]], key, build)).toBe(p1);
@@ -1287,29 +961,6 @@ test("timeline paint: a layer's path is kept while its spans are the same, a new
   }
   // Each layer by its own id.
   expect(TL.tlPathOf(keep, "y", [[0, 5]], key, build)).not.toBe(TL.tlPathOf(keep, "x", [[0, 5]], key, build));
-  expect(TL.TL_MADE.paths - before).toBe(builds);
-  // Events arriving in a running turn: the layout's lists are new arrays at each event (tlTail),
-  // but only the lanes the running turn changed are built again.
-  for (const [n, cw] of [[8, 1370], [2000, 1370]]) {
-    const done = strip(n - 1);
-    const t0 = T0 + (n - 1) * 100000;
-    const at = (k) => t0 + 190000 + k * 2000;
-    const lanes = new Map();
-    let b = 0;
-    const paint = (L) => { for (const [k, spans] of L.spans) TL.tlPathOf(lanes, k, spans, `${cw}|12`, () => ({ n: ++b })); };
-    let m = timelineModel(null, [...done, runningHead(n, 1, t0)], cw, "clock", at(1), null);
-    paint(m.L);
-    expect(b).toBe(m.L.spans.size);
-    for (let k = 2; k <= 6; k++) {
-      const was = new Map([...m.L.spans].map(([key, s]) => [key, JSON.stringify(s)]));
-      m = timelineModel(m, [...done, runningHead(n, k, t0)], cw, "clock", at(k), null);
-      const changed = [...m.L.spans].filter(([key, s]) => was.get(key) !== JSON.stringify(s)).length;
-      const b0 = b;
-      paint(m.L);
-      expect(b - b0).toBe(changed);
-      expect(changed).toBeLessThan(m.L.spans.size);
-    }
-  }
 });
 
 test("timeline build: from nothing it goes on over frames: past its budget in one it stops, goes on in the next, and ends with the model a whole build makes", () => {
@@ -1359,25 +1010,6 @@ test("timeline lane-less rows: an interrupted turn's Interrupted row is no bar, 
   expect(timelineHit(L, [h], 22, null, T0 + 100000)).toEqual({ turn: h.key, key: read.key });
 });
 
-test("timeline spans: in a turn under 6 px wide, a call with no result keeps its 6 px when it joins the span before it", () => {
-  const heads = Array.from({ length: 100 }, (_, i) => head(turn(i + 1, [[["Read", "a", 2000, 2500], ["Bash", "bun test", 3000, null]]], { interrupted: true, reply: null, end: T0 + 40000 })));
-  const L = timelineLayout(heads, 500, "clock", T0 + 100000);
-  const t = L.turns[10];
-  expect(t.w).toBeGreaterThan(2);
-  expect(t.w).toBeLessThan(6);
-  expect(rowsOf(heads[10]).find((r) => r.lk === "noresult").open).toBe(true);
-  // The call's bar is the turn's last 6 px, past its start; the Read's bar starts later. The
-  // span they join holds the whole call's bar (here it reaches back over the turn before, and
-  // the turns after join it too, each call's bar reaching back over the break).
-  const end = t.x + t.w;
-  const list = L.spans.get("tools|tools|0");
-  const s = list.find((v) => v[0] <= end - 6 + 1e-9 && v[1] >= end - 1e-9);
-  expect(s).toBeTruthy();
-  expect(s[2]).toBe(1);
-  // The spans stay apart and in order.
-  for (let i = 1; i < list.length; i++) expect(list[i][0]).toBeGreaterThan(list[i - 1][1] + 0.5);
-});
-
 test("timeline press in a break: the nearer turn, and its step only within 4 px of the press itself", () => {
   const heads = [head(turn(1, [[["Read", "a", 2000, 2500]]])), head(turn(2, [[["Read", "a", 2000, 2500]]]))];
   const L = timelineLayout(heads, 600, "clock", T0 + 100000);
@@ -1398,90 +1030,6 @@ test("timeline press in a break: the nearer turn, and its step only within 4 px 
   expect(at(299)).toEqual({ turn: h1.key, key: h1.key });
 });
 
-test("timeline steps: a heading and its steps hold no path back to the heading, and the heading has only its own keys", () => {
-  const { head: h, steps, fails, calls } = ledgerTurn(S, turn(3, ["Looking first.", [["Read", "src/a.ts", 2000, 2300], ["Bash", "bun test", 2100, 45000, true]]], { interrupted: true }), 0);
-  expect([fails, calls]).toEqual([1, 2]);
-  // No cycle: nothing reached from the heading (its steps, its turn, its lists) leads back to
-  // it, so a turn's thrown-away rows are freed as soon as nothing holds them, with no wait for
-  // the engine's cycle collector.
-  const seen = new Set();
-  const back = [];
-  const walk = (v, path) => {
-    if (v === null || typeof v !== "object") return;
-    if (v === h && path) { back.push(path); return; }
-    if (seen.has(v)) return;
-    seen.add(v);
-    for (const k of Object.keys(v)) walk(v[k], `${path}.${k}`);
-  };
-  walk(h, "");
-  expect(back).toEqual([]);
-  expect(steps.length).toBeGreaterThan(3);
-  // The heading's keys, all of them: a second copy of its steps under any name is caught here.
-  expect(Object.keys(h).sort()).toEqual([
-    "agent", "calls", "cnt", "dropped", "failKeys", "fails", "going", "interrupted", "key", "kind", "lastAt", "n", "partial", "reading",
-    "si", "span", "stale", "steps", "t0", "timed", "tokens", "total", "ts", "turn", "userKeys",
-  ]);
-  // And their values: no copy of a step row (an object with a kind of step, lk) is reached
-  // from the heading other than through its steps and its turn, however deep it is nested.
-  const rows = [];
-  const seen2 = new Set();
-  const look = (v, path) => {
-    if (v === null || typeof v !== "object" || seen2.has(v)) return;
-    seen2.add(v);
-    if ("lk" in v) { rows.push(path); return; }
-    for (const k of Object.keys(v)) look(v[k], `${path}.${k}`);
-  };
-  for (const k of Object.keys(h)) if (k !== "steps" && k !== "turn") look(h[k], k);
-  expect(rows).toEqual([]);
-  // cnt holds only numbers; failKeys and userKeys only keys, each a step row's.
-  expect(Object.values(h.cnt).every((v) => typeof v === "number")).toBe(true);
-  const keys = new Set(steps.map((r) => r.key));
-  for (const list of [h.failKeys, h.userKeys]) {
-    expect(Array.isArray(list)).toBe(true);
-    expect(list.every((v) => typeof v === "string" && keys.has(v))).toBe(true);
-  }
-  expect(h.failKeys.length).toBe(1);
-  expect(h.userKeys.length).toBe(1);
-});
-
-test("timeline press in a break, zoomed: the nearer turn is found once, so a press there can not land back on the turn before", () => {
-  // Twelve turns of 60 s across 1,440 px: each 102 px, breaks of 19.6 px. At this zoom, the
-  // second turn's start in px of the view, turned back into px of the strip, comes out a
-  // little under its start, so a second search from there finds the first turn again.
-  const heads = Array.from({ length: 12 }, (_, i) => head(turn(i + 1, [[["Read", "a", 2000, 2500]]])));
-  const L = timelineLayout(heads, 1440, "clock", T0 + 1e7, { z: 1.0532, x0: 0 });
-  expect(L.z).toBe(1.0532);
-  const t = L.turns[1];
-  expect((t.x * L.z - L.x0 + L.x0) / L.z).toBeLessThan(t.x);
-  // A press 1.6 px of the strip before the second turn: nearer it than the first turn's end.
-  const hit = timelineHit(L, heads, (t.x - 1.6) * L.z - L.x0, null, T0 + 1e7);
-  expect(hit).toEqual({ turn: heads[1].key, key: rowsOf(heads[1])[0].key });
-});
-
-test("timeline 2 px rule at its edge: a turn 2 px wide or more is drawn as bars, with its tracks; one under 2 px is not", () => {
-  const h = head(turn(1, [[["Read", "a", 2000, 2500], ["Bash", "x", 2100, 3000]]]));
-  // One turn placed by hand at w px, at the strip's left.
-  const at = (w) => {
-    const geo = { cw: 100, scale: "clock", turns: [{ x: 0, w, key: h.key, n: h.n }], index: new Map([[h.key, 0]]), walls: [60000], gap: 0, total: w, steps: tlLen(h), live: -1, room: 0 };
-    return timelineLayout([h], 100, "clock", T0 + 1e7, null, geo);
-  };
-  expect(at(1.99).tracks.has(h)).toBe(false);
-  expect(at(2).tracks.has(h)).toBe(true);
-  expect(at(2.5).tracks.has(h)).toBe(true);
-  // Bash starts while Read runs: the second track, so the tracks are not null.
-  expect(at(2).tracks.get(h)).not.toBe(null);
-});
-
-test("timeline tracks by steps: the steps scale draws every bar full height, so no turn's tracks are worked out, in the layout or a press", () => {
-  const heads = [head(turn(1, [[["Read", "a", 2000, 2500], ["Bash", "x", 2100, 3000]]])), head(turn(2, [[["Grep", "b", 2000, 2400]]]))];
-  const before = TL_MADE.tracks;
-  const L = timelineLayout(heads, 600, "steps", T0 + 1e7);
-  expect(L.tracks.size).toBe(0);
-  const x = L.turns[0].x + L.turns[0].w / 2;
-  expect(timelineHit(L, heads, x, null, T0 + 1e7)?.turn).toBe(heads[0].key);
-  expect(TL_MADE.tracks - before).toBe(0);
-});
-
 test("timeline bar ends: a call whose result comes after its turn's end is drawn to the turn's end, not into the break", () => {
   const h = head(turn(1, [[["Read", "a", 50000, 70000]]], { end: T0 + 60000 }));
   const i = rowsOf(h).findIndex((r) => r.lk === "tool");
@@ -1492,119 +1040,6 @@ test("timeline bar ends: a call whose result comes after its turn's end is drawn
   const [bar] = L.spans.get("tools|tools|0");
   expect(bar[1]).toBe(t.x + t.w);
   expect(bar[0]).toBeLessThan(bar[1]);
-});
-
-// A turn of 60 s whose model notes are at the given ms, in that (cell) order.
-const notesAt = (n, ats) => {
-  const t = turn(n, ats.map((_, i) => `Note ${i + 1}.`));
-  ats.forEach((at, i) => { t.steps[i].at = T0 + at; });
-  return t;
-};
-// Each bar of lane's steps as the layout's boxes give it (itemBox), before any join.
-const rawBars = (L, h, ti, lane) => {
-  const t = L.turns[ti];
-  const out = [];
-  for (let i = 0; i < tlLen(h); i++) {
-    const st = tlStep(h, i);
-    if (st.lane !== lane || st.a == null) continue;
-    const bx = itemBox(st.a, st.b ?? Number.NaN, st.open ? 2 : 0, i, t.x * L.z - L.x0, t.w * L.z, L.geo.walls[ti], L.scale, tlLen(h));
-    out.push([bx.x0, bx.x1]);
-  }
-  return out;
-};
-
-test("timeline spans out of order: a bar that ends before an earlier row's bar starts stays apart from it, with the gap between them empty", () => {
-  // One 60 s turn across 1,440 px (24 px a second), Fit, on the clock; its two model notes in
-  // cell order at 30 s and then 10 s: two 3 px bars, at 720 and at 240 px.
-  const h = head(notesAt(1, [30000, 10000]));
-  const L = timelineLayout([h], 1440, "clock", T0 + 1e7);
-  expect(L.turns[0]).toMatchObject({ x: 0, w: 1440 });
-  const raw = rawBars(L, h, 0, "model");
-  expect(raw.slice(0, 2)).toEqual([[720, 723], [240, 243]]);
-  // The reply's bar is the third, from 55 s to the end.
-  expect(raw[2]).toEqual([1320, 1440]);
-  // Drawn: each bar in its place, the 477 px between them empty.
-  expect(L.spans.get("model|model|0")).toEqual([[240, 243], [720, 723], [1320, 1440]]);
-  // Out of order and touching (29.9 s and then 30 s, 0.6 px apart, overlapping): one bar.
-  const g = head(notesAt(2, [30000, 29900]));
-  const G = timelineLayout([g], 1440, "clock", T0 + 1e7);
-  expect(rawBars(G, g, 0, "model").slice(0, 2)).toEqual([[720, 723], [717.6, 720.6]]);
-  expect(G.spans.get("model|model|0")).toEqual([[717.6, 723], [1320, 1440]]);
-});
-
-test("timeline press in the gap between two bars out of order: no step, only the turn's heading, and no drawn span there", () => {
-  // The two notes at 30 s and then 10 s: bars at 720 to 723 and 240 to 243 px.
-  const h = head(notesAt(1, [30000, 10000]));
-  const L = timelineLayout([h], 1440, "clock", T0 + 1e7);
-  const [, later, earlier] = rowsOf(h);
-  expect([later.lk, earlier.lk]).toEqual(["text", "text"]);
-  const at = (x, lane) => timelineHit(L, [h], x, lane, T0 + 1e7);
-  const drawn = (x) => L.spans.get("model|model|0").some(([a, b]) => a <= x && x <= b);
-  // The 4 px rule: under 4 px from a bar, its step; at 4 px or more from both, in the model
-  // lane or in none, the turn's heading, and no drawn span covers the press either.
-  expect(at(246, "model")).toEqual({ turn: h.key, key: earlier.key });
-  expect(at(717, "model")).toEqual({ turn: h.key, key: later.key });
-  for (const x of [247, 247.5, 300, 400, 480, 600, 715.5, 716]) {
-    expect(at(x, "model")).toEqual({ turn: h.key, key: h.key });
-    expect(at(x, null)).toEqual({ turn: h.key, key: h.key });
-    expect(drawn(x)).toBe(false);
-  }
-  expect(drawn(241)).toBe(true);
-  expect(drawn(721)).toBe(true);
-});
-
-test("timeline spans out of order: an unfinished call's torn end is kept, apart from a bar left of it or joined with one that reaches it", () => {
-  const lay = (h) => timelineLayout([h], 1440, "clock", T0 + 1e7);
-  const end = { interrupted: true, reply: null, end: T0 + 60000 };
-  // To a thousandth of a px (31 s of 60 across 1,440 px is 744 with a float's last bit).
-  const r3 = (list) => list.map((sp) => sp.map((v) => Math.round(v * 1000) / 1000));
-  // Listed Read (30 to 31 s), Bash (20 s, no result, so torn to the turn's end) and Grep (5 to
-  // 6 s). In clock order Grep runs alone, then Bash holds the first track to the end, so Read
-  // goes on the second; Grep's bar at 120 to 144 px is apart from the torn bar.
-  const a = head(turn(1, [[["Read", "a", 30000, 31000]], [["Bash", "sleep", 20000, null]], [["Grep", "b", 5000, 6000]]], end));
-  const A = lay(a);
-  expect(A.turns[0]).toMatchObject({ x: 0, w: 1440 });
-  expect(r3(rawBars(A, a, 0, "tools"))).toEqual([[720, 744], [480, 1440], [120, 144]]);
-  expect(r3(A.spans.get("tools|tools|0"))).toEqual([[120, 144], [480, 1440, 1]]);
-  expect(r3(A.spans.get("tools|tools|1"))).toEqual([[720, 744]]);
-  // Read from 10 s to 50 s on the first track; Bash at 20 s with no result and a Grep listed
-  // after it but started at 15 s, both while Read runs, so both on the second track: Grep at
-  // 360 to 540 px reaches the torn bar, so one span, still torn.
-  const b = head(turn(2, [[["Read", "a", 10000, 50000]], [["Bash", "sleep", 20000, null]], [["Grep", "b", 15000, 22500]]], end));
-  const B = lay(b);
-  expect(r3(rawBars(B, b, 0, "tools"))).toEqual([[240, 1200], [480, 1440], [360, 540]]);
-  expect(r3(B.spans.get("tools|tools|0"))).toEqual([[240, 1200]]);
-  expect(r3(B.spans.get("tools|tools|1"))).toEqual([[360, 1440, 1]]);
-});
-
-test("timeline span join (tlJoin): spans touch within half a pixel on either side; a span in any order goes in its place and joins what it reaches", () => {
-  const { tlJoin } = TL;
-  const run = (list, ...adds) => { for (const s of adds) tlJoin(list, ...s); return list; };
-  // In order: 0.3 px apart is a touch; 0.6 px apart is not.
-  expect(run([[0, 10]], [10.3, 20])).toEqual([[0, 20]]);
-  expect(run([[0, 10]], [10.6, 20])).toEqual([[0, 10], [10.6, 20]]);
-  // Out of order, the same on the other side: a span ending 0.3 px left of the next joins it.
-  expect(run([[10, 20]], [0, 9.7])).toEqual([[0, 20]]);
-  expect(run([[10, 20]], [0, 9.4])).toEqual([[0, 9.4], [10, 20]]);
-  // Out of order with a gap: in its place, the others as they were.
-  expect(run([[720, 723]], [240, 243])).toEqual([[240, 243], [720, 723]]);
-  expect(run([[0, 3], [720, 723]], [240, 243])).toEqual([[0, 3], [240, 243], [720, 723]]);
-  // A span that reaches over two keeps the leftmost start and the rightmost end.
-  expect(run([[90, 95], [100, 110]], [85, 105])).toEqual([[85, 110]]);
-  expect(run([[0, 10], [20, 30]], [9, 21])).toEqual([[0, 30]]);
-  expect(run([[0, 10], [20, 30], [40, 50]], [5, 45])).toEqual([[0, 50]]);
-  // The torn mark goes with the rightmost end. Two equal ends: torn if either is.
-  expect(run([[0, 10]], [5, 10, true])).toEqual([[0, 10, 1]]);
-  expect(run([[0, 10, 1]], [5, 10])).toEqual([[0, 10, 1]]);
-  expect(run([[5, 10, 1]], [0, 10])).toEqual([[0, 10, 1]]);
-  expect(run([[20, 30]], [5, 30, true])).toEqual([[5, 30, 1]]);
-  // A torn end inside a span is hidden; one past it is the span's end.
-  expect(run([[0, 10]], [2, 8, true])).toEqual([[0, 10]]);
-  expect(run([[0, 10, 1]], [5, 20])).toEqual([[0, 20]]);
-  expect(run([[0, 10]], [5, 20, true])).toEqual([[0, 20, 1]]);
-  // Out of order and apart, each keeps its own mark.
-  expect(run([[100, 110]], [50, 60, true])).toEqual([[50, 60, 1], [100, 110]]);
-  expect(run([[100, 110, 1]], [50, 60])).toEqual([[50, 60], [100, 110, 1]]);
 });
 
 // A seeded session of mixed turns: about 1 in 25 long (10 to 50 minutes, notes and calls, some

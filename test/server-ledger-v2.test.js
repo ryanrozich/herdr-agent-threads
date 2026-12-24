@@ -1,13 +1,13 @@
-// bun test: the ledger op beside hello's capabilities, version 2, cancel and a deadline. hello
-// names the ledger's own version in methods and its bounds in capabilities; a version 2 ledger
-// request may carry the op's fields and any other is refused by name; and a ledger request
-// that waits for a read is ended by cancel and by a deadline.
+// bun test: the ledger op beside version 2, cancel and a deadline (what hello says of the ledger
+// is in test/server-golden.test.js). A version 2 ledger request may carry the op's fields and any
+// other is refused by name; and a ledger request that waits for a read is ended by cancel and by a
+// deadline.
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
-import { CAP, LEDGER_PAGE, LEDGER_PAGE_MAX, LEDGER_V, MAX_MIN, OPS, capabilities, check } from "../mods/agent-threads/server/protocol.js";
+import { LEDGER_V, MAX_MIN, check } from "../mods/agent-threads/server/protocol.js";
 import { root, sleep } from "./server-harness.js";
 
 const servers = [];
@@ -30,16 +30,6 @@ function slowServer() {
   writeFileSync(join(bin, "sh"), `#!${Bun.which("sh")}\nexec sleep 5\n`, { mode: 0o755 });
   return made({ runMs: 1000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
 }
-
-test("hello names the ledger's version in methods, and its bounds in capabilities", async () => {
-  expect(OPS).toContain("ledger");
-  expect(capabilities().ledger).toEqual({ rev: 1, lv: LEDGER_V, limit_default: LEDGER_PAGE, limit_max: LEDGER_PAGE_MAX, max_min: MAX_MIN, max_max: CAP, wait_max: 25000, wait_default: 20000 });
-  const hello = await sent(made().connection(), { id: "h", op: "hello", versions: [1, 2] });
-  expect(hello.v).toBe(2);
-  expect(hello.ok?.methods?.ledger).toBe(LEDGER_V);
-  expect(hello.ok?.capabilities?.ledger?.lv).toBe(LEDGER_V);
-  expect(hello.ok?.ops).toContain("ledger");
-});
 
 test("a version 2 ledger request with the op's fields is served as version 2, and any other field is refused by name", async () => {
   expect(check({ id: 1, v: 2, op: "ledger", ...ADDR, lv: LEDGER_V, filter: { user: true }, next: null, limit: 3, max: MAX_MIN, going: false, wait_ms: 0 })).toBe(null);

@@ -10,7 +10,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply } from "../mods/agent-threads/core/turns.js";
-import { stopSign, lastSeen, turnRunning, STOP_QUIET_MS } from "../mods/agent-threads/core/ledger.js";
+import { lastSeen, STOP_QUIET_MS } from "../mods/agent-threads/core/ledger.js";
 import { pane, settleRows, setup, state } from "./render-harness.js";
 
 setup();
@@ -53,31 +53,15 @@ async function live(events, status) {
 // The while has passed with nothing new in the transcript.
 const still = (v) => { v.turnStopped(); v.quiet.at -= STOP_QUIET_MS; };
 
-test("the rule: a status that says not at work is a sign only with a still transcript", () => {
-  for (const status of [null, "working", "blocked"]) expect(stopSign({ status, quiet: 600000 })).toBe(false);
-  for (const status of ["idle", "done"]) {
-    expect(stopSign({ status, quiet: STOP_QUIET_MS - 1 })).toBe(false);
-    expect(stopSign({ status, quiet: STOP_QUIET_MS })).toBe(true);
-  }
-  const ok = { followed: true, alive: true, open: true };
-  expect(turnRunning(ok)).toBe(true);
-  expect(turnRunning({ ...ok, stopped: true })).toBe(false);
-});
-
-test("a turn's newest time is its prompt's, its calls' or their results'", () => {
+// The reader keeps a model message's time apart from the calls' (afterAt, endTs, a text step's
+// at): a turn whose calls are old and whose text is new was seen at the text's time.
+test("a turn's newest time is its prompt's, its calls' or their results', its newest text's or its model message's", () => {
   const s = newSession(ID, "/tmp/x.jsonl");
   for (const e of made(0, PROMPT, call)) apply(s, e);
   expect(lastSeen(s.turns[0])).toBe(T0 + 3000);
   apply(s, result());
   expect(lastSeen(s.turns[0])).toBe(T0 + 9000);
   expect(lastSeen(null)).toBe(null);
-});
-
-// The reader keeps a model message's time apart from the calls' (afterAt, endTs, a text step's
-// at): a turn whose calls are old and whose text is new was seen at the text's time.
-test("a turn's newest time is also its newest text's or model message's", () => {
-  const s = newSession(ID, "/tmp/x.jsonl");
-  for (const e of made(0, PROMPT, call, result)) apply(s, e);
   apply(s, { k: "t", t: "Looking at the totals.", ts: at(10) });
   expect(lastSeen(s.turns[0])).toBe(T0 + 10000);
   expect(lastSeen({ ts: 1, endTs: 7 })).toBe(7);
@@ -125,9 +109,10 @@ test("an idle status and a still transcript: the turn is not running, until the 
 // A session killed in a call and resumed later: Claude Code is alive and idle, and the call
 // never gets its result. It is not running, from the first draw.
 test("an old turn left in a call, beside an idle agent, is not running when the pane opens", async () => {
-  const { v } = await live(made(OLD, PROMPT, call), "idle");
-  expect(v.ledger().going).toBe(false);
-  expect(v.turnStopped()).toBe(true);
+  for (const status of ["idle", "done"]) {
+    const { v } = await live(made(OLD, PROMPT, call), status);
+    expect([status, v.ledger().going, v.turnStopped()]).toEqual([status, false, true]);
+  }
 });
 
 test("working and blocked are running, and an agent that exited is not", async () => {

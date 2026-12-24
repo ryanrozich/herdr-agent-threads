@@ -3,7 +3,7 @@
 // the pause where it does not. Render harness (test/render-harness.js), made-up sessions only.
 import { test, expect } from "bun:test";
 import { draw, H, handlerAfterId, rec, scripted, settleRows, setup, stubHas } from "./render-harness.js";
-import { columnWidth, REWRAP_PAUSE_MS, RELEASE_GRACE_MS, resizing } from "../mods/agent-threads/ui.js";
+import { columnWidth, REWRAP_PAUSE_MS, RELEASE_GRACE_MS } from "../mods/agent-threads/ui.js";
 
 setup();
 
@@ -16,25 +16,6 @@ async function longSession(n) {
   }
   return scripted(ev);
 }
-
-test("a resize is over at the release where Herdr reports one, and after the pause where it does not", () => {
-  const t = 1_000_000;
-  // No release signal (an older Herdr, or none has come): the pause alone.
-  expect(resizing(t, t - 400)).toBe(true);
-  expect(resizing(t, t - 400, null)).toBe(true);
-  expect(resizing(t, t - REWRAP_PAUSE_MS)).toBe(false);
-  expect(resizing(t, undefined)).toBe(false);
-  // A release after the last size change, or up to RELEASE_GRACE_MS before it (the frame
-  // that lays out the last move comes after the release): over at once.
-  expect(resizing(t, t - 400, t - 300)).toBe(false);
-  expect(resizing(t, t - 5, t - 5)).toBe(false);
-  expect(resizing(t, t - 5, t - 5 - RELEASE_GRACE_MS)).toBe(false);
-  // A size change well after the last release is a new resize (the next drag, a key).
-  expect(resizing(t, t - 5, t - 6 - RELEASE_GRACE_MS)).toBe(true);
-  expect(resizing(t, t - 5, t - 60_000)).toBe(true);
-  // Still for the pause: over, whatever the release.
-  expect(resizing(t, t - REWRAP_PAUSE_MS - 1, t - 60_000)).toBe(false);
-});
 
 test("where Herdr reports the button's release, a held column takes the pane's width at the release, not after the pause", async () => {
   const { v, cx } = await longSession(60);

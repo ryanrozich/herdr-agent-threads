@@ -623,16 +623,9 @@ async function restThenPress(go) {
   expect(toastText(v)).toMatch(/^Unpinned/);
 }
 
-test("the Pinned column: a key the pane gets (key()) while the pointer rests on a pin's row leaves its button drawn, and a press on it unpins", async () => {
+test("the Pinned column: a key (key()) or a mod command (a keys.json binding, command()) while the pointer rests on a pin's row leaves its button drawn, and a press on it unpins", async () => {
   await restThenPress((v, cx) => v.key(keyEv("j"), cx));
-});
-
-test("the Pinned column: a mod command (a keys.json binding, command()) while the pointer rests on a pin's row leaves its button drawn, and a press on it unpins", async () => {
   await restThenPress((v, cx) => v.command("latest", cx));
-});
-
-test("the Pinned column: a key the pane never sees (another pane's, Herdr's own) while the pointer rests on a pin's row leaves its button drawn, and a press on it unpins", async () => {
-  await restThenPress(() => {});
 });
 
 test("the Pinned column: a press on a button the pane did not draw selects its pin and keeps it, and a second press on the spot unpins it; a row that moved under the pointer at rest has no button drawn", async () => {

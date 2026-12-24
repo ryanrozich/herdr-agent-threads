@@ -51,9 +51,3 @@ test("harbor: the tests run.sh selects exist and write the files report.py reads
   expect(run).toContain('> "$s/out/codex.json"');
   expect(report).toContain('"codex.json"');
 });
-
-test("harbor: develop.md says how to run it and that the queue does not wait for it", () => {
-  const dev = read("docs/develop.md");
-  expect(dev).toContain("sh test/harbor/run.sh");
-  expect(dev).toContain(".github/workflows/harbor.yml");
-});

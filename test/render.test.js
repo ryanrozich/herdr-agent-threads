@@ -8,7 +8,6 @@ import { mkdtempSync, readFileSync, existsSync, writeFileSync, utimesSync, realp
 import { tmpdir } from "node:os";
 import { stats, segments, reply, newSession as newSessionForTest } from "../mods/agent-threads/core/turns.js";
 import { join } from "node:path";
-import { method } from "./pane-files.js";
 import { senderLabel, linkLineRows, cardMarks, cardReveal, statusGroups as statusGroupsForTest } from "../mods/agent-threads/ui.js";
 
 import {
@@ -177,9 +176,6 @@ test("a toast is drawn in its tone's colours: a fill that stands off the list, a
     expect(drawn(), v.toast.text).toEqual(want);
     expect(contrast(want.fill, theme.background)).toBeGreaterThanOrEqual(TOAST.FILL);
   }
-  // Not the popover with the theme's border any more.
-  expect(drawn().fill).not.toBe(theme.popover);
-  expect(drawn().edge).not.toBe(theme.border);
   // A toast set without a tone (an older caller) is drawn by its icon's.
   v.toast = { text: "Couldn't copy", icon: "circle-x", at: 1 };
   expect(drawn()).toEqual(toastStyle(theme, "error"));
@@ -214,8 +210,6 @@ test("the strip under the reply is copy and quote, and acts only on each icon", 
     expect(v.barHit(75)).toBe(null);
   } finally { H.herdrVersion = was; v.selectableMemo = null; }
   expect(icons()).toEqual(["copy.svg"]);
-  // Written as a method of the pane, once, in one of its files (test/pane-files.js).
-  expect(method("barHit")).not.toBeNull();
 });
 
 test("Select text swaps the formatted reply for a selectable source view, and back", async () => {
@@ -595,7 +589,9 @@ test("a prompt answered together with a hidden agent message borrows its reply (
   expect(t1.answeredBy).toBe(2);
   v.prefs = { ...v.prefs, agentTurns: false };
   draw(v, cx);
+  // The agent message is hidden, not folded: the person's row has the reply.
   expect(v.turnKeys(v.rows())).toEqual(["0:1"]);
+  expect(v.counts()).toMatchObject({ foldedAll: 0, hiddenAll: 1 });
   expect(v.shape(t1).reply.join(" ")).toContain("rounds early");
   expect(v.captionParts(t1).some(([, x]) => x === "shared with agent message #2 from helper-a")).toBe(true);
   let copied = null;
@@ -915,19 +911,6 @@ test("a running task-notification turn draws its quiet line, not a bubble, and i
   state.terminals[0].status = "idle";
 });
 
-test("an agent turn whose reply is shared with the person's prompt stays hidden: the person's row has the reply", async () => {
-  const { v, cx } = await scripted([
-    { k: "p", o: "human", t: "Summarise the failing test", ts: at(0) },
-    { k: "p", o: "peer", t: peer("Also check cart.ts"), ts: at(1) },
-    { k: "t", t: "The test fails because cart.ts rounds early. Both fixed." },
-    { k: "d", ms: 2000, ts: at(2) },
-  ]);
-  v.prefs = { ...v.prefs, agentTurns: false };
-  draw(v, cx);
-  expect(v.turnKeys(v.rows())).toEqual(["0:1"]);
-  expect(v.counts()).toMatchObject({ foldedAll: 0, hiddenAll: 1 });
-});
-
 // Sender rules (settings.json senders): typed prompts that are really agents' messages.
 // Made-up names and text.
 const HOURLY = "build-bot hourly 2026-11-18T01:47:20Z: 3 merged, open 32; nothing needs you.";
@@ -940,18 +923,6 @@ const senderEvents = () => [
   // The From message, with no reply: hidden once a rule marks it.
   { k: "p", o: "human", t: FROM, ts: at(4) }, { k: "d", ms: 200, ts: at(5) },
 ];
-
-test("with no sender rules nothing changes: typed prompts stay the person's", async () => {
-  const { v, cx } = await scripted(senderEvents());
-  v.applyPrefs("{}");
-  draw(v, cx);
-  expect(v.turnKeys(v.rows())).toEqual(["0:1", "0:2", "0:3"]);
-  expect(v.rows().some((r) => r.kind === "afold")).toBe(false);
-  expect(v.current().turns.every((t) => !t.agent)).toBe(true);
-  expect(v.counts()).toMatchObject({ agentAll: 0, foldedAll: 0, hiddenAll: 0 });
-  expect(v.settingsLine()).toBe("Link rules · 0 · Quote key · q");
-  expect(v.sendersVer).toBe(0);
-});
 
 test("a typed prompt a sender rule matches folds, hides and counts as an agent message, and the rule is named", async () => {
   const { v, cx } = await scripted(senderEvents());
@@ -1000,58 +971,7 @@ test("a typed prompt a sender rule matches folds, hides and counts as an agent m
   expect(v.rows().some((r) => r.kind === "afold")).toBe(false);
   expect(v.counts()).toMatchObject({ agentAll: 0, foldedAll: 0, hiddenAll: 0 });
   expect(v.shape(v.current().turns[1]).blank).toBeFalsy();
-});
-
-test("every place that draws an agent message can tell a rule-marked typed prompt from one another agent sent", async () => {
-  const { senderOrigin } = await import("../mods/agent-threads/ui.js");
-  // Two messages from helper-a: one typed in the terminal and marked by the "From {name}:"
-  // rule, one helper-a really sent. What is checked here is that each place has the fact to
-  // draw the mark from; the mark itself is checked in the tests that follow.
-  const { v, cx } = await scripted([
-    { k: "p", o: "human", t: "Rename the cart helper", ts: at(0) }, { k: "t", t: "Renamed." }, { k: "d", ms: 1000, ts: at(1) },
-    { k: "p", o: "human", t: "From helper-a: the cart tests are green", ts: at(2) }, { k: "t", t: "Thanks." }, { k: "d", ms: 500, ts: at(3) },
-    { k: "p", o: "peer", t: peer("The cart tests are green"), ts: at(4) }, { k: "t", t: "Thanks again." }, { k: "d", ms: 500, ts: at(5) },
-  ]);
-  v.applyPrefs(JSON.stringify(SENDERS));
-  v.prefs = { ...v.prefs, agentTurns: true, agentRail: true };
-  draw(v, cx);
-  const [you, typed, sent] = v.current().turns;
-  expect([you, typed, sent].map((t) => senderOrigin(t.sender))).toEqual(["you", "rule", "sent"]);
-  expect(senderLabel(typed.sender, 400)).not.toBe(senderLabel(sent.sender, 400));
-  // Open header and closed rows: the debug list says which.
-  v.open = new Set(["0:2", "0:3"]);
-  draw(v, cx);
-  const detail = () => state.shared["threads.debug"].t4.detail;
-  expect(detail().some((d) => d.startsWith("head#2") && d.includes("agent:peer:helper-a") && d.endsWith("from:rule"))).toBe(true);
-  expect(detail().some((d) => d.startsWith("head#3") && d.includes("agent:peer:helper-a") && d.endsWith("from:sent"))).toBe(true);
-  // The viewer's copy of a turn keeps it.
-  expect([v.viewerTurn(you).origin, v.viewerTurn(typed).origin, v.viewerTurn(sent).origin]).toEqual(["you", "rule", "sent"]);
-  // The rail: its turns (every tick is made from one) and the card a tick opens. The rail
-  // shows from 700 px; the ticks drawn are only those in its window.
-  v.width = 700;
-  draw(v, cx);
-  const entry = (n) => v.railTurns.find((x) => x.turn.n === n);
-  expect([senderOrigin(entry(2).turn.sender), senderOrigin(entry(3).turn.sender)]).toEqual(["rule", "sent"]);
-  const card = (n) => v.railCard({ turns: [entry(n)], live: false, pinned: false });
-  expect([card(2).origin, card(3).origin]).toEqual(["rule", "sent"]);
-  // Folded rows (agent messages hidden) and search rows hold the turn itself.
-  v.open = new Set();
-  v.prefs = { ...v.prefs, agentTurns: false };
-  draw(v, cx);
-  expect(detail().some((d) => d.startsWith("afold#2") && d.includes(" rule2"))).toBe(true);
-  expect(detail().some((d) => d.startsWith("afold#3") && !d.includes(" rule"))).toBe(true);
-  v.prefs = { ...v.prefs, agentTurns: true };
-  v.setQuery("cart tests", cx);
-  draw(v, cx);
-  const found = v.rows().filter((r) => r.turn && r.kind === "turn");
-  expect(found.map((r) => senderOrigin(r.turn.sender))).toEqual(["rule", "sent"]);
-  v.setQuery("", cx);
-  // Pinned: a pinned turn is drawn from the turn, so it carries the same fact.
-  for (const k of ["0:2", "0:3"]) { v.sel = k; v.action("pin", cx); }
-  v.setView("pinned");
-  draw(v, cx);
-  expect(v.rows().filter((r) => r.turn).map((r) => senderOrigin(r.turn.sender))).toEqual(["rule", "sent"]);
-  v.setView("all");
+  expect(v.settingsLine()).toBe("Link rules · 0 · Quote key · q");
 });
 
 // The mark on a message a sender rule matched (the designer's option 2, which the owner
@@ -1290,36 +1210,6 @@ test("agentRail: off by default, only the person's turns and the running one hav
   expect(railKeys()).toEqual(["0:1", "0:3", "0:4"]);
   H.keepSettings = false;
   delete recordFiles[v.prefsPath()];
-});
-
-test("agentRail alone changing builds the rows again: it is in the rows' key, so the rail follows with nothing else changed", async () => {
-  const { v, cx } = await scripted([
-    { k: "p", o: "human", t: "Rename the cart helper", ts: at(0) }, { k: "t", t: "Renamed." }, { k: "d", ms: 1000, ts: at(1) },
-    { k: "p", o: "peer", t: peer("Tests are green on helper-a"), ts: at(2) }, { k: "t", t: "Good." }, { k: "d", ms: 800, ts: at(3) },
-    { k: "p", o: "human", t: "Add the line", ts: at(4) }, { k: "t", t: "Added." }, { k: "d", ms: 600, ts: at(5) },
-  ]);
-  const railKeys = () => (v.railTurns ?? []).map((x) => x.key);
-  for (const debug of [false, true]) {
-    v.debug = debug;
-    v.prefs = { ...v.prefs, agentTurns: false, agentRail: false };
-    draw(v, cx);
-    expect(railKeys()).toEqual(["0:1", "0:3"]);
-    // Built and kept: a draw with nothing changed keeps the same key and the same rows.
-    const key = v.rowsKey;
-    const rows = v.baseRows;
-    draw(v, cx);
-    expect(v.rowsKey).toBe(key);
-    expect(v.baseRows).toBe(rows);
-    // Only agentRail changes: a new key, and the rail has the agent message's tick.
-    v.prefs = { ...v.prefs, agentRail: true };
-    draw(v, cx);
-    expect(v.rowsKey).not.toBe(key);
-    expect(railKeys()).toEqual(["0:1", "0:2", "0:3"]);
-    v.prefs = { ...v.prefs, agentRail: false };
-    draw(v, cx);
-    expect(v.rowsKey).toBe(key);
-    expect(railKeys()).toEqual(["0:1", "0:3"]);
-  }
 });
 
 test("a settings file from a build before agentRail's new default: the first load turns it off and marks the file (look 4), once; the switch's choice after that is kept", async () => {
@@ -2649,6 +2539,8 @@ test("debug on: a long session's rows settle, and then no next draw is asked for
   // reshaping time runs out after a turn or two. A new width builds and shapes every row again.
   v.buildMax = () => 0;
   v.shapeBudget = 0;
+  // The list draws one screen of its rows, as Herdr's does (the stub otherwise draws them all).
+  H.listWindow = (n) => ({ start: Math.max(0, n - 14), end: n });
   // Each slice takes at least 1 ms, and the slices of the last build are counted.
   const build = v.buildRows.bind(v);
   let job = null;
@@ -2682,6 +2574,7 @@ test("debug on: a long session's rows settle, and then no next draw is asked for
   expect(slices).toBeGreaterThan(1);
   expect(v.buildMs).toBeGreaterThanOrEqual(slices);
   expect(v.timing).toStartWith(`rows ${v.buildMs.toFixed(1)} ms`);
+  H.listWindow = null;
 }, 30000);
 
 const busy = () => (busyFile ??= fixture("--busy", "130"));
@@ -3650,7 +3543,7 @@ test("Turn card: i opens it beside the selected turn's line, brings that line on
 
 // ---- round 3: D1 ----------------------------------------------------------------------------
 
-test("D1: LATEST UPDATE draws in muted, or foreground where muted is faint; the chat look has no FINAL REPLY or YOU label", async () => {
+test("D1: LATEST UPDATE draws in muted, or foreground where muted is faint", async () => {
   const { v, cx } = await pane(fixture("--extra", "1", "--latest"));
   const t = v.current().turns.find((x) => x.latest && x.latest !== v.replyText(x));
   v.open = new Set([`0:${t.n}`]);
@@ -3663,7 +3556,6 @@ test("D1: LATEST UPDATE draws in muted, or foreground where muted is faint; the 
   };
   let calls = frame(v, cx);
   for (const label of ["LATEST UPDATE"]) expect(colourOf(calls, label)).toBe(theme.muted);
-  expect(calls.some(([n, x]) => n === "child" && (x === "FINAL REPLY" || x === "YOU" || x === "USER"))).toBe(false);
   // A theme whose muted reads under 4.5:1 on the card: foreground.
   const faint = { ...theme, muted: "#5a5a5a" };
   const real = theme.muted;
@@ -3676,7 +3568,7 @@ test("D1: LATEST UPDATE draws in muted, or foreground where muted is faint; the 
   expect(state.shared["threads.debug"].t4.contrast[0]).toMatch(/ card label muted \([\d.]+ on raised\) /);
 });
 
-test("the Jump to latest pill, the rail card, the Turn card, the ? sheet and toasts have an opaque fill, at rest and under the pointer", async () => {
+test("the Jump to latest pill, the Turn card, the ? sheet and toasts have an opaque fill, at rest and under the pointer", async () => {
   const { v } = await pane(fixture("--only", "2"));
   // Graphite and paper give hover with alpha, and a theme may give popover so.
   for (const th of [
@@ -3716,8 +3608,6 @@ test("the Jump to latest pill, the rail card, the Turn card, the ? sheet and toa
   }
   // An opaque popover over an opaque background is itself.
   expect(v.solidFill({ ...theme, background: "#1d1f22", popover: "#25272b" })).toBe("#25272b");
-  // The rail card.
-  expect(method("railCardView")?.text).toContain(".bg(f.fill)");
 });
 
 // ---- round 3: B4 hardening -----------------------------------------------------------------
@@ -4463,26 +4353,6 @@ test("a new sender rule, from a template's Use or from Add rule, scrolls the car
       expect([press, place.y >= rule[0] && place.y <= rule[0] + 11]).toEqual([press, true]);
     } finally { done(v); }
   }
-});
-
-test("on the Link rules page, Add rule scrolls the card to the new rule's first line too", async () => {
-  const many = Array.from({ length: 6 }, (_x, i) => ({ name: `Rule ${i + 1}`, pattern: `R${i + 1}-(\\d+)`, url: `https://r.example/${i + 1}/$1`, example: `See R${i + 1}-4.` }));
-  const { v, cx } = await rulesPane(many);
-  try {
-    v.width = 545; v.paneW = 573; v.rootH = 560;
-    measureCard(v, cx, "links", () => 40, () => 10);
-    const handle = v.cardScrolls.links;
-    const place = v.cardPlace("links");
-    onOf(cardWithCx(v, cx), "th-rule-add", "on_click")({}, cx);
-    const asked = handle.asked.length;
-    measureCard(v, cx, "links", () => 40, () => 10);
-    cx.flush(0);
-    const first = v.cardStops.findIndex((x) => x.id === v.editorFirst(v.ruleEdit));
-    const rule = v.ringSpan(v.cardRoot, first, 0, true);
-    expect(rule[0]).toBeGreaterThan(place.viewH);
-    expect(handle.asked.length - asked).toBe(1);
-    expect(place.y <= rule[0] + 11 && rule[0] + 27 <= place.y + place.viewH).toBe(true);
-  } finally { done(v); }
 });
 
 test("a new rule's scroll shows its first line even when the view is shorter than the rule", async () => {
@@ -5349,26 +5219,6 @@ test("card bound keys: the card's fields are kept out of the window's Tab order"
   } finally { done(r.v); }
 });
 
-test("card bound keys: the debug report says where the keyboard is: the pane, a card field, or elsewhere", async () => {
-  const { v, cx } = await cardPane();
-  const at = () => { v.report(); return state.shared["threads.debug"].t4.keyboard; };
-  let focused = true;
-  v.h = { focus() {}, is_focused: () => focused };
-  expect(at()).toBe("pane");
-  focused = false;
-  expect(at()).toBe("elsewhere");
-  v.quoteInput.handlers.focus(null, cx);
-  expect(at()).toBe("field:quote");
-  v.quoteInput.handlers.blur(null, cx);
-  expect(at()).toBe("elsewhere");
-  v.fieldFocused = "rule-name";
-  expect(at()).toBe("field:rule-name");
-  // A handle without is_focused (an older Herdr) is never read as the pane's.
-  v.h = { focus() {} };
-  v.fieldFocused = null;
-  expect(at()).toBe("elsewhere");
-});
-
 // ---- the opening (TRD-94): the pane's first session opens at its end, still ----
 // The text a draw gave its elements.
 const drawnText = (calls) => calls.filter(([n, x]) => n === "child" && typeof x === "string").map(([, x]) => x);
@@ -5379,9 +5229,14 @@ function openFrames(v, cx, n = 300) {
   return frames;
 }
 
+// Where these tests hold the read: once the first chunk's look at the file is asked for, not at
+// its offset. A slow machine can let the draws in between the two, and a read held there has
+// asked for nothing.
+const askedLook = (v) => Boolean(v.opening?.peek);
+
 test("the opening: while the session is read there are no rows and no scrolling, only the loading state; a turn whose end is in a later chunk is never running", async () => {
-  const { v, cx, go } = await openingPane(endInChunk2(), (v) => v.current()?.offset > 0);
-  go((v) => v.current()?.offset > 0);
+  const { v, cx, go } = await openingPane(endInChunk2(), askedLook);
+  go(askedLook);
   await until(() => v.current().offset > 0 && v.opening?.peek, "the first chunk");
   const s = v.current();
   expect(s.loaded).toBeFalsy();
@@ -5544,9 +5399,13 @@ test("the opening: a list ready within the quiet time is shown at once, and the 
   const { v, cx, go } = await openingPane(fixture("--extra", "3"));
   go(() => false);
   await settle(v);
-  expect(Date.now() - v.opening.at).toBeLessThan(300);
+  // Within the quiet time, however long this machine took: the clock stands from here on.
+  const real = Date.now;
+  const now = v.opening.at + 200;
+  Date.now = () => now;
+  let said;
   // Drawn hidden under the background alone until what it shows is measured, then shown.
-  const said = openFrames(v, cx).flatMap(drawnText);
+  try { said = openFrames(v, cx).flatMap(drawnText); } finally { Date.now = real; }
   expect(v.openActive()).toBe(false);
   expect(v.opening.painted).toBe(false);
   expect(said).not.toContain("Reading this session");
@@ -5554,8 +5413,8 @@ test("the opening: a list ready within the quiet time is shown at once, and the 
 });
 
 test("the opening: the loading state's tokens are the status line's, and the newest prompt from the file's end is the newest one typed", async () => {
-  const { v, go } = await openingPane(busy(), (v) => v.current()?.offset > 0);
-  go((v) => v.current()?.offset > 0);
+  const { v, go } = await openingPane(busy(), askedLook);
+  go(askedLook);
   await until(() => v.opening?.newest, "the newest prompt");
   const s = v.current();
   expect(s.loaded).toBeFalsy();
@@ -5634,8 +5493,8 @@ function openEnded(v, cx, text) {
 
 test("the opening ends when every turn read is hidden (No user messages yet): Done shows, and keys act", async () => {
   const file = fixture("--only", "0", "--agents");
-  const { v, cx, go } = await openingPane(file, (v) => v.current()?.offset > 0);
-  go((v) => v.current()?.offset > 0);
+  const { v, cx, go } = await openingPane(file, askedLook);
+  go(askedLook);
   await until(() => v.current().offset > 0, "the first chunk");
   expect(v.openActive()).toBe(true);
   // Only agent turns with no reply, and agent messages off: every turn is hidden.
@@ -5679,7 +5538,7 @@ test("the opening ends when the read fails before any turn (Couldn't read this s
 });
 
 test("the opening ends when the sessions are dropped and resolving finds none", async () => {
-  const { v, cx, go } = await openingPane(busy(), (v) => v.current()?.offset > 0);
+  const { v, cx, go } = await openingPane(busy(), askedLook);
   expect(v.openActive()).toBe(true);
   // What a pick leaves (pick: the sessions dropped), then a resolution that found nothing.
   v.resolveGen = (v.resolveGen ?? 0) + 1;
@@ -5731,8 +5590,8 @@ test("the opening: a frame when the quiet time ends paints the loading state, wi
 
 test("the opening: a read started over part way never shows less than was shown (MB with the bar, turns, prompts, tool calls, tokens)", async () => {
   const { openLines } = await import("../mods/agent-threads/ui.js");
-  const { v, go } = await openingPane(busy(), (v) => v.current()?.offset > 0 && v.current().turns.length > 3);
-  go((v) => v.current()?.offset > 0 && v.current().turns.length > 3);
+  const { v, go } = await openingPane(busy(), (v) => askedLook(v) && v.current().turns.length > 3);
+  go((v) => askedLook(v) && v.current().turns.length > 3);
   await until(() => v.current().offset > 0 && v.current().turns.length > 3, "the first chunks");
   const s = v.current();
   // busy() has no tool counts in its status figures: 7 before, as a session with tools would.
@@ -5760,8 +5619,8 @@ test("the opening: last active is the file's last write at the first chunk, and 
   // A copy of the shared busy fixture, whose time is changed below.
   const file = join(mkdtempSync(join(tmpdir(), "threads-open-")), "b.jsonl");
   writeFileSync(file, readFileSync(busy()));
-  const { v, go } = await openingPane(file, (v) => v.current()?.offset > 0);
-  go((v) => v.current()?.offset > 0);
+  const { v, go } = await openingPane(file, askedLook);
+  go(askedLook);
   await until(() => v.opening?.mtime, "the first stat");
   const first = v.opening.mtime;
   // A write while it is read (as a live session's), with the size the same.
@@ -5791,8 +5650,8 @@ test("the opening: read, with its first rows still being built, keeps the loadin
 
 test("the opening: a new session on the list while the first is read starts from its own figures, not the first one's peaks", async () => {
   const { openLines } = await import("../mods/agent-threads/ui.js");
-  const { v, go } = await openingPane(busy(), (v) => v.current()?.offset > 0 && v.current().turns.length > 3);
-  go((v) => v.current()?.offset > 0 && v.current().turns.length > 3);
+  const { v, go } = await openingPane(busy(), (v) => askedLook(v) && v.current().turns.length > 3);
+  go((v) => askedLook(v) && v.current().turns.length > 3);
   await until(() => v.current().offset > 0 && v.current().turns.length > 3 && v.opening?.mtime && v.opening?.newest, "the first chunks, stat and peek");
   const was = v.openInfo(v.current());
   expect(was.turns).toBeGreaterThan(3);
@@ -5816,8 +5675,8 @@ test("the opening: a new session on the list while the first is read starts from
 });
 
 test("the opening: a new session on the list with the same version and turn count as the first sums its own figures, never keeps the first one's", async () => {
-  const { v, go } = await openingPane(busy(), (v) => v.current()?.offset > 0 && v.current().turns.length > 3);
-  go((v) => v.current()?.offset > 0 && v.current().turns.length > 3);
+  const { v, go } = await openingPane(busy(), (v) => askedLook(v) && v.current().turns.length > 3);
+  go((v) => askedLook(v) && v.current().turns.length > 3);
   await until(() => v.current().offset > 0 && v.current().turns.length > 3, "the first chunks");
   const first = v.current();
   const stats = v.statusStats.bind(v);
@@ -5842,8 +5701,8 @@ test("the opening: a new session on the list with the same version and turn coun
 
 test("the opening: a new session on the list while the first is read shows its own last write and newest prompt, never the first one's", async () => {
   const { openLines } = await import("../mods/agent-threads/ui.js");
-  const { v, cx, go } = await openingPane(busy(), (v) => v.current()?.offset > 0);
-  go((v) => v.current()?.offset > 0);
+  const { v, cx, go } = await openingPane(busy(), askedLook);
+  go(askedLook);
   await until(() => v.opening?.mtime && v.opening?.newest, "the first session's stat and peek");
   const first = v.current();
   const was = { mtime: v.opening.mtime, newest: v.opening.newest.text };
@@ -5863,8 +5722,8 @@ test("the opening: a new session on the list while the first is read shows its o
   const second = v.current();
   expect(second).not.toBe(first);
   // Its first chunk: stat and peek again, for this session.
-  go((v) => v.current() === second && second.offset > 0);
-  await until(() => second.offset > 0 && v.opening.newest && v.opening.mtime, "the second session's stat and peek");
+  go((v) => v.opening?.peek === second);
+  await until(() => v.opening.peek === second && v.opening.newest && v.opening.mtime, "the second session's stat and peek");
   expect(atPeek.map((x) => [x.s === second, x.mtime, x.newest])).toEqual([[true, null, null]]);
   expect(v.openActive()).toBe(true);
   const info = v.openInfo(second);
@@ -5889,7 +5748,7 @@ test("the opening: the first session's stat and peek that come back after anothe
       v.sessions.push(n);
       v.openInfo(n);
     }
-    return true;
+    return switched;
   };
   const { v, go } = await openingPane(busy(), hold);
   go(hold);

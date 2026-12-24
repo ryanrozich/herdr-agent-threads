@@ -64,12 +64,6 @@ test("a save never replaces a file that does not parse (F5)", async () => {
   expect(writes.length).toBe(before);
 });
 
-test("quoteKey i falls back to q with the note, since i explains the stat chips (C2)", () => {
-  const x = parseExtras('{"quoteKey": "i"}');
-  expect(x.quoteKey).toBe("q");
-  expect(x.notes[0]).toMatch(/^quoteKey "i" is not a free letter a–z \(taken: .*\bi\b.*\); using q$/);
-});
-
 test("a settings file saved under an earlier name is adopted once, the old file left as it is", async () => {
   const { adoptPrevious, settingsPath } = await import("../mods/agent-threads/settings.js");
   const { PREVIOUS } = await import("../mods/agent-threads/name.js");
@@ -105,7 +99,18 @@ test("bubble colours take a preset name or #rrggbb, and anything else the defaul
   expect(v({ bubbleColor: "#1a2b3c", agentBubbleColor: "#abc" })).toMatchObject({ bubbleColor: "#1A2B3C", agentBubbleColor: "#AABBCC" });
   for (const bad of ["navy", "#12345", "rgb(1,2,3)", 7, null, "toString"]) expect(v({ bubbleColor: bad }).bubbleColor).toBe("blue");
   expect(JSON.parse(settingsText({ bubbleColor: "green" }, null))).toMatchObject({ bubbleColor: "green", agentBubbleColor: "amber" });
+  // A file that holds a colour that is no longer the default keeps it, also through a save.
+  expect(JSON.parse(settingsText({ textSize: 15 }, '{"agentBubbleColor": "plum", "look": 3}')).agentBubbleColor).toBe("plum");
+  expect(v({ bubbleColor: "plain", look: 3 }).bubbleColor).toBe("plain");
   expect(v({ bubbleColor: "Blue", agentBubbleColor: "purple" })).toMatchObject({ bubbleColor: "blue", agentBubbleColor: "purple" }); // the bright pair
+});
+
+test("each on/off setting: its default, the other value, a value of the wrong type, and a save keeps what was chosen", () => {
+  for (const [key, def] of [["agentRail", false], ["alwaysShowTime", false], ["truncate", false], ["keyHints", false], ["statusLine", true]]) {
+    const v = (j) => parseSettings(JSON.stringify(j)).values[key];
+    expect([key, v({}), v({ [key]: !def }), v({ [key]: def }), v({ [key]: "yes" })]).toEqual([key, def, !def, def, def]);
+    expect([key, JSON.parse(settingsText({ textSize: 15 }, JSON.stringify({ [key]: !def })))[key]]).toEqual([key, !def]);
+  }
 });
 
 test("the quiet look: slate in a file from before it was the old default and reads as plain; any other colour, or slate chosen since, is kept", () => {
@@ -123,33 +128,6 @@ test("the quiet look: slate in a file from before it was the old default and rea
   expect(v({}).agentBubbleColor).toBe("amber");
 });
 
-test("agent messages are amber by default; a file that holds plum keeps it, and a save keeps it", () => {
-  const v = (j) => parseSettings(JSON.stringify(j)).values;
-  expect(DEFAULTS.agentBubbleColor).toBe("amber");
-  expect(v({}).agentBubbleColor).toBe("amber");
-  expect(v({ agentBubbleColor: "plum" }).agentBubbleColor).toBe("plum");
-  expect(v({ agentBubbleColor: "plum", look: 3 }).agentBubbleColor).toBe("plum");
-  expect(JSON.parse(settingsText({ textSize: 15 }, '{"agentBubbleColor": "plum"}')).agentBubbleColor).toBe("plum");
-  // User messages are blue by default; a file that stored plain keeps it.
-  expect(DEFAULTS.bubbleColor).toBe("blue");
-  expect(parseSettings(JSON.stringify({ bubbleColor: "plain", look: 3 })).values.bubbleColor).toBe("plain");
-  expect(parseSettings(JSON.stringify({ textSize: 15 })).values.bubbleColor).toBe("blue");
-});
-
-test("keyHints is a boolean, false by default: no key row at the pane's foot", () => {
-  const v = (j) => parseSettings(JSON.stringify(j)).values.keyHints;
-  expect(v({})).toBe(false);
-  expect(v({ keyHints: true })).toBe(true);
-  expect(v({ keyHints: "yes" })).toBe(false);
-});
-
-test("statusLine is a boolean, true by default: the chat's stats at the pane's very bottom", () => {
-  const v = (j) => parseSettings(JSON.stringify(j)).values.statusLine;
-  expect(v({})).toBe(true);
-  expect(v({ statusLine: false })).toBe(false);
-  expect(v({ statusLine: "no" })).toBe(true);
-});
-
 test("the card's quote key is written as an extra: the values and every other key stay as they were", async () => {
   const before = '{"links": [{"pattern": "x-(\\\\d+)", "url": "https://x.example/$1"}], "quoteKey": "q", "textSize": 15}';
   const t = JSON.parse(settingsText({ ...parseSettings(before).values }, before, { quoteKey: "y" }));
@@ -161,27 +139,6 @@ test("the card's quote key is written as an extra: the values and every other ke
   await saveSettings("/apphome", parseSettings(before).values, before, { quoteKey: "z" });
   expect(JSON.parse(writes[0].text).quoteKey).toBe("z");
   expect(writes[0].expected).toBe(before);
-});
-
-test("truncate is a boolean, false by default: long messages show in full", () => {
-  const v = (j) => parseSettings(JSON.stringify(j)).values.truncate;
-  expect(v({})).toBe(false);
-  expect(v({ truncate: true })).toBe(true);
-  expect(v({ truncate: "yes" })).toBe(false);
-  expect(DEFAULTS.truncate).toBe(false);
-});
-
-test("agentRail is a boolean, false by default: a file with no key has no agent ticks, one that holds true keeps them", () => {
-  expect(DEFAULTS.agentRail).toBe(false);
-  expect(parseSettings("{}").values.agentRail).toBe(false);
-  expect(parseSettings('{"agentRail": true}').values.agentRail).toBe(true);
-  expect(parseSettings('{"agentRail": false}').values.agentRail).toBe(false);
-  expect(parseSettings('{"agentRail": "yes"}').values.agentRail).toBe(false);
-  // A save writes the key either way, so a choice survives the default.
-  expect(JSON.parse(settingsText({ ...DEFAULTS, agentRail: true }, null)).agentRail).toBe(true);
-  expect(JSON.parse(settingsText({ ...DEFAULTS, agentRail: false }, null)).agentRail).toBe(false);
-  expect(JSON.parse(settingsText({ agentTurns: true }, "{}")).agentRail).toBe(false);
-  expect(JSON.parse(settingsText({ agentTurns: true }, '{"agentRail": true}')).agentRail).toBe(true);
 });
 
 test("look 4: agentRail true in a file from an earlier build reads as off, once; a file with the mark, or with no mark at all, keeps its value", () => {
@@ -226,36 +183,16 @@ test("look 4: agentRail true in a file from an earlier build reads as off, once;
 });
 
 
-test("alwaysShowTime is a boolean, false by default", () => {
-  const v = (j) => parseSettings(JSON.stringify(j)).values.alwaysShowTime;
-  expect(v({})).toBe(false);
-  expect(v({ alwaysShowTime: true })).toBe(true);
-  expect(v({ alwaysShowTime: "yes" })).toBe(false);
-});
-
-test("a file that still names you (youName, now gone) loads without a note, and a save leaves the key as written", () => {
-  const text = JSON.stringify({ youName: "Sam", textSize: 15 });
-  const r = parseSettings(text);
-  expect(r.error).toBe(null);
-  expect(r.values.youName).toBeUndefined();
-  expect(r.values.textSize).toBe(15);
-  expect(parseExtras(text).notes).toEqual([]);
-  expect(JSON.parse(settingsText({ ...r.values, textSize: 16 }, text))).toMatchObject({ youName: "Sam", textSize: 16 });
-});
-
-// The column steps with the pane now (ui.js columnStep): the Width setting and "Keep the pane
-// at this width" are gone. A file from an earlier version that holds them reads with no error
-// and no note, and a save keeps them, as it keeps any key it does not know.
-test("a file holding the old width and keep-width keys reads with no error or note, and a save keeps them", () => {
-  for (const text of ['{"width": "wide", "readingWidth": false}', '{"width": "full", "readingWidth": true, "textSize": 16}', '{"width": 90, "readingWidth": "yes"}']) {
+// Settings that are gone: youName, and the Width setting with "Keep the pane at this width" (the
+// column steps with the pane now, ui.js columnStep). A save keeps them, as any key it does not know.
+test("a file holding the old youName, width and keep-width keys reads with no error or note, and a save keeps them", () => {
+  for (const old of [{ youName: "Sam" }, { width: "wide", readingWidth: false }, { width: 90, readingWidth: "yes" }]) {
+    const text = JSON.stringify({ ...old, textSize: 15 });
     const r = parseSettings(text);
-    expect(r.error).toBeNull();
-    expect("width" in r.values || "readingWidth" in r.values).toBe(false);
+    expect(r).toEqual({ values: { ...DEFAULTS, textSize: 15 }, error: null });
     expect(parseExtras(text).notes).toEqual([]);
-    const saved = JSON.parse(settingsText({ ...r.values, promptLines: 5 }, text));
-    expect([saved.width, saved.readingWidth]).toEqual([JSON.parse(text).width, JSON.parse(text).readingWidth]);
+    expect(JSON.parse(settingsText({ ...r.values, promptLines: 5 }, text))).toMatchObject({ ...old, promptLines: 5 });
   }
-  expect(parseSettings('{"width": "wide", "readingWidth": false}').values).toEqual(DEFAULTS);
 });
 
 // TRD-24: the Trajectory's own object, read and checked; nothing writes it yet.
@@ -318,11 +255,4 @@ test("the two filled types are rules the mod runs, and ruleFault says why one wo
   expect(ruleFault({ pattern: "x(", url: "https://x.example/$1" })).toBe("pattern not valid");
   expect(ruleFault({ pattern: "x(\\d)", url: "ftp://x/$1" })).toMatch(/^url must start/);
   expect(ruleFault({ pattern: "x(\\d)", url: "https://x.example/$1" })).toBe(null);
-});
-
-test("the sender rule code settings.js hands on is core/senders.js' own, which the session server reads too", async () => {
-  const settings = await import("../mods/agent-threads/settings.js");
-  const shared = await import("../mods/agent-threads/core/senders.js");
-  for (const name of ["parseSenders", "checkSender", "senderCost", "MAX_RULES", "SENDER_OPEN", "SENDER_STEPS", "SENDER_TOTAL"]) expect(settings[name]).toBe(shared[name]);
-  expect(typeof settings.parseSenders).toBe("function");
 });

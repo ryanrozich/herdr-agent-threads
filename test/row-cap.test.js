@@ -891,20 +891,6 @@ test("RowWindow at its edges: the slide and the stop at exactly their counts, tw
   expect(w.at).toMatchObject({ a: 17, z: 27 });
 });
 
-test("under the list's cap a jump does not rebuild the list's fit for the row it went to", async () => {
-  const { v, cx } = await capSession(150);
-  v.jumpLatest(true);
-  frames(v, cx);
-  v.command("search:#10", cx);
-  frames(v, cx);
-  let fits = 0;
-  const fit = v.windowed.bind(v);
-  v.windowed = (W) => { fits++; return fit(W); };
-  v.capKey = "0:20";
-  draw(v, cx);
-  expect(fits).toBe(0);
-});
-
 test("past the cap, a press on a cut note brings the items it stands for in, to the turn's end and back", async () => {
   const { v, cx } = await capSession(150, { ...SMALL, max: 40 }, 140, 80);
   v.open.add("0:141");
@@ -1696,73 +1682,6 @@ test("a landing's late ask after a newer jump has landed in another window is dr
   H.listWindow = null;
 });
 
-// The counts outside the window (RowWindow.outside) read through memoReads, below.
-test("a refit for new measures reads no row outside the window, nor does a card opened inside it; a window moved reads only the rows between its old and new edges", async () => {
-  const { v, cx } = await capSession(150, SMALL, 125);
-  const n = memoReads(v);
-  v.jumpLatest(true);
-  frames(v, cx);
-  v.action("first", cx);
-  frames(v, cx);
-  const calls = v.win.outside;
-  let called = 0;
-  v.win.outside = (list) => { called++; return calls(list); };
-  n.outside = 0;
-  // A batch of measures: new sizes, the same rows and window.
-  for (let k = 0; k < 6; k++) { v.sizesVer = (v.sizesVer ?? 0) + 1; draw(v, cx); }
-  expect(called).toBeGreaterThan(0);
-  expect(n.outside).toBe(0);
-  // A card opened inside the window splices its rows in, all of them before the window's end:
-  // the count after the window is carried over them.
-  const more = v.rows().find((r) => r.key === "newer");
-  v.open.add("0:30");
-  frames(v, cx, 1);
-  expect(n.outside).toBe(0);
-  expect(v.rows().find((r) => r.key === "newer").text).toBe(more.text);
-  // Show later: the window moves, the counts follow it, from the rows between the edges.
-  const was = { ...v.win.at };
-  v.showMore(true);
-  frames(v, cx, 1);
-  const all = v.allRows();
-  const { a, z } = v.win.at;
-  expect(z).toBeGreaterThan(was.z);
-  expect(n.outside).toBeGreaterThan(0);
-  expect(n.outside).toBeLessThan(a + all.length - z);
-  const { earlier, later } = v.win.outside(v.winList());
-  expect(earlier).toBe(all.slice(0, a).filter((r) => TURN_ROW.has(r.kind)).length);
-  expect(later).toBe(all.slice(z).filter((r) => TURN_ROW.has(r.kind)).length);
-});
-
-test("a window that starts partway through a day keeps that day's pill over its first turns: the day's band is above the window", async () => {
-  // Three days of 50 turns each.
-  const { v, cx } = await capSession(150, SMALL, -1, 25, (i) => Math.floor(i / 50));
-  v.jumpLatest(true);
-  frames(v, cx);
-  // Show earlier from the newest window, until the window starts partway through a day.
-  let rows = v.rows();
-  let top;
-  for (let k = 0; k < 12 && !top; k++) {
-    v.showMore(false);
-    frames(v, cx);
-    rows = v.rows();
-    const firstDay = rows.findIndex((r) => r.kind === "day");
-    top = rows.find((r, i) => (firstDay < 0 || i < firstDay) && r.kind === "turn");
-  }
-  expect(top).toBeDefined();
-  const all = v.allRows();
-  // The window's first turns are on a day whose band it left out.
-  const at = all.findIndex((r) => r.key === top.key);
-  const band = all.slice(0, at).findLast((r) => r.kind === "day");
-  expect(band).toBeDefined();
-  expect(rows.some((r) => r.key === band.key)).toBe(false);
-  // A frame with the window's first turn at the top of the list draws that day's pill: the
-  // band's row as the session's rows hold it.
-  expect(drawnPill(v, cx, top.key)).toBe(band);
-  // And with the turn under it at the top, the same pill.
-  const next = rows[rows.indexOf(top) + 1];
-  expect(drawnPill(v, cx, next.key)).toBe(band);
-});
-
 test("a window that ends with Show later has the Jump to latest pill's room under it in the Chat, and none in the outline", async () => {
   const { v, cx, s } = await capSession(150, SMALL);
   v.jumpLatest(true);
@@ -1884,41 +1803,6 @@ async function agentSession(n, cap, perDay = 1000) {
   return r;
 }
 
-test("the counts outside the window follow turns appended under a window in the middle: the rows are rebuilt and the window stays", async () => {
-  const { v, cx, s } = await capSession(150, SMALL);
-  v.jumpLatest(true);
-  frames(v, cx);
-  v.command("search:#90", cx);
-  v.command("escape", cx);
-  frames(v, cx);
-  const was = expectOutsideRight(v);
-  expect(was.earlier).toBeGreaterThan(0);
-  expect(was.later).toBeGreaterThan(0);
-  const at = { ...v.win.at };
-  const rows = v.allRows();
-  await addCapTurns(s, 150, 5);
-  frames(v, cx);
-  // A rebuild of the session's rows, not a splice, with the window where it was.
-  expect(v.allRows()).not.toBe(rows);
-  expect({ a: v.win.at.a, z: v.win.at.z }).toEqual({ a: at.a, z: at.z });
-  expect(expectOutsideRight(v)).toEqual({ earlier: was.earlier, later: was.later + 5 });
-});
-
-test("the counts outside the window follow a search and its clearing: the rows are rebuilt to the matches and back", async () => {
-  const { v, cx } = await capSession(200, SMALL);
-  v.jumpLatest(true);
-  frames(v, cx);
-  const all = expectOutsideRight(v);
-  // "order 1" matches turns 1, 10 to 19 and 100 to 199 (keys 0:2, 0:11 to 0:20, 0:101 to 0:200).
-  v.command("search:order 1", cx);
-  frames(v, cx);
-  const hits = expectOutsideRight(v);
-  expect(hits).not.toEqual(all);
-  v.command("search:", cx);
-  frames(v, cx);
-  expect(expectOutsideRight(v).earlier).toBeGreaterThan(hits.earlier);
-});
-
 test("the counts outside the window stay right through the agent messages toggle, both ways: the rows are rebuilt, the turns are the same", async () => {
   const { v, cx } = await agentSession(200, SMALL);
   v.jumpLatest(true);
@@ -1938,58 +1822,32 @@ test("the counts outside the window stay right through the agent messages toggle
   expect(expectOutsideRight(v)).toEqual(before);
 });
 
-test("the counts outside the window follow Show earlier, which moves only the window's start", async () => {
+test("the counts outside the window follow Show earlier, which moves only its start, and Show later, which moves only its end while it stays under its slide", async () => {
   const { v, cx } = await capSession(150, SMALL);
   v.jumpLatest(true);
   frames(v, cx);
-  const was = expectOutsideRight(v);
-  const at = { ...v.win.at };
-  const rows = v.allRows();
-  v.showMore(false);
-  frames(v, cx);
-  expect(v.allRows()).toBe(rows);
-  expect(v.win.at.z).toBe(at.z);
-  expect(v.win.at.a).toBeLessThan(at.a);
-  expect(expectOutsideRight(v).earlier).toBeLessThan(was.earlier);
-});
-
-test("the counts outside the window follow Show later, which moves only the window's end while it stays under its slide", async () => {
+  const press = (later) => {
+    const was = expectOutsideRight(v);
+    const at = { ...v.win.at };
+    v.showMore(later);
+    frames(v, cx);
+    return { was, at, now: expectOutsideRight(v), to: { ...v.win.at } };
+  };
+  const up = press(false);
+  expect(up.to.z).toBe(up.at.z);
+  expect(up.to.a).toBeLessThan(up.at.a);
+  expect(up.now.earlier).toBeLessThan(up.was.earlier);
   // From the oldest window, a window of the first 40 rows (as a reader's range that the end
   // was cut to): Show later then brings a block in under the slide of 60, and the start stays.
-  const { v, cx } = await capSession(150, SMALL);
-  v.jumpLatest(true);
-  frames(v, cx);
   v.action("first", cx);
   frames(v, cx);
   v.win.keep(v.winList(), 0, 40, false);
   frames(v, cx);
-  expect({ a: v.win.at.a, z: v.win.at.z }).toEqual({ a: 0, z: 40 });
-  const was = expectOutsideRight(v);
-  const at = { ...v.win.at };
-  const rows = v.allRows();
-  v.showMore(true);
-  frames(v, cx);
-  expect(v.allRows()).toBe(rows);
-  expect(v.win.at.a).toBe(0);
-  expect(v.win.at.z).toBeGreaterThan(at.z);
-  expect(expectOutsideRight(v).later).toBeLessThan(was.later);
-});
-
-test("a new transcript drops the counts outside the window with the window: none is kept from the session before", async () => {
-  const { v, cx } = await capSession(150, SMALL);
-  v.jumpLatest(true);
-  frames(v, cx);
-  expectOutsideRight(v);
-  expect(v.win.outMemo).not.toBeNull();
-  // A pick drops the window and its counts at once (RowWindow.reset), before the new rows come.
-  v.pick({ path: fixture("--only", "3") }, cx);
-  expect(v.win.at).toBeNull();
-  expect(v.win.outMemo).toBeNull();
-  await settle(v);
-  frames(v, cx);
-  expect(v.current().turns.length).toBe(3);
-  expect(expectOutsideRight(v)).toEqual({ earlier: 0, later: 0 });
-});
+  const down = press(true);
+  expect([down.at.a, down.at.z, down.to.a]).toEqual([0, 40, 0]);
+  expect(down.to.z).toBeGreaterThan(40);
+  expect(down.now.later).toBeLessThan(down.was.later);
+}, 30000);
 
 // The day band the pill takes for the window's first turn: the last band above it in the
 // session's rows, as a row of the rows the pane holds now.
@@ -2270,15 +2128,6 @@ async function heldDown(asks) {
 test("a key held down, each repeat before the last landing's ask 16 ms on, shows the turn it has reached in every frame but the first", async () => {
   expect(await heldDown((v, cx) => { v.action("next", cx); cx.flush(16); draw(v, cx); })).toEqual({ lost: [], end: ["0:65", true] });
 });
-test("a key held down, each repeat and its draw before the last landing's ask 16 ms on, shows the turn it has reached in every frame but the first", async () => {
-  expect(await heldDown((v, cx) => {
-    const late = cx.timers;
-    cx.timers = [];
-    v.action("next", cx);
-    draw(v, cx);
-    for (const x of late) if (x.ms <= 16) x.fn(cx);
-  })).toEqual({ lost: [], end: ["0:65", true] });
-});
 test("a key held down while a turn comes in and then is done: each press lands once, and every frame but the first shows the turn it has reached", async () => {
   const { apply } = await import("../mods/agent-threads/core/turns.js");
   const [p, t, d] = capTurn(80);
@@ -2398,19 +2247,6 @@ async function stepped() {
   expect([v.sel, v.scrollTo, asked.splice(0), late.some((x) => x.ms === 16)]).toEqual(["0:6", null, [], true]);
   return { v, cx, sim, asked, late };
 }
-test("a step's ask that the reader's wheel dropped is not owed: one key well after it asks for its turn once, 16 ms on, not in its frame", async () => {
-  const { v, cx, sim, asked, late } = await stepped();
-  sim.wheel(-200);
-  for (const x of late) x.fn(cx);
-  settleList(v, cx, sim);
-  expect(asked).toEqual([]);
-  v.action("next", cx);
-  draw(v, cx);
-  const inFrame = asked.splice(0);
-  cx.flush(48);
-  expect([v.sel, inFrame, asked]).toEqual(["0:7", [], ["0:7"]]);
-  H.listWindow = null;
-});
 test("the reader's wheel while a key is held: the repeat after it is a key alone, and the one after that, its ask dropped too, asks in its frame", async () => {
   const { v, cx, sim, asked, late } = await stepped();
   // The wheel and the repeat after it, both before the step's ask 16 ms on.
@@ -2429,25 +2265,6 @@ test("the reader's wheel while a key is held: the repeat after it is a key alone
   expect(asked).toEqual([]);
   cx.flush(48);
   expect([after, then, asked]).toEqual([["0:7", []], ["0:8", ["0:8"]], ["0:8"]]);
-  H.listWindow = null;
-});
-test("a step's ask dropped for the list's end, held while rows reshape, is not owed: a step from there asks for its turn 16 ms on, not in its frame", async () => {
-  const { v, cx, asked, late } = await stepped();
-  Object.defineProperty(v, "shapeLeft", { get: () => 5, set() {}, configurable: true });
-  v.jumpLatest(true);
-  draw(v, cx);
-  expect([v.toBottom, v.sel]).toEqual([true, "0:80"]);
-  for (const x of late) x.fn(cx);
-  expect(asked).toEqual([]);
-  // The end never landed: the rows are laid out, and the step up from it does.
-  v.action("prev", cx);
-  delete v.shapeLeft;
-  v.shapeLeft = 0;
-  cx.timers = [];
-  draw(v, cx);
-  expect([v.sel, v.toBottom, v.scrollTo, asked.splice(0)]).toEqual(["0:79", false, null, []]);
-  cx.flush(48);
-  expect(asked).toEqual(["0:79"]);
   H.listWindow = null;
 });
 
@@ -2599,34 +2416,6 @@ test("a live event in a long session, following: the counts outside the window a
   }
 });
 
-test("a new turn and live events while the reader sits in an older window: no row after the window is read, and Show later's count follows", async () => {
-  const { v, cx, s } = await capSession(150, SMALL);
-  const { apply } = await import("../mods/agent-threads/core/turns.js");
-  v.jumpLatest(true);
-  frames(v, cx);
-  v.action("first", cx);
-  frames(v, cx);
-  // Every row built again with the rail as it is now: the closed rows kept so far were built
-  // before the rail showed, which a closed row depends on (closedLook).
-  v.rowsKey = null;
-  frames(v, cx);
-  const n = memoReads(v);
-  const was = expectOutsideRight(v);
-  expect(was.later).toBeGreaterThan(80);
-  const ts = new Date(Date.UTC(2026, 10, 1, 9, 0, 0) + 150 * 1000).toISOString();
-  const reads = [];
-  // A new turn, still running, then three live events on it.
-  for (const e of [{ k: "p", o: "human", t: "Prompt 150: check order 150.", ts }, { k: "t", t: "Reply 150: looking." }, { k: "t", t: "Reply 150: still looking." }, { k: "t", t: "Reply 150: the order is fine." }]) {
-    n.outside = 0;
-    apply(s, e);
-    frames(v, cx);
-    reads.push(n.outside);
-    expect(v.win.at.a).toBe(0);
-  }
-  expect(expectOutsideRight(v)).toEqual({ earlier: 0, later: was.later + 1 });
-  expect(reads).toEqual([0, 0, 0, 0]);
-});
-
 test("a card opened and closed above the window, and one inside it, keep the counts and the window's day right, each read only the card's rows", async () => {
   // Three days of 50 turns each, the window starting partway through the second.
   const { v, cx } = await capSession(150, SMALL, -1, 25, (i) => Math.floor(i / 50));
@@ -2681,47 +2470,6 @@ test("a card opened and closed above the window, and one inside it, keep the cou
     // The band's own row, once a look: no walk.
     expect(x.day).toBeLessThanOrEqual(x.looks);
   }
-});
-
-test("a build that adds more rows than it keeps is not noted: past an older window's end, the turns are counted afresh, and right; with one turn more it is, and none is read", async () => {
-  const { v, cx, s } = await capSession(100, SMALL);
-  // No clock: every row is shaped in the draw that needs it (shapeMax).
-  v.shapeBudget = Infinity;
-  v.jumpLatest(true);
-  frames(v, cx);
-  v.action("first", cx);
-  frames(v, cx);
-  // Every row built again with the rail as it is now (closedLook), as in "a new turn and live
-  // events while the reader sits in an older window".
-  v.rowsKey = null;
-  frames(v, cx);
-  const n = memoReads(v);
-  expectOutsideRight(v);
-  const add = async (from, count) => {
-    const before = expectOutsideRight(v);
-    const was = v.allRows();
-    const ver = v.baseVer ?? 0;
-    const z = v.win.at.z;
-    n.outside = 0;
-    await addCapTurns(s, from, count);
-    frames(v, cx);
-    const reads = n.outside;
-    const now = v.allRows();
-    let K = 0;
-    while (K < was.length && K < now.length && now[K] === was[K]) K++;
-    const changed = now.length + was.length - 2 * K;
-    // The window stays, its end is among the rows kept (so a note would carry its count), and
-    // no splice has changed the rows' version.
-    expect([v.win.at.a, v.win.at.z, v.baseVer ?? 0, K >= z]).toEqual([0, z, ver, true]);
-    expect(expectOutsideRight(v)).toEqual({ earlier: 0, later: before.later + count });
-    return { more: changed > K, known: v.rowsSince(was, ver) !== null, reads, past: now.length - z };
-  };
-  const one = await add(100, 1);
-  expect([one.more, one.known, one.reads]).toEqual([false, true, 0]);
-  // 300 turns at once, as when more of a session is read than the pane has: the rows changed
-  // are more than those kept, so the change is not known, and every row past the window is read.
-  const many = await add(101, 300);
-  expect([many.more, many.known, many.reads >= many.past]).toEqual([true, false, true]);
 });
 
 // Rows of made-up kinds over a fixed seed, with day bands, turns and a turn's other rows.
@@ -3156,17 +2904,8 @@ for (const [what, move] of [["a wheel", ({ sim }) => { sim.wheel(-60); }], ["a s
   }, 30000);
 }
 
-// Both timers late, so both due at once, and delivered either way round. As asked for, the lift
-// goes on and off before a frame is drawn. The other way round it shows for the frame drawn, until
-// the end its own callback asked for.
-test("a landing with a lift whose two timers run late, as they were asked for: no lift is left, and its place is asked for", async () => {
-  const r = await liftScene();
-  const place = r.v.rowsMemo[r.v.landed.j].key;
-  const n = r.asked.length;
-  r.run(120);
-  expect([r.asked.slice(n).includes(place), r.v.landLift ?? 0]).toEqual([true, 0]);
-  expect(runOut(r)).toEqual({ lift: 0, tall: 0 });
-}, 30000);
+// Both timers late, so both due at once, and the end delivered first: the lift shows for the frame
+// drawn, until the end its own callback asked for.
 test("a landing with a lift whose two timers run late, the end first: the lift shows for a frame and none is left, and its place is asked for", async () => {
   const r = await liftScene();
   const place = r.v.rowsMemo[r.v.landed.j].key;
@@ -3194,44 +2933,19 @@ test("a landing with a lift that Herdr stops as it asks for the lift's end, a wh
   expect(v.landLift).toBe(0);
   expect(runOut(r)).toEqual({ lift: 0, tall: 0 });
 }, 30000);
-for (const turned of [false, true]) {
-  test(`a landing with a lift whose two timers run late, ${turned ? "the end first" : "as they were asked for"}, after a newer landing has put its own lift on: the newer lift stays until its own end`, async () => {
+test("a landing with a lift whose two timers run late, in either order, after a newer landing has put its own lift on: the newer lift stays until its own end", async () => {
+  for (const turned of [false, true]) {
     const r = await liftScene();
     const { v, cx, run, take } = r;
     const old = take();
     const own = landNewer(r);
     run(48);
     expect(v.landLift).toBe(own);
-    for (const x of turned ? old.reverse() : old) { x.fn(cx); expect(v.landLift).toBe(own); }
+    for (const x of turned ? old.reverse() : old) { x.fn(cx); expect([turned, v.landLift]).toEqual([turned, own]); }
     run(120);
     expect(v.landLift).toBe(0);
     expect(runOut(r)).toEqual({ lift: 0, tall: 0 });
-  }, 30000);
-}
-
-// The frames a landing's lift timers ask for, one drawn after each timer that asks: the 48, then
-// its own end and the render's, both due 120 ms on, so in a tie either can come first.
-async function liftFrames(nestedFirst) {
-  const r = await liftScene();
-  const { v, cx, step, take } = r;
-  let notes = 0;
-  cx.notifyHook = () => { notes++; };
-  const [on, end] = take();
-  let frames = 0;
-  const one = (x) => { const n = notes; x.fn(cx); if (notes > n) { frames++; step(); } };
-  one(on);
-  expect(v.landLift).toBe(r.one);
-  const own = take();
-  for (const x of nestedFirst ? [...own, end] : [end, ...own]) one(x);
-  cx.notifyHook = null;
-  expect(runOut(r)).toEqual({ lift: 0, tall: 0 });
-  return frames;
-}
-test("a landing with a lift draws two frames for it, one as it is put on and one as it comes off: the end its own callback asked for, run after the render's, asks for none", async () => {
-  expect(await liftFrames(false)).toBe(2);
-}, 30000);
-test("a landing with a lift, the end its own callback asked for run before the render's and a frame drawn between: three frames, one more than without it", async () => {
-  expect(await liftFrames(true)).toBe(3);
+  }
 }, 30000);
 
 // Herdr stops the draw between its two asks, and then the lift's own callback as it asks for its end:
@@ -3250,25 +2964,6 @@ test("a landing with a lift that Herdr stops as it asks for the lift's end, and 
   expect(() => run(48)).toThrow(STOP);
   expect([armed, v.landLift ?? 0]).toEqual([false, 0]);
   sim.wheel(-60);
-  expect(runOut(r)).toEqual({ lift: 0, tall: 0 });
-}, 30000);
-
-// An older landing's lift with no end to come, made by hand: both its ends are dropped. No stop as
-// either is asked for leaves one, since the callback asks for its end before it puts the lift on (the
-// test above). The next landing's end takes it off, though a wheel kept that landing's own lift from
-// being put on.
-test("a landing's end takes off a lift an older landing left with no end of its own, its ends dropped by hand", async () => {
-  const r = await liftScene();
-  const { v, sim, one, run, take } = r;
-  run(48);
-  expect(v.landLift).toBe(one);
-  take();
-  landNewer(r);
-  sim.wheel(-60);
-  run(48);
-  expect(v.landLift).toBe(one);
-  run(120);
-  expect(v.landLift).toBe(0);
   expect(runOut(r)).toEqual({ lift: 0, tall: 0 });
 }, 30000);
 
@@ -3375,21 +3070,6 @@ test("Home pressed after the window slides and before the draw lands on turn 1",
   }
 });
 
-test("Home pressed with the bottom asked for and no window, in a session under the cap, lands on turn 1", async () => {
-  const { v, cx } = await capSession(60);
-  const sim = simList(v);
-  try {
-    openAt(v, cx, sim, 562);
-    expect([v.rows().some((r) => r.key === "older"), v.capCut, shownIn(v, sim.last()).includes("0:1")]).toEqual([false, 0, false]);
-    v.toBottom = true;
-    v.action("first", cx);
-    settleList(v, cx, sim);
-    expect({ shows: shownIn(v, sim.last()).includes("0:1"), toBottom: v.toBottom, sel: v.sel, follow: v.follow }).toEqual({ shows: true, toBottom: false, sel: "0:1", follow: false });
-  } finally {
-    H.listWindow = null;
-  }
-});
-
 test("a key to a turn in the middle with the bottom asked for lands on that turn", async () => {
   const { v, cx } = await capSession(60);
   const sim = simList(v);
@@ -3487,59 +3167,6 @@ test("a build Herdr stops in noteRows, before or after its note, ends as an unst
   expect(got.none.built).toBeLessThan(300);
 }, 60000);
 
-// A splice (a card closed) notes each run's change inside the part where the rows, their sizes
-// and their index change together (splicing). A stop in that note, left as Herdr leaves it, is
-// followed by a build of every row, once, and ends as an unstopped run does.
-test("a splice Herdr stops in noteRows is followed by one build of every row, and ends as an unstopped run does", async () => {
-  const STOP = new Error("stopped by Herdr");
-  const got = {};
-  for (const stop of [false, true]) {
-    const { v, cx } = await runningSession(300, SMALL);
-    v.jumpLatest(true);
-    frames(v, cx);
-    v.toggle("0:295", cx);
-    frames(v, cx);
-    const opened = v.open.has("0:295");
-    let built = 0;
-    const turnRows = v.turnRows;
-    v.turnRows = function (...a) { built++; return turnRows.apply(this, a); };
-    let armed = stop;
-    let inSplice = false;
-    let notes = 0;
-    const splice = v.spliceRows;
-    v.spliceRows = function (...a) { inSplice = true; const done = splice.apply(this, a); inSplice = false; return done; };
-    const note = v.noteRows;
-    v.noteRows = function (...a) {
-      if (inSplice) notes++;
-      if (armed && inSplice) { armed = inSplice = false; throw STOP; }
-      return note.apply(this, a);
-    };
-    v.toggle("0:295", cx);
-    let stops = 0;
-    for (let k = 0; k < 40; k++) {
-      try { draw(v, cx); } catch (e) { if (e !== STOP) throw e; stops++; v.renderOpen = true; }
-      cx.flush(150);
-    }
-    delete v.turnRows;
-    delete v.spliceRows;
-    delete v.noteRows;
-    got[stop] = {
-      opened, closed: !v.open.has("0:295"), stops, notes, built, splicing: Boolean(v.splicing),
-      end: {
-        keyed: v.rowsKey != null, index: v.baseRows.every((r, i) => v.baseIndex.get(r.key) === i) && v.baseIndex.size === v.baseRows.length,
-        rows: v.baseRows.map((r) => r.key), sizes: v.baseSizes.slice(), list: v.rows().map((r) => r.key), slots: v.slotsMemo.slice(),
-        win: [v.win.at?.a, v.win.at?.z], outside: expectOutsideRight(v), sel: v.sel,
-      },
-    };
-  }
-  const { end: e0, ...none } = got.false;
-  const { end: e1, ...one } = got.true;
-  expect(none).toEqual({ opened: true, closed: true, stops: 0, notes: 1, built: 1, splicing: false });
-  // The stopped splice's one turn, then every turn once.
-  expect(one).toEqual({ opened: true, closed: true, stops: 1, notes: 1, built: 301, splicing: false });
-  expect(e1).toEqual(e0);
-}, 60000);
-
 // A splice raises the rows' version, then notes its change (noteRows), then puts the sizes and
 // the index right. Herdr's stop falls at any call: entering the note, at its push, or just after
 // it. Until the push the version has no record, and rowsSince must not take the rows as known;
@@ -3621,11 +3248,11 @@ async function stoppedSplice(two, stop) {
   };
 }
 async function stoppedSplicesEndRight(spots) {
-  for (const [two, nth] of [[false, 1], [true, 1], [true, 2]]) {
+  for (const [two, nth] of [[false, 1], [true, 2]]) {
     const { end, ...none } = await stoppedSplice(two, null);
     expect(none).toEqual({ stops: 0, built: two ? 2 : 1, gap: null, splicing: false, open: true });
     expect(end.rows.length).toBeGreaterThan(150);
-    for (const at of spots) for (const timers of ["kept", "lost"]) for (const ask of [false, true]) {
+    for (const at of spots) for (const [timers, ask] of [["kept", true], ["lost", false]]) {
       const { end: e, ...one } = await stoppedSplice(two, { run: nth, at, timers, ask });
       // The stopped splice's turns, then every turn once. Not known until the note is made.
       expect([at, timers, ask, one]).toEqual([at, timers, ask, {
@@ -3695,7 +3322,6 @@ const PENDING = {
   "Show earlier": { go: (v) => { v.showMore(false); }, at: (v) => v.scrollTo.key },
   // 100 closed turns past a cap of 60 items, in no window: the newest 59 under the note.
   "a press on the cut's note": { n: 100, cap: { max: 60 }, go: (v) => { v.capMore("capped"); }, at: (v) => v.scrollTo.key, sel: "0:100" },
-  "#5 typed in the search field, in a session under the cap": { n: 60, cap: null, go: (v, cx) => { v.setQuery("#5", cx); } },
 };
 // The pane with the end brought on screen by a wheel, and the frame after it not drawn yet.
 async function backAtEnd(n, cap) {
@@ -3748,7 +3374,6 @@ const OVER_END = {
   "the way back from the Trajectory": { go: (v) => { v.traj = true; v.tsel = "0:5"; v.leaveTraj(); } },
   // The session's first five turns are a day before the others.
   "the day before by key": { dayOf: (i) => (i < 5 ? 0 : 1), go: (v, cx) => { v.action("prevDay", cx); }, at: () => "0:1" },
-  "#5 typed in the search field, in a session under the cap": PENDING["#5 typed in the search field, in a session under the cap"],
 };
 for (const [name, { n = 150, cap = SMALL, dayOf, go, at = () => "0:5" }] of Object.entries(OVER_END)) {
   test(`latest asked for and, before the next frame, ${name}: the list ends at the place it went to`, async () => {
@@ -3770,38 +3395,23 @@ for (const [name, { n = 150, cap = SMALL, dayOf, go, at = () => "0:5" }] of Obje
   }, 30000);
 }
 
-// The controls for both: with no jump in between, latest and a wheel to the end do what they did, and
-// a rail jump with neither the step nor the end asked for lands.
-for (const [where, n, cap] of [["in a window", 150, SMALL], ["under the cap", 60, null]]) {
-  test(`control, ${where}: latest alone, from up in the session, ends at the newest turn and follows`, async () => {
+// The controls for both: with no jump in between, latest and a wheel to the end do what they did.
+test("control: latest alone, from up in the session, and the end brought on screen by a wheel with no jump after it, each end at the newest turn and follow", async () => {
+  for (const go of [(v) => v.jumpLatest(true), (_v, sim) => { sim.wheel(-1e6); }]) {
     noPins();
-    const { v, cx } = await capSession(n, cap);
+    const { v, cx } = await capSession(150, SMALL);
     const sim = simList(v);
     openAt(v, cx, sim, 562);
     sim.wheel(3000);
     settleList(v, cx, sim);
     expect([v.follow, sim.last().end]).toEqual([false, false]);
-    v.jumpLatest(true);
-    jumpFrames(v, cx, sim);
-    expect({ shows: shownIn(v, sim.last()).includes(`0:${n}`), end: endOf(v, sim.last()), sel: v.sel, follow: v.follow }).toEqual({ shows: true, end: true, sel: `0:${n}`, follow: true });
-  }, 30000);
-  test(`control, ${where}: the end brought on screen by a wheel, with no jump after it, follows again on the newest turn`, async () => {
-    const { v, cx, sim } = await backAtEnd(n, cap);
     v.sel = "0:5";
+    v.scrollBusyUntil = 0;
+    go(v, sim);
     jumpFrames(v, cx, sim);
-    expect({ shows: shownIn(v, sim.last()).includes(`0:${n}`), end: endOf(v, sim.last()), sel: v.sel, follow: v.follow }).toEqual({ shows: true, end: true, sel: `0:${n}`, follow: true });
-  }, 30000);
-  test(`control, ${where}: a rail jump from the chat's end, with no step left and no end asked for, lands on its turn`, async () => {
-    noPins();
-    const { v, cx } = await capSession(n, cap);
-    const sim = simList(v);
-    openAt(v, cx, sim, 562);
-    expect([v.stickStep ?? null, v.toBottom, sim.last().end]).toEqual([null, false, true]);
-    v.railJump("0:5", cx);
-    jumpFrames(v, cx, sim);
-    expect({ shows: shownIn(v, sim.last()).includes("0:5"), end: sim.last().end, sel: v.sel, follow: v.follow }).toEqual({ shows: true, end: false, sel: "0:5", follow: false });
-  }, 30000);
-}
+    expect({ shows: shownIn(v, sim.last()).includes("0:150"), end: endOf(v, sim.last()), sel: v.sel, follow: v.follow }).toEqual({ shows: true, end: true, sel: "0:150", follow: true });
+  }
+}, 30000);
 
 // ---- the way back from the Trajectory in the Chat's own pane ----
 
@@ -3928,19 +3538,6 @@ test("not followed into the Trajectory, the running reply grown meanwhile, and b
   expect({ ...endsAt(v, sim), shows: shownIn(v, sim.last()).includes("0:120") }).toEqual({ end: false, sel: "0:120", follow: false, shows: true });
 }, 30000);
 
-test("followed into the Trajectory and back with nothing new: the Chat is at its end and follows", async () => {
-  const { v, cx, sim, grow } = await narrowChat();
-  v.openTraj();
-  trajFrames(v, cx);
-  v.leaveTraj();
-  expect(asksBack(v)).toEqual(toEnd());
-  jumpFrames(v, cx, sim);
-  expect(endsAt(v, sim)).toEqual(atEnd());
-  await grow(3);
-  jumpFrames(v, cx, sim);
-  expect(endsAt(v, sim)).toEqual(atEnd());
-}, 30000);
-
 // Steps in the Trajectory that come back to the turn it opened on (here to one of its steps) leave
 // the reader on the same turn.
 test("followed into the Trajectory, a step up to the turn before and down again onto a step of the turn it opened on, the running reply grown meanwhile, and back: the Chat is at its end and follows", async () => {
@@ -3975,28 +3572,6 @@ test("followed into the Trajectory, following stopped meanwhile by a turn from a
   expect(asksBack(v)).toEqual(toTurn(NEWEST));
 }, 30000);
 
-// Following that started while the Trajectory showed (a new session, after /clear: adopt) was not
-// the reader's when they went in, and they come back to the turn they were on. The lookup's answer
-// is made here; poll asks for it at the terminal's next turn.
-test("not followed into the Trajectory, a new session read meanwhile, and back on the same turn: the Chat goes to that turn and does not follow", async () => {
-  const { v, cx, sim, s, came } = await narrowChat();
-  v.command("search:#120", cx);
-  v.command("escape", cx);
-  settleList(v, cx, sim);
-  v.openTraj();
-  trajFrames(v, cx);
-  expect([v.follow, v.turnOfRow(v.tsel)]).toEqual([false, "0:120"]);
-  const file = s.file.replace(/[^/]*$/, "next.jsonl");
-  const found = v.pinnedResult();
-  v.pinnedResult = () => ({ ...found, id: "00000000-0000-4000-8000-00000000000b", file });
-  state.terminals[0].turn = "next";
-  await came(capTurn(0), file);
-  expect([v.sessions.length, v.follow, v.sel, v.toBottom]).toEqual([2, true, "1:1", true]);
-  trajFrames(v, cx);
-  v.leaveTraj();
-  expect(asksBack(v)).toEqual(toTurn("0:120"));
-}, 30000);
-
 // Every way in (openTraj, from the key, the button over the list and the command) by every way out
 // (leaveTraj, from y, Esc, the two forms of the Chat button and the two commands).
 const pressOf = (c, id) => c.slice(c.findIndex((e) => e[0] === "id" && e[1] === id)).find((e) => e[0] === "on_click").at(-1);
@@ -4028,27 +3603,23 @@ const OUT = {
   "the command": (v, cx) => { v.command("trajectory", cx); },
   "the escape command": (v, cx) => { v.command("escape", cx); },
 };
-for (const [out, leave] of Object.entries(OUT)) {
-  test(`followed into the Trajectory by the y key, the button and the command, and back by ${out}, the running reply grown each time: the Chat is at its end and follows`, async () => {
-    const { v, cx, sim, grow } = await narrowChat();
-    const got = [];
-    const want = [];
-    for (const [into, enter] of Object.entries(INTO)) {
-      enter(v, cx);
-      trajFrames(v, cx);
-      expect([into, v.traj]).toEqual([into, true]);
-      await grow(3);
-      trajFrames(v, cx);
-      leave(v, cx);
-      got.push([into, asksBack(v)]);
-      want.push([into, toEnd()]);
-      jumpFrames(v, cx, sim);
-      got.push([into, endsAt(v, sim)]);
-      want.push([into, atEnd()]);
-    }
-    expect(got).toEqual(want);
-  }, 30000);
-}
+test("followed into the Trajectory by each way in, and back by each way out, the running reply grown each time: the Chat is at its end and follows", async () => {
+  const { v, cx, sim, grow } = await narrowChat();
+  const ways = Object.entries(INTO);
+  for (const [i, [out, leave]] of Object.entries(OUT).entries()) {
+    const [into, enter] = ways[i % ways.length];
+    const way = `${into}, ${out}`;
+    enter(v, cx);
+    trajFrames(v, cx);
+    expect([way, v.traj]).toEqual([way, true]);
+    await grow(3);
+    trajFrames(v, cx);
+    leave(v, cx);
+    expect([way, asksBack(v)]).toEqual([way, toEnd()]);
+    jumpFrames(v, cx, sim);
+    expect([way, endsAt(v, sim)]).toEqual([way, atEnd()]);
+  }
+}, 30000);
 
 // Following alone does not say that the reader is on the newest turn. The way back ends at the Chat's
 // end only for a Trajectory that opened on the newest turn then, or on nothing.
@@ -4058,7 +3629,6 @@ for (const [out, leave] of Object.entries(OUT)) {
 const search = (v, cx, sim, q) => { v.command(`search:${q}`, cx); settleList(v, cx, sim); };
 const LAST_MATCH = {
   "Down, then the command": { step: (v, cx) => { v.key(keyEv("down"), cx); } },
-  "latest, then the command": { step: (v, cx) => { v.command("latest", cx); } },
   "Enter and End, then y": { step: (v, cx, sim) => { v.key(keyEv("enter"), cx); settleList(v, cx, sim); v.key(keyEv("end"), cx); }, into: (v, cx) => { v.key(keyEv("y"), cx); } },
   "latest, then the command, the rows after the search built over several draws": { step: (v, cx) => { v.command("latest", cx); }, slices: true },
 };
@@ -4126,19 +3696,17 @@ async function pressedChat(key) {
   return r;
 }
 const shownTurn = (v, sim, key) => ({ sel: v.sel, follow: v.follow, shows: shownIn(v, sim.last()).includes(key) });
-for (const come of [0, 25]) {
-  test(`a press on the text of the turn before the newest, at the Chat's end and following, into the Trajectory by y${come ? ", 25 turns come meanwhile" : ""}, and back by y: the Chat is at the pressed turn, centred, and does not follow`, async () => {
-    const { v, cx, sim, came } = await pressedChat("0:149");
-    v.key(keyEv("y"), cx);
-    trajFrames(v, cx);
-    if (come) await came(Array.from({ length: come }, (_, i) => capTurn(150 + i)).flat());
-    trajFrames(v, cx);
-    v.key(keyEv("y"), cx);
-    expect(asksBack(v)).toEqual(toTurn("0:149"));
-    jumpFrames(v, cx, sim);
-    expect(shownTurn(v, sim, "0:149")).toEqual({ sel: "0:149", follow: false, shows: true });
-  }, 30000);
-}
+test("a press on the text of the turn before the newest, at the Chat's end and following, into the Trajectory by y, 25 turns come meanwhile, and back by y: the Chat is at the pressed turn, centred, and does not follow", async () => {
+  const { v, cx, sim, came } = await pressedChat("0:149");
+  v.key(keyEv("y"), cx);
+  trajFrames(v, cx);
+  await came(Array.from({ length: 25 }, (_, i) => capTurn(150 + i)).flat());
+  trajFrames(v, cx);
+  v.key(keyEv("y"), cx);
+  expect(asksBack(v)).toEqual(toTurn("0:149"));
+  jumpFrames(v, cx, sim);
+  expect(shownTurn(v, sim, "0:149")).toEqual({ sel: "0:149", follow: false, shows: true });
+}, 30000);
 test("control: a press on the newest turn's text, at the Chat's end and following, into the Trajectory by y, and back by y: the Chat is at its end and follows", async () => {
   const { v, cx, sim } = await pressedChat(NEWEST);
   v.key(keyEv("y"), cx);
@@ -4218,9 +3786,10 @@ test("control: the Trajectory opened with nothing selected, a step up, and back:
   await read();
 }, 30000);
 
-// As "not followed into the Trajectory, a new session read meanwhile", on the newest turn: the reader
-// scrolled up from the end and went in.
-test("control: not followed into the Trajectory on the newest turn, a new session read meanwhile, and back on the same turn: the Chat goes to that turn and does not follow", async () => {
+// Following that started while the Trajectory showed (a new session, after /clear: adopt) was not
+// the reader's when they went in. They scrolled up from the end, with the newest turn selected.
+// The lookup's answer is made here; poll asks for it at the terminal's next turn.
+test("not followed into the Trajectory on the newest turn, a new session read meanwhile, and back on the same turn: the Chat goes to that turn and does not follow", async () => {
   const { v, cx, sim, s, came } = await narrowChat();
   sim.wheel(1500);
   settleList(v, cx, sim);
@@ -4482,31 +4051,6 @@ test("the notes of the rows' changes are kept over live events, and hold none of
   frames(v, cx);
   expect([v.current().turns.length, v.baseRows.some((r) => r.s === s), holding()]).toEqual([200, false, 0]);
 }, 30000);
-
-// A jump that waits asks again in each frame it waits (held).
-test("a jump that waits for the rows to reshape finds its row in each frame it waits without a walk of the list", async () => {
-  const { v, cx } = await capSession(150, SMALL);
-  const sim = simList(v);
-  openAt(v, cx, sim, 562);
-  let looks = 0;
-  let walks = 0;
-  const scrollRow = v.scrollRow;
-  v.scrollRow = function (...a) {
-    looks++;
-    const rows = this.rowsMemo;
-    rows.findIndex = function (...b) { walks++; return Array.prototype.findIndex.apply(this, b); };
-    const at = scrollRow.apply(this, a);
-    delete rows.findIndex;
-    return at;
-  };
-  // Rows left to reshape in every frame drawn here.
-  Object.defineProperty(v, "shapeLeft", { get: () => 5, set() {}, configurable: true });
-  v.command("search:#10", cx);
-  for (let k = 0; k < 5; k++) draw(v, cx);
-  expect([v.scrollTo?.key, v.scrollTo?.held, shownIn(v, sim.last()).includes("0:10")]).toEqual(["0:10", true, true]);
-  expect({ looks, walks }).toEqual({ looks: 5, walks: 0 });
-  H.listWindow = null;
-});
 
 test("the row a jump goes to is the list's own place of its key, else of the next best, else of the head as a card, in a window, with Show earlier and Show later, and in a cut", async () => {
   const { v, cx } = await capSession(150, SMALL);

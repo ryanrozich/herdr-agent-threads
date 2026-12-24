@@ -62,15 +62,6 @@ test("Failed only, turned on while the rows are built, lists every failed call o
   expect(rows.find((r) => r.kind === "trh").n).toBe(1);
 }, 60000);
 
-test("User only, turned on while the rows are built, lists every turn's message once they are", async () => {
-  const { v, cx, done } = await building();
-  v.tfilter = toggleFilter(ALL_ROWS, "user");
-  frame(v, cx);
-  done();
-  const rows = v.ledgerRows();
-  expect([heads(v), rows.filter((r) => r.kind === "tr").length]).toEqual([TURNS, TURNS]);
-}, 60000);
-
 test("The arrow that stopped at the oldest row built so far goes on past it once the rows are built", async () => {
   const { v, cx, done } = await building();
   // Up from the newest row to the top of what is built: the arrow stops there.
@@ -96,3 +87,21 @@ test("Home, End and the failed-call keys do nothing while the rows are built", a
   const { v, cx } = await building();
   for (const k of ["lfirst", "llast", "lfail", "lfailBack", "luser", "luserBack"]) expect([k, v.ledgerAction(k, cx)]).toEqual([k, false]);
 }, 60000);
+
+// A long session's rows are listed on every draw, so with no filter set the list is the rows
+// themselves, with no pass over them.
+test("the pane lists a session's rows with no filter set without reading one of them", async () => {
+  const at = (s) => new Date(Date.UTC(2026, 10, 1, 9, 0) + s * 1000).toISOString();
+  const { v } = await scripted([{ k: "p", o: "human", t: "Fix the cart total", ts: at(0) }, { k: "u", n: "Read", id: "toolu_1", in: "src/cart/totals.ts", ts: at(1) },
+    { k: "x", id: "toolu_1", ts: at(2), f: false }, { k: "t", t: "Fixed." }, { k: "d", ms: 9000, ts: at(9) }]);
+  v.enterTraj();
+  const L = v.ledger();
+  // Rows that count each read of one of them, by index or by a walk.
+  let reads = 0;
+  const p = new Proxy(L.rows, { get(o, k, r) { if (typeof k === "string" && /^\d+$/.test(k)) reads++; return Reflect.get(o, k, r); } });
+  v.ledger = () => ({ ...L, rows: p });
+  v.ledgerShown = null;
+  v.tfilter = ALL_ROWS;
+  expect(v.ledgerRows()).toBe(p);
+  expect(reads).toBe(0);
+});

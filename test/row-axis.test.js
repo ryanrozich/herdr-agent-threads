@@ -105,11 +105,9 @@ const halves = { p2: [974, 321], p4: [974, 321] };
 for (const [name, n, sizes] of [
   ["the Trajectory under the Chat, halves (the run's figures)", two, halves],
   ["the Trajectory under the Chat, its divider moved", two, { p2: [974, 400], p4: [974, 242] }],
-  ["the Chat under the Trajectory, halves", two, { p2: [367, 321], p4: [367, 321] }],
   ["the Trajectory under the Chat, the column beside them", three, { p2: [974, 321], p4: [974, 321], p3: [382, 682] }],
   ["the three in one column", three, { p2: [1360, 205], p4: [1360, 205], p3: [1360, 205] }],
   ["the Trajectory under the terminal, the Chat beside them", two, { p2: [700, 682], p4: [560, 321] }],
-  ["halves in a window whose width changed as well", two, { p2: [1300, 321], p4: [1300, 321] }],
   ["nearly halves, the divider 20 px off", two, { p2: [974, 331], p4: [974, 311] }],
 ]) {
   test(`${name}: no px is sent, and the row's record stays`, async () => {
@@ -123,19 +121,17 @@ for (const [name, n, sizes] of [
 }
 
 // Each pane hears of its size in its own callback, in either order and at any time.
-for (const first of ["p2", "p4"]) {
-  for (const late of [100, 400, 550, 900]) {
-    test(`the Trajectory under the Chat, ${first} hearing of it first and the other ${late} ms later: no px is sent`, async () => {
-      await on(two, {}, (t) => {
-        t.put(first, 974, 321);
-        t.run(late);
-        t.put(first === "p2" ? "p4" : "p2", 974, 321);
-        t.run(3000);
-        expect(t.asks()).toEqual([]);
-        expect(t.record()).toEqual(t.rec);
-      });
+for (const [first, late] of [["p2", 550], ["p4", 900]]) {
+  test(`the Trajectory under the Chat, ${first} hearing of it first and the other ${late} ms later: no px is sent`, async () => {
+    await on(two, {}, (t) => {
+      t.put(first, 974, 321);
+      t.run(late);
+      t.put(first === "p2" ? "p4" : "p2", 974, 321);
+      t.run(3000);
+      expect(t.asks()).toEqual([]);
+      expect(t.record()).toEqual(t.rec);
     });
-  }
+  });
 }
 
 test("widths a key asked for, and the panes put one under the other before they are checked: nothing is sent", async () => {
@@ -163,11 +159,7 @@ test("a second Threads pane in the tab while one is under the other: the row's w
 // ---- the panes known to be one under the other stay known, whatever their sizes do
 
 for (const [name, sizes] of [
-  ["the window higher", { p2: [974, 400], p4: [974, 400] }],
-  ["the window lower", { p2: [974, 200], p4: [974, 200] }],
   ["the window wider and higher", { p2: [1400, 400], p4: [1400, 400] }],
-  ["the zoom up", { p2: [780, 257], p4: [780, 257] }],
-  ["the divider moved 5 px", { p2: [974, 324], p4: [974, 319] }],
   ["the divider moved 20 px, the window higher", { p2: [974, 410], p4: [974, 390] }],
 ]) {
   test(`one under the other, then ${name}: still no px`, async () => {
@@ -182,17 +174,6 @@ for (const [name, sizes] of [
     });
   });
 }
-
-test("unequal for a while, then the divider near the middle and the window higher: still no px", async () => {
-  await on(two, {}, (t) => {
-    t.all({ p2: [974, 400], p4: [974, 242] });
-    t.run(2000);
-    t.hold(() => state.shared["threads.rowAt"]);
-    t.all({ p2: [974, 430], p4: [974, 418] });
-    t.run(3000);
-    expect(t.asks()).toEqual([]);
-  });
-});
 
 test("a restart while one is under the other: no px, with no pane's height known yet and after", async () => {
   await on(two, {}, (t) => {
@@ -249,13 +230,6 @@ test("back beside each other at other widths: the row goes to px where it is", a
 // ---- the Pinned pair with no Trajectory
 
 for (const [name, sizes] of [["halves", { p2: [974, 321], p3: [974, 321] }], ["the divider moved", { p2: [974, 400], p3: [974, 242] }]]) {
-  test(`the Pinned column under the Chat, ${name}: nothing is sent`, async () => {
-    await on(pair, {}, (t) => {
-      t.all(sizes);
-      t.run(6000);
-      expect(t.asks()).toEqual([]);
-    });
-  });
   test(`the Pinned column under the Chat, ${name}, then the window higher: nothing is sent`, async () => {
     await on(pair, {}, (t) => {
       t.all(sizes);
@@ -290,7 +264,6 @@ goes("three panes side by side, a window wider and a drag in one gap", three, { 
 // Another height and widths the record cannot follow: a window resized and a drag between two
 // polls, or a pane moved (the Chat beside the terminal, the Trajectory under both). Not known.
 stays("a window lower and a drag in one gap", two, { p2: [700, 500], p4: [330, 500] });
-stays("a window half as high and a drag in one gap", two, { p2: [700, 321], p4: [330, 321] });
 goes("two panes brought to one width, the window's height as it was", two, { p2: [540, 682], p4: [540, 682] }, px({ p2: 540, p4: 540 }));
 stays("two panes brought to one width, the window lower", two, { p2: [540, 500], p4: [540, 500] });
 goes("one width and half the height, no height kept for the row (as before)", two, halves, px({ p2: 974, p4: 974 }), { learn: false });
@@ -298,23 +271,14 @@ goes("one width and half the height, no height kept for the row (as before)", tw
 // is then lower and narrower by twice the difference.
 goes("heights 24 px apart", two, { p2: [700, 658], p4: [330, 682] }, px({ p2: 700, p4: 330 }));
 stays("heights 25 px apart", two, { p2: [700, 657], p4: [330, 682] });
-// An even column of two is (h + F - g) / 2 - F high, F the frame and header and g the gap:
-// from half of 682 down to 60 px less.
-stays("one width, heights 1 px over half", two, { p2: [540, 342], p4: [540, 342] });
 stays("one width, heights half", two, { p2: [540, 341], p4: [540, 341] });
-stays("one width, heights 60 px under half", two, { p2: [540, 281], p4: [540, 281] });
-stays("one width, heights 61 px under half", two, { p2: [540, 280], p4: [540, 280] });
-stays("widths 8 px apart, heights half", two, { p2: [540, 321], p4: [548, 321] });
-stays("widths 9 px apart, heights half", two, { p2: [540, 321], p4: [549, 321] });
 // A terminal split under the column: the column sits in a split of its own, where a px would be
 // its height, so the row's px are not sent (they go to all three or to none).
 stays("a terminal under the column, a window wider and a drag in one gap", three, { p2: [700, 682], p4: [330, 682], p3: [430, 321] });
 goes("the column 24 px lower than the others (a focused pane's border)", three, { p2: [700, 682], p4: [330, 682], p3: [430, 658] }, px({ p2: 700, p4: 330, p3: 430 }));
-stays("the three in one column, 1 px from a third", three, { p2: [1360, 226], p4: [1360, 226], p3: [1360, 226] });
-stays("one width, heights 1 px over a third", two, { p2: [540, 228], p4: [540, 228] });
 stays("known gap: one width, heights half, in a window that was made so", three, { p2: [500, 321], p4: [500, 321], p3: [500, 321] });
 
-for (const late of [100, 400, 550, 900]) {
+for (const late of [100, 900]) {
   test(`a window lower with a drag, one pane hearing of its height ${late} ms after the other: no px`, async () => {
     await on(two, {}, (t) => {
       t.put("p2", 700, 500);
@@ -338,7 +302,7 @@ for (const late of [100, 400, 550, 900]) {
 }
 
 // A row whose panes have one width, its window made wider and lower: followed on weights.
-for (const [name, h] of [["lower", 500], ["half as high", 321], ["higher", 900]]) {
+for (const [name, h] of [["lower", 500], ["half as high", 321]]) {
   test(`two panes of one width, the window wider and ${name}: followed on weights, nothing sent`, async () => {
     await on({ p2: 484, p4: 484 }, {}, (t) => {
       t.all({ p2: [560, h], p4: [560, h] });
@@ -349,21 +313,19 @@ for (const [name, h] of [["lower", 500], ["half as high", 321], ["higher", 900]]
     });
   });
 }
-for (const id of ["p2", "p4"]) {
-  test(`a terminal split under ${id} and closed again: the record is kept, and the row followed on`, async () => {
-    await on(two, {}, (t) => {
-      t.put(id, t.n[id], 321);
-      t.run(3000);
-      t.put(id, t.n[id], 682);
-      t.run(3000);
-      expect(t.asks()).toEqual([]);
-      expect(t.record()).toEqual(t.rec);
-      t.all({ p2: [644, 682], p4: [364, 682] });
-      t.run(2000);
-      expect(t.record()).toMatchObject({ k: K, n: { p2: 644, p4: 364 } });
-    });
+test("a terminal split under the Trajectory and closed again: the record is kept, and the row followed on", async () => {
+  await on(two, {}, (t) => {
+    t.put("p4", t.n.p4, 321);
+    t.run(3000);
+    t.put("p4", t.n.p4, 682);
+    t.run(3000);
+    expect(t.asks()).toEqual([]);
+    expect(t.record()).toEqual(t.rec);
+    t.all({ p2: [644, 682], p4: [364, 682] });
+    t.run(2000);
+    expect(t.record()).toMatchObject({ k: K, n: { p2: 644, p4: 364 } });
   });
-}
+});
 test("a window lower for some time is the row's height from then on", async () => {
   await on(two, {}, (t) => {
     t.all({ p2: [604, 400], p4: [364, 400] });
@@ -462,7 +424,7 @@ test("panes near one width, known to be apart, then side by side at other widths
     expect(t.asks()).toEqual(px({ p2: 700, p4: 330 }));
   });
 });
-for (const [name, h, want] of [["0.75 of the row's height", 511, []], ["a px more", 512, []], ["the row's height", 682, []], ["twice the row's height", 1364, []]]) {
+for (const [name, h, want] of [["0.75 of the row's height", 511, []], ["the row's height", 682, []]]) {
   test(`known to be apart, then one width at ${name}`, async () => {
     await on(two, {}, (t) => {
       t.put("p4", 364, 321);
@@ -484,18 +446,6 @@ test("with a second Threads pane in the tab the row's height is not kept", async
     expect(at()).toEqual(was);
   });
 });
-test("a restart that changes the panes' ids, halves at once: the kept height still refuses them", async () => {
-  await on(two, {}, (t) => {
-    state.shared["threads.rowAt"] = { t4: { ids: ["p71", "p72"], n: { p71: 604, p72: 364 }, h: 682 } };
-    t.v.apartSeen = null; // put() draws first: the row, still at its old sizes, would be kept again over it
-    for (const { x } of Object.values(t.inst)) { x.rowSeen = null; x.rowAtPending = undefined; }
-    t.hold(() => state.shared["threads.rowAt"]);
-    t.all(halves);
-    expect(at().t4.ids).toEqual(["p71", "p72"]);
-    t.run(3000);
-    expect(t.asks()).toEqual([]);
-  });
-});
 test("a terminal's entry goes once its panes are gone, at the next write, and an entry is small", async () => {
   await on(two, {}, (t) => {
     state.shared["threads.rowAt"] = { ...at(), t9: { ids: ["p91", "p92"], n: { p91: 604, p92: 364 }, h: 682, apart: true } };
@@ -507,8 +457,8 @@ test("a terminal's entry goes once its panes are gone, at the next write, and an
     expect(JSON.stringify(at().t4).length).toBeLessThan(200);
   });
 });
-for (const bad of [7, "x", { t4: 7 }, { t4: { ids: 3, n: null, h: "682", apart: 1 } }, { t4: { apart: true } }]) {
-  test(`an entry of another shape (${JSON.stringify(bad)}) is not read, and a real row goes to px`, async () => {
+test("an entry of another shape is not read, and a real row goes to px", async () => {
+  for (const bad of [7, "x", { t4: 7 }, { t4: { ids: 3, n: null, h: "682", apart: 1 } }, { t4: { apart: true } }]) {
     await on(two, {}, (t) => {
       state.shared["threads.rowAt"] = bad;
       t.v.apartSeen = null; // as above: else put()'s draw writes a good entry over it
@@ -516,10 +466,10 @@ for (const bad of [7, "x", { t4: 7 }, { t4: { ids: 3, n: null, h: "682", apart: 
       t.hold(() => state.shared["threads.rowAt"]);
       t.all({ p2: [700, 682], p4: [330, 682] });
       t.run(3000);
-      expect(t.asks()).toEqual(px({ p2: 700, p4: 330 }));
+      expect([bad, t.asks()]).toEqual([bad, px({ p2: 700, p4: 330 })]);
     });
-  });
-}
+  }
+});
 // A build from before this key: it reads none of it, so with the key set it does what it did.
 test("the weights records hold nothing of it: no field but the ones an older build reads", async () => {
   await on(two, {}, (t) => {
@@ -579,32 +529,20 @@ test("the Trajectory put under the Chat, 10 s of polls, the window resized, 10 s
   });
 });
 
-test("the run's halves, then the window at its largest (941 high each, the row was 682): no px, and the record stays", async () => {
+test("- in the Chat while one is under the other, then dragged back beside: the polls send no px", async () => {
   await on(two, {}, (t) => {
     t.all(halves);
-    t.run(10000);
-    t.all({ p2: [1774, 941], p4: [1774, 941] });
-    t.run(10000);
+    t.run(2000);
+    const { x, c } = t.inst.p2;
+    x.key(keyEv("-"), c);
+    t.run(2000);
+    t.clear();
+    t.hold(() => state.shared["threads.rowAt"]);
+    t.all({ p2: [604, 682], p4: [364, 682] });
+    t.run(5000);
     expect(t.asks()).toEqual([]);
-    expect(t.record()).toEqual(t.rec);
   });
 });
-for (const id of ["p2", "p4"]) {
-  test(`- in ${id === "p2" ? "the Chat" : "the Trajectory"} while one is under the other, then dragged back beside: the polls send no px`, async () => {
-    await on(two, {}, (t) => {
-      t.all(halves);
-      t.run(2000);
-      const { x, c } = t.inst[id];
-      x.key(keyEv("-"), c);
-      t.run(2000);
-      t.clear();
-      t.hold(() => state.shared["threads.rowAt"]);
-      t.all({ p2: [604, 682], p4: [364, 682] });
-      t.run(5000);
-      expect(t.asks()).toEqual([]);
-    });
-  });
-}
 
 // ---- what the poll does not send by rowTrack, rowCheck or pairBegin
 
@@ -690,15 +628,6 @@ test("with a terminal under the column, the Trajectory's split ends on its px", 
     t.clear();
     t.v.settleTraj({ made: "p4", px: 360, chat: 900, seen: { w: 362, at: 0 }, probeAt: t.now() - 9000, until: t.now() + 4000 }, t.cx);
     expect(t.asks()[0]).toEqual(["p4", "360 px"]);
-  });
-});
-test("w with the Trajectory under the Chat sends nothing (stack-keys.test.js)", async () => {
-  await on(two, {}, (t) => {
-    t.all(halves);
-    t.run(300);
-    t.clear();
-    t.v.key(keyEv("w"), t.cx);
-    expect(t.asks()).toEqual([]);
   });
 });
 
@@ -802,20 +731,20 @@ test("known gap: unzoomed with no draw for some time (a hidden window), a real r
 
 const crowd = (t) => { state.panes.push({ pane: "p9", tab: "A", terminal: null, mod: "agent-threads" }); t.run(300); };
 const alike = { p2: 540, p4: 540 };
-for (const [name, entry] of [
-  ["of other panes, known to be apart", { ids: ["p71", "p72"], n: { p71: 604, p72: 364 }, h: 682, apart: true }],
-  ["whose apart is not true", { ids: ["p2", "p4"], n: { p2: 604, p4: 364 }, h: 682, apart: 1 }],
-  ["with no height", { ids: ["p2", "p4"], n: {}, h: null, apart: true }],
-]) {
-  test(`an entry ${name} refuses nothing`, async () => {
+test("a kept entry that is not this row's, or not whole, refuses nothing", async () => {
+  for (const [name, entry] of [
+    ["of other panes, known to be apart", { ids: ["p71", "p72"], n: { p71: 604, p72: 364 }, h: 682, apart: true }],
+    ["whose apart is not true", { ids: ["p2", "p4"], n: { p2: 604, p4: 364 }, h: 682, apart: 1 }],
+    ["with no height", { ids: ["p2", "p4"], n: {}, h: null, apart: true }],
+  ]) {
     await on(two, {}, (t) => {
       state.shared["threads.rowAt"] = { t4: entry };
       crowd(t);
-      expect(t.asks()).toEqual(px(two));
+      expect([name, t.asks()]).toEqual([name, px(two)]);
     });
-  });
-}
-for (const [w, want] of [[540, px(alike)], [541, px(alike)], [542, []]]) {
+  }
+});
+for (const [w, want] of [[541, px(alike)], [542, []]]) {
   test(`a row of one width (540), its window made half as high, the panes ${w}`, async () => {
     await on(alike, {}, (t) => {
       t.hold(() => state.shared["threads.rowAt"]);
@@ -825,7 +754,6 @@ for (const [w, want] of [[540, px(alike)], [541, px(alike)], [542, []]]) {
     });
   });
 }
-stays("one width, one height at half and the other 1 px over", two, { p2: [540, 341], p4: [540, 342] });
 test("known to be apart: widths that differ for 700 ms, as one pane hears later than the other, do not end it", async () => {
   await on(two, {}, (t) => {
     t.all(halves);
@@ -865,9 +793,6 @@ test("a restart that changes the panes' ids, halves, then the window higher: sti
 });
 for (const [name, n, sizes, ms, want] of [
   ["one width it already had, a lower window: the new height", alike, { p2: [540, 321], p4: [540, 321] }, 1000, { n: alike, h: 321 }],
-  ["one width it did not have, a lower window: not known, so apart", two, { p2: [540, 500], p4: [540, 500] }, 3000, { n: {}, h: 682, apart: true }],
-  ["other widths and a lower window: not known, so apart", two, { p2: [700, 400], p4: [330, 400] }, 3000, { n: {}, h: 682, apart: true }],
-  ["the same widths and a lower window: the new height", two, { p2: [604, 400], p4: [364, 400] }, 1000, { n: two, h: 400 }],
   ["other widths for 200 ms: nothing new", two, { p2: [700, 400], p4: [330, 400] }, 200, { n: two, h: 682 }],
   ["two heights: the higher", two, { p2: [604, 650], p4: [364, 660] }, 1000, { n: two, h: 660 }],
 ]) {

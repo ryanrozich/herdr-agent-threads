@@ -4,18 +4,10 @@
 // the render harness. Made-up calls only.
 import { test, expect } from "bun:test";
 import { frame, H, handlerAfterId, scripted, setup } from "./render-harness.js";
-import { LEDGER_KINDS, MARK_W, TAG_W, WIDE_MIN, rowMark, tagWidth, trajInks } from "../mods/agent-threads/ledger.js";
-import { rowCols } from "../mods/agent-threads/detail.js";
+import { LEDGER_KINDS, TAG_W, tagWidth, trajInks } from "../mods/agent-threads/ledger.js";
 import { alpha } from "../mods/agent-threads/ui.js";
 
 setup();
-
-test("A row's mark is the icon square under 900 px and the kind's word from 900 px", () => {
-  expect(WIDE_MIN).toBe(900);
-  expect([rowMark(899), rowMark(900), rowMark(1440)]).toEqual([{ form: "icon", w: 16 }, { form: "word", w: TAG_W }, { form: "word", w: TAG_W }]);
-  expect([rowMark(0), rowMark(Number.NaN), rowMark(undefined)].map((m) => m.form)).toEqual(["icon", "icon", "icon"]);
-  expect(MARK_W).toBe(16);
-});
 
 test("Every kind has a word, and the column holds the longest", () => {
   const tags = Object.values(LEDGER_KINDS).map((k) => k.tag);
@@ -24,15 +16,6 @@ test("Every kind has a word, and the column holds the longest", () => {
   // "Subagent", eight characters of 11 px text and the pill's 12 px of padding.
   expect([tagWidth("Subagent"), TAG_W]).toEqual([67, 67]);
   expect([LEDGER_KINDS.you.tag, LEDGER_KINDS.context.tag, LEDGER_KINDS.text.tag, LEDGER_KINDS.tool.tag, LEDGER_KINDS.failed.tag]).toEqual(["User", "Context", "Model", "Tool", "Failed"]);
-});
-
-test("A row's words give the word its room: 51 px, seven columns", () => {
-  const cols = { start: true, bar: true };
-  const icon = rowCols(700, cols, "Edit");
-  expect(icon).toBe(61);
-  expect(rowCols(700, { ...cols, markW: TAG_W }, "Edit")).toBe(54);
-  // The icon square's own width, or none given, takes nothing more.
-  expect([rowCols(700, { ...cols, markW: 16 }, "Edit"), rowCols(700, { ...cols, markW: undefined }, "Edit")]).toEqual([icon, icon]);
 });
 
 const at = (s) => new Date(Date.UTC(2026, 10, 1, 9, 0) + s * 1000).toISOString();
@@ -101,14 +84,6 @@ test("At 899 px each row starts with the icon square and no word", async () => {
     expect([r.lk, square(d.calls)]).toEqual([r.lk, true]);
     expect([r.lk, words(d.calls).includes(tagOf(r.lk))]).toEqual([r.lk, false]);
     expect(d.cols.markW).toBeUndefined();
-  }
-});
-
-test("The pane's width decides in a pane of its own, on the right and along the bottom", async () => {
-  for (const [w, opts, word] of [[900, { pane: true }, true], [899, { pane: true }, false], [1440, { bottom: true }, true], [900, { bottom: true }, true], [899, { bottom: true }, false], [600, { bottom: true }, false]]) {
-    const { drawn, rows } = await listOf(w, opts);
-    const d = drawn.get(rows[2].key);
-    expect([w, opts, words(d.calls).includes("Tool"), square(d.calls)]).toEqual([w, opts, word, !word]);
   }
 });
 

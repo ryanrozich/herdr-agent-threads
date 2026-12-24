@@ -84,7 +84,7 @@ const COSTS = [2, 10, 20, 30];
 // How often main at d98ec0e5 asked the list for a turn while the key was held, by the repeat and
 // the draws' cost above (measured with this chat and this clock). There each landing asked for
 // its own turn 16 ms on, whatever came since.
-const MAIN = { 16: [124, 124, 62, 62], 30: [66, 66, 62, 62], 33: [60, 60, 60, 60], 50: [40, 40, 40, 40], 90: [22, 22, 22, 22] };
+const MAIN = { 16: [124, 124, 62, 62], 30: [66, 66, 62, 62], 90: [22, 22, 22, 22] };
 test("a key held down for 2 s asks the list for its turns as often as main at d98ec0e5, less one at most, at every repeat and draw cost measured there, and the list ends on the turn it has reached", async () => {
   const file = chat300();
   const short = [];

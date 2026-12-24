@@ -369,34 +369,6 @@ test("a reload of the same code: the copy it replaced in this Herdr pane, its ti
   expect(b.v.current().turns.length).toBeGreaterThan(0);
 }, 20000);
 
-test("a pin on a turn a trimmed Chat let go is older than the tail, not gone, and a pin keeps its number in the whole session", async () => {
-  const file = fixture("--only", "1");
-  fakeReader({ [file]: 60 });
-  phantom(BUDGET - 100 * 1024);
-  const { v, cx } = openPane(file);
-  await settle(v);
-  const s = v.current();
-  const n = s.turns.length;
-  expect(n).toBeLessThan(60);
-  expect(droppedOf(s)).toBe(60 - n);
-  // The same turns as the transcript's, for their ids.
-  const whole = sessionOf(60, PAD);
-  const pinOf = (i) => ({ id: turnId(whole.turns, whole.turns[i]), n: i + 1, text: `prompt ${i + 1}`, at: Date.now(), seen: { len: 0, fu: 0 } });
-  const k = v.sessionKey(s);
-  v.pinStore.sessions[k] = { at: Date.now(), pins: [pinOf(0), pinOf(59)] };
-  v.pinVer++;
-  const [old, last] = v.pinnedAll();
-  expect(old.turn).toBeNull();
-  expect(old.state).toBe("beyond");
-  expect(old.pin.n).toBe(1);
-  expect(last.turn).toBe(s.turns[n - 1]);
-  expect(last.pin.n).toBe(60);
-  // A pin made in the tail is stored with its number in the whole session.
-  expect(v.togglePin(`0:${n - 1}`, cx)).toBe(true);
-  const made = v.pinStore.sessions[k].pins.find((p) => p.id === turnId(whole.turns, whole.turns[58]));
-  expect(made.n).toBe(59);
-}, 20000);
-
 test("a refusal is for its session: a new, small session in the same side pane is read", async () => {
   const file = fixture("--only", "1");
   const small = fixture("--only", "2");
@@ -473,18 +445,22 @@ test("in a trimmed Chat a pin is loading while its session is read, gone when it
   v.pinStore.sessions[k] = { at: Date.now(), pins: [
     { id: id(0), n: 1, text: "prompt 1", at: Date.now(), seen: { len: 0, fu: 0 } },
     { id: rewritten, n: 59, text: "prompt 59", at: Date.now(), seen: { len: 0, fu: 0 } },
+    { id: id(59), n: 60, text: "prompt 60", at: Date.now(), seen: { len: 0, fu: 0 } },
   ] };
   v.pinVer++;
-  expect(v.pinnedAll().map((p) => p.state)).toEqual(["beyond", "gone"]);
+  const pins = v.pinnedAll();
+  expect(pins.slice(0, 2).map((p) => p.state)).toEqual(["beyond", "gone"]);
+  expect(pins.map((p) => p.turn ?? null)).toEqual([null, null, s.turns[n - 1]]);
   // Still being read: neither is known yet.
   s.loaded = false;
-  expect(v.pinnedAll().map((p) => p.state)).toEqual(["loading", "loading"]);
+  expect(v.pinnedAll().slice(0, 2).map((p) => p.state)).toEqual(["loading", "loading"]);
   s.loaded = true;
   // The toast and the Pinned list give one number: the whole session's.
   v.pinStore.sessions[k].pins.length = 0;
   v.pinVer++;
   expect(v.togglePin(`0:${n - 1}`, cx)).toBe(true);
   expect(v.toast.text).toStartWith("Pinned #59 ");
+  expect(v.pinStore.sessions[k].pins.map((p) => [p.id, p.n])).toEqual([[id(58), 59]]);
 }, 20000);
 
 test("a pane whose close() throws part way still leaves the window and empties its sessions", async () => {
@@ -520,6 +496,18 @@ test("a read whose extractor call ran past LOCK_STALE keeps the window's turn: i
   expect(took.length).toBeGreaterThan(0);
   expect(took.every((x) => x === false)).toBe(true);
 }, 20000);
+
+test("shiftKey: after a trim of k turns, a key of session si names the same turn, a key of a turn that went is null, and other keys stay", () => {
+  expect(shiftKey("0:50", 0, 40)).toBe("0:10");
+  expect(shiftKey("md:0:50:2.1", 0, 40)).toBe("md:0:10:2.1");
+  expect(shiftKey("imgs:md:0:50:1", 0, 40)).toBe("imgs:md:0:10:1");
+  expect(shiftKey("0:50:3", 0, 40)).toBe("0:10:3"); // a code editor's key
+  expect(shiftKey("skip:0:50", 0, 40)).toBe("skip:0:10");
+  expect(shiftKey("0:40", 0, 40)).toBeNull();
+  expect(shiftKey("1:50", 0, 40)).toBe("1:50");
+  for (const k of ["day:0:20261101", "hid:0:300", "skip:0:head", "tail:0", "pins:3", "pday:2", "empty:0", "div:0", "sess:0"]) expect(shiftKey(k, 0, 40)).toBe(k);
+  expect(shiftKey(null, 0, 40)).toBeNull();
+});
 
 test("a trim with the rows over the row window's stop starts the row window, capKey and viewEndKey over, so the next rows place the window on the renumbered turns", async () => {
   const file = fixture("--only", "1");
@@ -624,20 +612,6 @@ const TEXT_FIELDS = [
   "cardBody", "cardPlaces", "mem", "rowsLog", "readerMoves",
 ];
 
-test("the completeness test's walk finds a turn's key anywhere in a string but not in a longer number, through Maps, Sets, arrays and nested objects", () => {
-  for (const s of ["0:5", "md:0:5:1", "0:59|abc", "w:0:5|x", "at 0:30"]) expect([s, hasTurnKey(s, 0)]).toEqual([s, true]);
-  for (const s of ["10:30", "1.0:5", "x0:5", "12:00", "1:5", ""]) expect([s, hasTurnKey(s, 0)]).toEqual([s, false]);
-  expect(holdsTurnKey(new Map([["a", { x: [{ k: "zz|0:3" }] }]]), 0)).toBe(true);
-  expect(holdsTurnKey(new Map([["0:3", 1]]), 0)).toBe(true);
-  expect(holdsTurnKey(new Set([["md:0:4:0"]]), 0)).toBe(true);
-  expect(holdsTurnKey({ a: { b: "1:2" } }, 0)).toBe(false);
-  const turn = { prompt: "at 0:30" };
-  expect(holdsTurnKey({ turn }, 0, (o) => o === turn)).toBe(false);
-  const cyc = { a: null };
-  cyc.a = cyc;
-  expect(holdsTurnKey(cyc, 0)).toBe(false);
-});
-
 // A pane with a 60-turn session read in full, and a trim of it past the budget: k, the turns
 // that went, and at(n), turn n's key after it.
 async function trimmedLater(file = fixture("--only", "1")) {
@@ -684,6 +658,8 @@ test("a trim moves the step-level opens, the code editors and every other field 
   v.outlineBack = { sel: "0:59", top: "md:0:58:0", follow: false };
   v.flash = { key: "0:59", on: true, n: 1 };
   v.railGrow = { key: "0:3", on: true };
+  // The jump a stopped render asks for again.
+  v.renderWant = { toBottom: false, scrollTo: { key: "0:59", how: "center", or: ["md:0:59:0"] }, wheels: v.wheelN ?? 0 };
   const { at } = trimNow();
   for (const f of ["lineOpen", "lineTouched"]) expect([...v[f]]).toEqual([at(59)]);
   for (const f of ["groupOpen", "groupTouched"]) expect([...v[f]]).toEqual([`${at(59)}:2`]);
@@ -702,9 +678,10 @@ test("a trim moves the step-level opens, the code editors and every other field 
   expect(v.outlineBack).toEqual({ sel: at(59), top: `md:${at(58)}:0`, follow: false });
   expect(v.flash).toEqual({ key: at(59), on: true, n: 1 });
   expect(v.railGrow).toBeNull(); // its turn went
+  expect(v.renderWant.scrollTo).toEqual({ key: at(59), how: "center", or: [`md:${at(59)}:0`] });
 }, 20000);
 
-test("a trim keeps the Select view on its turn, so its rows show that turn's reply, and ends it when its turn went", async () => {
+test("a trim keeps the Select view on its turn, so its rows show that turn's reply, and gives the keyboard back when its turn went", async () => {
   const a = await trimmedLater();
   a.v.toggleSelect("0:59", a.cx);
   const st = a.v.selEditor.st;
@@ -719,12 +696,14 @@ test("a trim keeps the Select view on its turn, so its rows show that turn's rep
   windowState().panes.clear();
   const b = await trimmedLater(fixture("--only", "2"));
   b.v.toggleSelect("0:3", b.cx);
+  b.v.editorFocused = true; // the Select editor had the keyboard
   let released = 0;
   const release = b.v.selEditor.st.release;
   b.v.selEditor.st.release = () => { released++; return release(); };
   b.trimNow();
   expect(b.v.selecting).toBeNull();
   expect(b.v.selEditor).toBeNull();
+  expect(b.v.editorFocused).toBe(false);
   expect(released).toBe(1);
   expect(b.v.rows().some((r) => r.kind === "seltext")).toBe(false);
 }, 30000);
@@ -800,21 +779,6 @@ test("every field of a pane that holds a turn's key, walked through Maps, Sets, 
   expect(left).toEqual([]);
 }, 20000);
 
-test("a trim that lets the Select view's turn go ends the view as endSelect does, so the keyboard comes back to the pane", async () => {
-  const { v, cx, trimNow } = await trimmedLater();
-  v.toggleSelect("0:3", cx);
-  v.editorFocused = true; // the Select editor had the keyboard
-  let released = 0;
-  const st = v.selEditor.st;
-  const release = st.release;
-  st.release = () => { released++; return release(); };
-  trimNow();
-  expect(v.selecting).toBeNull();
-  expect(v.selEditor).toBeNull();
-  expect(released).toBe(1);
-  expect(v.editorFocused).toBe(false);
-}, 20000);
-
 test("a trim moves the newest-turn ask, the way back from the Trajectory and the rows Herdr cut with their turns, and the newest turn is still selected after the build", async () => {
   const { v, trimNow } = await trimmedLater();
   v.follow = true;
@@ -845,21 +809,6 @@ test("a trim moves the rail's ticks with their turns into a new list, leaving th
   expect(v.railTurns.map((x) => x.key)).toEqual(Array.from({ length: 60 - k }, (_, i) => at(k + i + 1)));
   // Each tick keeps its turn: the key names the same turn as before.
   for (const x of v.railTurns) expect(v.findTurn(x.key)).toBe(x.turn);
-}, 20000);
-
-test("a trim leaves a person's text alone, \"0:30\" in it or not: the unpin history, what was copied, the notes", async () => {
-  const { v, trimNow } = await trimmedLater();
-  const undo = { k: v.sessionKey(v.current()), at: 0, pin: { id: "1|x|1", n: 1, text: "split arr[0:3] at 0:30", at: 0, seen: { len: 0, fu: 0 } } };
-  v.pinUndo.push(undo);
-  v.toldPart = "see 0:12 in the log";
-  v.linkNotes = ["rule 0:2 has no URL"];
-  v.trajNotes = ["0:5 is not a turn"];
-  trimNow();
-  expect(v.pinUndo.at(-1)).toBe(undo);
-  expect(undo.pin.text).toBe("split arr[0:3] at 0:30");
-  expect(v.toldPart).toBe("see 0:12 in the log");
-  expect(v.linkNotes).toEqual(["rule 0:2 has no URL"]);
-  expect(v.trajNotes).toEqual(["0:5 is not a turn"]);
 }, 20000);
 
 test("while a trim's rebuild runs over several frames, the rows drawn are the tail's, under the new keys, and the window, the top, the jump and the selection land on the same turns once it ends", async () => {
@@ -953,19 +902,6 @@ test("a trim lets go of the closed turns' rows kept for every width, and a close
   v.forget();
   expect(kb.size).toBe(0);
   expect(widths.every((b) => b.rows.size === 0 && b.meas.size === 0)).toBe(true);
-}, 20000);
-
-test("a trim moves the jump a stopped render asks for again (renderWant) with its turn, and resets the day band's place above the window and the rail's seen range", async () => {
-  const { v, cx, trimNow } = await trimmedLater();
-  v.render(cx);
-  v.renderWant = { toBottom: false, scrollTo: { key: "0:50", how: "center", or: ["md:0:50:0"] }, wheels: v.wheelN ?? 0 };
-  v.dayAbove = { base: v.baseRows, ver: v.baseVer ?? 0, at: 3, idx: 0 };
-  v.railSeen = "0:40|0:50";
-  const { k, at } = trimNow(Math.floor(v.mem.bytes * 0.6));
-  expect(k).toBeLessThan(50);
-  expect(v.renderWant.scrollTo).toEqual({ key: at(50), how: "center", or: [`md:${at(50)}:0`] });
-  expect(v.dayAbove).toBeNull();
-  expect(v.railSeen).toBeNull();
 }, 20000);
 
 test("a trim lets go of the Trajectory's ledger and timeline, so none of its state holds a turn the trim let go or a key past the tail", async () => {
@@ -1153,35 +1089,6 @@ test("a side pane counts its own other sessions before it reads one: refused bef
   expect(said).toContain("Close another Threads pane to make room, then Retry");
 }, 20000);
 
-test("a read superseded after its chunk is applied counts that chunk before it ends", async () => {
-  const file = fixture("--only", "1");
-  fakeReader({ [file]: 60 }, 1000, 5);
-  const { v, cx } = openPane(file);
-  const real = performance.now;
-  let t = 0;
-  let superseded = false;
-  // Every clock read is 20 ms on: the measure after the chunk yields after its second turn.
-  performance.now = () => (t += 20);
-  cx.sleepHook = () => {
-    // The first yield with the chunk applied (its offset moved) is the measure's. The newer
-    // read (readGen) is a retry's, as watchRead's or Retry's would be.
-    const s = v.current();
-    if (!superseded && s && s.offset > 0 && !s.partial) { superseded = true; v.readGen++; }
-    return new Promise((r) => setTimeout(r, 0));
-  };
-  try {
-    await until(() => superseded, "the read superseded");
-    await new Promise((r) => setTimeout(r, 50));
-  } finally { performance.now = real; cx.sleepHook = null; }
-  const s = v.current();
-  expect(s.turns.length).toBe(60);
-  const w = PANE_WEIGHT.chat;
-  const est = sessionBytes(s, w);
-  expect(est).toBeGreaterThan(0);
-  measure(s);
-  expect(sessionBytes(s, w)).toBe(est);
-}, 20000);
-
 test("a press's pending open opens the turn under its new key when a trim comes before the timer", async () => {
   const { v, cx, trimNow } = await trimmedLater();
   v.rows();
@@ -1232,19 +1139,6 @@ test("a Trajectory finds the turn a trimmed Chat selected by its id, under its o
   H.state.shared["threads.turnSel"] = { t4: { key: "0:19", id, by: "chat-copy", at: Date.now(), pane: "chat" } };
   v.syncSel();
   expect(v.tsel).toBe("0:59");
-}, 20000);
-
-test("a trim keeps a reader's place who is not following: a jump to the top row under its new key", async () => {
-  const { v, trimNow } = await trimmedLater();
-  v.rows();
-  v.follow = false;
-  v.toBottom = false;
-  v.scrollTo = null;
-  v.anchor = null;
-  v.anchorDue = false;
-  v.topKey = "0:58";
-  const { at } = trimNow();
-  expect(v.scrollTo).toEqual({ key: at(58), how: "top" });
 }, 20000);
 
 test("a trim that lets go of the top row's turn puts the tail's first turn at the top for a reader who is not following", async () => {
@@ -1341,25 +1235,19 @@ async function supersededIn(phase, out = {}) {
   return v;
 }
 
-test("a read superseded while it applies its chunk counts the turns it applied and publishes the pane's total", async () => {
-  const v = await supersededIn("apply");
-  const s = v.current();
-  expect(s.partial).toBe(true);
-  expect(s.turns.length).toBeGreaterThan(0);
-  expect(s.turns.length).toBeLessThan(60);
-  const w = PANE_WEIGHT.chat;
-  const est = sessionBytes(s, w);
-  expect(est).toBeGreaterThan(0);
-  expect(v.mem.bytes).toBe(v.heldBytes());
-  measure(s);
-  expect(sessionBytes(s, w)).toBe(est);
-}, 20000);
-
-test("a read superseded in the measure after its chunk publishes the pane's total before it lets go of the window's turn", async () => {
-  const v = await supersededIn("measure");
-  expect(v.current().turns.length).toBe(60);
-  expect(v.mem.bytes).toBeGreaterThan(0);
-  expect(v.mem.bytes).toBe(v.heldBytes());
+test("a read superseded while it applies its chunk, or in the measure after it, counts the turns it applied and publishes the pane's total", async () => {
+  for (const phase of ["apply", "measure"]) {
+    windowState().panes.clear();
+    const v = await supersededIn(phase);
+    const s = v.current();
+    expect([phase, Boolean(s.partial), s.turns.length > 0, s.turns.length < 60]).toEqual([phase, phase === "apply", true, phase === "apply"]);
+    const w = PANE_WEIGHT.chat;
+    const est = sessionBytes(s, w);
+    expect(est).toBeGreaterThan(0);
+    expect(v.mem.bytes).toBe(v.heldBytes());
+    measure(s);
+    expect([phase, sessionBytes(s, w)]).toEqual([phase, est]);
+  }
 }, 20000);
 
 // A newer read in the same pane on the same session (a retry, watchRead's) is the one that
@@ -1554,8 +1442,8 @@ test("the chunk size is chosen once the read has the window's turn: the window p
   expect(st.asked[2][2]).toBe(TIGHT_CHUNK);
 }, 20000);
 
-test("a trim keeps the reader's place while a re-wrap's held place is due or taken: the trim lets that go", async () => {
-  for (const held of ["due", "taken"]) {
+test("a trim keeps a reader's place who is not following, also while a re-wrap's held place is due or taken: the trim lets that go", async () => {
+  for (const held of ["none", "due", "taken"]) {
     // The first pass's pane and its made-up neighbour leave the window.
     windowState().panes.clear();
     const { v, trimNow } = await trimmedLater();

@@ -367,29 +367,28 @@ test("a row with only No response requested is answered in the next prompt's row
   expect(s.turns[1].answeredIn).toBe(null);
 });
 
-for (const text of ["You've hit your weekly limit · resets Nov 7 at 2pm (America/Chicago)", "You've hit your session limit · resets 3:30am (America/Chicago)", "Claude usage limit reached. Your limit will reset at 5pm", "API Error: 429 rate limited"]) {
-  test(`a limit message counts as cut off: ${text.slice(0, 32)}`, () => {
+test("a limit message counts as cut off: the next prompt's row has the answer", () => {
+  for (const text of ["You've hit your weekly limit · resets Nov 7 at 2pm (America/Chicago)", "You've hit your session limit · resets 3:30am (America/Chicago)", "Claude usage limit reached. Your limit will reset at 5pm", "API Error: 429 rate limited"]) {
     const t = transcript();
     t.prompt("The question");
     cutOff(t, text);
     t.prompt("Try again");
     t.say("m1", "The answer.");
-    expect(read(t.file()).turns[0].answeredIn).toBe(2);
-  });
-}
+    expect([text, read(t.file()).turns[0].answeredIn]).toEqual([text, 2]);
+  }
+});
 
-for (const text of ["API Error: Can't reach the API server", "Claude Code can't use your Claude subscription", "Please run /login · API Error: 401 Invalid bearer token"]) {
-  test(`other errors stay what they are: ${text.slice(0, 32)}`, () => {
+test("other errors stay what they are: the error on its own row, which no later row answers", () => {
+  for (const text of ["API Error: Can't reach the API server", "Claude Code can't use your Claude subscription", "Please run /login · API Error: 401 Invalid bearer token"]) {
     const t = transcript();
     t.prompt("The question");
     cutOff(t, text);
     t.prompt("Try again");
     t.say("m1", "The answer.");
-    const s = read(t.file());
-    expect(s.turns[0].answeredIn).toBe(null);
-    expect(s.turns[0].errors).toEqual([text]);
-  });
-}
+    const [row] = read(t.file()).turns;
+    expect([text, row.answeredIn, row.errors]).toEqual([text, null, [text]]);
+  }
+});
 
 test("several rows cut off in a row all point at the reply that follows", () => {
   const t = transcript();

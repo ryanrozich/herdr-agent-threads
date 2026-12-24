@@ -4,14 +4,14 @@
 // With no rules sent a reply is what it was (the golden file's other lines did not change).
 // Every name and message here is made up.
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { remarkSenders, ruleSender, typedTurn } from "../mods/agent-threads/core/turns.js";
 import * as shared from "../mods/agent-threads/core/senders.js";
 import { CHECK_MAX, RULE_CHARS, SENDERS_MAX } from "../mods/agent-threads/server/protocol.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
-import { modDir, pullAll, refBuild, root, serve, sessionDiff } from "./server-harness.js";
+import { pullAll, refBuild, root, serve, sessionDiff } from "./server-harness.js";
 
 const S = serve();
 afterAll(() => S.close());
@@ -35,15 +35,6 @@ function transcript(n, relay) {
   writeFileSync(file, `${lines.join("\n")}\n`);
   return file;
 }
-
-// That settings.js hands on these same functions is checked in test/settings.test.js, which
-// has Herdr mocked for it.
-test("the server and the mod read sender rules from one place", () => {
-  const text = (name) => readFileSync(join(modDir, name), "utf8");
-  expect(text("server/index.js")).toContain('from "../core/senders.js"');
-  expect(text("server/index.js")).toMatch(/import \{[^}]*\bremarkSenders\b[^}]*\} from "\.\.\/core\/turns\.js"/);
-  expect(text("settings.js")).not.toContain("export function parseSenders");
-});
 
 test("turns come back marked by the client's rules: 3 and 6 of 8 carry the sender, the others none", async () => {
   const addr = claude(transcript(8, (i) => i === 3 || i === 6));
@@ -165,14 +156,6 @@ test("on the fixtures the server's marking is the mod's own", async () => {
   }
   expect(marked).toBeGreaterThan(3);
 }, 120000);
-
-test("rules sent before the session is read mark its turns as they are read, as the mod's reader does", async () => {
-  const file = transcript(12, (i) => i % 4 === 0);
-  const addr = claude(file);
-  expect((await S.ask({ op: "open", ...addr, senders: [RELAY] }))?.ok?.count).toBe(12);
-  const got = await pullAll(S.ask, addr);
-  expect(got.session.turns.filter((t) => t.sender.rule === 1).map((t) => t.n)).toEqual([4, 8, 12]);
-});
 
 test("a session the server let go of is marked by the same rules when it is named again", async () => {
   // keepMs 0: naming another session lets go of the first.

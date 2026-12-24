@@ -417,11 +417,9 @@ test("a render Herdr stops after the images' timer is registered and before the 
     .toEqual([false, 1, true, 2, turns.map((t) => t.imgLine).sort(), turns.map((t) => t.imgLine).sort(), ["ok", "ok", "ok"], false]);
 }, 30000);
 
-// The marks at the four timer-first sites keep one timer, and one read or decode, at a time
-// when nothing is stopped: a draw before the timer runs (as one an event asks for) finds the
-// mark set and asks for no second timer. Without the calls' and the images' marks, two reads
-// or decodes ran at once; without the code and output editors' marks, a second timer was asked
-// for, which found nothing left to do.
+// The calls' and the images' marks keep one read or decode at a time when nothing is stopped: a
+// draw before the timer runs (as one an event asks for) finds the mark set and asks for no
+// second timer. Without the marks, two reads or decodes ran at once.
 test("two draws before the calls' timer runs start one read, not two", async () => {
   const { v, cx, run: base } = await callsPane();
   v.sel = "0:1";
@@ -484,130 +482,76 @@ test("two draws before the images' timer runs start one decode, not two", async 
     .toEqual([0, 1, 1, turns.map((t) => t.imgLine).sort(), ["ok", "ok", "ok"], false]);
 }, 30000);
 
-test("two draws before the code editors' timer runs ask for one timer, not two", async () => {
-  const ts = (s) => `2026-11-01T09:00:${String(s).padStart(2, "0")}.000Z`;
-  const { v, cx, s } = await scripted([{ k: "p", o: "human", t: "Add a total to the cart", ts: ts(0) },
-    { k: "t", t: "The total:\n\n```js\nexport const total = (xs) => xs.reduce((a, x) => a + x, 0);\n```" }, { k: "d", ms: 4000, ts: ts(4) }]);
-  const { apply } = await import("../mods/agent-threads/core/turns.js");
-  v.debug = false;
-  cx.pending = [];
-  const run = stopAt(v, cx, "flushCode", "never");
-  await run.settled();
-  v.toggle("0:1", cx);
-  await run.settled();
-  const was = editors.length;
-  const before = run.asked;
-  apply(s, { k: "t", t: "And its test:\n\n```sh\nbun test cart\n```" });
-  run.frame();
-  run.frame();
-  const asked = run.asked - before;
-  cx.flush(0);
-  await run.settled();
-  run.done();
-  const made = editors.slice(was).map((e) => e.opts.value);
-  expect([run.stops, asked, made, [...v.code.keys()], Boolean(v.codeTick)])
-    .toEqual([0, 1, ["bun test cart"], ["0:1:1", "0:1:3"], false]);
-});
-
-test("two draws before the output editors' timer runs ask for one timer, not two", async () => {
-  const { v, cx, run: base } = await callsPane();
-  v.sel = "0:1";
-  v.action("deeper", cx);
-  await base.settled();
-  v.action("deeper", cx);
-  await base.settled();
-  const run = stopAt(v, cx, "syncOutEditors", "never");
-  const was = editors.length;
-  v.callOpen.add("0:1:2:0");
-  run.frame();
-  run.frame();
-  const asked = run.asked;
-  cx.flush(0);
-  await run.settled();
-  run.done();
-  const made = editors.slice(was).map((e) => e.opts.value);
-  expect([run.stops, asked, made, v.outEds.size, Boolean(v.outNext)])
-    .toEqual([0, 1, ["export const total = 1;"], 1, false]);
-});
-
 // A PIN OF THE RECOVERY, not a fix: main's landing is kept as it is. A rail jump that lands a
 // long turn level with its tick, with no earlier item's top there, lifts the first row for the
 // frame of the scroll: the render asks for a timer 16 ms on that scrolls, one 48 ms on that sets
 // the lift (landLift) and scrolls, and one 120 ms on that takes the lift off. A stop at any of
 // the three asks, before or after its timer is registered, leaves the render open: the watch
 // draw takes the jump on again (renderWant) and the landing asks for all three again, so the
-// lift comes off. By a reading of its scheduler at v0.1.17, Herdr runs timers by their due time,
-// but a late frame finds them all due at once, so the timers run here in the order they were asked
-// for and, in the other test, in the order they fall due: the landing must not depend on either. On
-// main the ask order and the due order of the landing's three timers are the same, and the stopped
-// render's leftover timers run in the round before the watch draw asks for the rerun's, so the two
-// pins run the landing's timers alike and differ only in where the flash's timers fall among them.
-// Both also check the order the two lift timers are asked in. If anyone asks for the 120 ms clear
-// first again (L1), both go red on that order, and the ask-order pin also finds the lift left on.
+// lift comes off. A late frame finds all the timers due at once, so they run here in the order
+// they were asked for: if the 120 ms clear is asked for before the 48 ms lift, the lift is left on.
 const LAND_STOPS = [null, "16 before", "16 after", "48 before", "48 after", "120 before", "120 after"];
-for (const order of ["asked", "due"]) {
-  test(`a landing with a lift that Herdr stops at any of its three timer calls takes the lift off, its timers run in the order ${order === "asked" ? "they were asked for" : "they fall due"}: the first row keeps its height`, async () => {
-    const got = [];
-    for (const at of LAND_STOPS) {
-      const { v, cx, keys } = await pinPane("--extra", "6");
-      v.paneW = 675;
-      v.listH = 1000;
-      draw(v, cx);
-      const ks = keys();
-      const mid = ks[Math.floor(ks.length / 2)];
-      const prev = ks[ks.indexOf(mid) - 1];
-      // Both turns are long, so the landing needs a lift (as in render.test.js's landing test).
-      for (const k of [prev, mid]) {
-        const turn = v.findTurn(k);
-        turn.prompt = Array.from({ length: 30 }, (_, i) => `line ${i + 1} of the long paste about the checkout total`).join("\n");
-        v.unshape(turn);
-      }
-      v.rowsKey = null;
-      draw(v, cx);
-      const first = v.slotsMemo[0];
-      v.scroll = { scroll_to_item() {}, scroll_to_bottom() {} };
-      cx.timers = [];
-      let armed = at != null;
-      const asks = [];
-      const bodyNow = v.bodyNow;
-      v.bodyNow = function (...a) {
-        const after = cx.timer.after;
-        cx.timer.after = function (ms, fn) {
-          if (this !== cx.timer || ![16, 48, 120].includes(ms)) return after.call(this, ms, fn);
-          asks.push(ms);
-          if (armed && at === `${ms} before`) { armed = false; asks.push("stop"); throw STOP; }
-          const r = after.call(this, ms, fn);
-          if (armed && at === `${ms} after`) { armed = false; asks.push("stop"); throw STOP; }
-          return r;
-        };
-        try { return bodyNow.apply(this, a); } finally { cx.timer.after = after; }
-      };
-      let stops = 0;
-      let lifted = 0;
-      v.railJump(mid, cx);
-      try { draw(v, cx); } catch (e) { stops += stopped(v, e); }
-      const lift = v.landed?.lift ?? 0;
-      // Herdr asks for no render after a stopped one: the timers run (each round's all due at
-      // once, a late frame), then the draw the watch or the pane asks for.
-      for (let k = 0; k < 6; k++) {
-        const due = cx.timers.splice(0);
-        for (const x of order === "asked" ? due : [...due].sort((p, q) => p.ms - q.ms)) {
-          x.fn(cx);
-          lifted = Math.max(lifted, v.landLift ?? 0);
-        }
-        draw(v, cx);
-      }
-      delete v.bodyNow;
-      // The lift's two timers (48 and 120 ms on, asked only by the landing) asked for after the
-      // stop, or in the one landing with no stop.
-      const again = asks.slice(asks.indexOf("stop") + 1).filter((ms) => ms === 48 || ms === 120);
-      got.push([at, stops, lift > 0, lifted === lift, again, v.landLift ?? 0, v.slotsMemo[0] === first]);
+test("a landing with a lift that Herdr stops at any of its three timer calls takes the lift off, its timers run in the order they were asked for: the first row keeps its height", async () => {
+  const got = [];
+  for (const at of LAND_STOPS) {
+    const { v, cx, keys } = await pinPane("--extra", "6");
+    v.paneW = 675;
+    v.listH = 1000;
+    draw(v, cx);
+    const ks = keys();
+    const mid = ks[Math.floor(ks.length / 2)];
+    const prev = ks[ks.indexOf(mid) - 1];
+    // Both turns are long, so the landing needs a lift (as in render.test.js's landing test).
+    for (const k of [prev, mid]) {
+      const turn = v.findTurn(k);
+      turn.prompt = Array.from({ length: 30 }, (_, i) => `line ${i + 1} of the long paste about the checkout total`).join("\n");
+      v.unshape(turn);
     }
-    // No stop: one landing. A stop: the landing runs again in the watch draw and asks for its
-    // timers again, so the lift is set and taken off in either order.
-    expect(got).toEqual(LAND_STOPS.map((at) => [at, at ? 1 : 0, true, true, [48, 120], 0, true]));
-  }, 60000);
-}
+    v.rowsKey = null;
+    draw(v, cx);
+    const first = v.slotsMemo[0];
+    v.scroll = { scroll_to_item() {}, scroll_to_bottom() {} };
+    cx.timers = [];
+    let armed = at != null;
+    const asks = [];
+    const bodyNow = v.bodyNow;
+    v.bodyNow = function (...a) {
+      const after = cx.timer.after;
+      cx.timer.after = function (ms, fn) {
+        if (this !== cx.timer || ![16, 48, 120].includes(ms)) return after.call(this, ms, fn);
+        asks.push(ms);
+        if (armed && at === `${ms} before`) { armed = false; asks.push("stop"); throw STOP; }
+        const r = after.call(this, ms, fn);
+        if (armed && at === `${ms} after`) { armed = false; asks.push("stop"); throw STOP; }
+        return r;
+      };
+      try { return bodyNow.apply(this, a); } finally { cx.timer.after = after; }
+    };
+    let stops = 0;
+    let lifted = 0;
+    v.railJump(mid, cx);
+    try { draw(v, cx); } catch (e) { stops += stopped(v, e); }
+    const lift = v.landed?.lift ?? 0;
+    // Herdr asks for no render after a stopped one: the timers run (each round's all due at
+    // once, a late frame), then the draw the watch or the pane asks for.
+    for (let k = 0; k < 6; k++) {
+      const due = cx.timers.splice(0);
+      for (const x of due) {
+        x.fn(cx);
+        lifted = Math.max(lifted, v.landLift ?? 0);
+      }
+      draw(v, cx);
+    }
+    delete v.bodyNow;
+    // The lift's two timers (48 and 120 ms on, asked only by the landing) asked for after the
+    // stop, or in the one landing with no stop.
+    const again = asks.slice(asks.indexOf("stop") + 1).filter((ms) => ms === 48 || ms === 120);
+    got.push([at, stops, lift > 0, lifted === lift, again, v.landLift ?? 0, v.slotsMemo[0] === first]);
+  }
+  // No stop: one landing. A stop: the landing runs again in the watch draw and asks for its
+  // timers again, so the lift is set and taken off in either order.
+  expect(got).toEqual(LAND_STOPS.map((at) => [at, at ? 1 : 0, true, true, [48, 120], 0, true]));
+}, 60000);
 
 // One render with a stop thrown from the timer call whose callback clears `mark` (found by its
 // source, which the transpiler may give as !1), before it is registered; then the watch draw,

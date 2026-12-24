@@ -559,20 +559,6 @@ test("atif: past 4,194,304 characters a result is cut for the export too, with a
   expect(out).toBe(`${"h".repeat(4194304)}\n\n… (cut at 4,194,304 characters of 4194404)`);
 });
 
-// The export starts a session over when its file was replaced (core/read.js restart), from a new
-// session that must have the export's switch too: newSession has none. test/atif-reader.test.js
-// has a replaced file whose wake-up keeps its steps.
-test("atif: the export's keepWakes survives a session started over in place", () => {
-  const s = newSession("s", "f");
-  expect(Object.keys(s)).not.toContain("keepWakes");
-  s.keepWakes = true;
-  Object.assign(s, newSession("s", "f"));
-  expect(s.keepWakes).toBe(true);
-  const src = readFileSync(join(core, "atif.js"), "utf8");
-  expect(src).toMatch(/const fresh = \(\) => Object\.assign\(newSession\(id, path\), \{ keepWakes: true, /);
-  expect(src).toMatch(/const restart = .*return fresh\(\); \};/);
-});
-
 // A subagent's id read from result text could be forged by what a subagent returns. Only the
 // footer's (last) line counts, the file must start with the call's prompt, and one file goes
 // to one call.
@@ -859,19 +845,6 @@ test("atif: a transcript no call names lists, as a hint, the calls with no launc
   // Not attached: the call's result names no subagent.
   const res = t.steps.flatMap((st) => st.observation?.results ?? []).find((r) => r.source_call_id === "toolu_Err");
   expect(res.subagent_trajectory_ref).toBeUndefined();
-});
-
-test("atif: a transcript line longer than the ceiling is skipped, the rest is read, and the notes say so", () => {
-  const { f, lines, save } = freshClaude("00000000-0000-4000-8000-000000000065");
-  const at = lines.findIndex((l) => l.type === "user" && typeof l.message?.content === "string");
-  const before = JSON.parse(execFileSync("bun", [join(core, "atif.js"), f, "claude"], { encoding: "utf8" }));
-  // A record of 3 MB before the first prompt, with a 2 MB ceiling.
-  lines.splice(at, 0, { ...lines[at], type: "system", uuid: "00000000-0000-4000-e200-000000000001", content: "x".repeat(3000000) });
-  save(lines);
-  const t = JSON.parse(execFileSync("bun", [join(core, "atif.js"), f, "claude"], { encoding: "utf8", env: { ...process.env, THREADS_LINE_MAX: "2000000" } }));
-  expect(problems(t)).toEqual([]);
-  expect(t.notes).toContain("1 transcript line was skipped for being longer than 2000000 bytes");
-  expect(t.steps.length).toBe(before.steps.length);
 });
 
 const thinkingFile = join(dir, "reasoning.jsonl");

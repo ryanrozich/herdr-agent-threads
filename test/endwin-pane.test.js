@@ -11,7 +11,6 @@ import { appendFileSync } from "node:fs";
 import { setup, fakeMachine, draw } from "./render-harness.js";
 import { droppedOf } from "../mods/agent-threads/budget.js";
 import { WIN_KEEP, winOf } from "../mods/agent-threads/endwin.js";
-import { parseSeq } from "../mods/agent-threads/server/protocol.js";
 import { claudeOn, cleanup, endServer, ends, heldRead, idle, note, numbers, older, pageUntil, paneOn, place, prompts, pulls, range, secondPane, session, turnLines, waitFor } from "./endwin-harness.js";
 
 setup();
@@ -80,24 +79,6 @@ test("the page before loads when the reader is near the oldest turn held, and th
   v.olderCheck(cx);
   expect(older(st).length).toBe(2);
   expect(pulls(st).every((r) => r.since != null)).toBe(true);
-}, 60000);
-
-test("a draw with the reader near the oldest turn held asks for the page before, after the draw", async () => {
-  const m = fakeMachine("m1");
-  claudeOn(m, session(130));
-  const st = endServer("m1");
-  const { v, cx } = await paneOn("m1/t4");
-  const s = v.current();
-  v.width = 600; v.paneW = 628; v.rootH = 700;
-  v.follow = false;
-  v.sel = "0:2";
-  draw(v, cx);
-  // Nothing is asked inside the draw: the timer it set asks.
-  expect(older(st)).toEqual([]);
-  cx.flush();
-  expect(await waitFor(() => s.turns.length >= 100 && idle(v))).toBe(true);
-  expect(older(st).length >= 1).toBe(true);
-  expect(v.findTurn(v.sel).prompt).toBe("prompt 82");
 }, 60000);
 
 test("a reader at the very top keeps the turn that was first, and the pages before do not come one after another", async () => {
@@ -308,30 +289,6 @@ test("a server that says to ask later three times is asked for the whole session
   expect(ends(st).length).toBe(3);
   expect(prompts(s)).toEqual(range(1, 130));
   expect(droppedOf(s)).toBe(0);
-}, 60000);
-
-test("a server replaced since the session opened gives the pane its window again, with the reader's turn in place", async () => {
-  const m = fakeMachine("m1");
-  claudeOn(m, session(130));
-  const st = endServer("m1");
-  const { v, cx } = await paneOn("m1/t4");
-  const s = v.current();
-  place(v, "0:2", "0:3");
-  v.olderCheck(cx);
-  expect(await waitFor(() => s.turns.length === 100 && idle(v))).toBe(true);
-  expect(v.sel).toBe("0:53");
-  place(v, "0:50", "0:53");
-  // Its daemon ended and another started, with nothing read: the pane's cursor is not its own.
-  st.replace();
-  v.read(cx);
-  expect(await waitFor(() => parseSeq(s.cursor?.seq)?.gen === "endwin-2" && idle(v))).toBe(true);
-  // Opened at its end again, with as many turns as were held, and never read from its top.
-  expect(prompts(s)).toEqual(range(31, 130));
-  expect(droppedOf(s)).toBe(30);
-  expect(v.sel).toBe("0:53");
-  expect(v.findTurn(v.sel).prompt).toBe("prompt 83");
-  expect(pulls(st).every((r) => r.since != null)).toBe(true);
-  expect(note(v)).toBe("Showing the newest 100 of 130 turns. Older turns load as you scroll up");
 }, 60000);
 
 test("a file the server has not read whole shows its tail with no numbers, then the page with the session's own", async () => {

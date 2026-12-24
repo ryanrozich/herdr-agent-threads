@@ -139,14 +139,6 @@ test("promptMd: backticks that do not pair on a line are shown as typed", () => 
   expect(out.code).toBe(0);
 });
 
-test("the probe stops a pattern whose time grows fast before it costs much", () => {
-  const t0 = performance.now();
-  const { rules: r, notes } = parseLinks([{ pattern: "a*a*a*a*a*a*a*b", url: "https://x.example/$0" }]);
-  expect(performance.now() - t0).toBeLessThan(500);
-  expect(r).toEqual([]);
-  expect(notes[0]).toContain("too slow");
-});
-
 test("linkify caps: 20,000 characters scanned, 25 links, 80 characters a match, and fast", () => {
   const r = rules(ISSUE);
   const late = `${"x ".repeat(10500)}ACME-1`;
@@ -187,7 +179,8 @@ test("parseRemote: https, scp-style and ssh, with or without .git", () => {
 test("quoteKey: one free letter a–z, else q with a note", () => {
   expect(parseQuoteKey(undefined)).toEqual({ key: "q", note: null });
   expect(parseQuoteKey("y")).toEqual({ key: "y", note: null });
-  for (const bad of ["jj", "j", "Q", "1", 5, "", "ä"]) {
+  // i explains the stat chips, so it is taken too.
+  for (const bad of ["jj", "j", "i", "Q", "1", 5, "", "ä"]) {
     const r = parseQuoteKey(bad);
     expect(r.key).toBe("q");
     expect(r.note).toContain("quoteKey");
@@ -250,13 +243,14 @@ test("quantifiers side by side that overlap are slow on long runs, and the check
     { name: "a", pattern: "\\s*\\s*\\s*\\s*Q", url: "https://x.example/$0" },
     { name: "b", pattern: "\\w+\\w+\\w+X", url: "https://x.example/$0" },
     { name: "c", pattern: "\\d*\\d*\\d*\\d*\\d*\\d*Z", url: "https://x.example/$0" },
+    { name: "d", pattern: "a*a*a*a*a*a*a*b", url: "https://x.example/$0" },
     { name: "ok1", pattern: "\\bACME-(\\d+)\\b", url: "https://x.example/$1" },
     { name: "ok2", pattern: "(?<![\\w&/#])#(\\d{1,5})\\b", url: "https://github.com/{repo}/pull/$1" },
     { name: "ok3", pattern: "\\b[A-Z]{2,10}-\\d+\\b", url: "https://x.example/$0" },
   ]);
   // The first is caught only by the long runs; the others by one check or the other.
   expect(l.list[0].why).toBe(SLOW_LONG);
-  expect(l.list.map((r) => r.why)).toEqual([SLOW_LONG, expect.stringMatching(/^too slow/), expect.stringMatching(/^too slow/), null, null, null]);
+  expect(l.list.map((r) => r.why)).toEqual([SLOW_LONG, expect.stringMatching(/^too slow/), expect.stringMatching(/^too slow/), expect.stringMatching(/^too slow/), null, null, null]);
   expect(performance.now() - t0).toBeLessThan(3000);
 });
 

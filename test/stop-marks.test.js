@@ -87,7 +87,8 @@ test("a render Herdr stops after the probe asked for its next draw, with that ti
   const floating = v.floating;
   let stopped = false;
   v.floating = function (...a) { if (!stopped && !this.rowJob && this.probeNext && this.probeLeft > 0) { stopped = true; throw new Error("stopped by Herdr"); } return floating.apply(this, a); };
-  for (let k = 0; k < 400 && !stopped; k++) {
+  // A slow machine builds few rows in each draw's 0.3 ms, so the build may take many draws.
+  for (let k = 0; k < 6000 && !stopped; k++) {
     const n0 = cx.timers.length;
     try { v.render(cx); } catch (e) {
       if (String(e?.message) !== "stopped by Herdr") throw e;

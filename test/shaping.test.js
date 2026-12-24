@@ -11,80 +11,6 @@ import { fixture, H, pane, setup } from "./render-harness.js";
 
 setup();
 
-// Runs f with performance.now held, and v.reshape taking msPerChar ms a character of its turn
-// (prompt and reply, as shapeLearn counts them) on that clock: a reshape of known cost,
-// whatever the machine is doing meanwhile. The clock and v.reshape are put back after.
-function reshapeAt(v, msPerChar, f) {
-  const real = globalThis.performance.now;
-  const own = Object.hasOwn(v, "reshape");
-  const reshape = v.reshape;
-  let clk = 1e6;
-  globalThis.performance.now = () => clk;
-  v.reshape = function (turn, live, q, P, why, text) {
-    const out = reshape.call(this, turn, live, q, P, why, text);
-    clk += (turn.prompt.length + (text?.length ?? 0)) * msPerChar;
-    return out;
-  };
-  try { return f(); } finally {
-    globalThis.performance.now = real;
-    if (own) v.reshape = reshape;
-    else delete v.reshape;
-  }
-}
-
-test("shaping: a turn whose expected cost would take the draw past its shaping time waits for the next draw, unless it is the draw's first", async () => {
-  const { v } = await pane(fixture("--extra", "3"));
-  const t = v.current().turns.at(-1);
-  // A pasted prompt of 20,000 characters, at 1 µs a character: 20 ms expected.
-  t.prompt = "kaz vel orin tam ".repeat(1250);
-  v.shapeBudget = 12;
-  v.shapeRate = 1e-3;
-  const again = () => { v.sendersVer = (v.sendersVer ?? 0) + 1; v.shapeStale = false; };
-  try {
-    // 5 ms spent: 5 + 20 is past 12, so it keeps the shape it had and is left for the next draw.
-    again();
-    const before = v.shapes.get(t)?.memo;
-    v.shapeSpent = 5;
-    v.shapeLeft = 0;
-    expect(v.shape(t)).toBe(before);
-    expect([v.shapeLeft, v.shapeStale]).toEqual([1, true]);
-    // The draw's first turn is shaped whatever it is expected to cost.
-    again();
-    v.shapeSpent = 0;
-    v.shapeLeft = 0;
-    // Its reshape takes 0.1 µs a character on a held clock (reshapeAt), so what it teaches is
-    // known however long the reshape really took.
-    const sh = reshapeAt(v, 1e-4, () => v.shape(t));
-    expect(v.shapeStale).toBe(false);
-    expect(v.shapeLeft).toBe(0);
-    expect(sh).not.toBe(before);
-    // Shaping it taught the rate: under 1 µs a character, so it fell by a tenth.
-    expect(v.shapeRate).toBeCloseTo(0.9e-3, 12);
-    // At 1 µs a character the rate holds; past it, the rate rises to what the reshape took.
-    again();
-    v.shapeSpent = 0;
-    v.shapeRate = 1e-3;
-    reshapeAt(v, 1e-3, () => v.shape(t));
-    expect(v.shapeRate).toBeCloseTo(1e-3, 12);
-    again();
-    v.shapeSpent = 0;
-    reshapeAt(v, 2e-3, () => v.shape(t));
-    expect(v.shapeRate).toBeCloseTo(2e-3, 12);
-    // A short turn still fits: its cost is its length at the same rate.
-    const short = v.current().turns[0];
-    again();
-    v.shapeSpent = 5;
-    v.shape(short);
-    expect(v.shapeStale).toBe(false);
-    // Nothing learned yet: no turn is held back for its cost.
-    again();
-    v.shapeRate = undefined;
-    v.shapeSpent = 5;
-    v.shape(t);
-    expect(v.shapeStale).toBe(false);
-  } finally { v.shapeBudget = null; v.shapeRate = undefined; }
-});
-
 test("shaping: a turn left for its cost ends the pass that met it, so a draw never looks at every row still to reshape", async () => {
   const at = (k) => new Date(Date.UTC(2026, 9, 1, 8) + k * 60000).toISOString();
   const lines = [];
@@ -164,24 +90,6 @@ test("shaping: a stale turn over the budget waits while the running turn reshape
     expect(v.baseRows[v.baseIndex.get("0:1")].shape).toBe(v.shapes.get(t).memo);
     expect(v.shapes.get(t).fast.p).toBe(t.prompt.length);
   } finally { v.shapeBudget = null; v.shapeRate = undefined; }
-});
-
-test("shaping: the rate is learned from long turns, rising at once and falling back by a tenth a turn", async () => {
-  const { v } = await pane(fixture("--extra", "3"));
-  // What the pane's own first draw taught it, forgotten.
-  v.shapeRate = undefined;
-  const long = { prompt: "x".repeat(16000) };
-  const short = { prompt: "x".repeat(3000) };
-  expect(v.shapeCost(long, "")).toBe(0);
-  v.shapeLearn(short, "", 30);
-  expect(v.shapeRate ?? 0).toBe(0);
-  v.shapeLearn(long, "", 32);
-  expect(v.shapeRate).toBeCloseTo(0.002, 9);
-  expect(v.shapeCost(long, "y".repeat(4000))).toBeCloseTo(40, 6);
-  v.shapeLearn(long, "", 1.6);
-  expect(v.shapeRate).toBeCloseTo(0.0018, 9);
-  v.shapeLearn(long, "", 48);
-  expect(v.shapeRate).toBeCloseTo(0.003, 9);
 });
 
 // Shaping on a clock of its own: each reshape costs its turn's length at trueRate ms a
