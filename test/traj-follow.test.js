@@ -238,57 +238,44 @@ test("with a filter that leaves a new turn no row, the list waits, and follows t
   expect(list.shows(newest(s))).toBe(true);
 }, 20000);
 
-test("a press on a step of the turn the Trajectory followed to is a pick: sent to the Chat again, unmarked", async () => {
-  const { v, s, list } = await atNewest();
-  comeIn(s);
-  list.settle();
-  v.syncSel();
-  expect(state.shared["threads.turnSel"]?.[v.terminal]).toMatchObject({ key: newestKey(s), auto: true });
-  const step = list.rows.find((r) => r?.kind === "tr" && r.turn === s.turns.at(-1));
-  expect(list.shows((r) => r === step)).toBe(true);
-  list.click(step.key);
-  list.settle();
-  expect(v.tsel).toBe(step.key);
-  v.syncSel();
-  const e = state.shared["threads.turnSel"]?.[v.terminal];
-  expect(e?.key).toBe(newestKey(s));
-  expect(e?.auto).toBeUndefined();
-  // Sent once: the next poll sends nothing more.
-  delete state.shared["threads.turnSel"];
-  v.syncSel();
-  expect(state.shared["threads.turnSel"]?.[v.terminal]).toBeUndefined();
-}, 20000);
-
-test("a press on the heading the Trajectory followed to is a pick: sent to the Chat again, unmarked", async () => {
-  const { v, s, list } = await atNewest();
-  comeIn(s);
-  list.settle();
-  v.syncSel();
-  expect(state.shared["threads.turnSel"]?.[v.terminal]).toMatchObject({ key: newestKey(s), auto: true });
-  list.click(newestKey(s));
-  list.settle();
-  expect(v.tsel).toBe(newestKey(s));
-  v.syncSel();
-  const e = state.shared["threads.turnSel"]?.[v.terminal];
-  expect(e?.key).toBe(newestKey(s));
-  expect(e?.auto).toBeUndefined();
-}, 20000);
-
-test("a key from the heading the Trajectory followed to onto its first step is a pick: sent to the Chat again, unmarked", async () => {
-  const { v, s, list } = await atNewest();
-  comeIn(s);
-  list.settle();
-  v.syncSel();
-  expect(state.shared["threads.turnSel"]?.[v.terminal]).toMatchObject({ key: newestKey(s), auto: true });
-  v.ledgerAction("lnext", null);
-  list.settle();
-  expect(v.turnOfRow(v.tsel)).toBe(newestKey(s));
-  expect(v.tsel).not.toBe(newestKey(s));
-  v.syncSel();
-  const e = state.shared["threads.turnSel"]?.[v.terminal];
-  expect(e?.key).toBe(newestKey(s));
-  expect(e?.auto).toBeUndefined();
-}, 20000);
+// Each picks a row of the turn the follow selected: a step, its heading, or its first step by key.
+for (const [what, pick] of [
+  ["a press on a step", (v, list) => {
+    const step = list.rows.find((r) => r?.kind === "tr" && r.turn === v.current().turns.at(-1));
+    expect(list.shows((r) => r === step)).toBe(true);
+    list.click(step.key);
+    return step.key;
+  }],
+  ["a press on the heading", (v, list) => {
+    list.click(newestKey(v.current()));
+    return newestKey(v.current());
+  }],
+  ["a key from the heading onto the first step", (v) => {
+    v.ledgerAction("lnext", null);
+    expect(v.tsel).not.toBe(newestKey(v.current()));
+    return v.tsel;
+  }],
+]) {
+  test(`${what} of the turn the Trajectory followed to is a pick: sent to the Chat again, once, unmarked`, async () => {
+    const { v, s, list } = await atNewest();
+    comeIn(s);
+    list.settle();
+    v.syncSel();
+    expect(state.shared["threads.turnSel"]?.[v.terminal]).toMatchObject({ key: newestKey(s), auto: true });
+    const key = pick(v, list);
+    list.settle();
+    expect(v.tsel).toBe(key);
+    expect(v.turnOfRow(v.tsel)).toBe(newestKey(s));
+    v.syncSel();
+    const e = state.shared["threads.turnSel"]?.[v.terminal];
+    expect(e?.key).toBe(newestKey(s));
+    expect(e?.auto).toBeUndefined();
+    // Sent once: the next poll sends nothing more.
+    delete state.shared["threads.turnSel"];
+    v.syncSel();
+    expect(state.shared["threads.turnSel"]?.[v.terminal]).toBeUndefined();
+  }, 20000);
+}
 
 test("at its newest, a new agent turn the Chat hides is followed too: the Trajectory lists it", async () => {
   const { v, s, list } = await atNewest();

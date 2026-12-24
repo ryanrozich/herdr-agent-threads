@@ -912,18 +912,7 @@ test("a read another pane's restart stops keeps no session as the read's claim",
   expect(p.v.readClaim).toBeFalsy();
 }, 20000);
 
-test("a Retry refused before it reads keeps no session as the stopped read's claim", async () => {
-  const file = fixture("--only", "1");
-  fakeReader({ [file]: 5 });
-  const p = await hungPane(file, { view: "pinned" });
-  phantom(BUDGET + 1);
-  p.v.retryRead(p.cx);
-  expect(p.v.refused).toEqual({ file });
-  expect(p.v.reading).toBe(false);
-  expect(p.v.readClaim).toBeFalsy();
-}, 20000);
-
-test("a Retry refused before it reads lets go of the stopped read's claim and of the window's read turn", async () => {
+test("a Retry refused before it reads keeps no session as the stopped read's claim, and lets go of it and of the window's read turn", async () => {
   const file = fixture("--only", "1");
   fakeReader({ [file]: 5 });
   const p = await hungPane(file, { view: "pinned" });
@@ -932,6 +921,7 @@ test("a Retry refused before it reads lets go of the stopped read's claim and of
   phantom(BUDGET + 1);
   p.v.retryRead(p.cx);
   expect(p.v.refused).toEqual({ file });
+  expect([p.v.reading, Boolean(p.v.readClaim)]).toEqual([false, false]);
   expect([readerOf(s) === p.v, windowState().lock?.e === p.v.mem]).toEqual([false, false]);
 }, 20000);
 

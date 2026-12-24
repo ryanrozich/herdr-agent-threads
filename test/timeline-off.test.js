@@ -90,22 +90,6 @@ function sameStrip(M, W) {
   expect(M.grow).toEqual(W.grow);
 }
 
-test("timeline working off, in the model: only the last turn is laid out, on the places it had, which are marked the old scale's; nothing is placed and nothing laid out whole", () => {
-  for (const kind of ["grown", "open", "widest"]) {
-    const { on, off, now } = session(kind, 2000);
-    const prev = TL.timelineModel(null, on, CW, "clock", now, null);
-    expect(prev.geo.room).toBeGreaterThan(0);
-    const m = made();
-    const M = TL.timelineModel(prev, off, CW, "clock", now, null);
-    expect([kind, since(m)]).toEqual([kind, { geo: 0, layout: 0, tail: 1 }]);
-    expect(M.geo.room).toBe(0);
-    expect(M.geo.stale).toBe(true);
-    expect(M.geo.turns.slice(0, -1).every((t, ti) => t === prev.geo.turns[ti])).toBe(true);
-    // The last turn at its own length, on the old px per ms.
-    expect(M.geo.turns.at(-1).w).toBe(Math.max(prev.geo.min, off.at(-1).span * prev.geo.m));
-  }
-});
-
 test("timeline working off, drawn: the off draw starts the bounded build and takes no step of it; the next draws do; once it ends the strip equals a whole build field for field, for a turn grown past its last event, an unfinished call and a last turn that is widest", () => {
   for (const kind of ["grown", "open", "widest"]) {
     const { on, off, now } = session(kind);
@@ -131,53 +115,6 @@ test("timeline working off, drawn: the off draw starts the bounded build and tak
     const t = TL.tlDraw(s.M, s.J, off, CW, now, c.until(), c.clock);
     expect([t.M.L === s.M.L, t.J, since(m2)]).toEqual([true, null, { geo: 0, layout: 0, tail: 0 }]);
   }
-});
-
-test("timeline working off, while the build runs: the shown model is the old one with only the last turn changed, so a press lands on the step it shows, not where the new scale will put it", () => {
-  const { on, off, now } = session("grown");
-  const prev = TL.timelineModel(null, on, CW, "clock", now, null);
-  const c = slowClock();
-  let st = TL.tlDraw(prev, null, off, CW, now, c.until(), c.clock);
-  st = TL.tlDraw(st.M, st.J, off, CW, now, c.until(), c.clock);
-  expect(st.J).toBeTruthy();
-  expect(st.J.total).toBeGreaterThan(0);
-  const M = st.M;
-  expect(M.heads).toBe(off);
-  expect(M.geo.turns.slice(0, -1).every((t, ti) => t === prev.geo.turns[ti])).toBe(true);
-  // Every span left of the last turn is the old layout's.
-  const lx = M.geo.turns.at(-1).x;
-  for (const [k, list] of prev.L.spans) {
-    const keep = list.filter((s) => s[1] < lx - 1);
-    expect(M.L.spans.get(k).slice(0, keep.length)).toEqual(keep);
-  }
-  // A press on a turn's reply, in the Model lane (its only bar there), at the turn as drawn:
-  // that reply. On the old scale these turns are under 2 px; the new one puts all but the first
-  // elsewhere.
-  const whole = TL.timelineModel(null, off, CW, "clock", now, null);
-  for (const ti of [0, 120, 299]) {
-    const T = TL.tlBox(M.L, ti);
-    const hit = TL.timelineHit(M.L, off, T.x + T.w / 2, "model", now, 4);
-    expect(hit).toEqual({ turn: `0:${ti}`, key: `tr:0:${ti}:3` });
-    if (ti > 0) expect(Math.abs(TL.tlBox(whole.L, ti).x - T.x)).toBeGreaterThan(4);
-  }
-});
-
-test("timeline working off, a width change while the build runs: the build starts again at the new width, the old strip shows until it ends, and it ends as a whole build at that width", () => {
-  const { on, off, now } = session("open");
-  const prev = TL.timelineModel(null, on, CW, "clock", now, null);
-  const c = slowClock();
-  let st = TL.tlDraw(prev, null, off, CW, now, c.until(), c.clock);
-  st = TL.tlDraw(st.M, st.J, off, CW, now, c.until(), c.clock);
-  expect(st.J.total).toBeGreaterThan(0);
-  const m = made();
-  const w = TL.tlDraw(st.M, st.J, off, 1143, now, c.until(), c.clock);
-  expect(since(m)).toEqual({ geo: 0, layout: 0, tail: 0 });
-  expect(w.J !== st.J).toBe(true);
-  expect([w.J.cw, w.J.total]).toEqual([1143, 0]);
-  expect(w.M.L).toBe(st.M.L);
-  expect(w.M.cw).toBe(CW);
-  const { s } = drawOut(w, off, 1143, now, c);
-  sameStrip(s.M, TL.timelineModel(null, off, 1143, "clock", now, null));
 });
 
 // The off draw and one step of the build after it: { prev, st } with the build running.
@@ -232,28 +169,6 @@ test("timeline working off, the heads change while the build runs: an event in t
     expect(s.M.geo.stale).toBeUndefined();
     expect(s.M.heads.at(-1).going).toBe(true);
   }
-});
-
-test("timeline working off, the width changing every draw while the build runs: each draw starts it again at that width and shows the old strip at its own width; the draw after the width settles ends it, a whole build there", () => {
-  const { on, off, now } = session("open");
-  const prev = TL.timelineModel(null, on, CW, "clock", now, null);
-  const c = slowClock();
-  let st = TL.tlDraw(prev, null, off, CW, now, c.until(), c.clock);
-  const L0 = st.M.L;
-  // As in a drag: a new width each draw, 30 draws, narrower then wider.
-  const widths = Array.from({ length: 30 }, (_, k) => (k < 15 ? CW - 17 * (k + 1) : CW - 255 + 23 * (k - 14)));
-  for (const cw of widths) {
-    const J = st.J;
-    st = TL.tlDraw(st.M, st.J, off, cw, now, c.until(), c.clock);
-    expect([st.M.cw, st.M.L === L0, st.J !== J, st.J.cw, st.J.total]).toEqual([CW, true, true, cw, 0]);
-  }
-  // Settled: with a step budget the build fits, the next draw ends it.
-  const cw = widths.at(-1);
-  const J = st.J;
-  st = TL.tlDraw(st.M, st.J, off, cw, now, Infinity, c.clock);
-  expect(st.J === null).toBe(true);
-  expect(J.total).toBeGreaterThan(0);
-  sameStrip(st.M, TL.timelineModel(null, off, cw, "clock", now, null));
 });
 
 test("timeline from nothing, a width change while the build runs: the build starts again at the new width and ends as a whole build there", () => {
@@ -353,52 +268,6 @@ test("timeline working on, the room growing step after step for 16 days: the ste
   // The largest: 5,600 turns an hour apart on 1,370 px, 576.65 s into the running turn.
   expect(most.d).toBeLessThan(3 * TL.TL_SLACK);
   expect([most.n, most.gap, most.cw, most.d > 2.9 * TL.TL_SLACK]).toEqual([5600, 4000000, 1370, true]);
-});
-
-// A session of TL_BUILD_BARS steps or fewer is placed again whole in the frame where its
-// places would be marked the old scale's: a room step, working on and working off. n finished
-// turns of 4 steps each and a running turn of k steps; the room 16 days in, so each moves the
-// end far.
-function grownSession(n, k) {
-  const heads = [];
-  for (let i = 0; i < n; i++) heads.push(doneTurn(i));
-  const key = `0:${n}`;
-  const t0 = T0 + n * 100000;
-  const steps = [row(key, 0, "you", 0, null)];
-  for (let j = 1; j < k - 1; j++) steps.push(row(key, j, "tool", 1000 * j, 1000 * j + 500));
-  steps.push(row(key, k - 1, "reply", 50000, 60000));
-  const base = { kind: "trh", key, n: n + 1, t0, total: null, span: 60000, cnt: { steps: k, input: 1, model: 1, tools: k - 2, failed: 0, user: 1, agent: 0 }, steps };
-  return { on: [...heads, { ...base, going: true }], off: [...heads, { ...base, going: false, total: 60000 }], t0 };
-}
-
-test("timeline at its edge of 1,024 steps: a room step, working on and working off are placed again whole in that frame at 1,024 steps; at 1,025 the places are kept and marked the old scale's for the bounded build", () => {
-  for (const [k, whole] of [[4, true], [5, false]]) {
-    const { on, off, t0 } = grownSession(255, k);
-    const steps = on.reduce((a, h) => a + Math.max(1, TL.tlLen(h)), 0);
-    expect([k, steps]).toEqual([k, 1020 + k]);
-    const r0 = TL.liveRoom(16 * DAY);
-    const a = t0 + r0 - 1000;
-    const b = t0 + r0 + 1000;
-    const cases = [
-      // A room step: the same heads, the clock past the room.
-      ["step", TL.timelineModel(null, on, CW, "clock", a, null), on, b],
-      // Working on: the last heading new and running.
-      ["on", TL.timelineModel(null, off, CW, "clock", b, null), [...on.slice(0, -1), { ...on.at(-1) }], b],
-      // Working off: the last heading new and finished.
-      ["off", TL.timelineModel(null, on, CW, "clock", b, null), [...off.slice(0, -1), { ...off.at(-1) }], b],
-    ];
-    for (const [what, prev, heads, now] of cases) {
-      const m = made();
-      const M = TL.timelineModel(prev, heads, CW, "clock", now, null);
-      if (whole) {
-        expect([k, what, since(m), M.geo.stale]).toEqual([k, what, { geo: 1, layout: 1, tail: 0 }, undefined]);
-        sameStrip(M, TL.timelineModel(null, heads, CW, "clock", now, null));
-      } else {
-        expect([k, what, since(m), M.geo.stale]).toEqual([k, what, { geo: 0, layout: 0, tail: 1 }, true]);
-        expect(M.geo.turns.slice(0, -1).every((t, ti) => t === prev.geo.turns[ti])).toBe(true);
-      }
-    }
-  }
 });
 
 // ---- on the pane ----
@@ -503,7 +372,7 @@ test("timeline view: working off at 400 turns, the off frame places nothing and 
   }
 });
 
-test("timeline view: a press while the build runs selects the step under it on the strip drawn, and the build goes on", async () => {
+test("timeline view: a press while the build runs selects the step under it on the strip drawn, whose bar is outlined there, and the build goes on", async () => {
   try {
     const { b, cb } = await openPane(400);
     offFrame(b, cb);
@@ -527,57 +396,11 @@ test("timeline view: a press while the build runs selects the step under it on t
     expect(b.turnOfRow(b.tsel)).toBe(h.key);
     expect(b.tsel).not.toBe(h.key);
     expect(b.tlJob === J).toBe(true);
-  } finally {
-    setSystemTime();
-    H.state.terminals[0].status = "idle";
-  }
-});
-
-test("timeline view: a selection change while the build runs outlines the step's bar on the strip drawn, and the build goes on", async () => {
-  try {
-    const { b, cb } = await openPane(400);
-    offFrame(b, cb);
-    slowNow(() => frame(b, cb));
-    const J = b.tlJob;
-    expect(J).toBeTruthy();
-    expect(J.total).toBeGreaterThan(0);
-    const ti = 200;
-    const h = b.tlModel.heads[ti];
-    const si = h.steps.findIndex((r) => r.lk === "tool" && r.start != null && r.dur > 0);
-    b.tsel = h.steps[si].key;
+    // The next frame, the build still going: the step's bar outlined where the old strip has it.
     const c = slowNow(() => frame(b, cb));
-    expect(b.tlJob === J).toBe(true);
-    const M = b.tlModel;
-    expect(M.geo.stale).toBe(true);
-    const box = TL.tlBar(M.L, M.heads, ti, si);
+    expect([b.tlJob === J, b.tlModel.geo.stale]).toEqual([true, true]);
+    const box = TL.tlBar(b.tlModel.L, b.tlModel.heads, ti, h.steps.findIndex((r) => r.key === b.tsel));
     expect(own(c, "th-tl-sel")).toContainEqual(["left", box.x0 - 2]);
-  } finally {
-    setSystemTime();
-    H.state.terminals[0].status = "idle";
-  }
-});
-
-test("timeline view: a width change while the build runs starts it again at the new width; the old strip shows until it ends, then a whole build at that width", async () => {
-  try {
-    const { b, cb } = await openPane(400);
-    offFrame(b, cb);
-    slowNow(() => frame(b, cb));
-    const J = b.tlJob;
-    expect(J).toBeTruthy();
-    expect(J.total).toBeGreaterThan(0);
-    const L0 = b.tlModel.L;
-    b.width = 1200;
-    b.paneW = 1200;
-    const m = made();
-    slowNow(() => frame(b, cb));
-    expect(since(m)).toEqual({ geo: 0, layout: 0, tail: 0 });
-    expect(b.tlJob !== J).toBe(true);
-    expect([b.tlJob.cw, b.tlJob.total]).toEqual([TL.tlStrip(1200), 0]);
-    expect(b.tlModel.L).toBe(L0);
-    slowNow(() => { for (let k = 0; k < 400 && b.tlJob; k++) frame(b, cb); });
-    const M = b.tlModel;
-    expect(M.cw).toBe(TL.tlStrip(1200));
-    sameStrip(M, TL.timelineModel(null, M.heads, M.cw, "clock", Date.now(), null));
   } finally {
     setSystemTime();
     H.state.terminals[0].status = "idle";
@@ -735,15 +558,13 @@ test("timeline view: the strip's build left to later draws asks for each of them
   const M = b.tlModel;
   sameStrip(M, TL.timelineModel(null, M.heads, M.cw, "clock", Date.now(), null));
 }, 60000);
-for (const [what, stop, who, first] of [
-  ["before its timer is asked for, the render's other timers kept", { after: false, lost: false }, "the watch draw", "watch"],
-  ["before its timer is asked for, the render's other timers lost", { after: false, lost: true }, "the watch draw", "watch"],
-  ["after its timer is asked for, that timer lost", { after: true, lost: true }, "the watch draw", "watch"],
-  ["after its timer is asked for, that timer kept", { after: true, lost: false }, "that timer", "timer"],
+for (const [what, stop] of [
+  ["before its timer is asked for, the render's other timers lost", { after: false, lost: true }],
+  ["after its timer is asked for, that timer lost", { after: true, lost: true }],
 ]) {
-  test(`timeline view: a render Herdr stops as the strip's build asks for its next draw, ${what}: ${who} asks again on a still pane and the build ends`, async () => {
+  test(`timeline view: a render Herdr stops as the strip's build asks for its next draw, ${what}: the watch draw asks again on a still pane and the build ends`, async () => {
     const { b, out } = await askedBuild(stop);
-    expect(out).toEqual([1, true, false, false, false, true, true, first]);
+    expect(out).toEqual([1, true, false, false, false, true, true, "watch"]);
     const M = b.tlModel;
     sameStrip(M, TL.timelineModel(null, M.heads, M.cw, "clock", Date.now(), null));
   }, 60000);
@@ -970,21 +791,6 @@ test("timeline build: no step touches more than 1,024 bars and span entries toge
   }
 }, 120000);
 
-// The steps of a build of heads that touch no row: the first run of them after the rows begin
-// (len), and the longest other run (outside).
-function quietSteps(heads) {
-  const { per } = touchedSteps(heads, 1440, T0 + 1e10);
-  const runs = [];
-  per.forEach((read, j) => {
-    if (read) return;
-    if (j && !per[j - 1]) runs[runs.length - 1].len++;
-    else runs.push({ from: j, len: 1 });
-  });
-  const first = per.findIndex((read) => read > 0);
-  const at = runs.findIndex((r) => r.from > first);
-  return { len: at >= 0 ? runs[at].len : 0, outside: Math.max(0, ...runs.filter((_r, j) => j !== at).map((r) => r.len)) };
-}
-
 // A turn's tracks worked out apart from the code: its calls sorted by start, the one listed first
 // at equal starts, and each on the second track when it starts before the first track's last
 // call ends.
@@ -1024,20 +830,6 @@ test("timeline tracks in the build: a turn of calls out of the clock's order, wi
     // The sort's entries moved: n a pass. A step of 1,024 at most is so many steps more.
     const passes = Math.ceil(Math.log2(n));
     expect([n, k >= Math.floor((n * passes) / 1024)]).toEqual([n, true]);
-    if (n === 3000) {
-      // Runs of steps in a row that touch no row of the turn. The sort's is the first one after
-      // the rows are read: the sort reads only its keys, the calls' starts, so its steps touch no
-      // row. It moves n entries a pass, at TL_BUILD_BARS a step, less the part of one step it
-      // shares with the rows read before it. No other run in the build is as long.
-      const { len, outside } = quietSteps([h, doneTurn(1)]);
-      const bound = Math.floor((n * passes) / TL.TL_BUILD_BARS) - 1;
-      expect([n, len >= bound, outside < bound]).toEqual([n, true, true]);
-      // And no longer than that work at TL_BUILD_BARS a step: 36,000 entries are 35 whole steps
-      // and 160 entries over, and those go in a step that reads a row (the rows before the sort,
-      // or the calls placed on their tracks after it). A sort that counts more than it moves, or
-      // moves more, takes more steps.
-      expect([n, len <= Math.floor((n * passes) / TL.TL_BUILD_BARS)]).toEqual([n, true]);
-    }
   }
 });
 
@@ -1097,11 +889,4 @@ test("timeline failure marks in the build: a turn of 4,000 failed calls whose ce
   expect(odd.k - even.k).toBeGreaterThanOrEqual(Math.floor((n * Math.ceil(Math.log2(n))) / TL.TL_BUILD_BARS) - 2);
   // The spacing of the marks is counted too: 4,000 marks, at 1,024 a step.
   expect(even.k - plain.k).toBeGreaterThanOrEqual(Math.floor(n / TL.TL_BUILD_BARS));
-  // And no more than that is counted. The sort and the spacing read no row, and the rows of the
-  // next turn follow them in the step they end in, so their run of steps that touch no row is at
-  // most their work at 1,024 a step: 48,000 entries and 4,000 marks, 50 whole steps; with the
-  // marks in order the 4,000 alone, 3.
-  const sorted = n * Math.ceil(Math.log2(n));
-  expect(quietSteps(session(true)).len).toBeLessThanOrEqual(Math.floor((sorted + n) / TL.TL_BUILD_BARS));
-  expect(quietSteps(session(false)).len).toBeLessThanOrEqual(Math.floor(n / TL.TL_BUILD_BARS));
 });

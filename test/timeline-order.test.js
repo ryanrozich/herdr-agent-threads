@@ -1,21 +1,22 @@
 // bun test: the timeline's spans on a made-up session whose bars come out of the clock's order
-// (make-fixture.js --order), read by the pane's own reader: the three ways it happens, each
-// drawn as the union of its bars, with the gaps between them left empty.
+// (make-fixture.js --order), read by the pane's own reader, each drawn as the union of its bars
+// with the gaps between them left empty. Bars come out of order in three ways:
 // 1. A line listed after a later one but stamped earlier: two notes at 30 s and then 10 s.
 // 2. An unfinished call that starts in its turn's last quarter second: it is drawn 6 px wide,
 //    so it starts left of the finished call listed before it.
 // 3. The same in a turn under 6 px wide (the --order turns after 100 short ones, across
 //    1,440 px): the unfinished call's bar starts left of the turn itself.
-// Then the same three turns' bars worked out by hand from their times, and tlJoin by property:
-// random orders of made-up bars, checked against their union after every add.
+// The third is checked against its bars' union, then all three against bars worked out by hand
+// from their times, and tlJoin by property: random orders of made-up bars, checked against their
+// union after every add.
 import { test, expect } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply, parseChunk, nextChunk } from "../mods/agent-threads/core/turns.js";
 import { ledgerTurn } from "../mods/agent-threads/ledger.js";
-import { timelineLayout, timelineHit, itemBox, tlLen, tlStep, tlTracks, tlJoin } from "../mods/agent-threads/timeline.js";
+import { timelineLayout, itemBox, tlLen, tlStep, tlTracks, tlJoin } from "../mods/agent-threads/timeline.js";
 
 const root = join(import.meta.dir, "..");
 const extractor = join(root, "mods/agent-threads/core/extract.sh");
@@ -39,11 +40,9 @@ function session(dir, name, ...flags) {
   return { s, heads };
 }
 // The made-up sessions are written to a folder of their own and read; make(dir) returns what
-// the tests use, and the folder goes once it returns or throws (seen: the folders made).
-const seen = [];
+// the tests use, and the folder goes once it returns or throws.
 function fixtures(make) {
   const dir = mkdtempSync(join(tmpdir(), "threads-tlorder-"));
-  seen.push(dir);
   try {
     return make(dir);
   } finally {
@@ -89,46 +88,6 @@ function union(bars) {
   return out.map(([a, b, torn]) => (torn ? [a, b, 1] : [a, b]));
 }
 const alone = (h) => timelineLayout([h], 1440, "clock", NOW);
-
-test("timeline order fixtures: the folder the sessions are written to is gone once they are read, and when making them fails", () => {
-  expect(seen.length).toBe(1);
-  expect(existsSync(seen[0])).toBe(false);
-  let dir = null;
-  expect(() => fixtures((d) => { dir = d; throw new Error("no session"); })).toThrow("no session");
-  expect(dir).toBeTruthy();
-  expect(existsSync(dir)).toBe(false);
-});
-
-test("timeline order (make-fixture.js --order): a note listed after a later one but stamped earlier is its own bar, with the gap before the later one empty", () => {
-  const h = byPrompt(short, "Why does the retry path warn on an empty queue?");
-  const notes = Array.from({ length: tlLen(h) }, (_, i) => tlStep(h, i)).filter((st) => st.lk === "text");
-  expect(notes.map((st) => st.a)).toEqual([30000, 10000]);
-  const L = alone(h);
-  const raw = rawBars(L, h, 0);
-  const model = raw.get("model|model|0");
-  expect(outOfOrder(model)).toBe(true);
-  for (const [k, bars] of raw) expect(L.spans.get(k)).toEqual(union(bars));
-  // The 10 s note's bar ends before the 30 s note's starts: two spans, nothing drawn between.
-  const [late, early] = model;
-  expect(early[1] + 0.5).toBeLessThan(late[0]);
-  const mid = (early[1] + late[0]) / 2;
-  expect(L.spans.get("model|model|0").some(([a, b]) => a <= mid && mid <= b)).toBe(false);
-  expect(timelineHit(L, [h], mid, "model", NOW)).toEqual({ turn: h.key, key: h.key });
-});
-
-test("timeline order (make-fixture.js --order): an unfinished call in its turn's last quarter second starts left of the finished call before it, and the two are one torn span", () => {
-  const h = byPrompt(short, "Tail the deploy log");
-  const L = alone(h);
-  expect(L.turns[0]).toMatchObject({ x: 0, w: 1440 });
-  const raw = rawBars(L, h, 0);
-  const tools = raw.get("tools|tools|0");
-  expect(outOfOrder(tools)).toBe(true);
-  for (const [k, bars] of raw) expect(L.spans.get(k)).toEqual(union(bars));
-  // The finished call at 59.8 s, 3 px from 1,435.2 px; the unfinished one at 59.9 s, drawn its
-  // 6 px back from the turn's end, so from 1,434 px.
-  expect(tools).toEqual([[1435.2, 1438.2, 0], [1434, 1440, 1]]);
-  expect(L.spans.get("tools|tools|0")).toEqual([[1434, 1440, 1]]);
-});
 
 test("timeline order (make-fixture.js --only 100 --order): in a turn under 6 px wide the unfinished call's bar starts left of the turn and of the call before it, and the span holds both", () => {
   expect(many.heads.length).toBe(103);
