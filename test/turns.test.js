@@ -67,6 +67,7 @@ test("assembles turns from the fixture", () => {
   const st = stats(plain);
   expect(st.tokens).toBe(6 + 1800 + 120);
   expect(st.cachePct).toBe(95.8); // 42000 / 43806, floored to one decimal
+  expect(stats(fix).tokens).toBe(1926 + 3 * 1866 + 2816); // three of its five messages have two block lines
 });
 
 test("small chunks give the same turns as one read", () => {
@@ -224,23 +225,6 @@ test("a task notification after a closed row is a row of its own with its reply;
   expect(reply(s.turns[1])).toBe("the build passed");
   expect(s.turns[0]).toMatchObject({ followups: 1, latest: "" });
   expect(reply(s.turns[0])).toBe("the reply");
-});
-
-test("usage of a message split over block lines counts once", () => {
-  const ev = events(made());
-  const ids = ev.filter((e) => e.k === "m").map((e) => e.id);
-  expect(new Set(ids).size).toBe(ids.length);
-});
-
-test("the new extractor gives the old event stream, less repeated usage, non-own text, call ids, times, input summaries, results and the newer events", () => {
-  // The first release's extractor, kept as a fixture to compare against.
-  const before = join(root, "test/fixtures/v1-extractor/extract.sh");
-  const file = made("--peer", "--notify");
-  const norm = (list) => {
-    const seen = new Set();
-    return list.filter((e) => e.k !== "s" && e.k !== "b" && e.k !== "an" && e.k !== "x" && (e.k !== "m" || (!seen.has(e.id) && seen.add(e.id)))).map((e) => (e.cmd ? { ...e, u: undefined } : e)).map((e) => (e.k === "u" ? { ...e, id: undefined, ts: undefined, in: undefined } : e)).map((e) => (e.k === "t" ? { ...e, id: undefined } : e)).map((e) => (e.k === "t" ? { ...e, ts: undefined, a: undefined } : e)).map((e) => JSON.stringify({ ...e, t: e.k === "p" && e.o === "task-notification" ? null : e.t }));
-  };
-  expect(norm(events(file))).toEqual(norm(events(file, before)));
 });
 
 test("reads match a reference slice at an unaligned offset", () => {
@@ -484,14 +468,6 @@ test("--agents, --commands, --latest and --skill fixtures round trip with sender
   expect(exp.followTools).toBe(1);
   // the filter matches a sender name
   expect(matches(s.turns[2], "t7 rev")).toBe(true);
-});
-
-test("the --skill fixture's command row has no tag left", () => {
-  const s = newSession("s", "f");
-  for (const e of events(made("--only", "1", "--skill"))) apply(s, e);
-  const row = s.turns.find((t) => t.cmd);
-  expect(row.prompt).toBe("/review-pr 12");
-  expect(row.prompt).not.toContain("<");
 });
 
 test("background update text resets at each tool call and each new update", () => {

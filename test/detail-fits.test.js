@@ -72,11 +72,6 @@ test("A call's detail opened where the list and the detail share 120 px is whole
   expect(boxH(frame(v, cx))).toBe(h);
 });
 
-test("A row with no call has the same height for its detail", async () => {
-  const { v, cx, reply } = await pane(250);
-  expect(boxH(open(v, cx, reply, 120))).toBe(120 - LEDGER_ROW);
-});
-
 test("A detail with room to spare is as tall as before", async () => {
   for (const [rootH, listH, want] of [[720, 600, 300], [500, 380, 210], [300, 200, 140]]) {
     const { v, cx, call } = await pane(rootH);

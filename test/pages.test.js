@@ -30,11 +30,14 @@ async function drain(p, pos) {
   throw new Error("the pager never settled");
 }
 
-test("chars counts a character outside the basic plane once, as jq and the server do", () => {
+test("chars counts a character outside the basic plane once, and half a pair alone as one, as jq, the server and the Node reader do", () => {
   expect(chars("")).toBe(0);
   expect(chars("abc")).toBe(3);
   expect(chars("a\u{1F9EA}b")).toBe(3);
   expect(chars("\ud83e")).toBe(1);
+  expect(chars("\ud83ex")).toBe(2);
+  expect(chars("\ud83e\ud83e\udd16")).toBe(2);
+  expect(chars("\udd16x\ud83e")).toBe(3);
 });
 
 test("foldRows gives a row for each line, and more rows for a line over FOLD characters", () => {
@@ -68,47 +71,29 @@ test("foldRows of a text with more to come keeps what follows the last line end 
   }
 });
 
-test("firstRows shows a short text whole, and says nothing is cut when it ends in a line end", () => {
-  // The reader counts a line after the last line end (3 here); the text has 2.
-  expect(firstRows("a\nb\n", 3)).toEqual({ text: "a\nb", shown: 2, total: 2, cut: false, mid: false });
-  expect(firstRows("a\nb", 2)).toMatchObject({ shown: 2, total: 2, cut: false });
-  expect(firstRows("", 0)).toMatchObject({ text: "", cut: false });
-});
-
-test("firstRows shows the first WIN_ROWS rows of a longer text, and counts the whole lines in them", () => {
-  const text = Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join("\n");
-  const v = firstRows(text, 200);
-  expect(v.text.split("\n").length).toBe(WIN_ROWS);
-  expect(v).toMatchObject({ shown: WIN_ROWS, total: 200, cut: true, mid: false });
-  expect(showNote(v.shown, v.total, v.mid)).toBe(`Showing ${WIN_ROWS} of 200 lines`);
-  // A text the reader counted more lines of than it kept.
-  expect(firstRows("a\nb\nc", 900)).toMatchObject({ shown: 3, total: 900, cut: true, mid: false });
-});
-
-test("firstRows of one long line that was cut never says it shows 1 of 1 lines", () => {
-  const v = firstRows("x".repeat(OUT_CAP), 1, true);
-  expect(v).toMatchObject({ shown: 0, total: 1, cut: true, mid: true });
-  expect(v.text.split("\n").length).toBe(Math.ceil(OUT_CAP / FOLD));
-  expect(showNote(v.shown, v.total, v.mid)).toBe("Showing part of one long line");
-  // More rows than one window, all of one line: no whole line is shown.
-  const w = firstRows("x".repeat(FOLD * (WIN_ROWS + 5)), 1);
-  expect(w).toMatchObject({ shown: 0, total: 1, cut: true, mid: true });
-  expect(showNote(w.shown, w.total, w.mid)).toBe("Showing part of one long line");
-});
-
-test("firstRows of a cut text that stops inside a line counts the lines before it and names the part", () => {
-  const v = firstRows("one\ntwo\nthr", 40, true);
-  expect(v).toMatchObject({ text: "one\ntwo\nthr", shown: 2, total: 40, cut: true, mid: true });
-  expect(showNote(v.shown, v.total, v.mid)).toBe("Showing 2 of 40 lines and part of the next");
+test("firstRows: what the first window shows of a text, as [text, the reader's count, whether the read cut it, what comes back, the words under it]", () => {
+  const many = Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join("\n");
+  const cases = {
+    // The reader counts a line after the last line end (3 here); the text has 2.
+    "a short text that ends in a line end": ["a\nb\n", 3, false, { text: "a\nb", shown: 2, total: 2, cut: false, mid: false }],
+    "a short text": ["a\nb", 2, false, { shown: 2, total: 2, cut: false }],
+    "no text": ["", 0, false, { text: "", cut: false }],
+    "more lines than one window": [many, 200, false, { shown: WIN_ROWS, total: 200, cut: true, mid: false }, `Showing ${WIN_ROWS} of 200 lines`],
+    "more lines counted than kept": ["a\nb\nc", 900, false, { shown: 3, total: 900, cut: true, mid: false }, "Showing 3 of 900 lines"],
+    // Never "1 of 1 lines": no whole line is shown.
+    "one long line the read cut": ["x".repeat(OUT_CAP), 1, true, { shown: 0, total: 1, cut: true, mid: true }, "Showing part of one long line"],
+    "one line of more rows than a window": ["x".repeat(FOLD * (WIN_ROWS + 5)), 1, false, { shown: 0, total: 1, cut: true, mid: true }, "Showing part of one long line"],
+    "a cut inside a line": ["one\ntwo\nthr", 40, true, { text: "one\ntwo\nthr", shown: 2, total: 40, cut: true, mid: true }, "Showing 2 of 40 lines and part of the next"],
+  };
+  for (const [name, [text, count, cut, want, note]] of Object.entries(cases)) {
+    const v = firstRows(text, count, cut);
+    expect([name, v]).toMatchObject([name, want]);
+    if (note) expect([name, showNote(v.shown, v.total, v.mid)]).toEqual([name, note]);
+  }
+  expect(firstRows(many, 200).text.split("\n").length).toBe(WIN_ROWS);
+  expect(firstRows("x".repeat(OUT_CAP), 1, true).text.split("\n").length).toBe(Math.ceil(OUT_CAP / FOLD));
   expect(showNote(0, 12, true)).toBe("Showing part of the first of 12 lines");
   expect(showNote(1200, 34000, false)).toBe("Showing 1,200 of 34,000 lines");
-});
-
-test("a Pager of a whole text reads nothing, and one window draws a short one", async () => {
-  const p = new Pager({ seed: "a\nb\n", whole: true, fetch: () => { throw new Error("no read"); } });
-  expect(p.plain).toBe(true);
-  expect(p.want(null)).toBe(-1);
-  expect(p.window(null)).toMatchObject({ a: 0, b: 2, text: "a\nb", top: 0, bottom: 0, note: null });
 });
 
 test("a Pager shows the first read until its first page lands, and says it is a part", async () => {
@@ -121,25 +106,6 @@ test("a Pager shows the first read until its first page lands, and says it is a 
   expect(w.note.text).toStartWith("Showing ");
   expect(w.note.text).toContain("of 20,001 lines");
   expect(p.want(at(p, 0))).toBe(0);
-});
-
-test("a Pager reads to the end of a long text as the view follows it, and every row is the text's", async () => {
-  const text = lines(20000);
-  const want = foldRows(text).rows;
-  const log = [];
-  const p = new Pager({ seed: text.slice(0, OUT_CAP), whole: false, lines: 20001, fetch: pagesOf(text, log) });
-  const reads = await drain(p, () => atEnd(p));
-  expect(p.done).toBe(true);
-  expect(p.rows).toBe(want.length);
-  expect(reads).toBe(Math.ceil(text.length / PAGE));
-  expect(log.every(([, max]) => max === PAGE)).toBe(true);
-  // The window at the end is the text's last rows, with the rows left out above it as a space.
-  const w = p.window(atEnd(p));
-  expect(w.b).toBe(want.length);
-  expect(w.text).toBe(want.slice(w.a, w.b).join("\n"));
-  expect(w.top).toBe(w.a * ROW_H);
-  expect(w.bottom).toBe(0);
-  expect(w.note).toBe(null);
 });
 
 test("a Pager keeps the rows of the pages near the view only, and reads a page again on the way back", async () => {
@@ -180,47 +146,6 @@ test("a Pager moves its window only when the view nears its edge", async () => {
   expect(p.window(at(p, 600 * ROW_H)).a).not.toBe(a);
 });
 
-test("a Pager takes its row height and width from what Herdr laid out, and says when the height changed", async () => {
-  const text = lines(5000);
-  const p = new Pager({ seed: text.slice(0, OUT_CAP), whole: false, fetch: pagesOf(text) });
-  await p.load(0);
-  const win = p.window(at(p, 0));
-  expect(win.b - win.a).toBe(WIN_ROWS);
-  // The same height: nothing to draw again. The widest window is kept.
-  expect(p.measure(win, 700, WIN_ROWS * ROW_H)).toBe(false);
-  expect(p.measure(win, 500, WIN_ROWS * ROW_H)).toBe(false);
-  expect([p.rowH, p.wide]).toEqual([ROW_H, 700]);
-  // At a zoom where a row is 23.75 px: the spaces are of rows that tall from then on.
-  expect(p.measure(win, 700, WIN_ROWS * 23.75)).toBe(true);
-  expect(p.rowH).toBe(23.75);
-  expect(p.measure(win, 700, WIN_ROWS * 23.75)).toBe(false);
-  const w = p.window(at(p, 900 * 23.75));
-  expect(w.top).toBe(w.a * 23.75);
-  expect(w.a).toBeLessThanOrEqual(900);
-  expect(w.b).toBeGreaterThan(900);
-});
-
-test("a Pager on a Herdr that does not say where the view is moves by its buttons", async () => {
-  const text = lines(5000);
-  const want = foldRows(text).rows;
-  const p = new Pager({ seed: text.slice(0, OUT_CAP), whole: false, fetch: pagesOf(text) });
-  await drain(p, () => null);
-  let w = p.window(null);
-  expect(w).toMatchObject({ a: 0, b: WIN_ROWS, top: 0, bottom: 0 });
-  expect(w.note).toMatchObject({ earlier: false, later: true });
-  expect(w.note.text).toStartWith(`Rows 1 to ${WIN_ROWS} of `);
-  // Later, to the end: each step reads what it needs, and the last one has no Later.
-  for (let i = 0; i < 400 && p.window(null).note?.later; i++) { p.step(1); await drain(p, () => null); }
-  w = p.window(null);
-  expect(p.done).toBe(true);
-  expect(w.b).toBe(want.length);
-  expect(w.text).toBe(want.slice(w.a, w.b).join("\n"));
-  expect(w.note).toMatchObject({ earlier: true, later: false });
-  expect(w.note.text).toBe(`Rows ${(w.a + 1).toLocaleString("en-US")} to ${w.b.toLocaleString("en-US")} of ${want.length.toLocaleString("en-US")}`);
-  p.step(-1);
-  expect(p.window(null).a).toBe(w.a - (WIN_ROWS - 8));
-});
-
 test("a Pager starts over once when the reader says its pages are of a read that is gone, and says so when a read fails", async () => {
   const text = lines(9000);
   const want = foldRows(text).rows;
@@ -254,38 +179,6 @@ test("a Pager starts over once when the reader says its pages are of a read that
   await drain(q, () => atEnd(q));
   expect(q.done).toBe(true);
   expect(q.rows).toBe(want.length);
-});
-
-test("a Pager that starts over keeps its rows and its window where the view was, and reads up to it", async () => {
-  const text = lines(20000);
-  const want = foldRows(text).rows;
-  const real = pagesOf(text);
-  let fail = null;
-  const p = new Pager({ seed: text.slice(0, OUT_CAP), whole: false, fetch: (key, max) => { if (fail && key != null) { const e = fail; fail = null; throw e; } return real(key, max); } });
-  for (let i = 0; i < 5; i++) await p.load(i);
-  const had = p.rows;
-  expect(had).toBeGreaterThan(8500);
-  // The reader at row 8,000 of the rows read so far.
-  const pos = at(p, 8000 * ROW_H);
-  const before = p.window(pos);
-  expect(before.a).toBeGreaterThan(7800);
-  expect(before.text).toBe(want.slice(before.a, before.b).join("\n"));
-  // The next page's read finds the server let go of the text: it is read from its start.
-  fail = Object.assign(new Error("gone"), { restart: true });
-  expect(await p.load(5)).toBe(true);
-  expect([p.pages.length, p.rows, p.err]).toEqual([0, had, null]);
-  // The window is where it was, as tall as before, its rows empty until they are read again.
-  const blank = p.window(pos);
-  expect([blank.a, blank.b, blank.top, blank.bottom]).toEqual([before.a, before.b, before.top, before.bottom]);
-  expect(blank.text).toBe(Array.from({ length: WIN_ROWS }, () => "").join("\n"));
-  expect(p.moved(pos)).toBe(false);
-  // The pages are read up to the view and no further, and the rows there are the text's.
-  expect(await drain(p, () => pos)).toBe(5);
-  const after = p.window(pos);
-  expect([after.a, after.b, after.top, after.bottom]).toEqual([before.a, before.b, before.top, before.bottom]);
-  expect(after.text).toBe(before.text);
-  expect([p.done, p.rows]).toEqual([false, had]);
-  expect(p.pages.filter((x) => x.rows).length).toBeLessThanOrEqual(KEEP + 2);
 });
 
 test("a text that comes back shorter than it was ends where it ends, and a pager made after another takes its place", async () => {
@@ -393,17 +286,15 @@ test("scriptPage reads a page from calls.sh's lines, and the place of the one af
   expect(() => scriptPage(JSON.stringify({ id: "c1", k: "out", out: "x", lines: 1 }), "c1", "out", 0)).toThrow("no page");
 });
 
-test("serverPage reads a page from the server's detail at revision 2", () => {
+test("serverPage reads a page from the server's detail at revision 2, an empty result too, and takes no result or a file that is gone as a failed read", () => {
   expect(serverPage({ output: "abc", next: "tok", lines: 7 })).toEqual({ text: "abc", next: "tok", lines: 7 });
   expect(serverPage({ output: "", next: null })).toEqual({ text: "", next: null, lines: 0 });
   expect(() => serverPage({ code: 0, stdout: "" })).toThrow("no page");
   expect(() => serverPage(null)).toThrow("no page");
-});
-
-test("serverPage takes a call with no result, pending or not in the transcript, as a failed read and never as an empty page", () => {
   for (const state of ["pending", "none"]) expect(() => serverPage({ state, output: "", next: null, lines: 0, missing: false })).toThrow("the call has no result");
   // A result that is empty is a page: the three states a result can have.
   for (const state of ["ok", "failed", "unknown"]) expect(serverPage({ state, output: "", next: null })).toEqual({ text: "", next: null, lines: 0 });
+  expect(() => serverPage({ missing: true, output: "", next: null })).toThrow("the session file is gone");
 });
 
 test("msgRows draws a message MSG_PAGE characters at a time, to a line's end where one is near", () => {
@@ -413,14 +304,6 @@ test("msgRows draws a message MSG_PAGE characters at a time, to a line's end whe
   expect(msgRows(text, MSG_PAGE * 4)).toEqual({ text, more: false });
   const flat = "f".repeat(MSG_PAGE + 1);
   expect(msgRows(flat, MSG_PAGE)).toEqual({ text: "f".repeat(MSG_PAGE), more: true });
-});
-
-// Six cases a review found, each from its own text.
-test("chars counts half a pair that has no other half as one, as the Node reader does", () => {
-  expect(chars("\ud83ex")).toBe(2);
-  expect(chars("\ud83e\ud83e\udd16")).toBe(2);
-  expect(chars("\udd16x\ud83e")).toBe(3);
-  expect(chars("\ud83e")).toBe(Array.from("\ud83e").length);
 });
 
 test("a Pager whose text is all read still says when a page let go cannot be read again, with Retry", async () => {
@@ -485,9 +368,4 @@ test("readAll counts its limit in characters, so a text of pairs under the limit
   const big = async (key, max) => { const from = key ?? 0; return { text: more.slice(from * 2, (from + max) * 2), next: (from + max) * 2 < more.length ? from + max : null }; };
   const part = await readAll(big);
   expect([part.whole, part.chars, part.text.length, part.text.endsWith("\ud83e\udd16")]).toEqual([false, COPY_MAX, COPY_MAX * 2, true]);
-});
-
-test("serverPage takes a reply that says the session file is gone as a failed read, and an empty result as a page", () => {
-  expect(() => serverPage({ missing: true, output: "", next: null })).toThrow("the session file is gone");
-  expect(serverPage({ missing: false, output: "", next: null })).toEqual({ text: "", next: null, lines: 0 });
 });

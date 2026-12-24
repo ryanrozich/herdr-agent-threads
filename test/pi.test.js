@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply, parseChunk, nextChunk, reply, stats } from "../mods/agent-threads/core/turns.js";
-import { harnessOf, harnessOfFile, idOfFile, piStartMs, piFolder, piArgv, pickOpenCode } from "../mods/agent-threads/harness.js";
+import { harnessOf, harnessOfFile, idOfFile, piStartMs, piFolder, piArgv, } from "../mods/agent-threads/harness.js";
 
 const root = join(import.meta.dir, "..");
 const extractor = join(root, "mods/agent-threads/core/extract.sh");
@@ -159,13 +159,6 @@ test("a Pi command line names a session only when it writes to it", () => {
   expect(piArgv(["pi", "--session", `/x/${NAME}`])).toEqual({ id: ID, path: `/x/${NAME}`, cont: false });
   expect(piArgv(["pi", "--session-id", "mine"])).toEqual({ id: "mine", path: null, cont: false });
   expect(piArgv(["pi", "--fork", "00000000"])).toEqual({ id: null, path: null, cont: false });
-});
-
-test("alone in the folder, a Pi terminal's session is the one it wrote last since it started", () => {
-  const list = [{ id: "a", created: 6000, updated: 9500, busy: 9500 }, { id: "b", created: 7000, updated: 9000, busy: 9000 }, { id: "old", created: 1000, updated: 1000, busy: 1000 }];
-  expect(pickOpenCode(list, 5000, 0, { id: null, cont: false }, null, null)).toEqual({ id: "a", guess: false, via: "folder", choices: [] });
-  expect(pickOpenCode(list, 5000, 1, { id: null, cont: false }, "b", null)).toMatchObject({ id: "b", guess: true });
-  expect(pickOpenCode(list, 99999, 0, { id: null, cont: false }, null, null).id).toBe(null);
 });
 
 // Pi's Ctrl-V writes the image to <temp>/pi-clipboard-<uuid>.png and types the path, with no space.

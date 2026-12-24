@@ -58,7 +58,7 @@ test("A subagent that returned, one with a recorded state, and an agent that wri
   // Returned with a state: completed, not no result.
   const done = turn(22, [[["Agent", "Audit the cart tests", 2000, 50000]]], { agent: true });
   const s = { agents: new Map([[done.steps[0].ids[0], { st: "completed", tok: 41000, ms: 48000 }]]), agentIds: new Map() };
-  expect(rowsOf(s, done, 0, false, { ends: true }).find((r) => r.tool === "Agent")).toMatchObject({ status: null, sub: { state: "completed" }, dur: 48000 });
+  expect(rowsOf(s, done, 0, false, { ends: true }).find((r) => r.tool === "Agent")).toMatchObject({ status: null, sub: { state: "completed", tokens: 41000 }, dur: 48000 });
   // A recorded state that is no end (killed by the person): its own words, not no result.
   const t = killed();
   const k = { agents: new Map([[t.steps[0].ids[0], { st: "killed", tok: null, ms: null }]]), agentIds: new Map() };

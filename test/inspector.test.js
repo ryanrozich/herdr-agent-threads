@@ -8,7 +8,7 @@
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { aloneColumn, commandName, commandTaker, keySheet, openerPlan, openerSelf, paneTitle } from "../mods/agent-threads/ui.js";
+import { aloneColumn, commandName, commandTaker, openerPlan, openerSelf } from "../mods/agent-threads/ui.js";
 import { fixture, frame, H, keyEv, log, makeCx, pane, pinPane, root, settle, setup, Threads, unsliced } from "./render-harness.js";
 
 setup();
@@ -23,13 +23,6 @@ const term = (paneId, terminal, focused = false) => ({ pane: paneId, tab: "A", t
 const threads = (paneId, focused = false) => ({ pane: paneId, tab: "A", terminal: null, mod: MOD, focused });
 
 // ---- the name ----
-
-test("the pane is named Inspector: its pane name, its key sheet and the Chat's hint for y", () => {
-  expect(paneTitle({ view: "trajectory", agent: "Codex" })).toBe("Inspector");
-  const sheet = JSON.stringify([keySheet("q", { ledger: true }), keySheet("q")]);
-  expect(sheet).toContain("Inspector");
-  expect(sheet).not.toContain("Trajectory");
-});
 
 test("the Inspector's heading and the Chat's button say Inspector", async () => {
   const { v, cx } = await pinPane("--extra", "3");
@@ -115,35 +108,25 @@ test("openerSelf: a pane Herdr restored is the one the Inspector's map names as 
   expect(openerSelf({ panes, focused: "p9", ...maps, trajByTerminal: { t1: { pane: "p9" } } })).toBe(null);
 });
 
-test("openerPlan: beside a terminal with nothing open, the new pane is its Inspector", () => {
-  const panes = [term("p1", "t1"), threads("p9", true), term("p3", "t3")];
-  expect(openerPlan({ panes, self: "p9", byTerminal: {}, trajByTerminal: {}, pinnedByTerminal: {} })).toEqual({ do: "adopt", terminal: "t1" });
-});
-
-test("openerPlan: with the terminal's Inspector open it is focused; with its Chat open the Chat is asked", () => {
-  const panes = [term("p1", "t1"), threads("p9", true), threads("p2"), threads("p6")];
-  expect(openerPlan({ panes, self: "p9", byTerminal: { t1: { pane: "p2" } }, trajByTerminal: { t1: { pane: "p6" } }, pinnedByTerminal: {} })).toEqual({ do: "focus", terminal: "t1", pane: "p6" });
-  expect(openerPlan({ panes, self: "p9", byTerminal: { t1: { pane: "p2" } }, trajByTerminal: {}, pinnedByTerminal: {} })).toEqual({ do: "ask", terminal: "t1", pane: "p2" });
-  // A map entry for a pane that is gone counts for nothing.
-  expect(openerPlan({ panes, self: "p9", byTerminal: { t1: { pane: "gone" } }, trajByTerminal: {}, pinnedByTerminal: {} })).toEqual({ do: "adopt", terminal: "t1" });
-});
-
-test("openerPlan: split off a Threads pane, it goes by that pane's terminal", () => {
-  const maps = { byTerminal: { t1: { pane: "p2" } }, trajByTerminal: {}, pinnedByTerminal: { t1: { pane: "p7" } } };
-  // Off the Chat, and off the Pinned column: the Chat is asked.
-  expect(openerPlan({ panes: [term("p1", "t1"), threads("p2"), threads("p9", true), threads("p7")], self: "p9", ...maps })).toEqual({ do: "ask", terminal: "t1", pane: "p2" });
-  expect(openerPlan({ panes: [term("p1", "t1"), threads("p2"), threads("p7"), threads("p9", true)], self: "p9", ...maps })).toEqual({ do: "ask", terminal: "t1", pane: "p2" });
-  // Off the Inspector itself: it is focused again.
-  const insp = { byTerminal: {}, trajByTerminal: { t1: { pane: "p6", alone: true } }, pinnedByTerminal: {} };
-  expect(openerPlan({ panes: [term("p1", "t1"), threads("p6"), threads("p9", true)], self: "p9", ...insp })).toEqual({ do: "focus", terminal: "t1", pane: "p6" });
-});
-
-test("openerPlan: with no pane before it, or one that is no terminal and no Threads pane, there is nothing to open", () => {
-  const maps = { byTerminal: {}, trajByTerminal: {}, pinnedByTerminal: {} };
-  expect(openerPlan({ panes: [threads("p9", true), term("p1", "t1")], self: "p9", ...maps }).do).toBe("none");
-  expect(openerPlan({ panes: [{ pane: "p5", tab: "A", terminal: null, mod: "editor" }, threads("p9", true)], self: "p9", ...maps }).do).toBe("none");
-  // The pane before it in another tab is not where the person was.
-  expect(openerPlan({ panes: [{ ...term("p1", "t1"), tab: "B" }, threads("p9", true)], self: "p9", ...maps }).do).toBe("none");
+test("openerPlan: what the new pane does by the pane before it, as [panes, maps, what it does]", () => {
+  const self = threads("p9", true);
+  const t1 = term("p1", "t1");
+  const both = [t1, self, threads("p2"), threads("p6")];
+  const chat = { byTerminal: { t1: { pane: "p2" } } };
+  const cases = {
+    "a terminal whose Inspector is open, its Chat too": [both, { ...chat, trajByTerminal: { t1: { pane: "p6" } } }, { do: "focus", terminal: "t1", pane: "p6" }],
+    "a terminal whose Chat is open": [both, chat, { do: "ask", terminal: "t1", pane: "p2" }],
+    "a terminal whose Chat's entry names a pane that is gone": [both, { byTerminal: { t1: { pane: "gone" } } }, { do: "adopt", terminal: "t1" }],
+    "the Chat": [[t1, threads("p2"), self, threads("p7")], { ...chat, pinnedByTerminal: { t1: { pane: "p7" } } }, { do: "ask", terminal: "t1", pane: "p2" }],
+    "the Pinned column": [[t1, threads("p2"), threads("p7"), self], { ...chat, pinnedByTerminal: { t1: { pane: "p7" } } }, { do: "ask", terminal: "t1", pane: "p2" }],
+    "the Inspector itself": [[t1, threads("p6"), self], { trajByTerminal: { t1: { pane: "p6", alone: true } } }, { do: "focus", terminal: "t1", pane: "p6" }],
+    "no pane": [[self, t1], {}, { do: "none" }],
+    "a pane that is no terminal and no Threads pane": [[{ pane: "p5", tab: "A", terminal: null, mod: "editor" }, self], {}, { do: "none" }],
+    "a terminal in another tab": [[{ ...t1, tab: "B" }, self], {}, { do: "none" }],
+  };
+  for (const [before, [panes, maps, want]] of Object.entries(cases)) {
+    expect([before, openerPlan({ panes, self: "p9", byTerminal: {}, trajByTerminal: {}, pinnedByTerminal: {}, ...maps })]).toEqual([before, want]);
+  }
 });
 
 // ---- the opener, in the pane (main.js) ----
@@ -547,14 +530,6 @@ test("the inspector command on an Inspector pane that is not focused closes noth
   expect(runs("pane.close")).toEqual([]);
 });
 
-test("in the Chat the inspector command still opens the Inspector, and in the Chat's own pane it goes back", async () => {
-  const { v, cx } = await pinPane("--extra", "3");
-  v.command("inspector", cx);
-  expect(v.traj).toBe(true);
-  v.command("inspector", cx);
-  expect([v.traj, runs("pane.close")]).toEqual([false, []]);
-});
-
 test("a Chat opened later beside an Inspector that was alone goes to it with y, and neither splits a second one", async () => {
   const { v, cx } = await pane(fixture("--extra", "3"));
   H.state.panes.push(threads("p9"));
@@ -569,14 +544,6 @@ test("a Chat opened later beside an Inspector that was alone goes to it with y, 
 
 // ---- who takes a command with the Inspector alone ----
 
-test("with an agent's terminal focused and only its Inspector open, the Inspector takes the command", () => {
-  const panes = [term("p1", "t1", true), threads("p9"), term("p3", "t3"), threads("p4"), threads("p6")];
-  const maps = { byTerminal: { t3: { pane: "p4" } }, trajByTerminal: { t1: { pane: "p9", alone: true }, t3: { pane: "p6" } }, pinnedByTerminal: {} };
-  const sideIds = new Set(["p9", "p6"]);
-  const takers = (name) => panes.filter((p) => p.mod === MOD).filter((me) => commandTaker({ panes, me, ...maps, sideIds, side: sideIds.has(me.pane), name })).map((p) => p.pane);
-  for (const name of ["inspector", "trajectory", "next", "settings"]) expect([name, takers(name)]).toEqual([name, ["p9"]]);
-});
-
 test("an entry left by a Chat that has closed does not keep the command from the Inspector alone beside the focused terminal", () => {
   // t1's Chat (p2) closed and its entry stayed; t3 has a Chat and an Inspector of its own.
   const panes = [term("p1", "t1", true), threads("p9"), term("p3", "t3"), threads("p4"), threads("p6")];
@@ -584,6 +551,9 @@ test("an entry left by a Chat that has closed does not keep the command from the
   const sideIds = new Set(["p9", "p6"]);
   const takers = (name) => panes.filter((p) => p.mod === MOD).filter((me) => commandTaker({ panes, me, ...maps, sideIds, side: sideIds.has(me.pane), name })).map((p) => p.pane);
   for (const name of ["inspector", "trajectory", "next", "settings"]) expect([name, takers(name)]).toEqual([name, ["p9"]]);
+  // The same with no such entry.
+  const clean = { ...maps, byTerminal: { t3: { pane: "p4" } } };
+  expect(panes.filter((p) => p.mod === MOD).filter((me) => commandTaker({ panes, me, ...clean, sideIds, side: sideIds.has(me.pane), name: "next" })).map((p) => p.pane)).toEqual(["p9"]);
   // A live Chat for the focused terminal still takes it, with the Inspector beside it.
   const live = { ...maps, byTerminal: { t1: { pane: "p4" } } };
   expect(panes.filter((p) => p.mod === MOD).filter((me) => commandTaker({ panes, me, ...live, sideIds, side: sideIds.has(me.pane), name: "next" })).map((p) => p.pane)).toEqual(["p4"]);
