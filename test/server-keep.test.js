@@ -311,20 +311,23 @@ test("a turn too large for the end of the file keeps its place when another turn
 
 test("a file replaced by another while the end of the old one is shown leaves no turn of the new one chosen", async () => {
   const file = claudeOn(fakeMachine("m1", { path: noNode(), server: true }), big(9));
-  const other = readFileSync(fixture("--only", "4"), "utf8").replaceAll("00000000-0000-4000-9000-", "00000000-0000-4000-9001-");
-  const want = other.split("\n").filter((l) => l.includes("4000-9001-")).length;
-  expect(want).toBeGreaterThan(0);
+  // The other file has more turns than the end of the old one, none of them the same.
+  const line = (k, x) => JSON.stringify({ parentUuid: null, cwd: CWD, sessionId: ID, timestamp: new Date(Date.UTC(2026, 10, 9, 9, 0, k)).toISOString(), uuid: `00000000-0000-4000-9001-${String(k).padStart(12, "0")}`, ...x });
+  const other = `${Array.from({ length: 2000 }, (_, k) => line(k, { type: "user", message: { role: "user", content: `other ${k}` } })).join("\n")}\n`;
   const { v, cx } = await paneOn(false);
   let done = false;
+  let k = 0;
   cx.notifyHook = () => {
     if (done || !v.current()?.endTail) return;
     done = true;
+    k = v.current().turns.length;
     v.follow = false;
     v.sel = "0:2";
     writeFileSync(file, other);
   };
   expect(await waitFor(() => done && !v.current()?.endTail && v.current()?.loaded && !v.reading, 1200)).toBe(true);
   expect(v.current().head).toContain("4000-9001-");
+  expect(v.current().turns.length).toBeGreaterThan(k);
   expect(v.sel ?? null).toBe(null);
 }, 60000);
 
