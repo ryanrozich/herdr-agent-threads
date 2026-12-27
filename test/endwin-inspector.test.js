@@ -103,7 +103,8 @@ test("the rows from m1 come in a small page first and are listed as they come, d
   scx.notifyHook = null;
   const asked = ledgers(st);
   expect(asked.length).toBeGreaterThan(2);
-  expect(asked.slice(0, 3).map((r) => r.max ?? null)).toEqual([262144, 524288, null]);
+  // A page whose rows are not made yet is asked for again at the same size.
+  expect(asked.map((r) => r.max ?? null).filter((x, i, l) => x !== l[i - 1])).toEqual([262144, 524288, null]);
   // Each page's rows were listed before the last came, every turn from the first shown on.
   const part = seen.filter((x) => x[2] && x[1] > 50);
   expect(part.length).toBeGreaterThan(0);
