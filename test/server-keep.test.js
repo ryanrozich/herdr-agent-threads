@@ -314,7 +314,8 @@ test("a server that answers while slice 1's reader reads a large file takes over
   expect(droppedOf(s) + s.turns.length).toBe(want.turns.length);
   expect(s.turns.map((t) => t.prompt)).toEqual(want.turns.slice(-s.turns.length).map((t) => t.prompt));
   const from = seen.findIndex((x) => x[1]);
-  expect(seen.slice(from).every((x) => x[0] > 0 && x[3])).toBe(true);
+  expect(from).toBeGreaterThanOrEqual(0);
+  expect(seen.slice(from).filter((x) => !x[0] || !x[3])).toEqual([]);
 }, 90000);
 
 test("extract.sh from an offset before the end starts there, says where, and gives the lines whole from there", () => {

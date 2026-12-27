@@ -3237,7 +3237,7 @@ export default class Threads extends View {
             // in it, the file is read from the top as it was.
             if (tail && !chunk) {
               forgetSize(tail);
-              if (showTail(s, tail)) { this.readAgain = true; grew = true; cx.notify(); break; }
+              if (showTail(s, tail)) { s.loaded = true; this.readAgain = true; grew = true; cx.notify(); break; }
               tail = null;
               chunk = CHUNK;
               cap = READ_CHUNK;
