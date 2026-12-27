@@ -3219,9 +3219,11 @@ export default class Threads extends View {
             }
             // The shadow is counted with the window: past the budget it is let go, and the
             // session is read from the top as it was before (restart), its turns gone meanwhile.
-            if (shadow && this.mem && windowBytes() + sessionBytes(shadow, shareWeight(s, this.paneWeight())) > BUDGET) {
-              forgetSize(shadow);
+            // The tail too, before it is shown.
+            if (rd !== s && this.mem && windowBytes() + sessionBytes(rd, shareWeight(s, this.paneWeight())) > BUDGET) {
+              forgetSize(rd);
               shadow = null;
+              tail = null;
               this.restart(s, true);
               s.srv = false;
               chunk = CHUNK;
@@ -3896,7 +3898,10 @@ export default class Threads extends View {
     const others = sharers(s).filter((p) => p !== this);
     // A file's end shown while the whole of it was read: its turns are in the whole session, and
     // every pane's keys move to their numbers there, as when a server's page takes a tail's place.
-    const moved = s.endTail ? (t.tailN != null ? t.tailN - s.turns.length : endShift(s.turns, t.turns)) : null;
+    // Not when the file is another one now: every key of the turns shown goes.
+    const other = Boolean(s.endTail && s.head && t.head && s.head !== t.head);
+    if (other) this.trimmedAll(s, s.turns.length);
+    const moved = s.endTail && !other ? (t.tailN != null ? t.tailN - s.turns.length : endShift(s.turns, t.turns)) : null;
     delete t.tailN;
     if (moved == null) {
       for (const p of others) p.restartView(s);
