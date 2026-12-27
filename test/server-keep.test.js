@@ -282,6 +282,33 @@ test("a reader who picked a turn at the end of the file keeps it when the whole 
   expect(v.sel).toBe(`0:${want.turns.length - k + n}`);
 }, 90000);
 
+test("a turn too large for the end of the file keeps its place when another turn comes while the rest is read", async () => {
+  const at = (i) => new Date(Date.UTC(2026, 10, 1, 9, 0, i)).toISOString();
+  let k = 0;
+  const line = (x) => JSON.stringify({ parentUuid: null, cwd: CWD, sessionId: ID, timestamp: at(k), uuid: `00000000-0000-4000-9000-${String(++k).padStart(12, "0")}`, ...x });
+  const ask = (text) => line({ type: "user", message: { role: "user", content: text } });
+  const say = (text) => line({ type: "assistant", message: { id: `msg_${k}`, model: "stub-1", role: "assistant", type: "message", content: [{ type: "text", text }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } } });
+  const src = join(mkdtempSync(join(tmpdir(), "threads-keep-")), "one.jsonl");
+  writeFileSync(src, `${[ask("first"), say("one"), ask("the long one"), ...Array.from({ length: 45 }, (_, i) => say(`part ${i} `.padEnd(64000, "lorem ipsum ")))].join("\n")}\n`);
+  const file = claudeOn(fakeMachine("m1", { path: noNode(), server: true }), src);
+  const { v, cx } = await paneOn(false);
+  // Once the end of the file is shown: its one turn is chosen, and a new one is written.
+  let partial = null;
+  const seen = cx.notifyHook;
+  cx.notifyHook = () => {
+    seen();
+    if (partial != null || !v.current()?.endTail) return;
+    partial = v.current().endTail.partial;
+    v.follow = false;
+    v.sel = "0:1";
+    appendFileSync(file, `${ask("a new one")}\n${say("two")}\n`);
+  };
+  expect(await waitFor(() => partial != null && v.current()?.turns.length === 3 && !v.reading, 1200)).toBe(true);
+  expect(partial).toBe(true);
+  expect(v.current().turns.map((t) => t.prompt)).toEqual(["first", "the long one", "a new one"]);
+  expect(v.sel).toBe("0:2");
+}, 60000);
+
 test("a session that fits one chunk is read by one call, whole", async () => {
   const src = fixture("--only", "3");
   const want = await localOf(src);
