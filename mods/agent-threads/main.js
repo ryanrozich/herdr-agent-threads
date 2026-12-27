@@ -3133,6 +3133,8 @@ export default class Threads extends View {
             if (s.on && serverOn(s.on)) { again = true; break; }
             // The session this chunk is read into: the shadow or the tail while there is one.
             let rd = shadow ?? tail ?? s;
+            // While the end of the file is shown, one chunk ends where that end did (tailN, below).
+            const toTail = shadow && s.endTail && rd.offset < s.endTail.size ? s.endTail.size - rd.offset : Infinity;
             let c;
             let r;
             // One read at a time in the window (budget.js): its chunk's output, lines and events
@@ -3150,7 +3152,7 @@ export default class Threads extends View {
               this.readWaiting = true;
               // The window's turn stays this read's while the call is out (budget.js takeRead).
               if (this.mem) holdRead(this.mem, gen, Date.now(), true);
-              try { r = await readChunk(rd, tail && !tail.offset ? -chunk : rd.offset, chunk); } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
+              try { r = await readChunk(rd, tail && !tail.offset ? -chunk : rd.offset, Math.min(chunk, toTail)); } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
               if (!live()) return;
               this.readWaiting = false;
               beat();
@@ -3198,6 +3200,8 @@ export default class Threads extends View {
             if (!(await sliced(c.events, (e) => apply(rd, e), cx))) { counted(); return; }
             if (c.events.length && rd !== tail) grew = true;
             rd.offset += c.used;
+            // How many turns the whole file has up to there: the newest shown is the last of them.
+            if (shadow && s.endTail && rd.offset === s.endTail.size) shadow.tailN = rd.turns.length;
             rd.partial = false;
             // The chunk is applied: its output and events go now, before anything waits.
             const { cut, used } = c;
@@ -3892,7 +3896,8 @@ export default class Threads extends View {
     const others = sharers(s).filter((p) => p !== this);
     // A file's end shown while the whole of it was read: its turns are in the whole session, and
     // every pane's keys move to their numbers there, as when a server's page takes a tail's place.
-    const moved = s.endTail ? endShift(s.turns, t.turns) : null;
+    const moved = s.endTail ? (t.tailN != null ? t.tailN - s.turns.length : endShift(s.turns, t.turns)) : null;
+    delete t.tailN;
     if (moved == null) {
       for (const p of others) p.restartView(s);
       this.restartView(s, true);
