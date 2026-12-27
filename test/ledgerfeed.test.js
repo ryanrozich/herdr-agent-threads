@@ -362,3 +362,49 @@ test("the key of a row of a turn that is not held names the turn by the session'
   expect(goneKey("old:0:3", 0, 5, 30)).toBe("old:0:3");
   expect(goneKey(null, 0, 5, 30)).toBe(null);
 });
+
+test("from another machine a pull's first two pages are small and the rest full, and from this computer every page is full", async () => {
+  const run = async (far) => {
+    const s = sessionOf(40, 10);
+    const io = { ...serverOf(40, 20), far };
+    expect(await feedPull(s, io)).toBe("ok");
+    expect(feedReady(s)).toBe(true);
+    return io.reqs.filter((r) => r.op === "ledger").map((r) => r.max ?? null);
+  };
+  expect((await run(true)).slice(0, 4)).toEqual([65536, 262144, null, null]);
+  expect((await run(false)).every((x) => x == null)).toBe(true);
+});
+
+test("a row too large for a small page is asked for again at full size, and the server is kept", async () => {
+  const s = sessionOf(40, 10);
+  const io = { ...serverOf(40, 20), far: true };
+  const ask = io.ask;
+  io.ask = async (op, f) => {
+    const r = await ask(op, f);
+    if (op === "ledger" && f.max) r.rows = r.rows.map((x) => (x.n === 36 && x.kind === "tr" ? { kind: x.kind, key: x.key, n: x.n, big: true } : x));
+    return r;
+  };
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(feedReady(s)).toBe(true);
+  expect(feedRows(s, 0).length).toBe(90);
+  const asked = io.reqs.filter((r) => r.op === "ledger");
+  expect(asked[0].max).toBe(65536);
+  expect(asked.slice(1).every((r) => r.max == null)).toBe(true);
+  expect(asked[1].next ?? null).toBe(asked[0].next ?? null);
+});
+
+test("the rows here so far are given on request, down from the newest, and none before any came", async () => {
+  const s = sessionOf(40, 10);
+  expect(feedRows(s, 0, undefined, true)).toEqual([]);
+  const io = serverOf(40, 21);
+  const seen = [];
+  io.tick = () => seen.push([feedRows(s, 0), feedRows(s, 0, undefined, true).filter((r) => r.kind === "trh").map((r) => r.no)]);
+  await feedPull(s, io);
+  expect(seen.length).toBeGreaterThan(1);
+  for (const [all, part] of seen.slice(0, -1)) {
+    expect(all).toBe(null);
+    expect(part.at(-1)).toBe(30);
+    expect(part).toEqual(part.map((_, i) => 30 - part.length + 1 + i));
+  }
+  expect(seen.at(-1)[1].length).toBe(30);
+});
