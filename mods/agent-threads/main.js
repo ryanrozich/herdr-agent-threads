@@ -3552,7 +3552,7 @@ export default class Threads extends View {
       const addr = serverAddr(s.file);
       const caps = capsOn(s.on);
       const io = {
-        caps, senders: this.feedSenders(),
+        caps, far: Boolean(s.on), senders: this.feedSenders(),
         ask: (op, f) => rpcOn(s.on, op, { ...addr, ...f }, this),
         live: () => !this.forgotten && this.sessions.includes(s),
         sleep: (ms) => cx.sleep(ms),
@@ -14543,13 +14543,13 @@ export default class Threads extends View {
     // stays marked read, so its new array counts as whole while it is read again: the turns read so
     // far, at first none (after a clear, the turns before it).
     // The rows of the turns before the ones held, from each session's server: null for a
-    // session whose rows have not all come (feeding: the list has the held turns' rows alone,
-    // and its counts wait, ledgerHeld).
+    // session whose rows have not all come (feeding: the list has the held turns' rows and the
+    // newest of the others that are here, and its counts wait, ledgerHeld).
     const olds = this.sessions.map((x, si) => (this.fedNow(x) ? feedRows(x, si) : []));
     const feeding = olds.some((o) => o === null);
     // Rows came in over the ones listed: the reader's place is kept, as after a trim.
     if (m && m.fed !== fed) this.keepTop(this.sessions.indexOf(s));
-    this.ledgerMemo = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, olds), going, partial: false, feeding, whole: s?.loaded && !feeding ? s.turns : null };
+    this.ledgerMemo = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, feeding ? olds.map((o, si) => o ?? feedRows(this.sessions[si], si, undefined, true)) : olds), going, partial: false, feeding, whole: s?.loaded && !feeding ? s.turns : null };
     this.ledgerMemo.totals = ledgerTotals(this.ledgerMemo.rows);
     this.ledgerShown = null;
     return this.ledgerMemo;
