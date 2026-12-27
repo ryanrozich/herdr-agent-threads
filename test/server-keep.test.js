@@ -13,7 +13,7 @@ import { fakeServers } from "./server-route.js";
 import { cleanup, endServer } from "./endwin-harness.js";
 import { sessionDiff } from "./server-harness.js";
 import { slug } from "../mods/agent-threads/session.js";
-import { droppedOf } from "../mods/agent-threads/budget.js";
+import { BUDGET, droppedOf, windowState } from "../mods/agent-threads/budget.js";
 
 setup();
 
@@ -307,6 +307,39 @@ test("a turn too large for the end of the file keeps its place when another turn
   expect(partial).toBe(true);
   expect(v.current().turns.map((t) => t.prompt)).toEqual(["first", "the long one", "a new one"]);
   expect(v.sel).toBe("0:2");
+}, 60000);
+
+test("a file replaced by another while the end of the old one is shown leaves no turn of the new one chosen", async () => {
+  const file = claudeOn(fakeMachine("m1", { path: noNode(), server: true }), big(9));
+  const other = readFileSync(fixture("--only", "4"), "utf8").replaceAll("00000000-0000-4000-9000-", "00000000-0000-4000-9001-");
+  const want = other.split("\n").filter((l) => l.includes("4000-9001-")).length;
+  expect(want).toBeGreaterThan(0);
+  const { v, cx } = await paneOn(false);
+  let done = false;
+  cx.notifyHook = () => {
+    if (done || !v.current()?.endTail) return;
+    done = true;
+    v.follow = false;
+    v.sel = "0:2";
+    writeFileSync(file, other);
+  };
+  expect(await waitFor(() => done && !v.current()?.endTail && v.current()?.loaded && !v.reading, 1200)).toBe(true);
+  expect(v.current().head).toContain("4000-9001-");
+  expect(v.sel ?? null).toBe(null);
+}, 60000);
+
+test("with no room in the window for it the end of the file is not shown first, and the session is read within the budget", async () => {
+  const src = big(9);
+  const want = await localOf(src);
+  claudeOn(fakeMachine("m1", { path: noNode(), server: true }), src);
+  // Another pane holds all but a little of what the window may.
+  windowState().panes.add({ gen: null, ref: null, kind: "chat", bytes: BUDGET - 50 * 1024, pane: null, beat: Date.now() });
+  const { v, seen } = await paneOn();
+  expect(extracts()[0]).toBe(-CHUNK);
+  expect(extracts()).toContain(0);
+  expect(seen.some((x) => x[1])).toBe(false);
+  expect(v.reading).toBe(false);
+  expect(v.current()?.turns.length ?? 0).toBeLessThan(want.turns.length);
 }, 60000);
 
 test("a session that fits one chunk is read by one call, whole", async () => {
