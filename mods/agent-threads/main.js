@@ -165,7 +165,7 @@ import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBy
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
-import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, renewOpen, renewIn, paneOpen, paneCheck, paneDue } from "./endwin.js";
+import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, endShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
@@ -683,10 +683,17 @@ async function readCore() {
 // the machine. A script missing there (exit 127, or the shell naming the folder) has the next
 // look write the scripts again, even with .hash in place.
 // ms: how long Herdr lets the call run, for one that waits on purpose (its 30 s otherwise).
-async function shOn(at, name, args, ms = null) {
+// tries: how many times a call that could not run is made before that, within AGAIN_SPAN_MS.
+async function shOn(at, name, args, ms = null, tries = 1) {
   let r;
-  try { r = await exec("sh", [`${at.dir}/${name}`, ...args], ms && at.on ? { on: at.on, timeout: ms } : onOpt(at.on)); }
-  catch (e) { at.lost = true; at.why = errLine(e); forgetMachine(at.on, at.m); throw e; }
+  for (const t0 = Date.now(); !r; tries--) {
+    try { r = await exec("sh", [`${at.dir}/${name}`, ...args], ms && at.on ? { on: at.on, timeout: ms } : onOpt(at.on)); }
+    catch (e) {
+      if (tries > 1 && Date.now() - t0 < AGAIN_SPAN_MS) continue;
+      at.lost = true; at.why = errLine(e); forgetMachine(at.on, at.m); throw e;
+    }
+    if (!r) break;
+  }
   if (r && (r.code === 127 || String(r.stderr ?? "").includes(at.dir)) && forgetMachine(at.on, at.m)) rewrite().add(at.on);
   return r;
 }
@@ -766,19 +773,33 @@ async function askMachine(on) {
 }
 // Whether the machine's session server answers (core/rpc.sh hello), once its scripts are in
 // place: server true, or false with why (serverWhy): "no node" (exit 5), "old node" (exit 6),
-// "no daemon" (exit 7, or another failure), "version" (an answer of another protocol, or of
-// another mod version's server). The pane says nothing of it either way: without a server,
+// "no daemon" (exit 7), "no answer" (another failure), "version" (an answer of another protocol,
+// or of another mod version's server). The pane says nothing of it either way: without a server,
 // slice 1's reader runs as before. With none running (exit 7), the mod starts one as a terminal
 // there (startServer) and asks again. Asked twice: a server that does not outlive a call (a new
 // pid each time) holds no cursor from one call to the next, so it is "no daemon" too.
+// On another machine one lost call says little of its server: a hello that could not run, or
+// ended some other way, is made up to CALL_TRIES times, no new one once AGAIN_SPAN_MS have gone
+// by, and Herdr lets each run HELLO_MS.
+const CALL_TRIES = 3;
+const AGAIN_SPAN_MS = 10000;
+const HELLO_MS = 15000;
 const SERVER_WHY = { 5: "no node", 6: "old node", 7: "no daemon" };
 async function helloOnce(on, dir, hash) {
-  const r = await exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], onOpt(on)).catch(() => null);
-  if (r?.code !== 0) return { why: SERVER_WHY[r?.code] ?? "no daemon", code: r?.code ?? null };
+  let r = null;
+  const t0 = Date.now();
+  for (let n = 0; n < (on ? CALL_TRIES : 1) && r?.code !== 0 && !SERVER_WHY[r?.code] && Date.now() - t0 < AGAIN_SPAN_MS; n++)
+    r = await exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], on ? { on, timeout: HELLO_MS } : undefined).catch(() => null);
+  if (r?.code !== 0) return { why: SERVER_WHY[r?.code] ?? "no answer", code: r?.code ?? null };
   const h = parseServerHello(r.stdout, hash);
   return h.ok ? { h } : { why: "version" };
 }
 async function helloServer(on, dir, hash) {
+  const got = await askServer(on, dir, hash);
+  if (!got.server) serverOff(on);
+  return got;
+}
+async function askServer(on, dir, hash) {
   let one = await helloOnce(on, dir, hash);
   if (one.code === 7 && (await startServer(on, dir, hash))) one = await helloOnce(on, dir, hash);
   if (!one.h) return { server: false, serverWhy: one.why };
@@ -789,18 +810,49 @@ async function helloServer(on, dir, hash) {
   // serverCaps: what that server can do, by op name (remote.js parseServerHello).
   return { server: true, serverWhy: null, serverGen: h.gen, serverPid: h.pid, serverNode: h.node, serverCaps: h.caps };
 }
+// A machine whose server gave no answer is read by slice 1's reader meanwhile, and its server is
+// asked again after SERVER_AGAIN_MS, then twice as long each time, up to MACHINE_MS: in seconds
+// after one lost call, seldom on a machine that keeps no server. off: how many times in a row,
+// and when to ask next, by machine; a request the server answers ends it (rpcOn).
+const SERVER_AGAIN_MS = 5000;
+const serverOffs = () => (windowState().serverOffs ??= new Map());
+function serverOff(on) {
+  if (!on) return;
+  const n = (serverOffs().get(on)?.n ?? 0) + 1;
+  serverOffs().set(on, { n, at: Date.now() + Math.min(MACHINE_MS, SERVER_AGAIN_MS * 2 ** (n - 1)) });
+}
+// Whether machine on's server is to be asked again now: not one its Node cannot run, nor one of
+// another version, which stay as they are until the machine's next look.
+const serverDue = (on) => {
+  const m = machines().get(on)?.m;
+  return Boolean(on && m?.ready && m.server === false && !isNodeWhy(m.serverWhy) && m.serverWhy !== "version" && Date.now() >= (serverOffs().get(on)?.at ?? 0));
+};
+// Asks it, once for the window, and whether it answers now. The machine's answer takes it up.
+async function serverAgain(on) {
+  if (!serverDue(on)) return false;
+  const m = machines().get(on).m;
+  serverOffs().set(on, { n: serverOffs().get(on)?.n ?? 0, at: Date.now() + MACHINE_MS });
+  const core = await readCore();
+  if (!core) return false;
+  const got = await helloServer(on, m.dir, core.hash);
+  if (machines().get(on)?.m !== m) return false;
+  Object.assign(m, got);
+  return got.server;
+}
 // The session server's terminal on a machine: one name per mod version, which Herdr keeps
 // unique among a machine's live terminals, so it is also the one-server lock.
 const serverName = (hash) => `agent-threads-server-${String(hash).slice(0, 8)}`;
 const SERVER_START_MS = 3000;
+const SERVER_START_FAR_MS = 10000;
 // Starts machine on's session server as a background Herdr terminal running core/rpc.sh
 // --daemon (node on server/daemon.js, in the foreground: the terminal lives as long as the
 // server, which ends after its idle time, and --rm then removes the terminal). Herdr's exec ends
 // whatever a call leaves running, a terminal it keeps. A terminal listed by that name (another
 // window starting it) is waited for, not started again, and so is a start Herdr refuses because
 // the name is taken. One that has just ended stays listed a moment longer: once the list drops
-// it, the server is started. True once a hello answers, within SERVER_START_MS; false when the
-// start fails or nothing answers in time. One start per machine at a time in a window. A Herdr
+// it, the server is started. True once a hello answers, within SERVER_START_MS (on another
+// machine SERVER_START_FAR_MS: each hello crosses the network); false when the start fails or
+// nothing answers in time. One start per machine at a time in a window. A Herdr
 // mod has no setTimeout, so the hellos themselves (each one an exec) pace the wait.
 function startServer(on, dir, hash) {
   const starts = (windowState().serverStarts ??= new Map());
@@ -813,13 +865,13 @@ async function startServerNow(on, dir, hash) {
   const here = (t) => (on ? String(t.address ?? "").startsWith(`${on}/`) : !String(t.address ?? "").includes("/"));
   const listed = () => terminals().some((t) => t.name === serverName(hash) && here(t));
   let ran = false;
-  for (const until = Date.now() + SERVER_START_MS; Date.now() < until;) {
+  for (const until = Date.now() + (on ? SERVER_START_FAR_MS : SERVER_START_MS); Date.now() < until;) {
     if (!ran && !listed()) {
       ran = true;
       if (!(await runServer(on, dir, hash))) return false;
     }
     const h = await helloOnce(on, dir, hash);
-    if (h.code !== 7) return Boolean(h.h);
+    if (h.h || (h.why !== "no answer" && h.code !== 7)) return Boolean(h.h);
   }
   return false;
 }
@@ -836,8 +888,9 @@ function serverOn(on) {
   return machines().get(on)?.m?.server === true;
 }
 // One request to machine on's session server (core/rpc.sh): its ok, or a throw. A call that
-// does not give a reply line (an exit other than 0, or a line that is not this protocol's) has
-// the machine read by slice 1's reader until its next look (serverOn false); an error reply
+// does not give a reply line (an exit other than 0, or a line that is not this protocol's) is
+// made once more, and has the machine read by slice 1's reader if that one gives none either
+// (serverOn false), until its server is asked again (serverAgain); an error reply
 // throws with its code and its retry (no, later or restart; null from a server that does not
 // say) and leaves the server on. owner: the pane the request is for, on this computer's link,
 // which ends the pane's requests when it closes (wslink.js cancel). On another machine each
@@ -845,18 +898,24 @@ function serverOn(on) {
 async function rpcOn(on, op, fields, owner = null, ms = null) {
   if (!on) return localLinkOf().request(op, fields, null, owner);
   const at = await atOf(on);
-  const send = () => shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields))], ms);
+  const send = () => shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields))], ms, 2);
+  const lineOf = (r) => {
+    let j = null;
+    if (r?.code === 0) { try { j = JSON.parse(String(r.stdout).trim()); } catch { j = null; } }
+    return j && typeof j === "object" && j.v === SERVER_V && (j.ok || j.error) ? j : null;
+  };
   let r = await send();
   // No server running there any more (its idle time ran out, or its terminal was ended): one
   // is started again as a terminal and the request sent once more.
   const hash = r?.code === 7 && at.m?.server ? (await readCore())?.hash : null;
   if (hash && (await startServer(on, at.dir, hash))) r = await send();
-  let j = null;
-  if (r?.code === 0) { try { j = JSON.parse(String(r.stdout).trim()); } catch { j = null; } }
-  if (!j || typeof j !== "object" || j.v !== SERVER_V || !(j.ok || j.error)) {
-    if (at.m) at.m.server = false;
+  let j = lineOf(r);
+  if (!j && !SERVER_WHY[r?.code] && r?.code !== 127) j = lineOf((r = await send()));
+  if (!j) {
+    if (at.m?.server) { Object.assign(at.m, { server: false, serverWhy: SERVER_WHY[r?.code] ?? "no answer" }); serverOff(on); }
     throw new Error(`The session server on ${on} did not answer (exit ${r?.code}): ${clean(r?.stderr) || "no message"}`);
   }
+  serverOffs().delete(on);
   if (j.error) throw Object.assign(new Error(`The session server on ${on} said ${j.error.code}: ${j.error.message}`), { code: j.error.code, retry: j.error.retry ?? null });
   return j.ok;
 }
@@ -1667,6 +1726,7 @@ export default class Threads extends View {
       if ((this.res.unreachable || this.lost) && Date.now() - (this.lostAt ?? 0) >= LOST_AGAIN_MS) this.resolve(cx);
       const lostRead = this.current()?.lost;
       if (lostRead && !this.reading && Date.now() - lostRead.at >= LOST_AGAIN_MS) { lostRead.at = Date.now(); this.read(cx); }
+      this.serverCheck(cx);
       // No folder watch for the settings (the folder could not be watched): read it here.
       if (this.prefsPoll) { this.readPrefs(cx); this.readPins(cx); }
     }));
@@ -2686,6 +2746,16 @@ export default class Threads extends View {
     });
   }
 
+  // The session's machine is read by slice 1's reader since its server gave no answer: the
+  // server is asked again once that is due (serverAgain), and one that answers is read from now
+  // on. A read under way finds it at its next chunk (read).
+  serverCheck(cx) {
+    const on = this.current()?.on;
+    if (!serverDue(on)) return;
+    cx.spawn(async (cx) => {
+      if ((await serverAgain(on)) && !this.forgotten && !this.reading && this.current()?.on === on) this.read(cx);
+    });
+  }
   // What the window knows of machine on, asked again when it gave no answer: LOST_TRIES asks in
   // all, as a lookup's (resolve). null when none answered; reachTries is how many it made.
   async reach(on, cx, live = () => true) {
@@ -2987,23 +3057,33 @@ export default class Threads extends View {
           if (!s.on && !srv && this.serverLocal !== true) this.wsLetGo();
           else if (!s.on && !srv && this.wsSubbed) { windowState().ws?.unsubscribe(this); this.wsSubbed = null; }
           const moved = Boolean(s.srv) !== srv && (s.srv || s.offset || s.turns.length);
-          // Back from this computer's server to the local reader, with turns shown: the reader
-          // reads the file again into a copy (shadow), and the pane keeps what it shows until the
-          // copy is whole (shadowIn). s.srv stays set until then, so a read cut short does it again.
-          let shadow = moved && !srv && !s.on && s.srv && s.turns.length ? this.shadowOf(s) : null;
+          // Back from a server to the reader, with turns shown: the reader reads the file again
+          // into a copy (shadow), and the pane keeps what it shows until the copy is whole
+          // (shadowIn). s.srv stays set until then, so a read cut short does it again, and one
+          // whose server answers again meanwhile goes on from the cursor it had. The same while
+          // the pane shows the end of a file on another machine (tail, below), which its reader
+          // now reads whole.
+          let shadow = !srv && s.turns.length && (s.srv || (s.on && s.endTail)) ? this.shadowOf(s) : null;
           // The other way (the link is up again after a fallback), with the session whole: the
           // pane keeps its turns, and the server's take their places as they come, asked for
           // from no cursor with versions above these (serverPull, which leaves the count alone
           // until the server has read the whole file: srvKeep).
           const kept = moved && srv && !s.on && !s.srv && s.loaded && s.turns.length > 0;
-          if (!shadow) s.srv = srv;
-          if (kept) Object.assign(s, { cursor: null, vbase: s.version, srvV: 0, srvKeep: true });
-          else if (moved && !shadow) this.restart(s, true);
-          if (kept || shadow) catchUp(s, readId);
+          // The other way on another machine: the pane keeps its turns while the server's are read
+          // into a copy (renew), and a tail it shows is one the server's own takes the place of
+          // (endwin.js openEnd).
+          const renewed = moved && srv && s.on && !s.srv && s.loaded && !s.endTail && s.turns.length > 0;
+          const tailed = moved && srv && s.on && !s.srv && tailKept(this, s, capsOn(s.on));
+          if (!shadow && !renewed) s.srv = srv;
+          if (tailed) Object.assign(s, { cursor: null, vbase: s.version, srvV: 0 });
+          else if (kept) Object.assign(s, { cursor: null, vbase: s.version, srvV: 0, srvKeep: true });
+          else if (moved && !shadow && !renewed) this.restart(s, true);
+          if (kept || (shadow && !s.endTail)) catchUp(s, readId);
           if (srv) {
             let got;
-            for (let tried = false; ; tried = true) {
-              try { got = await this.serverPull(s, cx, { gen, live, beat, readId }); } catch (e) {
+            for (let tries = 1; ; tries++) {
+              const io = { gen, live, beat, readId };
+              try { got = await (renewed ? this.renew(s, cx, io) : this.serverPull(s, cx, io)); } catch (e) {
                 if (!live() || srvUp(s.on)) throw e;
                 got = LOST;
               }
@@ -3011,33 +3091,48 @@ export default class Threads extends View {
               // This computer's link dropped: once it is back (connected again, its server
               // started again if need be), the same read once more; down, the local reader.
               if (!s.on) {
-                const back = !tried && this.serverLocal === true && (await linkUp());
+                const back = tries < 2 && this.serverLocal === true && (await linkUp());
                 if (!live()) return;
                 if (!back) break;
                 continue;
               }
               // Lost while it read (a call that could not run, or no daemon reached): the machine
-              // is asked again at once, after the second loss too. Gone, the pane keeps its turns
+              // is asked again at once, after the last loss too. Gone, the pane keeps its turns
               // and its cursor, and goes on from them once it answers. A server answers again (a
-              // new daemon): the same read through it once, which sends every turn again when it
-              // is another server.
+              // new daemon): the same read through it, LOST_TRIES times in all, which sends every
+              // turn again when it is another server.
               forgetMachine(s.on);
               const m = await this.reach(s.on, cx, live);
               if (!live()) return;
               if (!m?.ready) throw unreached(s.on, this.reachTries);
-              if (!m.server || tried) break;
+              // A server that says hello and answers nothing else is none.
+              if (m.server && tries >= LOST_TRIES) { Object.assign(m, { server: false, serverWhy: "no answer" }); serverOff(s.on); }
+              if (!m.server) break;
+              await cx.sleep(LOST_WAIT_MS * tries);
+              if (!live()) return;
             }
             if (got === null) return;
-            // The machine answers but its server does not: slice 1's reader, from the top. This
-            // computer's link down: the local reader, into a copy while the turns stay shown.
-            if (got === LOST && !s.on && s.turns.length) { shadow = this.shadowOf(s); catchUp(s, readId); }
+            if (renewed && got !== LOST) s.srv = true;
+            // The machine answers but its server does not, or this computer's link is down: the
+            // reader, from the top, into a copy while the turns stay shown. A session that was the
+            // reader's until now goes on from where it was.
+            if (got === LOST && !renewed && s.turns.length) { shadow = this.shadowOf(s); if (!s.endTail) catchUp(s, readId); }
+            else if (got === LOST && renewed) { /* s is as the reader left it. */ }
             else if (got === LOST) { this.restart(s, true); s.srv = false; } else grew = got;
             // The session moved on: an open search is asked of the server again.
             if (s.srv && this.query) this.askSearch(cx);
           }
+          // A session on another machine with nothing read yet: the end of its file first (tail, a
+          // session of its own), so the pane shows the newest turns, and then the whole file from
+          // the top (shadow, the next time round). A file that fits one chunk is read whole by the
+          // same call. Not a harness whose file is not read by bytes.
+          let tail = s.on && !s.srv && !shadow && !s.offset && !s.turns.length && tailable(harnessOfFile(s.file)) ? this.shadowOf(s) : null;
+          // Its server answers again: the next time round reads through it.
+          let again = false;
           while ((shadow || !s.srv) && chunk && live()) {
-            // The session this chunk is read into: the shadow while there is one.
-            const rd = shadow ?? s;
+            if (s.on && serverOn(s.on)) { again = true; break; }
+            // The session this chunk is read into: the shadow or the tail while there is one.
+            let rd = shadow ?? tail ?? s;
             let c;
             let r;
             // One read at a time in the window (budget.js): its chunk's output, lines and events
@@ -3055,7 +3150,7 @@ export default class Threads extends View {
               this.readWaiting = true;
               // The window's turn stays this read's while the call is out (budget.js takeRead).
               if (this.mem) holdRead(this.mem, gen, Date.now(), true);
-              try { r = await readChunk(rd, rd.offset, chunk); } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
+              try { r = await readChunk(rd, tail && !tail.offset ? -chunk : rd.offset, chunk); } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
               if (!live()) return;
               this.readWaiting = false;
               beat();
@@ -3070,12 +3165,16 @@ export default class Threads extends View {
               continue;
             }
             retried = false;
+            if (tail && !tail.offset) {
+              // The whole file, or none: the session's own first chunk.
+              if (!c.at) { tail = null; rd = s; } else startTail(tail, c.at);
+            }
             if (c.missing) { rd.missing = true; break; }
             rd.missing = false;
             if (replaced(rd, c)) {
               // Transcripts only grow. A shorter file, or one that starts differently, was
               // replaced: read it again from the top.
-              if (shadow) { forgetSize(shadow); shadow = this.shadowOf(s); } else this.restart(s);
+              if (shadow) { forgetSize(shadow); shadow = this.shadowOf(s); } else { if (tail) forgetSize(tail); tail = null; this.restart(s); }
               chunk = CHUNK;
               cap = READ_CHUNK;
               grown = false;
@@ -3097,7 +3196,7 @@ export default class Threads extends View {
               for (const e of c.events) if (e.k === "p" || e.k === "d" || e.k === "i") e.at = at;
             }
             if (!(await sliced(c.events, (e) => apply(rd, e), cx))) { counted(); return; }
-            if (c.events.length) grew = true;
+            if (c.events.length && rd !== tail) grew = true;
             rd.offset += c.used;
             rd.partial = false;
             // The chunk is applied: its output and events go now, before anything waits.
@@ -3126,12 +3225,24 @@ export default class Threads extends View {
               grown = false;
               continue;
             }
-            if (!shadow && this.guard(s)) return;
+            if (rd === s && this.guard(s)) return;
             if (this.mem) dropRead(this.mem, gen);
-            if (!shadow) this.tellSharers(s);
+            if (rd === s) this.tellSharers(s);
+            // How much of the whole file is read, for the line over the tail.
+            else if (shadow && s.endTail) { Object.assign(s, { offset: rd.offset, size: rd.size }); cx.notify(); }
             if (rd.offset < rd.size) cap = readCap(cap, cut, chunk, CHUNK);
             grown = used > 0;
             chunk = nextChunk(rd, used, chunk, Math.min(cap, chunk * 2));
+            // The file's end is read: shown, and the whole file is next (readAgain). With no turn
+            // in it, the file is read from the top as it was.
+            if (tail && !chunk) {
+              forgetSize(tail);
+              if (showTail(s, tail)) { this.readAgain = true; grew = true; cx.notify(); break; }
+              tail = null;
+              chunk = CHUNK;
+              cap = READ_CHUNK;
+              grown = false;
+            }
             if (!s.loaded) cx.notify();
             // Once a session, for every pane on it (budget.js lookOf): another one on the
             // list is statted and peeked on its own.
@@ -3143,7 +3254,13 @@ export default class Threads extends View {
             beat();
           }
           if (!live()) return;
+          if (again) {
+            for (const x of [shadow, tail]) if (x) forgetSize(x);
+            this.readAgain = true;
+            continue;
+          }
           // The copy is whole: it takes the place of what the pane showed.
+          if (tail?.missing) s.missing = true;
           if (shadow?.missing) {
             // The transcript is gone: the pane keeps the turns it shows and says so, as the
             // local reader does without a copy. s.srv stays set, so the next read makes a copy
@@ -3773,8 +3890,13 @@ export default class Threads extends View {
   // the local reader from here.
   shadowIn(s, t) {
     const others = sharers(s).filter((p) => p !== this);
-    for (const p of others) p.restartView(s);
-    this.restartView(s, true);
+    // A file's end shown while the whole of it was read: its turns are in the whole session, and
+    // every pane's keys move to their numbers there, as when a server's page takes a tail's place.
+    const moved = s.endTail ? endShift(s.turns, t.turns) : null;
+    if (moved == null) {
+      for (const p of others) p.restartView(s);
+      this.restartView(s, true);
+    }
     // The reader's whole session takes the place of one held by its end (endwin.js): the keys
     // of the turns it held move to their numbers in the whole session.
     const cut = droppedOf(s);
@@ -3785,7 +3907,7 @@ export default class Threads extends View {
     Object.assign(s, t, { reason: s.reason, version, partial: false, clock: s.clock, senders: s.senders, srv: false, cursor: null });
     delete s.vbase;
     delete s.srvV;
-    if (cut) this.trimmedAll(s, -cut);
+    if (cut || moved) this.trimmedAll(s, -(cut + (moved ?? 0)));
     for (const p of [this, ...others]) if (p.mem) p.mem.bytes = p.heldBytes();
   }
   // This pane's part of a restart of s: the held place and the row window go (their keys hold
