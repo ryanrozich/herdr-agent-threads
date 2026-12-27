@@ -10,8 +10,10 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setup, fakeMachine, noNode, fixture, frame, makeCx, unsliced, pane, Threads, H, root, modDir } from "./render-harness.js";
 import { fakeServers } from "./server-route.js";
+import { cleanup, endServer } from "./endwin-harness.js";
 import { sessionDiff } from "./server-harness.js";
 import { slug } from "../mods/agent-threads/session.js";
+import { droppedOf } from "../mods/agent-threads/budget.js";
 
 setup();
 
@@ -36,6 +38,7 @@ afterEach(() => {
   views = [];
   for (const f of fakes) f.close();
   fakes = [];
+  cleanup();
 });
 // m1's server. fail(req, n), when set, is asked first with each request and how many of its op
 // came before it: true throws, as a call Herdr could not run does; a number is an exit code.
@@ -295,14 +298,21 @@ test("a server that answers while slice 1's reader reads a large file takes over
   const src = big(9);
   const want = await localOf(src);
   claudeOn(fakeMachine("m1"), src);
-  const fake = serve(() => 1);
+  // The server's own code (test/endwin-harness.js), which says it gives a session by its end.
+  endServer("m1", {});
+  const hook = H.rpcHook;
+  let down = true;
+  H.rpcHook = (on, req) => (down ? { code: 1, stdout: "", stderr: "" } : hook(on, req));
   const { v, cx, seen } = await paneOn(false);
   expect(await waitFor(() => v.current()?.endTail && v.current().loaded, 1200)).toBe(true);
-  fake.fail = null;
+  down = false;
   due();
   tick(cx);
   expect(await waitFor(() => v.current()?.srv && v.current()?.cursor && !v.reading, 1200)).toBe(true);
-  expect(differs(v.current(), want)).toBe(null);
+  const s = v.current();
+  expect(s.endTail ?? null).toBe(null);
+  expect(droppedOf(s) + s.turns.length).toBe(want.turns.length);
+  expect(s.turns.map((t) => t.prompt)).toEqual(want.turns.slice(-s.turns.length).map((t) => t.prompt));
   const from = seen.findIndex((x) => x[1]);
   expect(seen.slice(from).every((x) => x[0] > 0 && x[3])).toBe(true);
 }, 90000);
