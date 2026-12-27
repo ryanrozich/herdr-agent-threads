@@ -22,10 +22,10 @@ const CHUNK = 2 * 1024 * 1024;
 const CLIENT_KEYS = ["srv", "cursor", "vbase", "srvV"];
 // The first difference between two reads of one transcript, or null. The version counters are
 // left out (both sessions' are set to 0): they count what a pane showed, and one that showed the
-// end of the file first, or changed reader, counted more.
+// end of the file first, or changed reader, counted more. An empty key is as good as none.
 function differs(a, b) {
   for (const s of [a, b]) { if (!s) continue; s.version = 0; for (const t of s.turns) t.v = 0; }
-  const strip = (s) => (s ? Object.fromEntries(Object.entries(s).filter(([k]) => !CLIENT_KEYS.includes(k))) : s);
+  const strip = (s) => (s ? Object.fromEntries(Object.entries(s).filter(([k, x]) => x != null && !CLIENT_KEYS.includes(k))) : s);
   return sessionDiff(strip(a), strip(b));
 }
 
