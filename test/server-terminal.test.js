@@ -187,7 +187,7 @@ test("a start Herdr refuses leaves the pane on slice 1's reader at once, with th
   expect(v.current()?.turns.length).toBe(want.turns.length);
 }, 60000);
 
-test("a started server that does not answer within 3 s leaves the pane on slice 1's reader", async () => {
+test("a started server on m1 that does not answer within 10 s leaves the pane on slice 1's reader", async () => {
   const src = fixture("--only", "3");
   const want = await localOf(src);
   const m = serverMachine("m1");
@@ -198,7 +198,7 @@ test("a started server that does not answer within 3 s leaves the pane on slice 
   const { v } = await paneOn("m1/t4");
   expect(H.terminalStarts.length).toBe(1);
   expect(rpcs().filter((r) => r.op === "hello").length).toBeGreaterThan(1);
-  expect(Date.now() - t0).toBeGreaterThanOrEqual(3000);
+  expect(Date.now() - t0).toBeGreaterThanOrEqual(10000);
   expect(v.current()?.srv ?? false).toBe(false);
   expect(extracts().length).toBeGreaterThan(0);
   expect(v.current()?.turns.length).toBe(want.turns.length);

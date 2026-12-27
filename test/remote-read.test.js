@@ -49,7 +49,9 @@ async function waitFor(f, n = 400) {
 // Waits until the pane has looked its session up and read it, or has none to read.
 const quiet = (v) => waitFor(() => !v.resolving && v.res?.kind !== "resolving" && v.prefsLoaded && (!v.current() || (v.current().loaded && !v.reading)), 1200);
 // The turns as data, for comparing two reads of one transcript.
-const plain = (turns) => JSON.parse(JSON.stringify(turns, (_k, x) => (x instanceof Map ? [...x] : x)));
+// Without each turn's version: it counts what the pane showed, and a pane on another machine
+// showed the end of the file first.
+const plain = (turns) => JSON.parse(JSON.stringify(turns, (k, x) => (k === "v" ? undefined : x instanceof Map ? [...x] : x)));
 // The extractor calls that ran on m1, and here.
 const remoteExtracts = () => H.log.filter((e) => e[0] === "exec-on" && String(e[3]).endsWith("/core/extract.sh"));
 function localExtracts() {
