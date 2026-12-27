@@ -22,8 +22,9 @@ import { parseSeq } from "./server/protocol.js";
 export const FEED_PAGE = 5000;
 // The most bytes each of a pull's first pages takes from another machine, in order; the later
 // ones take what a reply holds (1 MiB). Over a slow link a full page takes seconds, and the
-// newest rows are in the first.
-export const FEED_FIRST = Object.freeze([65536, 262144]);
+// newest rows the pane lacks are in the first: a page starts at the newest turn, so one of 64 KiB
+// can hold only turns the pane has.
+export const FEED_FIRST = Object.freeze([262144, 524288]);
 export const FEED_WAIT_MS = 2000;
 export const FEED_TRIES = 60;
 export const FEED_AGAIN_MS = 100;

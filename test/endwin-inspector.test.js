@@ -97,19 +97,19 @@ test("a Trajectory beside the Chat lists every turn of a 700-turn session while 
 test("the rows from m1 come in a small page first and are listed as they come, down from the newest, with the counts waiting", async () => {
   const st = {};
   const seen = [];
-  const { side, scx, s } = await chatAndSide(1500, st);
+  const { side, scx, s } = await chatAndSide(6000, st);
   scx.notifyHook = () => { const L = side.ledger(); seen.push([nos(side)[0], nos(side).length, L.feeding, side.ledgerHeld(L)]); };
   expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
   scx.notifyHook = null;
   const asked = ledgers(st);
   expect(asked.length).toBeGreaterThan(2);
-  expect(asked.slice(0, 3).map((r) => r.max ?? null)).toEqual([65536, 262144, null]);
+  expect(asked.slice(0, 3).map((r) => r.max ?? null)).toEqual([262144, 524288, null]);
   // Each page's rows were listed before the last came, every turn from the first shown on.
   const part = seen.filter((x) => x[2] && x[1] > 50);
   expect(part.length).toBeGreaterThan(0);
   expect(part[0][0]).toBeGreaterThan(1);
-  expect(part.every((x) => x[1] === 1500 - x[0] + 1 && x[3])).toBe(true);
-  expect(nos(side)).toEqual(seq(1, 1500));
+  expect(part.every((x) => x[1] === 6000 - x[0] + 1 && x[3])).toBe(true);
+  expect(nos(side)).toEqual(seq(1, 6000));
   expect(side.ledgerHeld(side.ledger())).toBe(false);
   expect(s.turns.length).toBe(50);
 }, 60000);

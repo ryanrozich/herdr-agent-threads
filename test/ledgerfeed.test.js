@@ -371,7 +371,7 @@ test("from another machine a pull's first two pages are small and the rest full,
     expect(feedReady(s)).toBe(true);
     return io.reqs.filter((r) => r.op === "ledger").map((r) => r.max ?? null);
   };
-  expect((await run(true)).slice(0, 4)).toEqual([65536, 262144, null, null]);
+  expect((await run(true)).slice(0, 4)).toEqual([262144, 524288, null, null]);
   expect((await run(false)).every((x) => x == null)).toBe(true);
 });
 
@@ -388,7 +388,7 @@ test("a row too large for a small page is asked for again at full size, and the 
   expect(feedReady(s)).toBe(true);
   expect(feedRows(s, 0).length).toBe(90);
   const asked = io.reqs.filter((r) => r.op === "ledger");
-  expect(asked[0].max).toBe(65536);
+  expect(asked[0].max).toBe(262144);
   expect(asked.slice(1).every((r) => r.max == null)).toBe(true);
   expect(asked[1].next ?? null).toBe(asked[0].next ?? null);
 });
