@@ -127,13 +127,32 @@ test("a call the model made straight after thinking has Input, Output, Timing an
   }
 });
 
-test("thinking the agent withheld is said with its count, and a step with none says so", async () => {
+test("a step with no thinking to show says why, and the setting that helps is copied with one press", async () => {
+  for (const p of PLACES) {
+    // No thinking in the turn has text: the setting is offered.
+    const file = write(join(dir, "held.jsonl"), [user(0, "First"), said(1, "m0", [think(""), text("Looking."), use("t1", "Read")]), result(2, "t1"), said(3, "m1", [text("Done.")], "end_turn")]);
+    const { v, cx, rows, sel, read } = await pane(p, plain(file));
+    v.dtabs = { model: "thinking" };
+    sel(rows(1).find((r) => r.text === "Looking."));
+    let c = await read();
+    expect([p[0], body(c)[0], has(c, "th-traj-think-empty-fix"), has(c, "th-traj-think-note")]).toEqual([p[0], "Claude Code saved no readable thinking", true, false]);
+    let put = null;
+    cx.write_to_clipboard = (x) => { put = x; };
+    press(c, "th-traj-think-empty-copy", cx);
+    expect([put, v.copied?.id]).toEqual(['"showThinkingSummaries": true', "think-setting"]);
+    // The reply had no thinking at all: no setting.
+    sel(rows(1).find((r) => r.lk === "reply"));
+    c = await read();
+    expect([p[0], body(c)[0], has(c, "th-traj-think-empty-fix")]).toEqual([p[0], "No thinking before this step", false]);
+  }
+});
+
+test("a step whose summary is missing in a turn that has others is told apart, and a call after a text has no Thinking tab", async () => {
   const { v, rows, sel, read, call } = await pane();
   v.dtabs = { model: "thinking" };
   sel(rows().find((r) => r.text === "A note."));
   let c = await read();
-  expect(body(c)[0]).toBe("3 thinking blocks with no text: Claude Code saved only an encrypted copy of them. It saves thinking as text while its showThinkingSummaries setting is on");
-  expect(has(c, "th-traj-think-text")).toBe(false);
+  expect([body(c)[0], has(c, "th-traj-think-empty-fix"), has(c, "th-traj-think-text")]).toEqual(["No summary for this step", false, false]);
   // The Read came straight after its step's text, so what the model thought there is the
   // text's: the call has no Thinking tab, and a pick of it made on another call shows Output.
   v.dtab = "thinking";
