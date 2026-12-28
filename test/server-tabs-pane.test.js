@@ -200,3 +200,18 @@ test("a read the server never answered is given up after a minute, and the tab r
   await waitFor(() => v.stepsEntry() && !v.stepsEntry().busy);
   expect([body(frame(v, cx))[0], asked.filter((r) => r.op === "steps").length, scripts("sidechain") > 0]).toEqual(["5 steps, 3 calls · 1 failed · 39s", 1, true]);
 }, 60000);
+
+test("a turn whose time and first 2,000 characters another turn has too is read by the pane, not asked of the server", async () => {
+  const { v, asked, thinking } = await serverPane();
+  const turns = v.current().turns;
+  const head = "Same start. ".repeat(200);
+  turns[0].prompt = `${head}one`;
+  turns.push({ ...turns[0], n: 2, prompt: `${head}two` });
+  await thinking();
+  expect([v.thinkAsks ?? 0, asked.filter((r) => r.op === "thinking").length, v.thinkReads > 0]).toEqual([0, 0, true]);
+  // One that differs within them is asked of the server as before.
+  turns[1].prompt = "Another prompt";
+  v.thinkAgain();
+  await thinking();
+  expect(asked.filter((r) => r.op === "thinking").length).toBe(1);
+}, 30000);

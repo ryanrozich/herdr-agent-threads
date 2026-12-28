@@ -180,23 +180,53 @@ async function readFrom({ read, ts, prompt, head, n, alive, base, from }) {
 // ---- a read's answer as the session server sends it (server/index.js thinking) ----
 // How much of a turn's prompt a request carries to name the turn.
 export const PROMPT_HEAD = 2000;
-// The most characters of thinking one answer carries, as JSON text, so that a reply stays under
-// the server's 1 MiB limit whatever its characters take in bytes (three at most each).
+// The most characters of thinking one answer carries, as JSON text.
 export const WIRE_CHARS = 300000;
+// The most UTF-8 bytes of an answer's cells, their own fields included, so that the reply stays
+// under the server's 1 MiB limit however many cells it has and whatever is around them.
+export const WIRE_BYTES = 1000000;
+// How much of text fits in chars characters and bytes UTF-8 bytes as JSON text, its two quotes
+// included: { keep, chars, bytes }, keep in the text's own characters, never half of a pair.
+function fits(text, chars, bytes) {
+  let c = 2;
+  let b = 2;
+  let i = 0;
+  while (i < text.length) {
+    const u = text.charCodeAt(i);
+    const low = u >= 0xd800 && u <= 0xdbff ? text.charCodeAt(i + 1) : 0;
+    const pair = low >= 0xdc00 && low <= 0xdfff;
+    let dc = 1;
+    let db = 1;
+    if (pair) { dc = 2; db = 4; }
+    else if (u === 34 || u === 92 || u === 8 || u === 9 || u === 10 || u === 12 || u === 13) dc = db = 2;
+    // Another control character, or half a pair on its own, is written as \uXXXX.
+    else if (u < 32 || (u >= 0xd800 && u <= 0xdfff)) dc = db = 6;
+    else if (u > 0x7ff) db = 3;
+    else if (u > 0x7f) db = 2;
+    if (c + dc > chars || b + db > bytes) break;
+    c += dc;
+    b += db;
+    i += pair ? 2 : 1;
+  }
+  return { keep: i, chars: c, bytes: b };
+}
 const CUT_NOTE = "[The rest of this turn's thinking is not shown: it is over what one answer of the session server carries]";
 // { found, missing, cells: [{ cell, text, held, cut }] }, cells in the turn's order. Past max
-// characters a cell's text is cut (cut true) and the cells after it carry no text.
-export function thinkingWire(got, max = WIRE_CHARS) {
+// characters, or room bytes with the cells' own fields, a cell's text is cut (cut true) and the
+// cells after it carry no text. Null when the cells do not fit even with no text.
+export function thinkingWire(got, max = WIRE_CHARS, room = WIRE_BYTES) {
   let left = max;
-  const cells = [...(got?.cells ?? [])].sort((a, b) => a[0] - b[0]).map(([cell, c]) => {
+  const all = [...(got?.cells ?? [])].sort((a, b) => a[0] - b[0]);
+  let bytes = room;
+  for (const [cell, c] of all) bytes -= JSON.stringify({ cell, text: "", held: c.held ?? 0, cut: true }).length + 1;
+  if (bytes < 0) return null;
+  const cells = all.map(([cell, c]) => {
     const text = c.text ?? "";
-    const size = JSON.stringify(text).length;
-    if (!text || size <= left) { left -= text ? size : 0; return { cell, text, held: c.held ?? 0 }; }
-    // A cut inside an escape or a surrogate pair is avoided by cutting the text, not its JSON.
-    let keep = Math.max(0, Math.min(text.length, Math.floor(left / 2)));
-    if (keep > 0 && text.charCodeAt(keep - 1) >= 0xd800 && text.charCodeAt(keep - 1) <= 0xdbff) keep--;
+    if (!text) return { cell, text, held: c.held ?? 0 };
+    const f = fits(text, left, bytes);
+    if (f.keep === text.length) { left -= f.chars; bytes -= f.bytes; return { cell, text, held: c.held ?? 0 }; }
     left = 0;
-    return { cell, text: text.slice(0, keep), held: c.held ?? 0, cut: true };
+    return { cell, text: text.slice(0, f.keep), held: c.held ?? 0, cut: true };
   });
   return { found: Boolean(got?.found), missing: Boolean(got?.missing), cells };
 }

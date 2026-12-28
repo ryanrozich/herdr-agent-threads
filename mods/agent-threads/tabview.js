@@ -12,7 +12,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { droppedOf } from "./budget.js";
 import { rowTabs, tabKind, tabNow, stepTab, sheetTab, TAB_FIRST, THINK_PAGE } from "./detail.js";
 import { harnessOfFile } from "./harness.js";
-import { keepsThinking, mayThink, readThinking, thinkingView } from "./core/thinking.js";
+import { keepsThinking, mayThink, readThinking, thinkingView, PROMPT_HEAD } from "./core/thinking.js";
 import { keepsSteps, subFile, newSteps, readSteps, stepList, stepsView } from "./core/steps.js";
 import { LEDGER_KINDS } from "./ledger.js";
 import { sessionCounted, turnSheet, stepSheet, num } from "./core/usage.js";
@@ -348,6 +348,10 @@ export class TabViewMethods {
     // Another turn the pane holds has this one's time and prompt: a read from the first line
     // with that time would find the first of them, so the turn is read from the top, by its number.
     const twin = w.ts != null && (of?.turns ?? []).some((x) => x !== w.turn && x.ts === w.ts && x.prompt === w.turn?.prompt);
+    // The server is told only the start of the prompt (PROMPT_HEAD), so to it a turn that differs
+    // from this one further on is a twin too.
+    const head = (p) => (p == null ? p : p.slice(0, PROMPT_HEAD));
+    const like = twin || (w.ts != null && (of?.turns ?? []).some((x) => x !== w.turn && x.ts === w.ts && head(x.prompt) === head(w.turn?.prompt)));
     cx.spawn(async (cx) => {
       let got = null;
       let failed = false;
@@ -355,7 +359,7 @@ export class TabViewMethods {
         // Through the session's server where the session is read through one that has the op;
         // else, or when it does not answer, with the script on the session's machine.
         // (Not for a turn with a twin: the server would find the first of the two by its time.)
-        got = twin ? null : await this.thinkAsk(w);
+        got = like ? null : await this.thinkAsk(w);
         if (!got && !this.forgotten && this.thinkTok === tok) got = await readThinking({ read: (offset, chunk) => this.thinkRun(w.file, w.on, offset, chunk), seek: twin ? null : (iso) => this.thinkSeek(w.file, w.on, iso), ts: w.ts, prompt: w.prompt, n: w.n, alive: () => !this.forgotten && this.thinkTok === tok });
       } catch { failed = true; }
       // Closed meanwhile, or another read took its place.

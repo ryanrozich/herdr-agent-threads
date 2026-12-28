@@ -925,7 +925,10 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       prompt: req.prompt_head ?? null, head: req.prompt_head != null ? PROMPT_HEAD : null, alive: () => !signal.aborted,
     });
     if (!got) return null;
-    return JSON.stringify(reply(req.id, thinkingWire(got), req.v));
+    const wire = thinkingWire(got);
+    // More steps with thinking than one reply can name: the client reads the transcript itself.
+    if (!wire) return JSON.stringify(failure(req.id, "internal", "the turn's steps with thinking alone are over the reply limit", req.v, { retry: "no" }));
+    return JSON.stringify(reply(req.id, wire, req.v));
   }
   // What a subagent did (core/steps.js): its own transcript, read on from where the last request
   // for it ended, as its newest steps and the whole run's counts.

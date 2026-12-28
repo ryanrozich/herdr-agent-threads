@@ -96,7 +96,7 @@ test("thinking says a turn or a transcript that is not there, and refuses what c
 test("an answer's thinking is cut at its limit, with the cut said, and a withheld block after it is still counted", () => {
   const long = "é".repeat(WIRE_CHARS);
   const w = thinkingWire({ found: true, cells: new Map([[3, { text: "after", held: 0 }], [1, { text: long, held: 0 }], [4, { text: "", held: 2 }]]) });
-  expect(w.cells.map((c) => [c.cell, c.text.length, c.held, c.cut === true])).toEqual([[1, WIRE_CHARS / 2, 0, true], [3, 0, 0, true], [4, 0, 2, false]]);
+  expect(w.cells.map((c) => [c.cell, c.text.length, c.held, c.cut === true])).toEqual([[1, WIRE_CHARS - 2, 0, true], [3, 0, 0, true], [4, 0, 2, false]]);
   // Three bytes a character at most: under the server's 1 MiB reply limit.
   expect(Buffer.byteLength(JSON.stringify(w))).toBeLessThan(1048576 - 4096);
   const back = thinkingFromWire(w);
@@ -104,6 +104,26 @@ test("an answer's thinking is cut at its limit, with the cut said, and a withhel
   // Nothing cut: the same cells back.
   const small = { found: true, cells: new Map([[1, { text: "a", held: 0 }], [2, { text: "", held: 1 }]]) };
   expect(asMap(thinkingFromWire(thinkingWire(small)))).toEqual(asMap(small));
+});
+
+test("a cut is measured as JSON text is written: controls, quotes and pairs, never half a pair", () => {
+  for (const [unit, size] of [["\u0000", 6], ["\n", 2], ['"', 2], ["\ud83d\ude00", 2], ["\ud83d", 6], ["\u4e2d", 1]]) {
+    const w = thinkingWire({ found: true, cells: new Map([[1, { text: unit.repeat(WIRE_CHARS), held: 0 }]]) });
+    const text = w.cells[0].text;
+    const json = JSON.stringify(text).length;
+    expect([unit, json <= WIRE_CHARS, json > WIRE_CHARS - size - 1, text.length % unit.length]).toEqual([unit, true, true, 0]);
+    expect(Buffer.byteLength(JSON.stringify(w))).toBeLessThan(1048576 - 4096);
+  }
+  // What fits to the character is whole.
+  expect(thinkingWire({ found: true, cells: new Map([[1, { text: "a".repeat(WIRE_CHARS - 2), held: 0 }]]) }).cells[0].cut).toBe(undefined);
+});
+
+test("many steps with thinking stay under the reply limit with their own fields counted, and more than it can name are refused", async () => {
+  const cells = (n, text) => ({ found: true, cells: new Map(Array.from({ length: n }, (_, i) => [i + 1, { text, held: 0 }])) });
+  const w = thinkingWire(cells(6000, "\u4e2d".repeat(80)));
+  expect([w.cells.length, w.cells[0].cut, w.cells.at(-1).cut]).toEqual([6000, undefined, true]);
+  expect(Buffer.byteLength(JSON.stringify(w))).toBeLessThan(1048576 - 4096);
+  expect(thinkingWire(cells(30000, "x"))).toBe(null);
 });
 
 test("steps answers a subagent's steps, the same as the pane's own read, and reads a running one on", async () => {

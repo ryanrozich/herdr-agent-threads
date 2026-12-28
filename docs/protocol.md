@@ -509,7 +509,9 @@ Reply:
 | `missing` | The transcript is not there. Not an error, as elsewhere. |
 | `cells` | The turn's thinking, in order: `{ "cell", "text", "held" }`. `cell` is the step's place in the turn as the ledger numbers its rows (the prompt is 0, then each text, each call a step names, one for the calls it only counts, and the reply). `text` is the thinking before that step, and for a text also what came between it and its first call. `held` counts blocks the agent withheld (encrypted or empty in the transcript). A step with no thinking has no entry. |
 
-One answer carries at most 300,000 characters of thinking as JSON text, so the reply stays under its limit. Past that a cell has `"cut": true` and what fitted of its text, and the cells after it have no text.
+One answer carries at most 300,000 characters of thinking as JSON text, and the cells with their own fields at most 1,000,000 bytes, so the reply stays under its limit. Past either a cell has `"cut": true` and what fitted of its text, and the cells after it have no text. A turn with more cells than fit even with no text answers `internal` with `retry` `no`: read its transcript instead.
+
+The request carries only the start of the prompt, so two turns with one `ts` whose prompts differ after their first 2,000 characters are the same turn to the server: a client that holds both reads the transcript itself, as the pane does.
 
 With `ts` a late turn of a long session takes about a second. With none, or a `ts` no line has, it takes as long as reading the transcript to the turn. `deadline_ms` and `cancel` end the read.
 
