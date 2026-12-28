@@ -7,9 +7,10 @@
 //
 // What a tab says is made in core/ as data (core/usage.js: a sheet of blocks and rows) and only
 // drawn here, so the session server can answer the same sheet.
-import { div } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { droppedOf } from "./budget.js";
+import { ICON } from "./shared.js";
 import { rowTabs, tabKind, tabNow, stepTab, sheetTab, TAB_FIRST, THINK_PAGE } from "./detail.js";
 import { harnessOfFile } from "./harness.js";
 import { keepsThinking, mayThink, readThinking, thinkingView, PROMPT_HEAD } from "./core/thinking.js";
@@ -376,10 +377,10 @@ export class TabViewMethods {
     if (this.twant) this.twant.at = 0;
   }
   // The Thinking tab's lines for row r: the step's thinking as the session has it, the first
-  // THINK_PAGE characters with Show more under them, then one dim line for what there is no text
-  // of: blocks the session has no text of, a step with no thinking, a read still running or one that failed.
+  // THINK_PAGE characters with Show more under them, then one dim line for blocks beside it with
+  // no text, a read still running or one that failed. With nothing to show, the empty state.
   thinkLines(t, r, inner) {
-    const v = thinkingView(this.thinkEntry(), cellOf(r), harnessOfFile(this.sessions[r.si]?.file ?? ""));
+    const v = thinkingView(this.thinkEntry(), cellOf(r), harnessOfFile(this.sessions[r.si]?.file ?? ""), this.sessions[r.si]?.on ?? null);
     const page = this.dthinkN?.key === r.key ? this.dthinkN : (this.dthinkN = { key: r.key, n: THINK_PAGE });
     const text = v.text.length > page.n ? v.text.slice(0, page.n) : v.text;
     const out = [];
@@ -388,11 +389,29 @@ export class TabViewMethods {
       .child(div().text_size(11.5).text_color(t.dim).child(`Showing the first ${num(text.length)} of ${num(v.text.length)} characters`))
       .child(h_flex().id("th-traj-think-all").on_click((_e, cx) => { cx.stop_propagation(); page.n *= 4; cx.notify(); })
         .flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer().text_size(12).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).child("Show more")));
+    if (v.empty) out.push(this.thinkEmpty(t, v.empty, inner));
     if (v.note) out.push(div().id("th-traj-think-note").w(inner).text_size(11.5).text_color(t.dim).child(v.note));
     // A read that failed is not tried again until the turn moves: Retry reads it now.
     if (v.st === "err") out.push(h_flex().id("th-traj-think-retry").on_click((_e, cx) => { cx.stop_propagation(); this.thinkAgain(); if (cx?.timer) this.fastWake(cx); cx.notify(); })
       .flex_none().self_start().h(24).px(8).items_center().rounded(5).cursor_pointer().text_size(12).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).child("Retry"));
     return out;
+  }
+  // The tab with nothing to show (core/thinking.js emptyThinking): what is missing, why, the
+  // setting that brings it in later turns with a button that copies it, and what stays empty.
+  thinkEmpty(t, e, inner) {
+    const words = (id, size, ink, text) => div().id(id).w(inner).text_size(size).text_color(ink).child(text);
+    const copied = this.copied?.id === "think-setting";
+    return v_flex().id("th-traj-think-empty").w(inner).gap(8).pt(4)
+      .child(words("th-traj-think-empty-title", 13, t.foreground, e.title).font_semibold())
+      .child(words("th-traj-think-empty-why", 12, t.muted, e.why))
+      .when(Boolean(e.fix), (el) => el
+        .child(words("th-traj-think-empty-lead", 12, t.muted, e.fix.lead).pt(4))
+        .child(h_flex().id("th-traj-think-empty-fix").w(inner).gap(6).pl(10).pr(4).py(4).items_center().rounded(6).border_1().border_color(t.border)
+          .child(div().flex_1().min_w(0).font_family(this.mono()).text_size(11.5).text_color(t.foreground).child(e.fix.code))
+          .child(h_flex().id("th-traj-think-empty-copy").on_click((_e, cx) => { cx.stop_propagation(); this.copy(e.fix.code, "think-setting", null, cx, true); cx.notify(); })
+            .flex_none().size(24).items_center().justify_center().rounded(5).cursor_pointer().hover((x) => x.bg(t.hover)).tooltip(copied ? "Copied" : "Copy the setting")
+            .child(svg(ICON(copied ? "check" : "copy")).size(13).text_color(copied ? t.foreground : t.muted)))))
+      .child(words("th-traj-think-empty-foot", 11.5, t.dim, e.foot));
   }
   // The debug report's part.
   thinkReport() {
