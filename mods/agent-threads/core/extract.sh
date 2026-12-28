@@ -20,7 +20,9 @@
 # The jq programs run under Node on a machine without jq (jqp, lines.sh).
 # Prints {"k":"file","size":N,"head":"<first uuid>"}, {"k":"chunk","used":N} (bytes of
 # whole lines read), then extract.jq's events. Reads only the bytes between offset and
-# offset+max-bytes, so a 700 MB transcript is never loaded at once. A cut-off last line is
+# offset+max-bytes, so a 700 MB transcript is never loaded at once. An offset of -N starts N
+# bytes before the file's end (at its start, when it is shorter), and the chunk line then says
+# where that was: "at". The line cut there is no whole one, and gives no event. A cut-off last line is
 # left for the next call. Output stays under 6 MiB (exec allows 8): a chunk whose events
 # come to more is read again at half the size, and its chunk line says "cut":true.
 # Cursor sometimes writes its whole transcript again rather than adding to it. For a Cursor
@@ -98,6 +100,8 @@ if [ "${5:-}" = forkstart ]; then
   exit 0
 fi
 size=$(wc -c < "$file" | tr -d ' ')
+at=""
+case $offset in -*) offset=$((size + offset)); [ "$offset" -ge 0 ] || offset=0; at=",\"at\":$offset" ;; esac
 # The first line uuid (a Codex file: its first timestamp, a Pi file: its header's id, an
 # Antigravity file: its first step's time) names the file's contents: a replaced file has
 # another one.
@@ -122,7 +126,7 @@ if [ "$offset" -ge "$size" ]; then
   else
     printf '{"k":"file","size":%s,"head":"%s"}\n' "$size" "$head"
   fi
-  echo '{"k":"chunk","used":0}'
+  printf '{"k":"chunk","used":0%s}\n' "$at"
   exit 0
 fi
 
@@ -242,12 +246,12 @@ if [ "$harness" = cursor ]; then
     printf '{"k":"file","size":%s,"head":""}\n' "$size"
   fi
   # shellcheck disable=SC2154 # lines_note is set by lines.sh
-  printf '{"k":"chunk","used":%s%s%s}\n' "$used" "$lines_note" "$skip_note"
+  printf '{"k":"chunk","used":%s%s%s%s}\n' "$used" "$at" "$lines_note" "$skip_note"
   cat "$out"
   printf '{"k":"settle","id":"%s"}\n' "$(sum $((end - n)) "$n" < "$tmp")"
   exit 0
 fi
 printf '{"k":"file","size":%s,"head":"%s"}\n' "$size" "$head"
 # shellcheck disable=SC2154 # lines_note is set by lines.sh
-printf '{"k":"chunk","used":%s%s%s}\n' "$used" "$lines_note" "$skip_note"
+printf '{"k":"chunk","used":%s%s%s%s}\n' "$used" "$at" "$lines_note" "$skip_note"
 cat "$out"

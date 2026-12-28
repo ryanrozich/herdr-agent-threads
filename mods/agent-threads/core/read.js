@@ -9,8 +9,9 @@
 //       before it goes on. grown: chunk is the size grown to after one that was used, not one
 //       a longer line needs.
 //   { k: "step" }  every STEP lines parsed or events applied: a place to pause.
-//   { k: "chunk", s, used, events, noPerl }  a chunk is in s, and s.offset is past it. events:
-//       how many it had. noPerl: the extractor had no perl.
+//   { k: "chunk", s, used, events, skipped, noPerl }  a chunk is in s, and s.offset is past it.
+//       events: how many it had. skipped: the bytes of a line it left out as too long to read,
+//       which ends at s.offset, or 0. noPerl: the extractor had no perl.
 // It returns { s, end }: end is "read", or "missing" when the file is gone (s.missing). It throws
 // what the caller threw once a call has failed twice in a row.
 //
@@ -30,8 +31,9 @@ const isStep = (i) => i % STEP === STEP - 1;
 
 // restart(s): starts s over from the top (a replaced file), and gives the session to go on with
 // when that is another one. seen: s was read in full before, so a prompt or an end of turn that
-// turns up now happened now (s.clock, Cursor). now: that time, in ms.
-export function* readSession(s, { restart, seen = false, now = Date.now }) {
+// turns up now happened now (s.clock, Cursor). now: that time, in ms. event(e): the event to
+// apply in place of e, or null for none.
+export function* readSession(s, { restart, seen = false, now = Date.now, event = null }) {
   let chunk = CHUNK;
   let cap = READ_CHUNK;
   let grown = false;
@@ -76,7 +78,8 @@ export function* readSession(s, { restart, seen = false, now = Date.now }) {
       for (const e of c.events) if (e.k === "p" || e.k === "d" || e.k === "i") e.at = at;
     }
     for (let i = 0; i < c.events.length; i++) {
-      apply(s, c.events[i]);
+      const e = event ? event(c.events[i]) : c.events[i];
+      if (e) apply(s, e);
       if (isStep(i)) yield { k: "step" };
     }
     s.offset += c.used;
@@ -84,7 +87,7 @@ export function* readSession(s, { restart, seen = false, now = Date.now }) {
     if (s.offset < s.size) cap = readCap(cap, c.cut, chunk, CHUNK);
     grown = c.used > 0;
     chunk = nextChunk(s, c.used, chunk, Math.min(cap, chunk * 2));
-    const done = { k: "chunk", s, used: c.used, events: c.events.length, noPerl: c.noPerl === true };
+    const done = { k: "chunk", s, used: c.used, events: c.events.length, skipped: c.skipped ?? 0, noPerl: c.noPerl === true };
     // The chunk's events go before the caller waits on anything.
     c = null;
     yield done;

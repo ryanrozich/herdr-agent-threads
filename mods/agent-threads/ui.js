@@ -2069,8 +2069,10 @@ export function quoteForeground(info, pane, remote) {
   return lent.harness ? { ...lent, viaStatus: true } : own;
 }
 
-// How long a quote press waits for hc get before it only copies, ms.
+// How long a quote press waits for hc get, ms: past QUOTE_WAIT the quote is copied, and for a
+// terminal on another machine it is still pasted by QUOTE_LONG, if the reader has not moved on.
 export const QUOTE_WAIT = 2500;
+export const QUOTE_LONG = 10000;
 
 // Whether a quote may be pasted now, from what was true at the press: { ok: true, busy }
 // or { ok: false, why }. The terminal must exist (on this computer or another machine: the

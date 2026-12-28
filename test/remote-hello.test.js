@@ -386,7 +386,7 @@ test("a command Herdr stopped at its time is said so on the card, and a first co
   expect(shown(two.v, cx2)).toContain("Its first command ended with exit 4: home has a character JSON needs escaped. Tried 3 times.");
 }, 30000);
 
-test("a pane on the card looks again by itself after half a minute, once, and comes back when the machine answers", async () => {
+test("a pane on the card looks again by itself within seconds, once each time, then every half minute, and comes back when the machine answers", async () => {
   const m = fakeMachine("m1");
   claudeOn(m);
   delete H.machines.m1;
@@ -396,19 +396,25 @@ test("a pane on the card looks again by itself after half a minute, once, and co
   expect(v.res?.unreachable).toBe(true);
   const every = cx.everies.find((t) => t.ms === 5000);
   expect(every).toBeTruthy();
-  // Before half a minute: no look.
+  // Right after the last look: none.
   const n = hellos("m1").length;
   every.fn(cx);
   await settle(() => !v.resolving);
   expect(hellos("m1").length).toBe(n);
-  // After it, still out of reach: one look, no wait for a second, and the count goes up.
-  v.lostAt = Date.now() - 31000;
+  // Five seconds on, still out of reach: one look, no wait for a second, and the count goes up.
+  v.lostAt = Date.now() - 5000;
   waits.length = 0;
   every.fn(cx);
   await settle(() => !v.resolving && hellos("m1").length > n);
   expect(hellos("m1").length).toBe(n + 1);
   expect(waits.filter((x) => x === 500)).toEqual([]);
   expect(v.res?.tries).toBe(4);
+  // Out of reach for over two minutes: not after five seconds any more, but after thirty.
+  v.lostSince = Date.now() - 121000;
+  v.lostAt = Date.now() - 5000;
+  every.fn(cx);
+  await settle(() => !v.resolving);
+  expect(hellos("m1").length).toBe(n + 1);
   // The machine answers: the next of those looks shows the session.
   H.machines.m1 = m;
   v.lostAt = Date.now() - 31000;

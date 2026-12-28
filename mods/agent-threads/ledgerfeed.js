@@ -9,6 +9,7 @@
 //
 // io: ask(op, fields) sends one request for the session and resolves to its ok, or throws (an
 // error reply has a code). live() is whether the pane still shows the session. sleep(ms) waits.
+// far: the server is on another machine, so the first pages are kept small (FEED_FIRST).
 // senders: the pane's sender rules as the settings file has them, which the server marks the
 // turns by before it makes the rows (open { senders }), or null to send none.
 import { droppedOf } from "./budget.js";
@@ -19,6 +20,11 @@ import { parseSeq } from "./server/protocol.js";
 // while the server still makes the rows, the pause between two of those, and the pauses after a
 // pull that failed (the last one from then on).
 export const FEED_PAGE = 5000;
+// The most bytes each of a pull's first pages takes from another machine, in order; the later
+// ones take what a reply holds (1 MiB). Over a slow link a full page takes seconds, and the
+// newest rows the pane lacks are in the first: a page starts at the newest turn, so one of 64 KiB
+// can hold only turns the pane has.
+export const FEED_FIRST = Object.freeze([262144, 524288]);
 export const FEED_WAIT_MS = 2000;
 export const FEED_TRIES = 60;
 export const FEED_AGAIN_MS = 100;
@@ -187,15 +193,17 @@ function make(g, si) {
 }
 // The rows of the turns before the ones held of s, oldest first (each heading, then its steps),
 // for a pane that has s at place si, or null while they are not all here. A turn's rows are the
-// same objects from one call to the next until the server sends them again.
-export function feedRows(s, si, cut = droppedOf(s)) {
+// same objects from one call to the next until the server sends them again. part: the ones that
+// are here so far, down from the newest, in place of null.
+export function feedRows(s, si, cut = droppedOf(s), part = false) {
   const f = FEEDS.get(s);
   if (cut <= 0) return [];
-  if (!f || !feedReady(s, cut)) return null;
+  const ready = feedReady(s, cut);
+  if (!f || !(ready || (part && f.lo > 0 && f.hi >= cut))) return part ? [] : null;
   const rows = [];
-  for (let n = 1; n <= cut; n++) {
+  for (let n = ready ? 1 : f.lo; n <= cut; n++) {
     const g = f.groups.get(n);
-    if (!g) return null;
+    if (!g) return part ? [] : null;
     let by = f.made.get(n);
     if (!by) { by = new Map(); f.made.set(n, by); }
     let m = by.get(si);
@@ -283,8 +291,10 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
     let next = null;
     let tries = 0;
     let top = 0;
+    let page = 0;
     for (;;) {
-      const r = await io.ask("ledger", { going: false, limit: FEED_PAGE, wait_ms: FEED_WAIT_MS, ...(next ? { next } : {}) });
+      const max = io.far ? FEED_FIRST[page] : null;
+      const r = await io.ask("ledger", { going: false, limit: FEED_PAGE, wait_ms: FEED_WAIT_MS, ...(max ? { max } : {}), ...(next ? { next } : {}) });
       if (!live()) return "stop";
       if (!r || r.lv == null || !Array.isArray(r.rows)) { feedOff(io.caps); return "off"; }
       const gen = parseSeq(r.seq)?.gen ?? null;
@@ -299,6 +309,9 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
         continue;
       }
       tries = 0;
+      // A row too large for a small page: that page again, and the later ones, at full size.
+      if (max && r.rows.some((w) => w?.big)) { page = FEED_FIRST.length; continue; }
+      page++;
       if (!take(got, r.rows)) { feedOff(io.caps); return "off"; }
       next = r.next ?? null;
       // The turns whose rows are whole now: every one with its heading, down from the newest.
