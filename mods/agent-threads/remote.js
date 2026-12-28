@@ -37,38 +37,56 @@ export function sessionKeyOn(on, harness, id) {
 // 32-bit halves and the text is walked as UTF-8 by hand: a lone surrogate counts as U+FFFD, as
 // TextEncoder has it. Times the prime 2^40 + 0x1b3: the low half times 0x1b3, its carry, and the
 // low half shifted 8 into the high half (2^40 is 2^8 past it).
-function utf8(str, each) {
-  for (let i = 0; i < str.length; i++) {
-    let c = str.charCodeAt(i);
-    if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
-      const d = str.charCodeAt(i + 1);
-      if (d >= 0xdc00 && d <= 0xdfff) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i++; }
-    }
-    if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd;
-    if (c < 0x80) each(c);
-    else if (c < 0x800) { each(0xc0 | (c >> 6)); each(0x80 | (c & 63)); }
-    else if (c < 0x10000) { each(0xe0 | (c >> 12)); each(0x80 | ((c >> 6) & 63)); each(0x80 | (c & 63)); }
-    else { each(0xf0 | (c >> 18)); each(0x80 | ((c >> 12) & 63)); each(0x80 | ((c >> 6) & 63)); each(0x80 | (c & 63)); }
-  }
-}
-export function coreHash(texts) {
-  const pairs = (Array.isArray(texts) ? texts : Object.entries(texts ?? {})).map(([n, t]) => [String(n), String(t ?? "")]);
-  pairs.sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0));
+//
+// Herdr ends a mod's work that runs for about half a second without a break, and in its
+// interpreter the mod's scripts take a good part of that. So add() is written as one flat loop
+// (no call per byte), and a caller with many texts takes a break between them (main.js readCore).
+export function hasher() {
   let hi = 0xcbf29ce4;
   let lo = 0x84222325;
-  const times = () => {
-    const p = lo * 0x1b3;
-    const carry = Math.floor(p / 0x100000000);
-    hi = (Math.imul(hi, 0x1b3) + carry + (lo << 8)) >>> 0;
+  const add = (str) => {
+    let h = hi;
+    let l = lo;
+    let p = 0;
+    const n = str.length;
+    for (let i = 0; i < n; i++) {
+      let c = str.charCodeAt(i);
+      if (c >= 0x80) {
+        if (c >= 0xd800 && c <= 0xdbff && i + 1 < n) {
+          const d = str.charCodeAt(i + 1);
+          if (d >= 0xdc00 && d <= 0xdfff) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i++; }
+        }
+        if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd;
+        // The bytes before the last one; the last goes through the line every ASCII byte does.
+        const lead = c < 0x800 ? [0xc0 | (c >> 6)] : c < 0x10000 ? [0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63)] : [0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63)];
+        for (const x of lead) {
+          l = (l ^ x) >>> 0;
+          p = l * 0x1b3;
+          h = (Math.imul(h, 0x1b3) + Math.floor(p / 0x100000000) + (l << 8)) >>> 0;
+          l = p >>> 0;
+        }
+        c = 0x80 | (c & 63);
+      }
+      l = (l ^ c) >>> 0;
+      p = l * 0x1b3;
+      h = (h * 0x1b3 + (p - (p >>> 0)) / 0x100000000 + l * 0x100) >>> 0;
+      l = p >>> 0;
+    }
+    // The NUL that ends it (0 xor l is l).
+    p = l * 0x1b3;
+    hi = (Math.imul(h, 0x1b3) + Math.floor(p / 0x100000000) + (l << 8)) >>> 0;
     lo = p >>> 0;
   };
-  for (const [name, text] of pairs) {
-    for (const part of [name, text]) {
-      utf8(part, (b) => { lo = (lo ^ b) >>> 0; times(); });
-      times(); // the NUL that ends it (0 xor h is h)
-    }
-  }
-  return hi.toString(16).padStart(8, "0") + lo.toString(16).padStart(8, "0");
+  return { add, hex: () => hi.toString(16).padStart(8, "0") + lo.toString(16).padStart(8, "0") };
+}
+// The order the names are hashed in, whatever order they come in.
+export const hashOrder = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+export function coreHash(texts) {
+  const pairs = (Array.isArray(texts) ? texts : Object.entries(texts ?? {})).map(([n, t]) => [String(n), String(t ?? "")]);
+  pairs.sort((x, y) => hashOrder(x[0], y[0]));
+  const h = hasher();
+  for (const [name, text] of pairs) { h.add(name); h.add(text); }
+  return h.hex();
 }
 
 // What `remote.sh hello <hash>` printed, as { home, os, hashOk, missing, have }, or null when
