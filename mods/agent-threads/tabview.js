@@ -12,7 +12,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { droppedOf } from "./budget.js";
 import { rowTabs, tabKind, tabNow, stepTab, sheetTab, TAB_FIRST, THINK_PAGE } from "./detail.js";
 import { harnessOfFile } from "./harness.js";
-import { keepsThinking, mayThink, readThinking, thinkingView } from "./core/thinking.js";
+import { keepsThinking, mayThink, readThinking, thinkingView, PROMPT_HEAD } from "./core/thinking.js";
 import { keepsSteps, subFile, newSteps, readSteps, stepList, stepsView } from "./core/steps.js";
 import { LEDGER_KINDS } from "./ledger.js";
 import { sessionCounted, turnSheet, stepSheet, num } from "./core/usage.js";
@@ -191,8 +191,8 @@ export class TabViewMethods {
     // again and again.
     const live = Boolean(r.open) || r.sub?.state === "running" || r.sub?.state === "async_launched";
     const w = this.swant;
-    if (w?.key === key) { w.live = live; return w; }
-    return { key, file, sfile: s.file, on: s.on ?? null, si: r.si, live, at: Date.now() };
+    if (w?.key === key) { w.live = live; w.srv = Boolean(s.srv); return w; }
+    return { key, file, sfile: s.file, agent: id, on: s.on ?? null, srv: Boolean(s.srv), si: r.si, live, at: Date.now() };
   }
   stepsEntry() {
     const w = this.swant;
@@ -228,18 +228,27 @@ export class TabViewMethods {
     if (!this.stepsDue() || Date.now() - w.at < THINK_SETTLE_MS) return;
     const tok = (this.stepsTok = (this.stepsTok ?? 0) + 1);
     const was = this.stepsEntry();
+    // A read that never answered: if a server was asked, it is asked no more for this call.
+    if (was?.busy) this.askLost(w);
     const live = w.live;
     // When the read starts: one that began before the tab was come back to has not seen what
     // was written since, however late it ends (stepsDue).
     const from = Date.now();
     // A read lost on the way starts the transcript again: what it had applied is not known.
-    const reader = was?.st === "ok" && !was.busy ? was.reader : newSteps(w.file);
+    // A state the server sent is not a read of this pane's: the script starts its own.
+    const mine = was?.st === "ok" && !was.busy && was.reader?.offset != null ? was.reader : newSteps(w.file);
     this.dsteps = was?.st === "ok" ? { ...was, busy: tok, busyAt: Date.now() } : { key: w.key, st: "wait", busy: tok, busyAt: Date.now() };
     cx.spawn(async (cx) => {
       let ok = false;
       let failed = false;
-      try { ok = await readSteps(reader, (offset, chunk) => this.stepsRun(w.file, w.on, offset, chunk), () => !this.forgotten && this.stepsTok === tok, () => this.stepsStart(w.file, w.on, w.sfile)); }
-      catch { failed = true; }
+      let reader = mine;
+      try {
+        // Through the session's server where it has the op (it keeps the read between
+        // requests); else, or when it does not answer, with the script, from this pane's own read.
+        const got = await this.stepsAsk(w);
+        if (got) { reader = got; ok = true; }
+        else if (!this.forgotten && this.stepsTok === tok) ok = await readSteps(reader, (offset, chunk) => this.stepsRun(w.file, w.on, offset, chunk), () => !this.forgotten && this.stepsTok === tok, () => this.stepsStart(w.file, w.on, w.sfile));
+      } catch { failed = true; }
       if (this.forgotten || this.stepsTok !== tok || (!ok && !failed)) return;
       this.dsteps = failed ? { key: w.key, st: "err", live, from, at: Date.now() }
         : { key: w.key, st: "ok", reader, missing: reader.missing, list: reader.missing ? null : stepList(reader, { going: live }), live, from, at: Date.now() };
@@ -291,8 +300,8 @@ export class TabViewMethods {
     const w = this.twant;
     // A transcript written again can hold another prompt at the same time and number: that turn
     // is asked for anew (thinkTick lets go of the answer the old one had, by its prompt).
-    if (w?.key === key && w.prompt === prompt) { w.turn = turn; return w; }
-    return { key, file: s.file, on: s.on ?? null, si: r.si, turn, ts: turn.ts ?? null, prompt, n, at: Date.now() };
+    if (w?.key === key && w.prompt === prompt) { w.turn = turn; w.srv = Boolean(s.srv); return w; }
+    return { key, file: s.file, on: s.on ?? null, srv: Boolean(s.srv), si: r.si, turn, ts: turn.ts ?? null, prompt, n, at: Date.now() };
   }
   // The read's answer for the wanted turn, or null: { key, st, found, cells, mark, at, busy }.
   thinkEntry() {
@@ -331,17 +340,27 @@ export class TabViewMethods {
     const mark = turnMark(w.turn);
     const tok = (this.thinkTok = (this.thinkTok ?? 0) + 1);
     const was = this.thinkEntry();
+    // A read that never answered: if a server was asked, it is asked no more for this turn.
+    if (was?.busy) this.askLost(w);
     const of = this.sessions[w.si];
     // What a read before this one brought stays on screen while the turn is read again.
     this.dthink = was?.st === "ok" ? { ...was, busy: tok, busyAt: Date.now() } : { key: w.key, prompt: w.prompt, of, st: "wait", busy: tok, busyAt: Date.now() };
     // Another turn the pane holds has this one's time and prompt: a read from the first line
     // with that time would find the first of them, so the turn is read from the top, by its number.
     const twin = w.ts != null && (of?.turns ?? []).some((x) => x !== w.turn && x.ts === w.ts && x.prompt === w.turn?.prompt);
+    // The server is told only the start of the prompt (PROMPT_HEAD), so to it a turn that differs
+    // from this one further on is a twin too.
+    const head = (p) => (p == null ? p : p.slice(0, PROMPT_HEAD));
+    const like = twin || (w.ts != null && (of?.turns ?? []).some((x) => x !== w.turn && x.ts === w.ts && head(x.prompt) === head(w.turn?.prompt)));
     cx.spawn(async (cx) => {
       let got = null;
       let failed = false;
       try {
-        got = await readThinking({ read: (offset, chunk) => this.thinkRun(w.file, w.on, offset, chunk), seek: twin ? null : (iso) => this.thinkSeek(w.file, w.on, iso), ts: w.ts, prompt: w.prompt, n: w.n, alive: () => !this.forgotten && this.thinkTok === tok });
+        // Through the session's server where the session is read through one that has the op;
+        // else, or when it does not answer, with the script on the session's machine.
+        // (Not for a turn with a twin: the server would find the first of the two by its time.)
+        got = like ? null : await this.thinkAsk(w);
+        if (!got && !this.forgotten && this.thinkTok === tok) got = await readThinking({ read: (offset, chunk) => this.thinkRun(w.file, w.on, offset, chunk), seek: twin ? null : (iso) => this.thinkSeek(w.file, w.on, iso), ts: w.ts, prompt: w.prompt, n: w.n, alive: () => !this.forgotten && this.thinkTok === tok });
       } catch { failed = true; }
       // Closed meanwhile, or another read took its place.
       if (this.forgotten || this.thinkTok !== tok || (!got && !failed)) return;
