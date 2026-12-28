@@ -110,7 +110,7 @@ import {
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
 import { ServerSearch, turnMatch } from "./search.js";
-import { splitAddress, fileKey, sessionKeyOn, coreHash, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
+import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
@@ -668,15 +668,27 @@ function paths(claudeHome, at = null) {
   return P;
 }
 
-// The mod's scripts' texts, read once from its own folder, and their hash (coreHash), which
+// The mod's scripts' texts, read once from its own folder, and their hash (remote.js coreHash), which
 // names the folder they are kept in on another machine. null while one cannot be read.
+// Each file is hashed as its own read brings it, one after another: Herdr ends work that runs
+// too long without a break, and all of them in one go came to that on a busy computer, where the
+// pane then said "Reading" for good. Panes that ask at once share one read.
 let coreTexts = null;
+const coreRun = sharedRun(10000);
 async function readCore() {
-  if (coreTexts) return coreTexts;
-  const texts = await Promise.all(REMOTE_FILES.map(async (n) => [n, await readTextFile(SCRIPT(n)).catch(() => null)]));
-  if (texts.some(([, t]) => t == null)) return null;
-  coreTexts = { texts, hash: coreHash(texts) };
-  return coreTexts;
+  return coreTexts ?? coreRun(async () => {
+    const by = new Map();
+    const h = hasher();
+    for (const n of [...REMOTE_FILES].sort(hashOrder)) {
+      const t = await readTextFile(SCRIPT(n)).catch(() => null);
+      if (t == null) return null;
+      by.set(n, t);
+      h.add(n);
+      h.add(t);
+    }
+    coreTexts = { texts: REMOTE_FILES.map((n) => [n, by.get(n)]), hash: h.hex() };
+    return coreTexts;
+  });
 }
 // One of the mod's scripts (locate.sh, core/opencode.sh) with its arguments, here or on the
 // machine at names (at.dir: where its scripts are kept there, machineOf). A call that finds

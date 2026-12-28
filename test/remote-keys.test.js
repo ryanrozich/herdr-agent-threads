@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { setup, fakeMachine, H } from "./render-harness.js";
-import { splitAddress, fileKey, sessionKeyOn, coreHash, parseHello } from "../mods/agent-threads/remote.js";
+import { splitAddress, fileKey, sessionKeyOn, coreHash, hasher, hashOrder, sharedRun, REMOTE_FILES, parseHello } from "../mods/agent-threads/remote.js";
 import { parsePins } from "../mods/agent-threads/pins.js";
 
 setup();
@@ -70,7 +70,31 @@ describe("sessionKeyOn", () => {
   });
 });
 
+test("a run is shared while it is under way, and one that never ends does not hold up the next", async () => {
+  let t = 0;
+  let runs = 0;
+  const share = sharedRun(10000, () => t);
+  const lost = () => { runs++; return new Promise(() => {}); };
+  const good = async () => { runs++; return "ok"; };
+  const first = share(lost);
+  t = 9999;
+  expect([share(good) === first, runs]).toEqual([true, 1]);
+  t = 10000;
+  expect([await share(good), runs]).toEqual(["ok", 2]);
+  // Ended, well or not: the next to ask starts its own.
+  await expect(share(async () => { runs++; throw new Error("no"); })).rejects.toThrow("no");
+  expect([await share(good), runs]).toEqual(["ok", 4]);
+});
+
 describe("coreHash", () => {
+  // The pane hashes each script as its read brings it, with a break between two (main.js
+  // readCore), so a file at a time has to give what all of them at once do.
+  test("the mod's scripts hashed one at a time give the same value as all at once", () => {
+    const texts = REMOTE_FILES.map((n) => [n, readFileSync(join(import.meta.dir, "../mods/agent-threads", n), "utf8")]);
+    const h = hasher();
+    for (const [n, t] of [...texts].sort((x, y) => hashOrder(x[0], y[0]))) { h.add(n); h.add(t); }
+    expect(h.hex()).toBe(coreHash(texts));
+  });
   test("it is the 64-bit FNV-1a of each name and text, sorted by name, each ended with a NUL", () => {
     // Worked out apart from the mod: FNV-1a 64 over "a\0" "1\0" "b\0" "2\0".
     expect(coreHash([["b", "2"], ["a", "1"]])).toBe("ba7ba27f8aa4322d");
