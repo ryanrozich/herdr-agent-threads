@@ -36,9 +36,10 @@ const RUN_MS = 120000;
 const WATCH_KEEP_MS = 30000;
 // The sessions held stay while they take no more than KEEP_BYTES of memory together (heldBytes).
 // Past it the ones unused for ACTIVE_MS go, the one asked for longest ago first; one with a
-// follow out or a read going stays. A cursor from before is answered as replaced (retired
-// below). KEEP_MS: how long a call's result is kept after its last request, and an unused
-// session's search index stays open (its file is locked to every other server meanwhile).
+// follow out, a read or a marking going stays, and counts as used when that ends. A cursor
+// from before is answered as replaced (retired below). KEEP_MS: how long a call's result is
+// kept after its last request, and an unused session's search index stays open (its file is
+// locked to every other server meanwhile).
 export const KEEP_BYTES = 256 * 1024 * 1024;
 const KEEP_MS = 600000;
 // How many subagent transcripts' reads are kept for the steps op.
@@ -407,6 +408,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         throw err;
       } finally {
         e.reading = null;
+        e.used = now();
         wake(e);
         index.poke(e, false);
         // Its size is known only now.
@@ -473,6 +475,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       } finally {
         done = true;
         e.marking--;
+        e.used = now();
         mine.marking = null;
         wake(e);
       }
@@ -1026,6 +1029,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         cancel(timer);
         signal?.removeEventListener("abort", drop);
         e.follows.delete(f);
+        e.used = now();
         const fresh = woke === "new" ? e.fresh.splice(0) : [];
         const s = e.s;
         resolve(woke == null ? null : JSON.stringify(reply(req.id, { woke, cursor: cursorOf(s, GEN), count: s.turns.length, fresh, replaced: stale(e, req.cursor) }, req.v)));
@@ -1315,6 +1319,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       if (sub.done) return;
       sub.done = true;
       e.follows.delete(sub);
+      e.used = now();
       watchDone(e);
     };
     return { id: sub.id, take, close };

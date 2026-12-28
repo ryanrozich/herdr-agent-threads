@@ -177,6 +177,23 @@ test("a session asked for within the last minute stays past the memory budget, a
   } finally { srv.close(); }
 }, 30000);
 
+test("a session a client followed for minutes stays past the memory budget until a minute after the follow ends", async () => {
+  let clock = Date.parse("2026-11-01T09:00:00Z");
+  const srv = createServer({ now: () => clock, keepBytes: 1 });
+  try {
+    const [a, b] = [copy(), copy()];
+    const { cursor } = JSON.parse(await srv.handle(req("open", a))).ok;
+    const follow = srv.handle(req("follow", a, { cursor, wait_ms: 1000 }));
+    clock += 5 * 60000;
+    await follow;
+    await srv.handle(req("open", b));
+    expect(srv.count()).toBe(2);
+    clock += 61000;
+    await srv.handle(req("open", b));
+    expect(srv.count()).toBe(1);
+  } finally { srv.close(); }
+}, 30000);
+
 test("a lock whose pid is now another live process, with no socket answering, is taken over", async () => {
   const h = mkdtempSync("/tmp/atd-");
   shortRoots.push(h);
