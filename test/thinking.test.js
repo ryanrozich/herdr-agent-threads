@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply, parseChunk, nextChunk } from "../mods/agent-threads/core/turns.js";
 import { ledgerBuild } from "../mods/agent-threads/core/ledger.js";
-import { readThinking, turnThinking, mayThink, thinkingView, heldText, keepsThinking, shed } from "../mods/agent-threads/core/thinking.js";
+import { readThinking, turnThinking, mayThink, thinkingView, heldText, emptyThinking, keepsThinking, shed } from "../mods/agent-threads/core/thinking.js";
 import { pageNow } from "../mods/agent-threads/pagepane.js";
 import { rowTabs } from "../mods/agent-threads/detail.js";
 
@@ -71,25 +71,39 @@ test("one turn's thinking is read by the Inspector's own rows: a text's two bloc
   expect(got.found).toBe(true);
   const of = (i) => thinkingView({ st: "ok", ...got }, cellOf(rows[i]));
   // The 40 lines, in order.
-  expect(of(1)).toEqual({ st: "ok", text: `${A}\n\n${B}`, held: 0, note: null });
+  expect(of(1)).toEqual({ st: "ok", text: `${A}\n\n${B}`, held: 0, note: null, empty: null });
   expect(of(1).text.split("\n").filter(Boolean).length).toBe(40);
   // The Read came after the text, so its step's thinking is the text's; the Bash thought first.
-  expect(of(2).note).toBe("The session has no thinking before this step");
-  expect(of(3)).toEqual({ st: "ok", text: "Straight to a command.", held: 0, note: null });
-  expect(of(4)).toEqual({ st: "none", text: "", held: 0, note: "The session has no thinking before this step" });
-  expect(of(7)).toEqual({ st: "ok", text: "Before the answer.", held: 0, note: null });
+  expect(of(2).empty.title).toBe("No thinking before this step");
+  expect(of(3)).toEqual({ st: "ok", text: "Straight to a command.", held: 0, note: null, empty: null });
+  expect(of(4)).toEqual({ st: "none", text: "", held: 0, note: null, empty: emptyThinking() });
+  expect(of(7)).toEqual({ st: "ok", text: "Before the answer.", held: 0, note: null, empty: null });
   // Nothing of the turns around it.
   expect(JSON.stringify([...got.cells])).not.toMatch(/earlier turn|later turn/);
 });
 
-test("thinking the agent withheld is said with its count, not shown as empty", async () => {
+test("thinking with no text says why, and gives the setting only where one can help", async () => {
   const s = plain(FILE);
   const rows = ledgerBuild([s], { agent: "claude" }).rows.filter((r) => r.kind === "tr" && r.turn.n === 2);
   const got = await readThinking({ read: reader(FILE).read, ts: s.turns[1].ts });
-  expect(thinkingView({ st: "ok", ...got }, cellOf(rows[5]))).toEqual({ st: "ok", text: "", held: 3, note: "3 thinking blocks with no text: Claude Code saved only an encrypted copy of them. It saves thinking as text while its showThinkingSummaries setting is on" });
-  expect([heldText(1), heldText(3), heldText(2, "codex")]).toEqual(["1 thinking block with no text: Claude Code saved only an encrypted copy of it. It saves thinking as text while its showThinkingSummaries setting is on", "3 thinking blocks with no text: Claude Code saved only an encrypted copy of them. It saves thinking as text while its showThinkingSummaries setting is on", "2 thinking blocks with no text: Codex saved only an encrypted copy of them"]);
-  // Text and withheld blocks in one step: the text, then the count.
-  expect(thinkingView({ st: "ok", found: true, cells: new Map([[1, { text: "Some.", held: 2 }]]) }, 1).note).toBe("And 2 thinking blocks with no text: Claude Code saved only an encrypted copy of them. It saves thinking as text while its showThinkingSummaries setting is on");
+  // The turn has thinking with text elsewhere, so summaries are on: no setting is offered.
+  const seen = thinkingView({ st: "ok", ...got }, cellOf(rows[5]));
+  expect(seen).toMatchObject({ st: "ok", text: "", held: 3, note: null, empty: { title: "No summary for this step", fix: null } });
+  expect(seen.empty.why).toContain("3 thinking blocks");
+  // None in the turn has text: the setting, in the file of the machine the session runs on.
+  const bare = { st: "ok", found: true, cells: new Map([[1, { text: "", held: 1 }]]) };
+  const claude = thinkingView(bare, 1).empty;
+  expect(claude.fix).toEqual({ lead: "To see thinking in later turns, add this setting to ~/.claude/settings.json:", code: '"showThinkingSummaries": true' });
+  expect(claude.why).toContain("one thinking block");
+  expect(JSON.parse(`{${claude.fix.code}}`)).toEqual({ showThinkingSummaries: true });
+  expect(thinkingView(bare, 1, "claude", "m1").empty.fix.lead).toContain("~/.claude/settings.json on m1:");
+  const codex = thinkingView(bare, 1, "codex", "m1").empty;
+  expect([codex.fix.code, codex.fix.lead.includes("~/.codex/config.toml on m1:")]).toEqual(['model_reasoning_summary = "auto"', true]);
+  // No thinking at all: no setting is blamed, for either agent.
+  for (const h of ["claude", "codex"]) expect(thinkingView(bare, 2, h).empty).toMatchObject({ title: "No thinking before this step", fix: null });
+  // Text and blocks with none in one step: the text, then the count.
+  expect(thinkingView({ st: "ok", found: true, cells: new Map([[1, { text: "Some.", held: 2 }]]) }, 1)).toMatchObject({ text: "Some.", note: "And 2 thinking blocks with no text in the session", empty: null });
+  expect(heldText(1)).toBe("And 1 thinking block with no text in the session");
 });
 
 test("a read stops once the turn is whole, finds a turn by its number where the session has no times, and says when the turn is gone", async () => {
@@ -130,7 +144,7 @@ test("a Codex session's reasoning summary is its step's thinking, and an empty o
   const got = await readThinking({ read: reader(f, "codex").read, ts: s.turns[0].ts });
   const by = Object.fromEntries(rows.map((r) => [r.tool ?? r.text, thinkingView({ st: "ok", ...got }, cellOf(r), "codex")]));
   expect(by.shell).toMatchObject({ text: "Check the test first.", held: 0 });
-  expect(by["Fixed."]).toMatchObject({ text: "", held: 1, note: "1 thinking block with no text: Codex saved only an encrypted copy of it" });
+  expect(by["Fixed."]).toMatchObject({ text: "", held: 1, note: null, empty: { title: "No summary for this step", fix: null } });
 });
 
 // A turn from events, as the pane reads it (no thinking) and as a read with reasoning does.
@@ -289,8 +303,8 @@ test("with a seek, a late turn of a long session is read from its own line in on
   expect([...got.cells]).toEqual([...whole.cells]);
   expect([...got.cells]).toEqual([[1, { text: "", held: 2 }], [3, { text: "Sum 38.", held: 0 }]]);
   expect([sk.asked, near.offsets.length, near.offsets[0] > 3_000_000, top.offsets.length > near.offsets.length]).toEqual([[at(3700)], 1, true, true]);
-  // The blocks with no text say where the text went, and the thought with text is shown.
-  expect(thinkingView({ st: "ok", ...got }, 1).note).toBe("2 thinking blocks with no text: Claude Code saved only an encrypted copy of them. It saves thinking as text while its showThinkingSummaries setting is on");
+  // Blocks with no text beside one that has some, and the thought with text is shown.
+  expect(thinkingView({ st: "ok", ...got }, 1).empty.title).toBe("No summary for this step");
   expect(thinkingView({ st: "ok", ...got }, 3)).toMatchObject({ text: "Sum 38.", note: null });
 });
 

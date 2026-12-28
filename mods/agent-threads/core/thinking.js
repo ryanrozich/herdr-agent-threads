@@ -17,15 +17,50 @@ const THINKS = new Set(["claude", "codex"]);
 // Whether an agent's session is read for thinking (harness: the reader's name for the agent).
 export const keepsThinking = (harness) => THINKS.has(harness ?? "claude");
 
-// The line for blocks the session holds no text of, by agent (harness). The model did think
-// there, and the session has the block, but its text field is empty: current Claude models send
-// thinking with no text unless a summary is asked for, which Claude Code does only with its
-// showThinkingSummaries setting on, and Codex keeps reasoning it has no summary of as an
-// encrypted copy. So the line says where the text went, and for Claude Code how to have it.
-export function heldText(n, harness = "claude") {
-  const blocks = `${n} thinking block${n === 1 ? "" : "s"}`;
-  if (harness === "codex") return `${blocks} with no text: Codex saved only an encrypted copy of ${n === 1 ? "it" : "them"}`;
-  return `${blocks} with no text: Claude Code saved only an encrypted copy of ${n === 1 ? "it" : "them"}. It saves thinking as text while its showThinkingSummaries setting is on`;
+// The line under a step's thinking for the blocks beside it that the session holds no text of.
+export const heldText = (n) => `And ${n} thinking block${n === 1 ? "" : "s"} with no text in the session`;
+
+// What the tab says where a step has no thinking to show: { title, why, fix, foot }, where fix
+// is { lead, code } for a setting that brings it in later turns, or null when there is nothing
+// to change. Two cases, told apart by what the session holds:
+// - held > 0: the model thought, and the session has the block with no text. Current Claude
+//   models send none unless a summary is asked for, which Claude Code does only with its
+//   showThinkingSummaries setting on; OpenAI never sends the reasoning itself, only a summary,
+//   and only when Codex asks. With text elsewhere in the same turn (summaries) the setting is
+//   on already, so it is not offered: a model can leave a summary out.
+// - held 0: the session has no thinking there. A model can skip it on a step.
+// The session does not say which of its reasons a block has no text for, so the words give the
+// usual one and what stays empty even then. on: the machine the session runs on, whose settings
+// file it is (null: this computer).
+export function emptyThinking({ held = 0, summaries = false, harness = "claude", on = null } = {}) {
+  const codex = harness === "codex";
+  if (!held) return {
+    title: "No thinking before this step",
+    why: `The session has none here. ${codex ? "Models" : "Claude"} can skip thinking on a step, often a simple one.`,
+    fix: null,
+    foot: codex ? "A higher reasoning effort makes thinking more likely." : "If every step says this, check that thinking is on in Claude Code's /config.",
+  };
+  const blocks = held === 1 ? "one thinking block" : `${held} thinking blocks`;
+  const why = `The session has ${blocks} here, but only as an encrypted copy that can't be read.`;
+  if (summaries) return {
+    title: "No summary for this step",
+    why: `${why} Other thinking in this turn has text, so summaries are on. The model sent none for this step.`,
+    fix: null,
+    foot: "There is nothing to change.",
+  };
+  const where = (file) => `${file}${on ? ` on ${on}` : ""}`;
+  if (codex) return {
+    title: "Codex saved no readable thinking",
+    why: `${why} OpenAI shares only a summary of the reasoning, and only when Codex asks for it.`,
+    fix: { lead: `To ask for summaries in new chats, add this line at the top of ${where("~/.codex/config.toml")}:`, code: 'model_reasoning_summary = "auto"' },
+    foot: "This step stays empty. Some new steps can still come without a summary.",
+  };
+  return {
+    title: "Claude Code saved no readable thinking",
+    why: `${why} Claude sends a readable summary only when Claude Code asks for it, and that is off by default.`,
+    fix: { lead: `To see thinking in later turns, add this setting to ${where("~/.claude/settings.json")}:`, code: '"showThinkingSummaries": true' },
+    foot: "If nothing changes, start a new session. This step stays empty, and some new ones can still come without a summary. The setting has no effect on claude -p runs.",
+  };
 }
 
 // One turn's thinking by the Inspector's cell (core/ledger.js: the prompt is cell 0, then each
@@ -242,13 +277,16 @@ export function thinkingFromWire(ok) {
 }
 
 // What the tab says for one row, from a read's answer (entry: { st: "wait" | "ok" | "err",
-// found, cells }) and the row's cell: { st, text, held, note }. note is the one line of a tab
-// with no thinking text to show, said plainly.
-export function thinkingView(entry, cell, harness = "claude") {
-  if (!entry || entry.st === "wait") return { st: "wait", text: "", held: 0, note: "Reading…" };
-  if (entry.st === "err") return { st: "err", text: "", held: 0, note: "Couldn't read the thinking from the session" };
-  if (!entry.found) return { st: "none", text: "", held: 0, note: "The session no longer has this turn" };
+// found, cells }) and the row's cell: { st, text, held, note, empty }. note is one dim line;
+// empty is what a tab with nothing to show says instead (emptyThinking), or null.
+export function thinkingView(entry, cell, harness = "claude", on = null) {
+  const line = (st, note) => ({ st, text: "", held: 0, note, empty: null });
+  if (!entry || entry.st === "wait") return line("wait", "Reading…");
+  if (entry.st === "err") return line("err", "Couldn't read the thinking from the session");
+  if (!entry.found) return line("none", "The session no longer has this turn");
   const c = entry.cells.get(cell);
-  if (!c) return { st: "none", text: "", held: 0, note: "The session has no thinking before this step" };
-  return { st: "ok", text: c.text, held: c.held, note: c.held ? (c.text ? `And ${heldText(c.held, harness)}` : heldText(c.held, harness)) : null };
+  if (c?.text) return { st: "ok", text: c.text, held: c.held, note: c.held ? heldText(c.held) : null, empty: null };
+  const held = c?.held ?? 0;
+  const summaries = held > 0 && [...entry.cells.values()].some((x) => x.text);
+  return { st: held ? "ok" : "none", text: "", held, note: null, empty: emptyThinking({ held, summaries, harness, on }) };
 }
