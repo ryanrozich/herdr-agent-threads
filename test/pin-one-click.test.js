@@ -67,6 +67,47 @@ for (const off of [0, 137]) {
   }, 30000);
 }
 
+// The colour of the pin drawn in turn key's strip: null when it is drawn with none.
+function pinInk(v, cx, key) {
+  const c = frame(v, cx);
+  const from = c.findIndex((e) => e[0] === "id" && (e[1] === `yg:${key}` || e[1] === `ush:${key}`));
+  const at = c.findIndex((e, i) => i > from && e[0] === "svg" && String(e[1]).includes("pin"));
+  expect(from >= 0 && at > from).toBe(true);
+  const ink = c.slice(at + 1, at + 4).find((e) => e[0] === "text_color");
+  return ink ? ink[1] : null;
+}
+function point(v, cx, y, off) {
+  const c = frame(v, cx);
+  const p = { x: 200 * v.zoom(), y: (y - off) * v.zoom() };
+  handlerAfterId(c, "threads-body", "on_mouse_move")({ position: p, local_position: p, bounds: { width: v.width, height: VIEW }, modifiers: {} }, cx);
+}
+
+test("the icons take a colour while the pointer is on their message, closed or open, and lose it when it leaves", async () => {
+  const { v, cx, keys } = await closed(137);
+  const key = keys[1];
+  expect(pinInk(v, cx, key)).toBe(null);
+  const { r, top } = rowAt(v, key);
+  point(v, cx, top + 12, 137);
+  expect(v.hot).toBe(`strip:${key}`);
+  const dim = pinInk(v, cx, key);
+  expect(dim).not.toBe(null);
+  point(v, cx, top + v.stripTop(r) + ROW.META + 20, 137);
+  expect(pinInk(v, cx, key)).toBe(null);
+  point(v, cx, top + 12, 137);
+  handlerAfterId(frame(v, cx), "threads-body", "on_hover")(false, cx);
+  expect(pinInk(v, cx, key)).toBe(null);
+  v.togglePin(key, cx);
+  point(v, cx, rowAt(v, key).top + 12, 137);
+  expect(pinInk(v, cx, key)).not.toBe(dim);
+  v.toggle(key, cx);
+  v.sel = keys[0];
+  frame(v, cx);
+  handlerAfterId(frame(v, cx), "threads-body", "on_hover")(false, cx);
+  expect(pinInk(v, cx, key)).toBe(null);
+  point(v, cx, rowAt(v, `us:${key}`).top + 8, 137);
+  expect(pinInk(v, cx, key)).not.toBe(null);
+}, 30000);
+
 test("a click on the message, or on the reply below the pin, opens the turn and pins nothing", async () => {
   const { v, cx, keys } = await closed();
   for (const [k, dy] of [[0, -ROW.GAP - 8], [1, ROW.META + ROW.GAP + ROW.LINE + ROW.GAP + 8]]) {
