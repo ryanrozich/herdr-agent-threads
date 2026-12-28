@@ -20,7 +20,7 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync,
 import { spawn } from "node:child_process";
 import { connect, createServer as listen } from "node:net";
 import { fileURLToPath } from "node:url";
-import { createServer } from "./index.js";
+import { createServer, KEEP_BYTES } from "./index.js";
 import { CAP_BYTES, MIN_BYTES, cacheDir } from "./searchindex.js";
 import { listenWs } from "./ws.js";
 
@@ -216,7 +216,8 @@ async function main() {
   // starts at and THREADS_SEARCH_INDEX_MAX_MB the size its folder is kept to.
   const mb = (name, fallback) => (Number(process.env[name]) > 0 ? Number(process.env[name]) * 1048576 : fallback);
   const searchIndex = { dir: cacheDir(), minBytes: mb("THREADS_SEARCH_INDEX_MIN_MB", MIN_BYTES), capBytes: process.env.THREADS_SEARCH_INDEX === "0" ? 0 : mb("THREADS_SEARCH_INDEX_MAX_MB", CAP_BYTES) };
-  const server = createServer({ hash: HASH, searchIndex });
+  // THREADS_SERVER_KEEP_MB: the memory the sessions it holds may take together (index.js).
+  const server = createServer({ hash: HASH, searchIndex, keepBytes: mb("THREADS_SERVER_KEEP_MB", KEEP_BYTES) });
   let inflight = 0;
   let idle = null;
   let quitting = false;

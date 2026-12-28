@@ -343,10 +343,10 @@ test("a request the op cannot take is refused by name", async () => {
 });
 
 test("a next from before the session was read again from the top is refused", async () => {
-  const { ask, srv } = server({ keepMs: 0 });
+  const { ask, srv } = server({ keepMs: 0, keepBytes: 0 });
   const first = await ask({ op: "ledger", ...ADDR, limit: 5 });
   expect(typeof first.ok.next).toBe("string");
-  // Another session asked for lets go of this one (keepMs 0); asked for again, it starts over.
+  // Another session asked for lets go of this one (keepBytes 0); asked for again, it starts over.
   await ask({ op: "open", file: staged("--only", "1"), harness: "claude" });
   expect(srv.count()).toBe(1);
   const r = await ask({ op: "ledger", ...ADDR, limit: 5, next: first.ok.next });

@@ -175,8 +175,8 @@ test("rules sent before the session is read mark its turns as they are read, as 
 });
 
 test("a session the server let go of is marked by the same rules when it is named again", async () => {
-  // keepMs 0: naming another session lets go of the first.
-  const server = createServer({ gen: "t", keepMs: 0 });
+  // keepBytes 0: naming another session lets go of the first.
+  const server = createServer({ gen: "t", keepMs: 0, keepBytes: 0 });
   try {
     const ask = async (req) => JSON.parse(await server.handle({ id: "q", v: 1, ...req }));
     const a = claude(transcript(5, (i) => i === 2));
@@ -194,7 +194,7 @@ test("a session the server let go of is marked by the same rules when it is name
 // other requests let in between them, as a long session with costly rules does.
 test("a session is not let go of while its turns are being marked: the open's cursor still stands", async () => {
   let clock = 0;
-  const server = createServer({ gen: "t", markMs: -1, now: () => clock });
+  const server = createServer({ gen: "t", markMs: -1, keepBytes: 0, now: () => clock });
   try {
     const ask = async (req) => JSON.parse(await server.handle({ id: "q", v: 1, ...req }));
     const a = claude(transcript(40, (i) => i % 2 === 0));
