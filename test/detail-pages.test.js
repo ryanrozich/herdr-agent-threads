@@ -14,7 +14,7 @@ import { slug } from "../mods/agent-threads/session.js";
 import { capabilities } from "../mods/agent-threads/server/protocol.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { chars, PAGE, WIN_ROWS, IN_CAP, OUT_CAP, COPY_MAX, MSG_PAGE, KEEP } from "../mods/agent-threads/pages.js";
-import { pageBusy } from "../mods/agent-threads/pagepane.js";
+import { pageBusy, pageNow } from "../mods/agent-threads/pagepane.js";
 import { callView, bodyState } from "../mods/agent-threads/detail.js";
 import { scrollPos } from "../mods/agent-threads/ui.js";
 
@@ -216,6 +216,17 @@ test("the pages are let go when the detail moves to another call, and when it cl
   frame(v, cx);
   tick();
   expect([q.held, v.dpage]).toEqual([0, null]);
+}, 60000);
+
+test("no page of a long result is read while the detail shows Timing, and Output reads it when it is picked", async () => {
+  const { v, cx, firstRead, open, tick, reads } = await pagePane(0);
+  v.dtab = "timing";
+  await firstRead();
+  for (let k = 0; k < 20; k++) { frame(v, cx); tick(); await Bun.sleep(2); }
+  expect([v.dwant.tab, reads.length, pageNow(v)]).toEqual(["timing", 0, null]);
+  v.dtab = "result";
+  const p = await open();
+  expect([v.dwant.tab, p.pages.length > 0, reads.length > 0]).toEqual(["result", true, true]);
 }, 60000);
 
 test("a pager keeps only the pages near the view, so a long result is never all held", async () => {
