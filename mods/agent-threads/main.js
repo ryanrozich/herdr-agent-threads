@@ -4142,6 +4142,8 @@ export default class Threads extends View {
     this.readClaim = null;
     this.readStalls = 0;
     this.restart(s, true);
+    // A person's ask starts the looks of a silent machine over (lostDue).
+    if (s.lost) s.lost.since = Date.now();
     this.read(cx);
     cx.notify();
   }

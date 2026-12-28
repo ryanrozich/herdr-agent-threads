@@ -355,4 +355,9 @@ test("a read that gets no answer is made again within seconds for two minutes, t
   click({}, cx);
   await waitFor(() => !v.reading && !v.resolving);
   expect(Date.now() - v.current().lost.since).toBeLessThan(60000);
+  // So does the Retry of a session with no turns to keep.
+  v.current().lost.since = Date.now() - 121000;
+  v.retryRead(cx);
+  await waitFor(() => !v.reading && v.current()?.lost);
+  expect(Date.now() - v.current().lost.since).toBeLessThan(60000);
 }, 60000);
