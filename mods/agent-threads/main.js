@@ -880,7 +880,7 @@ async function startServerNow(on, dir, hash) {
     }
     const h = await helloOnce(on, dir, hash);
     if (h.h || (h.why !== "no answer" && h.code !== 7)) return Boolean(h.h);
-    if (on && h.code == null) await exec("sleep", ["0.5"]).catch(() => null);
+    if (on && h.code == null) await exec("sh", ["-c", "sleep 0.5"]).catch(() => null);
   }
   return false;
 }

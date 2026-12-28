@@ -347,7 +347,7 @@ test("a read that gets no answer is made again within seconds for two minutes, t
   every(cx);
   expect(reads).toBe(1);
   // Retry: looked at every few seconds again.
-  const spec = v.lostSpec({});
+  const spec = v.lostSpec(new Proxy({}, { get: () => "#101010" }));
   H.rec = [];
   spec[4]();
   const click = H.rec.find((c) => c[0] === "on_click").at(-1);
