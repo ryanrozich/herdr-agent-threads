@@ -17,6 +17,7 @@ import { cutHead, droppedOf, dropLook, forgetSize, growHead, measure, openTail, 
 import { feedAgain, feedReset } from "./ledgerfeed.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
 import { firstKey, heldBefore } from "./core/held.js";
+import { apply } from "./core/turns.js";
 
 // How many turns a page holds, how many when the pane reaches for a turn far back or wants every
 // turn (a Trajectory with no rows from the server: the server's most), how many turns the
@@ -88,6 +89,39 @@ export function endShift(old, fresh) {
   for (let i = fresh.length - 1; i >= 0; i--) if (fresh[i].ts === o.ts && fresh[i].prompt === o.prompt) return i - (old.length - 1);
   return fresh.length - old.length;
 }
+
+// ---- the end of a file on another machine, read with no server (main.js read) ----
+// The harnesses whose file is read by bytes (server/index.js has the same for its own tail).
+const TAILS = new Set(["claude", "codex", "pi", "antigravity"]);
+export const tailable = (harness) => TAILS.has(harness);
+// Session t is to be read from byte at, in the middle of its file. Its first turn stands for the
+// one that began before there: it has no prompt, and takes what the end of the file holds of it.
+export function startTail(t, at) {
+  t.offset = at;
+  apply(t, { k: "p", o: "human", t: "", ts: null });
+  t.seed = t.version;
+}
+// The turns of t, read so to the end of the file, shown in s as a server's tail is (openEnd):
+// numbered from 1, with s.endTail, until the whole session takes their place. Whether there are
+// any: the turn from before is shown only when it is all there is.
+export function showTail(s, t) {
+  const partial = t.turns.length === 1;
+  if (partial && !(t.turns[0].v > t.seed)) return false;
+  if (!partial) cutHead(t, 1);
+  forgetWin(s);
+  forgetSize(s);
+  forgetSize(t);
+  // When the session started is not known from its end, and nothing of the whole file is read yet.
+  Object.assign(s, t, { offset: 0, startedAt: null, open: [], calls: new Map(), xTurn: null, updateAt: null, guess: null });
+  delete s.seed;
+  openTail(s, 0);
+  s.endTail = { size: t.offset, partial, left: 0 };
+  measure(s);
+  return true;
+}
+// Whether a tail shown so goes on as the tail of a server with these capabilities: every pane on
+// s takes a session by its end from it. Else the session starts over.
+export const tailKept = (p, s, caps) => Boolean(s.endTail && s.turns.length && endOk(caps) && !everyTurn(p, s) && !sideOn(s, p));
 
 // The newest page of session s, asked of its server before anything else. "page": the
 // session's newest turns by their numbers, with its count and cursor: the pane holds those,
@@ -628,7 +662,9 @@ export function renewIn(p, s, t) {
   const start = droppedOf(t);
   const both = Math.min(held, start + t.turns.length);
   const [a, b] = [s.turns[both - cut - 1], t.turns[both - start - 1]];
-  const file = Boolean(s.cursor?.head) && s.cursor.head === t.cursor?.head;
+  // One read by slice 1's reader has no cursor: its file's head is its own.
+  const head = (s.cursor ?? s).head;
+  const file = Boolean(head) && head === t.cursor?.head;
   const w = WIN.get(s);
   const reached = file && w?.floor && stands(s, w) ? { floor: w.floor, land: w.land, by: w.by, at: w.at, kept: w.kept ?? [] } : null;
   const same = file && Boolean(a && b) && a.ts === b.ts && a.prompt === b.prompt;

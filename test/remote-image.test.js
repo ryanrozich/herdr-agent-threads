@@ -590,7 +590,7 @@ test("a prompt whose images the server cannot find shows the plain tile, as on t
   expect(asked.length).toBe(turns.length);
 }, 60000);
 
-test("a machine that stops answering is asked once, not once for every image of every prompt", async () => {
+test("a machine that stops answering is asked for one image, not for every image of every prompt", async () => {
   const m = fakeMachine("m6");
   claudeOn(m, fixture("--extra", "2", "--images"));
   const { asked } = serveWith("m6", () => "lost");
@@ -598,7 +598,8 @@ test("a machine that stops answering is asked once, not once for every image of 
   const turns = imageTurns(v);
   expect(turns.reduce((n, t) => n + t.images.length, 0)).toBeGreaterThan(2);
   expect(await settle(v, cx, () => turns.every((t) => v.imgState(t) === "remote") && idle(v))).toBe(true);
-  expect(asked.length).toBe(1);
+  // Twice: a request that gets no answer is made once more before the server is given up.
+  expect(asked.length).toBe(2);
   expect(words(v, cx)).toContain("Image on m6, not shown yet");
   // The follow loop sees the server answer again: the pane draws once, by itself, so the tiles
   // are asked for again. Seeing it up a second time draws nothing, nor does another machine's.

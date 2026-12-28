@@ -18,6 +18,8 @@ setup();
 afterEach(cleanup);
 
 const ledgers = (st) => st.reqs.filter((r) => r.op === "ledger");
+// The pulls: each one's first page, whatever pages follow it.
+const pulls = (st) => ledgers(st).filter((r) => !r.next);
 // The pane's checks run as its draws and its 1 s timer ask for them (olderCheck), until `until`.
 // also: another pane on the session, checked in the same rounds.
 async function checkUntil(v, cx, until, tries = 40, also = null) {
@@ -63,7 +65,7 @@ test("a Trajectory beside the Chat lists every turn of a 700-turn session while 
   // The turns stayed out of the pane.
   expect(s.turns.length).toBe(50);
   expect(older(st)).toEqual([]);
-  expect(ledgers(st).length).toBe(1);
+  expect(pulls(st).length).toBe(1);
   expect(note(v)).toBe("Showing the newest 50 of 700 turns. Older turns load as you scroll up");
   // It draws, and each row says its turn's number in the whole session, held or not.
   draw(side, scx);
@@ -89,7 +91,28 @@ test("a Trajectory beside the Chat lists every turn of a 700-turn session while 
   // Nothing more is asked for while nothing changes.
   side.olderCheck(scx);
   v.olderCheck(scx);
-  expect(ledgers(st).length).toBe(1);
+  expect(pulls(st).length).toBe(1);
+}, 60000);
+
+test("the rows from m1 come in a small page first and are listed as they come, down from the newest, with the counts waiting", async () => {
+  const st = {};
+  const seen = [];
+  const { side, scx, s } = await chatAndSide(6000, st);
+  scx.notifyHook = () => { const L = side.ledger(); seen.push([nos(side)[0], nos(side).length, L.feeding, side.ledgerHeld(L)]); };
+  expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+  scx.notifyHook = null;
+  const asked = ledgers(st);
+  expect(asked.length).toBeGreaterThan(2);
+  // A page whose rows are not made yet is asked for again at the same size.
+  expect(asked.map((r) => r.max ?? null).filter((x, i, l) => x !== l[i - 1])).toEqual([262144, 524288, null]);
+  // Each page's rows were listed before the last came, every turn from the first shown on.
+  const part = seen.filter((x) => x[2] && x[1] > 50);
+  expect(part.length).toBeGreaterThan(0);
+  expect(part[0][0]).toBeGreaterThan(1);
+  expect(part.every((x) => x[1] === 6000 - x[0] + 1 && x[3])).toBe(true);
+  expect(nos(side)).toEqual(seq(1, 6000));
+  expect(side.ledgerHeld(side.ledger())).toBe(false);
+  expect(s.turns.length).toBe(50);
 }, 60000);
 
 test("a Trajectory pane that reads the session itself opens at its end and lists every turn", async () => {
@@ -123,7 +146,7 @@ test("the row of a turn that is not held, picked, brings the turns back to it, a
   expect(side.selIdOf(side.turnOfRow(side.tsel))).not.toBe(null);
   expect(v.findTurn("0:1").prompt).toBe("prompt 600");
   // No rows were asked for again: the pane makes the rows of the turns it holds.
-  expect(ledgers(st).length).toBe(1);
+  expect(pulls(st).length).toBe(1);
   // Up and down go on across the turns held and not.
   side.ledgerAction("lprev", scx);
   expect(side.tsel).toBe("tr:0:1:0");
@@ -178,7 +201,7 @@ test("the turns far from the view are let go with a Trajectory open, once their 
   side.ttop = "0:120";
   expect(await checkUntil(v, cx, () => s.turns.length === WIN_KEEP, 40, both)).toBe(true);
   expect(droppedOf(s)).toBe(500);
-  expect(ledgers(st).length).toBe(2);
+  expect(pulls(st).length).toBe(2);
   expect(side.tsel).toBe("tr:0:50:1");
   expect(side.tselAuto).toBe("old:0:450");
   expect(side.ttop).toBe("old:0:420");
@@ -199,7 +222,7 @@ test("a turn written while the Trajectory lists a session held by its end is add
   await checkUntil(side, scx, () => false, 2);
   expect(nos(side)).toEqual(seq(1, 301));
   expect(side.ledger().feeding).toBe(false);
-  expect(ledgers(st).length).toBe(1);
+  expect(pulls(st).length).toBe(1);
 }, 60000);
 
 test("a server whose ledger fails is asked again after a pause, and after three failures every turn is brought as before", async () => {
@@ -208,7 +231,7 @@ test("a server whose ledger fails is asked again after a pause, and after three 
   expect(await waitFor(() => feedOf(s).fails === 1 && !feedOf(s).out, 5000)).toBe(true);
   // Within the pause nothing is asked.
   side.olderCheck(scx);
-  expect(ledgers(st).length).toBe(1);
+  expect(pulls(st).length).toBe(1);
   expect(older(st)).toEqual([]);
   feedOf(s).wait = 0;
   expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
@@ -251,11 +274,11 @@ test("a server replaced while the Trajectory lists a session held by its end giv
   expect(side.tscrollTo).toBe("tr:0:3:0");
   // The rows it had were another server's: they stay listed, and are asked for again.
   expect(nos(side)).toEqual(seq(1, 130));
-  expect(ledgers(st).length).toBe(1);
-  expect(await checkUntil(side, scx, () => ledgers(st).length === 2 && !feedOf(s).out)).toBe(true);
+  expect(pulls(st).length).toBe(1);
+  expect(await checkUntil(side, scx, () => pulls(st).length === 2 && !feedOf(s).out)).toBe(true);
   expect(feedOf(s)).toMatchObject({ gen: "endwin-2", redo: 0, lo: 1, hi: 80 });
   expect(nos(side)).toEqual(seq(1, 130));
-  expect(ledgers(st).length).toBe(2);
+  expect(pulls(st).length).toBe(2);
   const shown = side.ledgerRows();
   expect(shown[side.ledgerSel(shown)].text).toBe("reply 20");
 }, 60000);

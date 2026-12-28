@@ -256,15 +256,18 @@ test("a read that finds the machine silent once asks it again after half a secon
   expect(v.bannerTitles()).toEqual([]);
 }, 60000);
 
-test("the follow's wait of 25 s asks Herdr for 55 s, not Herdr's own 30", async () => {
+test("the follow's wait of 25 s asks Herdr for 55 s, not Herdr's own 30, and a hello for 15", async () => {
   const m = fakeMachine("m1");
   claudeOn(m, fixture("--only", "3"));
   serve("m1");
   const { v } = await paneOn("m1/t4");
-  await waitFor(() => H.log.some((e) => e[0] === "exec-time"));
-  const asked = H.log.filter((e) => e[0] === "exec-time" && e[1] === "m1");
-  expect(asked.length).toBeGreaterThan(0);
-  expect(asked.map((e) => [e[2], e[3], JSON.parse(e[4]).op])).toEqual(asked.map(() => [(v.waitMs ?? 25000) + 30000, "rpc.sh", "follow"]));
+  const timed = () => H.log.filter((e) => e[0] === "exec-time" && e[1] === "m1").map((e) => [e[2], e[3], JSON.parse(e[4]).op]);
+  const of = (op) => timed().filter((e) => e[2] === op);
+  await waitFor(() => of("follow").length > 0);
+  expect(of("follow").length).toBeGreaterThan(0);
+  expect(of("follow").every((e) => e[0] === (v.waitMs ?? 25000) + 30000 && e[1] === "rpc.sh")).toBe(true);
+  expect(of("hello")).toEqual([[15000, "rpc.sh", "hello"], [15000, "rpc.sh", "hello"]]);
+  expect(timed().length).toBe(of("follow").length + of("hello").length);
 }, 60000);
 
 test("Retry on that banner asks the machine again and reads on from the pane's cursor, keeping its turns", async () => {
