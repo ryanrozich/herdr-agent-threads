@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { setup, fakeMachine, H } from "./render-harness.js";
-import { splitAddress, fileKey, sessionKeyOn, coreHash, hasher, hashOrder, REMOTE_FILES, parseHello } from "../mods/agent-threads/remote.js";
+import { splitAddress, fileKey, sessionKeyOn, coreHash, hasher, hashOrder, sharedRun, REMOTE_FILES, parseHello } from "../mods/agent-threads/remote.js";
 import { parsePins } from "../mods/agent-threads/pins.js";
 
 setup();
@@ -68,6 +68,22 @@ describe("sessionKeyOn", () => {
     expect(error).toBe(null);
     expect(Object.keys(store.sessions).sort()).toEqual(["claude:s1", "m1|claude:s1"]);
   });
+});
+
+test("a run is shared while it is under way, and one that never ends does not hold up the next", async () => {
+  let t = 0;
+  let runs = 0;
+  const share = sharedRun(10000, () => t);
+  const lost = () => { runs++; return new Promise(() => {}); };
+  const good = async () => { runs++; return "ok"; };
+  const first = share(lost);
+  t = 9999;
+  expect([share(good) === first, runs]).toEqual([true, 1]);
+  t = 10000;
+  expect([await share(good), runs]).toEqual(["ok", 2]);
+  // Ended, well or not: the next to ask starts its own.
+  await expect(share(async () => { runs++; throw new Error("no"); })).rejects.toThrow("no");
+  expect([await share(good), runs]).toEqual(["ok", 4]);
 });
 
 describe("coreHash", () => {

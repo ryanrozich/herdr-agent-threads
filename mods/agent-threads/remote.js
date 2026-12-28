@@ -79,6 +79,20 @@ export function hasher() {
   };
   return { add, hex: () => hi.toString(16).padStart(8, "0") + lo.toString(16).padStart(8, "0") };
 }
+// One run of a job for all who ask while it is under way: share(start) gives the run's promise.
+// A run Herdr stopped never settles, and no catch or finally of it runs, so one older than ms is
+// taken for lost and the next to ask starts another.
+export function sharedRun(ms, now = Date.now) {
+  let cur = null;
+  return (start) => {
+    if (cur && now() - cur.at < ms) return cur.run;
+    const mine = (cur = { at: now(), run: null });
+    const done = () => { if (cur === mine) cur = null; };
+    mine.run = start();
+    mine.run.then(done, done);
+    return mine.run;
+  };
+}
 // The order the names are hashed in, whatever order they come in.
 export const hashOrder = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
 export function coreHash(texts) {

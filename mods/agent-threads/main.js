@@ -110,7 +110,7 @@ import {
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
 import { ServerSearch, turnMatch } from "./search.js";
-import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
+import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
@@ -674,10 +674,9 @@ function paths(claudeHome, at = null) {
 // too long without a break, and all of them in one go came to that on a busy computer, where the
 // pane then said "Reading" for good. Panes that ask at once share one read.
 let coreTexts = null;
-let coreRead = null;
+const coreRun = sharedRun(10000);
 async function readCore() {
-  if (coreTexts) return coreTexts;
-  coreRead ??= (async () => {
+  return coreTexts ?? coreRun(async () => {
     const by = new Map();
     const h = hasher();
     for (const n of [...REMOTE_FILES].sort(hashOrder)) {
@@ -687,16 +686,9 @@ async function readCore() {
       h.add(n);
       h.add(t);
     }
-    return { texts: REMOTE_FILES.map((n) => [n, by.get(n)]), hash: h.hex() };
-  })();
-  const mine = coreRead;
-  try {
-    const got = await mine;
-    if (got) coreTexts = got;
-    return got;
-  } finally {
-    if (coreRead === mine) coreRead = null;
-  }
+    coreTexts = { texts: REMOTE_FILES.map((n) => [n, by.get(n)]), hash: h.hex() };
+    return coreTexts;
+  });
 }
 // One of the mod's scripts (locate.sh, core/opencode.sh) with its arguments, here or on the
 // machine at names (at.dir: where its scripts are kept there, machineOf). A call that finds
