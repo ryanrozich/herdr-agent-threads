@@ -219,7 +219,7 @@ test("a machine that gives no answer to a pane with turns on screen: the turns s
   expect(v.bannerTitles()).toEqual(["m1 can't be reached"]);
   const shown = texts(v, cx);
   expect(shown.filter((x) => x === "m1 can't be reached").length).toBe(1);
-  expect(shown).toContain("Hc exec: machine m1 is not connected. Tried 3 times. The turns read so far stay here, and Threads looks again every half minute.");
+  expect(shown).toContain("Hc exec: machine m1 is not connected. Tried 3 times. The turns read so far stay here, and Threads keeps looking again by itself.");
   expect(shown.filter((x) => x.includes("Could not read the transcript") || x.includes("Check that it is connected"))).toEqual([]);
   // The Inspector says the same, once.
   H.rec = [];
@@ -228,11 +228,11 @@ test("a machine that gives no answer to a pane with turns on screen: the turns s
   H.rec = null;
   expect(said.filter((x) => x === "m1 can't be reached").length).toBe(1);
   expect(said.filter((x) => x.includes("Could not read the transcript"))).toEqual([]);
-  // Half a minute on, the pane's own timer looks and reads again; the machine answers, and the
+  // Five seconds on, the pane's own timer looks and reads again; the machine answers, and the
   // banner goes with no press.
   H.machines.m1 = m;
-  v.lostAt = Date.now() - 31000;
-  v.current().lost.at = Date.now() - 31000;
+  v.lostAt = Date.now() - 5000;
+  v.current().lost.at = Date.now() - 5000;
   cx.everies.find((t) => t.ms === 5000).fn(cx);
   await waitFor(() => !v.reading && !v.resolving && !v.lost && !v.current()?.error);
   expect([v.lost ?? null, v.current()?.lost ?? null, v.current()?.error ?? null]).toEqual([null, null, null]);
@@ -318,4 +318,41 @@ test("a lookup that finds the machine answering again starts the read that had f
   expect([v.current()?.lost ?? null, v.current()?.error ?? null]).toEqual([null, null]);
   expect(v.bannerTitles()).toEqual([]);
   expect(v.current()?.turns.length).toBe(n);
+}, 60000);
+
+test("a read that gets no answer is made again within seconds for two minutes, then every half minute, and Retry starts that over", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m, fixture("--only", "3"));
+  serve("m1");
+  const { v, cx } = await paneOn("m1/t4");
+  delete H.machines.m1;
+  v.read(cx);
+  await waitFor(() => !v.reading && v.current()?.lost);
+  // Only the read is lost: what the timer does next is the read's own.
+  expect(v.lost ?? null).toBe(null);
+  const every = cx.everies.find((t) => t.ms === 5000).fn;
+  const since = v.current().lost.since;
+  const real = v.read;
+  let reads = 0;
+  v.read = function (...a) { reads++; return real.apply(this, a); };
+  every(cx);
+  expect(reads).toBe(0);
+  v.current().lost.at = Date.now() - 5000;
+  every(cx);
+  expect(reads).toBe(1);
+  await waitFor(() => !v.reading);
+  // Still the same loss, counted from its start.
+  expect(v.current().lost.since).toBe(since);
+  Object.assign(v.current().lost, { since: Date.now() - 121000, at: Date.now() - 5000 });
+  every(cx);
+  expect(reads).toBe(1);
+  // Retry: looked at every few seconds again.
+  const spec = v.lostSpec({});
+  H.rec = [];
+  spec[4]();
+  const click = H.rec.find((c) => c[0] === "on_click").at(-1);
+  H.rec = null;
+  click({}, cx);
+  await waitFor(() => !v.reading && !v.resolving);
+  expect(Date.now() - v.current().lost.since).toBeLessThan(60000);
 }, 60000);

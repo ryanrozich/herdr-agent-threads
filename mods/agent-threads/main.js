@@ -735,11 +735,17 @@ const waitRoom = (ms) => ms + 30000;
 // A lookup on another machine that could not run a command there is made again before the pane
 // says so: LOST_TRIES lookups in all, LOST_WAIT_MS and twice that between them, and no new one
 // once LOST_SPAN_MS have gone by (a command Herdr stopped at its 30 s is tried once more, not
-// twice). A pane that shows the card looks again by itself every LOST_AGAIN_MS, once each time.
+// twice). A pane that says so looks again by itself, once each time (lostDue): at each turn of its
+// 5 s timer for the first LOST_SOON_SPAN_MS, since a link that drops is mostly back in seconds and
+// a call to a machine Herdr has no link to fails at once, then every LOST_AGAIN_MS.
 const LOST_TRIES = 3;
 const LOST_WAIT_MS = 500;
 const LOST_SPAN_MS = 40000;
 const LOST_AGAIN_MS = 30000;
+const LOST_SOON_MS = 4000;
+const LOST_SOON_SPAN_MS = 120000;
+// Whether to ask a silent machine again now: at, the last ask; since, when it went silent.
+const lostDue = (at, since) => Date.now() - (at ?? 0) >= (Date.now() - (since ?? 0) < LOST_SOON_SPAN_MS ? LOST_SOON_MS : LOST_AGAIN_MS);
 // Forgets what the window knows of a machine, and says whether it did. With m, only when it still
 // knows that answer: a call that failed on scripts since put back (by another call's look) does
 // not undo that look, nor have the next one write them again.
@@ -1723,9 +1729,9 @@ export default class Threads extends View {
       // comes back without a press on Retry.
       // A pane that kept its turns (lostNow) looks again the same way, and reads again when it
       // was the read that got no answer.
-      if ((this.res.unreachable || this.lost) && Date.now() - (this.lostAt ?? 0) >= LOST_AGAIN_MS) this.resolve(cx);
+      if ((this.res.unreachable || this.lost) && lostDue(this.lostAt, this.lostSince)) this.resolve(cx);
       const lostRead = this.current()?.lost;
-      if (lostRead && !this.reading && Date.now() - lostRead.at >= LOST_AGAIN_MS) { lostRead.at = Date.now(); this.read(cx); }
+      if (lostRead && !this.reading && lostDue(lostRead.at, lostRead.since)) { lostRead.at = Date.now(); this.read(cx); }
       this.serverCheck(cx);
       // No folder watch for the settings (the folder could not be watched): read it here.
       if (this.prefsPoll) { this.readPrefs(cx); this.readPins(cx); }
@@ -2722,7 +2728,7 @@ export default class Threads extends View {
           let r = this.pinned ? this.pinnedResult() : await look();
           // One command that could not run on the session's machine is not the machine gone:
           // the lookup is made again, quietly, before the pane says so (LOST_TRIES). A pane
-          // that says so already looks once (the 5 s timer's look, every LOST_AGAIN_MS).
+          // that says so already looks once (the 5 s timer's look, lostDue).
           let tries = 1;
           // Retry is a person's ask: the full number of tries.
           const quiet = Boolean(this.res?.unreachable || this.lost) && !this.lostAsked;
@@ -2732,7 +2738,7 @@ export default class Threads extends View {
             tries++;
             r = await look();
           }
-          if (r.unreachable) { r = { ...r, tries: quiet ? ((this.lost ?? this.res).tries ?? 1) + 1 : tries }; this.lostAt = Date.now(); }
+          if (r.unreachable) { r = { ...r, tries: quiet ? ((this.lost ?? this.res).tries ?? 1) + 1 : tries }; this.lostAt = Date.now(); if (!quiet) this.lostSince = this.lostAt; }
           // Closed meanwhile (forget): no session is adopted into a pane that is gone.
           if (this.forgotten) return;
           if (gen !== (this.resolveGen ?? 0)) { this.resolveAgain = true; continue; }
@@ -2786,8 +2792,8 @@ export default class Threads extends View {
   lostSpec(t) {
     const lost = this.lostNow();
     if (!lost) return null;
-    return [t?.blocked, "alert", `${lost.on} can't be reached`, `${lostFoot(lost) ?? "Herdr could not run a command there."} The turns read so far stay here, and Threads looks again every half minute.`,
-      () => [this.button(t, "th-retry", "Retry", (_e, cx) => { forgetMachine(lost.on); this.lostAsked = true; this.resolve(cx); if (this.current()?.lost && !this.reading) this.read(cx); cx.notify(); }, "refresh")]];
+    return [t?.blocked, "alert", `${lost.on} can't be reached`, `${lostFoot(lost) ?? "Herdr could not run a command there."} The turns read so far stay here, and Threads keeps looking again by itself.`,
+      () => [this.button(t, "th-retry", "Retry", (_e, cx) => { forgetMachine(lost.on); this.lostAsked = true; this.resolve(cx); const read = this.current()?.lost; if (read) read.since = Date.now(); if (read && !this.reading) this.read(cx); cx.notify(); }, "refresh")]];
   }
 
   pinnedResult() {
@@ -3305,8 +3311,8 @@ export default class Threads extends View {
           if (s.partial) this.restart(s, true);
           s.error = String(e?.message ?? e);
           // Its machine gave no answer: said once, by the banner (lostNow), and read again
-          // by the 5 s timer every LOST_AGAIN_MS.
-          s.lost = e?.lost ? { ...e.lost, at: Date.now() } : null;
+          // by the 5 s timer (lostDue).
+          s.lost = e?.lost ? { ...e.lost, at: Date.now(), since: s.lost?.since ?? Date.now() } : null;
         }
       } finally {
         if (this.mem) { dropRead(this.mem, gen); releaseRead(this.mem, s, gen); }
