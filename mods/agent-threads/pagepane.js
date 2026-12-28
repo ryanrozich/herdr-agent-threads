@@ -7,7 +7,17 @@ import { Pager, readAll, MSG_PAGE } from "./pages.js";
 import { scrollPos } from "./ui.js";
 import { rowWhole } from "./core/ledger.js";
 
-const tabOf = (pane) => pane.dtab ?? "result";
+// The pages belong to Input and Output. Any other pick (Timing, Thinking, or one a call does
+// not have, where the detail shows Output) goes with Output's.
+// The text the detail shows: "input" or "result", or null on a tab that shows neither (a tab
+// of figures, Thinking), where no page is read. The frame notes the tab shown on the want
+// (main.js trajFrame, with the pick it was found for); with none noted for the pick as it is
+// now, it is the tab picked.
+const tabOf = (pane) => {
+  const w = pane.dwant;
+  const t = (w?.tab && w.tabFor === pane.dtab ? w.tab : pane.dtab) ?? "result";
+  return t === "input" || t === "result" ? t : null;
+};
 
 // A text of the wanted call that one window does not hold (its cut texts say so, detail.js
 // callView) gets a Pager and a scroll place of its own for its tab, made here from the entry
@@ -50,7 +60,7 @@ export function pageTick(pane, cx, w, c, newHandle) {
 // first window between the two.
 export function pageNow(pane) {
   const d = pane.dpage;
-  return d && d.key === pane.dwant?.key ? d[tabOf(pane)] : null;
+  return d && d.key === pane.dwant?.key ? d[tabOf(pane)] ?? null : null;
 }
 // Whether the wanted call's pages have work for the timer: texts it has not looked at yet, a
 // page of the shown tab to read or being read, or a window to draw where the view went.
