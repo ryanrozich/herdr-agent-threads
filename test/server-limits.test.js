@@ -8,7 +8,8 @@ import { spawn } from "node:child_process";
 import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createServer } from "../mods/agent-threads/server/index.js";
+import { createServer, restartSession } from "../mods/agent-threads/server/index.js";
+import { newSession } from "../mods/agent-threads/core/turns.js";
 import { assemble, daemonEnv, daemonPaths, pullAll, refBuild, root, rpcRun, serve, sessionDiff, stopDaemons } from "./server-harness.js";
 
 const S = serve();
@@ -183,7 +184,9 @@ test("a session a client followed for minutes stays past the memory budget until
   try {
     const [a, b] = [copy(), copy()];
     const { cursor } = JSON.parse(await srv.handle(req("open", a))).ok;
-    const follow = srv.handle(req("follow", a, { cursor, wait_ms: 1000 }));
+    const follow = srv.handle(req("follow", a, { cursor, wait_ms: 1500 }));
+    // The follow's own look at the file is over before the clock moves, so only its end counts.
+    await new Promise((r) => setTimeout(r, 700));
     clock += 5 * 60000;
     await follow;
     await srv.handle(req("open", b));
@@ -193,6 +196,40 @@ test("a session a client followed for minutes stays past the memory budget until
     expect(srv.count()).toBe(1);
   } finally { srv.close(); }
 }, 30000);
+
+test("a session past the memory budget goes with no further request once it is unused long enough, and the one used last stays", async () => {
+  // keepMs is under a minute here, so it is also how long an unused session is safe.
+  const srv = createServer({ keepMs: 200, keepBytes: 1 });
+  try {
+    for (const f of [copy(), copy(), copy()]) await srv.handle(req("open", f));
+    for (let i = 0; i < 100 && srv.count() > 1; i++) await new Promise((r) => setTimeout(r, 50));
+    expect(srv.count()).toBe(1);
+  } finally { srv.close(); }
+}, 30000);
+
+for (const [op, extra] of [["ledger", { limit: 5 }], ["turn", { n: 1 }]]) test(`what a ${op} request adds to a session counts at once: the older one goes with that request`, async () => {
+  let clock = Date.parse("2026-11-01T09:00:00Z");
+  const [a, b] = [copy(), copy()];
+  const one = createServer();
+  await one.handle(req("open", a));
+  const keepBytes = one.held() * 2 + 1;
+  one.close();
+  const srv = createServer({ now: () => clock, keepBytes });
+  try {
+    await srv.handle(req("open", a));
+    await srv.handle(req("open", b));
+    clock += 2 * 60000;
+    expect(srv.count()).toBe(2);
+    expect(JSON.parse(await srv.handle(req(op, b, extra))).error).toBe(undefined);
+    expect(srv.count()).toBe(1);
+  } finally { srv.close(); }
+}, 30000);
+
+test("a session read again from the top lets go of the rows made from the old file's turns", () => {
+  const e = { s: newSession("a", "a"), base: 0, tail: null, ledger: { all: [] } };
+  restartSession(e);
+  expect(e.ledger).toBe(null);
+});
 
 test("a lock whose pid is now another live process, with no socket answering, is taken over", async () => {
   const h = mkdtempSync("/tmp/atd-");

@@ -319,6 +319,8 @@ export function restartSession(e) {
   e.base = s.version;
   // The old file's tail is not the new file's.
   if (e.tail) e.tail = null;
+  // Its ledger rows hold the old file's turns, which heldBytes does not count.
+  if (e.ledger) e.ledger = null;
 }
 
 export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null } = {}) {
@@ -368,16 +370,29 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     return e;
   }
   // Lets go of the oldest sessions past the memory budget (see KEEP_BYTES), never cur, the one
-  // being asked for.
+  // asked for last. Called when a request names a session and when what one holds has grown or
+  // its work has ended; while the sessions are past the budget it runs again, with no request,
+  // once the next of them is unused long enough.
+  let sweepTimer = null;
   function sweep(cur) {
+    if (closed) return;
     const t = now();
     const active = Math.min(ACTIVE_MS, keepMs);
-    const idle = [...sessions.values()].filter((e) => e !== cur && !e.follows.size && !e.reading && !e.marking && t - e.used >= active).sort((a, b) => a.used - b.used);
+    const free = [...sessions.values()].filter((e) => e !== cur && !e.follows.size && !e.reading && !e.marking).sort((a, b) => a.used - b.used);
     let bytes = 0;
     for (const e of sessions.values()) bytes += heldBytes(e);
-    for (const e of idle) {
-      if (bytes > keepBytes) { bytes -= heldBytes(e); forget(e); }
-      else if (t - e.used >= keepMs) index.forget(e);
+    let next = null;
+    for (const e of free) {
+      const unused = t - e.used;
+      if (bytes > keepBytes && unused >= active) { bytes -= heldBytes(e); forget(e); }
+      else if (bytes > keepBytes) next ??= active - unused;
+      else if (unused >= keepMs) index.forget(e);
+    }
+    cancel(sweepTimer);
+    sweepTimer = null;
+    if (next != null) {
+      sweepTimer = later(Math.max(1, next), () => { sweepTimer = null; sweep([...sessions.values()].reduce((a, b) => (b.used >= (a?.used ?? 0) ? b : a), null)); });
+      sweepTimer.unref?.();
     }
     sweepDetails();
   }
@@ -412,7 +427,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         wake(e);
         index.poke(e, false);
         // Its size is known only now.
-        if (!closed) sweep(e);
+        sweep(e);
       }
     })();
     e.reading.catch(() => {});
@@ -478,6 +493,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         e.used = now();
         mine.marking = null;
         wake(e);
+        sweep(e);
       }
     };
     // A session that takes one pass is marked before this returns.
@@ -708,6 +724,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       e.snaps.delete(key(tv));
       e.snaps.set(key(tv), all);
       while (e.snaps.size > SNAPS) e.snaps.delete(e.snaps.keys().next().value);
+      sweep(e);
     }
     const at = Math.min(req.at ?? 0, all.length);
     const room = CAP - 1 - Buffer.byteLength(JSON.stringify(reply(req.id, { n: req.n, json: "", at, of: all.length, tv }, req.v)));
@@ -1030,6 +1047,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         signal?.removeEventListener("abort", drop);
         e.follows.delete(f);
         e.used = now();
+        sweep(e);
         const fresh = woke === "new" ? e.fresh.splice(0) : [];
         const s = e.s;
         resolve(woke == null ? null : JSON.stringify(reply(req.id, { woke, cursor: cursorOf(s, GEN), count: s.turns.length, fresh, replaced: stale(e, req.cursor) }, req.v)));
@@ -1229,6 +1247,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     // The build lets other requests run: one of them may have read the session again from the top.
     if (again()) return again();
     e.used = now();
+    sweep(e);
     const s = e.s;
     const seq = cursorOf(s, GEN).seq;
     const max = req.max ?? CAP;
@@ -1320,6 +1339,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       sub.done = true;
       e.follows.delete(sub);
       e.used = now();
+      sweep(e);
       watchDone(e);
     };
     return { id: sub.id, take, close };
