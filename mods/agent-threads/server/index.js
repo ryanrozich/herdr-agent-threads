@@ -34,14 +34,23 @@ const READ_ERR_CHARS = 200;
 const RUN_MS = 120000;
 // How long a session's watchers stay after its last follow returned.
 const WATCH_KEEP_MS = 30000;
-// Sessions no request asked for in KEEP_MS are let go, and past IDLE_KEEP sessions unused for
-// ACTIVE_MS the oldest go first; one with a follow out or a read going stays. A cursor from
-// before is answered as replaced (retired below).
+// The sessions held stay while they take no more than KEEP_BYTES of memory together (heldBytes).
+// Past it the ones unused for ACTIVE_MS go, the one asked for longest ago first; one with a
+// follow out, a read or a marking going stays, and counts as used when that ends. A cursor
+// from before is answered as replaced (retired below). KEEP_MS: how long a call's result is
+// kept after its last request, and an unused session's search index stays open (its file is
+// locked to every other server meanwhile).
+export const KEEP_BYTES = 256 * 1024 * 1024;
 const KEEP_MS = 600000;
 // How many subagent transcripts' reads are kept for the steps op.
 const STEP_READS = 4;
 const ACTIVE_MS = 60000;
-const IDLE_KEEP = 4;
+// The memory a session takes, from its turns' sizes (sizeOf): HELD_BASE, HELD_TURNS times the
+// sizes, and HELD_ROWS times them again once its ledger rows are made. Set above what Node's
+// heap grew by for six sessions of 37 to 580 MB, which took 0.9 to 34 MB with their rows.
+const HELD_BASE = 512 * 1024;
+const HELD_TURNS = 3;
+const HELD_ROWS = 1.5;
 // The big turns kept as text per session, so every piece of one comes from one version of it.
 const SNAPS = 2;
 // The search streams whose newest seq is remembered; past it the oldest is let go.
@@ -234,6 +243,19 @@ export function sizeOf(t) {
   SIZES.set(t, { v: t.v, size });
   return size;
 }
+// About the bytes of memory a session the server holds takes. The turns are added up again only
+// when the session changed.
+export function heldBytes(e) {
+  const s = e.s;
+  if (e.sized?.s !== s || e.sized.v !== s.version || e.sized.n !== s.turns.length) {
+    let sum = 0;
+    for (const t of s.turns) if (t) sum += sizeOf(t);
+    e.sized = { s, v: s.version, n: s.turns.length, sum };
+  }
+  let snaps = 0;
+  for (const x of e.snaps.values()) snaps += x.length * 2;
+  return HELD_BASE + e.sized.sum * (HELD_TURNS + (e.ledger ? HELD_ROWS : 0)) + snaps;
+}
 // A turn with no reply text and no steps: its number, version, times, the start of its prompt,
 // its size (sizeOf), how many tool calls it made, and which of FLAGS it has.
 const FLAGS = ["agent", "cmd", "done", "interrupted", "self"];
@@ -297,9 +319,11 @@ export function restartSession(e) {
   e.base = s.version;
   // The old file's tail is not the new file's.
   if (e.tail) e.tail = null;
+  // Its ledger rows hold the old file's turns, which heldBytes does not count.
+  if (e.ledger) e.ledger = null;
 }
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, runMs = RUN_MS, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null } = {}) {
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
   const sessions = new Map();
   // The version each session let go of had, by file: one asked for again starts above it, so a
@@ -345,12 +369,31 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     sweep(e);
     return e;
   }
-  // Lets go of the sessions no request wants (see KEEP_MS), never cur, the one being asked for.
+  // Lets go of the oldest sessions past the memory budget (see KEEP_BYTES), never cur, the one
+  // asked for last. Called when a request names a session and when what one holds has grown or
+  // its work has ended; while the sessions are past the budget it runs again, with no request,
+  // once the next of them is unused long enough.
+  let sweepTimer = null;
   function sweep(cur) {
+    if (closed) return;
     const t = now();
     const active = Math.min(ACTIVE_MS, keepMs);
-    const idle = [...sessions.values()].filter((e) => e !== cur && !e.follows.size && !e.reading && !e.marking && t - e.used >= active).sort((a, b) => a.used - b.used);
-    idle.forEach((e, i) => { if (t - e.used >= keepMs || idle.length - i > IDLE_KEEP) forget(e); });
+    const free = [...sessions.values()].filter((e) => e !== cur && !e.follows.size && !e.reading && !e.marking).sort((a, b) => a.used - b.used);
+    let bytes = 0;
+    for (const e of sessions.values()) bytes += heldBytes(e);
+    let next = null;
+    for (const e of free) {
+      const unused = t - e.used;
+      if (bytes > keepBytes && unused >= active) { bytes -= heldBytes(e); forget(e); }
+      else if (bytes > keepBytes) next ??= active - unused;
+      else if (unused >= keepMs) index.forget(e);
+    }
+    cancel(sweepTimer);
+    sweepTimer = null;
+    if (next != null) {
+      sweepTimer = later(Math.max(1, next), () => { sweepTimer = null; sweep([...sessions.values()].reduce((a, b) => (b.used >= (a?.used ?? 0) ? b : a), null)); });
+      sweepTimer.unref?.();
+    }
     sweepDetails();
   }
   function forget(e) {
@@ -380,8 +423,11 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         throw err;
       } finally {
         e.reading = null;
+        e.used = now();
         wake(e);
         index.poke(e, false);
+        // Its size is known only now.
+        sweep(e);
       }
     })();
     e.reading.catch(() => {});
@@ -444,8 +490,10 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       } finally {
         done = true;
         e.marking--;
+        e.used = now();
         mine.marking = null;
         wake(e);
+        sweep(e);
       }
     };
     // A session that takes one pass is marked before this returns.
@@ -676,6 +724,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       e.snaps.delete(key(tv));
       e.snaps.set(key(tv), all);
       while (e.snaps.size > SNAPS) e.snaps.delete(e.snaps.keys().next().value);
+      sweep(e);
     }
     const at = Math.min(req.at ?? 0, all.length);
     const room = CAP - 1 - Buffer.byteLength(JSON.stringify(reply(req.id, { n: req.n, json: "", at, of: all.length, tv }, req.v)));
@@ -997,6 +1046,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         cancel(timer);
         signal?.removeEventListener("abort", drop);
         e.follows.delete(f);
+        e.used = now();
+        sweep(e);
         const fresh = woke === "new" ? e.fresh.splice(0) : [];
         const s = e.s;
         resolve(woke == null ? null : JSON.stringify(reply(req.id, { woke, cursor: cursorOf(s, GEN), count: s.turns.length, fresh, replaced: stale(e, req.cursor) }, req.v)));
@@ -1196,6 +1247,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     // The build lets other requests run: one of them may have read the session again from the top.
     if (again()) return again();
     e.used = now();
+    sweep(e);
     const s = e.s;
     const seq = cursorOf(s, GEN).seq;
     const max = req.max ?? CAP;
@@ -1286,6 +1338,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       if (sub.done) return;
       sub.done = true;
       e.follows.delete(sub);
+      e.used = now();
+      sweep(e);
       watchDone(e);
     };
     return { id: sub.id, take, close };
@@ -1397,6 +1451,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // How many sessions it holds now, and how many of them hold a tail.
   const count = () => sessions.size;
   const tails = () => [...sessions.values()].filter((e) => e.tail).length;
+  // About the memory they take together.
+  const held = () => [...sessions.values()].reduce((sum, e) => sum + heldBytes(e), 0);
 
   // How many calls' results it keeps for their later pages (detail, revision 2).
   const kept = () => details.size;
@@ -1404,5 +1460,5 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // What a session's search index is doing (tests and the bench), or null for one not held.
   const searchIndexOf = (file) => (sessions.has(file) ? index.stateOf(sessions.get(file)) : null);
 
-  return { handle, connection, close, waiting, count, kept, tails, subscribe, gen: GEN, sleep, searchIndexOf };
+  return { handle, connection, close, waiting, count, held, kept, tails, subscribe, gen: GEN, sleep, searchIndexOf };
 }
