@@ -114,8 +114,11 @@ export function shed(turn) {
 // file. The top-of-file read is the fallback: for a turn whose time is not a line's (no such
 // line found), when the read from there does not find the turn, and when another turn with the
 // same time and prompt follows it there: which of them is wanted is told by n alone.
-// Returns { found, cells }: found false when the session no longer has that turn.
-export async function readThinking({ read, seek = null, ts = null, prompt = null, n = null, alive = null, base = 1 << 20 }) {
+// head: prompt is only the turn's first that many characters (a request to the session server
+// carries no more: PROMPT_HEAD), so a turn matches when its prompt starts with it.
+// Returns { found, cells }: found false when the session no longer has that turn, with
+// missing true when the session's file is not there.
+export async function readThinking({ read, seek = null, ts = null, prompt = null, head = null, n = null, alive = null, base = 1 << 20 }) {
   if (seek && ts != null) {
     let from = null;
     try { from = seekOffset(await seek(new Date(ts).toISOString())); } catch { from = null; }
@@ -123,11 +126,11 @@ export async function readThinking({ read, seek = null, ts = null, prompt = null
     if (from != null && from > 0) {
       // From its own line the turn is the first with its time and prompt: its number from the
       // session's first turn means nothing here.
-      const got = await readFrom({ read, ts, prompt, n: null, alive, base, from });
+      const got = await readFrom({ read, ts, prompt, head, n: null, alive, base, from });
       if (!got || (got.found && !(got.twin && n != null))) return got;
     }
   }
-  return readFrom({ read, ts, prompt, n, alive, base, from: 0 });
+  return readFrom({ read, ts, prompt, head, n, alive, base, from: 0 });
 }
 // The offset in a seek's answer, or null.
 export function seekOffset(text) {
@@ -137,11 +140,11 @@ export function seekOffset(text) {
   }
   return null;
 }
-async function readFrom({ read, ts, prompt, n, alive, base, from }) {
+async function readFrom({ read, ts, prompt, head, n, alive, base, from }) {
   const s = newSession("thinking", "");
   s.offset = from;
   const named = ts != null || prompt != null;
-  const isIt = (t) => (ts == null || t.ts === ts) && (prompt == null || t.prompt === prompt);
+  const isIt = (t) => (ts == null || t.ts === ts) && (prompt == null || (head != null ? String(t.prompt ?? "").slice(0, head) : t.prompt) === prompt);
   const at = () => {
     if (!named) return n != null && n <= s.turns.length ? n - 1 : -1;
     let first = -1;
@@ -158,6 +161,7 @@ async function readFrom({ read, ts, prompt, n, alive, base, from }) {
   for (let guard = 0; guard < 1e6 && chunk; guard++) {
     if (alive && !alive()) return null;
     const r = parseChunk(await read(s.offset, chunk));
+    if (r.missing) return { found: false, cells: new Map(), missing: true };
     s.size = r.size;
     for (const e of r.events) apply(s, e);
     s.offset += r.used;
@@ -171,6 +175,70 @@ async function readFrom({ read, ts, prompt, n, alive, base, from }) {
   const turn = s.turns[i] ?? null;
   const twin = Boolean(turn) && named && s.turns.slice(i + 1).some(isIt);
   return { found: Boolean(turn), cells: turn ? turnThinking(turn) : new Map(), ...(twin ? { twin } : null) };
+}
+
+// ---- a read's answer as the session server sends it (server/index.js thinking) ----
+// How much of a turn's prompt a request carries to name the turn.
+export const PROMPT_HEAD = 2000;
+// The most characters of thinking one answer carries, as JSON text.
+export const WIRE_CHARS = 300000;
+// The most UTF-8 bytes of an answer's cells, their own fields included, so that the reply stays
+// under the server's 1 MiB limit however many cells it has and whatever is around them.
+export const WIRE_BYTES = 1000000;
+// How much of text fits in chars characters and bytes UTF-8 bytes as JSON text, its two quotes
+// included: { keep, chars, bytes }, keep in the text's own characters, never half of a pair.
+function fits(text, chars, bytes) {
+  let c = 2;
+  let b = 2;
+  let i = 0;
+  while (i < text.length) {
+    const u = text.charCodeAt(i);
+    const low = u >= 0xd800 && u <= 0xdbff ? text.charCodeAt(i + 1) : 0;
+    const pair = low >= 0xdc00 && low <= 0xdfff;
+    let dc = 1;
+    let db = 1;
+    if (pair) { dc = 2; db = 4; }
+    else if (u === 34 || u === 92 || u === 8 || u === 9 || u === 10 || u === 12 || u === 13) dc = db = 2;
+    // Another control character, or half a pair on its own, is written as \uXXXX.
+    else if (u < 32 || (u >= 0xd800 && u <= 0xdfff)) dc = db = 6;
+    else if (u > 0x7ff) db = 3;
+    else if (u > 0x7f) db = 2;
+    if (c + dc > chars || b + db > bytes) break;
+    c += dc;
+    b += db;
+    i += pair ? 2 : 1;
+  }
+  return { keep: i, chars: c, bytes: b };
+}
+const CUT_NOTE = "[The rest of this turn's thinking is not shown: it is over what one answer of the session server carries]";
+// { found, missing, cells: [{ cell, text, held, cut }] }, cells in the turn's order. Past max
+// characters, or room bytes with the cells' own fields, a cell's text is cut (cut true) and the
+// cells after it carry no text. Null when the cells do not fit even with no text.
+export function thinkingWire(got, max = WIRE_CHARS, room = WIRE_BYTES) {
+  let left = max;
+  const all = [...(got?.cells ?? [])].sort((a, b) => a[0] - b[0]);
+  let bytes = room;
+  for (const [cell, c] of all) bytes -= JSON.stringify({ cell, text: "", held: c.held ?? 0, cut: true }).length + 1;
+  if (bytes < 0) return null;
+  const cells = all.map(([cell, c]) => {
+    const text = c.text ?? "";
+    if (!text) return { cell, text, held: c.held ?? 0 };
+    const f = fits(text, left, bytes);
+    if (f.keep === text.length) { left -= f.chars; bytes -= f.bytes; return { cell, text, held: c.held ?? 0 }; }
+    left = 0;
+    return { cell, text: text.slice(0, f.keep), held: c.held ?? 0, cut: true };
+  });
+  return { found: Boolean(got?.found), missing: Boolean(got?.missing), cells };
+}
+// The same answer as readThinking gives it, from the server's: a cut cell says so in its text.
+export function thinkingFromWire(ok) {
+  const cells = new Map();
+  for (const c of Array.isArray(ok?.cells) ? ok.cells : []) {
+    if (!Number.isInteger(c?.cell)) continue;
+    const text = typeof c.text === "string" ? c.text : "";
+    cells.set(c.cell, { text: c.cut ? [text, CUT_NOTE].filter(Boolean).join("\n\n") : text, held: Number.isInteger(c.held) ? c.held : 0 });
+  }
+  return { found: ok?.found === true, missing: ok?.missing === true, cells };
 }
 
 // What the tab says for one row, from a read's answer (entry: { st: "wait" | "ok" | "err",
