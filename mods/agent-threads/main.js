@@ -8892,6 +8892,11 @@ export default class Threads extends View {
     this.toList();
     if (/^\d+$/.test(kind)) {
       if (this.outlined()) { this.leaveOutline(key); return cx.notify(); }
+      // An icon under a closed row's message acts on that turn alone: nothing is selected or
+      // opened, so nothing in the list moves.
+      const hit = this.open.has(key) ? null : this.closedHit(key);
+      if (hit === "copy") return this.copyPrompt(key, cx);
+      if (hit === "pin") { this.togglePin(key, cx); return cx.notify(); }
       // The selected running card whose message is taller than YOU_MAX: Show all and Show
       // less (ya:, which the open turn shares), as a press on an open turn's bubble does.
       const lr = this.sel === key ? this.baseRows?.find((x) => x.key === key && x.live && x.kind === "working") : null;
@@ -11698,6 +11703,10 @@ export default class Threads extends View {
         this.pressX = x == null ? null : x / this.zoom() - this.colLeft();
         this.bodyW = w == null ? null : Math.min(w / this.zoom(), this.width);
         this.pressAt = e.position ? { x: e.position.x, y: e.position.y } : null;
+        // And how far down the list's content, by Herdr's scroll offset (closedHit).
+        const y = e.local_position?.y;
+        const pos = y == null ? null : scrollPos(this.scroll);
+        this.pressY = pos ? { at: y / this.zoom() - (strip ? DAY_STRIP : 0) + pos.off, all: pos.content > pos.view ? pos.content : 0 } : null;
         this.pressMoved = 0;
         this.pressCount = e.click_count ?? 1;
         // A double or triple press selects a word or a paragraph straight away, and the turn
@@ -13205,11 +13214,12 @@ export default class Threads extends View {
   // right edge (an agent's: its left). It keeps its height when it shows nothing. On other
   // turns `hover` draws what a hover on the element around it reveals, in no colour of its
   // own: "time" the time alone (a closed row, whose one click opens it), "all" the icons and
-  // "#7 · 9:12 AM" (an open turn's strip, an item of its own, whose icons take a click).
+  // "#7 · 9:12 AM" (an open turn's strip, an item of its own, whose icons take a click), "row"
+  // the same on a closed row (closedText), whose icons a press is told apart for (closedHit).
   youStrip(t, turn, key, sel, hover = null, time = fmtTime(turn.ts)) {
     const always = this.stripText(turn, false, time);
-    const icons = sel || hover === "all";
-    const text = icons ? this.stripText(turn, true, time) : always || (hover === "time" ? time : "");
+    const icons = sel || hover === "all" || hover === "row";
+    const text = hover === "row" && !sel ? this.closedText(turn, time) : icons ? this.stripText(turn, true, time) : always || (hover === "time" ? time : "");
     const lit = sel || Boolean(always);
     const agent = turn.agent;
     const el = h_flex().h(ROW.META).w_full().items_center().text_size(11.5).min_w(0).when(!agent, (e) => e.justify_end());
@@ -13497,7 +13507,38 @@ export default class Threads extends View {
   // the message reveals the time under it. The gap is the row's own.
   youGroup(t, turn, key, sel, kids) {
     return this.reveal(t, v_flex().id(`yg:${key}`).w_full().gap(ROW.GAP).min_w(0))
-      .children([...kids, this.youStrip(t, turn, key, sel, "time")]);
+      .children([...kids, this.youStrip(t, turn, key, sel, this.listPos ? "row" : "time")]);
+  }
+  // The words of an unselected closed row's strip: the time alone where it always shows.
+  closedText(turn, time = fmtTime(turn.ts)) { return this.stripText(turn, false, time) || this.stripText(turn, true, time); }
+  // Where the strip under a closed row's bubble starts, down from the row's top (rowItem and
+  // workingRow's order), or null for a row that draws none.
+  stripTop(r) {
+    const sh = r.shape;
+    if (!sh || r.compact || r.fold === "folded" || (r.kind !== "turn" && r.kind !== "wrow") || noticeTurn(r.turn)) return null;
+    // The selected running turn draws its whole message, of no height known here (workingItem).
+    if (r.kind === "wrow" && this.sel === r.key) return null;
+    const cut = r.split || r.fold;
+    return (cut ? ROW.GAP : ROW.PAD_T) + (r.turn.agent && !cut ? ROW.META + ROW.GAP : 0)
+      + 2 * ROW.BUBBLE_PY + this.rt().line * sh.p + (sh.pMore ? ROW.MORE : 0) + ROW.GAP;
+  }
+  // The icon of closed row key's strip that the last press fell on ("copy", "pin"), or null: by
+  // the press's place in the list (pressY), which needs Herdr's own scroll offset (scrollPos),
+  // since the row is one item with one click. Without it the strip shows no icons (youGroup).
+  closedHit(key) {
+    const y = this.pressY;
+    this.pressY = null;
+    const i = this.rowIndex(key);
+    const r = this.rowsMemo?.[i];
+    const top = r ? this.stripTop(r) : null;
+    if (y == null || top == null || !this.slotsMemo) return null;
+    const pre = this.slotPre(this.slotsMemo);
+    // Herdr snaps each row to a device px, so its content can be a little off the sum here.
+    const sum = pre[pre.length - 1];
+    const at = y.at * (y.all > 0 && Math.abs(sum / y.all - 1) < 0.05 ? sum / y.all : 1) - pre[i] - top;
+    if (at < -2 || at > ROW.META + 2) return null;
+    const text = this.sel === key ? this.stripText(r.turn, true) : this.closedText(r.turn);
+    return boxHit(stripLayout(this.bodyW ?? this.width, text, !r.turn.agent), this.pressX ?? this.mouseX, ["copy", "pin"]);
   }
 
   // A closed pin in the Pinned view (ui.js PIN_ROW): its digit in an accent badge, then
