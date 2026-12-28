@@ -8986,6 +8986,11 @@ export default class Threads extends View {
     this.toList();
     if (/^\d+$/.test(kind)) {
       if (this.outlined()) { this.leaveOutline(key); return cx.notify(); }
+      // An icon under a closed row's message acts on that turn alone: nothing is selected or
+      // opened, so nothing in the list moves.
+      const hit = this.open.has(key) ? null : this.closedHit(key);
+      if (hit === "copy") return this.copyPrompt(key, cx);
+      if (hit === "pin") { this.togglePin(key, cx); return cx.notify(); }
       // The selected running card whose message is taller than YOU_MAX: Show all and Show
       // less (ya:, which the open turn shares), as a press on an open turn's bubble does.
       const lr = this.sel === key ? this.baseRows?.find((x) => x.key === key && x.live && x.kind === "working") : null;
@@ -11781,7 +11786,11 @@ export default class Threads extends View {
         const x = e.local_position?.x;
         this.mouseX = x == null ? null : x / this.zoom() - this.colLeft();
         this.notePointer(e.position, cx);
+        if (e.pressed_button) return;
+        const y = e.local_position?.y;
+        this.noteHot(y == null ? null : y / this.zoom() - (strip ? DAY_STRIP : 0), cx);
       })
+      .on_hover((on, cx) => { if (!on) this.noteHot(null, cx); })
       // Where the press landed, for the action bar (a list item takes one click handler,
       // so its parts are told apart by position), in design px.
       .on_mouse_down("left", (e, cx) => {
@@ -11792,6 +11801,10 @@ export default class Threads extends View {
         this.pressX = x == null ? null : x / this.zoom() - this.colLeft();
         this.bodyW = w == null ? null : Math.min(w / this.zoom(), this.width);
         this.pressAt = e.position ? { x: e.position.x, y: e.position.y } : null;
+        // And how far down the list's content, by Herdr's scroll offset (closedHit).
+        const y = e.local_position?.y;
+        const pos = y == null ? null : scrollPos(this.scroll);
+        this.pressY = pos ? { at: y / this.zoom() - (strip ? DAY_STRIP : 0) + pos.off, all: pos.content > pos.view ? pos.content : 0 } : null;
         this.pressMoved = 0;
         this.pressCount = e.click_count ?? 1;
         // A double or triple press selects a word or a paragraph straight away, and the turn
@@ -13132,6 +13145,8 @@ export default class Threads extends View {
       // changes nothing starts no timer, however often Herdr lays the list out.
       if (this.stickyDue && cx?.timer) this.fastWake(cx);
     }
+    // A scroll moves the rows under a pointer that stays still.
+    if (this.pointY != null) this.hot = this.hotNow();
     const out = [];
     for (let i = range.start; i < range.end; i++) {
       const x = rows[i];
@@ -13297,14 +13312,16 @@ export default class Threads extends View {
   // The strip under a bubble (ui.js stripLayout): on the selected turn, copy the prompt, the
   // pin (in the accent colour when the turn is pinned) and "#7 · 9:12 AM", at the bubble's
   // right edge (an agent's: its left). It keeps its height when it shows nothing. On other
-  // turns `hover` draws what a hover on the element around it reveals, in no colour of its
-  // own: "time" the time alone (a closed row, whose one click opens it), "all" the icons and
-  // "#7 · 9:12 AM" (an open turn's strip, an item of its own, whose icons take a click).
+  // turns `hover` draws what shows while the pointer is on the message (hot, by hotNow: an icon
+  // takes no colour from the element around it, so a hover style alone never drew one): "time" the time alone (a closed row, whose one click opens it), "all" the icons and
+  // "#7 · 9:12 AM" (an open turn's strip, an item of its own, whose icons take a click), "row"
+  // the same on a closed row (closedText), whose icons a press is told apart for (closedHit).
   youStrip(t, turn, key, sel, hover = null, time = fmtTime(turn.ts)) {
     const always = this.stripText(turn, false, time);
-    const icons = sel || hover === "all";
-    const text = icons ? this.stripText(turn, true, time) : always || (hover === "time" ? time : "");
-    const lit = sel || Boolean(always);
+    const icons = sel || hover === "all" || hover === "row";
+    const text = hover === "row" && !sel ? this.closedText(turn, time) : icons ? this.stripText(turn, true, time) : always || (hover === "time" ? time : "");
+    const hot = sel || this.hot === `strip:${key}`;
+    const lit = hot || Boolean(always);
     const agent = turn.agent;
     const el = h_flex().h(ROW.META).w_full().items_center().text_size(11.5).min_w(0).when(!agent, (e) => e.justify_end());
     if (!text) return el;
@@ -13313,8 +13330,8 @@ export default class Threads extends View {
       .child(svg(ICON(icon)).size(13).when(Boolean(color), (e) => e.text_color(color)));
     const copied = this.copied?.id === `prompt:${key}`;
     return el.when(Boolean(agent), (e) => e.ml(-4))
-      .when(icons, (e) => e.child(box(copied ? "check" : "copy", copied ? t.ansi2 : sel ? t.dim : null)).child(div().w(2).flex_none())
-        .child(box("pin", sel && this.isPinnedTurn(turn) ? t.accent : sel ? t.dim : null)).child(div().w(4).flex_none()))
+      .when(icons, (e) => e.child(box(copied ? "check" : "copy", copied ? t.ansi2 : hot ? t.dim : null)).child(div().w(2).flex_none())
+        .child(box("pin", hot && this.isPinnedTurn(turn) ? t.accent : hot ? t.dim : null)).child(div().w(4).flex_none()))
       .child(div().flex_none().w(L.tw).whitespace_nowrap().overflow_hidden().when(lit, (e) => e.text_color(t.dim)).when(!agent, (e) => e.text_right()).child(text));
   }
 
@@ -13591,7 +13608,70 @@ export default class Threads extends View {
   // the message reveals the time under it. The gap is the row's own.
   youGroup(t, turn, key, sel, kids) {
     return this.reveal(t, v_flex().id(`yg:${key}`).w_full().gap(ROW.GAP).min_w(0))
-      .children([...kids, this.youStrip(t, turn, key, sel, "time")]);
+      .children([...kids, this.youStrip(t, turn, key, sel, this.listPos ? "row" : "time")]);
+  }
+  // The words of an unselected closed row's strip: the time alone where it always shows.
+  closedText(turn, time = fmtTime(turn.ts)) { return this.stripText(turn, false, time) || this.stripText(turn, true, time); }
+  // Where the strip under a closed row's bubble starts, down from the row's top (rowItem and
+  // workingRow's order), or null for a row that draws none.
+  stripTop(r) {
+    const sh = r.shape;
+    if (!sh || r.compact || r.fold === "folded" || (r.kind !== "turn" && r.kind !== "wrow") || noticeTurn(r.turn)) return null;
+    // The selected running turn draws its whole message, of no height known here (workingItem).
+    if (r.kind === "wrow" && this.sel === r.key) return null;
+    const cut = r.split || r.fold;
+    return (cut ? ROW.GAP : ROW.PAD_T) + (r.turn.agent && !cut ? ROW.META + ROW.GAP : 0)
+      + 2 * ROW.BUBBLE_PY + this.rt().line * sh.p + (sh.pMore ? ROW.MORE : 0) + ROW.GAP;
+  }
+  // The part of the list the pointer is on whose icons show: "strip:<turn>" on a message (closed,
+  // its row down to the strip; open, the bubble or the strip), "acts:<turn>" on the icons under an
+  // open reply, else null. Told by the pointer's height in the pane and the list's scroll
+  // offset (Herdr 0.1.18 and later; null before).
+  hotNow() {
+    const y = this.covered() ? null : this.pointY;
+    const pos = y == null || !this.slotsMemo ? null : scrollPos(this.scroll);
+    if (!pos) return null;
+    const pre = this.slotPre(this.slotsMemo);
+    const at = this.listAt({ at: y + pos.off, all: pos.content > pos.view ? pos.content : 0 }, pre);
+    let lo = 0;
+    let hi = this.slotsMemo.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (pre[m + 1] <= at) lo = m + 1; else hi = m; }
+    const r = at < 0 ? null : this.rowsMemo?.[lo];
+    if (!r) return null;
+    if (r.kind === "you" || r.kind === "ustrip") return `strip:${rowTurnKey(r)}`;
+    if (r.kind === "copy") return `acts:${rowTurnKey(r)}`;
+    const top = this.stripTop(r);
+    return top != null && at - pre[lo] <= top + ROW.META + 2 ? `strip:${r.key}` : null;
+  }
+  // The pointer moved in the pane (or left it: y null): a draw only when it is on another part.
+  noteHot(y, cx) {
+    this.pointY = y;
+    const hot = this.hotNow();
+    if (hot === (this.hot ?? null)) return;
+    this.hot = hot;
+    cx.notify();
+  }
+  // A place down the list in the px of its rows' own sum: Herdr snaps each row to a device px,
+  // so its content can be a little off that sum.
+  listAt(y, pre) {
+    const sum = pre[pre.length - 1];
+    return y.at * (y.all > 0 && Math.abs(sum / y.all - 1) < 0.05 ? sum / y.all : 1);
+  }
+  // The icon of closed row key's strip that the last press fell on ("copy", "pin"), or null: by
+  // the press's place in the list (pressY), which needs Herdr's own scroll offset (scrollPos),
+  // since the row is one item with one click. Without it the strip shows no icons (youGroup).
+  closedHit(key) {
+    const y = this.pressY;
+    this.pressY = null;
+    const i = this.rowIndex(key);
+    const r = this.rowsMemo?.[i];
+    const top = r ? this.stripTop(r) : null;
+    if (y == null || top == null || !this.slotsMemo) return null;
+    const pre = this.slotPre(this.slotsMemo);
+    const at = this.listAt(y, pre) - pre[i] - top;
+    if (at < -2 || at > ROW.META + 2) return null;
+    const text = this.sel === key ? this.stripText(r.turn, true) : this.closedText(r.turn);
+    return boxHit(stripLayout(this.bodyW ?? this.width, text, !r.turn.agent), this.pressX ?? this.mouseX, ["copy", "pin"]);
   }
 
   // A closed pin in the Pinned view (ui.js PIN_ROW): its digit in an accent badge, then
@@ -14308,7 +14388,7 @@ export default class Threads extends View {
       case "wspin":
         return h_flex().mt(STEP_GAP).h(GROUP_H).gap(6).items_center().text_size(12.5).text_color(t.working)
           .child(this.liveIcon(this.liveState(t), 12)).child("Working…");
-      case "copy": return this.reveal(t, div().id(`cph:${tkey}`).pt(ROW.GAP)).child(this.actsStrip(t, turn, tkey, this.sel === tkey, true));
+      case "copy": return this.reveal(t, div().id(`cph:${tkey}`).pt(ROW.GAP)).child(this.actsStrip(t, turn, tkey, this.sel === tkey || this.hot === `acts:${tkey}`, true));
     }
     return div();
   }

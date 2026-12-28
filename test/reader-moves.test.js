@@ -254,7 +254,7 @@ const HANDLERS = [
   ["on_mouse_move", /^threads-body$/, 0, { local_position: { x: 12, y: 12 }, position: { x: 12, y: 12 } }],
   // The pointer over the pane (the floating top's icons), a pin's row (its unpin button), the
   // rail (its ticks) or a tick's card: they show things and move nothing.
-  ["on_hover", /^(threads-root|th-unpin-row-N|th-rail|th-tick-N|th-tick-card-N|th-rail-card-box)$/, 0, true],
+  ["on_hover", /^(threads-root|threads-body|th-unpin-row-N|th-rail|th-tick-N|th-tick-card-N|th-rail-card-box)$/, 0, true],
   // The pane's keys: a key with no action here; every key is walked through key() below.
   ["on_key_down", /^threads-root$/, 0, keyEv("x")],
 ];
