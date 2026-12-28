@@ -1,15 +1,15 @@
 // bun test: the session server's limits. A turn that fits beside a large header but not under
 // max less a fixed room comes as big rather than failing the page; a big turn's pieces all come
-// from one version of it, even when the turn changes between two pieces; sessions no request
-// asked for in a while are let go, and a cursor from before that is answered with every turn
-// again; and a lock left with a pid now held by another process is taken over.
+// from one version of it, even when the turn changes between two pieces; sessions stay
+// held up to a memory budget, the one asked for longest ago going first, and a cursor from
+// before that is answered with every turn again; and a lock left with a pid now held by another process is taken over.
 import { afterAll, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
-import { assemble, daemonEnv, daemonPaths, pullAll, refBuild, root, rpcRun, serve, sessionDiff, sleep, stopDaemons } from "./server-harness.js";
+import { assemble, daemonEnv, daemonPaths, pullAll, refBuild, root, rpcRun, serve, sessionDiff, stopDaemons } from "./server-harness.js";
 
 const S = serve();
 const homes = [];
@@ -109,42 +109,71 @@ function copy() {
 }
 const req = (op, file, extra = {}) => ({ v: 1, id: 1, op, ...claude(file), ...extra });
 
-test("a session no request asked for in keepMs is let go, and a cursor from before it gets every turn again", async () => {
-  const srv = createServer({ keepMs: 100 });
-  try {
-    const a = copy();
-    const b = copy();
-    const ra = JSON.parse(await srv.handle(req("turns", a, { since: null, next: null })));
-    expect(ra?.ok?.turns?.length).toBeGreaterThan(0);
-    await srv.handle(req("open", b));
-    await sleep(300);
-    await srv.handle(req("open", b));
-    expect(srv.count?.()).toBe(1);
-    const again = JSON.parse(await srv.handle(req("turns", a, { since: ra.ok.cursor, next: null })));
-    expect(again?.ok?.replaced).toBe(true);
-    // Every turn again, read anew: the same turns as the mod builds, at versions above the old.
-    const got = assemble(again.ok.session, again.ok.turns, again.ok.count);
-    const want = refBuild(a);
-    expect(got.turns.map((t) => t.prompt)).toEqual(want.turns.map((t) => t.prompt));
-    expect(got.version).toBeGreaterThan(JSON.parse(ra.ok.cursor.seq.split(".").pop()));
-    expect(srv.count?.()).toBe(2);
-  } finally { srv.close(); }
-}, 30000);
+// The file's turns, then n more of one prompt and one answer each.
+const grow = (file, n) => appendFileSync(file, Array.from({ length: n }, (_, i) => `${prompt(`more ${i + 1}`)}\n${answer(i + 1, `answer ${i + 1}`)}\n`).join(""));
 
-test("past four sessions idle for over a minute, the oldest are let go first", async () => {
+test("a session read 30 minutes ago is answered from memory, with the turns its file gained since", async () => {
   let clock = Date.parse("2026-11-01T09:00:00Z");
   const srv = createServer({ now: () => clock });
   try {
     const files = Array.from({ length: 7 }, copy);
     const cursors = [];
-    for (const f of files.slice(0, 6)) { cursors.push(JSON.parse(await srv.handle(req("open", f))).ok.cursor); clock += 1000; }
-    expect(srv.count?.()).toBe(6);
+    for (const f of files) cursors.push(JSON.parse(await srv.handle(req("open", f))).ok.cursor);
+    clock += 30 * 60000;
+    grow(files[0], 3);
+    for (const [i, f] of files.entries()) {
+      const r = JSON.parse(await srv.handle(req("turns", f, { since: cursors[i], next: null }))).ok;
+      // Not replaced: the server went on from the read it had.
+      expect(r.replaced).toBe(false);
+      expect(r.turns.filter((t) => String(t.prompt).startsWith("more ")).map((t) => t.prompt)).toEqual(i ? [] : ["more 1", "more 2", "more 3"]);
+      if (i) expect(r.turns).toEqual([]);
+    }
+    expect(srv.count()).toBe(7);
+  } finally { srv.close(); }
+}, 30000);
+
+test("past the memory budget the session asked for longest ago goes first, and a cursor from before gets every turn again", async () => {
+  let clock = Date.parse("2026-11-01T09:00:00Z");
+  const one = createServer();
+  const files = Array.from({ length: 5 }, copy);
+  await one.handle(req("open", files[0]));
+  const size = one.held();
+  one.close();
+  // Room for four sessions of this size and not five.
+  const keepBytes = size * 4.5;
+  const srv = createServer({ now: () => clock, keepBytes });
+  try {
+    const first = [];
+    for (const f of files.slice(0, 4)) { first.push(JSON.parse(await srv.handle(req("turns", f, { since: null, next: null }))).ok); clock += 1000; }
+    // The first is asked for again, so the second is now the oldest.
+    await srv.handle(req("open", files[0]));
     clock += 2 * 60000;
-    await srv.handle(req("open", files[6]));
-    expect(srv.count?.()).toBe(5);
-    // The oldest went: asked again, it starts over (replaced); the newest of the six did not.
-    expect(JSON.parse(await srv.handle(req("turns", files[5], { since: cursors[5], next: null }))).ok.replaced).toBe(false);
-    expect(JSON.parse(await srv.handle(req("turns", files[0], { since: cursors[0], next: null }))).ok.replaced).toBe(true);
+    await srv.handle(req("open", files[4]));
+    expect(srv.count()).toBe(4);
+    expect(srv.held()).toBeLessThanOrEqual(keepBytes);
+    const since = async (i) => JSON.parse(await srv.handle(req("turns", files[i], { since: first[i].cursor, next: null }))).ok;
+    for (const i of [0, 2, 3]) expect((await since(i)).replaced).toBe(false);
+    const again = await since(1);
+    expect(again.replaced).toBe(true);
+    // Every turn again, read anew: the same turns as the mod builds, at versions above the old.
+    const got = assemble(again.session, again.turns, again.count);
+    expect(got.turns.map((t) => t.prompt)).toEqual(refBuild(files[1]).turns.map((t) => t.prompt));
+    expect(got.version).toBeGreaterThan(Number(first[1].cursor.seq.split(".").pop()));
+  } finally { srv.close(); }
+}, 30000);
+
+test("a session asked for within the last minute stays past the memory budget, and goes once it is older", async () => {
+  let clock = Date.parse("2026-11-01T09:00:00Z");
+  const srv = createServer({ now: () => clock, keepBytes: 1 });
+  try {
+    const [a, b] = [copy(), copy()];
+    await srv.handle(req("open", a));
+    clock += 30000;
+    await srv.handle(req("open", b));
+    expect(srv.count()).toBe(2);
+    clock += 31000;
+    await srv.handle(req("open", b));
+    expect(srv.count()).toBe(1);
   } finally { srv.close(); }
 }, 30000);
 

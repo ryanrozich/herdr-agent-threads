@@ -83,7 +83,7 @@ Every op but `hello`, `cancel`, `unsubscribe` and `ack` names its session with t
 | `harness` | The agent that wrote it: `claude`, `codex`, `opencode`, `pi`, `cursor` or `antigravity`. |
 | `db`, `oid` | For `opencode` only, and needed there: the database's path and the session's id in it. |
 
-The server reads a session the first time it is named and keeps it in memory. It lets go of a session that no request named for 10 minutes, and of the oldest ones past four that no request named for a minute. A cursor from before that is answered as replaced (see "Cursors").
+The server reads a session the first time it is named and keeps it in memory. The sessions it holds may take about 256 MiB of memory together. Past that it lets go of the one named longest ago first, but never of one named within the last minute. A session named again is read on from where the last read ended, so what its file gained since is in the answer. A cursor from before that is answered as replaced (see "Cursors").
 
 ## Cursors
 
