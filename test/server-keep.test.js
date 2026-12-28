@@ -170,6 +170,18 @@ test("a server on m1 that takes 5 s to start is waited for, and the pane reads t
   expect(extracts()).toEqual([]);
 }, 60000);
 
+test("a link that drops while m1's server is starting is not asked hundreds of times, and the pane reads through the server once it is back", async () => {
+  claudeOn(fakeMachine("m1"), fixture("--only", "3"));
+  let at = 0;
+  H.hcRunHook = (on) => { at = Date.now(); return { code: 0, stdout: `${JSON.stringify({ address: `${on}/s1`, state: "live" })}\n`, stderr: "" }; };
+  let down = 0;
+  serve(() => { if (!at) return 7; if (Date.now() - at < 4000) { down++; return true; } return null; });
+  const { v } = await paneOn();
+  expect(v.current()?.srv).toBe(true);
+  expect(down).toBeGreaterThan(0);
+  expect(down).toBeLessThan(40);
+}, 60000);
+
 test("a pane on slice 1's reader asks m1's server again after 5 s, later each time, and goes over to it with its turns on screen", async () => {
   const src = fixture("--only", "3");
   const want = await localOf(src);
