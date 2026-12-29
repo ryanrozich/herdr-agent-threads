@@ -4,7 +4,8 @@
 // failed, and when it ended. A call still running keeps no content and extra.no_result.
 // Both versions: 1.x's part table and 2.x's session_message table, each built here by hand
 // with made-up words. The other agents' outcomes stay as their readers have them.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { Database } from "bun:sqlite";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -13,6 +14,8 @@ import { join } from "node:path";
 import { newSession, apply, parseChunk, nextChunk } from "../mods/agent-threads/core/turns.js";
 import { trajectories } from "../mods/agent-threads/core/trajectory.js";
 import { problems } from "./atif-schema.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const core = join(root, "mods/agent-threads/core");

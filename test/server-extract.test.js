@@ -2,7 +2,8 @@
 // stands in for, on made-up transcripts, and what following a session costs: the processes
 // started for each line written, and the pushes a burst of lines makes. The counts come from
 // stand-ins on the server's PATH that log their name and run the real program.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +11,8 @@ import { join } from "node:path";
 import { modDir, refBuild, sessionDiff } from "./server-harness.js";
 import * as idx from "../mods/agent-threads/server/index.js";
 import { newSession } from "../mods/agent-threads/core/turns.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const { createServer, readTo, restartSession } = idx;
 const READ_GAP_MS = idx.READ_GAP_MS ?? 250;

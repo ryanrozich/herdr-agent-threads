@@ -167,6 +167,7 @@ import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBy
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
+import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
 import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
@@ -710,13 +711,15 @@ async function readCore() {
 // look write the scripts again, even with .hash in place.
 // ms: how long Herdr lets the call run, for one that waits on purpose (its 30 s otherwise).
 // tries: how many times a call that could not run is made before that, within AGAIN_SPAN_MS.
-async function shOn(at, name, args, ms = null, tries = 1) {
+// keep: the machine is not forgotten then (rpcOn): a dropped link says nothing of what is there.
+async function shOn(at, name, args, ms = null, tries = 1, keep = false) {
   let r;
   for (const t0 = Date.now(); !r; tries--) {
     try { r = await exec("sh", [`${at.dir}/${name}`, ...args], ms && at.on ? { on: at.on, timeout: ms } : onOpt(at.on)); }
     catch (e) {
       if (tries > 1 && Date.now() - t0 < AGAIN_SPAN_MS) continue;
-      at.lost = true; at.why = errLine(e); forgetMachine(at.on, at.m);
+      at.lost = true; at.why = errLine(e);
+      if (keep) lostBecause(at.on, at.why); else forgetMachine(at.on, at.m);
       // A read this ends says the machine can't be reached (s.lost), as one that finds no machine.
       if (at.on && e && typeof e === "object") e.lost = { on: at.on, why: at.why, tries: null };
       throw e;
@@ -944,10 +947,14 @@ function serverOn(on) {
 // say) and leaves the server on. owner: the pane the request is for, on this computer's link,
 // which ends the pane's requests when it closes (wslink.js cancel). On another machine each
 // request is a process of its own, and the server ends what that one asked when it goes away.
+// A follow, or a read of the turns since a cursor, that could not run there goes on from that
+// cursor once the machine answers, with no hello first: the cursor tells another server, and a
+// server or scripts that are gone answer so (exit 7, 127).
 async function rpcOn(on, op, fields, owner = null, ms = null) {
   if (!on) return localLinkOf().request(op, fields, null, owner);
   const at = await atOf(on);
-  const send = () => shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields))], ms, 2);
+  const follow = op === "follow";
+  const send = () => shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields))], ms, follow ? 1 : 2, follow || Boolean(fields.since));
   const lineOf = (r) => {
     let j = null;
     if (r?.code === 0) { try { j = JSON.parse(String(r.stdout).trim()); } catch { j = null; } }
@@ -1792,7 +1799,8 @@ export default class Threads extends View {
     cx.timer.every(5000, (cx) => hostScope(() => {
       // Resting: what this would read is read once the window is on screen again (wake).
       if (this.forgotten || this.resting) return;
-      if (this.status() === "working") { this.read(cx); cx.notify(); }
+      // Not beside a follow that is out on another machine, but now and then (farfollow.js).
+      if (this.status() === "working" && this.farDue()) { this.read(cx); cx.notify(); }
       if (this.res.kind === "pending" || this.res.pendingId) this.resolve(cx);
       // The session's machine could not be reached: asked again now and then, so the pane
       // comes back without a press on Retry.
@@ -1822,6 +1830,7 @@ export default class Threads extends View {
         return;
       }
       this.fastWatch(cx);
+      this.farOut?.pace.tick();
       // This pane left a read to another pane on its session, which has stopped reading it (it
       // closed, or moved to another session) before the end: this one goes on from its offset.
       const fc = this.current();
@@ -3170,10 +3179,22 @@ export default class Threads extends View {
           if (kept || (shadow && !s.endTail)) catchUp(s, readId);
           if (srv) {
             let got;
+            const from = Date.now();
             for (let tries = 1; ; tries++) {
               const io = { gen, live, beat, readId };
               try { got = await (renewed ? this.renew(s, cx, io) : this.serverPull(s, cx, io)); } catch (e) {
-                if (!live() || srvUp(s.on)) throw e;
+                // The machine could not be reached, and its server is as it was (rpcOn): the same
+                // read once more, after a wait, before the pane says so.
+                const gone = s.on && e?.lost && live() && srvUp(s.on);
+                if (gone && (tries >= LOST_TRIES || Date.now() - from >= LOST_SPAN_MS)) throw unreached(s.on, tries);
+                if (!gone && (!live() || srvUp(s.on))) throw e;
+                if (gone) {
+                  if (this.mem) dropRead(this.mem, gen);
+                  await cx.sleep(LOST_WAIT_MS * tries);
+                  if (!live()) return;
+                  beat();
+                  continue;
+                }
                 got = LOST;
               }
               if (got !== LOST) break;
@@ -3464,8 +3485,16 @@ export default class Threads extends View {
         if (this.mem) holdRead(this.mem, gen, Date.now(), true);
         let r;
         if (!io.of && !this.wsPush) this.catchLate(s, cx, gen, readId);
-        // A push this computer's server sent (wsTake) stands for the first page.
-        try { r = (page === 0 && !next && !io.of && this.wsTake(s)) || (await rpcOn(s.on, "turns", { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }, this)); } catch (e) {
+        // A push this computer's server sent, or the page a follow brought (wsTake), stands for
+        // the first page.
+        const first = page === 0 && !next && !io.of;
+        try {
+          r = first ? this.wsTake(s) : null;
+          if (!r) {
+            const asked = rpcOn(s.on, "turns", { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }, this);
+            r = await (first && s.on && s.cursor ? this.orPushed(s, asked) : asked);
+          }
+        } catch (e) {
           // A next token the server refuses (its daemon was replaced between two pages, or the
           // session read again from the top): the round starts again from page 1, at most
           // ROUND_RESTARTS times. One ended because its pane closed (cancelled) just stops.
@@ -3594,6 +3623,7 @@ export default class Threads extends View {
     s.calls = new Map();
     s.xTurn = null;
     s.cursor = last.cursor;
+    notePull(s);
     s.missing = Boolean(last.missing);
   }
   // Session s read again from another server (a daemon that was replaced, or one that let the
@@ -3918,7 +3948,7 @@ export default class Threads extends View {
   wsTake(s) {
     const p = this.wsPush;
     this.wsPush = null;
-    if (!p || s.on || p.file !== s.file || !p.ok) return null;
+    if (!p || (p.on ?? null) !== (s.on ?? null) || p.file !== s.file || !p.ok) return null;
     // It ends where the pane is: the read that was out brought its turns already.
     if (s.loaded && this.wsBehind(s, p.ok.cursor)) return SAME;
     const a = parseSeq(p.since?.seq);
@@ -3928,6 +3958,52 @@ export default class Threads extends View {
     const head = s.cursor.head ?? null;
     if ((p.since.head ?? null) !== head || (p.ok.cursor.head ?? null) !== head) return null;
     return p.ok;
+  }
+  // The page a follow on another machine brought with a change (p, as wsPush), given to the pane
+  // that reads s: a turns request of its own already out takes it in place of its reply.
+  farPushed(s, p, cx) {
+    const by = readerOf(s) ?? this;
+    if (by === this || by.farTake) by.wsPush = p;
+    if (by.farTake) by.farTake(); else this.read(cx);
+    cx.notify();
+  }
+  // The reply to a turns request out on another machine (asked), or the page a follow brings
+  // meanwhile, whichever comes first. A page with only a part of the turns is let go while the
+  // request is young (partial): its reply is on its way with them all.
+  async orPushed(s, asked) {
+    const from = Date.now();
+    try {
+      for (;;) {
+        const r = await Promise.race([asked, new Promise((take) => { this.farTake = () => take(null); })]);
+        if (!r && partial(this.wsPush?.ok, from)) { this.wsPush = null; continue; }
+        const got = r ?? this.wsTake(s);
+        if (got) return got;
+      }
+    } finally { this.farTake = null; this.wsPush = null; }
+  }
+  // The follows of session s get no answer: said by the banner (lostNow), unless a read is out,
+  // which says it itself.
+  farSilent(s, tries, cx) {
+    if (s.lost || this.lost || this.reading) return;
+    s.lost = { ...unreached(s.on, tries).lost, at: Date.now(), since: Date.now() };
+    s.error = `${s.on} can't be reached`;
+    this.tellSharers(s);
+    cx.notify();
+  }
+  // Follow f answered. back: the ones before it did not. The banner goes: with the read of a
+  // change, or here when there is none.
+  farHeard(s, f, back, cx) {
+    if (back && this.lost) this.resolve(cx);
+    if (!s.lost || f.replaced || (f.woke !== "timeout" && f.woke !== "new")) return;
+    s.lost = null;
+    s.error = null;
+    this.tellSharers(s);
+    cx.notify();
+  }
+  // Whether the 5 s timer reads the session while its agent works: yes on this computer.
+  farDue() {
+    const s = this.current();
+    return !s?.on || readDue(s, windowState().waits?.get(fileKey(s.on, s.file))?.farOut);
   }
   // One turn sent in pieces (turn), from char 0 until the whole of it is here. Each later piece
   // names the version the first one gave (tv), so the server cuts it from the same text; one
@@ -4307,6 +4383,7 @@ export default class Threads extends View {
     cx.spawn(async (cx) => {
       // Whether the machine gave no answer the last time round.
       let silent = false;
+      const pace = new FollowPace();
       try {
         while (!this.forgotten && live() && waits().get(key) === this && this.current() === s && this.waitKey === key) {
           // While the window rests, no follow goes out, so nothing crosses the network; the pane
@@ -4314,27 +4391,49 @@ export default class Threads extends View {
           if (this.resting) { await cx.sleep(1000); continue; }
           this.srvSeen(cx, s.on, serverOn(s.on));
           // Read through the machine's session server: its follow, a long poll that returns at a
-          // change (read with turns since the cursor), a new transcript in the folder (looked up,
-          // as /clear), the file gone, or after the wait. One that fails waits a second, and the
-          // next round runs slice 1's wait once the server is lost (serverOn false).
+          // change, with the turns since the cursor (page), a new transcript in the folder (looked
+          // up, as /clear), the file gone, or after the wait. One that could not run, or that the
+          // link lost, is asked again from the same cursor, and one that is late once more beside
+          // it (FollowPace). One that fails otherwise waits a second, and the next round runs
+          // slice 1's wait once the server is lost (serverOn false).
           if (serverOn(s.on)) {
             // Not read through it yet (its first read is out, or the server came back since slice
             // 1's reader took over): the read sets the cursor first.
             if (!s.srv && s.loaded && !this.reading) this.read(cx);
             if (!s.srv || !s.cursor) { await cx.sleep(250); continue; }
-            const f = await rpcOn(s.on, "follow", { ...serverAddr(s.file), cursor: s.cursor, wait_ms: this.waitMs ?? REMOTE_WAIT_MS }, null, waitRoom(this.waitMs ?? REMOTE_WAIT_MS)).catch(() => null);
+            if (pace.due) {
+              const n = pace.next(this.status() === "working", this.waitMs);
+              const { limit, ...ask } = n;
+              // A new transcript is named once, so an answer not waited for any more still tells of it.
+              pace.add(s.cursor, n, rpcOn(s.on, "follow", { ...serverAddr(s.file), cursor: s.cursor, ...ask }, null, limit), (f) => {
+                if (f.woke === "new" && !this.forgotten && this.current() === s) { if (this.resting) this.lookDue = true; else this.lookSoon(cx); }
+              });
+            }
+            this.farOut = { s, cursor: pace.outs.at(-1).cursor, pace };
+            const got = await pace.first();
+            if (got) this.farOut = null;
             if (this.forgotten || !live() || waits().get(key) !== this || this.current() !== s) break;
             // A change reported once the window rests is read on waking, and a new transcript,
             // which the server names once, is looked up then (lookDue, as watchChanged).
+            if (!got) { pace.late(); continue; }
+            const { o, f, lost } = got;
+            if (lost) {
+              if (pace.missed(o) && !this.resting) this.farSilent(s, pace.misses, cx);
+              if (pace.refused > 1) await cx.sleep(1000);
+              continue;
+            }
+            const back = pace.heard(Boolean(f?.page));
             if (this.resting) { if (f?.woke === "new") this.lookDue = true; continue; }
+            if (f) this.farHeard(s, f, back, cx);
             if (!f) await cx.sleep(1000);
             else if (f.woke === "new") this.lookSoon(cx);
             else if (f.woke !== "timeout" || f.replaced) {
               // The read takes the new cursor before the next follow is sent with it.
-              this.read(cx);
-              cx.notify();
+              if (f.page) this.farPushed(s, { on: s.on, file: s.file, since: o.cursor, ok: f.page }, cx);
+              else { this.read(cx); cx.notify(); }
               await cx.sleep(250);
-              while (this.reading && !this.forgotten && this.current() === s) await cx.sleep(50);
+              // Whichever pane of the window reads it: a follow from the old cursor brings the same turns.
+              while ((this.reading || readerOf(s)?.reading) && !this.forgotten && this.current() === s) await cx.sleep(50);
             }
             continue;
           }
@@ -4344,6 +4443,8 @@ export default class Threads extends View {
           if (!m && !s.lost && !this.lost && !this.reading && !this.resolving && !this.resting) this.read(cx);
           else if (m && silent) { if (this.lost) this.resolve(cx); else if (s.lost) this.read(cx); }
           silent = !m;
+          // Its server answers again: the follow, not slice 1's wait.
+          if (m && s.srv && s.cursor && serverOn(s.on)) continue;
           // An OpenCode session is a row in a database, not a file to wait on: read again after a while.
           const db = harnessOfFile(s.file) === "opencode";
           if (db) await cx.sleep(REMOTE_DB_MS);

@@ -1,12 +1,15 @@
 // bun test: opencode.sh read holds its output limit in bytes, not characters. The script runs
 // with bash in a UTF-8 locale, where ${#var} counts characters (dash, CI's sh, counts bytes).
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { Database } from "bun:sqlite";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseChunk } from "../mods/agent-threads/core/turns.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const script = join(import.meta.dir, "..", "mods/agent-threads/core/opencode.sh");
 const SID = "ses_0001demo";
