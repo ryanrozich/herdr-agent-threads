@@ -2,12 +2,15 @@
 // what ./install.sh found in the clone it ran from, and versionLine() turns the two into the
 // settings card's line. A copy made without install.sh (from the herdr.dev listing, say)
 // keeps the committed build.js, so its line says the commit is not known.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync, cpSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { paneFiles } from "./pane-files.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const mod = join(root, "mods", "agent-threads");

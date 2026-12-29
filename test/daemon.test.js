@@ -1,13 +1,18 @@
 // bun test: sessions another process holds. Plain codex runs its session in Codex's app-server
 // daemon (codex --no-daemon keeps it in the terminal's process), claude attach opens a claude
 // --bg session, and opencode attach uses a server's sessions. Synthetic paths and ids only; the
-// stand-in processes are sleep and bun, renamed with exec -a.
-import { test, expect } from "bun:test";
+// stand-in processes are sleep and bun, renamed with exec -a, and the scripts look them up with
+// stand-ins for pgrep and lsof (proc-tools.js).
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, copyFileSync, chmodSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, copyFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { procTools } from "./proc-tools.js";
 import { pickCodexDaemon, claudeAttach, opencodeAttach } from "../mods/agent-threads/harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const locator = join(root, "mods/agent-threads/locate.sh");
@@ -132,18 +137,24 @@ test("locate.sh finds a Codex session in either mode: held by the terminal's pro
   // Two processes named codex in the folder, for codex-peers.
   const peerA = namedCodex(sessions);
   const peerB = namedCodex(sessions);
+  const tools = procTools();
+  const PATH = tools.path;
+  for (const p of [own, daemon]) tools.add(p, { cwd: sessions, files: [mine, sub] });
+  tools.add(loop, { cwd: sessions });
+  tools.add(client);
+  for (const p of [peerA, peerB]) tools.add(p, { name: "codex", cwd: sessions });
   try {
     await started([[own, "codex --no-daemon"], [daemon, "codex app-server"], [loop, "codex app-server daemon"], [client, "codex"], [peerA, peerA.bin], [peerB, peerB.bin]]);
     for (const p of [own, daemon, loop, client, peerA, peerB]) expect(p.exitCode).toBe(null);
-    expect(run([locator, "codex-open", String(own.pid)])).toBe(mine);
-    expect(run([locator, "codex-open", String(client.pid)])).toBeFalsy();
+    expect(run([locator, "codex-open", String(own.pid)], { PATH })).toBe(mine);
+    expect(run([locator, "codex-open", String(client.pid)], { PATH })).toBeFalsy();
     // The daemons, found by their command line; the pid-update loop is not one.
     const pids = (run([locator, "codex-daemons"]) ?? "").split("\n");
     expect(pids).toContain(String(daemon.pid));
     expect(pids).not.toContain(String(loop.pid));
     expect(pids).not.toContain(String(client.pid));
     // The files the daemon holds (only this daemon here), then each one's first line.
-    const env = { THREADS_CODEX_DAEMONS: String(daemon.pid) };
+    const env = { PATH, THREADS_CODEX_DAEMONS: String(daemon.pid) };
     const paths = (run([locator, "codex-held"], env) ?? "").split("\n").filter(Boolean);
     expect(paths.sort()).toEqual([mine, sub].sort());
     const lines = (run([locator, "codex-meta", ...paths]) ?? "").split("\n").filter(Boolean).map((l) => JSON.parse(l));
@@ -154,10 +165,10 @@ test("locate.sh finds a Codex session in either mode: held by the terminal's pro
     expect(mt.length).toBe(1);
     expect(mt[0].endsWith(` ${mine}`)).toBe(true);
     // A daemon that holds nothing.
-    expect(run([locator, "codex-held"], { THREADS_CODEX_DAEMONS: String(loop.pid) })).toBe(null);
+    expect(run([locator, "codex-held"], { PATH, THREADS_CODEX_DAEMONS: String(loop.pid) })).toBe(null);
     // Peers: the other codex in the folder counts, not the asking one; elsewhere none.
-    expect(run([locator, "codex-peers", String(peerA.pid), sessions])).toBe("1");
-    expect(run([locator, "codex-peers", String(peerA.pid), "/home/dev/none"])).toBe("0");
+    expect(run([locator, "codex-peers", String(peerA.pid), sessions], { PATH })).toBe("1");
+    expect(run([locator, "codex-peers", String(peerA.pid), "/home/dev/none"], { PATH })).toBe("0");
   } finally {
     for (const p of [own, daemon, loop, client, peerA, peerB]) p.kill();
   }
@@ -171,18 +182,22 @@ test("locate.sh finds a Codex session in either mode: held by the terminal's pro
 test("locate.sh codex-open finds the session file a launcher's child holds", async () => {
   const sessions = tmp("threads-codex-launch-");
   const mine = rollout(sessions, ID2, "/home/dev/shop", "2026-11-12T15:25:46Z", { originator: "codex-tui" });
-  const launcher = spawn("bash", ["-c", `trap 'kill $! 2>/dev/null; exit 0' TERM INT HUP; bash -c 'exec 3<"${mine}"; exec -a codex-real sleep 30' & wait`], { cwd: sessions, stdio: "ignore" });
+  const pidFile = join(sessions, "child.pid");
+  const tools = procTools();
+  const launcher = spawn("bash", ["-c", `trap 'kill $! 2>/dev/null; exit 0' TERM INT HUP; bash -c 'exec 3<"${mine}"; exec -a codex-real sleep 30' & echo $! > "${pidFile}"; wait`], { cwd: sessions, stdio: "ignore" });
   try {
     // Until the child runs under its new name (it has then opened the file), read from ps.
     // The bound only ends a run whose child never starts.
     let child = null;
     for (let i = 0; !child; i++) {
       if (i >= 600) throw new Error("the launcher's child never started");
-      const kids = (run(["-c", `pgrep -P ${launcher.pid}`]) ?? "").split("\n").filter(Boolean);
-      child = kids.find((k) => (run(["-c", `ps -o args= -p ${k}`]) ?? "").startsWith("codex-real")) ?? null;
-      if (!child) await wait(25);
+      const kid = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : 0;
+      if (kid && (run(["-c", `ps -o args= -p ${kid}`]) ?? "").startsWith("codex-real")) child = kid;
+      else await wait(25);
     }
-    expect(run([locator, "codex-open", String(launcher.pid)])).toBe(mine);
+    tools.add(launcher, { cwd: sessions });
+    tools.add(child, { parent: launcher.pid, cwd: sessions, files: [mine] });
+    expect(run([locator, "codex-open", String(launcher.pid)], { PATH: tools.path })).toBe(mine);
   } finally {
     launcher.kill();
   }
@@ -218,15 +233,20 @@ test("locate.sh claude-bg names a live claude --bg session by id start, then nam
 
 test("opencode.sh server-dir names the folder of the local OpenCode server on a port", async () => {
   const dir = tmp("threads-oc-server-");
-  const port = 47000 + Math.floor(Math.random() * 900);
-  const bun = process.execPath;
-  const server = spawn("bash", ["-c", `exec -a "opencode serve --port ${port}" "${bun}" -e 'Bun.serve({ port: ${port}, fetch: () => new Response("") }); setTimeout(() => {}, 30000)'`], { cwd: dir, stdio: "ignore" });
+  // The system picks a free port and the stand-in says which: a port this test picked could be one
+  // another program held, a connection out included, and the stand-in then ended at its start.
+  const server = spawn("bash", ["-c", `exec -a "opencode serve" "${process.execPath}" -e 'console.log(Bun.serve({ port: 0, fetch: () => new Response("") }).port); setTimeout(() => {}, 60000)'`], { cwd: dir, stdio: ["ignore", "pipe", "ignore"] });
+  const port = Number(await new Promise((resolve) => { server.stdout.once("data", resolve); server.once("exit", () => resolve(0)); }));
+  expect(port).toBeGreaterThan(0);
+  const tools = procTools();
+  tools.add(server, { cwd: dir, port });
+  const PATH = tools.path;
   try {
     let out = null;
-    for (let k = 0; k < 30 && !out; k++) { await wait(200); out = run([oc, "server-dir", String(port)]); }
+    for (let k = 0; k < 30 && !out; k++) { await wait(200); out = run([oc, "server-dir", String(port)], { PATH }); }
     expect(out).toBe(dir);
-    expect(run([oc, "server-dir", String(port + 1)])).toBe(null);
-    expect(run([oc, "server-dir", "x"])).toBe(null);
+    expect(run([oc, "server-dir", String(port + 1)], { PATH })).toBe(null);
+    expect(run([oc, "server-dir", "x"], { PATH })).toBe(null);
   } finally {
     server.kill();
   }

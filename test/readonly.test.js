@@ -9,10 +9,13 @@
 // as a terminal on another machine, SERVER_RUN), git run for anything but `remote get-url`,
 // a quote case in action() (which would make it a mod command), a quote command in
 // RECIPE.md, or a write under the Claude home.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { readFileSync, readdirSync, mkdtempSync, cpSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 // The only file-changing lines image.sh may have: its temp files, the cache file it writes,
 // and the trim of that cache.

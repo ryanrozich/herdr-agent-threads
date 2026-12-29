@@ -2,11 +2,14 @@
 // home. Herdr reads keys from that file only, so the mod's keys work once they are in it.
 // herdr-app is a stand-in on PATH (the real check must never run here), and PATH holds only
 // what install.sh needs, so each test chooses whether Node.js or jq is there.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync, cpSync, rmSync, symlinkSync, existsSync, lstatSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const OURS = readFileSync(join(root, "keys.json"), "utf8");
