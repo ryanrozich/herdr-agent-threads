@@ -90,7 +90,7 @@ test("an extractor that hangs ends with read_failed, and the session is not held
   const bin = mkdtempSync(join(tmpdir(), "threads-srv-hang-"));
   writeFileSync(join(bin, "wc"), "#!/bin/sh\nsleep 4\n");
   chmodSync(join(bin, "wc"), 0o755);
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, THREADS_SCRIPT_READ: "1" };
   const srv = idx.createServer({ env, runMs: 300 });
   const t0 = Date.now();
   const out = JSON.parse(await srv.handle(JSON.stringify({ id: 1, v: 1, op: "turns", file: FIXTURE, harness: "claude", since: null, next: null, wait_ms: 3000 })));
