@@ -1,7 +1,6 @@
 // bun test: an agent message folded to one line over its reply keeps that line when its turn's
 // row was built before there was time to shape it. The row is shaped later, where it is
-// (reshapeStale), and was then kept for later builds (closedCached) as the turn's only row: from
-// the next build on, the line was gone for good. On the render harness, made-up session.
+// (reshapeStale), and was then kept for later builds (closedCached)  On the render harness, made-up session.
 import { expect, test } from "bun:test";
 import { dropTimers, fixture, pane, settleRows, setup } from "./render-harness.js";
 
@@ -31,7 +30,7 @@ test("a folded agent message keeps its line over the reply after its row was sha
   settleRows(v, cx);
   expect([v.staleRows.length, row().shape === v.shape(line.turn)]).toEqual([0, true]);
   expect(keys(v)).toEqual(was);
-  // Every row again, as a new width or a changed setting has them built.
+  // Every row again, as a new line in the session or a drag back to this width has them built.
   v.rowsKey = null;
   settleRows(v, cx);
   expect(keys(v)).toEqual(was);
