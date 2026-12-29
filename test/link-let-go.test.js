@@ -83,3 +83,81 @@ test("a pane that goes to a session another pane already shows ends its subscrip
   expect(turnsOf(a.v.current())).toEqual(expected(f1));
   expect(written("subscribe").filter((x) => x.file === f1).length).toBe(2);
 }, 90000);
+
+// Turns the switch off as soon as `when` holds (a call has just gone out: it takes a process).
+async function offWhen(v, cx, when) {
+  for (const end = Date.now() + 15000; Date.now() < end && !when();) await sleep(1);
+  expect(when()).toBe(true);
+  v.action("serverLocal", cx);
+}
+const wsAsks = () => serverCalls().filter((x) => x === "--ws").length;
+const scripts = () => { const d = join(H.local.root, ".cache/agent-threads"); return existsSync(d) ? readdirSync(d).filter((n) => n.startsWith("core-")) : []; };
+
+test("the switch turned off while this computer is asked what it has: no scripts are written and no server is started", async () => {
+  localMachine();
+  H.keepSettings = true;
+  const file = fixture("--only", "3");
+  const { v, cx } = localPane(file);
+  await offWhen(v, cx, () => hellos() === 1);
+  expect(await waitFor(() => onReader(v))).toBe(true);
+  await sleep(2000);
+  expect(localStarts()).toEqual([]);
+  expect(scripts()).toEqual([]);
+  expect(turnsOf(v.current())).toEqual(expected(file));
+}, 60000);
+
+test("the switch turned off while the server is asked for its port: no server is started", async () => {
+  localMachine();
+  H.keepSettings = true;
+  const file = fixture("--only", "3");
+  const { v, cx } = localPane(file);
+  await offWhen(v, cx, () => wsAsks() === 1);
+  expect(await waitFor(() => onReader(v))).toBe(true);
+  await sleep(2000);
+  expect(localStarts()).toEqual([]);
+  expect(turnsOf(v.current())).toEqual(expected(file));
+}, 60000);
+
+test("the switch turned off and on again while the server is asked for its port: the new link gets its server, started once", async () => {
+  localMachine();
+  H.keepSettings = true;
+  const file = fixture("--only", "3");
+  const { v, cx } = localPane(file);
+  await offWhen(v, cx, () => wsAsks() === 1);
+  v.action("serverLocal", cx);
+  const back = () => { if (link()?.state === "down" && !v.reading) { link().downAt = 0; v.read(cx); } return onServer(v); };
+  expect(await waitFor(back, 60000)).toBe(true);
+  expect(localStarts().length).toBe(1);
+  expect(wsSockets.length).toBe(1);
+}, 90000);
+
+test("a start one link has asked for goes on for the link that joined it, after the first was let go", async () => {
+  localMachine();
+  H.keepSettings = true;
+  const { v, cx } = localPane(fixture("--only", "3"));
+  // Herdr takes its time to start the first link's server.
+  let free = null;
+  const gate = new Promise((r) => { free = r; });
+  H.hcRunHook = async (on) => { if (on == null) await gate; return null; };
+  await offWhen(v, cx, () => localStarts().length === 1);
+  const first = hellos();
+  v.action("serverLocal", cx);
+  expect(await waitFor(() => hellos() === first + 1)).toBe(true);
+  // The second link's look is answered (the scripts are in place, no server yet): it joins.
+  await sleep(1500);
+  expect(link().state).toBe("opening");
+  free();
+  expect(await waitFor(() => onServer(v))).toBe(true);
+  expect(localStarts().length).toBe(1);
+  expect(windowState().wsFails ?? 0).toBe(0);
+}, 60000);
+
+test("a link that ran out of time is still the window's: the lookup it began starts the server, for the link after it", async () => {
+  localMachine();
+  const { v } = localPane(fixture("--only", "3"));
+  for (const end = Date.now() + 15000; Date.now() < end && hellos() !== 1;) await sleep(1);
+  expect(link().state).toBe("opening");
+  link().settle("down");
+  expect(await waitFor(() => localStarts().length === 1)).toBe(true);
+  expect(await waitFor(() => onReader(v))).toBe(true);
+}, 60000);

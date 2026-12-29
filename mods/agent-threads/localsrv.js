@@ -90,7 +90,8 @@ export const localLinkOf = () => windowState().ws ?? NO_LINK;
 // that wait the down link is given, or one that is never up when it was let go). It runs its
 // reader and its timers on the cx of the pane that opened it (owner): when that pane closes,
 // the link is let go and its other panes open a new one on theirs (main.js forget). io: info()
-// (the server's host, port and token, asked afresh, its server started when none answers),
+// (the server's host, port and token, asked afresh, its server started when none answers; it is
+// given wanted(), false once the window has let this link go, and starts nothing from then on),
 // mod() (the import of Herdr's websocket module, gpui-kit's WebSocket), shown() (whether the
 // window is on screen: a link opened while it rests holds its pushes from the first), and the
 // reconnect schedule when a pane has its own.
@@ -110,7 +111,7 @@ export function localLink(cx, owner, { info, mod, shown, backoff }) {
   };
   const link = new WsLink({
     info: async () => {
-      if (await ws()) return info();
+      if (await ws()) return info(() => w.ws === link);
       setLocalNo("no websocket");
       return null;
     },
