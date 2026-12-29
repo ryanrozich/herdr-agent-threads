@@ -92,7 +92,7 @@ pick_ids() {
 # many characters the whole result has (outmore); so does one that fills the panel's 24 KB.
 whole='def page: ($ENV.THREADS_FROM | tonumber) as $f | .[$f:$f + ($ENV.THREADS_MAX | tonumber)];
 def whole($id): tostring as $w | {id: $id, k: "whole", in: (if $ENV.THREADS_PART == "in" then ($w | page) else $w[0:16384] end), len: ($w | length)};
-def outmore: if $ENV.THREADS_PART == "out" or (($ENV.THREADS_WHOLE // "") as $w | $w != "1" and $w != "2" and length >= 24576) then {chars: length} else {} end;'
+def outmore: if $ENV.THREADS_PART == "out" or (($ENV.THREADS_WHOLE // "") as $w | $w != "1" and $w != "2" and 24576 <= length) then {chars: length} else {} end;'
 outcap='def outcap: if $ENV.THREADS_PART == "out" then page elif $ENV.THREADS_WHOLE == "2" then . elif $ENV.THREADS_WHOLE == "1" then (if length <= 4194304 then . else .[0:4194304] + "\n\n… (cut at 4,194,304 characters of \(length))" end) else .[0:24576] end;'
 case $harness in
   claude)
