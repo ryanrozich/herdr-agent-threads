@@ -361,6 +361,17 @@ export function mapKey(key, to) {
   if (n < 1) return null;
   return `${key.slice(0, m.index)}${m[1]}${x.si}:${n}${key.slice(m.index + m[0].length)}`;
 }
+// A pane's key after its list of sessions was put in another order (hold.js lastAgain): at gives a
+// session's new index for its old one, or null for one that went. Turns keep their numbers, so a
+// key with only its session's index ("tail:1", "sess:1", "day:0:...", "old:0:5") moves too. The
+// Pinned view's own rows are numbered by pin, not by session.
+export function seatKey(key, at) {
+  if (typeof key !== "string" || /^(pday|pins):/.test(key)) return key;
+  const m = /(^|:)(\d+)(?=:|$)/.exec(key);
+  if (!m) return key;
+  const si = at(Number(m[2]));
+  return si == null ? null : `${key.slice(0, m.index)}${m[1]}${si}${key.slice(m.index + m[0].length)}`;
+}
 // { shown, of } for a session trim() cut, else null; and the line the list shows over it.
 export function tailOf(s) {
   const d = META.get(s)?.dropped ?? 0;
