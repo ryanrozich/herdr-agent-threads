@@ -119,6 +119,21 @@ test("A pane made shorter with the detail open keeps the detail inside it, and t
   expect(boxH(c)).toBe(210);
 });
 
+test("A pane that loses all its height and gets it back has its detail as it was, inside the pane", async () => {
+  const { v, cx, call } = await pane(250);
+  let c = open(v, cx, call, 120);
+  expect(boxH(c)).toBe(120 - LEDGER_ROW);
+  v.rootH = 0;
+  sized(c, cx, 0);
+  c = frame(v, cx);
+  expect(boxH(c)).toBe(0);
+  sized(c, cx, 0);
+  c = frame(v, cx);
+  // Back: a detail as tall as before leaves the list its row.
+  v.rootH = 250;
+  expect(boxH(frame(v, cx))).toBe(120 - LEDGER_ROW);
+});
+
 test("A detail first drawn over a list with no height gives the list a row", async () => {
   const { v, cx, call } = await pane(250);
   v.tsel = call.key;

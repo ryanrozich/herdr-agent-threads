@@ -1740,7 +1740,8 @@ export default class Threads extends View {
     // when it opened, for Esc. Not saved across restarts.
     this.outline = false;
     this.outlineBack = null;
-    this.rootH = 0;
+    // The pane's height: null until it is measured (drawn as 600 px then), and 0 is a height.
+    this.rootH = null;
     if (!this.terminal) { this.res = { kind: "none", tried: [] }; return; }
     // This pane in the window's registry (budget.js): what it holds, its read's turn.
     this.mem = joinWindow(this, this.pinnedPane ? "pinned" : this.trajPane ? "trajectory" : "chat");
@@ -10438,7 +10439,7 @@ export default class Threads extends View {
       // Zoomed px from on_size_change, design px everywhere else (zoom()).
       .on_size_change((size, cx) => {
         const h = size.height / this.zoom();
-        if (Math.abs(h - this.rootH) > 1) { this.rootH = h; cx.notify(); }
+        if (this.rootH == null || Math.abs(h - this.rootH) > 1) { this.rootH = h; cx.notify(); }
         const w = size.width / this.zoom();
         if (this.mem) this.mem.size = { w, h };
         this.measuredWidth = size.width;
@@ -15292,7 +15293,7 @@ export default class Threads extends View {
         // Along the bottom: a height the reader dragged it to is noted, and written later from
         // a timer (dock.js noteDockH).
         this.noteDockH(h);
-        if (Math.abs(h - this.rootH) > 1) { this.rootH = h; cx.notify(); }
+        if (this.rootH == null || Math.abs(h - this.rootH) > 1) { this.rootH = h; cx.notify(); }
         const pw = size.width / this.zoom();
         if (this.mem) this.mem.size = { w: pw, h };
         this.measuredWidth = size.width;
@@ -15378,7 +15379,7 @@ export default class Threads extends View {
   // The detail's own height, from rootH: under the list as ledgerDetail sizes it, beside it the
   // list's measured height (tlistH).
   detailH(right) {
-    if (right) return this.tlistH ?? Math.max(140, (this.rootH || 600) - 120);
+    if (right) return this.tlistH ?? Math.max(140, (this.rootH ?? 600) - 120);
     // Under the list, no taller than the room the two share (trajview.js underH).
     return this.underH();
   }
@@ -15580,7 +15581,7 @@ export default class Threads extends View {
     return 36 + 20 + groups.length * (16 + 6) + rows * 25 + (groups.length - 1) * 12 + 8;
   }
   keySheetH(groups) {
-    const room = (this.rootH || 600) - 46 - this.footSpace() - 6;
+    const room = (this.rootH ?? 600) - 46 - this.footSpace() - 6;
     return Math.max(120, Math.min(this.keySheetWant(groups), room));
   }
 
