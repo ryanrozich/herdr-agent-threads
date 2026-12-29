@@ -351,8 +351,12 @@ test("herdr-still.sh has one deadline for the whole run: a Herdr call that hangs
   // the timeout process, which ends the call. The text check below pins the exec too.
   const hung = Number(readFileSync(join(f.d, "hung"), "utf8"));
   expect(hung).toBeGreaterThan(1);
-  // No row, or a zombie's: ended, whether or not anything reaps it.
-  const gone = () => /^(Z|$)/.test(spawnSync("ps", ["-o", "stat=", "-p", String(hung)], { encoding: "utf8" }).stdout.trim());
+  // No row, or a zombie's: ended, whether or not anything reaps it. ps says no row with exit 1 and
+  // no words; a ps that failed any other way says nothing of the process.
+  const gone = () => {
+    const ps = spawnSync("ps", ["-o", "stat=", "-p", String(hung)], { encoding: "utf8" });
+    return ps.stdout.trim() ? ps.stdout.trim().startsWith("Z") : ps.status === 1 && !ps.stderr;
+  };
   for (let i = 0; i < 30 && !gone(); i++) spawnSync("sleep", ["0.1"]);
   expect(gone()).toBe(true);
   expect(readFileSync(join(root, "test/herdr-still.sh"), "utf8")).toMatch(/^ {2}\(X="exec"; appenv timeout -k 5 30 "\$APP" "\$@"\) &$/m);

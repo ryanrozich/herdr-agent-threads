@@ -2,7 +2,7 @@
 // process and loads test/render-harness.js once, so a setting one file leaves behind would
 // reach the next file that uses the harness; setup() puts them all back.
 import { test, expect, describe, beforeAll } from "bun:test";
-import { allPins, closed, editors, EXEC_LIMIT_S, fixture, heldClock, hostReads, keyBinds, lacking, mdSources, overlays, pane, pinPane, pinsIdle, PINS, probeFrame, saved, scrollHandles, settingsWrites, setup, stubHas, views, work, H } from "./render-harness.js";
+import { allPins, closed, editors, fixture, heldClock, hostReads, keyBinds, lacking, mdSources, overlays, pane, pinPane, pinsIdle, PINS, probeFrame, saved, scrollHandles, settingsWrites, setup, stubHas, views, work, H } from "./render-harness.js";
 
 setup();
 
@@ -82,9 +82,11 @@ test("heldClock holds performance.now where it was while fn runs, returns fn's v
 });
 
 test("a longer limit for scripts that one test file asks for ends with that file: the next one's setup() puts it back", () => {
-  H.execLimit = 40;
+  // What setup() at the top of this file left: 15, or THREADS_EXEC_LIMIT_S.
+  const first = H.execLimit;
+  H.execLimit = first + 25;
   setup();
-  expect(H.execLimit).toBe(EXEC_LIMIT_S);
+  expect(H.execLimit).toBe(first);
 });
 
 // Two tests in file order: the first writes through the pane and the harness, the second must

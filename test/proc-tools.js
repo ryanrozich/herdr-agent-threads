@@ -42,8 +42,10 @@ export function procTools() {
   const table = join(bin, "table");
   const rows = [];
   writeFileSync(table, "");
+  // In single quotes for sh, also when the temp folder's name has one.
+  const quoted = `'${table.replaceAll("'", "'\\''")}'`;
   for (const [name, body] of [["pgrep", PGREP], ["lsof", LSOF]]) {
-    writeFileSync(join(bin, name), `#!/bin/sh\nt='${table}'\n${body}\n`);
+    writeFileSync(join(bin, name), `#!/bin/sh\nt=${quoted}\n${body}\n`);
     chmodSync(join(bin, name), 0o755);
   }
   return {
