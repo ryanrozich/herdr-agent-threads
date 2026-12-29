@@ -1,6 +1,8 @@
 -- agent-threads: one step group's calls from OpenCode 1.x's part table (opencode.sh calls), for
 -- level 3. Bound by the caller: :sid the session, :ids a JSON array of call ids. Prints each
 -- call's input and output as calls.sh does. Selects named fields only.
+-- With :args 1 (the ATIF export) each call's whole input is printed too: an object as it is, and
+-- any other value as unread. A call with no input, or a null one, prints no such line.
 -- A call failed when its status is error (the tool itself failed), or when a shell call (bash or
 -- shell) completed with an exit code other than 0 (state.metadata.exit: the shell tool, "bash",
 -- completes whatever its command exits with). Any other named tool is read by its status alone,
@@ -39,6 +41,11 @@ select json_object('id', id, 'k', 'in',
     json_extract(st,'$.input.query'), json_extract(st,'$.input.description'), json_extract(st,'$.input.name'),
     json_extract(st,'$.input'), ''), 1, 400))
 from o
+union all
+select case when json_type(st,'$.input') = 'object'
+    then json_object('id', id, 'k', 'args', 'args', json_extract(st,'$.input'))
+    else json_object('id', id, 'k', 'args', 'unread', json('true')) end
+from o where :args = 1 and json_type(st,'$.input') <> 'null'
 union all
 select json_object('id', id, 'k', 'out',
   'ts', case when t1 is null then null else strftime('%Y-%m-%dT%H:%M:%fZ', t1 / 1000.0, 'unixepoch') end,
