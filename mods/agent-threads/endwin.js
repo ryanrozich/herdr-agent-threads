@@ -10,9 +10,10 @@
 // when the read stopped meanwhile, or throws (an error reply has a code). big(n) fetches a turn
 // too large for one reply. mark(t) marks a turn by the sender rules. live() is whether the read
 // still stands. sleep(ms) waits. tick() asks for a draw and beats the read's heart. shifted(k)
-// moves every pane's keys after k turns went from the front (k below zero: came). guard() is
-// the window's memory guard, true when the read is to stop. done() gives the window's read turn
-// back and tells the other panes on the session. caps: the server's capabilities (hello).
+// moves every pane's keys after k turns went from the front (k below zero: came; a function:
+// what each number moves by, tailShift). guard() is the window's memory guard, true when the
+// read is to stop. done() gives the window's read turn back and tells the other panes on the
+// session. caps: the server's capabilities (hello).
 import { cutHead, droppedOf, dropLook, forgetSize, growHead, measure, openTail, sharers, startOf, tailNote, tailOf } from "./budget.js";
 import { feedAgain, feedReset } from "./ledgerfeed.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
@@ -89,6 +90,28 @@ export function endShift(old, fresh) {
   for (let i = fresh.length - 1; i >= 0; i--) if (fresh[i].ts === o.ts && fresh[i].prompt === o.prompt) return i - (old.length - 1);
   return fresh.length - old.length;
 }
+// How far the keys of the tail s shows move when fresh takes its place (io.shifted): a number,
+// or, where either has turns left out (s.endTail.at, at), what each turn's number moves by, since
+// a turn older than one that came back moves one less than the turns after it. at: a tail's
+// numbers for the turns held, back from the newest one, the turns left out counted; the turns of
+// a tail with none left out, or of the session, are numbered by their place. A turn that fresh
+// does not have goes. tailN: how many turns of fresh came by where the tail ended (main.js
+// shadowIn), when that is known.
+export function tailShift(s, fresh, at = null, tailN = null) {
+  const old = s.turns;
+  const was = s.endTail?.at;
+  const n = old.length;
+  const delta = tailN == null ? endShift(old, fresh) : tailN - n;
+  if (!n || !fresh.length || !(was || at)) return -delta || 0;
+  // By the end of was, since the budget may have let go of the tail's first turns.
+  const from = (i) => (was ? was[was.length - n + i] : i);
+  const by = (tailN == null ? (at ? at[n - 1 + delta] : n - 1 + delta) : tailN + (was ? was.at(-1) : -1)) - from(n - 1);
+  return (k) => {
+    if (!(k >= 1 && k <= n)) return -delta;
+    const to = from(k - 1) + by;
+    return k - 1 - (at ? at.indexOf(to) : to);
+  };
+}
 
 // ---- the end of a file on another machine, read with no server (main.js read) ----
 // The harnesses whose file is read by bytes (server/index.js has the same for its own tail).
@@ -130,7 +153,7 @@ export const tailKept = (p, s, caps) => Boolean(s.endTail && s.turns.length && e
 // last bytes, numbered back from the newest: the pane shows them numbered from 1 (s.endTail)
 // and asks again with the tail's size, until the page with the real numbers takes their place,
 // the keys of every pane on the session moved by how many turns are now before them
-// (endShift). "wait": nothing to show yet. "later": the server said to ask again. false: it
+// (tailShift). "wait": nothing to show yet. "later": the server said to ask again. false: it
 // does not answer from the end after all (endOff), or the file is gone. null: the read stopped.
 // A tail's turn too large for one reply has no number turn takes: it is left out until the
 // session is read. was: how many turns were counted before the ones held when the session was
@@ -187,7 +210,8 @@ export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
     fresh.push(t);
   }
   const old = s.turns.slice();
-  const delta = endShift(old, fresh);
+  const at = holes ? r.turns.filter((w) => !w?.big).map((w) => w.n) : null;
+  const moved = tailShift(s, fresh, at);
   const shown = s.version;
   Object.assign(s, head);
   s.srvV = head.version ?? 0;
@@ -214,7 +238,7 @@ export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
   for (const k of ["updateAt", "guess"]) s[k] = null;
   openTail(s, cut, tail ? null : (r.rest?.first ?? null));
   if (tail) {
-    s.endTail = { size: r.tail.size, partial: Boolean(r.tail.partial), left: holes };
+    s.endTail = { size: r.tail.size, partial: Boolean(r.tail.partial), left: holes, ...(at ? { at } : {}) };
     s.cursor = null;
   } else {
     delete s.endTail;
@@ -223,7 +247,7 @@ export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
     if (w) Object.assign(w, { fails: 0, wait: 0 });
   }
   // Every pane on the session names its turns by their new numbers, now.
-  const k = was != null ? cut - was : old.length ? -delta : 0;
+  const k = was != null ? cut - was : old.length ? moved : 0;
   if (k) io.shifted(k);
   measure(s);
   if (io.guard()) return null;

@@ -10,7 +10,7 @@ import { newSession } from "../mods/agent-threads/core/turns.js";
 import { cutHead, droppedOf, growHead, measure, openTail, tailOf } from "../mods/agent-threads/budget.js";
 import {
   END_AGAIN_MS, OLDER_WAIT, WIN_BULK, WIN_KEEP, WIN_PAGE, canPage, endNote, endOff, endOk, endRetry, endShift, letGo, loadOlder, numOf, olderHit, olderHits,
-  olderPlan, openAtEnd, openEnd, pageOlder, reach, shownNote, sideOn, unreach, winOf, forgetWin,
+  tailShift, olderPlan, openAtEnd, openEnd, pageOlder, reach, shownNote, sideOn, unreach, winOf, forgetWin,
 } from "../mods/agent-threads/endwin.js";
 import { capabilities, failure, fromWire } from "../mods/agent-threads/server/protocol.js";
 import { ID, heldRead, session } from "./endwin-harness.js";
@@ -99,6 +99,33 @@ test("how far the newest turn moved is told by its time and prompt", () => {
   expect(endShift([t(8), t(9)], [t(8), t(9), t(10)])).toBe(0);
   // No such turn among the new ones: the newest of each are taken for the same one.
   expect(endShift([t(1), t(2)], [t(7), t(8), t(9)])).toBe(1);
+});
+
+test("the turns of a tail that left some out each move to their own place, whatever takes the tail's", () => {
+  const t = (k) => ({ ts: k, prompt: `p${k}` });
+  const ts = (...ks) => ks.map(t);
+  // Where each of the turns s holds goes, by its number: null for one that is not there.
+  const places = (s, fresh, ...more) => {
+    const by = tailShift(s, fresh, ...more);
+    return s.turns.map((_, i) => { const n = i + 1 - (typeof by === "function" ? by(i + 1) : by); return n < 1 ? null : fresh[n - 1]?.prompt ?? null; });
+  };
+  const all = ts(1, 2, 3, 4, 5, 6, 7, 8, 9);
+  // None left out: every turn by the same number.
+  expect(tailShift({ turns: ts(8, 9), endTail: {} }, all)).toBe(-7);
+  expect(tailShift({ turns: [], endTail: {} }, all)).toBe(0);
+  // Turns 6 and 8 of 9 were left out: then in the whole session, and in a page that starts at 5.
+  const s = { turns: ts(4, 5, 7, 9), endTail: { at: [-6, -5, -3, -1] } };
+  expect(places(s, all)).toEqual(["p4", "p5", "p7", "p9"]);
+  expect(places(s, all.slice(4))).toEqual([null, "p5", "p7", "p9"]);
+  // The newest turn itself left out, and another came since.
+  expect(places({ turns: ts(6, 7), endTail: { at: [-3, -2] } }, all)).toEqual(["p6", "p7"]);
+  // The whole session, known to end its 9th turn where the tail did, whose times say nothing.
+  expect(places({ turns: ts(6, 7), endTail: { at: [-4, -3] } }, all.map((x) => ({ ...x, ts: 0 })), null, 9).map(String)).toEqual(["p6", "p7"]);
+  // The next tail leaves the same turn out, or one the pane held, which goes.
+  expect(places({ turns: ts(5, 7, 8), endTail: { at: [-4, -2, -1] } }, ts(5, 7, 8, 9), [-5, -3, -2, -1])).toEqual(["p5", "p7", "p8"]);
+  expect(places({ turns: ts(6, 7, 8), endTail: {} }, ts(6, 8, 9), [-4, -2, -1])).toEqual(["p6", null, "p8"]);
+  // The budget let go of the tail's first turn meanwhile.
+  expect(places({ turns: ts(5, 7, 9), endTail: { at: [-6, -5, -3, -1] } }, all)).toEqual(["p5", "p7", "p9"]);
 });
 
 test("a session of 130 turns opens with its newest 50 numbered 81 to 130, and the read goes on from its cursor", async () => {

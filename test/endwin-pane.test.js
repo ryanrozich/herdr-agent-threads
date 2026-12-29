@@ -8,8 +8,8 @@
 // process (test/endwin-harness.js).
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync } from "node:fs";
-import { setup, fakeMachine, draw } from "./render-harness.js";
-import { droppedOf } from "../mods/agent-threads/budget.js";
+import { setup, fakeMachine, draw, H } from "./render-harness.js";
+import { cutHead, droppedOf } from "../mods/agent-threads/budget.js";
 import { WIN_KEEP, winOf } from "../mods/agent-threads/endwin.js";
 import { parseSeq } from "../mods/agent-threads/server/protocol.js";
 import { claudeOn, cleanup, endServer, ends, heldRead, idle, note, numbers, older, pageUntil, paneOn, place, prompts, pulls, range, secondPane, session, turnLines, waitFor } from "./endwin-harness.js";
@@ -365,6 +365,67 @@ test("a file the server has not read whole shows its tail with no numbers, then 
     expect(v.findTurn(v.sel).prompt).toBe("prompt 398");
     expect(note(v)).toBe("Showing the newest 50 of 400 turns. Older turns load as you scroll up");
     expect(pulls(st).every((r) => r.since != null)).toBe(true);
+  } finally {
+    held.release();
+  }
+}, 90000);
+
+// A tail of turns with turn 390 (over the 64 KiB a reply holds here) left out of it, in two panes.
+async function tailWithout390() {
+  const m = fakeMachine("m1");
+  claudeOn(m, session(400, { reply: (k) => `reply ${k} ${(k === 390 ? "y" : "x").repeat(k === 390 ? 70000 : 2000)}` }));
+  const held = heldRead(256 * 1024);
+  const st = endServer("m1", { opts: held.opts, max: 65536 });
+  const { v } = await paneOn("m1/t4", (x) => x.current()?.loaded && x.current().endTail);
+  const { v: w } = await secondPane("m1/t4");
+  const s = v.current();
+  expect(w.current()).toBe(s);
+  expect(prompts(s)).toContain("prompt 389");
+  expect(prompts(s)).not.toContain("prompt 390");
+  expect(prompts(s)).toContain("prompt 391");
+  const key = (k) => `0:${s.turns.findIndex((t) => t.prompt === `prompt ${k}`) + 1}`;
+  const at = (p, k) => p.findTurn(k)?.prompt;
+  return { held, st, v, w, s, key, at };
+}
+
+test("the selected turn and the turn at the top stay when the page with the numbers brings back a very large turn the tail left out", async () => {
+  const { held, v, w, s, key, at } = await tailWithout390();
+  try {
+    place(v, key(388), key(389));
+    v.open.add(key(387)).add(key(392));
+    place(w, key(389), key(391));
+    w.scrollTo = { key: key(389), how: "top" };
+    held.release();
+    expect(await waitFor(() => !s.endTail && s.loaded && !v.reading && !w.reading, 30000)).toBe(true);
+    expect(prompts(s)).toContain("prompt 390");
+    expect(at(v, v.sel)).toBe("prompt 389");
+    expect(at(v, v.topKey)).toBe("prompt 388");
+    expect([...v.open].map((k) => at(v, k)).sort()).toEqual(["prompt 387", "prompt 392"]);
+    expect(at(w, w.sel)).toBe("prompt 391");
+    expect(at(w, w.topKey)).toBe("prompt 389");
+    expect(at(w, w.scrollTo.key)).toBe("prompt 389");
+  } finally {
+    held.release();
+  }
+}, 90000);
+
+test("the selected turn stays when the server is gone and the pane's own reader brings back the turn the tail left out", async () => {
+  const { held, v, w, s, key, at } = await tailWithout390();
+  try {
+    place(v, key(388), key(389));
+    place(w, key(389), key(391));
+    // The window's budget let go of the tail's first turns meanwhile.
+    v.trimmedAll(s, cutHead(s, 3));
+    expect(droppedOf(s)).toBe(3);
+    expect(at(v, v.sel)).toBe("prompt 389");
+    H.rpcHook = null;
+    expect(await waitFor(() => !s.endTail && s.loaded && !v.reading && !w.reading, 30000)).toBe(true);
+    expect(s.srv).toBe(false);
+    expect(prompts(s)).toEqual(range(1, 400));
+    expect(at(v, v.sel)).toBe("prompt 389");
+    expect(at(v, v.topKey)).toBe("prompt 388");
+    expect(at(w, w.sel)).toBe("prompt 391");
+    expect(at(w, w.topKey)).toBe("prompt 389");
   } finally {
     held.release();
   }

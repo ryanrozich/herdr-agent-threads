@@ -5,7 +5,7 @@
 import { newSession } from "./core/turns.js";
 import { firstKey } from "./core/held.js";
 import { fileKey } from "./remote.js";
-import { BUDGET, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, trim, shiftKey, windowBytes, noteFile, letSession, sharers, chatHolds, shareWeight, sharedBytes, readerOf, holdersOf } from "./budget.js";
+import { BUDGET, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, trim, shiftKey, movedBy, windowBytes, noteFile, letSession, sharers, chatHolds, shareWeight, sharedBytes, readerOf, holdersOf } from "./budget.js";
 export class HoldMethods {
   // The window's memory guard (budget.js), after each chunk: this pane's estimate in the
   // registry, and past the budget the Chat keeps the newest turns that fit (with a note over
@@ -110,7 +110,7 @@ export class HoldMethods {
     // What it last saw names the newest turn by its old key (newestSig): the same turn's new one,
     // so a reply that came with the trimming chunk is still noted as new (followShared).
     const was = this.shareSeen;
-    if (was?.s === s) this.shareSeen = { ...was, n: Math.max(0, was.n - k), sig: shiftKey(was.sig, si, k) };
+    if (was?.s === s) this.shareSeen = { ...was, n: Math.max(0, was.n - movedBy(k, was.n)), sig: shiftKey(was.sig, si, k) };
     // The Trajectory's rows of turns that go, where the session's server gives them (fedBy), keep
     // their place under the keys those rows have from there (feedKeys).
     this.feedKeys(s, si, k, true);
