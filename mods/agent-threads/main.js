@@ -4146,7 +4146,7 @@ export default class Threads extends View {
     this.ledgerKept = 0;
     for (const s of this.sessions) {
       if (s === gone) continue;
-      for (const t of s.turns ?? []) { const e = old.get(t); if (e) { this.turnLedger.set(t, e); this.ledgerKept++; } }
+      for (const t of s.turns ?? []) { const e = old.get(t); if (e) { this.ledgerKept++; this.turnLedger.set(t, e); } }
     }
   }
 
