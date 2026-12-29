@@ -2,6 +2,7 @@
 // (server-route.js) over a link with a round trip of its own that a test can cut.
 //   const p = await farPane();
 //   p.write(3)             turns of fixture 3 are added to the transcript, as an agent writes
+//   p.write(3, text, 9)    the same nine times over in one go, with text put before each message
 //   p.drop("lost")         the link carries nothing, and a call out or made then hears nothing
 //                          until the time it asked Herdr for is over
 //   p.drop("cut")          Herdr says at once that m1 is not connected, to every call
@@ -28,7 +29,7 @@ export async function until(f, ms = 20000) {
 }
 const open = [];
 export function closeAll() {
-  for (const p of open.splice(0)) { try { p.v.close(); } catch { /* closed already */ } p.back(); p.srv.close(); }
+  for (const p of open.splice(0)) { clearInterval(p.second); try { p.v.close(); } catch { /* closed already */ } p.back(); p.srv.close(); }
 }
 
 export const fullRead = (p) => refBuild(p.file).turns;
@@ -71,8 +72,10 @@ export async function farPane({ rtt = 300, waitMs = null, status = "idle" } = {}
     drop(how) { mode = how; if (how === "cut") { delete H.machines.m1; for (const no of [...cuts]) no(new Error(GONE)); } },
     back() { mode = null; H.machines.m1 = m; },
     // Another turn, with line ids of its own.
-    write(n) {
-      const lines = readFileSync(fixture("--only", String(n)), "utf8").replaceAll("00000000-0000-4000-9000-0000000000", `00000000-0000-4000-9000-0000000${String((p.wrote = (p.wrote ?? 0) + 1)).padStart(3, "0")}`);
+    write(n, more = null, times = 1) {
+      const one = readFileSync(fixture("--only", String(n)), "utf8").replace(/("text": ?")/g, (t) => t + (more ?? ""));
+      let lines = "";
+      for (let i = 0; i < times; i++) lines += one.replaceAll("00000000-0000-4000-9000-0000000000", `00000000-0000-4000-9000-0000000${String((p.wrote = (p.wrote ?? 0) + 1)).padStart(3, "0")}`);
       appendFileSync(file, lines);
       const full = fullRead(p);
       p.want = full.length;
@@ -100,6 +103,9 @@ export async function farPane({ rtt = 300, waitMs = null, status = "idle" } = {}
   p.cx.sleepHook = sleep;
   open.push(p);
   p.v.init(H.state.props, p.cx);
+  // The pane's own second (what is late is found there).
+  const second = p.cx.everies.find((t) => t.ms === 1000).fn;
+  p.second = setInterval(() => second(p.cx), 1000);
   // Open, and its follow is out.
   await until(() => p.v.current()?.srv && p.v.current().loaded && !p.v.reading && !p.v.resolving && srv.held === 1);
   p.rtt = rtt;

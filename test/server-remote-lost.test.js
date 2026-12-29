@@ -256,7 +256,7 @@ test("a read that finds the machine silent once asks it again after half a secon
   expect(v.bannerTitles()).toEqual([]);
 }, 60000);
 
-test("the follow asks Herdr for 8 s more than its wait, not Herdr's own 30, and a hello for 15", async () => {
+test("the follow asks Herdr for 30 s more than its wait, not Herdr's own 30, and a hello for 15", async () => {
   const m = fakeMachine("m1");
   claudeOn(m, fixture("--only", "3"));
   serve("m1");
@@ -265,7 +265,7 @@ test("the follow asks Herdr for 8 s more than its wait, not Herdr's own 30, and 
   const of = (op) => timed().filter((e) => e[2] === op);
   await waitFor(() => of("follow").length > 0);
   expect(of("follow").length).toBeGreaterThan(0);
-  expect(of("follow").every((e) => e[0] === v.waitMs + 8000 && e[1] === "rpc.sh")).toBe(true);
+  expect(of("follow").every((e) => e[0] === (v.waitMs ?? 25000) + 30000 && e[1] === "rpc.sh")).toBe(true);
   expect(of("hello")).toEqual([[15000, "rpc.sh", "hello"], [15000, "rpc.sh", "hello"]]);
   expect(timed().length).toBe(of("follow").length + of("hello").length);
 }, 60000);

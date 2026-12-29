@@ -14,10 +14,14 @@ const WAIT_MS = 15000;
 const WAIT_WORK_MS = 10000;
 // After one that got no answer: the link is what is asked about, and a change comes at once.
 const WAIT_LOST_MS = 2000;
-// How long Herdr lets a follow run past its wait, for the call and its answer.
-const ROOM_MS = 8000;
-// How long a machine is silent, over two follows at least, before the pane says so.
-const SILENT_MS = 3000;
+// How long past its wait a follow's answer may take before the same is asked once more beside it.
+// The first one still counts: a slow link brings it late, and a link that dropped never does.
+const LATE_MS = 8000;
+// How long Herdr lets a follow run past its wait: Herdr's own limit for any call. One that ran it
+// out, with no answer to those sent after it either, means the machine can't be reached.
+const ROOM_MS = 30000;
+// How long Herdr refuses the follows, two at least, before the pane says so.
+const REFUSED_MS = 3000;
 // While the agent works, a session with a follow out is read beside it only this long after its
 // last read. The follow brings every change, and each new one has the file read again there, so
 // this is for a change both missed.
@@ -25,25 +29,65 @@ export const SAFE_MS = 30000;
 
 // How the follows of one session are asked for, by what became of the ones before.
 export class FollowPace {
+  // The follows out: each { cursor, due, end, got }, the newest last, and got its outcome.
+  outs = [];
+  // Whether the newest one is late, or none is out: the next is to be sent.
+  due = true;
   misses = 0;
+  refused = 0;
   since = 0;
   page = PAGE_MAX;
+  wake = null;
   // The next follow: its wait and page, and how long Herdr lets it run (limit). wait: a test's own.
   next(working, wait = null) {
     const ms = wait ?? (working ? WAIT_WORK_MS : WAIT_MS);
     const wait_ms = this.misses ? Math.min(ms, WAIT_LOST_MS) : ms;
     return { wait_ms, page: this.page, limit: wait_ms + ROOM_MS };
   }
-  // It could not run, or ran out of its limit (late). Whether the pane is to say so.
-  missed(late, now = Date.now()) {
-    if (!this.misses++) this.since = now;
-    if (late) this.page = PAGE_MIN;
-    return this.misses > 1 && now - this.since >= SILENT_MS;
+  // A follow sent from cursor as next() said (n). sent: its answer, which rejects when it failed.
+  // stray: told of an answer that came after another one was taken in its place.
+  add(cursor, n, sent, stray, now = Date.now()) {
+    const o = { cursor, due: now + n.wait_ms + LATE_MS, end: now + n.limit };
+    o.got = sent.then((f) => ({ o, f }), (e) => ({ o, f: null, lost: Boolean(e?.lost) }));
+    o.got.then((r) => { if (r.f && !this.outs.includes(o)) stray(r.f); });
+    this.outs.push(o);
+    this.due = false;
   }
-  // It answered. Whether the ones before it did not.
+  // The first outcome of those out, or null once the newest is late (tick).
+  first() {
+    return Promise.race([...this.outs.map((o) => o.got), new Promise((late) => { this.wake = () => late(null); })]);
+  }
+  // Once a second.
+  tick(now = Date.now()) {
+    if (!this.due && now >= (this.outs.at(-1)?.due ?? Number.POSITIVE_INFINITY)) this.wake?.();
+  }
+  // The newest is late, by a dropped link or by a page too large for it.
+  late() {
+    this.due = true;
+    this.misses++;
+    this.page = PAGE_MIN;
+  }
+  // Follow o could not run, or ran out of its limit. Whether the pane is to say so.
+  missed(o, now = Date.now()) {
+    // (Herdr's clock and this one can differ a little.)
+    if (now >= o.end - 1000) {
+      if (o === this.outs.at(-1)) this.late();
+      this.outs = this.outs.filter((x) => x !== o);
+      return true;
+    }
+    // Herdr has no way there now, for the others out as for this one.
+    this.outs = [];
+    this.due = true;
+    this.misses++;
+    if (!this.refused++) this.since = now;
+    return this.refused > 1 && now - this.since >= REFUSED_MS;
+  }
+  // One answered. Whether the ones before it did not.
   heard(paged) {
     const back = this.misses > 0;
-    this.misses = 0;
+    this.outs = [];
+    this.due = true;
+    this.misses = this.refused = 0;
     if (paged) this.page = Math.min(PAGE_MAX, this.page * 2);
     return back;
   }

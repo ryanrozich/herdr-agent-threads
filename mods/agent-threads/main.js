@@ -1796,6 +1796,7 @@ export default class Threads extends View {
         return;
       }
       this.fastWatch(cx);
+      this.farOut?.pace.tick();
       // This pane left a read to another pane on its session, which has stopped reading it (it
       // closed, or moved to another session) before the end: this one goes on from its offset.
       const fc = this.current();
@@ -4349,36 +4350,43 @@ export default class Threads extends View {
           // Read through the machine's session server: its follow, a long poll that returns at a
           // change, with the turns since the cursor (page), a new transcript in the folder (looked
           // up, as /clear), the file gone, or after the wait. One that could not run, or that the
-          // link lost, is asked again from the same cursor (FollowPace). One that fails otherwise
-          // waits a second, and the next round runs slice 1's wait once the server is lost
-          // (serverOn false).
+          // link lost, is asked again from the same cursor, and one that is late once more beside
+          // it (FollowPace). One that fails otherwise waits a second, and the next round runs
+          // slice 1's wait once the server is lost (serverOn false).
           if (serverOn(s.on)) {
             // Not read through it yet (its first read is out, or the server came back since slice
             // 1's reader took over): the read sets the cursor first.
             if (!s.srv && s.loaded && !this.reading) this.read(cx);
             if (!s.srv || !s.cursor) { await cx.sleep(250); continue; }
-            const out = (this.farOut = { s, cursor: s.cursor });
-            const { limit, ...ask } = pace.next(this.status() === "working", this.waitMs);
-            const from = Date.now();
-            let gone = false;
-            const f = await rpcOn(s.on, "follow", { ...serverAddr(s.file), cursor: out.cursor, ...ask }, null, limit).catch((e) => { gone = Boolean(e?.lost); return null; });
-            this.farOut = null;
+            if (pace.due) {
+              const n = pace.next(this.status() === "working", this.waitMs);
+              const { limit, ...ask } = n;
+              // A new transcript is named once, so an answer not waited for any more still tells of it.
+              pace.add(s.cursor, n, rpcOn(s.on, "follow", { ...serverAddr(s.file), cursor: s.cursor, ...ask }, null, limit), (f) => {
+                if (f.woke === "new" && !this.forgotten && this.current() === s) { if (this.resting) this.lookDue = true; else this.lookSoon(cx); }
+              });
+            }
+            this.farOut = { s, cursor: pace.outs.at(-1).cursor, pace };
+            const got = await pace.first();
+            if (got) this.farOut = null;
             if (this.forgotten || !live() || waits().get(key) !== this || this.current() !== s) break;
             // A change reported once the window rests is read on waking, and a new transcript,
             // which the server names once, is looked up then (lookDue, as watchChanged).
-            if (this.resting) { if (f?.woke === "new") this.lookDue = true; continue; }
-            if (gone) {
-              const late = Date.now() - from >= limit;
-              if (pace.missed(late)) this.farSilent(s, pace.misses, cx);
-              if (!late && pace.misses > 1) await cx.sleep(1000);
+            if (!got) { pace.late(); continue; }
+            const { o, f, lost } = got;
+            if (lost) {
+              if (pace.missed(o) && !this.resting) this.farSilent(s, pace.misses, cx);
+              if (pace.refused > 1) await cx.sleep(1000);
               continue;
             }
-            if (f) this.farHeard(s, f, pace.heard(Boolean(f.page)), cx);
+            const back = pace.heard(Boolean(f?.page));
+            if (this.resting) { if (f?.woke === "new") this.lookDue = true; continue; }
+            if (f) this.farHeard(s, f, back, cx);
             if (!f) await cx.sleep(1000);
             else if (f.woke === "new") this.lookSoon(cx);
             else if (f.woke !== "timeout" || f.replaced) {
               // The read takes the new cursor before the next follow is sent with it.
-              if (f.page) this.farPushed(s, { on: s.on, file: s.file, since: out.cursor, ok: f.page }, cx);
+              if (f.page) this.farPushed(s, { on: s.on, file: s.file, since: o.cursor, ok: f.page }, cx);
               else { this.read(cx); cx.notify(); }
               await cx.sleep(250);
               while (this.reading && !this.forgotten && this.current() === s) await cx.sleep(50);

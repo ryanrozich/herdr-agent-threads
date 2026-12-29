@@ -26,7 +26,7 @@ test("a link that breaks for two seconds: no banner, and one call brings the tur
   expect(p.others()).toEqual([]);
 }, 30000);
 
-test("replies lost with no word: the pane asks again 8 s after the follow was due, and one call brings the turn", async () => {
+test("replies lost with no word: the pane asks once more 8 s after the follow was due, and one call brings the turn", async () => {
   const p = await farPane({ waitMs: 1000, rtt: 100 });
   await until(() => p.calls.length > 0);
   p.drop("lost");
@@ -41,13 +41,13 @@ test("replies lost with no word: the pane asks again 8 s after the follow was du
   expect(p.v.bannerTitles()).toEqual([]);
 }, 30000);
 
-test("Herdr is asked for 8 s past the follow's wait, which is 15 s, and 10 while the agent works", async () => {
+test("a follow waits 15 s, and 10 while the agent works, with Herdr's own 30 s past that", async () => {
   for (const [status, wait] of [["idle", 15000], ["working", 10000]]) {
     const p = await farPane({ status, rtt: 0 });
     p.write(2);
     await until(() => p.calls.some((c) => c.op === "follow"));
     const c = p.calls.find((x) => x.op === "follow");
-    expect([c.wait_ms, c.asked]).toEqual([wait, wait + 8000]);
+    expect([c.wait_ms, c.asked]).toEqual([wait, wait + 30000]);
     closeAll();
     delete globalThis.__agentThreadsWindow;
   }
@@ -95,18 +95,63 @@ test("a server that ended while the link was down is started or left as before: 
   expect(p.v.bannerTitles()).toEqual([]);
 }, 30000);
 
-test("a follow that ran out of time is asked again with a short wait and a smaller page, which grows back", () => {
+// 9 s for each round trip: longer than a follow is waited for before the next one is sent.
+test("a link that answers after nine seconds: the turn comes, and the pane never says the machine can't be reached", async () => {
+  const p = await farPane({ waitMs: 1000, rtt: 9000 });
+  const said = new Set();
+  const look = setInterval(() => { for (const b of p.v.bannerTitles()) said.add(b); }, 50);
+  try {
+    // The follow that was out answers, and the next one is asked. The turn is there by the time it arrives.
+    expect(await until(() => p.calls.length > 0, 10000)).not.toBe(null);
+    p.write(2);
+    expect(await until(p.all, 13000)).not.toBe(null);
+    await sleep(12000);
+  } finally { clearInterval(look); }
+  expect([...said]).toEqual([]);
+}, 60000);
+
+const late = (pace, now) => { let woke = false; pace.wake = () => { woke = true; pace.late(); }; pace.tick(now); return woke; };
+const send = (pace, now) => { const n = pace.next(false); pace.add({}, n, new Promise(() => {}), () => {}, now); return n; };
+test("a late follow is asked again beside the first, with a short wait and a smaller page, which grows back", () => {
   const pace = new FollowPace();
-  expect(pace.next(false)).toEqual({ wait_ms: 15000, page: 262144, limit: 23000 });
-  expect(pace.missed(true, 1000)).toBe(false);
-  expect(pace.next(false)).toEqual({ wait_ms: 2000, page: 65536, limit: 10000 });
-  expect(pace.missed(true, 3999)).toBe(false);
-  expect(pace.missed(true, 4000)).toBe(true);
+  expect(send(pace, 0)).toEqual({ wait_ms: 15000, page: 262144, limit: 45000 });
+  expect(late(pace, 22999)).toBe(false);
+  expect(late(pace, 23000)).toBe(true);
+  expect(send(pace, 23000)).toEqual({ wait_ms: 2000, page: 65536, limit: 32000 });
+  expect(pace.outs.length).toBe(2);
+  expect(late(pace, 33000)).toBe(true);
+  // Silent for the whole of the first one's limit: the pane says so.
+  send(pace, 33000);
+  expect(pace.missed(pace.outs[0], 45000)).toBe(true);
+  expect(pace.outs.length).toBe(2);
   expect(pace.heard(true)).toBe(true);
-  expect(pace.next(true)).toEqual({ wait_ms: 10000, page: 131072, limit: 18000 });
+  expect(pace.outs.length).toBe(0);
+  expect(pace.next(true)).toEqual({ wait_ms: 10000, page: 131072, limit: 40000 });
   expect(pace.heard(true)).toBe(false);
   expect(pace.next(true).page).toBe(262144);
-  // One that Herdr refused at once says nothing of the link's speed.
-  pace.missed(false, 1);
+});
+
+test("follows that Herdr refuses: said from the second one on, after 3 s, and the page stays as it was", () => {
+  const pace = new FollowPace();
+  send(pace, 0);
+  expect(pace.missed(pace.outs[0], 1000)).toBe(false);
+  send(pace, 1000);
+  expect(pace.missed(pace.outs[0], 3999)).toBe(false);
+  send(pace, 3999);
+  expect(pace.missed(pace.outs[0], 4000)).toBe(true);
   expect(pace.next(true).page).toBe(262144);
+});
+
+test("an answer that comes after another was taken in its place is still told of", async () => {
+  const pace = new FollowPace();
+  const strays = [];
+  let one;
+  pace.add({}, pace.next(false), new Promise((r) => { one = r; }), (f) => strays.push(f));
+  pace.late();
+  pace.add({}, pace.next(false), Promise.resolve({ woke: "timeout" }), (f) => strays.push(f));
+  expect((await pace.first()).f).toEqual({ woke: "timeout" });
+  pace.heard(false);
+  one({ woke: "new" });
+  await sleep(1);
+  expect(strays).toEqual([{ woke: "new" }]);
 });
