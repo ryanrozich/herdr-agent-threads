@@ -137,3 +137,52 @@ test("the Inspector's sheet and the Pinned column's stand in two columns too", a
   expect(col("th-keys-list")).not.toContain("Outline: one row per turn");
   expect(col("th-keys-list")).toContain("Fit the pane to its column");
 });
+
+test("a column's width and the card's height at 780 px, to the pixel, and how the columns are drawn", async () => {
+  const { v, cx } = await sheet(780);
+  const groups = keySheet("q", { herdr: v.modKeys ?? v.readModKeys() });
+  expect(v.keySheetTextW()).toBe(214);
+  // The taller column is the left one: five groups and their rows, and the lines that wrap.
+  const [left, right] = v.keySheetCols(groups);
+  const lines = (c) => c.reduce((n, [, items]) => n + items.reduce((k, [, what]) => k + Math.ceil(what.length / 34) - 1, 0), 0);
+  const tall = (c) => c.length * 22 + c.reduce((n, [, i]) => n + i.length, 0) * 25 + (c.length - 1) * 12 + lines(c) * 19;
+  expect(lines(left) + lines(right)).toBeGreaterThan(0);
+  expect(v.keySheetH(groups)).toBe(36 + 20 + 8 + Math.max(tall(left), tall(right)));
+  // Equal columns with their tops level, a gutter between them, and each group apart from the next.
+  const c = frame(v, cx);
+  const row = c.findIndex((e) => e[0] === "gap" && e[1] === 24);
+  expect(c.slice(row - 3, row).map((e) => e[0])).toEqual(["flex_none", "w_full", "items_start"]);
+  for (const id of ["th-keys-col-0", "th-keys-col-1"]) {
+    const at = c.findIndex((e) => e[0] === "id" && e[1] === id);
+    expect(c.slice(at + 1, at + 4)).toEqual([["flex_1"], ["min_w", 0], ["gap", 12]]);
+  }
+});
+
+// The lines a text takes in w px, broken between words, at ch px a character.
+function wrap(text, w, ch) {
+  let n = 1;
+  let x = 0;
+  for (const word of text.split(" ")) {
+    const l = word.length * ch;
+    if (x && x + ch + l > w) { n++; x = l; } else x += (x ? ch : 0) + l;
+  }
+  return n;
+}
+
+test("no last key is cut off: the card is as tall as its columns' lines, also with a wider interface font of the person's own", async () => {
+  const { v } = await sheet(780, 5000);
+  const groups = keySheet("q", { herdr: v.modKeys ?? v.readModKeys() });
+  const own = H.herdrSettings;
+  const real = (c, w, ch) => c.reduce((h, [, items]) => h + 22 + items.reduce((k, [, what]) => k + 25 + (wrap(what, w, ch) - 1) * 19, 0), 0) + (c.length - 1) * 12;
+  try {
+    // About 5.3 px a character in Herdr's own font, 7.2 px in one of equal widths.
+    for (const [font, ch] of [[undefined, 5.3], ["Geist", 5.3], ["Some Mono", 7.2]]) {
+      H.herdrSettings = { ...own, ui_font: font };
+      for (let paneW = 780; paneW < 1300; paneW++) {
+        v.paneW = paneW;
+        const tall = 36 + 20 + 8 + Math.max(...v.keySheetCols(groups).map((c) => real(c, v.keySheetTextW(), ch)));
+        expect([font, paneW, v.keySheetH(groups) >= tall]).toEqual([font, paneW, true]);
+      }
+    }
+  } finally { H.herdrSettings = own; }
+});

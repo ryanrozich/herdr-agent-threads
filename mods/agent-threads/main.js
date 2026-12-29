@@ -488,6 +488,10 @@ const KEYS_COL_MIN = 520;
 // (all but four in the Chat's sheet) on one line. A narrower pane keeps the one column.
 const KEYS_TWO_MIN = 780;
 const KEYS_GUTTER = 24;
+// How much narrower a column is taken to be, to count its lines, when the person set an interface
+// font of their own: one of equal widths runs about 7.2 px a character at 12 px, not 6.2, and at
+// 8.2 no line that breaks between words is left out at any width.
+const KEYS_OWN_FONT = 6.2 / 8.2;
 // The card's one page: its sections in order, each with its rows in order (settingsRows draws
 // each row from its key). Moving a row or renaming a section is a change to this list alone.
 const CARD_SECTIONS = [
@@ -15851,15 +15855,23 @@ export default class Threads extends View {
   keySheetTextW() {
     return this.pw() >= KEYS_TWO_MIN ? (this.pw() - 46 - CARD_BAR_W - KEYS_GUTTER) / 2 - KEYS_COL - 8 : null;
   }
-  keySheetCols(groups) {
+  // The width its lines are counted at. The card is as tall as the count says, so too few lines
+  // would hide the last keys with no scrollbar; too many leave a little room.
+  keySheetFitW() {
+    const s = settings() ?? {};
+    const font = s.ui_font ?? s.ui_font_family;
     const w = this.keySheetTextW();
+    return w != null && font && font !== "Geist" ? w * KEYS_OWN_FONT : w;
+  }
+  keySheetCols(groups) {
+    const w = this.keySheetFitW();
     return w == null ? [groups] : keyColumns(groups, w);
   }
   // The sheet's card: as tall as its taller column (ui.js keyColumnH) with a 36 px title and
   // 10 px padding above and below, and no taller than the room between the header and the
   // footer, where its list scrolls.
   keySheetWant(groups) {
-    const w = this.keySheetTextW() ?? undefined;
+    const w = this.keySheetFitW() ?? undefined;
     return 36 + 20 + Math.max(...this.keySheetCols(groups).map((c) => keyColumnH(c, w))) + 8;
   }
   keySheetH(groups) {
