@@ -7739,7 +7739,9 @@ export default class Threads extends View {
     const p = this.stayRow(this.stay, pre);
     const i = this.rowIndex(p.key);
     if (i < 0) return;
-    this.scrollTo = null;
+    // The scroll this takes the place of (trimmedCurrent) also ends an earlier jump's later asks:
+    // the turns have new numbers, so their row's key names another turn now.
+    if (this.scrollTo) { this.scrollTo = null; this.landN = (this.landN ?? 0) + 1; }
     const now = this.offNow();
     const room = (all) => Math.max(0, all - this.listH);
     // By its top, or by its end when at its new height none of it would be left on screen (no
@@ -11736,8 +11738,9 @@ export default class Threads extends View {
     if (this.noTurns()) return noTurns();
     const why = this.holdDone();
     if (why) this.letGo(why, cx);
-    // At the end there is no place to keep: the end is asked for in the frame the px go.
-    if (this.stayPad > 0 && (this.follow || this.toBottom)) this.setPad(0);
+    // At the end there is no place to keep: the end is asked for in the frame the px go. Nor in
+    // another list (the pins, the outline, a new search), whose row 0 the px are not for.
+    if (this.stayPad > 0 && (this.follow || this.toBottom || this.view === "pinned" || this.outlined() || (this.stay && this.stay.q !== this.filterText()))) this.setPad(0);
     let rows = this.rows();
     // The first rows of a session still being built, in slices over several frames (buildStep):
     // no row yet, and no empty state either, which would say there is nothing while the turns
