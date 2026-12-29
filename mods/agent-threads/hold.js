@@ -19,7 +19,7 @@ export class HoldMethods {
     this.rowsFirst();
     // The session is counted once with every pane's view of it (budget.js shareWeight).
     const w = shareWeight(s, this.paneWeight());
-    const room = BUDGET - windowBytes(this.mem);
+    let room = BUDGET - windowBytes(this.mem);
     let mine = this.heldBytes();
     if (mine > room) {
       // Side panes alone on it let it go; with a Chat on it, it keeps its newest turns.
@@ -28,15 +28,46 @@ export class HoldMethods {
         this.mem.bytes = this.heldBytes();
         return false;
       }
+      this.trimBefore(s);
+      room = BUDGET - windowBytes(this.mem);
+      mine = this.heldBytes();
       // TRIM_TO of what the pane's other sessions leave: of the whole room, less them, it went
       // below zero once they held more than TRIM_TO of it, and the session kept one turn.
-      const k = trim(s, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO), w);
+      const k = mine > room ? trim(s, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO), w) : 0;
       // Every pane on the session moves its keys and rows with the turns, now: none draws a
       // frame with keys of the old numbering (one VM, one thread).
       if (k) { this.trimmedAll(s, k); mine = this.heldBytes(); }
     }
     this.mem.bytes = mine;
     return false;
+  }
+  // Past the budget, the sessions before s (a /clear, a restart) go first, the oldest first, each
+  // down to its newest turn at the least: the one the person works in is cut only when that is not
+  // enough. The ones of every pane on s: a side pane opened after the /clear holds s alone, and which
+  // pane reads or joins must not decide what is cut. Not one that is another pane's current session.
+  trimBefore(s) {
+    const before = new Map(); // session: how far before s it is, in the pane that has it furthest
+    const held = new Set();
+    for (const p of new Set([this, ...sharers(s)])) {
+      const at = p.sessions.indexOf(s);
+      p.sessions.forEach((o, i) => {
+        held.add(o);
+        if (i < at) before.set(o, Math.max(before.get(o) ?? 0, at - i));
+      });
+    }
+    // Down to TRIM_TO of what the window's sessions in no pane on s leave.
+    const all = () => windowBytes(this.mem) + this.heldBytes();
+    let room = BUDGET - all();
+    for (const o of held) room += sharedBytes(o, this.paneWeight());
+    const most = BUDGET - room + Math.floor(room * TRIM_TO);
+    for (const [o] of [...before].sort((a, b) => b[1] - a[1])) {
+      const over = all() - most;
+      if (over <= 0) break;
+      if (sharers(o).some((p) => p.current() === o)) continue;
+      const w = shareWeight(o, this.paneWeight());
+      const k = trim(o, Math.max(0, sessionBytes(o, w) - over), w);
+      if (k) this.trimmedAll(o, k);
+    }
   }
   // Past the budget, the Inspector's rows of turns not held go before any turn does.
   rowsFirst() { shedRows(windowBytes(this.mem) + this.heldBytes() - BUDGET); }
@@ -61,12 +92,13 @@ export class HoldMethods {
     if (!this.mem) return;
     measure(s);
     this.rowsFirst();
-    const room = BUDGET - windowBytes(this.mem);
-    const mine = this.heldBytes();
-    if (mine > room) {
+    if (this.heldBytes() > BUDGET - windowBytes(this.mem)) {
       if (chatHolds(s)) {
+        this.trimBefore(s);
+        const room = BUDGET - windowBytes(this.mem);
+        const mine = this.heldBytes();
         const w = shareWeight(s, this.paneWeight());
-        const k = trim(s, Math.max(0, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO)), w);
+        const k = mine > room ? trim(s, Math.max(0, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO)), w) : 0;
         if (k) this.trimmedAll(s, k);
       } else this.sideOver(s);
     }

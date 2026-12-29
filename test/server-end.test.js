@@ -16,8 +16,8 @@ afterAll(() => {
   for (const s of servers) s.close();
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
-function server() {
-  const srv = createServer({ hash: "end-test" });
+function server(env = process.env) {
+  const srv = createServer({ hash: "end-test", env });
   servers.push(srv);
   let id = 0;
   return async (fields) => {
@@ -140,7 +140,9 @@ test("a turns request with a bad from, limit or summary is refused", () => {
 });
 
 test("a large file not yet read answers its newest turns from its last bytes, and the same turns by number once it is read", async () => {
-  const ask = server();
+  // Read by the script: the server's own reader is through a file of this size before the answer
+  // on a fast machine.
+  const ask = server({ ...process.env, THREADS_SCRIPT_READ: "1" });
   const file = bigFixture(24, "dense");
   expect(24 * 1024 * 1024).toBeGreaterThan(TAIL_MIN);
   const first = await ask({ file, from: "end", limit: 5 });
@@ -197,7 +199,7 @@ function held() {
   const fail = join(dir, "fail");
   writeFileSync(log, "");
   writeFileSync(hold, "");
-  const srv = createServer({ hash: "end-test", tailMin: 2 * SPAN, tailSpan: SPAN, env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, SPAWN_LOG: log, SPAWN_HOLD: hold, SPAWN_FAIL: fail } });
+  const srv = createServer({ hash: "end-test", tailMin: 2 * SPAN, tailSpan: SPAN, env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, THREADS_SCRIPT_READ: "1", SPAWN_LOG: log, SPAWN_HOLD: hold, SPAWN_FAIL: fail } });
   servers.push(srv);
   let id = 0;
   const ask = async (fields) => JSON.parse(await srv.handle({ id: ++id, v: 1, op: "turns", harness: "claude", wait_ms: 5000, ...fields }));
