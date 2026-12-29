@@ -4,11 +4,14 @@
 // in the PATH: they record their arguments and print made-up processes, so nothing here reads a
 // real process list, command line or environment, not even run against a check that asks for
 // one. The only real processes are sleeps these tests start, of 20 s each.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const CHECK = join(import.meta.dir, "leftover-check.sh");
 const PRELOAD = join(import.meta.dir, "preload.js");
@@ -305,4 +308,13 @@ test("a run's own cleanup leaves alone a process started since the run began, un
     expect(pidsOf(commandCalls(w))).toEqual([pid]);
     expect(alive(pid)).toBe(true);
   } finally { end(pid); }
+}, TIME);
+
+test("a run whose temp folder is reached through a link gives its tests the folder's real path", () => {
+  const w = world();
+  const link = join(w.dir, "link");
+  symlinkSync(w.tmp, link);
+  run({ ...w, tmp: link }, `  writeFileSync(w + "/left", "0");
+  writeFileSync(w + "/folder", run);`);
+  expect(read(w, "folder")).toStartWith(`${realpathSync(w.tmp)}/threads-run-`);
 }, TIME);

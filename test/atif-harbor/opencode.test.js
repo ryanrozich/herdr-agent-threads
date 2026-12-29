@@ -2,13 +2,17 @@
 // and tests/unit/agents/installed/test_opencode_v2.py at 110c71b32c268e1d113c3856869202842f8e37a6 (0.26.0).
 // Copyright the Harbor authors. Apache-2.0; see LICENSE. Cases: OPENCODE_CASES in opencode-cases.js.
 // Changed from Harbor's original: this runner is ours (pytest's role); it runs each case through our export's command line.
-import { test } from "bun:test";
+import { test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OPENCODE_CASES } from "./opencode-cases.js";
 import { checkCase } from "./differences.js";
+import { TEST_LIMIT_MS } from "../limits.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
+
 const cli = join(import.meta.dir, "../../mods/agent-threads/core/atif.js");
 // A case's export, or null when the export says exactly "no turns" (exit 1); anything else throws.
 const run = (files) => {

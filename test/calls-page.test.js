@@ -2,13 +2,16 @@
 // characters, which the Inspector's detail reads a long text with where no session server pages
 // it (mods/agent-threads/pages.js scriptPage). Through jq and through Node (server/nojq.js), for
 // Claude Code, Codex, Pi, Antigravity and OpenCode. Made-up calls only.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chars, scriptPage, OUT_CAP, IN_CAP, PAGE } from "../mods/agent-threads/pages.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const CALLS = join(import.meta.dir, "../mods/agent-threads/core/calls.sh");
 const hasJq = spawnSync("sh", ["-c", "command -v jq"]).status === 0;
