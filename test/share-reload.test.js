@@ -50,6 +50,14 @@ test("the last pane in the registry empties the session as it lets go, whatever 
   expect(windowState().shared.size).toBe(0);
 });
 
+test("a pane that opens a session held only by copies that left the registry gets a copy of its own", () => {
+  const make = () => newSession("s", "/x/s.jsonl");
+  const gone = joinWindow({}, "chat");
+  const s = holdSession(gone, "s", "/x/s.jsonl", make);
+  windowState().panes.delete(gone);
+  expect(holdSession(joinWindow({}, "chat"), "s", "/x/s.jsonl", make)).not.toBe(s);
+});
+
 test("after a hot reload the new panes read the session from its start into one copy of their own", async () => {
   const file = fixture("--only", "1");
   const from = reader(file);
