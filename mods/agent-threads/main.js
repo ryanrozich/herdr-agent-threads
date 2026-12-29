@@ -4475,7 +4475,7 @@ export default class Threads extends View {
 
   // List items and their heights, rebuilt only when something they show changed.
   rows() {
-    const status = this.status();
+    const status = this.openStatus();
     const P = this.prefs;
     const sess = this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}`).join(",");
     // What the rows depend on besides the sessions: the open and shown parts of each turn
@@ -4492,7 +4492,7 @@ export default class Threads extends View {
       this.sessions.map((s) => this.endLine(s) ?? "").join(","),
     ].join("|");
     const rest = `${this.turnSets().map((x) => [...x].join(",")).join("|")}|${this.callVer ?? 0}|${other}`;
-    const key = `${sess}|${rest}`;
+    const key = this.openHeld(rest) ?? `${sess}|${rest}`;
     // A splice Herdr stopped halfway (spliceRows) is followed by a build of every row, even when
     // the key is back to the rows' own: a card closed again before the next draw.
     if (this.splicing) this.rowsKey = null;
@@ -4845,7 +4845,7 @@ export default class Threads extends View {
     this.staleRows = job.stale;
     this.probeList();
     this.rowBuild = { rest, sessions: this.sessions.slice(), lens: this.sessions.map((x) => x.turns.length), vers: this.sessions.map((x) => x.version), multi: this.buildInfo.multi, marks: this.buildInfo.marks,
-      other: job.other ?? null, sets: this.turnSets().map((x) => new Set(x)), callVer: this.callVer ?? 0 };
+      other: job.other ?? null, sets: this.turnSets().map((x) => new Set(x)), callVer: this.callVer ?? 0, loaded: this.sessions.every((x) => x.loaded) };
     this.rowsKey = key;
     this.fitKey = null;
     // The selection is on a turn the list no longer shows: agent turns were hidden, or a
@@ -4945,7 +4945,8 @@ export default class Threads extends View {
     this.shapeStart();
     this.shapeLeft = 0;
     this.otherLeft = 0;
-    this.shapeInView(status);
+    // Not turns the opening's rows do not hold yet (openHeld): they are shaped when taken in.
+    if (!this.opening?.behind) this.shapeInView(status);
     const left = [];
     // Nearest the newest first when following, where the view is. Once this draw's time is
     // spent the rest wait as they are, without a look at each.
@@ -11685,6 +11686,9 @@ export default class Threads extends View {
     const out = this.bodyNow(t, focusedPanel, cx);
     const s = this.current();
     if (this.openActive() && !this.openDrew && (!s || s.loaded || s.error || this.refusedNow())) this.openFinish();
+    // The list showed without what came in as it was about to (openHeld), and the agent may
+    // write no more: a draw takes it in.
+    if (this.opening?.behind && !this.openActive()) { this.opening.behind = false; this.after(cx, 0, (cx) => cx.notify()); }
     // A session held by its end: the page before when the reader is near it, asked for after
     // this draw (a draw starts no task), once.
     if (!this.olderDue && this.olderNow()) {
@@ -12050,8 +12054,9 @@ export default class Threads extends View {
     // A place kept from the Chat this one stands in for (dock.js keepLand): once the list is
     // measured at its end it goes there under the loading state, and shows in the next frame.
     if (o.placed) { this.openFinish(false); return body; }
-    const place = this.keepPlace && this.openReady(rows) ? this.keepPlace : null;
-    if (!place && this.openReady(rows)) { this.openFinish(); return body; }
+    const ready = this.openReady(rows) && !this.openLate();
+    const place = ready ? this.keepPlace : null;
+    if (ready && !place) { this.openFinish(); return body; }
     this.openDrew = true;
     if (place) { this.keepPlace = null; o.placed = true; this.keepAt(place); } else {
       this.follow = true;
@@ -12063,6 +12068,39 @@ export default class Threads extends View {
     return v_flex().id("th-open").flex_1().min_h(0).relative()
       .child(body.opacity(0))
       .child(v_flex().absolute().top(0).left(0).right(0).bottom(0).bg(t.background).when(!quiet, (el) => el.child(this.openView(t, s))));
+  }
+  // The key of the rows the opening goes on with while the agent writes, or null when rows are to
+  // be built. A write starts a build over several frames, which share one frame's time for
+  // shaping, so on a slow computer writes that kept coming left the rows above no time, and the
+  // list never showed. So the rows of a session read stay until they are ready, as when nobody
+  // writes. What was written meanwhile is taken in by one build before the list shows (openLate);
+  // what comes after that is, once it has.
+  openHeld(rest) {
+    const o = this.opening;
+    const b = this.rowBuild;
+    if (o) o.behind = this.openActive() && o.status !== undefined && o.status !== this.status();
+    if (!this.openActive() || !b?.loaded || b === o.late || b.rest !== rest || this.rowJob || !this.baseRows?.length || this.rowsKey == null || this.rowsKey === "again") return null;
+    if (b.sessions.length !== this.sessions.length || this.sessions.some((s, i) => s !== b.sessions[i] || !s.loaded)) return null;
+    if (!this.sessions.some((s, i) => s.version !== b.vers[i])) return null;
+    o.behind = true;
+    return this.rowsKey;
+  }
+  // The terminal's status for the rows. While the opening builds a session read it stays as it
+  // was: every row is built again when it changes, as slow as the writes were. The build before
+  // the list shows (openLate) takes the new one, and so do the draws after.
+  openStatus() {
+    const o = this.opening;
+    if (!this.openActive() || !this.sessions.every((s) => s.loaded)) return this.status();
+    if (o.status === undefined) o.status = this.status();
+    return o.status;
+  }
+  // Whether rows ready to show wait for what was written since they were built: once.
+  openLate() {
+    const o = this.opening;
+    if (!o.behind || o.late) return false;
+    o.late = this.rowBuild;
+    o.status = undefined;
+    return true;
   }
   // Ready to show: every row built and shaped, and the list last drawn with them at its end
   // with every part in view measured (or tried three times, as the probe gives up). A short
@@ -12093,8 +12131,9 @@ export default class Threads extends View {
   openFinish(atEnd = true) {
     const o = this.opening;
     o.done = true;
-    // The chart's memo goes with the loading state (loadChart).
+    // The chart's memo goes with the loading state (loadChart), and the rows it waited on (openLate).
     o.chart = null;
+    o.late = null;
     o.shownAt = Date.now();
     this.shownList = this.sessions;
     // The end is held while parts above it wait, and in the next frame (render: partsDue).
