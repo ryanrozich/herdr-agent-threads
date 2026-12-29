@@ -139,15 +139,24 @@ test("a server that never has the page in time is read from the top with the old
 test("a re-read that fails keeps the turns under the error banner, and the next read goes on", async () => {
   const { st, v, cx, s } = await shown(130);
   const hook = H.rpcHook;
+  // A follow waits until the server is well again. Answered at once, each one says "replaced" and
+  // the pane reads again: with cx.sleep of no length here (render-harness.js), those failing reads
+  // run back to back, and the looks below could miss every moment between two of them.
+  let well;
+  const until = new Promise((r) => { well = r; });
   st.replace();
-  H.rpcHook = async (on, req) => (req.op === "turns" && req.since == null
-    ? failure(req.id, "internal", "a made-up failure") : hook(on, req));
+  H.rpcHook = async (on, req) => {
+    if (req.op === "follow") await until;
+    else if (req.op === "turns" && req.since == null) return failure(req.id, "internal", "a made-up failure");
+    return hook(on, req);
+  };
   v.read(cx);
   expect(await waitFor(() => Boolean(s.error) && !v.reading)).toBe(true);
   expect(prompts(s)).toEqual(range(81, 130));
   expect(v.bannerTitles()).toContain("Could not read the transcript");
   expect(texts(v, cx)).not.toContain(SIGN);
   H.rpcHook = hook;
+  well();
   v.read(cx);
   expect(await waitFor(() => renewed(v) && !s.error)).toBe(true);
   expect(prompts(s)).toEqual(range(81, 130));
