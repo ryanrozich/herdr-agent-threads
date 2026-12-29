@@ -13,7 +13,7 @@ import { droppedOf } from "./budget.js";
 import { ICON } from "./shared.js";
 import { rowTabs, tabKind, tabNow, stepTab, sheetTab, TAB_FIRST, THINK_PAGE } from "./detail.js";
 import { harnessOfFile } from "./harness.js";
-import { keepsThinking, mayThink, readThinking, thinkingView, thinkChunks, PROMPT_HEAD } from "./core/thinking.js";
+import { keepsThinking, mayThink, readThinking, showsThinking, thinkingView, thinkChunks, PROMPT_HEAD } from "./core/thinking.js";
 import { keepsSteps, subFile, newSteps, readSteps, stepList, stepsView } from "./core/steps.js";
 import { LEDGER_KINDS } from "./ledger.js";
 import { sessionCounted, turnSheet, stepSheet, num } from "./core/usage.js";
@@ -46,9 +46,9 @@ export class TabViewMethods {
     const kind = tabKind(r, read);
     if (!kind) return { kind: null, tabs: [], tab: null };
     const s = this.sessions[r.si];
-    // Thinking: for an agent whose thinking a reader keeps, on a text and on a call that no
+    // Thinking: for an agent whose thinking a reader keeps or the tab says why not, on a text and on a call that no
     // text comes straight before (core/thinking.js mayThink).
-    const thinking = kind !== "turn" && Boolean(s?.file) && keepsThinking(harnessOfFile(s.file)) && mayThink(r.turn, cellOf(r));
+    const thinking = kind !== "turn" && Boolean(s?.file) && showsThinking(harnessOfFile(s.file)) && mayThink(r.turn, cellOf(r));
     // Steps: on a call that started a subagent, for an agent that writes the subagent's own
     // transcript where the session names it (core/steps.js keepsSteps).
     const steps = kind === "call" && Boolean(r.sub) && Boolean(s?.file) && keepsSteps(harnessOfFile(s.file));
@@ -287,14 +287,14 @@ export class TabViewMethods {
 
   // ---- Thinking: what the model thought before a step, read when its tab is picked ----
   // The turn whose thinking the detail shows, stored by the frame that draws it (trajFrame) as
-  // one plain assignment, or null when no Thinking tab shows. The 120 ms timer acts on it
+  // one plain assignment, or null when no Thinking tab shows or its agent's thinking is not read. The 120 ms timer acts on it
   // (thinkTick): nothing is read at a selection or in a draw, and nothing at all for a row whose
   // Thinking tab is not the one shown.
   thinkWant(r) {
     if (!r || this.rowTabs(r).tab !== "thinking") return null;
     const s = this.sessions[r.si];
     const turn = r.turn;
-    if (!s?.file || !turn) return null;
+    if (!s?.file || !turn || !keepsThinking(harnessOfFile(s.file))) return null;
     const n = turn.n != null ? turn.n + droppedOf(s) : null;
     const key = `${s.on ?? ""}|${s.file}|${turn.ts ?? ""}|${n ?? ""}`;
     const prompt = typeof turn.prompt === "string" ? turn.prompt : null;
@@ -411,7 +411,7 @@ export class TabViewMethods {
           .child(h_flex().id("th-traj-think-empty-copy").on_click((_e, cx) => { cx.stop_propagation(); this.copy(e.fix.code, "think-setting", null, cx, true); cx.notify(); })
             .flex_none().size(24).items_center().justify_center().rounded(5).cursor_pointer().hover((x) => x.bg(t.hover)).tooltip(copied ? "Copied" : "Copy the setting")
             .child(svg(ICON(copied ? "check" : "copy")).size(13).text_color(copied ? t.foreground : t.muted)))))
-      .child(words("th-traj-think-empty-foot", 11.5, t.dim, e.foot));
+      .child(words("th-traj-think-empty-foot", 11.5, t.muted, e.foot));
   }
   // The debug report's part.
   thinkReport() {

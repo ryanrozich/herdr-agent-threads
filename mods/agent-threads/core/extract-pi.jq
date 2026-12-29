@@ -13,8 +13,10 @@
 #   i      an aborted turn  {ts}
 #   c      compaction  {ts}
 #   title  the session's name (/name)  {t}
+#   h      the model's thinking, only with --arg reasoning 1 (extract.sh's "reasoning" argument, for the
+#          Inspector's Thinking tab): {t, ts} its text, or {w: 1, ts} for a block with none
 # A Pi file is a tree (/tree branches it in place). Entries are read in file order, so a branch
-# left behind stays in the list. Thinking, tool input, a result past its first line, system
+# left behind stays in the list. Thinking (without that argument), tool input, a result past its first line, system
 # prompts and image data stay out of the output. Texts are capped at 200 KB, as in extract.jq.
 
 def cap:
@@ -81,9 +83,21 @@ def prompt($l; $m):
          else {} end)
     end;
 
+# A thinking block's text. Where a provider withheld it Pi writes "[Reasoning redacted]" in its
+# place and marks the block redacted: those words are not a thought. A thought that quotes them
+# in a block with no such mark keeps them.
+def thought:
+  "[Reasoning redacted]" as $gone
+  | (.redacted == true) as $marked
+  | (.thinking // "") | tostring
+  | if $marked or . == $gone then split($gone) | join("") else . end
+  | gsub("^\\s+|\\s+$"; "");
+
 def reply($l; $m):
   ( $m.content[]? | select(type == "object")
     | if .type == "text" and ((.text // "") | length) > 0 then {k: "t", t: (.text | cap)} + (if $m.stopReason == "stop" then {a: 1} else {} end) + (if ($l.id | type) == "string" then {id: $l.id} else {} end)
+      elif .type == "thinking" and ($ARGS.named.reasoning // "") == "1" then
+        thought as $r | if ($r | length) > 0 then {k: "h", t: ($r | cap), ts: $l.timestamp} else {k: "h", w: 1, ts: $l.timestamp} end
       elif .type == "toolCall" then {k: "u", n: (.name // "tool"), id: .id, ts: $l.timestamp}
       else empty end ),
   # input leaves out the cached tokens already, and output counts reasoning.

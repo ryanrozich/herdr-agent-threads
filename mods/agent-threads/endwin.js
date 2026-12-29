@@ -10,10 +10,11 @@
 // when the read stopped meanwhile, or throws (an error reply has a code). big(n) fetches a turn
 // too large for one reply. mark(t) marks a turn by the sender rules. live() is whether the read
 // still stands. sleep(ms) waits. tick() asks for a draw and beats the read's heart. shifted(k)
-// moves every pane's keys after k turns went from the front (k below zero: came). guard() is
-// the window's memory guard, true when the read is to stop. done() gives the window's read turn
-// back and tells the other panes on the session. caps: the server's capabilities (hello).
-import { cutHead, droppedOf, dropLook, forgetSize, growHead, measure, openTail, sharers, startOf, tailNote, tailOf } from "./budget.js";
+// moves every pane's keys after k turns went from the front (k below zero: came; a function:
+// what each number moves by, tailShift). guard() is the window's memory guard, true when the
+// read is to stop. done() gives the window's read turn back and tells the other panes on the
+// session. caps: the server's capabilities (hello).
+import { cutHead, droppedOf, dropLook, forgetSize, growHead, measure, openTail, sharers, shiftKey, startOf, tailNote, tailOf } from "./budget.js";
 import { feedAgain, feedReset } from "./ledgerfeed.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
 import { firstKey, heldBefore } from "./core/held.js";
@@ -80,14 +81,59 @@ export function catchUp(s, by) { winOf(s).again = by; }
 export function caughtUp(s, by) { const w = WIN.get(s); if (w?.again === by) w.again = null; }
 export const catching = (s) => Boolean(WIN.get(s)?.again);
 
-// How far the newest turn the pane held (old) moved in the turns that take their place (fresh):
-// the count of turns now before it, less the count before. Told by its time and prompt; with
-// no such turn, the newest of each are taken for the same one.
+// The newest turn the pane held (old) that is also in the turns that take their place (fresh), as
+// its place in each: told by its time and prompt. The newest of all can be gone, when it grew too
+// large for one reply. With none in both, the newest of each are taken for the same one.
+function newestBoth(old, fresh) {
+  for (let j = old.length - 1; j >= 0; j--) {
+    for (let i = fresh.length - 1; i >= 0; i--) if (fresh[i].ts === old[j].ts && fresh[i].prompt === old[j].prompt) return [j, i];
+  }
+  return [old.length - 1, fresh.length - 1];
+}
+// How far that turn moved: the count of turns now before it, less the count before.
 export function endShift(old, fresh) {
-  const o = old[old.length - 1];
-  if (!o) return 0;
-  for (let i = fresh.length - 1; i >= 0; i--) if (fresh[i].ts === o.ts && fresh[i].prompt === o.prompt) return i - (old.length - 1);
-  return fresh.length - old.length;
+  if (!old.length) return 0;
+  const [j, i] = newestBoth(old, fresh);
+  return i - j;
+}
+// How far the keys of the tail s shows move when fresh takes its place (io.shifted): a number,
+// or, where the turns held do not all move alike, what each turn's number moves by. They do not
+// when turns were left out (s.endTail.at, at): a turn older than one that came back moves one
+// less than the turns after it. at: a tail's numbers for the turns held, back from the newest
+// one, the turns left out counted; the turns of a tail with none left out, or of the session, are
+// numbered by their place. A turn that fresh does not have goes. tailN: how many turns of fresh
+// came by where the tail ended (main.js shadowIn), when that is known.
+export function tailShift(s, fresh, at = null, tailN = null) {
+  const old = s.turns;
+  const was = s.endTail?.at;
+  const n = old.length;
+  const delta = tailN == null ? endShift(old, fresh) : tailN - n;
+  if (!n || !fresh.length || !(was || at)) return -delta || 0;
+  // By the end of was, since the budget may have let go of the tail's first turns.
+  const from = (i) => (was ? was[was.length - n + i] : i);
+  const [j, i] = tailN == null ? newestBoth(old, fresh) : [n - 1, tailN + (was ? was.at(-1) : -1)];
+  const by = (at ? at[i] : i) - from(j);
+  const moves = old.map((_, x) => x - (at ? at.indexOf(from(x) + by) : from(x) + by));
+  // Alike: a number, so that 0 is no move at all (openEnd).
+  if (moves.every((m) => m === moves[0])) return moves[0];
+  return (k) => moves[k - 1] ?? -delta;
+}
+// Pane p's place in turns that are not in what takes the tail's place, ahead of its keys moving by
+// k (tailShift; hold.js trimmed): the newest turn, as a rule, when it grew too large for one reply
+// while the reader was in it. The selection, the rows at the top and the jumps on their way go to
+// the nearest turn before it that stays, or the view would go to the tail's first turn. With none
+// before it, they go with the turn as in a trim. What was opened in the turn goes too.
+const PLACE = ["sel", "selAuto", "topKey", "placeBase", "tsel", "tselAuto", "tnewest", "tscrollTo", "ttop"];
+export function stepBack(p, si, k) {
+  if (typeof k !== "function") return;
+  const near = (key) => {
+    if (key == null || shiftKey(key, si, k) != null) return key;
+    let n = turnIn(key, si) - 1;
+    while (n > 0 && n - k(n) < 1) n--;
+    return n > 0 ? `${si}:${n}` : key;
+  };
+  for (const f of PLACE) if (p[f] != null) p[f] = near(p[f]);
+  for (const f of ["scrollTo", "tback"]) if (p[f]?.key != null) p[f] = { ...p[f], key: near(p[f].key) };
 }
 
 // ---- the end of a file on another machine, read with no server (main.js read) ----
@@ -130,7 +176,7 @@ export const tailKept = (p, s, caps) => Boolean(s.endTail && s.turns.length && e
 // last bytes, numbered back from the newest: the pane shows them numbered from 1 (s.endTail)
 // and asks again with the tail's size, until the page with the real numbers takes their place,
 // the keys of every pane on the session moved by how many turns are now before them
-// (endShift). "wait": nothing to show yet. "later": the server said to ask again. false: it
+// (tailShift). "wait": nothing to show yet. "later": the server said to ask again. false: it
 // does not answer from the end after all (endOff), or the file is gone. null: the read stopped.
 // A tail's turn too large for one reply has no number turn takes: it is left out until the
 // session is read. was: how many turns were counted before the ones held when the session was
@@ -187,7 +233,8 @@ export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
     fresh.push(t);
   }
   const old = s.turns.slice();
-  const delta = endShift(old, fresh);
+  const at = holes ? r.turns.filter((w) => !w?.big).map((w) => w.n) : null;
+  const moved = tailShift(s, fresh, at);
   const shown = s.version;
   Object.assign(s, head);
   s.srvV = head.version ?? 0;
@@ -214,7 +261,7 @@ export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
   for (const k of ["updateAt", "guess"]) s[k] = null;
   openTail(s, cut, tail ? null : (r.rest?.first ?? null));
   if (tail) {
-    s.endTail = { size: r.tail.size, partial: Boolean(r.tail.partial), left: holes };
+    s.endTail = { size: r.tail.size, partial: Boolean(r.tail.partial), left: holes, ...(at ? { at } : {}) };
     s.cursor = null;
   } else {
     delete s.endTail;
@@ -223,7 +270,7 @@ export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
     if (w) Object.assign(w, { fails: 0, wait: 0 });
   }
   // Every pane on the session names its turns by their new numbers, now.
-  const k = was != null ? cut - was : old.length ? -delta : 0;
+  const k = was != null ? cut - was : old.length ? moved : 0;
   if (k) io.shifted(k);
   measure(s);
   if (io.guard()) return null;

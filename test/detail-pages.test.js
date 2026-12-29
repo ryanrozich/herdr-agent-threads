@@ -13,7 +13,7 @@ import { fakeServers } from "./server-route.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { capabilities } from "../mods/agent-threads/server/protocol.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
-import { chars, PAGE, WIN_ROWS, IN_CAP, OUT_CAP, COPY_MAX, MSG_PAGE, KEEP } from "../mods/agent-threads/pages.js";
+import { chars, PAGE, WIN_ROWS, IN_CAP, OUT_CAP, COPY_MAX, COPY_PAGE, MSG_PAGE, KEEP } from "../mods/agent-threads/pages.js";
 import { pageBusy, pageNow } from "../mods/agent-threads/pagepane.js";
 import { callView, bodyState } from "../mods/agent-threads/detail.js";
 import { scrollPos } from "../mods/agent-threads/ui.js";
@@ -519,6 +519,47 @@ test("the rows are measured in design px at any zoom, and the widest window keep
   const win = ownOf(c, "th-traj-out-win");
   expect(win.find((e) => e[0] === "min_w")?.[1]).toBe(700);
   expect(c.slice(idx(c, "th-traj-out-win"), idx(c, "th-traj-out-text")).filter((e) => e[0] === "h").map((e) => e[1])).toEqual([a * 23.75]);
+}, 60000);
+
+// A result of n characters, every line of it naming its version, put in the transcript as call 1's.
+const version = (name, n) => `${name} version of this line\n`.repeat(Math.ceil(n / 20)).slice(0, n);
+const rewrite = (file, text) => writeFileSync(file, TRANSCRIPT.replace(JSON.stringify(BIG), () => JSON.stringify(text)));
+
+test("Copy of a long result written again between its two parts gives one version whole, whatever the new one's length", async () => {
+  for (const n of [600000, 640000, 530000, 90000]) {
+    const { v, cx, file, open } = await pagePane(0);
+    rewrite(file, version("old", 600000));
+    await open();
+    const next = version("new", n);
+    const real = v.pageRead;
+    let parts = 0;
+    v.pageRead = async function (w, part, key, max) {
+      const r = await real.call(this, w, part, key, max);
+      if (max === COPY_PAGE && ++parts === 1) rewrite(file, next);
+      return r;
+    };
+    press(frame(v, cx), "th-traj-detail-copy", cx);
+    expect(await waitFor(() => !v.dcopy)).toBe(true);
+    expect([n, cx.clip === next, v.toast?.text]).toEqual([n, true, "Copied the whole output"]);
+  }
+}, 60000);
+
+test("Copy of a long result that changes at every read copies nothing, and says so", async () => {
+  const { v, cx, file, open } = await pagePane(0);
+  rewrite(file, version("old", 600000));
+  await open();
+  const real = v.pageRead;
+  let parts = 0;
+  v.pageRead = async function (w, part, key, max) {
+    const r = await real.call(this, w, part, key, max);
+    if (max === COPY_PAGE) rewrite(file, version(`v${++parts}`, 600000));
+    return r;
+  };
+  cx.clip = "what was there";
+  press(frame(v, cx), "th-traj-detail-copy", cx);
+  expect(await waitFor(() => !v.dcopy)).toBe(true);
+  expect([cx.clip.length, cx.clip === "what was there"]).toEqual([14, true]);
+  expect(v.toast?.text).toBe("Couldn't read the whole output: nothing copied");
 }, 60000);
 
 test("Copy on a result over what one copy takes copies its start, and says it is not all of it", async () => {
