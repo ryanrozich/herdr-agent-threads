@@ -620,7 +620,7 @@ function agyPrompt(l, emit) {
   emit({ k: "p", o: "human", t: cap(t), ...(truthy(at) ? { ts: at } : {}) });
 }
 function agyReply(l, emit) {
-  const t = alt(() => get(l, "content"), () => "");
+  const t = get(l, "status") === "PENDING" ? "" : alt(() => get(l, "content"), () => "");
   if (len(t) > 0) emit({ k: "t", t: cap(t) });
   const s = get(l, "step_index");
   const calls = alt(() => get(l, "tool_calls"), () => []);
@@ -636,7 +636,7 @@ function agyReply(l, emit) {
     emit({ k: "m", id: `step-${interp(s)}`, u: { i: n("input_tokens"), o: n("output_tokens"), cr: n("cache_read_tokens"), cc: 0 }, ...(truthy(at) ? { ts: at } : {}) });
   }
   if (get(l, "status") === "ERROR") emit({ k: "e", t: cap(tostr(alt(() => get(l, "error"), () => "error"))) });
-  if (len(alt(() => get(l, "content"), () => "")) > 0 && len(alt(() => get(l, "tool_calls"), () => [])) === 0) emit({ k: "d", ...(truthy(at) ? { ts: at } : {}) });
+  if (len(t) > 0 && len(alt(() => get(l, "tool_calls"), () => [])) === 0) emit({ k: "d", ...(truthy(at) ? { ts: at } : {}) });
 }
 function extractAgy(l, emit) {
   const ty = get(l, "type");
