@@ -2343,8 +2343,9 @@ export default class Threads extends View {
     if (was.agentTurns && !values.agentTurns) this.reselect = true;
   }
 
-  // Changes settings from the panel, keys or commands: applied now, then written. A save
-  // that finds the file changed meanwhile reads it again and applies the change on top.
+  // Changes settings from the panel, keys or commands: applied now, then written. Each save
+  // applies its change to the file's text as it is replaced, not to the pane's values, which
+  // may be older; one that finds the file changed meanwhile reads it again first.
   // extra: keys written as they are (the card's quote key, the link rules). fits: given the
   // file's text, why extra may not be written over it, or null; asked before the save and
   // again on the text read after a stale one (writeRules). Returns the save.
@@ -2373,10 +2374,13 @@ export default class Threads extends View {
       const why = writable(this.prefsRaw) ? fits?.(this.prefsRaw) : null;
       if (why) { refuse(this.prefsRaw, why); return; }
       try {
-        await saveSettings(appHome(), next, this.prefsRaw, extra);
+        const values = { ...parseSettings(this.prefsRaw).values, ...patch };
+        await saveSettings(appHome(), values, this.prefsRaw, extra);
         if (this.forgotten) return;
-        this.prefsRaw = settingsText(next, this.prefsRaw, extra);
+        this.prefsRaw = settingsText(values, this.prefsRaw, extra);
         this.prefsError = null;
+        // The file holds other values than the pane: taken when the queue is done.
+        if (JSON.stringify(parseSettings(this.prefsRaw).values) !== JSON.stringify(next)) this.prefsMerged = true;
       } catch {
         if (this.forgotten) return closedSave();
         const text = await readTextFile(this.prefsPath()).catch(() => null);
@@ -2393,7 +2397,7 @@ export default class Threads extends View {
           this.prefsRaw = settingsText(merged, text, extra);
           this.prefsError = null;
           // Applied when the queue is done (below): a save queued behind this one is live in
-          // the pane already, and may write over this text before then.
+          // the pane already, and has yet to write its change on top of this text.
           this.prefsMerged = true;
         } catch (e) {
           if (this.forgotten) return closedSave();
@@ -2409,7 +2413,7 @@ export default class Threads extends View {
       if (this.forgotten) return;
       this.prefsSaving--;
       if (!this.prefsSaving) {
-        // A save written on top of a changed file, with none after it failed or refused: the
+        // A save that left the file unlike the pane, with none after it failed or refused: the
         // pane takes what the file holds now, extras too.
         if (this.prefsMerged) { this.prefsMerged = false; this.applyPrefs(this.prefsRaw, cx); }
         // An edit made in an editor while the save ran.
