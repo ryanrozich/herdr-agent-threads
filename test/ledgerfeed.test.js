@@ -2,8 +2,8 @@
 // cut by a page's end, a reply that is not built yet), what it keeps and asks for again, the
 // replies it gives up on, and the keys of the rows of turns a pane does not hold.
 import { expect, test } from "bun:test";
-import { gut, openTail, rowBytes, rowsOf as keptBytes, sessionBytes } from "../mods/agent-threads/budget.js";
-import { FEED_MORE, FEED_PAUSE, feedAgents, feedOf, feedKept, feedLeft, feedOk, feedProgress, feedPull, feedReady, feedReset, feedRows, feedStale, feedStamp, feedTidy, feedWants, goneKey, heldKey, isOld, oldKey, oldParts, oldTurn } from "../mods/agent-threads/ledgerfeed.js";
+import { ROWS_MAX, gut, openTail, rowBytes, rowsOf as keptBytes, sessionBytes } from "../mods/agent-threads/budget.js";
+import { FEED_LAST, FEED_MORE, FEED_PAUSE, feedAgents, feedOf, feedKept, feedLeft, feedOk, feedProgress, feedPull, feedReady, feedReset, feedRows, feedStale, feedStamp, feedTidy, feedWants, goneKey, heldKey, isOld, oldKey, oldParts, oldTurn } from "../mods/agent-threads/ledgerfeed.js";
 
 const CAPS = () => ({ ledger: { rev: 1 }, turns: { rev: 3 } });
 // A session of n turns of which the pane holds the newest `held`, read through a server.
@@ -513,4 +513,40 @@ test("many more turns let go than there is room for replace the rows here, with 
   expect(listed(s).length).toBeGreaterThan(50);
   expect(keptBytes(s)).toBeLessThanOrEqual(60 * one);
   expect(io2.reqs.length).toBeLessThan(8);
+});
+
+test("a list cut near the most a session's rows may take is whole again once there is room for that most, and one cut at it does not ask again", async () => {
+  const s = sessionOf(400, 10);
+  const io = serverOf(400, 60);
+  await feedPull(s, io);
+  const f = feedOf(s);
+  let room = ROWS_MAX;
+  io.room = () => room;
+  const wants = () => feedWants(s, io.caps, 390, io.room);
+  // Cut with FEED_MORE less than the most, and with ever less than that.
+  for (const less of [FEED_MORE, FEED_MORE - 1, 2 * FEED_LAST, FEED_LAST]) {
+    Object.assign(f, { lo: 5, cap: 5, capRoom: ROWS_MAX - less });
+    room = ROWS_MAX;
+    expect(wants()).toBe(true);
+    room = ROWS_MAX - 1;
+    expect(wants()).toBe(false);
+  }
+  room = ROWS_MAX;
+  for (const less of [FEED_LAST - 1, 0]) {
+    f.capRoom = ROWS_MAX - less;
+    expect(wants()).toBe(false);
+  }
+  f.capRoom = ROWS_MAX - FEED_LAST;
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(listed(s).length).toBe(390);
+  expect(feedLeft(s)).toBe(0);
+});
+
+test("a row's estimate is within a tenth of what QuickJS-NG 0.19 allocates for it and the pane's copy", () => {
+  // Measured with 60,000 rows (one heading to seven steps) of these shapes in qjs: 1,384 bytes a row.
+  const n = 700;
+  const head = { kind: "trh", key: `0:${n}`, n, si: 0, calls: 5, ts: 1, dur: 1, failKeys: [], userKeys: [] };
+  const step = { kind: "tr", key: `tr:0:${n}:1`, n, si: 0, lk: "tool", name: "Bash", text: `made up text of a row ${"x".repeat(60)}`, ts: 1700000000, end: 1700000001, ms: 1000, bytes: 300, tokens: 40 };
+  const mean = (rowBytes(head) + 7 * rowBytes(step)) / 8;
+  expect(Math.abs(mean - 1384)).toBeLessThan(138);
 });

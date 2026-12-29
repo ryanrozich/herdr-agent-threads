@@ -12,7 +12,7 @@
 // far: the server is on another machine, so the first pages are kept small (FEED_FIRST).
 // senders: the pane's sender rules as the settings file has them, which the server marks the
 // turns by before it makes the rows (open { senders }), or null to send none.
-import { droppedOf, keepRows, rowBytes } from "./budget.js";
+import { ROWS_MAX, droppedOf, keepRows, rowBytes } from "./budget.js";
 import { parseSeq } from "./server/protocol.js";
 
 // How many rows a page asks for (the server's most; a page also ends at the reply's bytes), how
@@ -32,7 +32,10 @@ export const FEED_PAUSE = Object.freeze([1000, 5000, 30000]);
 // After this many pulls in a row that failed, the server's rows are given up for (feedOff).
 export const FEED_FAILS = 3;
 // How much more room than when rows went for lack of it before the older ones are asked for again.
+// Room for the most a session's rows may take (ROWS_MAX) is enough too, when it is FEED_LAST more:
+// a list cut near that most has no FEED_MORE to wait for, and one cut at it is not asked for again.
 export const FEED_MORE = 8 * 1024 * 1024;
+export const FEED_LAST = 1024 * 1024;
 // The revision of ledger a server needs (server/protocol.js capabilities).
 export const FEED_REV = 1;
 
@@ -179,7 +182,7 @@ export function feedLeft(s, cut = droppedOf(s)) {
   return f?.cap ? Math.max(0, Math.min(f.cap - 1, cut)) : 0;
 }
 // The line over a list of n turns that leaves out the `left` before them.
-export const feedNote = (n, left) => `Listing the newest ${n.toLocaleString("en-US")} of ${(n + left).toLocaleString("en-US")} turns. This window has no room to list older ones`;
+export const feedNote = (n, left) => `Listing the newest ${n.toLocaleString("en-US")} of ${(n + left).toLocaleString("en-US")} turns. The older ones do not fit in the memory the Inspector may use`;
 // key, or, where it is a row of a turn left out of the list of s (a pane's session si), the
 // heading of the first turn listed.
 export function feedKept(s, si, key) {
@@ -189,7 +192,11 @@ export function feedKept(s, si, key) {
   return f.lo && f.lo <= droppedOf(s) ? oldKey(si, f.lo) : `${si}:1`;
 }
 // Whether there is room again for rows left out.
-const roomAgain = (f, room) => f.cap > 1 && room() >= f.capRoom + FEED_MORE;
+function roomAgain(f, room) {
+  if (f.cap <= 1) return false;
+  const now = room();
+  return now >= f.capRoom + FEED_MORE || (now >= ROWS_MAX && now >= f.capRoom + FEED_LAST);
+}
 // What a pane's memo of the rows depends on.
 export function feedStamp(s) {
   const f = FEEDS.get(s);
@@ -304,7 +311,7 @@ function take(got, rows) {
 // (the lowest that may have changed, or the one after the newest held here), and keeps the rows
 // of the turns up to `upto`. The pages come newest first, and each is kept as it comes when it
 // joins the rows already here, so a long session's list fills from its end. Once the rows take
-// what the window has for them (io.room, budget.js rowsRoom), the oldest go and no more are asked
+// what the window has for them (io.room, budget.js makeRoom), the oldest go and no more are asked
 // for: the list has the newest turns that fit, and that is "ok" too. Resolves to "ok",
 // "stop" (the pane went, or the session started over), "later" (the server has not read the
 // session, or still makes the rows: asked again after a pause), "failed" (an error: a pause) or

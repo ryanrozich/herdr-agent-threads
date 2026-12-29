@@ -39,11 +39,11 @@ export class HoldMethods {
   }
   // Past the budget, the Inspector's rows of turns not held go before any turn does.
   rowsFirst() { shedRows(windowBytes(this.mem) + this.heldBytes() - BUDGET); }
-  // Rows this pane may list went (budget.js shedRows): it draws again. A pane at rest draws
-  // nothing, so its built list, which still holds them, goes now.
+  // Rows this pane may list went (budget.js shedRows): it draws again. A pane at rest, or a
+  // Chat back from its Inspector, draws no list, so the one it built, which still holds them, goes now.
   rowsWent() {
     this.shareDue = true;
-    if (this.resting) this.ledgerMemo = this.ledgerShown = this.ledgerJob = null;
+    if (this.resting || !this.traj) this.ledgerMemo = this.ledgerShown = this.ledgerJob = null;
   }
   // Every pane that holds s, this one first, after trim() let k of its turns go.
   trimmedAll(s, k) {
