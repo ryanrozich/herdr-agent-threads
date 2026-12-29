@@ -374,6 +374,15 @@ test("on a machine without ps the age of a process is unknown: its session is a 
   }
 });
 
+test("a ps that hangs answers read_failed, as any script that ran too long", async () => {
+  const home = newHome();
+  three(home);
+  const s = createServer({ hash: "test", runMs: 1500, env: homeEnv(home, pathWith(home, [], { ps: "sleep 30" })) });
+  servers.push(s);
+  const p = await holding([], "agent");
+  expect((await ask(s, { harness: "pi", pid: p.pid, folders: [CWD], argv: [] })).error?.code).toBe("read_failed");
+});
+
 test("agents there that could not be counted are not none: a guess with the choices", async () => {
   const [agent, other] = [await holding([], "agent"), await holding([], "agent")];
   const held = [];
@@ -425,4 +434,11 @@ test("an OpenCode that has made its database and no table yet has written no ses
     if (sql) execFileSync("sqlite3", [db], { input: sql }); else writeFileSync(db, "");
     expect(await find(s, { harness: "opencode", folders: [CWD], argv: ["opencode"] })).toMatchObject({ kind: "pending", id: null, choices: [], watch: join(home, ".local/share/opencode") });
   }
+});
+
+test("an OpenCode database that lacks another table is one the lookup cannot read, not one with no session", async () => {
+  const home = newHome();
+  opencode(home, 1);
+  execFileSync("sqlite3", [join(home, ".local/share/opencode/opencode.db")], { input: "drop table part;" });
+  expect((await ask(serve(home), { harness: "opencode", folders: [CWD], argv: ["opencode"] })).error?.code).toBe("read_failed");
 });

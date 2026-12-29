@@ -173,9 +173,9 @@ function run(args, env, ms = RUN_MS, signal = null) {
 // the process's age is then not known.
 function answered(path, args, r) {
   if (r.lost || noStart(path, r.stderr)) return false;
-  if (r.code === 0 || args[0] === "etime") return true;
+  if (r.code === 0 || (args[0] === "etime" && r.code !== 124)) return true;
   if (!path.endsWith("opencode.sh")) return r.code === 1;
-  return /\bno such table: /.test(r.stderr) || (r.code === 1 && !r.stderr.trim());
+  return /\bno such table: session\b/.test(r.stderr) || (r.code === 1 && !r.stderr.trim());
 }
 // Whether the shell that ran the script at path said, in a line of its own, that it could not start
 // a program: "<path>: 12: Cannot fork" (dash) or "<path>: fork: Resource temporarily unavailable"
