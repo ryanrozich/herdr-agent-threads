@@ -100,7 +100,8 @@ const script = (name) => join(CORE, name);
 
 class ReadFailed extends Error {
   constructor(code, stderr) {
-    super(`The extractor stopped (exit ${code}): ${String(stderr ?? "").trim().slice(0, READ_ERR_CHARS) || "no message"}`);
+    // A script by its name alone: a long path to core/ would leave no room for the reason.
+    super(`The extractor stopped (exit ${code}): ${String(stderr ?? "").replaceAll(`${CORE}/`, "").trim().slice(0, READ_ERR_CHARS) || "no message"}`);
     this.code = code;
   }
 }
