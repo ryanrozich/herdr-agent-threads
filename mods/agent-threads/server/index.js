@@ -20,6 +20,7 @@ import { ALL_ROWS, agentWritesEnds, filterRows, ledgerItems, ledgerJoin, ledgerT
 import { countSender, parseSenders } from "../core/senders.js";
 import { CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
 import { createSearchIndex, indexable } from "./searchindex.js";
+import { createSearchPush } from "./searchpush.js";
 import { watchSession, watchFolder } from "./watch.js";
 import { extractChunk } from "./extract.js";
 import { imagePage, imageStore } from "./image.js";
@@ -1331,7 +1332,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // everything since the last one taken (so what happened while it had none is one event), or
   // null. Events: new (transcripts new in the folder), replaced (the subscriber's cursor is
   // stale), ended (the file is gone), and appended or updated, whose ok is what turns { since }
-  // answers, as JSON text. close() ends it.
+  // answers, as JSON text. close() ends it. With the request's search the events are that
+  // search's (searchpush.js): matches, replaced and ended. about: what the reply says beside sub.
   function subscribe(req, notify) {
     const e = entryOf(req);
     watchOn(e);
@@ -1339,9 +1341,14 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     sub.check = () => { if (!sub.done && !closed && !e.reading) notify(); };
     e.follows.add(sub);
     pull(e).then(sub.check, sub.check);
+    const matches = req.search == null ? null : createSearchPush({
+      e, q: req.search.q, since: sub.since, gen: GEN, stale: (c) => stale(e, c), index, slice: searchSlice, dense: INDEX_DENSE,
+      pause: searchPause, live: () => !sub.done && !closed, notify: sub.check,
+    });
     const take = () => {
       if (sub.done || e.reading) return null;
       e.used = now();
+      if (matches) return matches();
       const s = e.s;
       const fresh = e.fresh.filter((p) => !sub.told.has(p));
       if (fresh.length) {
@@ -1377,7 +1384,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       sweep(e);
       watchDone(e);
     };
-    return { id: sub.id, take, close };
+    return { id: sub.id, about: matches ? { sv: SEARCH_V } : null, take, close };
   }
 
   // The ops that keep their own time: a deadline shortens their wait and they answer what they
