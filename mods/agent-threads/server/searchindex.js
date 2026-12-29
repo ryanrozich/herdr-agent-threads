@@ -164,10 +164,12 @@ function openDb(Db, dir, name) {
   return new Db(join(dir, name));
 }
 // What an index's file says without taking it: { held: true } when a server has it open (its
-// lock refuses the read), else { meta } with its meta rows, or {} for a file SQLite cannot read.
+// lock refuses the read), else { meta } with its meta rows, or {} for a file SQLite cannot read
+// or one that is gone (another server removed it), which opening it would make again, empty.
 function peek(Db, dir, name) {
   let db = null;
   try {
+    statSync(join(dir, name));
     db = openDb(Db, dir, name);
     db.exec("PRAGMA busy_timeout = 0");
     return { meta: Object.fromEntries(db.prepare("SELECT k, v FROM meta").all().map((r) => [r.k, r.v])) };
@@ -251,7 +253,7 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
   // The session file an index is for: the one whose loss makes the index go.
   const fileOf = (e) => (e.harness === "opencode" ? e.db : e.file) ?? "";
   // Whether the session is gone: its file, or in OpenCode's database every prompt it had.
-  const gone = (e) => Boolean(e.s?.missing) || (e.harness === "opencode" && e.s.loaded && e.s.size === 0);
+  const gone = (e) => Boolean(e.s?.missing) || (e.harness === "opencode" && e.s?.size === 0);
   // Measures the folder, letting go of what it may: whether it is within its size.
   const fits = () => tidy(dir, { cap: capBytes, maxAgeMs, now: now(), keep: names(), Db: DbOf }) <= capBytes;
   // Tidies the folder at most once in TOUCH_MS, and only when it has an index (so a machine
@@ -309,13 +311,14 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
         db.exec("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS rows (n INTEGER PRIMARY KEY, h BLOB)");
         db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS t USING fts5(x, tokenize='trigram', content='', contentless_delete=1)");
         const meta = Object.fromEntries(db.prepare("SELECT k, v FROM meta").all().map((r) => [r.k, r.v]));
-        if (meta.v == null) {
+        if (meta.v != null && (meta.v !== String(INDEX_V) || meta.head !== head)) { db.close(); return null; }
+        if (meta.v == null || (e.harness === "opencode" && meta.oid == null)) {
           const put = db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)");
           put.run("v", String(INDEX_V));
           put.run("head", head);
           put.run("file", fileOf(e));
           if (e.harness === "opencode") put.run("oid", e.oid);
-        } else if (meta.v !== String(INDEX_V) || meta.head !== head) { db.close(); return null; }
+        }
         return db;
       } catch (err) { try { db.close(); } catch {} throw err; }
     };

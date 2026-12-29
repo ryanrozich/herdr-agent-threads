@@ -11,7 +11,7 @@
 #   opencode.sh seek <db> <session> <ms>            {"k":"seek","offset":N}: the turn whose prompt has that time
 #   opencode.sh calls <db> <session> <call id>...   those calls' input and output, as calls.sh prints them
 #   opencode.sh bytes <db> <session>                how many bytes the session's own messages and parts take
-#   opencode.sh has <db> <session>                  1 when the session has a message, else 0
+#   opencode.sh has <db> <session>                  1 when the session has a message in either layout, else 0
 # OpenCode 2.x keeps sessions in session_v2 and session_message, and 1.x in session, message and
 # part. The tables decide which: 2.x copies 1.x sessions into its own tables and stops writing
 # the old ones. 1.19 already has an empty session_message, so it takes both.
@@ -159,12 +159,23 @@ bytes | has)
   db=$1 sid=$2
   case $sid in "" | *[!0-9A-Za-z_-]*) echo "bad session id" >&2; exit 2 ;; esac
   [ -f "$db" ] || { echo "no database" >&2; exit 3; }
-  tables="message part"
-  if v2 "$db"; then tables=session_message; fi
+  # A look that fails (a locked database) is no answer, where v2 above takes it for 1.x: a 0 here
+  # lets go of a session's index.
+  have=$(q "$db" "select name from sqlite_master where type='table' and name in ('session_v2','session_message','message');") || exit 3
+  have=" $(printf '%s' "$have" | tr '\n' ' ') "
   if [ "$cmd" = has ]; then
-    q "$db" "select count(*) from (select 1 from ${tables%% *} where session_id='$sid' limit 1);"
+    # In either layout: a session 2.x has not copied yet is only in 1.x's tables.
+    any=
+    for t in session_message message; do
+      case $have in *" $t "*) any="$any${any:+ or }exists (select 1 from $t where session_id='$sid')" ;; esac
+    done
+    [ -n "$any" ] || { echo "no messages table" >&2; exit 3; }
+    q "$db" "select $any;"
     exit 0
   fi
+  # In the layout read goes by, so a session 2.x has not copied yet has 0 bytes, as it has no turns.
+  tables="message part"
+  case $have in *" session_v2 "*) case $have in *" session_message "*) tables=session_message ;; esac ;; esac
   # $1: the length of a row's data.
   total() {
     sum=0

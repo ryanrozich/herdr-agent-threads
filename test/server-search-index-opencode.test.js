@@ -6,11 +6,11 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
-import { listIndexes } from "../mods/agent-threads/server/searchindex.js";
+import { listIndexes, probe } from "../mods/agent-threads/server/searchindex.js";
 
 // Every test here starts programs (sh and sqlite3 for each read).
 setDefaultTimeout(60000);
@@ -116,7 +116,8 @@ async function ready(srv, o, sid) {
   expect([st.off, st.rows]).toEqual([null, count]);
   return st;
 }
-const bytes = (path, sid, env = process.env) => spawnSync("sh", [script, "bytes", path, sid], { encoding: "utf8", env });
+const oc = (op, path, sid, env = process.env) => spawnSync("sh", [script, op, path, sid], { encoding: "utf8", env });
+const bytes = (path, sid, env) => oc("bytes", path, sid, env);
 // A folder whose sqlite3 is this shell script, with $real the machine's own, for a PATH.
 function sqlite(body) {
   const real = execFileSync("sh", ["-c", "command -v sqlite3"], { encoding: "utf8" }).trim();
@@ -329,6 +330,8 @@ test("a server that let go of the session, or closed, while its bytes were asked
   answers[0](1e9);
   await srv.sleep(50);
   expect(existsSync(dir)).toBe(false);
+  // Nor is it asked about again, with no search of it.
+  expect(answers.length).toBe(2);
   srv.close();
   answers[1](1e9);
   await srv.sleep(50);
@@ -351,4 +354,159 @@ test("where the bytes cannot be asked for, the scan answers and nothing is writt
   expect(bytes(none, LONG).status).not.toBe(0);
   expect(bytes(none, LONG).stdout).toBe("");
   expect(bytes(o.path, "x'; drop table part").status).toBe(2);
+});
+
+test("bytes asked for before the session was read again from its top do not count for what it is now", async () => {
+  const o = database("2.x");
+  fill(o, LONG, 20);
+  const answers = [];
+  const rows = () => new Promise((resolve) => answers.push(resolve));
+  const dir = join(temp("cache"), "search");
+  const srv = server({ searchIndex: { dir, minBytes: KB, rows } });
+  await search(srv, o, LONG, "step 7.");
+  // An undo puts another prompt in the last one's place.
+  o.db.run("delete from session_message where time_created >= ?", [T0 + 20 * 1000]);
+  put(o, LONG, 20, "Step 20, asked again.", "Done.", { k: 1 });
+  expect((await ask(srv, "open", addr(o, LONG))).count).toBe(20);
+  answers[0](1e9);
+  await srv.sleep(50);
+  expect([answers.length, existsSync(dir)]).toEqual([1, false]);
+  // The next search asks for them anew.
+  await search(srv, o, LONG, "step 7.");
+  expect(answers.length).toBe(2);
+});
+
+// 1.x's tables put beside a 2.x database's, as one that 2.x migrated keeps them.
+function migrated() {
+  const o = database("2.x");
+  const old = database("1.x");
+  for (const { sql } of old.db.query("select sql from sqlite_master where sql is not null order by type desc").all()) o.db.run(sql);
+  return { o, old: { ...o, v2: false, root: "session" } };
+}
+
+test("opencode.sh bytes and has give no answer when the look at the tables fails", () => {
+  const { o } = migrated();
+  fill(o, LONG, 3);
+  for (const op of ["bytes", "has"]) {
+    expect(Number(oc(op, o.path, LONG).stdout)).toBeGreaterThan(0);
+    // A database locked for the first look and free again for the next.
+    const r = oc(op, o.path, LONG, sqlite('case "$*" in *sqlite_master*) echo "Error: database is locked" >&2; exit 5 ;; esac'));
+    expect([op, r.stdout, r.status === 0]).toEqual([op, "", false]);
+    // A database with no table of OpenCode's says nothing of a session.
+    const empty = join(temp("empty"), "opencode.db");
+    const db = new Database(empty);
+    db.run("create table other (x)");
+    db.close();
+    const none = oc(op, empty, LONG);
+    expect([op, none.stdout, none.status === 0]).toEqual([op, "", false]);
+  }
+});
+
+test("a session that is only in the 1.x tables of a 2.x database is still there, and has the bytes a read of it finds", () => {
+  const { o, old } = migrated();
+  fill(old, LONG, 3);
+  fill(o, SHORT, 3);
+  const said = (op, sid) => oc(op, o.path, sid).stdout.trim();
+  expect([said("has", LONG), said("has", SHORT), said("has", "ses_none")]).toEqual(["1", "1", "0"]);
+  // A read goes by 2.x's tables once they are there, and finds no prompt of it.
+  const read = spawnSync("sh", [script, "read", o.path, LONG, "0", "40"], { encoding: "utf8" }).stdout;
+  expect(JSON.parse(read.split("\n")[0]).size).toBe(0);
+  expect(said("bytes", LONG)).toBe("0");
+  expect(Number(said("bytes", SHORT))).toBeGreaterThan(3 * KB);
+  // 1.19 has an empty session_message and no session_v2: a read goes by the 1.x tables.
+  o.db.run("drop table session_message");
+  o.db.run("drop table session_v2");
+  o.db.run("create table session_message (id text primary key, session_id text, data text)");
+  expect(said("has", LONG)).toBe("1");
+  expect(Number(said("bytes", LONG))).toBeGreaterThan(3 * KB);
+});
+
+// A folder with the indexes of LONG and SHORT that an earlier server made, and a server on it
+// that has read another session, so it asks about them: asked has { sid, resolve, reject }.
+async function asking(opts = {}) {
+  const o = database("1.x");
+  fill(o, LONG, 10);
+  fill(o, SHORT, 10);
+  const dir = join(temp("cache"), "search");
+  const first = server({ searchIndex: { dir, minBytes: KB } });
+  const names = { [LONG]: (await ready(first, o, LONG)).name, [SHORT]: (await ready(first, o, SHORT)).name };
+  first.close();
+  await opts.before?.(dir, names);
+  const asked = [];
+  const rows = (_op, _db, sid) => new Promise((resolve, reject) => asked.push({ sid, resolve, reject }));
+  const srv = server({ searchIndex: { dir, minBytes: 1e9, rows } });
+  const other = database("1.x");
+  fill(other, "ses_0003other", 2);
+  await ask(srv, "open", addr(other, "ses_0003other"));
+  await until(srv, "the first ask", () => asked.length === 1);
+  const rest = asked[0].sid === LONG ? SHORT : LONG;
+  const left = () => readdirSync(dir).sort();
+  return { o, dir, names, asked, srv, rest, left };
+}
+
+test("an index another server removes while a session is asked about does not come back as an empty file", async () => {
+  const { dir, names, asked, srv, rest, left } = await asking();
+  rmSync(join(dir, names[rest]));
+  asked[0].resolve(1);
+  await srv.sleep(50);
+  expect(left()).toEqual([names[asked[0].sid]]);
+  expect(asked.length).toBe(1);
+});
+
+test("an ask that fails leaves its index, and the next index is asked about all the same", async () => {
+  const { names, asked, srv, rest, left } = await asking();
+  asked[0].reject(new Error("the database is locked"));
+  await until(srv, "the second ask", () => asked.length === 2);
+  asked[1].resolve(0);
+  await until(srv, "the second gone", () => left().length === 1);
+  expect([asked[1].sid, left()]).toEqual([rest, [names[asked[0].sid]]]);
+});
+
+test("a deleted session's index stays while another server has it open, and when this one closed before the answer", async () => {
+  const Db = await probe();
+  const a = await asking();
+  const db = new Db(join(a.dir, a.names[a.asked[0].sid]));
+  db.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; UPDATE meta SET v = v");
+  a.asked[0].resolve(0);
+  await until(a.srv, "the second ask", () => a.asked.length === 2);
+  expect(existsSync(join(a.dir, a.names[a.asked[0].sid]))).toBe(true);
+  db.close();
+  const b = await asking();
+  b.srv.close();
+  b.asked[0].resolve(0);
+  await new Promise((r) => setTimeout(r, 50));
+  expect(b.left()).toEqual(Object.values(b.names).sort());
+});
+
+test("an index with no session id in it, from before the id was kept, is given it when it is opened", async () => {
+  const o = database("2.x");
+  fill(o, LONG, 10);
+  const dir = join(temp("cache"), "search");
+  const run = async () => { const srv = server({ searchIndex: { dir, minBytes: KB } }); const st = await ready(srv, o, LONG); srv.close(); return st; };
+  const { name } = await run();
+  const meta = (sql) => { const db = new Database(join(dir, name)); try { return db.query(sql).all(); } finally { db.close(); } };
+  meta("delete from meta where k = 'oid'");
+  expect(meta("select v from meta where k = 'oid'")).toEqual([]);
+  expect((await run()).wrote).toBe(0);
+  expect(meta("select v from meta where k = 'oid'")).toEqual([{ v: LONG }]);
+});
+
+test("opening one index also asks about the others, so a deleted session's does not wait for the hourly look", async () => {
+  const o = database("1.x");
+  fill(o, LONG, 10);
+  fill(o, SHORT, 10);
+  const dir = join(temp("cache"), "search");
+  const first = server({ searchIndex: { dir, minBytes: KB } });
+  const { name } = await ready(first, o, LONG);
+  first.close();
+  let there = 1;
+  let looks = 0;
+  const rows = async (op) => { if (op === "bytes") return 1e9; looks++; return there; };
+  const srv = server({ now: () => T0, searchIndex: { dir, minBytes: KB, rows, maxAgeMs: 1e15 } });
+  await ask(srv, "open", addr(o, SHORT));
+  await until(srv, "the first look", () => looks === 1);
+  there = 0;
+  const made = await ready(srv, o, SHORT);
+  await until(srv, "the index gone", () => !existsSync(join(dir, name)));
+  expect(listIndexes(dir).map((g) => g.name)).toEqual([made.name]);
 });
