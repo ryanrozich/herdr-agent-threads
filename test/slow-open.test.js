@@ -2,8 +2,10 @@
 // and time, on the real session server behind a link that carries so many bytes a second
 // (test/slow-link.js).
 import { afterEach, expect, test } from "bun:test";
+import { appendFileSync } from "node:fs";
 import { setup } from "./render-harness.js";
 import { machine, newWindow, open, session, slowLink, total, turn, until } from "./slow-link.js";
+import { parseSeq } from "../mods/agent-threads/server/protocol.js";
 
 setup();
 let ends = [];
@@ -86,6 +88,47 @@ test("a second pane of the window asks for no hello, and a machine whose server 
   expect(names.slice(names.indexOf("hello") + 1).find((n) => n !== "hc get")).toBe("hc run");
   expect(r.v.current().srv).toBe(true);
 }, 90000);
+
+test("a new window on a machine whose session server hangs starts no second one, and shows the session read without it", async () => {
+  const { m, L } = await warm(session(8, 3), { rtt: 300, bw: 1e6 });
+  const servers = [...m.terms.values()];
+  expect(servers.length).toBe(1);
+  servers[0].kill("SIGSTOP");
+  ends.push(() => servers[0].kill("SIGCONT"));
+  const p = await open({ ms: 120000 });
+  ends.push(() => p.close());
+  report("a new window, a server that hangs", L, p);
+  expect(p.first).not.toBe(null);
+  expect(p.v.current().srv).toBeFalsy();
+  expect(L.calls.map((c) => c.name)).not.toContain("hc run");
+}, 120000);
+
+test("a pane that follows and held 50 turns stays at the newest when its server is replaced: it comes back with few turns, in small pages, and fills again", async () => {
+  const { m, L } = await warm(session(60, 25), { rtt: 1, bw: 1e9 });
+  const p = await open();
+  ends.push(() => p.close());
+  const s = p.v.current();
+  // A reader at the oldest turn held has the pages before come, until the pane holds 50.
+  const up = setInterval(() => { Object.assign(p.v, { follow: false, toBottom: false, topKey: "skip:0:head" }); p.cx.notifyHook(); }, 30);
+  const full = await until(() => s.turns.length >= 50, 30000);
+  clearInterval(up);
+  expect(full).toBe(true);
+  Object.assign(p.v, { follow: true, sel: null, toBottom: true });
+  p.cx.notifyHook();
+  await until(() => !p.v.reading);
+  const gen = () => parseSeq(s.cursor?.seq)?.gen;
+  const was = gen();
+  L.clear();
+  await m.end();
+  appendFileSync(m.file, turn(61, 5));
+  expect(await until(() => gen() && gen() !== was, 40000)).toBe(true);
+  expect(s.turns.at(-1).prompt).toStartWith("prompt 61.");
+  expect(await until(() => s.turns.length >= 20)).toBe(true);
+  expect(p.v.follow).toBe(true);
+  const pages = L.calls.filter((c) => c.name.startsWith("rpc turns end"));
+  expect(pages.length).toBeGreaterThan(1);
+  for (const c of pages) expect(c.down).toBeLessThan(110000);
+}, 120000);
 
 test("a long reply comes packed, at under half its bytes, with the same turns; this computer unable to unpack it asks once more, plain, and only plain after", async () => {
   const { L } = await warm(session(60, 25), { rtt: 1, bw: 1e9 });

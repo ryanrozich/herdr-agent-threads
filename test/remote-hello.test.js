@@ -128,7 +128,24 @@ test("a session server that hangs costs hello 5 s, not its answer", () => {
   const out = execFileSync("sh", [join(modDir, "core/remote.sh"), "hello", HASH, "{}"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, HOME: m.root } });
   expect(Date.now() - t0).toBeLessThan(20000);
   expect(parseHello(out)?.hashOk).toBe(true);
-  expect(serverSaid(out).map((x) => x.code)).toEqual([143]);
+  expect(serverSaid(out).map((x) => x.code)).toEqual([124]);
+}, 60000);
+
+test("a session server that hangs is told apart from one that is not running, whose exit 7 core/rpc.sh also gives when it is ended", () => {
+  const m = fakeMachine("m1");
+  const dir = coreDir(m.root, HASH);
+  mkdirSync(join(dir, "core"), { recursive: true });
+  writeFileSync(join(dir, ".hash"), HASH);
+  const codes = (body) => {
+    writeFileSync(join(dir, "core/rpc.sh"), body);
+    return serverSaid(execFileSync("sh", [join(modDir, "core/remote.sh"), "hello", HASH, "{}"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, HOME: m.root } })).map((x) => x.code);
+  };
+  // As the real script waits for its reply: a job, and a trap that ends it.
+  const hang = "trap 'kill $j 2> /dev/null; exit 7' HUP INT TERM\nsleep 60 &\nj=$!\nwait $j\n";
+  expect(codes(hang)).toEqual([124]);
+  expect(codes("exit 7\n")).toEqual([7]);
+  // One that hangs at the second ask only: the first reply stands.
+  expect(codes(`if [ -f "$0.asked" ]; then ${hang.trim().replaceAll("\n", "; ").replace("&;", "&")}; fi\n: > "$0.asked"\necho '{}'\n`)).toEqual([0, 124]);
 }, 60000);
 
 test("locate.sh session gives a process's record, its transcript and that one's copy in one call", () => {

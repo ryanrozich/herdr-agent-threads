@@ -154,6 +154,7 @@ export const bootArgs = (dir, hash, texts) => ["-c", BOOT, "sh", dir, hash, ...t
 // so every check of the folder and of each name, and every write, is BOOT's and unchanged. It
 // writes nothing itself, and exits 4, before BOOT starts, when a text does not unpack (a machine
 // without the tools): the texts are then sent as they are.
+// biome-ignore lint/suspicious/noTemplateCurlyInString: shell text, not a template.
 export const UNBOOT = 'b=$1 d=$2 h=$3; shift 3; n=$#; while [ "$n" -ge 2 ]; do t=$(printf %s "$2" | base64 --decode 2> /dev/null | gunzip 2> /dev/null && printf x) || exit 4; set -- "$@" "$1" "${t%x}"; shift 2; n=$((n - 2)); done; exec sh -c "$b" sh "$d" "$h" "$@"';
 export const UNBOOT_NO = 4;
 // Packs the texts on this computer, one line for each; packedBoot makes the arguments of it, or
