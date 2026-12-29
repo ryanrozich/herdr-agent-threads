@@ -9342,7 +9342,8 @@ export default class Threads extends View {
       if (this.outlined()) { this.leaveOutline(key); return cx.notify(); }
       // An icon under a closed row's message acts on that turn alone: nothing is selected or
       // opened, so nothing in the list moves.
-      const hit = this.open.has(key) ? null : this.closedHit(key);
+      // By the row on screen: a turn just opened stays drawn closed until its heights are in (rowsWait).
+      const hit = this.closedHit(key);
       if (hit === "copy") return this.copyPrompt(key, cx);
       if (hit === "pin") { this.togglePin(key, cx); return cx.notify(); }
       // The selected running card whose message is taller than YOU_MAX: Show all and Show
