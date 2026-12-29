@@ -102,7 +102,7 @@ read)
   while :; do
     ev=$(sqlite3 -readonly -batch -noheader -cmd ".timeout 3000" -cmd ".parameter set :sid '$sid'" \
       -cmd ".parameter set :off $off" -cmd ".parameter set :win $win" -cmd ".parameter set :think $think" "$db" < "$here/$sql")
-    [ "${#ev}" -gt "$limit" ] && [ "$win" -gt 1 ] || break
+    [ "$(printf '%s\n' "$ev" | wc -c | tr -d ' ')" -gt "$limit" ] && [ "$win" -gt 1 ] || break
     win=$((win / 2))
   done
   printf '%s\n' "$ev" ;;
