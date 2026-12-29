@@ -2698,7 +2698,7 @@ export default class Threads extends View {
     if (!p) return false;
     if (!p.turn) {
       // Before the turns held: they load back to it, and the pin is gone to then (endwin.js).
-      if (p.state === "beyond" && this.reachFor(p.s, p.pin.n, cx, { pin: p.pin })) return true;
+      if (p.state !== "gone" && this.reachFor(p.s, p.pin.n, cx, { pin: p.pin })) return true;
       this.say(p.state === "gone" ? `#${p.pin.n} is no longer in this session. Unpin to clear it.` : p.state === "beyond" ? `#${p.pin.n} is older than the turns this session shows` : "Still reading this session", "pin", cx, 4000);
       return true;
     }

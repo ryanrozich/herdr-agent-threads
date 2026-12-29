@@ -231,3 +231,19 @@ test("a pin keeps its number while only the end of the session's file is read", 
   expect(Boolean(s.endTail)).toBe(false);
   expect(v.pinnedAll().map((p) => [p.pin.n, p.turn?.prompt])).toEqual([[695, "prompt 695"]]);
 });
+
+test("a pin's digit pressed while its turns are on their way opens it once they are in", async () => {
+  const all = await wholeTurns(700);
+  let go;
+  const w = await chatAndPins(700, { gate: new Promise((r) => { go = r; }) });
+  setPins([w.chat.v, w.side.v], w.s, [pinOn(all, 200)]);
+  w.side.v.olderCheck(w.side.cx);
+  expect(await waitFor(() => older(w.st).length === 1)).toBe(true);
+  expect(w.side.v.pinnedAll()[0].state).toBe("loading");
+  w.side.v.goPin(0, w.side.cx);
+  go();
+  expect(await pageUntil(w.side.v, w.side.cx, () => w.side.v.pinnedAll()[0].turn && w.side.v.open.size)).toBeTruthy();
+  const { key } = w.side.v.pinnedAll()[0];
+  expect([w.side.v.sel, [...w.side.v.open]]).toEqual([key, [key]]);
+  expect(w.side.v.findTurn(key).prompt).toBe("prompt 200");
+});
