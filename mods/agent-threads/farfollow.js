@@ -22,6 +22,8 @@ const LATE_MS = 8000;
 const ROOM_MS = 30000;
 // How long Herdr refuses the follows, two at least, before the pane says so.
 const REFUSED_MS = 3000;
+// The one-second tick did not come for this long: the computer slept, or held the window up.
+const ASLEEP_MS = 5000;
 // While the agent works, a session with a follow out is read beside it only this long after its
 // last read. The follow brings every change, and each new one has the file read again there, so
 // this is for a change both missed.
@@ -38,6 +40,8 @@ export class FollowPace {
   since = 0;
   page = PAGE_MAX;
   wake = null;
+  // When this last ran.
+  seen = null;
   // The next follow: its wait and page, and how long Herdr lets it run (limit). wait: a test's own.
   next(working, wait = null) {
     const ms = wait ?? (working ? WAIT_WORK_MS : WAIT_MS);
@@ -47,6 +51,7 @@ export class FollowPace {
   // A follow sent from cursor as next() said (n). sent: its answer, which rejects when it failed.
   // stray: told of an answer that came after another one was taken in its place.
   add(cursor, n, sent, stray, now = Date.now()) {
+    this.awake(now);
     const o = { cursor, due: now + n.wait_ms + LATE_MS, end: now + n.limit };
     o.got = sent.then((f) => ({ o, f }), (e) => ({ o, f: null, lost: Boolean(e?.lost) }));
     o.got.then((r) => { if (r.f && !this.outs.includes(o)) stray(r.f); });
@@ -57,8 +62,20 @@ export class FollowPace {
   first() {
     return Promise.race([...this.outs.map((o) => o.got), new Promise((late) => { this.wake = () => late(null); })]);
   }
+  // No answer can come while the computer sleeps, so that time counts against no follow: the
+  // limits of those out move on by it, and refusals from before it are forgotten. The link has
+  // most likely dropped too, so the newest is late at once.
+  awake(now) {
+    const gap = now - (this.seen ?? now);
+    this.seen = now;
+    if (gap <= ASLEEP_MS) return;
+    for (const o of this.outs) o.end += gap;
+    if (this.outs.length) this.outs.at(-1).due = now;
+    this.refused = 0;
+  }
   // Once a second.
   tick(now = Date.now()) {
+    this.awake(now);
     if (!this.due && now >= (this.outs.at(-1)?.due ?? Number.POSITIVE_INFINITY)) this.wake?.();
   }
   // The newest is late, by a dropped link or by a page too large for it.
@@ -69,6 +86,7 @@ export class FollowPace {
   }
   // Follow o could not run, or ran out of its limit. Whether the pane is to say so.
   missed(o, now = Date.now()) {
+    this.awake(now);
     // (Herdr's clock and this one can differ a little.)
     if (now >= o.end - 1000) {
       if (o === this.outs.at(-1)) this.late();

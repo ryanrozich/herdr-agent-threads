@@ -95,6 +95,43 @@ test("a server that ended while the link was down is started or left as before: 
   expect(p.v.bannerTitles()).toEqual([]);
 }, 30000);
 
+// The clock goes on two minutes with no timer run, as when the computer slept, and Herdr then
+// refuses the follow that was out.
+for (const status of ["idle", "working"]) {
+  test(`the computer slept for two minutes and the link is back after a second (${status}): no banner, and the turn written meanwhile comes`, async () => {
+    const p = await farPane({ status });
+    const said = new Set();
+    const look = setInterval(() => { for (const b of p.v.bannerTitles()) said.add(b); }, 20);
+    const real = Date.now;
+    Date.now = () => real() + 120000;
+    try {
+      p.drop("cut");
+      p.write(2);
+      await sleep(1000);
+      p.back();
+      expect(await until(p.all, 4000)).not.toBe(null);
+      await sleep(1000);
+    } finally { clearInterval(look); Date.now = real; }
+    expect([...said]).toEqual([]);
+  }, 30000);
+}
+
+test("a machine that is still gone after the computer slept: the pane says so, after it asked again", async () => {
+  const p = await farPane();
+  const real = Date.now;
+  Date.now = () => real() + 120000;
+  try {
+    p.clear();
+    p.drop("cut");
+    await sleep(2000);
+    expect(p.v.bannerTitles()).toEqual([]);
+    expect(await until(() => p.v.bannerTitles().length > 0, 6000)).not.toBe(null);
+    expect(p.v.bannerTitles()).toEqual(["m1 can't be reached"]);
+    p.back();
+    expect(await until(() => p.v.bannerTitles().length === 0, 5000)).not.toBe(null);
+  } finally { Date.now = real; }
+}, 30000);
+
 // 9 s for each round trip: longer than a follow is waited for before the next one is sent.
 test("a link that answers after nine seconds: the turn comes, and the pane never says the machine can't be reached", async () => {
   const p = await farPane({ waitMs: 1000, rtt: 9000 });
@@ -143,7 +180,8 @@ test("two panes on one session, the other one reading a long backlog: the turns 
   } finally { other.close(); }
 }, 60000);
 
-const late = (pace, now) => { let woke = false; pace.wake = () => { woke = true; pace.late(); }; pace.tick(now); return woke; };
+// Whether the newest follow is late by now, with a tick for each second until then.
+const late = (pace, now) => { let woke = false; pace.wake = () => { woke = true; pace.late(); }; for (let t = pace.seen + 1000; t < now; t += 1000) pace.tick(t); pace.tick(now); return woke; };
 const send = (pace, now) => { const n = pace.next(false); pace.add({}, n, new Promise(() => {}), () => {}, now); return n; };
 test("a late follow is asked again beside the first, with a short wait and a smaller page, which grows back", () => {
   const pace = new FollowPace();
@@ -155,6 +193,7 @@ test("a late follow is asked again beside the first, with a short wait and a sma
   expect(late(pace, 33000)).toBe(true);
   // Silent for the whole of the first one's limit: the pane says so.
   send(pace, 33000);
+  expect(late(pace, 42999)).toBe(false);
   expect(pace.missed(pace.outs[0], 45000)).toBe(true);
   expect(pace.outs.length).toBe(2);
   expect(pace.heard(true)).toBe(true);
@@ -173,6 +212,30 @@ test("follows that Herdr refuses: said from the second one on, after 3 s, and th
   send(pace, 3999);
   expect(pace.missed(pace.outs[0], 4000)).toBe(true);
   expect(pace.next(true).page).toBe(262144);
+});
+
+test("time asleep counts against no follow: the newest is asked again at once, and refusals start over", () => {
+  // Herdr's refusal comes before the first tick after the sleep, or after it.
+  for (const first of ["refusal", "tick"]) {
+    const pace = new FollowPace();
+    send(pace, 0);
+    expect(late(pace, 3000)).toBe(false);
+    if (first === "tick") {
+      let woke = 0;
+      pace.wake = () => { woke++; pace.late(); };
+      pace.tick(600000);
+      expect(woke).toBe(1);
+      send(pace, 600000);
+    }
+    expect(pace.missed(pace.outs[0], 600500)).toBe(false);
+    send(pace, 600500);
+    expect(pace.missed(pace.outs[0], 601500)).toBe(false);
+    send(pace, 601500);
+    expect(pace.missed(pace.outs[0], 603500)).toBe(true);
+    // Refused before a sleep as well as after it.
+    send(pace, 604500);
+    expect(pace.missed(pace.outs[0], 900000)).toBe(false);
+  }
 });
 
 test("an answer that comes after another was taken in its place is still told of", async () => {
