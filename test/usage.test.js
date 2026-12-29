@@ -2,7 +2,8 @@
 // but the reader: a turn's counts split by kind beside the session's so far, a text's own
 // response, the context window where the agent states one, and what a session with no counts
 // says. Made-up events and transcript lines only.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +12,8 @@ import { newSession, apply, parseChunk, stats, sessionStats } from "../mods/agen
 import { ledgerBuild } from "../mods/agent-threads/core/ledger.js";
 import { turnSheet, stepSheet, turnUsage, sessionUsage, responseOf, sessionCounted, contextText, num } from "../mods/agent-threads/core/usage.js";
 import { rowTabs, tabKind, tabNow, stepTab, TAB_FIRST } from "../mods/agent-threads/detail.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const core = join(root, "mods/agent-threads/core");

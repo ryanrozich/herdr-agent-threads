@@ -2,11 +2,14 @@
 // append wakes a waiting follow within a second, no change returns at wait_ms, a new transcript
 // in the folder returns new with its path, and a file cut shorter says replaced. Over stdio, and
 // once over the daemon.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { daemonEnv, root, rpcRun, serve, sleep, stopDaemons } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const S = serve();
 const homes = [];
@@ -39,6 +42,28 @@ test("follow with a cursor behind the file returns change at once", async () => 
   expect(r?.ok?.count).toBeGreaterThan(0);
   expect(r?.ok?.replaced).toBe(false);
   expect(r?.ok?.cursor?.offset).toBeGreaterThan(cursor.offset);
+}, 30000);
+
+test("a change brings the turns when asked for a page of them: what turns since that cursor answers", async () => {
+  const g = growing();
+  const cursor = await cursorOf(g.addr);
+  const pending = S.ask({ op: "follow", ...g.addr, cursor, wait_ms: 15000, page: 262144 });
+  await sleep(200);
+  rest(g.file);
+  const r = await pending;
+  const t = await S.ask({ op: "turns", ...g.addr, since: cursor, next: null, max: 262144 });
+  expect(r?.ok?.woke).toBe("change");
+  expect(t?.ok?.turns.length).toBeGreaterThan(0);
+  // The append can be read in two parts: then the page ends where the follow did.
+  if (r.ok.cursor.seq === t.ok.cursor.seq) expect(r.ok.page).toEqual(t.ok);
+  else expect(r.ok.page.cursor).toEqual(r.ok.cursor);
+  // No page with a wait that ran out, nor with a cursor the server has nothing after.
+  const none = await S.ask({ op: "follow", ...g.addr, cursor: t.ok.cursor, wait_ms: 100, page: 262144 });
+  expect(none?.ok?.woke).toBe("timeout");
+  expect(none?.ok?.page).toBe(undefined);
+  const old = await S.ask({ op: "follow", ...g.addr, cursor: { ...cursor, seq: "other.0" }, wait_ms: 15000, page: 262144 });
+  expect(old?.ok).toMatchObject({ woke: "change", replaced: true });
+  expect(old?.ok?.page).toBe(undefined);
 }, 30000);
 
 test("an append wakes a waiting follow with change within 1,000 ms", async () => {

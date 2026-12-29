@@ -1,11 +1,14 @@
 // The private-name scan (test/scan-private.sh) and the login it runs under. A copy of the
 // script scans a small git repository of its own, with stand-ins first in the PATH: id reports
 // a made-up login, and tesseract "reads" a PNG by printing the file's bytes.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const SCAN = join(import.meta.dir, "scan-private.sh");
 const SERVICE = ["catalyst", "node", "root", "runner", "ubuntu"];

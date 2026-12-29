@@ -7,11 +7,14 @@
 // filter keeps were never slow. The limit here is not a speed to keep: the read ends in well
 // under a second, and without the fix in more than a minute, so 20 s tells the two apart on
 // any machine. Made-up sessions only.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const extractor = join(import.meta.dir, "../mods/agent-threads/core/extract.sh");
 // A PATH with every program this one has but perl and Node (as test/pi-results.test.js).
