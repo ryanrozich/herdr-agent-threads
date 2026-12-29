@@ -13,7 +13,7 @@ import { droppedOf } from "./budget.js";
 import { ICON } from "./shared.js";
 import { rowTabs, tabKind, tabNow, stepTab, sheetTab, TAB_FIRST, THINK_PAGE } from "./detail.js";
 import { harnessOfFile } from "./harness.js";
-import { keepsThinking, mayThink, readThinking, thinkingView, PROMPT_HEAD } from "./core/thinking.js";
+import { keepsThinking, mayThink, readThinking, thinkingView, thinkChunks, PROMPT_HEAD } from "./core/thinking.js";
 import { keepsSteps, subFile, newSteps, readSteps, stepList, stepsView } from "./core/steps.js";
 import { LEDGER_KINDS } from "./ledger.js";
 import { sessionCounted, turnSheet, stepSheet, num } from "./core/usage.js";
@@ -361,7 +361,7 @@ export class TabViewMethods {
         // else, or when it does not answer, with the script on the session's machine.
         // (Not for a turn with a twin: the server would find the first of the two by its time.)
         got = like ? null : await this.thinkAsk(w);
-        if (!got && !this.forgotten && this.thinkTok === tok) got = await readThinking({ read: (offset, chunk) => this.thinkRun(w.file, w.on, offset, chunk), seek: twin ? null : (iso) => this.thinkSeek(w.file, w.on, iso), ts: w.ts, prompt: w.prompt, n: w.n, alive: () => !this.forgotten && this.thinkTok === tok });
+        if (!got && !this.forgotten && this.thinkTok === tok) got = await readThinking({ ...thinkChunks(harnessOfFile(w.file)), read: (offset, chunk) => this.thinkRun(w.file, w.on, offset, chunk), seek: twin ? null : (iso) => this.thinkSeek(w.file, w.on, iso), ts: w.ts, prompt: w.prompt, n: w.n, alive: () => !this.forgotten && this.thinkTok === tok });
       } catch { failed = true; }
       // Closed meanwhile, or another read took its place.
       if (this.forgotten || this.thinkTok !== tok || (!got && !failed)) return;
