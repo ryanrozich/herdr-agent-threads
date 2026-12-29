@@ -1,5 +1,5 @@
 // agent-threads session server: the process that writes one export for server/export.js. It runs
-// the pane's own export (core/atif.js main) and prints the trajectory in parts, a line each, so
+// the command line's export (core/atif.js main) and prints the trajectory in parts, a line each, so
 // the server never parses a whole one. Exit codes: main's own (0, 2, 3 for no transcript), 5 for
 // a session with no turns, 70 for a fault, with its message on stderr.
 import { main } from "../core/atif.js";

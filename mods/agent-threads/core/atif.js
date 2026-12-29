@@ -334,7 +334,8 @@ export async function main(argv, print = (t) => process.stdout.write(`${JSON.str
   // other; null when its file is gone. from: the byte offset it starts at, a function, since a
   // file replaced meanwhile starts somewhere else.
   const read = (path, env, from = () => 0) => {
-    const [db, sid] = agent === "opencode" ? path.split("#") : [];
+    // The id is after the last "#": a folder above the database may have one in its name.
+    const [db, sid] = agent === "opencode" ? [path.slice(0, path.lastIndexOf("#")), path.slice(path.lastIndexOf("#") + 1)] : [];
     const agyId = agent === "antigravity" ? AGY_FILE.exec(resolve(path))?.[1] : undefined;
     const id = sid ?? agyId ?? basename(path).replace(/\.jsonl$/, "");
     const fresh = () => Object.assign(newSession(id, path), { keepWakes: true, offset: from() });
@@ -374,13 +375,15 @@ export async function main(argv, print = (t) => process.stdout.write(`${JSON.str
     return `{"k":"file","size":${fs.statSync(path).size},"head":""}\n{"k":"chunk","used":${end - s.offset},"skipped":${end - s.offset}}`;
   };
 
+  // Calls whose inputs and results calls.sh failed to give.
+  let unread = 0;
   const fill = (s, path) => {
     const results = new Map();
     if (agent === "cursor") return results;
     const ids = s.turns.flatMap((t) => [t.steps, ...(t.wakes ?? []).map((w) => w.steps)].flatMap((l) => l.flatMap((st) => (st.ids ?? []).filter(Boolean))));
     for (let i = 0; i < ids.length; i += 200) {
       let out = "";
-      try { out = sh("calls.sh", [path, agent, ...ids.slice(i, i + 200)], { THREADS_ARGS: "1", THREADS_WHOLE: "1", THREADS_LINE_MAX: String(LINE_MAX) }); } catch { out = ""; }
+      try { out = sh("calls.sh", [path, agent, ...ids.slice(i, i + 200)], { THREADS_ARGS: "1", THREADS_WHOLE: "1", THREADS_LINE_MAX: String(LINE_MAX) }); } catch { unread += Math.min(200, ids.length - i); }
       for (const l of out.split("\n")) {
         let x = null;
         try { x = l ? JSON.parse(l) : null; } catch { x = null; }
@@ -659,8 +662,13 @@ const LINE_MAX = Number(process.env.THREADS_LINE_MAX) > 0 ? Number(process.env.T
     return atif(s, { agent, results, id: opts.id ?? root, trajectoryId: opts.trajectoryId, helperId: agent === "claude" ? opts.trajectoryId : undefined, version: typeof version === "string" && version ? version.slice(0, 40) : "unknown" });
   };
 
-  if (agent !== "opencode" && !fs.existsSync(file)) { console.error("no transcript"); return 3; }
-  const t = build(file, {}, 0, new Set([file]));
+  // The transcript, or OpenCode's database, is a file, as the extractors want it.
+  const there = () => {
+    try { return fs.statSync(agent === "opencode" ? file.slice(0, file.lastIndexOf("#")) : file).isFile(); } catch { return false; }
+  };
+  const t = there() ? build(file, {}, 0, new Set([file])) : null;
+  // Asked again: one that went away while it was read is not a session with no turns.
+  if (!t && !there()) { console.error("no transcript"); return 3; }
   if (!t) { console.error("no turns"); return 1; }
   // Claude Code subagent transcripts in the session's subagents folder that no call names. They
   // happened, so they are written, but attached to no call: extra.subagents_no_call_names, each
@@ -695,6 +703,7 @@ const LINE_MAX = Number(process.env.THREADS_LINE_MAX) > 0 ? Number(process.env.T
     }
     if (left) t.notes = `${t.notes} ${left} more that no call names ${left === 1 ? "is" : "are"} left out: at most ${UNNAMED_MAX} are written.`;
   }
+  if (unread) t.notes = `${t.notes} The inputs and results of ${unread} calls could not be read, so they are missing.`;
   if (skipped.size) t.notes = `${t.notes} ${skipped.size} transcript ${skipped.size === 1 ? "line was" : "lines were"} skipped for being longer than ${LINE_MAX} bytes, so what ${skipped.size === 1 ? "it held is" : "they held is"} missing.`;
   print(t);
   return 0;

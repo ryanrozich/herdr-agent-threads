@@ -7,7 +7,9 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { draw, H, modDir, scripted } from "./render-harness.js";
+import { draw, H, modDir, scripted, setup } from "./render-harness.js";
+
+setup();
 
 const { apply, newSession, parseChunk, senderOf } = await import("../mods/agent-threads/core/turns.js");
 const { createServer } = await import("../mods/agent-threads/server/index.js");

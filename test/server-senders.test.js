@@ -3,7 +3,8 @@
 // parseSenders, core/turns.js markTurn), and senders.check counts the turns one rule matches.
 // With no rules sent a reply is what it was (the golden file's other lines did not change).
 // Every name and message here is made up.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +13,8 @@ import * as shared from "../mods/agent-threads/core/senders.js";
 import { CHECK_MAX, RULE_CHARS, SENDERS_MAX } from "../mods/agent-threads/server/protocol.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { modDir, pullAll, refBuild, root, serve, sessionDiff } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const S = serve();
 afterAll(() => S.close());

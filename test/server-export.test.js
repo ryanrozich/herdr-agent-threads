@@ -1,17 +1,19 @@
 // bun test: the op export (docs/protocol.md, server/export.js): a session in the trajectory form
-// (ATIF), equal to what the pane's export (core/atif.js) writes for the same file, for every
+// (ATIF), equal to what the command line (core/atif.js) writes for the same file, for every
 // agent, and in pages by step that never pass the reply limit. A step or a field too large for a
 // page is named and comes in pieces.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ATIF_VERSION } from "../mods/agent-threads/core/atif.js";
-import { EXPORT_KEEP_MS, EXPORTS } from "../mods/agent-threads/server/export.js";
+import { followBox } from "../mods/agent-threads/server/daemon.js";
+import { EXPORT_CHARS, EXPORT_KEEP_MS, EXPORTS, createExports } from "../mods/agent-threads/server/export.js";
+import { ownWay } from "../mods/agent-threads/server/follow.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { ATIF, CAP, MAX_MIN, OPS, capabilities, check } from "../mods/agent-threads/server/protocol.js";
-import { modDir, root, serverDir } from "./server-harness.js";
+import { daemonEnv, modDir, root, rpcRun, rpcSh, serverDir, sleep, stopDaemons } from "./server-harness.js";
 
 setDefaultTimeout(120000);
 
@@ -21,7 +23,7 @@ afterAll(() => { for (const s of servers) s.close(); rmSync(dir, { recursive: tr
 const made = (opts) => { const s = createServer({ hash: "dev", ...opts }); servers.push(s); return s; };
 const SID = "00000000-0000-4000-8000-000000000042";
 const bun = (args) => execFileSync("bun", args, { encoding: "utf8", maxBuffer: 1 << 28 });
-// What the pane's export writes: the text of the file, and with no reasoning.
+// What the command line writes: the text of the file, and with no reasoning.
 const written = (source, harness, ...flags) => bun([join(modDir, "core/atif.js"), ...flags, source, harness]);
 
 const staged = join(dir, "acme-web.jsonl");
@@ -79,7 +81,7 @@ async function whole(server, address) {
   return { t, pages, pieces, large, text: `${JSON.stringify(t, null, 1)}\n` };
 }
 
-test("the export of the staged acme-web session is what the pane's export writes, on one page", async () => {
+test("the export of the staged acme-web session is what the command line writes, on one page", async () => {
   const { text, pages } = await whole(made(), { file: staged, harness: "claude" });
   expect(text).toBe(written(staged, "claude"));
   expect(pages.length).toBe(1);
@@ -87,7 +89,7 @@ test("the export of the staged acme-web session is what the pane's export writes
   expect(pages[0].count).toBeGreaterThan(10);
 });
 
-test("the export of every agent's session is what the pane's export writes", async () => {
+test("the export of every agent's session is what the command line writes", async () => {
   const S = made();
   for (const [harness, file] of [["codex", codex], ["pi", pi], ["cursor", cursor], ["antigravity", agy]]) {
     expect((await whole(S, { file, harness })).text).toBe(written(file, harness));
@@ -204,21 +206,6 @@ test("an export is kept for its pages and then let go: its tokens answer bad_cur
   expect(T.exportsKept()).toBe(0);
 });
 
-test("a cancelled export ends its process, and the next one is not held up by it", async () => {
-  const S = made();
-  const c = S.connection();
-  const file = join(dir, "long.jsonl");
-  const slow = c.handle(JSON.stringify({ id: "slow", v: 1, op: "export", file, harness: "claude" }));
-  const queued = c.handle(JSON.stringify({ id: "queued", v: 1, op: "export", file, harness: "claude" }));
-  await c.handle(JSON.stringify({ id: "c1", v: 1, op: "cancel", target: "queued" }));
-  expect(JSON.parse(await queued).error.code).toBe("cancelled");
-  const next = c.handle(JSON.stringify({ id: "next", v: 1, op: "export", file: staged, harness: "claude" }));
-  await c.handle(JSON.stringify({ id: "c2", v: 1, op: "cancel", target: "slow" }));
-  expect(JSON.parse(await slow).error.code).toBe("cancelled");
-  expect(JSON.parse(await next).ok.count).toBeGreaterThan(10);
-  expect(JSON.parse(await S.handle(JSON.stringify({ id: "d", v: 1, op: "export", file, harness: "claude", deadline_ms: 1 }))).error).toMatchObject({ code: "timeout", retry: "later" });
-});
-
 test("the server under Node gives the same export", () => {
   const out = execFileSync("node", [join(serverDir, "serve.js")], { encoding: "utf8", maxBuffer: 1 << 28, input: `${JSON.stringify({ id: "n", v: 1, op: "export", file: staged, harness: "claude" })}\n` });
   expect(`${JSON.stringify(JSON.parse(out).ok.trajectory, null, 1)}\n`).toBe(written(staged, "claude"));
@@ -242,4 +229,163 @@ test("hello lists the op, and a request that cannot be one is refused by the fie
   expect(why({ part: 1, export: "g.1", at: -1 })).toContain("at");
   expect(why({ max: MAX_MIN - 1 })).toContain("max");
   expect(why({ steps: 3 })).toContain("unknown field");
+});
+
+// The pids of the exports running for a file.
+const running = (file) => execFileSync("ps", ["-A", "-ww", "-o", "pid=,args="], { encoding: "utf8", maxBuffer: 1 << 28 }).split("\n").filter((l) => l.includes("exportrun.js") && l.includes(file)).map((l) => Number.parseInt(l, 10));
+async function until(what, ms = 20000) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (what()) return true;
+  return false;
+}
+// A jq that, asked for the session's lines, waits while the file `hold` is there, so an export is still being written for as long
+// as a test wants, and only the server's ending it takes it away. It makes `holds` once it waits.
+const slow = join(dir, "slow");
+const hold = join(slow, "hold");
+mkdirSync(slow);
+writeFileSync(join(slow, "jq"), `#!/bin/sh\ncase "$*" in *extract.jq*) [ -e "${hold}" ] && echo > "${hold}s" && sleep 600 ;; esac\nPATH="\${PATH#*:}"\nexec jq "$@"\n`, { mode: 0o755 });
+const slowPath = `${slow}:${process.env.PATH}`;
+const copy = (name) => { const file = join(dir, name); copyFileSync(staged, file); return file; };
+const endAll = (file) => { for (const pid of running(file)) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } };
+
+test("a cancelled export ends its process and leaves no temporary file, and the next one is not held up by it", async () => {
+  const file = copy("cancelled.jsonl");
+  const tmp = join(dir, "tmp");
+  mkdirSync(tmp);
+  writeFileSync(hold, "");
+  try {
+    const S = made({ env: { ...process.env, PATH: slowPath, TMPDIR: tmp } });
+    const c = S.connection();
+    const send = (id, x) => c.handle(JSON.stringify({ id, v: 1, op: "export", file, harness: "claude", ...x }));
+    const first = send("first");
+    const queued = send("queued");
+    await c.handle(JSON.stringify({ id: "c1", v: 1, op: "cancel", target: "queued" }));
+    expect(JSON.parse(await queued).error.code).toBe("cancelled");
+    expect(await until(() => existsSync(`${hold}s`))).toBe(true);
+    expect([running(file).length, readdirSync(tmp).length]).toEqual([1, 2]);
+    const next = send("next", { file: staged });
+    await sleep(300);
+    // One at a time: the next is not begun while this one is written.
+    expect(running(staged)).toEqual([]);
+    await c.handle(JSON.stringify({ id: "c2", v: 1, op: "cancel", target: "first" }));
+    expect(JSON.parse(await first).error.code).toBe("cancelled");
+    expect(await until(() => !running(file).length)).toBe(true);
+    rmSync(hold);
+    expect(JSON.parse(await next).ok.count).toBeGreaterThan(10);
+    expect(await until(() => !readdirSync(tmp).length)).toBe(true);
+    writeFileSync(hold, "");
+    expect(JSON.parse(await send("late", { deadline_ms: 1500 })).error).toMatchObject({ code: "timeout", retry: "later" });
+    expect(await until(() => !running(file).length)).toBe(true);
+  } finally { rmSync(hold, { force: true }); endAll(file); }
+});
+
+test("closing the server ends the export it is writing, and starts none that waits", async () => {
+  const [file, waits] = [copy("closing.jsonl"), copy("waits.jsonl")];
+  writeFileSync(hold, "");
+  try {
+    const S = made({ env: { ...process.env, PATH: slowPath } });
+    S.handle(JSON.stringify({ id: "a", v: 1, op: "export", file, harness: "claude" }));
+    S.handle(JSON.stringify({ id: "b", v: 1, op: "export", file: waits, harness: "claude" }));
+    expect(await until(() => running(file).length > 0)).toBe(true);
+    S.close();
+    expect(await until(() => !running(file).length)).toBe(true);
+    await sleep(300);
+    expect(running(waits)).toEqual([]);
+  } finally { rmSync(hold); endAll(file); endAll(waits); }
+});
+
+test("a client that goes away through core/rpc.sh ends its export, so the next is not held up", async () => {
+  const home = mkdtempSync(join(tmpdir(), "threads-exp-"));
+  const file = copy("leaves.jsonl");
+  const env = { ...daemonEnv(home, 20000), PATH: slowPath };
+  writeFileSync(hold, "");
+  try {
+    expect((await rpcRun(env, { op: "hello" })).code).toBe(0);
+    // The daemon's one client for every pane is up, which would keep the request for the one that left.
+    const box = followBox({ env: { HOME: home }, hash: "dev" });
+    expect(await until(() => existsSync(join(box, "pid")))).toBe(true);
+    const p = spawn("sh", [rpcSh, JSON.stringify({ id: "gone", v: 1, op: "export", file, harness: "claude" })], { env, stdio: "ignore" });
+    expect(await until(() => running(file).length > 0)).toBe(true);
+    p.kill("SIGKILL");
+    expect(await until(() => !running(file).length)).toBe(true);
+    rmSync(hold);
+    expect((await rpcRun(env, { op: "export", file: staged, harness: "claude" })).reply.ok.count).toBeGreaterThan(10);
+    // Its later pages take no time to give, and go the short way.
+    const ask = { id: "p", v: 1, op: "export", file: staged, harness: "claude" };
+    expect([ownWay(ask), ownWay({ ...ask, next: "g.1.2" }), ownWay({ ...ask, export: "g.1", part: 1 })]).toEqual([true, false, false]);
+  } finally { rmSync(hold, { force: true }); endAll(file); await stopDaemons([home]); }
+});
+
+test("a database that is not there, or a folder in a transcript's place, is missing", async () => {
+  const S = made();
+  const db = join(dir, "no-such.db");
+  expect((await ask(S, { file: `${db}#ses_1`, harness: "opencode", db, oid: "ses_1" })).ok.missing).toBe(true);
+  expect((await ask(S, { file: dir, harness: "claude" })).ok.missing).toBe(true);
+});
+
+test("an OpenCode database is found under a path with a # in it, and an id with one names no other session", async () => {
+  const S = made();
+  const at = oc.lastIndexOf("#");
+  const [from, oid] = [oc.slice(0, at), oc.slice(at + 1)];
+  mkdirSync(join(dir, "a#b"));
+  const db = join(dir, "a#b", "opencode.db");
+  copyFileSync(from, db);
+  const got = (await ask(S, { file: `${db}#${oid}`, harness: "opencode", db, oid })).ok;
+  expect(got.trajectory).toEqual((await ask(S, { file: oc, harness: "opencode", db: from, oid })).ok.trajectory);
+  expect((await ask(S, { file: `${from}#${oid}#x`, harness: "opencode", db: from, oid: `${oid}#x` })).ok.trajectory).toBe(null);
+});
+
+test("an export whose calls could not be read says so in its notes", () => {
+  const core = join(dir, "core");
+  cpSync(join(modDir, "core"), core, { recursive: true });
+  writeFileSync(join(core, "calls.sh"), "exit 1\n");
+  const t = JSON.parse(bun([join(core, "atif.js"), staged, "claude"]));
+  expect(t.notes).toMatch(/The inputs and results of \d+ calls could not be read, so they are missing\./);
+  expect(JSON.parse(written(staged, "claude")).notes).not.toContain("could not be read");
+});
+
+test("an export over the most the server takes in is refused for good, and two large ones are not kept together", async () => {
+  let r = { code: 1, stdout: "", stderr: "the extractor wrote too much", over: 1000 };
+  const X = createExports({ gen: "g", run: async () => r, env: {}, now: () => 1, later: () => ({}), cancel() {}, keepMs: 1000, ReadFailed: Error });
+  const req = { id: "x", v: 2, op: "export", file: "/a.jsonl", harness: "claude" };
+  expect(JSON.parse(await X.answer(req)).error).toMatchObject({ code: "read_failed", message: "the export is over 1000 characters, the most the server takes in", retry: "no" });
+  const step = JSON.stringify({ step_id: 1, message: "x".repeat(EXPORT_CHARS / 40) });
+  r = { code: 0, stderr: "", stdout: [JSON.stringify({ before: '{"steps":', after: "}", big: [] }), ...Array(21).fill(step)].join("\n") };
+  const a = JSON.parse(await X.answer(req)).ok;
+  const part = { ...req, export: a.export, part: 1 };
+  expect(JSON.parse(await X.answer(part)).ok.of).toBe(step.length);
+  await X.answer({ ...req, file: "/b.jsonl" });
+  expect(X.kept()).toBe(1);
+  expect(JSON.parse(await X.answer(part)).error).toMatchObject({ code: "bad_cursor", retry: "restart" });
+});
+
+test("the parts of an export: kept for one large field, cut at the request's max, whole characters, and this session's only", async () => {
+  let clock = 0;
+  const field = JSON.stringify("\u{1F6D2}".repeat(60000));
+  const stdout = [JSON.stringify({ before: '{"notes":null,"steps":', after: "}", big: ["notes"] }), field, '{"step_id":1}', '{"step_id":2}'].join("\n");
+  const exportsOf = (gen) => createExports({ gen, run: async () => ({ code: 0, stderr: "", stdout }), env: {}, now: () => clock, later: () => ({}), cancel() {}, keepMs: EXPORT_KEEP_MS, ReadFailed: Error });
+  const X = exportsOf("g");
+  const req = { id: "x", v: 2, op: "export", file: "/a.jsonl", harness: "claude" };
+  const a = JSON.parse(await X.answer(req)).ok;
+  expect(a).toMatchObject({ next: null, big: ["notes"], trajectory: { notes: null, steps: [{ step_id: 1 }, { step_id: 2 }] } });
+  let json = "";
+  for (let of = 1; json.length < of;) {
+    // Each piece is asked for almost two minutes after the one before: a request keeps it on.
+    clock += EXPORT_KEEP_MS - 1;
+    const text = await X.answer({ ...req, export: a.export, part: "notes", at: json.length, max: MAX_MIN });
+    expect(Buffer.byteLength(text) + 1).toBeLessThanOrEqual(MAX_MIN);
+    const p = JSON.parse(text).ok;
+    expect(p.json.isWellFormed()).toBe(true);
+    json += p.json;
+    of = p.of;
+  }
+  expect(json).toBe(field);
+  const code = async (Y, x) => JSON.parse(await Y.answer({ ...req, ...x })).error?.code;
+  expect(await code(X, { export: a.export, part: "notes", file: "/b.jsonl" })).toBe("bad_cursor");
+  expect(await code(X, { export: a.export, part: "steps" })).toBe("bad_request");
+  // Another run of the server has an export of the same number.
+  const Y = exportsOf("h");
+  await Y.answer(req);
+  expect(await code(Y, { export: a.export, part: "notes" })).toBe("bad_cursor");
+  expect(await code(Y, { next: "g.1.1" })).toBe("bad_cursor");
+  expect(await code(Y, { next: "h.1.1" })).toBe(undefined);
 });

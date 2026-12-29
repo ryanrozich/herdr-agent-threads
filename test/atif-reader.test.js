@@ -3,13 +3,16 @@
 // not make its turn look answered by the next one; a line under the ceiling is never left out;
 // a file replaced while it is read gives only the new one's turns; one failed call is tried
 // again; and a database that goes away part way is no session, not a shorter one.
-import { expect, test } from "bun:test";
+import { expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { Database } from "bun:sqlite";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { problems } from "./atif-schema.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const core = join(import.meta.dir, "../mods/agent-threads/core");
 const temp = () => mkdtempSync(join(tmpdir(), "threads-atif-reader-"));
@@ -138,8 +141,8 @@ test("an OpenCode session longer than one read is exported whole, and not at all
   const env = standIn("sqlite3", `"$REAL" "$@"; r=$?\ncase "$*" in *":win"*) mv "${path}" "${path}.gone" ;; esac\nexit $r`);
   const gone = run(`${path}#ses_1`, "opencode", env);
   expect(gone.t).toBe(null);
-  expect(gone.code).toBe(1);
-  expect(gone.err).toContain("no turns");
+  expect(gone.code).toBe(3);
+  expect(gone.err).toContain("no transcript");
 }, 30000);
 
 // extract.sh reads a Cursor line of any length (the pane shows it whole). The export has a

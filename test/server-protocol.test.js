@@ -2,7 +2,8 @@
 // the ones the mod builds today from the same bytes (refBuild, compared with sessionDiff), its
 // replies stay under their size limit and page with next, a turn too large for one reply comes
 // in pieces through turn, and calls and detail give calls.sh's own output.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +11,8 @@ import { join } from "node:path";
 import { CAP, fromWire, toWire, wireSession } from "../mods/agent-threads/server/protocol.js";
 import { assemble, bigFixture, modDir, pullAll, refBuild, root, serve, sessionDiff } from "./server-harness.js";
 import { constant } from "./pane-files.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const S = serve();
 afterAll(() => S.close());
