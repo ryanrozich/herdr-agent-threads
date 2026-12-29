@@ -364,7 +364,12 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   const resting = [];
   const rest = () => { if (active === 0 || closed) for (const r of resting.splice(0)) r(); };
   const quiet = () => new Promise((r) => setImmediate(() => { if (active === 0 || closed) r(); else resting.push(r); }));
-  const index = createSearchIndex({ now, pause: quiet, ...(searchIndex ?? {}) });
+  // What it asks of an OpenCode database (opencode.sh bytes and has): a number, or null.
+  const rows = async (op, db, oid) => {
+    const r = await run([script("opencode.sh"), op, db, oid], env, runMs);
+    return r.code === 0 && /^\d+\s*$/.test(r.stdout) ? Number(r.stdout) : null;
+  };
+  const index = createSearchIndex({ now, pause: quiet, rows, ...(searchIndex ?? {}) });
   // The subagent transcripts read for steps, by file: { reader, at, q }. STEP_READS at most, the
   // one asked for longest ago let go first.
   const stepReads = new Map();
