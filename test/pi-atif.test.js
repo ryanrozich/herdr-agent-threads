@@ -5,12 +5,15 @@
 // code other than 0, as it does when a tool throws. A call still running when its turn was
 // stopped keeps no content and extra.no_result. Synthetic sessions in the shapes Pi 1.6 writes,
 // built here line by line with made-up words.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { problems } from "./atif-schema.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const core = join(root, "mods/agent-threads/core");

@@ -4,12 +4,15 @@
 // watch and setInterval replaced: a write to a file already known lists nothing, a new file is
 // reported once to each follower, by the watcher or by the poll alone, and the folder is listed
 // now and then whatever its own time says. Made-up files only.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serverDir } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 // Runs body in Node with: dir (a folder of 50 transcripts), followers (what each of three
 // followed sessions was told), count() (listings since the last count()), write(name),

@@ -1,11 +1,14 @@
 // bun test: the extractor over a synthetic Codex rollout, built here line by line in the shapes
 // Codex writes, with made-up text. Small chunks make turns cross chunk boundaries.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, appendFileSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply, parseChunk, nextChunk, reply, stats, sessionStats } from "../mods/agent-threads/core/turns.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const extractor = join(root, "mods/agent-threads/core/extract.sh");

@@ -3,7 +3,8 @@
 // threadMatches over the same session); they come in pages; a newer seq on a stream ends an
 // older scan; a scan lets other requests run between its slices; and the pane falls back to
 // its own search whenever the server has no result for it.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +14,8 @@ import { createServer } from "../mods/agent-threads/server/index.js";
 import { CODES, OPS, SEARCH_V, MAX_Q, SEARCH_PAGE_MAX, check } from "../mods/agent-threads/server/protocol.js";
 import { ServerSearch, turnMatch } from "../mods/agent-threads/search.js";
 import { refBuild } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const dirs = [];
 const servers = [];

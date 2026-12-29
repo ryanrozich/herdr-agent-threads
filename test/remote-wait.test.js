@@ -4,12 +4,15 @@
 // would ask again at once, over and over: the rest of the wait looks at the file's size every
 // 250 ms instead. A stand-in inotifywait and a counting wc on the PATH stand for the other
 // machine; no second machine and no real inotify is used.
-import { afterAll, test, expect } from "bun:test";
+import { afterAll, test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "../mods/agent-threads/core/remote.sh");
 const realWc = execFileSync("sh", ["-c", "command -v wc"], { encoding: "utf8" }).trim();

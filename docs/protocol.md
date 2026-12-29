@@ -136,7 +136,7 @@ Reply:
 | `turns` | `wait_max`, `wait_default`, `max_min`, `max_max`; `limit_max`, `limit_default` (revision 2, which has `from: "end"`; revision 3 has `before`) |
 | `detail` | `max_min`, `max_max` (revision 2) |
 | `calls` | `max_ids` |
-| `follow` | `wait_max` |
+| `follow` | `wait_max`, `page_min`, `page_max` (revision 2, which has `page`) |
 | `search` | `sv`, `max_q`, `limit_default`, `limit_max`, `wait_max`, `wait_default` |
 | `senders.check` | `max_max`, `rule_chars`, `wait_max`, `wait_default` |
 | `ledger` | `lv`, `limit_default`, `limit_max`, `max_min`, `max_max`, `wait_max`, `wait_default` |
@@ -304,12 +304,13 @@ Waits for the session to change: a long poll.
 | --- | --- |
 | `cursor` | The client's cursor. Needed. |
 | `wait_ms` | How long to wait, an integer from 0 to 25,000. Needed. |
+| `page` | Optional. Send the turns that changed with a `change`, at most this many bytes of them, an integer from 65,536 to 983,040. It saves the round trip of the `turns` request that comes next. |
 
-Reply: `woke`, `cursor` (the session's cursor now), `count`, `fresh` and `replaced` (the request's cursor was stale).
+Reply: `woke`, `cursor` (the session's cursor now), `count`, `fresh` and `replaced` (the request's cursor was stale). With `page` in the request, a `change` whose cursor was not stale also has `page`: what `turns` answers to `since: <the request's cursor>` with `max` set to `page`. Its `next` and `big` turns are followed as a `turns` page's are. When it is missing or null, pull with `turns`.
 
 | `woke` | Meaning |
 | --- | --- |
-| `change` | The session moved past the cursor, or the cursor was stale. Pull with `turns`. |
+| `change` | The session moved past the cursor, or the cursor was stale. Pull with `turns`, unless the reply has `page`. |
 | `missing` | The transcript went away while waiting. |
 | `new` | Other transcripts appeared in the session's folder. `fresh` lists their paths. Not for `opencode`. |
 | `timeout` | Nothing happened within `wait_ms`. Ask again. |

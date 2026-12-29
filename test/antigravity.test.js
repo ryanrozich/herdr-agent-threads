@@ -1,13 +1,17 @@
 // bun test: the extractor over a synthetic Antigravity CLI conversation, built here step by step
 // in the shapes agy 1.5.3 writes to <data>/brain/<id>/.system_generated/logs/transcript_full.jsonl,
 // with made-up text. Small chunks make turns cross chunk boundaries.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply, parseChunk, nextChunk, reply, stats, replaced } from "../mods/agent-threads/core/turns.js";
+import { procTools } from "./proc-tools.js";
 import { harnessOf, harnessOfFile, idOfFile, agyFile, agyBrain, agyArgv, HARNESS, MARKS } from "../mods/agent-threads/harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const extractor = join(root, "mods/agent-threads/core/extract.sh");
@@ -169,9 +173,11 @@ test("locate.sh agy-open names the conversation folder a process holds open", as
   writeFileSync(lock, "");
   // A stand-in process holding the presence lock open, like agy does.
   const p = spawn("sh", ["-c", 'exec 3<"$1"; exec sleep 20', "sh", lock], { stdio: "ignore" });
+  const tools = procTools();
+  tools.add(p, { files: [lock] });
   try {
     await new Promise((r) => setTimeout(r, 300));
-    const out = execFileSync("sh", [locator, "agy-open", String(p.pid)], { encoding: "utf8" }).trim();
+    const out = execFileSync("sh", [locator, "agy-open", String(p.pid)], { encoding: "utf8", env: { ...process.env, PATH: tools.path } }).trim();
     expect(out).toBe(brain);
   } finally {
     p.kill();

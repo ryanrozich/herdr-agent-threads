@@ -2,13 +2,16 @@
 // cancel and a deadline. hello gives turns as revision 3 with the bounds of limit; a version 2
 // request may carry from, limit, summary and after; and a request from the end that waits for
 // a read is ended by cancel, and answers at its deadline with what it has.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { LIMIT_DEFAULT, LIMIT_MAX, capabilities, check } from "../mods/agent-threads/server/protocol.js";
 import { root, sleep } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const servers = [];
 afterAll(() => { for (const s of servers) s.close(); });
