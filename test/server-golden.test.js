@@ -8,7 +8,8 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CAP, CHECK_MAX, CODES, CREDITS, CREDITS_MAX, DEADLINE_MAX, HARNESSES, LEDGER_FILTERS, LEDGER_LISTS, LEDGER_PAGE, LEDGER_PAGE_MAX, LEDGER_V, MAX_ID, MAX_IDS, MAX_MIN, MAX_VERSIONS, OPS, PUSH_KINDS, RETRY, RULE_CHARS, SENDERS_MAX, V, VERSIONS, WAIT_DEFAULT, WAIT_MAX, WS_OPS, check, checkWs, utf8Length, versionOf } from "../mods/agent-threads/server/protocol.js";
+import { CAP, CHECK_MAX, CODES, CREDITS, CREDITS_MAX, DEADLINE_MAX, HARNESSES, ARGS_MAX, FOLDERS_MAX, TEXT_MAX, LEDGER_FILTERS, LEDGER_LISTS, LEDGER_PAGE, LEDGER_PAGE_MAX, LEDGER_V, MAX_ID, MAX_IDS, MAX_MIN, MAX_VERSIONS, OPS, PUSH_KINDS, RETRY, RULE_CHARS, SENDERS_MAX, V, VERSIONS, WAIT_DEFAULT, WAIT_MAX, WS_OPS, check, checkWs, utf8Length, versionOf } from "../mods/agent-threads/server/protocol.js";
+import { CHOICES_MAX } from "../mods/agent-threads/core/locate.js";
 import { LEDGER_TURNS } from "../mods/agent-threads/server/index.js";
 import { ROW_LANES } from "../mods/agent-threads/core/ledger.js";
 import { WS_MAX } from "../mods/agent-threads/server/ws.js";
@@ -96,7 +97,7 @@ test("docs/protocol.md names every op, error code, agent and limit of the server
   for (const h of HARNESSES) expect(DOC).toContain(`\`${h}\``);
   const num = (n) => n.toLocaleString("en-US");
   // As a number of its own: 20 is not found in 20,000 or in a year.
-  for (const n of [CAP, MAX_IDS, WAIT_MAX, WAIT_DEFAULT, MAX_MIN, MAX_ID, WS_MAX, DEADLINE_MAX, MAX_VERSIONS, CHECK_MAX, RULE_CHARS, SENDERS_MAX]) expect(DOC).toMatch(new RegExp(`(?<![\\d,.])${num(n)}(?![\\d,]|\\.\\d)`));
+  for (const n of [CAP, MAX_IDS, WAIT_MAX, WAIT_DEFAULT, MAX_MIN, MAX_ID, WS_MAX, DEADLINE_MAX, MAX_VERSIONS, CHECK_MAX, RULE_CHARS, SENDERS_MAX, FOLDERS_MAX, ARGS_MAX, TEXT_MAX, CHOICES_MAX]) expect(DOC).toMatch(new RegExp(`(?<![\\d,.])${num(n)}(?![\\d,]|\\.\\d)`));
   expect(DOC).toContain(`from 1 to ${CREDITS_MAX}. ${CREDITS} when not given`);
   expect(DOC).toContain(`"v": ${V}`);
   expect(DOC).toContain(`versions ${VERSIONS.join(" and ")}`);

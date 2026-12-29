@@ -143,6 +143,7 @@ Reply:
 | `image` | `max_min`, `max_max` |
 | `thinking` | `prompt_chars` |
 | `steps` | `steps_max` |
+| `locate` | `folders_max`, `args_max`, `text_max`, `choices_max` |
 | `subscribe` | `credits_default`, `credits_max` |
 
 A server from before `capabilities` answers the fields above it only. A client that finds no `capabilities` treats every op in `ops` as revision 1, and sends neither `cancel` nor `deadline_ms`.
@@ -534,6 +535,36 @@ Reply:
 | `steps` | The newest steps, oldest first, 200 at most (hello's `steps_max`): `{ "kind", "name", "text", "took", "failed", "open" }`. `kind` is `text` or `call`; `name` is the tool's name (`Text` for a text); `text` is the step's first line, at most 200 characters; `took` is a call's time in milliseconds, or `null`; `open` is a call with no result yet. Texts with no call between them are one step. |
 
 The server keeps the read of the last four subagents asked for, so a second request for a running one reads only what was added. It reads the whole transcript on the first.
+
+### `locate`
+
+Answers which session an agent process is in, for a client that knows the process and not its transcript: the lookup a pane runs for its own terminal (`core/locate.js` `findSession`). The client says what it knows of the process, and the server looks at the processes and the agents' folders of its own machine and user. It opens no session (send `open` with what it found), writes nothing, and reads no process's environment.
+
+| Request field | Value |
+| --- | --- |
+| `harness` | Optional. The agent that runs: one of the `harness` values above. `null` when none does: the folder's Claude Code sessions are then only choices. |
+| `pid` | Optional. The process, an integer from 1 to 2,147,483,647. |
+| `folders` | Optional. The folder it runs in, then every other spelling of it (`/tmp/x` beside `/private/tmp/x`): at most 8 absolute paths. |
+| `argv` | Optional. Its command line, at most 256 strings. |
+| `title` | Optional. The terminal's title, which names OpenCode's session. |
+| `current`, `shown`, `left` | Optional, for a client that shows a session of this process already: its `id`, its file (an absolute path), and the file the client left for it when it came to it as a copy. |
+
+Every text is at most 4,096 characters with no control character (hello's `text_max`; `folders_max` and `args_max` are the two counts). Anything else answers `bad_request`. Of `argv` only options and what they name are read, so a client puts an empty string in the place of an argument that breaks these rules, such as a long prompt.
+
+Reply, with every field always there and `null` where it says nothing:
+
+| Field | Value |
+| --- | --- |
+| `kind` | `found`; `pending` (the agent runs and has not written its session yet: watch `watch`, or ask again); `none`. |
+| `file`, `id` | The session, when found. A `pending` one can have its `id` already. An OpenCode file is `<database>#<session id>`: `open` takes the two halves as `db` and `oid`. |
+| `via` | What named it: `record` (Claude Code's own record of the process), `argv`, `attach` (a `claude --bg` session), `open file`, `daemon` (a file Codex's daemon holds), `title`, `folder` (the only agent there), `cwd` (the newest in the folder). |
+| `guess` | Whether another session could be the one. |
+| `choices` | The sessions it could be, newest first, 20 at most (hello's `choices_max`): `{ "id", "file", "mtime", "size", "label" }`. `mtime` is the last write in milliseconds since 1970, `size` is in bytes or `null`, and `label` is the session's title or the start of its first prompt, or `null` when neither is in the first 256 KiB. Empty when nothing is in doubt. |
+| `watch` | For `pending`: the folder its file will be written in. |
+| `moved`, `copied`, `left_id` | Claude Code goes on in a copy of a session under a new id after a login to another account. `moved`: what was found is `shown`, gone on in a copy (or back in `left`). `copied` says how it was seen: `named` (the record names the copy), `left` (it still names the session that was left, `left_id`) or `back`. |
+| `tried` | What was looked at, in order, for a person: `{ "what", "detail", "ok" }`. With `at`, a time in milliseconds that ends the detail, for the client to write in its own clock. |
+
+`deadline_ms` and `cancel` end the scripts it runs. One that ran too long answers `read_failed`, never `none`.
 
 ## Sender rules
 

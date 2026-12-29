@@ -1,0 +1,243 @@
+// bun test: the session server's op `locate` (issue 441): which session an agent process is in,
+// for a client that knows its pid, folder, command line and agent kind and runs no lookup of its
+// own. Made-up homes (test/locate-homes.js); the processes are sleep under another name, or pids
+// no process has. What a pane's own lookup gives, by the same code, is in locate-pane.test.js.
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createServer } from "../mods/agent-threads/server/index.js";
+import { antigravity, at, claude, codex, cursor, CWD, homeEnv, ID, openCodeId, opencode, pi, record } from "./locate-homes.js";
+
+setDefaultTimeout(60000);
+
+const PID = 99999442;
+const mod = join(import.meta.dir, "../mods/agent-threads");
+const newHome = () => realpathSync(mkdtempSync(join(tmpdir(), "threads-locate-")));
+
+let servers = [];
+let procs = [];
+afterEach(() => {
+  for (const s of servers) s.close();
+  for (const p of procs) p.kill("SIGKILL");
+  servers = [];
+  procs = [];
+});
+function serve(home, env = {}) {
+  const s = createServer({ hash: "test", env: homeEnv(home, env) });
+  servers.push(s);
+  return s;
+}
+let n = 0;
+const ask = async (s, fields, v = 1) => JSON.parse(await s.handle(JSON.stringify({ id: `l-${++n}`, v, op: "locate", ...fields })));
+const find = async (s, fields) => { const r = await ask(s, fields); expect(r.error).toBe(undefined); return r.ok; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+// A process that holds the files open, under another name, once it goes by that name.
+async function holding(files, name) {
+  const p = spawn("bash", ["-c", `${files.map((f, i) => `exec ${i + 3}<"${f}"; `).join("")}exec -a "${name}" sleep 60`], { stdio: "ignore" });
+  procs.push(p);
+  for (let i = 0; i < 400 && !spawnSync("ps", ["-o", "args=", "-p", String(p.pid)], { encoding: "utf8" }).stdout.startsWith(name); i++) await sleep(25);
+  return p;
+}
+
+// Every path under a folder with its size and last write.
+function listing(dir) {
+  return readdirSync(dir, { recursive: true }).sort().map((f) => { const s = lstatSync(join(dir, f)); return `${f} ${s.isDirectory() ? "dir" : s.size} ${s.mtimeMs}`; });
+}
+
+test("a claude process with one session, by its pid, folder, command line and agent: that session, found and no guess", async () => {
+  const home = newHome();
+  const file = claude(home, 1);
+  record(home, 4242, 1);
+  const r = await find(serve(home), { harness: "claude", pid: 4242, folders: [CWD], argv: ["claude"] });
+  expect(r).toEqual({
+    kind: "found", id: ID(1), file, via: "record", guess: false, choices: [], watch: null, moved: false, copied: null, left_id: null,
+    tried: [
+      { what: "Session id in arguments", detail: "no --resume or --session-id", ok: false },
+      { what: "Live session record", detail: "~/.claude/sessions/4242.json · 00000000", ok: true },
+    ],
+  });
+});
+
+test("a folder with three sessions and no process that names one: all three, newest first, each with its last write and label", async () => {
+  const home = newHome();
+  // Written out of order: the last write orders them, not the name.
+  const files = Object.fromEntries([2, 3, 1].map((k) => [k, claude(home, k, [`Fix the cart\n  of  shop ${k}`, "And the tests"])]));
+  const s = serve(home);
+  const r = await find(s, { folders: [CWD] });
+  expect(r).toMatchObject({ kind: "none", id: null, file: null, guess: false });
+  expect(r.choices).toEqual([3, 2, 1].map((k) => ({ id: ID(k), file: files[k], mtime: at(k), size: lstatSync(files[k]).size, label: `Fix the cart of shop ${k}` })));
+  // The same for a claude that runs there and names none: the newest, as a guess.
+  const g = await find(s, { harness: "claude", pid: PID, folders: [CWD], argv: ["claude"] });
+  expect(g).toMatchObject({ kind: "found", id: ID(3), file: files[3], via: "cwd", guess: true });
+  expect(g.choices).toEqual(r.choices);
+});
+
+test("a claude that has written nothing yet is waited for, and a folder with no session gives none", async () => {
+  const home = newHome();
+  const s = serve(home);
+  expect(await find(s, { harness: "claude", folders: [CWD], argv: ["claude", "--session-id", ID(7)] })).toMatchObject({ kind: "pending", id: ID(7), file: null, via: "argv", watch: join(home, ".claude/projects") });
+  expect(await find(s, { folders: [CWD] })).toMatchObject({ kind: "none", id: null, file: null, choices: [], watch: null });
+  expect(await find(s, {})).toMatchObject({ kind: "none", choices: [], tried: [{}, {}, { detail: "the terminal reports no folder" }] });
+});
+
+test("the copy Claude Code went on in: moved, for the session the client shows", async () => {
+  const home = newHome();
+  const turns = ["One", "Two", "Three"];
+  const shown = claude(home, 1, turns);
+  const file = claude(home, 2, [...turns, "Four"]);
+  record(home, PID, 2);
+  const s = serve(home);
+  const q = { harness: "claude", pid: PID, folders: [CWD], argv: ["claude"] };
+  expect(await find(s, { ...q, current: ID(1), shown })).toMatchObject({ kind: "found", id: ID(2), file, moved: true, copied: "named", left_id: null });
+  // Back in the one the client left for it.
+  record(home, PID, 1);
+  expect(await find(s, { ...q, argv: ["claude", "--fork-session"], current: ID(2), shown: file, left: shown })).toMatchObject({ id: ID(2), copied: "left", left_id: ID(1) });
+  expect(await find(s, q)).toMatchObject({ id: ID(2), moved: false, copied: "left", left_id: ID(1) });
+});
+
+test("Codex: the session a process holds open, and else the one its command line resumes", async () => {
+  const home = newHome();
+  const file = codex(home, 1);
+  const p = await holding([file], "codex");
+  const s = serve(home);
+  const r = await find(s, { harness: "codex", pid: p.pid, folders: [CWD], argv: ["codex"] });
+  expect(r).toMatchObject({ kind: "found", id: ID(1), file, via: "open file", guess: false, choices: [] });
+  expect(await find(s, { harness: "codex", folders: [CWD], argv: ["codex", "resume", ID(1)] })).toMatchObject({ kind: "found", id: ID(1), file, via: "argv", guess: false });
+  expect(await find(s, { harness: "codex", folders: [CWD], argv: ["codex"] })).toMatchObject({ kind: "pending", id: null, watch: join(home, ".codex/sessions") });
+});
+
+test("Codex: two sessions its daemon holds, resumed by the picker: a guess, with both by their first prompts", async () => {
+  const home = newHome();
+  const files = [2, 1].map((k) => codex(home, k));
+  const p = await holding(files, "codex app-server");
+  const s = serve(home, { THREADS_CODEX_DAEMONS: String(p.pid) });
+  // A codex begun long after both sessions.
+  const late = await holding([], "codex");
+  const r = await find(s, { harness: "codex", pid: late.pid, folders: [CWD], argv: ["codex", "resume"] });
+  expect(r).toMatchObject({ kind: "found", id: ID(2), file: files[0], via: "daemon", guess: true });
+  expect(r.choices).toEqual([2, 1].map((k, i) => ({ id: ID(k), file: files[i], mtime: at(k), size: null, label: `Prompt of session ${k}` })));
+});
+
+test("Pi, Cursor, OpenCode and Antigravity: the session each one's command line, title or folder names", async () => {
+  const home = newHome();
+  const [p2, p1] = [2, 1].map((k) => pi(home, k));
+  const [c2, c1] = [2, 1].map((k) => cursor(home, k));
+  const db = opencode(home, 2);
+  const agy = antigravity(home, 1);
+  const s = serve(home);
+  const folders = [CWD];
+  expect(await find(s, { harness: "pi", folders, argv: ["pi"] })).toMatchObject({ kind: "found", id: ID(2), file: p2, via: "folder", guess: false });
+  expect(await find(s, { harness: "pi", folders, argv: ["pi", "--session", ID(1)] })).toMatchObject({ kind: "found", id: ID(1), file: p1, via: "argv" });
+  expect(await find(s, { harness: "cursor", folders, argv: ["cursor-agent", "--resume", ID(1)] })).toMatchObject({ kind: "found", id: ID(1), file: c1, via: "argv" });
+  expect(await find(s, { harness: "cursor", folders, argv: ["cursor-agent"] })).toMatchObject({ kind: "found", id: ID(2), file: c2, via: "folder" });
+  expect(await find(s, { harness: "opencode", folders, argv: ["opencode"], title: "OC | Session 1" })).toMatchObject({ kind: "found", id: openCodeId(1), file: `${db}#${openCodeId(1)}`, via: "title", guess: false });
+  expect(await find(s, { harness: "antigravity", folders, argv: ["agy", "--conversation", ID(1)] })).toMatchObject({ kind: "found", id: ID(1), file: agy, via: "argv" });
+  // One begun after every session: none is its own yet, and the folder's are choices.
+  const late = spawn("sleep", ["60"], { stdio: "ignore" });
+  procs.push(late);
+  const r = await find(s, { harness: "pi", pid: late.pid, folders, argv: ["pi"] });
+  expect(r).toMatchObject({ kind: "pending", id: null, file: null });
+  expect(r.choices).toEqual([{ id: ID(2), file: p2, mtime: at(2), size: null, label: "Prompt of session 2" }, { id: ID(1), file: p1, mtime: at(1), size: null, label: "Prompt of session 1" }]);
+});
+
+test("each field out of its limits is refused, by name, before anything runs", async () => {
+  const home = newHome();
+  // A sh that says it ran.
+  const bin = join(home, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "sh"), `#!/bin/bash\n: > "${home}/ran"\n`);
+  chmodSync(join(bin, "sh"), 0o755);
+  const s = serve(home, { PATH: `${bin}:${process.env.PATH}` });
+  const bad = [
+    ["harness", "amp"], ["harness", 7],
+    ["pid", 0], ["pid", -1], ["pid", 1.5], ["pid", "4242"], ["pid", 2 ** 31],
+    ["folders", CWD], ["folders", ["acme-web"]], ["folders", [""]], ["folders", [7]], ["folders", ["/w/a\nb"]], ["folders", [`/${"w".repeat(4096)}`]], ["folders", Array(9).fill(CWD)],
+    ["argv", "claude"], ["argv", [7]], ["argv", ["claude", "a\u0000b"]], ["argv", ["claude", "a\u001bb"]], ["argv", ["claude", "a\u0085b"]], ["argv", ["x".repeat(4097)]], ["argv", Array(257).fill("x")],
+    ["title", 7], ["title", "a\tb"], ["title", "x".repeat(4097)],
+    ["current", 7], ["current", "a\nb"], ["current", "x".repeat(4097)],
+    ["shown", "session.jsonl"], ["shown", "-n"], ["shown", "/w/a\rb"], ["left", 7], ["left", "../x"],
+  ];
+  for (const [k, x] of bad) {
+    const r = await ask(s, { folders: [CWD], [k]: x });
+    expect(r.error?.code, `${k} ${JSON.stringify(x).slice(0, 40)}`).toBe("bad_request");
+    expect(r.error.message).toStartWith(k);
+    expect(r.error.retry).toBe("no");
+  }
+  expect((await ask(s, { folders: [CWD], folder: CWD }, 2)).error).toMatchObject({ code: "bad_request", message: 'unknown field "folder"' });
+  expect(existsSync(join(home, "ran"))).toBe(false);
+  // At the limits, and with every field null, it is a request.
+  await find(s, { pid: 2 ** 31 - 1, folders: Array(8).fill(`/${"w".repeat(4095)}`), argv: Array(256).fill("x".repeat(4096)), title: "x".repeat(4096), current: "x", shown: "/x", left: "/y" });
+  await find(s, { harness: null, pid: null, folders: null, argv: null, title: null, current: null, shown: null, left: null });
+  expect(existsSync(join(home, "ran"))).toBe(true);
+});
+
+// An lsof that says its pid and stays: codex-open, a lookup's first script for Codex, waits on it.
+function stuck(home) {
+  const bin = join(home, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "lsof"), `#!/bin/sh\necho $$ >> "${home}/pids"\nexec sleep 300\n`);
+  chmodSync(join(bin, "lsof"), 0o755);
+  const pids = () => (existsSync(join(home, "pids")) ? readFileSync(join(home, "pids"), "utf8").trim().split("\n").filter(Boolean).map(Number) : []);
+  return { env: { PATH: `${bin}:${process.env.PATH}` }, pids };
+}
+// Waits until every one of them is gone, then until a next script would have started.
+async function gone(pids) {
+  for (let i = 0; i < 200 && pids().some(alive); i++) await sleep(25);
+  expect(pids().filter(alive)).toEqual([]);
+  await sleep(500);
+  expect(pids().length).toBe(1);
+}
+
+test("deadline_ms ends the lookup and the script it runs, and no next one starts", async () => {
+  const home = newHome();
+  const { env, pids } = stuck(home);
+  const s = serve(home, env);
+  const asked = ask(s, { harness: "codex", pid: PID, folders: [CWD], argv: ["codex"], deadline_ms: 4000 });
+  expect((await asked).error).toMatchObject({ code: "timeout" });
+  expect(pids().length).toBe(1);
+  await gone(pids);
+});
+
+test("cancel ends the lookup and the script it runs, and no next one starts", async () => {
+  const home = newHome();
+  const { env, pids } = stuck(home);
+  const s = serve(home, env);
+  const asked = ask(s, { id: "stuck", harness: "codex", pid: PID, folders: [CWD], argv: ["codex"] });
+  for (let i = 0; i < 400 && !pids().length; i++) await sleep(25);
+  expect(pids().map(alive)).toEqual([true]);
+  expect(JSON.parse(await s.handle(JSON.stringify({ id: "c", v: 1, op: "cancel", target: "stuck" }))).ok).toEqual({ target: "stuck", found: true });
+  expect((await asked).error).toMatchObject({ code: "cancelled" });
+  await gone(pids);
+});
+
+test("a lookup writes nothing in the home, and no script it runs reads a process's environment", async () => {
+  const home = newHome();
+  for (const k of [1, 2]) { claude(home, k); codex(home, k); pi(home, k); cursor(home, k); }
+  record(home, PID, 1);
+  opencode(home, 2);
+  antigravity(home, 1);
+  const before = listing(home);
+  const s = serve(home);
+  for (const harness of [null, "claude", "codex", "opencode", "pi", "cursor", "antigravity"]) await find(s, { harness, pid: PID, folders: [CWD], argv: [] });
+  expect(listing(home)).toEqual(before);
+  for (const f of ["core/locate.js", "locate.sh", "core/opencode.sh"]) expect(readFileSync(join(mod, f), "utf8"), f).not.toMatch(/\/environ\b|\bps\s+-?[a-zA-Z]*[eE]\b(?!\s*pid)/);
+});
+
+test("hello lists the op with its bounds", async () => {
+  const s = serve(newHome());
+  const { ok } = JSON.parse(await s.handle('{"id":"h","v":1,"op":"hello"}'));
+  expect(ok.ops).toContain("locate");
+  expect(ok.capabilities.locate).toEqual({ rev: 1, folders_max: 8, args_max: 256, text_max: 4096, choices_max: 20 });
+});
+
+test("a reply names at most 20 choices, the newest", async () => {
+  const { foundWire } = await import("../mods/agent-threads/core/locate.js");
+  const choices = Array.from({ length: 30 }, (_, i) => ({ mtime: 1000 - i, size: null, path: `/s/${ID(i)}.jsonl` }));
+  const w = foundWire({ kind: "found", id: ID(0), file: choices[0].path, via: "daemon", guess: true, choices, tried: [] });
+  expect(w.choices.length).toBe(20);
+  expect(w.choices[19]).toEqual({ id: ID(19), file: choices[19].path, mtime: 981, size: null, label: null });
+});

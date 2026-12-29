@@ -422,6 +422,17 @@ export function findSession(io, q) {
   return findClaude(io, f);
 }
 
+// A lookup's result as the op locate answers it: every field there, null where it says nothing,
+// and the newest CHOICES_MAX choices. moved: the session found is the one shown, gone on in a copy.
+export const CHOICES_MAX = 20;
+export function foundWire(r) {
+  return {
+    kind: r.kind, id: r.id ?? null, file: r.file ?? null, via: r.via ?? null, guess: Boolean(r.guess),
+    choices: (r.choices ?? []).slice(0, CHOICES_MAX).map((c) => ({ id: idOfFile(c.path), file: c.path, mtime: c.mtime, size: c.size ?? null, label: c.label ?? null })),
+    watch: r.watch ?? null, moved: Boolean(r.copyOf), copied: r.copied ?? null, left_id: r.leftId ?? null, tried: r.tried,
+  };
+}
+
 // In this order: the pid's <claude home>/sessions/<pid>.json, then --resume/--session-id in argv,
 // then the transcripts for the folder (a guess, with up to five to choose from).
 async function findClaude(io, { harness, argv, pid, cwd, cwds, current, shown, left }) {

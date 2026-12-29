@@ -10,10 +10,11 @@
 // nothing. A Claude Code transcript is read in this process (extract.js), the rest, and what
 // that leaves, by the scripts run as child processes.
 import { spawn } from "node:child_process";
-import { statSync } from "node:fs";
+import { readFile, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { apply, matchPlace, searchHead, newSession, remarkSenders } from "../core/turns.js";
+import { apply, matchPlace, parseChunk, searchHead, newSession, remarkSenders } from "../core/turns.js";
 import { CHUNK, READ_CHUNK, readSession } from "../core/read.js";
 import { turnBy } from "../core/held.js";
 import { ALL_ROWS, agentWritesEnds, filterRows, ledgerItems, ledgerJoin, ledgerTotals, ledgerTurn, readingTurn, sessionHasEnds } from "../core/ledger.js";
@@ -21,10 +22,11 @@ import { countSender, parseSenders } from "../core/senders.js";
 import { CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
 import { createSearchIndex, indexable } from "./searchindex.js";
 import { watchSession, watchFolder } from "./watch.js";
-import { extractChunk } from "./extract.js";
+import { HERE_MAX, extractChunk } from "./extract.js";
 import { imagePage, imageStore } from "./image.js";
 import { readThinking, seekArgs, thinkArgs, thinkChunks, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
 import { newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
+import { claudePaths, findSession, foundWire } from "../core/locate.js";
 
 export { CHUNK, READ_CHUNK };
 // An extractor's output is under 6 MiB; this only keeps a runaway from taking the machine.
@@ -48,6 +50,8 @@ export const READ_GAP_MS = 250;
 // locked to every other server meanwhile).
 export const KEEP_BYTES = 256 * 1024 * 1024;
 const KEEP_MS = 600000;
+// The most of a session's name in a choice of the locate op.
+const LABEL_CHARS = 100;
 // How many subagent transcripts' reads are kept for the steps op.
 const STEP_READS = 4;
 const ACTIVE_MS = 60000;
@@ -987,6 +991,33 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!wire) return JSON.stringify(failure(req.id, "internal", "the turn's steps with thinking alone are over the reply limit", req.v, { retry: "no" }));
     return JSON.stringify(reply(req.id, wire, req.v));
   }
+  // Which session an agent process is in (core/locate.js), by the lookup a pane runs for its own
+  // terminal. Its scripts end with the request, and none starts after it.
+  async function locate(req, signal) {
+    const home = env.HOME || homedir();
+    const folders = req.folders ?? [];
+    const found = foundWire(await findSession({
+      home, claude: claudePaths(home), key: (p) => p, tilde: (p) => (p === home || p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p),
+      read: (path) => new Promise((r) => { readFile(path, "utf8", (err, text) => r(err ? null : text)); }),
+      script: async (name, args) => {
+        const r = await run([join(CORE, "..", name), ...args], env, runMs, signal);
+        // One that was ended found nothing out, which is not the same as nothing there.
+        if (signal.aborted || r.code === 124) throw new ReadFailed(r.code, r.stderr);
+        return r.code === 0 ? r.stdout.trim() : null;
+      },
+    }, { harness: req.harness ?? null, pid: req.pid ?? null, cwd: folders[0] ?? null, cwds: folders, argv: req.argv ?? [], title: req.title ?? null, current: req.current ?? null, shown: req.shown ?? null, left: req.left ?? null }));
+    for (const c of found.choices) if (c.label == null && !signal.aborted) c.label = await nameOf(c.file, req.harness ?? "claude", signal).catch(() => null);
+    return JSON.stringify(reply(req.id, found, req.v));
+  }
+  // A session's title, or the start of its first prompt, from the start of its file, or null.
+  async function nameOf(file, harness, signal) {
+    const out = await extractChunk({ file, offset: 0, max: HERE_MAX, harness, env, ms: runMs })
+      ?? await printed(["extract.sh", file, "0", String(HERE_MAX), ...(harness === "claude" ? [] : [harness])], signal);
+    const s = newSession(file, file);
+    for (const e of parseChunk(out).events) apply(s, e);
+    const text = s.title || s.turns.find((t) => t.prompt?.trim())?.prompt || "";
+    return text.replace(/\s+/g, " ").trim().slice(0, LABEL_CHARS) || null;
+  }
   // What a subagent did (core/steps.js): its own transcript, read on from where the last request
   // for it ended, as its newest steps and the whole run's counts.
   async function steps(req, signal) {
@@ -1438,6 +1469,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           case "image": return image(req);
           case "thinking": return thinking(req, signal);
           case "steps": return steps(req, signal);
+          case "locate": return locate(req, signal);
         }
         return JSON.stringify(failure(id, "unknown_op", "unknown op", v));
       })();

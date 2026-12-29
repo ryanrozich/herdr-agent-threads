@@ -16,17 +16,19 @@ function put(file, text, n) {
   utimesSync(file, new Date(at(n)), new Date(at(n)));
   return file;
 }
+// A server's environment with that home, no agent's own folder set, and THREADS_CODEX_DAEMONS
+// naming a pid no process has, so no process of this computer's is taken for Codex's daemon.
+const FOLDERS = /^(PI_CODING_AGENT_|CODEX_HOME$|CLAUDE_CONFIG_DIR$|CURSOR_|OPENCODE_|AGY_|XDG_)/;
+export const homeEnv = (home, more = {}) => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !FOLDERS.test(k))), HOME: home, THREADS_CODEX_DAEMONS: "99999998", ...more });
 const lines = (...rows) => rows.map((r) => `${JSON.stringify(r)}\n`).join("");
 
-// Claude Code: session n in the folder's project folder, with one prompt and its reply.
-export const claudeText = (n, prompt = `Prompt of session ${n}`) => {
-  const row = (type, k, message) => ({ type, uuid: `${ID(n)}-${k}`, parentUuid: null, sessionId: ID(n), cwd: CWD, timestamp: `2026-11-12T09:00:0${k}.000Z`, version: "2.1.316", message });
-  return lines(
-    row("user", 1, { role: "user", content: prompt }),
-    row("assistant", 2, { id: `msg_${n}`, type: "message", role: "assistant", model: "claude-test-1", content: [{ type: "text", text: "Done." }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }),
-  );
-};
-export const claude = (home, n, prompt) => put(join(home, ".claude/projects", CWD.replace(/[^a-zA-Z0-9]/g, "-"), `${ID(n)}.jsonl`), claudeText(n, prompt), n);
+// Claude Code: session n in the folder's project folder, with a turn for each prompt.
+const claudeText = (n, prompts) => lines(...prompts.flatMap((prompt, i) => {
+  const row = (type, k, message) => ({ type, uuid: `${ID(n)}-${2 * i + k}`, parentUuid: null, sessionId: ID(n), cwd: CWD, timestamp: `2026-11-12T09:00:0${2 * i + k}.000Z`, version: "2.1.316", message });
+  return [row("user", 0, { role: "user", content: prompt }),
+    row("assistant", 1, { id: `msg_${i}`, type: "message", role: "assistant", model: "claude-test-1", content: [{ type: "text", text: `Done: ${prompt}` }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } })];
+}));
+export const claude = (home, n, prompts = [`Prompt of session ${n}`]) => put(join(home, ".claude/projects", CWD.replace(/[^a-zA-Z0-9]/g, "-"), `${ID(n)}.jsonl`), claudeText(n, prompts), n);
 // The record a claude process keeps of the session it is in.
 export const record = (home, pid, n) => put(join(home, `.claude/sessions/${pid}.json`), JSON.stringify({ pid, sessionId: ID(n), cwd: CWD }), n);
 
@@ -43,7 +45,7 @@ export const antigravity = (home, n) => put(join(home, ".gemini/antigravity-cli/
 
 export const codex = (home, n) => put(join(home, ".codex/sessions/2026/11/12", `rollout-2026-11-12T09-0${n}-00-${ID(n)}.jsonl`), lines(
   { timestamp: `2026-11-12T09:0${n}:00.000Z`, type: "session_meta", payload: { id: ID(n), timestamp: `2026-11-12T09:0${n}:00.000Z`, cwd: CWD, originator: "codex-tui" } },
-  { timestamp: `2026-11-12T09:0${n}:01.000Z`, type: "event_msg", payload: { type: "user_message", message: `Prompt of session ${n}` } },
+  { timestamp: `2026-11-12T09:0${n}:01.000Z`, type: "event_msg", payload: { type: "item_completed", turn_id: "turn-0001", item: { type: "UserMessage", content: [{ type: "text", text: `Prompt of session ${n}` }] } } },
 ), n);
 
 // OpenCode keeps every session in one database: sessions 1 to count, the newest last.
