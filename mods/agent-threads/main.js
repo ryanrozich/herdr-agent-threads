@@ -109,7 +109,7 @@ import {
   noteSkip, skipNote, markTurn, STEP_TEXT,
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
-import { ServerSearch, turnMatch } from "./search.js";
+import { ServerSearch, newSince, turnMatch } from "./search.js";
 import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
@@ -198,7 +198,7 @@ const TURN_KEYED = Object.freeze([
   ["scrollTo", ["key", "or", "head"], { lazy: true }], ["openWait", ["key"], { lazy: true }], ["pinResume", ["key", "part"]],
   ["outlineBack", ["sel", "top"]], ["flash", ["key"], { lazy: true }], ["railGrow", ["key"], { lazy: true }], ["selEditor", ["key"]],
   ["latestDue", ["sel"], { lazy: true, keep: true }], ["trajFrom", ["turn"], { lazy: true, keep: true }],
-  ["findLand", ["sel"], { lazy: true, keep: true }],
+  ["findLand", ["sel"], { lazy: true, keep: true }], ["matchTop", ["key"], { lazy: true }],
   ["renderWant", { scrollTo: ["key", "or", "head"] }, { lazy: true }],
 ]);
 // Fields keyed by turn that a trim does not move: it starts them over (guard, dropAnchor,
@@ -3988,6 +3988,7 @@ export default class Threads extends View {
     this.capKey = null;
     this.viewEndKey = null;
     this.dropTop();
+    this.matchTop = null;
     this.shareSeen = null;
     // The server's result holds the old transcript's turn numbers: it goes, and a search of it
     // still out is ended.
@@ -9671,6 +9672,7 @@ export default class Threads extends View {
     // read in flight) sees it whole, as before it was shared (budget.js letSession).
     if (this.mem) for (const s of this.sessions) letSession(this.mem, s, false);
     this.sessions = [];
+    this.matchTop = null;
     this.shareSeen = null;
     this.readClaim = null;
     // What the sessions held leaves the window's estimate now (budget.js).
@@ -11056,21 +11058,22 @@ export default class Threads extends View {
   // The search field's two steps: older (up, the way back through the list) and newer. The
   // one with no match left that way is dimmed, takes no press, and its tooltip says so.
   stepButtons(t) {
-    const { at, n } = this.matchPlace();
+    const { at, n, fresh } = this.matchPlace();
     const step = (id, icon, tip, name, off, none) => off
       ? div().id(id).flex_none().size(24).flex().items_center().justify_center().opacity(0.35).text_color(t.dim).tooltip(none).child(svg(ICON(icon)).size(14))
       : this.iconButton(t, id, icon, tip, (_e, cx) => { this.action(name, cx); cx.notify(); });
     return [
       step("th-match-older", "chevron-up", "Older match (n)", "olderMatch", at === n, "No older match"),
-      step("th-match-newer", "chevron-down", "Newer match (Shift n)", "newerMatch", at === 1, "No newer match"),
+      step("th-match-newer", "chevron-down", "Newer match (Shift n)", "newerMatch", at === 1 && !fresh, "No newer match"),
     ];
   }
 
   // Where the selection is among the search's matches, counted from the newest, and what the
   // older step reaches: "2 of 7 · newest first", "7 of 7 · first mention", "1 of 1 · only
-  // mention", or "7 matches" with no match selected; then matches among hidden agent
-  // messages. In a pane under 420 px, the place alone ("first" at the oldest). For "#12":
-  // where it went.
+  // mention", or "7 matches" with no match selected; then the matches that came in since
+  // ("2 new", matchPlace) and those among hidden agent messages. In a pane under 420 px, the
+  // place and what is new alone ("first" at the oldest with nothing new). For "#12": where it
+  // went.
   filterCount() {
     const n = jumpTarget(this.query);
     // A number before the turns held (endwin.js): Enter loads back to it (reachFor).
@@ -11093,17 +11096,18 @@ export default class Threads extends View {
     const hidden = hiddenHit ? ` · ${hiddenHit} hidden` : "";
     const part = this.searchPart();
     if (!hit) return `No matches${part}${hidden}`;
-    let { at, n: all } = this.matchPlace();
+    let { at, n: all, fresh } = this.matchPlace();
     // The rows are still being built for this text (a count from a server's result is whole
     // many draws before they are): the place among them is not known yet, and the total is the
     // count's own, not what the rows of the text before happen to hold.
-    if (this.view !== "pinned" && this.rowJob && all !== hit) { at = 0; all = hit; }
+    if (this.view !== "pinned" && this.rowJob && all + fresh !== hit) { at = 0; all = hit; }
     const tight = this.pw() < 420;
     if (!at) return `${all.toLocaleString()} ${all === 1 ? "match" : "matches"}${part}${hidden}`;
+    const news = fresh ? ` · ${fresh.toLocaleString()} new` : "";
     // Among the turns held alone, the oldest match there is not known to be the first.
-    const end = part ? part.trim() : all === 1 ? "only mention" : at === all ? "first mention" : "newest first";
-    if (tight) return `${at} of ${all}${at === all && all > 1 && !part ? " · first" : ""}`;
-    return `${at} of ${all} · ${end}${hidden}`;
+    const end = part ? part.trim() : all === 1 && !fresh ? "only mention" : at === all ? "first mention" : "newest first";
+    if (tight) return `${at} of ${all}${news || (at === all && all > 1 && !part ? " · first" : "")}`;
+    return `${at} of ${all} · ${end}${news}${hidden}`;
   }
 
   // The card is one page (settings-structure-review, order B): Messages, Agent messages,
@@ -11422,11 +11426,24 @@ export default class Threads extends View {
     this.scrollTo = { key, how: "center" };
   }
   // Where the selection is among the matches, counted from the newest: { at (1 for the
-  // newest, 0 when no match is selected), n }.
+  // newest, 0 when no match is selected), n, fresh }. The newest is the newest one taken in
+  // (matchTop), so a match that comes in on a live session moves no place: it is one of the
+  // fresh ones, in neither at nor n. They are taken in when the reader goes to one, with no
+  // match selected, in a new search (setQuery), and when agent messages are shown or hidden.
+  // The Pinned view counts every pin the search matches.
   matchPlace() {
     const mk = this.matchKeys();
     const i = mk.indexOf(this.sel);
-    return { at: i < 0 ? 0 : mk.length - i, n: mk.length + this.olderMatches() };
+    const n = mk.length + this.olderMatches();
+    if (this.view === "pinned") return { at: i < 0 ? 0 : mk.length - i, n, fresh: 0 };
+    const f = this.findNow();
+    const agents = Boolean(this.prefs.agentTurns);
+    const top = this.matchTop;
+    // Not by a count still under way, whose newest match may not be the newest.
+    if (f.done && !this.searchPending(this.filterText())
+      && (!top || top.agents !== agents || (i < 0 ? !this.rowJob : newSince([this.sel], top.key)))) this.matchTop = f.newest ? { key: f.newest, agents } : null;
+    const fresh = i < 0 || !this.matchTop ? 0 : newSince(mk, this.matchTop.key);
+    return { at: i < 0 ? 0 : mk.length - fresh - i, n: n - fresh, fresh };
   }
 
   // Turn n of the newest session that has one.
@@ -11459,6 +11476,7 @@ export default class Threads extends View {
   // turn turns agent messages on first.
   setQuery(text, cx) {
     this.query = text ?? "";
+    this.matchTop = null;
     this.askSearch(cx);
     const n = jumpTarget(this.query);
     // A search starts at its newest match: the selection moves there unless it is on a match.
