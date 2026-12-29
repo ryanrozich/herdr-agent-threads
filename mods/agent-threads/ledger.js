@@ -337,6 +337,19 @@ export function rowsLeft(listH, timelineH = 0) {
   return Math.max(0, Math.floor((listH - timelineH) / LEDGER_ROW));
 }
 
+// The index of the row with this key, searched outward from a place in the list (at): the row
+// it was last at, so a step or a redraw finds it in a row or two. A row's key is its own in the
+// list, so the way the list is searched cannot change the answer. -1 when no row has it.
+export function rowNear(rows, key, at = Infinity) {
+  const n = rows.length;
+  const from = Math.min(at, n - 1);
+  for (let d = 0; d < n; d++) {
+    if (from - d >= 0 && rows[from - d].key === key) return from - d;
+    if (from + d < n && rows[from + d].key === key) return from + d;
+  }
+  return -1;
+}
+
 // The height of a detail under the list, in a pane rootH px tall whose list and detail share
 // room px (null: not measured yet). 42% of the pane, from DETAIL_UNDER_MIN to DETAIL_UNDER_MAX,
 // and no more than the room: the list keeps one row where that leaves the detail
