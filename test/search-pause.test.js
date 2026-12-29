@@ -102,6 +102,21 @@ const own = (s, q) => s.turns.filter((t) => threadMatches(s.turns, t, q)).map((t
 const listed = (v, s, q) => s.turns.filter((t) => v.turnMatches(s, t, q)).map((t) => t.n);
 const whole = (v) => { let c = v.filterCount(); for (let i = 0; i < 500 && c.startsWith("Searching"); i++) c = v.filterCount(); return c; };
 const isIn = (v, q) => waitFor(() => { const w = v.searchView(v.current(), q); return Boolean(w) && !w.pending; });
+// The 1 s clock's work, now and with the pause over.
+const tick = (cx) => { for (const t of cx.everies.filter((x) => x.ms === 1000)) t.fn(cx); };
+function tickLater(cx) {
+  const real = performance.now;
+  performance.now = () => real.call(performance) + SEARCH_PAUSE_MS;
+  try { tick(cx); } finally { performance.now = real; }
+}
+// Holds each search until the call it gives.
+function holdSearch() {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const hook = H.rpcHook;
+  H.rpcHook = async (on, req) => { if (req?.op === "search") await held; return hook(on, req); };
+  return release;
+}
 // Pages of 3 matches, each after the first held until the call it gives.
 function holdPages() {
   let release;
@@ -490,4 +505,90 @@ test("a pane with a session held by its end above a short one shows the short on
   expect(olds.length).toBeGreaterThan(1);
   expect(v.matchKeys()).toEqual([...olds, "1:3", "1:6"]);
   expect(asked(fake)).toEqual(["quokka", "quokka"]);
+}, 60000);
+
+test("a pause whose timer Herdr refuses ends at the 1 s clock, and not before it is over", async () => {
+  const { v, cx, fake, put } = await remotePane();
+  const after = cx.timer.after;
+  cx.timer.after = (ms, fn) => { if (ms === SEARCH_PAUSE_MS) throw new Error("too many tasks"); after(ms, fn); };
+  heldClock(() => { put("quokka"); tick(cx); });
+  cx.timer.after = after;
+  expect(waits(cx)).toBe(0);
+  expect(started).toEqual([]);
+  tickLater(cx);
+  expect(started).toEqual(["quokka"]);
+  expect(await isIn(v, "quokka")).toBe(true);
+  expect(whole(v)).toBe("1 of 110 · newest first");
+  tickLater(cx);
+  expect(asked(fake)).toEqual(["quokka"]);
+}, 60000);
+
+test("words that wait while the window is off screen are asked for at the 1 s clock when the wake is lost with a stopped draw", async () => {
+  const { v, cx, put } = await remotePane();
+  put("quokka");
+  H.windowVisible = false;
+  tick(cx);
+  pause(cx);
+  expect(v.resting).toBe(true);
+  H.windowVisible = true;
+  // The first draw back wakes the pane by a timer, which never runs when Herdr stops the draw.
+  const after = cx.timer.after;
+  cx.timer.after = () => {};
+  draw(v, cx);
+  cx.timer.after = after;
+  expect(v.resting).toBe(false);
+  expect(started).toEqual([]);
+  tickLater(cx);
+  expect(started).toEqual(["quokka"]);
+  expect(await isIn(v, "quokka")).toBe(true);
+}, 60000);
+
+test("a match that comes into a short session while its search is out stays when the older result lands", async () => {
+  const { v, cx, file, s, put } = await remotePane(8);
+  // The server answers for the session as it is, and the reply is held on its way.
+  let release;
+  const held = new Promise((r) => { release = r; });
+  let answered = false;
+  const hook = H.rpcHook;
+  H.rpcHook = async (on, req) => { const r = await hook(on, req); if (req?.op === "search") { answered = true; await held; } return r; };
+  put("zebra");
+  expect(whole(v)).toBe("No matches");
+  pause(cx);
+  expect(await waitFor(() => answered)).toBe(true);
+  appendFileSync(file, `${answer(8).replace("msg_8", "msg_8b").replace(uuid(100008), uuid(200008)).replace("Done, step 8.", "A zebra came.")}\n`);
+  v.read(cx);
+  expect(await waitFor(() => own(s, "zebra").length === 1 && !v.reading)).toBe(true);
+  const seen = () => heldClock(() => { settleRows(v, cx); return [v.filterCount().slice(0, 6), v.turnKeys(v.allRows())]; });
+  expect(seen()).toEqual(["1 of 1", ["0:8"]]);
+  release();
+  const kept = () => v.srvSearch.view(s.file, "zebra", "now");
+  expect(await waitFor(() => kept()?.pending === false)).toBe(true);
+  expect(kept().set.size).toBe(0);
+  expect(seen()).toEqual(["1 of 1", ["0:8"]]);
+}, 60000);
+
+test("a short session that grows past the limit, or is trimmed, while its search is out keeps its matches in the list", async () => {
+  const { v, cx, file, s, put } = await remotePane(300);
+  const release = holdSearch();
+  const seen = () => heldClock(() => { settleRows(v, cx); return v.filterCount(); });
+  put("quokka");
+  pause(cx);
+  expect(seen()).toBe("1 of 100 · newest first");
+  appendFileSync(file, lines(301, 303));
+  v.read(cx);
+  expect(await waitFor(() => s.turns.length === 303 && !v.reading)).toBe(true);
+  expect(seen()).toContain("of 10");
+  expect(seen()).not.toContain("Searching");
+  expect(listed(v, s, "quokka")).toEqual(own(s, "quokka"));
+  measure(s);
+  expect(trim(s, Math.floor(sessionBytes(s, 1) / 2), 1)).toBeGreaterThan(3);
+  expect(v.searchPending("quokka")).toBe(false);
+  expect(listed(v, s, "quokka")).toEqual(own(s, "quokka"));
+  release();
+  // In, for the session before the trim: it has the matches in the turns let go of.
+  expect(await isIn(v, "quokka")).toBe(true);
+  expect(v.searchView(s, "quokka").set.size).toBeGreaterThanOrEqual(100);
+  // New words are judged by the session as it is now.
+  put("feed");
+  expect(v.filterCount()).toBe("Searching…");
 }, 60000);

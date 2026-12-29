@@ -40,9 +40,10 @@ const MAX_PAGES = 1000;
 const MAX_ROUNDS = 6;
 // How long a session's search is not asked again after one that failed or that just started, in ms.
 const GAP_MS = 1000;
-// How long the typing in the search field pauses before a server is asked, in ms. At 60 words a
-// minute, 5 letters a second, or faster, words typed in one go are asked for once; a longer
-// pause would hold up every search's first result by as much.
+// How long the typing in the search field pauses before a server is asked, in ms: longer than
+// the gap between two letters of a quick, even hand. At 60 words a minute (5 letters a second)
+// the mean gap is already this long, so an ordinary uneven hand still asks for some half words,
+// each ended by the next letter. A longer pause would hold up every search's result by as much.
 export const SEARCH_PAUSE_MS = 200;
 // The sessions whose results are kept; past it the oldest is let go.
 const KEEP = 8;
