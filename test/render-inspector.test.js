@@ -1834,6 +1834,21 @@ async function wrapSession(n) {
   }
   return scripted(ev);
 }
+// Each row on screen in a frame of simList, with its top in px from the view's (its end, for a
+// row cut by the top edge: it can grow up out of view).
+function onScreen(f, height = 600) {
+  const out = [];
+  let y = -f.off;
+  f.keys.forEach((k, i) => {
+    const end = y + f.sizes[i];
+    if (end > 0 && y < height) out.push([k, Math.round(y < 0 ? end : y)]);
+    y = end;
+  });
+  return out;
+}
+// The frames after a held place was let go, each as what is on screen, with the last held one first.
+const afterHeld = (frames) => frames.slice(frames.findLastIndex((f) => f.held)).map((f) => onScreen(f));
+
 // Crosses a column step mid-chat and back, and checks the place held through each:
 // - the row at the top edge is the same in every frame, but for the one frame that lands
 //   the place again (its lift), which shows it at most lift px off;
@@ -1870,7 +1885,11 @@ function crossStep(v, cx, sim, from, to) {
       const after = sim.last();
       expect(after.key).toBe(before.key);
       expect(Math.abs(after.share - before.share)).toBeLessThan(0.15);
-      expect(after.sizes).toEqual(v.sizesMemo.map((h) => Math.ceil(h)));
+      // Row 0, far above, can hold blank px for what the rows above came to less (main.js stayPad).
+      expect(after.sizes).toEqual(v.sizesMemo.map((h, i) => Math.ceil(h) + (i === 0 ? v.stayPad ?? 0 : 0)));
+      // The place let go moves nothing on screen.
+      const [kept, ...then] = afterHeld(frames);
+      for (const f of then) expect(f).toEqual(kept);
       // The pane's offset is the list's.
       expect(Math.abs(v.listOff - sim.off)).toBeLessThan(1);
     }
@@ -2279,8 +2298,11 @@ test("a scroll the pane did not see: the rows drawn bound the offset it works ou
     expect(v.listOff).toBeGreaterThanOrEqual(top);
     expect(v.listOff).toBeLessThan(top + f.sizes[i]);
     stillAt(v, 750);
-    settleList(v, cx, sim);
-    expect(sim.last().key).toBe(f.key);
+    const [held, ...then] = afterHeld(settleList(v, cx, sim));
+    // The row is on screen still, near the top, and nothing moves as the place is let go.
+    const y = sim.last().keys.slice(0, sim.last().keys.indexOf(f.key)).reduce((x, _, k) => x + sim.last().sizes[k], 0) - sim.last().off;
+    expect(Math.abs(y)).toBeLessThan(30);
+    for (const g of then) expect(g).toEqual(held);
   } finally { H.listWindow = null; }
 });
 
