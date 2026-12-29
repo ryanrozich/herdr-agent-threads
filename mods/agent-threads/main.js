@@ -2550,7 +2550,10 @@ export default class Threads extends View {
     this.pinMemoKey = memoKey;
     this.pinMemo = out;
     this.pinKeys = new Set(out.map((p) => p.key).filter(Boolean));
-    this.pinTurns = new Set(out.map((p) => p.turn).filter(Boolean));
+    // The same set while it holds the same turns: the rail makes its ticks again for a new one
+    // (railTicks), and this runs each time the selection moves.
+    const turns = new Set(out.map((p) => p.turn).filter(Boolean));
+    if (this.pinTurns?.size !== turns.size || [...turns].some((x) => !this.pinTurns.has(x))) this.pinTurns = turns;
     return out;
   }
   // What the Pinned view and the digits show: a pane with two sessions can hold more than the limit.

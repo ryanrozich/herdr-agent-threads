@@ -3,7 +3,7 @@
 import { test, expect, mock } from "bun:test";
 import { ALL_ROWS } from "../mods/agent-threads/core/ledger.js";
 import { rowNear } from "../mods/agent-threads/ledger.js";
-import { el, keyEv, scripted, setup } from "./render-harness.js";
+import { el, keyEv, scripted, settleRows, setup } from "./render-harness.js";
 
 setup();
 
@@ -109,4 +109,41 @@ test("the row the Inspector finds is the one a search from the top finds: after 
   const list = [{ key: "a" }, { key: "b" }, { key: "c" }];
   for (const at of [undefined, 0, 1, 2, 9]) expect(["a", "b", "c", "d", null].map((k) => rowNear(list, k, at))).toEqual([0, 1, 2, -1, -1]);
   expect(rowNear([], "a", 4)).toBe(-1);
+}, 60000);
+
+// ---- the rail's ticks and the pins ----
+
+test("moving the selection makes no rail tick again; a pin put on or taken off does", async () => {
+  const { v, cx } = await scripted(turnsOf(60));
+  Object.assign(v, { width: 600, paneW: 628, rootH: 900, listH: 800, pinsRead: true });
+  settleRows(v, cx);
+  const all = () => { v.railTicks(); return v.railMemo.all; };
+  const pinned = () => all().filter((x) => x.pinned).map((x) => x.key);
+  v.sel = "0:50";
+  settleRows(v, cx);
+  // With no pin, and then with one.
+  for (const pins of [[], ["0:58"]]) {
+    for (const k of pins) { v.sel = k; const was = all(); v.action("pin", cx); expect(all() === was).toBe(false); }
+    const was = all();
+    for (const key of ["k", "k", "j", "k"]) {
+      const sel = v.sel;
+      v.key(keyEv(key), cx);
+      settleRows(v, cx);
+      expect(v.sel).not.toBe(sel);
+      expect(all() === was).toBe(true);
+      // The selection is on its own tick all the same.
+      expect(v.railTicks().ticks.filter((x) => x.sel).map((x) => x.key)).toEqual([v.sel]);
+    }
+    expect(pinned()).toEqual(pins);
+  }
+  // One pin for another: as many pins, on other turns.
+  const one = v.pinTurns;
+  v.sel = "0:58";
+  v.action("pin", cx);
+  v.sel = "0:55";
+  v.action("pin", cx);
+  expect(pinned()).toEqual(["0:55"]);
+  expect(v.pinTurns === one).toBe(false);
+  v.action("pin", cx);
+  expect(pinned()).toEqual([]);
 }, 60000);
