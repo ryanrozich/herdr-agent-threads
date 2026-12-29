@@ -4443,7 +4443,7 @@ export default class Threads extends View {
 
   // List items and their heights, rebuilt only when something they show changed.
   rows() {
-    const status = this.status();
+    const status = this.openStatus();
     const P = this.prefs;
     const sess = this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}`).join(",");
     // What the rows depend on besides the sessions: the open and shown parts of each turn
@@ -11586,6 +11586,9 @@ export default class Threads extends View {
     const out = this.bodyNow(t, focusedPanel, cx);
     const s = this.current();
     if (this.openActive() && !this.openDrew && (!s || s.loaded || s.error || this.refusedNow())) this.openFinish();
+    // The list showed without what came in as it was about to (openHeld), and the agent may
+    // write no more: a draw takes it in.
+    if (this.opening?.behind && !this.openActive()) { this.opening.behind = false; this.after(cx, 0, (cx) => cx.notify()); }
     // A session held by its end: the page before when the reader is near it, asked for after
     // this draw (a draw starts no task), once.
     if (!this.olderDue && this.olderNow()) {
@@ -11970,17 +11973,28 @@ export default class Threads extends View {
   openHeld(rest) {
     const o = this.opening;
     const b = this.rowBuild;
-    if (o) o.behind = false;
+    if (o) o.behind = this.openActive() && o.status !== undefined && o.status !== this.status();
     if (!this.openActive() || !b?.loaded || b === o.late || b.rest !== rest || this.rowJob || !this.baseRows?.length || this.rowsKey == null || this.rowsKey === "again") return null;
     if (b.sessions.length !== this.sessions.length || this.sessions.some((s, i) => s !== b.sessions[i] || !s.loaded)) return null;
-    o.behind = this.sessions.some((s, i) => s.version !== b.vers[i]);
-    return o.behind ? this.rowsKey : null;
+    if (!this.sessions.some((s, i) => s.version !== b.vers[i])) return null;
+    o.behind = true;
+    return this.rowsKey;
+  }
+  // The terminal's status for the rows. While the opening builds a session read it stays as it
+  // was: every row is built again when it changes, as slow as the writes were. The build before
+  // the list shows (openLate) takes the new one, and so do the draws after.
+  openStatus() {
+    const o = this.opening;
+    if (!this.openActive() || !this.sessions.every((s) => s.loaded)) return this.status();
+    if (o.status === undefined) o.status = this.status();
+    return o.status;
   }
   // Whether rows ready to show wait for what was written since they were built: once.
   openLate() {
     const o = this.opening;
     if (!o.behind || o.late) return false;
     o.late = this.rowBuild;
+    o.status = undefined;
     return true;
   }
   // Ready to show: every row built and shaped, and the list last drawn with them at its end

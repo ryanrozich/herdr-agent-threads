@@ -21,10 +21,12 @@ const turn = (k, at) => [
 
 // Opens a session of n turns at 0 ms. cost: what a draw apart from its rows, a turn's rows built
 // and a turn shaped take, in ms. every: something is written each that many ms: a new turn, its
-// parts `apart` ms from each other, or with grow the next step of one running turn. Gives the ms
-// until the list shows (null past max), the turns written that it does not show yet, and the
-// most time the rows took in one draw.
-async function open({ n = 300, cost = SLOW, every = 0, apart = 0, grow = false, max = 60000 } = {}) {
+// parts `apart` ms from each other, or with grow the next step of one running turn. at: turns
+// written at these ms only. flip: the terminal goes from working to idle or back each that many
+// ms. place: the pane opens at this turn, kept from the Chat it stands in for (dock.js). Gives
+// the ms until the list shows (null past max), the turns written that it does not show yet, and
+// the most time the rows took in one draw.
+async function open({ n = 300, cost = SLOW, every = 0, apart = 0, grow = false, at = [], flip = 0, place = null, max = 60000 } = {}) {
   const { v, cx } = await pane(fixture("--only", "1"));
   sliced(v);
   v.debug = false;
@@ -77,8 +79,15 @@ async function open({ n = 300, cost = SLOW, every = 0, apart = 0, grow = false, 
     q.push({ at: T + every, fn: write });
   };
   if (every) q.push({ at: every, fn: write });
+  for (const ms of at) q.push({ at: ms, fn: () => { for (const e of turn(++k, T0 + T)) apply(s, e); cx.notify(); } });
+  let status = "working";
+  if (flip) v.status = () => status;
+  const turnOver = () => { status = status === "working" ? "idle" : "working"; cx.notify(); q.push({ at: T + flip, fn: turnOver }); };
+  if (flip) q.push({ at: flip, fn: turnOver });
+  if (place) v.keepPlace = { sel: `0:${place}`, scrollTo: { key: `0:${place}`, how: "center" } };
   while (v.openActive() && T < max) {
     if (dirty) draw();
+    if (!v.openActive()) break;
     const now = q.filter((x) => x.at <= T).sort((a, b) => a.at - b.at);
     if (now.length) { q = q.filter((x) => x.at > T); for (const x of now) x.fn(cx); }
     else if (!dirty) spend(Math.min(...q.map((x) => x.at)) - T);
@@ -86,7 +95,7 @@ async function open({ n = 300, cost = SLOW, every = 0, apart = 0, grow = false, 
   const behind = () => s.turns.at(-1).n - v.baseRows.findLast((r) => r.turn).turn.n;
   // The agent stops writing: draws until nothing asks for one, and the turns still not shown.
   const finish = () => {
-    q = q.filter((x) => x.fn !== write);
+    q = q.filter((x) => x.fn !== write && x.fn !== turnOver);
     for (let i = 0; i < 400 && (dirty || q.length); i++) {
       if (dirty) draw();
       const next = q;
@@ -95,7 +104,7 @@ async function open({ n = 300, cost = SLOW, every = 0, apart = 0, grow = false, 
     }
     return behind();
   };
-  return { ms: v.openActive() ? null : Math.round(T), behind: behind(), blank: v.baseRows.some((r) => r.shape?.blank), most, finish };
+  return { ms: v.openActive() ? null : Math.round(T), behind: behind(), blank: v.baseRows.some((r) => r.shape?.blank), most, finish, sel: v.sel, status: () => [v.rowBuild.other.split("|")[1], status] };
 }
 // The list took three times as long to show, or never did on a slower computer: each write
 // started a build of the rows, and the older rows had what time was left to be shaped in.
@@ -126,3 +135,39 @@ test("a session opens while its agent writes faster than the pane can draw the t
   expect(live.ms).toBeLessThan(quiet.ms * 4);
   expect(live.finish()).toBe(0);
 }, 30000);
+
+// The agent's last turn was left out until something else drew the pane: written as the list was
+// about to show, it was held back by a draw that then ended the opening and asked for no other.
+for (const [what, place] of [["at its end", null], ["at a place kept from another Chat", 20]]) {
+  test(`the last turn written while a session opens ${what} always comes in`, async () => {
+    const how = { n: 60, place };
+    const { ms } = await open({ ...how, at: [500] });
+    const lost = [];
+    let before = 0;
+    // Twice in each draw's time, over the last draws before the list shows.
+    for (let t = ms - 280; t <= ms + 28; t += SLOW.draw / 2) {
+      const live = await open({ ...how, at: [500, t] });
+      expect(live.ms).not.toBeNull();
+      if (place) expect(live.sel).toBe(`0:${place}`);
+      if (live.behind > 0) before++;
+      if (live.finish() !== 0) lost.push(t);
+    }
+    // Some of them were in fact held back as the list showed.
+    expect(before).toBeGreaterThan(0);
+    expect(lost).toEqual([]);
+  }, 60000);
+}
+
+// The terminal's status is in every row's key, so each change of it built them all again.
+for (const [what, how] of [["", {}], [" with each turn", { every: 700 }]]) {
+  test(`a session opens about as soon while its agent goes from working to idle and back${what}`, async () => {
+    const quiet = await open();
+    const live = await open({ ...how, flip: how.every ? 350 : 700 });
+    expect(live.ms).not.toBeNull();
+    expect(live.ms).toBeLessThan(quiet.ms * 1.25);
+    expect(live.most).toBeLessThanOrEqual(quiet.most + 0.01);
+    expect(live.finish()).toBe(0);
+    const [shown, is] = live.status();
+    expect(shown).toBe(is);
+  }, 60000);
+}
