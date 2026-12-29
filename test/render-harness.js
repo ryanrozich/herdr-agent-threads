@@ -449,7 +449,8 @@ export const EXEC_LIMIT_S = 15;
 // less than a test that opens a long session takes on a machine with other work, and a test
 // ended there goes on in the background, into the next one. It only ends a test that hangs.
 export const TEST_LIMIT_MS = 60000;
-let execLimit = Number(process.env.THREADS_EXEC_LIMIT_S) > 0 ? Number(process.env.THREADS_EXEC_LIMIT_S) : EXEC_LIMIT_S;
+const FIRST_LIMIT_S = Number(process.env.THREADS_EXEC_LIMIT_S) > 0 ? Number(process.env.THREADS_EXEC_LIMIT_S) : EXEC_LIMIT_S;
+let execLimit = FIRST_LIMIT_S;
 export const EXEC_GUARD = `my $s = shift; my $late = 0;
 my $pid = fork() // die "fork: $!";
 if (!$pid) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV; exit 127 }
@@ -633,6 +634,8 @@ export function paintKit(on) {
 // have put its own stand-ins in, or left settings behind.
 export function setup() {
   setDefaultTimeout(TEST_LIMIT_MS); // for the test file that calls it
+  // Here and not in reset(): a file asks for more once, at its top, for all its tests.
+  execLimit = FIRST_LIMIT_S;
   reset();
   paintKit(false);
   mock.module("gpui-base", () => ({
