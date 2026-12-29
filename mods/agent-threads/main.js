@@ -211,7 +211,7 @@ const TURN_KEYED_RESET = Object.freeze([
   "ledgerMemo", "selIdMemo", "selSent", "probeWalk", "probeTries", "measDrops", "dayOf", "keptBases", "cachedH",
   "tlModel", "tlJob", "tlKeep", "tlHatch", "fillMemo", "bubbleMemo", "mdMemo", "tableMemo", "outEds",
   "codeInfo", "landed", "diagramOpened", "outputOpened", "drawingRow", "drawError", "lastRange",
-  "stickyShown", "stickyNow", "buildRail", "railMemo", "dayOfRows", "stickRows", "endRows", "endSlots", "staleRows", "buildStale", "hoverPin", "unpinDown", "railHover", "railQuiet", "railHeld",
+  "stickyShown", "stickyNow", "buildRail", "railMemo", "dayOfRows", "stickRows", "endRows", "endSlots", "endOpen", "staleRows", "buildStale", "hoverPin", "unpinDown", "railHover", "railQuiet", "railHeld",
   "dayAbove", "railSeen", "focusedEd", "ledgerShown", "ledgerJob", "tlFails", "shareSeen",
   "find", "found", "matchMemo", "dmsg",
 ]);
