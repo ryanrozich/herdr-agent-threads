@@ -36,7 +36,7 @@ export function sameKey(chord, mac = true) {
     const parts = dash ? [...s.slice(0, -1).split("-").filter(Boolean), "-"] : s.split("-");
     let key = parts.pop();
     const mods = new Set(parts.map((p) => { const w = p.toLowerCase(); return w === "secondary" ? (mac ? "cmd" : "ctrl") : SAME[w] ?? w; }));
-    if (/^[A-Z]$/.test(key) || Object.hasOwn(SHIFTED, key)) mods.add("shift");
+    if (/^\p{Lu}$/u.test(key) || Object.hasOwn(SHIFTED, key)) mods.add("shift");
     key = SHIFTED[key] ?? key.toLowerCase();
     return [...[...mods].sort(), SAME[key] ?? key].join("-");
   }).join(" ");
@@ -64,7 +64,9 @@ export function parseChord(typed, mac = true) {
   if ([...key].length !== 1 && !NAMED.has(key) && !isFn(key)) return { fault: `There is no key named "${key}".` };
   // The key would be taken from every program and field in Herdr.
   if (!isFn(key) && !words.some((w) => w === "cmd" || w === "ctrl" || w === "alt")) return { fault: "Add Cmd, Ctrl or Alt, or the key stops typing everywhere in Herdr." };
-  // Off a Mac, Herdr is told the character that Shift gives and not that Shift is down.
+  // Herdr is told the sign that Shift gives and not that Shift is down, so "cmd-shift-?" would never
+  // match: the sign alone is the key. A Mac tells it the key under the sign too ("cmd-shift-/").
+  if (Object.hasOwn(SHIFTED, key) && words.includes("shift")) words.splice(0, words.length, ...words.filter((w) => w !== "shift"));
   if (!mac && words.includes("shift") && [...key].length === 1 && !/^\p{L}$/u.test(key)) return { fault: `Shift with "${key}" gives another character. Type that character without Shift, such as ctrl-!.` };
   const chord = [...MODS.filter((m) => words.includes(m)), key].join("-");
   return sameKey(chord, mac) === RESERVED ? { fault: "Herdr keeps this key for resetting itself. Choose another." } : { chord };
@@ -73,11 +75,12 @@ export function parseChord(typed, mac = true) {
 // Whether a chord is one that programs in a terminal read or that types a character (Herdr's own
 // guide names both kinds), so setting it is asked about first.
 function typing(chord) {
-  const parts = sameKey(chord).split("-");
-  const has = (m) => parts.includes(m);
+  const has = (m) => chord.split("-").includes(m);
   const char = chord.endsWith("--") || [...chord.split("-").pop()].length === 1;
   if (has("cmd")) return null;
   if (has("alt") && char) return "It types a character on many keyboards";
+  // Control characters have these signs of their own: Ctrl _, Ctrl ^ and Ctrl @. Another sign takes Shift.
+  if (Object.hasOwn(SHIFTED, chord.slice(-1)) && !/[_^@?]$/.test(chord)) return null;
   return has("alt") !== has("ctrl") && !has("shift") || (!has("alt") && !has("ctrl")) ? "Programs in a terminal use it" : null;
 }
 
@@ -146,6 +149,8 @@ function dropFrom(text, obj, i) {
     return cut(gone, comma, comma + 1);
   }
   // On a line with others: the ones beside it move together, and no line joins another.
+  // The first one, on its section's own line: the lines under it stay where they are.
+  if (!i && eol) return cut(text, m.keyAt, end);
   return last || (i && ownLine(text, m.keyAt) == null) ? cut(text, list[i - 1].end, m.end) : cut(text, m.keyAt, list[i + 1].keyAt);
 }
 const without = (text, section, key) => { const sec = sectionAt(text, section); return dropFrom(text, sec, keyIn(sec, key)); };
@@ -243,18 +248,19 @@ export function planKey(text, id, chord, { agreed = null, mac = true } = {}) {
   const move = (e, to) => { if (e.key !== to) { out = renamed(out, e.section, e.key, to); delete want[e.section][e.key]; want[e.section][to] = e.action; } };
   const add = (section, key, action) => { out = added(out, section, key, JSON.stringify(action)); (want[section] ??= {})[key] = action; };
   for (const e of gone) drop(e);
-  // The entry that stays: the one with this chord, else the first.
+  // The entry that stays: the one with this chord, else the first. It gets the chord as given,
+  // since another spelling of it may be one Herdr never matches ("cmd-shift-?", "cmd-return").
+  const at = (list) => list.find((e) => e.key === chord) ?? list.find((e) => same(e.key, chord));
   const inGlobal = mine.filter((e) => e.section === "global");
-  const keep = chord ? inGlobal.find((e) => same(e.key, chord)) ?? inGlobal[0] : null;
+  const keep = chord ? at(inGlobal) ?? inGlobal[0] : null;
   for (const e of mine) if (e !== keep) drop(e);
-  if (keep) { if (!same(keep.key, chord)) move(keep, chord); }
+  if (keep) move(keep, chord);
   else if (chord) add("global", chord, mine[0]?.action ?? ACTIONS[id]());
   if (mate) {
     const paired = mates.filter((m) => mine.some((e) => same(e.key, m.key)));
-    const there = chord ? mates.find((m) => same(m.key, chord)) : null;
-    const stay = chord ? there ?? paired[0] : null;
+    const stay = chord ? at(mates) ?? paired[0] : null;
     for (const m of paired) if (m !== stay) drop(m);
-    if (stay) { if (stay !== there) move(stay, chord); }
+    if (stay) move(stay, chord);
     else if (chord) add(own, chord, mate);
   }
   // The mod's own section, when this change took its last key.

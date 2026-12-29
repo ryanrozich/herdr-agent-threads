@@ -58,6 +58,7 @@ test("a cleared key takes its own line with it, first, in the middle, last or al
   expect(planKey(at(`${tab}, "cmd-shift-t": "mod.open:agent-threads",\n      "cmd-d": "pane.zoom"`), "chat", null).text).toBe(at(`${tab},\n      "cmd-d": "pane.zoom"`));
   expect(planKey(at(`    "cmd-shift-t": "mod.open:agent-threads", "cmd-t": "tab.new"`), "chat", null).text).toBe(at(tab));
   expect(planKey(at(`${tab},\n${open}, "cmd-d": "pane.zoom"`), "chat", null).text).toBe(at(`${tab},\n    "cmd-d": "pane.zoom"`));
+  expect(planKey(`{"global": {"cmd-shift-t": "mod.open:agent-threads",\n    "a": "tab.new"}}`, "chat", null).text).toBe(`{"global": {\n    "a": "tab.new"}}`);
   // Set again in the section left empty.
   expect(planKey('{\n  "global": {}\n}\n', "chat", "cmd-shift-t").text).toBe(at(open));
 });
@@ -103,6 +104,9 @@ test("a chord written another way is the same key: order, super, win, secondary,
   expect(JSON.parse(planKey(has("cmd-alt-I"), "inspector", "cmd-alt-i").text).global["cmd-alt-I"]).toBe("pane.zoom");
   expect(planKey(has("secondary-shift-t"), "chat", "ctrl-shift-t", { mac: false }).ask).toBe("runs pane.zoom");
   expect(planKey(has("secondary-shift-t"), "chat", "cmd-shift-t", { mac: false }).ask).toBe(undefined);
+  expect(planKey(has("cmd-shift-ö"), "chat", "cmd-shift-ö").ask).toBe("runs pane.zoom");
+  expect(planKey(has("cmd-Ö"), "chat", "cmd-shift-ö").ask).toBe("runs pane.zoom");
+  expect(planKey(has("cmd-Ö"), "chat", "cmd-ö").ask).toBe(undefined);
   // Two spellings of one chord are both named, and both go.
   const two = '{"global": {"cmd-alt-i": "pane.zoom", "alt-cmd-i": "tab.close"}}';
   expect(planKey(two, "inspector", "cmd-alt-i").ask).toBe("runs pane.zoom and runs tab.close");
@@ -127,10 +131,10 @@ test("Open Chat can take the Inspector's chord: it is asked about, and both of t
 });
 
 test("a chord that programs or typing use is asked about first, unless the key has it already", () => {
-  for (const key of ["ctrl-c", "ctrl-space", "ctrl-\\", "ctrl-enter", "alt-enter", "f6"]) expect([key, planKey(FILE, "chat", key).why]).toEqual([key, "Programs in a terminal use it"]);
+  for (const key of ["ctrl-c", "ctrl-space", "ctrl-\\", "ctrl-enter", "ctrl-_", "ctrl-^", "alt-enter", "f6"]) expect([key, planKey(FILE, "chat", key).why]).toEqual([key, "Programs in a terminal use it"]);
   // With Ctrl and Alt together, AltGr on Windows, many keyboards type.
   for (const key of ["alt-q", "alt-shift-q", "ctrl-alt-q"]) expect([key, planKey(FILE, "chat", key).why]).toEqual([key, "It types a character on many keyboards"]);
-  for (const key of ["cmd-shift-t", "cmd-alt-j", "ctrl-shift-y"]) expect([key, typeof planKey(FILE, "chat", key).text]).toEqual([key, "string"]);
+  for (const key of ["cmd-shift-t", "cmd-alt-j", "ctrl-shift-y", "ctrl-!"]) expect([key, typeof planKey(FILE, "chat", key).text]).toEqual([key, "string"]);
   expect(JSON.parse(agree(FILE, "chat", "ctrl-c").text).global["ctrl-c"]).toBe("mod.open:agent-threads");
   const has = '{"global": {"ctrl-y": "mod.open:agent-threads"}}';
   expect(planKey(has, "chat", "ctrl-y").text).toBe(has);
@@ -164,6 +168,10 @@ test("a chord is read however it is typed, and a wrong one is named", () => {
   // Off a Mac Herdr hears the character and no Shift, so such a key would never work.
   expect(parseChord("ctrl-shift-1", false).fault).toContain('Shift with "1" gives another character');
   expect([parseChord("ctrl-shift-1"), parseChord("ctrl-!", false), parseChord("ctrl-shift-a", false)]).toEqual([{ chord: "ctrl-shift-1" }, { chord: "ctrl-!" }, { chord: "ctrl-shift-a" }]);
+  // Herdr hears the sign without Shift, on a Mac too, where the key under it works with Shift.
+  for (const mac of [true, false]) for (const [typed, chord] of [["Cmd Shift ?", "cmd-?"], ["ctrl-shift-+", "ctrl-+"], ["ctrl-shift-!", "ctrl-!"]]) expect([typed, parseChord(typed, mac)]).toEqual([typed, { chord }]);
+  expect(parseChord("⌘⇧{")).toEqual({ chord: "cmd-{" });
+  expect(parseChord("cmd-shift-/")).toEqual({ chord: "cmd-shift-/" });
   expect(parseChord("shift-f6")).toEqual({ chord: "shift-f6" });
   expect(parseChord("ctrl-shift-pgup")).toEqual({ chord: "ctrl-shift-pageup" });
   for (const [s, word] of [["", "Type a key"], ["cmd-", "Add the key itself"], ["cmd + ", "Add the key itself"], ["cmd + alt +", "Add the key itself"], ["cmd-alt", "Add the key itself"], ["i", "Add Cmd, Ctrl or Alt"], ["shift-i", "Add Cmd, Ctrl or Alt"], ["cmd-banana", 'no key named "banana"'], ["ctrl-k ctrl-s", '"k" is not'], ["hyper-i", '"hyper" is not'], ["f99", 'no key named "f99"']]) {
@@ -174,4 +182,17 @@ test("a chord is read however it is typed, and a wrong one is named", () => {
 
 test("the chord Herdr keeps for its reset is refused, since one such line makes it read no key at all", () => {
   for (const s of ["ctrl-alt-shift-escape", "Ctrl Alt Shift Esc", "shift-alt-ctrl-esc"]) expect([s, parseChord(s)]).toEqual([s, { fault: "Herdr keeps this key for resetting itself. Choose another." }]);
+});
+
+test("a key spelled in a way Herdr never matches is written again as it was typed, and so is the Inspector's second entry", () => {
+  const chat = (key) => `{"global": {"${key}": "mod.open:agent-threads"}}`;
+  for (const [was, now, mac] of [["ctrl-shift-1", "ctrl-!", false], ["cmd-shift-?", "cmd-?", true], ["cmd-return", "cmd-enter", true]]) expect(planKey(chat(was), "chat", now, { mac }).text).toBe(chat(now));
+  const dead = JSON.stringify(repo).replaceAll("cmd-alt-i", "cmd-shift-?");
+  expect(planKey(dead, "inspector", "cmd-?").text).toBe(dead.replaceAll("cmd-shift-?", "cmd-?").replace(/"cmd-\?":"mod.open/, '"cmd-shift-t":"mod.open'));
+});
+
+test("a key in a layout's section goes with the others, when it is changed and when it is cleared", () => {
+  const text = JSON.stringify({ global: { f6: "mod.open:agent-threads" }, "layout:wide": { f7: "mod.open:agent-threads", f8: "tab.new" } });
+  expect(JSON.parse(planKey(text, "chat", "cmd-shift-t").text)).toEqual({ global: { "cmd-shift-t": "mod.open:agent-threads" }, "layout:wide": { f8: "tab.new" } });
+  expect(JSON.parse(planKey(text, "chat", null).text)).toEqual({ global: {}, "layout:wide": { f8: "tab.new" } });
 });

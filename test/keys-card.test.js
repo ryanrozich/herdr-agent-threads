@@ -252,3 +252,14 @@ test("a key with two chords shows both, and the field says that the new one take
   await c.press("th-key-chat");
   expect(c.said().some((w) => w.endsWith("It takes the place of Cmd Shift T and F6."))).toBe(true);
 });
+
+test("on Linux a chord is read as Linux has it: no Shift with a sign, and secondary is Ctrl", async () => {
+  const c = await card(text({ global: { ...CHAT.global, "secondary-shift-y": "pane.zoom" } }), "linux");
+  await c.press("th-key-chat");
+  c.type("ctrl-shift-1");
+  await c.enter();
+  expect(c.said().some((w) => w.startsWith('Shift with "1" gives another character.'))).toBe(true);
+  c.type("ctrl-shift-y");
+  await c.enter();
+  expect(c.said()).toContain("Ctrl Shift Y already runs pane.zoom. Replace it?");
+});
