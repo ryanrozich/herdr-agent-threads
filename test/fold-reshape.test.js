@@ -1,6 +1,7 @@
 // bun test: an agent message folded to one line over its reply keeps that line when its turn's
 // row was built before there was time to shape it. The row is shaped later, where it is
-// (reshapeStale), and was then kept for later builds (closedCached)  On the render harness, made-up session.
+// (reshapeStale), and was then kept for later builds (closedCached) as the turn's only row: the
+// next build that took it lost the line. On the render harness, made-up session.
 import { expect, test } from "bun:test";
 import { dropTimers, fixture, pane, settleRows, setup } from "./render-harness.js";
 
