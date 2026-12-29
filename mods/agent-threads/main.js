@@ -4408,13 +4408,16 @@ export default class Threads extends View {
     const mine = Boolean(this.me()?.focused);
     if (mine && !this.wasMine && !this.filtering) this.after(cx, 0, () => { if (!this.editorFocused) this.h.focus(); });
     this.wasMine = mine;
-    this.poll(cx);
+    this.poll(cx, true);
   }
 
   // A new turn, status or program in the terminal means look again. Runs on render and on
   // the 1 s timer, so it also notices while the window is not drawing.
-  poll(cx) {
+  // inDraw: a lookup is started a tick later, since one answered at once ends with a notify, which
+  // Herdr refuses inside a draw.
+  poll(cx, inDraw = false) {
     if (!this.terminal || this.launcher) return;
+    const start = (fn) => { if (inDraw) this.after(cx, 0, fn); else fn(cx); };
     this.findSelf(cx);
     this.openAsked(cx);
     this.dockWatch(cx);
@@ -4444,15 +4447,17 @@ export default class Threads extends View {
     // A program change (claude exited, or started again: a resume) is looked at again after
     // 1, 3 and 8 s too: a fresh claude writes its session record a moment after it starts,
     // and a decoy or an idle claude reports no turn or status change that would look again.
-    if (now.fg !== was.fg || now.there !== was.there) this.lookSoon(cx);
+    if (now.fg !== was.fg || now.there !== was.there) start((cx) => this.lookSoon(cx));
     else if (now.turn !== was.turn || now.status !== was.status) {
       // Read through a session server: the turns since the cursor are asked for at once,
       // beside the follow still out, rather than when it returns.
       // One this computer's server pushes needs no asking: the push brings the turns (changed).
-      if (this.current()?.srv) this.changed(cx);
-      this.resolve(cx);
+      start((cx) => {
+        if (this.current()?.srv) this.changed(cx);
+        this.resolve(cx);
+      });
     }
-    else if (this.lookPolled()) this.resolve(cx);
+    else if (this.lookPolled()) start((cx) => this.resolve(cx));
   }
 
   // Codex, OpenCode, Pi, Cursor and Antigravity report no status here and name a new session
