@@ -73,10 +73,13 @@ test("a Claude Code pane on m1/t4 finds its session through m1's record, read on
   expect(r?.on).toBe("m1");
   expect(r?.file).toBe(file);
   expect(r?.id).toBe(ID);
-  // The record names it: read with { on: "m1" } at m1's home, not this computer's.
+  // The record names it: read on m1 at m1's home, not this computer's.
   expect(r?.via).toBe("record");
   expect(r?.tried?.find((x) => x.what === "Live session record")?.ok).toBe(true);
-  expect(remoteCalls("find")).toEqual([[join(m.root, ".claude"), ID]]);
+  // The record, the transcript and its copy come in one call there (locate.sh session), in place
+  // of a read of the record and a find and a copy after it.
+  expect(remoteCalls("session")).toEqual([[join(m.root, ".claude"), String(PID)]]);
+  expect([...remoteCalls("find"), ...remoteCalls("copy")]).toEqual([]);
   expect(here).toEqual([]);
   // The pane holds the session, on m1.
   expect(v.current()?.on).toBe("m1");

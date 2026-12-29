@@ -8,8 +8,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { setup, fakeMachine, fixture, frame, makeCx, unsliced, Threads, H, modDir } from "./render-harness.js";
-import { slug } from "../mods/agent-threads/session.js";
-import { REMOTE_FILES, coreHash, coreDir, BOOT, parseHello } from "../mods/agent-threads/remote.js";
+import { slug, sessionLines } from "../mods/agent-threads/session.js";
+import { REMOTE_FILES, coreHash, coreDir, BOOT, UNBOOT, packArgs, packedBoot, parseHello, serverSaid } from "../mods/agent-threads/remote.js";
 
 setup();
 
@@ -47,7 +47,7 @@ async function paneOn(address, cx = makeCx()) {
   return { v, cx };
 }
 const onCalls = (on) => H.log.filter((e) => e[0] === "exec-on" && e[1] === on);
-const boots = (on) => onCalls(on).filter((e) => e[3] === "-c" && e[4] === BOOT);
+const boots = (on) => onCalls(on).filter((e) => e[3] === "-c" && (e[4] === BOOT || (e[4] === UNBOOT && e[6] === BOOT)));
 // locate.sh run there: from the scripts' folder, or (before they are there) as text.
 const locates = (on) => onCalls(on).filter((e) => String(e[3]).endsWith("/locate.sh") || (e[3] === "-c" && e[5] === "locate.sh"));
 // Reads that give null for what is not there, so a check that fails fails at its expect.
@@ -94,6 +94,74 @@ test("hello names Node among the tools when it runs and is 18 or later, and a ma
   expect(hello({ THREADS_NODE: old })?.missing ?? []).toContain("node");
   expect(parseHello(JSON.stringify({ home: "/h", missing: ["jq"], have: ["node"] }))?.ok).toBe(true);
   expect(parseHello(JSON.stringify({ home: "/h", missing: ["jq", "node"], have: [] }))?.ok).toBe(false);
+}, 30000);
+
+test("hello with a request gives the session server's own answer on the line after, once the scripts are there", () => {
+  const m = fakeMachine("m1");
+  const dir = coreDir(m.root, HASH);
+  const ask = (...more) => execFileSync("sh", [join(modDir, "core/remote.sh"), "hello", HASH, ...more], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, HOME: m.root } });
+  const rpc = (body) => writeFileSync(join(dir, "core/rpc.sh"), body);
+  // No scripts there: nothing of the server is asked, and nothing is said.
+  expect(serverSaid(ask("{}"))).toEqual([]);
+  mkdirSync(join(dir, "core"), { recursive: true });
+  writeFileSync(join(dir, ".hash"), HASH);
+  rpc(`printf 'said %s\\n' "$1"\n`);
+  // Without a request the answer is the one line it always was.
+  expect(ask().trim().split("\n").length).toBe(1);
+  // The same answer twice is one line; the machine's own line reads as before.
+  expect(serverSaid(ask("{}"))).toEqual([{ code: 0, stdout: "said {}" }]);
+  expect(parseHello(ask("{}"))?.hashOk).toBe(true);
+  // A server new at each call: both answers.
+  rpc(`printf 'pid %s\\n' "$$"\n`);
+  expect(new Set(serverSaid(ask("{}")).map((x) => x.stdout)).size).toBe(2);
+  rpc("exit 7\n");
+  expect(serverSaid(ask("{}"))).toEqual([{ code: 7, stdout: "" }]);
+}, 30000);
+
+test("a session server that hangs costs hello 5 s, not its answer", () => {
+  const m = fakeMachine("m1");
+  const dir = coreDir(m.root, HASH);
+  mkdirSync(join(dir, "core"), { recursive: true });
+  writeFileSync(join(dir, ".hash"), HASH);
+  writeFileSync(join(dir, "core/rpc.sh"), "exec sleep 60\n");
+  const t0 = Date.now();
+  const out = execFileSync("sh", [join(modDir, "core/remote.sh"), "hello", HASH, "{}"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, HOME: m.root } });
+  expect(Date.now() - t0).toBeLessThan(20000);
+  expect(parseHello(out)?.hashOk).toBe(true);
+  expect(serverSaid(out).map((x) => x.code)).toEqual([124]);
+}, 60000);
+
+test("a session server that hangs is told apart from one that is not running, whose exit 7 core/rpc.sh also gives when it is ended", () => {
+  const m = fakeMachine("m1");
+  const dir = coreDir(m.root, HASH);
+  mkdirSync(join(dir, "core"), { recursive: true });
+  writeFileSync(join(dir, ".hash"), HASH);
+  const codes = (body) => {
+    writeFileSync(join(dir, "core/rpc.sh"), body);
+    return serverSaid(execFileSync("sh", [join(modDir, "core/remote.sh"), "hello", HASH, "{}"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, HOME: m.root } })).map((x) => x.code);
+  };
+  // As the real script waits for its reply: a job, and a trap that ends it.
+  const hang = "trap 'kill $j 2> /dev/null; exit 7' HUP INT TERM\nsleep 60 &\nj=$!\nwait $j\n";
+  expect(codes(hang)).toEqual([124]);
+  expect(codes("exit 7\n")).toEqual([7]);
+  // One that hangs at the second ask only: the first reply stands.
+  expect(codes(`if [ -f "$0.asked" ]; then ${hang.trim().replaceAll("\n", "; ").replace("&;", "&")}; fi\n: > "$0.asked"\necho '{}'\n`)).toEqual([0, 124]);
+}, 60000);
+
+test("locate.sh session gives a process's record, its transcript and that one's copy in one call", () => {
+  const m = fakeMachine("m1");
+  const file = claudeOn(m);
+  const claude = join(m.root, ".claude");
+  const run = (...args) => { try { return execFileSync("sh", [join(modDir, "locate.sh"), "session", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch (e) { return e.status; } };
+  const record = JSON.stringify({ pid: PID, sessionId: ID, cwd: CWD });
+  expect(sessionLines(run(claude, String(PID)))).toEqual({ text: `${record}\n`, id: ID, file, copy: null });
+  // No record: nothing. A pid that is not a number is refused.
+  expect(run(claude, "123")).toBe(1);
+  expect(run(claude, "../x")).toBe(2);
+  // A record the script reads another id from than JSON does: its lookups do not stand.
+  const other = ID.replace(/9$/, "8");
+  writeFileSync(join(claude, "sessions", `${PID}.json`), JSON.stringify({ sessionId: ID, was: { sessionId: other } }));
+  expect(sessionLines(run(claude, String(PID)))?.id).toBe(null);
 }, 30000);
 
 test("hello refuses a hash that is not hex, and a home JSON would need escaped", () => {
@@ -254,9 +322,17 @@ test("scripts gone from the machine (exit 127) are put back at the next look", a
   expect(v.res.on).toBe("m1");
 }, 30000);
 
-test("BOOT writes nowhere but <home>/.cache/agent-threads/core-<hash>, and only the scripts' names", () => {
+// The scripts go to a machine as they are, or packed (UNBOOT), which hands over to the same BOOT:
+// every refusal holds in both.
+const plainPairs = (pairs) => ["-c", BOOT, "sh", ...pairs];
+function packedPairs([dir, hash, ...pairs]) {
+  const texts = [];
+  for (let i = 0; i < pairs.length; i += 2) texts.push([pairs[i], pairs[i + 1]]);
+  return packedBoot(dir, hash, execFileSync("sh", packArgs(texts), { encoding: "utf8" }));
+}
+for (const [how, argsOf] of [["as they are", plainPairs], ["packed", packedPairs]]) test(`BOOT writes nowhere but <home>/.cache/agent-threads/core-<hash>, and only the scripts' names (${how})`, () => {
   const m = fakeMachine("m1");
-  const boot = (dir, hash, ...pairs) => { try { execFileSync("sh", ["-c", BOOT, "sh", dir, hash, ...pairs], { stdio: "ignore", env: { ...process.env, HOME: m.root } }); return 0; } catch (e) { return e.status; } };
+  const boot = (dir, hash, ...pairs) => { try { execFileSync("sh", argsOf([dir, hash, ...pairs]), { stdio: "ignore", env: { ...process.env, HOME: m.root } }); return 0; } catch (e) { return e.status; } };
   const h = "0123456789abcdef";
   expect(boot(join(m.root, "x"), h, "locate.sh", "a")).toBe(2);
   expect(boot(join(m.root, ".cache/agent-threads/core-fedcba9876543210"), h, "locate.sh", "a")).toBe(2);
@@ -270,14 +346,55 @@ test("BOOT writes nowhere but <home>/.cache/agent-threads/core-<hash>, and only 
   expect(boot(join(m.root, ".cache/agent-threads", `core-${h}`), h, "main.js", "a")).toBe(2);
   expect(existsSync(join(m.root, "x"))).toBe(false);
   // The names it takes, with texts kept exactly, a newline at the end and a % included.
-  expect(boot(join(m.root, ".cache/agent-threads", `core-${h}`), h, "locate.sh", "a %s\n\n", "core/x.jq", "-n", "core/t.js", "export {};\n", "server/s.js", "// s\n")).toBe(0);
+  expect(boot(join(m.root, ".cache/agent-threads", `core-${h}`), h, "locate.sh", "a %s\n\n", "core/x.jq", "-n", "core/t.js", "export {};\n", "server/s.js", "// s\n", "core/g.sh", "*", "core/e.sh", "", "core/u.pl", "\u0081 \u00b7 \u2014\t\\036 'q\" ")).toBe(0);
   const dir = join(m.root, ".cache/agent-threads", `core-${h}`);
   expect(read(join(dir, "locate.sh"))).toBe("a %s\n\n");
   expect(read(join(dir, "core/x.jq"))).toBe("-n");
   expect(read(join(dir, "core/t.js"))).toBe("export {};\n");
   expect(read(join(dir, "server/s.js"))).toBe("// s\n");
+  expect(read(join(dir, "core/g.sh"))).toBe("*");
+  expect(read(join(dir, "core/e.sh"))).toBe("");
+  expect(read(join(dir, "core/u.pl"))).toBe("\u0081 \u00b7 \u2014\t\\036 'q\" ");
   expect(read(join(dir, ".hash"))).toBe(h);
   expect(list(dir)).toEqual([".hash", "core", "locate.sh", "server"]);
+}, 30000);
+
+test("packed scripts are the same bytes there, and a machine that cannot unpack them writes nothing and says 4", () => {
+  const m = fakeMachine("m1");
+  const texts = REMOTE_FILES.map((n) => [n, readFileSync(join(modDir, n), "utf8")]);
+  const out = execFileSync("sh", packArgs(texts), { encoding: "utf8", maxBuffer: 1 << 26 });
+  const dir = coreDir(m.root, HASH);
+  const args = packedBoot(dir, HASH, out);
+  const size = (l) => l.reduce((n, a) => n + Buffer.byteLength(a), 0);
+  expect(size(args)).toBeLessThan(size(texts.flat()) / 2);
+  const run = (a, env = {}) => { try { execFileSync("sh", a, { stdio: "ignore", env: { ...process.env, HOME: m.root, ...env } }); return 0; } catch (e) { return e.status; } };
+  expect(run(args, { PATH: onlySh() })).toBe(4);
+  // The stream cut short: nothing is written either, not even the texts before the cut.
+  expect(run(args.map((a, i) => (i === args.length - 1 ? a.slice(0, 400) : a)))).toBe(4);
+  expect(existsSync(dir)).toBe(false);
+  expect(run(args)).toBe(0);
+  for (const [n, t] of texts) expect(read(join(dir, n)), n).toBe(t);
+  expect(read(join(dir, ".hash"))).toBe(HASH);
+  // An answer of the packing that is not base64 packs nothing.
+  expect(packedBoot(dir, HASH, "")).toBe(null);
+  expect(packedBoot(dir, HASH, "gzip: no")).toBe(null);
+  // The character that ends each name and text in the stream is in none of them, and no part is
+  // over what Linux takes in one argument.
+  expect(texts.flat().filter((t) => t.includes("\x1e"))).toEqual([]);
+  for (const a of args) expect(a.length).toBeLessThan(128 * 1024);
+}, 30000);
+
+test("unpacking the scripts runs gzip and base64 once there, not once for each script", () => {
+  const m = fakeMachine("m1");
+  const texts = REMOTE_FILES.map((n) => [n, readFileSync(join(modDir, n), "utf8")]);
+  const args = packedBoot(coreDir(m.root, HASH), HASH, execFileSync("sh", packArgs(texts), { encoding: "utf8", maxBuffer: 1 << 26 }));
+  const bin = join(m.root, "bin");
+  const log = join(m.root, "ran");
+  mkdirSync(bin);
+  for (const n of ["gzip", "gunzip", "base64"]) writeFileSync(join(bin, n), `#!/bin/sh\necho ${n} >> "${log}"\nexec "${Bun.which(n)}" "$@"\n`, { mode: 0o755 });
+  execFileSync("sh", args, { stdio: "ignore", env: { ...process.env, HOME: m.root, PATH: `${bin}:${process.env.PATH}` } });
+  expect(read(join(coreDir(m.root, HASH), ".hash"))).toBe(HASH);
+  expect(read(log).trim().split("\n").sort()).toEqual(["base64", "gzip"]);
 }, 30000);
 
 test("every file BOOT sends fits one argument (Linux takes 128 KiB), and all of them 1 MiB", () => {
