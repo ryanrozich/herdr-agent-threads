@@ -6,16 +6,37 @@
 // pane, the session server or another client can run it with its own way of reading
 // (test/thinking.test.js).
 //
-// Which agents: the readers keep thinking for Claude Code, Codex and OpenCode, as text or as a
-// mark that the agent withheld it (an encrypted or empty block). Pi and Antigravity record
-// thinking that no reader here takes yet, and Cursor joins its thinking onto the reply, so
-// those three have no Thinking tab.
+// Which agents: the readers keep thinking for Claude Code, Codex, OpenCode and Pi, as text or as
+// a mark that the agent withheld it (an encrypted or empty block). Antigravity records thinking
+// that no reader here takes yet, and Cursor joins its thinking onto the reply, so for
+// those two the tab reads nothing and says why (UNREAD).
 
 import { newSession, apply, parseChunk, nextChunk, reply, rewindTail } from "./turns.js";
 
-const THINKS = new Set(["claude", "codex", "opencode"]);
+const THINKS = new Set(["claude", "codex", "opencode", "pi"]);
 // Whether an agent's session is read for thinking (harness: the reader's name for the agent).
 export const keepsThinking = (harness) => THINKS.has(harness ?? "claude");
+// What the tab says for an agent whose thinking is not read, in emptyThinking's form.
+// Cursor: an answer in its forum says the transcript has the messages, the replies and the calls' input, and
+// "[REDACTED]" where a provider hid thinking (forum.cursor.com/t/157311); a reply's thinking has
+// no mark of its own (docs/agents.md). Antigravity: a step has a "thinking" field, and /thinking
+// is in its CLI reference (antigravity.google/docs/cli/reference).
+const UNREAD = {
+  cursor: {
+    title: "Cursor does not keep thinking apart",
+    why: "Its session has no thinking blocks to read. Thinking it saves is part of the reply's text, with no mark of its own, and thinking a provider hid is only the word [REDACTED], which is left out here.",
+    fix: null,
+    foot: "There is nothing to change.",
+  },
+  antigravity: {
+    title: "Antigravity's thinking is not read yet",
+    why: "Antigravity can save thinking in its session, but Agent Threads does not read it yet.",
+    fix: null,
+    foot: "To see it in Antigravity while the model works, turn it on there with /thinking on.",
+  },
+};
+// Whether an agent's rows have the tab: its thinking is read, or the tab says why it is not.
+export const showsThinking = (harness) => keepsThinking(harness) || Object.hasOwn(UNREAD, harness);
 
 // The core/ script and arguments that read one part of a session with its thinking kept, and
 // the ones that find where a turn starts by its time (ms), for a session of an agent at a place
@@ -35,6 +56,12 @@ export const thinkChunks = (harness) => (harness === "opencode" ? { base: 40, ne
 // The line under a step's thinking for the blocks beside it that the session holds no text of.
 export const heldText = (n) => `And ${n} thinking block${n === 1 ? "" : "s"} with no text in the session`;
 
+// OpenCode and Pi send what a model's provider gives, so no one setting brings it: their name, and
+// what to look at where every step has none.
+const BY_PROVIDER = {
+  opencode: { name: "OpenCode", off: "the variant picked in OpenCode may have thinking off" },
+  pi: { name: "Pi", off: "Pi's thinking level may be off (/thinking)" },
+};
 // What the tab says where a step has no thinking to show: { title, why, fix, foot }, where fix
 // is { lead, code } for a setting that brings it in later turns, or null when there is nothing
 // to change. Two cases, told apart by what the session holds:
@@ -45,16 +72,17 @@ export const heldText = (n) => `And ${n} thinking block${n === 1 ? "" : "s"} wit
 //   on already, so it is not offered: a model can leave a summary out.
 // - held 0: the session has no thinking there. A model can skip it on a step.
 // The session does not say which of its reasons a block has no text for, so the words give the
-// usual one and what stays empty even then. on: the machine the session runs on, whose settings
-// file it is (null: this computer).
+// usual one and what stays empty even then. Nor does it say whether the setting is on by now: a
+// step from before it was turned on looks the same, so the words never say that it is off.
+// on: the machine the session runs on, whose settings file it is (null: this computer).
 export function emptyThinking({ held = 0, summaries = false, harness = "claude", on = null } = {}) {
   const codex = harness === "codex";
-  const open = harness === "opencode";
+  const open = BY_PROVIDER[harness];
   if (!held && open) return {
     title: "No thinking before this step",
     why: "The session has none here. Models can skip thinking on a step, often a simple one.",
     fix: null,
-    foot: "If every step says this, the model may not think, or the variant picked in OpenCode may have thinking off.",
+    foot: `If every step says this, the model may not think, or ${open.off}.`,
   };
   if (!held) return {
     title: "No thinking before this step",
@@ -65,7 +93,7 @@ export function emptyThinking({ held = 0, summaries = false, harness = "claude",
   const blocks = held === 1 ? "one thinking block" : `${held} thinking blocks`;
   const why = open ? `The session has ${blocks} here, but with no text.` : `The session has ${blocks} here, but only as an encrypted copy that can't be read.`;
   if (open) return {
-    title: summaries ? "No readable thinking for this step" : "OpenCode saved no readable thinking",
+    title: summaries ? "No readable thinking for this step" : `${open.name} saved no readable thinking`,
     why: `${why} Some providers keep their model's thinking to themselves, or send it encrypted.`,
     fix: null,
     foot: "What a step shows depends on the model and its provider. This step stays empty.",
@@ -80,14 +108,14 @@ export function emptyThinking({ held = 0, summaries = false, harness = "claude",
   if (codex) return {
     title: "Codex saved no readable thinking",
     why: `${why} OpenAI shares only a summary of the reasoning, and only when Codex asks for it.`,
-    fix: { lead: `To ask for summaries in new chats, add this line at the top of ${where("~/.codex/config.toml")}:`, code: 'model_reasoning_summary = "auto"' },
-    foot: "This step stays empty. Some new steps can still come without a summary.",
+    fix: { lead: `To ask for summaries in new chats, add this line, if it is not there, at the top of ${where("~/.codex/config.toml")}:`, code: 'model_reasoning_summary = "auto"' },
+    foot: "If it is set already, this step may be older than the change, or its chat may be: a chat that is open keeps the setting it started with. Newer Codex versions ask OpenAI models without the setting. This step stays empty, and some new ones can still come without a summary.",
   };
   return {
     title: "Claude Code saved no readable thinking",
-    why: `${why} Claude sends a readable summary only when Claude Code asks for it, and that is off by default.`,
-    fix: { lead: `To see thinking in later turns, add this setting to ${where("~/.claude/settings.json")}:`, code: '"showThinkingSummaries": true' },
-    foot: "If nothing changes, start a new session. This step stays empty, and some new ones can still come without a summary. The setting has no effect on claude -p runs.",
+    why: `${why} Claude sends a readable summary only when Claude Code asks for it, and the setting for that is off by default.`,
+    fix: { lead: `To see thinking in later turns, add this setting, if it is not there, to ${where("~/.claude/settings.json")}:`, code: '"showThinkingSummaries": true' },
+    foot: "If it is on already, this step may be older than the change, and it stays empty. If new steps are empty too, start a new session. Some can still come without a summary, and the setting has no effect on claude -p runs.",
   };
 }
 
@@ -312,6 +340,7 @@ export function thinkingFromWire(ok) {
 // empty is what a tab with nothing to show says instead (emptyThinking), or null.
 export function thinkingView(entry, cell, harness = "claude", on = null) {
   const line = (st, note) => ({ st, text: "", held: 0, note, empty: null });
+  if (!keepsThinking(harness) && UNREAD[harness]) return { ...line("none", null), empty: UNREAD[harness] };
   if (!entry || entry.st === "wait") return line("wait", "Reading…");
   if (entry.st === "err") return line("err", "Couldn't read the thinking from the session");
   if (!entry.found) return line("none", "The session no longer has this turn");
