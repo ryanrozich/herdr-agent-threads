@@ -3,13 +3,16 @@
 // socket and lock with it, the socket sits in a 0700 folder (or under /tmp when the path would
 // be too long), a machine with no node gets exit 5, and the daemon serves the same session the
 // mod builds. Each test's daemon has its own HOME and is stopped after the file (stopDaemons).
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { coreHash } from "../mods/agent-threads/remote.js";
 import { daemonEnv, daemonPaths, pullAll, refBuild, root, rpcRun, sessionDiff, sleep, stopDaemons } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const homes = [];
 // Short HOMEs made under /tmp (the run's own temp folder is too long on macOS for a socket

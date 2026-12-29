@@ -8,7 +8,8 @@
 //    1,440 px): the unfinished call's bar starts left of the turn itself.
 // Then the same three turns' bars worked out by hand from their times, and tlJoin by property:
 // random orders of made-up bars, checked against their union after every add.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +17,8 @@ import { join } from "node:path";
 import { newSession, apply, parseChunk, nextChunk } from "../mods/agent-threads/core/turns.js";
 import { ledgerTurn } from "../mods/agent-threads/ledger.js";
 import { timelineLayout, timelineHit, itemBox, tlLen, tlStep, tlTracks, tlJoin } from "../mods/agent-threads/timeline.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const extractor = join(root, "mods/agent-threads/core/extract.sh");

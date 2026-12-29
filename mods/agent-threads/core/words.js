@@ -85,12 +85,38 @@ export function outlineText(prompt, q = "") {
   return (own ?? code ?? "").slice(0, 240);
 }
 
+// Where q is in text, case ignored: [start, end] of each match, as positions in text itself.
+// The match is found in the lowercased copy, which is longer than the text where a letter's
+// lowercase form is ("İ" becomes two characters), so its positions are taken back. A match
+// that starts or ends inside such a form covers the whole letter.
+export function* matchRanges(text, q) {
+  const s = text ?? "";
+  const needle = (q ?? "").toLowerCase();
+  if (!needle) return;
+  const low = s.toLowerCase();
+  // No letter's lowercase form is shorter, so equal lengths mean equal positions.
+  let from = null;
+  let to = null;
+  if (low.length !== s.length) {
+    from = [];
+    to = [];
+    let at = 0;
+    for (const c of s) {
+      for (let k = c.toLowerCase().length; k > 0; k--) { from.push(at); to.push(at + c.length); }
+      at += c.length;
+    }
+  }
+  for (let i = low.indexOf(needle); i >= 0; i = low.indexOf(needle, i + needle.length)) {
+    yield from ? [from[i], to[i + needle.length - 1]] : [i, i + needle.length];
+  }
+}
+
 // One line of text that keeps the first match in view: the start is cut to "…" plus
 // `lead` characters before the match, from a word's start when one begins in them (a match
 // inside a long token, such as an address, keeps the token's cut end).
 export function around(text, q, lead = 18) {
   const s = text ?? "";
-  const i = q ? s.toLowerCase().indexOf(q.toLowerCase()) : -1;
+  const i = matchRanges(s, q).next().value?.[0] ?? -1;
   if (i <= lead) return s;
   const t = s.slice(i - lead);
   const sp = t.search(/\s/);
