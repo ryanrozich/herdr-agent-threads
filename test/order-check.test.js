@@ -3,9 +3,9 @@
 import { test, expect, setDefaultTimeout } from "bun:test";
 import { TEST_LIMIT_MS } from "./limits.js";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 setDefaultTimeout(TEST_LIMIT_MS);
 
@@ -15,10 +15,10 @@ const PASS = "";
 const LEAVES = "globalThis.left = true;";
 const NEEDS = "expect(globalThis.left).toBe(undefined);";
 
-function check(files, seed, more = []) {
-  const dir = mkdtempSync(join(tmpdir(), "threads-order-test-"));
-  mkdirSync(join(dir, "test"));
-  for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, "test", `${name}.test.js`), `import { test, expect } from "bun:test";\ntest("${name}", () => { ${body} });\n`);
+function check(files, seed, more = [], dir = mkdtempSync(join(tmpdir(), "threads-order-test-"))) {
+  const path = (name) => join(dir, "test", `${name}.test.js`);
+  for (const name of Object.keys(files)) mkdirSync(dirname(path(name)), { recursive: true });
+  for (const [name, body] of Object.entries(files)) writeFileSync(path(name), `import { test, expect } from "bun:test";\ntest("${name}", () => { ${body} });\n`);
   const r = spawnSync(process.execPath, [CHECK, "--seed", String(seed), ...more], { cwd: dir, encoding: "utf8" });
   return { code: r.status, said: r.stdout.split("\n").filter((l) => l.startsWith("order-check: ")).map((l) => l.slice(13)) };
 }
@@ -69,4 +69,31 @@ test("a file that never ends after another is stopped and named with it, and the
 test("a file that takes memory without end is stopped before the machine's is gone", () => {
   const r = check({ a: PASS, grows: "const kept = []; for (;;) { kept.push(Buffer.alloc(1 << 20, 1)); Bun.sleepSync(2); }" }, 1, ["--memory", "700"]);
   expect(r).toEqual({ code: 1, said: ["2 files, seed 1", "test/grows.test.js took the run over 700 MB and was stopped", "test/grows.test.js fails alone too: not its order"] });
+});
+
+test("a test file in a folder under test/ runs too, and one given by its whole path is named the same way", () => {
+  expect(check({ a: PASS, "deep/bad": "expect(1).toBe(2);" }, 1)).toEqual({ code: 1, said: ["2 files, seed 1", "test/deep/bad.test.js fails alone too: not its order"] });
+  const dir = mkdtempSync(join(tmpdir(), "threads-order-test-"));
+  const bad = join(dir, "test/bad.test.js");
+  expect(check({ bad: "expect(1).toBe(2);" }, 1, [bad], dir)).toEqual({ code: 1, said: ["1 files, seed 1", `${bad} fails alone too: not its order`] });
+});
+
+test("a run that ends with no report has not passed, whole or alone", () => {
+  expect(check({ quits: "process.exit(0);" }, 1)).toEqual({ code: 1, said: ["1 files, seed 1", "the run failed outside any test (exit 0, no report): see its output above"] });
+  const files = { leaves: LEAVES, needs: "if (!globalThis.left) process.exit(7); expect(1).toBe(2);" };
+  const runs = Array.from({ length: 8 }, (_, seed) => check(files, seed).said[1]);
+  expect(runs).toContain("test/needs.test.js failed once, and run alone it ended outside any test (exit 7, no report)");
+});
+
+test("what a stopped file started ends with it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "threads-order-test-"));
+  const pids = join(dir, "pids");
+  const starts = `require("node:fs").appendFileSync(${JSON.stringify(pids)}, require("node:child_process").spawn("sleep", ["300"], { stdio: "ignore" }).pid + "\\n"); for (;;);`;
+  expect(check({ starts }, 1, ["--limit", "2"], dir).said[1]).toBe("test/starts.test.js ran past 2 s and was stopped");
+  const started = readFileSync(pids, "utf8").trim().split("\n");
+  expect(started).toHaveLength(2);
+  // No row, or a zombie's.
+  const live = () => started.filter((pid) => /^[^Z]/.test(spawnSync("ps", ["-o", "stat=", "-p", pid], { encoding: "utf8" }).stdout.trim()));
+  for (let i = 0; i < 30 && live().length; i++) Bun.sleepSync(100);
+  expect(live()).toEqual([]);
 });
