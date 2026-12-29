@@ -424,3 +424,12 @@ export async function adoptPrevious(appHome, read) {
 function copySettings(appHome, text) {
   return writeTextFile(settingsPath(appHome), text, null);
 }
+
+// Herdr's own file of the person's keys, beside the layouts. The mod changes the lines of its two
+// keys there and no other (keysfile.js), only when the person asks for it on the settings card.
+export function keysPath(appHome) { return `${appHome}/keys.json`; }
+// expected: the text the change was worked out on. Herdr refuses the write when the file has
+// changed since.
+export function saveKeysText(appHome, text, expected) {
+  return writeTextFile(keysPath(appHome), text, expected);
+}

@@ -116,10 +116,11 @@ const REGEX_REFERENCE = "https://developer.mozilla.org/en-US/docs/Web/JavaScript
 export class CardMethods {
   // Opens the card at the top of its one page and gives the pane the keyboard, so one Esc
   // closes it; or closes it.
-  setSettings(open) {
+  setSettings(open, cx = null) {
     if (!open) { this.closeSettings(); return true; }
     this.settingsOpen = true;
     this.readModKeys();
+    this.readKeysFile(cx);
     this.filtering = false;
     this.keysOpen = false;
     this.detailsOpen = false;
@@ -211,8 +212,10 @@ export class CardMethods {
   // A rule's Edit button on its page's list (n counts from 1).
   editStop(kind, n) { return kind === "senders" ? `th-sender-edit-btn-${n}` : `th-rule-edit-btn-${n}`; }
   // Leaving the Link rules or Sender rules page: a rule open in the editor is dropped unkept,
-  // and Undo goes.
+  // and Undo goes. A key being changed (keycard.js) is dropped the same way.
   leaveLinks() {
+    this.keyEdit = null;
+    this.keyFault = null;
     this.ruleEdit = null;
     this.senderHits = null;
     this.ruleUndo = null;

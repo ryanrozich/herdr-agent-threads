@@ -66,6 +66,10 @@ const TERMINAL_SCROLL = '      if (lines !== 0) run("terminal.scroll", { termina
 // The one paste, inside quoteToTerminal().
 const TERMINAL_PASTE = '        if (ok) run("terminal.paste");';
 
+// The one write to Herdr's keys.json: the text keysfile.js planKey gives for the mod's own two
+// keys, over the text it was worked out on. This exact line, in settings.js.
+const KEYS_WRITE = "  return writeTextFile(keysPath(appHome), text, expected);";
+
 // Where each exception is written: a file by its path in the mod, the exact line, and how many
 // times that file has it. Nothing here says "any of the pane's files": a line that moves to
 // another file is allowed there only once its row names that file, in the same change. A row's
@@ -77,6 +81,7 @@ const ALLOWED = [
   { file: "main.js", line: TERMINAL_SCROLL, count: 1, what: "the terminal.scroll line" },
   { file: "main.js", line: SERVER_RUN, count: 1, what: "the hc run line" },
   { file: "remote.js", line: REMOTE_BOOT, count: 1, what: "the BOOT line" },
+  { file: "settings.js", line: KEYS_WRITE, count: 1, what: "the keys.json write" },
 ];
 
 const root = join(import.meta.dir, "..");
@@ -159,9 +164,10 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
       if (/\bhc\s+(send|type|run|kill|label|write|paste|keys)\b/.test(line)) out.push(`${at} hc write verb in a shell`);
       const remoteBoot = allowed(rel, raw, REMOTE_BOOT);
       if (/\b(writeFile|appendFile|mkdir|rmSync|unlink|fs\/promises)\b/.test(line) && !name.endsWith(".sh") && !remoteBoot) out.push(`${at} file write`);
-      // writeTextFile only in settings.js, and only to the settings file and pins.json.
+      // writeTextFile only in settings.js, and only to the settings file, pins.json and, for a key
+      // the person sets on the settings card, Herdr's keys.json (KEYS_WRITE, one line).
       if (/\bwriteTextFile\b/.test(line) && !name.endsWith(".sh")) {
-        const allowed = name === "settings.js" && (/^import \{ writeTextFile \} from "herdr";$/.test(line.trim()) || /^return writeTextFile\((settingsPath|pinsPath)\(appHome\), /.test(line.trim()));
+        const allowed = name === "settings.js" && (/^import \{ writeTextFile \} from "herdr";$/.test(line.trim()) || /^return writeTextFile\((settingsPath|pinsPath)\(appHome\), /.test(line.trim()) || line === KEYS_WRITE);
 
         if (!allowed) out.push(`${at} file write`);
       }
@@ -191,7 +197,7 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
       if (name.endsWith(".sh") && !imageCache && !followBox) {
         for (const m of line.matchAll(/(?<![0-9&<])>>?\s*("?[^\s;|&)]+"?)/g)) {
           const target = m[1].replace(/"/g, "");
-          // install.sh's keys step writes the person's keys.json ($theirs), and nothing in the mod does.
+          // install.sh's keys step writes the person's keys.json ($theirs), and no script in the mod does.
           const keysFile = name === "install.sh" && target === "$theirs";
           if (!["$tmp", "$out", "/dev/null", "&2", "&1"].includes(target) && !keysFile) out.push(`${at} writes ${target}`);
         }

@@ -498,6 +498,11 @@ export function herdrRest() { return {
       settingsWrites.push(text);
       if (keepSettings) recordFiles[p] = text;
     }
+    // Herdr's own keys.json: refused when it changed since expected was read, as Herdr does.
+    if (p === `${app}/keys.json`) {
+      if ((recordFiles[p] ?? null) !== (expected ?? null)) throw new Error("stale snapshot");
+      recordFiles[p] = text;
+    }
     if (!p.endsWith("pins.json")) return null;
     if ((recordFiles[p] ?? null) !== (expected ?? null)) throw new Error("stale snapshot");
     recordFiles[p] = text;
@@ -523,7 +528,8 @@ export function herdrRest() { return {
     log.push(["rows", terminal, from, count]);
     return termRows(terminal, from, count);
   },
-  keys: () => herdrKeys,
+  // A list, or a function that gives one as the file is then.
+  keys: () => (typeof herdrKeys === "function" ? herdrKeys() : herdrKeys),
   shared: (k) => state.shared[k], setShared: (k, v) => { state.shared[k] = v; },
   closeOverlay: (id) => { closed.push(id); return null; }, openOverlay: (spec) => { overlays.push(spec); return `ov${overlays.length}`; }, notify: (n) => { log.push(["notify", n]); return null; }, nextCommand: never,
 }; }

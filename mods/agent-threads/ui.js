@@ -3658,15 +3658,16 @@ export function chordLabel(chord, mac = true) {
 // Each of MOD_KEYS as it stands. list: keys(), or null on a Herdr with no keys(), where the
 // mod cannot tell.
 // keys: the chords bound to it, as the sheet's chips (none when it has none, or cannot tell).
-// row: the sheet's row. hint: one line for the settings card when it is known to have no key.
+// chords: the same as keys.json writes them. row: the sheet's row.
 export function modKeys(list, { name = MOD, mac = true } = {}) {
   const known = Array.isArray(list);
   return MOD_KEYS.map((k) => {
-    const keys = known ? [...new Set(list.filter((b) => modKeyOf(b, name) === k.id).map((b) => chordLabel(b.keys, mac)))] : [];
+    const chords = known ? list.filter((b) => modKeyOf(b, name) === k.id).map((b) => b.keys) : [];
+    const keys = [...new Set(chords.map((c) => chordLabel(c, mac)))];
     const palette = `"${k.title}" in the command palette`;
-    if (keys.length) return { ...k, known, keys, row: k.does, hint: null };
-    if (!known) return { ...k, known, keys: [chordLabel(k.chord, mac)], row: `${k.does}, or ${palette}`, hint: null };
-    return { ...k, known, keys: [], row: `${k.does}: no key is set. Use ${palette}`, hint: `No key is set to ${k.does[0].toLowerCase()}${k.does.slice(1)}. Use ${palette}, or add the key to Herdr's keys.json.` };
+    if (keys.length) return { ...k, known, chords, keys, row: k.does };
+    if (!known) return { ...k, known, chords, keys: [chordLabel(k.chord, mac)], row: `${k.does}, or ${palette}` };
+    return { ...k, known, chords, keys, row: `${k.does}: no key is set. Use ${palette}` };
   });
 }
 

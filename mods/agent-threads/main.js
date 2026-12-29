@@ -132,6 +132,7 @@ import { CardMethods, CardParts, RULE_FIELDS, SENDER_FIELDS, SENDER_TYPES, field
 import { TrajViewMethods } from "./trajview.js";
 import { HoldMethods } from "./hold.js";
 import { DockMethods } from "./dock.js";
+import { KeyCardMethods } from "./keycard.js";
 import { TabViewMethods } from "./tabview.js";
 import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergeDirty, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime } from "./pins.js";
@@ -488,6 +489,7 @@ const CARD_SECTIONS = [
   ["Agent messages", ["agents", "agentRail", "agentColor", "senderRules"]],
   ["Layout", ["railSide", "keyHints", "statusLine"]],
   ["Links and keys", ["linkRules", "quoteKey"]],
+  ["Keys", ["modKeys"]],
   ["File", ["file"]],
   ["Session server", ["serverLocal"]],
 ];
@@ -9447,6 +9449,7 @@ export default class Threads extends View {
     if (this.fieldFocused) {
       if (e?.key === "escape") {
         if (this.fieldFocused.startsWith("rule-")) this.closeRule();
+        else if (this.keyEdit && this.fieldFocused !== "quote") this.closeKeyEdit();
         else this.closeSettings();
         cx.stop_propagation(); cx.notify();
       }
@@ -9675,7 +9678,7 @@ export default class Threads extends View {
       case "agentRail": this.changePrefs({ agentRail: this.prefs.agentRail !== true }, cx); return true;
       case "agents:on": this.setAgents(true, cx); return true;
       case "agents:off": this.setAgents(false, cx); return true;
-      case "settings": if (!this.settingsOpen) cardKeys.ask(cx, "open"); return this.setSettings(!this.settingsOpen);
+      case "settings": if (!this.settingsOpen) cardKeys.ask(cx, "open"); return this.setSettings(!this.settingsOpen, cx);
       case "keys": this.keysOpen = !this.keysOpen; if (this.keysOpen) { this.readModKeys(); this.closeSettings(); this.detailsOpen = false; this.quietRail(); } return true;
       // Every control on the settings card back to its default; link rules, sender rules and the quote key stay.
       case "resetSettings": this.changePrefs(Object.fromEntries(CARD_KEYS.map((k) => [k, DEFAULTS[k]])), cx); this.fitColumn(); return true;
@@ -11297,7 +11300,7 @@ export default class Threads extends View {
   }
 
   // The card is one page (settings-structure-review, order B): Messages, Agent messages,
-  // Layout, Links and keys and File, in that order (CARD_SECTIONS), then Reset once. No tabs, no preview: a change
+  // Layout, Links and keys, Keys and File, in that order (CARD_SECTIONS), then Reset once. No tabs, no preview: a change
   // shows in the list behind the card as it is made.
   settingsRows(t, w) {
     const P = this.prefs;
@@ -11323,6 +11326,7 @@ export default class Threads extends View {
       statusLine: () => [sw("th-set-status", "Chat stats at the bottom", P.statusLine !== false, "statusLine")],
       linkRules: () => [this.linkRulesEntry(t)],
       senderRules: () => [this.senderRulesEntry(t)],
+      modKeys: () => this.modKeyRows(t),
       quoteKey: () => [v_flex().gap(4)
         .child(row("Quote key", this.cardStop(h_flex().id("th-set-quote").flex_none().w(36).h(24).px(6).items_center().rounded(6)
           .border_1().border_color(this.fieldFocused === "quote" ? t.accent : t.border).bg(t.background)
@@ -11332,9 +11336,8 @@ export default class Threads extends View {
       file: () => [this.fileRow(t, w), this.prefsError ? note(this.prefsError, t.blocked) : null],
       serverLocal: () => [sw("th-set-server", "Read this computer's sessions through the server", this.serverLocal === true, "serverLocal")],
     };
-    // A key Herdr's keys.json is known not to have (readModKeys): one line each, at the top.
-    const unset = (this.modKeys ?? []).filter((k) => k.hint).map((k) => () => note(k.hint));
-    return [...unset, ...CARD_SECTIONS.map(([name, keys]) => () => group(name, keys.map((k) => () => rows[k]()))), () => this.resetRow(t), () => this.memoryRow(t)];
+    // The Keys section needs Herdr's keys() (keycard.js).
+    return [...CARD_SECTIONS.filter(([name]) => name !== "Keys" || this.modKeysKnown()).map(([name, keys]) => () => group(name, keys.map((k) => () => rows[k]()))), () => this.resetRow(t), () => this.memoryRow(t)];
   }
 
   // The card's last row: the mod's name and version (version.js), with the commit install.sh
@@ -16293,4 +16296,4 @@ export default class Threads extends View {
 // Some of the pane's methods are written in files of their own (docs/develop.md), each in a class that
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
-for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
+for (const part of [CardMethods, KeyCardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));

@@ -18,7 +18,16 @@ Agent Threads needs the [Herdr](https://herdr.dev) app (built on 0.1.12), `jq`, 
 - The `global` entry for `Cmd-Option-I` is a command with arguments, which `keys.json` takes from Herdr 0.1.13. On an older Herdr `./install.sh` leaves that one key out, since it would make the whole file unreadable there.
 - Herdr brings its own new default keys only to a `keys.json` nobody has changed. Once the mod's keys are in yours (by `./install.sh` or by hand), add Herdr's new keys yourself; its release notes name them.
 
-A copy made from the herdr.dev/mods listing, or by hand, has no keys until you add them. The key sheet (`?`) has a group, From anywhere in Herdr, with the chord each of the two is bound to in your `keys.json`. A key that is not there is named as unset, with the command palette's entry that does the same, and the settings card says so in a line at its top. On a Herdr whose mods cannot read the keys, the sheet shows this repo's chord and the palette entry beside it.
+A copy made from the herdr.dev/mods listing, or by hand, has no keys until you add them. The key sheet (`?`) has a group, From anywhere in Herdr, with the chord each of the two is bound to in your `keys.json`. A key that is not there is named as unset, with the command palette's entry that does the same, and the settings card can set it. On a Herdr whose mods cannot read the keys, the sheet shows this repo's chord and the palette entry beside it.
+
+**Setting the keys on the settings card.** The card's Keys section shows Open Chat and Open Inspector, each with its chord or "not set". **Set** or **Change** opens a field: type the chord (`cmd-alt-i`, `Cmd Opt I` and `⌘⌥I` are the same) and press `Enter`. The key works at once.
+
+- Changing a key takes its old chord away; `x` clears it, and the line under it then names the command palette's entry.
+- A chord that already does something else is asked about first, and nothing is written until you press **Replace**. So is one that programs in a terminal use, such as `ctrl-c`, or that types a character, such as `alt-q`. A chord your `terminal` or a `layout:` section uses goes before `global`, so the card names it and does not take it.
+- Only the lines of these two keys change in your `keys.json` (and the comma JSON needs before or after one). Open Inspector has a second line, in `mod:agent-threads`, which changes with it. No copy of the file is saved beside it, as `./install.sh` does.
+- A `keys.json` that is missing or not valid JSON is left as it is, and the card offers no change. If the file changes while you type, your chord goes on top of the change.
+- Open Inspector needs Herdr 0.1.13 or newer, as above: on an older one the card does not set it.
+- As with any edit, Herdr then takes the file as yours and no longer adds its own new default keys to it.
 
 `Cmd-Shift-T` in an agent's terminal opens the pane to its right, at the width of a reading line and its margins (573 px at the default text size). Every terminal can have its own pane, and each pane follows only its own session.
 
@@ -154,6 +163,7 @@ OpenCode folds a paste of three lines or more, or over 150 characters, into "[Pa
 - **Agent messages**: Show agent messages, Agent messages on the rail, Agent message color, and Sender rules, which opens a page where you change the rules that mark a typed prompt as another agent's.
 - **Layout**: Rail side (Left or Right), Key hints at the bottom, and Chat stats at the bottom.
 - **Links and keys**: Link rules, which opens a page where you change your rules, and the Quote key, a one-letter field (a letter Threads already uses leaves the key as it was, and the line under the field says so).
+- **Keys**: the chord of Open Chat and of Open Inspector from anywhere in Herdr, each with Set or Change, and Clear (see [Install in detail](#install-in-detail)). It is not shown on a Herdr whose mods cannot read the keys.
 - **File**: the settings file's path, with Copy path.
 - **Session server**: Read this computer's sessions through the server (on by default; see [The session server on this computer](#the-session-server-on-this-computer)).
 

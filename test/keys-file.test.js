@@ -1,0 +1,124 @@
+// bun test: one of the mod's keys set, changed or cleared in the text of a person's keys.json
+// (keysfile.js). The file is theirs: every line but the key's own stays as it was, to the byte.
+import { test, expect } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseChord, planKey } from "../mods/agent-threads/keysfile.js";
+
+const repo = JSON.parse(readFileSync(join(import.meta.dir, "..", "keys.json"), "utf8"));
+const INSPECTOR = JSON.stringify(repo.global["cmd-alt-i"]);
+const lines = (s) => s.split("\n");
+
+const FILE = `{
+  "global": {
+    "cmd-t": "tab.new",
+
+    "cmd-shift-t": "mod.open:agent-threads",
+      "ctrl-shift-r": {"command": "layout.resize", "args": {"id": "sidebar", "px": 240}},
+    "cmd-d":    "pane.split:right"
+  },
+  "terminal": { "ctrl-left": "send:\\u001bb", "ctrl-1": "terminal" },
+  "mod:editor": { "ctrl-s": "editor.save" }
+}
+`;
+
+test("a new key goes in after the last one of its section, and every other line stays as it was", () => {
+  const { text } = planKey(FILE, "inspector", "cmd-alt-i");
+  const want = lines(FILE);
+  want.splice(6, 1, '    "cmd-d":    "pane.split:right",', `    "cmd-alt-i": ${INSPECTOR}`);
+  // The Inspector's second entry, for a Threads pane, as the repo's keys.json has it.
+  want.splice(want.indexOf('  "mod:editor": { "ctrl-s": "editor.save" }'), 1, '  "mod:editor": { "ctrl-s": "editor.save" },', '  "mod:agent-threads": {', '    "cmd-alt-i": "agent-threads.inspector"', "  }");
+  expect(lines(text)).toEqual(want);
+  const after = JSON.parse(text);
+  expect(after.global["cmd-alt-i"]).toEqual(repo.global["cmd-alt-i"]);
+  expect(after["mod:agent-threads"]).toEqual(repo["mod:agent-threads"]);
+});
+
+test("a changed key is renamed where it stands, so its old chord is gone and nothing else moved", () => {
+  const { text } = planKey(FILE, "chat", "ctrl-shift-y");
+  expect(text).toBe(FILE.replace('"cmd-shift-t"', '"ctrl-shift-y"'));
+});
+
+test("a changed key keeps the action the person wrote for it, and the Inspector's key in a Threads pane follows", () => {
+  const own = `{"global": {"cmd-alt-i": {"command": "pane.split", "args": {"direction": "down", "mod": "agent-threads", "props": {"open": "inspector"}}}}, "mod:agent-threads": {"cmd-alt-i": "agent-threads.inspector", "x": "agent-threads.next"}}\n`;
+  expect(planKey(own, "inspector", "cmd-shift-i").text).toBe(own.replaceAll('"cmd-alt-i"', '"cmd-shift-i"'));
+});
+
+test("a cleared key takes its own line with it, first, in the middle, last or alone in its section", () => {
+  expect(planKey(FILE, "chat", null).text).toBe(FILE.replace('    "cmd-shift-t": "mod.open:agent-threads",\n', "").replace('      "ctrl-shift-r"', '    "ctrl-shift-r"'));
+  const at = (body) => `{\n  "global": {\n${body}\n  }\n}\n`;
+  const open = '    "cmd-shift-t": "mod.open:agent-threads"';
+  const tab = '    "cmd-t": "tab.new"';
+  expect(planKey(at(`${open},\n${tab}`), "chat", null).text).toBe(at(tab));
+  expect(planKey(at(`${tab},\n${open}`), "chat", null).text).toBe(at(tab));
+  expect(planKey(at(open), "chat", null).text).toBe('{\n  "global": {}\n}\n');
+  // Set again in the section left empty.
+  expect(planKey('{\n  "global": {}\n}\n', "chat", "cmd-shift-t").text).toBe(at(open));
+});
+
+test("every chord a key had goes when it is changed or cleared, in every section that reaches it", () => {
+  const two = JSON.stringify({ global: { "cmd-shift-t": "mod.open:agent-threads", f6: "mod.open:agent-threads", "cmd-t": "tab.new" }, terminal: { f7: { command: "mod.open", args: { name: "agent-threads" } } } }, null, 2);
+  expect(JSON.parse(planKey(two, "chat", "ctrl-shift-y").text)).toEqual({ global: { "ctrl-shift-y": "mod.open:agent-threads", "cmd-t": "tab.new" }, terminal: {} });
+  expect(JSON.parse(planKey(two, "chat", null).text)).toEqual({ global: { "cmd-t": "tab.new" }, terminal: {} });
+  // Set to one of its own: that one stays where it is.
+  expect(JSON.parse(planKey(two, "chat", "f6").text)).toEqual({ global: { f6: "mod.open:agent-threads", "cmd-t": "tab.new" }, terminal: {} });
+});
+
+test("a chord that already runs something is asked about, and only a second call takes it", () => {
+  const taken = FILE.replace('"cmd-d":    "pane.split:right"', '"cmd-alt-i": "pane.zoom"');
+  expect(planKey(taken, "inspector", "cmd-alt-i")).toEqual({ ask: "pane.zoom", why: null });
+  const after = JSON.parse(planKey(taken, "inspector", "cmd-alt-i", { sure: true }).text);
+  expect(after.global["cmd-alt-i"]).toEqual(repo.global["cmd-alt-i"]);
+  expect(Object.values(after.global)).not.toContain("pane.zoom");
+  // The same chord with its modifiers in another order, an action with arguments, and the mod's other key.
+  expect(planKey(FILE, "inspector", "ctrl-shift-r").ask).toBe("layout.resize");
+  expect(planKey(FILE.replace("cmd-shift-t", "shift-cmd-t"), "inspector", "cmd-shift-t").ask).toBe("Open Chat");
+});
+
+test("a chord that a terminal or a layout uses first cannot be taken, and the line says where it is", () => {
+  const terminal = '{"global": {}, "terminal": {"cmd-alt-i": "terminal.copy"}}';
+  expect(planKey(terminal, "inspector", "cmd-alt-i", { sure: true }).fault).toContain("In a terminal it already runs terminal.copy.");
+  const layout = '{"global": {}, "layout:wide": {"cmd-alt-i": "space.next"}}';
+  expect(planKey(layout, "inspector", "cmd-alt-i", { sure: true }).fault).toContain("In the wide layout it already runs space.next.");
+  // Another mod's own section works only inside that mod: no clash.
+  expect(JSON.parse(planKey(FILE, "chat", "ctrl-s", { sure: true }).text).global["ctrl-s"]).toBe("mod.open:agent-threads");
+});
+
+test("a chord that programs or typing use is asked about first, unless the key has it already", () => {
+  expect(planKey(FILE, "chat", "ctrl-c")).toEqual({ ask: null, why: "Programs in a terminal use it" });
+  expect(planKey(FILE, "chat", "alt-q").why).toContain("types a character");
+  expect(JSON.parse(planKey(FILE, "chat", "ctrl-c", { sure: true }).text).global["ctrl-c"]).toBe("mod.open:agent-threads");
+  const has = '{"global": {"ctrl-y": "mod.open:agent-threads"}}';
+  expect(planKey(has, "chat", "ctrl-y").text).toBe(has);
+});
+
+test("a file that is missing, not JSON or not sections of keys is never given a new text", () => {
+  for (const bad of [null, "", "{", '{"global": {"cmd-t": "tab.new",}}', "[]", '{"global": []}', '// mine\n{"global": {}}']) {
+    const r = planKey(bad, "chat", "cmd-shift-t");
+    expect([bad, r.text, typeof r.fault]).toEqual([bad, undefined, "string"]);
+  }
+  // A section written twice reads as its last one; a change that would not read back is refused.
+  const twice = '{"global": {"cmd-shift-t": "mod.open:agent-threads", "cmd-shift-t": "mod.open:agent-threads"}}';
+  expect(planKey(twice, "chat", null).text).toBe(undefined);
+});
+
+test("Windows line ends and a file on one line keep their form", () => {
+  const crlf = '{\r\n\t"global": {\r\n\t\t"cmd-t": "tab.new"\r\n\t}\r\n}\r\n';
+  expect(planKey(crlf, "chat", "cmd-shift-t").text).toBe('{\r\n\t"global": {\r\n\t\t"cmd-t": "tab.new",\r\n\t\t"cmd-shift-t": "mod.open:agent-threads"\r\n\t}\r\n}\r\n');
+  expect(planKey('{"global": {"cmd-t": "tab.new"}}', "chat", "cmd-shift-t").text).toBe('{"global": {"cmd-t": "tab.new", "cmd-shift-t": "mod.open:agent-threads"}}');
+  // No "global" at all, and braces and quotes inside an action's text.
+  expect(JSON.parse(planKey('{"terminal": {"ctrl-1": "send:}\\"{"}}', "chat", "cmd-shift-t").text)).toEqual({ terminal: { "ctrl-1": 'send:}"{' }, global: { "cmd-shift-t": "mod.open:agent-threads" } });
+  expect(JSON.parse(planKey("{}", "chat", "cmd-shift-t").text)).toEqual({ global: { "cmd-shift-t": "mod.open:agent-threads" } });
+});
+
+test("a chord is read however it is typed, and a wrong one is named", () => {
+  for (const s of ["cmd-alt-i", "Cmd Opt I", "⌘⌥I", "alt + command + i", " CMD-OPTION-I "]) expect([s, parseChord(s)]).toEqual([s, { chord: "cmd-alt-i" }]);
+  expect(parseChord("ctrl--")).toEqual({ chord: "ctrl--" });
+  expect(parseChord("cmd -")).toEqual({ chord: "cmd--" });
+  expect(parseChord("shift-f6")).toEqual({ chord: "shift-f6" });
+  expect(parseChord("ctrl-shift-pgup")).toEqual({ chord: "ctrl-shift-pageup" });
+  for (const [s, word] of [["", "Type a key"], ["cmd-", "Add the key itself"], ["cmd-alt", "Add the key itself"], ["i", "Add Cmd, Ctrl or Alt"], ["shift-i", "Add Cmd, Ctrl or Alt"], ["cmd-banana", 'no key named "banana"'], ["ctrl-k ctrl-s", '"k" is not'], ["hyper-i", '"hyper" is not'], ["f99", 'no key named "f99"']]) {
+    const r = parseChord(s);
+    expect([s, r.chord, r.fault?.includes(word)]).toEqual([s, undefined, true]);
+  }
+});
