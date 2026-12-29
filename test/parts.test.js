@@ -7,10 +7,12 @@
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Threads, modDir } from "./render-harness.js";
+import { Threads, modDir, setup } from "./render-harness.js";
 // The classes the loop names and the file of each (namedIn, fileOf) are read in
 // test/pane-files.js, which the tests that read the pane's whole text use too.
 import { fileOf, importsOf, methodOn, namedIn, paneFiles, partFiles } from "./pane-files.js";
+
+setup();
 
 // The lines of a class, from the one that opens it to the `}` that closes it, both left out.
 function classLines(text, head) {
@@ -25,7 +27,7 @@ const written = (text, head) => classLines(text, head).map(methodOn).filter((n) 
 // The private fields and methods a class writes at its own indent. A method copied onto the
 // pane's class still reads them from the class it was written in, so on the pane it throws. No
 // loaded class shows them, so they are read from the text.
-const privates = (text, head) => classLines(text, head).map((l) => /^ {2}(?:async |get |set |static )*\*?(#[A-Za-z_$][\w$]*)\s*(?:[=;(]|$)/.exec(l)?.[1]).filter(Boolean);
+const privates = (text, head) => classLines(text, head).map((l) => /^ {2}(?:async |get |set |static )*\*?(#[A-Za-z_$][\w$]*)\s*(?:[=;(]|\/[/*]|$)/.exec(l)?.[1]).filter(Boolean);
 // Every method name the pane's class and the files write, sorted, and each one written more
 // than once, with the two places.
 function scan(mainText, files) {
@@ -112,8 +114,8 @@ test("a file of the pane's methods holds nothing the loop leaves behind: no stat
   }
   // Written at the class's own indent, each kind of private name is found; one inside a method,
   // in a string or in a comment is not one.
-  const secret = 'export class Secret {\n  #n = 1;\n  #bare;\n  static #s = 2;\n  async #go() {}\n  // #388\n  a() {\n    #n in this;\n    return "#x(";\n  }\n}\n';
-  expect(privates(secret, "export class Secret ")).toEqual(["#n", "#bare", "#s", "#go"]);
+  const secret = 'export class Secret {\n  #n = 1;\n  #bare;\n  #said // how many\n  #why /* made */ = 1;\n  static #s = 2;\n  async #go() {}\n  // #388\n  a() {\n    #n in this;\n    return "#x(";\n  }\n}\n';
+  expect(privates(secret, "export class Secret ")).toEqual(["#n", "#bare", "#said", "#why", "#s", "#go"]);
   class Plain { a() {} async b() {} }
   class Static { a() {} static s() {} }
   class Field { n = 1; a() {} }

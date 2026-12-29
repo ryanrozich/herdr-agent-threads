@@ -3,13 +3,16 @@
 // not make its turn look answered by the next one; a line under the ceiling is never left out;
 // a file replaced while it is read gives only the new one's turns; one failed call is tried
 // again; and a database that goes away part way is no session, not a shorter one.
-import { expect, test } from "bun:test";
+import { expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { Database } from "bun:sqlite";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { problems } from "./atif-schema.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const core = join(import.meta.dir, "../mods/agent-threads/core");
 const temp = () => mkdtempSync(join(tmpdir(), "threads-atif-reader-"));

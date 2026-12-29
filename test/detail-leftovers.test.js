@@ -103,7 +103,8 @@ test("an OpenCode result does the same, in both forms of its database", () => {
 }, 60000);
 
 // The output viewer on a call whose result is out: what it was opened with, and its words.
-async function viewer(out) {
+// The call is read as the Chat reads it, or with detail as the Inspector's detail does.
+async function viewer(out, { detail = false } = {}) {
   const { v, cx } = await pane(fixture("--only", "1"));
   views.push(v);
   v.debug = false;
@@ -116,8 +117,11 @@ async function viewer(out) {
   v.sessions = [s];
   cx.pending = [];
   cx.timers = [];
-  v.wantCalls(0, ["toolu_v1"]);
-  v.flushCalls(cx);
+  if (detail) v.detailRead(cx, { key: v.callKey(s, "toolu_v1"), file: f, id: "toolu_v1", on: null, shell: true }, s.version, false);
+  else {
+    v.wantCalls(0, ["toolu_v1"]);
+    v.flushCalls(cx);
+  }
   cx.flush(0);
   await Promise.all(cx.pending);
   const open = () => {
@@ -151,6 +155,56 @@ test("the output viewer says more is not shown only of a result that has more", 
   const long = Array.from({ length: 5000 }, (_, i) => `row ${i} of the log`).join("\n");
   const lines = (await viewer(long)).open();
   expect([lines.output.total, lines.output.more, lines.note]).toEqual([5000, true, true]);
+}, 60000);
+
+test("the viewer opened from the Inspector knows the whole length too", async () => {
+  const p = await viewer(text(OUT_CAP), { detail: true });
+  expect([p.entry().whole != null, p.entry().chars]).toEqual([true, OUT_CAP]);
+  expect(p.open().note).toBe(false);
+  const cut = await viewer(text(OUT_CAP + 1), { detail: true });
+  expect(cut.open().note).toBe(true);
+}, 60000);
+
+// SQLite counts half of a surrogate pair as one character and gives it back as three, and it
+// stops counting at a NUL: neither makes a cut result look whole.
+test("a cut OpenCode result with an odd character is never called all there", async () => {
+  const { v, open, set } = await viewer("made up");
+  expect(open().note).toBe(false);
+  const odd = { half: `\ud83d${"x".repeat(OUT_CAP - 1)}yy`, nul: `${"x".repeat(OUT_CAP)}\u0000${"y".repeat(5000)}` };
+  for (const form of [1, 2]) {
+    for (const [name, out] of Object.entries(odd)) {
+      const got = outOf([opencode(form, out), "opencode", "call_1"], {});
+      set({ out: got.out, lines: got.lines, chars: got.chars ?? null });
+      expect([form, name, open().output.more]).toEqual([form, name, true]);
+    }
+    // One with such a half that is all there is not called cut.
+    const all = outOf([opencode(form, `\ud83d${"x".repeat(OUT_CAP - 1)}`), "opencode", "call_1"], {});
+    set({ out: all.out, lines: all.lines, chars: all.chars ?? null });
+    expect([form, open().output.more]).toEqual([form, false]);
+  }
+  expect(v.outputOpened).toBeTruthy();
+}, 60000);
+
+// The Chat's box of the same result counts its lines as the viewer does.
+test("the row that opens the viewer counts the lines as the viewer does, and a short result has no such row for its last line end", async () => {
+  const rows = async (out) => {
+    const p = await viewer(out);
+    p.v.open = new Set(["0:1"]);
+    p.v.lineOpen.add("0:1");
+    p.v.lineTouched.add("0:1");
+    p.v.setGroup("0:1:0", true);
+    p.v.callOpen.add("0:1:0:0");
+    frame(p.v, makeCx());
+    const list = p.v.rows();
+    expect(list.filter((r) => r.kind === "cout").length).toBe(1);
+    return { ...p, link: list.find((r) => r.kind === "oall") ?? null };
+  };
+  expect((await rows("one\ntwo\nthree\n")).link).toBeNull();
+  const long = await rows(`${Array.from({ length: 450 }, (_, i) => `row ${i}`).join("\n")}\n`);
+  expect([long.link.view, long.link.total, long.open().output.total]).toEqual([true, 450, 450]);
+  // One that is cut goes by the whole result's count, as the viewer does.
+  const cut = await rows(Array.from({ length: 5000 }, (_, i) => `row ${i} of the log`).join("\n"));
+  expect([cut.link.view, cut.link.total, cut.open().output.total]).toEqual([true, 5000, 5000]);
 }, 60000);
 
 test("a result with no length, from a script of before, is not said to be all there", async () => {

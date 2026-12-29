@@ -3,7 +3,8 @@
 // object allows, the required ones, step ids from 1, agent-only fields, results joined to a
 // call of their own step) and against golden files in test/fixtures/atif.
 // UPDATE=1 bun test test/atif.test.js writes the golden files again.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, mkdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +13,8 @@ import { newSession, apply, parseChunk, nextChunk, replaced, rewindTail } from "
 import { trajectories } from "../mods/agent-threads/core/trajectory.js";
 import { atif } from "../mods/agent-threads/core/atif.js";
 import { problems } from "./atif-schema.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const core = join(root, "mods/agent-threads/core");

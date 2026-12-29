@@ -2,13 +2,16 @@
 // folded into the trajectory shape (core/trajectory.js), against golden files in
 // test/fixtures/trajectory.
 // UPDATE=1 bun test test/trajectory.test.js writes the golden files again.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply, parseChunk, nextChunk, replaced, rewindTail, sessionStats } from "../mods/agent-threads/core/turns.js";
 import { trajectory, trajectories } from "../mods/agent-threads/core/trajectory.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const extractor = join(root, "mods/agent-threads/core/extract.sh");

@@ -44,12 +44,13 @@ select json_object('id', id, 'k', 'in',
 from o
 union all
 -- A result that fills the panel's 24 KB also has its whole length (calls.sh outmore).
+-- length() stops at a NUL, so a result with one gives no length: there may be more.
 select json_patch(json_object('id', id, 'k', 'out',
   'ts', case when t1 is null then null else strftime('%Y-%m-%dT%H:%M:%fZ', t1 / 1000.0, 'unixepoch') end,
   'err', json(failed),
   'out', substr(txt, 1 + :off, :cap) || case when :mark = 1 and length(txt) > :cap then char(10) || char(10) || '… (cut at 4,194,304 characters of ' || length(txt) || ')' else '' end, 'lines', length(txt) - length(replace(txt, char(10), '')) + 1,
   'ms', case when t0 is null or t1 is null then null else t1 - t0 end),
-  case when :cap = 24576 and length(txt) >= :cap then json_object('chars', length(txt)) else '{}' end)
+  case when :cap = 24576 and length(txt) >= :cap and not instr(txt, char(0)) then json_object('chars', length(txt)) else '{}' end)
 from o where status in ('completed', 'error') and :page = 0
 union all
 -- A page of the result (calls.sh --page out): the same line, and the result's whole length.
