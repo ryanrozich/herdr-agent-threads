@@ -7,10 +7,12 @@
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Threads, modDir } from "./render-harness.js";
+import { Threads, modDir, setup } from "./render-harness.js";
 // The classes the loop names and the file of each (namedIn, fileOf) are read in
 // test/pane-files.js, which the tests that read the pane's whole text use too.
 import { fileOf, importsOf, namedIn, paneFiles, partFiles } from "./pane-files.js";
+
+setup();
 
 // The methods a class writes, read from its text: `  name(` at the class's own indent, from the
 // line that opens the class to the `}` that closes it.

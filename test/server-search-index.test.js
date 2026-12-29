@@ -6,7 +6,8 @@
 // within a size. It writes only for a search and stands back for requests, goes when its
 // session file does, and leaves another server's open index alone. The last test runs it
 // under Node, as the daemon does. Small synthetic sessions, with the size it starts at forced low.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,6 +15,8 @@ import { join } from "node:path";
 import { matchPlace, searchTexts } from "../mods/agent-threads/core/turns.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { INDEX_V, MIN_BYTES, cacheDir, indexable, listIndexes, probe, tidy } from "../mods/agent-threads/server/searchindex.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const dirs = [];
 const servers = [];

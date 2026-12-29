@@ -6,13 +6,16 @@
 // changes as pushes ({ push: seq, sub, kind, since, ok }), at most `credits` the client has not
 // acknowledged (ack { upto }); what changes meanwhile is merged into the next push.
 // The pane's side, through gpui-kit's WebSocket as measured, is test/ws-local.test.js.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFile } from "node:child_process";
 import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { connect } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { daemonEnv, daemonPaths, root, rpcSh, sleep, startDaemon, stopDaemons } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const homes = [];
 const sockets = [];

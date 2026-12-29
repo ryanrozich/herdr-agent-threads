@@ -2,7 +2,7 @@
 // and tests/unit/agents/installed/test_claude_code_trajectory.py at 110c71b32c268e1d113c3856869202842f8e37a6 (0.26.0).
 // Copyright the Harbor authors. Apache-2.0; see LICENSE. Cases: CODEX_CASES in codex-cases.js.
 // Changed from Harbor's original: this runner is ours (pytest's role); it runs each case through our export's command line.
-import { expect, test } from "bun:test";
+import { expect, test, setDefaultTimeout } from "bun:test";
 import { AssertionError } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -10,6 +10,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { CODEX_CASES } from "./codex-cases.js";
 import { checkCase } from "./differences.js";
+import { TEST_LIMIT_MS } from "../limits.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
+
 const cli = join(import.meta.dir, "../../mods/agent-threads/core/atif.js");
 // A case's export, or null when the export says exactly "no turns" (exit 1); anything else throws.
 const run = (files) => {

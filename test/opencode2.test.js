@@ -1,13 +1,16 @@
 // bun test: opencode.sh over a synthetic OpenCode 2.x database (session_v2 and session_message),
 // built here in the shape OpenCode 2.2.5 writes, with made-up text. A 2.x message is one row
 // typed user, assistant, idle, system or compaction, and a reply belongs to the prompt before it.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { Database } from "bun:sqlite";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply, rewindTail, parseChunk, replaced, reply, stats } from "../mods/agent-threads/core/turns.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const script = join(root, "mods/agent-threads/core/opencode.sh");
