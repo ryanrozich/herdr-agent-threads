@@ -127,7 +127,7 @@ Reply:
 | `capabilities` | One entry for each op this connection can send, by name: `rev`, the op's revision, an integer from 1 that rises when the op gains a field, and the bounds of its fields (the table below). A client uses an op only when it is listed, and keeps its own way of doing the work otherwise. |
 | `codes` | Every error code the server can answer (see "Errors"). |
 | `deadline_max` | The longest `deadline_ms`, 120,000. |
-| `pushes` | The kinds of push this connection can get after `subscribe`: empty on a line, and the five kinds over the WebSocket. |
+| `pushes` | The kinds of push this connection can get after `subscribe`: empty on a line, and the six kinds over the WebSocket. |
 
 | Op | Bounds in its `capabilities` entry |
 | --- | --- |
@@ -145,7 +145,7 @@ Reply:
 | `steps` | `steps_max` |
 | `export` | `atif` (the version of the trajectory form, `ATIF-v1.7`), `max_min`, `max_max` |
 | `pins` | `limit` (the most pins a session has in the pane, 7) |
-| `subscribe` | `credits_default`, `credits_max` |
+| `subscribe` | `credits_default`, `credits_max`; `sv`, `max_q` (revision 2, which has `search`) |
 
 A server from before `capabilities` answers the fields above it only. A client that finds no `capabilities` treats every op in `ops` as revision 1, and sends neither `cancel` nor `deadline_ms`.
 
@@ -633,9 +633,9 @@ The machine's daemon also listens on a WebSocket, for a client on the same compu
 
 The call connects to the daemon's socket before it prints, so the file of a daemon that was killed is not given out. It exits 7 when no daemon answers.
 
-**The first message** on a connection is `hello` with the token, `{ "id": "h", "v": 1, "op": "hello", "token": "…" }`. Any other first message, or another token, answers the error `bad_token`, and the server closes the connection. So does a connection that sends no good hello within 5 seconds.
+**The first message** on a connection is `hello` with the token, `{ "id": "h", "v": 1, "op": "hello", "token": "…" }`. Any other first message, or another token, answers the error `bad_token`, and the server closes the connection. A connection that sends no good hello within 5 seconds of its handshake, or within 10 seconds of connecting, is closed too. `hello`'s reply names the server's process and run (`pid`, `gen`). When they are not the ones in the file, another program has the port of a server that is gone: close the connection and read the file again.
 
-**Limits.** A message from the client over 8,388,608 bytes (8 MiB) closes the connection. Replies keep the reply limit of a line, and a push is under it too.
+**Limits.** From its handshake up to its hello a connection may send 4,096 bytes in all, that message, its frames' heads and any pings included. At most 64 connections without a good hello stay open, plain HTTP ones counted: a new one closes the oldest. After it a message from the client may be 8,388,608 bytes (8 MiB). A longer one closes the connection with the code 1009, as soon as its length is announced. Replies keep the reply limit of a line, and a push is under it too.
 
 ### `subscribe`
 
@@ -645,10 +645,11 @@ Starts pushes for one session. A connection can hold several subscriptions.
 | --- | --- |
 | `cursor` | A cursor or `null`: how far the client has read. With `null` the first push carries every turn. |
 | `credits` | Optional. How many pushes the connection may have out that the client has not acknowledged, an integer from 1 to 6. 4 when not given. It is one number for the whole connection, and the last `subscribe` that gives it sets it. |
+| `search` | Optional, or `null`. An object, `{ "q": "error" }`: push the matches of these words in place of the session's turns (see "A search's pushes"). Revision 2. |
 
-Reply: `sub` (the subscription's number, for its pushes and for `unsubscribe`) and `credits` (the connection's number now).
+Reply: `sub` (the subscription's number, for its pushes and for `unsubscribe`) and `credits` (the connection's number now). With `search` also `sv`, the search version.
 
-A push follows whenever the session is past the subscription's cursor:
+A push follows whenever the session is past the subscription's cursor (with `search`, see "A search's pushes"):
 
 ```json
 { "v": 1, "push": 1, "sub": 1, "kind": "appended", "since": null, "ok": { } }
@@ -666,13 +667,44 @@ A push follows whenever the session is past the subscription's cursor:
 | --- | --- | --- |
 | `appended` | The session has more turns than at the last push. A subscription's first push of turns is always this kind. | What `turns` answers for `since`: `session`, `count`, `turns`, `next`, `cursor`, `loaded`, `missing` and `replaced`. |
 | `updated` | Turns changed and none was added. | As `appended`. |
-| `replaced` | The subscription's cursor went stale. Drop what is held and pull every turn with `turns`. | `cursor` and `count`. |
+| `replaced` | The subscription's cursor went stale. Drop what is held and pull every turn with `turns`. With `search` the push has every match itself. | `cursor` and `count`. With `search`, see "A search's pushes". |
 | `new` | Other transcripts appeared in the session's folder. | `fresh` (their paths) and `cursor`. |
-| `ended` | The transcript went away. | `cursor` and `missing: true`. |
+| `ended` | The transcript went away. | `cursor` and `missing: true`. With `search`, `cursor` is the subscription's own, and may be `null`. |
+| `matches` | Only for a subscription with `search`: its matches, or what changed in them. | See "A search's pushes". |
 
-After an `appended`, `updated` or `replaced` push the subscription's cursor is the push's `ok.cursor`. `new` and `ended` leave it where it was. When an `appended` or `updated` push has a `next` that is not `null`, its turns did not all fit: pull the rest with `turns`, sending the push's `since` and that `next`.
+After an `appended`, `updated`, `replaced` or `matches` push the subscription's cursor is the push's `ok.cursor`. `new` and `ended` leave it where it was. When an `appended` or `updated` push has a `next` that is not `null`, its turns did not all fit: pull the rest with `turns`, sending the push's `since` and that `next`.
 
 The server sends a push only while the connection has credit, that is while fewer than `credits` pushes are unacknowledged. What changes meanwhile is not queued one push per change: the next push, once there is credit, carries everything since the subscription's cursor.
+
+#### A search's pushes
+
+With `search` a subscription follows one search in place of the session's turns. Its pushes are of the kinds `matches`, `replaced` and `ended` only. A client that wants the turns too, or a second search, holds a subscription for each. A client sends `search` only when hello gives `subscribe` as revision 2 or more. An older server ignores the field on version 1 and pushes turns (its reply has no `sv`), and on version 2 it refuses the request.
+
+`search` has two keys, and any other is refused in both versions: `q`, the words, as in the `search` op, and `sv`, optional, the search version the client speaks (any other than the server's is refused with `bad_version`).
+
+The `cursor` is `null`, or the cursor of the state the client's matches are of: the `cursor` of its last push, whatever its kind, or that of the first page of a `search` for the same words. With `null` the first push has every match, and is sent also when there is none. When the session moved past the cursor, a first push comes too, with a match changed or not. When it did not, nothing is sent until a match changes. For a transcript the server already knows to be gone nothing is sent until it is back, except that a stale cursor is answered with `replaced`.
+
+The `ok` of a `matches` or a `replaced` push:
+
+| Field | Value |
+| --- | --- |
+| `sv` | The search version. |
+| `from` | `null`: the push names what changed since the last one, and what did not fit in it. A number: `matches` is every match after turn `from`. It is 0 for a push of every match, and higher for a client that came back with a cursor, when the turns up to it did not change. |
+| `matches` | A list of `{ n, in }`, as `search` answers, in order. With `from` `null`: the matches the client was not sent yet, and those whose `in` changed. |
+| `gone` | The numbers of the turns that no longer match, in order. Empty when `from` is a number. |
+| `count` | How many matches the whole session has. |
+| `turns` | How many turns the session has. |
+| `more` | `true`: not all of it fit, and the rest follows in the next pushes by itself, as credit allows. While the transcript is gone nothing follows; the rest comes once it is back. |
+| `cursor` | The subscription's cursor from here on. With `more` it is still the one from before the push (`null` when there was none), so a client that subscribes again before the rest came misses nothing. |
+| `loaded`, `missing` | As in `open`. With `loaded` false the matches are of the part read so far. |
+
+To take a push: when `from` is a number, drop the matches held after that turn. Then drop those in `gone`, and put in those of `matches`, each in place of one held for the same turn.
+
+A change of the session that changes no match gives no push, so a turn that grows and matches already gives none. Three pushes can come with no match changed: the first one, one that says `loaded` changed, and the last one after a `more` whose rest stopped matching. A push names at most 20,000 turns, which keeps it under the reply limit.
+
+`replaced` says that the cursor was stale, or that the transcript was read again from its top. Its `from` is 0 and it starts every match over, so there is nothing to pull.
+
+The server looks through the whole session once, for the first push, and after that only at the turns from the first one that changed. It looks only while the connection has credit.
 
 ### `ack`
 
@@ -755,7 +787,7 @@ These are planned as additions. Until they land a client cannot rely on them:
 - `calls` answers a script's raw output, not fields. `detail` does from revision 2.
 - `detail` pages a call's output only. An input over 16,384 characters is cut, not paged, and there is no page before a `from: "end"` page.
 - The ledger is paged from the newest only.
-- The ledger has no pushes: a client asks again when the session's `seq` moves.
+- The ledger has no pushes: a client asks again when the session's `seq` moves. A subscription follows a session's turns or a search's matches.
 - The ledger lists one session. A reader that joins several sessions gives each row its session's place itself.
 - A session is named by its path and agent in every request, not by an id the server gives.
 - Sender rules are one list for a session. Two clients that send different rules for the same session each undo the other's marks.

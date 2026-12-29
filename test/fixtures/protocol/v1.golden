@@ -356,7 +356,7 @@
 
 # hello with the token: as hello on a line
 > {"id":"ws-hello-2","v":1,"op":"hello","token":"golden-token"}
-< {"id":"ws-hello-2","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","cancel","search","senders.check","ledger","image","thinking","steps","export","pins"],"methods":{"search":1,"ledger":1},"versions":[1,2],"capabilities":{"hello":{"rev":1,"max_versions":16},"open":{"rev":2,"wait_max":25000,"wait_default":20000,"senders_max":64,"rule_chars":1024},"turns":{"rev":3,"wait_max":25000,"wait_default":20000,"max_min":65536,"max_max":1048576,"limit_max":500,"limit_default":50},"turn":{"rev":1},"detail":{"rev":2,"max_min":65536,"max_max":1048576},"calls":{"rev":1,"max_ids":20},"follow":{"rev":2,"wait_max":25000,"page_min":65536,"page_max":983040},"cancel":{"rev":1},"search":{"rev":1,"sv":1,"max_q":1024,"limit_default":2000,"limit_max":20000,"wait_max":25000,"wait_default":20000},"senders.check":{"rev":1,"max_max":10000,"rule_chars":1024,"wait_max":25000,"wait_default":20000},"ledger":{"rev":1,"lv":1,"limit_default":500,"limit_max":5000,"max_min":65536,"max_max":1048576,"wait_max":25000,"wait_default":20000},"image":{"rev":1,"max_min":3072,"max_max":720000},"thinking":{"rev":1,"prompt_chars":2000},"steps":{"rev":1,"steps_max":200},"export":{"rev":1,"atif":"ATIF-v1.7","max_min":65536,"max_max":1048576},"pins":{"rev":1,"limit":7},"subscribe":{"rev":1,"credits_default":4,"credits_max":6},"unsubscribe":{"rev":1},"ack":{"rev":1}},"codes":["bad_json","bad_request","bad_version","unknown_op","bad_cursor","read_failed","internal","bad_token","cancelled","timeout"],"deadline_max":120000,"pushes":["appended","updated","replaced","new","ended"]}}
+< {"id":"ws-hello-2","v":1,"ok":{"server":"agent-threads","v":1,"hash":"golden","gen":"golden","node":"$NODE","pid":"$PID","cap":1048576,"ops":["hello","open","turns","turn","detail","calls","follow","cancel","search","senders.check","ledger","image","thinking","steps","export","pins"],"methods":{"search":1,"ledger":1},"versions":[1,2],"capabilities":{"hello":{"rev":1,"max_versions":16},"open":{"rev":2,"wait_max":25000,"wait_default":20000,"senders_max":64,"rule_chars":1024},"turns":{"rev":3,"wait_max":25000,"wait_default":20000,"max_min":65536,"max_max":1048576,"limit_max":500,"limit_default":50},"turn":{"rev":1},"detail":{"rev":2,"max_min":65536,"max_max":1048576},"calls":{"rev":1,"max_ids":20},"follow":{"rev":2,"wait_max":25000,"page_min":65536,"page_max":983040},"cancel":{"rev":1},"search":{"rev":1,"sv":1,"max_q":1024,"limit_default":2000,"limit_max":20000,"wait_max":25000,"wait_default":20000},"senders.check":{"rev":1,"max_max":10000,"rule_chars":1024,"wait_max":25000,"wait_default":20000},"ledger":{"rev":1,"lv":1,"limit_default":500,"limit_max":5000,"max_min":65536,"max_max":1048576,"wait_max":25000,"wait_default":20000},"image":{"rev":1,"max_min":3072,"max_max":720000},"thinking":{"rev":1,"prompt_chars":2000},"steps":{"rev":1,"steps_max":200},"export":{"rev":1,"atif":"ATIF-v1.7","max_min":65536,"max_max":1048576},"pins":{"rev":1,"limit":7},"subscribe":{"rev":2,"credits_default":4,"credits_max":6,"sv":1,"max_q":1024},"unsubscribe":{"rev":1},"ack":{"rev":1}},"codes":["bad_json","bad_request","bad_version","unknown_op","bad_cursor","read_failed","internal","bad_token","cancelled","timeout"],"deadline_max":120000,"pushes":["appended","updated","replaced","new","ended","matches"]}}
 
 # any op of a line, answered by id: open
 > {"id":"ws-open-1","v":1,"op":"open","file":"$FILE","harness":"claude","wait_ms":20000}
@@ -397,3 +397,17 @@
 # cancel over the WebSocket
 > {"id":"ws-cancel-1","v":1,"op":"cancel","target":"ws-open-1"}
 < {"id":"ws-cancel-1","v":1,"ok":{"target":"ws-open-1","found":false}}
+
+# subscribe to a search: the reply has its version, then a push of every match
+> {"id":"ws-sub-4","v":1,"op":"subscribe","file":"$FILE","harness":"claude","cursor":null,"search":{"q":"test"}}
+< {"id":"ws-sub-4","v":1,"ok":{"sub":2,"credits":4,"sv":1}}
+! {"v":1,"push":2,"sub":2,"kind":"matches","since":null,"ok":{"sv":1,"from":0,"matches":[{"n":1,"in":"turn"},{"n":2,"in":"turn"}],"gone":[],"count":2,"turns":2,"more":false,"cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5812,"seq":"golden.12"},"loaded":true,"missing":false}}
+
+# subscribe to a search from a cursor of another server run: every match, replaced
+> {"id":"ws-sub-5","v":1,"op":"subscribe","file":"$FILE","harness":"claude","cursor":{"head":null,"offset":0,"seq":"other.0"},"search":{"q":"test"}}
+< {"id":"ws-sub-5","v":1,"ok":{"sub":3,"credits":4,"sv":1}}
+! {"v":1,"push":3,"sub":3,"kind":"replaced","since":{"head":null,"offset":0,"seq":"other.0"},"ok":{"sv":1,"from":0,"matches":[{"n":1,"in":"turn"},{"n":2,"in":"turn"}],"gone":[],"count":2,"turns":2,"more":false,"cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5812,"seq":"golden.12"},"loaded":true,"missing":false}}
+
+# subscribe to a search with no words: bad_request
+> {"id":"ws-sub-6","v":1,"op":"subscribe","file":"$FILE","harness":"claude","cursor":null,"search":{}}
+< {"id":"ws-sub-6","v":1,"error":{"code":"bad_request","message":"q must be a non-empty string","retry":"no"}}
