@@ -145,6 +145,7 @@ Reply:
 | `steps` | `steps_max` |
 | `export` | `atif` (the version of the trajectory form), `max_min`, `max_max` |
 | `pins` | `limit` (the most pins a session has in the pane, 7) |
+| `pins.save` | `limit`, `max_bytes` |
 | `subscribe` | `credits_default`, `credits_max` |
 
 A server from before `capabilities` answers the fields above it only. A client that finds no `capabilities` treats every op in `ops` as revision 1, and sends neither `cancel` nor `deadline_ms`.
@@ -594,6 +595,24 @@ A pin:
 | `seen` | How much of the turn the person had seen: `len`, the reply's length, and `fu`, its follow-ups. A longer reply is new to them. |
 | `anchor` | Where in the turn they were reading, the pane's own `[part, place]`. Left out or `null` at the turn's top. |
 
+### `pins.save`
+
+Changes a session's pins: the list sent takes the place of the one the client read. It is refused when the pins changed since, so no pin is lost. Open panes show a save within a second or so.
+
+| Request field | Value |
+| --- | --- |
+| `on` | Optional, as in `pins`. |
+| `version` | The `version` the client read the pins at. |
+| `pins` | The whole list as it is to be, 0 to 7 pins (hello's `limit`) and at most 65,536 bytes of JSON. Each has `id`, `n`, `text`, `at` and `seen`, and may have `anchor`, as `pins` gives them. No `id` is in it twice. A field this page does not name is kept, so send back a pin as you read it. |
+
+Reply: `pins` and `version`, as they are now.
+
+When the pins are at another version the error is `conflict`, whose `version` field says which. Read them again, put the change in, and save at that version.
+
+This is the one op that writes a file of a person's, and `pins.json` is the only one it writes. The other sessions in it stay as they are, except that those with no change for 90 days are left out, as in a pane's own save. A machine with no Herdr folder answers `bad_request`. A pins file that does not parse answers `read_failed` and is left alone.
+
+**What the version does not cover.** A pane saves the pins as it has them, without a version. A pin changed in a pane in the same moment on the same session is written over the client's save.
+
 ## Sender rules
 
 A sender rule marks a prompt typed in the terminal as a message from another agent, and names the sender. A client sends its rules as the list the mod keeps under `senders` in its settings file:
@@ -729,6 +748,7 @@ An error reply has a `code` from this list, a `message` for a person, and `retry
 | `internal` | `later` | A fault in the server. |
 | `bad_token` | `no` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
 | `cancelled` | `no` | The request was ended by `cancel`, or its connection closed, or it was a `search` that a newer search on the same `stream` took the place of. |
+| `conflict` | `restart` | A `pins.save` named a version that is not the pins' any more. The error's `version` field has the one they are at. Nothing was changed. Read the pins again. |
 | `timeout` | `later` | The request ran past its `deadline_ms` and has nothing to answer with (`turn`, `calls`, `detail`, `export`). |
 
 A transcript that is not there is not an error. The reply says `missing: true`.

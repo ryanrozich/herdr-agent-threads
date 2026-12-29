@@ -1,0 +1,157 @@
+// bun test: the op pins.save (docs/protocol.md, server/pins.js): a client changes a session's
+// pins at the version it read them at, a change made on a stale version is refused with nothing
+// lost, and no file but pins.json changes. Everything here is made up.
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PIN_LIMIT, parsePins, pinsText } from "../mods/agent-threads/pins.js";
+import { createServer } from "../mods/agent-threads/server/index.js";
+import { pinsFile, writePins } from "../mods/agent-threads/server/pins.js";
+import { PINS_BYTES, capabilities, check } from "../mods/agent-threads/server/protocol.js";
+import { serve } from "./server-harness.js";
+
+setDefaultTimeout(60000);
+
+const dir = mkdtempSync(join(tmpdir(), "threads-srv-pins-save-"));
+const servers = [];
+afterAll(() => { for (const s of servers) s.close(); rmSync(dir, { recursive: true, force: true }); });
+let made = 0;
+const file = "/w/projects/acme-web/00000000-0000-4000-8000-000000000042.jsonl";
+const session = { file, harness: "claude" };
+const KEY = "claude:00000000-0000-4000-8000-000000000042";
+const pin = (n) => ({ id: `179352435${n}|abc${n}|1`, n, text: `Question ${n}`, at: 1793524500000 + n, seen: { len: 10 * n, fu: 0 }, anchor: ["md", "0.2"] });
+const store = (sessions) => pinsText({ version: 1, sessions: Object.fromEntries(Object.entries(sessions).map(([k, pins]) => [k, { at: Date.now() - 1000, pins }])) });
+function machine(text, opts = {}) {
+  const appHome = join(dir, `herdr-${++made}`);
+  mkdirSync(join(appHome, "data/agent-threads"), { recursive: true });
+  if (text != null) writeFileSync(pinsFile(appHome), text);
+  const server = createServer({ appHome, ...opts });
+  servers.push(server);
+  const ask = async (op, req = {}) => JSON.parse(await server.handle(JSON.stringify({ id: "p", v: 2, op, ...session, ...req })));
+  return { appHome, ask, read: () => parsePins(readFileSync(pinsFile(appHome), "utf8")).store.sessions };
+}
+// Every file under a folder with what it holds.
+const files = (root) => Object.fromEntries(readdirSync(root, { recursive: true, withFileTypes: true }).filter((e) => !e.isDirectory()).map((e) => [join(e.parentPath, e.name).slice(root.length + 1), readFileSync(join(e.parentPath, e.name), "utf8")]));
+
+test("of two clients that read one version, the second to save is refused, told the version there is, and no pin is lost", async () => {
+  const M = machine(store({ [KEY]: [pin(1)], "claude:other": [pin(9)] }));
+  const [a, b] = [(await M.ask("pins")).ok, (await M.ask("pins")).ok];
+  expect(a.version).toBe(b.version);
+  const first = await M.ask("pins.save", { version: a.version, pins: [...a.pins, pin(2)] });
+  expect(first.ok.pins).toEqual([pin(1), pin(2)]);
+  const second = await M.ask("pins.save", { version: b.version, pins: [...b.pins, pin(3)] });
+  expect(second.error).toMatchObject({ code: "conflict", retry: "restart", version: first.ok.version });
+  expect(M.read()[KEY].pins).toEqual([pin(1), pin(2)]);
+  // It reads again, puts its pin in and saves at that version.
+  const now = (await M.ask("pins")).ok;
+  expect(now).toEqual(first.ok);
+  expect((await M.ask("pins.save", { version: now.version, pins: [...now.pins, pin(3)] })).ok.pins).toEqual([pin(1), pin(2), pin(3)]);
+  expect(M.read()["claude:other"].pins).toEqual([pin(9)]);
+});
+
+test("of two saves sent at once at one version, one is taken and one is refused", async () => {
+  const M = machine(null);
+  const { version } = (await M.ask("pins")).ok;
+  const both = await Promise.all([pin(1), pin(2)].map((p) => M.ask("pins.save", { version, pins: [p] })));
+  expect(both.filter((r) => r.ok).length).toBe(1);
+  expect(both.find((r) => r.error).error.version).toBe(both.find((r) => r.ok).ok.version);
+  expect(M.read()[KEY].pins).toEqual(both.find((r) => r.ok).ok.pins);
+});
+
+test("a pane's save between a client's read and its save is not written over", async () => {
+  const M = machine(store({ [KEY]: [pin(1)] }));
+  const { version } = (await M.ask("pins")).ok;
+  writeFileSync(pinsFile(M.appHome), store({ [KEY]: [pin(1), pin(4)] }));
+  expect((await M.ask("pins.save", { version, pins: [] })).error.code).toBe("conflict");
+  expect(M.read()[KEY].pins).toEqual([pin(1), pin(4)]);
+  // One in the moment between the server's own read and its write is seen too.
+  const before = readFileSync(pinsFile(M.appHome), "utf8");
+  const pane = store({ [KEY]: [pin(5)] });
+  writeFileSync(pinsFile(M.appHome), pane);
+  expect(writePins(M.appHome, "lost", before)).toBe(false);
+  expect(files(M.appHome)).toEqual({ "data/agent-threads/pins.json": pane });
+});
+
+test("saving a pin changes pins.json and no other file", async () => {
+  const home = join(dir, "home");
+  const appHome = join(home, ".config/herdr-app");
+  mkdirSync(join(appHome, "data/agent-threads"), { recursive: true });
+  const projects = join(home, "projects");
+  mkdirSync(projects);
+  const own = join(projects, "s.jsonl");
+  writeFileSync(own, `${JSON.stringify({ type: "user", uuid: "00000000-0000-4000-9000-000000000001", timestamp: "2026-11-01T09:10:00.000Z", message: { role: "user", content: "Hello" } })}\n`);
+  writeFileSync(join(appHome, "data/agent-threads/settings.json"), "{}\n");
+  writeFileSync(pinsFile(appHome), store({ "claude:s": [pin(1)] }));
+  const env = { HOME: home, HERDR_APP_HOME: "" };
+  const S = serve(env);
+  try {
+    const at = { file: own, harness: "claude" };
+    expect((await S.ask({ op: "open", ...at })).ok.count).toBe(1);
+    const before = files(home);
+    const { version, pins } = (await S.ask({ op: "pins", ...at })).ok;
+    expect((await S.ask({ op: "pins.save", ...at, version, pins: [...pins, pin(2)] })).ok.pins).toEqual([pin(1), pin(2)]);
+    const after = files(home);
+    expect(Object.keys(after).sort()).toEqual(Object.keys(before).sort());
+    expect(Object.keys(after).filter((f) => after[f] !== before[f])).toEqual([".config/herdr-app/data/agent-threads/pins.json"]);
+  } finally { S.close(); }
+});
+
+test("a session's last pin taken off takes the session out, and the first save makes the file", async () => {
+  const M = machine(null);
+  const none = (await M.ask("pins")).ok;
+  const one = (await M.ask("pins.save", { version: none.version, pins: [pin(1)] })).ok;
+  expect(M.read()).toMatchObject({ [KEY]: { pins: [pin(1)] } });
+  expect(statSync(pinsFile(M.appHome)).mode & 0o777).toBe(0o600);
+  expect((await M.ask("pins.save", { version: one.version, pins: [] })).ok).toEqual(none);
+  expect(M.read()).toEqual({});
+});
+
+test("a field a pin has that the server does not know is kept, and a list that is the same is not written again", async () => {
+  const odd = { ...pin(1), colour: "teal" };
+  const M = machine(store({ [KEY]: [odd] }));
+  const { version, pins } = (await M.ask("pins")).ok;
+  const was = statSync(pinsFile(M.appHome)).mtimeMs;
+  expect((await M.ask("pins.save", { version, pins })).ok).toEqual({ version, pins });
+  expect(statSync(pinsFile(M.appHome)).mtimeMs).toBe(was);
+  await M.ask("pins.save", { version, pins: [...pins, pin(2)] });
+  expect(M.read()[KEY].pins).toEqual([odd, pin(2)]);
+});
+
+test("a linked pins file stays a link and keeps its mode", async () => {
+  const M = machine(null);
+  const real = join(dir, "dotfiles-pins.json");
+  writeFileSync(real, store({ [KEY]: [pin(1)] }), { mode: 0o640 });
+  symlinkSync(real, pinsFile(M.appHome));
+  const { version } = (await M.ask("pins")).ok;
+  expect((await M.ask("pins.save", { version, pins: [pin(2)] })).ok.pins).toEqual([pin(2)]);
+  expect(lstatSync(pinsFile(M.appHome)).isSymbolicLink()).toBe(true);
+  expect(statSync(real).mode & 0o777).toBe(0o640);
+  expect(M.read()[KEY].pins).toEqual([pin(2)]);
+});
+
+test("a pins file that does not parse is left alone, and a machine with no Herdr folder gets none", async () => {
+  const torn = '{ "version": 1, "sessions": {';
+  const M = machine(torn);
+  expect((await M.ask("pins.save", { version: "0", pins: [] })).error.code).toBe("read_failed");
+  expect(files(M.appHome)).toEqual({ "data/agent-threads/pins.json": torn });
+  const away = join(dir, "no-herdr-here");
+  const S = machine(null, { appHome: away });
+  const { version } = (await S.ask("pins")).ok;
+  expect((await S.ask("pins.save", { version, pins: [pin(1)] })).error).toMatchObject({ code: "bad_request", retry: "no" });
+  expect(existsSync(away)).toBe(false);
+});
+
+test("hello lists the op, and a list the pane could not hold is refused by the field", () => {
+  expect(capabilities()["pins.save"]).toEqual({ rev: 1, limit: PIN_LIMIT, max_bytes: PINS_BYTES });
+  const why = (pins, x = {}) => check({ id: 1, v: 2, op: "pins.save", ...session, version: "v", pins, ...x })?.message ?? null;
+  expect(why([])).toBe(null);
+  expect(why([pin(1), { ...pin(2), anchor: null }, { ...pin(3), anchor: undefined }], { on: "mini" })).toBe(null);
+  expect(why(undefined)).toContain("pins must be a list");
+  expect(why([], { version: "" })).toContain("version");
+  expect(why([], { on: "" })).toContain("on must be");
+  expect(why(Array.from({ length: PIN_LIMIT + 1 }, (_, i) => pin(i + 1)))).toContain(`at most ${PIN_LIMIT}`);
+  expect(why([pin(1), pin(1)])).toContain("twice");
+  for (const [k, v] of [["id", ""], ["n", 0], ["text", "x".repeat(81)], ["at", "now"], ["seen", { len: 1 }], ["anchor", "md"]]) expect(why([{ ...pin(1), [k]: v }])).toContain(`pins[0].${k}`);
+  expect(why([{ ...pin(1), more: "x".repeat(PINS_BYTES) }])).toContain("bytes");
+});

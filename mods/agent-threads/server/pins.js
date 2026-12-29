@@ -1,11 +1,12 @@
 // agent-threads session server: the pins this machine keeps for a session, from the mod's own
 // file, <Herdr's folder>/data/agent-threads/pins.json (pins.js has its format). It is read again
-// for each request, so an answer has what a pane saved a moment ago.
+// for each request, so an answer has what a pane saved a moment ago, and a save (writePins) goes
+// over what it holds then. This is the only file of a person's that the server writes.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { idOfFile } from "../core/ids.js";
-import { parsePins } from "../core/pinfile.js";
+import { parsePins, pinsText } from "../core/pinfile.js";
 
 // Herdr's folder as the server's environment has it, or null with no home.
 export function appHomeOf(env = process.env) {
@@ -38,4 +39,45 @@ export function pinsOf(text, key) {
   const { store, error } = parsePins(text);
   const pins = (Object.hasOwn(store.sessions, key) ? store.sessions[key].pins : null) ?? [];
   return { store, error, pins, version: pinsVersion(pins) };
+}
+
+// Puts text in the pins file in place of before (null for no file): written whole beside it and
+// then renamed, so no reader sees half of one. false, and nothing changed, when the file no
+// longer holds before. A link is followed and stays one, and the file keeps its mode.
+export function writePins(appHome, text, before) {
+  let file = pinsFile(appHome);
+  mkdirSync(dirname(file), { recursive: true });
+  try { file = realpathSync(file); } catch { /* no file yet */ }
+  let mode = 0o600;
+  try { mode = statSync(file).mode & 0o777; } catch { /* no file yet */ }
+  const temp = `${file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temp, text, { mode });
+    if (pinsRead(appHome) !== before) { unlinkSync(temp); return false; }
+    renameSync(temp, file);
+    return true;
+  } catch (err) {
+    try { unlinkSync(temp); } catch { /* not made, or gone */ }
+    throw err;
+  }
+}
+
+// Saves a session's pins as the client that read them at `version` has them: { pins, version }
+// as they are now, { stale } with the version there is when that is not the client's, or
+// { error }. Another writer between the read and the write (a pane) is read again.
+const TRIES = 3;
+export function savePins(appHome, key, version, pins, now) {
+  if (!appHome || !existsSync(appHome)) return { none: true };
+  for (let i = 0; i < TRIES; i++) {
+    const before = pinsRead(appHome);
+    const had = pinsOf(before, key);
+    if (had.error) return { error: had.error };
+    if (had.version !== version) return { stale: had.version };
+    const next = pinsVersion(pins);
+    if (next === version) return { pins, version };
+    if (pins.length) had.store.sessions[key] = { at: now, pins };
+    else delete had.store.sessions[key];
+    if (writePins(appHome, pinsText(had.store, now), before)) return { pins, version: next };
+  }
+  return { error: "pins.json changed each time it was to be written" };
 }

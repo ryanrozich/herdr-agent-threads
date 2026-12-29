@@ -4,7 +4,8 @@
 // every path from paths() (built from runDir(): the run folder) and name no other, and in
 // searchindex.js's ownFolder, dropFiles and touch, which write only the search index's own
 // folder and files in it named as an index is, and follow.js's makeBox, dropBox, takeReq and
-// answer, which write only in the box they are given. core/rpc.sh writes only in that box.
+// answer, which write only in the box they are given, and pins.js's writePins, which writes only
+// the mod's pins.json. core/rpc.sh writes only in that box.
 // test/readonly.test.js leaves server/ to this file, since none of it runs in
 // Herdr.
 import { expect, test } from "bun:test";
@@ -14,7 +15,7 @@ import { join } from "node:path";
 
 const mod = join(import.meta.dir, "../mods/agent-threads");
 const ALLOWED = ["ownDir", "writePid", "writeWs", "dropOwn"];
-const WRITERS = { "daemon.js": ALLOWED, "searchindex.js": ["ownFolder", "dropFiles", "touch"], "follow.js": ["makeBox", "dropBox", "takeReq", "answer"] };
+const WRITERS = { "daemon.js": ALLOWED, "searchindex.js": ["ownFolder", "dropFiles", "touch"], "follow.js": ["makeBox", "dropBox", "takeReq", "answer"], "pins.js": ["writePins"] };
 const WRITES = /\b(writeFile|writeFileSync|appendFile|appendFileSync|mkdir|mkdirSync|mkdtemp|mkdtempSync|rm|rmSync|rmdir|rmdirSync|unlink|unlinkSync|rename|renameSync|copyFile|copyFileSync|symlink|symlinkSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|utimes|utimesSync|createWriteStream|fs\/promises|cp|cpSync)\b/;
 
 // [name, first line, last line] of every top-level function in a file.
@@ -126,6 +127,18 @@ test("the search index writes only its own folder: files named as an index is, a
   expect(opens.sort()).toEqual(['searchindex.js: ":memory:"', "searchindex.js: join(dir, name)"]);
   // The folder is the one the daemon names: the user's cache folder, never beside a transcript.
   expect(readFileSync(join(dir, "daemon.js"), "utf8")).toContain("{ dir: cacheDir(), ");
+});
+
+test("writePins writes only pins.json: beside it under a name of its own, then in its place", () => {
+  const lines = readFileSync(join(mod, "server/pins.js"), "utf8").split("\n");
+  const [, from, to] = functions(lines).find(([n]) => n === "writePins");
+  const body = lines.slice(from + 1, to).map((l) => l.replace(/\/\/.*$/, "").trim());
+  expect(body.slice(0, 3)).toEqual(["let file = pinsFile(appHome);", "mkdirSync(dirname(file), { recursive: true });", "try { file = realpathSync(file); } catch { /* no file yet */ }"]);
+  expect(body).toContain("const temp = `${file}.${process.pid}.tmp`;");
+  const writes = body.flatMap((l) => [...l.matchAll(new RegExp(`${WRITES.source}\\((.*?)[,)]`, "g"))].map((m) => `${m[1]} ${m.at(-1)}`));
+  expect(writes).toEqual(["mkdirSync dirname(file", "writeFileSync temp", "unlinkSync temp", "renameSync temp", "unlinkSync temp"]);
+  expect(body.filter((l) => /^(let |const )?(file|temp) = /.test(l)).length).toBe(2);
+  expect(lines).toContain('export const pinsFile = (appHome) => join(appHome, "data/agent-threads/pins.json");');
 });
 
 test("core/rpc.sh writes only in the follow box and runs only node", () => {

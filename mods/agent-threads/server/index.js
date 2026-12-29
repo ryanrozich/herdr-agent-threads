@@ -6,8 +6,8 @@
 // the same connection has in flight, and closing the connection ends all of them.
 //
 // Each session is built as the mod's own reader builds it (main.js Threads.read), from the
-// same extractors, and nothing of the budget: the server only reads transcripts and writes
-// nothing. A Claude Code transcript is read in this process (extract.js), the rest, and what
+// same extractors, and nothing of the budget: the server only reads transcripts, and
+// the one file of a person's it writes is the mod's pins.json (pins.js). A Claude Code transcript is read in this process (extract.js), the rest, and what
 // that leaves, by the scripts run as child processes.
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
@@ -24,7 +24,7 @@ import { watchSession, watchFolder } from "./watch.js";
 import { extractChunk } from "./extract.js";
 import { imagePage, imageStore } from "./image.js";
 import { createExports } from "./export.js";
-import { pinsKey, pinsOf, pinsRead } from "./pins.js";
+import { pinsKey, pinsOf, pinsRead, savePins } from "./pins.js";
 import { readThinking, seekArgs, thinkArgs, thinkChunks, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
 import { newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
 
@@ -999,6 +999,14 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     const line = JSON.stringify(reply(req.id, { pins: got.pins, version: got.version }, req.v));
     return Buffer.byteLength(line) + 1 <= CAP ? line : JSON.stringify(failure(req.id, "read_failed", "the session's pins are over the reply limit", req.v));
   }
+  // With no await in it, so of two saves at one version the second finds the first's.
+  function pinsSave(req) {
+    const got = savePins(appHome, pinsKey(req), req.version, req.pins, now());
+    if (got.none) return JSON.stringify(failure(req.id, "bad_request", "this machine has no Herdr folder to keep pins in", req.v));
+    if (got.error) return JSON.stringify(failure(req.id, "read_failed", got.error, req.v));
+    if (got.stale) return JSON.stringify(failure(req.id, "conflict", `the pins changed: they are at version ${got.stale}`, req.v, { version: got.stale }));
+    return JSON.stringify(reply(req.id, { pins: got.pins, version: got.version }, req.v));
+  }
 
   // What a subagent did (core/steps.js): its own transcript, read on from where the last request
   // for it ended, as its newest steps and the whole run's counts.
@@ -1453,6 +1461,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           case "steps": return steps(req, signal);
           case "export": return exports.answer(req, signal);
           case "pins": return pins(req);
+          case "pins.save": return pinsSave(req);
         }
         return JSON.stringify(failure(id, "unknown_op", "unknown op", v));
       })();
