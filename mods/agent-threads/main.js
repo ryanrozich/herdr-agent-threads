@@ -167,6 +167,7 @@ import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBy
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
+import { PAGE_MAX, notePull, readDue } from "./farfollow.js";
 import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, endShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
@@ -1758,7 +1759,8 @@ export default class Threads extends View {
     cx.timer.every(5000, (cx) => hostScope(() => {
       // Resting: what this would read is read once the window is on screen again (wake).
       if (this.forgotten || this.resting) return;
-      if (this.status() === "working") { this.read(cx); cx.notify(); }
+      // Not beside a follow that is out on another machine, but now and then (farfollow.js).
+      if (this.status() === "working" && this.farDue()) { this.read(cx); cx.notify(); }
       if (this.res.kind === "pending" || this.res.pendingId) this.resolve(cx);
       // The session's machine could not be reached: asked again now and then, so the pane
       // comes back without a press on Retry.
@@ -3427,8 +3429,16 @@ export default class Threads extends View {
         if (this.mem) holdRead(this.mem, gen, Date.now(), true);
         let r;
         if (!io.of && !this.wsPush) this.catchLate(s, cx, gen, readId);
-        // A push this computer's server sent (wsTake) stands for the first page.
-        try { r = (page === 0 && !next && !io.of && this.wsTake(s)) || (await rpcOn(s.on, "turns", { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }, this)); } catch (e) {
+        // A push this computer's server sent, or the page a follow brought (wsTake), stands for
+        // the first page.
+        const first = page === 0 && !next && !io.of;
+        try {
+          r = first ? this.wsTake(s) : null;
+          if (!r) {
+            const asked = rpcOn(s.on, "turns", { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }, this);
+            r = await (first && s.on && s.cursor ? this.orPushed(s, asked) : asked);
+          }
+        } catch (e) {
           // A next token the server refuses (its daemon was replaced between two pages, or the
           // session read again from the top): the round starts again from page 1, at most
           // ROUND_RESTARTS times. One ended because its pane closed (cancelled) just stops.
@@ -3557,6 +3567,7 @@ export default class Threads extends View {
     s.calls = new Map();
     s.xTurn = null;
     s.cursor = last.cursor;
+    notePull(s);
     s.missing = Boolean(last.missing);
   }
   // Session s read again from another server (a daemon that was replaced, or one that let the
@@ -3880,7 +3891,7 @@ export default class Threads extends View {
   wsTake(s) {
     const p = this.wsPush;
     this.wsPush = null;
-    if (!p || s.on || p.file !== s.file || !p.ok) return null;
+    if (!p || (p.on ?? null) !== (s.on ?? null) || p.file !== s.file || !p.ok) return null;
     // It ends where the pane is: the read that was out brought its turns already.
     if (s.loaded && this.wsBehind(s, p.ok.cursor)) return SAME;
     const a = parseSeq(p.since?.seq);
@@ -3890,6 +3901,30 @@ export default class Threads extends View {
     const head = s.cursor.head ?? null;
     if ((p.since.head ?? null) !== head || (p.ok.cursor.head ?? null) !== head) return null;
     return p.ok;
+  }
+  // The page a follow on another machine brought with a change (p, as wsPush), given to the pane
+  // that reads s: a turns request of its own already out takes it in place of its reply.
+  farPushed(s, p, cx) {
+    const by = readerOf(s) ?? this;
+    if (by === this || by.farTake) by.wsPush = p;
+    if (by.farTake) by.farTake(); else this.read(cx);
+    cx.notify();
+  }
+  // The reply to a turns request out on another machine (asked), or the page a follow brings
+  // meanwhile, whichever comes first.
+  async orPushed(s, asked) {
+    try {
+      for (;;) {
+        const r = await Promise.race([asked, new Promise((take) => { this.farTake = () => take(null); })]);
+        const got = r ?? this.wsTake(s);
+        if (got) return got;
+      }
+    } finally { this.farTake = null; this.wsPush = null; }
+  }
+  // Whether the 5 s timer reads the session while its agent works: yes on this computer.
+  farDue() {
+    const s = this.current();
+    return !s?.on || readDue(s, windowState().waits?.get(fileKey(s.on, s.file))?.farOut);
   }
   // One turn sent in pieces (turn), from char 0 until the whole of it is here. Each later piece
   // names the version the first one gave (tv), so the server cuts it from the same text; one
@@ -4274,7 +4309,7 @@ export default class Threads extends View {
           if (this.resting) { await cx.sleep(1000); continue; }
           this.srvSeen(cx, s.on, serverOn(s.on));
           // Read through the machine's session server: its follow, a long poll that returns at a
-          // change (read with turns since the cursor), a new transcript in the folder (looked up,
+          // change, with the turns since the cursor (page: read from there), a new transcript in the folder (looked up,
           // as /clear), the file gone, or after the wait. One that fails waits a second, and the
           // next round runs slice 1's wait once the server is lost (serverOn false).
           if (serverOn(s.on)) {
@@ -4282,7 +4317,9 @@ export default class Threads extends View {
             // 1's reader took over): the read sets the cursor first.
             if (!s.srv && s.loaded && !this.reading) this.read(cx);
             if (!s.srv || !s.cursor) { await cx.sleep(250); continue; }
-            const f = await rpcOn(s.on, "follow", { ...serverAddr(s.file), cursor: s.cursor, wait_ms: this.waitMs ?? REMOTE_WAIT_MS }, null, waitRoom(this.waitMs ?? REMOTE_WAIT_MS)).catch(() => null);
+            const out = (this.farOut = { s, cursor: s.cursor });
+            const f = await rpcOn(s.on, "follow", { ...serverAddr(s.file), cursor: out.cursor, page: PAGE_MAX, wait_ms: this.waitMs ?? REMOTE_WAIT_MS }, null, waitRoom(this.waitMs ?? REMOTE_WAIT_MS)).catch(() => null);
+            this.farOut = null;
             if (this.forgotten || !live() || waits().get(key) !== this || this.current() !== s) break;
             // A change reported once the window rests is read on waking, and a new transcript,
             // which the server names once, is looked up then (lookDue, as watchChanged).
@@ -4291,8 +4328,8 @@ export default class Threads extends View {
             else if (f.woke === "new") this.lookSoon(cx);
             else if (f.woke !== "timeout" || f.replaced) {
               // The read takes the new cursor before the next follow is sent with it.
-              this.read(cx);
-              cx.notify();
+              if (f.page) this.farPushed(s, { on: s.on, file: s.file, since: out.cursor, ok: f.page }, cx);
+              else { this.read(cx); cx.notify(); }
               await cx.sleep(250);
               while (this.reading && !this.forgotten && this.current() === s) await cx.sleep(50);
             }

@@ -63,6 +63,7 @@ export const STEPS = [
   ["detail, revision 2, with a next token of another server run: bad_cursor", req("detail-5", "detail", { ...addr, rev: 2, call: "toolu_000002_Read", next: "other.1.5" })],
   ["follow from the cursor just given, no wait: timeout", (r) => req("follow-1", "follow", { ...addr, cursor: r["turns-1"].ok.cursor, wait_ms: 0 })],
   ["follow from a cursor of another server run: change, replaced", req("follow-2", "follow", { ...addr, cursor: { head: null, offset: 0, seq: "other.0" }, wait_ms: 25000 })],
+  ["follow with a page under the least: bad_request", (r) => req("follow-5", "follow", { ...addr, cursor: r["turns-1"].ok.cursor, wait_ms: 0, page: 1 })],
   ["follow with no wait_ms: bad_request", (r) => req("follow-3", "follow", { ...addr, cursor: r["turns-1"].ok.cursor })],
   ["search: the turns that hold the words, one match a page", req("search-1", "search", { ...addr, q: "mock", stream: "s1", seq: 1, limit: 1 })],
   ["search: the next page of the same search, from the next of the page before", (r) => req("search-2", "search", { ...addr, q: "mock", stream: "s1", seq: 1, limit: 1, after: r["search-1"].ok.next })],
