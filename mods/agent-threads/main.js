@@ -144,7 +144,7 @@ import {
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
   BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds, startCol, stopSign, lastSeen, STOP_QUIET_MS, rowNear,
 } from "./ledger.js";
-import { scriptPage, serverPage, msgRows, chars, OUT_CAP } from "./pages.js";
+import { scriptPage, serverPage, msgRows, outWhole } from "./pages.js";
 import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, copyNow, msgOf } from "./pagepane.js";
 import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, TABS_TIGHT_W, sheetTab, tabsExtra, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import { seekArgs, thinkArgs, thinkingFromWire, PROMPT_HEAD } from "./core/thinking.js";
@@ -250,7 +250,7 @@ function callLines(stdout, id) {
     if (!x || x.id !== id) continue;
     c ??= {};
     if (x.k === "in") Object.assign(c, { input: String(x.in ?? ""), inTs: x.ts ?? null });
-    if (x.k === "out") Object.assign(c, { out: String(x.out ?? ""), err: x.err === true, lines: Number(x.lines) || 0, outTs: x.ts ?? null, ms: Number.isFinite(x.ms) ? x.ms : null });
+    if (x.k === "out") Object.assign(c, { out: String(x.out ?? ""), err: x.err === true, lines: Number(x.lines) || 0, chars: Number.isInteger(x.chars) ? x.chars : null, outTs: x.ts ?? null, ms: Number.isFinite(x.ms) ? x.ms : null });
     if (x.k === "whole") Object.assign(c, { whole: String(x.in ?? ""), wholeLen: Number(x.len) || 0 });
   }
   return c;
@@ -5619,12 +5619,14 @@ export default class Threads extends View {
         // Its lines wrap; the box shows OUT.SHOW rows, then Show all (oa:) shows the rest in
         // place, or, for an output longer than the panel holds (OUT.MAX lines), opens all of
         // it in the output viewer.
-        const box = outLines(c?.out, true, c?.lines);
+        // Of a result that is all here the lines are counted here, as the viewer does (openOutput).
+        const box = outLines(c?.out, true, outWhole(c) ? 0 : c?.lines);
         const rows = box.lines.length ? Math.max(1, codeRows(box.lines.join("\n"), this.outPer())) : 1;
         const more = rows > OUT.SHOW;
+        const view = box.cut || box.clipped;
         out.push({ ...item, live: false, kind: "cout", key: `co:${key}:${i}:${j}`, id, gi: i, ci: j, all, going, name,
-          st: c?.st ?? "wait", box, rows, shown: all && more && !box.cut ? rows : Math.min(OUT.SHOW, rows) });
-        if (box.cut) out.push({ ...item, live: false, kind: "oall", key: `oa:${key}:${i}:${j}`, id, name, view: true, total: box.total });
+          st: c?.st ?? "wait", box, rows, shown: all && more && !view ? rows : Math.min(OUT.SHOW, rows) });
+        if (view) out.push({ ...item, live: false, kind: "oall", key: `oa:${key}:${i}:${j}`, id, name, view: true, total: box.total });
         else if (more) out.push({ ...item, live: false, kind: "oall", key: `oa:${key}:${i}:${j}`, id, name, all, left: rows - OUT.SHOW });
       });
       if (st.count > st.calls.length) out.push({ ...item, live: false, kind: "call", key: `cl:${key}:${i}:more`, more: st.count - st.calls.length });
@@ -5754,7 +5756,7 @@ export default class Threads extends View {
             if (!x || typeof x.id !== "string" || !job.ids.includes(x.id)) continue;
             const c = got.get(x.id) ?? {};
             if (x.k === "in") Object.assign(c, { input: String(x.in ?? ""), inTs: x.ts ?? null });
-            if (x.k === "out") Object.assign(c, { out: String(x.out ?? ""), err: x.err === true, lines: Number(x.lines) || 0, outTs: x.ts ?? null, ms: Number.isFinite(x.ms) ? x.ms : null });
+            if (x.k === "out") Object.assign(c, { out: String(x.out ?? ""), err: x.err === true, lines: Number(x.lines) || 0, chars: Number.isInteger(x.chars) ? x.chars : null, outTs: x.ts ?? null, ms: Number.isFinite(x.ms) ? x.ms : null });
             got.set(x.id, c);
           }
         } catch { ok = false; }
@@ -10088,9 +10090,12 @@ export default class Threads extends View {
     const c = this.callEntry(r.si, r.id);
     if (!c?.out) return false;
     const n = String(c.out).replace(/\n+$/, "").split("\n").length;
+    // Whether the transcript has more of the result than the text here (pages.js outWhole). All
+    // there, its lines are the ones shown: calls.sh counts the empty one after a last line end too.
+    const more = !outWhole(c);
     openOverlay({ mod: MOD, kind: "dialog", frame: "none", width: 1, height: 1, props: { output: {
       title: `#${r.turn ? this.no(r.turn) : r.no ?? ""} · ${r.name}`, cmd: this.short(callText(r.name, c.input)).slice(0, 400),
-      text: String(c.out), lines: n, total: Math.max(n, Number(c.lines) || 0), more: chars(String(c.out)) >= OUT_CAP, lang: outLang(c.out, c.input, toolKind(r.name)),
+      text: String(c.out), lines: n, total: more ? Math.max(n, Number(c.lines) || 0) : n, more, lang: outLang(c.out, c.input, toolKind(r.name)),
     } } });
     this.outputOpened = { key: r.key, lines: n };
     return true;
@@ -10133,8 +10138,8 @@ export default class Threads extends View {
     const t = theme();
     const o = this.outv;
     const mono = this.mono();
-    // A result as long as the reader keeps (24 KB) has every line, and may be cut inside its
-    // last one or be exactly that long: the reader does not say which, so neither do these words.
+    // more: the transcript has, or may have, more than the 24 KB here (openOutput). With as many
+    // lines as the whole result the cut is inside the last one, so no line is called missing.
     const lines = o.total > o.lines ? `the first ${o.lines.toLocaleString()} of ${o.total.toLocaleString()} lines` : o.more ? `${plural(o.lines, "line")} in the first 24 KB` : plural(o.lines, "line");
     // The wheel over the output scrolls it alone: the box stops the event (as the rail does).
     // If that stop does not hold, the output still scrolls; there is no list under it.
@@ -14807,7 +14812,7 @@ export default class Threads extends View {
             .child(div().w_full().min_w(0).h(Math.max(1, r.shown) * OUT.LINE).overflow_hidden()
               .child(div().w_full().flex_none().h(Math.max(1, r.rows) * OUT.LINE).child(inner))));
       }
-      case "oall": return div().pl(18).child(this.showAllRow(t, r.view ? `Open all ${r.total.toLocaleString()} lines in a viewer` : r.all ? "Show less" : `Show all · ${plural(r.left, "more row")}`,
+      case "oall": return div().pl(18).child(this.showAllRow(t, r.view ? (r.total > 1 ? `Open all ${r.total.toLocaleString()} lines in a viewer` : "Open the line in a viewer") : r.all ? "Show less" : `Show all · ${plural(r.left, "more row")}`,
         r.view ? "panel-right" : r.all ? "chevron-up" : "chevron-down"));
       case "wspin":
         return h_flex().mt(STEP_GAP).h(GROUP_H).gap(6).items_center().text_size(12.5).text_color(t.working)
