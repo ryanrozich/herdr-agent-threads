@@ -1175,7 +1175,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // version and whether it is read to its end) are built once and kept on the session until
   // that state changes. Only the newest turn's rows differ with going, so every other turn is
   // built once for both, and two clients that say going differently go on from each other's
-  // build. A request builds at most ledgerTurns turns, newest first, and lets the other
+  // build. An older turn's rows are kept past that too, until the turn itself changes (made), so
+  // a change costs the turns it touched, and a long build goes on while the agent works.
+  // A request builds at most ledgerTurns turns, newest first, and lets the other
   // requests run every ledgerSlice: one that does not finish answers partial with no rows and a
   // next, and the build goes on only when the client asks again, so a client that stops asking
   // has cancelled.
@@ -1193,20 +1195,33 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       if (!b || b.key !== key) {
         const all = ledgerItems([s]);
         // The agent is the session's (the pane's rule for a call with no result time). tails:
-        // the newest turn's rows with going off and on; done: the whole list for each.
-        b = e.ledger = { key, all, outs: new Array(all.length), at: all.length, ends: agentWritesEnds(e.harness) || sessionHasEnds(s), tails: [null, null], done: [null, null] };
+        // the newest turn's rows with going off and on; done: the whole list for each. kept:
+        // the older turns' rows by turn, from the build before while the agent's answer holds.
+        const ends = agentWritesEnds(e.harness) || sessionHasEnds(s);
+        const kept = b?.ends === ends ? b.kept : new WeakMap();
+        b = e.ledger = { key, all, outs: new Array(all.length), at: all.length, ends, tails: [null, null], done: [null, null], kept };
       }
       if (b.done[g]) return { b, d: b.done[g] };
       const last = b.all.length - 1;
       // going is taken only for a turn that can be running: the newest of a session read to its
       // end, with no end of its own (the running rule's open, core/ledger.js turnRunning).
-      const made = (i, live) => { const { x, turn } = b.all[i]; return ledgerTurn(x, turn, 0, live && Boolean(x.loaded) && !turn.done, { ends: b.ends, reading: readingTurn(x, turn) }); };
+      const make = (i, live) => { budget--; const { x, turn } = b.all[i]; return ledgerTurn(x, turn, 0, live && Boolean(x.loaded) && !turn.done, { ends: b.ends, reading: readingTurn(x, turn) }); };
+      // An older turn's rows: the ones kept while its version is the same and, with a subagent
+      // in it, no launch or notice came (agentVer), as main.js turnLedger; only new ones count
+      // against the budget.
+      const made = (i) => {
+        const { x, turn } = b.all[i];
+        const k = b.kept.get(turn);
+        if (k && k.v === turn.v && (!k.sub || k.agentVer === x.agentVer)) return k.out;
+        const out = make(i, false);
+        b.kept.set(turn, { v: turn.v, out, sub: out.steps.some((r) => r.sub), agentVer: x.agentVer });
+        return out;
+      };
       let moved = false;
       while (b.at > 0 && budget > 0 && !moved) {
         const i = --b.at;
-        if (i === last) b.tails[g] = made(i, going);
-        else b.outs[i] = made(i, false);
-        budget--;
+        if (i === last) b.tails[g] = make(i, going);
+        else b.outs[i] = made(i);
         if (b.at > 0 && budget > 0 && (last - i + 1) % ledgerSlice === 0) {
           await breath();
           // A read that went on meanwhile changed the session: its rows are made again.
@@ -1219,7 +1234,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       if (b.done[g]) return { b, d: b.done[g] };
       if (b.at > 0) return { b, d: null };
       if (last >= 0) {
-        b.tails[g] ??= made(last, going);
+        b.tails[g] ??= make(last, going);
         b.outs[last] = b.tails[g];
       }
       const rows = ledgerJoin(b.all, b.outs);

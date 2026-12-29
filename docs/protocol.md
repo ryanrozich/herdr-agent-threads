@@ -388,7 +388,7 @@ The list has one heading row for each turn, then one row for each step of that t
 | `partial` | `true` when the rows were not all made within this request. See below. |
 | `loaded`, `missing` | As in `open`. With `loaded` false the rows are of the part read so far. |
 
-The server makes a session's rows once and keeps them until the session changes, for every client and whatever `going` says (only the newest turn's rows differ with it). It makes at most 2,000 turns' rows in one request. When that is not all of them, the reply has `partial: true`, no rows, `totals`, `listed` and `of` set to `null`, `built` and `turns` (how many turns are done, and how many there are) and a `next`. Send the request again with that `next` until `partial` is `false`. The server goes on only when asked, so a client that stops asking has cancelled the work.
+The server makes a session's rows once and keeps them until the session changes, for every client and whatever `going` says (only the newest turn's rows differ with it). After a change it makes again only the rows of the turns that changed. It makes at most 2,000 turns' rows in one request. When that is not all of them, the reply has `partial: true`, no rows, `totals`, `listed` and `of` set to `null`, `built` and `turns` (how many turns are done, and how many there are) and a `next`. Send the request again with that `next` until `partial` is `false`. The server goes on only when asked, so a client that stops asking has cancelled the work.
 
 A `next` from another server run, or from before the session was read again from the top, answers `bad_cursor`. Start over with `next: null`.
 
