@@ -101,7 +101,7 @@ test("thinking with no text says why, and gives the setting only where one can h
   expect([codex.fix.code, codex.fix.lead.includes("~/.codex/config.toml on m1:")]).toEqual(['model_reasoning_summary = "auto"', true]);
   // The setting may be on already and the step from before it: the tab cannot tell, so it says
   // both and never that the setting is off.
-  expect(claude.why).toBe("The session has one thinking block here, but only as an encrypted copy that can't be read. Claude sends a readable summary only when Claude Code asks for it, which it does only with a setting that starts off.");
+  expect(claude.why).toBe("The session has one thinking block here, but only as an encrypted copy that can't be read. Claude sends a readable summary only when Claude Code asks for it, and the setting for that is off by default.");
   expect(claude.foot).toBe("If it is on already, this step may be older than the change, and it stays empty. If new steps are empty too, start a new session. Some can still come without a summary, and the setting has no effect on claude -p runs.");
   expect(codex.fix.lead).toBe("To ask for summaries in new chats, add this line, if it is not there, at the top of ~/.codex/config.toml on m1:");
   expect(codex.foot).toBe("If it is set already, this step may be older than the change, or its chat may be: a chat that is open keeps the setting it started with. Newer Codex versions ask OpenAI models without the setting. This step stays empty, and some new ones can still come without a summary.");

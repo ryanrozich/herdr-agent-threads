@@ -113,7 +113,7 @@ export function emptyThinking({ held = 0, summaries = false, harness = "claude",
   };
   return {
     title: "Claude Code saved no readable thinking",
-    why: `${why} Claude sends a readable summary only when Claude Code asks for it, which it does only with a setting that starts off.`,
+    why: `${why} Claude sends a readable summary only when Claude Code asks for it, and the setting for that is off by default.`,
     fix: { lead: `To see thinking in later turns, add this setting, if it is not there, to ${where("~/.claude/settings.json")}:`, code: '"showThinkingSummaries": true' },
     foot: "If it is on already, this step may be older than the change, and it stays empty. If new steps are empty too, start a new session. Some can still come without a summary, and the setting has no effect on claude -p runs.",
   };

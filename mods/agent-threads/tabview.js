@@ -411,7 +411,7 @@ export class TabViewMethods {
           .child(h_flex().id("th-traj-think-empty-copy").on_click((_e, cx) => { cx.stop_propagation(); this.copy(e.fix.code, "think-setting", null, cx, true); cx.notify(); })
             .flex_none().size(24).items_center().justify_center().rounded(5).cursor_pointer().hover((x) => x.bg(t.hover)).tooltip(copied ? "Copied" : "Copy the setting")
             .child(svg(ICON(copied ? "check" : "copy")).size(13).text_color(copied ? t.foreground : t.muted)))))
-      .child(words("th-traj-think-empty-foot", 11.5, t.dim, e.foot));
+      .child(words("th-traj-think-empty-foot", 11.5, t.muted, e.foot));
   }
   // The debug report's part.
   thinkReport() {
