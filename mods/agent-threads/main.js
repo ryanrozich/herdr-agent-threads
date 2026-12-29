@@ -3904,8 +3904,8 @@ export default class Threads extends View {
     if (!link || link.state === "down") return;
     const s = this.current();
     if (s && !s.on && s.srv && s.loaded && !s.endTail && this.localOn() && !readerOf(s) && !sharers(s).some((p) => p.wsSubbed === s)) this.wsFollow(s, cx);
-    if (link.subs.size || link.pending.size || link.queue.length) return;
-    if (windowPanes().some((p) => p.sessions?.some((x) => !x.on && (x.endTail || x === p.current())))) return;
+    if (link.subs.size || windowPanes().some((p) => p.sessions?.some((x) => !x.on && (x.endTail || x === p.current())))) return;
+    if (link.pending.size || link.queue.length) return;
     w.ws = null;
     link.close();
   }
