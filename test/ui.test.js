@@ -11,7 +11,7 @@ import {
   readType, readWidth, replyWidth, MEASURE, PROSE_EM, RAIL, railWindow, toolKind, groupText, groupKinds, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, cutPath, OUT,
   pinColumn, PIN_SPLIT_MIN, PIN_COL, PIN_STEP, headerButtonWidth, columnResize, trajColumn, trajFit, TERM_KEEP, codeRows, splitTables, tableCells, tableNeed, TABLE_COL_CHARS, TABLE_CELL_PAD, landPlan, wrapCap, MONO_EM,
   mdPreview, fitWidth, mdChunks, escapeDollars, cutMd, galleryBox, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, fencedBlock, MD_MAX, cardKey, cardMarks, cardScroll, CARD_LINE, CARD_MARK,
-  keySheet, fitHints, hintWidth, agentState, htmlLine, htmlChunks, promptParts, pinPromptText, outlineText,
+  keySheet, fitHints, hintWidth, agentState, htmlLine, htmlChunks, promptParts, pinPromptText, outlineText, breakSpans,
 } from "../mods/agent-threads/ui.js";
 
 // Tests of the themes installed in the person's own Herdr folder are off unless
@@ -166,6 +166,21 @@ test("spans split around every match, any case", () => {
   expect(searchPreview("Start **here** and go on", "here")).toBe("Start here and go on");
   expect(searchPreview(`${"word ".repeat(600)}\n\nThe needle is late.`, "needle")).toBe("… The needle is late.");
   expect(searchPreview("Read [it](https://example.com/bobbin) now", "bobbin")).toContain("https://example.com/bobbin");
+});
+
+test("a search highlight stays on the letters that matched after one whose lowercase form is longer", () => {
+  const hits = (text, q) => spans(text, q).filter((p) => p.hit).map((p) => p.t);
+  expect(spans("İstanbul trip notes", "trip")).toEqual([{ t: "İstanbul ", hit: false }, { t: "trip", hit: true }, { t: " notes", hit: false }]);
+  expect(spans("Istanbul trip notes", "trip")).toEqual([{ t: "Istanbul ", hit: false }, { t: "trip", hit: true }, { t: " notes", hit: false }]);
+  expect(hits("İİ 🧭 Trip, then TRIP", "trip")).toEqual(["Trip", "TRIP"]);
+  expect(breakSpans("İİ round-trip notes", "trip", 40).filter((p) => p.hit).map((p) => p.t)).toEqual(["trip"]);
+  // A match of, or inside, the longer lowercase form marks the whole letter, once.
+  expect(hits("to İzmir", "İz")).toEqual(["İz"]);
+  expect(hits("İ", "i")).toEqual(["İ"]);
+  expect(spans("aİb", "\u0307")).toEqual([{ t: "a", hit: false }, { t: "İ", hit: true }, { t: "b", hit: false }]);
+  // Where a one-line preview and a reply preview start is taken in the text itself too.
+  expect(around(`${"İ".repeat(30)} trip`, "trip", 4)).toBe("…trip");
+  expect(searchPreview(`${"İ".repeat(700)}\ntrip`, "trip", 600)).toBe("… trip");
 });
 
 test("languages map to a highlighter or plain text", () => {

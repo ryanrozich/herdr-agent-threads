@@ -4,7 +4,7 @@ import { MOD } from "./name.js";
 import { harnessOf, runsScript } from "./harness.js";
 import { placeOf } from "./core/held.js";
 import { fmtTokens, fmtPct, fmtDuration, fmtTime, shortModel, fmtBytes, hasReply } from "./core/turns.js";
-import { PASTE_OPEN, PASTE_CLOSE, pasteEnd, pasteSplit, around, outlineText, flattenMd, noticeTurn, kindWords } from "./core/words.js";
+import { PASTE_OPEN, PASTE_CLOSE, pasteEnd, pasteSplit, around, matchRanges, outlineText, flattenMd, noticeTurn, kindWords } from "./core/words.js";
 
 // The words of a row, kept in core/ for the session server, under the names they had here.
 export { around, outlineText, flattenMd, noticeTurn, kindWords };
@@ -267,15 +267,13 @@ export function alpha(color, a) {
 // Text split around case-insensitive matches of q: [{ t, hit }].
 export function spans(text, q) {
   const s = text ?? "";
-  const needle = (q ?? "").toLowerCase();
-  if (!needle) return [{ t: s, hit: false }];
-  const low = s.toLowerCase();
   const out = [];
   let at = 0;
-  for (let i = low.indexOf(needle); i >= 0; i = low.indexOf(needle, i + needle.length)) {
+  for (const [i, end] of matchRanges(s, q)) {
+    if (end <= at) continue; // a second match inside a letter already marked
     if (i > at) out.push({ t: s.slice(at, i), hit: false });
-    out.push({ t: s.slice(i, i + needle.length), hit: true });
-    at = i + needle.length;
+    out.push({ t: s.slice(Math.max(i, at), end), hit: true });
+    at = end;
   }
   if (at < s.length || !out.length) out.push({ t: s.slice(at), hit: false });
   return out;
@@ -982,7 +980,7 @@ export function mdPreview(md, lines, per, maxChars = Math.min(4000, (lines + 2) 
 export function searchPreview(md, q, chars = 1200) {
   const s = String(md ?? "");
   const needle = String(q ?? "").toLowerCase();
-  const at = needle ? s.toLowerCase().indexOf(needle) : -1;
+  const at = matchRanges(s, needle).next().value?.[0] ?? -1;
   if (at < 0) return null;
   const from = at < chars ? 0 : s.lastIndexOf("\n", at) + 1;
   const lead = from > 0 ? "… " : "";
