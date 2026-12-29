@@ -162,6 +162,12 @@ test("a pin whose pane closed before its number was known is found by a pane ope
   w.setView("pinned");
   expect(w.rows().find((r) => r.pinNo === 1)?.text).toBe("1 · This turn is older than the turns this session shows");
   w.setView("all");
+  // With no room for older turns the toast names no turn by a number that is not the pin's.
+  const opts = w.endOpts;
+  w.endOpts = (x) => ({ ...opts.call(w, x), room: false });
+  w.goPin(0, cx2);
+  expect(w.toast.text).toBe("This turn is older than this window can hold");
+  w.endOpts = opts;
   // Its key loads the pages before until the turn is held, and no more than those.
   w.goPin(0, cx2);
   expect(await waitFor(() => w.findTurn(w.sel ?? "0:0")?.prompt === "prompt 398" && idle(w))).toBe(true);
