@@ -1,6 +1,6 @@
 // agent-threads: the pane's side of the window's memory guard (budget.js), as methods of the pane:
 // the guard after each read, the trim and what it lets go of, a session's copy shared between
-// panes, and the refusal. Also the wait of a Chat's end for its new rows' heights (endWaits). The
+// panes, and the refusal. Also the wait of rows that come in for their heights (rowsWait). The
 // loop at the end of main.js copies each method of HoldMethods onto the pane's class, so `this` is
 // the pane, as in a method written there. Nothing here keeps state.
 import { newSession } from "./core/turns.js";
@@ -8,7 +8,7 @@ import { firstKey, turnBy } from "./core/held.js";
 import { fileKey } from "./remote.js";
 import { BUDGET, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, trim, shiftKey, seatKey, movedBy, windowBytes, shedRows, noteFile, letSession, sharers, chatHolds, shareWeight, sharedBytes, readerOf, holdersOf } from "./budget.js";
 import { stepBack } from "./endwin.js";
-// How long what came in at the end waits for its heights (endWaits): a few draws.
+// How long what came in at the end waits for its heights (rowsWait): a few draws.
 const END_WAIT_MS = 150;
 export class HoldMethods {
   // The window's memory guard (budget.js), after each chunk: this pane's estimate in the
@@ -201,37 +201,65 @@ export class HoldMethods {
     this.scrollTo = { key: this.topKey ?? key, how: "top", keep: true };
     if (had && !this.stay) this.stay = { key, y: 0, end: 0, off: this.offNow(), rows: null, slots: null, q: had.q };
   }
-  // What the list was laid out for, besides its rows (endWaits).
+  // What the list was laid out for, besides its rows (rowsWait).
   endLayout() { return `${this.sigBase()}|${Math.round(this.listH)}|${this.view}|${this.outlined()}|${this.filterText()}|${this.listGen ?? 0}`; }
-  // A reader who follows: whether the list stays as it was last laid out for this draw, as what
-  // came in at its end has a part with no measure yet. The probe measures it in this draw, and the
-  // list then goes up once, by what it takes. Shown at its estimate, which has a spare line, it
-  // went up too far and dropped back a draw or two later. END_WAIT_MS at most, so an answer whose
-  // text changes in every draw still shows. The session's own rows (allRows) are the new ones.
-  endWaits() {
-    const rows = this.rowsMemo;
+  // Whether the list stays as it was last laid out for this draw, as rows that came in have a part
+  // with no measure yet. The probe measures it in this draw, and the text then moves once, by what
+  // the rows take. Shown at its estimate, which has a spare line, it moved too far and came back a
+  // draw or two later. Two cases:
+  // - what comes in at the end, for a reader who follows. END_WAIT_MS at most, so an answer whose
+  //   text changes in every draw still shows;
+  // - a turn the reader just opened (toggle), until its scroll's own time is up (until).
+  // fit: what the rows of now are for (rows). Between draws, rows gives the new ones.
+  rowsWait(fit) {
+    const rows = this.endRows;
+    if (!this.renderOpen || (rows === this.rowsMemo && this.fitKey === fit)) return false;
     const at = Date.now();
     const wait = () => {
-      if (!this.follow || !rows?.length || rows !== this.endRows || (this.light && this.renderOpen)) return false;
-      if (this.scrollTo || this.anchor || this.openHold || this.openActive() || this.rowJob || this.staleRows?.length || this.shapeLeft > 0) return false;
-      if (this.view === "pinned" || this.outlined() || this.endAt !== this.endLayout() || at - (this.endWaitAt ?? at) >= END_WAIT_MS) return false;
+      const st = this.scrollTo;
+      if (!rows?.length || this.light) return false;
+      if (st ? !(st.opened && at < st.until) : !this.follow || at - (this.endWaitAt ?? at) >= END_WAIT_MS) return false;
+      if (this.anchor || this.openHold || this.openActive() || this.rowJob || this.staleRows?.length || this.shapeLeft > 0) return false;
+      if (this.view === "pinned" || this.outlined() || this.endAt !== this.endLayout()) return false;
       // From the first row on screen that is still there, its key still the same turn's (a trim, and
       // older turns coming in, give the turns new numbers). A turn read again is another object.
+      const laid = new Map();
       let from = null;
       for (let i = this.viewRange?.[0] ?? 0; i < rows.length; i++) {
         const k = this.baseIndex?.get(rows[i].key);
         if (k == null) continue;
         const [a, b] = [this.baseRows[k].turn, rows[i].turn];
         if (a !== b && (a?.ts !== b?.ts || a?.prompt !== b?.prompt)) return false;
+        laid.set(rows[i].key, this.endSlots[i]);
         from ??= k;
       }
-      return from != null && this.partsWaiting(this.baseRows, from, this.baseRows.length);
+      if (from == null) return false;
+      if (st) return this.cardWaits(st.key);
+      // Not a part on screen already as tall as now: its measure moves it all the same.
+      const due = this.baseRows.slice(from).filter((r, i) => laid.get(r.key) !== Math.ceil(this.baseSizes[from + i]));
+      return this.partsWaiting(due, 0, due.length);
     };
     if (!wait()) { this.endWaitAt = null; return false; }
     this.endWaitAt ??= at;
-    // Their places are not those the new rows' index gives (rowIndex).
-    this.indexedRows = null;
+    // As they were laid out: their heights, the cut they are of, and not the places the new rows'
+    // index gives (rowIndex).
+    // fitKey first: the draw can be stopped in here, and the next one is to look again.
+    this.fitKey = this.indexedRows = null;
+    this.rowsMemo = rows;
+    this.sizesMemo = this.slotsMemo = this.endSlots;
+    this.capSpan = this.capLaid;
     return true;
+  }
+  // Whether an open turn has a part with no measure yet among those that show with its top at the
+  // top of the pane (by estimates, so a quarter more).
+  cardWaits(key) {
+    const rows = this.baseRows ?? [];
+    const a = this.baseIndex?.get(key) ?? -1;
+    if (a < 0) return false;
+    const room = this.listH > 0 ? this.listH * 1.25 : Infinity;
+    let z = a;
+    for (let h = 0; z < rows.length && rows[z].turn === rows[a].turn && h < room; z++) h += this.baseSizes[z];
+    return this.partsWaiting(rows, a, z);
   }
   // The terminal went back to session s (claude --resume), which this pane showed before: s moves
   // to the end of the list, so it is the current one, and is read on from where it was. False when
