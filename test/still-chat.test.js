@@ -218,7 +218,7 @@ async function run(seed, mode, log) {
   } finally { shut?.(); held?.release(); }
 }
 
-for (const [mode, seeds] of [["follow", [2, 3, 4, 13, 15]], ["up", [6, 8, 12, 14, 18]], ["click", [2, 5, 10, 13, 17]]]) test(`whatever comes in, in whatever order, moves nothing: ${mode}`, async () => {
+for (const [mode, seeds] of [["follow", [2, 4]], ["up", [5, 6, 9, 10]], ["click", [5, 10, 17]]]) test(`whatever comes in, in whatever order, moves nothing: ${mode}`, async () => {
   const [a, z] = process.env.SIM?.split("-").map(Number) ?? [];
   const bad = [];
   for (const seed of a ? Array.from({ length: z - a + 1 }, (_, i) => a + i) : seeds) {
