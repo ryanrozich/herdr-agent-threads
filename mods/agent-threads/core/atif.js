@@ -1,7 +1,8 @@
 // agent-threads: a session as an ATIF trajectory (Agent Trajectory Interchange Format,
 // ATIF-v1.7, the schema in Harbor's src/harbor/models/trajectories), from the session the
 // reader built (turns.js) folded by trajectory.js, and nothing else: no second read of the
-// transcript. Plain JavaScript with no Herdr imports. Nothing in the panel uses it; run
+// transcript. Plain JavaScript with no Herdr imports. Nothing in the panel uses it (the
+// session server's export op does, server/export.js); run
 //   bun core/atif.js <transcript> [agent]
 // to print one (agent: claude, codex, pi, cursor, antigravity, or opencode with
 // "<database>#<session id>"; claude when left out).
@@ -286,7 +287,9 @@ const OUTCOME_FROM_CALLS = new Set(["opencode", "pi", "antigravity"]);
 // as a copy, keeps its own name, as every other agent's does.
 const AGY_FILE = /\/brain\/([0-9A-Za-z_-]+)\/\.system_generated\/logs\/transcript(?:_full)?\.jsonl$/;
 
-async function main(argv) {
+// print: what is done with the trajectory. The session server's export op (server/exportrun.js)
+// gives its own, and gets the trajectory this prints.
+export async function main(argv, print = (t) => process.stdout.write(`${JSON.stringify(t, null, 1)}\n`)) {
   // The model's reasoning is exported by default (Claude Code and Codex); --no-reasoning leaves
   // it out, and the file is then what it was before reasoning was read. Pi's is read for the
   // Thinking tab only: the export leaves it out.
@@ -693,7 +696,7 @@ const LINE_MAX = Number(process.env.THREADS_LINE_MAX) > 0 ? Number(process.env.T
     if (left) t.notes = `${t.notes} ${left} more that no call names ${left === 1 ? "is" : "are"} left out: at most ${UNNAMED_MAX} are written.`;
   }
   if (skipped.size) t.notes = `${t.notes} ${skipped.size} transcript ${skipped.size === 1 ? "line was" : "lines were"} skipped for being longer than ${LINE_MAX} bytes, so what ${skipped.size === 1 ? "it held is" : "they held is"} missing.`;
-  process.stdout.write(`${JSON.stringify(t, null, 1)}\n`);
+  print(t);
   return 0;
 }
 

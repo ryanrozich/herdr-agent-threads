@@ -23,6 +23,7 @@ import { createSearchIndex, indexable } from "./searchindex.js";
 import { watchSession, watchFolder } from "./watch.js";
 import { extractChunk } from "./extract.js";
 import { imagePage, imageStore } from "./image.js";
+import { createExports } from "./export.js";
 import { readThinking, seekArgs, thinkArgs, thinkChunks, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
 import { newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
 
@@ -331,7 +332,7 @@ export function restartSession(e) {
   if (e.ledger) e.ledger = null;
 }
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null } = {}) {
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, exportMs, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
   const sessions = new Map();
   // The version each session let go of had, by file: one asked for again starts above it, so a
@@ -364,6 +365,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   };
   const cancel = (t) => { if (t) { clearTimeout(t); timers.delete(t); } };
   const sleep = (ms) => new Promise((r) => later(ms, r));
+  // The session in the trajectory form (export.js), which asks nothing of the sessions held.
+  const exports = createExports({ gen: GEN, run, env, now, later, cancel, keepMs, runMs: exportMs, ReadFailed });
 
   function entryOf(req) {
     let e = sessions.get(req.file);
@@ -1438,6 +1441,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           case "image": return image(req);
           case "thinking": return thinking(req, signal);
           case "steps": return steps(req, signal);
+          case "export": return exports.answer(req, signal);
         }
         return JSON.stringify(failure(id, "unknown_op", "unknown op", v));
       })();
@@ -1491,9 +1495,11 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
 
   // How many calls' results it keeps for their later pages (detail, revision 2).
   const kept = () => details.size;
+  // How many exports it keeps for theirs.
+  const exportsKept = () => exports.kept();
 
   // What a session's search index is doing (tests and the bench), or null for one not held.
   const searchIndexOf = (file) => (sessions.has(file) ? index.stateOf(sessions.get(file)) : null);
 
-  return { handle, connection, close, waiting, count, held, kept, tails, subscribe, gen: GEN, sleep, searchIndexOf };
+  return { handle, connection, close, waiting, count, held, kept, exportsKept, tails, subscribe, gen: GEN, sleep, searchIndexOf };
 }
