@@ -2,10 +2,11 @@
 // Chat row that waits for the call, and a call read by its file's end only (--tail) whose input is
 // further up is read once in full. Made-up calls in a real file, read by calls.sh.
 import { test, expect } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fixture, frame, pane, setup } from "./render-harness.js";
+import { bodyState } from "../mods/agent-threads/detail.js";
 
 setup();
 const ts = (s) => `2026-11-01T09:00:${String(s).padStart(2, "0")}.000Z`;
@@ -91,16 +92,15 @@ test("whether a call is running is asked at each frame, and its selection goes o
   expect(p.v.dwant).toMatchObject({ tail: false, at, key });
 });
 
-test("a tail read that misses the input is followed by one read of the whole file, and the timer stays on for it", async () => {
+test("a tail read that misses the input is followed by one read of the whole file", async () => {
   const p = await readPane({ pad: true });
   // Selected while it ran, and ended before the read.
   p.v.dwant.tail = true;
   p.tick();
   await p.land();
-  expect(p.entry()).toMatchObject({ st: "ok", out: "12 pass", whole: null });
-  p.v.dwant.at -= 5000;
-  p.v.renderOpen = false;
-  expect(p.v.fastBusy()).toBe(true);
+  expect(p.entry()).toMatchObject({ st: "ok", out: "12 pass", whole: null, miss: "due" });
+  // Nothing says meanwhile that there is no input.
+  expect(bodyState(p.entry(), "input")).toBe("Reading…");
   p.tick();
   await p.land();
   expect(p.tails).toEqual([true, false]);
@@ -138,3 +138,54 @@ test("a call whose input is nowhere in the file is read in full once, whatever c
   }
   expect(p.tails.slice(5)).toEqual([true, true, true]);
 }, 30000);
+
+// A read fails while the file is away (calls.sh exits with an error).
+test("a read of the whole file that fails is made again only once the session moves, and what was read stays", async () => {
+  for (const input of [undefined, CMD]) {
+    const p = await readPane({ pad: true });
+    p.v.dwant.tail = true;
+    p.tick();
+    await p.land();
+    // The input's summary, as a Chat row that read the call leaves it.
+    if (input) p.put({ ...p.entry(), input, view: null });
+    const away = `${p.s.file}.away`;
+    renameSync(p.s.file, away);
+    for (let i = 0; i < 5; i++) { p.tick(); await p.land(); }
+    expect(p.tails).toEqual([true, false]);
+    expect(p.entry()).toMatchObject({ out: "12 pass", miss: "failed" });
+    expect(bodyState(p.entry(), "input")).toBe(input ? null : "Could not read this call");
+    expect(bodyState(p.entry(), "result")).toBe(null);
+    renameSync(away, p.s.file);
+    p.tick();
+    expect(p.tails.length).toBe(2);
+    p.s.version += 1;
+    p.tick();
+    await p.land();
+    expect([p.tails, p.entry().whole, p.entry().miss]).toEqual([[true, false, false], CMD, false]);
+  }
+}, 60000);
+
+test("a first read of the whole file that fails does not stand for one that was made, nor a tail read that fails", async () => {
+  for (const tail of [false, true]) {
+    const p = await readPane({ pad: true });
+    p.v.dwant.tail = tail;
+    renameSync(p.s.file, `${p.s.file}.away`);
+    for (let i = 0; i < 3; i++) { p.tick(); await p.land(); }
+    expect([p.tails, p.entry().st]).toEqual([[tail], "err"]);
+    renameSync(`${p.s.file}.away`, p.s.file);
+    p.s.version += 1;
+    p.tick();
+    await p.land();
+    expect([p.tails, p.entry().whole, p.entry().out]).toEqual([[tail, false], CMD, "12 pass"]);
+  }
+}, 60000);
+
+test("a detail read nobody in the Chat waits for leaves the Chat's rows alone, asked again too", async () => {
+  const p = await readPane();
+  p.tick();
+  p.late();
+  p.tick();
+  const ver = p.v.callVer ?? 0;
+  await p.land();
+  expect([p.tails.length, p.entry().st, p.v.callVer ?? 0]).toEqual([2, "ok", ver]);
+});

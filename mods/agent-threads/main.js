@@ -235,12 +235,14 @@ const DETAIL_WAIT_MS = 10000;
 // calls.sh --detail prints no whole input for these: their Input tab shows the summary.
 const NO_WHOLE = new Set(["opencode"]);
 // Whether all is known of a call's whole input (its cache entry c): read, or not there. A tail
-// read that found none settles nothing, as the input can be before the file's last part (miss):
-// one read of the whole file does (miss is then false for good), and no second one is made.
+// read that found none settles nothing, as the input can be before the file's last part: one read
+// of the whole file is due (miss "due"), and once it is made there is no second one (false).
 const wholeKnown = (c, file) => NO_WHOLE.has(harnessOfFile(file)) || typeof c?.whole === "string" || (c?.whole === null && !c.miss);
 // Whether the detail has nothing to read for a call at a session version. A read that found
-// nothing, or failed, waits for the session to move before another.
-const detailSettled = (c, file, version) => Boolean(c) && c.st !== "wait" && (c.st !== "ok" ? c.ver === version : wholeKnown(c, file) && (c.out != null || c.ver === version));
+// nothing, or failed (miss "failed": a read of the whole file did), waits for the session to move
+// before another.
+const detailSettled = (c, file, version) => Boolean(c) && c.st !== "wait"
+  && (c.st !== "ok" || c.miss === "failed" ? c.ver === version : wholeKnown(c, file) && (c.out != null || c.ver === version));
 // A clear colour, for what a hover reveals.
 const CLEAR = "#00000000";
 // The Jump to latest pill's height and its gap over the footer.
@@ -5871,10 +5873,12 @@ export default class Threads extends View {
       const was = this.calls.get(w.key);
       if (!was || was.tok !== tok) return;
       // A read that finds nothing new keeps what the entry had.
-      const c = got || was.input != null ? { ...was, ...got, st: "ok", ver } : { st: ok ? "none" : "err", ver };
+      const c = got || was.input != null || was.out != null ? { ...was, ...got, st: "ok", ver } : { st: ok ? "none" : "err", ver };
       // Read with --detail: whole is known now, as null when calls.sh printed none.
       c.whole = got?.whole ?? was.whole ?? null;
-      c.miss = ok && !tail ? false : was.miss ?? (tail && c.whole == null);
+      if (c.whole != null) c.miss = false;
+      else if (tail) c.miss = was.miss ?? "due";
+      else c.miss = ok ? false : "failed";
       c.view = callView(c, w.shell);
       delete c.detail;
       delete c.chat;
@@ -15758,7 +15762,7 @@ export default class Threads extends View {
       if (st) return [dim(`${pre}-state`, st)];
       if (pg) return paged(pre).filter(Boolean);
       return [textBox(`${pre}-text`, v?.input?.text ?? String(c?.whole ?? c?.input ?? "")),
-        v?.summary ? dim(`${pre}-summary`, "The summary only: Threads does not read this agent's whole input") : null].filter(Boolean);
+        v?.summary ? dim(`${pre}-summary`, `The summary only: ${c?.miss === "due" ? "the whole input is being read" : c?.miss === "failed" ? "the whole input could not be read" : "Threads does not read this agent's whole input"}`) : null].filter(Boolean);
     };
     const resultPart = (pre) => {
       const st = bodyState(c, "result", { open });
