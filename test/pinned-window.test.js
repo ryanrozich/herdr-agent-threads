@@ -247,3 +247,25 @@ test("a pin's digit pressed while its turns are on their way opens it once they 
   expect([w.side.v.sel, [...w.side.v.open]]).toEqual([key, [key]]);
   expect(w.side.v.findTurn(key).prompt).toBe("prompt 200");
 });
+
+test("a pin made before the session's numbers were known is looked for from the newest turns back, and gets its number", async () => {
+  const all = await wholeTurns(700);
+  let go;
+  const w = await chatAndPins(700, { gate: new Promise((r) => { go = r; }) });
+  setPins([w.chat.v, w.side.v], w.s, [{ ...pinOn(all, 300), n: null }, { ...pinOn(all, 690), n: null }]);
+  // The one among the turns held has its number at once.
+  expect(w.side.v.pinnedAll().map((p) => [p.pin.n, p.state])).toEqual([[null, "loading"], [690, "quiet"]]);
+  w.side.v.olderCheck(w.side.cx);
+  expect(await waitFor(() => older(w.st).length === 1)).toBe(true);
+  // Its digit has no turn to reach for yet.
+  const said = [];
+  w.side.v.say = (t) => said.push(t);
+  w.side.v.goPin(0, w.side.cx);
+  expect(said).toEqual(["Still reading this session"]);
+  go();
+  await settle(w);
+  expect(w.side.v.pinnedAll().map((p) => [p.pin.n, p.turn?.prompt])).toEqual([[300, "prompt 300"], [690, "prompt 690"]]);
+  // The one page that holds it, and the turns before it let go again.
+  expect(older(w.st).map((q) => q.before)).toEqual([651]);
+  expect(droppedOf(w.s)).toBe(299);
+});
