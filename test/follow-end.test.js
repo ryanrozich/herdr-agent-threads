@@ -76,3 +76,29 @@ test("a reader who scrolled up is not pulled to the end by what comes in", async
   expect(c.sim.last().key).toBe(key);
   expect(c.v.follow).toBe(false);
 }, 60000);
+
+// What a new row takes is known only once the probe has drawn it: its estimate has a spare line.
+// Shown at the estimate first, the list went up too far and dropped back a frame or two later.
+test("each turn that comes in moves the Chat up once, never up and back", async () => {
+  const c = await chat(130, {});
+  const { v, cx, sim } = c;
+  // Every part takes a line less than its estimate, as one whose text wraps no sooner.
+  const { probed } = v;
+  v.probed = function (key, sig, size, cx) {
+    const r = this.baseRows?.[this.baseIndex?.get(key.replace(/^(cmd|wyou):/, ""))];
+    const part = r && (key.startsWith("cmd:") ? this.cmdFor(r) : r);
+    probed.call(this, key, sig, part ? { ...size, height: Math.max(20, this.estimate(part) - 22) * this.zoom() } : size, cx);
+  };
+  openAt(v, cx, sim, 650);
+  for (let k = 131; k <= 136; k++) {
+    const from = sim.frames.length - 1;
+    await write(c, k, k);
+    expect(await drawnUntil(v, cx, () => v.current().turns.at(-1).prompt === `prompt ${k}`)).toBe(true);
+    for (let i = 0; i < 4; i++) probeFrame(v, cx);
+    // The turn that was the last one, by its key at the start.
+    const key = sim.frames[from].keys.at(-2);
+    const tops = sim.frames.slice(from).map((f) => Math.round(f.sizes.slice(0, f.keys.indexOf(key)).reduce((a, b) => a + b, 0) - f.off));
+    const moves = tops.slice(1).map((y, i) => y - tops[i]).filter(Boolean);
+    expect({ k, moves: moves.length, up: moves.every((d) => d < 0) }).toEqual({ k, moves: 1, up: true });
+  }
+}, 60000);
