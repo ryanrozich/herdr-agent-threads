@@ -349,6 +349,11 @@ const BUILD_MS = 10;
 // One slice of a search's count (findStep): past this it stops at the next turn and the next
 // frame goes on. A draw has the rows' slice too, and Herdr gives a draw 50 ms.
 const FIND_MS = 4;
+// A session of at most this many turns, all of them held, is searched by the pane itself while
+// typed words wait for its server (searchView), so its list filters as the reader types. 300
+// turns take about 2 ms to look through with replies of 2 KB and 11 ms with 8 KB, one to three
+// slices of FIND_MS for each letter; ten times as many would take a longer walk at each.
+const SEARCH_HERE_MAX = 300;
 // While the pane's width is changing (a drag), the column keeps the width it has and the
 // turns are laid out again once the pane has been still for ui.js REWRAP_PAUSE_MS. A width
 // change reshapes every turn and measures every reply again: at 2,000 turns that is 3.5 to
@@ -9504,8 +9509,8 @@ export default class Threads extends View {
     // The trajectory action while the Trajectory shows leaves it, and leaveTraj counts that.
     if ((READER_ACTIONS.has(name) && !(name === "trajectory" && this.traj)) || /^(go|pick|search):/.test(name)) this.readerMoved();
     if (this.textSel && !["copy", "quote", "keys"].includes(name)) this.textSel = null;
-    // Typed words not asked for yet: asked now. The list holds none of their matches to open or
-    // step to, so that is all the press does, and the search still goes to its newest match.
+    // Typed words not asked for yet: asked now. Where the list waits for the server's result
+    // (searchPending), that is all the press does, and the search still goes to its newest match.
     if (SEARCH_STEPS.has(name) && this.searchNow(cx) && this.searchPending(this.filterText())) {
       if (name === "open") this.toList();
       if (this.findLand) this.findLand.moves = this.readerMoves;
@@ -11427,11 +11432,16 @@ export default class Threads extends View {
     // The server's numbers are the whole session's; the pane's start after the turns it let go of.
     return turnMatch(view?.set ?? null, t, q, () => threadMatches(s.turns, t, q), droppedOf(s), view?.upTo ?? null);
   }
-  // What the server has for a search of this session, or null (search.js view). Typed words
-  // not asked for yet (searchPause) read as a search that is out and has brought nothing.
+  // What the server has for a search of this session, or null (search.js view): the pane then
+  // searches by itself. Typed words not asked for yet (searchPause) read as a search that is
+  // out and has brought nothing, but for a short session held whole: the pane searches that
+  // one until its server's whole result is in, or its list would be empty while one types.
   searchView(s, q) {
     if (!this.srvSearch || !searchOn(s)) return null;
-    return this.srvSearch.view(s.file, q, searchStamp(s)) ?? (this.searchWait?.q === q ? this.searchWait.view : null);
+    const view = this.srvSearch.view(s.file, q, searchStamp(s));
+    if (view && !view.pending) return view;
+    if (this.queryTyped && !droppedOf(s) && s.turns.length <= SEARCH_HERE_MAX) return null;
+    return view ?? (this.searchWait?.q === q ? this.searchWait.view : null);
   }
   // What a count of this session's matches was taken from, beside the session itself: the
   // server's result as it is now (which set, how much of it is in, how many turns it covers),
@@ -11698,10 +11708,12 @@ export default class Threads extends View {
 
   // Sets the filter field's text. "#12" selects turn 12 and scrolls to it; a hidden agent
   // turn turns agent messages on first. typed: by the reader, so a server is asked after a
-  // pause (searchPause); any other text is asked for at once.
+  // pause (searchPause) and a short session is searched here meanwhile (searchView); any other
+  // text is asked for at once.
   setQuery(text, cx, typed = false) {
     this.query = text ?? "";
     this.matchTop = null;
+    this.queryTyped = typed;
     if (typed) this.searchPause(cx); else this.searchWait = null;
     this.askSearch(cx);
     const n = jumpTarget(this.query);
