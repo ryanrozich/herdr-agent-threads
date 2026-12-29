@@ -288,7 +288,8 @@ const AGY_FILE = /\/brain\/([0-9A-Za-z_-]+)\/\.system_generated\/logs\/transcrip
 
 async function main(argv) {
   // The model's reasoning is exported by default (Claude Code and Codex); --no-reasoning leaves
-  // it out, and the file is then what it was before reasoning was read.
+  // it out, and the file is then what it was before reasoning was read. Pi's is read for the
+  // Thinking tab only: the export leaves it out.
   const reasoning = !argv.includes("--no-reasoning");
   const [file, agent = "claude"] = argv.filter((a) => a !== "--no-reasoning");
   if (!file || !AGENT_NAMES[agent]) {
@@ -342,7 +343,7 @@ async function main(argv) {
     const extract = (s, chunk) => {
       if (agent === "opencode") return sh("opencode.sh", ["read", db, sid, String(s.offset), String(chunk)]);
       return (agent === "cursor" && chunk > LINE_MAX && stepPast(s, path))
-        || sh("extract.sh", [path, String(s.offset), String(chunk), agent, ...(reasoning ? ["reasoning"] : [])], env);
+        || sh("extract.sh", [path, String(s.offset), String(chunk), agent, ...(reasoning && agent !== "pi" ? ["reasoning"] : [])], env);
     };
     const steps = readSession(fresh(), { restart, event });
     let r = steps.next();

@@ -11,8 +11,8 @@
 # subagents folder, is answered as missing. Every line of one names an agentId, which keeps a
 # result line whole in a session's read, so here every result line is made short
 # (THREADS_SHORT_ALL): the tab wants a result's time and whether it failed, not its text.
-# A fifth argument "reasoning" keeps the model's reasoning for Claude Code and Codex: its text,
-# or a mark that it was withheld. The ATIF export reads with it, and so does the Inspector's
+# A fifth argument "reasoning" keeps the model's reasoning for Claude Code, Codex and Pi: its text,
+# or a mark that it was withheld. The ATIF export reads the first two with it, and so does the Inspector's
 # Thinking tab, for one turn when the tab is picked (core/thinking.js). The pane's own read of
 # a session never does.
 # A sixth sets the output ceiling in bytes (6291456 when absent or empty): a session on another
@@ -170,7 +170,7 @@ while :; do
               if (substr($_, $+[1], 1) ne q(")) { $t =~ s/[\xC0-\xFF][\x80-\xBF]*\z//; 1 while $t =~ s/(?<!\\)((?:\\\\)*)\\u(?:[dD][89abAB][0-9A-Fa-f]{2}|[0-9A-Fa-f]{0,3})\z/$1/ }
               $o = qq(,"o":"$t") }
             printf qq({"type":"_x","ts":%s,"ids":["%s"],"err":%s%s}\n), defined $ts ? qq("$ts") : "null", $id, /"isError":(true|false)/ ? $1 : "null", $o'; fi \
-        | lines | jqp extract-pi -c -f "$here/extract-pi.jq" > "$out"
+        | lines | jqp extract-pi -c --arg reasoning "$reasoning" -f "$here/extract-pi.jq" > "$out"
     elif [ "$harness" = antigravity ]; then
       # Tool output (GENERIC steps) is most of an Antigravity file. A quote inside a string is
       # escaped, so this pattern only matches a step's own type.
