@@ -573,7 +573,7 @@ An export of over 268,435,456 characters answers `read_failed` with `retry` `no`
 
 ### `pins`
 
-Answers the pins this machine keeps for a session: the mod's own, from `data/agent-threads/pins.json` in Herdr's folder (`HERDR_APP_HOME`, or `~/.config/herdr-app`). That is the folder the server was started with: a user's daemon is one for every Herdr of theirs, so with a second Herdr in a folder of its own it answers from the folder of the one that started it. The file is read again for each request, so the reply has what a pane saved a moment ago. It asks nothing of the session the server holds, and the transcript need not be there.
+Answers the pins this machine keeps for a session: the mod's own, from `data/agent-threads/pins.json` in Herdr's folder (`HERDR_APP_HOME`, or `~/.config/herdr-app`). That is the folder the server was started with: a user's daemon is one for every Herdr of theirs with the same version of the mod, so with a second Herdr in a folder of its own it answers from the folder of the one that started it. The file is read again for each request, so the reply has what a pane saved a moment ago. It asks nothing of the session the server holds, and the transcript need not be there.
 
 | Request field | Value |
 | --- | --- |
