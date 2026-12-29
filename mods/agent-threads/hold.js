@@ -3,7 +3,7 @@
 // panes, and the refusal. The loop at the end of main.js copies each method of HoldMethods onto the
 // pane's class, so `this` is the pane, as in a method written there. Nothing here keeps state.
 import { newSession } from "./core/turns.js";
-import { firstKey } from "./core/held.js";
+import { firstKey, turnBy } from "./core/held.js";
 import { fileKey } from "./remote.js";
 import { BUDGET, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, trim, shiftKey, windowBytes, noteFile, letSession, sharers, chatHolds, shareWeight, sharedBytes, readerOf, holdersOf } from "./budget.js";
 export class HoldMethods {
@@ -127,9 +127,7 @@ export class HoldMethods {
     // anchor, due or taken) goes with the rows (dropAnchor), so it is no reason not to.
     // Asked once the keys moved: a jump to a turn that went is gone, and the top row is
     // kept instead.
-    this.shiftKeys(si, k);
-    // The top row's turn went: the tail's first turn is at the top now.
-    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? firstKey(s, si), how: "top", keep: true };
+    this.keepRow(s, si, k);
     this.shiftRows(s, si, k);
     this.dropBuilt();
     this.keepTop(si);
@@ -141,6 +139,16 @@ export class HoldMethods {
     this.rowsKey = null;
     this.rowBuild = null;
     this.rowJob = null;
+  }
+  // The keys moved (shiftKeys), and the row at the top asked for. When its turn went, the first
+  // turn left is at the top, from the next draw on (main.js stayPut).
+  keepRow(s, si, k) {
+    const had = this.stay;
+    this.shiftKeys(si, k);
+    if (this.follow || this.toBottom || this.scrollTo) return;
+    const key = firstKey(s, si);
+    this.scrollTo = { key: this.topKey ?? key, how: "top", keep: true };
+    if (had && !this.stay) this.stay = { key, y: 0, end: 0, off: this.offNow(), rows: null, slots: null, q: had.q };
   }
   // A session a read was reading when another session took the pane (a /clear adopting one),
   // past the budget once its turns are counted: it keeps the newest turns that fit, as the
@@ -164,8 +172,7 @@ export class HoldMethods {
     // The older session's rows sit above the newer one's, and the list keeps its offset in px:
     // a reader who is not following keeps the row at the top, in either session, as in guard.
     // Asked once the keys moved, so a jump to a turn that went leaves the top row kept.
-    this.shiftKeys(si, k);
-    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? firstKey(s, si), how: "top", keep: true };
+    this.keepRow(s, si, k);
     this.shiftRows(s, si, k);
     this.dropBuilt();
     this.keepTop(si);
@@ -196,7 +203,9 @@ export class HoldMethods {
   // so what is drawn agrees with every key the pane keeps, and a frame mid-build (winPlace, the
   // list) writes keys back in the new numbering. With no rows at all, those frames would draw
   // an empty list. A row's only keys are key and turnKey; its turn's number is read from the
-  // turn (rowTurnKey).
+  // turn (rowTurnKey). A page that takes a tail's place, or a whole session a window's, brings its
+  // turns as new objects: the row of the same turn takes the new one. Without them the Chat was
+  // blank until the build ended.
   shiftRows(s, si, k) {
     const rows = this.baseRows;
     if (!rows?.length) return;
@@ -207,13 +216,18 @@ export class HoldMethods {
     const moved = new Map();
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
-      if (r.turn && r.si === si && !kept.has(r.turn)) continue;
       const key = shiftKey(r.key, si, k);
       const turnKey = r.turnKey == null ? r.turnKey : shiftKey(r.turnKey, si, k);
+      let turn = r.turn;
+      if (turn && r.si === si && !kept.has(turn)) {
+        turn = turnBy(s.turns, Number(/(?:^|:)\d+:(\d+)(?=:|$)/.exec(turnKey ?? key)?.[1]));
+        // A turn cut by the tail's start has no prompt there.
+        if (!turn || (r.turn.prompt && (turn.ts !== r.turn.ts || turn.prompt !== r.turn.prompt))) continue;
+      }
       if (key == null || (r.turnKey != null && turnKey == null)) continue;
       moved.set(i, out.length);
       index.set(key, out.length);
-      out.push(key === r.key && turnKey === r.turnKey ? r : { ...r, key, ...(r.turnKey != null ? { turnKey } : {}) });
+      out.push(key === r.key && turnKey === r.turnKey && turn === r.turn ? r : { ...r, key, ...(turn ? { turn } : {}), ...(r.turnKey != null ? { turnKey } : {}) });
       sizes.push(this.baseSizes?.[i] ?? this.height(r));
     }
     this.baseRows = out;

@@ -753,7 +753,8 @@ function checkOne(p, s, cx) {
     if (p.forgotten) return;
     // A server that does not answer a page before a number after all: the whole session. An
     // older session keeps the turns it holds (nothing reads it again), under the line a trim has.
-    if (got === "off" && p.current() === s) p.restart(s, true);
+    // A read of it that is out stops first: its answer is of turns after ones no longer held.
+    if (got === "off" && p.current() === s) { p.restartView(s); p.restart(s, true); }
     if ((got === "off" || got === "failed") && p.current() === s) p.read(cx);
     if (land && p.sessions.includes(s)) paneLand(p, s, land, cx);
     if (!p.resting) cx.notify();

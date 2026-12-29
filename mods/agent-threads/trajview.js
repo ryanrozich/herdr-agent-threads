@@ -504,6 +504,14 @@ export class TrajViewMethods {
       const at = back.end ? shown.length - 1 : place(back.key, shown);
       if (at >= 0) this.tAsk(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
     }
+    // Until then it is asked for too, each time rows come in over the ones built, once its row is
+    // among them: the rows of the older turns can be long on their way from another machine.
+    const wait = back ? null : this.tback;
+    if (wait && !goTo && this.tbackN !== shown.length) {
+      const at = wait.end ? shown.length - 1 : place(wait.key, shown);
+      if (at >= 0) this.tAsk(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
+    }
+    this.tbackN = wait ? shown.length : null;
     // The first build puts older turns in over the rows built so far, and Herdr keeps the list's
     // place in px from its top, so a reader who moved in those rows would be on other rows at
     // each draw and near the session's first turns at its end. The row a layout of that list
@@ -513,9 +521,11 @@ export class TrajViewMethods {
     // layout (its top is not known until the next one), nor over another ask. The first build
     // only: a list built again after a trim keeps its rows on screen and has its own ask (tback).
     const anchor = this.tanchor;
-    if (anchor && first && !goTo && !back && this.tmoved && anchor.cut === cut && anchor.src === src && anchor.moves === this.tmoves && anchor.n !== shown.length) {
-      const at = place(anchor.key, shown);
-      if (at >= 0) this.tAsk(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
+    // A reader who moved nothing keeps the selected row, the newest turn as the list opens: without
+    // it the list showed the oldest rows built while the ones before them were on their way.
+    if (anchor && first && !goTo && !back && anchor.cut === cut && anchor.src === src && anchor.moves === this.tmoves && anchor.n !== shown.length) {
+      const at = place(this.tmoved ? anchor.key : sel, shown);
+      if (at >= 0) this.tAsk(this.tmoved ? Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)) : at, "center");
     }
     if (!this.ledgerShown?.partial) this.tanchor = null;
     if (goTo) {
