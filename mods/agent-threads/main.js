@@ -1777,7 +1777,7 @@ export default class Threads extends View {
     this.outlineBack = null;
     // The pane's height: null until it is measured (drawn as 600 px then), and 0 is a height.
     this.rootH = null;
-    if (!this.terminal) { this.res = { kind: "none", tried: [] }; return; }
+    if (!this.terminal && !this.pinned) { this.res = { kind: "none", tried: [] }; return; }
     // This pane in the window's registry (budget.js): what it holds, its read's turn.
     this.mem = joinWindow(this, this.pinnedPane ? "pinned" : this.trajPane ? "trajectory" : "chat");
     this.commands(cx);
@@ -1909,7 +1909,7 @@ export default class Threads extends View {
     // A pane that closed, or that a reload replaced, starts none (forget). Nor does a pane with
     // no terminal, which has no clock either (init): `herdr-app check` draws one such pane and
     // lets it go at once, and Herdr warns of each repeating timer that pane leaves behind.
-    if (this.forgotten || this.closed || !this.terminal) return;
+    if (this.forgotten || this.closed || (!this.terminal && !this.pinned)) return;
     this.fastAt = now();
     // One in hand that has missed its runs (asked for in a draw Herdr stopped) is let go of.
     if (this.fast && now() - (this.fastBeat ?? 0) > FAST_DEAD_MS) this.fastStop();
@@ -2118,7 +2118,7 @@ export default class Threads extends View {
       case "day": return `day ${r.name}${r.date ? ` ${r.date}` : ""} · ${plural(r.count, "turn")}`;
       case "line": {
         const pin = this.pinNumber(r.turn);
-        return `line${n} ${r.running ? "now" : fmtTime(r.turn.ts)}${this.narrow() ? " (no time)" : ""}${pin != null ? ` pin${pin}` : this.isPinnedTurn(r.turn) ? " pin" : ""}${r.turn.agent ? ` agent:${r.turn.sender.kind}` : ""} h${this.height(r)} | ${r.text}`;
+        return `line${n} ${r.running && !this.turnStopped() ? "now" : fmtTime(r.turn.ts)}${this.narrow() ? " (no time)" : ""}${pin != null ? ` pin${pin}` : this.isPinnedTurn(r.turn) ? " pin" : ""}${r.turn.agent ? ` agent:${r.turn.sender.kind}` : ""} h${this.height(r)} | ${r.text}`;
       }
       case "pday": return `pday ${r.name}${r.date ? ` · ${r.date}` : ""}`;
       case "hidden": return `unmatched ${r.n}`;
@@ -2882,7 +2882,7 @@ export default class Threads extends View {
   }
 
   pinnedResult() {
-    if (!this.term()) return { kind: "gone" };
+    if (this.terminal && !this.term()) return { kind: "gone" };
     const harness = harnessOfFile(this.pinned);
     const r = { kind: "found", id: idOf(this.pinned), file: this.pinned, via: this.pinnedVia, harness, claude: harness === "claude", live: true, pid: null, guess: false, tried: [] };
     return this.pinnedOn ? { ...r, on: this.pinnedOn } : r;
@@ -5563,7 +5563,7 @@ export default class Threads extends View {
     // An answer the agent has given is shown where it will be when the turn ends, under the
     // steps, with the line open or not.
     if (answered(item.turn)) this.replyRows({ ...item, live: false }, this.replyText(item.turn), out, { running: true });
-    if (open && this.status() === "working") out.push({ ...item, live: false, kind: "wspin", key: `ws:${item.key}` });
+    if (open && this.status() === "working" && !this.turnStopped()) out.push({ ...item, live: false, kind: "wspin", key: `ws:${item.key}` });
   }
 
   // A running turn's text since its last call that is not a marked answer, as a text step
@@ -11931,7 +11931,7 @@ export default class Threads extends View {
     if (r.kind === "gone" && !s) return this.empty(t, "circle-x", "Terminal closed", `${this.terminal} is gone, and nothing was read from it.`, null, this.closeButtons(t));
     if (r.kind === "error" && !s) return this.empty(t, "alert", "Something went wrong", r.error);
     if (r.kind === "none" && !s) return this.notFound(t, r);
-    const noTurns = () => this.empty(t, mark(this.agent().key, 36) ?? "messages", "No turns yet", `Send a prompt to ${this.agent().cmd} in ${this.terminal}. Each prompt and its final reply will show up here.`, "Threads only reads the session. It never types into the terminal.");
+    const noTurns = () => this.empty(t, mark(this.agent().key, 36) ?? "messages", "No turns yet", `Send a prompt to ${this.agent().cmd} in ${this.terminal ?? "its terminal"}. Each prompt and its final reply will show up here.`, "Threads only reads the session. It never types into the terminal.");
     if (r.kind === "pending" && !s) return noTurns();
     if (this.refusedNow()) return this.refusedView(t);
     if (s && !s.loaded && s.error && s.turns.length === 0)
@@ -14104,7 +14104,7 @@ export default class Threads extends View {
     const P = PIN_ROW;
     const st = r.running ? this.liveState(t, turn) : null;
     const color = sh.tone === "reply" ? t.muted : sh.tone === "why" || sh.tone === "error" ? t.blocked : t.dim;
-    const clock = r.running && turn.ts ? fmtClock(Date.now() - turn.ts) : "";
+    const clock = st ? this.liveClock(st, turn) : "";
     const ac = this.agentColor(t);
     const line = (text, h, size, c) => h_flex().h(h).min_w(0).items_center().overflow_hidden()
       .child(div().flex_1().min_w(0).truncate().text_size(size).text_color(c).child(text));
@@ -14237,13 +14237,14 @@ export default class Threads extends View {
     const rt = this.rt();
     const pinNo = this.pinNumber(turn);
     const pinned = pinNo != null || this.isPinnedTurn(turn);
+    const running = r.running && !this.turnStopped();
     const icon = turn.agent ? svg(ICON(senderIcon(turn.sender))).size(12).flex_none().text_color(this.agentColor(t))
       : turn.interrupted || this.failed(turn) ? this.statusIcon(t, turn) : null;
     return h_flex().w_full().h(outlineHeight(this.prefs.textSize)).relative().px(ROW.PAD_X).gap(8).items_center().min_w(0)
       .when(sel, (el) => el.bg(t.selected))
       .when(!sel && !this.covered(), (el) => el.hover((s) => s.bg(t.hover)))
       .child(div().flex_none().w(r.numW).text_size(11.5).font_family(this.mono()).text_color(sel ? t.muted : t.dim).child(`#${this.no(turn)}`))
-      .when(!this.narrow(), (el) => el.child(div().flex_none().w(62).text_size(11.5).whitespace_nowrap().text_color(r.running ? t.working : t.dim).child(r.running ? "now" : fmtTime(turn.ts))))
+      .when(!this.narrow(), (el) => el.child(div().flex_none().w(62).text_size(11.5).whitespace_nowrap().text_color(running ? t.working : t.dim).child(running ? "now" : fmtTime(turn.ts))))
       .when(Boolean(icon), (el) => el.child(icon))
       .child(h_flex().flex_1().min_w(0).text_size(turn.agent ? rt.small : rt.size).when(!turn.agent, (el) => el.font_medium())
         .child(this.hlLine(t, sel ? over(t.selected, t.background) : t.background, r.text || " ", turn.agent ? t.muted : t.foreground)))
@@ -14321,10 +14322,19 @@ export default class Threads extends View {
 
   // turn: a running turn, whose answer so far is not "No reply yet".
   liveState(t, turn = null) {
+    if (this.turnStopped()) return { color: t.dim, label: turn && answered(turn) ? "Answered" : "No result", icon: "clock", spin: false, stopped: true };
     const status = this.status();
     if (status === "blocked") return { color: t.blocked, label: "Needs you", icon: "alert", spin: false };
     if (status === "working") return { color: t.working, label: "Working", icon: "spinner", spin: true };
     return { color: t.dim, label: turn && answered(turn) ? "Answered" : "No reply yet", icon: "clock", spin: false };
+  }
+
+  // What follows a running turn's state: its elapsed clock, or, for one that stopped, the
+  // time of its last recorded activity.
+  liveClock(st, turn) {
+    if (!st.stopped) return turn.ts ? fmtClock(Date.now() - turn.ts) : "";
+    const at = lastSeen(turn);
+    return at == null ? "" : fmtTime(at);
   }
 
   liveIcon(st, size) {
@@ -14349,11 +14359,11 @@ export default class Threads extends View {
   // agent, its clock and tool calls so far, in the live colour, over a hairline.
   liveLine(t, turn, tokens = false) {
     const st = this.liveState(t, turn);
-    const clock = turn.ts ? fmtClock(Date.now() - turn.ts) : "";
+    const clock = this.liveClock(st, turn);
     const s = stats(turn);
-    // "Working for 0:48 · 3 tool calls so far"; Needs you and No reply yet keep their words.
+    // "Working for 0:48 · 3 tool calls so far"; the other states keep their words.
     const state = st.label === "Working" && clock ? `Working for ${clock}` : [st.label, clock].filter(Boolean).join(" · ");
-    const live = [this.mixedAgents(turn) ? this.agentName(turn) : null, state, `${plural(turn.tools, "tool call")} so far`, tokens && this.showTokens(s) && s.tokens > 0 ? `${fmtTokens(s.tokens)} tokens` : null].filter(Boolean).join(" · ");
+    const live = [this.mixedAgents(turn) ? this.agentName(turn) : null, state, `${plural(turn.tools, "tool call")}${st.stopped ? "" : " so far"}`, tokens && this.showTokens(s) && s.tokens > 0 ? `${fmtTokens(s.tokens)} tokens` : null].filter(Boolean).join(" · ");
     return v_flex().h(ROW.LINE).w_full().max_w(this.prose()).min_w(0).border_b_1().border_color(t.border)
       .child(h_flex().h(17).gap(6).items_center().min_w(0)
         .child(this.liveIcon(st, 13))
@@ -14417,9 +14427,12 @@ export default class Threads extends View {
   // says the agent is not at work while the transcript has been still for STOP_QUIET_MS (as
   // this pane saw it: since it first showed the session, or the session last changed).
   turnStopped() {
-    if (this.res.kind !== "found" || this.res.guess || this.res.ended != null) return true;
+    if (!this.followsTerminal() || this.res.ended != null) return true;
     return this.stopSignNow();
   }
+  // Whether the session shown is the terminal's own: found, not guessed from the folder, and
+  // not a transcript opened with no terminal.
+  followsTerminal() { return this.res.kind === "found" && !this.res.guess && Boolean(this.terminal); }
   // Herdr's status as a sign that the newest turn stopped (core/ledger.js stopSign): a status
   // that says the agent is not at work with the transcript still for STOP_QUIET_MS. Still
   // since its newest line's own time when the pane first shows the session (a session killed
@@ -14445,8 +14458,8 @@ export default class Threads extends View {
     const tw = bubbleMax(this.width, this.prefs.textSize, this.chars()) - 2 * ROW.BUBBLE_PX;
     const lines = sh ? Math.max(1, sh.p) : Math.max(1, Math.min(6, this.wrapped(prompt, tw, this.charW(YOU_CHAR))));
     const promptH = lines * this.rt().line + (sh?.pMore ? ROW.MORE : 0);
-    const st = this.status();
-    const stopped = st !== "working" && st !== "blocked" && this.turnStopped();
+    const stopped = this.turnStopped();
+    const st = stopped ? null : this.status();
     const noteText = answered(turn) ? `${this.agent().short} has answered${st === "blocked" ? " and is waiting for you in the terminal." : st === "working" ? " and is still working." : !stopped ? ". This turn has not ended yet." : ". This turn may have been stopped."}`
       : st === "blocked" ? `${this.agent().short} is waiting for you in the terminal.`
       : !stopped ? `No final reply yet. It appears here when ${this.agent().short} finishes this turn.`
@@ -15202,7 +15215,7 @@ export default class Threads extends View {
     const newest = s?.turns[s.turns.length - 1] ?? null;
     const going = turnRunning({
       // A session guessed from the folder may be another one there: not followed.
-      followed: this.res.kind === "found" && !this.res.guess, alive: this.res.ended == null,
+      followed: this.followsTerminal(), alive: this.res.ended == null,
       // Open once the session is read to its end: until then the last turn read may have its end
       // in a later chunk (as the Chat's isLive).
       open: Boolean(s?.loaded && newest && !newest.done),
@@ -16117,7 +16130,8 @@ export default class Threads extends View {
     const text = pinPromptText(String(a.prompt ?? "")).replace(/\s+/g, " ").trim();
     const body = clipPrompt(text, 2, RAIL.CARD_CHARS, 200).text;
     let reply = null;
-    if (k.live) reply = `Working${a.ts ? ` · ${fmtClock(Date.now() - a.ts)}` : ""}`;
+    const st = k.live ? this.liveState(theme(), a) : null;
+    if (st) reply = [st.stopped ? st.label : "Working", this.liveClock(st, a)].filter(Boolean).join(" · ");
     else {
       const m = this.railReplyMemo;
       if (m?.turn === a) reply = m.text;
@@ -16127,7 +16141,7 @@ export default class Threads extends View {
         this.railReplyMemo = { turn: a, text: reply };
       }
     }
-    return { day: railDay(a.ts), rest: [k.live ? "now" : fmtTime(a.ts), `#${this.no(a)}`].join(" · "), pinned: k.pinned, body, reply, origin: senderOrigin(a.sender),
+    return { day: railDay(a.ts), rest: [st && !st.stopped ? "now" : fmtTime(a.ts), `#${this.no(a)}`].join(" · "), pinned: k.pinned, body, reply, origin: senderOrigin(a.sender),
       who: a.agent ? senderLabel(a.sender, 400) : null, icon: a.agent ? senderIcon(a.sender) : null };
   }
   // The rail's side: "right" (the default) or "left" (settings railSide). Only the lane, the
