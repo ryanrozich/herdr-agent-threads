@@ -647,7 +647,7 @@ function extractAgy(l, emit) {
 // ---- calls.sh ----
 
 // calls.sh --page: the part asked for is one page of it, and a result's line says how many
-// characters the whole result has.
+// characters the whole result has. So does one that fills the 24 KB the panel reads.
 function page(s, env) {
   const f = Number(env.THREADS_FROM);
   return slice(s, f, f + Number(env.THREADS_MAX));
@@ -656,7 +656,7 @@ function whole(id, x, env) {
   const w = tostr(x);
   return { id, k: "whole", in: env.THREADS_PART === "in" ? page(w, env) : slice(w, 0, 16384), len: len(w) };
 }
-const outmore = (s, env) => (env.THREADS_PART === "out" ? { chars: len(s) } : {});
+const outmore = (s, env) => (env.THREADS_PART === "out" || (env.THREADS_WHOLE !== "1" && env.THREADS_WHOLE !== "2" && len(s) >= 24576) ? { chars: len(s) } : {});
 function outcap(s, env) {
   if (env.THREADS_PART === "out") return page(s, env);
   if (env.THREADS_WHOLE === "2") return s;
