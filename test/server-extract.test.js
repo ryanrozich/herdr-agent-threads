@@ -93,6 +93,7 @@ const LEFT = {
   "the other half": Buffer.from('{"type":"user","message":{"content":"half \\ude00 here"}}'),
   "half an emoji after an escaped backslash": Buffer.from('{"type":"user","message":{"content":"half \\\\\\ud83d here"}}'),
   "two halves with a backslash between": Buffer.from('{"type":"user","message":{"content":"\\ud83d\\\\\\ude00"}}'),
+  "a number too large for a double": Buffer.from('{"type":"system","subtype":"turn_duration","durationMs":1e309}'),
   "a small number as text": Buffer.from('{"type":"user","message":{"content":[{"type":"text","text":1e-7}]}}'),
   "a number over 1e21 in a call": Buffer.from('{"type":"assistant","message":{"content":[{"type":"tool_use","id":"n1","name":"Q","input":{"query":1e+21}}]}}'),
   "a number with a last zero as text": Buffer.from('{"type":"user","message":{"content":[{"type":"text","text":1.50}]}}'),

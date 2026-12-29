@@ -5,8 +5,9 @@
 // the caller then runs the script (index.js extract). That is an agent other than those in
 // READERS, an extractor switch in env (SWITCHES), a line over LINE_MAX, a line that does not
 // parse, bytes that are not UTF-8, half a surrogate pair, a number put in a text that jq writes
-// another way, and any error. Two differences are left in: an object put in a text has its
-// number-like keys first, and a line nested thousands of levels deep is read, not dropped.
+// another way, one too large for a double, and any error. Two differences are left in: an
+// object put in a text has its number-like keys first, and a line nested thousands of levels
+// deep is read, not dropped.
 //
 // The programs are nojq.js's, the ones a machine with no jq runs. A read of up to HERE_MAX runs
 // here. A longer one runs in a worker thread, this same file, so no request waits for it; the
@@ -63,6 +64,10 @@ function writtenAsJq(line) {
   return (line.replace(STRING, "").match(NUMBER) ?? []).every((n) => !/e/i.test(n) && String(Number(n)) === n);
 }
 
+// A number too large for a double (1e309): JSON.stringify writes null for it, and jq 1E+309.
+const HUGE = /\d[eE]\+?\d{3}|\d{309}/;
+const huge = (line) => HUGE.test(line) && HUGE.test(line.replace(STRING, ""));
+
 // The events of whole lines as JSON lines, with their size in bytes, or null (see the top).
 function eventsOf(b, reader) {
   if (!isUtf8(b) || b.includes(0)) return null;
@@ -78,6 +83,7 @@ function eventsOf(b, reader) {
     if (text !== "" && text.trim() !== "") {
       failed = false;
       if (HALF.test(text) && HALF.test(text.replace(PAIR, " "))) return null;
+      if (huge(text)) return null;
       let l;
       try { l = JSON.parse(text === raw ? b.utf8Slice(at, end) : Buffer.from(text, "latin1").toString("utf8")); } catch { return null; }
       if (l !== null && typeof l === "object" && !Array.isArray(l)) {
