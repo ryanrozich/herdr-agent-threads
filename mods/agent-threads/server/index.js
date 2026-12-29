@@ -1070,7 +1070,11 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         sweep(e);
         const fresh = woke === "new" ? e.fresh.splice(0) : [];
         const s = e.s;
-        resolve(woke == null ? null : JSON.stringify(reply(req.id, { woke, cursor: cursorOf(s, GEN), count: s.turns.length, fresh, replaced: stale(e, req.cursor) }, req.v)));
+        const replaced = stale(e, req.cursor);
+        // The turns the client would ask for next, in the same reply (page: its limit in bytes):
+        // what turns answers to since: cursor. Not to a stale cursor, which has every turn sent.
+        const body = woke === "change" && !replaced && req.page != null ? { page: JSON.parse(page(e, { ...req, since: req.cursor }, req.page, 1, null)).ok ?? null } : {};
+        resolve(woke == null ? null : JSON.stringify(reply(req.id, { woke, cursor: cursorOf(s, GEN), count: s.turns.length, fresh, replaced, ...body }, req.v)));
         watchDone(e);
       };
       f.check = () => {
