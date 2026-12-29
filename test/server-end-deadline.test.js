@@ -27,7 +27,7 @@ function session() {
 function slowServer() {
   const bin = mkdtempSync(join(tmpdir(), "threads-slow-end-"));
   writeFileSync(join(bin, "sh"), `#!${Bun.which("sh")}\nexec sleep 5\n`, { mode: 0o755 });
-  return made({ runMs: 1000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  return made({ runMs: 1000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, THREADS_SCRIPT_READ: "1" } });
 }
 
 test("hello gives turns as revision 3, with the most and the usual number of turns a page from the end holds", () => {
