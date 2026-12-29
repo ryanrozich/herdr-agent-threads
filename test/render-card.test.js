@@ -2537,6 +2537,8 @@ test("a drag that selects text in an open turn stops following: the newest reply
   v.scroll = { scroll_to_bottom() { scrolls.push("bottom"); }, scroll_to_item(i, how) { scrolls.push([i, how]); } };
   // The press in item 4 and a drag along it, past DRAG_SLOP. The release has not come yet.
   const calls = frame(v, cx);
+  // That draw is before the drag, at the end and following: it may hold the end (askEnd).
+  scrolls.length = 0;
   const ev = (p) => ({ position: p, local_position: p, bounds: { width: v.width, height: 800 }, modifiers: {} });
   handlerAfterId(calls, "threads-body", "on_mouse_down")({ ...ev({ x: 120, y: 300 }), button: "left", click_count: 1 }, cx);
   for (let i = 1; i <= 6; i++) handlerAfterId(calls, "threads-body", "on_mouse_move")(ev({ x: 120 + 30 * i, y: 300 }), cx);
