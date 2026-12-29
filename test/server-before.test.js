@@ -149,7 +149,7 @@ function held() {
   chmodSync(join(dir, "bin", "sh"), 0o755);
   const hold = join(dir, "hold");
   writeFileSync(hold, "");
-  const ask = server({ tailMin: 2 * SPAN, tailSpan: SPAN, env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, SPAWN_HOLD: hold } });
+  const ask = server({ tailMin: 2 * SPAN, tailSpan: SPAN, env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, THREADS_SCRIPT_READ: "1", SPAWN_HOLD: hold } });
   return { ask, release: () => rmSync(hold, { force: true }) };
 }
 

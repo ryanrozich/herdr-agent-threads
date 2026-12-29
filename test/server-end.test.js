@@ -197,7 +197,7 @@ function held() {
   const fail = join(dir, "fail");
   writeFileSync(log, "");
   writeFileSync(hold, "");
-  const srv = createServer({ hash: "end-test", tailMin: 2 * SPAN, tailSpan: SPAN, env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, SPAWN_LOG: log, SPAWN_HOLD: hold, SPAWN_FAIL: fail } });
+  const srv = createServer({ hash: "end-test", tailMin: 2 * SPAN, tailSpan: SPAN, env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, THREADS_SCRIPT_READ: "1", SPAWN_LOG: log, SPAWN_HOLD: hold, SPAWN_FAIL: fail } });
   servers.push(srv);
   let id = 0;
   const ask = async (fields) => JSON.parse(await srv.handle({ id: ++id, v: 1, op: "turns", harness: "claude", wait_ms: 5000, ...fields }));

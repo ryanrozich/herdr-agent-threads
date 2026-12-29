@@ -1117,5 +1117,5 @@ function main() {
   if (out.length) process.stdout.write(`${out.join("\n")}\n`);
 }
 
-module.exports = { runLines, OTHER, PER_LINE, BYTES };
+module.exports = { runLines, OTHER, PER_LINE, BYTES, JqError };
 if (require.main === module) main();
