@@ -142,7 +142,7 @@ import { needleOf, laterRepeats, hiddenRepeat, newSearch, searchSlice, rowCells,
 import {
   LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, ledgerTurn, headParts, ledgerTotals, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN,
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
-  BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds, startCol, stopSign, lastSeen, STOP_QUIET_MS,
+  BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds, startCol, stopSign, lastSeen, STOP_QUIET_MS, rowNear,
 } from "./ledger.js";
 import { scriptPage, serverPage, msgRows, chars, OUT_CAP } from "./pages.js";
 import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, copyNow, msgOf } from "./pagepane.js";
@@ -15056,10 +15056,17 @@ export default class Threads extends View {
     this.ledgerShown = { rows: L.rows, f, shown, partial: L.partial || L.feeding === true, sessions: L.sessions };
     return shown;
   }
+  // A row's place in the list by its key, looked for from where the last one was found: every
+  // draw and key asks, and from the top it read every row of a long session (rowNear).
+  ledgerAt(shown, key) {
+    const i = rowNear(shown, key, this.tselAt);
+    if (i >= 0) this.tselAt = i;
+    return i;
+  }
   // The selected row, as shown: the one selected, or its turn's heading when the filter hides
   // it, or else the newest heading.
   ledgerSel(shown) {
-    const at = (k) => (k ? shown.findIndex((r) => r.key === k) : -1);
+    const at = (k) => (k ? this.ledgerAt(shown, k) : -1);
     let i = at(this.tsel);
     if (i < 0) i = at(this.turnOfRow(this.tsel));
     if (i < 0) for (let j = shown.length - 1; j >= 0 && i < 0; j--) if (shown[j].kind === "trh") i = j;
