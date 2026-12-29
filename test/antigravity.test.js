@@ -7,6 +7,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, realpathSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply, parseChunk, nextChunk, reply, stats, replaced } from "../mods/agent-threads/core/turns.js";
+import { procTools } from "./proc-tools.js";
 import { harnessOf, harnessOfFile, idOfFile, agyFile, agyBrain, agyArgv, HARNESS, MARKS } from "../mods/agent-threads/harness.js";
 
 const root = join(import.meta.dir, "..");
@@ -169,9 +170,11 @@ test("locate.sh agy-open names the conversation folder a process holds open", as
   writeFileSync(lock, "");
   // A stand-in process holding the presence lock open, like agy does.
   const p = spawn("sh", ["-c", 'exec 3<"$1"; exec sleep 20', "sh", lock], { stdio: "ignore" });
+  const tools = procTools();
+  tools.add(p, { files: [lock] });
   try {
     await new Promise((r) => setTimeout(r, 300));
-    const out = execFileSync("sh", [locator, "agy-open", String(p.pid)], { encoding: "utf8" }).trim();
+    const out = execFileSync("sh", [locator, "agy-open", String(p.pid)], { encoding: "utf8", env: { ...process.env, PATH: tools.path } }).trim();
     expect(out).toBe(brain);
   } finally {
     p.kill();

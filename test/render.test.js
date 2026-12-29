@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, existsSync, writeFileSync, utimesSync, realp
 import { tmpdir } from "node:os";
 import { stats, segments, reply, newSession as newSessionForTest } from "../mods/agent-threads/core/turns.js";
 import { join } from "node:path";
+import { procTools } from "./proc-tools.js";
 import { method } from "./pane-files.js";
 import { senderLabel, linkLineRows, cardMarks, cardReveal, statusGroups as statusGroupsForTest } from "../mods/agent-threads/ui.js";
 
@@ -4097,8 +4098,13 @@ test("plain codex binds the session Codex's daemon holds for its folder", async 
   writeFileSync(file, `${JSON.stringify({ timestamp: ts, type: "session_meta", payload: { id, timestamp: ts, cwd, originator: "codex-tui" } })}\n`);
   const daemon = spawn("bash", ["-c", `exec 3<"${file}"; exec -a "codex app-server --listen unix:// --managed-daemon" sleep 30`], { stdio: "ignore" });
   const keep = process.env.THREADS_CODEX_DAEMONS;
+  const path = process.env.PATH;
+  const tools = procTools();
+  tools.add(client, { name: "codex", cwd });
+  tools.add(daemon, { files: [file] });
   try {
     await new Promise((r) => setTimeout(r, 400));
+    process.env.PATH = tools.path;
     process.env.THREADS_CODEX_DAEMONS = String(daemon.pid);
     H.hcBy = { t5: JSON.stringify({ foreground: { name: "codex", argv: ["codex"], pid: client.pid, cwd }, cwd }) };
     H.state = {
@@ -4118,6 +4124,7 @@ test("plain codex binds the session Codex's daemon holds for its folder", async 
     expect(steps).toContainEqual(["Session file the Codex daemon has open", true]);
   } finally {
     if (keep === undefined) delete process.env.THREADS_CODEX_DAEMONS; else process.env.THREADS_CODEX_DAEMONS = keep;
+    process.env.PATH = path;
     client.kill();
     daemon.kill();
     H.hcBy = {};
