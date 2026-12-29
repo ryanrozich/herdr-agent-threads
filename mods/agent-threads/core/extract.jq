@@ -94,9 +94,13 @@ def brief:
 # The search starts only at the start of a line: started anywhere, a long line with no word
 # in it (a rule of 40,000 dashes in a subagent's result, which no cap shortens) was gone over
 # again from each of its characters, a minute where this takes 0.01 s.
+# A long line is cut before its runs of space are made one: to its first 82 characters, a run
+# of space counted as one, which is all that the 80 need, and shows whether more follows. Done
+# on the whole line, 40,000 characters of words with runs of space between took seconds.
 def first_line:
   if type == "string" then
     (match("(?:\\A|(?<=\n))[^\n]*[\\p{L}\\p{N}][^\n]*") | .string
+     | if length > 200 then match("^\\s*(?:\\S|\\s+(?=\\S)){0,82}").string else . end
      | if test("^\\S+( \\S+)*$") then . else gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ") end) // null
     | if . == null then null elif length > 80 then .[0:79] + "…" else . end
   else null end;
