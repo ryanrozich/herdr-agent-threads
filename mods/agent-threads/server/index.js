@@ -149,7 +149,8 @@ function run(args, env, ms = RUN_MS, signal = null) {
     take(child.stderr, (d) => { stderr += d; });
     child.on("error", (err) => failed(String(err?.message ?? err)));
     child.on("close", (code, sig) => {
-      clearTimeout(killer);
+      // A child of the sh can outlive it: the timer is for that one.
+      try { if (killer) process.kill(-child.pid, 0); } catch { clearTimeout(killer); }
       if (typeof code === "number") done({ code, stdout, stderr });
       else failed(`the extractor was ended by ${sig ?? "a signal"}`);
     });

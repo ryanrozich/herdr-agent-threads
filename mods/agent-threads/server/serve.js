@@ -27,6 +27,7 @@ export function serveStdio({ input = process.stdin, output = process.stdout, has
     });
   });
   rl.on("close", () => { ended = true; done(); });
+  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => { server.close(); process.exit(1); });
   return server;
 }
 

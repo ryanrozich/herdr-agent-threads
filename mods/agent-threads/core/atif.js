@@ -330,12 +330,17 @@ export async function main(argv, print = (t) => process.stdout.write(`${JSON.str
     } catch { return null; } finally { if (fd != null) fs.closeSync(fd); }
   };
 
+  // "<database>#<session id>" in two. The id is after the last "#": a folder above the database
+  // may have one in its name.
+  const dbAndId = (path) => {
+    const i = path.lastIndexOf("#");
+    return i < 0 ? [path, ""] : [path.slice(0, i), path.slice(i + 1)];
+  };
   // A session read whole through the one reader (core/read.js), its calls run one after the
   // other; null when its file is gone. from: the byte offset it starts at, a function, since a
   // file replaced meanwhile starts somewhere else.
   const read = (path, env, from = () => 0) => {
-    // The id is after the last "#": a folder above the database may have one in its name.
-    const [db, sid] = agent === "opencode" ? [path.slice(0, path.lastIndexOf("#")), path.slice(path.lastIndexOf("#") + 1)] : [];
+    const [db, sid] = agent === "opencode" ? dbAndId(path) : [];
     const agyId = agent === "antigravity" ? AGY_FILE.exec(resolve(path))?.[1] : undefined;
     const id = sid ?? agyId ?? basename(path).replace(/\.jsonl$/, "");
     const fresh = () => Object.assign(newSession(id, path), { keepWakes: true, offset: from() });
@@ -664,7 +669,7 @@ const LINE_MAX = Number(process.env.THREADS_LINE_MAX) > 0 ? Number(process.env.T
 
   // The transcript, or OpenCode's database, is a file, as the extractors want it.
   const there = () => {
-    try { return fs.statSync(agent === "opencode" ? file.slice(0, file.lastIndexOf("#")) : file).isFile(); } catch { return false; }
+    try { return fs.statSync(agent === "opencode" ? dbAndId(file)[0] : file).isFile(); } catch { return false; }
   };
   const t = there() ? build(file, {}, 0, new Set([file])) : null;
   // Asked again: one that went away while it was read is not a session with no turns.
@@ -703,7 +708,7 @@ const LINE_MAX = Number(process.env.THREADS_LINE_MAX) > 0 ? Number(process.env.T
     }
     if (left) t.notes = `${t.notes} ${left} more that no call names ${left === 1 ? "is" : "are"} left out: at most ${UNNAMED_MAX} are written.`;
   }
-  if (unread) t.notes = `${t.notes} The inputs and results of ${unread} calls could not be read, so they are missing.`;
+  if (unread) t.notes = `${t.notes} The inputs and results of ${unread} ${unread === 1 ? "call" : "calls"} could not be read, so they are missing.`;
   if (skipped.size) t.notes = `${t.notes} ${skipped.size} transcript ${skipped.size === 1 ? "line was" : "lines were"} skipped for being longer than ${LINE_MAX} bytes, so what ${skipped.size === 1 ? "it held is" : "they held is"} missing.`;
   print(t);
   return 0;
