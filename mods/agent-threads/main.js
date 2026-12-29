@@ -4127,8 +4127,14 @@ export default class Threads extends View {
     // The server's result holds the old transcript's turn numbers: it goes, and a search of it
     // still out is ended.
     this.srvSearch?.drop(s.file);
+    this.dropLedgers();
   }
 
+  // The Inspector's rows kept with each turn (ledger). They name their turn, so a turn that goes is
+  // in a cycle with them, which QuickJS frees only when it collects, and at the memory guard's budget
+  // that comes close to the VM's limit (budget.js BUDGET). With the map gone a turn goes at once. A
+  // trim or a restart changes the turns' numbers or versions, so few of the rows would be used again.
+  dropLedgers() { this.turnLedger = null; }
   // After trim() let go of k turns of session si: every field on TURN_KEYED names the same turn
   // under its new number, and a key of a turn that went is dropped (budget.js shiftKey).
   shiftKeys(si, k) {
@@ -4136,6 +4142,7 @@ export default class Threads extends View {
     this.find = null;
     this.found = null;
     this.matchMemo = null;
+    this.dropLedgers();
     const sh = (x) => shiftKey(x, si, k);
     const props = (v, how, opt) => {
       const out = { ...v };
@@ -9956,6 +9963,7 @@ export default class Threads extends View {
     // read in flight) sees it whole, as before it was shared (budget.js letSession).
     if (this.mem) for (const s of this.sessions) letSession(this.mem, s, false);
     this.sessions = [];
+    this.dropLedgers();
     this.matchTop = null;
     this.shareSeen = null;
     this.readClaim = null;
