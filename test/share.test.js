@@ -257,20 +257,22 @@ test("a Chat that joins a Pinned pane's copy, read in full, past the budget trim
 }, 20000);
 
 // A Chat after n - 1 /clears, a session of 60 turns each, in a window with room for `fit` of them.
-// others(files[0]) opens other panes on the first session.
-async function afterClears(n, fit, others = () => []) {
+// others(files[0]) opens other panes on the first session; last: the newest session's turns.
+async function afterClears(n, fit, others = () => [], last = 60) {
   const files = Array.from({ length: n }, (_, i) => fixture("--only", String((i % 5) + 1)));
-  fakeReader(Object.fromEntries(files.map((f) => [f, 60])), 16000);
+  const sizes = Object.fromEntries(files.map((f, i) => [f, i === n - 1 ? last : 60]));
+  fakeReader(sizes, 16000);
   const chat = openPane(files[0]);
   await settle(chat.v);
   const one = windowBytes();
   const more = await others(files[0]);
   phantom(BUDGET - (windowBytes() - one) - Math.floor(one * fit));
+  const { id } = chat.v.current(); // the one every pane opened on a file has
   for (let i = 1; i < n; i++) {
-    chat.v.adopt({ kind: "found", id: `made-up-${i}`, file: files[i], live: true }, chat.cx);
+    chat.v.adopt({ kind: "found", id, file: files[i], live: true }, chat.cx);
     await settle(chat.v, 800);
   }
-  return { chat, more, kept: chat.v.sessions.map((s) => s.turns.length) };
+  return { chat, more, files, sizes, kept: chat.v.sessions.map((s) => s.turns.length) };
 }
 
 test("after several /clear past the budget the session in use keeps every turn, and the oldest sessions are cut first", async () => {
@@ -315,6 +317,65 @@ test("a Chat whose /clear joins a copy another pane has read, past the budget, c
   expect(tailOf(chat.v.sessions[0])?.of).toBe(60);
   expect(windowBytes()).toBeLessThanOrEqual(BUDGET);
 }, 20000);
+
+// A side pane opened after the /clears holds only the session in use: which pane reads its new
+// turns, or joins, does not decide what is cut.
+for (const [who, view] of [["the Chat", "pinned"], ["an Inspector", "trajectory"], ["a Pinned pane", "pinned"]]) {
+  test(`after several /clear, new turns read by ${who} past the budget cut the older sessions, not the one in use`, async () => {
+    const { chat, files, sizes } = await afterClears(4, 3.3, undefined, 2);
+    const side = openPane(files[3], { view });
+    await settle(side.v);
+    expect(side.v.sessions).toEqual([chat.v.current()]);
+    const reader = who === "the Chat" ? chat : side;
+    for (let n = 12; n <= 62; n += 10) {
+      sizes[files[3]] = n;
+      reader.v.read(reader.cx);
+      await sleep(20);
+      await settle(reader.v, 800);
+    }
+    const kept = chat.v.sessions.map((s) => s.turns.length);
+    expect(kept.at(-1)).toBe(62);
+    expect(kept[0]).toBe(1);
+    expect(kept).toEqual([...kept].sort((a, b) => a - b));
+    expect(windowBytes()).toBeLessThanOrEqual(BUDGET);
+    for (const p of [chat, side]) expect(() => p.v.render(p.cx)).not.toThrow();
+  }, 60000);
+}
+
+for (const view of ["pinned", "trajectory"]) {
+  test(`a ${view} pane opened after several /clear, past the budget, cuts the Chat's older sessions, not the one in use`, async () => {
+    const { chat, files, kept } = await afterClears(4, 6);
+    expect(kept).toEqual([60, 60, 60, 60]);
+    phantom(BUDGET - windowBytes() - 1);
+    const side = openPane(files[3], { view });
+    await settle(side.v);
+    expect(side.v.current()).toBe(chat.v.current());
+    const now = chat.v.sessions.map((s) => s.turns.length);
+    expect(now.at(-1)).toBe(60);
+    expect(now[0]).toBeLessThan(60);
+    expect(now).toEqual([...now].sort((a, b) => a - b));
+    expect(windowBytes()).toBeLessThanOrEqual(BUDGET);
+  }, 60000);
+}
+
+test("a reader that holds only the last older session still has the oldest of the other pane's go first", async () => {
+  const { chat, files, sizes } = await afterClears(4, 3.8, undefined, 2);
+  const two = openPane(files[2]);
+  await settle(two.v);
+  two.v.adopt({ kind: "found", id: chat.v.current().id, file: files[3], live: true }, two.cx);
+  await settle(two.v);
+  expect(two.v.sessions).toEqual(chat.v.sessions.slice(2));
+  for (let n = 12; n <= 62; n += 10) {
+    sizes[files[3]] = n;
+    two.v.read(two.cx);
+    await sleep(20);
+    await settle(two.v, 800);
+  }
+  const kept = chat.v.sessions.map((s) => s.turns.length);
+  expect(kept[0]).toBe(1);
+  expect(kept.slice(2)).toEqual([60, 62]);
+  expect(windowBytes()).toBeLessThanOrEqual(BUDGET);
+}, 60000);
 
 test("a side pane that joins past the budget stands back alone, the pane already on it keeps it, and Retry takes the copy back once there is room", async () => {
   const file = fixture("--only", "1");
