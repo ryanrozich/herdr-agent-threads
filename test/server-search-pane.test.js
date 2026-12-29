@@ -173,9 +173,20 @@ test("a session that grew is searched again for its new state after the next rea
 
 test("a session read here is never asked of a server", async () => {
   const { v, cx, fake, s } = await remotePane(30);
+  // The pane's follow is held first: a follow that ends while the server answers reads a
+  // session read here through the server again (followRemote), and that read asks for the search.
+  let parked = false;
+  const hook = H.rpcHook;
+  H.rpcHook = (at, req) => {
+    if (req?.op !== "follow") return hook(at, req);
+    parked = true;
+    return new Promise(() => {});
+  };
+  expect(await waitFor(() => parked && !v.reading)).toBe(true);
   s.srv = false;
   v.setQuery("cart", cx);
   await new Promise((r) => setTimeout(r, 50));
+  expect(s.srv).toBe(false);
   expect(searches(fake).length).toBe(0);
   expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
 }, 60000);
