@@ -491,7 +491,7 @@ The server keeps a prompt's decoded images for two minutes after the last reques
 
 ### `thinking`
 
-Answers what the model thought in one turn, for the Inspector's Thinking tab or any client that shows thinking beside a turn's steps. A session as `open` and `turns` give it holds no thinking, to keep it small, so the server reads the transcript again for this, with the reasoning kept (`core/thinking.js` `readThinking`): from the turn's own first line where `ts` is a line's time, else from its start to the turn. It asks nothing of the session it holds and keeps nothing afterwards. For `claude`, `codex` and `opencode` (with its `db` and `oid`): any other `harness` answers `bad_request`.
+Answers what the model thought in one turn, for the Inspector's Thinking tab or any client that shows thinking beside a turn's steps. A session as `open` and `turns` give it holds no thinking, to keep it small, so the server reads the transcript again for this, with the reasoning kept (`core/thinking.js` `readThinking`): from the turn's own first line where `ts` is a line's time, else from its start to the turn. It asks nothing of the session it holds and keeps nothing afterwards. For `claude`, `codex`, `pi` and `opencode` (with its `db` and `oid`): any other `harness` answers `bad_request`.
 
 | Request field | Value |
 | --- | --- |
@@ -568,6 +568,8 @@ The machine's daemon also listens on a WebSocket, for a client on the same compu
 ```json
 { "host": "127.0.0.1", "port": 49152, "token": "…", "pid": 4242, "gen": "…" }
 ```
+
+The call connects to the daemon's socket before it prints, so the file of a daemon that was killed is not given out. It exits 7 when no daemon answers.
 
 **The first message** on a connection is `hello` with the token, `{ "id": "h", "v": 1, "op": "hello", "token": "…" }`. Any other first message, or another token, answers the error `bad_token`, and the server closes the connection. So does a connection that sends no good hello within 5 seconds.
 

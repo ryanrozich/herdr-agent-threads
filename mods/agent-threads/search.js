@@ -174,3 +174,15 @@ export function turnMatch(set, turn, q, local, off = 0, upTo = null) {
   if (upTo != null && turn.n + off > upTo) return local();
   return set.has(turn.n + off) || Boolean(turn.sender?.name?.toLowerCase().includes(q.toLowerCase()));
 }
+
+// How many of a search's matches (turn keys "si:n", oldest first) come after the turn of key,
+// whether or not that turn is still one of them.
+export function newSince(keys, key) {
+  const [si, n] = key.split(":").map(Number);
+  let i = keys.length;
+  for (; i > 0; i--) {
+    const [ksi, kn] = keys[i - 1].split(":").map(Number);
+    if (ksi < si || (ksi === si && kn <= n)) break;
+  }
+  return keys.length - i;
+}

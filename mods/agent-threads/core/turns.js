@@ -157,6 +157,22 @@ function peerMsgs(t) {
   }
   return out;
 }
+// What a teammate's hand-off carries. When a teammate ends its turn, Claude Code sends the
+// session that started it a record, not plain text: {"type":"idle_notification","from":…,
+// "timestamp":…,"idleReason":…, …,"result":"<the reply>"}. Gives the reply. The name "result" is
+// not confirmed on a real session, so with none the reply is the record's last field, when that
+// is text and not one of the notice's own (NOTICE). Any other text, JSON or not, and a
+// notice with no reply, is given back as it is.
+const NOTICE = new Set(["type", "from", "timestamp", "idleReason", "summary", "completedTaskId", "completedStatus", "failureReason"]);
+function handoff(text) {
+  if (!text.startsWith("{") || !text.includes("idle_notification")) return text;
+  let r;
+  try { r = JSON.parse(text); } catch { return text; }
+  if (r.type !== "idle_notification") return text;
+  const last = Object.keys(r).pop();
+  const said = r.result ?? (NOTICE.has(last) ? null : r[last]);
+  return (typeof said === "string" && said.trim()) || text;
+}
 // A prompt body without hc tags; most bodies have none, so the scan is skipped.
 const stripHc = (b) => (b.includes("<hc") || b.includes("</hc") ? b.replace(/<\/?hc\b[^>]*>/g, "") : b);
 
@@ -179,12 +195,13 @@ export function senderOf(origin, text, originName = null) {
   if (o === "peer") {
     // <agent-message from="helper-a">…</agent-message>, or the shape Claude Code writes
     // today, <teammate-message teammate_id="helper-a" color=… summary=…>…</teammate-message>,
-    // sometimes several in one prompt. The body is the messages' text.
+    // sometimes several in one prompt. The body is the messages' text, a hand-off's reply in
+    // place of its record (handoff).
     const msgs = peerMsgs(t);
     if (!msgs.length) return { sender: { kind: "peer", ...(originName ? { name: originName } : {}) }, body: t };
     const names = [...new Set(msgs.map((m) => attr(` ${m[1]}`, "teammate_id") ?? (originName || attr(` ${m[1]}`, "from"))).filter(Boolean))];
     const name = names.length > 1 ? `${names[0]} +${names.length - 1}` : names[0];
-    const body = msgs.map((m) => m[2].trim()).filter(Boolean).join("\n\n");
+    const body = msgs.map((m) => handoff(m[2].trim())).filter(Boolean).join("\n\n");
     return { sender: { kind: "peer", ...(name ? { name } : {}) }, body: body || t.replace(/<\/?(agent|teammate)-message\b[^>]*>/g, "").trim() };
   }
   return { sender: { kind: o }, body: t };

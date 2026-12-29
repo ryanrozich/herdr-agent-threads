@@ -351,7 +351,7 @@ test("a machine that stays out of reach gets three looks, half a second and a se
   expect(hellos("m1").length).toBe(3);
   const text = shown(v, cx);
   expect(text).toContain("m1 can't be reached");
-  expect(text).toContain("Hc exec: machine m1 is not connected. Tried 3 times.");
+  expect(text).toContain("Machine m1 is not connected. Tried 3 times.");
   // Nothing is kept of the failure: with the machine back, Retry's first look finds the session.
   H.machines.m1 = m;
   const n = hellos("m1").length;
