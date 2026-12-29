@@ -325,12 +325,15 @@ function dropAgents(s) {
 // a count of rows) would be read as a turn's and moved: its prefix goes here.
 // "old:": a row of a turn the pane does not hold, named by the whole session's number
 // (ledgerfeed.js), which no trim moves.
+// k: a number, or a function of a turn's number for turns that do not all move by the same
+// (endwin.js tailShift).
+export const movedBy = (k, n) => (typeof k === "function" ? k(n) : k);
 const NOT_A_TURN = /^(day|hid|pday|pins|tail|empty|div|sess|old):/;
 export function shiftKey(key, si, k) {
   if (typeof key !== "string" || NOT_A_TURN.test(key)) return key;
   const m = /(^|:)(\d+):(\d+)(?=:|$)/.exec(key);
   if (!m || Number(m[2]) !== si) return key;
-  const n = Number(m[3]) - k;
+  const n = Number(m[3]) - movedBy(k, Number(m[3]));
   if (n < 1) return null;
   return `${key.slice(0, m.index)}${m[1]}${si}:${n}${key.slice(m.index + m[0].length)}`;
 }

@@ -705,7 +705,7 @@ export class CardMethods {
     const close = (_e, cx) => { cx.stop_propagation(); this.closeSettings(); cx.notify(); };
     // A rules page (Link rules or Sender rules) has the head with Back, and no tabs or preview.
     const page = this.setPage === "links" || this.setPage === "senders" ? this.setPage : null;
-    const h = this.rootH || 600;
+    const h = this.rootH ?? 600;
     const fixed = CARD_HEAD + CARD_FOOT + 2;
     // Under the icons at the top, unless the pane is too short for the head and foot there:
     // then the card moves up, so they stay inside the pane (TRD-7).

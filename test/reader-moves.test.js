@@ -775,7 +775,7 @@ async function wrapPane(n) {
 const OWN_MOVES = {
   list: {
     make: async () => (await wrapPane(400)), w: 650, change: (v) => stillAt(v, 750),
-    letGo: { lets: 1, asked: true }, measured: { above: true, moved: true },
+    letGo: { lets: 1, asked: true }, measured: { above: true, moved: false },
   },
   outline: {
     make: async () => (await wrapPane(400)), w: 650, change: (v) => stillAt(v, 750), after: (v, cx) => v.action("outline", cx),
