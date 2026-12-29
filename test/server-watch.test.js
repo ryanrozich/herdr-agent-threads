@@ -46,7 +46,7 @@ const count = () => { const n = lists; lists = 0; return n; };
 const seen = () => events;
 const write = (n) => fs.appendFileSync(join(dir, n), "{}\\n");
 const poll = (n) => { for (let i = 0; i < n; i++) for (const t of [...timers]) t.f(); };
-const until = async (ok) => { for (let i = 0; i < 1000 && !ok(); i++) await new Promise((r) => setTimeout(r, 10)); };
+const until = async (ok) => { for (let i = 0; i < 1000 && !(await ok()); i++) await new Promise((r) => setTimeout(r, 10)); };
 const out = {};
 count();
 ${body}
@@ -61,8 +61,11 @@ test("writes to transcripts already there list the folder for no follower, and a
 poll(1);
 out.first = count();
 for (let i = 0; i < 40; i++) { write(name(i % 5)); poll(i % 8 ? 0 : 1); await new Promise((r) => setTimeout(r, 5)); }
-await until(() => seen() >= 40);
-out.seen = seen() >= 40;
+// macOS joins writes that come close together into fewer events, so what is waited for is the
+// watcher going quiet, not one event a write.
+let had = -1;
+await until(async () => { if (!seen() || seen() !== had) { had = seen(); await new Promise((r) => setTimeout(r, 500)); return false; } return true; });
+out.seen = seen() > 0;
 out.writes = count();
 write("fresh.jsonl");
 await until(() => followers.every((f) => f.length));
