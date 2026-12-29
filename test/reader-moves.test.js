@@ -753,9 +753,9 @@ for (const [name, go, moved] of [
 // Two of the pane's own moves of the list, with no wheel and no bar, in the list, the outline
 // and the Pinned view: neither counts.
 // - A held place let go (letGo): after a re-wrap the probe measures the rows above, and the
-//   list is put back at the same row with a scroll the pane asks for. In the list that is a
-//   column step; the outline's rows keep their heights through it, so letGo asks for nothing
-//   there; the narrow Pinned view has one column step, and a text size change takes no place
+//   list is put back at the same row. In the list that is a column step, and the draw that lets
+//   go keeps the row where it is (stayPut), with no scroll of letGo's own; the outline's rows
+//   keep their heights through it, so letGo asks for nothing there; the narrow Pinned view has one column step, and a text size change takes no place
 //   in it, so nothing is let go.
 // - A row above the view measured again: the list keeps its offset in px, so the row at the
 //   top edge changes, in a frame whose rows are built again for the new size. The outline's
@@ -775,7 +775,7 @@ async function wrapPane(n) {
 const OWN_MOVES = {
   list: {
     make: async () => (await wrapPane(400)), w: 650, change: (v) => stillAt(v, 750),
-    letGo: { lets: 1, asked: true }, measured: { above: true, moved: false },
+    letGo: { lets: 1, asked: false }, measured: { above: true, moved: false },
   },
   outline: {
     make: async () => (await wrapPane(400)), w: 650, change: (v) => stillAt(v, 750), after: (v, cx) => v.action("outline", cx),
