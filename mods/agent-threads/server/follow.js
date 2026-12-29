@@ -9,7 +9,8 @@
 // core/rpc.sh and removed here once read; `r.<n>`, the named pipe core/rpc.sh made for the reply.
 // Each request goes to the daemon with an id of this client's own, since two windows count
 // their ids alike, and its reply goes back with the id it came with. A request that cannot be
-// sent (bad JSON, no connection, an id the server would refuse, a cancel) or whose connection
+// sent (bad JSON, no connection, an id the server would refuse), that goes on a connection of its
+// own (ownWay: a cancel, an export's first page), or whose connection
 // is lost is answered "!", and core/rpc.sh then sends it the old way (server/rpc.js), which
 // also tells the mod when no daemon answers.
 // A lost connection is opened again after BACKOFF_MS; after GIVE_UP_MS without one, or once the

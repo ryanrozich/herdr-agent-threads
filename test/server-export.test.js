@@ -3,8 +3,8 @@
 // agent, and in pages by step that never pass the reply limit. A step or a field too large for a
 // page is named and comes in pieces.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { execFileSync, spawn } from "node:child_process";
-import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ATIF_VERSION } from "../mods/agent-threads/core/atif.js";
@@ -266,16 +266,45 @@ test("a cancelled export ends its process and leaves no temporary file, and the 
     await sleep(300);
     // One at a time: the next is not begun while this one is written.
     expect(running(staged)).toEqual([]);
+    rmSync(hold);
     await c.handle(JSON.stringify({ id: "c2", v: 1, op: "cancel", target: "first" }));
     expect(JSON.parse(await first).error.code).toBe("cancelled");
     expect(await until(() => !running(file).length)).toBe(true);
-    rmSync(hold);
     expect(JSON.parse(await next).ok.count).toBeGreaterThan(10);
     expect(await until(() => !readdirSync(tmp).length)).toBe(true);
     writeFileSync(hold, "");
     expect(JSON.parse(await send("late", { deadline_ms: 1500 })).error).toMatchObject({ code: "timeout", retry: "later" });
     expect(await until(() => !running(file).length)).toBe(true);
   } finally { rmSync(hold, { force: true }); endAll(file); }
+});
+
+test("a script that takes no notice of SIGTERM is killed, and serve.js ended by a signal ends its export", async () => {
+  const deaf = join(dir, "deaf");
+  mkdirSync(deaf);
+  const pidFile = join(deaf, "pid");
+  const alive = () => { try { process.kill(Number(readFileSync(pidFile, "utf8")), 0); return true; } catch { return false; } };
+  writeFileSync(join(deaf, "jq"), `#!/bin/sh\ntrap '' TERM\necho $$ > "${pidFile}"\nwhile :; do sleep 1; done\n`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${deaf}:${process.env.PATH}` };
+  const file = copy("deaf.jsonl");
+  const line = JSON.stringify({ id: "x", v: 1, op: "export", file, harness: "claude" });
+  const p = spawn("node", [join(serverDir, "serve.js")], { env: { ...process.env, PATH: slowPath }, stdio: ["pipe", "ignore", "ignore"] });
+  try {
+    const c = made({ env }).connection();
+    c.handle(line);
+    expect(await until(alive)).toBe(true);
+    c.close();
+    expect(await until(() => !alive())).toBe(true);
+    writeFileSync(hold, "");
+    p.stdin.write(`${line}\n`);
+    expect(await until(() => running(file).length > 0)).toBe(true);
+    p.kill("SIGTERM");
+    expect(await until(() => !running(file).length)).toBe(true);
+  } finally {
+    rmSync(hold, { force: true });
+    p.kill("SIGKILL");
+    endAll(file);
+    if (alive()) process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
+  }
 });
 
 test("closing the server ends the export it is writing, and starts none that waits", async () => {
@@ -331,7 +360,9 @@ test("an OpenCode database is found under a path with a # in it, and an id with 
   copyFileSync(from, db);
   const got = (await ask(S, { file: `${db}#${oid}`, harness: "opencode", db, oid })).ok;
   expect(got.trajectory).toEqual((await ask(S, { file: oc, harness: "opencode", db: from, oid })).ok.trajectory);
-  expect((await ask(S, { file: `${from}#${oid}#x`, harness: "opencode", db: from, oid: `${oid}#x` })).ok.trajectory).toBe(null);
+  expect((await ask(S, { file: `${from}#${oid}#x`, harness: "opencode", db: from, oid: `${oid}#x` })).error).toMatchObject({ code: "bad_request", message: "oid must have no # in it" });
+  // With no id at all, the database is there and has no such session.
+  expect(spawnSync("bun", [join(modDir, "core/atif.js"), from, "opencode"], { encoding: "utf8" }).stderr).not.toContain("no transcript");
 });
 
 test("an export whose calls could not be read says so in its notes", () => {

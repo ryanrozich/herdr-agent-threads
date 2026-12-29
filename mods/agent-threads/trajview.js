@@ -634,7 +634,7 @@ export class TrajViewMethods {
     const mono = this.mono();
     if (r.kind === "sess") {
       return h_flex().id(r.key).h(LEDGER_ROW).px(10).items_center().text_size(11.5).text_color(t.dim)
-        .child(div().truncate().child(`New session${r.ts ? ` · ${fmtTime(r.ts)}` : ""}`));
+        .child(div().truncate().child(this.sessions?.[r.si]?.reason === "back" ? `Back to session${r.ts ? ` · started ${fmtTime(r.ts)}` : ""}` : `New session${r.ts ? ` · ${fmtTime(r.ts)}` : ""}`));
     }
     const rw = this.rowW();
     const c = compactRow(r, Math.round(rw) + PANE_FRAME, rw);

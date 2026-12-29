@@ -336,6 +336,8 @@ export function check(req) {
       if (!subFile(req.file, req.harness, req.agent)) return bad("file must be a session's .jsonl");
       return null;
     case "export":
+      // The export names its session "<db>#<oid>".
+      if (req.harness === "opencode" && req.oid.includes("#")) return bad("oid must have no # in it");
       if (req.reasoning != null && typeof req.reasoning !== "boolean") return bad("reasoning must be a boolean");
       if (req.next != null && !isStr(req.next)) return bad("next must be a string or null");
       // A part is named with the export it is of: a step by its step_id, or a field by its name.
