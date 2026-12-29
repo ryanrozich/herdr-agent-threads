@@ -77,10 +77,24 @@ test("the list draws the words and the tag, and a narrow list's tooltip has the 
   // The words keep their width, so a long name is cut before them.
   const at = c.findIndex((e) => e[0] === "child" && e[1] === " · matched by rule · ");
   expect(c.slice(Math.max(0, at - 3), at).map((e) => e[0])).toContain("flex_none");
+  const who = c.findLastIndex((e, i) => i < at && e[0] === "child" && e[1] === "helper-a");
+  expect(c.slice(Math.max(0, who - 2), who).map((e) => e[0])).toEqual(["min_w", "truncate"]);
   expect(compactRow(named, 150, 150).tip).toContain("helper-a · matched by rule · ");
   // The narrow row itself has the tag too.
   const n = recOf(() => v.ledgerCompact(theme, named, false, trajInks(theme, true), compactRow(named, 150, 150)));
   expect(tags(n)).toBe(1);
   // A sent message's tip has no such words.
   expect(compactRow(sent, 150, 150).tip).not.toContain("matched by rule");
+});
+
+test("a list under 300 px has the name alone in the row, the tag, and the words in the tooltip", async () => {
+  for (const [w, whole] of [[299, false], [210, false], [300, true]]) {
+    const { v, cx, rows: [, named] } = await inspector(w);
+    expect(v.rowW()).toBe(w);
+    const c = frame(v, cx);
+    expect(words(c).includes(" · matched by rule · ")).toBe(whole);
+    expect(words(c).includes(`helper-a · ${named.text}`)).toBe(!whole);
+    expect(c.some((e) => e[0] === "tooltip" && e[1] === rowWho(named))).toBe(!whole);
+    expect(tags(c)).toBe(2);
+  }
 });

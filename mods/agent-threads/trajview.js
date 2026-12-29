@@ -654,19 +654,21 @@ export class TrajViewMethods {
     const name = r.tool ? rowTool(r.tool, listW, cols, after) : null;
     const room = r.tool ? rowCols(listW, cols, name, cd?.dir, after) : Infinity;
     // A cut name is whole in the row's tooltip, before a cd's command.
-    const tip = name && name !== r.tool ? [r.tool, cdSays].filter(Boolean).join("\n") : cdSays;
+    // Under 300 px, as in the Chat, a row a sender rule marked has the name alone and its tooltip the words.
+    const ruled = Boolean(r.rule && r.sender);
+    const tip = ruled && rw < 300 ? rowWho(r) : name && name !== r.tool ? [r.tool, cdSays].filter(Boolean).join("\n") : cdSays;
     const words = r.tool
       ? h_flex().flex_1().min_w(0).gap(6).items_center().overflow_hidden()
         .child(div().flex_none().font_family(mono).text_size(12).text_color(t.foreground).child(name))
         .when(Boolean(cd?.dir), (el) => el.child(div().flex_none().font_family(mono).text_size(12).text_color(t.dim).child(cd.dir)))
         .child(div().flex_1().min_w(0).truncate().font_family(mono).text_size(12).text_color(k.faint ? t.dim : t.muted).child(rowWords(cd ? cd.text : r.text, this.rowOut(r), room) || " "))
-      : r.rule && r.sender
+      : ruled && rw >= 300
         // The name gives way before the words, as in the Chat (main.js labelView): from 900 px
         // they alone tell this row from a message an agent sent.
         ? h_flex().flex_1().min_w(0).overflow_hidden().text_size(12.5).text_color(t[k.tone] ?? t.foreground)
           .child(div().min_w(0).truncate().child(r.sender)).child(div().flex_none().whitespace_nowrap().child(` · ${RULE_WORDS} · `))
           .child(div().flex_1().min_w(0).truncate().child(r.text || " "))
-        : div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t[k.tone] ?? t.foreground).child(rowWho(r));
+        : div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t[k.tone] ?? t.foreground).child(ruled ? `${r.sender} · ${r.text ?? ""}` : rowWho(r));
     return h_flex().id(r.key).h(LEDGER_ROW).px(10).gap(8).items_center().cursor_pointer()
       .when(Boolean(tip), (el) => el.tooltip(tip))
       .when(on, (el) => el.bg(t.raised)).hover((s) => s.bg(t.hover))
