@@ -10,11 +10,11 @@ setup();
 const PATH = `${app}/keys.json`;
 const repo = JSON.parse(readFileSync(join(root, "keys.json"), "utf8"));
 const file = () => H.recordFiles[PATH] ?? null;
-// keys() as Herdr answers it, from the file as it is then; the last good one while it is broken.
-let good = [];
+// keys() as Herdr answers it, from the file as it is then; its own shipped keys, which are not the
+// person's, when it cannot read the file.
+const SHIPPED = [{ section: "global", keys: "cmd-t", action: "tab.new" }];
 const herdr = () => {
-  try { good = Object.entries(JSON.parse(file())).flatMap(([section, keys]) => Object.entries(keys).map(([k, a]) => ({ section, keys: k, action: typeof a === "string" ? a : JSON.stringify(a) }))); } catch { /* as it was */ }
-  return good;
+  try { return Object.entries(JSON.parse(file())).flatMap(([section, keys]) => Object.entries(keys).map(([k, a]) => ({ section, keys: k, action: typeof a === "string" ? a : JSON.stringify(a) }))); } catch { return SHIPPED; }
 };
 const settle = async (cx) => { for (let i = 0; i < 4; i++) { const p = cx.pending; cx.pending = []; await Promise.all(p); } };
 // The card open on a keys.json with this text.
@@ -22,7 +22,6 @@ async function card(text, os = "macos") {
   const { v, cx } = await pane(fixture("--only", "2"));
   H.hostPlatform = os;
   recordFiles[PATH] = text;
-  good = [];
   H.herdrKeys = herdr;
   cx.pending = [];
   v.action("settings", cx);
@@ -114,6 +113,8 @@ test("a keys.json that cannot be read is left as it is, and no change is offered
   const c = await card(was);
   expect(c.said()).toContain("Herdr's keys.json is not there or cannot be read, so no key can be changed here.");
   for (const id of ["th-key-chat", "th-key-inspector", "th-key-chat-clear"]) expect(c.ids()).not.toContain(id);
+  // Herdr answers with keys that are not the person's then, so no chord is shown, nor "not set".
+  expect(c.said()).not.toContain("not set");
   expect(file()).toBe(was);
 });
 
@@ -182,4 +183,72 @@ test("on a Herdr that cannot read a key with arguments Open Inspector is not set
   await c.enter();
   expect(c.said()).toContain("Herdr 0.1.13 or newer is needed to set this key.");
   expect(file()).toBe(text(CHAT));
+});
+
+test("Replace answers only what was asked: a file that changed since is asked about again", async () => {
+  const with_ = (action) => text({ global: { ...CHAT.global, "cmd-alt-i": action } });
+  const c = await card(with_("pane.zoom"));
+  await c.press("th-key-inspector");
+  c.type("cmd-alt-i");
+  await c.enter();
+  // Enter again asks again: only Replace answers.
+  await c.enter();
+  expect(file()).toBe(with_("pane.zoom"));
+  recordFiles[PATH] = with_("tab.close");
+  await c.press("th-key-save");
+  expect(file()).toBe(with_("tab.close"));
+  expect(c.said()).toContain("Cmd Opt I already runs tab.close. Replace it?");
+  await c.press("th-key-save");
+  expect(JSON.parse(file()).global["cmd-alt-i"]).toEqual(repo.global["cmd-alt-i"]);
+});
+
+test("Esc on a button beside the open field closes the field and not the card", async () => {
+  const c = await card(text(CHAT));
+  await c.press("th-key-chat");
+  c.v.fieldFocused = null; // the ring has moved on to Save
+  c.v.action("escape", c.cx);
+  expect([c.v.keyEdit, c.v.settingsOpen]).toEqual([null, true]);
+  c.v.action("escape", c.cx);
+  expect(c.v.settingsOpen).toBe(false);
+});
+
+test("closing the card drops the open field, and the keyboard goes back to the pane with it", async () => {
+  const c = await card(text(CHAT));
+  await c.press("th-key-chat");
+  let focused = 0;
+  const { focus } = c.v.h;
+  c.v.h.focus = () => { focused++; };
+  c.v.closeKeyEdit();
+  c.v.h.focus = focus;
+  expect(focused).toBe(1);
+  await c.press("th-key-chat");
+  c.v.action("settings", c.cx);
+  c.v.action("settings", c.cx);
+  await settle(c.cx);
+  expect(c.ids()).toContain("th-key-chat");
+  expect(c.ids()).not.toContain("th-key-field");
+});
+
+test("a write that fails is said, in the field for a save and under the row for a clear", async () => {
+  const c = await card(text(CHAT));
+  // Every read finds the file changed since: Herdr refuses each write.
+  const read = H.recordFiles;
+  let n = 0;
+  H.recordFiles = new Proxy(read, { get(o, k) { const v = o[k]; if (k === PATH && typeof v === "string") o[k] = `${text(CHAT)}${" ".repeat(++n)}`; return v; } });
+  try {
+    await c.press("th-key-chat-clear");
+    expect(c.said().some((w) => w.startsWith("keys.json could not be written: stale snapshot"))).toBe(true);
+    await c.press("th-key-chat");
+    c.type("ctrl-shift-y");
+    await c.enter();
+    expect(c.ids()).toContain("th-key-field");
+    expect(c.said().some((w) => w.startsWith("keys.json could not be written: stale snapshot"))).toBe(true);
+  } finally { H.recordFiles = read; }
+  expect(JSON.parse(file())).toEqual(CHAT);
+});
+
+test("a key with two chords shows both, and the field says that the new one takes their place", async () => {
+  const c = await card(text({ global: { ...CHAT.global, f6: "mod.open:agent-threads" } }));
+  await c.press("th-key-chat");
+  expect(c.said().some((w) => w.endsWith("It takes the place of Cmd Shift T and F6."))).toBe(true);
 });

@@ -72,6 +72,8 @@ const TERMINAL_PASTE = '        if (ok) run("terminal.paste");';
 // The one write to Herdr's keys.json: the text keysfile.js planKey gives for the mod's own two
 // keys, over the text it was worked out on. This exact line, in settings.js.
 const KEYS_WRITE = "  return writeTextFile(keysPath(appHome), text, expected);";
+// Its one caller, on a press of Save, Replace or Clear. This exact line, in keycard.js.
+const KEYS_SAVE = "        try { await saveKeysText(appHome(), plan.text, text); break; } catch (e) { error = e; }";
 
 // Where each exception is written: a file by its path in the mod, the exact line, and how many
 // times that file has it. Nothing here says "any of the pane's files": a line that moves to
@@ -85,6 +87,7 @@ const ALLOWED = [
   { file: "main.js", line: SERVER_RUN, count: 1, what: "the hc run line" },
   { file: "remote.js", line: REMOTE_BOOT, count: 1, what: "the BOOT line" },
   { file: "settings.js", line: KEYS_WRITE, count: 1, what: "the keys.json write" },
+  { file: "keycard.js", line: KEYS_SAVE, count: 1, what: "the keys.json save" },
 ];
 
 const root = join(import.meta.dir, "..");
@@ -174,6 +177,7 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
 
         if (!allowed) out.push(`${at} file write`);
       }
+      if (/\bsaveKeysText\b/.test(line) && !/^(import \{[^}]*\} from "\.\/settings\.js";|export function saveKeysText\(appHome, text, expected\) \{)$/.test(line) && !allowed(rel, raw, KEYS_SAVE)) out.push(`${at} keys.json save`);
       // layout.resize sizes the Pinned pane that v splits off; it touches no terminal.
       // pane.rename names the mod's own pane (Herdr 0.1.17); it touches no terminal either.
       if (name.endsWith(".js") && /run\(\s*["'`](?!(pane\.(split|focus|close|rename)|layout\.resize)["'`])[^"'`]+["'`]/.test(line)
@@ -260,6 +264,8 @@ test("the check catches a second paste, a submit in the quote, a quote command a
   expect(inject(`${src}\nrun("terminal.send", { text: "x" });\n`).some((x) => x.includes("terminal.send"))).toBe(true);
   expect(inject(`${src}\nexec("git", ["push"]);\n`).some((x) => x.includes("git other than remote get-url"))).toBe(true);
   expect(inject(`${src}\nexec("open", [file]);\n`).some((x) => x.includes("open other than the README link"))).toBe(true);
+  // keys.json saved from anywhere but the one press.
+  expect(inject(`${src}\nsaveKeysText(appHome(), "{}", null);\n`).some((x) => x.includes("keys.json save"))).toBe(true);
   // A quote command in RECIPE.md.
   writeFileSync(main, src);
   const recipe = join(dir, "RECIPE.md");

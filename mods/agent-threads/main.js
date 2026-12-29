@@ -9797,6 +9797,7 @@ export default class Threads extends View {
         if (this.detailsOpen) { this.detailsOpen = false; return true; }
         if (this.keysOpen) { this.keysOpen = false; return true; }
         if (this.settingsOpen && this.ruleEdit) { this.closeRule(); return true; }
+        if (this.settingsOpen && this.keyEdit) { this.closeKeyEdit(); return true; }
         if (this.settingsOpen) { this.closeSettings(); return true; }
         if (this.choosing) { this.choosing = false; return true; }
         if (this.selecting) { this.endSelect(); return true; }

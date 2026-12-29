@@ -57,7 +57,7 @@ export class KeyCardMethods {
     this.fieldFocused = FIELD;
     this.keyInput.focus();
   }
-  // Closes it with nothing changed (Esc, Cancel), or after a save.
+  // Closes it (Esc, Cancel, or after a save). A save already on its way still lands.
   closeKeyEdit() {
     const e = this.keyEdit;
     if (!e) return;
@@ -68,19 +68,23 @@ export class KeyCardMethods {
   // A letter typed: what was said, or asked, about the chord before it no longer holds.
   keyTyped() { if (!this.keySetting && this.keyEdit) Object.assign(this.keyEdit, { fault: null, ask: null }); }
 
-  // Set, Enter or, once asked, Replace (sure: the chord that was asked about).
+  // The keys as a Mac has them, or as Linux and Windows do.
+  macKeys() { return !["linux", "windows"].includes(this.platform()); }
+
+  // Save, Enter or, once asked, Replace (sure). What was asked goes along as its token, so an
+  // answer never covers anything the file has gained since.
   setModKey(cx, sure = false) {
     const e = this.keyEdit;
     if (!e || e.busy) return;
-    const p = parseChord(this.keyInput.value());
+    const p = parseChord(this.keyInput.value(), this.macKeys());
     if (e.id === "inspector" && !takesArgs()) p.fault = TOO_OLD;
     if (p.fault) { Object.assign(e, { fault: p.fault, ask: null }); return; }
-    this.changeModKey(e.id, p.chord, cx, sure && e.ask?.chord === p.chord);
+    this.changeModKey(e.id, p.chord, cx, sure && e.ask?.chord === p.chord ? e.ask.token : null);
   }
   // Writes one change to keys.json. The file is read just before, and Herdr refuses the write when
   // it changed since, so an edit made meanwhile is never lost: the change is then worked out again
   // on the new text, once.
-  changeModKey(id, chord, cx, sure = false) {
+  changeModKey(id, chord, cx, agreed = null) {
     if (this.keyBusy) return;
     this.keyBusy = true;
     if (this.keyEdit) this.keyEdit.busy = true;
@@ -90,7 +94,7 @@ export class KeyCardMethods {
       let error = null;
       for (let tries = 0; tries < 2; tries++) {
         const text = await readTextFile(keysPath(appHome())).catch(() => null);
-        plan = planKey(text, id, chord, { sure });
+        plan = planKey(text, id, chord, { agreed, mac: this.macKeys() });
         error = null;
         if (plan.text == null || plan.text === text) break;
         try { await saveKeysText(appHome(), plan.text, text); break; } catch (e) { error = e; }
@@ -102,7 +106,7 @@ export class KeyCardMethods {
       const e = this.keyEdit?.id === id ? this.keyEdit : null;
       if (e) e.busy = false;
       if (fault) { if (e) Object.assign(e, { fault, ask: null }); else this.keyFault = { id, fault }; }
-      else if (plan.text == null) { if (e) Object.assign(e, { fault: null, ask: { chord, runs: plan.ask, why: plan.why } }); }
+      else if (plan.text == null) { if (e) Object.assign(e, { fault: null, ask: { chord, does: plan.ask, why: plan.why, token: plan.token } }); }
       else {
         this.readModKeys();
         if (e) this.closeKeyEdit();
@@ -115,13 +119,13 @@ export class KeyCardMethods {
   // it the open field, what is wrong with what was typed, or how to do without the key.
   modKeyRows(t) {
     const { note } = this.cardKit(t);
-    const mac = !["linux", "windows"].includes(this.platform());
+    const mac = this.macKeys();
     const rows = this.modKeys.map((k) => () => this.modKeyRow(t, k));
     const under = (k) => {
       const e = this.keyEdit?.id === k.id ? this.keyEdit : null;
       if (e) return this.modKeyField(t, e, mac);
       if (this.keyFault?.id === k.id) return note(this.keyFault.fault, t.blocked);
-      return k.keys.length ? null : note(`Use "${k.title}" in the command palette${this.keysUnread ? "" : ", or set a key"}.`);
+      return k.keys.length || this.keysUnread ? null : note(`Use "${k.title}" in the command palette, or set a key.`);
     };
     return new CardParts([
       ...rows.flatMap((r, i) => [r, () => under(this.modKeys[i])]),
@@ -136,7 +140,8 @@ export class KeyCardMethods {
     const word = k.keys.length ? "Change" : "Set";
     return h_flex().id(`${id}-row`).min_h(28).gap(8).items_center().flex_wrap()
       .child(div().flex_1().min_w(96).text_size(13).text_color(t.foreground).child(k.title))
-      .children(k.keys.length ? k.keys.map((c) => this.kbd(t, c)) : [div().flex_none().text_size(12).text_color(t.muted).child("not set")])
+      // From a file it cannot read, Herdr answers with keys that are not the person's.
+      .children(this.keysUnread ? [] : k.keys.length ? k.keys.map((c) => this.kbd(t, c)) : [div().flex_none().text_size(12).text_color(t.muted).child("not set")])
       .when(!this.keysUnread, (el) => el
         .child(this.cardStop(this.button(t, id, word, edit, null, SMALL), t, id, stop(edit), { label: `${word} the key for ${k.title}` }))
         .when(k.keys.length > 0, (el) => el.child(this.cardStop(this.iconButton(t, `${id}-clear`, "x", `Clear the key for ${k.title}`, clear), t, `${id}-clear`, stop(clear), { radius: 5, label: `Clear the key for ${k.title}` }))));
@@ -148,9 +153,9 @@ export class KeyCardMethods {
     const cancel = (_e, cx) => { this.closeKeyEdit(); cx.notify(); };
     const stop = (f) => (ev, cx) => { cx.stop_propagation(); f(ev, cx); };
     const has = this.modKeys.find((k) => k.id === e.id)?.keys ?? [];
-    const ask = e.ask && (e.ask.runs ? `${chordLabel(e.ask.chord, mac)} already runs ${e.ask.runs}. Replace it?` : `${e.ask.why}. Set ${chordLabel(e.ask.chord, mac)} all the same?`);
+    const ask = e.ask && (e.ask.does ? `${chordLabel(e.ask.chord, mac)} already ${e.ask.does}. Replace it?` : `${e.ask.why}. Set ${chordLabel(e.ask.chord, mac)} all the same?`);
     const said = e.fault ?? ask ?? (has.length > 1 ? `${HOW} It takes the place of ${has.join(" and ")}.` : HOW);
-    const word = !sure ? "Save" : e.ask.runs ? "Replace" : "Set it";
+    const word = !sure ? "Save" : e.ask.does ? "Replace" : "Set it";
     return v_flex().id("th-key-edit").gap(6).pb(4)
       .child(h_flex().gap(6).items_center()
         .child(this.cardStop(h_flex().id("th-key-field").flex_1().min_w(0).h(24).px(6).items_center().rounded(6)

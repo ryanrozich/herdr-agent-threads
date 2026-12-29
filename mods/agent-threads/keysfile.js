@@ -25,25 +25,37 @@ const SAME = {
 const NAMED = new Set(["escape", "enter", "tab", "space", "backspace", "delete", "insert", "home", "end", "pageup", "pagedown", "up", "down", "left", "right"]);
 const isFn = (k) => /^f([1-9]|[12]\d|3[0-5])$/.test(k);
 
-// One chord with its modifiers in one order, to compare two as Herdr matches them.
-function sameKey(chord) {
-  return String(chord).toLowerCase().split(" ").filter(Boolean).map((s) => {
+// The characters Shift gives on a US keyboard, and the key each is on.
+const SHIFTED = { "~": "`", "!": "1", "@": "2", "#": "3", $: "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0", _: "-", "+": "=", "{": "[", "}": "]", "|": "\\", ":": ";", '"': "'", "<": ",", ">": ".", "?": "/" };
+// One chord as Herdr matches it, to compare two: its modifiers in one order and by one name (a
+// file may say super, win or secondary), a capital letter as Shift with the letter, and shifted
+// punctuation by its key ("cmd-}" and "cmd-shift-]" are one press on a Mac's US keyboard).
+export function sameKey(chord, mac = true) {
+  return String(chord).split(" ").filter(Boolean).map((s) => {
     const dash = s === "-" || s.endsWith("--");
     const parts = dash ? [...s.slice(0, -1).split("-").filter(Boolean), "-"] : s.split("-");
-    return [...parts.slice(0, -1).sort(), parts[parts.length - 1]].join("-");
+    let key = parts.pop();
+    const mods = new Set(parts.map((p) => { const w = p.toLowerCase(); return w === "secondary" ? (mac ? "cmd" : "ctrl") : SAME[w] ?? w; }));
+    if (/^[A-Z]$/.test(key) || Object.hasOwn(SHIFTED, key)) mods.add("shift");
+    key = SHIFTED[key] ?? key.toLowerCase();
+    return [...[...mods].sort(), SAME[key] ?? key].join("-");
   }).join(" ");
 }
+// Herdr keeps this chord for itself, and reads no key at all from a file that sets it.
+const RESERVED = sameKey("ctrl-alt-shift-escape");
 
 // What a person typed as a chord: { chord } in keys.json's form ("Cmd + Opt + I", "⌘⌥I" and
 // "alt-cmd-i" are all "cmd-alt-i"), or { fault }, one line that says what is wrong with it.
-export function parseChord(typed) {
-  let s = String(typed ?? "").trim().toLowerCase();
+export function parseChord(typed, mac = true) {
+  const raw = String(typed ?? "").toLowerCase();
+  let s = raw.trim();
   if (!s) return { fault: "Type a key with its modifiers, such as cmd-alt-i." };
   for (const [sign, word] of [["⌘", "cmd"], ["⌥", "alt"], ["⌃", "ctrl"], ["⇧", "shift"]]) s = s.replaceAll(sign, `${word}-`);
-  // The key itself may be - or +, after a separator or alone.
+  // The key itself may be - or +: after a separator, or after a space when nothing says that more
+  // was to come ("cmd -", and not "cmd + " or "cmd + alt +").
   let last = null;
-  if (/^[-+]$/.test(s) || /[-+\s][-+]$/.test(s)) { last = s.slice(-1); s = s.slice(0, -1); }
-  const words = s.split(/[-+\s]+/).filter(Boolean).map((w) => SAME[w] ?? w);
+  if (/^[-+]$/.test(s) || /[-+]\s*[-+]$/.test(s) || (/^[^-+]*\s[-+]$/.test(s) && !/\s$/.test(raw))) { last = s.slice(-1); s = s.slice(0, -1); }
+  const words = s.split(/[-+\s]+/).filter(Boolean).map((w) => (w === "secondary" ? (mac ? "cmd" : "ctrl") : SAME[w] ?? w));
   if (last) words.push(last);
   const key = words.pop();
   const other = words.find((w) => !MODS.includes(w));
@@ -52,13 +64,21 @@ export function parseChord(typed) {
   if ([...key].length !== 1 && !NAMED.has(key) && !isFn(key)) return { fault: `There is no key named "${key}".` };
   // The key would be taken from every program and field in Herdr.
   if (!isFn(key) && !words.some((w) => w === "cmd" || w === "ctrl" || w === "alt")) return { fault: "Add Cmd, Ctrl or Alt, or the key stops typing everywhere in Herdr." };
-  return { chord: [...MODS.filter((m) => words.includes(m)), key].join("-") };
+  // Off a Mac, Herdr is told the character that Shift gives and not that Shift is down.
+  if (!mac && words.includes("shift") && [...key].length === 1 && !/^\p{L}$/u.test(key)) return { fault: `Shift with "${key}" gives another character. Type that character without Shift, such as ctrl-!.` };
+  const chord = [...MODS.filter((m) => words.includes(m)), key].join("-");
+  return sameKey(chord, mac) === RESERVED ? { fault: "Herdr keeps this key for resetting itself. Choose another." } : { chord };
 }
 
 // Whether a chord is one that programs in a terminal read or that types a character (Herdr's own
 // guide names both kinds), so setting it is asked about first.
 function typing(chord) {
-  return /^ctrl-[a-z[]$/.test(chord) ? "Programs in a terminal use it" : /^alt-(shift-)?[^\s]$/.test(chord) ? "It types a character on many keyboards" : null;
+  const parts = sameKey(chord).split("-");
+  const has = (m) => parts.includes(m);
+  const char = chord.endsWith("--") || [...chord.split("-").pop()].length === 1;
+  if (has("cmd")) return null;
+  if (has("alt") && char) return "It types a character on many keyboards";
+  return has("alt") !== has("ctrl") && !has("shift") || (!has("alt") && !has("ctrl")) ? "Programs in a terminal use it" : null;
 }
 
 // ---- keys.json's text ----
@@ -110,12 +130,27 @@ function renamed(text, section, key, to) {
   const m = sec.list[keyIn(sec, key)];
   return cut(text, m.keyAt, m.keyEnd, JSON.stringify(to));
 }
-function without(text, section, key) {
-  const sec = sectionAt(text, section);
-  const i = keyIn(sec, key);
-  if (sec.list.length === 1) return cut(text, sec.open + 1, sec.close);
-  if (i < sec.list.length - 1) return cut(text, sec.list[i].keyAt, sec.list[i + 1].keyAt);
-  return cut(text, sec.list[i - 1].end, sec.list[i].end);
+// One entry of an object taken out. When it has its line to itself that line goes, and the lines
+// around it, blank ones too, stay as they are.
+function dropFrom(text, obj, i) {
+  const { list, open, close } = obj;
+  if (list.length === 1) return cut(text, open + 1, close);
+  const m = list[i];
+  const last = i === list.length - 1;
+  const end = last ? m.end : text.indexOf(",", m.end) + 1;
+  const eol = /^[ \t]*\r?\n/.exec(text.slice(end));
+  if (ownLine(text, m.keyAt) != null && eol) {
+    const gone = cut(text, lineStart(text, m.keyAt), end + eol[0].length);
+    if (!last) return gone;
+    const comma = text.indexOf(",", list[i - 1].end);
+    return cut(gone, comma, comma + 1);
+  }
+  return i ? cut(text, list[i - 1].end, m.end) : cut(text, m.keyAt, list[1].keyAt);
+}
+const without = (text, section, key) => { const sec = sectionAt(text, section); return dropFrom(text, sec, keyIn(sec, key)); };
+function withoutSection(text, section) {
+  const all = members(text, text.indexOf("{"));
+  return dropFrom(text, all, keyIn(all, section));
 }
 // value: the action as JSON text.
 function added(text, section, key, value) {
@@ -148,40 +183,54 @@ const ACTIONS = {
   inspector: () => ({ command: "pane.split", args: { direction: "right", mod: MOD, props: { open: "inspector" } } }),
 };
 const asText = (action) => (typeof action === "string" ? action : JSON.stringify(action));
-// An action in a line on the card: the mod's own by its title, else the command as written.
-const nameOf = (action) => ({ chat: "Open Chat", inspector: "Open Inspector" })[modKeyOf({ section: "global", action: asText(action) })]
-  ?? (isObj(action) ? String(action.command ?? "a command") : String(action));
+// What a binding does, for a line on the card: "runs pane.zoom", the mod's own by its title.
+function doesOf(action) {
+  if (action === `${MOD}.inspector`) return "runs Open Inspector";
+  const own = { chat: "runs Open Chat", inspector: "runs Open Inspector" }[modKeyOf({ section: "global", action: asText(action) })];
+  if (own) return own;
+  if (action === "terminal") return "goes to the program";
+  const name = isObj(action) ? String(action.command ?? "a command") : String(action);
+  if (name.startsWith("send:")) return "types text";
+  const line = name.replace(/\p{C}/gu, "");
+  return `runs ${line.length > 40 ? `${line.slice(0, 39)}…` : line}`;
+}
 const placeOf = (section) => (section === "terminal" ? "a terminal" : section.startsWith("layout:") ? `the ${section.slice(7)} layout` : "a Threads pane");
 // Equal whatever the order of an object's fields.
 const canon = (v) => (Array.isArray(v) ? `[${v.map(canon)}]` : isObj(v) ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`)}}` : JSON.stringify(v));
 
 // The file's text with one of the mod's keys (id, ui.js MOD_KEYS) set to chord, or cleared (chord
 // null). One of:
-//   { text }     the new text (the same text when the key is already so)
-//   { ask, why } chord does something else: nothing is changed until the call is made again with
-//                sure. ask is what it already runs, or null for a chord that programs or typing use
-//   { fault }    it cannot be done, in one line
+//   { text }            the new text (the same text when the key is already so)
+//   { ask, why, token } chord does something else: nothing is changed until the call is made again
+//                       with agreed as this token. ask is everything it does now, or null for a
+//                       chord that programs or typing use (why). When the file has changed since, so
+//                       that the question is another one, the token no longer fits and it is asked.
+//   { fault }           it cannot be done, in one line
 // The key is set in "global". Every other key that did the same goes, in every section Herdr reads
 // away from a Threads pane. The Inspector's key has a second entry, in the mod's own section, that
 // closes the Inspector while a Threads pane has the keyboard: it follows the first.
-export function planKey(text, id, chord, { sure = false } = {}) {
+export function planKey(text, id, chord, { agreed = null, mac = true } = {}) {
   const have = readKeys(text);
   if (!have) return { fault: KEYS_UNREAD };
   const own = `mod:${MOD}`;
-  const mate = id === "inspector" ? `${MOD}.inspector` : null;
+  const closes = `${MOD}.inspector`;
+  const mate = id === "inspector" ? closes : null;
   const entries = Object.entries(have).flatMap(([section, keys]) => Object.entries(keys).map(([key, action]) => ({ section, key, action })));
   const mine = entries.filter((e) => modKeyOf({ section: e.section, action: asText(e.action) }) === id);
   const mates = mate ? entries.filter((e) => e.section === own && e.action === mate) : [];
-  const same = (a, b) => sameKey(a) === sameKey(b);
+  const same = (a, b) => sameKey(a, mac) === sameKey(b, mac);
   let gone = [];
   if (chord) {
     const others = entries.filter((e) => same(e.key, chord) && !mine.includes(e) && !mates.includes(e) && (e.section === own || !e.section.startsWith("mod:")));
-    // Such a section goes before "global", so the key would not work there.
-    const before = others.find((e) => e.section !== "global");
-    if (before) return { fault: `In ${placeOf(before.section)} it already runs ${nameOf(before.action)}. Choose another, or change it in keys.json.` };
-    if (!sure && others.length) return { ask: nameOf(others[0].action), why: null };
-    const why = typing(chord);
-    if (!sure && why && !mine.some((e) => same(e.key, chord))) return { ask: null, why };
+    // Such a section goes before "global", so the key would not work there. The Inspector's second
+    // entry is no bar: it goes with its key.
+    const before = others.find((e) => e.section !== "global" && !(e.section === own && e.action === closes));
+    if (before) return { fault: `In ${placeOf(before.section)} it already ${doesOf(before.action)}. Choose another, or change it in keys.json.` };
+    const why = !others.length && !mine.some((e) => same(e.key, chord)) ? typing(chord) : null;
+    if (others.length || why) {
+      const token = canon([sameKey(chord, mac), why, others]);
+      if (agreed !== token) return { ask: others.length ? [...new Set(others.map((e) => doesOf(e.action)))].join(" and ") : null, why, token };
+    }
     gone = others;
   }
   // The steps, on the text and on its values, so the one can be checked against the other.
@@ -205,6 +254,8 @@ export function planKey(text, id, chord, { sure = false } = {}) {
     if (stay) { if (stay !== there) move(stay, chord); }
     else if (chord) add(own, chord, mate);
   }
+  // The mod's own section, when this change took its last key.
+  if (want[own] && !Object.keys(want[own]).length && Object.keys(have[own] ?? {}).length) { out = withoutSection(out, own); delete want[own]; }
   const back = readKeys(out);
   return back && canon(back) === canon(want) ? { text: out } : { fault: "The key could not be placed in keys.json safely, so nothing was changed." };
 }
