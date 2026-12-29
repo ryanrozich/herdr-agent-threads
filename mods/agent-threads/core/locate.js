@@ -454,12 +454,21 @@ export function labelOf(text) {
   return s.slice(0, c >= 0xd800 && c <= 0xdbff ? LABEL_CHARS - 1 : LABEL_CHARS);
 }
 
-// pickOpenCode for a process that has run for age ms, or null when there is none to ask: then
-// nothing tells which of the folder's sessions is meant, nor how many agents run there, and for a
-// strict lookup the newest is a guess, with the choices (its peers are then not counted: that
-// looks at every agent process there). The one shown stays while it is a choice.
+// How many other agents of the kind run in the folder, by ask, the script that counts them. For a
+// strict lookup null when they could not all be looked at, and none are counted for a process of
+// unknown age, whose session is a guess without that (it looks at every agent process there).
+async function countPeers({ pid, cwd, strict }, age, ask) {
+  if (!pid || !cwd || (strict && age == null)) return 0;
+  const out = await ask(String(pid), cwd, ...(strict ? ["sure"] : []));
+  return strict && !/^\d+$/.test(out ?? "") ? null : Number(out) || 0;
+}
+
+// pickOpenCode for a process that has run for age ms, or null when that is not known: then nothing
+// tells which of the folder's sessions is meant, and for a strict lookup the newest is a guess,
+// with the choices. The one shown stays while it is a choice. Peers that could not be counted
+// (null) are taken to be there.
 function pickSession({ strict, current }, list, age, peers, argv, title) {
-  const pick = pickOpenCode(list, age == null ? null : Date.now() - age, peers, argv, current, title);
+  const pick = pickOpenCode(list, age == null ? null : Date.now() - age, peers ?? 1, argv, current, title);
   if (!strict || age != null || pick.via !== "folder") return pick;
   const choices = list.slice(0, 5);
   return { id: (choices.find((x) => x.id === current) ?? choices[0]).id, guess: true, via: "cwd", choices };
@@ -550,7 +559,8 @@ async function findClaude(io, { harness, argv, pid, cwd, cwds, current, shown, l
 // Plain codex runs the session in Codex's app-server daemon, which holds the file instead
 // (pickCodexDaemon). Codex writes no file until the first prompt, so a process with none is
 // waiting for one.
-async function findCodex(io, { argv, pid, cwd, cwds, current, strict }) {
+async function findCodex(io, f) {
+  const { argv, pid, cwd, cwds, current, strict } = f;
   const open = pid ? await locate(io, "codex-open", String(pid)) : null;
   const openStep = { what: "Session file the process has open", detail: open ? idOfFile(open).slice(0, 8) : "none", ok: Boolean(open) };
   if (open) return { kind: "found", id: idOfFile(open), file: open, via: "open file", guess: false, tried: [openStep] };
@@ -573,9 +583,9 @@ async function findCodex(io, { argv, pid, cwd, cwds, current, strict }) {
   const age = pid ? etimeMs(await locate(io, "etime", String(pid))) : null;
   const where = cwds ?? [cwd].filter(Boolean);
   const resumed = (argv ?? []).includes("resume");
-  const near = held.some((f) => where.includes(f.cwd));
-  const peers = near && pid && cwd && !(strict && age == null) ? Number(await locate(io, "codex-peers", String(pid), cwd)) || 0 : 0;
-  const pick = pickCodexDaemon(held, where, age == null ? null : Date.now() - age, { peers, current, resumed, unsure: strict && age == null });
+  const near = held.some((x) => where.includes(x.cwd));
+  const peers = near ? await countPeers(f, age, (...args) => locate(io, "codex-peers", ...args)) : 0;
+  const pick = pickCodexDaemon(held, where, age == null ? null : Date.now() - age, { peers, current, resumed, unsure: strict && (age == null || peers == null) });
   const daemonStep = {
     what: "Session file the Codex daemon has open",
     detail: !pick.file ? "none yet" : `${idOfFile(pick.file).slice(0, 8)}${pick.choices.length ? ` · ${pick.choices.length} in this folder` : ""}${peers ? ` · ${plural(peers + 1, "Codex terminal")} here` : ""}`,
@@ -591,7 +601,7 @@ async function findCodex(io, { argv, pid, cwd, cwds, current, strict }) {
 // OpenCode records no process for a session, so the terminal title, its folder and its start time
 // decide (pickOpenCode).
 async function findOpenCode(io, f) {
-  const { argv, pid, cwd, title, strict } = f;
+  const { argv, pid, title } = f;
   let { cwds } = f;
   const script = (...args) => io.script("core/opencode.sh", args);
   const db = await script("db");
@@ -607,7 +617,7 @@ async function findOpenCode(io, f) {
   const lines = (await script("sessions", db, ...cwds)) ?? "";
   const list = lines.split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const age = pid ? etimeMs(await locate(io, "etime", String(pid))) : null;
-  const peers = pid && cwd && !(strict && age == null) ? Number(await script("peers", String(pid), cwd)) || 0 : 0;
+  const peers = await countPeers(f, age, (...args) => script("peers", ...args));
   const file = (id) => `${db}#${id}`;
   const pick = pickSession(f, list, age, peers, opencodeArgv(argv), title);
   const step = {
@@ -650,7 +660,7 @@ async function findPi(io, f) {
   const list = files.map((f) => ({ id: idOfFile(f.path), path: f.path, created: piStartMs(f.path) ?? f.mtime, updated: f.mtime, busy: f.mtime }));
   const byId = named.id ? list.find((x) => x.id === named.id || x.id.startsWith(named.id)) : null;
   const age = pid ? etimeMs(await locate(io, "etime", String(pid))) : null;
-  const peers = pid && cwd && !(strict && age == null) ? Number(await locate(io, "pi-peers", String(pid), cwd)) || 0 : 0;
+  const peers = await countPeers(f, age, (...args) => locate(io, "pi-peers", ...args));
   const pick = pickSession(f, list, age, peers, { id: byId?.id ?? null, cont: named.cont }, null);
   const step = {
     what: "Sessions in this folder since the process started",
@@ -668,7 +678,7 @@ async function findPi(io, f) {
 // transcript is written with the first reply, under Cursor's data folder (cursorRoots). Without that, --resume <id>,
 // else the folder's newest transcript since the process started, as for Pi.
 async function findCursor(io, f) {
-  const { argv, pid, cwd, cwds, strict } = f;
+  const { argv, pid, cwds } = f;
   const store = pid ? cursorStore(await locate(io, "cursor-open", String(pid))) : null;
   const openStep = { what: "Chat the process has open", detail: store ? store.id.slice(0, 8) : "none", ok: Boolean(store) };
   // The transcripts' folder first: a newer Cursor keeps the store elsewhere (cursorRoots).
@@ -696,7 +706,7 @@ async function findCursor(io, f) {
   }
   const list = files.map((f) => ({ id: idOfFile(f.path), path: f.path, created: f.mtime, updated: f.mtime, busy: f.mtime }));
   const age = pid ? etimeMs(await locate(io, "etime", String(pid))) : null;
-  const peers = pid && cwd && !(strict && age == null) ? Number(await locate(io, "cursor-peers", String(pid), cwd)) || 0 : 0;
+  const peers = await countPeers(f, age, (...args) => locate(io, "cursor-peers", ...args));
   const pick = pickSession(f, list, age, peers, { id: null, cont: named.cont }, null);
   const step = {
     what: "Chats in this folder since the process started",

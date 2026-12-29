@@ -578,7 +578,7 @@ Answers which session an agent process is in, for a client that knows the proces
 | Request field | Value |
 | --- | --- |
 | `harness` | Optional. The agent that runs: one of the `harness` values above. `null` when none does: the folder's Claude Code sessions are then only choices. |
-| `pid` | Optional. The process, an integer from 1 to 2,147,483,647. Without one, or with one that is gone, nothing tells which of the folder's sessions is meant: the newest is a `guess`, with the `choices`. |
+| `pid` | Optional. The process, an integer from 1 to 2,147,483,647. Without one, or with one that is gone, the session can still be named: by Claude Code's record of that `pid`, which stays after a process that was killed, by `argv`, or by `title`. When none of them names it, the folder's newest is a `guess`, with the `choices`. The same goes for a machine that does not tell how long the process has run, or which other agents run in the folder (no `ps`, `pgrep` or `lsof`). |
 | `folders` | Optional. The folder it runs in, then every other spelling of it (`/tmp/x` beside `/private/tmp/x`): at most 8 absolute paths. |
 | `argv` | Optional. Its command line, at most 256 strings. |
 | `title` | Optional. The terminal's title, which names OpenCode's session. |

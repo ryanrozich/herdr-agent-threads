@@ -5,7 +5,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { TEST_LIMIT_MS } from "./limits.js";
@@ -262,6 +262,8 @@ test("with no pid, or one that is gone, the folder's newest session is a guess w
   }
 });
 
+// What a shell says when it can't start a program, after its script's own path.
+const NO_START = ["12: Cannot fork", "fork: Resource temporarily unavailable", "3: Pipe call failed", "line 7: fork: Cannot allocate memory"];
 test("a script that never started, was killed or failed answers read_failed, never none; its own exit 1 is nothing there", async () => {
   const home = newHome();
   claude(home, 1);
@@ -270,13 +272,17 @@ test("a script that never started, was killed or failed answers read_failed, nev
   const sh = (body) => { writeFileSync(join(bin, "sh"), `#!/bin/bash\n${body}\n`); chmodSync(join(bin, "sh"), 0o755); };
   const s = serve(home, { PATH: `${bin}:${process.env.PATH}` });
   const q = { folders: [CWD] };
-  for (const body of ["kill -9 $$", "exit 2", "exit 127", "echo 'sh: 0: Cannot fork' >&2; exit 1", "echo 'sh: fork: Resource temporarily unavailable' >&2; exit 0"]) {
+  for (const body of ["kill -9 $$", "exit 2", "exit 127", ...NO_START.map((m, i) => `echo "$1: ${m}" >&2; exit ${i % 2}`)]) {
     sh(body);
     const r = await ask(s, q);
     expect(r.error?.code, body).toBe("read_failed");
   }
-  sh("exit 1");
-  expect(await find(s, q)).toMatchObject({ kind: "none", choices: [] });
+  // Its own "nothing there", also beside a message that only holds such words, and bash's word on
+  // a start it then made.
+  for (const m of ["", "head: cannot open '/w/a: Cannot fork' for reading", "head: cannot open '/w/a: fork: b'", "$1: 5: cannot open /w/a: Cannot fork: No such file", "$1: fork: retry: Resource temporarily unavailable"]) {
+    sh(`echo "${m}" >&2; exit 1`);
+    expect(await find(s, q), m).toMatchObject({ kind: "none", choices: [] });
+  }
   // No sh at all.
   expect((await ask(serve(home, { PATH: join(home, "none") }), q)).error).toMatchObject({ code: "read_failed" });
   // A record that is there and can't be read, and a database that is none.
@@ -311,19 +317,21 @@ test("the session the client shows, its file spelled through a link, is no copy 
   expect(r.tried.map((t) => t.what)).toEqual(["Session id in arguments", "Live session record"]);
 });
 
+// In a process of its own, whose home folder is a made-up one: this process's homedir() is the
+// home of whoever runs the tests, and no test may look there.
 test("a server with no HOME runs its scripts in the home it reads", async () => {
-  const seen = newHome();
-  const bin = join(seen, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "sh"), `#!/bin/bash\nprintf '%s\\n' "\${HOME-none}" >> "${seen}/homes"\nexit 1\n`);
-  chmodSync(join(bin, "sh"), 0o755);
-  const env = homeEnv(seen, { PATH: `${bin}:${process.env.PATH}` });
-  delete env.HOME;
-  const s = createServer({ hash: "test", env });
-  servers.push(s);
-  const r = await find(s, { harness: "pi", folders: [CWD] });
-  expect([...new Set(readFileSync(join(seen, "homes"), "utf8").trim().split("\n"))]).toEqual([homedir()]);
-  expect(r.watch).toStartWith(homedir());
+  const home = newHome();
+  const file = pi(home, 1);
+  const body = `import { homedir } from "node:os";
+    if (homedir() !== ${JSON.stringify(home)}) { console.log("another home"); process.exit(1); }
+    const { createServer } = await import(${JSON.stringify(join(mod, "server/index.js"))});
+    const env = { ...process.env };
+    delete env.HOME;
+    const s = createServer({ hash: "test", env });
+    console.log(await s.handle(JSON.stringify({ id: "h", v: 1, op: "locate", harness: "pi", folders: [${JSON.stringify(CWD)}], argv: ["pi", "--session", ${JSON.stringify(ID(1))}] })));
+    s.close();`;
+  const r = spawnSync(process.execPath, ["-e", body], { env: homeEnv(home), cwd: home, encoding: "utf8" });
+  expect(JSON.parse(r.stdout).ok).toMatchObject({ kind: "found", id: ID(1), file, via: "argv" });
 });
 
 test("a Pi session file the command line names is found once it is there, and waited for until then", async () => {
@@ -334,4 +342,87 @@ test("a Pi session file the command line names is found once it is there, and wa
   for (const name of [file, file.slice(home.length + 1)]) expect(await find(s, q(name)), name).toMatchObject({ kind: "pending", id: ID(1), file: null, via: "argv", watch: home });
   writeFileSync(file, "{}\n");
   for (const name of [file, file.slice(home.length + 1)]) expect(await find(s, q(name)), name).toMatchObject({ kind: "found", id: ID(1), file, via: "argv", guess: false });
+});
+
+// A PATH with the programs the lookup's scripts run, but for those named, and with stand-ins
+// ({ name: its script }) in their place.
+const TOOLS = ["sh", "bash", "env", "cat", "head", "tail", "grep", "awk", "sed", "sort", "tr", "cut", "wc", "date", "ls", "ps", "pgrep", "lsof", "jq", "perl", "sqlite3", "readlink", "dirname", "basename", "find", "od", "sleep"];
+function pathWith(home, without, standIns = {}) {
+  const bin = join(home, "bin");
+  mkdirSync(bin);
+  for (const name of TOOLS) {
+    const at = Bun.which(name);
+    if (at && !without.includes(name) && !(name in standIns)) symlinkSync(at, join(bin, name));
+  }
+  for (const [name, body] of Object.entries(standIns)) { writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`); chmodSync(join(bin, name), 0o755); }
+  return { PATH: bin };
+}
+// Sessions 1 to 3 of each agent, and a process begun before them all, of which each was written since.
+const three = (home) => { for (const k of [1, 2, 3]) { pi(home, k); cursor(home, k); } opencode(home, 3); return [1, 2, 3].map((k) => codex(home, k)); };
+const OLD = 'case "$*" in *etime=*) echo 900-00:00:00 ;; *) exec /bin/ps "$@" ;; esac';
+
+test("on a machine without ps the age of a process is unknown: its session is a guess with the choices", async () => {
+  const home = newHome();
+  const held = await holding(three(home), "codex app-server");
+  const s = serve(home, { ...pathWith(home, ["ps"]), THREADS_CODEX_DAEMONS: String(held.pid) });
+  const p = await holding([], "agent");
+  for (const harness of ["pi", "cursor", "opencode", "codex"]) {
+    const id = harness === "opencode" ? openCodeId : ID;
+    const r = await find(s, { harness, pid: p.pid, folders: [CWD], argv: [] });
+    expect(r, harness).toMatchObject({ kind: "found", id: id(3), guess: true });
+    expect(r.choices.map((c) => c.id), harness).toEqual([3, 2, 1].map(id));
+  }
+});
+
+test("agents there that could not be counted are not none: a guess with the choices", async () => {
+  const [agent, other] = [await holding([], "agent"), await holding([], "agent")];
+  const held = [];
+  // Whether another agent runs there, and what the lookup can see of it.
+  const found = `[ "$1" = -P ] && exit 1; echo ${other.pid}`;
+  const cases = [
+    ["no lsof", ["lsof"], { ps: OLD, pgrep: found }, true],
+    ["an lsof that shows nothing", [], { ps: OLD, pgrep: found, lsof: "exit 1" }, true],
+    ["no pgrep", ["pgrep"], { ps: OLD }, true],
+    ["a pgrep that fails", [], { ps: OLD, pgrep: "exit 3" }, true],
+    ["one in another folder", [], { ps: OLD, pgrep: found, lsof: "printf 'n/w/other\\n'" }, false],
+    ["no other, and no lsof", ["lsof"], { ps: OLD, pgrep: "exit 1" }, false],
+  ];
+  for (const [what, without, standIns, guess] of cases) {
+    const home = newHome();
+    const files = three(home);
+    // Codex's daemon holds its files: an lsof that names them for its pid alone.
+    held[0] ??= await holding([], "codex app-server");
+    const daemon = `case " $* " in *" ${held[0].pid} "*) printf 'n%s\\n' ${files.map((f) => `"${f}"`).join(" ")}; exit 0 ;; esac`;
+    const codexToo = !without.includes("lsof");
+    const env = pathWith(home, without, codexToo ? { ...standIns, lsof: `${daemon}\n${standIns.lsof ?? "exit 1"}` } : standIns);
+    const s = serve(home, { ...env, THREADS_CODEX_DAEMONS: String(held[0].pid) });
+    for (const harness of ["pi", "cursor", "opencode", ...(codexToo ? ["codex"] : [])]) {
+      const id = harness === "opencode" ? openCodeId : ID;
+      const r = await find(s, { harness, pid: agent.pid, folders: [CWD], argv: [] });
+      expect(r, `${what}: ${harness}`).toMatchObject({ kind: "found", id: id(3), guess });
+      expect(r.choices.map((c) => c.id), `${what}: ${harness}`).toEqual(guess ? [3, 2, 1].map(id) : []);
+    }
+  }
+});
+
+test("a name that takes too long to read is left out, and the lookup still answers", async () => {
+  const home = newHome();
+  pi(home, 1);
+  const env = pathWith(home, [], { sh: 'case "$2" in *-label) exec sleep 60 ;; esac; exec /bin/sh "$@"' });
+  const s = createServer({ hash: "test", env: homeEnv(home, env), runMs: 4000 });
+  servers.push(s);
+  const r = await find(s, { harness: "pi", folders: [CWD], argv: ["pi"] });
+  expect(r).toMatchObject({ kind: "found", id: ID(1), guess: true });
+  expect(r.choices.map((c) => c.id)).toEqual([ID(1)]);
+});
+
+test("an OpenCode that has made its database and no table yet has written no session: pending", async () => {
+  const home = newHome();
+  const db = join(home, ".local/share/opencode/opencode.db");
+  mkdirSync(join(home, ".local/share/opencode"), { recursive: true });
+  const s = serve(home);
+  for (const sql of [null, "create table migration (id text);"]) {
+    if (sql) execFileSync("sqlite3", [db], { input: sql }); else writeFileSync(db, "");
+    expect(await find(s, { harness: "opencode", folders: [CWD], argv: ["opencode"] })).toMatchObject({ kind: "pending", id: null, choices: [], watch: join(home, ".local/share/opencode") });
+  }
 });

@@ -165,12 +165,23 @@ function run(args, env, ms = RUN_MS, signal = null) {
   });
 }
 
-// Whether a lookup script's end (run) is its own answer: 0 with what it found, or 1 for nothing
-// there. Any other code, and one that was killed or never started, is a failure. So is a shell in
-// it that could not start a program, which then goes on as if that had printed nothing, and any
-// message of opencode.sh, whose sqlite3 also fails with 1.
-const NO_START = /: (?:Cannot fork|Pipe call failed|fork: |cannot make pipe)/;
-const answered = (name, r) => !r.lost && (r.code === 0 || (r.code === 1 && !(name.endsWith("opencode.sh") && r.stderr.trim()))) && !NO_START.test(r.stderr);
+// Whether a lookup script's end (r, as run gives it) is its own answer: 0 with what it found, or 1
+// for nothing there. Any other code, and one that was killed or never started, is a failure. So is
+// a shell in it that could not start a program (noStart), which then goes on as if that had
+// printed nothing, and any message of opencode.sh, whose sqlite3 also fails with 1: but for a
+// database with no table yet, which holds no session. etime's failure is a machine without ps:
+// the process's age is then not known.
+function answered(path, args, r) {
+  if (r.lost || noStart(path, r.stderr)) return false;
+  if (r.code === 0 || args[0] === "etime") return true;
+  if (!path.endsWith("opencode.sh")) return r.code === 1;
+  return /\bno such table: /.test(r.stderr) || (r.code === 1 && !r.stderr.trim());
+}
+// Whether the shell that ran the script at path said, in a line of its own, that it could not start
+// a program: "<path>: 12: Cannot fork" (dash) or "<path>: fork: Resource temporarily unavailable"
+// (bash, whose "fork: retry: …" before that is not the end of it).
+const NO_START = /^(?:(?:line )?\d+: )?(?:[^\s:]+: )?(?:Cannot fork|Pipe call failed|cannot make pipe[^:]*: [^:]+|fork: (?!retry: )[^:]+)$/;
+const noStart = (path, stderr) => stderr.split("\n").some((l) => l.startsWith(`${path}: `) && NO_START.test(l.slice(path.length + 2)));
 
 // What one chunk of the session takes to read, as main.js readArgs (no output ceiling).
 function readArgs(e, offset, chunk) {
@@ -1020,12 +1031,12 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         readFile(path, "utf8", (err, text) => { if (err && err.code !== "ENOENT" && err.code !== "ENOTDIR") no(new ReadFailed(err.code, err.message)); else r(err ? null : text); });
       }),
       script: async (name, args) => {
-        const r = await run([join(CORE, "..", name), ...args], homeEnv, runMs, signal);
-        // One that was ended found nothing out, which is not the same as nothing there.
-        if (signal.aborted || r.code === 124) throw new ReadFailed(r.code, r.stderr);
-        // A name that can't be read is no name: the session is there without it.
-        if (args[0].endsWith("-label")) return r.code === 0 ? r.stdout.trim() : null;
-        if (!answered(name, r)) throw new ReadFailed(r.code, r.stderr);
+        const path = join(CORE, "..", name);
+        const r = await run([path, ...args], homeEnv, runMs, signal);
+        // One that was ended, or ran too long (124), found nothing out, which is not the same as
+        // nothing there. But a name that can't be read is no name: the session is there without it.
+        if (signal.aborted) throw new ReadFailed(r.code, r.stderr);
+        if (!args[0].endsWith("-label") && !answered(path, args, r)) throw new ReadFailed(r.code, r.stderr);
         return r.code === 0 ? r.stdout.trim() : null;
       },
     }, { harness: req.harness ?? null, pid: req.pid ?? null, cwd: folders[0] ?? null, cwds: folders, argv: req.argv ?? [], title: req.title ?? null, current: req.current ?? null, shown: req.shown ?? null, left: req.left ?? null, strict: true }));
