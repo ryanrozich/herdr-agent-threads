@@ -229,3 +229,13 @@ test("a pane that cannot ask about its terminal says the machine can't be reache
   up = true;
   expect(await until(() => p.v.current()?.turns.length === 8, 30000)).toBe(true);
 }, 60000);
+
+test("the reason a machine can't be reached is Herdr's own sentence, however long its error is", async () => {
+  const { L } = await warm(session(8, 3), { rtt: 1, bw: 1e9 });
+  const message = "far is unreachable: cannot reach its core over the network";
+  L.get = () => ({ code: 5, stdout: "", stderr: `${JSON.stringify({ error: { hint: `hc machine ls shows when it comes back${" and more".repeat(20)}`, kind: "unavailable", message } })}\n` });
+  const p = await open({ ms: 1000 });
+  ends.push(() => p.close());
+  expect(await until(() => p.v.res?.unreachable, 20000)).toBe(true);
+  expect(p.v.res.why).toBe(message);
+}, 60000);

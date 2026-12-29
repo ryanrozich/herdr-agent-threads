@@ -1130,10 +1130,11 @@ async function resolve(address, claudeHome, current = null, shown = null, left =
 function getLost(r) {
   if (r?.threw) return errLine(r.threw);
   if (!r || r.code === 0 || r.code === 2) return null;
-  const said = clean(r.stderr) || clean(r.stdout);
+  // Read whole: clean cuts a long line, which is then no JSON.
+  const said = String(r.stderr ?? "").trim() || String(r.stdout ?? "").trim();
   let error = null;
   try { error = JSON.parse(said).error; } catch { /* not its JSON */ }
-  return error?.kind === "not_found" ? null : error?.message || said || `hc get ended with exit ${r.code}`;
+  return error?.kind === "not_found" ? null : clean(error?.message) || clean(said) || `hc get ended with exit ${r.code}`;
 }
 // shown: the file of the session the pane shows now (current: its id). left: the file the pane
 // left for it, when it came to it as a copy.
