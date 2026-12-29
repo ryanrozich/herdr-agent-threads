@@ -23,6 +23,7 @@ import { createSearchIndex, indexable } from "./searchindex.js";
 import { watchSession, watchFolder } from "./watch.js";
 import { extractChunk } from "./extract.js";
 import { imagePage, imageStore } from "./image.js";
+import { createExports } from "./export.js";
 import { readThinking, seekArgs, thinkArgs, thinkChunks, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
 import { newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
 
@@ -34,6 +35,8 @@ const ERR_CHARS = 2000;
 const READ_ERR_CHARS = 200;
 // How long one extractor call may run (a 16 MiB chunk takes about 1.5 s).
 const RUN_MS = 120000;
+// How long an extractor that was told to end has to remove its temporary files.
+const END_MS = 2000;
 // How long a session's watchers stay after its last follow returned.
 const WATCH_KEEP_MS = 30000;
 // The least time between two reads that a followed session's changes start: the first change
@@ -125,7 +128,10 @@ function run(args, env, ms = RUN_MS, signal = null) {
     let stdout = "";
     let stderr = "";
     let size = 0;
-    const end = () => { try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} } };
+    const send = (sig) => { try { process.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch {} } };
+    // SIGTERM first: extract.sh then removes its temporary files, which hold what it read.
+    let killer = null;
+    const end = () => { send("SIGTERM"); killer ??= setTimeout(send, END_MS, "SIGKILL").unref(); };
     const stop = () => { end(); done({ code: 125, stdout: "", stderr: "the request was ended" }); };
     const done = (r) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener("abort", stop); resolve(r); };
     const failed = (message) => done({ code: 1, stdout, stderr: stderr || message });
@@ -134,7 +140,7 @@ function run(args, env, ms = RUN_MS, signal = null) {
       stream.setEncoding("utf8");
       stream.on("data", (d) => {
         size += d.length;
-        if (size > MAX_BUFFER) { end(); failed(`the extractor wrote more than ${MAX_BUFFER} characters`); return; }
+        if (size > MAX_BUFFER) { end(); done({ code: 1, stdout, stderr: `the extractor wrote more than ${MAX_BUFFER} characters`, over: MAX_BUFFER }); return; }
         add(d);
       });
     };
@@ -142,6 +148,8 @@ function run(args, env, ms = RUN_MS, signal = null) {
     take(child.stderr, (d) => { stderr += d; });
     child.on("error", (err) => failed(String(err?.message ?? err)));
     child.on("close", (code, sig) => {
+      // A child of the sh can outlive it: the timer is for that one.
+      try { if (killer) process.kill(-child.pid, 0); } catch { clearTimeout(killer); }
       if (typeof code === "number") done({ code, stdout, stderr });
       else failed(`the extractor was ended by ${sig ?? "a signal"}`);
     });
@@ -339,7 +347,7 @@ export function restartSession(e) {
   if (e.ledger) e.ledger = null;
 }
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null } = {}) {
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, exportMs, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
   const sessions = new Map();
   // The version each session let go of had, by file: one asked for again starts above it, so a
@@ -372,6 +380,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   };
   const cancel = (t) => { if (t) { clearTimeout(t); timers.delete(t); } };
   const sleep = (ms) => new Promise((r) => later(ms, r));
+  // The session in the trajectory form (export.js), which asks nothing of the sessions held.
+  const exports = createExports({ gen: GEN, run, env, now, later, cancel, keepMs, runMs: exportMs, ReadFailed });
 
   function entryOf(req) {
     let e = sessions.get(req.file);
@@ -1047,6 +1057,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (e.harness !== "opencode") {
       stops.push(watchFolder(dirname(e.file), (paths) => {
         for (const p of paths) if (p !== e.file && !e.fresh.includes(p)) e.fresh.push(p);
+        // Each subscription's own too: a follow that is told empties e.fresh.
+        for (const f of e.follows) if (f.fresh) for (const p of paths) if (p !== e.file && !f.fresh.includes(p)) f.fresh.push(p);
         if (e.fresh.length) wake(e);
       }, { skip: basename(e.file) }));
     }
@@ -1349,7 +1361,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   function subscribe(req, notify) {
     const e = entryOf(req);
     watchOn(e);
-    const sub = { id: ++subs, since: req.cursor ?? null, count: null, told: new Set(e.fresh), missing: Boolean(e.s.missing), done: false };
+    const sub = { id: ++subs, since: req.cursor ?? null, count: null, fresh: [], missing: Boolean(e.s.missing), done: false };
     sub.check = () => { if (!sub.done && !closed && !e.reading) notify(); };
     e.follows.add(sub);
     pull(e).then(sub.check, sub.check);
@@ -1357,9 +1369,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       if (sub.done || e.reading) return null;
       e.used = now();
       const s = e.s;
-      const fresh = e.fresh.filter((p) => !sub.told.has(p));
-      if (fresh.length) {
-        for (const p of fresh) sub.told.add(p);
+      if (sub.fresh.length) {
+        const fresh = sub.fresh.splice(0);
         return { kind: "new", since: sub.since, ok: JSON.stringify({ fresh, cursor: cursorOf(s, GEN) }) };
       }
       if (sub.since && stale(e, sub.since)) {
@@ -1452,6 +1463,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           case "image": return image(req);
           case "thinking": return thinking(req, signal);
           case "steps": return steps(req, signal);
+          case "export": return exports.answer(req, signal);
         }
         return JSON.stringify(failure(id, "unknown_op", "unknown op", v));
       })();
@@ -1489,6 +1501,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     closed = true;
     for (const e of sessions.values()) { for (const f of [...e.follows]) f.check(); if (e.watch) { e.watch(); e.watch = null; } }
     index.close();
+    exports.close();
     rest();
     for (const t of timers) clearTimeout(t);
     timers.clear();
@@ -1505,9 +1518,11 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
 
   // How many calls' results it keeps for their later pages (detail, revision 2).
   const kept = () => details.size;
+  // How many exports it keeps for theirs.
+  const exportsKept = () => exports.kept();
 
   // What a session's search index is doing (tests and the bench), or null for one not held.
   const searchIndexOf = (file) => (sessions.has(file) ? index.stateOf(sessions.get(file)) : null);
 
-  return { handle, connection, close, waiting, count, held, kept, tails, subscribe, gen: GEN, sleep, searchIndexOf };
+  return { handle, connection, close, waiting, count, held, kept, exportsKept, tails, subscribe, gen: GEN, sleep, searchIndexOf };
 }

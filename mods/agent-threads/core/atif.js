@@ -1,7 +1,8 @@
 // agent-threads: a session as an ATIF trajectory (Agent Trajectory Interchange Format,
 // ATIF-v1.7, the schema in Harbor's src/harbor/models/trajectories), from the session the
 // reader built (turns.js) folded by trajectory.js, and nothing else: no second read of the
-// transcript. Plain JavaScript with no Herdr imports. Nothing in the panel uses it; run
+// transcript. Plain JavaScript with no Herdr imports. Nothing in the panel uses it (the
+// session server's export op does, server/export.js); run
 //   bun core/atif.js <transcript> [agent]
 // to print one (agent: claude, codex, pi, cursor, antigravity, or opencode with
 // "<database>#<session id>"; claude when left out).
@@ -286,7 +287,9 @@ const OUTCOME_FROM_CALLS = new Set(["opencode", "pi", "antigravity"]);
 // as a copy, keeps its own name, as every other agent's does.
 const AGY_FILE = /\/brain\/([0-9A-Za-z_-]+)\/\.system_generated\/logs\/transcript(?:_full)?\.jsonl$/;
 
-async function main(argv) {
+// print: what is done with the trajectory. The session server's export op (server/exportrun.js)
+// gives its own, and gets the trajectory this prints.
+export async function main(argv, print = (t) => process.stdout.write(`${JSON.stringify(t, null, 1)}\n`)) {
   // The model's reasoning is exported by default (Claude Code and Codex); --no-reasoning leaves
   // it out, and the file is then what it was before reasoning was read. Pi's is read for the
   // Thinking tab only: the export leaves it out.
@@ -327,11 +330,17 @@ async function main(argv) {
     } catch { return null; } finally { if (fd != null) fs.closeSync(fd); }
   };
 
+  // "<database>#<session id>" in two. The id is after the last "#": a folder above the database
+  // may have one in its name.
+  const dbAndId = (path) => {
+    const i = path.lastIndexOf("#");
+    return i < 0 ? [path, ""] : [path.slice(0, i), path.slice(i + 1)];
+  };
   // A session read whole through the one reader (core/read.js), its calls run one after the
   // other; null when its file is gone. from: the byte offset it starts at, a function, since a
   // file replaced meanwhile starts somewhere else.
   const read = (path, env, from = () => 0) => {
-    const [db, sid] = agent === "opencode" ? path.split("#") : [];
+    const [db, sid] = agent === "opencode" ? dbAndId(path) : [];
     const agyId = agent === "antigravity" ? AGY_FILE.exec(resolve(path))?.[1] : undefined;
     const id = sid ?? agyId ?? basename(path).replace(/\.jsonl$/, "");
     const fresh = () => Object.assign(newSession(id, path), { keepWakes: true, offset: from() });
@@ -371,13 +380,15 @@ async function main(argv) {
     return `{"k":"file","size":${fs.statSync(path).size},"head":""}\n{"k":"chunk","used":${end - s.offset},"skipped":${end - s.offset}}`;
   };
 
+  // Calls whose inputs and results calls.sh failed to give.
+  let unread = 0;
   const fill = (s, path) => {
     const results = new Map();
     if (agent === "cursor") return results;
     const ids = s.turns.flatMap((t) => [t.steps, ...(t.wakes ?? []).map((w) => w.steps)].flatMap((l) => l.flatMap((st) => (st.ids ?? []).filter(Boolean))));
     for (let i = 0; i < ids.length; i += 200) {
       let out = "";
-      try { out = sh("calls.sh", [path, agent, ...ids.slice(i, i + 200)], { THREADS_ARGS: "1", THREADS_WHOLE: "1", THREADS_LINE_MAX: String(LINE_MAX) }); } catch { out = ""; }
+      try { out = sh("calls.sh", [path, agent, ...ids.slice(i, i + 200)], { THREADS_ARGS: "1", THREADS_WHOLE: "1", THREADS_LINE_MAX: String(LINE_MAX) }); } catch { unread += Math.min(200, ids.length - i); }
       for (const l of out.split("\n")) {
         let x = null;
         try { x = l ? JSON.parse(l) : null; } catch { x = null; }
@@ -656,8 +667,13 @@ const LINE_MAX = Number(process.env.THREADS_LINE_MAX) > 0 ? Number(process.env.T
     return atif(s, { agent, results, id: opts.id ?? root, trajectoryId: opts.trajectoryId, helperId: agent === "claude" ? opts.trajectoryId : undefined, version: typeof version === "string" && version ? version.slice(0, 40) : "unknown" });
   };
 
-  if (agent !== "opencode" && !fs.existsSync(file)) { console.error("no transcript"); return 3; }
-  const t = build(file, {}, 0, new Set([file]));
+  // The transcript, or OpenCode's database, is a file, as the extractors want it.
+  const there = () => {
+    try { return fs.statSync(agent === "opencode" ? dbAndId(file)[0] : file).isFile(); } catch { return false; }
+  };
+  const t = there() ? build(file, {}, 0, new Set([file])) : null;
+  // Asked again: one that went away while it was read is not a session with no turns.
+  if (!t && !there()) { console.error("no transcript"); return 3; }
   if (!t) { console.error("no turns"); return 1; }
   // Claude Code subagent transcripts in the session's subagents folder that no call names. They
   // happened, so they are written, but attached to no call: extra.subagents_no_call_names, each
@@ -692,8 +708,9 @@ const LINE_MAX = Number(process.env.THREADS_LINE_MAX) > 0 ? Number(process.env.T
     }
     if (left) t.notes = `${t.notes} ${left} more that no call names ${left === 1 ? "is" : "are"} left out: at most ${UNNAMED_MAX} are written.`;
   }
+  if (unread) t.notes = `${t.notes} The inputs and results of ${unread} ${unread === 1 ? "call" : "calls"} could not be read, so they are missing.`;
   if (skipped.size) t.notes = `${t.notes} ${skipped.size} transcript ${skipped.size === 1 ? "line was" : "lines were"} skipped for being longer than ${LINE_MAX} bytes, so what ${skipped.size === 1 ? "it held is" : "they held is"} missing.`;
-  process.stdout.write(`${JSON.stringify(t, null, 1)}\n`);
+  print(t);
   return 0;
 }
 
