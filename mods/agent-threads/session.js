@@ -4,7 +4,31 @@
 
 import { fmtTime } from "./core/turns.js";
 import { argvSession, candidates, claudePaths, recordSession, slug, validId } from "./core/locate.js";
+import { V, check, isText } from "./server/protocol.js";
 export { argvSession, candidates, claudePaths, recordSession, slug, validId };
+
+// The request that has a machine's session server run the lookup q (core/locate.js findSession):
+// the op locate's fields, or null for one the op does not take, which the pane then runs itself.
+// An argument the server would refuse, such as a long prompt, goes as an empty one: only options
+// and what they name are read, by their places.
+export function locateAsk({ harness, pid, cwd, cwds, argv, title, current, shown, left }) {
+  // The op takes the first folder for the process's own.
+  if (cwds.length && cwds[0] !== cwd) return null;
+  const ask = { harness, pid, folders: cwds, argv: argv.map((a) => (isText(a) ? a : "")), title: isText(title) ? title : null, current, shown, left };
+  return check({ id: 0, v: V, op: "locate", ...ask }) ? null : ask;
+}
+// That server's answer as findSession gives it, or null when it is none of its answers. The
+// choices of an agent whose own lookup names none are left without their names.
+export function locateAnswer(ok, { harness, current }) {
+  if (!["found", "pending", "none"].includes(ok?.kind) || !Array.isArray(ok.choices) || !Array.isArray(ok.tried)) return null;
+  if (ok.kind === "found" && !(ok.id && ok.file)) return null;
+  const named = harness != null && harness !== "claude" && harness !== "codex";
+  const choices = ok.choices.map((c) => ({ mtime: c.mtime, size: c.size, path: c.file, ...(named ? { label: c.label } : {}) }));
+  if (ok.kind === "none") return { kind: "none", choices, tried: ok.tried };
+  const { kind, id, via, tried } = ok;
+  if (kind === "pending") return { kind, id, via, watch: ok.watch, choices, tried };
+  return { kind, id, file: ok.file, via, guess: ok.guess === true, choices, ...(ok.moved ? { copyOf: current } : {}), ...(ok.copied ? { copied: ok.copied } : {}), ...(ok.left_id ? { leftId: ok.left_id } : {}), tried };
+}
 
 // What to do with a lookup result, given the session the pane shows now.
 //   r: { id, file } (file null when the id's transcript is not on disk yet), or null.

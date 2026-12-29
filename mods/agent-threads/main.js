@@ -108,7 +108,7 @@ import {
   fmtTokens, fmtDuration, fmtClock, fmtTime, fmtBytes, shortModel, fmtPct, cacheLine, cachePct, commandParts, fmtCount, turnSums, sumsStats,
   noteSkip, skipNote, markTurn, STEP_TEXT,
 } from "./core/turns.js";
-import { decide, dividerLabel } from "./session.js";
+import { decide, dividerLabel, locateAnswer, locateAsk } from "./session.js";
 import { claudePaths, findSession, listMtimes } from "./core/locate.js";
 import { ServerSearch, newSince, turnMatch } from "./search.js";
 import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
@@ -1081,16 +1081,31 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
     .flatMap((c) => [c, c.replace(/^\/private(?=\/(tmp|var|etc)\/)/, "")]))];
   const harness = harnessOf(fg, pane);
   const other = harness && harness !== "claude";
-  const r = await findSession(lookupOn(at, claudeHome), {
+  const q = {
     harness: other ? harness : live ? "claude" : null,
     argv, pid, cwd, cwds, current, shown, left, title: info.title ?? pane?.title ?? term.title,
-  });
+  };
+  const r = (await askLocate(at, claudeHome, q)) ?? (await findSession(lookupOn(at, claudeHome), q));
   const what = other ? cmd : claude ? `claude${version ? ` ${version}` : ""}` : cmd || "?";
   const first = { what: "Program in pane", detail: `${what}${pid ? ` · pid ${pid}` : ""}`, ok: Boolean(other || claude) };
   // A step that ends in a time is worded here, in this computer's clock.
   const tried = r.tried.map(({ at: ts, ...step }) => (ts == null ? step : { ...step, detail: `${step.detail}${when(ts)}` }));
   return { ...r, ...(other ? { harness, claude: false, live: true } : { claude, live }), pid, cwd, tried: [first, ...tried] };
 }
+
+// The lookup q in one request to the session server where the terminal is (its op locate), or
+// null: no server is in use there, it is from before the op, it gave no answer, or the lookup is
+// one it does not take. The pane then runs the lookup itself. A test pane's claudeHome is not the
+// home that server reads.
+async function askLocate(at, claudeHome, q) {
+  const on = at?.on ?? null;
+  if ((claudeHome && !on) || serverRev(on, "locate") < 1) return null;
+  const ask = locateAsk(q);
+  if (!ask) return null;
+  try { return locateAnswer(await rpcOn(on, "locate", { ...ask, deadline_ms: LOCATE_MS }), q); } catch { return null; }
+}
+// How long that server may look before the pane does it itself: under Herdr's 30 s for a call.
+const LOCATE_MS = 20000;
 
 // What the lookup (core/locate.js, io) runs and reads, here or on the machine at names. claudeHome
 // is this computer's (a test pane sets it), so it is not used on another.
