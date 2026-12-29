@@ -42,9 +42,11 @@ export async function slowLink({ rtt = 300, bw = 50000 } = {}) {
     L.free[dir] = Math.max(now, L.free[dir]) + (n / L.bw / FAST) * 1000;
     await sleep(L.free[dir] - now + L.rtt / FAST / 2);
   };
-  const carry = async (name, up, run, sizeOf, limit) => {
+  // Only calls to the newest machine are kept: the last test's pane may still make one to its own,
+  // which has gone.
+  const carry = async (on, name, up, run, sizeOf, limit) => {
     const c = { name, up, down: 0, ms: null, late: false };
-    L.calls.push(c);
+    if (on === `far${count}`) L.calls.push(c);
     const t0 = performance.now();
     let timer = null;
     const work = (async () => { await send("up", up); const r = await run(); c.down = sizeOf(r); await send("down", c.down); return r; })();
@@ -56,10 +58,10 @@ export async function slowLink({ rtt = 300, bw = 50000 } = {}) {
   mock.module("herdr", () => ({
     ...real,
     exec: async (cmd, args, opts) => (opts?.on == null ? (L.here?.(args) ?? real.exec(cmd, args, opts))
-      : carry(nameOf(args), bytes(cmd) + args.reduce((n, a) => n + bytes(a) + 1, 0), async () => L.there?.(args) ?? real.exec(cmd, args, opts), outOf, opts.timeout ?? 30000)),
-    readTextFile: (p, opts) => (opts?.on == null ? real.readTextFile(p, opts) : carry("record", bytes(p), () => real.readTextFile(p, opts), bytes, 30000)),
-    hc: (args) => (args[0] === "get" && String(args[1]).includes("/") ? carry("hc get", 40, () => real.hc(args), outOf, 30000)
-      : args[0] === "run" && args.includes("--on") ? carry("hc run", 200, () => real.hc(args), outOf, 30000) : real.hc(args)),
+      : carry(opts.on, nameOf(args), bytes(cmd) + args.reduce((n, a) => n + bytes(a) + 1, 0), async () => L.there?.(args) ?? real.exec(cmd, args, opts), outOf, opts.timeout ?? 30000)),
+    readTextFile: (p, opts) => (opts?.on == null ? real.readTextFile(p, opts) : carry(opts.on, "record", bytes(p), () => real.readTextFile(p, opts), bytes, 30000)),
+    hc: (args) => (args[0] === "get" && String(args[1]).includes("/") ? carry(String(args[1]).split("/")[0], "hc get", 40, () => real.hc(args), outOf, 30000)
+      : args[0] === "run" && args.includes("--on") ? carry(args[args.indexOf("--on") + 1], "hc run", 200, () => real.hc(args), outOf, 30000) : real.hc(args)),
   }));
   return L;
 }
