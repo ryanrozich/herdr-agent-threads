@@ -1,7 +1,7 @@
 // agent-threads: the window's one connection to this computer's session server, over its
 // WebSocket (server/ws.js), for local panes unless the settings turn it off (serverLocal).
 // main.js keeps it in the window's state (budget.js windowState) and hands it what it needs:
-// info() (the server's host, port and token, starting the server when none runs), connect(url)
+// info() (the server's host, port, token, pid and gen, starting the server when none runs), connect(url)
 // (gpui-kit's WebSocket.connect), sleep(ms) and spawn(fn) (a pane's cx: a Herdr mod has no
 // timers of its own), and the reconnect schedule.
 //
@@ -30,6 +30,11 @@
 //   of its own, so it takes one of those places itself until it is answered, and waits for one
 //   when all are taken: the server never owes more than IN_FLIGHT replies. A server without
 //   the op is sent nothing, and the requests end by themselves as before.
+// - The link is made with the daemon that wrote ws.json and no other: hello's answer must name the
+//   process and the run (pid, gen) the file names. A daemon that ended with no time to clean up
+//   leaves its file, and another process can have its port since. That one still sees the hello,
+//   with the token in it, since only an answer to hello says who is there; the token is the ended
+//   daemon's, a new one makes its own, so it opens nothing.
 // - A server that is there and says nothing (its process stopped, or another program on its
 //   port) closes no socket, so nothing above would ever end. Two waits are bounded, on the
 //   pane's own one-shot timer (after(ms, fn), main.js after) and the clock (now()):
@@ -151,7 +156,7 @@ export class WsLink {
     this.sock = sock;
     this.spawn(() => this.reader(sock));
     const h = await this.request("hello", { token: info.token }).catch(() => null);
-    if (h?.v === V && this.sock === sock) {
+    if (h?.v === V && h.pid === info.pid && h.gen === info.gen && this.sock === sock) {
       this.caps = capsOf(h);
       return true;
     }
