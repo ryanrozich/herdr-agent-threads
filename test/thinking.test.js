@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply, parseChunk, nextChunk } from "../mods/agent-threads/core/turns.js";
 import { ledgerBuild } from "../mods/agent-threads/core/ledger.js";
-import { readThinking, turnThinking, mayThink, thinkingView, heldText, emptyThinking, keepsThinking, shed } from "../mods/agent-threads/core/thinking.js";
+import { readThinking, turnThinking, mayThink, thinkingView, heldText, emptyThinking, keepsThinking, showsThinking, shed } from "../mods/agent-threads/core/thinking.js";
 import { pageNow } from "../mods/agent-threads/pagepane.js";
 import { rowTabs } from "../mods/agent-threads/detail.js";
 
@@ -260,8 +260,9 @@ test("a turn the read has passed keeps its time, prompt and place, and lets go o
   expect([turn.steps, [...turn.after], turn.usage, turn.toolNames, turn.reasoning ?? [], turn.latest]).toEqual([[], [], {}, {}, [], ""]);
 });
 
-test("only an agent whose thinking a reader keeps has the tab: Claude Code, Codex, OpenCode and Pi, on the model's texts and on calls", () => {
+test("thinking is read for Claude Code, Codex, OpenCode and Pi, and every agent has the tab, on the model's texts and on calls", () => {
   expect(["claude", "codex", "pi", "opencode", "antigravity", "cursor"].map(keepsThinking)).toEqual([true, true, true, true, false, false]);
+  expect(["claude", "codex", "pi", "opencode", "antigravity", "cursor"].every(showsThinking)).toBe(true);
   expect(rowTabs("model", { usage: true, thinking: true })).toEqual(["message", "usage", "thinking"]);
   expect(rowTabs("call", { thinking: true })).toEqual(["input", "result", "timing", "thinking"]);
   expect(rowTabs("turn", { usage: true, thinking: true })).toEqual(["turn", "usage", "timing"]);

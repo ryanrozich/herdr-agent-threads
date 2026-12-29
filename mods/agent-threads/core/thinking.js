@@ -8,14 +8,35 @@
 //
 // Which agents: the readers keep thinking for Claude Code, Codex, OpenCode and Pi, as text or as
 // a mark that the agent withheld it (an encrypted or empty block). Antigravity records thinking
-// that no reader here takes yet, and Cursor joins its thinking onto the reply, so those two
-// have no Thinking tab.
+// that no reader here takes yet, and Cursor joins its thinking onto the reply, so for
+// those two the tab reads nothing and says why (UNREAD).
 
 import { newSession, apply, parseChunk, nextChunk, reply, rewindTail } from "./turns.js";
 
 const THINKS = new Set(["claude", "codex", "opencode", "pi"]);
 // Whether an agent's session is read for thinking (harness: the reader's name for the agent).
 export const keepsThinking = (harness) => THINKS.has(harness ?? "claude");
+// What the tab says for an agent whose thinking is not read, in emptyThinking's form.
+// Cursor: an answer in its forum says the transcript has the messages, the replies and the calls' input, and
+// "[REDACTED]" where a provider hid thinking (forum.cursor.com/t/157311); a reply's thinking has
+// no mark of its own (docs/agents.md). Antigravity: a step has a "thinking" field, and /thinking
+// is in its CLI reference (antigravity.google/docs/cli/reference).
+const UNREAD = {
+  cursor: {
+    title: "Cursor does not keep thinking apart",
+    why: "Its session has no thinking blocks to read. Thinking it saves is part of the reply's text, with no mark of its own, and thinking a provider hid is only the word [REDACTED], which is left out here.",
+    fix: null,
+    foot: "There is nothing to change.",
+  },
+  antigravity: {
+    title: "Antigravity's thinking is not read yet",
+    why: "Antigravity can save thinking in its session, but Agent Threads does not read it yet.",
+    fix: null,
+    foot: "To see it in Antigravity while the model works, turn it on there with /thinking on.",
+  },
+};
+// Whether an agent's rows have the tab: its thinking is read, or the tab says why it is not.
+export const showsThinking = (harness) => keepsThinking(harness) || Object.hasOwn(UNREAD, harness);
 
 // The core/ script and arguments that read one part of a session with its thinking kept, and
 // the ones that find where a turn starts by its time (ms), for a session of an agent at a place
@@ -319,6 +340,7 @@ export function thinkingFromWire(ok) {
 // empty is what a tab with nothing to show says instead (emptyThinking), or null.
 export function thinkingView(entry, cell, harness = "claude", on = null) {
   const line = (st, note) => ({ st, text: "", held: 0, note, empty: null });
+  if (!keepsThinking(harness) && UNREAD[harness]) return { ...line("none", null), empty: UNREAD[harness] };
   if (!entry || entry.st === "wait") return line("wait", "Reading…");
   if (entry.st === "err") return line("err", "Couldn't read the thinking from the session");
   if (!entry.found) return line("none", "The session no longer has this turn");
