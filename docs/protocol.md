@@ -616,7 +616,7 @@ This is the one op that writes a file of a person's, and `pins.json` is the only
 
 **What the version does not cover.** Two cases can still lose a save that was answered with its pins:
 
-- A pane saves the pins of a session as it has them, without a version, up to about 3 seconds after something of them changed there. Scrolling in an open pinned turn is such a change, since the pane keeps the place. A client's save of the same session in that time is written over, and one the pane was not told of (a linked file) can be written over later too.
+- A pane saves the pins of a session as it has them, without a version, up to about 3 seconds after something of them changed there, or later when its own save failed. Scrolling in an open pinned turn is such a change, since the pane keeps the place. A client's save of the same session in that time is written over, and one the pane was not told of (a linked file) can be written over later too.
 - Two servers that write in the same moment, such as the daemon and a `server/serve.js`, or daemons of two versions of the mod. The later one's file takes the place of the other's, for every session in it. Within one server saves go one after the other.
 
 ## Sender rules
@@ -750,7 +750,7 @@ An error reply has a `code` from this list, a `message` for a person, and `retry
 | `bad_version` | `no` | `v`, or every version in hello's `versions`, is not one the server speaks. The error's `versions` field lists those it has. For `ledger`: `lv` is not the server's ledger version. |
 | `unknown_op` | `no` | The server has no such op. |
 | `bad_cursor` | `restart` | A `next` token of `turns` or `ledger` from another server run, or from before the session was read again, or of a `detail` result or an `export` the server no longer keeps. Start the pull over. |
-| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `pins`: the pins file cannot be read or does not parse, and nothing is guessed from it, or the session's pins are over the reply limit. For `image`: the prompt's line or its images were not found, and `retry` is `no`. For `export`: it is too large for the server, and `retry` is `no`. |
+| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `pins`: the pins file cannot be read or does not parse, and nothing is guessed from it, or the session's pins are over the reply limit. For `pins.save` also: the file cannot be written, or another program changed it at each of three tries. For `image`: the prompt's line or its images were not found, and `retry` is `no`. For `export`: it is too large for the server, and `retry` is `no`. |
 | `internal` | `later` | A fault in the server. |
 | `bad_token` | `no` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
 | `cancelled` | `no` | The request was ended by `cancel`, or its connection closed, or it was a `search` that a newer search on the same `stream` took the place of. |
