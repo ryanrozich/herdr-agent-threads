@@ -123,7 +123,6 @@ export const EXPECTED_DIFFERENCES = [
   { id: "pi: preserves_model_visible_custom_messages_in_order", reason: "R18", kind: "not handled", note: "The custom_message entry is not a step; the prompt and the reply match." },
   { id: "pi: preserves_ordered_image_content", reason: "R5a", kind: "by design", note: "Agent Threads writes no files and keeps text: the prompt is its text and the result its text part, with no image parts." },
   { id: "antigravity: orphan_error_record_becomes_system_step", reason: "R20", kind: "not handled", note: "The SYSTEM TOOL_RESULT record after the reply is not read, so there is no system step and its error text is not in the export." },
-  { id: "antigravity: snapshot_records_are_deduped", reason: "R21", kind: "not handled", note: "The PENDING planner record and the DONE one that rewrites it are both read, so the reply is both texts, \"partial…\" first." },
   { id: "antigravity: distinct_terminal_records_sharing_a_key_are_both_kept", reason: "R21", kind: "by design", note: "Both texts are kept, in order, as the turn's one reply step, where Harbor writes a step for each." },
   { id: "antigravity: millisecond_timestamps_are_normalized", reason: "R22", kind: "not handled", note: "A created_at written as a number of milliseconds is not read as a time, so the prompt step has no timestamp; string times are read as before." },
   { id: "pi: uses_only_active_branch_and_preserves_branch_summary", reason: "R19", kind: "not handled", note: "The abandoned branch's call and result stay, in file order, and the branch_summary is not a step (R18). Its usages give no totalTokens, so no tokens are counted." },
@@ -227,4 +226,4 @@ export const LEFT_OUT = [
 export const OUR_DIFFERENCES = [
   { id: "ours: task_notification_after_a_finished_turn", reason: "R12", kind: "by design", note: "A task notification that wakes the agent after a turn has finished starts a turn of its own: a user step with message \"\" and extra.sender { kind: \"task-notification\" }, then the agent's steps. Agent Threads does not keep the notice's text (the <task-notification> block is the harness's, not a person's words, and the Chat shows only \"Background task finished\"); Harbor would most likely carry that text as the user message. A notice while a turn is open stays on that turn." },
 ];
-export const COUNTS = { items: { pass: 52, listed: 100, leftOut: 59, total: 211 }, functions: { claude: 52, codex: 30, opencode: 24, "opencode-v2": 7, pi: 15, antigravity: 21, total: 149 } };
+export const COUNTS = { items: { pass: 53, listed: 99, leftOut: 59, total: 211 }, functions: { claude: 52, codex: 30, opencode: 24, "opencode-v2": 7, pi: 15, antigravity: 21, total: 149 } };

@@ -57,10 +57,6 @@ export const ANTIGRAVITY_CASES = [
       const pending = { ...records[4], status: "PENDING", content: "partial…" };
       return [...records.slice(0, 4), pending, records[4]];
     }),
-    diff: { reason: "R21", kind: "not handled", check: (t) => {
-      // The PENDING snapshot is read, and the DONE one after it too: both texts, in one reply.
-      assert.deepEqual(t.steps.filter((s) => s.source === "agent").map((s) => s.message), ["", "partial…\n\nCreated hello.txt."]);
-    } },
     facts: (t) => {
       const finalMessages = t.steps.filter((s) => s.source === "agent").map((s) => s.message);
       assert.ok(!finalMessages.includes("partial…"));
