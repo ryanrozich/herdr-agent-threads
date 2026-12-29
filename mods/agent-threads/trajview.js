@@ -481,10 +481,8 @@ export class TrajViewMethods {
     if (this.trajPane && readDone) this.followTraj(shown);
     // The row itself, or its turn's heading when the filter hides it.
     const place = (key, list) => {
-      const at = list.findIndex((r) => r.key === key);
-      if (at >= 0) return at;
-      const head = this.turnOfRow(key);
-      return list.findIndex((r) => r.key === head);
+      const at = this.ledgerAt(list, key);
+      return at >= 0 ? at : this.ledgerAt(list, this.turnOfRow(key));
     };
     const cut = this.tcut;
     const moves = this.tmoves;

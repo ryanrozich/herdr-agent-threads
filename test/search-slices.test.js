@@ -164,7 +164,7 @@ test("a turn that comes in during a search is counted, and the turns counted bef
     expect(v.matchKeys().length).toBe(TURNS / 5 + 1);
     // The reader's place holds: a match coming in does not move the selection.
     expect(v.sel).toBe(`0:${TURNS}`);
-    expect(v.filterCount()).toBe(`2 of ${TURNS / 5 + 1} · newest first`);
+    expect(v.filterCount()).toBe(`1 of ${TURNS / 5} · newest first · 1 new`);
   } finally { clock.done(); }
 }, SLOW);
 

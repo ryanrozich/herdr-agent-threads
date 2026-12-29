@@ -5,7 +5,8 @@
 import { newSession } from "./core/turns.js";
 import { firstKey } from "./core/held.js";
 import { fileKey } from "./remote.js";
-import { BUDGET, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, trim, shiftKey, windowBytes, noteFile, letSession, sharers, chatHolds, shareWeight, sharedBytes, readerOf, holdersOf } from "./budget.js";
+import { BUDGET, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, trim, shiftKey, movedBy, windowBytes, shedRows, noteFile, letSession, sharers, chatHolds, shareWeight, sharedBytes, readerOf, holdersOf } from "./budget.js";
+import { stepBack } from "./endwin.js";
 export class HoldMethods {
   // The window's memory guard (budget.js), after each chunk: this pane's estimate in the
   // registry, and past the budget the Chat keeps the newest turns that fit (with a note over
@@ -15,9 +16,10 @@ export class HoldMethods {
     if (!this.mem) return false;
     measure(s);
     noteFile(s);
+    this.rowsFirst();
     // The session is counted once with every pane's view of it (budget.js shareWeight).
     const w = shareWeight(s, this.paneWeight());
-    const room = BUDGET - windowBytes(this.mem);
+    let room = BUDGET - windowBytes(this.mem);
     let mine = this.heldBytes();
     if (mine > room) {
       // Side panes alone on it let it go; with a Chat on it, it keeps its newest turns.
@@ -26,15 +28,54 @@ export class HoldMethods {
         this.mem.bytes = this.heldBytes();
         return false;
       }
+      this.trimBefore(s);
+      room = BUDGET - windowBytes(this.mem);
+      mine = this.heldBytes();
       // TRIM_TO of what the pane's other sessions leave: of the whole room, less them, it went
       // below zero once they held more than TRIM_TO of it, and the session kept one turn.
-      const k = trim(s, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO), w);
+      const k = mine > room ? trim(s, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO), w) : 0;
       // Every pane on the session moves its keys and rows with the turns, now: none draws a
       // frame with keys of the old numbering (one VM, one thread).
       if (k) { this.trimmedAll(s, k); mine = this.heldBytes(); }
     }
     this.mem.bytes = mine;
     return false;
+  }
+  // Past the budget, the sessions before s (a /clear, a restart) go first, the oldest first, each
+  // down to its newest turn at the least: the one the person works in is cut only when that is not
+  // enough. The ones of every pane on s: a side pane opened after the /clear holds s alone, and which
+  // pane reads or joins must not decide what is cut. Not one that is another pane's current session.
+  trimBefore(s) {
+    const before = new Map(); // session: how far before s it is, in the pane that has it furthest
+    const held = new Set();
+    for (const p of new Set([this, ...sharers(s)])) {
+      const at = p.sessions.indexOf(s);
+      p.sessions.forEach((o, i) => {
+        held.add(o);
+        if (i < at) before.set(o, Math.max(before.get(o) ?? 0, at - i));
+      });
+    }
+    // Down to TRIM_TO of what the window's sessions in no pane on s leave.
+    const all = () => windowBytes(this.mem) + this.heldBytes();
+    let room = BUDGET - all();
+    for (const o of held) room += sharedBytes(o, this.paneWeight());
+    const most = BUDGET - room + Math.floor(room * TRIM_TO);
+    for (const [o] of [...before].sort((a, b) => b[1] - a[1])) {
+      const over = all() - most;
+      if (over <= 0) break;
+      if (sharers(o).some((p) => p.current() === o)) continue;
+      const w = shareWeight(o, this.paneWeight());
+      const k = trim(o, Math.max(0, sessionBytes(o, w) - over), w);
+      if (k) this.trimmedAll(o, k);
+    }
+  }
+  // Past the budget, the Inspector's rows of turns not held go before any turn does.
+  rowsFirst() { shedRows(windowBytes(this.mem) + this.heldBytes() - BUDGET); }
+  // Rows this pane may list went (budget.js shedRows): it draws again. A pane at rest, or a
+  // Chat back from its Inspector, draws no list, so the one it built, which still holds them, goes now.
+  rowsWent() {
+    this.shareDue = true;
+    if (this.resting || !this.traj) this.ledgerMemo = this.ledgerShown = this.ledgerJob = null;
   }
   // Every pane that holds s, this one first, after trim() let k of its turns go.
   trimmedAll(s, k) {
@@ -50,12 +91,14 @@ export class HoldMethods {
   joined(s) {
     if (!this.mem) return;
     measure(s);
-    const room = BUDGET - windowBytes(this.mem);
-    const mine = this.heldBytes();
-    if (mine > room) {
+    this.rowsFirst();
+    if (this.heldBytes() > BUDGET - windowBytes(this.mem)) {
       if (chatHolds(s)) {
+        this.trimBefore(s);
+        const room = BUDGET - windowBytes(this.mem);
+        const mine = this.heldBytes();
         const w = shareWeight(s, this.paneWeight());
-        const k = trim(s, Math.max(0, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO)), w);
+        const k = mine > room ? trim(s, Math.max(0, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO)), w) : 0;
         if (k) this.trimmedAll(s, k);
       } else this.sideOver(s);
     }
@@ -107,10 +150,11 @@ export class HoldMethods {
   trimmed(s, k) {
     const si = this.sessions.indexOf(s);
     if (si < 0) return;
+    stepBack(this, si, k);
     // What it last saw names the newest turn by its old key (newestSig): the same turn's new one,
     // so a reply that came with the trimming chunk is still noted as new (followShared).
     const was = this.shareSeen;
-    if (was?.s === s) this.shareSeen = { ...was, n: Math.max(0, was.n - k), sig: shiftKey(was.sig, si, k) };
+    if (was?.s === s) this.shareSeen = { ...was, n: Math.max(0, was.n - movedBy(k, was.n)), sig: shiftKey(was.sig, si, k) };
     // The Trajectory's rows of turns that go, where the session's server gives them (fedBy), keep
     // their place under the keys those rows have from there (feedKeys).
     this.feedKeys(s, si, k, true);
@@ -152,6 +196,7 @@ export class HoldMethods {
   trimOlder(s) {
     const si = this.sessions.indexOf(s);
     if (!this.mem || si < 0 || s === this.current()) return;
+    this.rowsFirst();
     const w = shareWeight(s, this.paneWeight());
     const room = BUDGET - windowBytes(this.mem);
     const mine = this.heldBytes();
