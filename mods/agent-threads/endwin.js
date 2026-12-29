@@ -81,22 +81,28 @@ export function catchUp(s, by) { winOf(s).again = by; }
 export function caughtUp(s, by) { const w = WIN.get(s); if (w?.again === by) w.again = null; }
 export const catching = (s) => Boolean(WIN.get(s)?.again);
 
-// How far the newest turn the pane held (old) moved in the turns that take their place (fresh):
-// the count of turns now before it, less the count before. Told by its time and prompt; with
-// no such turn, the newest of each are taken for the same one.
+// The newest turn the pane held (old) that is also in the turns that take their place (fresh), as
+// its place in each: told by its time and prompt. The newest of all can be gone, when it grew too
+// large for one reply. With none in both, the newest of each are taken for the same one.
+function newestBoth(old, fresh) {
+  for (let j = old.length - 1; j >= 0; j--) {
+    for (let i = fresh.length - 1; i >= 0; i--) if (fresh[i].ts === old[j].ts && fresh[i].prompt === old[j].prompt) return [j, i];
+  }
+  return [old.length - 1, fresh.length - 1];
+}
+// How far that turn moved: the count of turns now before it, less the count before.
 export function endShift(old, fresh) {
-  const o = old[old.length - 1];
-  if (!o) return 0;
-  for (let i = fresh.length - 1; i >= 0; i--) if (fresh[i].ts === o.ts && fresh[i].prompt === o.prompt) return i - (old.length - 1);
-  return fresh.length - old.length;
+  if (!old.length) return 0;
+  const [j, i] = newestBoth(old, fresh);
+  return i - j;
 }
 // How far the keys of the tail s shows move when fresh takes its place (io.shifted): a number,
-// or, where either has turns left out (s.endTail.at, at), what each turn's number moves by, since
-// a turn older than one that came back moves one less than the turns after it. at: a tail's
-// numbers for the turns held, back from the newest one, the turns left out counted; the turns of
-// a tail with none left out, or of the session, are numbered by their place. A turn that fresh
-// does not have goes. tailN: how many turns of fresh came by where the tail ended (main.js
-// shadowIn), when that is known.
+// or, where the turns held do not all move alike, what each turn's number moves by. They do not
+// when turns were left out (s.endTail.at, at): a turn older than one that came back moves one
+// less than the turns after it. at: a tail's numbers for the turns held, back from the newest
+// one, the turns left out counted; the turns of a tail with none left out, or of the session, are
+// numbered by their place. A turn that fresh does not have goes. tailN: how many turns of fresh
+// came by where the tail ended (main.js shadowIn), when that is known.
 export function tailShift(s, fresh, at = null, tailN = null) {
   const old = s.turns;
   const was = s.endTail?.at;
@@ -105,12 +111,12 @@ export function tailShift(s, fresh, at = null, tailN = null) {
   if (!n || !fresh.length || !(was || at)) return -delta || 0;
   // By the end of was, since the budget may have let go of the tail's first turns.
   const from = (i) => (was ? was[was.length - n + i] : i);
-  const by = (tailN == null ? (at ? at[n - 1 + delta] : n - 1 + delta) : tailN + (was ? was.at(-1) : -1)) - from(n - 1);
-  return (k) => {
-    if (!(k >= 1 && k <= n)) return -delta;
-    const to = from(k - 1) + by;
-    return k - 1 - (at ? at.indexOf(to) : to);
-  };
+  const [j, i] = tailN == null ? newestBoth(old, fresh) : [n - 1, tailN + (was ? was.at(-1) : -1)];
+  const by = (at ? at[i] : i) - from(j);
+  const moves = old.map((_, x) => x - (at ? at.indexOf(from(x) + by) : from(x) + by));
+  // Alike: a number, so that 0 is no move at all (openEnd).
+  if (moves.every((m) => m === moves[0])) return moves[0];
+  return (k) => moves[k - 1] ?? -delta;
 }
 
 // ---- the end of a file on another machine, read with no server (main.js read) ----

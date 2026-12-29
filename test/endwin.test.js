@@ -99,6 +99,8 @@ test("how far the newest turn moved is told by its time and prompt", () => {
   expect(endShift([t(8), t(9)], [t(8), t(9), t(10)])).toBe(0);
   // No such turn among the new ones: the newest of each are taken for the same one.
   expect(endShift([t(1), t(2)], [t(7), t(8), t(9)])).toBe(1);
+  // The newest one is not there (it grew too large for a reply): told by the newest that is.
+  expect(endShift([t(6), t(7), t(8), t(9)], [t(7), t(8), t(10), t(11)])).toBe(-1);
 });
 
 test("the turns of a tail that left some out each move to their own place, whatever takes the tail's", () => {
@@ -124,6 +126,14 @@ test("the turns of a tail that left some out each move to their own place, whate
   // The next tail leaves the same turn out, or one the pane held, which goes.
   expect(places({ turns: ts(5, 7, 8), endTail: { at: [-4, -2, -1] } }, ts(5, 7, 8, 9), [-5, -3, -2, -1])).toEqual(["p5", "p7", "p8"]);
   expect(places({ turns: ts(6, 7, 8), endTail: {} }, ts(6, 8, 9), [-4, -2, -1])).toEqual(["p6", null, "p8"]);
+  // The newest grew too large for a reply, and the tail begins later or another turn came.
+  expect(places({ turns: ts(5, 7, 8, 9), endTail: { at: [-5, -3, -2, -1] } }, ts(7, 8), [-3, -2])).toEqual([null, "p7", "p8", null]);
+  expect(places({ turns: ts(6, 7, 8), endTail: {} }, ts(6, 7, 9), [-4, -3, -1])).toEqual(["p6", "p7", null]);
+  // Turns that all move alike move by a number, none at all by 0, so nothing is done for them.
+  const left = { turns: ts(5, 7, 8), endTail: { at: [-4, -2, -1] } };
+  expect(tailShift(left, ts(5, 7, 8), [-4, -2, -1])).toBe(0);
+  expect(tailShift(left, ts(5, 7, 8, 9), [-5, -3, -2, -1])).toBe(0);
+  expect(tailShift(left, ts(4, 5, 7, 8), [-5, -4, -2, -1])).toBe(-1);
   // The budget let go of the tail's first turn meanwhile.
   expect(places({ turns: ts(5, 7, 9), endTail: { at: [-6, -5, -3, -1] } }, all)).toEqual(["p5", "p7", "p9"]);
 });
