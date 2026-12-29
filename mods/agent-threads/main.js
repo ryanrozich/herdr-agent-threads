@@ -167,7 +167,7 @@ import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBy
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
-import { FollowPace, notePull, readDue } from "./farfollow.js";
+import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
 import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, endShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
@@ -3930,11 +3930,14 @@ export default class Threads extends View {
     cx.notify();
   }
   // The reply to a turns request out on another machine (asked), or the page a follow brings
-  // meanwhile, whichever comes first.
+  // meanwhile, whichever comes first. A page with only a part of the turns is let go while the
+  // request is young (partial): its reply is on its way with them all.
   async orPushed(s, asked) {
+    const from = Date.now();
     try {
       for (;;) {
         const r = await Promise.race([asked, new Promise((take) => { this.farTake = () => take(null); })]);
+        if (!r && partial(this.wsPush?.ok, from)) { this.wsPush = null; continue; }
         const got = r ?? this.wsTake(s);
         if (got) return got;
       }
@@ -4389,7 +4392,8 @@ export default class Threads extends View {
               if (f.page) this.farPushed(s, { on: s.on, file: s.file, since: o.cursor, ok: f.page }, cx);
               else { this.read(cx); cx.notify(); }
               await cx.sleep(250);
-              while (this.reading && !this.forgotten && this.current() === s) await cx.sleep(50);
+              // Whichever pane of the window reads it: a follow from the old cursor brings the same turns.
+              while ((this.reading || readerOf(s)?.reading) && !this.forgotten && this.current() === s) await cx.sleep(50);
             }
             continue;
           }

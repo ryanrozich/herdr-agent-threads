@@ -99,6 +99,12 @@ function pastCursor(a, b) {
   const y = parseSeq(b?.seq);
   return Boolean(x && y) && (x.gen !== y.gen || x.version > y.version);
 }
+// How long a turns request counts as young, in ms. The link may have lost an older one.
+const YOUNG_MS = 10000;
+// Whether a follow's page holds only a part of the turns asked for at `from`, still young.
+export function partial(page, from, now = Date.now()) {
+  return Boolean(page?.next || page?.turns?.some((t) => t.big)) && now - from < YOUNG_MS;
+}
 // When each session's turns were last read to the end from its server.
 const pulls = new WeakMap();
 export const notePull = (s, at = Date.now()) => { pulls.set(s, at); };

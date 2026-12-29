@@ -3,7 +3,7 @@
 // call: the follow asked again from the pane's own place. test/remote-drop.test.js has the
 // banner for a machine read without a session server.
 import { test, expect, afterEach } from "bun:test";
-import { setup } from "./render-harness.js";
+import { setup, makeCx, unsliced, Threads, H } from "./render-harness.js";
 import { FollowPace } from "../mods/agent-threads/farfollow.js";
 import { GONE, closeAll, farPane, sleep, until } from "./far-link.js";
 
@@ -108,6 +108,39 @@ test("a link that answers after nine seconds: the turn comes, and the pane never
     await sleep(12000);
   } finally { clearInterval(look); }
   expect([...said]).toEqual([]);
+}, 60000);
+
+test("two panes on one session, the other one reading a long backlog: the turns come once, beside the page of the follow that was out", async () => {
+  const p = await farPane({ rtt: 100 });
+  const other = unsliced(new Threads());
+  const cx = makeCx();
+  cx.sleepHook = sleep;
+  other.init(H.state.props, cx);
+  try {
+    expect(await until(() => other.current()?.loaded && !other.reading, 5000)).not.toBe(null);
+    expect(other.current()).toBe(p.v.current());
+    p.clear();
+    // 100 KB/s, and three pages of turns.
+    let free = Date.now();
+    const sent = { turns: 0, follow: 0 };
+    p.reply = async (req, r) => {
+      const n = JSON.stringify(r).length;
+      sent[req.op] += n;
+      free = Math.max(free, Date.now()) + n / 100;
+      await sleep(free - Date.now());
+      return r;
+    };
+    other.read(cx);
+    p.write(2, "w ".repeat(40000), 9);
+    expect(await until(p.all, 40000)).not.toBe(null);
+    await until(() => p.srv.held === 1);
+    const all = JSON.stringify(p.v.current().turns).length;
+    // The read brings them once. The follow that was out at the change brings a page of its own,
+    // and no other does.
+    expect(all).toBeGreaterThan(600000);
+    expect(sent.turns).toBeLessThan(all * 1.2);
+    expect(sent.follow).toBeLessThan(270000);
+  } finally { other.close(); }
 }, 60000);
 
 const late = (pace, now) => { let woke = false; pace.wake = () => { woke = true; pace.late(); }; pace.tick(now); return woke; };
