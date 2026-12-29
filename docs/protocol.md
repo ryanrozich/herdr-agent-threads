@@ -144,6 +144,7 @@ Reply:
 | `thinking` | `prompt_chars` |
 | `steps` | `steps_max` |
 | `export` | `atif` (the version of the trajectory form), `max_min`, `max_max` |
+| `pins` | `limit` (the most pins a session has in the pane, 7) |
 | `subscribe` | `credits_default`, `credits_max` |
 
 A server from before `capabilities` answers the fields above it only. A client that finds no `capabilities` treats every op in `ops` as revision 1, and sends neither `cancel` nor `deadline_ms`.
@@ -567,6 +568,32 @@ A client that puts the later pages' `steps` after the first page's, and each par
 
 Every page and part of one export is of the session as it was at the first page. The server writes one export at a time, and a second request waits for the first. It keeps the last two exports that have more to give, each for two minutes after its last request. After that, `next` and `part` answer `bad_cursor`. An export may take ten minutes to write. A client that waits less sends `deadline_ms`, and gets `timeout`: the next request starts again from nothing.
 
+### `pins`
+
+Answers the pins this machine keeps for a session: the mod's own, from `data/agent-threads/pins.json` in Herdr's folder (`HERDR_APP_HOME`, or `~/.config/herdr-app`). The file is read again for each request, so the reply has what a pane saved a moment ago. It asks nothing of the session the server holds, and the transcript need not be there.
+
+| Request field | Value |
+| --- | --- |
+| `on` | Optional. For a session on another machine whose pins are kept here: that machine's name, as the mod knows it, at most 256 bytes. `file` is then the path there. |
+
+Reply:
+
+| Field | Value |
+| --- | --- |
+| `pins` | The session's pins, in the order they were pinned, an empty list when it has none. |
+| `version` | What the list is, as a string. The same pins have the same version, and any change gives another. |
+
+A pin:
+
+| Field | Value |
+| --- | --- |
+| `id` | The turn it is on: the prompt's time in seconds, a hash of its text and a count for repeats, with `\|` between. An `export` gives each turn's as `extra.turn_id`. A turn's number can change, its id does not. |
+| `n` | The turn's number when it was pinned. |
+| `text` | The first line of the prompt, at most 80 characters. |
+| `at` | When it was pinned, in milliseconds. |
+| `seen` | How much of the turn the person had seen: `len`, the reply's length, and `fu`, its follow-ups. A longer reply is new to them. |
+| `anchor` | Where in the turn they were reading, the pane's own `[part, place]`. Left out or `null` at the turn's top. |
+
 ## Sender rules
 
 A sender rule marks a prompt typed in the terminal as a message from another agent, and names the sender. A client sends its rules as the list the mod keeps under `senders` in its settings file:
@@ -698,7 +725,7 @@ An error reply has a `code` from this list, a `message` for a person, and `retry
 | `bad_version` | `no` | `v`, or every version in hello's `versions`, is not one the server speaks. The error's `versions` field lists those it has. For `ledger`: `lv` is not the server's ledger version. |
 | `unknown_op` | `no` | The server has no such op. |
 | `bad_cursor` | `restart` | A `next` token of `turns` or `ledger` from another server run, or from before the session was read again, or of a `detail` result or an `export` the server no longer keeps. Start the pull over. |
-| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `image`: the prompt's line or its images were not found, and `retry` is `no`. |
+| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `pins`: the pins file does not parse, and nothing is guessed from it. For `image`: the prompt's line or its images were not found, and `retry` is `no`. |
 | `internal` | `later` | A fault in the server. |
 | `bad_token` | `no` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
 | `cancelled` | `no` | The request was ended by `cancel`, or its connection closed, or it was a `search` that a newer search on the same `stream` took the place of. |

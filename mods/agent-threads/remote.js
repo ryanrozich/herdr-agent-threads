@@ -124,15 +124,15 @@ export function parseHello(stdout) {
 // it imports (core/turns.js, its core/held.js, core/read.js, core/burn.js and core/senders.js for
 // a session, core/ledger.js with its core/trajectory.js, core/words.js and core/ids.js for the
 // ledger op, core/thinking.js and core/steps.js with its core/timing.js for the thinking and
-// steps ops, and core/atif.js for the export op; the mod's other core/*.js run here only).
+// steps ops, core/atif.js for the export op, and core/pinfile.js for the pins op; the mod's other core/*.js run here only).
 // test/remote-hello.test.js checks the list against the folders.
 export const REMOTE_FILES = [
   "locate.sh", "image.sh",
   "core/atif.js", "core/burn.js", "core/calls.sh", "core/ends.pl", "core/extract-agy.jq", "core/extract-codex.jq", "core/extract-cursor.jq",
   "core/extract-pi.jq", "core/extract.jq", "core/extract.sh", "core/held.js", "core/ids.js", "core/ledger.js", "core/lines.pl", "core/lines.sh",
   "core/opencode-calls-v2.sql", "core/opencode-calls.sql", "core/opencode-read-v2.sql", "core/opencode-read.sql",
-  "core/opencode.sh", "core/read.js", "core/remote.sh", "core/rpc.sh", "core/senders.js", "core/steps.js", "core/thinking.js", "core/timing.js", "core/trajectory.js", "core/turns.js", "core/words.js",
-  "server/daemon.js", "server/export.js", "server/exportrun.js", "server/extract.js", "server/follow.js", "server/image.js", "server/index.js", "server/nojq.js", "server/protocol.js", "server/rpc.js", "server/searchindex.js", "server/serve.js", "server/watch.js", "server/ws.js",
+  "core/opencode.sh", "core/pinfile.js", "core/read.js", "core/remote.sh", "core/rpc.sh", "core/senders.js", "core/steps.js", "core/thinking.js", "core/timing.js", "core/trajectory.js", "core/turns.js", "core/words.js",
+  "server/daemon.js", "server/export.js", "server/exportrun.js", "server/extract.js", "server/follow.js", "server/image.js", "server/index.js", "server/nojq.js", "server/pins.js", "server/protocol.js", "server/rpc.js", "server/searchindex.js", "server/serve.js", "server/watch.js", "server/ws.js",
 ];
 
 // Where the scripts for hash are kept on a machine whose home is home.

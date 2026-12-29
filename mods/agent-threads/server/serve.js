@@ -5,9 +5,10 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createServer } from "./index.js";
 import { hashOf } from "./daemon.js";
+import { appHomeOf } from "./pins.js";
 
 export function serveStdio({ input = process.stdin, output = process.stdout, hash = hashOf(import.meta.url) } = {}) {
-  const server = createServer({ hash });
+  const server = createServer({ hash, appHome: appHomeOf() });
   let pending = 0;
   let ended = false;
   const done = () => {
