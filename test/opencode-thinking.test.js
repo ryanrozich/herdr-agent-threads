@@ -113,6 +113,9 @@ for (const [name, make] of [["1.x", v1], ["2.x", v2]]) {
     expect(cells(got)).toEqual([[1, "", 2], [3, "Kept.", 0]]);
     const v = thinkingView({ st: "ok", found: true, cells: new Map([[1, { text: "", held: 2 }]]) }, 1, "opencode");
     expect([v.empty.title, v.empty.why, v.empty.fix]).toEqual(["OpenCode saved no readable thinking", "The session has 2 thinking blocks here, but with no text. Some providers keep their model's thinking to themselves, or send it encrypted.", null]);
+    // Beside a step that has text: the same reason, and nothing about a summary setting.
+    const mixed = thinkingView({ st: "ok", ...got }, 1, "opencode").empty;
+    expect([mixed.title, mixed.why, mixed.fix]).toEqual(["No readable thinking for this step", v.empty.why, null]);
     expect(thinkingView({ st: "ok", ...got }, 5, "opencode").empty.title).toBe("No thinking before this step");
   });
 

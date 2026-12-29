@@ -64,17 +64,17 @@ export function emptyThinking({ held = 0, summaries = false, harness = "claude",
   };
   const blocks = held === 1 ? "one thinking block" : `${held} thinking blocks`;
   const why = open ? `The session has ${blocks} here, but with no text.` : `The session has ${blocks} here, but only as an encrypted copy that can't be read.`;
+  if (open) return {
+    title: summaries ? "No readable thinking for this step" : "OpenCode saved no readable thinking",
+    why: `${why} Some providers keep their model's thinking to themselves, or send it encrypted.`,
+    fix: null,
+    foot: "What a step shows depends on the model and its provider. This step stays empty.",
+  };
   if (summaries) return {
     title: "No summary for this step",
     why: `${why} Other thinking in this turn has text, so summaries are on. The model sent none for this step.`,
     fix: null,
     foot: "There is nothing to change.",
-  };
-  if (open) return {
-    title: "OpenCode saved no readable thinking",
-    why: `${why} Some providers keep their model's thinking to themselves, or send it encrypted.`,
-    fix: null,
-    foot: "What a step shows depends on the model and its provider. This step stays empty.",
   };
   const where = (file) => `${file}${on ? ` on ${on}` : ""}`;
   if (codex) return {
