@@ -8,9 +8,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { appendFileSync } from "node:fs";
 import { setup, fakeMachine, keyEv, saved, allPins, itemWords, PINS, H } from "./render-harness.js";
 import { cutHead, droppedOf } from "../mods/agent-threads/budget.js";
-import { WIN_PAGE } from "../mods/agent-threads/endwin.js";
 import { newPin, turnId } from "../mods/agent-threads/pins.js";
-import { claudeOn, cleanup, endServer, heldRead, idle, numbers, older, paneOn, session, turnLines, waitFor } from "./endwin-harness.js";
+import { claudeOn, cleanup, endServer, heldRead, idle, numbers, older, pageUntil, paneOn, place, secondPane, session, turnLines, waitFor } from "./endwin-harness.js";
 
 setup();
 beforeEach(() => { delete H.recordFiles[PINS]; });
@@ -135,45 +134,117 @@ test("a pin made while only the tail is shown gets its number, shown and saved, 
     expect(v.pinnedAll().map((p) => [p.turn.prompt, p.pin.n])).toEqual([["prompt 398", 398]]);
     expect(pinRow(v)).toEqual(["#398"]);
     // Nothing else is pinned or read: the number is saved for the other panes all the same.
-    // The save is asked for (the pane's 1 s timer makes it, which this harness does not run).
-    expect(v.pinDueAt).toBeGreaterThan(0);
-    v.savePins(cx);
+    tick(v, cx);
     expect(allPins(await saved()).map((p) => p.n)).toEqual([398]);
   } finally {
     held.release();
   }
 }, 90000);
 
-test("a pin whose pane closed before its number was known is found by a pane opened later, however many turns came since", async () => {
+// What the pane's 1 s timer does with a save that is due (this harness runs no timers).
+const tick = (v, cx) => { if (v.pinDueAt != null) v.savePins(cx); };
+const inFile = async () => allPins(await saved()).map((p) => [p.text, p.n]).sort();
+const shown = (v) => v.pinnedAll().map((p) => [p.pin.text, p.pin.n]);
+
+// A Chat that pinned prompt 398 in the tail and the Pinned pane beside it, both on the session
+// since the numbers came, before either has saved anything more.
+async function twoPanes() {
+  const { v, cx, held } = await tailPane();
+  held.release();
+  v.pinColClosed = true;
+  expect(v.togglePin(keyOf(v, "prompt 398"), cx)).toBe(true);
+  expect(await inFile()).toEqual([["prompt 398", null]]);
+  const { v: w, cx: cx2 } = await secondPane(WHERE, "pinned", (x) => x.current()?.loaded && x.pinsRead);
+  expect(await waitFor(() => numbered(v)() && numbered(w)(), 30000)).toBe(true);
+  expect(shown(v)).toEqual([["prompt 398", 398]]);
+  expect(shown(w)).toEqual([["prompt 398", 398]]);
+  return { a: { v, cx }, b: { v: w, cx: cx2 } };
+}
+// The one pane pins prompt 397, or unpins prompt 398, and its save is done.
+async function pin397({ v, cx }) { v.togglePin(keyOf(v, "prompt 397"), cx); await saved(); }
+async function unpin398({ v, cx }) { v.unpin(v.pinnedAll().find((p) => p.pin.text === "prompt 398"), cx); await saved(); }
+
+const BOTH = [["prompt 397", 397], ["prompt 398", 398]];
+for (const [who, first] of [["the pane that made it", "a"], ["the other pane", "b"]]) {
+  test(`a pin's number that becomes known drops no pin that ${who} adds just before it is saved`, async () => {
+    const p = await twoPanes();
+    await pin397(p[first]);
+    for (const { v, cx } of [p.a, p.b]) { tick(v, cx); await saved(); v.pinnedAll(); tick(v, cx); await saved(); }
+    expect(await inFile()).toEqual(BOTH);
+    for (const { v, cx } of [p.a, p.b]) { v.readPins(cx); expect(await waitFor(() => shown(v).length === 2)).toBe(true); expect(shown(v)).toEqual(BOTH); }
+  }, 90000);
+
+  test(`a pin's number that becomes known brings back no pin that ${who} removes just before it is saved`, async () => {
+    const p = await twoPanes();
+    // Another pin, so the session keeps a record in the file.
+    await pin397(p[first]);
+    await unpin398(p[first]);
+    for (const { v, cx } of [p.a, p.b]) { tick(v, cx); await saved(); v.pinnedAll(); tick(v, cx); await saved(); }
+    expect(await inFile()).toEqual([["prompt 397", 397]]);
+    for (const { v, cx } of [p.a, p.b]) { v.readPins(cx); expect(await waitFor(() => shown(v)[0]?.[0] === "prompt 397")).toBe(true); expect(shown(v)).toEqual([["prompt 397", 397]]); }
+  }, 90000);
+}
+
+test("only the pane that made a pin saves the number that became known, and it does so once", async () => {
+  const { a, b } = await twoPanes();
+  // What the draws do: they read the pins again and again.
+  for (const { v } of [a, b]) for (let i = 0; i < 3; i++) { v.pinVer++; v.pinnedAll(); }
+  expect(b.v.pinDueAt).toBe(null);
+  expect(a.v.pinDueAt).toBeGreaterThan(0);
+  tick(a.v, a.cx);
+  expect(await inFile()).toEqual([["prompt 398", 398]]);
+  for (const { v } of [a, b]) { v.pinVer++; v.pinnedAll(); expect(v.pinDueAt).toBe(null); }
+}, 90000);
+
+test("a pin whose pane closed before its number was known says so in words, and has it once its turn is held", async () => {
   const { v, cx, held, file, st } = await tailPane();
   held.release();
   expect(v.togglePin(keyOf(v, "prompt 398"), cx)).toBe(true);
   await saved();
   const [pin] = pinsOf(v).map((p) => ({ ...p }));
-  v.close();
-  appendFileSync(file, turnLines(401, 530));
   expect(pin.n).toBe(null);
+  v.close();
+  appendFileSync(file, turnLines(401, 480));
   const { v: w, cx: cx2 } = await paneOn(WHERE, (x) => x.current()?.loaded && !x.reading && !x.current().endTail && x.pinsRead);
   const s = w.current();
-  expect(droppedOf(s)).toBe(530 - WIN_PAGE);
+  expect(droppedOf(s)).toBe(430);
   // pins.json as the closed pane left it.
   store(w, [pin]);
   expect(w.pinnedAll().map((p) => p.state)).toEqual(["beyond"]);
   w.setView("pinned");
   expect(w.rows().find((r) => r.pinNo === 1)?.text).toBe("1 · This turn is older than the turns this session shows");
   w.setView("all");
-  // With no room for older turns the toast names no turn by a number that is not the pin's.
-  const opts = w.endOpts;
-  w.endOpts = (x) => ({ ...opts.call(w, x), room: false });
+  // Where it is cannot be told, so its key loads nothing.
   w.goPin(0, cx2);
-  expect(w.toast.text).toBe("This turn is older than this window can hold");
-  w.endOpts = opts;
-  // Its key loads the pages before until the turn is held, and no more than those.
-  w.goPin(0, cx2);
-  expect(await waitFor(() => w.findTurn(w.sel ?? "0:0")?.prompt === "prompt 398" && idle(w))).toBe(true);
-  expect(droppedOf(s)).toBe(530 - 3 * WIN_PAGE);
-  expect(older(st).length).toBe(2);
-  expect(w.pinnedAll().map((p) => p.pin.n)).toEqual([398]);
+  expect(w.toast.text).toBe("This turn is older than the turns this session shows");
+  expect(older(st)).toEqual([]);
+  place(w, "0:1");
+  expect(await pageUntil(w, cx2, () => droppedOf(s) <= 397)).toBe(true);
+  expect(shown(w)).toEqual([["prompt 398", 398]]);
+}, 90000);
+
+const none = () => ({ id: "1|none|1", n: null, text: "prompt none", at: 1, seen: { len: 0, fu: 0 } });
+test("a pin with no number is named in words while its session is read", async () => {
+  const { v, held } = await tailPane();
+  try {
+    store(v, [none()]);
+    v.setView("pinned");
+    expect(v.rows().find((r) => r.pinNo === 1)?.text).toBe("1 · This turn · reading this session…");
+  } finally {
+    held.release();
+  }
+}, 90000);
+
+test("a pin with no number whose turn is gone is named in words", async () => {
+  claudeOn(fakeMachine("m1"), session(5));
+  endServer("m1");
+  const { v: w, cx } = await paneOn(WHERE, (x) => x.current()?.loaded && !x.reading && x.pinsRead);
+  expect(droppedOf(w.current())).toBe(0);
+  store(w, [none()]);
+  w.setView("pinned");
+  expect(w.rows().find((r) => r.pinNo === 1)?.text).toBe("1 · This turn is no longer in this session. Click to unpin it.");
+  w.goPin(0, cx);
+  expect(w.toast.text).toBe("This turn is no longer in this session. Unpin to clear it.");
 }, 90000);
 
 test("a pin carried to a copy with new times is not given to a turn of its tail by a number that is not known", async () => {

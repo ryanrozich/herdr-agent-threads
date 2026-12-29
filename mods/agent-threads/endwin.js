@@ -785,11 +785,9 @@ function checkOne(p, s, cx) {
   const plan = droppedOf(s) ? olderPlan(p, s, o) : null;
   if (plan?.stop) {
     // A reader's own reach is told so; a place kept from before (keepPlaces) just stays lost.
-    // One for a pin with no number is for a page, not for the pin's own turn (main.js goPin).
     const quiet = Boolean(w?.land?.places);
-    const name = w?.land?.pin && w.land.pin.n == null ? "This turn" : `#${plan.stop}`;
     unreach(s);
-    if (!quiet) p.say(`${name} is older than this window can hold`, "circle-x", cx, 4000);
+    if (!quiet) p.say(`#${plan.stop} is older than this window can hold`, "circle-x", cx, 4000);
     return;
   }
   if (!plan) {

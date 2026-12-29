@@ -168,7 +168,7 @@ import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBy
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
 import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
-import { OLDER_ROOM, WIN_PAGE, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, paneCheck, paneDue } from "./endwin.js";
+import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
@@ -1744,6 +1744,9 @@ export default class Threads extends View {
     this.pinDirty = new Map(); // session key -> edit number, until a save holds that edit
     this.pinEdits = 0;
     this.pinDueAt = null; // when a changed reading place is saved
+    // The pins this pane made while their numbers were not known ("<session key> <pin id>"): null,
+    // then { k, id, n } once the number is, until a save holds it.
+    this.pinNums = new Map();
     this.pinUndo = []; // unpinned this pane's life, newest last
     this.pinVisit = null; // a pinned turn shown although the search or a setting hides it
     this.pinResume = null; // { key, part }: the "starts above" line a return put over a place
@@ -2503,7 +2506,10 @@ export default class Threads extends View {
   savePins(cx) {
     this.pinDueAt = null;
     const edits = new Map(this.pinDirty);
-    if (!edits.size) return;
+    // Numbers that became known (pinnedAll) are no edit of the session's pins: each goes on its
+    // pin in what the file holds by then, so a pin another pane made or removed meanwhile stays so.
+    const nums = [...this.pinNums].filter(([, x]) => x);
+    if (!edits.size && !nums.length) return;
     // The pins as this pane has them, kept for a save that ends after the pane closed (forget
     // empties its fields): the edits made before the close still reach the file.
     let mine = this.pinStore;
@@ -2515,6 +2521,10 @@ export default class Threads extends View {
         const { store, error } = parsePins(before);
         if (error) { if (!this.forgotten) { this.pinsError = error; this.pinRaw = before; } return; }
         const merged = mergeDirty(store, mine, edits.keys());
+        for (const [, { k, id, n }] of nums) {
+          const pin = merged.sessions[k]?.pins.find((x) => x.id === id);
+          if (pin) pin.n ??= n;
+        }
         const text = pinsText(merged);
         try {
           await savePinsText(home, text, before);
@@ -2523,6 +2533,7 @@ export default class Threads extends View {
           this.pinsError = null;
           this.pinStore = mergeDirty(merged, this.pinStore, this.pinDirty.keys());
           for (const [k, n] of edits) if (this.pinDirty.get(k) === n) this.pinDirty.delete(k);
+          for (const [key] of nums) this.pinNums.delete(key);
           this.pinVer++;
           return;
         } catch (e) { if (!this.forgotten) this.pinsError = `Could not save pins.json: ${clean(String(e?.message ?? e))}`; }
@@ -2584,10 +2595,16 @@ export default class Threads extends View {
         }
         const key = turn ? `${si}:${turn.n}` : null;
         // A session shown by its tail does not know its turns' numbers: the pin keeps the one it
-        // has. One made then has none (togglePin), and it is saved once it is known.
+        // has. One made then has none (togglePin) until it is known: every pane fills it in for
+        // itself, and the pane that made the pin saves it, at its next 1 s tick (savePins).
         if (turn && !s.endTail) {
-          if (pin.n == null) this.pinChangedLater(this.sessionKey(s));
-          pin.n = turn.n + dropped;
+          const n = turn.n + dropped;
+          const k = this.sessionKey(s);
+          if (pin.n == null && this.pinNums.has(`${k} ${pin.id}`)) {
+            this.pinNums.set(`${k} ${pin.id}`, { k, id: pin.id, n });
+            this.pinDueAt ??= Date.now();
+          }
+          pin.n = n;
         }
         const live = turn ? this.isLive(s, si, placeOf(s.turns, turn.n)) : false;
         // An open, selected turn is being read, so nothing in it is new.
@@ -2629,6 +2646,7 @@ export default class Threads extends View {
     const pin = newPin(s.turns, turn, Date.now(), idsBefore(s));
     // null while only the session's tail is shown: pinnedAll gives the pin its number later.
     pin.n = s.endTail ? null : turn.n + droppedOf(s);
+    if (s.endTail) this.pinNums.set(`${k} ${pin.id}`, null);
     this.notePlace(pin, key);
     rec.pins.push(pin);
     this.pinChanged(k, cx);
@@ -2703,9 +2721,7 @@ export default class Threads extends View {
     if (!p) return false;
     if (!p.turn) {
       // Before the turns held: they load back to it, and the pin is gone to then (endwin.js).
-      // One with no number (its pane closed before it was known) is looked for a page at a time:
-      // each page lands here again (paneLand), until the turn is held or the session is.
-      if (p.state === "beyond" && this.reachFor(p.s, p.pin.n ?? Math.max(1, droppedOf(p.s) - WIN_PAGE + 1), cx, { pin: p.pin })) return true;
+      if (p.state === "beyond" && this.reachFor(p.s, p.pin.n, cx, { pin: p.pin })) return true;
       this.say(p.state === "gone" ? `${pinName(p.pin, "This turn")} is no longer in this session. Unpin to clear it.` : p.state === "beyond" ? `${pinName(p.pin, "This turn")} is older than the turns this session shows` : "Still reading this session", "pin", cx, 4000);
       return true;
     }
