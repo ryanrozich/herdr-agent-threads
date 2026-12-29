@@ -108,9 +108,9 @@ import {
   fmtTokens, fmtDuration, fmtClock, fmtTime, fmtBytes, shortModel, fmtPct, cacheLine, cachePct, commandParts, fmtCount, turnSums, sumsStats,
   noteSkip, skipNote, markTurn, STEP_TEXT,
 } from "./core/turns.js";
-import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
+import { claudePaths, slug, argvSession, recordSession, sessionLines, decide, dividerLabel, candidates } from "./session.js";
 import { ServerSearch, turnMatch } from "./search.js";
-import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
+import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, serverSaid, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
@@ -788,7 +788,9 @@ async function askMachine(on) {
   const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
   if (!hello) return lostBecause(on, "this computer could not read the mod's own scripts");
   let threw = null;
-  const r = await exec("sh", ["-c", hello, "remote.sh", "hello", core.hash], onOpt(on)).catch((e) => { threw = e; return null; });
+  // Another machine's session server is asked in the same call: a call is a round trip, a second
+  // or more on a slow link.
+  const r = await exec("sh", ["-c", hello, "remote.sh", "hello", core.hash, ...(on ? [JSON.stringify(rpcReq("hello", { hash: core.hash }))] : [])], onOpt(on)).catch((e) => { threw = e; return null; });
   const m = parseHello(r?.code === 0 ? r.stdout : null);
   if (!m) return lostBecause(on, threw ? errLine(threw) : r?.code !== 0 ? `its first command ended with exit ${r?.code}${clean(r?.stderr) ? `: ${clean(r.stderr)}` : ""}` : "its first answer could not be read");
   lostWhy().delete(on);
@@ -796,14 +798,16 @@ async function askMachine(on) {
   if (!m.ok) return { ...m, dir, ready: false };
   // This computer without the server's Node: no script is written here, no server asked.
   if (!on && !canServe(m)) return { ...m, dir, ready: false, server: false, serverWhy: noServeWhy(m) };
+  let said = serverSaid(r.stdout);
   if (!m.hashOk || rewrite().has(on)) {
+    said = [];
     const b = await exec("sh", bootArgs(dir, core.hash, core.texts), on ? { on, timeout: BOOT_MS } : undefined).catch((e) => { threw = e; return null; });
     // A copy that could not run is a machine that went away since its hello, not one that refuses.
     if (threw) return lostBecause(on, errLine(threw));
     if (b?.code !== 0) return { ...m, dir, ready: false, unwritable: true };
     rewrite().delete(on);
   }
-  return { ...m, dir, ready: true, ...(await helloServer(on, dir, core.hash)) };
+  return { ...m, dir, ready: true, ...(await helloServer(on, dir, core.hash, said)) };
 }
 // Whether the machine's session server answers (core/rpc.sh hello), once its scripts are in
 // place: server true, or false with why (serverWhy): "no node" (exit 5), "old node" (exit 6),
@@ -824,20 +828,28 @@ async function helloOnce(on, dir, hash) {
   const t0 = Date.now();
   for (let n = 0; n < (on ? CALL_TRIES : 1) && r?.code !== 0 && !SERVER_WHY[r?.code] && Date.now() - t0 < AGAIN_SPAN_MS; n++)
     r = await exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], on ? { on, timeout: HELLO_MS } : undefined).catch(() => null);
+  return helloSaid(r, hash);
+}
+// What a hello's result says: { h } or { why, code }.
+function helloSaid(r, hash) {
   if (r?.code !== 0) return { why: SERVER_WHY[r?.code] ?? "no answer", code: r?.code ?? null };
   const h = parseServerHello(r.stdout, hash);
   return h.ok ? { h } : { why: "version" };
 }
-async function helloServer(on, dir, hash) {
-  const got = await askServer(on, dir, hash);
+async function helloServer(on, dir, hash, said = []) {
+  const got = await askServer(on, dir, hash, said);
   if (!got.server) serverOff(on);
   return got;
 }
-async function askServer(on, dir, hash) {
-  let one = await helloOnce(on, dir, hash);
-  if (one.code === 7 && (await startServer(on, dir, hash))) one = await helloOnce(on, dir, hash);
+// said: what it answered with the machine's own hello (serverSaid), where both asks were made
+// there. An ask that ended some other way than with an answer is made again from here.
+async function askServer(on, dir, hash, said = []) {
+  const [first, second] = said.map((r) => helloSaid(r, hash)).map((x) => (x.why === "no answer" ? null : x));
+  let one = first ?? (await helloOnce(on, dir, hash));
+  let started = null;
+  if (one.code === 7 && (started = await startServer(on, dir, hash))) one = started;
   if (!one.h) return { server: false, serverWhy: one.why };
-  const two = await helloOnce(on, dir, hash);
+  const two = first && !started ? (said.length > 1 ? (second ?? (await helloOnce(on, dir, hash))) : first) : await helloOnce(on, dir, hash);
   if (!two.h) return { server: false, serverWhy: two.why };
   if (two.h.pid !== one.h.pid || two.h.gen !== one.h.gen) return { server: false, serverWhy: "no daemon" };
   const h = two.h;
@@ -884,7 +896,7 @@ const SERVER_START_FAR_MS = 10000;
 // whatever a call leaves running, a terminal it keeps. A terminal listed by that name (another
 // window starting it) is waited for, not started again, and so is a start Herdr refuses because
 // the name is taken. One that has just ended stays listed a moment longer: once the list drops
-// it, the server is started. True once a hello answers, within SERVER_START_MS (on another
+// it, the server is started. That hello ({ h }) once one answers, within SERVER_START_MS (on another
 // machine SERVER_START_FAR_MS: each hello crosses the network); false when the start fails or
 // nothing answers in time. One start per machine at a time in a window. A Herdr
 // mod has no setTimeout, so the hellos themselves (each one an exec) pace the wait. A hello that
@@ -907,7 +919,7 @@ async function startServerNow(on, dir, hash) {
       if (!(await runServer(on, dir, hash))) return false;
     }
     const h = await helloOnce(on, dir, hash);
-    if (h.h || (h.why !== "no answer" && h.code !== 7)) return Boolean(h.h);
+    if (h.h || (h.why !== "no answer" && h.code !== 7)) return h.h ? h : false;
     if (on && h.code == null) await exec("sh", ["-c", "sleep 0.5"]).catch(() => null);
   }
   return false;
@@ -1045,11 +1057,14 @@ async function resolve(address, claudeHome, current = null, shown = null, left =
   const { on } = splitAddress(address);
   if (!on) return resolveOn(null, address, claudeHome, current, shown, left);
   if (!terminals().some((t) => t.address === address)) return { kind: "gone" };
+  // Herdr is asked of the terminal while the machine is: neither needs the other's answer, and
+  // each is a round trip.
+  const get = hc(["get", address, "--json"]).catch(() => null);
   const m = await machineOf(on);
   if (!m) return { kind: "remote", on, unreachable: true, why: lostWhy().get(on) ?? null };
   if (!m.ok) return { kind: "remote", on, missing: m.missing };
   if (!m.ready) return { kind: "remote", on, unwritable: true };
-  const at = { on, home: m.home, dir: m.dir, m };
+  const at = { on, home: m.home, dir: m.dir, m, get };
   const r = await resolveOn(at, address, claudeHome, current, shown, left);
   return at.lost ? { kind: "remote", on, unreachable: true, why: at.why ?? null } : { ...r, on };
 }
@@ -1062,7 +1077,7 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
   const P = paths(claudeHome, at);
   const tried = {};
   let info = {};
-  try { info = JSON.parse((await hc(["get", address, "--json"])).stdout); } catch { /* keep going */ }
+  try { info = JSON.parse((await (at?.get ?? hc(["get", address, "--json"]))).stdout); } catch { /* keep going */ }
   const fg = info.foreground ?? {};
   const argv = fg.argv ?? [];
   const cmd = base(argv[0] ?? fg.name);
@@ -1098,10 +1113,13 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
   };
   let id = null;
   let via = null;
+  let told = null;
   if (live && pid) {
     const path = P.record(pid);
     // A read there that cannot run marks the lookup lost (a missing file is null, not a failure).
-    const text = await (at ? readTextFile(path, { on: at.on }) : readTextFile(path)).catch((e) => { if (at) { at.lost = true; at.why = errLine(e); } return null; });
+    // There, its record, its transcript and that one's copy come in one call.
+    if (at) told = sessionLines(await runSh(at, "locate.sh", ["session", P.root, String(pid)]).then((r) => (r.code === 0 ? r.stdout : null), () => null));
+    const text = told ? told.text : at?.lost ? null : await (at ? readTextFile(path, { on: at.on }) : readTextFile(path)).catch((e) => { if (at) { at.lost = true; at.why = errLine(e); } return null; });
     id = recordSession(text);
     tried.record = { what: "Live session record", detail: `${P.show(path)}${id ? ` · ${id.slice(0, 8)}` : text == null ? " missing" : " names no session"}`, ok: Boolean(id) };
     if (id) via = "record";
@@ -1118,12 +1136,13 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
   }
   const order = () => ["program", "argv", "record", "attach", "copy", "file", "newest"].map((k) => tried[k]).filter(Boolean);
   if (id) {
-    let file = await locate(at, "find", P.root, id);
+    if (told?.id !== id) told = null;
+    let file = told ? told.file : await locate(at, "find", P.root, id);
     if (file) {
       // Claude Code went on in a copy of the conversation under a new id (after a login to
       // another account), and its record can still name the id it left: the newest copy
       // written after that file, unless another live claude records it (issue 540).
-      const copy = await locate(at, "copy", P.root, file, String(pid ?? ""));
+      const copy = told ? told.copy : await locate(at, "copy", P.root, file, String(pid ?? ""));
       const recorded = id;
       if (copy) {
         tried.copy = { what: "Copy Claude Code went on in", detail: `${idOf(copy).slice(0, 8)} · the session record still names ${id.slice(0, 8)}`, ok: true };

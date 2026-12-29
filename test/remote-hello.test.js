@@ -8,8 +8,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { setup, fakeMachine, fixture, frame, makeCx, unsliced, Threads, H, modDir } from "./render-harness.js";
-import { slug } from "../mods/agent-threads/session.js";
-import { REMOTE_FILES, coreHash, coreDir, BOOT, parseHello } from "../mods/agent-threads/remote.js";
+import { slug, sessionLines } from "../mods/agent-threads/session.js";
+import { REMOTE_FILES, coreHash, coreDir, BOOT, parseHello, serverSaid } from "../mods/agent-threads/remote.js";
 
 setup();
 
@@ -94,6 +94,57 @@ test("hello names Node among the tools when it runs and is 18 or later, and a ma
   expect(hello({ THREADS_NODE: old })?.missing ?? []).toContain("node");
   expect(parseHello(JSON.stringify({ home: "/h", missing: ["jq"], have: ["node"] }))?.ok).toBe(true);
   expect(parseHello(JSON.stringify({ home: "/h", missing: ["jq", "node"], have: [] }))?.ok).toBe(false);
+}, 30000);
+
+test("hello with a request gives the session server's own answer on the line after, once the scripts are there", () => {
+  const m = fakeMachine("m1");
+  const dir = coreDir(m.root, HASH);
+  const ask = (...more) => execFileSync("sh", [join(modDir, "core/remote.sh"), "hello", HASH, ...more], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, HOME: m.root } });
+  const rpc = (body) => writeFileSync(join(dir, "core/rpc.sh"), body);
+  // No scripts there: nothing of the server is asked, and nothing is said.
+  expect(serverSaid(ask("{}"))).toEqual([]);
+  mkdirSync(join(dir, "core"), { recursive: true });
+  writeFileSync(join(dir, ".hash"), HASH);
+  rpc(`printf 'said %s\\n' "$1"\n`);
+  // Without a request the answer is the one line it always was.
+  expect(ask().trim().split("\n").length).toBe(1);
+  // The same answer twice is one line; the machine's own line reads as before.
+  expect(serverSaid(ask("{}"))).toEqual([{ code: 0, stdout: "said {}" }]);
+  expect(parseHello(ask("{}"))?.hashOk).toBe(true);
+  // A server new at each call: both answers.
+  rpc(`printf 'pid %s\\n' "$$"\n`);
+  expect(new Set(serverSaid(ask("{}")).map((x) => x.stdout)).size).toBe(2);
+  rpc("exit 7\n");
+  expect(serverSaid(ask("{}"))).toEqual([{ code: 7, stdout: "" }]);
+}, 30000);
+
+test("a session server that hangs costs hello 5 s, not its answer", () => {
+  const m = fakeMachine("m1");
+  const dir = coreDir(m.root, HASH);
+  mkdirSync(join(dir, "core"), { recursive: true });
+  writeFileSync(join(dir, ".hash"), HASH);
+  writeFileSync(join(dir, "core/rpc.sh"), "exec sleep 60\n");
+  const t0 = Date.now();
+  const out = execFileSync("sh", [join(modDir, "core/remote.sh"), "hello", HASH, "{}"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, HOME: m.root } });
+  expect(Date.now() - t0).toBeLessThan(20000);
+  expect(parseHello(out)?.hashOk).toBe(true);
+  expect(serverSaid(out).map((x) => x.code)).toEqual([143]);
+}, 60000);
+
+test("locate.sh session gives a process's record, its transcript and that one's copy in one call", () => {
+  const m = fakeMachine("m1");
+  const file = claudeOn(m);
+  const claude = join(m.root, ".claude");
+  const run = (...args) => { try { return execFileSync("sh", [join(modDir, "locate.sh"), "session", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch (e) { return e.status; } };
+  const record = JSON.stringify({ pid: PID, sessionId: ID, cwd: CWD });
+  expect(sessionLines(run(claude, String(PID)))).toEqual({ text: `${record}\n`, id: ID, file, copy: null });
+  // No record: nothing. A pid that is not a number is refused.
+  expect(run(claude, "123")).toBe(1);
+  expect(run(claude, "../x")).toBe(2);
+  // A record the script reads another id from than JSON does: its lookups do not stand.
+  const other = ID.replace(/9$/, "8");
+  writeFileSync(join(claude, "sessions", `${PID}.json`), JSON.stringify({ sessionId: ID, was: { sessionId: other } }));
+  expect(sessionLines(run(claude, String(PID)))?.id).toBe(null);
 }, 30000);
 
 test("hello refuses a hash that is not hex, and a home JSON would need escaped", () => {

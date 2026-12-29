@@ -108,9 +108,10 @@ export function coreHash(texts) {
 // ok says whether sessions can be read there: jq is the one tool that is required, and Node 18
 // or later does in its place (core/lines.sh then runs the jq programs under Node).
 const names = (x) => (Array.isArray(x) ? x.filter((n) => typeof n === "string" && /^[A-Za-z0-9_.+-]+$/.test(n)) : []);
+// Its first line: the lines after are the session server's (serverSaid).
 export function parseHello(stdout) {
   let j;
-  try { j = JSON.parse(String(stdout ?? "")); } catch { return null; }
+  try { j = JSON.parse(String(stdout ?? "").trim().split("\n")[0]); } catch { return null; }
   if (!j || typeof j !== "object" || Array.isArray(j)) return null;
   if (typeof j.home !== "string" || !j.home.startsWith("/")) return null;
   const home = j.home.replace(/\/+$/, "") || "/";
@@ -167,6 +168,17 @@ export function parseServerHello(stdout, hash) {
   if (ok.server !== "agent-threads" || ok.v !== SERVER_V) return { ok: false, why: "version" };
   if (ok.hash !== hash) return { ok: false, why: "hash" };
   return { ok: true, gen: typeof ok.gen === "string" ? ok.gen : null, node: typeof ok.node === "string" ? ok.node : null, pid: Number.isInteger(ok.pid) ? ok.pid : null, caps: capsOf(ok) };
+}
+
+// What the session server said to the hello that went along with the machine's own (core/remote.sh
+// hello <hash> <request>): a list of one answer or two (a second only when it differs), each a
+// reply line, or the exit code core/rpc.sh ended with, as { code, stdout }. Empty when it was not
+// asked: the scripts were not in place.
+export function serverSaid(stdout) {
+  return String(stdout ?? "").trim().split("\n").slice(1, 3).map((l) => {
+    const code = /^\{"exit":(\d+)\}$/.exec(l)?.[1];
+    return code != null ? { code: Number(code), stdout: "" } : { code: 0, stdout: l };
+  });
 }
 
 // ---- pasted images of a session on another machine ----
