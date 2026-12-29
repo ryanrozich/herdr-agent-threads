@@ -3,9 +3,9 @@
 // panes, and the refusal. The loop at the end of main.js copies each method of HoldMethods onto the
 // pane's class, so `this` is the pane, as in a method written there. Nothing here keeps state.
 import { newSession } from "./core/turns.js";
-import { firstKey } from "./core/held.js";
+import { firstKey, turnBy } from "./core/held.js";
 import { fileKey } from "./remote.js";
-import { BUDGET, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, trim, shiftKey, movedBy, windowBytes, shedRows, noteFile, letSession, sharers, chatHolds, shareWeight, sharedBytes, readerOf, holdersOf } from "./budget.js";
+import { BUDGET, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, trim, shiftKey, seatKey, movedBy, windowBytes, shedRows, noteFile, letSession, sharers, chatHolds, shareWeight, sharedBytes, readerOf, holdersOf } from "./budget.js";
 import { stepBack } from "./endwin.js";
 export class HoldMethods {
   // The window's memory guard (budget.js), after each chunk: this pane's estimate in the
@@ -171,13 +171,15 @@ export class HoldMethods {
     // anchor, due or taken) goes with the rows (dropAnchor), so it is no reason not to.
     // Asked once the keys moved: a jump to a turn that went is gone, and the top row is
     // kept instead.
-    this.shiftKeys(si, k);
-    // The top row's turn went: the tail's first turn is at the top now.
-    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? firstKey(s, si), how: "top", keep: true };
+    this.keepRow(s, si, k);
     this.shiftRows(s, si, k);
     this.dropBuilt();
     this.keepTop(si);
     this.dropTexts(s);
+    this.rowsOver();
+  }
+  // Every row is built again, and the held place and the row window start over.
+  rowsOver() {
     this.dropAnchor();
     this.win.reset();
     this.capKey = null;
@@ -185,6 +187,86 @@ export class HoldMethods {
     this.rowsKey = null;
     this.rowBuild = null;
     this.rowJob = null;
+  }
+  // The keys moved (shiftKeys), and the row at the top asked for. When its turn went, the first
+  // turn left is at the top, from the next draw on (main.js stayPut).
+  keepRow(s, si, k) {
+    const had = this.stay;
+    this.shiftKeys(si, k);
+    if (this.follow || this.toBottom || this.scrollTo) return;
+    const key = firstKey(s, si);
+    this.scrollTo = { key: this.topKey ?? key, how: "top", keep: true };
+    if (had && !this.stay) this.stay = { key, y: 0, end: 0, off: this.offNow(), rows: null, slots: null, q: had.q };
+  }
+  // The terminal went back to session s (claude --resume), which this pane showed before: s moves
+  // to the end of the list, so it is the current one, and is read on from where it was. False when
+  // the pane does not have it. Keys name a session by its index, so those of s and of every
+  // session after it change (seatKey), and nothing kept under the old ones stays: two sessions
+  // can be alike in all a memo is checked by (their versions and counts).
+  lastAgain(s) {
+    const S = this.sessions;
+    const file = fileKey(s.on, s.file);
+    // By its file: a pane that stood back (standBack) has an empty session of its own in its place.
+    const si = S.findIndex((x) => x === s || fileKey(x.on, x.file) === file);
+    if (si < 0) return false;
+    const last = S.length - 1;
+    const [was] = S.splice(si, 1);
+    S.push(s);
+    if (was !== s && this.mem) letSession(this.mem, was, false);
+    // Its divider says so (session.js dividerLabel), but not in another terminal's pane.
+    if (sharers(s).every((p) => p === this || p.terminal === this.terminal)) s.reason = "back";
+    const at = (i) => (i === si ? (was === s ? last : null) : i > si ? i - 1 : i);
+    this.moveKeys((key) => seatKey(key, at));
+    // The Inspector's detail finds its row's session by index.
+    for (const f of ["dwant", "swant", "twant"]) if (this[f]) this[f].si = at(this[f].si);
+    this.seatRows(si, at);
+    this.dropBuilt();
+    this.keepTop(last);
+    this.dropTexts(s);
+    this.rowsOver();
+    // Where a move to a copy, or a Chat opened in another's stead, was to put the reader.
+    this.backTo = null;
+    this.keepPlace = null;
+    this.stay = null;
+    this.stayPad = 0;
+    this.shareSeen = null;
+    for (const f of ["countsKey", "probeTries", "probeWalk", "railHover", "railQuiet", "railGrow", "hoverPin", "unpinDown", "stickyNow"]) this[f] = null;
+    return true;
+  }
+  // The rows on screen in the sessions' new order (lastAgain), until the rebuild ends, as after a
+  // trim (shiftRows). Rows that do not hold every session (the Pinned view's, an older list's) go.
+  seatRows(si, at) {
+    const rows = this.baseRows;
+    if (!rows?.length) return;
+    const n = this.sessions.length;
+    const starts = [0];
+    for (let i = 1; i < n; i++) starts.push(this.baseIndex?.get(`div:${i}`));
+    if (starts.includes(undefined)) { this.baseRows = null; this.baseSizes = null; this.baseIndex = null; this.staleRows = null; return; }
+    const out = [];
+    const sizes = [];
+    [...starts.keys()].filter((i) => i !== si).concat(si).forEach((i, j) => {
+      if (j) { out.push({ kind: "divider", key: `div:${j}`, s: this.sessions[j] }); sizes.push(this.height(out.at(-1))); }
+      for (let x = starts[i] + (i ? 1 : 0); x < (starts[i + 1] ?? rows.length); x++) {
+        const r = rows[x];
+        const key = seatKey(r.key, at);
+        if (key == null) continue;
+        out.push({ ...r, key, ...(r.turnKey != null ? { turnKey: seatKey(r.turnKey, at) } : {}), ...(r.si != null ? { si: j } : {}) });
+        sizes.push(this.baseSizes?.[x] ?? this.height(r));
+      }
+    });
+    this.putRows(out, sizes, []);
+  }
+  // Rows put in place of the ones on screen. stale: the places of those with an old shape.
+  putRows(rows, sizes, stale) {
+    this.baseRows = rows;
+    this.baseSizes = sizes;
+    this.baseIndex = new Map(rows.map((r, i) => [r.key, i]));
+    this.baseVer = (this.baseVer ?? 0) + 1;
+    this.staleRows = stale;
+    this.buildStale = this.staleRows;
+    this.rowsLog = null;
+    this.probeList();
+    this.fitKey = null;
   }
   // A session a read was reading when another session took the pane (a /clear adopting one),
   // past the budget once its turns are counted: it keeps the newest turns that fit, as the
@@ -209,8 +291,7 @@ export class HoldMethods {
     // The older session's rows sit above the newer one's, and the list keeps its offset in px:
     // a reader who is not following keeps the row at the top, in either session, as in guard.
     // Asked once the keys moved, so a jump to a turn that went leaves the top row kept.
-    this.shiftKeys(si, k);
-    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? firstKey(s, si), how: "top", keep: true };
+    this.keepRow(s, si, k);
     this.shiftRows(s, si, k);
     this.dropBuilt();
     this.keepTop(si);
@@ -241,35 +322,32 @@ export class HoldMethods {
   // so what is drawn agrees with every key the pane keeps, and a frame mid-build (winPlace, the
   // list) writes keys back in the new numbering. With no rows at all, those frames would draw
   // an empty list. A row's only keys are key and turnKey; its turn's number is read from the
-  // turn (rowTurnKey).
+  // turn (rowTurnKey). A page that takes a tail's place, or a whole session a window's, brings its
+  // turns as new objects: the row of the same turn takes the new one. Without them the Chat was
+  // blank until the build ended.
   shiftRows(s, si, k) {
     const rows = this.baseRows;
     if (!rows?.length) return;
     const kept = new Set(s.turns);
     const out = [];
     const sizes = [];
-    const index = new Map();
     const moved = new Map();
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
-      if (r.turn && r.si === si && !kept.has(r.turn)) continue;
       const key = shiftKey(r.key, si, k);
       const turnKey = r.turnKey == null ? r.turnKey : shiftKey(r.turnKey, si, k);
+      let turn = r.turn;
+      if (turn && r.si === si && !kept.has(turn)) {
+        turn = turnBy(s.turns, Number(/(?:^|:)\d+:(\d+)(?=:|$)/.exec(turnKey ?? key)?.[1]));
+        // A turn cut by the tail's start has no prompt there.
+        if (!turn || (r.turn.prompt && (turn.ts !== r.turn.ts || turn.prompt !== r.turn.prompt))) continue;
+      }
       if (key == null || (r.turnKey != null && turnKey == null)) continue;
       moved.set(i, out.length);
-      index.set(key, out.length);
-      out.push(key === r.key && turnKey === r.turnKey ? r : { ...r, key, ...(r.turnKey != null ? { turnKey } : {}) });
+      out.push(key === r.key && turnKey === r.turnKey && turn === r.turn ? r : { ...r, key, ...(turn ? { turn } : {}), ...(r.turnKey != null ? { turnKey } : {}) });
       sizes.push(this.baseSizes?.[i] ?? this.height(r));
     }
-    this.baseRows = out;
-    this.baseSizes = sizes;
-    this.baseIndex = index;
-    this.baseVer = (this.baseVer ?? 0) + 1;
-    this.staleRows = (this.staleRows ?? []).map((i) => moved.get(i)).filter((i) => i != null);
-    this.buildStale = this.staleRows;
-    this.rowsLog = null;
-    this.probeList();
-    this.fitKey = null;
+    this.putRows(out, sizes, (this.staleRows ?? []).map((i) => moved.get(i)).filter((i) => i != null));
   }
 
   // What a trim leaves holding the rows or turns from before it, besides the rows on screen

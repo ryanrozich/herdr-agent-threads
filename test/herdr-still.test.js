@@ -3,11 +3,14 @@
 // sha256 values committed in it), and test/herdr-still.sh takes the still. A real still needs
 // Linux and a display, so these run both scripts with stand-ins on the PATH (curl, uname,
 // sha256sum, tar, timeout, Xvfb and a fake Herdr) and start nothing real.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const settings = Bun.TOML.parse(readFileSync(join(root, ".catalyst/catalyst.toml"), "utf8"));
@@ -199,7 +202,7 @@ echo "$*" >> "$log"
 echo "$DISPLAY $HC_SESSION $*" >> ${JSON.stringify(join(d, "env.log"))}
 case "$1 $2" in
   "--version "*) echo "herdr-app 0.1.16" ;;
-  "status "*) [ -e ${JSON.stringify(join(d, "hang"))} ] && exec perl -e 'sleep 60' ${JSON.stringify(`hang-${d}`)}; echo '{"overlays":[],"errors":[]}' ;;
+  "status "*) [ -e ${JSON.stringify(join(d, "hang"))} ] && { echo $$ > ${JSON.stringify(join(d, "hung"))}; exec perl -e 'sleep 60' ${JSON.stringify(`hang-${d}`)}; }; echo '{"overlays":[],"errors":[]}' ;;
   "ls "*) echo '{"spaces":[{"name":"still","tabs":[{"terminals":[{"pane":"p1","terminal":"t1"}]}]}]}' ;;
   "do pane.split") echo '{"pane":"p2"}' ;;
   # As the real Herdr 0.1.16 does: any <mod>.<name> is ok, exit 0, known to the mod or not.
@@ -304,7 +307,8 @@ test("herdr-still.sh with a fake Herdr: a still after its --do commands, and a f
   // the app included, is given fd 3.
   expect(calls.length).toBeGreaterThan(0);
   expect(existsSync(join(f.d, "fd3.log")) ? readFileSync(join(f.d, "fd3.log"), "utf8") : "").toBe("");
-}, 30000);
+  // Four whole runs of the script, over 30 s on a busy machine. The limit only ends a hung run.
+}, 120000);
 
 // The mod check goes by the command's own name: a report under another name fails, a command
 // with an argument is checked by the part before the colon, and a command that names this mod
@@ -345,7 +349,14 @@ test("herdr-still.sh has one deadline for the whole run: a Herdr call that hangs
   expect(existsSync(png)).toBe(false);
   // The hung call itself is gone: the call's subshell execs, so the pid the deadline signals is
   // the timeout process, which ends the call. The text check below pins the exec too.
-  const gone = () => spawnSync("pgrep", ["-f", `hang-${f.d}`]).status === 1;
+  const hung = Number(readFileSync(join(f.d, "hung"), "utf8"));
+  expect(hung).toBeGreaterThan(1);
+  // No row, or a zombie's: ended, whether or not anything reaps it. ps says no row with exit 1 and
+  // no words; a ps that failed any other way says nothing of the process.
+  const gone = () => {
+    const ps = spawnSync("ps", ["-o", "stat=", "-p", String(hung)], { encoding: "utf8" });
+    return ps.stdout.trim() ? ps.stdout.trim().startsWith("Z") : ps.status === 1 && !ps.stderr;
+  };
   for (let i = 0; i < 30 && !gone(); i++) spawnSync("sleep", ["0.1"]);
   expect(gone()).toBe(true);
   expect(readFileSync(join(root, "test/herdr-still.sh"), "utf8")).toMatch(/^ {2}\(X="exec"; appenv timeout -k 5 30 "\$APP" "\$@"\) &$/m);

@@ -2,7 +2,8 @@
 // transcript read with the real extractor and made into a short list, its first line, a long
 // run cut to its newest steps, a running one read on, and a transcript that is not there.
 // Made-up transcript lines only (test/steps-lines.js).
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +11,8 @@ import { join } from "node:path";
 import { subFile, keepsSteps, newSteps, readSteps, stepList, stepsView, forkOffset, STEPS_MAX } from "../mods/agent-threads/core/steps.js";
 import { rowTabs } from "../mods/agent-threads/detail.js";
 import { writeSession, subPath, subLines, AGENT } from "./steps-lines.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const extractor = join(root, "mods/agent-threads/core/extract.sh");

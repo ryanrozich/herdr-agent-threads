@@ -2,7 +2,8 @@
 // and is answered in fields: the call's name, input, state and times, and its output in pages
 // cut by bytes under the reply limit, with a next token and the last page on its own. A request
 // with no rev is answered as before, calls.sh's own output.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +11,8 @@ import { join } from "node:path";
 import { CAP, MAX_MIN, capabilities, check } from "../mods/agent-threads/server/protocol.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { modDir } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const servers = [];
 afterAll(() => { for (const s of servers) s.close(); });

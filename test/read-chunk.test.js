@@ -12,7 +12,7 @@ import { BIG_READ_LIMIT_S, draw, endInChunk2, extractCalls, H, openingPane, s1Ch
 
 setup();
 // Every test here reads megabytes with the real extractor, and counts its calls. The harness
-// ends a script after 4 s of the clock, and the pane asks again for a quarter after a call that
+// ends a script after 15 s of the clock, and the pane asks again for a quarter after a call that
 // failed: on a slow machine a 16 MiB call was ended, and the count was one too many (seen in
 // CI as 6 calls where the bar had 5 values). So these calls get the longer limit, and each test
 // a minute or more of its own.
