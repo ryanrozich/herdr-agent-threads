@@ -169,8 +169,8 @@ export function callView(c, shell = false) {
   const input = whole ?? (c.input != null ? String(c.input) : null);
   // The whole input's length past what calls.sh printed (16,384 characters), else null.
   const inputOf = whole != null && Number(c.wholeLen) > chars(whole) ? Number(c.wholeLen) : null;
-  // calls.sh keeps a result's first OUT_CAP characters and does not say when it cut one: a
-  // result that long may have more, which its pages settle.
+  // calls.sh keeps a result's first OUT_CAP characters. A result that long may have more, which
+  // its pages settle (the output viewer, which has no pages, goes by outWhole).
   const outMore = c.out != null && outLong(c.out);
   return {
     input: input != null ? cutText(input, 0, inputOf != null) : null,

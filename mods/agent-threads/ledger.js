@@ -229,8 +229,9 @@ export const DOCK_DETAIL_MAX = 640;
 export const DETAIL_MIN = 240;
 export const LIST_MIN = 340;
 // The width a detail asked to be px wide has beside the list, in a pane w px wide: whole px.
+// The room is rounded down, so a pane of a part of a px takes none of it from the list.
 export function detailFit(w, px) {
-  return Math.round(Math.max(DETAIL_MIN, Math.min(w - LIST_MIN, px)));
+  return Math.max(DETAIL_MIN, Math.min(Math.floor(w - LIST_MIN), Math.round(px)));
 }
 export function trajLayout(width, dock = "right", open = true, kept = null) {
   const w = Number.isFinite(width) ? width : 0;
