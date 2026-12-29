@@ -227,4 +227,4 @@ export const LEFT_OUT = [
 export const OUR_DIFFERENCES = [
   { id: "ours: task_notification_after_a_finished_turn", reason: "R12", kind: "by design", note: "A task notification that wakes the agent after a turn has finished starts a turn of its own: a user step with message \"\" and extra.sender { kind: \"task-notification\" }, then the agent's steps. Agent Threads does not keep the notice's text (the <task-notification> block is the harness's, not a person's words, and the Chat shows only \"Background task finished\"); Harbor would most likely carry that text as the user message. A notice while a turn is open stays on that turn." },
 ];
-export const COUNTS = { items: { pass: 51, listed: 101, leftOut: 59, total: 211 }, functions: { claude: 52, codex: 30, opencode: 24, "opencode-v2": 7, pi: 15, antigravity: 21, total: 149 } };
+export const COUNTS = { items: { pass: 52, listed: 100, leftOut: 59, total: 211 }, functions: { claude: 52, codex: 30, opencode: 24, "opencode-v2": 7, pi: 15, antigravity: 21, total: 149 } };
