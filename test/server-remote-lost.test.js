@@ -219,7 +219,7 @@ test("a machine that gives no answer to a pane with turns on screen: the turns s
   expect(v.bannerTitles()).toEqual(["m1 can't be reached"]);
   const shown = texts(v, cx);
   expect(shown.filter((x) => x === "m1 can't be reached").length).toBe(1);
-  expect(shown).toContain("Hc exec: machine m1 is not connected. Tried 3 times. The turns read so far stay here, and Threads keeps looking again by itself.");
+  expect(shown).toContain("Machine m1 is not connected. Tried 3 times. The turns read so far stay here, and Threads keeps looking again by itself.");
   expect(shown.filter((x) => x.includes("Could not read the transcript") || x.includes("Check that it is connected"))).toEqual([]);
   // The Inspector says the same, once.
   H.rec = [];
