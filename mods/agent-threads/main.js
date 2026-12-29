@@ -147,7 +147,7 @@ import {
 import { scriptPage, serverPage, msgRows, chars, OUT_CAP } from "./pages.js";
 import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, copyNow, msgOf } from "./pagepane.js";
 import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, TABS_TIGHT_W, sheetTab, tabsExtra, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
-import { thinkingFromWire, PROMPT_HEAD } from "./core/thinking.js";
+import { seekArgs, thinkArgs, thinkingFromWire, PROMPT_HEAD } from "./core/thinking.js";
 import { stepsFromWire } from "./core/steps.js";
 import {
   timelineHit, tlBox, tornPoints, polyRows, tlStrip, hatchLines, tlNumbers, tlBar, tlOver, tlRow, tlPathOf, tlDraw, TL_MADE,
@@ -5694,23 +5694,22 @@ export default class Threads extends View {
     });
   }
 
-  // Where the first line with a time starts in a session's file (core/extract.sh seek), so a
+  // Where the first line with a time starts in a session's file (core/thinking.js seekArgs), so a
   // turn's thinking is read from the turn's own line and not from the top of the session.
   async thinkSeek(file, on, iso) {
     this.thinkSeeks = (this.thinkSeeks ?? 0) + 1;
-    const args = [file, "0", "0", harnessOfFile(file), "seek", iso];
-    const r = on ? await shOn(await atOf(on), "core/extract.sh", args) : await exec("sh", [SCRIPT("core/extract.sh"), ...args]);
-    if (r.code !== 0) throw new Error(clean(r.stderr) || `extract.sh exit ${r.code}`);
+    const [script, ...args] = seekArgs(serverAddr(file), iso);
+    const r = on ? await shOn(await atOf(on), `core/${script}`, args) : await exec("sh", [SCRIPT(`core/${script}`), ...args]);
+    if (r.code !== 0) throw new Error(clean(r.stderr) || `${script} exit ${r.code}`);
     return r.stdout;
   }
   // One chunk of a session read with its thinking kept (core/thinking.js readThinking): the
   // extractor's output with its "reasoning" argument, run on the session's machine.
   async thinkRun(file, on, offset, chunk) {
     this.thinkReads = (this.thinkReads ?? 0) + 1;
-    const h = harnessOfFile(file);
-    const r = on ? await shOn(await atOf(on), "core/extract.sh", [file, String(offset), String(chunk), h, "reasoning", String(REMOTE_OUT)])
-      : await exec("sh", [SCRIPT("core/extract.sh"), file, String(offset), String(chunk), h, "reasoning"]);
-    if (r.code !== 0) throw new Error(clean(r.stderr) || `extract.sh exit ${r.code}`);
+    const [script, ...args] = thinkArgs(serverAddr(file), offset, chunk, on ? REMOTE_OUT : null);
+    const r = on ? await shOn(await atOf(on), `core/${script}`, args) : await exec("sh", [SCRIPT(`core/${script}`), ...args]);
+    if (r.code !== 0) throw new Error(clean(r.stderr) || `${script} exit ${r.code}`);
     return r.stdout;
   }
 
