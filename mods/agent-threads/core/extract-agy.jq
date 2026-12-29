@@ -14,7 +14,9 @@
 # prompt is a USER_INPUT step: its words sit in a <USER_REQUEST> tag, beside metadata, and a
 # model change rides along as "The user changed setting `Model Selection` from A to B".
 # A PLANNER_RESPONSE step is the model's: text, tool calls and its tokens (input_tokens
-# leaves out the cached ones). A step with text and no tool call is the turn's answer. GENERIC
+# leaves out the cached ones). A step with text and no tool call is the turn's answer. A PENDING
+# step's text is a draft that a DONE step under the same step_index may replace, so it is left
+# out and ends no turn; its tool calls and tokens stay. A draft never finished is never shown. GENERIC
 # steps are tool output and stay out, as does thinking. Times are UTC to the second. Texts are
 # capped at 200 KB, as in extract.jq.
 # A prompt first ends the turn before it (a "d" with nothing open does nothing), so a turn
@@ -40,14 +42,15 @@ def tokens:
        + (if .created_at then {ts: .created_at} else {} end) end;
 
 def reply:
-  ((.content // "") as $t | if ($t | length) > 0 then {k: "t", t: ($t | cap)} else empty end),
+  (if .status == "PENDING" then "" else .content // "" end) as $text
+  | ($text as $t | if ($t | length) > 0 then {k: "t", t: ($t | cap)} else empty end),
   # A call has no id: "s<step>.<i>" names it, the planner step's i-th call, whose result is the
   # step at <step> + 1 + i (calls.sh).
   (.step_index as $s | (.tool_calls // []) | to_entries[] | select(.value | type == "object")
    | {k: "u", n: (.value.name // "tool")} + (if ($s | type) == "number" then {id: "s\($s).\(.key)"} else {} end)),
   tokens,
   (if .status == "ERROR" then {k: "e", t: ((.error // "error") | tostring | cap)} else empty end),
-  (if ((.content // "") | length) > 0 and ((.tool_calls // []) | length) == 0
+  (if ($text | length) > 0 and ((.tool_calls // []) | length) == 0
    then {k: "d"} + (if .created_at then {ts: .created_at} else {} end) else empty end);
 
 (fromjson? // empty) | select(type == "object")
