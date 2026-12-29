@@ -288,3 +288,21 @@ test("a link in use is not let go: a session held by its end, one still being re
   b.v.wsTend(b.cx);
   expect(link()).toBeNull();
 }, 60000);
+
+test("a start the build before a mod update has out is joined, not a throw", async () => {
+  localMachine();
+  let free = null;
+  // As that build kept it: the bare promise of what its start gives.
+  const starts = new Map([[null, new Promise((r) => { free = r; })]]);
+  let looks = 0;
+  starts.get = (on) => { looks++; return Map.prototype.get.call(starts, on); };
+  const { v } = localPane(fixture("--only", "3"), () => { windowState().serverStarts = starts; });
+  expect(await waitFor(() => looks > 0)).toBe(true);
+  await sleep(300);
+  // The lookup waits for that start, and starts none of its own.
+  expect(link().state).toBe("opening");
+  expect(localStarts()).toEqual([]);
+  free(false);
+  expect(await waitFor(() => onReader(v), 30000)).toBe(true);
+  expect(localStarts()).toEqual([]);
+}, 60000);

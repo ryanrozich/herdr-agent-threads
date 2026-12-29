@@ -903,11 +903,12 @@ const SERVER_START_FAR_MS = 10000;
 // run (the switch turned off, localWsInfo).
 function startServer(on, dir, hash, ask = helloOnce, wanted = () => true) {
   const starts = (windowState().serverStarts ??= new Map());
+  // One the build before a mod update has out is a promise with no wants: joined as it is.
   const was = starts.get(on);
-  if (was) { was.wants.push(wanted); return was.p; }
+  if (was) { was.wants?.push(wanted); return was; }
   const wants = [wanted];
   const p = startServerNow(on, dir, hash, ask, () => wants.some((w) => w())).catch(() => false).finally(() => starts.delete(on));
-  starts.set(on, { p, wants });
+  starts.set(on, Object.assign(p, { wants }));
   return p;
 }
 async function startServerNow(on, dir, hash, ask, wanted) {
