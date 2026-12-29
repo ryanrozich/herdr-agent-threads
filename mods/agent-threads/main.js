@@ -3117,15 +3117,9 @@ export default class Threads extends View {
       return true;
     };
     // The turns of a copy of s (shadowOf) marked by the rules s has now, where they changed since
-    // the copy was begun (remark marks s's own turns only). False when superseded.
-    const marked = async (t, cx) => {
-      while (t.senders !== s.senders) {
-        const rules = s.senders;
-        t.senders = rules;
-        if (!(await sliced(t.turns, (x) => markTurn(x, rules), cx))) return false;
-      }
-      return true;
-    };
+    // the copy was begun (remark marks s's own turns only). Whoever waits asks live() and compares
+    // the rules again after it, with no wait between that and showing the copy.
+    const marked = (t, cx) => { const rules = (t.senders = s.senders); return sliced(t.turns, (x) => markTurn(x, rules), cx); };
     cx.spawn(async (cx) => {
       try {
         do {
@@ -3374,7 +3368,7 @@ export default class Threads extends View {
             // The file's end is read: shown, and the whole file is next (readAgain). With no turn
             // in it, the file is read from the top as it was.
             if (tail && !chunk) {
-              if (!(await marked(tail, cx))) return;
+              while (tail.senders !== s.senders) { await marked(tail, cx); if (!live()) return; }
               forgetSize(tail);
               if (showTail(s, tail)) { s.loaded = true; this.readAgain = true; grew = true; cx.notify(); break; }
               tail = null;
@@ -3409,7 +3403,7 @@ export default class Threads extends View {
             shadow = null;
             s.missing = true;
           } else if (shadow) {
-            if (!(await marked(shadow, cx))) return;
+            while (shadow.senders !== s.senders) { await marked(shadow, cx); if (!live()) return; }
             this.shadowIn(s, shadow);
             shadow = null;
             if (this.guard(s)) return;
