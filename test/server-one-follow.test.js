@@ -8,7 +8,7 @@
 import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
 import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { followBox } from "../mods/agent-threads/server/daemon.js";
@@ -52,6 +52,35 @@ test("with the client up, a request is answered with no Node start", async () =>
   expect(bad.code).toBe(0);
   expect(bad.reply).toMatchObject({ id: 7, error: { code: "unknown_op" } });
   expect(readdirSync(box).sort()).toEqual(["in", "pid"]);
+}, 30000);
+
+// ps reads every process of the machine for one named pid, so on Linux, where /proc has the
+// pid's own words, a request runs none. The ps here is a stand-in that records each call.
+test.skipIf(process.platform !== "linux")("on Linux a request runs no ps, and still tells the client from another process", async () => {
+  const h = home();
+  const { env, box, daemon } = await up(h);
+  const bin = mkdtempSync(join(tmpdir(), "threads-one-ps-"));
+  const calls = join(bin, "calls");
+  writeFileSync(calls, "");
+  const real = execFileSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "ps"), `#!/bin/sh\necho "$*" >> "${calls}"\nexec "${real}" "$@"\n`);
+  chmodSync(join(bin, "ps"), 0o755);
+  const seen = { ...env, PATH: `${bin}:${env.PATH}` };
+  for (let i = 0; i < 3; i++) {
+    const r = await rpcRun(seen, { op: "hello", id: `p${i}` }, { node: NO_NODE, start: false });
+    expect([r.code, r.reply?.id, r.reply?.ok?.pid]).toEqual([0, `p${i}`, daemon]);
+  }
+  expect(readFileSync(calls, "utf8")).toBe("");
+  // The pid is another process's now: the request goes the old way, and is answered.
+  const pid = pidIn(box);
+  const other = spawn("sleep", ["30"], { stdio: "ignore" });
+  try {
+    writeFileSync(join(box, "pid"), String(other.pid));
+    expect((await rpcRun(seen, { op: "hello" }, { node: NO_NODE, start: false })).code).not.toBe(0);
+    const r = await rpcRun(seen, { op: "hello", id: "old" }, { start: false });
+    expect([r.code, r.reply?.id]).toEqual([0, "old"]);
+    expect(readFileSync(calls, "utf8")).toBe("");
+  } finally { other.kill("SIGKILL"); writeFileSync(join(box, "pid"), String(pid)); }
 }, 30000);
 
 test("with the client up, --ws is still printed by server/rpc.js, and a shell with an XDG_RUNTIME_DIR of its own still finds the box", async () => {

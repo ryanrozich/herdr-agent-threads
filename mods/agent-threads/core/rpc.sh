@@ -35,8 +35,11 @@ if [ -n "$one" ] && [ "${THREADS_FOLLOW:-on}" != off ]; then
   umask 077
   # A pid alone is not enough: a client ended with no time to clean up leaves its box, and after
   # a reboot its pid can be any other process's. So the pid must be a follow.js on this box.
+  # Its words come from /proc where there is one (Linux): ps there reads every process of the
+  # machine to answer for one.
   if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null && [ -p "$box/in" ]; then
-    case $(ps -ww -o args= -p "$pid" 2> /dev/null) in *"follow.js $box "*) ;; *) pid= ;; esac
+    words=$({ if [ -r "/proc/$pid/cmdline" ]; then tr '\0' ' ' < "/proc/$pid/cmdline"; else ps -ww -o args= -p "$pid"; fi; } 2> /dev/null)
+    case $words in *"follow.js $box "*) ;; *) pid= ;; esac
   else
     pid=
   fi

@@ -241,6 +241,86 @@ test("two clients that say going differently both get their rows of a long sessi
   expect(done.false.rows.findLast((x) => x.kind === "trh").going).toBe(false);
 }, 60000);
 
+// The two tests below count work by the limit on it: ledgerTurns is how many turns' rows one
+// request may make, so a request that is not partial made no more than that.
+test("after one new line only the turns it changed get new rows, however long the session is", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "threads-srv-ledger-")), "grow.jsonl");
+  writeFileSync(file, plainTurns(0, 60, 45));
+  const addr = { file, harness: "claude" };
+  const { ask } = server({ ledgerTurns: 3 });
+  const first = await pullLedger(ask, addr, { limit: 5000 });
+  expect(first.pages.length).toBe(20);
+  for (let i = 60; i < 64; i++) {
+    // A prompt, then its reply: a new turn beside the one that was newest, then that turn alone.
+    for (const line of plainTurns(i, 1, 45).trimEnd().split("\n")) {
+      appendFileSync(file, `${line}\n`);
+      const r = await ask({ op: "ledger", ...addr, limit: 5000 });
+      const ref = ledgerBuild([refBuild(file)], { agent: "claude" });
+      expect([i, r.ok.partial, r.ok.totals?.turns]).toEqual([i, false, i + 1]);
+      expect(r.ok.rows).toEqual(ref.rows.map(plain));
+      expect(r.ok.totals).toEqual(plainTotals(ref.totals));
+    }
+  }
+}, 60000);
+
+test("a build that takes many requests ends although the session changes between every two of them", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "threads-srv-ledger-")), "busy.jsonl");
+  writeFileSync(file, plainTurns(0, 60, 46));
+  const addr = { file, harness: "claude" };
+  const { ask } = server({ ledgerTurns: 10, ledgerSlice: 4 });
+  let next = null;
+  let r = null;
+  let asked = 0;
+  let turns = 60;
+  do {
+    r = await ask({ op: "ledger", ...addr, limit: 5000, next });
+    expect(r.error).toBe(undefined);
+    asked++;
+    if (r.ok.partial) appendFileSync(file, plainTurns(turns++, 1, 46));
+    // A request with a next does not read the file: open does, as the pane's own follow would.
+    await ask({ op: "open", ...addr });
+    next = r.ok.next;
+  } while (r.ok.partial && asked < 40);
+  expect(r.ok.partial).toBe(false);
+  expect(asked).toBeLessThanOrEqual(9);
+  expect(r.ok.rows).toEqual(ledgerBuild([refBuild(file)], { agent: "claude" }).rows.map(plain));
+}, 60000);
+
+test("a result and a subagent's end that come after later turns change the older turn's rows", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "threads-srv-ledger-")), "late.jsonl");
+  const id = "00000000-0000-4000-8000-000000000047";
+  let n = 0;
+  const line = (type, message, more = {}) => JSON.stringify({ parentUuid: null, cwd: "/w/shop", sessionId: id, type, message, uuid: `00000000-0000-4000-9047-${String(++n).padStart(12, "0")}`, timestamp: new Date(Date.UTC(2026, 10, 1, 8, 0, n)).toISOString(), ...more });
+  const says = (k, content, stop) => line("assistant", { id: `msg_a${k}`, model: "stub-1", role: "assistant", type: "message", content: [content], stop_reason: stop, usage: { input_tokens: 1, output_tokens: 1 } });
+  writeFileSync(file, `${[
+    line("user", { role: "user", content: "Look into it." }),
+    says(1, { type: "tool_use", id: "toolu_000001_Agent", name: "Agent", input: { description: "Look", prompt: "Look" } }, "tool_use"),
+    line("user", { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_000001_Agent", content: "started" }] }, { toolUseResult: { isAsync: true, status: "async_launched", agentId: "a0000000000000001" } }),
+    says(2, { type: "tool_use", id: "toolu_000002_Bash", name: "Bash", input: { command: "bun test" } }, "tool_use"),
+    says(3, { type: "text", text: "It is running." }, "end_turn"),
+  ].join("\n")}\n${plainTurns(0, 3, 47)}`);
+  const addr = { file, harness: "claude" };
+  const { ask } = server();
+  const sub = (rows) => rows.find((r) => r.sub);
+  const before = await ask({ op: "ledger", ...addr });
+  expect(sub(before.ok.rows)?.n).toBe(1);
+  expect(sub(before.ok.rows).sub.state).toBe(null);
+  const bash = (rows) => rows.find((r) => r.tool === "Bash");
+  expect([bash(before.ok.rows).n, bash(before.ok.rows).lk]).toEqual([1, "noresult"]);
+  // The call's own result, with three turns after it.
+  appendFileSync(file, `${line("user", { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_000002_Bash", content: "ok" }] })}\n`);
+  const result = await ask({ op: "ledger", ...addr });
+  expect(bash(result.ok.rows).lk).toBe("tool");
+  expect(result.ok.rows).toEqual(ledgerBuild([refBuild(file)], { agent: "claude" }).rows.map(plain));
+  const note = "<task-notification>\n<task-id>a0000000000000001</task-id>\n<status>failed</status>\n<summary>Look failed</summary>\n</task-notification>";
+  appendFileSync(file, `${line("user", { role: "user", content: note }, { origin: { kind: "task-notification" } })}\n`);
+  const after = await ask({ op: "ledger", ...addr });
+  const ref = ledgerBuild([refBuild(file)], { agent: "claude" });
+  expect([sub(after.ok.rows).n, sub(after.ok.rows).lk]).toEqual([1, "failed"]);
+  expect(after.ok.rows).toEqual(ref.rows.map(plain));
+  expect(after.ok.totals).toEqual(plainTotals(ref.totals));
+}, 60000);
+
 test("a session with more messages than a reply holds keys for still pages: the totals' key lists go as null", async () => {
   // 6,000 turns of one prompt and one reply: the list of the user's row keys alone is over
   // the least max.

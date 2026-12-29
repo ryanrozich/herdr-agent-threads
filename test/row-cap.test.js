@@ -1297,7 +1297,11 @@ test("a wheel after a jump is taken, before the landing's own asks 16 and 48 ms 
     cx.flush(120, 3);
     dropTimers(v, cx);
     delete v.probeDue;
-    expect(offs(v, cx, sim, 3)).toEqual([at, at, at]);
+    // The first frame is where the wheel put it. Rows above are measured from then on: the row at
+    // the top stays at its px (stayPut), so the offset takes up what they gain.
+    expect(offs(v, cx, sim, 1)).toEqual([at]);
+    const { key, into } = sim.last();
+    for (let k = 0; k < 2; k++) { probeFrame(v, cx); expect([sim.last().key, Math.round(sim.last().into)]).toEqual([key, Math.round(into)]); }
     H.listWindow = null;
   }
   expect(Math.max(...lifts)).toBeGreaterThan(0);
@@ -1555,9 +1559,12 @@ test("a wheel up ends the end's own asks: the one 16 ms after the end is taken, 
     }
     else { v.action("latest", cx); draw(v, cx); }
     // Nothing asks a scroll after the wheel. Through a re-wrap the wheel lets the held end go
-    // (holdDone, before the end's ask in the same frame), and the rows still to reshape then
-    // move the view as with any place let go; with no re-wrap the view stays where it was.
+    // (holdDone, before the end's ask in the same frame), and as the rows still to reshape change
+    // height the reader's row is kept at its px (stayPut), whose asks are not the end's; with no
+    // re-wrap the view stays where it was.
     const asked = [];
+    const put = v.stayPut.bind(v);
+    v.stayPut = (...a) => { const n = asked.length; put(...a); asked.length = n; };
     const end = v.askEnd.bind(v);
     v.askEnd = () => { asked.push("end"); end(); };
     const ask = v.askScroll.bind(v);

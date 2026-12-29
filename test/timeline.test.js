@@ -885,6 +885,16 @@ const numAt = (L, ti) => Math.min(Math.max(0, L.turns[ti].x), L.cw - TL.tlNumW(`
 const fits = (L, ti) => Math.max(0, L.turns[ti].x) + TL.tlNumW(`${ti + 1}`) <= L.cw;
 const clash = (a, b) => a.x + TL.tlNumW(a.text) + TL.TL_NUM_GAP > b.x;
 
+// A session held by its end: the pane holds turns 1,151 to 1,200 of 1,200, each with its number
+// in the session (no) beside its place among those held (n).
+test("timeline numbers: a session held by its end numbers its last turn and the selected one as the session does", () => {
+  const heads = strip(50).map((h) => ({ ...h, no: h.n + 1150 }));
+  const L = timelineLayout(heads, 1370, "clock", T0, null);
+  expect(L.labels.at(-1).text).toBe("1200");
+  const ti = heads.findIndex((_, i) => i > 0 && !L.labels.some((l) => l.ti === i));
+  expect(TL.tlNumbers(L, heads, ti).find((l) => l.ti === ti).text).toBe(`${1151 + ti}`);
+});
+
 test("timeline numbers: every k-th turn has its number, k the smallest of 1, 2, 5, 10, 20, 50 and on that keeps them apart, and the first turn always; at 2,000 turns on 1,370 and 2,500 px there are numbers", () => {
   const got = {};
   for (const cw of [1370, 2500]) {

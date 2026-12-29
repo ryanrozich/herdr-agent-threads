@@ -166,6 +166,7 @@ const PI = [
   { type: "message", id: 3, timestamp: TS, message: { role: "user", content: [{ type: "image", mimeType: "image/png" }] } },
   { type: "message", id: "e4", timestamp: TS, message: { role: "user", content: "" } },
   { type: "message", id: "e5", timestamp: TS, message: { role: "assistant", content: [{ type: "text", text: "reply" }, { type: "toolCall", name: "bash", id: "tc1" }, { type: "text", text: "" }], stopReason: "stop", model: "m", thinkingLevel: "high", usage: { input: 1, output: 2, cacheRead: 3, totalTokens: 6 } } },
+  { type: "message", id: "e5b", timestamp: TS, message: { role: "assistant", content: [{ type: "thinking", thinking: "\n plan \n" }, { type: "thinking", thinking: "[Reasoning redacted]", redacted: true }, { type: "thinking", thinking: "[Reasoning redacted]" }, { type: "thinking", thinking: "Part [Reasoning redacted]", redacted: true }, { type: "thinking", thinking: "quotes [Reasoning redacted]" }, { type: "thinking", thinking: "" }, { type: "thinking" }, { type: "thinking", thinking: { a: 1 } }, { type: "thinking", thinking: big }], stopReason: "toolUse" } },
   { type: "message", id: "e6", timestamp: TS, message: { role: "assistant", content: [], stopReason: "error", errorMessage: "boom", usage: { totalTokens: "5" } } },
   { type: "message", id: "e7", timestamp: TS, message: { role: "assistant", content: [], stopReason: "aborted", usage: { totalTokens: 0 } } },
   { type: "message", id: "e8", timestamp: TS, message: { role: "assistant", content: [{ type: "toolCall" }], stopReason: "toolUse", thinkingLevel: "off", usage: { totalTokens: 9 } } },
@@ -190,7 +191,11 @@ const PI = [
 ];
 test("extract-pi.jq and its Node copy give the same events", () => {
   if (!hasJq) return;
-  same("extract-pi", prog("extract-pi.jq"), asLines([...PI.map(J), ...RAW_BAD]));
+  const input = asLines([...PI.map(J), ...RAW_BAD]);
+  same("extract-pi", prog("extract-pi.jq"), input);
+  same("extract-pi", [...prog("extract-pi.jq"), "--arg", "reasoning", "0"], input);
+  const out = same("extract-pi", [...prog("extract-pi.jq"), "--arg", "reasoning", "1"], input);
+  expect(out.filter((l) => l.includes('"k":"h"')).length).toBe(9);
 });
 
 const CURSOR = [
