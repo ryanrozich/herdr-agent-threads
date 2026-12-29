@@ -111,10 +111,10 @@ export function sessionBytes(s, w) {
 // is room, and are the first to go: they never keep another session's out (rowsRoom, makeRoom).
 export const ROWS_MAX = BUDGET / 4;
 export const ROWS_ROOM = 0.9;
-// One row's estimate: an object from the server and the pane's copy of it under its own key, each
-// with a slot a field, and its texts once. An array or an object in it is the copy's too. The two
-// sizes are set by what a stand-alone QuickJS-NG 0.19 allocates for made-up rows and their copies
-// (1,780 and 1,380 B a row for two sorts), room an object keeps to grow included; not measured in Herdr.
+// One row's estimate: the server's object, which is the pane's too (ledgerfeed.js make), with a
+// slot a field and its texts. The sizes are set by what a stand-alone QuickJS-NG 0.19 allocates
+// for made-up rows (1,149 and 937 B a row for two sorts, and 643 and 529 for a copy), room an object
+// keeps to grow included; not measured in Herdr.
 const PER_OBJ = 160;
 const PER_SLOT = 32;
 const inRow = (x) => {
@@ -124,11 +124,16 @@ const inRow = (x) => {
   for (const k in x) n += PER_SLOT + inRow(x[k]);
   return n;
 };
+// ADDED: the fields the pane adds to it (no, old, a heading's steps), and the room they make it keep.
+const ADDED = 4;
 export function rowBytes(r) {
-  let n = 2 * PER_OBJ + 2 * STR;
-  for (const k in r) n += 2 * PER_SLOT + inRow(r[k]);
+  let n = PER_OBJ + ADDED * PER_SLOT;
+  for (const k in r) n += PER_SLOT + inRow(r[k]);
   return n;
 }
+// A copy of a row for a second place among the sessions: the object alone, as its texts and what
+// is in it are the row's.
+export const copyBytes = (r) => PER_OBJ + PER_SLOT * Object.keys(r).length;
 // Each session's rows: { bytes(), fit(max) (the oldest go until the rest are at most max), clear() }.
 const ROWS = new WeakMap();
 export const keepRows = (s, rows) => { ROWS.set(s, rows); };
