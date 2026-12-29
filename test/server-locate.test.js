@@ -8,9 +8,10 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { antigravity, at, claude, codex, cursor, CWD, homeEnv, ID, openCodeId, opencode, pi, record } from "./locate-homes.js";
 
-setDefaultTimeout(60000);
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const PID = 99999442;
 const mod = join(import.meta.dir, "../mods/agent-threads");

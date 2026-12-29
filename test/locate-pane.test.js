@@ -49,7 +49,7 @@ test("Claude Code: the session its record names", async () => {
       { what: "Live session record", detail: `~/.claude/sessions/${PID}.json · 00000000`, ok: true },
     ],
   });
-}, 30000);
+});
 
 test("Claude Code: the folder's three sessions, for a claude nothing names a session for and for a shell", async () => {
   const m = fakeMachine("m1");
@@ -73,7 +73,7 @@ test("Claude Code: the folder's three sessions, for a claude nothing names a ses
       newest,
     ],
   });
-}, 30000);
+});
 
 test("Claude Code: the folder's one session says when it was written, and a session not written yet is waited for", async () => {
   const m = fakeMachine("m1");
@@ -91,7 +91,7 @@ test("Claude Code: the folder's one session says when it was written, and a sess
       { what: "Transcript for that id", detail: "00000000….jsonl not written yet", ok: false },
     ],
   });
-}, 30000);
+});
 
 test("Codex: the session its command line resumes, else none yet", async () => {
   const m = fakeMachine("m1");
@@ -104,7 +104,7 @@ test("Codex: the session its command line resumes, else none yet", async () => {
     kind: "pending", id: null, via: null, watch: join(m.root, ".codex/sessions"), ...who,
     tried: [program, open, { what: "Session file the Codex daemon has open", detail: "none yet", ok: false }],
   });
-}, 30000);
+});
 
 test("Pi: the folder's newest session, and the choices when it was started before any", async () => {
   const m = fakeMachine("m1");
@@ -116,7 +116,7 @@ test("Pi: the folder's newest session, and the choices when it was started befor
   const r = await look({ name: "pi", argv: ["pi"], pid: late.pid });
   expect(r).toMatchObject({ kind: "pending", id: null, via: null, watch: join(m.root, ".pi/agent/sessions/--w-acme-web--") });
   expect(r.choices).toEqual([2, 1].map((n, i) => ({ mtime: at(n), size: null, path: files[i], label: `Prompt of session ${n}` })));
-}, 30000);
+});
 
 test("Cursor: the chat its command line resumes, and the choices when it was started before any", async () => {
   const m = fakeMachine("m1");
@@ -129,7 +129,7 @@ test("Cursor: the chat its command line resumes, and the choices when it was sta
   const r = await look({ name: "cursor-agent", argv: ["cursor-agent"], pid: late.pid });
   expect(r).toMatchObject({ kind: "pending", id: null, watch: join(m.root, ".cursor/projects/w-acme-web/agent-transcripts") });
   expect(r.choices).toEqual([2, 1].map((n, i) => ({ mtime: at(n), size: null, path: files[i], label: `Prompt of session ${n}` })));
-}, 30000);
+});
 
 test("OpenCode: the session the terminal's title names, and the choices when it was started before any", async () => {
   const m = fakeMachine("m1");
@@ -144,7 +144,7 @@ test("OpenCode: the session the terminal's title names, and the choices when it 
   expect(r.choices).toEqual([2, 1].map((n) => ({ mtime: at(n), size: null, path: `${db}#${openCodeId(n)}`, label: `Session ${n}` })));
   const far = await look({ name: "opencode", argv: ["opencode", "attach", "https://box.example:8443"] });
   expect(far.tried[1]).toEqual({ what: "Folder of the OpenCode server", detail: "https://box.example:8443 is on another machine", ok: false });
-}, 30000);
+});
 
 test("Antigravity: the conversation its command line names, written or not", async () => {
   const m = fakeMachine("m1");
@@ -153,4 +153,4 @@ test("Antigravity: the conversation its command line names, written or not", asy
   expect(await look({ name: "agy", argv: ["agy", "--conversation", ID(1)] })).toEqual({ kind: "found", id: ID(1), file, via: "argv", guess: false, ...who });
   expect(await look({ name: "agy", argv: ["agy", "--conversation", ID(2)] })).toEqual({ kind: "pending", id: ID(2), via: "argv", watch: join(m.root, ".gemini/antigravity-cli/brain"), ...who });
   expect(await look({ name: "agy", argv: ["agy"] })).toEqual({ kind: "pending", id: null, via: null, watch: join(m.root, ".gemini/antigravity-cli/brain"), ...who });
-}, 30000);
+});
