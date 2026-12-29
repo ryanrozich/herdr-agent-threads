@@ -3488,12 +3488,17 @@ export function openCounts(o) {
   return [done.length ? `So far: ${done.join(" · ")}` : "", tokens];
 }
 // The newest prompt a person typed, by the rule that gives a turn the prompt bubble: their own
-// sender, not a command line, with text. Plain text, its whitespace collapsed. Null when none.
+// sender, not a command line, with text. Plain text, its whitespace collapsed, and no more of it
+// than NEWEST_MAX characters: the card shows two lines, and what a look found is kept as long as
+// its session (budget.js lookOf). Null when none.
+export const NEWEST_MAX = 2000;
 export function newestPrompt(turns) {
   for (let i = (turns?.length ?? 0) - 1; i >= 0; i--) {
     const t = turns[i];
     if (t?.sender?.kind !== "you" || t.cmd) continue;
-    const text = String(t.prompt ?? "").replace(/\s+/g, " ").trim();
+    const text = String(t.prompt ?? "").trimStart().slice(0, 4 * NEWEST_MAX).replace(/\s+/g, " ").slice(0, NEWEST_MAX)
+      // Never half a character at the cut.
+      .replace(/[\uD800-\uDBFF]$/, "").trimEnd();
     if (text) return { text, ts: t.ts ?? null };
   }
   return null;
