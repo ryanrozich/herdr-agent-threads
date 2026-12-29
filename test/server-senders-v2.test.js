@@ -32,7 +32,7 @@ function session() {
 function slowServer() {
   const bin = mkdtempSync(join(tmpdir(), "threads-slow-sv2-"));
   writeFileSync(join(bin, "sh"), `#!${Bun.which("sh")}\nexec sleep 5\n`, { mode: 0o755 });
-  return made({ runMs: 1000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  return made({ runMs: 1000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, THREADS_SCRIPT_READ: "1" } });
 }
 
 test("hello lists senders.check, and gives open as revision 2 with the bounds of a senders list", async () => {

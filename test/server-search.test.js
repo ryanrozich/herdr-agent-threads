@@ -136,9 +136,11 @@ test("matches come in pages of limit, and after goes on from the last page", asy
 
 // A server whose scans pause after every turn, with the test's own pause between two slices:
 // at(k) runs in the k-th pause of the scans, so a test acts while a scan is among its slices.
+// Read by the script, so a search that comes meanwhile first waits for a process, and the pauses
+// counted until the older one ends are that one's alone.
 function sliced() {
   const st = { pauses: 0, at: new Map() };
-  st.srv = server({ searchSlice: 1, searchBreath: async () => { const k = ++st.pauses; await st.at.get(k)?.(); await new Promise((r) => setImmediate(r)); } });
+  st.srv = server({ env: { ...process.env, THREADS_SCRIPT_READ: "1" }, searchSlice: 1, searchBreath: async () => { const k = ++st.pauses; await st.at.get(k)?.(); await new Promise((r) => setImmediate(r)); } });
   return st;
 }
 

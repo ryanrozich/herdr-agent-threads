@@ -54,7 +54,8 @@ export function claudeOn(m, src, id = ID) {
 
 // A stand-in sh for the server's PATH that holds the read from the top (offset 0) while the hold
 // file is there, with the tail at twice span (64 KiB): the server then has only the file's last
-// span (32 KiB). hold() puts the hold file back (for a server started later), release() ends it.
+// span (32 KiB). THREADS_SCRIPT_READ keeps the whole read with the script, so there is an sh to
+// hold (server/extract.js starts none). hold() puts the hold file back (for a server started later), release() ends it.
 const SPAN = 32 * 1024;
 const SHIM = `#!/bin/sh
 if [ "$3" = "0" ]; then
@@ -69,7 +70,7 @@ export function heldRead(span = SPAN) {
   chmodSync(join(dir, "bin", "sh"), 0o755);
   const hold = join(dir, "hold");
   writeFileSync(hold, "");
-  return { opts: { tailMin: 2 * span, tailSpan: span, env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, SPAWN_HOLD: hold } }, hold: () => writeFileSync(hold, ""), release: () => rmSync(hold, { force: true }) };
+  return { opts: { tailMin: 2 * span, tailSpan: span, env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, SPAWN_HOLD: hold, THREADS_SCRIPT_READ: "1" } }, hold: () => writeFileSync(hold, ""), release: () => rmSync(hold, { force: true }) };
 }
 
 const made = [];

@@ -43,7 +43,7 @@ function slowScript() {
   const pids = join(bin, "pids");
   writeFileSync(join(bin, "sh"), `#!${Bun.which("sh")}\nsleep 30 &\necho $! >> ${pids}\nwait\n`, { mode: 0o755 });
   const started = () => (existsSync(pids) ? readFileSync(pids, "utf8").split("\n").filter(Boolean).map(Number) : []);
-  return { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, started };
+  return { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, THREADS_SCRIPT_READ: "1" }, started };
 }
 const kids = [];
 afterAll(() => { for (const pid of kids) { try { process.kill(pid, "SIGKILL"); } catch { /* ended */ } } });
@@ -225,7 +225,7 @@ test("a read past its deadline answers what it has, marked partial; calls past i
   const real = Bun.which("sh");
   writeFileSync(join(bin, "sh"), `#!${real}\nexec sleep 5\n`, { mode: 0o755 });
   // runMs: the stand-in is ended a second in, so the test leaves no process behind.
-  const server = made({ runMs: 1000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  const server = made({ runMs: 1000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, THREADS_SCRIPT_READ: "1" } });
   const conn = server.connection();
   const addr = session();
   const at = Date.now();
@@ -247,7 +247,7 @@ test("an error says whether to try again: a failed read is read_failed with retr
   const bin = mkdtempSync(join(tmpdir(), "threads-fail-"));
   const real = Bun.which("sh");
   writeFileSync(join(bin, "sh"), `#!${real}\necho "no such reader" >&2\nexit 3\n`, { mode: 0o755 });
-  const server = made({ env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  const server = made({ env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, THREADS_SCRIPT_READ: "1" } });
   const r = JSON.parse(await server.handle(JSON.stringify({ id: 1, v: 1, op: "open", ...session() })));
   expect(r.error?.code).toBe("read_failed");
   expect(r.error?.retry).toBe("later");

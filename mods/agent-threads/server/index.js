@@ -6,8 +6,9 @@
 // the same connection has in flight, and closing the connection ends all of them.
 //
 // Each session is built as the mod's own reader builds it (main.js Threads.read), from the
-// same extractors run as child processes, and nothing of the budget: the server only reads
-// transcripts and writes nothing.
+// same extractors, and nothing of the budget: the server only reads transcripts and writes
+// nothing. A Claude Code transcript is read in this process (extract.js), the rest, and what
+// that leaves, by the scripts run as child processes.
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -20,6 +21,7 @@ import { countSender, parseSenders } from "../core/senders.js";
 import { CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
 import { createSearchIndex, indexable } from "./searchindex.js";
 import { watchSession, watchFolder } from "./watch.js";
+import { extractChunk } from "./extract.js";
 import { imagePage, imageStore } from "./image.js";
 import { readThinking, seekArgs, thinkArgs, thinkChunks, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
 import { newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
@@ -34,6 +36,10 @@ const READ_ERR_CHARS = 200;
 const RUN_MS = 120000;
 // How long a session's watchers stay after its last follow returned.
 const WATCH_KEEP_MS = 30000;
+// The least time between two reads that a followed session's changes start: the first change
+// after a quiet time is read at once, and those of a burst together, so a line every few
+// milliseconds does not make a push each.
+export const READ_GAP_MS = 250;
 // The sessions held stay while they take no more than KEEP_BYTES of memory together (heldBytes).
 // Past it the ones unused for ACTIVE_MS go, the one asked for longest ago first; one with a
 // follow out, a read or a marking going stays, and counts as used when that ends. A cursor
@@ -155,9 +161,8 @@ function readArgs(e, offset, chunk) {
   return [script("extract.sh"), e.file, String(offset), String(chunk), e.harness];
 }
 
-// Reads e's session from its offset to the end (core/read.js), with the extractor run as a child
-// process. No budget and no pauses: the session is whole between two awaits. onChunk runs after
-// each applied chunk.
+// Reads e's session from its offset to the end (core/read.js). No budget and no pauses: the
+// session is whole between two awaits. onChunk runs after each applied chunk.
 export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}) {
   const s = e.s;
   const read = readSession(s, { now, seen: e.watched === true, restart: () => { restart(e); } });
@@ -186,7 +191,10 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}
   e.watched = true;
   s.error = null;
 }
+// script: a tail's read (tailOf), which stays with the script.
 async function extract(e, chunk) {
+  const out = e.script ? null : await extractChunk({ file: e.file, offset: e.s.offset, max: chunk, harness: e.harness, env: e.env, ms: e.runMs });
+  if (out !== null) return out;
   const r = await run(readArgs(e, e.s.offset, chunk), e.env, e.runMs);
   if (r.code !== 0) throw new ReadFailed(r.code, r.stderr);
   return r.stdout;
@@ -632,7 +640,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     }
     if (tl.dead) return null;
     if (!tl.reading && (!tl.ready || size > tl.s.offset)) {
-      const te = { file: e.file, harness: e.harness, env: e.env, runMs: e.runMs, s: tl.s };
+      const te = { file: e.file, harness: e.harness, env: e.env, runMs: e.runMs, s: tl.s, script: true };
       // A file replaced while its tail is read has no tail to show, and a tail the session let
       // go of (read to its end, forgotten, the server closed) stops at its next chunk.
       const stop = (why) => { throw new Error(why); };
@@ -1013,7 +1021,19 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     cancel(e.keep);
     e.keep = null;
     if (e.watch) return;
-    const changed = () => { if (e.follows.size) pull(e).catch(() => {}); };
+    let due = false;
+    let last = Number.NEGATIVE_INFINITY;
+    const changed = async () => {
+      if (due || !e.follows.size) return;
+      due = true;
+      // A read under way ends first, so what it brought is sent before the next one starts.
+      if (e.reading) await e.reading.catch(() => {});
+      const left = last + READ_GAP_MS - performance.now();
+      if (left > 0) await sleep(left);
+      due = false;
+      last = performance.now();
+      if (e.follows.size && !closed) pull(e).catch(() => {});
+    };
     const stops = [watchSession({ file: e.file, harness: e.harness, db: e.db }, changed)];
     if (e.harness !== "opencode") {
       stops.push(watchFolder(dirname(e.file), (paths) => {
