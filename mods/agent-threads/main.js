@@ -899,24 +899,22 @@ const SERVER_START_FAR_MS = 10000;
 // mod has no setTimeout, so the hellos themselves (each one an exec) pace the wait. A hello that
 // could not run at all ends at once, so a short sleep on this computer paces those: without it a
 // dropped link gets hundreds of calls in the 10 s. ask: what asks whether it answers (wsOnce on
-// this computer); what it gave (its h) is given back in place of true. wanted: whether who asks
-// still wants the server. A start none of those who asked wants any more ends with no terminal
-// run (the switch turned off, localWsInfo).
-function startServer(on, dir, hash, ask = helloOnce, wanted = () => true) {
+// this computer); what it gave (its h) is given back in place of true.
+function startServer(on, dir, hash, ask = helloOnce) {
   const starts = (windowState().serverStarts ??= new Map());
-  // One the build before a mod update has out is a promise with no wants: joined as it is.
-  const was = starts.get(on);
-  if (was) { was.wants?.push(wanted); return was; }
-  const wants = [wanted];
-  const p = startServerNow(on, dir, hash, ask, () => wants.some((w) => w())).catch(() => false).finally(() => starts.delete(on));
-  starts.set(on, Object.assign(p, { wants }));
+  if (starts.has(on)) return starts.get(on);
+  const p = startServerNow(on, dir, hash, ask).catch(() => false).finally(() => starts.delete(on));
+  starts.set(on, p);
   return p;
 }
-async function startServerNow(on, dir, hash, ask, wanted) {
+// On this computer only the window's link asks for a server, so a start ends, with no terminal run,
+// once the window has none (the switch turned off). One opened meanwhile joins it.
+async function startServerNow(on, dir, hash, ask) {
   const here = (t) => (on ? String(t.address ?? "").startsWith(`${on}/`) : !String(t.address ?? "").includes("/"));
   const listed = () => terminals().some((t) => t.name === serverName(hash) && here(t));
   let ran = false;
-  for (const until = Date.now() + (on ? SERVER_START_FAR_MS : SERVER_START_MS); Date.now() < until && wanted();) {
+  for (const until = Date.now() + (on ? SERVER_START_FAR_MS : SERVER_START_MS); Date.now() < until;) {
+    if (!on && !windowState().ws) return false;
     if (!ran && !listed()) {
       ran = true;
       if (!(await runServer(on, dir, hash))) return false;
@@ -992,9 +990,9 @@ const searchStamp = (s) => `${s.turns.length}.${droppedOf(s)}.${s.version ?? 0}`
 // the socket shows the server and its version, and a server that does not outlive the call that
 // started it closes the socket. The same call says hello where that is no answer, so scripts not
 // in place, or a Node that cannot run the server, cost no call more.
-// wanted: whether the link that asks is still the window's. Let go of meanwhile (the switch turned
-// off), it has no scripts written here and no server started.
-async function localWsInfo(wanted = () => true) {
+// With the window's link let go meanwhile (the switch turned off), no scripts are written here
+// and no server is started (startServerNow).
+async function localWsInfo() {
   forgetMachine(null);
   const core = await readCore();
   const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
@@ -1004,7 +1002,7 @@ async function localWsInfo(wanted = () => true) {
   const info = parseWsInfo(r);
   if (info) return info;
   let dir = r.code === 7 ? String(r.stdout).trim() : null;
-  if (!wanted()) return null;
+  if (!windowState().ws) return null;
   if (!dir) {
     const m = await machineOf(null, r).catch(() => null);
     if (isNodeWhy(m?.serverWhy)) setLocalNo(m.serverWhy);
@@ -1013,7 +1011,7 @@ async function localWsInfo(wanted = () => true) {
     const one = await wsOnce(null, dir);
     if (one.h || one.code !== 7) return one.h;
   }
-  return (await startServer(null, dir, core.hash, wsOnce, wanted)) || null;
+  return (await startServer(null, dir, core.hash, wsOnce)) || null;
 }
 // core/rpc.sh --ws on this computer, once, answered as helloOnce answers.
 async function wsOnce(_on, dir) {

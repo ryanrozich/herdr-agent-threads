@@ -142,11 +142,14 @@ test("a start one link has asked for goes on for the link that joined it, after 
   const gate = new Promise((r) => { free = r; });
   H.hcRunHook = async (on) => { if (on == null) await gate; return null; };
   await offWhen(v, cx, () => localStarts().length === 1);
+  const starts = windowState().serverStarts;
+  let joined = 0;
+  starts.get = (on) => { joined++; return Map.prototype.get.call(starts, on); };
   const first = hellos();
   v.action("serverLocal", cx);
   expect(await waitFor(() => hellos() === first + 1)).toBe(true);
   // The second link's look is answered (the scripts are in place, no server yet): it joins.
-  expect(await waitFor(() => windowState().serverStarts.get(null)?.wants.length === 2)).toBe(true);
+  expect(await waitFor(() => joined === 1)).toBe(true);
   expect(link().state).toBe("opening");
   free();
   expect(await waitFor(() => onServer(v))).toBe(true);
