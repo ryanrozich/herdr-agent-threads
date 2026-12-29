@@ -199,9 +199,10 @@ test("the wider count is for an interface font of the person's own only, by eith
     expect(wide[0]).toBeGreaterThan(usual[0]);
     expect(at({ ui_font_family: "Some Mono" })).toEqual(wide);
     // The cut whose taller column is shortest at the count the card's height uses.
-    for (let paneW = 780; paneW < 1100; paneW++) {
+    const sheets = [groups, ...[null, HERDR].flatMap((herdr) => [keySheet("q", { herdr }), keySheet("q", { outline: false, herdr }), ...[false, true, "tabs"].map((call) => keySheet("q", { ledger: true, call, timeline: true, herdr }))])];
+    for (const [i, g] of sheets.entries()) for (let paneW = 780; paneW < 1100; paneW += 4) {
       v.paneW = paneW;
-      expect([paneW, v.keySheetH(groups)]).toEqual([paneW, 36 + 20 + 8 + Math.min(...cuts(groups, v.keySheetTextW() * (6.2 / 8.2)))]);
+      expect([i, paneW, v.keySheetH(g)]).toEqual([i, paneW, 36 + 20 + 8 + Math.min(...cuts(g, v.keySheetTextW() * (6.2 / 8.2)))]);
     }
   } finally { H.herdrSettings = own; }
 });
