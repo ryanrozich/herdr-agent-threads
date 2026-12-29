@@ -1,0 +1,60 @@
+# How Catalyst v2 sets up and checks this repository. None of this needs a secret.
+
+# The title becomes the commit on main, so it has to be a Conventional Commit.
+pull_request_title = "fix: {title} ({id})"
+
+setup = [
+  "npm install --global --prefix ~/.local bun@1.4.2",
+
+  # The checks need jq 1.7. Version 1.6, which Debian 12 has, cannot read core/extract.jq.
+  '''
+mkdir -p ~/.local/bin && cd ~/.local/bin &&
+  curl -fsSL -o jq https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-amd64 &&
+  echo "5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5  jq" | sha256sum -c - && chmod +x jq
+''',
+
+  # Debian's own packages of the other tools, unpacked in the home folder, because a sandbox has no root.
+  '''
+set -e
+d=$HOME/.local/debs
+mkdir -p "$d/state/lists/partial" "$d/cache/archives/partial"
+apt() { apt-get -qq -o Dir::State="$d/state" -o Dir::State::status=/var/lib/dpkg/status -o Dir::Cache="$d/cache" -o Debug::NoLocking=1 "$@"; }
+apt update
+apt install --yes --no-install-recommends --download-only lsof rsync shellcheck sqlite3
+for deb in "$d"/cache/archives/*.deb; do dpkg -x "$deb" "$d/root"; done
+for tool in lsof rsync shellcheck sqlite3; do
+  printf '#!/bin/sh\nLD_LIBRARY_PATH=%s exec %s "$@"\n' "$d/root/usr/lib/$(uname -m)-linux-gnu" "$d/root/usr/bin/$tool" > ~/.local/bin/$tool
+  chmod +x ~/.local/bin/$tool
+  command -v $tool
+done
+''',
+]
+
+check = [
+  "bunx @biomejs/biome@2.6.4 lint",
+  "sh test/lint-size.sh",
+  "shellcheck -S warning $(git ls-files '*.sh')",
+  '''for f in mods/*/core/extract*.jq; do echo '"x"' | jq -R -f "$f" > /dev/null || exit 1; done''',
+  # All tests, in eight parts at once, because one after the other they take over 30 minutes.
+  # Some tests depend on how fast the machine is. Three of them fail in a sandbox even with nothing
+  # changed, so they are left out here and only GitHub's "check" runs them. Other files that fail
+  # are run once more, alone.
+  # Not "bun test --parallel": Bun 1.4.2 hangs there, in tests that run a script with spawnSync.
+  '''
+out=$(mktemp -d)
+only='^(?!draw time: a session of 2,000 turns|the hold is for a conversation whose last full re-wrap|the opening: last active is the file.s last write)'
+for i in 1 2 3 4 5 6 7 8; do
+  sh test/leftover-check.sh -t "$only" --shard=$i/8 --timeout=30000 --reporter=junit --reporter-outfile=$out/$i.xml > $out/$i.log 2>&1 || echo $i >> $out/failed &
+done
+wait
+[ -e $out/failed ] || exit 0
+again=""
+for i in $(cat $out/failed); do
+  files=$(grep -oE '<testsuite name="test/[^"]*"[^>]* failures="[1-9]' $out/$i.xml | cut -d'"' -f2 | sort -u)
+  [ -n "$files" ] || { tail -n 60 $out/$i.log; exit 1; }
+  again="$again $files"
+done
+echo "Failed while eight parts ran at once, so run again alone:" $again
+sh test/leftover-check.sh -t "$only" --timeout=30000 --retry=2 $again
+''',
+]
