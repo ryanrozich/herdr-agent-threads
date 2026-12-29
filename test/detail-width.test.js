@@ -506,6 +506,25 @@ test("a drag let go at the width it started from keeps nothing and writes nothin
   expect(layout(b.v).detailW).toBe(640);
 });
 
+// The dock's own width there is 360.5 px, and a drag ends at a whole px.
+test("where the dock's own width is a fraction of a px, a drag let go where it began keeps nothing: at 1,600 px the detail is 500 px", async () => {
+  H.keepSettings = true;
+  H.herdrSettings = { font_family: "Mono", zoom: 2 };
+  const { v, cx } = await detailPane(["a pane along the bottom", 1460.5, true, "bottom", "bottom", 360.5]);
+  expect(layout(v).detailW).toBe(360.5);
+  const e = edge(v, cx);
+  e.press(1000);
+  e.move(960);
+  expect(layout(v).detailW).toBe(381);
+  e.move(1000);
+  e.up();
+  await settled(cx);
+  expect([settingsWrites.length, v.trajReport().detailKept]).toEqual([0, null]);
+  // The size event is in window px, twice the pane's at this zoom.
+  resize(v, cx, 3200);
+  expect(layout(v).detailW).toBe(500);
+});
+
 test("with a width kept, a drag let go where it started writes nothing more, and one kept for a wider pane is not cut to the narrower pane it was shown in", async () => {
   H.keepSettings = true;
   const fits = await detailPane(RIGHT);
