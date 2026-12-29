@@ -12425,7 +12425,8 @@ export default class Threads extends View {
     Object.assign(o, { shows: s, mtime: null, newest: null, v: null, stats: null, chart: null });
   }
   // What the loading state shows now (ui.js openLines). The counts are summed again only when
-  // the session changed, as the status line's are (statusStats, whose tokens these are).
+  // the session changed, as the status line's are (statusStats): those, and after a trim the
+  // counts of the turns that went with them (budget.js countsBefore).
   openInfo(s) {
     const o = this.opening;
     this.openSwitch(s);
@@ -12441,9 +12442,8 @@ export default class Threads extends View {
       o.v = v;
       // With the turns the memory budget let go of as the session was read (budget.js trim).
       const gone = countsBefore(s);
-      this.statusStats();
-      const held = this.statusMemo?.sums ?? turnSums([]);
-      const st = sumsStats(gone ? addSums(gone.sums, held) : held);
+      const shown = this.statusStats();
+      const st = gone ? sumsStats(addSums(gone.sums, this.statusMemo.sums)) : shown;
       const turns = s.turns.length + (gone?.turns ?? 0);
       let prompts = gone?.prompts ?? 0;
       for (const t of s.turns) if (isPrompt(t)) prompts++;

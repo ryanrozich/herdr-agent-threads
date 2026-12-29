@@ -3,18 +3,18 @@
 // and the cache share are of everything read so far. Made-up sessions only.
 import { test, expect } from "bun:test";
 import * as budget from "../mods/agent-threads/budget.js";
-import { addSums, apply, newSession, sessionStats, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
+import { addSums, apply, newSession, rewindTail, sessionStats, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
 import { fixture, settle, setup, H, makeCx, Threads, unsliced } from "./render-harness.js";
 
 setup();
 const T0 = Date.UTC(2026, 10, 1, 9);
 
-// Turn i of a made-up session: every third one another agent's, each with a call and its tokens,
+// Turn i of a made-up session: every third one another agent's, every tenth a command line, each with a call and its tokens,
 // which differ from turn to turn so that a turn counted twice or never shows.
 function add(s, from, to) {
   for (let i = from; i < to; i++) {
     const ts = new Date(T0 + i * 60000).toISOString();
-    apply(s, { k: "p", o: i % 3 === 2 ? "peer" : "human", ts, t: i % 3 === 2 ? `<teammate-message teammate_id="helper-a">\nnote ${i}\n</teammate-message>` : `prompt ${i}` });
+    apply(s, { k: "p", o: i % 3 === 2 ? "peer" : "human", ts, ...(i % 10 === 0 ? { cmd: true } : {}), t: i % 3 === 2 ? `<teammate-message teammate_id="helper-a">\nnote ${i}\n</teammate-message>` : `prompt ${i}` });
     apply(s, { k: "u", id: `call${i}`, n: "Read", ts });
     apply(s, { k: "m", id: `m${i}`, m: "claude-opus-5-5", u: { i: 10 + i, o: 5, cr: 100 * (i % 4), cc: 7 }, ts });
     apply(s, { k: "t", ts, t: `reply ${i}` });
@@ -49,7 +49,7 @@ test("the counts of a session shown in part are of every turn read, and grow by 
   const s = made(60);
   const card = await cardOf(s);
   const before = card.read();
-  expect(before).toEqual({ turns: 60, prompts: 40, tools: 60, tokens: 60 * 22 + (59 * 60) / 2, cachePct: expect.any(Number) });
+  expect(before).toEqual({ turns: 60, prompts: 36, tools: 60, tokens: 60 * 22 + (59 * 60) / 2, cachePct: expect.any(Number) });
   cut(s, 20);
   expect(budget.droppedOf(s)).toBeGreaterThan(30);
   expect(card.read()).toEqual(before);
@@ -65,7 +65,7 @@ test("a session opened at its end counts what it holds, and so does one that too
   const s = made(30);
   budget.openTail(s, 500);
   const card = await cardOf(s);
-  expect(card.read()).toMatchObject({ turns: 30, prompts: 20, tools: 30 });
+  expect(card.read()).toMatchObject({ turns: 30, prompts: 18, tools: 30 });
   // A trim of it does not make the 500 turns before known.
   cut(s, 20);
   expect(budget.countsBefore(s)).toBeNull();
@@ -80,12 +80,28 @@ test("a session opened at its end counts what it holds, and so does one that too
   expect(budget.droppedOf(b)).toBe(k - 5);
   expect(await cardOf(b).then((c) => c.read())).toMatchObject({ turns: 30 - k + 5, tools: 30 - k + 5 });
   expect(budget.growHead(b, first.slice(0, k - 5))).toBe(k - 5);
-  expect(await cardOf(b).then((c) => c.read())).toMatchObject({ turns: 30, prompts: 20, tools: 30 });
+  expect(await cardOf(b).then((c) => c.read())).toMatchObject({ turns: 30, prompts: 18, tools: 30 });
   // One that was cut, then opened at its end: what went before belongs to the old list.
   const e = made(30);
   cut(e, 12);
   budget.openTail(e, 200);
   expect(await cardOf(e).then((c) => c.read())).toMatchObject({ turns: e.turns.length });
+}, 30000);
+
+// OpenCode's last turns come again with each read until they are settled (rewindTail).
+test("OpenCode turns that went before they were settled are not counted twice when they come again", async () => {
+  const oc = () => newSession("ses_madeup1", "/made/up/opencode.db#ses_madeup1");
+  for (const settled of [4, 0]) {
+    const s = oc();
+    add(s, 0, settled);
+    if (settled) apply(s, { k: "settle", id: "a1" });
+    add(s, settled, 8);
+    cut(s, 2);
+    expect(s.turns.length).toBeLessThan(settled || 8);
+    rewindTail(s);
+    add(s, settled, 8);
+    expect(await cardOf(s).then((c) => c.read())).toEqual(await cardOf(add(oc(), 0, 8)).then((c) => c.read()));
+  }
 }, 30000);
 
 test("a session read again from its start counts from nothing", () => {

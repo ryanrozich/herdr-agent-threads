@@ -9,6 +9,7 @@
 // mod release what the copies it replaces still hold (releaseOlder).
 import { carryIds } from "./core/ids.js";
 import { turnSums } from "./core/turns.js";
+import { harnessOfFile } from "./harness.js";
 import { fileKey } from "./remote.js";
 
 const MiB = 1024 * 1024;
@@ -266,7 +267,10 @@ export function cutHead(s, k) {
   m.start ??= firstTime(went);
   const dropped = new Set(went);
   // What the turns that went add to the counts so far (countsBefore), while every one is known.
-  if (!m.dropped || m.counts) m.counts = countTurns(went, m.counts);
+  // OpenCode's turns past the last settled one come again with the next read (core/turns.js
+  // rewindTail), so one of those is not counted here.
+  const kept = harnessOfFile(s.file) === "opencode" ? went.slice(0, s.settled ?? 0) : went;
+  if (!m.dropped || m.counts) m.counts = countTurns(kept, m.counts);
   // A repeated prompt keeps its count among the whole session's (core/ids.js), so pins match.
   m.ids = carryIds(went, s.turns, m.ids);
   s.version++;
