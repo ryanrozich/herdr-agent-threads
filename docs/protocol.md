@@ -573,7 +573,7 @@ An export of over 268,435,456 characters answers `read_failed` with `retry` `no`
 
 ### `pins`
 
-Answers the pins this machine keeps for a session: the mod's own, from `data/agent-threads/pins.json` in Herdr's folder (`HERDR_APP_HOME`, or `~/.config/herdr-app`). The file is read again for each request, so the reply has what a pane saved a moment ago. It asks nothing of the session the server holds, and the transcript need not be there.
+Answers the pins this machine keeps for a session: the mod's own, from `data/agent-threads/pins.json` in Herdr's folder (`HERDR_APP_HOME`, or `~/.config/herdr-app`). That is the folder the server was started with: a user's daemon is one for every Herdr of theirs, so with a second Herdr in a folder of its own it answers from the folder of the one that started it. The file is read again for each request, so the reply has what a pane saved a moment ago. It asks nothing of the session the server holds, and the transcript need not be there.
 
 | Request field | Value |
 | --- | --- |
@@ -590,12 +590,12 @@ A pin:
 
 | Field | Value |
 | --- | --- |
-| `id` | The turn it is on: the prompt's time in seconds, a hash of its text and a count for repeats, with `\|` between. An `export` gives each turn's as `extra.turn_id`. A turn's number can change, its id does not. |
-| `n` | The turn's number when it was pinned. |
+| `id` | The turn it is on: the prompt's time in seconds, a hash of its text and a count for repeats, with `\|` between. A turn that began by itself has `w:` and its kind in place of the hash, and one with no time has `-` for the seconds. An `export` gives each turn's as `extra.turn_id`. A turn's number can change, its id does not. |
+| `n` | The turn's number, as a pane last saw it. |
 | `text` | The first line of the prompt, at most 80 characters. |
 | `at` | When it was pinned, in milliseconds. |
 | `seen` | How much of the turn the person had seen: `len`, the reply's length, and `fu`, its follow-ups. A longer reply is new to them. |
-| `anchor` | Where in the turn they were reading, the pane's own `[part, place]`. Left out or `null` at the turn's top. |
+| `anchor` | Where in the turn they were reading, in the pane's own names: `[part, place]`, or `["head"]` for the turn's heading. `place` may be `null`. Left out when the pane has no place for it, and then it is the turn's top. |
 
 ## Sender rules
 
@@ -728,7 +728,7 @@ An error reply has a `code` from this list, a `message` for a person, and `retry
 | `bad_version` | `no` | `v`, or every version in hello's `versions`, is not one the server speaks. The error's `versions` field lists those it has. For `ledger`: `lv` is not the server's ledger version. |
 | `unknown_op` | `no` | The server has no such op. |
 | `bad_cursor` | `restart` | A `next` token of `turns` or `ledger` from another server run, or from before the session was read again, or of a `detail` result or an `export` the server no longer keeps. Start the pull over. |
-| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `pins`: the pins file does not parse, and nothing is guessed from it. For `image`: the prompt's line or its images were not found, and `retry` is `no`. For `export`: it is too large for the server, and `retry` is `no`. |
+| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `pins`: the pins file cannot be read or does not parse, and nothing is guessed from it, or the session's pins are over the reply limit. For `image`: the prompt's line or its images were not found, and `retry` is `no`. For `export`: it is too large for the server, and `retry` is `no`. |
 | `internal` | `later` | A fault in the server. |
 | `bad_token` | `no` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
 | `cancelled` | `no` | The request was ended by `cancel`, or its connection closed, or it was a `search` that a newer search on the same `stream` took the place of. |

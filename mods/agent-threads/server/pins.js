@@ -36,6 +36,6 @@ export function pinsRead(appHome) {
 // The session's pins and their version; error when the file is not a pins file.
 export function pinsOf(text, key) {
   const { store, error } = parsePins(text);
-  const pins = (Object.hasOwn(store.sessions, key) ? store.sessions[key].pins : null) ?? [];
-  return { store, error, pins, version: pinsVersion(pins) };
+  const pins = store.sessions[key]?.pins ?? [];
+  return { error, pins, version: pinsVersion(pins) };
 }

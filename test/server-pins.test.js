@@ -3,15 +3,15 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { MOD } from "../mods/agent-threads/name.js";
 import { harnessOfFile, idOfFile } from "../mods/agent-threads/harness.js";
 import { PIN_LIMIT, pinsText } from "../mods/agent-threads/pins.js";
 import { sessionKeyOn } from "../mods/agent-threads/remote.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { appHomeOf, pinsFile, pinsKey } from "../mods/agent-threads/server/pins.js";
-import { capabilities, check } from "../mods/agent-threads/server/protocol.js";
-import { modDir, serve } from "./server-harness.js";
+import { CAP, capabilities, check } from "../mods/agent-threads/server/protocol.js";
+import { daemonEnv, modDir, rpcRun, serve, stopDaemons } from "./server-harness.js";
 
 setDefaultTimeout(60000);
 
@@ -47,7 +47,12 @@ test("a session's 3 pins are read with a version, and a change to them gives ano
   M.put(store({ [KEY]: three.slice(1) }));
   const less = (await M.ask(session)).ok;
   expect(less.pins).toEqual(three.slice(1));
-  expect(less.version).not.toBe(r.version);
+  const versions = new Set([r.version, less.version]);
+  for (const other of [[pin(2), pin(1), pin(3)], [{ ...pin(1), text: "Other" }, pin(2), pin(3)], [pin(1), pin(2), { ...pin(3), seen: { len: 30, fu: 1 } }]]) {
+    M.put(store({ [KEY]: other }));
+    versions.add((await M.ask(session)).ok.version);
+  }
+  expect(versions.size).toBe(5);
 });
 
 test("a session on another machine has pins of its own", async () => {
@@ -69,6 +74,12 @@ test("a session with no pins, a machine with no pins file and one with no Herdr 
 test("a pins file that does not parse is an error, not an empty list", async () => {
   const M = machine('{ "version": 1, "sessions": {');
   expect((await M.ask(session)).error).toMatchObject({ code: "read_failed", message: "pins.json is not valid JSON", retry: "later" });
+  // So is one that is there and cannot be read, with no path in what it says.
+  const away = machine(null);
+  mkdirSync(pinsFile(away.appHome));
+  expect((await away.ask(session)).error).toMatchObject({ code: "read_failed", message: "pins.json cannot be read (EISDIR)", retry: "later" });
+  M.put(store({ [KEY]: [{ ...pin(1), more: "x".repeat(CAP) }] }));
+  expect((await M.ask(session)).error).toMatchObject({ code: "read_failed", message: "the session's pins are over the reply limit" });
   M.put("[]\n");
   expect((await M.ask(session)).error.code).toBe("read_failed");
 });
@@ -103,6 +114,16 @@ test("the server a client starts reads the pins of the person's own Herdr folder
   const S = serve({ HERDR_APP_HOME: M.appHome });
   try { expect((await S.ask({ op: "pins", ...session })).ok.pins).toEqual([pin(1)]); } finally { S.close(); }
   expect(readFileSync(pinsFile(M.appHome), "utf8")).toContain(KEY);
+});
+
+test("the daemon reads them from the Herdr folder of its home", async () => {
+  const home = mkdtempSync(join(tmpdir(), "threads-pins-"));
+  const env = { ...daemonEnv(home, 20000) };
+  delete env.HERDR_APP_HOME;
+  const to = pinsFile(appHomeOf(env));
+  mkdirSync(dirname(to), { recursive: true });
+  writeFileSync(to, store({ [KEY]: [pin(1)] }));
+  try { expect((await rpcRun(env, { op: "pins", ...session })).reply.ok.pins).toEqual([pin(1)]); } finally { await stopDaemons([home]); rmSync(home, { recursive: true, force: true }); }
 });
 
 test("hello lists the op, and on must name a machine", () => {
