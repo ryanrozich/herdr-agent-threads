@@ -4,6 +4,8 @@
 import { test, expect, describe, beforeAll } from "bun:test";
 import { allPins, closed, editors, EXEC_LIMIT_S, fixture, heldClock, hostReads, keyBinds, lacking, mdSources, overlays, pane, pinPane, pinsIdle, PINS, probeFrame, saved, scrollHandles, settingsWrites, setup, stubHas, views, work, H } from "./render-harness.js";
 
+setup();
+
 const DEFAULTS = {
   calls: 0,
   rec: null,
