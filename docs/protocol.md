@@ -588,7 +588,7 @@ Starts pushes for one session. A connection can hold several subscriptions.
 
 Reply: `sub` (the subscription's number, for its pushes and for `unsubscribe`) and `credits` (the connection's number now). With `search` also `sv`, the search version.
 
-A push follows whenever the session is past the subscription's cursor (with `search`, when a match changed):
+A push follows whenever the session is past the subscription's cursor (with `search`, see "A search's pushes"):
 
 ```json
 { "v": 1, "push": 1, "sub": 1, "kind": "appended", "since": null, "ok": { } }
@@ -608,8 +608,8 @@ A push follows whenever the session is past the subscription's cursor (with `sea
 | `updated` | Turns changed and none was added. | As `appended`. |
 | `replaced` | The subscription's cursor went stale. Drop what is held and pull every turn with `turns`. With `search` the push has every match itself. | `cursor` and `count`. With `search`, see "A search's pushes". |
 | `new` | Other transcripts appeared in the session's folder. | `fresh` (their paths) and `cursor`. |
-| `ended` | The transcript went away. | `cursor` and `missing: true`. |
-| `matches` | Only for a subscription with `search`: its matches changed. | See "A search's pushes". |
+| `ended` | The transcript went away. | `cursor` and `missing: true`. With `search`, `cursor` is the subscription's own, and may be `null`. |
+| `matches` | Only for a subscription with `search`: its matches, or what changed in them. | See "A search's pushes". |
 
 After an `appended`, `updated`, `replaced` or `matches` push the subscription's cursor is the push's `ok.cursor`. `new` and `ended` leave it where it was. When an `appended` or `updated` push has a `next` that is not `null`, its turns did not all fit: pull the rest with `turns`, sending the push's `since` and that `next`.
 
@@ -621,27 +621,27 @@ With `search` a subscription follows one search in place of the session's turns.
 
 `search` has two keys, and any other is refused in both versions: `q`, the words, as in the `search` op, and `sv`, optional, the search version the client speaks (any other than the server's is refused with `bad_version`).
 
-The `cursor` is `null`, or the cursor of the state the client's matches are of: the `cursor` of its last push, or that of the first page of a `search` for the same words. With `null` the first push has every match, and is sent also when there is none. With a cursor the session has not moved past, nothing is sent until a match changes.
+The `cursor` is `null`, or the cursor of the state the client's matches are of: the `cursor` of its last push, whatever its kind, or that of the first page of a `search` for the same words. With `null` the first push has every match, and is sent also when there is none. When the session moved past the cursor, a first push comes too, with a match changed or not. When it did not, nothing is sent until a match changes. For a transcript the server already knows to be gone nothing is sent until it is back, except that a stale cursor is answered with `replaced`.
 
 The `ok` of a `matches` or a `replaced` push:
 
 | Field | Value |
 | --- | --- |
 | `sv` | The search version. |
-| `from` | `null`: the push names what changed since the last one. A number: `matches` is every match after turn `from`. It is 0 for a push of every match, and higher for a client that came back with a cursor, when the turns up to it did not change. |
-| `matches` | A list of `{ n, in }`, as `search` answers, in order. With `from` `null`: the turns that match now and did not, and those whose `in` changed. |
+| `from` | `null`: the push names what changed since the last one, and what did not fit in it. A number: `matches` is every match after turn `from`. It is 0 for a push of every match, and higher for a client that came back with a cursor, when the turns up to it did not change. |
+| `matches` | A list of `{ n, in }`, as `search` answers, in order. With `from` `null`: the matches the client was not sent yet, and those whose `in` changed. |
 | `gone` | The numbers of the turns that no longer match, in order. Empty when `from` is a number. |
 | `count` | How many matches the whole session has. |
 | `turns` | How many turns the session has. |
-| `next` | `null`, or, when the matches did not all fit, the number of the last one sent. Get the rest with `search`: the same `q`, and `after` set to `next`. |
-| `cursor` | The state the push is of, and the subscription's cursor from here on. |
+| `more` | `true`: not all of it fit, and the rest follows in the next pushes by itself, as credit allows. |
+| `cursor` | The subscription's cursor from here on. With `more` it is still the one from before the push (`null` when there was none), so a client that subscribes again before the rest came misses nothing. |
 | `loaded`, `missing` | As in `open`. With `loaded` false the matches are of the part read so far. |
 
 To take a push: when `from` is a number, drop the matches held after that turn. Then drop those in `gone`, and put in those of `matches`, each in place of one held for the same turn.
 
-No push is sent when the session changed and no match did, so a turn that grows and matches already gives none. A push names at most 20,000 turns, which keeps it under the reply limit. When more changed than that, it has every match from the first change on, with `from`.
+A change of the session that changes no match gives no push, so a turn that grows and matches already gives none. Three pushes can come with no match changed: the first one, one that says `loaded` changed, and the last one after a `more` whose rest stopped matching. A push names at most 20,000 turns, which keeps it under the reply limit.
 
-`replaced` says that the cursor was stale, or that the transcript was read again from its top. Its `from` is 0 and it has every match, so there is nothing to pull but a `next`.
+`replaced` says that the cursor was stale, or that the transcript was read again from its top. Its `from` is 0 and it starts every match over, so there is nothing to pull.
 
 The server looks through the whole session once, for the first push, and after that only at the turns from the first one that changed. It looks only while the connection has credit.
 

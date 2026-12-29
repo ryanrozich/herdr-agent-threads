@@ -4,7 +4,7 @@
 // earlier connection missed from the cursor of its last push. `apply` below is the client the
 // page describes; after each story what it holds is what the `search` op answers.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { matchPlace } from "../mods/agent-threads/core/turns.js";
@@ -117,7 +117,7 @@ test("a new match is pushed: the turn, and the count for the whole session", asy
   appendFileSync(file, turn("One more error"));
   expect(await until(() => c.pushes.length)).toBe(true);
   expect(c.pushes[0]).toMatchObject({ v: 1, push: 1, sub: r.ok.sub, kind: "matches", since: first.cursor });
-  expect(c.pushes[0].ok).toEqual({ sv: SEARCH_V, from: null, matches: [{ n: 5, in: "turn" }], gone: [], count: 4, turns: 5, next: null, cursor: c.pushes[0].ok.cursor, loaded: true, missing: false });
+  expect(c.pushes[0].ok).toEqual({ sv: SEARCH_V, from: null, matches: [{ n: 5, in: "turn" }], gone: [], count: 4, turns: 5, more: false, cursor: c.pushes[0].ok.cursor, loaded: true, missing: false });
   // A turn with no match is no push, and the next match names itself alone.
   appendFileSync(file, turn("Tidy up"));
   await sleep(QUIET);
@@ -319,20 +319,24 @@ for (const [name, stop] of [["unsubscribe", (c, sub) => c.ask("unsubscribe", { s
   });
 }
 
-test("more matches than a push holds: it stays under the limit, and next brings the rest", async () => {
+test("more matches than a push holds: each push stays under the limit, and the rest follows by itself", async () => {
   const { port } = await server();
-  const c = await client(port);
+  const c = await client(port, { auto: false });
   const n = SEARCH_PAGE_MAX + 50;
   const file = session(...Array.from({ length: n }, (_, i) => turn(`error ${i + 1}`)));
-  await subscribe(c, file, "error");
+  await subscribe(c, file, "error", null, { credits: 1 });
   expect(await until(() => c.pushes.length === 1, 25000)).toBe(true);
-  const p = c.pushes[0].ok;
-  expect(c.bytes[0]).toBeLessThan(CAP);
-  expect(p).toMatchObject({ from: 0, count: n, next: SEARCH_PAGE_MAX });
-  expect(p.matches.length).toBe(SEARCH_PAGE_MAX);
-  const rest = await search(c, file, "error", { after: p.next });
-  expect(rest.matches.map((m) => m.n)).toEqual(Array.from({ length: 50 }, (_, i) => SEARCH_PAGE_MAX + 1 + i));
-  expect(rest.next).toBeNull();
+  await sleep(QUIET);
+  // The rest waits for credit, and the cursor stays the one from before until it is all sent.
+  expect(c.pushes.length).toBe(1);
+  expect(c.pushes[0]).toMatchObject({ kind: "matches", since: null, ok: { from: 0, count: n, more: true, cursor: null } });
+  expect(c.pushes[0].ok.matches.length).toBe(SEARCH_PAGE_MAX);
+  c.ack();
+  expect(await until(() => c.pushes.length === 2)).toBe(true);
+  expect(c.pushes[1]).toMatchObject({ kind: "matches", since: null, ok: { from: null, count: n, more: false, gone: [] } });
+  expect(c.pushes[1].ok.matches.map((m) => m.n)).toEqual(Array.from({ length: 50 }, (_, i) => SEARCH_PAGE_MAX + 1 + i));
+  expect(c.pushes[1].ok.cursor).toEqual((await search(c, file, "error", { limit: 1 })).cursor);
+  for (const size of c.bytes) expect(size).toBeLessThan(CAP);
 }, 60000);
 
 test("with a search index the first push is the scan's", async () => {
@@ -377,7 +381,7 @@ test("whatever changes and however late the client is, it ends up with every mat
     else if (what < 12 && s.turns.length) Object.assign(s.turns.at(-1), { v: s.version, after: [text()] });
     if (what >= 12 || !s.turns.length) add();
   };
-  const kinds = { matches: 0, replaced: 0, all: 0, some: 0, paged: 0, gone: 0 };
+  const kinds = { matches: 0, replaced: 0, all: 0, some: 0, more: 0, gone: 0 };
   let over = () => {};
   const connect = (since) => {
     let on = true;
@@ -387,49 +391,65 @@ test("whatever changes and however late the client is, it ends up with every mat
   };
   let since = null;
   let held = new Map();
+  let more = false;
   let take = connect(null);
   for (let i = 0; i < 6000; i++) {
-    for (let k = rnd(i % 50 ? 4 : 40); k >= 0; k--) change();
+    for (let k = rnd(i % 20 ? 4 : 40); k >= 0; k--) change();
     if (rnd(25) === 0) take = connect(since);
     if (rnd(60) === 0) { since = null; held = new Map(); take = connect(null); }
     let p = take();
-    // Its look may go on over some pauses, and the session with it.
-    for (let k = 0; !p && k < 20; k++) { if (rnd(4) === 0) change(); await new Promise((r) => setImmediate(r)); p = take(); }
+    // Its look may go on over some pauses, and for the first of them the session with it. It is
+    // over within as many pauses as there are turns, so no push after that is no push at all.
+    for (let k = 0; !p && k < 20 + s.turns.length; k++) { if (k < 20 && rnd(4) === 0) change(); await new Promise((r) => setImmediate(r)); p = take(); }
     const want = s.turns.map((t) => ({ n: t.n, in: matchPlace(s.turns, t, "error") })).filter((m) => m.in);
     if (p) {
       expect(p.since).toEqual(since);
       const ok = JSON.parse(p.ok);
       p.ok = ok;
-      expect(ok.cursor).toEqual(cursorOf(s, gen));
+      expect(ok.cursor).toEqual(ok.more ? since : cursorOf(s, gen));
       expect(ok.count).toBe(want.length);
       expect(ok.matches.length + ok.gone.length).toBeLessThanOrEqual(6);
       // A push of changes names only what the client does not hold as it is.
       if (ok.from == null) {
-        expect(ok.matches.length + ok.gone.length).toBeGreaterThan(0);
+        if (!more) expect(ok.matches.length + ok.gone.length).toBeGreaterThan(0);
         expect(ok.matches.filter((m) => held.get(m.n) === m.in)).toEqual([]);
         expect(ok.gone.filter((n) => !held.has(n))).toEqual([]);
       }
       since = ok.cursor;
       apply(held, p);
-      // The rest of the matches, as the search op pages them from next.
-      if (ok.next != null) for (const m of want) if (m.n > ok.next) held.set(m.n, m.in);
+      more = ok.more;
       kinds[p.kind]++;
       kinds[ok.from == null ? "some" : "all"]++;
-      if (ok.next != null) kinds.paged++;
+      if (ok.more) kinds.more++;
       if (ok.gone.length) kinds.gone++;
     }
-    expect(list(held)).toEqual(want);
+    // All there is once a push says that nothing follows; the ones in between may be lost with
+    // their connection, since their cursor is the one from before them.
+    if (!more) expect(list(held)).toEqual(want);
   }
   // Every way a push can go came up many times.
   for (const [k, n] of Object.entries(kinds)) expect([k, n > 50]).toEqual([k, true]);
 });
 
-test("a turn that stops matching and matches again before a push goes out is no push", async () => {
-  const s = { head: "h", offset: 0, version: 0, loaded: true, missing: false, turns: Array.from({ length: 30 }, (_, i) => ({ n: i + 1, v: 0, prompt: i === 1 ? "error" : "tidy", after: [], self: false })) };
+// One subscription on a made-up session of 30 turns, looked at 7 at a time.
+const pause = () => new Promise((r) => setImmediate(r));
+function alone({ prompt = (n) => `error ${n}`, since = null, missing = false, page, slice = 7, notify = () => {}, ...more } = {}) {
+  const s = { head: "h", offset: 0, version: 5, loaded: true, missing, turns: Array.from({ length: 30 }, (_, i) => ({ n: i + 1, v: 0, prompt: prompt(i + 1), after: [], self: false })) };
+  const e = { s, base: 0 };
   const index = { poke() {}, cover: () => 0, candidates: () => null };
+  const stale = (c) => parseSeq(c.seq).gen !== "g-alone" || parseSeq(c.seq).version < e.base;
+  const make = (from) => createSearchPush({ e, q: "error", since: from, gen: "g-alone", stale, index, slice, dense: 16, pause, live: () => true, notify, ...(page ? { page } : {}), ...more });
+  const say = (n, text) => Object.assign(s.turns[n - 1], { prompt: text, v: ++s.version });
+  const parsed = (p) => p && { ...p, ok: JSON.parse(p.ok) };
+  const first = make(since);
+  // The next push, once the look for it is over, or null when none comes.
+  const next = async (take = first) => { for (let i = 0; i < 30; i++) { const p = parsed(take()); if (p) return p; await pause(); } return null; };
+  return { s, e, take: first, next, say, make };
+}
+
+test("a turn that stops matching and matches again before a push goes out is no push", async () => {
   let told = 0;
-  const pause = () => new Promise((r) => setImmediate(r));
-  const take = createSearchPush({ e: { s, base: 0 }, q: "error", since: null, gen: "g-again", stale: () => false, index, slice: 7, dense: 16, pause, live: () => true, notify: () => { told++; } });
+  const { s, take } = alone({ prompt: (n) => (n === 2 ? "error" : "tidy"), notify: () => { told++; } });
   const say = (prompt) => Object.assign(s.turns[1], { prompt, v: ++s.version });
   // Each look is over 30 turns, 7 at a time: the server says when it is done.
   const looked = async () => { const before = told; expect(take()).toBeNull(); expect(await until(() => told > before)).toBe(true); };
@@ -444,4 +464,172 @@ test("a turn that stops matching and matches again before a push goes out is no 
   say("tidy");
   await looked();
   expect(JSON.parse(take().ok)).toMatchObject({ from: null, matches: [], gone: [2], count: 0 });
+});
+
+test("a push with more to follow: what changes before the rest goes out is in it, and a reconnect in between misses nothing", async () => {
+  const { s, next, say, make } = alone({ page: 12 });
+  const held = new Map();
+  const p1 = await next();
+  apply(held, p1);
+  expect(p1).toMatchObject({ since: null, ok: { from: 0, count: 30, more: true, cursor: null } });
+  expect([...held.keys()]).toEqual(Array.from({ length: 12 }, (_, i) => i + 1));
+  // One that was sent stops, one that was not stops, and the last goes and comes back.
+  say(3, "tidy");
+  say(20, "tidy");
+  say(30, "tidy");
+  say(30, "error again");
+  const p2 = await next();
+  expect(p2.ok).toMatchObject({ from: null, more: true, cursor: null });
+  apply(held, p2);
+  const p3 = await next();
+  apply(held, p3);
+  expect(p3).toMatchObject({ since: null, ok: { from: null, count: 28, more: false, cursor: cursorOf(s, "g-alone") } });
+  expect([...held.keys()].sort((a, b) => a - b)).toEqual(s.turns.map((t) => t.n).filter((n) => n !== 3 && n !== 20));
+  expect(await next()).toBeNull();
+  // More changes than one push names, with a known cursor: its first part keeps that cursor.
+  for (let n = 1; n <= 30; n++) say(n, n % 2 ? "tidy" : "error");
+  const q1 = await next();
+  expect(q1).toMatchObject({ since: p3.ok.cursor, ok: { from: null, more: true } });
+  expect(q1.ok.cursor).toEqual(p3.ok.cursor);
+  expect(q1.ok.matches.length + q1.ok.gone.length).toBe(12);
+  apply(held, q1);
+  const back = make(q1.ok.cursor);
+  for (let more = true; more;) { const p = await next(back); apply(held, p); more = p.ok.more; }
+  expect([...held.keys()].sort((a, b) => a - b)).toEqual(Array.from({ length: 15 }, (_, i) => 2 * (i + 1)));
+});
+
+test("when what was still to follow is gone, a last push says that nothing follows", async () => {
+  const { s, next, say } = alone({ page: 12, prompt: (n) => (n <= 13 ? "error" : "tidy") });
+  expect((await next()).ok).toMatchObject({ more: true, count: 13 });
+  say(13, "tidy");
+  expect((await next()).ok).toMatchObject({ from: null, matches: [], gone: [], more: false, count: 12, cursor: cursorOf(s, "g-alone") });
+  expect(await next()).toBeNull();
+});
+
+test("a session replaced while more was to follow is a replaced push, also with no cursor yet", async () => {
+  const { s, e, next } = alone({ page: 12 });
+  expect((await next()).ok.more).toBe(true);
+  Object.assign(s, { version: 9, turns: s.turns.slice(0, 2).map((t) => ({ ...t, v: 9 })) });
+  e.base = 9;
+  expect(await next()).toMatchObject({ kind: "replaced", since: null, ok: { from: 0, count: 2, more: false } });
+  expect(await next()).toBeNull();
+});
+
+test("a push also goes out when the session turns out to be read to its end, with no match changed", async () => {
+  const { s, next } = alone({ prompt: (n) => (n === 2 ? "error" : "tidy") });
+  s.loaded = false;
+  expect((await next()).ok).toMatchObject({ count: 1, loaded: false });
+  expect(await next()).toBeNull();
+  s.loaded = true;
+  expect((await next()).ok).toMatchObject({ from: null, matches: [], gone: [], count: 1, loaded: true });
+  expect(await next()).toBeNull();
+});
+
+test("a transcript that goes away twice is two ended pushes, each with the subscription's own cursor", async () => {
+  const { s, next, say } = alone();
+  const p = await next();
+  say(4, "tidy");
+  s.missing = true;
+  expect(await next()).toEqual({ kind: "ended", since: p.ok.cursor, ok: { cursor: p.ok.cursor, missing: true } });
+  expect(cursorOf(s, "g-alone")).not.toEqual(p.ok.cursor);
+  expect(await next()).toBeNull();
+  s.missing = false;
+  const q = await next();
+  expect(q.ok).toMatchObject({ gone: [4], count: 29 });
+  s.missing = true;
+  expect(await next()).toMatchObject({ kind: "ended", ok: { cursor: q.ok.cursor } });
+});
+
+test("a subscription to a transcript known to be gone waits for it, and only a stale cursor is answered at once", async () => {
+  const none = alone({ missing: true });
+  expect(await none.next()).toBeNull();
+  none.s.missing = false;
+  expect(await none.next()).toMatchObject({ kind: "matches", since: null, ok: { from: 0, count: 30 } });
+  const old = { head: null, offset: 0, seq: "other.3" };
+  const late = alone({ missing: true, since: old });
+  expect(await late.next()).toMatchObject({ kind: "replaced", since: old, ok: { from: 0, count: 30, missing: true } });
+  expect(await late.next()).toBeNull();
+});
+
+test("a transcript that goes away while a replaced push has more to follow is an ended push with that stale cursor", async () => {
+  const old = { head: null, offset: 0, seq: "other.3" };
+  const { s, next } = alone({ since: old, page: 12 });
+  expect(await next()).toMatchObject({ kind: "replaced", ok: { from: 0, more: true, cursor: old } });
+  s.missing = true;
+  expect(await next()).toEqual({ kind: "ended", since: old, ok: { cursor: old, missing: true } });
+  expect(await next()).toBeNull();
+  s.missing = false;
+  expect(await next()).toMatchObject({ kind: "matches", since: old, ok: { from: null, more: true, count: 30 } });
+  expect(await next()).toMatchObject({ kind: "matches", since: old, ok: { from: null, more: false, cursor: cursorOf(s, "g-alone") } });
+});
+
+test("the subscription of a gone transcript answers as the plain one does", async () => {
+  const { port } = await server();
+  const c = await client(port);
+  const file = three();
+  const { cursor } = await search(c, file, "error");
+  rmSync(file);
+  expect((await search(c, file, "error")).missing).toBe(true);
+  const kinds = async (from, more) => { const { sub } = (await c.ask("subscribe", { ...addr(file), cursor: from, ...more })).ok; await sleep(QUIET); return c.of(sub).map((p) => p.kind); };
+  for (const from of [null, cursor, { head: null, offset: 0, seq: "other.3" }])
+    expect([from, await kinds(from, { search: { q: "error" } })]).toEqual([from, await kinds(from, {})]);
+});
+
+test("a match never sent before the transcript went away is not lost by a reconnect with ended's cursor", async () => {
+  const { port } = await server();
+  const a = await client(port, { auto: false });
+  const file = three();
+  await subscribe(a, file, "error", null, { credits: 1 });
+  expect(await until(() => a.pushes.length === 1)).toBe(true);
+  const held = apply(new Map(), a.pushes[0]);
+  appendFileSync(file, turn("One more error"));
+  await sleep(QUIET);
+  renameSync(file, `${file}.away`);
+  await sleep(QUIET);
+  a.ack();
+  expect(await until(() => a.pushes.length === 2)).toBe(true);
+  expect(a.pushes[1]).toMatchObject({ kind: "ended", ok: { cursor: a.pushes[0].ok.cursor, missing: true } });
+  a.close();
+  renameSync(`${file}.away`, file);
+  const b = await client(port);
+  await subscribe(b, file, "error", a.pushes[1].ok.cursor);
+  expect(await until(() => b.pushes.length)).toBe(true);
+  for (const p of b.pushes) apply(held, p);
+  expect(list(held)).toEqual((await search(b, file, "error")).matches);
+  expect(held.size).toBe(4);
+});
+
+test("a fault while a turn is looked at does not leave take, and the turn is looked at again", async () => {
+  // Turn 3 is in the slice take looks at itself, turn 20 in one after a pause.
+  for (const bad of [3, 20]) {
+    const again = [];
+    const { s, take, next } = alone({ retry: (fn) => again.push(fn) });
+    let faults = 0;
+    Object.defineProperty(s.turns[bad - 1], "prompt", { get() { if (faults < 2) { faults++; throw new Error("made up"); } return "error"; } });
+    expect(await next()).toMatchObject({ ok: { count: 30 } });
+    expect(faults).toBe(2);
+    expect(take()).toBeNull();
+    expect(again.length).toBe(1);
+  }
+});
+
+test("over the WebSocket such a fault costs a wait, not the daemon and not the match", async () => {
+  // Reading a turn fails twice: the server's own pause is where the test reaches in.
+  const real = String.prototype.toLowerCase;
+  let faults = 0;
+  const { port } = await server();
+  const c = await client(port);
+  const file = three();
+  await search(c, file, "nothing");
+  // biome-ignore lint/suspicious/noExtendNative: put back below; nothing else can make matchPlace throw.
+  String.prototype.toLowerCase = function lower() { if (faults < 2 && String(this) === "Read the log") { faults++; throw new Error("made up"); } return real.call(this); };
+  try {
+    await subscribe(c, file, "error");
+    expect(await until(() => c.pushes.length === 1)).toBe(true);
+  } finally {
+    // biome-ignore lint/suspicious/noExtendNative: as above.
+    String.prototype.toLowerCase = real;
+  }
+  expect(faults).toBe(2);
+  expect(c.pushes[0].ok).toMatchObject({ from: 0, count: 3 });
 });

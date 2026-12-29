@@ -365,12 +365,12 @@
 # subscribe to a search: the reply has its version, then a push of every match
 > {"id":"ws-sub-4","v":1,"op":"subscribe","file":"$FILE","harness":"claude","cursor":null,"search":{"q":"test"}}
 < {"id":"ws-sub-4","v":1,"ok":{"sub":2,"credits":4,"sv":1}}
-! {"v":1,"push":2,"sub":2,"kind":"matches","since":null,"ok":{"sv":1,"from":0,"matches":[{"n":1,"in":"turn"},{"n":2,"in":"turn"}],"gone":[],"count":2,"turns":2,"next":null,"cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5812,"seq":"golden.12"},"loaded":true,"missing":false}}
+! {"v":1,"push":2,"sub":2,"kind":"matches","since":null,"ok":{"sv":1,"from":0,"matches":[{"n":1,"in":"turn"},{"n":2,"in":"turn"}],"gone":[],"count":2,"turns":2,"more":false,"cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5812,"seq":"golden.12"},"loaded":true,"missing":false}}
 
 # subscribe to a search from a cursor of another server run: every match, replaced
 > {"id":"ws-sub-5","v":1,"op":"subscribe","file":"$FILE","harness":"claude","cursor":{"head":null,"offset":0,"seq":"other.0"},"search":{"q":"test"}}
 < {"id":"ws-sub-5","v":1,"ok":{"sub":3,"credits":4,"sv":1}}
-! {"v":1,"push":3,"sub":3,"kind":"replaced","since":{"head":null,"offset":0,"seq":"other.0"},"ok":{"sv":1,"from":0,"matches":[{"n":1,"in":"turn"},{"n":2,"in":"turn"}],"gone":[],"count":2,"turns":2,"next":null,"cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5812,"seq":"golden.12"},"loaded":true,"missing":false}}
+! {"v":1,"push":3,"sub":3,"kind":"replaced","since":{"head":null,"offset":0,"seq":"other.0"},"ok":{"sv":1,"from":0,"matches":[{"n":1,"in":"turn"},{"n":2,"in":"turn"}],"gone":[],"count":2,"turns":2,"more":false,"cursor":{"head":"00000000-0000-4000-9000-000000000002","offset":5812,"seq":"golden.12"},"loaded":true,"missing":false}}
 
 # subscribe to a search with no words: bad_request
 > {"id":"ws-sub-6","v":1,"op":"subscribe","file":"$FILE","harness":"claude","cursor":null,"search":{}}

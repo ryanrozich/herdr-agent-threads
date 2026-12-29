@@ -41,6 +41,8 @@ const WATCH_KEEP_MS = 30000;
 // after a quiet time is read at once, and those of a burst together, so a line every few
 // milliseconds does not make a push each.
 export const READ_GAP_MS = 250;
+// How long a search's subscription waits after a fault before it looks again (searchpush.js).
+const SEARCH_RETRY_MS = 1000;
 // The sessions held stay while they take no more than KEEP_BYTES of memory together (heldBytes).
 // Past it the ones unused for ACTIVE_MS go, the one asked for longest ago first; one with a
 // follow out, a read or a marking going stays, and counts as used when that ends. A cursor
@@ -1348,7 +1350,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     pull(e).then(sub.check, sub.check);
     const matches = req.search == null ? null : createSearchPush({
       e, q: req.search.q, since: sub.since, gen: GEN, stale: (c) => stale(e, c), index, slice: searchSlice, dense: INDEX_DENSE,
-      pause: searchPause, live: () => !sub.done && !closed, notify: sub.check,
+      pause: searchPause, live: () => !sub.done && !closed, notify: sub.check, retry: (fn) => later(SEARCH_RETRY_MS, fn),
     });
     const take = () => {
       if (sub.done || e.reading) return null;
