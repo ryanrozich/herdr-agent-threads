@@ -3,7 +3,8 @@
 // session (the staged one, test/make-fixture.js), newest first in pages cut by count and by
 // bytes, with the filter applied by the server, and a build too long for one request comes over
 // several, so a client that stops asking has cancelled. Made-up sessions only.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +13,8 @@ import { ALL_ROWS, filterRows, ledgerBuild, toggleFilter } from "../mods/agent-t
 import * as P from "../mods/agent-threads/server/protocol.js";
 import { REMOTE_FILES } from "../mods/agent-threads/remote.js";
 import { modDir, refBuild, root } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const { CAP, MAX_MIN } = P;
 // Loaded here, not at the top, so a commit with no ledger op fails at an expect.
@@ -379,7 +382,13 @@ test("going is taken only for a newest turn that can be running: not one that en
   expect(part.rows.filter((x) => x.kind === "trh").map((x) => x.going)).not.toContain(true);
   expect(part.rows.filter((x) => x.lk === "running")).toEqual([]);
   // Read to its end, its newest turn is open and going is taken.
-  const whole = await fresh.ask({ op: "ledger", file, harness: "claude", going: true, limit: 50 });
+  // One request waits 20 s for the read at most, which a busy machine can pass, so ask again, as a
+  // client does, until it is loaded.
+  let whole = null;
+  while (!whole?.ok.loaded) {
+    whole = await fresh.ask({ op: "ledger", file, harness: "claude", going: true, limit: 50 });
+    expect(whole.error).toBe(undefined);
+  }
   expect([whole.ok.loaded, whole.ok.rows.findLast((x) => x.kind === "trh").going]).toEqual([true, true]);
 }, 120000);
 

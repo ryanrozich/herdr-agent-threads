@@ -1,12 +1,15 @@
 // bun test: where a row ends and which prompts get a row, through the real extractor, in the
 // line shapes of Claude Code 2.1.316. It writes turn_duration for most turns but not all, and
 // a prompt sent while it works is an attachment line with no user line. All content is made up.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply, parseChunk, nextChunk, reply, threadMatches } from "../mods/agent-threads/core/turns.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const extractor = join(root, "mods/agent-threads/core/extract.sh");

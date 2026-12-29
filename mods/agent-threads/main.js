@@ -167,6 +167,7 @@ import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBy
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
+import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
 import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
@@ -184,7 +185,7 @@ const READ_TURN_MS = 40;
 // fails on a field that holds a key and is on neither. A person's text (pins, notes, what was
 // copied) is on neither: a trim never drops it.
 const TURN_KEYED = Object.freeze([
-  ["sel", "key"], ["topKey", "key"], ["stay", ["key"], { lazy: true }], ["winSeen", "key", { lazy: true }], ["placeBase", "key", { lazy: true }],
+  ["sel", "key"], ["topKey", "key"], ["stay", ["key", "head"], { lazy: true }], ["winSeen", "key", { lazy: true }], ["placeBase", "key", { lazy: true }],
   ["pinVisit", "key"], ["pinAgain", "key"], ["tsel", "key"], ["tselAuto", "key"], ["selAuto", "key", { lazy: true }], ["tnewest", "key", { lazy: true }], ["tscrollTo", "key", { lazy: true }], ["ttop", "key", { lazy: true }], ["tback", ["key"], { lazy: true, keep: true }],
   ["textSel", "key", { lazy: true }], ["selecting", "key"],
   ["open", "set"], ["full", "set"], ["lineOpen", "set"], ["lineTouched", "set"], ["groupOpen", "set"], ["groupTouched", "set"],
@@ -704,13 +705,15 @@ async function readCore() {
 // look write the scripts again, even with .hash in place.
 // ms: how long Herdr lets the call run, for one that waits on purpose (its 30 s otherwise).
 // tries: how many times a call that could not run is made before that, within AGAIN_SPAN_MS.
-async function shOn(at, name, args, ms = null, tries = 1) {
+// keep: the machine is not forgotten then (rpcOn): a dropped link says nothing of what is there.
+async function shOn(at, name, args, ms = null, tries = 1, keep = false) {
   let r;
   for (const t0 = Date.now(); !r; tries--) {
     try { r = await exec("sh", [`${at.dir}/${name}`, ...args], ms && at.on ? { on: at.on, timeout: ms } : onOpt(at.on)); }
     catch (e) {
       if (tries > 1 && Date.now() - t0 < AGAIN_SPAN_MS) continue;
-      at.lost = true; at.why = errLine(e); forgetMachine(at.on, at.m);
+      at.lost = true; at.why = errLine(e);
+      if (keep) lostBecause(at.on, at.why); else forgetMachine(at.on, at.m);
       // A read this ends says the machine can't be reached (s.lost), as one that finds no machine.
       if (at.on && e && typeof e === "object") e.lost = { on: at.on, why: at.why, tries: null };
       throw e;
@@ -938,10 +941,14 @@ function serverOn(on) {
 // say) and leaves the server on. owner: the pane the request is for, on this computer's link,
 // which ends the pane's requests when it closes (wslink.js cancel). On another machine each
 // request is a process of its own, and the server ends what that one asked when it goes away.
+// A follow, or a read of the turns since a cursor, that could not run there goes on from that
+// cursor once the machine answers, with no hello first: the cursor tells another server, and a
+// server or scripts that are gone answer so (exit 7, 127).
 async function rpcOn(on, op, fields, owner = null, ms = null) {
   if (!on) return localLinkOf().request(op, fields, null, owner);
   const at = await atOf(on);
-  const send = () => shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields))], ms, 2);
+  const follow = op === "follow";
+  const send = () => shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields))], ms, follow ? 1 : 2, follow || Boolean(fields.since));
   const lineOf = (r) => {
     let j = null;
     if (r?.code === 0) { try { j = JSON.parse(String(r.stdout).trim()); } catch { j = null; } }
@@ -1786,7 +1793,8 @@ export default class Threads extends View {
     cx.timer.every(5000, (cx) => hostScope(() => {
       // Resting: what this would read is read once the window is on screen again (wake).
       if (this.forgotten || this.resting) return;
-      if (this.status() === "working") { this.read(cx); cx.notify(); }
+      // Not beside a follow that is out on another machine, but now and then (farfollow.js).
+      if (this.status() === "working" && this.farDue()) { this.read(cx); cx.notify(); }
       if (this.res.kind === "pending" || this.res.pendingId) this.resolve(cx);
       // The session's machine could not be reached: asked again now and then, so the pane
       // comes back without a press on Retry.
@@ -1816,6 +1824,7 @@ export default class Threads extends View {
         return;
       }
       this.fastWatch(cx);
+      this.farOut?.pace.tick();
       // This pane left a read to another pane on its session, which has stopped reading it (it
       // closed, or moved to another session) before the end: this one goes on from its offset.
       const fc = this.current();
@@ -2942,9 +2951,11 @@ export default class Threads extends View {
     if (cur && holdersOf(s) <= 1) s.reason = moved ? cur.reason : "new";
     // Cursor records no turn times: the pane keeps the ones it watches (turns.js, clockStart).
     if (harnessOfFile(r.file) === "cursor" && !s.clock) s.clock = {};
+    // One the pane showed before is its last again (hold.js lastAgain).
+    const back = !moved && this.lastAgain(s);
     if (moved) this.moveOn(cur, s, r, cx);
     else {
-      if (!this.sessions.includes(s)) this.sessions.push(s);
+      if (!back) this.sessions.push(s);
       // A pane opened after the move never showed the session Claude Code left: its pins come
       // with the copy all the same.
       if (r.leftId) this.carryPins(sessionKeyOn(r.on ?? null, harnessOfFile(r.file), r.leftId), this.sessionKey(s), cx);
@@ -2952,13 +2963,15 @@ export default class Threads extends View {
     this.res = { ...r, ...this.endState(ended) };
     // A reader who left the newest turn stays where they are through a move to a copy.
     if (!moved) this.follow = true;
+    if (back && s.loaded) this.followNewest();
     this.known.add(fileKey(r.on, r.file));
     this.watch(dirname(r.file), cx);
-    // Another pane read it in full already: this one follows its turns, with no call of its own
+    // Another pane that shows it now read it in full: this one follows its turns, with no call of its own
     // (the next write is read by whichever pane's watch sees it first).
     // Its view is counted now: past the budget, the copy is trimmed (a Chat on it) or this pane
     // stands back (joined).
-    if (s.loaded && holdersOf(s) > 1) { this.readFollowing = false; this.shareSeen = null; this.joined(s); cx.notify(); return; }
+    // One a pane holds only above its current session is read by no one, and can have grown since.
+    if (s.loaded && sharers(s).some((p) => p !== this && p.current() === s)) { this.readFollowing = false; this.shareSeen = null; this.joined(s); cx.notify(); return; }
     this.read(cx);
   }
 
@@ -3164,10 +3177,22 @@ export default class Threads extends View {
           if (kept || (shadow && !s.endTail)) catchUp(s, readId);
           if (srv) {
             let got;
+            const from = Date.now();
             for (let tries = 1; ; tries++) {
               const io = { gen, live, beat, readId };
               try { got = await (renewed ? this.renew(s, cx, io) : this.serverPull(s, cx, io)); } catch (e) {
-                if (!live() || srvUp(s.on)) throw e;
+                // The machine could not be reached, and its server is as it was (rpcOn): the same
+                // read once more, after a wait, before the pane says so.
+                const gone = s.on && e?.lost && live() && srvUp(s.on);
+                if (gone && (tries >= LOST_TRIES || Date.now() - from >= LOST_SPAN_MS)) throw unreached(s.on, tries);
+                if (!gone && (!live() || srvUp(s.on))) throw e;
+                if (gone) {
+                  if (this.mem) dropRead(this.mem, gen);
+                  await cx.sleep(LOST_WAIT_MS * tries);
+                  if (!live()) return;
+                  beat();
+                  continue;
+                }
                 got = LOST;
               }
               if (got !== LOST) break;
@@ -3458,8 +3483,16 @@ export default class Threads extends View {
         if (this.mem) holdRead(this.mem, gen, Date.now(), true);
         let r;
         if (!io.of && !this.wsPush) this.catchLate(s, cx, gen, readId);
-        // A push this computer's server sent (wsTake) stands for the first page.
-        try { r = (page === 0 && !next && !io.of && this.wsTake(s)) || (await rpcOn(s.on, "turns", { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }, this)); } catch (e) {
+        // A push this computer's server sent, or the page a follow brought (wsTake), stands for
+        // the first page.
+        const first = page === 0 && !next && !io.of;
+        try {
+          r = first ? this.wsTake(s) : null;
+          if (!r) {
+            const asked = rpcOn(s.on, "turns", { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }, this);
+            r = await (first && s.on && s.cursor ? this.orPushed(s, asked) : asked);
+          }
+        } catch (e) {
           // A next token the server refuses (its daemon was replaced between two pages, or the
           // session read again from the top): the round starts again from page 1, at most
           // ROUND_RESTARTS times. One ended because its pane closed (cancelled) just stops.
@@ -3588,6 +3621,7 @@ export default class Threads extends View {
     s.calls = new Map();
     s.xTurn = null;
     s.cursor = last.cursor;
+    notePull(s);
     s.missing = Boolean(last.missing);
   }
   // Session s read again from another server (a daemon that was replaced, or one that let the
@@ -3912,7 +3946,7 @@ export default class Threads extends View {
   wsTake(s) {
     const p = this.wsPush;
     this.wsPush = null;
-    if (!p || s.on || p.file !== s.file || !p.ok) return null;
+    if (!p || (p.on ?? null) !== (s.on ?? null) || p.file !== s.file || !p.ok) return null;
     // It ends where the pane is: the read that was out brought its turns already.
     if (s.loaded && this.wsBehind(s, p.ok.cursor)) return SAME;
     const a = parseSeq(p.since?.seq);
@@ -3922,6 +3956,52 @@ export default class Threads extends View {
     const head = s.cursor.head ?? null;
     if ((p.since.head ?? null) !== head || (p.ok.cursor.head ?? null) !== head) return null;
     return p.ok;
+  }
+  // The page a follow on another machine brought with a change (p, as wsPush), given to the pane
+  // that reads s: a turns request of its own already out takes it in place of its reply.
+  farPushed(s, p, cx) {
+    const by = readerOf(s) ?? this;
+    if (by === this || by.farTake) by.wsPush = p;
+    if (by.farTake) by.farTake(); else this.read(cx);
+    cx.notify();
+  }
+  // The reply to a turns request out on another machine (asked), or the page a follow brings
+  // meanwhile, whichever comes first. A page with only a part of the turns is let go while the
+  // request is young (partial): its reply is on its way with them all.
+  async orPushed(s, asked) {
+    const from = Date.now();
+    try {
+      for (;;) {
+        const r = await Promise.race([asked, new Promise((take) => { this.farTake = () => take(null); })]);
+        if (!r && partial(this.wsPush?.ok, from)) { this.wsPush = null; continue; }
+        const got = r ?? this.wsTake(s);
+        if (got) return got;
+      }
+    } finally { this.farTake = null; this.wsPush = null; }
+  }
+  // The follows of session s get no answer: said by the banner (lostNow), unless a read is out,
+  // which says it itself.
+  farSilent(s, tries, cx) {
+    if (s.lost || this.lost || this.reading) return;
+    s.lost = { ...unreached(s.on, tries).lost, at: Date.now(), since: Date.now() };
+    s.error = `${s.on} can't be reached`;
+    this.tellSharers(s);
+    cx.notify();
+  }
+  // Follow f answered. back: the ones before it did not. The banner goes: with the read of a
+  // change, or here when there is none.
+  farHeard(s, f, back, cx) {
+    if (back && this.lost) this.resolve(cx);
+    if (!s.lost || f.replaced || (f.woke !== "timeout" && f.woke !== "new")) return;
+    s.lost = null;
+    s.error = null;
+    this.tellSharers(s);
+    cx.notify();
+  }
+  // Whether the 5 s timer reads the session while its agent works: yes on this computer.
+  farDue() {
+    const s = this.current();
+    return !s?.on || readDue(s, windowState().waits?.get(fileKey(s.on, s.file))?.farOut);
   }
   // One turn sent in pieces (turn), from char 0 until the whole of it is here. Each later piece
   // names the version the first one gave (tv), so the server cuts it from the same text; one
@@ -4059,12 +4139,13 @@ export default class Threads extends View {
 
   // After trim() let go of k turns of session si: every field on TURN_KEYED names the same turn
   // under its new number, and a key of a turn that went is dropped (budget.js shiftKey).
-  shiftKeys(si, k) {
+  shiftKeys(si, k) { this.moveKeys((x) => shiftKey(x, si, k)); }
+  // The same walk for any rewrite of a key, sh: the key's new text, or null for a turn that went.
+  moveKeys(sh) {
     // A search's count holds keys by their old numbers: it starts over (findStep).
     this.find = null;
     this.found = null;
     this.matchMemo = null;
-    const sh = (x) => shiftKey(x, si, k);
     const props = (v, how, opt) => {
       const out = { ...v };
       for (const p of how) out[p] = Array.isArray(v[p]) ? v[p].map(sh).filter((x) => x != null) : sh(v[p]);
@@ -4299,12 +4380,14 @@ export default class Threads extends View {
     const waits = () => (windowState().waits ??= new Map());
     const held = waits().get(key);
     if (held && held !== this && !held.forgotten && held.current() === s) return;
-    if (held === this && this.waitKey === key) return;
+    // This pane's own wait there is still out, also from before it left the session and came back.
+    if (held === this) { this.waitKey = key; return; }
     waits().set(key, this);
     this.waitKey = key;
     cx.spawn(async (cx) => {
       // Whether the machine gave no answer the last time round.
       let silent = false;
+      const pace = new FollowPace();
       try {
         while (!this.forgotten && live() && waits().get(key) === this && this.current() === s && this.waitKey === key) {
           // While the window rests, no follow goes out, so nothing crosses the network; the pane
@@ -4312,27 +4395,49 @@ export default class Threads extends View {
           if (this.resting) { await cx.sleep(1000); continue; }
           this.srvSeen(cx, s.on, serverOn(s.on));
           // Read through the machine's session server: its follow, a long poll that returns at a
-          // change (read with turns since the cursor), a new transcript in the folder (looked up,
-          // as /clear), the file gone, or after the wait. One that fails waits a second, and the
-          // next round runs slice 1's wait once the server is lost (serverOn false).
+          // change, with the turns since the cursor (page), a new transcript in the folder (looked
+          // up, as /clear), the file gone, or after the wait. One that could not run, or that the
+          // link lost, is asked again from the same cursor, and one that is late once more beside
+          // it (FollowPace). One that fails otherwise waits a second, and the next round runs
+          // slice 1's wait once the server is lost (serverOn false).
           if (serverOn(s.on)) {
             // Not read through it yet (its first read is out, or the server came back since slice
             // 1's reader took over): the read sets the cursor first.
             if (!s.srv && s.loaded && !this.reading) this.read(cx);
             if (!s.srv || !s.cursor) { await cx.sleep(250); continue; }
-            const f = await rpcOn(s.on, "follow", { ...serverAddr(s.file), cursor: s.cursor, wait_ms: this.waitMs ?? REMOTE_WAIT_MS }, null, waitRoom(this.waitMs ?? REMOTE_WAIT_MS)).catch(() => null);
+            if (pace.due) {
+              const n = pace.next(this.status() === "working", this.waitMs);
+              const { limit, ...ask } = n;
+              // A new transcript is named once, so an answer not waited for any more still tells of it.
+              pace.add(s.cursor, n, rpcOn(s.on, "follow", { ...serverAddr(s.file), cursor: s.cursor, ...ask }, null, limit), (f) => {
+                if (f.woke === "new" && !this.forgotten && this.current() === s) { if (this.resting) this.lookDue = true; else this.lookSoon(cx); }
+              });
+            }
+            this.farOut = { s, cursor: pace.outs.at(-1).cursor, pace };
+            const got = await pace.first();
+            if (got) this.farOut = null;
             if (this.forgotten || !live() || waits().get(key) !== this || this.current() !== s) break;
             // A change reported once the window rests is read on waking, and a new transcript,
             // which the server names once, is looked up then (lookDue, as watchChanged).
+            if (!got) { pace.late(); continue; }
+            const { o, f, lost } = got;
+            if (lost) {
+              if (pace.missed(o) && !this.resting) this.farSilent(s, pace.misses, cx);
+              if (pace.refused > 1) await cx.sleep(1000);
+              continue;
+            }
+            const back = pace.heard(Boolean(f?.page));
             if (this.resting) { if (f?.woke === "new") this.lookDue = true; continue; }
+            if (f) this.farHeard(s, f, back, cx);
             if (!f) await cx.sleep(1000);
             else if (f.woke === "new") this.lookSoon(cx);
             else if (f.woke !== "timeout" || f.replaced) {
               // The read takes the new cursor before the next follow is sent with it.
-              this.read(cx);
-              cx.notify();
+              if (f.page) this.farPushed(s, { on: s.on, file: s.file, since: o.cursor, ok: f.page }, cx);
+              else { this.read(cx); cx.notify(); }
               await cx.sleep(250);
-              while (this.reading && !this.forgotten && this.current() === s) await cx.sleep(50);
+              // Whichever pane of the window reads it: a follow from the old cursor brings the same turns.
+              while ((this.reading || readerOf(s)?.reading) && !this.forgotten && this.current() === s) await cx.sleep(50);
             }
             continue;
           }
@@ -4342,6 +4447,8 @@ export default class Threads extends View {
           if (!m && !s.lost && !this.lost && !this.reading && !this.resolving && !this.resting) this.read(cx);
           else if (m && silent) { if (this.lost) this.resolve(cx); else if (s.lost) this.read(cx); }
           silent = !m;
+          // Its server answers again: the follow, not slice 1's wait.
+          if (m && s.srv && s.cursor && serverOn(s.on)) continue;
           // An OpenCode session is a row in a database, not a file to wait on: read again after a while.
           const db = harnessOfFile(s.file) === "opencode";
           if (db) await cx.sleep(REMOTE_DB_MS);
@@ -5087,7 +5194,7 @@ export default class Threads extends View {
       const first = Boolean(from) && si === fromSi;
       const t0 = first ? from.ti : 0;
       if (!first && si > 0) out.push({ kind: "divider", key: `div:${si}`, s });
-      if (!first && s.reason && s.turns.length === 0 && s.loaded) out.push({ kind: "note", key: `empty:${si}`, text: "No turns in this session yet" });
+      if (!first && si > 0 && s.turns.length === 0 && s.loaded) out.push({ kind: "note", key: `empty:${si}`, text: "No turns in this session yet" });
       // A line skipped before the first turn (noteSkip).
       if (!first && s.skippedHead && !outline && !q) out.push({ kind: "note", key: `skip:${si}:head`, text: skipNote(s.skippedHead) });
       // Too large for the window: only its newest turns are kept (budget.js trim).
@@ -7750,8 +7857,8 @@ export default class Threads extends View {
   askEnd() { this.scrollAsk = { end: true }; this.scroll.scroll_to_bottom(); }
 
   // What a reader who does not follow looks at, from each layout (stay): the first row of a turn
-  // on screen, and how far its top is from the top edge, in px (below zero: above it), at the
-  // list's offset then (off). Px, not a share of the row: its text is drawn from its top, so a
+  // on screen, or the one under it, and how far its top is from the top edge, in px (below zero:
+  // above it), at the list's offset then (off). Px, not a share of the row: its text is drawn from its top, so a
   // height that was only estimated can change with nothing on screen moving. A lift on row 0
   // (letGo, landExact) is for one layout, so the place is where the rows are without it.
   noteStay(rows, slots, range) {
@@ -7759,8 +7866,16 @@ export default class Threads extends View {
     const off = this.listOff ?? 0;
     let i = range.start;
     while (i < range.end - 1 && !rowTurnKey(rows[i])) i++;
-    const lift = i > 0 ? (this.anchorLift ?? 0) + Math.ceil(this.landLift ?? 0) : 0;
-    this.stay = rowTurnKey(rows[i]) ? { key: rows[i].key, y: this.slotPre(slots)[i] - lift - off, off, rows, slots, q: this.filterText() } : null;
+    const pre = this.slotPre(slots);
+    const lift = (this.anchorLift ?? 0) + Math.ceil(this.landLift ?? 0);
+    const at = (k) => pre[k] - (k > 0 ? lift : 0) - off;
+    // The row at the edge itself (head), and what the turns had open: for a change the reader
+    // makes to that row (stayRow).
+    const head = { head: rows[i].key, headY: at(i), headEnd: at(i + 1), sets: this.rowBuild?.sets };
+    // A row that ends in the upper half, its top above the edge: the row under it fills more of
+    // the view, and is the one to hold when that row's estimated height was wrong.
+    if (pre[i] < off && pre[i + 1] - off < this.listH / 2 && i + 1 < range.end && rowTurnKey(rows[i + 1])) i++;
+    this.stay = rowTurnKey(rows[i]) ? { key: rows[i].key, y: at(i), end: at(i + 1), ...head, off, rows, slots, q: this.filterText() } : null;
   }
   // Whether the list this draw gives Herdr is other than the one last laid out, for a reader
   // with a place to keep: not following, no scroll or held place (takeAnchor) of its own on the
@@ -7775,44 +7890,74 @@ export default class Threads extends View {
     if ((this.scrollTo && !this.scrollTo.keep) || this.view === "pinned" || this.outlined() || p.q !== this.filterText()) return false;
     return rows !== p.rows || slots !== p.slots || this.padSeen(slots);
   }
-  // Whether the reader has scrolled to within a page of the px row 0 has over (stayPad), which
-  // are blank.
-  padSeen(slots) { return this.stayPad > 0 && this.offNow() < slots[0] + this.listH; }
+  // Whether the reader has scrolled up to within a page of the px row 0 has over (stayPad), which
+  // are blank. Only by a scroll of theirs since the px were set (padOff): taking them away can
+  // show another place for a frame (anchorPlan's lift), which a still reader would see.
+  padSeen(slots) {
+    if (!(this.stayPad > 0)) return false;
+    const off = this.offNow();
+    return off < slots[0] + this.listH && (off < (this.padOff ?? 0) - 1 || off < this.padEnd(slots[0]));
+  }
+  // Where the blank px end: before the gap's own, which are blank too, or with row 0.
+  padEnd(h) { return this.rowsMemo?.[0]?.kind === "gap" ? (this.stayPad ?? 0) : h; }
   // The list's offset now: Herdr's, or the pane's own count of it.
   offNow() { return scrollPos(this.scroll)?.off ?? this.listOff ?? 0; }
+  // The row of that place to hold (its key, top and end). When the reader opened or closed a part
+  // of a turn since (Show all, a step group, a folded message), it is the row at the edge: what
+  // they opened comes in below it, and what was on screen stays. Held by the row under it, the
+  // code before a Show all went up out of view by all the lines it added. Not when that row got
+  // shorter (Show less), where the button they pressed stays under the pointer.
+  stayRow(p, pre) {
+    const now = this.rowBuild?.sets;
+    if (p.head === p.key || !p.sets || !now || p.sets === now || !now.some((x, k) => x.size !== p.sets[k].size)) return p;
+    const i = this.rowIndex(p.head);
+    return i >= 0 && pre[i + 1] - pre[i] >= p.headEnd - p.headY ? { ...p, key: p.head, y: p.headY, end: p.headEnd } : p;
+  }
   // Puts that row back at its px, in this draw: older turns come in above, a reply grows, a row
   // gets its measured height. The list keeps its offset in px, so without this the same offset
   // showed another part of the session, and the next frames took that for the reader's place.
   // A wheel since that layout (the offset now) moves the place with it.
   stayPut(rows, slots, cx) {
-    const p = this.stay;
+    const pre = this.slotPre(slots);
+    const p = this.stayRow(this.stay, pre);
     const i = this.rowIndex(p.key);
     if (i < 0) return;
     // The scroll this takes the place of (trimmedCurrent) also ends an earlier jump's later asks:
     // the turns have new numbers, so their row's key names another turn now.
     if (this.scrollTo) { this.scrollTo = null; this.landN = (this.landN ?? 0) + 1; }
-    const pre = this.slotPre(slots);
     const now = this.offNow();
     const room = (all) => Math.max(0, all - this.listH);
-    let want = Math.max(0, Math.min(pre[i] - p.y + (now - p.off), room(pre[slots.length])));
+    // By its top, or by its end when at its new height none of it would be left on screen (no
+    // lower than the view's bottom edge, where a row taller than the view had its end).
+    let to = pre[i] - p.y;
+    if (pre[i + 1] <= to) to = pre[i + 1] - Math.min(p.end, this.listH);
+    // The offset that scroll began at: the last layout's, or the one asked for here since (at), when
+    // Herdr laid that out and stopped the draw before noteStay. Taken for a wheel, it moved twice.
+    const base = p.at != null && Math.abs(now - p.at) < Math.abs(now - p.off) ? p.at : p.off;
+    let want = Math.max(0, Math.min(to + (now - base), room(pre[slots.length])));
     const pad = this.stayPad ?? 0;
-    const seen = this.padSeen(slots);
+    // Blank px go once they would show, or sooner if that takes no lift: a taller pane, or a
+    // wheel still short of them, moved the row for a frame.
+    const seen = this.padSeen(slots) && (now < this.padEnd(slots[0]) || !anchorPlan(pre.map((y, k) => (k > 0 ? y - pad : y)), Math.max(0, want - pad), now, this.listH)?.lift);
+    // No blank px come on screen: the rows above are gone, and the list starts here.
+    if (pad > 0 && !seen && rows[0].kind === "gap") want = Math.max(want, pad);
     // The rows above came to less than they were: Herdr cannot scroll up to a px with nothing off
     // for a frame (anchorPlan), so row 0, out of view, makes up for it (stayPad), and the offset
     // stays. It goes as the rows above grow, or as the reader comes near it.
-    if (want < now && !seen && i > 0 && pre[1] <= want) { this.setPad(pad + now - want); return; }
+    if (want < now && !seen && i > 0 && this.padEnd(pre[1]) <= want) { this.setPad(pad + now - want); return; }
     const less = seen ? pad : Math.min(pad, Math.max(0, want - now));
     let at = pre;
     if (less > 0) { this.setPad(pad - less); this.rows(); at = this.slotPre(this.slotsMemo); want = Math.max(0, want - less); }
     const plan = anchorPlan(at, want, Math.min(now, room(at[at.length - 1])), this.listH);
     if (!plan) return;
+    this.stay.at = plan.end ? room(at[at.length - 1]) : want;
     if (plan.end) { this.askEnd(); this.scrollAsk.stay = true; return; }
     if (plan.lift || plan.slot) { this.anchorLift = plan.lift; this.anchorSlot = plan.slot ?? null; this.fitKey = null; this.after(cx, 0, (cx) => cx.notify()); }
     this.ownAsk(plan.j, plan.how);
     this.scrollAsk.stay = true;
   }
   // What row 0 is taller by (stayPut), in whole px as the list's heights are.
-  setPad(px) { this.stayPad = Math.max(0, Math.round(px)); this.fitKey = null; }
+  setPad(px) { this.stayPad = Math.max(0, Math.round(px)); this.padOff = this.offNow(); this.fitKey = null; }
 
   // The place on screen just before a re-wrap's rows come in (buildStep): the row at the top
   // edge, the share of its height above the edge, and the heights the list has for the rows
@@ -7901,6 +8046,9 @@ export default class Threads extends View {
     const key = this.rowsMemo[at.i]?.key;
     const rows = this.rows();
     const slots = this.slotsMemo;
+    // In the Chat this draw puts the row the reader looks at back at its px (stayPut), where the
+    // lift below would show the place up to half the view off for a frame.
+    if (this.stayDue(rows, slots) && this.rowIndex(this.stay.key) >= 0) return;
     const i = rows[at.i]?.key === key ? at.i : rows.findIndex((r) => r.key === key);
     if (i < 0) return;
     const pre = this.slotPre(slots);
@@ -14395,7 +14543,7 @@ export default class Threads extends View {
 
   dividerItem(t, r) {
     return h_flex().px(16).py(8).gap(8).items_center()
-      .child(svg(ICON(r.s.clearAt ? "eraser" : "messages")).size(13).flex_none().text_color(t.dim))
+      .child(svg(ICON(r.s.clearAt && r.s.reason !== "back" ? "eraser" : "messages")).size(13).flex_none().text_color(t.dim))
       .child(div().flex_none().text_size(11.5).text_color(t.muted).child(dividerLabel(r.s)))
       .child(div().flex_1().h(1).bg(t.border));
   }
