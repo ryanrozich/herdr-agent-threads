@@ -2815,6 +2815,7 @@ export default class Threads extends View {
           if (this.forgotten) return;
           if (gen !== (this.resolveGen ?? 0)) { this.resolveAgain = true; continue; }
           this.adopt(r, cx);
+          this.wsLeave();
         } while (this.resolveAgain);
       } catch (e) {
         if (!this.forgotten) this.res = { kind: "error", error: String(e?.message ?? e) };
@@ -3834,6 +3835,14 @@ export default class Threads extends View {
     if (link.subs.size) return;
     w.ws = null;
     link.close();
+  }
+  // A lookup is over: the subscription to a session the pane no longer shows ends. Not left to the
+  // next read's subscribe, which takes its place: a session on another machine has none, and one
+  // another pane has read is not read by this one.
+  wsLeave() {
+    if (!this.wsSubbed || this.wsSubbed === this.current()) return;
+    this.wsSubbed = null;
+    windowState().ws?.unsubscribe(this);
   }
   // Follows session s by this computer's server's pushes (one subscription per pane): a change
   // is read with turns since the cursor, or with the push itself when it covers the cursor
