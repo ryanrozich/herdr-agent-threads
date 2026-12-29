@@ -392,9 +392,10 @@ test("a server known to be lost before the pause is over is not asked, and the p
   s.srv = false;
   let draws = 0;
   cx.notifyHook = () => { draws++; };
-  pause(cx);
+  // The pause's own timer alone: others ask for draws too.
+  cx.timers.splice(cx.timers.findIndex((x) => x.ms === SEARCH_PAUSE_MS), 1)[0].fn(cx);
   cx.notifyHook = null;
-  expect(draws).toBeGreaterThan(0);
+  expect(draws).toBe(1);
   expect(started).toEqual([]);
   expect(listed(v, s, "tidy")).toEqual(own(s, "tidy"));
 }, 60000);
@@ -427,6 +428,14 @@ test("a short session held whole filters at every letter, and its list never goe
   // Words in no turn: the pane has looked at every one, so it may say so.
   heldClock(() => put("quokkas"));
   expect(seen().slice(0, 2)).toEqual(["No matches", []]);
+}, 60000);
+
+test("a search set by a command in a short session waits for its server's result, as it did", async () => {
+  const { v, cx } = await remotePane(8);
+  expect(v.action("search:quokka", cx)).toBe(true);
+  expect(started).toEqual(["quokka"]);
+  expect(v.searchPending("quokka")).toBe(true);
+  expect(v.filterCount()).toBe("Searching…");
 }, 60000);
 
 test("Enter during the pause opens the match selected in a short session held whole, and asks at once", async () => {
