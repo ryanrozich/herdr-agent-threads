@@ -109,12 +109,12 @@ import {
   noteSkip, skipNote, markTurn, STEP_TEXT,
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
-import { ServerSearch, turnMatch } from "./search.js";
+import { ServerSearch, newSince, turnMatch } from "./search.js";
 import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
-import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn } from "./localsrv.js";
+import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST } from "./localsrv.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
@@ -142,7 +142,7 @@ import { needleOf, laterRepeats, hiddenRepeat, newSearch, searchSlice, rowCells,
 import {
   LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, ledgerTurn, headParts, ledgerTotals, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN,
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
-  BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds, startCol, stopSign, lastSeen, STOP_QUIET_MS,
+  BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds, startCol, stopSign, lastSeen, STOP_QUIET_MS, rowNear,
 } from "./ledger.js";
 import { scriptPage, serverPage, msgRows, chars, OUT_CAP } from "./pages.js";
 import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, copyNow, msgOf } from "./pagepane.js";
@@ -198,7 +198,7 @@ const TURN_KEYED = Object.freeze([
   ["scrollTo", ["key", "or", "head"], { lazy: true }], ["openWait", ["key"], { lazy: true }], ["pinResume", ["key", "part"]],
   ["outlineBack", ["sel", "top"]], ["flash", ["key"], { lazy: true }], ["railGrow", ["key"], { lazy: true }], ["selEditor", ["key"]],
   ["latestDue", ["sel"], { lazy: true, keep: true }], ["trajFrom", ["turn"], { lazy: true, keep: true }],
-  ["findLand", ["sel"], { lazy: true, keep: true }],
+  ["findLand", ["sel"], { lazy: true, keep: true }], ["matchTop", ["key"], { lazy: true }],
   ["renderWant", { scrollTo: ["key", "or", "head"] }, { lazy: true }],
 ]);
 // Fields keyed by turn that a trim does not move: it starts them over (guard, dropAnchor,
@@ -747,8 +747,13 @@ const machines = () => (windowState().machines ??= new Map());
 const lostWhy = () => (windowState().lostWhy ??= new Map());
 const errLine = (e) => clean(String(e?.message ?? e ?? "")) || "the command failed with no message";
 function lostBecause(on, why) { lostWhy().set(on, why); return null; }
-// The card's last line: why, and how many times it was tried.
-const lostFoot = (r) => (r.why ? `${r.why[0].toUpperCase()}${r.why.slice(1)}${/[.!?]$/.test(r.why) ? "" : "."}${r.tries > 1 ? ` Tried ${r.tries} times.` : ""}` : null);
+// The card's last line: why, without the name of the command Herdr puts first, and how many times
+// it was tried.
+const lostFoot = (r) => {
+  const name = ["hc exec: ", "hc: "].find((n) => r.why?.toLowerCase().startsWith(n) && r.why.length > n.length) ?? "";
+  const why = r.why?.slice(name.length);
+  return why ? `${why[0].toUpperCase()}${why.slice(1)}${/[.!?]$/.test(why) ? "" : "."}${r.tries > 1 ? ` Tried ${r.tries} times.` : ""}` : null;
+};
 // The error of a read whose machine gave no answer: "m1 can't be reached", with lost for the
 // banner (on, why when the last ask said, and how many times the read asked).
 const unreached = (on, tries = null) => Object.assign(new Error(`${on} can't be reached`), { lost: { on, why: lostWhy().get(on) ?? null, tries } });
@@ -780,12 +785,13 @@ function forgetMachine(on, m = null) {
 }
 // The machines whose scripts a call found missing: their next look writes them all again.
 const rewrite = () => (windowState().rewrite ??= new Set());
-async function askMachine(on) {
+// said: hello's answer, when a call already made has it (localWsInfo).
+async function askMachine(on, said = null) {
   const core = await readCore();
   const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
   if (!hello) return lostBecause(on, "this computer could not read the mod's own scripts");
   let threw = null;
-  const r = await exec("sh", ["-c", hello, "remote.sh", "hello", core.hash], onOpt(on)).catch((e) => { threw = e; return null; });
+  const r = said ?? await exec("sh", ["-c", hello, "remote.sh", "hello", core.hash], onOpt(on)).catch((e) => { threw = e; return null; });
   const m = parseHello(r?.code === 0 ? r.stdout : null);
   if (!m) return lostBecause(on, threw ? errLine(threw) : r?.code !== 0 ? `its first command ended with exit ${r?.code}${clean(r?.stderr) ? `: ${clean(r.stderr)}` : ""}` : "its first answer could not be read");
   lostWhy().delete(on);
@@ -800,6 +806,8 @@ async function askMachine(on) {
     if (b?.code !== 0) return { ...m, dir, ready: false, unwritable: true };
     rewrite().delete(on);
   }
+  // This computer's server is asked for its WebSocket instead (localWsInfo).
+  if (!on) return { ...m, dir, ready: true };
   return { ...m, dir, ready: true, ...(await helloServer(on, dir, core.hash)) };
 }
 // Whether the machine's session server answers (core/rpc.sh hello), once its scripts are in
@@ -886,15 +894,16 @@ const SERVER_START_FAR_MS = 10000;
 // nothing answers in time. One start per machine at a time in a window. A Herdr
 // mod has no setTimeout, so the hellos themselves (each one an exec) pace the wait. A hello that
 // could not run at all ends at once, so a short sleep on this computer paces those: without it a
-// dropped link gets hundreds of calls in the 10 s.
-function startServer(on, dir, hash) {
+// dropped link gets hundreds of calls in the 10 s. ask: what asks whether it answers (wsOnce on
+// this computer); what it gave (its h) is given back in place of true.
+function startServer(on, dir, hash, ask = helloOnce) {
   const starts = (windowState().serverStarts ??= new Map());
   if (starts.has(on)) return starts.get(on);
-  const p = startServerNow(on, dir, hash).catch(() => false).finally(() => starts.delete(on));
+  const p = startServerNow(on, dir, hash, ask).catch(() => false).finally(() => starts.delete(on));
   starts.set(on, p);
   return p;
 }
-async function startServerNow(on, dir, hash) {
+async function startServerNow(on, dir, hash, ask) {
   const here = (t) => (on ? String(t.address ?? "").startsWith(`${on}/`) : !String(t.address ?? "").includes("/"));
   const listed = () => terminals().some((t) => t.name === serverName(hash) && here(t));
   let ran = false;
@@ -903,8 +912,8 @@ async function startServerNow(on, dir, hash) {
       ran = true;
       if (!(await runServer(on, dir, hash))) return false;
     }
-    const h = await helloOnce(on, dir, hash);
-    if (h.h || (h.why !== "no answer" && h.code !== 7)) return Boolean(h.h);
+    const h = await ask(on, dir, hash);
+    if (h.h || (h.why !== "no answer" && h.code !== 7)) return h.h ?? false;
     if (on && h.code == null) await exec("sh", ["-c", "sleep 0.5"]).catch(() => null);
   }
   return false;
@@ -966,15 +975,34 @@ const searchStamp = (s) => `${s.turns.length}.${droppedOf(s)}.${s.version ?? 0}`
 // This computer's session server's host, port and token for the window's link (localsrv.js),
 // asked afresh (its server started when none answers): null when there is none. A computer
 // whose Node cannot run it is not asked again for an hour (setLocalNo).
+// One call does it when the server runs (localsrv.js WS_FIRST): the hello the link then says over
+// the socket shows the server and its version, and a server that does not outlive the call that
+// started it closes the socket. The same call says hello where that is no answer, so scripts not
+// in place, or a Node that cannot run the server, cost no call more.
 async function localWsInfo() {
   forgetMachine(null);
-  const m = await machineOf(null).catch(() => null);
-  if (isNodeWhy(m?.serverWhy)) setLocalNo(m.serverWhy);
-  if (!m?.ready || !m.server) return null;
-  const r = await shOn({ on: null, dir: m.dir, m }, "core/rpc.sh", ["--ws"]).catch(() => null);
-  let j = null;
-  if (r?.code === 0) { try { j = JSON.parse(String(r.stdout).trim()); } catch { j = null; } }
-  return j && j.host === "127.0.0.1" && Number.isInteger(j.port) && typeof j.token === "string" ? j : null;
+  const core = await readCore();
+  const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
+  if (!hello) return null;
+  const r = await exec("sh", ["-c", rewrite().has(null) ? hello : WS_FIRST + hello, "remote.sh", "hello", core.hash]).catch(() => null);
+  if (!r) return null;
+  const info = parseWsInfo(r);
+  if (info) return info;
+  let dir = r.code === 7 ? String(r.stdout).trim() : null;
+  if (!dir) {
+    const m = await machineOf(null, r).catch(() => null);
+    if (isNodeWhy(m?.serverWhy)) setLocalNo(m.serverWhy);
+    if (!m?.ready) return null;
+    dir = m.dir;
+    const one = await wsOnce(null, dir);
+    if (one.h || one.code !== 7) return one.h;
+  }
+  return (await startServer(null, dir, core.hash, wsOnce)) || null;
+}
+// core/rpc.sh --ws on this computer, once, answered as helloOnce answers.
+async function wsOnce(_on, dir) {
+  const r = await shOn({ on: null, dir }, "core/rpc.sh", ["--ws"]).catch(() => null);
+  return { h: parseWsInfo(r), why: SERVER_WHY[r?.code] ?? "no answer", code: r?.code ?? null };
 }
 // gpui-kit's WebSocket, loaded only once a link is opened (localsrv.js does without one).
 const wsModule = () => import("websocket");
@@ -994,11 +1022,11 @@ function serverAddr(file) {
   const harness = harnessOfFile(file);
   return harness === "opencode" ? { file, harness, db: dbOfFile(file), oid: idOfFile(file) } : { file, harness };
 }
-async function machineOf(on) {
+async function machineOf(on, said = null) {
   const map = machines();
   const was = map.get(on);
   if (was && Date.now() - was.at < MACHINE_MS) return was.ask;
-  const ask = askMachine(on);
+  const ask = askMachine(on, said);
   map.set(on, { ask, at: Date.now() });
   const m = await ask;
   const rec = map.get(on);
@@ -2560,7 +2588,10 @@ export default class Threads extends View {
     this.pinMemoKey = memoKey;
     this.pinMemo = out;
     this.pinKeys = new Set(out.map((p) => p.key).filter(Boolean));
-    this.pinTurns = new Set(out.map((p) => p.turn).filter(Boolean));
+    // The same set while it holds the same turns: the rail makes its ticks again for a new one
+    // (railTicks), and this runs each time the selection moves.
+    const turns = new Set(out.map((p) => p.turn).filter(Boolean));
+    if (this.pinTurns?.size !== turns.size || [...turns].some((x) => !this.pinTurns.has(x))) this.pinTurns = turns;
     return out;
   }
   // What the Pinned view and the digits show: a pane with two sessions can hold more than the limit.
@@ -4015,6 +4046,7 @@ export default class Threads extends View {
     this.capKey = null;
     this.viewEndKey = null;
     this.dropTop();
+    this.matchTop = null;
     this.shareSeen = null;
     // The server's result holds the old transcript's turn numbers: it goes, and a search of it
     // still out is ended.
@@ -5176,9 +5208,12 @@ export default class Threads extends View {
   // closed turn's rows kept (closedCached). Returns false when a full build is needed.
   spliceRows(status, key, rest, other) {
     const b = this.rowBuild;
+    // None while a search is on: the turn's rows are made for the search, and not kept
+    // (closedCached). Which turns match is in other and the sessions' versions, so the list
+    // shows the same turns.
     const cg = this.closedLookNow();
     // A cleared rowsKey asks for every row to be built.
-    if (this.rowsKey == null || !b?.sets || b.other !== other || !cg || !this.baseRows?.length || !this.baseIndex) return false;
+    if (this.rowsKey == null || !b?.sets || b.other !== other || this.view === "pinned" || this.outlined() || !this.baseRows?.length || !this.baseIndex) return false;
     const S = this.sessions;
     if (S.length !== b.sessions.length) return false;
     for (let i = 0; i < S.length; i++) if (S[i] !== b.sessions[i] || S[i].version !== b.vers[i] || S[i].turns.length !== b.lens[i]) return false;
@@ -9774,6 +9809,7 @@ export default class Threads extends View {
     // read in flight) sees it whole, as before it was shared (budget.js letSession).
     if (this.mem) for (const s of this.sessions) letSession(this.mem, s, false);
     this.sessions = [];
+    this.matchTop = null;
     this.shareSeen = null;
     this.readClaim = null;
     // What the sessions held leaves the window's estimate now (budget.js).
@@ -11159,21 +11195,23 @@ export default class Threads extends View {
   // The search field's two steps: older (up, the way back through the list) and newer. The
   // one with no match left that way is dimmed, takes no press, and its tooltip says so.
   stepButtons(t) {
-    const { at, n } = this.matchPlace();
+    const { at, n, fresh } = this.matchPlace();
     const step = (id, icon, tip, name, off, none) => off
       ? div().id(id).flex_none().size(24).flex().items_center().justify_center().opacity(0.35).text_color(t.dim).tooltip(none).child(svg(ICON(icon)).size(14))
       : this.iconButton(t, id, icon, tip, (_e, cx) => { this.action(name, cx); cx.notify(); });
     return [
       step("th-match-older", "chevron-up", "Older match (n)", "olderMatch", at === n, "No older match"),
-      step("th-match-newer", "chevron-down", "Newer match (Shift n)", "newerMatch", at === 1, "No newer match"),
+      step("th-match-newer", "chevron-down", "Newer match (Shift n)", "newerMatch", at === 1 && !fresh, "No newer match"),
     ];
   }
 
   // Where the selection is among the search's matches, counted from the newest, and what the
   // older step reaches: "2 of 7 · newest first", "7 of 7 · first mention", "1 of 1 · only
-  // mention", or "7 matches" with no match selected; then matches among hidden agent
-  // messages. In a pane under 420 px, the place alone ("first" at the oldest). For "#12":
-  // where it went.
+  // mention", or "7 matches" with no match selected; then the matches that came in since
+  // ("2 new", matchPlace) and those among hidden agent messages. Under 520 px, what
+  // is new takes the end's place. In a pane under 420 px, the
+  // place and what is new alone ("first" at the oldest with nothing new). For "#12": where it
+  // went.
   filterCount() {
     const n = jumpTarget(this.query);
     // A number before the turns held (endwin.js): Enter loads back to it (reachFor).
@@ -11196,17 +11234,20 @@ export default class Threads extends View {
     const hidden = hiddenHit ? ` · ${hiddenHit} hidden` : "";
     const part = this.searchPart();
     if (!hit) return `No matches${part}${hidden}`;
-    let { at, n: all } = this.matchPlace();
+    let { at, n: all, fresh } = this.matchPlace();
     // The rows are still being built for this text (a count from a server's result is whole
     // many draws before they are): the place among them is not known yet, and the total is the
     // count's own, not what the rows of the text before happen to hold.
-    if (this.view !== "pinned" && this.rowJob && all !== hit) { at = 0; all = hit; }
+    if (this.view !== "pinned" && this.rowJob && all + fresh !== hit) { at = 0; all = hit; }
     const tight = this.pw() < 420;
     if (!at) return `${all.toLocaleString()} ${all === 1 ? "match" : "matches"}${part}${hidden}`;
+    const news = fresh ? ` · ${fresh.toLocaleString()} new` : "";
     // Among the turns held alone, the oldest match there is not known to be the first.
-    const end = part ? part.trim() : all === 1 ? "only mention" : at === all ? "first mention" : "newest first";
-    if (tight) return `${at} of ${all}${at === all && all > 1 && !part ? " · first" : ""}`;
-    return `${at} of ${all} · ${end}${hidden}`;
+    const end = part ? part.trim() : all === 1 && !fresh ? "only mention" : at === all ? "first mention" : "newest first";
+    if (tight) return `${at} of ${all}${news || (at === all && all > 1 && !part ? " · first" : "")}`;
+    // What is new takes the end's place where both would leave no room for the words searched for.
+    if (fresh && !part && this.pw() < 520) return `${at} of ${all}${news}${hidden}`;
+    return `${at} of ${all} · ${end}${news}${hidden}`;
   }
 
   // The card is one page (settings-structure-review, order B): Messages, Agent messages,
@@ -11501,7 +11542,7 @@ export default class Threads extends View {
     if (!f || f.q !== q) return;
     // A server's first result is still out: its matches so far are the oldest, not the newest.
     if (this.searchPending(q)) return;
-    // The selection is on a match: it stays.
+    // The selection is on a match: it stays, and a reader who follows still does.
     if (this.sel && f.set.has(this.sel)) { this.findLand = null; return; }
     if (L.at == null) {
       const t = this.sel ? this.findTurn(this.sel) : null;
@@ -11525,11 +11566,24 @@ export default class Threads extends View {
     this.scrollTo = { key, how: "center" };
   }
   // Where the selection is among the matches, counted from the newest: { at (1 for the
-  // newest, 0 when no match is selected), n }.
+  // newest, 0 when no match is selected), n, fresh }. The newest is the newest one taken in
+  // (matchTop), so a match that comes in on a live session moves no place: it is one of the
+  // fresh ones, in neither at nor n. They are taken in when the reader goes to one, with no
+  // match selected, in a new search (setQuery), and when agent messages are shown or hidden.
+  // The Pinned view counts every pin the search matches.
   matchPlace() {
     const mk = this.matchKeys();
     const i = mk.indexOf(this.sel);
-    return { at: i < 0 ? 0 : mk.length - i, n: mk.length + this.olderMatches() };
+    const n = mk.length + this.olderMatches();
+    if (this.view === "pinned") return { at: i < 0 ? 0 : mk.length - i, n, fresh: 0 };
+    const f = this.findNow();
+    const agents = Boolean(this.prefs.agentTurns);
+    const top = this.matchTop;
+    // Not by a count still under way, whose newest match may not be the newest.
+    if (f.done && !this.searchPending(this.filterText())
+      && (!top || top.agents !== agents || (i < 0 ? !this.rowJob : newSince([this.sel], top.key)))) this.matchTop = f.newest ? { key: f.newest, agents } : null;
+    const fresh = i < 0 || !this.matchTop ? 0 : newSince(mk, this.matchTop.key);
+    return { at: i < 0 ? 0 : mk.length - fresh - i, n: n - fresh, fresh };
   }
 
   // Turn n of the newest session that has one.
@@ -11562,6 +11616,7 @@ export default class Threads extends View {
   // turn turns agent messages on first.
   setQuery(text, cx) {
     this.query = text ?? "";
+    this.matchTop = null;
     this.askSearch(cx);
     const n = jumpTarget(this.query);
     // A search starts at its newest match: the selection moves there unless it is on a match.
@@ -15138,10 +15193,17 @@ export default class Threads extends View {
     this.ledgerShown = { rows: L.rows, f, shown, partial: L.partial || L.feeding === true, sessions: L.sessions };
     return shown;
   }
+  // A row's place in the list by its key, looked for from where the last one was found: every
+  // draw and key asks, and from the top it read every row of a long session (rowNear).
+  ledgerAt(shown, key) {
+    const i = rowNear(shown, key, this.tselAt);
+    if (i >= 0) this.tselAt = i;
+    return i;
+  }
   // The selected row, as shown: the one selected, or its turn's heading when the filter hides
   // it, or else the newest heading.
   ledgerSel(shown) {
-    const at = (k) => (k ? shown.findIndex((r) => r.key === k) : -1);
+    const at = (k) => (k ? this.ledgerAt(shown, k) : -1);
     let i = at(this.tsel);
     if (i < 0) i = at(this.turnOfRow(this.tsel));
     if (i < 0) for (let j = shown.length - 1; j >= 0 && i < 0; j--) if (shown[j].kind === "trh") i = j;

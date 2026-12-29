@@ -298,21 +298,28 @@ test("a transcript written again with another prompt at the same time and number
   expect(body(await read())[0]).toBe("The new thought.");
 });
 
-test("a session that keeps no thinking apart has no Thinking tab: Cursor's reply has no tabs, and its calls keep three", async () => {
-  // Cursor's own place for a chat, with a made-up id.
+test("a session whose thinking is not read has the tab, which says why at once and reads nothing: Cursor and Antigravity", async () => {
+  // Each agent's own place for a chat, with a made-up id.
   const id = "00000000-0000-4000-8000-0000000000c5";
-  const file = write(join(dir, "agent-transcripts", id, `${id}.jsonl`), [{ role: "user", message: { content: [{ type: "text", text: "Hi" }] } }]);
-  const s = newSession(id, file);
-  for (const e of [{ k: "p", o: "human", t: "Go" }, { k: "t", t: "Reading." }, { k: "u", n: "Read" }, { k: "t", t: "Done." }, { k: "d", ms: 0 }]) apply(s, e);
-  s.loaded = true;
-  const { v, rows, sel, read } = await pane(PLACES[1], s);
-  v.dtabs = { model: "thinking" };
-  for (const r of rows(1).filter((x) => x.lk === "text" || x.lk === "reply")) {
-    const c = sel(r);
-    expect([r.lk, tabs(c), v.twant]).toEqual([r.lk, null, null]);
+  for (const [file, title] of [
+    [join(dir, "agent-transcripts", id, `${id}.jsonl`), "Cursor does not keep thinking apart"],
+    [join(dir, "brain", id, ".system_generated/logs/transcript_full.jsonl"), "Antigravity's thinking is not read yet"],
+  ]) {
+    write(file, [{ role: "user", message: { content: [{ type: "text", text: "Hi" }] } }]);
+    const s = newSession(id, file);
+    for (const e of [{ k: "p", o: "human", t: "Go" }, { k: "t", t: "Reading." }, { k: "u", n: "Read" }, { k: "t", t: "Done." }, { k: "d", ms: 0 }]) apply(s, e);
+    s.loaded = true;
+    const { v, rows, sel, read } = await pane(PLACES[1], s);
+    v.dtabs = { model: "thinking" };
+    const texts = rows(1).filter((x) => x.lk === "text" || x.lk === "reply");
+    expect(texts.length).toBe(2);
+    for (const r of texts) {
+      const c = sel(r);
+      expect([r.lk, tabs(c), body(c)[0], has(c, "th-traj-think-empty-fix"), v.twant]).toEqual([r.lk, ["Message", "Thinking"], title, false, null]);
+    }
+    expect(body(await read())[0]).toBe(title);
+    expect([v.thinkReads ?? 0, v.thinkSeeks ?? 0]).toEqual([0, 0]);
   }
-  await read();
-  expect(v.thinkReads ?? 0).toBe(0);
 });
 
 test("a long thinking shows its first 24,000 characters, says so, and Show more shows four times as many", async () => {

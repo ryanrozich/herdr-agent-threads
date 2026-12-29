@@ -227,7 +227,7 @@
 < {"id":"thinking-4","v":1,"error":{"code":"bad_request","message":"one of ts, prompt_head and n is needed","retry":"no"}}
 
 # thinking for an agent whose thinking is not read: bad_request
-> {"id":"thinking-5","v":1,"op":"thinking","file":"$FILE","harness":"pi","n":1}
+> {"id":"thinking-5","v":1,"op":"thinking","file":"$FILE","harness":"cursor","n":1}
 < {"id":"thinking-5","v":1,"error":{"code":"bad_request","message":"this agent's thinking is not read","retry":"no"}}
 
 # steps: what a subagent did, from its own transcript beside the session
