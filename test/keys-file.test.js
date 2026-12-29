@@ -57,6 +57,7 @@ test("a cleared key takes its own line with it, first, in the middle, last or al
   expect(planKey(mid, "chat", null).text).toBe(at(`${tab},\n\n\n      "cmd-d": "pane.zoom"`));
   expect(planKey(at(`${tab}, "cmd-shift-t": "mod.open:agent-threads",\n      "cmd-d": "pane.zoom"`), "chat", null).text).toBe(at(`${tab},\n      "cmd-d": "pane.zoom"`));
   expect(planKey(at(`    "cmd-shift-t": "mod.open:agent-threads", "cmd-t": "tab.new"`), "chat", null).text).toBe(at(tab));
+  expect(planKey(at(`${tab},\n${open}, "cmd-d": "pane.zoom"`), "chat", null).text).toBe(at(`${tab},\n    "cmd-d": "pane.zoom"`));
   // Set again in the section left empty.
   expect(planKey('{\n  "global": {}\n}\n', "chat", "cmd-shift-t").text).toBe(at(open));
 });

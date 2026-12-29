@@ -145,7 +145,8 @@ function dropFrom(text, obj, i) {
     const comma = text.indexOf(",", list[i - 1].end);
     return cut(gone, comma, comma + 1);
   }
-  return i ? cut(text, list[i - 1].end, m.end) : cut(text, m.keyAt, list[1].keyAt);
+  // On a line with others: the ones beside it move together, and no line joins another.
+  return last || (i && ownLine(text, m.keyAt) == null) ? cut(text, list[i - 1].end, m.end) : cut(text, m.keyAt, list[i + 1].keyAt);
 }
 const without = (text, section, key) => { const sec = sectionAt(text, section); return dropFrom(text, sec, keyIn(sec, key)); };
 function withoutSection(text, section) {
@@ -178,6 +179,8 @@ export const KEYS_UNREAD = "Herdr's keys.json is not there or cannot be read, so
 
 // ---- one change ----
 
+// The sections Herdr reads away from a mod's own panes.
+const READ = /^(global|terminal|layout:.*)$/s;
 const ACTIONS = {
   chat: () => `mod.open:${MOD}`,
   inspector: () => ({ command: "pane.split", args: { direction: "right", mod: MOD, props: { open: "inspector" } } }),
@@ -221,7 +224,7 @@ export function planKey(text, id, chord, { agreed = null, mac = true } = {}) {
   const same = (a, b) => sameKey(a, mac) === sameKey(b, mac);
   let gone = [];
   if (chord) {
-    const others = entries.filter((e) => same(e.key, chord) && !mine.includes(e) && !mates.includes(e) && (e.section === own || !e.section.startsWith("mod:")));
+    const others = entries.filter((e) => same(e.key, chord) && !mine.includes(e) && !mates.includes(e) && (e.section === own || READ.test(e.section)));
     // Such a section goes before "global", so the key would not work there. The Inspector's second
     // entry is no bar: it goes with its key.
     const before = others.find((e) => e.section !== "global" && !(e.section === own && e.action === closes));
