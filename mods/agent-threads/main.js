@@ -747,8 +747,13 @@ const machines = () => (windowState().machines ??= new Map());
 const lostWhy = () => (windowState().lostWhy ??= new Map());
 const errLine = (e) => clean(String(e?.message ?? e ?? "")) || "the command failed with no message";
 function lostBecause(on, why) { lostWhy().set(on, why); return null; }
-// The card's last line: why, and how many times it was tried.
-const lostFoot = (r) => (r.why ? `${r.why[0].toUpperCase()}${r.why.slice(1)}${/[.!?]$/.test(r.why) ? "" : "."}${r.tries > 1 ? ` Tried ${r.tries} times.` : ""}` : null);
+// The card's last line: why, without the name of the command Herdr puts first, and how many times
+// it was tried.
+const lostFoot = (r) => {
+  const name = ["hc exec: ", "hc: "].find((n) => r.why?.toLowerCase().startsWith(n) && r.why.length > n.length) ?? "";
+  const why = r.why?.slice(name.length);
+  return why ? `${why[0].toUpperCase()}${why.slice(1)}${/[.!?]$/.test(why) ? "" : "."}${r.tries > 1 ? ` Tried ${r.tries} times.` : ""}` : null;
+};
 // The error of a read whose machine gave no answer: "m1 can't be reached", with lost for the
 // banner (on, why when the last ask said, and how many times the read asked).
 const unreached = (on, tries = null) => Object.assign(new Error(`${on} can't be reached`), { lost: { on, why: lostWhy().get(on) ?? null, tries } });
