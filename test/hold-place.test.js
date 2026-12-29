@@ -4,7 +4,7 @@
 // and a page that came in that frame took one of those for the reader's place, and lost it.
 // Made-up sessions only, on Herdr's list as simList stands in for it.
 import { afterEach, expect, test } from "bun:test";
-import { H, fakeMachine, openAt, probeFrame, setup, simList } from "./render-harness.js";
+import { H, draw, fakeMachine, openAt, probeFrame, setup, simList } from "./render-harness.js";
 import { claudeOn, cleanup, endServer, heldRead, idle, paneOn, session, sleep, waitFor } from "./endwin-harness.js";
 
 setup();
@@ -41,15 +41,16 @@ function onScreen(f) {
   return out;
 }
 // The layouts since `from`, with no wheel before them, that moved what was on screen: by how many
-// px (the least of the rows both show, by either edge), or "gone" with no row in common.
+// px, or "gone". Told by the first row of a turn on screen in the layout before, by its top edge: a
+// row's text is drawn from its top. (A day's line can go as older turns of that day come in.)
 function moves({ sim, wheels }, from) {
   const out = [];
   for (let i = from; i < sim.frames.length; i++) {
     if (wheels.has(i)) continue;
     const [a, b] = [onScreen(sim.frames[i - 1]), onScreen(sim.frames[i])];
-    const by = [...a].filter(([k]) => b.has(k)).flatMap(([k, [y, z]]) => [b.get(k)[0] - y, b.get(k)[1] - z]);
-    if (!by.length) out.push("gone");
-    else { const least = by.reduce((x, y) => (Math.abs(y) < Math.abs(x) ? y : x)); if (Math.abs(least) > 1) out.push(Math.round(least)); }
+    const first = [...a.keys()].find((k) => /prompt|Prompt/.test(k)) ?? [...a.keys()][0];
+    if (!b.has(first)) out.push("gone");
+    else { const by = b.get(first)[0] - a.get(first)[0]; if (Math.abs(by) > 1) out.push(Math.round(by)); }
   }
   return out;
 }
@@ -111,5 +112,52 @@ test("back at the newest message no blank px are left above", async () => {
   c.v.jumpLatest();
   for (let i = 0; i < 4; i++) probeFrame(c.v, c.cx);
   expect(c.v.stayPad).toBe(0);
-  expect(c.sim.last().end).toBe(true);
+  expect(Math.abs(c.sim.off - Math.max(0, c.sim.content() - LIST_H))).toBeLessThanOrEqual(1);
+}, 60000);
+
+// A reader up in the session with px over on row 0, which is out of view.
+async function padded() {
+  const c = await chat();
+  c.wheel(900);
+  probeFrame(c.v, c.cx);
+  await load(c);
+  expect(c.v.stayPad).toBeGreaterThan(0);
+  return c;
+}
+
+// A turn halfway through what is loaded.
+const mid = (v) => `0:${Math.round(v.current().turns.length / 2)}`;
+
+for (const [name, go] of [
+  ["the pins", (v, cx) => { v.sel = mid(v); expect(v.togglePin(v.sel, cx)).toBe(true); v.setView("pinned"); }],
+  ["the outline", (v) => v.setOutline(true)],
+  ["a search", (v) => { v.query = "prompt 3"; }],
+]) test(`${name}, opened after older turns came in, start with no blank px`, async () => {
+  const { v, cx } = await padded();
+  go(v, cx);
+  probeFrame(v, cx);
+  v.rows();
+  expect(v.stayPad).toBe(0);
+  expect(v.slotsMemo[0]).toBe(Math.ceil(v.sizesMemo[0]));
+}, 60000);
+
+test("a jump's later asks do not take the reader to another turn after a trim gave the turns new numbers", async () => {
+  const c = await padded();
+  const { v, cx } = c;
+  const s = v.current();
+  cx.flush(200);
+  v.scrollTo = { key: mid(v), how: "card" };
+  draw(v, cx);
+  cx.flush(16, 1);
+  draw(v, cx);
+  expect(cx.timers.some((x) => x.ms === 48)).toBe(true);
+  const from = c.sim.frames.length;
+  const k = 10;
+  s.turns.splice(0, k);
+  for (const t of s.turns) t.n -= k;
+  v.trimmed(s, k);
+  draw(v, cx);
+  cx.flush(48, 1);
+  for (let i = 0; i < 3; i++) draw(v, cx);
+  expect(moves(c, from)).toEqual([]);
 }, 60000);
