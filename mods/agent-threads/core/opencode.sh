@@ -10,6 +10,8 @@
 #                                                   and "reasoning" after the limit keeps the model's reasoning
 #   opencode.sh seek <db> <session> <ms>            {"k":"seek","offset":N}: the turn whose prompt has that time
 #   opencode.sh calls <db> <session> <call id>...   those calls' input and output, as calls.sh prints them
+#   opencode.sh bytes <db> <session>                how many bytes the session's own messages and parts take
+#   opencode.sh has <db> <session>                  1 when the session has a message, else 0
 # OpenCode 2.x keeps sessions in session_v2 and session_message, and 1.x in session, message and
 # part. The tables decide which: 2.x copies 1.x sessions into its own tables and stops writing
 # the old ones. 1.19 already has an empty session_message, so it takes both.
@@ -151,7 +153,28 @@ calls)
   sqlite3 -readonly -batch -noheader -cmd ".timeout 3000" -cmd ".parameter set :sid '$sid'" \
     -cmd ".parameter set :ids '[$ids]'" -cmd ".parameter set :cap $cap" -cmd ".parameter set :mark $mark" \
     -cmd ".parameter set :off $off" -cmd ".parameter set :page $page" "$db" < "$here/$sql" ;;
+bytes | has)
+  # For the session server's search index: the database holds every session, so its file says
+  # neither how long one is nor whether it is still there. Both go by an index on session_id.
+  db=$1 sid=$2
+  case $sid in "" | *[!0-9A-Za-z_-]*) echo "bad session id" >&2; exit 2 ;; esac
+  [ -f "$db" ] || { echo "no database" >&2; exit 3; }
+  tables="message part"
+  if v2 "$db"; then tables=session_message; fi
+  if [ "$cmd" = has ]; then
+    q "$db" "select count(*) from (select 1 from ${tables%% *} where session_id='$sid' limit 1);"
+    exit 0
+  fi
+  # $1: the length of a row's data.
+  total() {
+    sum=0
+    for t in $tables; do sum="$sum + (select coalesce(sum($1), 0) from $t where session_id='$sid')"; done
+    q "$db" "select $sum;"
+  }
+  # octet_length takes a text's length without reading the text. sqlite3 has it from 3.43; an
+  # older one reads each of the session's rows for it.
+  total "octet_length(data)" 2>/dev/null || total "length(cast(data as blob))" ;;
 *)
-  echo "usage: opencode.sh db|sessions|peers|read|seek|calls ..." >&2
+  echo "usage: opencode.sh db|sessions|peers|read|seek|calls|bytes|has ..." >&2
   exit 2 ;;
 esac
