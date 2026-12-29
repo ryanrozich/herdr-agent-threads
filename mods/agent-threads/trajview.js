@@ -18,7 +18,7 @@ import { START_W } from "./ledger.js";
 // A stroked path (the timeline's hatched breaks, TRD-23), where Herdr has one.
 const strokeKit = () => (gpuiKit.PathBuilder?.stroke ? gpuiKit : null);
 // A row's mark by the pane's width (the icon square, or the kind's word from 900 px).
-import { rowMark, TAG_SIZE } from "./ledger.js";
+import { RULE_WORDS, rowLook, rowMark, rowWho, TAG_SIZE } from "./ledger.js";
 // The timeline's build from nothing, a draw (timeline.js tlBuildGo): at 5,600 turns the whole
 // build took 26 ms on the test machine, and it grows with the turns, so it goes on over draws.
 const TL_BUILD_MS = 8;
@@ -640,7 +640,7 @@ export class TrajViewMethods {
     const c = compactRow(r, Math.round(rw) + PANE_FRAME, rw);
     if (c && r.kind !== "sess") return this.ledgerCompact(t, r, on, inks, c);
     if (r.kind === "trh") return this.ledgerHead(t, r, on, inks);
-    const k = LEDGER_KINDS[r.lk] ?? LEDGER_KINDS.text;
+    const k = rowLook(r);
     const ink = inks[k.ink] ?? t.dim;
     const { start, dur } = rowTimes(r);
     // rw (rowW): the list's width along the bottom, elsewhere the pane's (the list's under 900 px), never the window's.
@@ -654,14 +654,21 @@ export class TrajViewMethods {
     const name = r.tool ? rowTool(r.tool, listW, cols, after) : null;
     const room = r.tool ? rowCols(listW, cols, name, cd?.dir, after) : Infinity;
     // A cut name is whole in the row's tooltip, before a cd's command.
-    const tip = name && name !== r.tool ? [r.tool, cdSays].filter(Boolean).join("\n") : cdSays;
+    // Under 300 px, as in the Chat, a row a sender rule marked has the name alone and its tooltip the words.
+    const ruled = Boolean(r.rule && r.sender);
+    const tip = ruled && rw < 300 ? rowWho(r) : name && name !== r.tool ? [r.tool, cdSays].filter(Boolean).join("\n") : cdSays;
     const words = r.tool
       ? h_flex().flex_1().min_w(0).gap(6).items_center().overflow_hidden()
         .child(div().flex_none().font_family(mono).text_size(12).text_color(t.foreground).child(name))
         .when(Boolean(cd?.dir), (el) => el.child(div().flex_none().font_family(mono).text_size(12).text_color(t.dim).child(cd.dir)))
         .child(div().flex_1().min_w(0).truncate().font_family(mono).text_size(12).text_color(k.faint ? t.dim : t.muted).child(rowWords(cd ? cd.text : r.text, this.rowOut(r), room) || " "))
-      : div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t[k.tone] ?? t.foreground)
-        .child(r.sender ? `${r.sender} · ${r.text}` : r.text);
+      : ruled && rw >= 300
+        // The name gives way before the words, as in the Chat (main.js labelView): from 900 px
+        // they alone tell this row from a message an agent sent.
+        ? h_flex().flex_1().min_w(0).overflow_hidden().text_size(12.5).text_color(t[k.tone] ?? t.foreground)
+          .child(div().min_w(0).truncate().child(r.sender)).child(div().flex_none().whitespace_nowrap().child(` · ${RULE_WORDS} · `))
+          .child(div().flex_1().min_w(0).truncate().child(r.text || " "))
+        : div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t[k.tone] ?? t.foreground).child(ruled ? `${r.sender} · ${r.text ?? ""}` : rowWho(r));
     return h_flex().id(r.key).h(LEDGER_ROW).px(10).gap(8).items_center().cursor_pointer()
       .when(Boolean(tip), (el) => el.tooltip(tip))
       .when(on, (el) => el.bg(t.raised)).hover((s) => s.bg(t.hover))
@@ -681,7 +688,7 @@ export class TrajViewMethods {
   ledgerCompact(t, r, on, inks, c) {
     const mono = this.mono();
     const head = r.kind === "trh";
-    const k = head ? null : LEDGER_KINDS[r.lk] ?? LEDGER_KINDS.text;
+    const k = head ? null : rowLook(r);
     const row = h_flex().h(LEDGER_ROW).px(COMPACT_PAD).gap(COMPACT_PAD).items_center()
       .when(c.mode === "icon", (el) => el.justify_center())
       .when(Boolean(k), (el) => el.child(this.ledgerMark(t, k, inks[k.ink] ?? t.dim)))
