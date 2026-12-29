@@ -6,16 +6,31 @@
 // pane, the session server or another client can run it with its own way of reading
 // (test/thinking.test.js).
 //
-// Which agents: the extractors keep thinking for Claude Code and Codex, as text or as a mark
-// that the agent withheld it (an encrypted or empty block). Pi, OpenCode and Antigravity record
+// Which agents: the readers keep thinking for Claude Code, Codex and OpenCode, as text or as a
+// mark that the agent withheld it (an encrypted or empty block). Pi and Antigravity record
 // thinking that no reader here takes yet, and Cursor joins its thinking onto the reply, so
-// those four have no Thinking tab.
+// those three have no Thinking tab.
 
-import { newSession, apply, parseChunk, nextChunk, reply } from "./turns.js";
+import { newSession, apply, parseChunk, nextChunk, reply, rewindTail } from "./turns.js";
 
-const THINKS = new Set(["claude", "codex"]);
+const THINKS = new Set(["claude", "codex", "opencode"]);
 // Whether an agent's session is read for thinking (harness: the reader's name for the agent).
 export const keepsThinking = (harness) => THINKS.has(harness ?? "claude");
+
+// The core/ script and arguments that read one part of a session with its thinking kept, and
+// the ones that find where a turn starts by its time (ms), for a session of an agent at a place
+// (at: { harness, file, db, oid }, db and oid for OpenCode only). limit: the most bytes a read
+// prints, for a session on another machine.
+const OPENCODE_LIMIT = 6291456;
+export const thinkArgs = ({ harness, file, db, oid }, offset, chunk, limit = null) => harness === "opencode"
+  ? ["opencode.sh", "read", db, oid, String(offset), String(chunk), String(limit ?? OPENCODE_LIMIT), "reasoning"]
+  : ["extract.sh", file, String(offset), String(chunk), harness, "reasoning", ...(limit != null ? [String(limit)] : [])];
+export const seekArgs = ({ harness, file, db, oid }, iso) => harness === "opencode"
+  ? ["opencode.sh", "seek", db, oid, String(Date.parse(iso))]
+  : ["extract.sh", file, "0", "0", harness, "seek", iso];
+// readThinking's chunk sizes for an agent: OpenCode is read by turns and not bytes, and from the
+// wanted turn on it takes that one and a few after it, which show that it is whole.
+export const thinkChunks = (harness) => (harness === "opencode" ? { base: 40, near: 4 } : {});
 
 // The line under a step's thinking for the blocks beside it that the session holds no text of.
 export const heldText = (n) => `And ${n} thinking block${n === 1 ? "" : "s"} with no text in the session`;
@@ -34,6 +49,13 @@ export const heldText = (n) => `And ${n} thinking block${n === 1 ? "" : "s"} wit
 // file it is (null: this computer).
 export function emptyThinking({ held = 0, summaries = false, harness = "claude", on = null } = {}) {
   const codex = harness === "codex";
+  const open = harness === "opencode";
+  if (!held && open) return {
+    title: "No thinking before this step",
+    why: "The session has none here. Models can skip thinking on a step, often a simple one.",
+    fix: null,
+    foot: "If every step says this, the model may not think, or the variant picked in OpenCode may have thinking off.",
+  };
   if (!held) return {
     title: "No thinking before this step",
     why: `The session has none here. ${codex ? "Models" : "Claude"} can skip thinking on a step, often a simple one.`,
@@ -41,12 +63,18 @@ export function emptyThinking({ held = 0, summaries = false, harness = "claude",
     foot: codex ? "A higher reasoning effort makes thinking more likely." : "If every step says this, check that thinking is on in Claude Code's /config.",
   };
   const blocks = held === 1 ? "one thinking block" : `${held} thinking blocks`;
-  const why = `The session has ${blocks} here, but only as an encrypted copy that can't be read.`;
+  const why = open ? `The session has ${blocks} here, but with no text.` : `The session has ${blocks} here, but only as an encrypted copy that can't be read.`;
   if (summaries) return {
     title: "No summary for this step",
     why: `${why} Other thinking in this turn has text, so summaries are on. The model sent none for this step.`,
     fix: null,
     foot: "There is nothing to change.",
+  };
+  if (open) return {
+    title: "OpenCode saved no readable thinking",
+    why: `${why} Some providers keep their model's thinking to themselves, or send it encrypted.`,
+    fix: null,
+    foot: "What a step shows depends on the model and its provider. This step stays empty.",
   };
   const where = (file) => `${file}${on ? ` on ${on}` : ""}`;
   if (codex) return {
@@ -151,9 +179,10 @@ export function shed(turn) {
 // same time and prompt follows it there: which of them is wanted is told by n alone.
 // head: prompt is only the turn's first that many characters (a request to the session server
 // carries no more: PROMPT_HEAD), so a turn matches when its prompt starts with it.
+// base, near: how much one read takes, from the top and from the wanted turn (thinkChunks).
 // Returns { found, cells }: found false when the session no longer has that turn, with
 // missing true when the session's file is not there.
-export async function readThinking({ read, seek = null, ts = null, prompt = null, head = null, n = null, alive = null, base = 1 << 20 }) {
+export async function readThinking({ read, seek = null, ts = null, prompt = null, head = null, n = null, alive = null, base = 1 << 20, near = base }) {
   if (seek && ts != null) {
     let from = null;
     try { from = seekOffset(await seek(new Date(ts).toISOString())); } catch { from = null; }
@@ -161,7 +190,7 @@ export async function readThinking({ read, seek = null, ts = null, prompt = null
     if (from != null && from > 0) {
       // From its own line the turn is the first with its time and prompt: its number from the
       // session's first turn means nothing here.
-      const got = await readFrom({ read, ts, prompt, head, n: null, alive, base, from });
+      const got = await readFrom({ read, ts, prompt, head, n: null, alive, base: near, from });
       if (!got || (got.found && !(got.twin && n != null))) return got;
     }
   }
@@ -198,6 +227,8 @@ async function readFrom({ read, ts, prompt, head, n, alive, base, from }) {
     const r = parseChunk(await read(s.offset, chunk));
     if (r.missing) return { found: false, cells: new Map(), missing: true };
     s.size = r.size;
+    // OpenCode's reader gives the turns after the last finished one again on each read.
+    if (r.rewind) { rewindTail(s); passed = Math.min(passed, s.turns.length); }
     for (const e of r.events) apply(s, e);
     s.offset += r.used;
     const i = at();
