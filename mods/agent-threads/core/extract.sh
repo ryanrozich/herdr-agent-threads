@@ -130,9 +130,16 @@ if [ "$offset" -ge "$size" ]; then
   exit 0
 fi
 
+tmp=""
+out=""
+# Ended by a signal it stops there: going on would write the files again.
+trap 'rm -f "$tmp" "$out"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# The shell says on stderr which of its commands were ended, and its reader may be gone.
+trap 'exit 141' PIPE
 tmp=$(mktemp "${TMPDIR:-/tmp}/agent-threads.XXXXXX")
 out=$(mktemp "${TMPDIR:-/tmp}/agent-threads.XXXXXX")
-trap 'rm -f "$tmp" "$out"' EXIT INT TERM
 cut=0
 while :; do
   # dd seeks the open file to the offset without reading; head reads on from there. $tmp
