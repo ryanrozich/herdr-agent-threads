@@ -93,7 +93,7 @@ test("a whole input is read in pages too, with --detail", () => {
   }
 }, 120000);
 
-test("a page's line says how long the whole result is, and a read with no --page is as it was", () => {
+test("a page's line says how long the whole result is, and a read with no --page only when the result fills it", () => {
   const f = transcript(claude);
   for (const env of WAYS) {
     const page = parsed(run(["--detail", "--page", "out:100:50", f, "claude", "t1"], env).out);
@@ -105,7 +105,10 @@ test("a page's line says how long the whole result is, and a read with no --page
     expect(chars(page.find((x) => x.k === "whole").in)).toBe(IN_CAP);
     const plain = parsed(run(["--detail", f, "claude", "t1"], env).out);
     const first = plain.find((x) => x.k === "out");
-    expect(Object.keys(first)).toEqual(["id", "k", "ts", "err", "out", "lines"]);
+    // A result that fills the first read says how long it is; a short one has no such field.
+    expect(Object.keys(first)).toEqual(["id", "k", "ts", "err", "out", "lines", "chars"]);
+    expect(first.chars).toBe(chars(BIG));
+    expect(Object.keys(parsed(run(["--detail", f, "claude", "t2"], env).out).find((x) => x.k === "out"))).toEqual(["id", "k", "ts", "err", "out", "lines"]);
     expect(first.out).toBe([...BIG].slice(0, OUT_CAP).join(""));
     const whole = plain.find((x) => x.k === "whole");
     expect(Object.keys(whole)).toEqual(["id", "k", "in", "len"]);
@@ -131,7 +134,7 @@ test("a page that is not <in|out>:<from>:<max> is refused, and an inherited one 
   for (const env of WAYS) {
     const r = parsed(run(["--detail", f, "claude", "t1"], { ...env, THREADS_PART: "out", THREADS_FROM: "7", THREADS_MAX: "9" }).out).find((x) => x.k === "out");
     expect(chars(r.out)).toBe(OUT_CAP);
-    expect("chars" in r).toBe(false);
+    expect(r.out).toBe([...BIG].slice(0, OUT_CAP).join(""));
   }
 });
 
@@ -154,8 +157,8 @@ test("an OpenCode result is read whole in pages", () => {
   expect(got.text).toBe(BIG);
   expect(got.n).toBe(Math.ceil(chars(BIG) / PAGE));
   expect(got.lines).toBe(6000);
-  // With no --page: the first 24 KB, and no whole length on the line.
+  // With no --page: the first 24 KB, and how long the whole result is.
   const first = parsed(run([f, "opencode", "call_big"]).out).find((x) => x.k === "out");
   expect(first.out).toBe([...BIG].slice(0, OUT_CAP).join(""));
-  expect("chars" in first).toBe(false);
+  expect(first.chars).toBe(chars(BIG));
 }, 60000);

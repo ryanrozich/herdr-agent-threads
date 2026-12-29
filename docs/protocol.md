@@ -243,7 +243,7 @@ Answers the inputs and results of tool calls, as `core/calls.sh` prints them.
 | `ids` | A list of 1 to 20 call ids. |
 | `tail` | Optional boolean. Read only the end of the transcript, for a call still running. |
 
-Reply: `code` (the script's exit code), `stdout` (one JSON line per part found: `{"id","k":"in","ts","in"}` for a call and `{"id","k":"out","ts","err","out","lines"}` for its result), `stderr` (at most 2,000 characters) and `rest`.
+Reply: `code` (the script's exit code), `stdout` (one JSON line per part found: `{"id","k":"in","ts","in"}` for a call and `{"id","k":"out","ts","err","out","lines"}` for its result, with `"chars"`, its whole length in characters, when that is 24,576 or more), `stderr` (at most 2,000 characters) and `rest`.
 
 When the output does not fit in one reply, `stdout` keeps whole lines only, and `rest` lists the ids left out. Ask for those again.
 
