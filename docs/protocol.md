@@ -569,6 +569,8 @@ The machine's daemon also listens on a WebSocket, for a client on the same compu
 { "host": "127.0.0.1", "port": 49152, "token": "…", "pid": 4242, "gen": "…" }
 ```
 
+The call connects to the daemon's socket before it prints, so the file of a daemon that was killed is not given out. It exits 7 when no daemon answers.
+
 **The first message** on a connection is `hello` with the token, `{ "id": "h", "v": 1, "op": "hello", "token": "…" }`. Any other first message, or another token, answers the error `bad_token`, and the server closes the connection. So does a connection that sends no good hello within 5 seconds.
 
 **Limits.** A message from the client over 8,388,608 bytes (8 MiB) closes the connection. Replies keep the reply limit of a line, and a push is under it too.
