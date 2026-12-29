@@ -15,11 +15,11 @@ const PASS = "";
 const LEAVES = "globalThis.left = true;";
 const NEEDS = "expect(globalThis.left).toBe(undefined);";
 
-function check(files, seed) {
+function check(files, seed, more = []) {
   const dir = mkdtempSync(join(tmpdir(), "threads-order-test-"));
   mkdirSync(join(dir, "test"));
   for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, "test", `${name}.test.js`), `import { test, expect } from "bun:test";\ntest("${name}", () => { ${body} });\n`);
-  const r = spawnSync(process.execPath, [CHECK, "--seed", String(seed)], { cwd: dir, encoding: "utf8" });
+  const r = spawnSync(process.execPath, [CHECK, "--seed", String(seed), ...more], { cwd: dir, encoding: "utf8" });
   return { code: r.status, said: r.stdout.split("\n").filter((l) => l.startsWith("order-check: ")).map((l) => l.slice(13)) };
 }
 
@@ -47,3 +47,26 @@ test("a file that fails after two files together is named with both", () => {
   expect(r?.said[1]).toContain("test/one.test.js");
   expect(r?.said[1]).toContain("test/two.test.js");
 }, 60000);
+
+// A seed that puts one file somewhere before another.
+const seedWith = (files, first, second) => Array.from({ length: 20 }, (_, seed) => seed).find((seed) => {
+  const all = check(Object.fromEntries(files.map((n) => [n, n === first ? "globalThis.first = true;" : n === second ? "expect(globalThis.first).toBe(undefined);" : PASS])), seed);
+  return all.code === 1;
+});
+
+// No limit of bun's own ends a loop that never waits.
+test("a file that never ends after another is stopped and named with it, and the rest still run", () => {
+  const seed = seedWith(["a", "bad", "leaves", "needs"], "leaves", "needs");
+  const r = check({ a: PASS, bad: "expect(1).toBe(2);", leaves: LEAVES, needs: "while (globalThis.left);" }, seed, ["--limit", "5"]);
+  expect(r).toEqual({ code: 1, said: [
+    `4 files, seed ${seed}`,
+    "test/needs.test.js ran past 5 s and was stopped",
+    "test/needs.test.js fails after test/leaves.test.js, and passes alone",
+    "test/bad.test.js fails alone too: not its order",
+  ] });
+}, 120000);
+
+test("a file that takes memory without end is stopped before the machine's is gone", () => {
+  const r = check({ a: PASS, grows: "const kept = []; for (;;) { kept.push(Buffer.alloc(1 << 20, 1)); Bun.sleepSync(2); }" }, 1, ["--memory", "700"]);
+  expect(r).toEqual({ code: 1, said: ["2 files, seed 1", "test/grows.test.js took the run over 700 MB and was stopped", "test/grows.test.js fails alone too: not its order"] });
+});

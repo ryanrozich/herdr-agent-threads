@@ -6,17 +6,25 @@
 //   else looks for the one file before it that it fails after, by halves, and names the pair.
 // A failure that comes back neither alone nor after the same files is one of time or chance, and
 // is named as that. Prints the seed, which gives the same order again. Exits 1 on any failure.
-// Usage: bun test/order-check.js [--seed <n>] [test files]     (every test file without any)
+// A file that never ends would keep the run going until the machine's memory or the job's time is
+// gone, with no name said. So a file that runs past --limit seconds (600), or in which the run
+// takes over --memory MB (6000), is stopped and counts as failed, and the rest run again without it.
+// Usage: bun test/order-check.js [--seed <n>] [--limit <s>] [--memory <MB>] [test files]
+//        (every test file without any)
 // .github/workflows/test-order.yml runs it once a week. A whole run takes as long as bun test.
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const args = process.argv.slice(2);
-let seed = Math.floor(Math.random() * 1e9);
-if (args[0] === "--seed") { seed = Number(args[1]); args.splice(0, 2); }
-if (!Number.isInteger(seed) || seed < 0) { console.error("usage: bun test/order-check.js [--seed <n>] [test files]"); process.exit(2); }
+const opts = { seed: Math.floor(Math.random() * 1e9), limit: 600, memory: 6000 };
+while (args[0]?.startsWith("--")) {
+  const [name, value] = args.splice(0, 2);
+  if (!(name.slice(2) in opts) || !/^\d+$/.test(value ?? "")) { console.error("usage: bun test/order-check.js [--seed <n>] [--limit <s>] [--memory <MB>] [test files]"); process.exit(2); }
+  opts[name.slice(2)] = Number(value);
+}
+const { seed, limit, memory } = opts;
 // A leading ./ makes bun take each name as a path and keep the order given.
 const names = args.length ? args : readdirSync("test").filter((f) => f.endsWith(".test.js")).sort().map((f) => `test/${f}`);
 const files = names.map((f) => (/^\.?\//.test(f) ? f : `./${f}`));
@@ -32,37 +40,78 @@ function random() {
 for (let i = files.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [files[i], files[j]] = [files[j], files[i]]; }
 
 const dir = mkdtempSync(join(tmpdir(), "threads-order-"));
-// Runs the files in this order in one bun test: { code, failed }, the names of those with a
-// failing test, read from bun's JUnit report.
-function run(order, stdio = "ignore") {
+// bun loads a test file just before it runs it: this writes down which one that is.
+const nowFile = join(dir, "now");
+const notes = join(dir, "notes.js");
+writeFileSync(notes, `import { readFileSync, writeFileSync } from "node:fs";
+Bun.plugin({ name: "now", setup(b) {
+  b.onLoad({ filter: /\\.test\\.js$/ }, ({ path }) => { writeFileSync(${JSON.stringify(nowFile)}, path); return { contents: readFileSync(path, "utf8"), loader: "js" }; });
+} });
+`);
+// The memory a process holds, in MB (0 once it is gone).
+const held = (pid) => Number(spawnSync("ps", ["-o", "rss=", "-p", String(pid)], { encoding: "utf8" }).stdout) / 1024;
+// Runs the files in this order in one bun test: { code, failed, stopped }. failed: the names of
+// those with a failing test, read from bun's JUnit report. stopped: { file, why } when one was
+// stopped, and then there is no report, so failed has that one alone.
+async function run(order, stdio = "ignore") {
   const report = join(dir, "report.xml");
   rmSync(report, { force: true });
-  const r = spawnSync(process.execPath, ["test", "--reporter=junit", `--reporter-outfile=${report}`, ...order], { stdio });
+  writeFileSync(nowFile, "");
+  const child = spawn(process.execPath, ["test", "--preload", notes, "--reporter=junit", `--reporter-outfile=${report}`, ...order], { stdio });
+  let why = null;
+  let at = "";
+  let since = Date.now();
+  const watch = setInterval(() => {
+    const now = readFileSync(nowFile, "utf8");
+    if (now !== at) { at = now; since = Date.now(); }
+    // Not while bun itself still starts, which no file is to blame for.
+    if (at && Date.now() - since > limit * 1000) why = `ran past ${limit} s`;
+    else if (held(child.pid) > memory) why = `took the run over ${memory} MB`;
+    if (why) { clearInterval(watch); child.kill("SIGKILL"); }
+  }, 500);
+  const code = await new Promise((done) => { child.on("close", (c) => done(c ?? 1)); });
+  clearInterval(watch);
+  if (why) {
+    const path = readFileSync(nowFile, "utf8");
+    const file = order.find((f) => path && realpathSync(f) === realpathSync(path)) ?? null;
+    return { code, failed: file ? [file] : [], stopped: { file, why } };
+  }
   const failed = new Set();
   for (const m of existsSync(report) ? readFileSync(report, "utf8").matchAll(/<testsuite [^>]*\bfile="([^"]+)"[^>]*\bfailures="([1-9]\d*)"/g) : []) failed.add(m[1].replace(/^\.\//, ""));
-  return { code: r.status ?? 1, failed: order.filter((f) => failed.has(f.replace(/^\.\//, ""))) };
+  return { code, failed: order.filter((f) => failed.has(f.replace(/^\.\//, ""))), stopped: null };
 }
 const short = (f) => f.replace(/^\.\//, "");
 
 console.log(`order-check: ${files.length} files, seed ${seed}`);
-const whole = run(files, "inherit");
-const said = [];
-for (const f of whole.failed) {
-  if (run([f]).failed.length) { said.push(`${short(f)} fails alone too: not its order`); continue; }
-  const after = (before) => run([...before, f]).failed.includes(f);
-  let before = files.slice(0, files.indexOf(f));
-  if (!before.length || !after(before)) { said.push(`${short(f)} failed once, and passes alone and in the same order: a matter of time or chance`); continue; }
+// Said as soon as it is known, so a job that ends early has what was found.
+let said = 0;
+const say = (line) => { said++; console.log(`order-check: ${line}`); };
+// Each file that failed, with the files that ran before it.
+const bad = [];
+let order = files;
+let whole = await run(order, "inherit");
+while (whole.stopped?.file) {
+  const { file, why } = whole.stopped;
+  say(`${short(file)} ${why} and was stopped`);
+  bad.push({ f: file, before: order.slice(0, order.indexOf(file)) });
+  order = order.filter((f) => f !== file);
+  whole = order.length ? await run(order, "inherit") : { code: 0, failed: [], stopped: null };
+}
+for (const f of whole.failed) bad.push({ f, before: order.slice(0, order.indexOf(f)) });
+if (whole.code && !whole.failed.length) say("the run failed outside any test: see its output above");
+for (let { f, before } of bad) {
+  if ((await run([f])).failed.length) { say(`${short(f)} fails alone too: not its order`); continue; }
+  const after = async (some) => (await run([...some, f])).failed.includes(f);
+  if (!before.length || !(await after(before))) { say(`${short(f)} failed once, and passes alone and in the same order: a matter of time or chance`); continue; }
   while (before.length > 1) {
     const half = Math.ceil(before.length / 2);
     const [a, b] = [before.slice(0, half), before.slice(half)];
-    if (after(b)) before = b;
-    else if (after(a)) before = a;
+    if (await after(b)) before = b;
+    else if (await after(a)) before = a;
     else break; // it takes a file of each half
   }
-  said.push(before.length === 1 ? `${short(f)} fails after ${short(before[0])}, and passes alone` : `${short(f)} fails after these together, and passes alone: ${before.map(short).join(" ")}`);
+  say(before.length === 1 ? `${short(f)} fails after ${short(before[0])}, and passes alone` : `${short(f)} fails after these together, and passes alone: ${before.map(short).join(" ")}`);
 }
-if (whole.code && !whole.failed.length) said.push("the run failed outside any test: see its output above");
 rmSync(dir, { recursive: true, force: true });
-for (const line of said) console.log(`order-check: ${line}`);
-if (!said.length) console.log("order-check: every file passes in this order");
-process.exit(said.length ? 1 : 0);
+if (!said) console.log("order-check: every file passes in this order");
+process.exit(said ? 1 : 0);
