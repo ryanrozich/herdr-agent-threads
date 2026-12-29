@@ -8,9 +8,9 @@ import { afterEach, expect, test } from "bun:test";
 import { appendFileSync } from "node:fs";
 import { setup, fakeMachine, draw, frame, handlerAfterId } from "./render-harness.js";
 import { claudeOn, cleanup, endServer, idle, note, older, paneOn, pageUntil, place, prompts, range, secondPane, session, turnLines, waitFor } from "./endwin-harness.js";
-import { droppedOf } from "../mods/agent-threads/budget.js";
+import { BUDGET, droppedOf, holdSession, leaveWindow, openTail, rowsOf, shedRows, windowBytes, windowState } from "../mods/agent-threads/budget.js";
 import { WIN_KEEP } from "../mods/agent-threads/endwin.js";
-import { feedOf, feedReady } from "../mods/agent-threads/ledgerfeed.js";
+import { feedOf, feedPull, feedReady } from "../mods/agent-threads/ledgerfeed.js";
 import { parseSeq } from "../mods/agent-threads/server/protocol.js";
 import { COMPACT_W, compactRow, detailOf } from "../mods/agent-threads/ledger.js";
 
@@ -281,4 +281,162 @@ test("a server replaced while the Trajectory lists a session held by its end giv
   expect(pulls(st).length).toBe(2);
   const shown = side.ledgerRows();
   expect(shown[side.ledgerSel(shown)].text).toBe("reply 20");
+}, 60000);
+
+// Another pane of the window, holding all of its budget but `left` bytes.
+const phantom = (left) => { const e = { gen: null, ref: null, kind: "chat", bytes: BUDGET - windowBytes() - left, pane: null, beat: Date.now() }; windowState().panes.add(e); return e; };
+const said = (v, cx) => frame(v, cx).filter((c) => c[0] === "child" && typeof c[1] === "string" && /^Listing the newest/.test(c[1])).map((c) => c[1]);
+
+test("the rows of the turns not held count in the window's memory estimate", async () => {
+  const { side, scx, s } = await chatAndSide(700);
+  const was = windowBytes();
+  expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+  // 1,950 rows, each at least as many bytes as its line on the wire (285 on average).
+  expect(windowBytes() - was).toBeGreaterThan(1950 * 285);
+  expect(said(side, scx)).toEqual([]);
+}, 60000);
+
+test("a window with little room lists the newest turns that fit and says so, and lists every turn once there is room again", async () => {
+  const { side, scx, s } = await chatAndSide(700);
+  const other = phantom(0.1 * BUDGET + 600000);
+  expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+  expect(windowBytes()).toBeLessThanOrEqual(0.9 * BUDGET);
+  const listed = nos(side);
+  expect(listed.length).toBeGreaterThan(60);
+  expect(listed.length).toBeLessThan(600);
+  expect(listed).toEqual(seq(701 - listed.length, 700));
+  expect(side.ledgerHeld(side.ledger())).toBe(false);
+  expect(said(side, scx)).toEqual([`Listing the newest ${listed.length} of 700 turns. The older ones do not fit in the memory the Inspector may use`]);
+  // It does not ask over and over for what it has no room for.
+  expect(side.feedDue()).toEqual([]);
+  other.bytes = 0;
+  expect(side.feedDue()).toEqual([s]);
+  expect(await checkUntil(side, scx, () => feedReady(s) && nos(side).length === 700)).toBe(true);
+  expect(said(side, scx)).toEqual([]);
+}, 60000);
+
+test("rows go before any turn does when the window fills, and the reader's row moves to the first turn listed", async () => {
+  const { v, side, scx, s } = await chatAndSide(700);
+  expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+  expect(nos(side)).toEqual(seq(1, 700));
+  side.tsel = "old:0:3:1";
+  side.ttop = "old:0:2";
+  side.tend = false;
+  phantom(-400000);
+  expect(v.guard(s)).toBe(false);
+  expect(s.turns.length).toBe(50);
+  expect(windowBytes()).toBeLessThanOrEqual(BUDGET);
+  const listed = nos(side);
+  expect(listed.length).toBeLessThan(700);
+  expect(listed.length).toBeGreaterThan(50);
+  expect(listed).toEqual(seq(listed[0], 700));
+  expect(side.tsel).toBe(`old:0:${listed[0]}`);
+  expect(side.tback.key).toBe(`old:0:${listed[0]}`);
+  expect(side.shareDue).toBe(true);
+  expect(side.feedDue()).toEqual([]);
+  // With no room for any, the list has the turns held, and they stay.
+  phantom(-feedOf(s).bytes);
+  v.guard(s);
+  expect(nos(side)).toEqual(seq(651, 700));
+  expect(said(side, scx)).toEqual(["Listing the newest 50 of 700 turns. The older ones do not fit in the memory the Inspector may use"]);
+  // The turns held do not wait for the rows of turns there is no room to list.
+  expect(side.fedFor(s, 0)).toBe(true);
+}, 60000);
+
+test("a row picked keeps its place in the list's selection while its turn is on its way, though its row went to make room", async () => {
+  const { v, side, scx, s } = await chatAndSide(700);
+  expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+  expect(nos(side).length).toBe(700);
+  expect(side.ledgerClick("old:0:600:1", scx)).toBe(true);
+  phantom(-feedOf(s).bytes);
+  v.guard(s);
+  expect(nos(side)).toEqual(seq(651, 700));
+  expect(side.tsel).toBe("old:0:600:1");
+  // Room for the turns again: the turn comes, and its row is the selected one.
+  for (const e of windowState().panes) if (e.gen === null) e.bytes = 0;
+  expect(await checkUntil(side, scx, () => droppedOf(s) < 600)).toBe(true);
+  expect(side.tsel).toBe("tr:0:1:1");
+}, 60000);
+
+// Another session of the window with the rows of n turns not held, seven to a turn, on a Chat and an
+// Inspector that are entries of the registry alone.
+async function otherSession(k, n) {
+  const entry = (kind) => { const e = { gen: null, ref: null, kind, bytes: 0, pane: null, beat: Date.now() }; windowState().panes.add(e); return e; };
+  const chat = entry("chat");
+  const insp = entry("trajectory");
+  const s = holdSession(chat, `other-${k}`, `/other-${k}`, () => ({ srv: true, loaded: true, cursor: { seq: "g1.1" }, turns: [], agentVer: 0 }));
+  holdSession(insp, `other-${k}`, `/other-${k}`, () => null);
+  openTail(s, n);
+  const rows = [];
+  for (let i = 1; i <= n; i++) {
+    rows.push({ kind: "trh", key: `0:${i}`, n: i, si: 0, calls: 7, failKeys: [], userKeys: [] });
+    for (let j = 0; j < 7; j++) rows.push({ kind: "tr", key: `tr:0:${i}:${j}`, n: i, si: 0, lk: "tool", tool: "Bash", text: `made up text of a row ${"x".repeat(60)}`, start: 1000, dur: 500, failed: false });
+  }
+  expect(await feedPull(s, { caps: { ledger: { rev: 1 } }, live: () => true, sleep: async () => {}, ask: async () => ({ lv: 1, rows, partial: false, loaded: true, next: null, seq: "g1.1" }) })).toBe("ok");
+  return { s, insp };
+}
+
+test("Inspectors open on other long sessions leave this one's list whole while the window has room", async () => {
+  const { side, scx, s } = await chatAndSide(700);
+  let sum = 0;
+  for (let k = 0; k < 5; k++) sum += rowsOf((await otherSession(k, 1200)).s);
+  expect(sum).toBeGreaterThan(BUDGET / 4);
+  expect(windowBytes()).toBeLessThan(0.7 * BUDGET);
+  expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+  expect(nos(side)).toEqual(seq(1, 700));
+  expect(said(side, scx)).toEqual([]);
+}, 60000);
+
+test("the rows of closed Inspectors stay while there is room, and make way for an open one's", async () => {
+  const { side, scx, s } = await chatAndSide(700);
+  const open = await otherSession("open", 100);
+  const closed = [await otherSession("a", 500), await otherSession("b", 500)];
+  for (const o of closed) leaveWindow(o.insp);
+  expect(closed.every((o) => rowsOf(o.s) > 0)).toBe(true);
+  const kept = rowsOf(open.s);
+  // The window is full but for a little, and the closed ones' rows are much of what fills it.
+  phantom(0.1 * BUDGET + 100000);
+  expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+  expect(nos(side)).toEqual(seq(1, 700));
+  expect(windowBytes()).toBeLessThanOrEqual(0.9 * BUDGET);
+  // Only as many went as were needed, and never an open one's.
+  expect(closed.map((o) => rowsOf(o.s) > 0)).toEqual([false, true]);
+  expect(rowsOf(open.s)).toBe(kept);
+}, 60000);
+
+test("past the budget the rows no Inspector lists go first, then the oldest of the session with the most", async () => {
+  const small = await otherSession("small", 100);
+  const big = await otherSession("big", 400);
+  const closed = await otherSession("closed", 50);
+  leaveWindow(closed.insp);
+  const [a, b, c] = [small, big, closed].map((o) => rowsOf(o.s));
+  shedRows(c - 1);
+  expect([small, big, closed].map((o) => rowsOf(o.s))).toEqual([a, b, 0]);
+  shedRows(1000);
+  expect(rowsOf(small.s)).toBe(a);
+  expect(rowsOf(big.s)).toBeLessThan(b);
+  expect(feedOf(big.s).hi).toBe(400);
+}, 60000);
+
+test("a Chat back from its own Inspector keeps the rows while there is room, and lets go of its list with them", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m, session(700));
+  endServer("m1", {});
+  const { v, cx } = await paneOn("m1/t4");
+  const s = v.current();
+  v.enterTraj();
+  expect(await checkUntil(v, cx, () => feedReady(s))).toBe(true);
+  expect(nos(v)).toEqual(seq(1, 700));
+  shedRows(1);
+  expect(feedOf(s).lo).toBeGreaterThan(1);
+  expect(rowsOf(s)).toBeGreaterThan(0);
+  v.leaveTraj();
+  expect(rowsOf(s)).toBeGreaterThan(0);
+  shedRows(1);
+  expect(rowsOf(s)).toBe(0);
+  expect(v.ledgerMemo).toBe(null);
+  // Opened again, it asks for every turn's rows anew.
+  v.enterTraj();
+  expect(await checkUntil(v, cx, () => feedReady(s))).toBe(true);
+  expect(nos(v)).toEqual(seq(1, 700));
 }, 60000);

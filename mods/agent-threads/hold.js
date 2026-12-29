@@ -5,7 +5,8 @@
 import { newSession } from "./core/turns.js";
 import { firstKey, turnBy } from "./core/held.js";
 import { fileKey } from "./remote.js";
-import { BUDGET, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, trim, shiftKey, windowBytes, noteFile, letSession, sharers, chatHolds, shareWeight, sharedBytes, readerOf, holdersOf } from "./budget.js";
+import { BUDGET, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, trim, shiftKey, movedBy, windowBytes, shedRows, noteFile, letSession, sharers, chatHolds, shareWeight, sharedBytes, readerOf, holdersOf } from "./budget.js";
+import { stepBack } from "./endwin.js";
 export class HoldMethods {
   // The window's memory guard (budget.js), after each chunk: this pane's estimate in the
   // registry, and past the budget the Chat keeps the newest turns that fit (with a note over
@@ -15,6 +16,7 @@ export class HoldMethods {
     if (!this.mem) return false;
     measure(s);
     noteFile(s);
+    this.rowsFirst();
     // The session is counted once with every pane's view of it (budget.js shareWeight).
     const w = shareWeight(s, this.paneWeight());
     const room = BUDGET - windowBytes(this.mem);
@@ -36,6 +38,14 @@ export class HoldMethods {
     this.mem.bytes = mine;
     return false;
   }
+  // Past the budget, the Inspector's rows of turns not held go before any turn does.
+  rowsFirst() { shedRows(windowBytes(this.mem) + this.heldBytes() - BUDGET); }
+  // Rows this pane may list went (budget.js shedRows): it draws again. A pane at rest, or a
+  // Chat back from its Inspector, draws no list, so the one it built, which still holds them, goes now.
+  rowsWent() {
+    this.shareDue = true;
+    if (this.resting || !this.traj) this.ledgerMemo = this.ledgerShown = this.ledgerJob = null;
+  }
   // Every pane that holds s, this one first, after trim() let k of its turns go.
   trimmedAll(s, k) {
     const all = [this, ...sharers(s).filter((p) => p !== this)];
@@ -50,6 +60,7 @@ export class HoldMethods {
   joined(s) {
     if (!this.mem) return;
     measure(s);
+    this.rowsFirst();
     const room = BUDGET - windowBytes(this.mem);
     const mine = this.heldBytes();
     if (mine > room) {
@@ -107,10 +118,11 @@ export class HoldMethods {
   trimmed(s, k) {
     const si = this.sessions.indexOf(s);
     if (si < 0) return;
+    stepBack(this, si, k);
     // What it last saw names the newest turn by its old key (newestSig): the same turn's new one,
     // so a reply that came with the trimming chunk is still noted as new (followShared).
     const was = this.shareSeen;
-    if (was?.s === s) this.shareSeen = { ...was, n: Math.max(0, was.n - k), sig: shiftKey(was.sig, si, k) };
+    if (was?.s === s) this.shareSeen = { ...was, n: Math.max(0, was.n - movedBy(k, was.n)), sig: shiftKey(was.sig, si, k) };
     // The Trajectory's rows of turns that go, where the session's server gives them (fedBy), keep
     // their place under the keys those rows have from there (feedKeys).
     this.feedKeys(s, si, k, true);
@@ -160,6 +172,7 @@ export class HoldMethods {
   trimOlder(s) {
     const si = this.sessions.indexOf(s);
     if (!this.mem || si < 0 || s === this.current()) return;
+    this.rowsFirst();
     const w = shareWeight(s, this.paneWeight());
     const room = BUDGET - windowBytes(this.mem);
     const mine = this.heldBytes();

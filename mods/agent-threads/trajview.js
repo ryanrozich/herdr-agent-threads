@@ -438,19 +438,19 @@ export class TrajViewMethods {
   // taken for the room where nothing better was measured, and else what was measured is kept,
   // moved with the pane's height.
   underRoom() {
-    const rootH = this.rootH || 600;
+    const rootH = this.rootH ?? 600;
     if (this.troomSum != null) { this.troomOff = rootH - this.troomSum; this.troomSum = null; }
     if (this.troomOff == null) return null;
     return rootH - this.troomOff - (this.tlSlot ? TL_H : 0);
   }
   // The height of a detail under the list (tdUnder: as drawn, for noteRoom).
   underH() {
-    this.tdUnder = detailUnder(this.rootH || 600, this.underRoom());
+    this.tdUnder = detailUnder(this.rootH ?? 600, this.underRoom());
     return this.tdUnder;
   }
   noteRoom(h, base, under) {
     const d = under ? this.tdUnder ?? 0 : 0;
-    if (h >= 1 || !d || this.troomOff == null) this.troomSum = base + d;
+    if (h >= 1 || !under || this.troomOff == null) this.troomSum = base + d;
   }
 
   // The ledger: a uniform LEDGER_ROW px list, so Herdr places every row with no measuring.
@@ -481,10 +481,8 @@ export class TrajViewMethods {
     if (this.trajPane && readDone) this.followTraj(shown);
     // The row itself, or its turn's heading when the filter hides it.
     const place = (key, list) => {
-      const at = list.findIndex((r) => r.key === key);
-      if (at >= 0) return at;
-      const head = this.turnOfRow(key);
-      return list.findIndex((r) => r.key === head);
+      const at = this.ledgerAt(list, key);
+      return at >= 0 ? at : this.ledgerAt(list, this.turnOfRow(key));
     };
     const cut = this.tcut;
     const moves = this.tmoves;
