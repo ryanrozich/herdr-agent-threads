@@ -5,7 +5,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { setup, fakeMachine, localMachine, frame, H } from "./render-harness.js";
-import { cleanup, claudeOn, endServer, heldRead, idle, pageUntil, paneOn, place, prompts, pulls, range, secondPane, session, turnLines, waitFor } from "./endwin-harness.js";
+import { cleanup, claudeOn, endServer, heldRead, idle, pageUntil, paneOn, place, prompts, pulls, range, secondPane, session, sleep, turnLines, waitFor } from "./endwin-harness.js";
 import { cleanup as localCleanup, localPane, onServer, servers } from "./local-harness.js";
 import { droppedOf, windowState } from "../mods/agent-threads/budget.js";
 import { winOf } from "../mods/agent-threads/endwin.js";
@@ -427,11 +427,12 @@ test("a read on another machine that keeps failing is made again after a second,
   const hook = H.rpcHook;
   const at = [];
   st.replace();
-  H.rpcHook = async (on, req) => {
+  const failing = async (on, req) => {
     if (req.op !== "turns" || req.since != null) return hook(on, req);
     at.push(Date.now());
     return failure(req.id, "internal", "a made-up failure");
   };
+  H.rpcHook = failing;
   v.read(cx);
   // One read makes a few requests, one right after the other: the first of each read.
   const reads = () => at.filter((t, i) => !i || t - at[i - 1] > 500);
@@ -447,4 +448,12 @@ test("a read on another machine that keeps failing is made again after a second,
   v.read(cx);
   expect(await waitFor(() => renewed(v) && !s.error)).toBe(true);
   expect(Date.now() - t).toBeLessThan(1500);
+  // The next one that fails starts from a second again.
+  await sleep(300);
+  at.length = 0;
+  st.replace();
+  H.rpcHook = failing;
+  v.read(cx);
+  expect(await waitFor(() => reads().length >= 2, 15000)).toBe(true);
+  expect(reads()[1] - reads()[0]).toBeLessThan(1900);
 }, 60000);
