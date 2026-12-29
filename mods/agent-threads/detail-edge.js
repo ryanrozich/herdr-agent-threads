@@ -60,11 +60,13 @@ export function edgeMove(p, e, cx) {
 // The release: a drag that left the edge somewhere new keeps that width. A press alone, a click
 // with a little travel, and a drag let go at the width it started from keep nothing and write
 // nothing, so the dock's own width stays the dock's own and a kept one stays as the file has it.
+// The width at the start is rounded as detailFit rounds the end: the bottom dock's own is not
+// whole px in a pane that is not.
 export function edgeUp(p, cx) {
   const d = p.ddrag;
   if (!d) return;
   p.ddrag = null;
-  if (d.w != null && d.w !== d.from) keepDetail(p, d.w, cx);
+  if (d.w != null && d.w !== Math.round(d.from)) keepDetail(p, d.w, cx);
   cx.notify();
 }
 
