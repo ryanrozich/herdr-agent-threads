@@ -151,6 +151,9 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       r.text = notice ? kindWords(turn.sender) : outlineText(c.text) || " ";
       r.sender = turn.agent && !notice ? turn.sender?.name ?? null : null;
       if (notice) r.notice = true;
+      // A prompt typed in the terminal that a sender rule marked (core/turns.js ruleSender): no
+      // agent sent it, and the row says so (ledger.js rowFrom).
+      else if (turn.agent && turn.sender?.rule != null) r.rule = true;
       r.start = t0 != null ? 0 : null;
     } else if (c.kind === "message") {
       const isReply = i === replyAt;

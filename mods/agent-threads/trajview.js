@@ -18,7 +18,7 @@ import { START_W } from "./ledger.js";
 // A stroked path (the timeline's hatched breaks, TRD-23), where Herdr has one.
 const strokeKit = () => (gpuiKit.PathBuilder?.stroke ? gpuiKit : null);
 // A row's mark by the pane's width (the icon square, or the kind's word from 900 px).
-import { rowMark, TAG_SIZE } from "./ledger.js";
+import { rowLook, rowMark, rowWho, TAG_SIZE } from "./ledger.js";
 // The timeline's build from nothing, a draw (timeline.js tlBuildGo): at 5,600 turns the whole
 // build took 26 ms on the test machine, and it grows with the turns, so it goes on over draws.
 const TL_BUILD_MS = 8;
@@ -640,7 +640,7 @@ export class TrajViewMethods {
     const c = compactRow(r, Math.round(rw) + PANE_FRAME, rw);
     if (c && r.kind !== "sess") return this.ledgerCompact(t, r, on, inks, c);
     if (r.kind === "trh") return this.ledgerHead(t, r, on, inks);
-    const k = LEDGER_KINDS[r.lk] ?? LEDGER_KINDS.text;
+    const k = rowLook(r);
     const ink = inks[k.ink] ?? t.dim;
     const { start, dur } = rowTimes(r);
     // rw (rowW): the list's width along the bottom, elsewhere the pane's (the list's under 900 px), never the window's.
@@ -661,7 +661,7 @@ export class TrajViewMethods {
         .when(Boolean(cd?.dir), (el) => el.child(div().flex_none().font_family(mono).text_size(12).text_color(t.dim).child(cd.dir)))
         .child(div().flex_1().min_w(0).truncate().font_family(mono).text_size(12).text_color(k.faint ? t.dim : t.muted).child(rowWords(cd ? cd.text : r.text, this.rowOut(r), room) || " "))
       : div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t[k.tone] ?? t.foreground)
-        .child(r.sender ? `${r.sender} · ${r.text}` : r.text);
+        .child(rowWho(r));
     return h_flex().id(r.key).h(LEDGER_ROW).px(10).gap(8).items_center().cursor_pointer()
       .when(Boolean(tip), (el) => el.tooltip(tip))
       .when(on, (el) => el.bg(t.raised)).hover((s) => s.bg(t.hover))
@@ -681,7 +681,7 @@ export class TrajViewMethods {
   ledgerCompact(t, r, on, inks, c) {
     const mono = this.mono();
     const head = r.kind === "trh";
-    const k = head ? null : LEDGER_KINDS[r.lk] ?? LEDGER_KINDS.text;
+    const k = head ? null : rowLook(r);
     const row = h_flex().h(LEDGER_ROW).px(COMPACT_PAD).gap(COMPACT_PAD).items_center()
       .when(c.mode === "icon", (el) => el.justify_center())
       .when(Boolean(k), (el) => el.child(this.ledgerMark(t, k, inks[k.ink] ?? t.dim)))
