@@ -3,13 +3,16 @@
 // calls.sh (opencode.sh calls). An object is the arguments, an empty one included. Any other
 // value says "not JSON", and a call with no input says "not read". Both versions: 1.x's part
 // table and 2.x's session_message table, each built here by hand with made-up words.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
 import { Database } from "bun:sqlite";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { problems } from "./atif-schema.js";
+import { TEST_LIMIT_MS } from "./limits.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const core = join(import.meta.dir, "../mods/agent-threads/core");
 const SID = "ses_000001";
