@@ -100,7 +100,92 @@ export function measure(s, until = Infinity) {
 const weigh = (text, fixed, w) => text + w * fixed;
 export function sessionBytes(s, w) {
   const m = META.get(s);
-  return m ? weigh(m.text, m.fixed, w) : 0;
+  return (m ? weigh(m.text, m.fixed, w) : 0) + rowsOf(s);
+}
+
+// ---- the Inspector's rows of turns not held (ledgerfeed.js) ----
+// A session's rows from its server are part of its estimate: counted once however many panes list
+// them. A session's take at most ROWS_MAX, and a window's none past ROWS_ROOM of the budget, and they
+// go before any turn does (shedRows): a turn is what the Chat shows, a row can be asked for again.
+// The rows of a session no Inspector lists now (listsRows) stay for the next one to open while there
+// is room, and are the first to go: they never keep another session's out (rowsRoom, makeRoom).
+export const ROWS_MAX = BUDGET / 4;
+export const ROWS_ROOM = 0.9;
+// One row's estimate: an object from the server and the pane's copy of it under its own key, each
+// with a slot a field, and its texts once. An array or an object in it is the copy's too. The two
+// sizes are set by what a stand-alone QuickJS-NG 0.19 allocates for made-up rows and their copies
+// (1,780 and 1,380 B a row for two sorts), room an object keeps to grow included; not measured in Herdr.
+const PER_OBJ = 160;
+const PER_SLOT = 32;
+const inRow = (x) => {
+  if (typeof x === "string") return STR + chars(x);
+  if (!x || typeof x !== "object") return 0;
+  let n = PER_OBJ;
+  for (const k in x) n += PER_SLOT + inRow(x[k]);
+  return n;
+};
+export function rowBytes(r) {
+  let n = 2 * PER_OBJ + 2 * STR;
+  for (const k in r) n += 2 * PER_SLOT + inRow(r[k]);
+  return n;
+}
+// Each session's rows: { bytes(), fit(max) (the oldest go until the rest are at most max), clear() }.
+const ROWS = new WeakMap();
+export const keepRows = (s, rows) => { ROWS.set(s, rows); };
+export const rowsOf = (s) => ROWS.get(s)?.bytes() ?? 0;
+// The rows of every session of the window.
+export function windowRows() {
+  let n = 0;
+  for (const r of windowState().shared?.values() ?? []) if (liveHolders(r).length) n += rowsOf(r.s);
+  return n;
+}
+// Whether an Inspector is on the session of record r: one in a pane of its own, or a Chat showing it.
+const listsRows = (r) => liveHolders(r).some((h) => h.kind === "trajectory" || Boolean(deref(h)?.traj));
+// The records with rows no Inspector lists, but for the one of s.
+const idleRows = (s = null) => [...(windowState().shared?.values() ?? [])].filter((r) => r.s !== s && rowsOf(r.s) > 0 && liveHolders(r).length && !listsRows(r));
+// How many bytes the rows of s may take now, with what else the window holds.
+export function rowsRoom(s) {
+  const idle = idleRows(s).reduce((n, r) => n + rowsOf(r.s), 0);
+  return Math.max(0, Math.min(ROWS_MAX, BUDGET * ROWS_ROOM - (windowBytes() - rowsOf(s) - idle)));
+}
+// The same for a pull that brings rows of s: where the window is past ROWS_ROOM, the rows no
+// Inspector lists go first.
+export function makeRoom(s) {
+  dropIdle(() => windowBytes() - BUDGET * ROWS_ROOM, s);
+  return rowsRoom(s);
+}
+// Lets go of the rows no Inspector lists, a session's whole at a time (one that opens on it asks for
+// them again), while over() is above 0.
+function dropIdle(over, s = null) {
+  for (const r of idleRows(s)) {
+    if (!(over() > 0)) return;
+    ROWS.get(r.s).clear();
+    for (const p of sharers(r.s)) p.rowsWent?.();
+  }
+}
+// Lets go of rows until `over` bytes went or none are left, and has the panes that list them draw:
+// the ones no Inspector lists, then the oldest of the session with the most (TRIM_TO of what may
+// stay, so the next chunk does not ask again).
+export function shedRows(over) {
+  if (!(over > 0)) return;
+  const all = windowRows();
+  dropIdle(() => over - (all - windowRows()));
+  over -= all - windowRows();
+  const left = [...(windowState().shared?.values() ?? [])].filter((r) => rowsOf(r.s) > 0 && liveHolders(r).length).sort((a, b) => rowsOf(b.s) - rowsOf(a.s));
+  for (const r of left) {
+    if (!(over > 0)) return;
+    const was = rowsOf(r.s);
+    ROWS.get(r.s).fit(Math.max(0, was - over) * TRIM_TO);
+    over -= was - rowsOf(r.s);
+    for (const p of sharers(r.s)) p.rowsWent?.();
+  }
+}
+// Whether `more` bytes fit in the window, once the rows that can make room for them went. With
+// too few rows for that, none go.
+export function fits(more) {
+  const over = windowBytes() + more - BUDGET;
+  if (over > 0 && windowRows() >= over) shedRows(over);
+  return windowBytes() + more <= BUDGET;
 }
 // A session read again from the top (main.js restart) starts with no estimate.
 export const forgetSize = (s) => { META.delete(s); };
@@ -341,6 +426,7 @@ export const tailNote = (t) => `This session is too large to show in full: showi
 export function gut(s) {
   if (Array.isArray(s.turns)) s.turns.length = 0;
   for (const k of ["calls", "agents", "agentIds"]) s[k]?.clear?.();
+  ROWS.get(s)?.clear();
   for (const k of Object.keys(s)) delete s[k];
 }
 
