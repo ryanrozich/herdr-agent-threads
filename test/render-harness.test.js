@@ -79,15 +79,15 @@ test("heldClock holds performance.now where it was while fn runs, returns fn's v
   expect(performance.now).toBe(real);
 });
 
-// Two tests in file order: the first writes through the pane and the harness, the second must
-// start from nothing. Without a reset between tests, the pins record outlives its test and a
-// later test finds (or unpins) another test's pins, or hits the pin limit.
 test("a longer limit for scripts that one test file asks for ends with that file: the next one's setup() puts it back", () => {
   H.execLimit = 40;
   setup();
   expect(H.execLimit).toBe(EXEC_LIMIT_S);
 });
 
+// Two tests in file order: the first writes through the pane and the harness, the second must
+// start from nothing. Without a reset between tests, the pins record outlives its test and a
+// later test finds (or unpins) another test's pins, or hits the pin limit.
 test("leak check, part 1: a test pins a turn, writes a setting and leaves state in the harness", async () => {
   const { v, cx, keys } = await pinPane("--extra", "3");
   v.sel = keys()[0];
