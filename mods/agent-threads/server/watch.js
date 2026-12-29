@@ -3,13 +3,18 @@
 // the transcripts that appear in its folder. Both use the system's watcher (fs.watch: inotify,
 // FSEvents) on the folder, so a file written again under its name is still seen, with a stat
 // every POLL_MS as well, which is all there is when fs.watch throws (inotify limits) or fails
-// later. An OpenCode session is a database row: it is read again every DB_MS (main.js
-// REMOTE_DB_MS), and its folder is not watched. Each returns stop(). Nothing here writes.
+// later. A folder is listed only when a name may be new in it: every followed session watches
+// its own, so a listing for each write would cost the followers times the files. An OpenCode
+// session is a database row: it is read again every DB_MS (main.js REMOTE_DB_MS), and its
+// folder is not watched. Each returns stop(). Nothing here writes.
 import { readdirSync, statSync, watch } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 export const POLL_MS = 1000;
 export const DB_MS = 3000;
+// A folder is listed at least every LIST_POLLS polls, whatever its time says: on some network
+// file systems it does not move when a file is made.
+const LIST_POLLS = 10;
 
 const sig = (file) => {
   try { const st = statSync(file); return `${st.size}:${st.mtimeMs}:${st.ino}`; } catch { return "none"; }
@@ -62,8 +67,20 @@ export function watchFolder(dir, onNew, { skip = null } = {}) {
     }
     if (fresh.length) onNew(fresh);
   };
-  const stop = watchDir(dir, (n) => { if (n == null || n.endsWith(".jsonl")) look(); });
-  const t = setInterval(look, POLL_MS);
+  const stop = watchDir(dir, (n) => { if (n == null || (n.endsWith(".jsonl") && !known.has(n))) look(); });
+  // The folder's own time moves when a name comes or goes, not when a file in it is written. The
+  // first poll always lists, for a file made after the listing above and before the watcher.
+  const time = () => { try { return statSync(dir).mtimeMs; } catch { return -1; } };
+  let was = null;
+  let polls = 0;
+  const poll = () => {
+    const now = time();
+    if (now === was && ++polls < LIST_POLLS) return;
+    was = now;
+    polls = 0;
+    look();
+  };
+  const t = setInterval(poll, POLL_MS);
   t.unref?.();
   return () => { clearInterval(t); stop(); };
 }
