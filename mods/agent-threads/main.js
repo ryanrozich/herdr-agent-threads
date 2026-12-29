@@ -11974,7 +11974,7 @@ export default class Threads extends View {
     let slots = this.slotsMemo;
     const due = this.light ? [] : this.probeDue();
     // Rows that wait for heights (rowsWait) with none on the way show now.
-    if (this.waitNow && !due.length) { this.waitNow = false; rows = this.rows(); slots = this.slotsMemo; }
+    if (this.waitNow && !due.length) { this.waitNow = false; this.endWaitAt = null; rows = this.rows(); slots = this.slotsMemo; }
     // Parts left for later frames (PROBE_MAX): the parts drawn now report their sizes and
     // ask for a frame, but one that never reports would not, so ask here too.
     if (this.probeLeft > 0 && !this.probeNext) {
