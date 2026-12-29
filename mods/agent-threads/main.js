@@ -1649,6 +1649,7 @@ export default class Threads extends View {
     this.choosing = false;
     this.width = this.forcedWidth ?? 380;
     this.listH = 0;
+    this.anchorLift = 0;
     this.follow = true;
     this.seen = { turn: null, status: null };
     this.known = new Set();
