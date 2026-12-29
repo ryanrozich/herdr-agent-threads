@@ -44,6 +44,11 @@ test("a step to the older match moves one place after matches came in, and the f
   // The oldest is still the first mention, and nothing wraps.
   for (let i = 0; i < 9; i++) step("olderMatch");
   expect(now()).toEqual(["0:2", "10 of 10 · first mention · 3 new"]);
+  // Where both would crowd out the words searched for, what is new takes the end's place.
+  v.width = 519;
+  expect(now()[1]).toBe("10 of 10 · 3 new");
+  v.width = 520;
+  expect(now()[1]).toBe("10 of 10 · first mention · 3 new");
   // A narrow pane has the place and what is new.
   v.width = 400;
   expect(now()[1]).toBe("10 of 10 · 3 new");
@@ -68,6 +73,19 @@ test("the newer step at the newest counted match goes to the first that came in,
   expect(step("olderMatch")).toEqual(["0:21", "2 of 12 · newest first"]);
   come();
   expect(now()).toEqual(["0:21", "2 of 12 · newest first · 1 new"]);
+});
+
+test("a reader who follows the newest turn, itself a match, keeps their place once they search", async () => {
+  const { v, come, search, now } = await livePane();
+  v.sel = "0:20";
+  v.follow = true;
+  expect(now()[0]).toBe("0:20");
+  search();
+  expect(now()).toEqual(["0:20", "1 of 10 · newest first"]);
+  come();
+  // What a read that brought a turn does (read).
+  if (v.follow) v.followNewest();
+  expect(now()).toEqual(["0:20", "1 of 10 · newest first · 1 new"]);
 });
 
 test("the only match is the only mention until another comes in, and then the first", async () => {

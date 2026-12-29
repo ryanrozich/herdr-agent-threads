@@ -11071,7 +11071,8 @@ export default class Threads extends View {
   // Where the selection is among the search's matches, counted from the newest, and what the
   // older step reaches: "2 of 7 · newest first", "7 of 7 · first mention", "1 of 1 · only
   // mention", or "7 matches" with no match selected; then the matches that came in since
-  // ("2 new", matchPlace) and those among hidden agent messages. In a pane under 420 px, the
+  // ("2 new", matchPlace) and those among hidden agent messages. Under 520 px, what
+  // is new takes the end's place. In a pane under 420 px, the
   // place and what is new alone ("first" at the oldest with nothing new). For "#12": where it
   // went.
   filterCount() {
@@ -11107,6 +11108,8 @@ export default class Threads extends View {
     // Among the turns held alone, the oldest match there is not known to be the first.
     const end = part ? part.trim() : all === 1 && !fresh ? "only mention" : at === all ? "first mention" : "newest first";
     if (tight) return `${at} of ${all}${news || (at === all && all > 1 && !part ? " · first" : "")}`;
+    // What is new takes the end's place where both would leave no room for the words searched for.
+    if (fresh && !part && this.pw() < 520) return `${at} of ${all}${news}${hidden}`;
     return `${at} of ${all} · ${end}${news}${hidden}`;
   }
 
@@ -11402,13 +11405,13 @@ export default class Threads extends View {
     if (!f || f.q !== q) return;
     // A server's first result is still out: its matches so far are the oldest, not the newest.
     if (this.searchPending(q)) return;
-    // The selection is on a match: it stays.
-    if (this.sel && f.set.has(this.sel)) { this.findLand = null; return; }
+    // The selection is on a match: it stays, also when a newer turn comes in.
+    if (this.sel && f.set.has(this.sel)) { this.findLand = null; this.follow = false; return; }
     if (L.at == null) {
       const t = this.sel ? this.findTurn(this.sel) : null;
       const s = this.sel ? this.sessions[Number(this.sel.split(":")[0])] : null;
       L.at = Boolean(s && t && this.hitOf(s, t, q) && this.baseIndex?.has(this.sel));
-      if (L.at) { this.findLand = null; return; }
+      if (L.at) { this.findLand = null; this.follow = false; return; }
     }
     // The Pinned view lists pins alone: its newest match is the last pin the search matches.
     let key = f.newest;
