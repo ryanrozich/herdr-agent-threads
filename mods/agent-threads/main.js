@@ -4127,14 +4127,25 @@ export default class Threads extends View {
     // The server's result holds the old transcript's turn numbers: it goes, and a search of it
     // still out is ended.
     this.srvSearch?.drop(s.file);
-    this.dropLedgers();
+    this.sweepLedger(s);
   }
 
-  // The Inspector's rows kept with each turn (ledger). They name their turn, so a turn that goes is
-  // in a cycle with them, which QuickJS frees only when it collects, and at the memory guard's budget
-  // that comes close to the VM's limit (budget.js BUDGET). With the map gone a turn goes at once. A
-  // trim or a restart changes the turns' numbers or versions, so few of the rows would be used again.
-  dropLedgers() { this.turnLedger = null; }
+  // The Inspector's rows kept with each turn (turnLedger, made in ledger()). They name their turn,
+  // so a turn that goes is in a cycle with them, which QuickJS frees only when it collects, and at
+  // the memory guard's budget that comes close to the VM's limit (budget.js BUDGET). So the map is
+  // made again with the rows of the turns still held. gone: a session whose rows are all out of
+  // date (a trim or a page renumbered its turns, or it is read again); its rows go too.
+  sweepLedger(gone = null) {
+    const old = this.turnLedger;
+    if (!old) return;
+    this.turnLedger = new WeakMap();
+    this.ledgerKept = 0;
+    for (const s of this.sessions) {
+      if (s === gone) continue;
+      for (const t of s.turns ?? []) { const e = old.get(t); if (e) { this.turnLedger.set(t, e); this.ledgerKept++; } }
+    }
+  }
+
   // After trim() let go of k turns of session si: every field on TURN_KEYED names the same turn
   // under its new number, and a key of a turn that went is dropped (budget.js shiftKey).
   shiftKeys(si, k) {
@@ -4142,7 +4153,7 @@ export default class Threads extends View {
     this.find = null;
     this.found = null;
     this.matchMemo = null;
-    this.dropLedgers();
+    this.sweepLedger(this.sessions[si]);
     const sh = (x) => shiftKey(x, si, k);
     const props = (v, how, opt) => {
       const out = { ...v };
@@ -9963,7 +9974,7 @@ export default class Threads extends View {
     // read in flight) sees it whole, as before it was shared (budget.js letSession).
     if (this.mem) for (const s of this.sessions) letSession(this.mem, s, false);
     this.sessions = [];
-    this.dropLedgers();
+    this.sweepLedger();
     this.matchTop = null;
     this.shareSeen = null;
     this.readClaim = null;
@@ -15248,6 +15259,7 @@ export default class Threads extends View {
       if (!out) {
         out = ledgerTurn(x, turn, si, going && job.next === last, { ends, reading });
         if (cut) { out.head.no = turn.n + cut; for (const r of out.steps) r.no = turn.n + cut; }
+        if (turn.done && !kept) this.ledgerKept = (this.ledgerKept ?? 0) + 1;
         if (turn.done) this.turnLedger.set(turn, { si, out, v: turn.v, ends, cut, sub: out.steps.some((r) => r.sub), agentVer: x.agentVer });
       }
       job.outs[job.next--] = out;
@@ -15256,6 +15268,9 @@ export default class Threads extends View {
     this.buildSpent = (this.buildSpent ?? 0) + (now() - b0);
     if (job.next >= 0) return m ?? this.ledgerPart(job);
     this.ledgerJob = null;
+    // Each finished turn held has its rows now: more than that are of turns replaced since (a server
+    // that sent them again, endwin.js renewIn).
+    if (this.ledgerKept > job.all.reduce((n, x) => n + (x.turn.done ? 1 : 0), 0)) this.sweepLedger();
     // whole: the turns (their array) of the session the pane is on, when it was read whole; null
     // while it is not. Made here with the rows, by the key they were built for, which says whether
     // each session is read; a session started over (restart) has another array. One whose file was

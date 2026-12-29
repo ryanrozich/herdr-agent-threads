@@ -102,3 +102,36 @@ for (const [what, leave] of [
     expect(cycles(p.v, held)).toEqual([]);
   });
 }
+
+test("an Inspector whose turns were replaced in place keeps none of the old ones in a cycle once its rows are built again", async () => {
+  const file = fixture("--only", "1");
+  reader(file, 30);
+  const p = open(file, { view: "trajectory" });
+  await settle(p.v, 4000);
+  frames(p);
+  const s = p.v.current();
+  const held = [...s.turns];
+  // As a new session server's copy does (endwin.js renewIn): the same numbers, other objects.
+  s.turns.splice(0, held.length, ...held.map((t) => ({ ...t })));
+  s.version++;
+  frames(p);
+  expect(p.v.ledgerJob).toBeNull();
+  expect(cycles(p.v, s.turns)).toEqual(["turnLedger"]);
+  expect(cycles(p.v, held)).toEqual([]);
+});
+
+test("a trim of one session keeps the rows an Inspector has for its other session", async () => {
+  const file = fixture("--only", "1");
+  reader(file, 30);
+  const p = open(file, { view: "trajectory" });
+  await settle(p.v, 4000);
+  const s = p.v.current();
+  const older = { ...s, id: "older", file: "/tmp/threads-demo/older.jsonl", turns: s.turns.map((t) => ({ ...t })) };
+  p.v.sessions.unshift(older);
+  frames(p);
+  const rows = older.turns.map((t) => p.v.turnLedger.get(t));
+  expect(rows.every(Boolean)).toBe(true);
+  p.v.shiftKeys(1, 5);
+  expect(older.turns.every((t, i) => p.v.turnLedger.get(t) === rows[i])).toBe(true);
+  expect(s.turns.some((t) => p.v.turnLedger.has(t))).toBe(false);
+});
