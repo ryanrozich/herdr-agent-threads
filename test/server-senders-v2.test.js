@@ -2,13 +2,16 @@
 // lists senders.check and gives open as revision 2 with the bounds of a senders list; a version
 // 2 open may carry senders and a version 2 senders.check its own fields, and any other field is
 // refused by name; a senders.check that waits for a read is ended by cancel and by a deadline.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { CHECK_MAX, OPS, RULE_CHARS, SENDERS_MAX, capabilities, check } from "../mods/agent-threads/server/protocol.js";
 import { root, sleep } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const servers = [];
 afterAll(() => { for (const s of servers) s.close(); });

@@ -11,7 +11,7 @@ import { BURN, newBurn, burnTokens, burnPrompt, burnReal, burnAt } from "../mods
 import { newSession, apply, rewindTail, sessionStats } from "../mods/agent-threads/core/turns.js";
 import { chartModel, niceTop, fmtTop, fmtPer } from "../mods/agent-threads/chart.js";
 import { openCounts, openLines } from "../mods/agent-threads/ui.js";
-import { draw, el, frame, H, openingPane, paintKit, settle, setup, theme, Threads, until } from "./render-harness.js";
+import { chunkIn, draw, el, frame, H, openingPane, paintKit, settle, setup, theme, Threads, until } from "./render-harness.js";
 
 setup();
 
@@ -262,7 +262,7 @@ function chartSession() {
 }
 
 test("the pane: the chart has its rows from the first paint, fills from the first chunk to the read point, and goes with the loading state", async () => {
-  const { v, cx, go } = await openingPane(chartSession(), (v) => v.current()?.offset > 0);
+  const { v, cx, go } = await openingPane(chartSession(), chunkIn);
   const o = v.opening;
   o.at -= 1000;
   // Held after the first chunk (openingPane's hold), so the read stops there.

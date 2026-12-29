@@ -256,7 +256,7 @@ test("a read that finds the machine silent once asks it again after half a secon
   expect(v.bannerTitles()).toEqual([]);
 }, 60000);
 
-test("the follow's wait of 25 s asks Herdr for 55 s, not Herdr's own 30, and a hello for 15", async () => {
+test("the follow asks Herdr for 30 s more than its wait, not Herdr's own 30, and a hello for 15", async () => {
   const m = fakeMachine("m1");
   claudeOn(m, fixture("--only", "3"));
   serve("m1");
