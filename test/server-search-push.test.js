@@ -614,20 +614,18 @@ test("a fault while a turn is looked at does not leave take, and the turn is loo
 });
 
 test("over the WebSocket such a fault costs a wait, not the daemon and not the match", async () => {
-  // Reading a turn fails twice: the server's own pause is where the test reaches in.
+  // Lower-casing one prompt, which the search does to read it, fails twice. Put back below.
   const real = String.prototype.toLowerCase;
   let faults = 0;
   const { port } = await server();
   const c = await client(port);
   const file = three();
   await search(c, file, "nothing");
-  // biome-ignore lint/suspicious/noExtendNative: put back below; nothing else can make matchPlace throw.
   String.prototype.toLowerCase = function lower() { if (faults < 2 && String(this) === "Read the log") { faults++; throw new Error("made up"); } return real.call(this); };
   try {
     await subscribe(c, file, "error");
     expect(await until(() => c.pushes.length === 1)).toBe(true);
   } finally {
-    // biome-ignore lint/suspicious/noExtendNative: as above.
     String.prototype.toLowerCase = real;
   }
   expect(faults).toBe(2);
