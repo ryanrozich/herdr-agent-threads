@@ -43,7 +43,7 @@ import { keepsSteps, subFile, STEPS_MAX } from "../core/steps.js";
 import { CHOICES_MAX } from "../core/locate.js";
 
 export const CAP = 1048576;
-export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image", "thinking", "steps", "locate"];
+export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image", "thinking", "steps", "export", "locate"];
 export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token", "cancelled", "timeout"];
 // Whether the same request is worth sending again, by code: no, later, or restart (start the
 // pull over, from open or from turns with no next).
@@ -101,6 +101,10 @@ export const LEDGER_LISTS = 4;
 // An image request's page, in bytes of the image before base64 (server/image.js keeps to them).
 export const IMAGE_PAGE_MIN = 3072;
 export const IMAGE_PAGE_MAX = 720000;
+
+// The version of the trajectory form an export is in (core/atif.js ATIF_VERSION, which a client
+// has no use for beside it; test/server-export.test.js compares the two).
+export const ATIF = "ATIF-v1.7";
 
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
@@ -192,6 +196,7 @@ export const FIELDS = {
   image: [...ADDR, "u", "i", "at", "max"],
   thinking: [...ADDR, "ts", "prompt_head", "n"],
   steps: [...ADDR, "agent"],
+  export: [...ADDR, "reasoning", "next", "export", "part", "at", "max"],
   locate: ["harness", "pid", "folders", "argv", "title", "current", "shown", "left"],
   subscribe: [...ADDR, "cursor", "credits"],
   unsubscribe: ["sub"],
@@ -323,6 +328,19 @@ export function check(req) {
       if (!isStr(req.agent) || !/^[0-9A-Za-z_-]{1,80}$/.test(req.agent)) return bad("agent must name the subagent");
       if (!subFile(req.file, req.harness, req.agent)) return bad("file must be a session's .jsonl");
       return null;
+    case "export":
+      // The export names its session "<db>#<oid>".
+      if (req.harness === "opencode" && req.oid.includes("#")) return bad("oid must have no # in it");
+      if (req.reasoning != null && typeof req.reasoning !== "boolean") return bad("reasoning must be a boolean");
+      if (req.next != null && !isStr(req.next)) return bad("next must be a string or null");
+      // A part is named with the export it is of: a step by its step_id, or a field by its name.
+      if (req.part != null && !(isInt(req.part) && req.part >= 1) && !(isStr(req.part) && req.part)) return bad("part must be a step_id or a field's name");
+      if (req.part != null && !isStr(req.export)) return bad("part needs export, as the page gave it");
+      if (req.part != null && req.next != null) return bad("part and next do not go together");
+      if (req.at != null && !(isInt(req.at) && req.at >= 0)) return bad("at must be an integer >= 0");
+      if (req.part == null && (req.at != null || req.export != null)) return bad("at and export go with part");
+      if (req.max != null && !(isInt(req.max) && req.max >= MAX_MIN && req.max <= CAP)) return bad(`max must be an integer ${MAX_MIN}..${CAP}`);
+      return null;
     case "follow":
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
       if (req.page != null && !(isInt(req.page) && req.page >= MAX_MIN && req.page <= CAP - PAGE_ROOM)) return bad(`page must be an integer ${MAX_MIN}..${CAP - PAGE_ROOM}`);
@@ -408,6 +426,7 @@ export function capabilities(ws = false) {
     image: { rev: 1, max_min: IMAGE_PAGE_MIN, max_max: IMAGE_PAGE_MAX },
     thinking: { rev: 1, prompt_chars: PROMPT_HEAD },
     steps: { rev: 1, steps_max: STEPS_MAX },
+    export: { rev: 1, atif: ATIF, max_min: MAX_MIN, max_max: CAP },
     locate: { rev: 1, folders_max: FOLDERS_MAX, args_max: ARGS_MAX, text_max: TEXT_MAX, choices_max: CHOICES_MAX },
   };
   if (ws) Object.assign(caps, { subscribe: { rev: 1, credits_default: CREDITS, credits_max: CREDITS_MAX }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });
