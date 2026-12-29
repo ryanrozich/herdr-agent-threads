@@ -58,20 +58,27 @@ test("a client that follows the session is sent no half of a read that failed", 
 
 // The server runs from a folder under the person's home, and the shell puts the script's whole
 // path before its words. The message has room for 200 characters, so a long path left no room for
-// the reason.
+// the reason. The session's own read, a turn's thinking and a subagent's steps each run a script.
 test("a read that fails says why, however long the path of the folder the server runs from", async () => {
   const dir = mkdtempSync(join(tmpdir(), "threads-srv-long-"));
   const mod = join(dir, "a folder with a long name ".repeat(9).trim(), "agent-threads");
   mkdirSync(mod, { recursive: true });
   cpSync(join(import.meta.dir, "../mods/agent-threads"), mod, { recursive: true });
   // The words a shell has for a program it cannot find, after the script's name as it was called.
-  writeFileSync(join(mod, "core/opencode.sh"), 'echo "$0: 26: sqlite3: not found" >&2\nexit 127\n');
+  for (const [name, tool] of [["opencode.sh", "sqlite3"], ["extract.sh", "jq"]]) writeFileSync(join(mod, "core", name), `echo "$0: 26: ${tool}: not found" >&2\nexit 127\n`);
   const { createServer: serverThere } = await import(join(mod, "server/index.js"));
   const srv = serverThere({ env: process.env });
+  const why = async (more) => JSON.parse(await srv.handle(JSON.stringify({ id: 1, v: 1, ...more }))).error;
   try {
     const db = join(dir, "opencode.db");
     writeFileSync(db, "");
-    const r = JSON.parse(await srv.handle(JSON.stringify({ id: 1, v: 1, op: "turns", harness: "opencode", file: `${db}#ses_1`, db, oid: "ses_1", since: null, next: null, wait_ms: 20000 })));
-    expect(r.error).toMatchObject({ code: "read_failed", message: "The extractor stopped (exit 127): opencode.sh: 26: sqlite3: not found" });
+    expect(await why({ op: "turns", harness: "opencode", file: `${db}#ses_1`, db, oid: "ses_1", since: null, next: null, wait_ms: 20000 })).toMatchObject({ code: "read_failed", message: "The extractor stopped (exit 127): opencode.sh: 26: sqlite3: not found" });
+    const file = join(dir, "s.jsonl");
+    writeFileSync(file, `${JSON.stringify(user(1, "First"))}\n`);
+    mkdirSync(join(dir, "s/subagents"), { recursive: true });
+    writeFileSync(join(dir, "s/subagents/agent-a1.jsonl"), `${JSON.stringify(said(2, "One."))}\n`);
+    for (const more of [{ op: "thinking", n: 1 }, { op: "steps", agent: "a1" }]) {
+      expect(await why({ harness: "claude", file, ...more })).toMatchObject({ code: "read_failed", message: "The extractor stopped (exit 127): extract.sh: 26: jq: not found" });
+    }
   } finally { srv.close(); }
 }, 30000);
