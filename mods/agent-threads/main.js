@@ -11405,13 +11405,13 @@ export default class Threads extends View {
     if (!f || f.q !== q) return;
     // A server's first result is still out: its matches so far are the oldest, not the newest.
     if (this.searchPending(q)) return;
-    // The selection is on a match: it stays, also when a newer turn comes in.
-    if (this.sel && f.set.has(this.sel)) { this.findLand = null; this.follow = false; return; }
+    // The selection is on a match: it stays, and a reader who follows still does.
+    if (this.sel && f.set.has(this.sel)) { this.findLand = null; return; }
     if (L.at == null) {
       const t = this.sel ? this.findTurn(this.sel) : null;
       const s = this.sel ? this.sessions[Number(this.sel.split(":")[0])] : null;
       L.at = Boolean(s && t && this.hitOf(s, t, q) && this.baseIndex?.has(this.sel));
-      if (L.at) { this.findLand = null; this.follow = false; return; }
+      if (L.at) { this.findLand = null; return; }
     }
     // The Pinned view lists pins alone: its newest match is the last pin the search matches.
     let key = f.newest;

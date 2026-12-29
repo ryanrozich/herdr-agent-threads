@@ -75,17 +75,19 @@ test("the newer step at the newest counted match goes to the first that came in,
   expect(now()).toEqual(["0:21", "2 of 12 · newest first · 1 new"]);
 });
 
-test("a reader who follows the newest turn, itself a match, keeps their place once they search", async () => {
-  const { v, come, search, now } = await livePane();
+test("a reader who follows the newest turn, itself a match, still follows while searching and after", async () => {
+  const { v, cx, come, search, now } = await livePane();
   v.sel = "0:20";
   v.follow = true;
-  expect(now()[0]).toBe("0:20");
   search();
   expect(now()).toEqual(["0:20", "1 of 10 · newest first"]);
+  // What a read that brought a turn does.
   come();
-  // What a read that brought a turn does (read).
   if (v.follow) v.followNewest();
-  expect(now()).toEqual(["0:20", "1 of 10 · newest first · 1 new"]);
+  expect(now()).toEqual(["0:21", "1 of 11 · newest first"]);
+  v.action("escape", cx);
+  expect(v.query).toBe("");
+  expect(v.follow).toBe(true);
 });
 
 test("the only match is the only mention until another comes in, and then the first", async () => {
