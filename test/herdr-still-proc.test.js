@@ -4,11 +4,14 @@
 // machine. A ps or a pgrep, or a /proc put together from parts, would not be turned to the tree.
 // The tree's processes are sleeps these tests start, of 30 s each; the fake Herdr fills in their
 // cmdline, cwd and environ.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const script = readFileSync(join(root, "test/herdr-still.sh"), "utf8");

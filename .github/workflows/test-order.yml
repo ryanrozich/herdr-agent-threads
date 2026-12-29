@@ -1,0 +1,36 @@
+# Once a week, whether a test file's result depends on the files that ran before it: the suite in
+# a shuffled order (test/order-check.js), which names the pair of files when it does. The merge
+# queue does not wait for it. A seed given by hand runs that order again.
+name: Test order
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: The seed a run printed, for the same order again (empty for a new one)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  order:
+    runs-on: ubuntu-latest
+    # The suite takes about 15 minutes, and each file that fails is run again, alone and after
+    # halves of the files before it.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+
+      - name: The tests in a shuffled order
+        env:
+          SEED: ${{ inputs.seed }}
+        run: |
+          command -v sqlite3 || { sudo apt-get update -qq && sudo apt-get install -y -qq sqlite3; }
+          bun test/order-check.js ${SEED:+--seed "$SEED"}

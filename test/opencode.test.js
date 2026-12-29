@@ -1,12 +1,15 @@
 // bun test: opencode.sh over a synthetic OpenCode database, built here in the shape OpenCode
 // writes, with made-up text. A running turn is rewritten in place, so a read returns it again.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { Database } from "bun:sqlite";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, existsSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply, rewindTail, parseChunk, replaced, reply, stats } from "../mods/agent-threads/core/turns.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const script = join(root, "mods/agent-threads/core/opencode.sh");
