@@ -912,13 +912,13 @@ const SERVER_START_FAR_MS = 10000;
 // whatever a call leaves running, a terminal it keeps. A terminal listed by that name (another
 // window starting it) is waited for, not started again, and so is a start Herdr refuses because
 // the name is taken. One that has just ended stays listed a moment longer: once the list drops
-// it, the server is started. That hello ({ h }) once one answers, within SERVER_START_MS (on another
+// it, the server is started. Gives what the ask gave ({ h }) once one answers, within SERVER_START_MS (on another
 // machine SERVER_START_FAR_MS: each hello crosses the network); false when the start fails or
 // nothing answers in time. One start per machine at a time in a window. A Herdr
 // mod has no setTimeout, so the hellos themselves (each one an exec) pace the wait. A hello that
 // could not run at all ends at once, so a short sleep on this computer paces those: without it a
 // dropped link gets hundreds of calls in the 10 s. ask: what asks whether it answers (wsOnce on
-// this computer); what it gave (its h) is given back in place of true.
+// this computer).
 function startServer(on, dir, hash, ask = helloOnce) {
   const starts = (windowState().serverStarts ??= new Map());
   if (starts.has(on)) return starts.get(on);
@@ -1112,14 +1112,28 @@ async function resolve(address, claudeHome, current = null, shown = null, left =
   if (!terminals().some((t) => t.address === address)) return { kind: "gone" };
   // Herdr is asked of the terminal while the machine is: neither needs the other's answer, and
   // each is a round trip.
-  const get = hc(["get", address, "--json"]).catch(() => null);
+  const get = hc(["get", address, "--json"]).then((r) => r, (e) => ({ threw: e }));
   const m = await machineOf(on);
   if (!m) return { kind: "remote", on, unreachable: true, why: lostWhy().get(on) ?? null };
   if (!m.ok) return { kind: "remote", on, missing: m.missing };
   if (!m.ready) return { kind: "remote", on, unwritable: true };
   const at = { on, home: m.home, dir: m.dir, m, get };
+  // Without its answer the pane does not know what runs there: one that got lost on the way is
+  // asked again, as any other lost call.
+  const why = getLost(await get);
+  if (why != null) return { kind: "remote", on, unreachable: true, why };
   const r = await resolveOn(at, address, claudeHome, current, shown, left);
   return at.lost ? { kind: "remote", on, unreachable: true, why: at.why ?? null } : { ...r, on };
+}
+// Why hc get gave no answer about a terminal on another machine, or null when it did. That there
+// is no such terminal (not_found), or that hc does not take the command (exit 2), is an answer.
+function getLost(r) {
+  if (r?.threw) return errLine(r.threw);
+  if (!r || r.code === 0 || r.code === 2) return null;
+  const said = clean(r.stderr) || clean(r.stdout);
+  let error = null;
+  try { error = JSON.parse(said).error; } catch { /* not its JSON */ }
+  return error?.kind === "not_found" ? null : error?.message || said || `hc get ended with exit ${r.code}`;
 }
 // shown: the file of the session the pane shows now (current: its id). left: the file the pane
 // left for it, when it came to it as a copy.

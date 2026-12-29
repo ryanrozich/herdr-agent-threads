@@ -182,3 +182,50 @@ test("the scripts go to a new machine packed, at under half their bytes, and as 
   expect(plain.length).toBe(2);
   expect(packed[0]).toBeLessThan(plain[1] / 2);
 }, 90000);
+
+test("a step of a long running turn comes packed with the follow that waited for it, at under half its bytes", async () => {
+  const step = async (there) => {
+    const { m, L } = await warm(session(3, 60), { rtt: 1, bw: 1e9 });
+    L.there = there;
+    const p = await open();
+    await until(() => p.v.current().loaded && !p.v.reading && L.calls.some((c) => c.name === "rpc follow"));
+    const n = p.v.current().turns.length;
+    appendFileSync(m.file, turn(4, 60));
+    expect(await until(() => p.v.current().turns.length > n, 20000)).toBe(true);
+    p.close();
+    await m.end();
+    return Math.max(...L.calls.filter((c) => c.name === "rpc follow").map((c) => c.down));
+  };
+  const packed = await step(null);
+  // A script there from before -z.
+  const plain = await step((args) => (args[2] === "-z" ? { code: 2, stdout: "", stderr: "usage" } : null));
+  console.log(`slow-open: a step packed ${packed}, plain ${plain}`);
+  expect(packed).toBeGreaterThan(2000);
+  expect(packed).toBeLessThan(plain / 2);
+}, 90000);
+
+for (const [what, lost] of [
+  ["that could not run", () => { throw new Error("hc: the link dropped"); }],
+  ["that ended with an error", () => ({ code: 5, stdout: "", stderr: `${JSON.stringify({ error: { kind: "timeout", message: "no answer in time" } })}\n` })],
+]) test(`a first question about the terminal ${what} is asked again, and the pane opens`, async () => {
+  const { L } = await warm(session(8, 3), { rtt: 1, bw: 1e9 });
+  let n = 0;
+  L.get = () => (n++ ? null : lost());
+  const p = await open({ ms: 20000 });
+  ends.push(() => p.close());
+  expect(p.first).not.toBe(null);
+  expect(n).toBeGreaterThan(1);
+  expect(p.v.current().turns.length).toBe(8);
+}, 60000);
+
+test("a pane that cannot ask about its terminal says the machine can't be reached, and opens once it can", async () => {
+  const { L } = await warm(session(8, 3), { rtt: 1, bw: 1e9 });
+  let up = false;
+  L.get = () => { if (up) return null; throw new Error("hc: the link dropped"); };
+  const p = await open({ ms: 1000 });
+  ends.push(() => p.close());
+  expect(await until(() => p.v.res?.unreachable, 20000)).toBe(true);
+  expect(p.v.res.why).toContain("the link dropped");
+  up = true;
+  expect(await until(() => p.v.current()?.turns.length === 8, 30000)).toBe(true);
+}, 60000);

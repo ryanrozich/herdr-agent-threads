@@ -204,7 +204,7 @@ export const UNPACK = 'printf %s "$@" | base64 --decode | gunzip';
 export const packedArgs = (stdout) => (String(stdout ?? "").startsWith("gz:") ? ["-c", UNPACK, "sh", ...imageArgs(String(stdout).slice(3).trim())] : null);
 // The ops whose replies are asked for packed: not an image's, which is packed already, nor the
 // short ones.
-export const PACK_OPS = new Set(["turns", "turn", "calls", "detail", "search", "ledger", "thinking", "steps"]);
+export const PACK_OPS = new Set(["turns", "follow", "turn", "calls", "detail", "search", "ledger", "thinking", "steps"]);
 
 // ---- pasted images of a session on another machine ----
 // The machine's session server gives each image in pages (op image, server/image.js); each page
