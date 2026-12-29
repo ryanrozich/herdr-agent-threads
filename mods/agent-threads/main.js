@@ -10420,6 +10420,7 @@ export default class Threads extends View {
     // Another pane read more of the session this one shows (followShared): inside the stop
     // watch (renderOpen), and before renderWant, which keeps any jump it asks for.
     this.renderOpen = true;
+    this.waitNow = null;
     // A throw (not a stop, which runs no catch) leaves no stop watch set, as one from frame does.
     try { this.followShared(cx); } catch (err) { this.renderOpen = false; throw err; }
     // Herdr asks for no render after one it stopped: the 120 ms timer asks for the next.
@@ -11868,6 +11869,8 @@ export default class Threads extends View {
     }
     let slots = this.slotsMemo;
     const due = this.light ? [] : this.probeDue();
+    // Rows that wait for heights (rowsWait) with none on the way show now.
+    if (this.waitNow && !due.length) { this.waitNow = false; rows = this.rows(); slots = this.slotsMemo; }
     // Parts left for later frames (PROBE_MAX): the parts drawn now report their sizes and
     // ask for a frame, but one that never reports would not, so ask here too.
     if (this.probeLeft > 0 && !this.probeNext) {
@@ -11952,7 +11955,7 @@ export default class Threads extends View {
         this.askEnd();
         cx.notify();
       });
-    } else if (this.scrollTo?.until && (this.scrollTo.opened ? this.cardWaits(this.scrollTo.key) : due.length) && Date.now() < this.scrollTo.until) {
+    } else if (this.scrollTo?.until && due.length && (!this.scrollTo.opened || this.waitNow || this.cardWaits(this.scrollTo.key)) && Date.now() < this.scrollTo.until) {
       // A return waits for the card's parts to be measured: estimates can be off by 100 px,
       // and the list keeps its offset in px, so it would land away from the place.
       this.after(cx, 60, (cx) => cx.notify());

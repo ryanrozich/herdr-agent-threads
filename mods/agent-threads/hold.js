@@ -210,7 +210,8 @@ export class HoldMethods {
   // - what comes in at the end, for a reader who follows. END_WAIT_MS at most, so an answer whose
   //   text changes in every draw still shows;
   // - a turn the reader just opened (toggle), until its scroll's own time is up (until).
-  // fit: what the rows of now are for (rows). Between draws, rows gives the new ones.
+  // fit: what the rows of now are for (rows). Between draws, rows gives the new ones. Decided once
+  // a draw (waitNow), which asks for the rows many times.
   rowsWait(fit) {
     const rows = this.endRows;
     if (!this.renderOpen || (rows === this.rowsMemo && this.fitKey === fit)) return false;
@@ -239,8 +240,8 @@ export class HoldMethods {
       const due = this.baseRows.slice(from).filter((r, i) => laid.get(r.key) !== Math.ceil(this.baseSizes[from + i]));
       return this.partsWaiting(due, 0, due.length);
     };
-    if (!wait()) { this.endWaitAt = null; return false; }
-    this.endWaitAt ??= at;
+    if (this.waitNow == null) { this.waitNow = wait(); this.endWaitAt = this.waitNow ? (this.endWaitAt ?? at) : null; }
+    if (!this.waitNow || !rows?.length) return false;
     // As they were laid out: their heights, the cut they are of, and not the places the new rows'
     // index gives (rowIndex).
     // fitKey first: the draw can be stopped in here, and the next one is to look again.

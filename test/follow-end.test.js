@@ -102,3 +102,18 @@ test("each turn that comes in moves the Chat up once, never up and back", async 
     expect({ k, moves: moves.length, up: moves.every((d) => d < 0) }).toEqual({ k, moves: 1, up: true });
   }
 }, 60000);
+
+test("what comes in shows within a few draws even when a height never comes", async () => {
+  const c = await chat(130, {});
+  const { v, cx, sim } = c;
+  openAt(v, cx, sim, 650);
+  // As an answer whose text is another one in every draw: always a part with no measure yet.
+  v.partsWaiting = () => true;
+  const rows = sim.last().keys.length;
+  appendFileSync(c.file, turnLines(131, 131, { reply }));
+  v.read(cx);
+  await waitFor(() => v.current().turns.at(-1).prompt === "prompt 131", 10000);
+  const from = Date.now();
+  const shown = await waitFor(() => { probeFrame(v, cx); return sim.last().keys.length > rows; }, 3000);
+  expect([shown, Date.now() - from < 1500]).toEqual([true, true]);
+}, 60000);
