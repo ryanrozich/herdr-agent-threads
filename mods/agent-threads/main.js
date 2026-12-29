@@ -750,7 +750,8 @@ function lostBecause(on, why) { lostWhy().set(on, why); return null; }
 // The card's last line: why, without the name of the command Herdr puts first, and how many times
 // it was tried.
 const lostFoot = (r) => {
-  const why = r.why?.replace(/^hc(?: exec)?: (?=\S)/i, "");
+  const name = ["hc exec: ", "hc: "].find((n) => r.why?.toLowerCase().startsWith(n) && r.why.length > n.length) ?? "";
+  const why = r.why?.slice(name.length);
   return why ? `${why[0].toUpperCase()}${why.slice(1)}${/[.!?]$/.test(why) ? "" : "."}${r.tries > 1 ? ` Tried ${r.tries} times.` : ""}` : null;
 };
 // The error of a read whose machine gave no answer: "m1 can't be reached", with lost for the
