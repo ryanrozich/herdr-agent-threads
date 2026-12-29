@@ -2,7 +2,7 @@
 // cut by a page's end, a reply that is not built yet), what it keeps and asks for again, the
 // replies it gives up on, and the keys of the rows of turns a pane does not hold.
 import { expect, test } from "bun:test";
-import { ROWS_MAX, gut, openTail, rowBytes, rowsOf as keptBytes, sessionBytes } from "../mods/agent-threads/budget.js";
+import { ROWS_MAX, copyBytes, gut, openTail, rowBytes, rowsOf as keptBytes, sessionBytes } from "../mods/agent-threads/budget.js";
 import { FEED_LAST, FEED_MORE, FEED_PAUSE, feedAgents, feedOf, feedKept, feedLeft, feedOk, feedProgress, feedPull, feedReady, feedReset, feedRows, feedStale, feedStamp, feedTidy, feedWants, goneKey, heldKey, isOld, oldKey, oldParts, oldTurn } from "../mods/agent-threads/ledgerfeed.js";
 
 const CAPS = () => ({ ledger: { rev: 1 }, turns: { rev: 3 } });
@@ -542,11 +542,49 @@ test("a list cut near the most a session's rows may take is whole again once the
   expect(feedLeft(s)).toBe(0);
 });
 
-test("a row's estimate is within a tenth of what QuickJS-NG 0.19 allocates for it and the pane's copy", () => {
-  // Measured with 60,000 rows (one heading to seven steps) of these shapes in qjs: 1,384 bytes a row.
+test("a row listed is the one the server sent, held once, and a second place among the sessions lists the same under its own keys", async () => {
+  const steps = (n) => (n % 2 ? [{ lk: "you", text: `p ${n}` }, { lk: "failed", text: `f ${n}`, failed: true, sub: { state: "completed" } }] : null);
+  // What a pane that has the session at place si lists, by the server's rows alone.
+  const want = (si) => {
+    const key = (k) => { const q = k.split(":"); return q[0] === "tr" ? `old:${si}:${q[2]}:${q[3]}` : `old:${si}:${q[1]}`; };
+    return Array.from({ length: 30 }, (_, i) => i + 1).flatMap((n) => {
+      const [head, ...rest] = rowsOf(n, steps).map((r) => ({ ...r, key: key(r.key), si, no: n, old: true }));
+      return [{ ...head, steps: rest, failKeys: head.failKeys.map(key), userKeys: head.userKeys.map(key) }, ...rest];
+    });
+  };
+  for (const places of [[0], [0, 1], [1, 0], [2, 0, 1]]) {
+    const s = sessionOf(40, 10);
+    await feedPull(s, serverOf(40, 7, { steps }));
+    const f = feedOf(s);
+    const sent = f.bytes;
+    const lists = places.map((si) => feedRows(s, si));
+    const held = Array.from({ length: 30 }, (_, i) => f.groups.get(i + 1)).flatMap((g) => [g.head, ...g.steps]);
+    expect(lists[0].length).toBe(held.length);
+    expect(lists[0].every((r, i) => r === held[i])).toBe(true);
+    places.forEach((si, i) => {
+      expect(lists[i]).toEqual(want(si));
+      // A heading's steps are the rows listed after it, not others.
+      expect(lists[i][0].steps[0]).toBe(lists[i][1]);
+      expect(feedRows(s, si).every((r, j) => r === lists[i][j])).toBe(true);
+    });
+    // The first place's rows are in the estimate as they came; each further place's add their copies.
+    const copies = lists.slice(1).flat().reduce((n, r) => n + copyBytes(r), 0);
+    expect(f.bytes).toBe(sent + copies);
+    expect(copies > 0).toBe(places.length > 1);
+    // They go from it with the rows.
+    feedStale(s, 1);
+    await feedPull(s, serverOf(40, 7, { steps }));
+    expect(f.bytes).toBe(sent);
+  }
+});
+
+test("a row's estimate is within a tenth of what QuickJS-NG 0.19 allocates for it, and a second place's copy within a fifth", () => {
+  // Measured with 60,000 rows (one heading to seven steps) of these shapes in qjs: 937 bytes a row
+  // as the pane lists it, and 529 for a copy at a second place.
   const n = 700;
   const head = { kind: "trh", key: `0:${n}`, n, si: 0, calls: 5, ts: 1, dur: 1, failKeys: [], userKeys: [] };
   const step = { kind: "tr", key: `tr:0:${n}:1`, n, si: 0, lk: "tool", name: "Bash", text: `made up text of a row ${"x".repeat(60)}`, ts: 1700000000, end: 1700000001, ms: 1000, bytes: 300, tokens: 40 };
-  const mean = (rowBytes(head) + 7 * rowBytes(step)) / 8;
-  expect(Math.abs(mean - 1384)).toBeLessThan(138);
+  const mean = (of, more = {}) => (of({ ...head, ...more }) + 7 * of({ ...step, ...more })) / 8;
+  expect(Math.abs(mean(rowBytes) - 937)).toBeLessThan(94);
+  expect(Math.abs(mean(copyBytes, { no: n, old: true }) - 529)).toBeLessThan(106);
 });
