@@ -129,7 +129,7 @@ export class HoldMethods {
     // kept instead.
     this.shiftKeys(si, k);
     // The top row's turn went: the tail's first turn is at the top now.
-    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? firstKey(s, si), how: "top" };
+    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? firstKey(s, si), how: "top", keep: true };
     this.shiftRows(s, si, k);
     this.dropBuilt();
     this.keepTop(si);
@@ -165,7 +165,7 @@ export class HoldMethods {
     // a reader who is not following keeps the row at the top, in either session, as in guard.
     // Asked once the keys moved, so a jump to a turn that went leaves the top row kept.
     this.shiftKeys(si, k);
-    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? firstKey(s, si), how: "top" };
+    if (!this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key: this.topKey ?? firstKey(s, si), how: "top", keep: true };
     this.shiftRows(s, si, k);
     this.dropBuilt();
     this.keepTop(si);

@@ -184,7 +184,7 @@ const READ_TURN_MS = 40;
 // fails on a field that holds a key and is on neither. A person's text (pins, notes, what was
 // copied) is on neither: a trim never drops it.
 const TURN_KEYED = Object.freeze([
-  ["sel", "key"], ["topKey", "key"], ["winSeen", "key", { lazy: true }], ["placeBase", "key", { lazy: true }],
+  ["sel", "key"], ["topKey", "key"], ["stay", ["key"], { lazy: true }], ["winSeen", "key", { lazy: true }], ["placeBase", "key", { lazy: true }],
   ["pinVisit", "key"], ["pinAgain", "key"], ["tsel", "key"], ["tselAuto", "key"], ["selAuto", "key", { lazy: true }], ["tnewest", "key", { lazy: true }], ["tscrollTo", "key", { lazy: true }], ["ttop", "key", { lazy: true }], ["tback", ["key"], { lazy: true, keep: true }],
   ["textSel", "key", { lazy: true }], ["selecting", "key"],
   ["open", "set"], ["full", "set"], ["lineOpen", "set"], ["lineTouched", "set"], ["groupOpen", "set"], ["groupTouched", "set"],
@@ -3984,6 +3984,8 @@ export default class Threads extends View {
     // A restart drops the look (the file may be another one): its lines are empty until the next.
     if (this.opening && this.current() === s) Object.assign(this.opening, { peek: false, mtime: null, newest: null, chart: null });
     this.dropAnchor();
+    this.stay = null;
+    this.stayPad = 0;
     this.win.reset();
     this.capKey = null;
     this.viewEndKey = null;
@@ -4490,7 +4492,7 @@ export default class Threads extends View {
     // The pane's height only moves the spacer under a short list: Herdr's banner changes it, and
     // as part of the rows' key it rebuilt every row after each stopped draw.
     const W = this.winPlace();
-    const fit = `${key}|${lr?.kind}|${z}|${this.sizesVer ?? 0}|${gap}|${Math.round(this.listH)}|${this.landLift ?? 0}|${this.anchorLift ?? 0}|${this.anchorSlot ? `${this.anchorSlot.i}:${this.anchorSlot.h}` : ""}|${W.a}:${W.z}|${this.win.cap.max}|${W.z - W.a + 4 > this.win.cap.max ? (this.capKey ?? "") : ""}`;
+    const fit = `${key}|${lr?.kind}|${z}|${this.sizesVer ?? 0}|${gap}|${Math.round(this.listH)}|${this.landLift ?? 0}|${this.stayPad ?? 0}|${this.anchorLift ?? 0}|${this.anchorSlot ? `${this.anchorSlot.i}:${this.anchorSlot.h}` : ""}|${W.a}:${W.z}|${this.win.cap.max}|${W.z - W.a + 4 > this.win.cap.max ? (this.capKey ?? "") : ""}`;
     if (this.fitKey !== fit) {
       let { rows, sizes } = this.windowed(W);
       // The tail is the session's end: none under a window that stops short of it.
@@ -4542,6 +4544,7 @@ export default class Threads extends View {
       // at any zoom (seen in a drawn window at zoom 0.9: a 73 px row took 73 x 0.9 zoomed px).
       this.slotsMemo = sizes.map((h) => Math.ceil(h));
       if (this.anchor && !this.anchor.end) this.holdPlace(rows, this.slotsMemo);
+      else if (this.stayPad > 0 && rows.length && rows[0].kind !== "spacer") this.slotsMemo[0] += this.stayPad;
       // A held place put back (letGo): row 0 lift px taller (or shorter) for the layout that
       // lands it.
       if (this.anchorLift && this.slotsMemo.length) this.slotsMemo[0] = Math.max(1, this.slotsMemo[0] + this.anchorLift);
@@ -7669,6 +7672,71 @@ export default class Threads extends View {
   ownAsk(i, how) { this.askN = (this.askN ?? 0) + 1; this.askScroll(i, how); }
   askEnd() { this.scrollAsk = { end: true }; this.scroll.scroll_to_bottom(); }
 
+  // What a reader who does not follow looks at, from each layout (stay): the first row of a turn
+  // on screen, and how far its top is from the top edge, in px (below zero: above it), at the
+  // list's offset then (off). Px, not a share of the row: its text is drawn from its top, so a
+  // height that was only estimated can change with nothing on screen moving. A lift on row 0
+  // (letGo, landExact) is for one layout, so the place is where the rows are without it.
+  noteStay(rows, slots, range) {
+    if (this.view === "pinned" || this.outlined()) { this.stay = null; return; }
+    const off = this.listOff ?? 0;
+    let i = range.start;
+    while (i < range.end - 1 && !rowTurnKey(rows[i])) i++;
+    const lift = i > 0 ? (this.anchorLift ?? 0) + Math.ceil(this.landLift ?? 0) : 0;
+    this.stay = rowTurnKey(rows[i]) ? { key: rows[i].key, y: this.slotPre(slots)[i] - lift - off, off, rows, slots, q: this.filterText() } : null;
+  }
+  // Whether the list this draw gives Herdr is other than the one last laid out, for a reader
+  // with a place to keep: not following, no scroll or held place (takeAnchor) of its own on the
+  // way. A scroll that only asks for the row that was at the top (trimmedCurrent: keep) is this
+  // place in fewer words, so it gives way to it.
+  stayDue(rows, slots) {
+    const p = this.stay;
+    if (!p || this.follow || this.toBottom || !rows.length || this.anchor || this.landLift > 0) return false;
+    // A scroll asked for since that layout (a held place let go, a landing) says where to be. Not
+    // one asked for here, in a draw Herdr stopped before it was laid out.
+    if (this.scrollAsk && !this.scrollAsk.stay) return false;
+    if ((this.scrollTo && !this.scrollTo.keep) || this.view === "pinned" || this.outlined() || p.q !== this.filterText()) return false;
+    return rows !== p.rows || slots !== p.slots || this.padSeen(slots);
+  }
+  // Whether the reader has scrolled to within a page of the px row 0 has over (stayPad), which
+  // are blank.
+  padSeen(slots) { return this.stayPad > 0 && this.offNow() < slots[0] + this.listH; }
+  // The list's offset now: Herdr's, or the pane's own count of it.
+  offNow() { return scrollPos(this.scroll)?.off ?? this.listOff ?? 0; }
+  // Puts that row back at its px, in this draw: older turns come in above, a reply grows, a row
+  // gets its measured height. The list keeps its offset in px, so without this the same offset
+  // showed another part of the session, and the next frames took that for the reader's place.
+  // A wheel since that layout (the offset now) moves the place with it.
+  stayPut(rows, slots, cx) {
+    const p = this.stay;
+    const i = this.rowIndex(p.key);
+    if (i < 0) return;
+    // The scroll this takes the place of (trimmedCurrent) also ends an earlier jump's later asks:
+    // the turns have new numbers, so their row's key names another turn now.
+    if (this.scrollTo) { this.scrollTo = null; this.landN = (this.landN ?? 0) + 1; }
+    const pre = this.slotPre(slots);
+    const now = this.offNow();
+    const room = (all) => Math.max(0, all - this.listH);
+    let want = Math.max(0, Math.min(pre[i] - p.y + (now - p.off), room(pre[slots.length])));
+    const pad = this.stayPad ?? 0;
+    const seen = this.padSeen(slots);
+    // The rows above came to less than they were: Herdr cannot scroll up to a px with nothing off
+    // for a frame (anchorPlan), so row 0, out of view, makes up for it (stayPad), and the offset
+    // stays. It goes as the rows above grow, or as the reader comes near it.
+    if (want < now && !seen && i > 0 && pre[1] <= want) { this.setPad(pad + now - want); return; }
+    const less = seen ? pad : Math.min(pad, Math.max(0, want - now));
+    let at = pre;
+    if (less > 0) { this.setPad(pad - less); this.rows(); at = this.slotPre(this.slotsMemo); want = Math.max(0, want - less); }
+    const plan = anchorPlan(at, want, Math.min(now, room(at[at.length - 1])), this.listH);
+    if (!plan) return;
+    if (plan.end) { this.askEnd(); this.scrollAsk.stay = true; return; }
+    if (plan.lift || plan.slot) { this.anchorLift = plan.lift; this.anchorSlot = plan.slot ?? null; this.fitKey = null; this.after(cx, 0, (cx) => cx.notify()); }
+    this.ownAsk(plan.j, plan.how);
+    this.scrollAsk.stay = true;
+  }
+  // What row 0 is taller by (stayPut), in whole px as the list's heights are.
+  setPad(px) { this.stayPad = Math.max(0, Math.round(px)); this.fitKey = null; }
+
   // The place on screen just before a re-wrap's rows come in (buildStep): the row at the top
   // edge, the share of its height above the edge, and the heights the list has for the rows
   // above it. A reader at the end (following, the end on screen) is kept at the end instead.
@@ -7685,6 +7753,8 @@ export default class Threads extends View {
     const p = placeAt(this.slotPre(slots), off);
     const held = new Map();
     for (let i = 0; i < p.i; i++) held.set(rows[i].key, slots[i]);
+    // Row 0's own px over (stayPut) are among the heights held from here.
+    this.stayPad = 0;
     return { key: rows[p.i].key, turn: rowTurnKey(rows[p.i]), share: p.share, off, held, wheels };
   }
   // While a place is held: the rows above the anchor keep the heights the list had for them,
@@ -11626,7 +11696,10 @@ export default class Threads extends View {
     if (this.noTurns()) return noTurns();
     const why = this.holdDone();
     if (why) this.letGo(why, cx);
-    const rows = this.rows();
+    // At the end there is no place to keep: the end is asked for in the frame the px go. Nor in
+    // another list (the pins, the outline, a new search), whose row 0 the px are not for.
+    if (this.stayPad > 0 && (this.follow || this.toBottom || this.view === "pinned" || this.outlined() || (this.stay && this.stay.q !== this.filterText()))) this.setPad(0);
+    let rows = this.rows();
     // The first rows of a session still being built, in slices over several frames (buildStep):
     // no row yet, and no empty state either, which would say there is nothing while the turns
     // are still on their way.
@@ -11640,7 +11713,7 @@ export default class Threads extends View {
         `No user messages in this session yet. ${plural(n, "agent message")} ${n === 1 ? "is" : "are"} hidden.`, null,
         [this.button(t, "th-show-agents", "Show them", (_e, cx) => { this.setAgents(true, cx); cx.notify(); }, "bot")]);
     }
-    const slots = this.slotsMemo;
+    let slots = this.slotsMemo;
     const due = this.light ? [] : this.probeDue();
     // Parts left for later frames (PROBE_MAX): the parts drawn now report their sizes and
     // ask for a frame, but one that never reports would not, so ask here too.
@@ -11662,6 +11735,8 @@ export default class Threads extends View {
     // in above, or a reply grows. The list keeps its offset in px, so until a scroll a frame later
     // it showed another part of the session, a whole page of turns away.
     else if (this.follow && rows.length && !this.scrollTo && this.view !== "pinned" && !this.outlined() && (rows !== this.endRows || slots !== this.endSlots)) this.askEnd();
+    // And a reader anywhere else: what is on screen stays where it is.
+    else if (this.stayDue(rows, slots)) { this.stayPut(rows, slots, cx); rows = this.rows(); slots = this.slotsMemo; }
     this.endRows = rows;
     this.endSlots = slots;
     // A list cut anew, or a window moved, since its last layout holds other items at the offset in px it kept,
@@ -13159,6 +13234,7 @@ export default class Threads extends View {
     // the pane, and taking it as the top would move a pin's place to the first row.
     if (!(range.start === 0 && range.end === 1 && rows.length > 1)) {
       this.trackOff(slots, range);
+      this.noteStay(rows, slots, range);
       this.topKey = rows[range.start]?.key ?? null;
       try { this.trackPlace(); this.noteTopDay(); } catch (e) { this.drawFailed(e, null); }
       // The end of the list on screen clears the latest button's dot; a new turn or reply
