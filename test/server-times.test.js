@@ -2,7 +2,8 @@
 // wrote again from the top is timed as one it added to the file is, as the pane times it; the
 // server's time zone changes nothing it sends (a time is a number of ms, with no zone); and the
 // pane writes one moment in the zone of the computer it runs on.
-import { expect, test } from "bun:test";
+import { expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +11,8 @@ import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { fromWire } from "../mods/agent-threads/server/protocol.js";
 import { modDir } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const line = (o) => `${JSON.stringify(o)}\n`;
 const user = (q, at = null) => line({ role: "user", message: { content: [{ type: "text", text: `${at ? `<timestamp>${at}</timestamp>\n` : ""}<user_query>\n${q}\n</user_query>` }] } });
