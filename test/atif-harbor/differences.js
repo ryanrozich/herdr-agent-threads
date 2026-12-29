@@ -18,9 +18,10 @@ import { problems } from "../atif-schema.js";
 // cache_creation_input_tokens, with no cache_write_input_tokens and no session total · R12 a
 // task notification after a finished turn is a turn of its own with an empty user message ·
 // R13 OpenCode reasoning is not read · R14 a failed call says so in
-// extra.tool_result_is_error, with its error text as content, not in extra.error · R16 one agent name, opencode, for both OpenCode
-// versions · R17 a Pi session is named by its file, and its model is the reply's own, with
-// no run version · R18 Pi's compaction, branch_summary and custom_message entries are not
+// extra.tool_result_is_error, with its error text as content, not in extra.error · R16 one
+// agent name, opencode, for both OpenCode versions · R17 a Pi session is named by its file,
+// and its model is the reply's own, with no run version · R18 Pi's compaction,
+// branch_summary and custom_message entries are not
 // steps · R19 a Pi file is read in file order, a branch left behind included · R20 an
 // Antigravity record that is not USER_INPUT, PLANNER_RESPONSE or GENERIC is not read (a
 // CODE_ACTION result, a SYSTEM error record) · R21 Antigravity records are read as written, not
