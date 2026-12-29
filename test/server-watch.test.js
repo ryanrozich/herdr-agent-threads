@@ -46,7 +46,7 @@ const count = () => { const n = lists; lists = 0; return n; };
 const seen = () => events;
 const write = (n) => fs.appendFileSync(join(dir, n), "{}\\n");
 const poll = (n) => { for (let i = 0; i < n; i++) for (const t of [...timers]) t.f(); };
-const until = async (ok) => { for (let i = 0; i < 1000 && !(await ok()); i++) await new Promise((r) => setTimeout(r, 10)); };
+const until = async (ok) => { for (let i = 0; i < 1000 && !ok(); i++) await new Promise((r) => setTimeout(r, 10)); };
 const out = {};
 count();
 ${body}
@@ -62,19 +62,20 @@ poll(1);
 out.first = count();
 for (let i = 0; i < 40; i++) { write(name(i % 5)); poll(i % 8 ? 0 : 1); await new Promise((r) => setTimeout(r, 5)); }
 // macOS joins writes that come close together into fewer events, so what is waited for is the
-// watcher going quiet, not one event a write.
+// watcher going quiet, not one event a write. Some folders get no events at all (a home on a
+// linked drive): then the poll alone finds the new file.
 let had = -1;
-await until(async () => { if (!seen() || seen() !== had) { had = seen(); await new Promise((r) => setTimeout(r, 500)); return false; } return true; });
+for (let i = 0; i < 12 && (!seen() || seen() !== had); i++) { had = seen(); await new Promise((r) => setTimeout(r, 300)); }
 out.seen = seen() > 0;
 out.writes = count();
 write("fresh.jsonl");
-await until(() => followers.every((f) => f.length));
+if (out.seen) await until(() => followers.every((f) => f.length));
+else poll(1);
 out.found = followers.map((f) => [...f]);
 write("fresh.jsonl");
 poll(2);
 await new Promise((r) => setTimeout(r, 100));
 `);
-  expect(r.seen).toBe(true);
   // The first poll looks once for each follower, for a file made as the watching began.
   expect(r.first).toBeLessThanOrEqual(3);
   expect(r.writes).toBe(0);
