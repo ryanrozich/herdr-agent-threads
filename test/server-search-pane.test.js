@@ -40,8 +40,9 @@ async function waitFor(f, n = 400) {
   for (let i = 0; i < n; i++) { if (f()) return true; await new Promise((r) => setTimeout(r, 25)); }
   return false;
 }
-// A pane on machine m1, on a session of n turns there, read through the fake server.
-async function remotePane(n = 30) {
+// A pane on machine m1, on a session of n turns there, read through the fake server. set: the
+// fake server's own settings from the start (server-route.js: down, helloV).
+async function remotePane(n = 30, set = {}) {
   const m = fakeMachine("m1");
   const dir = join(m.root, ".claude/projects", slug(CWD));
   mkdirSync(dir, { recursive: true });
@@ -49,7 +50,7 @@ async function remotePane(n = 30) {
   const file = join(dir, `${ID}.jsonl`);
   writeFileSync(file, lines(1, n));
   writeFileSync(join(m.root, ".claude/sessions", `${PID}.json`), JSON.stringify({ pid: PID, sessionId: ID, cwd: CWD }));
-  const fake = fakeServers();
+  const fake = Object.assign(fakeServers(), set);
   fakes.push(fake);
   H.rpcHook = fake.hook("m1");
   const address = "m1/t4";
@@ -171,13 +172,46 @@ test("a session that grew is searched again for its new state after the next rea
   expect(shown(v, s, "cart").length).toBe(11);
 }, 60000);
 
+// The server is one the pane cannot use, not s.srv set to false under a server that answers: the
+// pane takes that for a server that is back, reads through it again and rightly asks it.
 test("a session read here is never asked of a server", async () => {
-  const { v, cx, fake, s } = await remotePane(30);
-  s.srv = false;
+  const { v, cx, fake, s } = await remotePane(30, { helloV: 2 });
+  expect(s.srv).toBe(false);
+  expect(s.turns.length).toBe(30);
   v.setQuery("cart", cx);
-  await new Promise((r) => setTimeout(r, 50));
+  // Longer than one wait for a change (waitMs, 1 s), after which the pane looks again.
+  await new Promise((r) => setTimeout(r, 1500));
+  expect(s.srv).toBe(false);
   expect(searches(fake).length).toBe(0);
   expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
+  expect(shown(v, s, "cart").length).toBe(10);
+}, 60000);
+
+test("a server that comes back during a search is asked once the session is read through it, and not before", async () => {
+  const { v, cx, fake, s } = await remotePane(30, { down: 1 });
+  expect(s.srv).toBe(false);
+  // The server's turns are held, so the session is still read here while the server answers.
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const hook = H.rpcHook;
+  let out = 0;
+  H.rpcHook = async (at, req) => { if (req?.op === "turns") { out++; await held; } return hook(at, req); };
+  fake.down = 0;
+  globalThis.__agentThreadsWindow.serverOffs.get("m1").at = 0;
+  for (const t of cx.everies.filter((x) => x.ms === 5000)) t.fn(cx);
+  expect(await waitFor(() => out > 0)).toBe(true);
+  v.setQuery("cart", cx);
+  await new Promise((r) => setTimeout(r, 50));
+  expect(s.srv).toBe(false);
+  expect(searches(fake).length).toBe(0);
+  expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
+  expect(shown(v, s, "cart").length).toBe(10);
+  release();
+  expect(await waitFor(() => result(v, s, "cart"))).toBe(true);
+  expect(s.srv).toBe(true);
+  expect(searches(fake).length).toBe(1);
+  expect(shown(v, s, "cart")).toEqual(own(s, "cart"));
+  expect(shown(v, s, "cart").length).toBe(10);
 }, 60000);
 
 test("while the server's first result is out the field says Searching, with the matches so far, and the pane does not search by itself", async () => {
