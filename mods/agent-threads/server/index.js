@@ -284,9 +284,13 @@ function restOf(list, first) {
 // the reply is full, given back oldest first. first: the number of its oldest turn (last + 1
 // with none). A turn too large for one reply goes as { n, big }, as in pageOf.
 // low: the lowest number taken. shift: added to every number sent (a tail's turns, tailPage).
-function endPageOf(list, last, limit, max, base, summary, low = 1, shift = 0) {
+// fill: the bytes past which no more turns are taken, the newest going whatever its size. A turn
+// sent as big counts for all its bytes there, since the client fetches those next (not a tail's,
+// which it cannot fetch).
+function endPageOf(list, last, limit, max, base, summary, low = 1, shift = 0, fill = null) {
   const parts = [];
   let used = base;
+  let took = base;
   let n = Math.min(last, list.length);
   for (; n >= low && parts.length < limit; n--) {
     const t = list[n - 1];
@@ -295,8 +299,11 @@ function endPageOf(list, last, limit, max, base, summary, low = 1, shift = 0) {
     if (shift) for (const k of ["n", "answeredBy", "answeredIn"]) if (typeof w[k] === "number") w[k] += shift;
     let json = JSON.stringify(w);
     let size = Buffer.byteLength(json) + 1;
+    const whole = size;
     if (base + size > max) { json = JSON.stringify({ n: t.n + shift, big: true }); size = Buffer.byteLength(json) + 1; }
-    if (used + size > max && parts.length) break;
+    const cost = shift ? size : whole;
+    if (parts.length && (used + size > max || (fill != null && took + cost > fill))) break;
+    took += cost;
     parts.push(json);
     used += size;
   }
@@ -655,9 +662,10 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     const low = all.length > 1 ? 2 : partial ? 1 : 2;
     const ok = { session: wireSession(s), count: null, next: null, cursor: cursorOf(s, GEN), ...state(e), replaced: false, from: "end",
       tail: { at: tl.from, size: tl.s.offset, turns: all.length - low + 1, partial }, rest: { count: null, size: null, bytes: tl.from, first: s.startedAt ?? null, last: null } };
-    const max = req.max ?? CAP;
+    // A tail's turn cannot be fetched in pieces, so with a fill a large one still comes whole.
+    const max = req.fill != null ? CAP : (req.max ?? CAP);
     const base = Buffer.byteLength(withList(req, ok, "turns", [])) + 1 + END_ROOM;
-    const pg = endPageOf(all, all.length, req.limit ?? LIMIT_DEFAULT, max, base, req.summary === true, low, -(all.length + 1));
+    const pg = endPageOf(all, all.length, req.limit ?? LIMIT_DEFAULT, max, base, req.summary === true, low, -(all.length + 1), req.fill);
     const line = withList(req, ok, "turns", pg.parts);
     if (Buffer.byteLength(line) + 1 > max) return JSON.stringify(failure(req.id, "internal", "the session header alone is over the reply limit", req.v));
     return line;
@@ -681,7 +689,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     const ok = { session: wireSession(s), count: s.turns.length, next: null, cursor, ...state(e), replaced: false, from: "end", tail: null, rest: null };
     const max = req.max ?? CAP;
     const base = Buffer.byteLength(withList(req, ok, "turns", [])) + 1 + 64 + END_ROOM;
-    const pg = endPageOf(s.turns, last, req.limit ?? LIMIT_DEFAULT, max, base, req.summary === true);
+    const pg = endPageOf(s.turns, last, req.limit ?? LIMIT_DEFAULT, max, base, req.summary === true, 1, 0, req.fill);
     ok.next = pg.first > 1 ? nextToken(GEN, v1, pg.first) : null;
     ok.rest = restOf(s.turns, pg.first);
     const line = withList(req, ok, "turns", pg.parts);
@@ -727,7 +735,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       sweep(e);
     }
     const at = Math.min(req.at ?? 0, all.length);
-    const room = CAP - 1 - Buffer.byteLength(JSON.stringify(reply(req.id, { n: req.n, json: "", at, of: all.length, tv }, req.v)));
+    const max = req.max ?? CAP;
+    const room = max - 1 - Buffer.byteLength(JSON.stringify(reply(req.id, { n: req.n, json: "", at, of: all.length, tv }, req.v)));
     // As many chars as fit once escaped; never half a surrogate pair.
     let len = Math.min(all.length - at, room);
     let line = "";
@@ -738,8 +747,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       }
       line = JSON.stringify(reply(req.id, { n: req.n, json: all.slice(at, at + len), at, of: all.length, tv }, req.v));
       const size = Buffer.byteLength(line) + 1;
-      if (size <= CAP || len <= 1) break;
-      len = Math.max(1, Math.floor(len * (CAP - 1024) / size));
+      if (size <= max || len <= 1) break;
+      len = Math.max(1, Math.floor(len * (max - 1024) / size));
     }
     return line;
   }

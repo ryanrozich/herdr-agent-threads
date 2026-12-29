@@ -167,7 +167,7 @@ import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBy
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
-import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, endShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, paneCheck, paneDue } from "./endwin.js";
+import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, endShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, paneCheck, paneDue, farAsk, farOk, FAR_MAX } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
@@ -184,7 +184,7 @@ const READ_TURN_MS = 40;
 // fails on a field that holds a key and is on neither. A person's text (pins, notes, what was
 // copied) is on neither: a trim never drops it.
 const TURN_KEYED = Object.freeze([
-  ["sel", "key"], ["topKey", "key"], ["stay", ["key"], { lazy: true }], ["winSeen", "key", { lazy: true }], ["placeBase", "key", { lazy: true }],
+  ["sel", "key"], ["topKey", "key"], ["stay", ["key", "next"], { lazy: true }], ["winSeen", "key", { lazy: true }], ["placeBase", "key", { lazy: true }],
   ["pinVisit", "key"], ["pinAgain", "key"], ["tsel", "key"], ["tselAuto", "key"], ["selAuto", "key", { lazy: true }], ["tnewest", "key", { lazy: true }], ["tscrollTo", "key", { lazy: true }], ["ttop", "key", { lazy: true }], ["tback", ["key"], { lazy: true, keep: true }],
   ["textSel", "key", { lazy: true }], ["selecting", "key"],
   ["open", "set"], ["full", "set"], ["lineOpen", "set"], ["lineTouched", "set"], ["groupOpen", "set"], ["groupTouched", "set"],
@@ -780,6 +780,9 @@ function forgetMachine(on, m = null) {
 }
 // The machines whose scripts a call found missing: their next look writes them all again.
 const rewrite = () => (windowState().rewrite ??= new Set());
+// How long Herdr lets the copy of the scripts to a machine run: half a megabyte, which a slow
+// link does not carry in Herdr's own 30 s.
+const BOOT_MS = 180000;
 async function askMachine(on) {
   const core = await readCore();
   const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
@@ -794,7 +797,7 @@ async function askMachine(on) {
   // This computer without the server's Node: no script is written here, no server asked.
   if (!on && !canServe(m)) return { ...m, dir, ready: false, server: false, serverWhy: noServeWhy(m) };
   if (!m.hashOk || rewrite().has(on)) {
-    const b = await exec("sh", bootArgs(dir, core.hash, core.texts), onOpt(on)).catch((e) => { threw = e; return null; });
+    const b = await exec("sh", bootArgs(dir, core.hash, core.texts), on ? { on, timeout: BOOT_MS } : undefined).catch((e) => { threw = e; return null; });
     // A copy that could not run is a machine that went away since its hello, not one that refuses.
     if (threw) return lostBecause(on, errLine(threw));
     if (b?.code !== 0) return { ...m, dir, ready: false, unwritable: true };
@@ -3428,7 +3431,7 @@ export default class Threads extends View {
         let r;
         if (!io.of && !this.wsPush) this.catchLate(s, cx, gen, readId);
         // A push this computer's server sent (wsTake) stands for the first page.
-        try { r = (page === 0 && !next && !io.of && this.wsTake(s)) || (await rpcOn(s.on, "turns", { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }, this)); } catch (e) {
+        try { r = (page === 0 && !next && !io.of && this.wsTake(s)) || (await rpcOn(s.on, "turns", farAsk(s.on, capsOn(s.on), { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }), this)); } catch (e) {
           // A next token the server refuses (its daemon was replaced between two pages, or the
           // session read again from the top): the round starts again from page 1, at most
           // ROUND_RESTARTS times. One ended because its pane closed (cancelled) just stops.
@@ -3630,7 +3633,7 @@ export default class Threads extends View {
   endIo(s, cx, io = null) {
     const addr = serverAddr(s.file);
     const live = io?.live ?? (() => !this.forgotten && this.sessions.includes(s));
-    const ask = (f) => rpcOn(s.on, "turns", { ...addr, ...f, wait_ms: SERVER_PULL_MS }, this);
+    const ask = (f) => rpcOn(s.on, "turns", farAsk(s.on, capsOn(s.on), { ...addr, ...f, wait_ms: SERVER_PULL_MS }), this);
     return {
       pane: this, caps: capsOn(s.on), live,
       ask: io ? (f) => this.heldAsk(io, cx, () => ask(f)) : ask,
@@ -3902,7 +3905,7 @@ export default class Threads extends View {
     let tv = null;
     let restarts = 0;
     for (;;) {
-      const r = await rpcOn(s.on, "turn", { ...addr, n, at: json.length, ...(json && tv != null ? { tv } : {}) }, this);
+      const r = await rpcOn(s.on, "turn", { ...addr, n, at: json.length, ...(json && tv != null ? { tv } : {}), ...(s.on && farOk(capsOn(s.on)) ? { max: FAR_MAX } : {}) }, this);
       if (!live()) return null;
       if (json && ((r.tv ?? null) !== tv || r.at !== json.length)) {
         if (++restarts > TURN_RESTARTS) throw new Error(`Turn ${n} kept changing while it was read`);
@@ -7706,14 +7709,16 @@ export default class Threads extends View {
   // on screen, and how far its top is from the top edge, in px (below zero: above it), at the
   // list's offset then (off). Px, not a share of the row: its text is drawn from its top, so a
   // height that was only estimated can change with nothing on screen moving. A lift on row 0
-  // (letGo, landExact) is for one layout, so the place is where the rows are without it.
+  // (letGo, landExact) is for one layout, so the place is where the rows are without it. next:
+  // the row after it, for when that row turns out to end above the edge (stayPut).
   noteStay(rows, slots, range) {
     if (this.view === "pinned" || this.outlined()) { this.stay = null; return; }
     const off = this.listOff ?? 0;
     let i = range.start;
     while (i < range.end - 1 && !rowTurnKey(rows[i])) i++;
     const lift = i > 0 ? (this.anchorLift ?? 0) + Math.ceil(this.landLift ?? 0) : 0;
-    this.stay = rowTurnKey(rows[i]) ? { key: rows[i].key, y: this.slotPre(slots)[i] - lift - off, off, rows, slots, q: this.filterText() } : null;
+    const pre = this.slotPre(slots);
+    this.stay = rowTurnKey(rows[i]) ? { key: rows[i].key, y: pre[i] - lift - off, next: rows[i + 1]?.key ?? null, nextY: pre[i + 1] - lift - off, off, rows, slots, q: this.filterText() } : null;
   }
   // Whether the list this draw gives Herdr is other than the one last laid out, for a reader
   // with a place to keep: not following, no scroll or held place (takeAnchor) of its own on the
@@ -7739,15 +7744,20 @@ export default class Threads extends View {
   // A wheel since that layout (the offset now) moves the place with it.
   stayPut(rows, slots, cx) {
     const p = this.stay;
-    const i = this.rowIndex(p.key);
+    let i = this.rowIndex(p.key);
     if (i < 0) return;
+    let y = p.y;
+    // Measured, a row that was only estimated can end above the edge: what showed of it was blank,
+    // and the reader looks at the row after it.
+    const next = p.next && y + slots[i] <= 0 ? this.rowIndex(p.next) : -1;
+    if (next >= 0) { i = next; y = p.nextY; }
     // The scroll this takes the place of (trimmedCurrent) also ends an earlier jump's later asks:
     // the turns have new numbers, so their row's key names another turn now.
     if (this.scrollTo) { this.scrollTo = null; this.landN = (this.landN ?? 0) + 1; }
     const pre = this.slotPre(slots);
     const now = this.offNow();
     const room = (all) => Math.max(0, all - this.listH);
-    let want = Math.max(0, Math.min(pre[i] - p.y + (now - p.off), room(pre[slots.length])));
+    let want = Math.max(0, Math.min(pre[i] - y + (now - p.off), room(pre[slots.length])));
     const pad = this.stayPad ?? 0;
     const seen = this.padSeen(slots);
     // The rows above came to less than they were: Herdr cannot scroll up to a px with nothing off

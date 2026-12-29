@@ -261,7 +261,7 @@ test("the follow's wait of 25 s asks Herdr for 55 s, not Herdr's own 30, and a h
   claudeOn(m, fixture("--only", "3"));
   serve("m1");
   const { v } = await paneOn("m1/t4");
-  const timed = () => H.log.filter((e) => e[0] === "exec-time" && e[1] === "m1").map((e) => [e[2], e[3], JSON.parse(e[4]).op]);
+  const timed = () => H.log.filter((e) => e[0] === "exec-time" && e[1] === "m1" && e[3] === "rpc.sh").map((e) => [e[2], e[3], JSON.parse(e[4]).op]);
   const of = (op) => timed().filter((e) => e[2] === op);
   await waitFor(() => of("follow").length > 0);
   expect(of("follow").length).toBeGreaterThan(0);
