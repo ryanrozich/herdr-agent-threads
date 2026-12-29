@@ -70,7 +70,7 @@ for (const [who, more] of [["another process", { pid: 6200 }], ["another run und
   });
 }
 
-test("a ws.json that names no process or run is no server's, and a link given one takes no daemon", async () => {
+test("a ws.json that names no process or run is no server's, and a link given one takes no daemon that names its own", async () => {
   const { pid, gen, ...bare } = FILE;
   const read = (j) => parseWsInfo({ code: 0, stdout: `${JSON.stringify(j)}\n` });
   expect(read(FILE)).toEqual(FILE);

@@ -1,6 +1,6 @@
 // bun test: what the session server's WebSocket (server/ws.js) takes from a connection that has
 // not said hello with its token. All it sends up to that hello is 4 KiB at most, a longer message
-// is refused when it is announced and not once it is here, 16 such connections stay open at most,
+// is refused when it is announced and not once it is here, 64 such connections stay open at most,
 // and what comes after a refusal is let go. After hello a message may be 8 MiB, as before. Through
 // a plain socket, since a WebSocket client sends whole messages only, and with the server in a
 // Node of its own, as the daemon is.
@@ -141,14 +141,14 @@ test("after hello a message of 1 MiB is read, and so is a ping over 4 KiB", asyn
   expect(await until(() => closeCode(c) === 1009, 2000)).toBe(true);
 });
 
-test("16 connections without hello stay open at most, the newest of them, and one that says hello is let in and stays", async () => {
+test("64 connections without hello stay open at most, the newest of them, and one that says hello is let in and stays", async () => {
   for (const c of conns) c.sock.destroy();
   const known = await raw();
   expect(await hello(known)).toBe(true);
   const silent = [];
-  for (let i = 0; i < 40; i++) silent.push(await raw());
+  for (let i = 0; i < 88; i++) silent.push(await raw());
   // Well before the 5 s a connection has for its hello.
-  await until(() => silent.filter((c) => !c.gone).length <= 16, 2000);
+  await until(() => silent.filter((c) => !c.gone).length <= 64, 2000);
   expect(silent.map((c) => !c.gone)).toEqual(silent.map((_, i) => i >= 24));
   const late = await raw();
   expect(await hello(late)).toBe(true);
@@ -157,14 +157,43 @@ test("16 connections without hello stay open at most, the newest of them, and on
   expect(await until(() => answers(known).some((m) => m.id === 9))).toBe(true);
 });
 
-test("a burst of connections leaves 16 open too", async () => {
+test("20 clients that connect at once are all let in, and a burst of 100 that say nothing leaves 64 open", async () => {
   for (const c of conns) c.sock.destroy();
-  const all = await Promise.all(Array.from({ length: 60 }, () => raw()));
-  expect(await until(() => all.filter((c) => !c.gone).length <= 16, 2000)).toBe(true);
-  expect(all.filter((c) => !c.gone).length).toBe(16);
+  const clients = await Promise.all(Array.from({ length: 20 }, () => raw()));
+  expect(await Promise.all(clients.map((c) => hello(c)))).toEqual(clients.map(() => true));
+  const all = await Promise.all(Array.from({ length: 100 }, () => raw()));
+  expect(await until(() => all.filter((c) => !c.gone).length <= 64, 2000)).toBe(true);
+  expect(all.filter((c) => !c.gone).length).toBe(64);
+  expect(clients.some((c) => c.gone)).toBe(false);
+});
+
+test("a connection that never makes the handshake is closed, and so is one refused it that stays open", async () => {
+  for (const c of conns) c.sock.destroy();
+  const plain = (first) => {
+    const c = { sock: connect({ host: "127.0.0.1", port, allowHalfOpen: true }), gone: false };
+    conns.push(c);
+    c.sock.on("error", () => {});
+    c.sock.on("close", () => { c.gone = true; });
+    // This end is never closed, so only the server lets the socket go: a write then finds nobody.
+    c.sock.on("data", () => {});
+    if (first) c.sock.write(first);
+    return c;
+  };
+  const silent = plain(null);
+  const half = plain("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+  const refused = plain("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+  await sleep(10500);
+  const over = (c) => until(() => { if (!c.gone) c.sock.write("x"); return c.gone; });
+  expect(await Promise.all([silent, half, refused].map(over))).toEqual([true, true, true]);
 });
 
 test("what a refused connection goes on sending is not kept", async () => {
+  // Nothing left open by the tests before, whose buffers would be counted.
+  for (const c of conns) c.sock.destroy();
+  await sleep(300);
+  await peak();
+  await sleep(100);
+  const before = await peak();
   const c = await raw(true);
   text(c, { id: 1, v: 1, op: "hello", token: "wrong" });
   expect(await until(() => closeCode(c) === 1008)).toBe(true);
@@ -175,7 +204,8 @@ test("what a refused connection goes on sending is not kept", async () => {
   const block = Buffer.alloc(65536, 32);
   for (let i = 0; i < 111 && !c.gone; i++) { c.sock.write(block); await sleep(1); }
   await sleep(300);
-  expect(await peak()).toBeLessThan(2 * 1024 * 1024);
+  // The parts on their way through are counted too, a few at a time: far under what was sent.
+  expect((await peak()) - before).toBeLessThan(3 * 1024 * 1024);
   // The server lets the socket go whatever the client does: a later write finds nobody.
   expect(await until(() => { c.sock.write("x"); return c.gone; })).toBe(true);
 });

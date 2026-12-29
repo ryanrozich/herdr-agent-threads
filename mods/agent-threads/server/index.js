@@ -1039,7 +1039,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       stops.push(watchFolder(dirname(e.file), (paths) => {
         for (const p of paths) if (p !== e.file && !e.fresh.includes(p)) e.fresh.push(p);
         // Each subscription's own too: a follow that is told empties e.fresh.
-        for (const f of e.follows) f.fresh?.push(...paths.filter((p) => p !== e.file && !f.fresh.includes(p)));
+        for (const f of e.follows) if (f.fresh) for (const p of paths) if (p !== e.file && !f.fresh.includes(p)) f.fresh.push(p);
         if (e.fresh.length) wake(e);
       }, { skip: basename(e.file) }));
     }

@@ -17,8 +17,9 @@
 // The WebSocket itself is written here (RFC 6455, text frames, no extensions), since Node has
 // no server for it built in: the handshake, masked frames from the client, fragments, ping, and
 // close. A message over WS_MAX (gpui-kit's own limit) closes the connection. Any process on this
-// computer can open one, so what one may cost before its hello is bounded: HELLO_MAX bytes in
-// all, HELLO_MS, and HELLO_CONNS such connections at once. Nothing here writes a file.
+// computer can open one, so what one may cost before its hello is bounded: HELLO_MAX bytes after
+// the handshake, HELLO_MS for the handshake and again for the hello, and HELLO_CONNS such
+// connections at once. Nothing here writes a file.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer as httpServer } from "node:http";
 import { CREDITS, WS_OPS, checkWs, failure, idOf, reply, versionOf } from "./protocol.js";
@@ -31,10 +32,11 @@ const HELLO_MS = 5000;
 // What a connection may send up to its hello, that one included: the bytes of every frame,
 // fragments and pings too. A frame that would pass it is refused by the length it announces.
 export const HELLO_MAX = 4096;
-// How many connections without a good hello stay open at once (one that sent no handshake yet
-// counts too). A new one past that closes the oldest: a client says hello as soon as it is
-// connected, so the oldest is the one that is not going to.
-export const HELLO_CONNS = 16;
+// How many connections without a good hello stay open at once (one that sent no handshake yet, or
+// plain HTTP, counts too). A new one past that closes the oldest, the one likeliest never to say
+// it. Far more than the windows a person opens at once, since a link refused at its first try is
+// not tried again for minutes (localsrv.js), and still 256 KiB of messages at most.
+export const HELLO_CONNS = 64;
 
 // A frame from the server: final, unmasked.
 function frame(op, payload) {
@@ -222,7 +224,11 @@ export function listenWs(server, { token = randomBytes(24).toString("hex"), trac
   const strangers = new Set();
   http.on("connection", (socket) => {
     strangers.add(socket);
-    socket.once("close", () => strangers.delete(socket));
+    // One that never asks for the WebSocket, or was refused it and stays: serveConn's own wait for
+    // the hello starts at the handshake.
+    const wait = setTimeout(() => { if (strangers.has(socket)) socket.destroy(); }, 2 * HELLO_MS);
+    wait.unref?.();
+    socket.once("close", () => { clearTimeout(wait); strangers.delete(socket); });
     if (strangers.size <= HELLO_CONNS) return;
     const [oldest] = strangers;
     strangers.delete(oldest);

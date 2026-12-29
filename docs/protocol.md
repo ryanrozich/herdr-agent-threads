@@ -572,9 +572,9 @@ The machine's daemon also listens on a WebSocket, for a client on the same compu
 
 The call connects to the daemon's socket before it prints, so the file of a daemon that was killed is not given out. It exits 7 when no daemon answers.
 
-**The first message** on a connection is `hello` with the token, `{ "id": "h", "v": 1, "op": "hello", "token": "…" }`. Any other first message, or another token, answers the error `bad_token`, and the server closes the connection. So does a connection that sends no good hello within 5 seconds. `hello`'s reply names the server's process and run (`pid`, `gen`). When they are not the ones in the file, another program has the port of a server that is gone: close the connection and read the file again.
+**The first message** on a connection is `hello` with the token, `{ "id": "h", "v": 1, "op": "hello", "token": "…" }`. Any other first message, or another token, answers the error `bad_token`, and the server closes the connection. So does a connection that sends no good hello within 5 seconds of its handshake. One that has not made a handshake by then is closed within 10 seconds of connecting. `hello`'s reply names the server's process and run (`pid`, `gen`). When they are not the ones in the file, another program has the port of a server that is gone: close the connection and read the file again.
 
-**Limits.** Up to its hello a connection may send 4,096 bytes in all, that message, its frames' heads and any pings included, and at most 16 connections without a good hello stay open: a new one closes the oldest. After it a message from the client may be 8,388,608 bytes (8 MiB). A longer one closes the connection with the code 1009, as soon as its length is announced. Replies keep the reply limit of a line, and a push is under it too.
+**Limits.** From its handshake up to its hello a connection may send 4,096 bytes in all, that message, its frames' heads and any pings included. At most 64 connections without a good hello stay open, plain HTTP ones counted: a new one closes the oldest. After it a message from the client may be 8,388,608 bytes (8 MiB). A longer one closes the connection with the code 1009, as soon as its length is announced. Replies keep the reply limit of a line, and a push is under it too.
 
 ### `subscribe`
 

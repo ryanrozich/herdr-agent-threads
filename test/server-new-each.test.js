@@ -7,7 +7,7 @@ import { copyFileSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
-import { root } from "./server-harness.js";
+import { root, sleep } from "./server-harness.js";
 
 setDefaultTimeout(60000);
 
@@ -39,8 +39,21 @@ test("a subscription without credit still sends new for a transcript a follow ha
   expect(drain(two).map((e) => [e.kind, e.fresh])).toEqual([["new", [b]]]);
   // Told once.
   expect(drain(one)).toEqual([]);
-  // One that starts now is not told of what was there before it.
-  const three = server.subscribe({ ...s.addr, cursor: s.cursor }, () => {});
-  expect(drain(three)).toEqual([]);
-  for (const x of [one, two, three]) x.close();
+  for (const x of [one, two]) x.close();
+});
+
+test("a subscription that starts later is not told of a transcript another was told of before", async () => {
+  const s = await session();
+  const one = server.subscribe({ ...s.addr, cursor: s.cursor }, () => {});
+  const b = join(s.dir, "b.jsonl");
+  writeFileSync(b, "{}\n");
+  const told = [];
+  for (const end = Date.now() + 20000; !told.length && Date.now() < end;) { told.push(...drain(one)); await sleep(20); }
+  expect(told.map((e) => [e.kind, e.fresh])).toEqual([["new", [b]]]);
+  // No follow has emptied the list the server keeps. The first notify comes once its read is done.
+  const read = Promise.withResolvers();
+  const two = server.subscribe({ ...s.addr, cursor: s.cursor }, read.resolve);
+  await read.promise;
+  expect(drain(two)).toEqual([]);
+  for (const x of [one, two]) x.close();
 });
