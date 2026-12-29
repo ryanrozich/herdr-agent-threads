@@ -110,7 +110,7 @@ import {
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, sessionLines, decide, dividerLabel, candidates } from "./session.js";
 import { ServerSearch, turnMatch } from "./search.js";
-import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, serverSaid, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
+import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, serverSaid, packedArgs, PACK_OPS, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
@@ -947,7 +947,20 @@ function serverOn(on) {
 async function rpcOn(on, op, fields, owner = null, ms = null) {
   if (!on) return localLinkOf().request(op, fields, null, owner);
   const at = await atOf(on);
-  const send = () => shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields))], ms, 2);
+  // A long reply comes packed where that machine can (core/rpc.sh -z). One this computer cannot
+  // unpack is asked for again plain, and so is every one after it in this window; the same where
+  // the script there takes one argument only (its exit 2), as one from before -z does.
+  const send = async () => {
+    const ask = (...z) => shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields)), ...z], ms, 2);
+    if (!PACK_OPS.has(op) || windowState().noPack) return ask();
+    const r = await ask("-z");
+    const args = r?.code === 0 ? packedArgs(r.stdout) : null;
+    if (!args && r?.code !== 2) return r;
+    const out = args && (await exec("sh", args).catch(() => null));
+    if (out?.code === 0 && String(out.stdout).startsWith("{")) return { ...r, stdout: out.stdout };
+    windowState().noPack = true;
+    return ask();
+  };
   const lineOf = (r) => {
     let j = null;
     if (r?.code === 0) { try { j = JSON.parse(String(r.stdout).trim()); } catch { j = null; } }

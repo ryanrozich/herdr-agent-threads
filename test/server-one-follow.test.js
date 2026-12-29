@@ -7,9 +7,10 @@
 // answers the same through the client as without it.
 import { afterAll, expect, test } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { packedArgs } from "../mods/agent-threads/remote.js";
 import { followBox } from "../mods/agent-threads/server/daemon.js";
 import { innerId, innerOf, outgoing, ownWay, withId } from "../mods/agent-threads/server/follow.js";
 import { bigFixture, daemonEnv, daemonPaths, rpcRun, rpcSh, sleep, stopDaemons } from "./server-harness.js";
@@ -50,6 +51,28 @@ test("with the client up, a request is answered with no Node start", async () =>
   expect(bad.reply).toMatchObject({ id: 7, error: { code: "unknown_op" } });
   expect(readdirSync(box).sort()).toEqual(["in", "pid"]);
 }, 30000);
+
+test("with -z a long reply is the same line packed, and plain where it is short or the machine has no gzip", async () => {
+  const h = home();
+  const { env } = await up(h);
+  const file = bigFixture(1);
+  const ask = (req, over = {}, ...more) => execFileSync("sh", [rpcSh, JSON.stringify({ v: 1, id: 1, ...req }), ...more], { env: { ...env, THREADS_NODE: NO_NODE, ...over }, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"] });
+  const turns = { op: "turns", file, harness: "claude", from: "end", limit: 20 };
+  const plain = ask(turns);
+  expect(plain.length).toBeGreaterThan(4096);
+  expect(JSON.parse(plain).ok.turns.length).toBeGreaterThan(0);
+  const packed = ask(turns, {}, "-z");
+  expect(packed.startsWith("gz:")).toBe(true);
+  expect(packed.length).toBeLessThan(plain.length);
+  expect(execFileSync("sh", packedArgs(packed), { encoding: "utf8", maxBuffer: 1 << 28 })).toBe(plain);
+  // A short reply stays as it is.
+  expect(ask({ op: "hello" }, {}, "-z").startsWith("{")).toBe(true);
+  // A machine without gzip: a PATH with every tool here but that one.
+  const bin = join(h, "bin");
+  mkdirSync(bin);
+  for (const t of ["sh", "cat", "ps", "head", "mkfifo", "rm", "sleep", "dirname", "tr", "base64", "false"]) symlinkSync(execFileSync("sh", ["-c", `command -v ${t}`], { encoding: "utf8" }).trim(), join(bin, t));
+  expect(ask(turns, { PATH: bin }, "-z")).toBe(plain);
+}, 60000);
 
 test("with the client up, --ws is still printed by server/rpc.js, and a shell with an XDG_RUNTIME_DIR of its own still finds the box", async () => {
   const h = home();

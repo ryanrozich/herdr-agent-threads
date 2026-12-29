@@ -181,6 +181,14 @@ export function serverSaid(stdout) {
   });
 }
 
+// A reply core/rpc.sh packed (its -z): what this computer unpacks it with, in arguments of
+// imageArgs' size, or null for a plain one. Every reply line starts with "{".
+export const UNPACK = 'printf %s "$@" | base64 --decode | gunzip';
+export const packedArgs = (stdout) => (String(stdout ?? "").startsWith("gz:") ? ["-c", UNPACK, "sh", ...imageArgs(String(stdout).slice(3).trim())] : null);
+// The ops whose replies are asked for packed: not an image's, which is packed already, nor the
+// short ones.
+export const PACK_OPS = new Set(["turns", "turn", "calls", "detail", "search", "ledger", "thinking", "steps"]);
+
 // ---- pasted images of a session on another machine ----
 // The machine's session server gives each image in pages (op image, server/image.js); each page
 // is handed to imagecache.sh on this computer, which keeps the finished file in the mod's image

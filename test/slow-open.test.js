@@ -86,3 +86,36 @@ test("a second pane of the window asks for no hello, and a machine whose server 
   expect(names.slice(names.indexOf("hello") + 1).find((n) => n !== "hc get")).toBe("hc run");
   expect(r.v.current().srv).toBe(true);
 }, 90000);
+
+test("a long reply comes packed, at under half its bytes, with the same turns; this computer unable to unpack it asks once more, plain, and only plain after", async () => {
+  const { L } = await warm(session(60, 25), { rtt: 1, bw: 1e9 });
+  const read = async () => {
+    newWindow();
+    L.clear();
+    const p = await open();
+    await until(() => p.v.current().turns.length >= 20);
+    const got = JSON.stringify(p.v.current().turns.slice(-20).map((t) => [t.prompt, t.text, t.steps]));
+    p.close();
+    return { got, pages: L.calls.filter((c) => c.name.startsWith("rpc turns end")).map((c) => c.down) };
+  };
+  const packed = await read();
+  L.here = (args) => (String(args[1]).includes("gunzip") ? { code: 127, stdout: "", stderr: "gunzip: not found" } : null);
+  const plain = await read();
+  L.here = null;
+  expect(plain.got).toBe(packed.got);
+  console.log(`slow-open: pages packed ${packed.pages}, plain ${plain.pages}`);
+  // The first page came twice, packed and then plain; none after it was packed.
+  expect(plain.pages[0]).toBeLessThan(plain.pages[1] / 2);
+  expect(Math.min(...plain.pages.slice(1))).toBeGreaterThan(Math.max(...packed.pages));
+}, 90000);
+
+test("a script there from before -z refuses it: the pane asks plain, and reads the session through the server as before", async () => {
+  const { L } = await warm(session(8, 3), { rtt: 1, bw: 1e9 });
+  L.there = (args) => (args[2] === "-z" ? { code: 2, stdout: "", stderr: "usage" } : null);
+  const p = await open();
+  ends.push(() => p.close());
+  expect(p.v.current().turns.length).toBe(8);
+  expect(p.v.current().srv).toBe(true);
+  // One refusal for the window.
+  expect(L.calls.filter((c) => c.name === "rpc turns end").length).toBe(2);
+}, 60000);

@@ -28,14 +28,15 @@ function nameOf(args) {
 // link take 15 s. SLOW_LINK_REAL=1 runs it at its own speed, to time a pane in earnest.
 export const FAST = process.env.SLOW_LINK_REAL ? 1 : 2;
 // Puts the link in front of every machine's calls: { calls, set({ rtt, bw }), clear() }. rtt in
-// ms, bw in bytes a second each way. Called after the harness's setup().
+// ms, bw in bytes a second each way. here: a test's answer for an exec on this computer (its
+// arguments), or null to run it; there: the same for one on the machine. Called after the harness's setup().
 let base = null;
 export async function slowLink({ rtt = 300, bw = 50000 } = {}) {
   H.execLimit = 120;
   // The harness's own stand-in, not the link an earlier test put before it.
   base ??= { ...(await import("herdr")) };
   const real = base;
-  const L = { rtt, bw, calls: [], free: { up: 0, down: 0 }, set: (o) => Object.assign(L, o), clear: () => { L.calls = []; } };
+  const L = { rtt, bw, calls: [], here: null, there: null, free: { up: 0, down: 0 }, set: (o) => Object.assign(L, o), clear: () => { L.calls = []; } };
   const send = async (dir, n) => {
     const now = performance.now();
     L.free[dir] = Math.max(now, L.free[dir]) + (n / L.bw / FAST) * 1000;
@@ -54,8 +55,8 @@ export async function slowLink({ rtt = 300, bw = 50000 } = {}) {
   const outOf = (r) => bytes(r?.stdout) + bytes(r?.stderr);
   mock.module("herdr", () => ({
     ...real,
-    exec: (cmd, args, opts) => (opts?.on == null ? real.exec(cmd, args, opts)
-      : carry(nameOf(args), bytes(cmd) + args.reduce((n, a) => n + bytes(a) + 1, 0), () => real.exec(cmd, args, opts), outOf, opts.timeout ?? 30000)),
+    exec: async (cmd, args, opts) => (opts?.on == null ? (L.here?.(args) ?? real.exec(cmd, args, opts))
+      : carry(nameOf(args), bytes(cmd) + args.reduce((n, a) => n + bytes(a) + 1, 0), async () => L.there?.(args) ?? real.exec(cmd, args, opts), outOf, opts.timeout ?? 30000)),
     readTextFile: (p, opts) => (opts?.on == null ? real.readTextFile(p, opts) : carry("record", bytes(p), () => real.readTextFile(p, opts), bytes, 30000)),
     hc: (args) => (args[0] === "get" && String(args[1]).includes("/") ? carry("hc get", 40, () => real.hc(args), outOf, 30000)
       : args[0] === "run" && args.includes("--on") ? carry("hc run", 200, () => real.hc(args), outOf, 30000) : real.hc(args)),
