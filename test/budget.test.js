@@ -1244,7 +1244,7 @@ test("a trim keeps a reader's place who is not following: a jump to the top row 
   v.anchorDue = false;
   v.topKey = "0:58";
   const { at } = trimNow();
-  expect(v.scrollTo).toEqual({ key: at(58), how: "top" });
+  expect(v.scrollTo).toEqual({ key: at(58), how: "top", keep: true });
 }, 20000);
 
 test("a trim that lets go of the top row's turn puts the tail's first turn at the top for a reader who is not following", async () => {
@@ -1258,7 +1258,7 @@ test("a trim that lets go of the top row's turn puts the tail's first turn at th
   v.topKey = "md:0:2:0";
   trimNow();
   expect(v.topKey).toBeNull();
-  expect(v.scrollTo).toEqual({ key: "0:1", how: "top" });
+  expect(v.scrollTo).toEqual({ key: "0:1", how: "top", keep: true });
 }, 20000);
 
 test("a trim that lets go of a code editor without the keyboard leaves the one that has it", async () => {
@@ -1465,7 +1465,7 @@ test("a read a /clear supersedes while it applies its chunk lets the older sessi
   // and its rows stay in the window, from the older session's first kept turn.
   expect(v.topKey).toBe("1:2");
   expect(v.sel).toBe("1:2");
-  expect(v.scrollTo).toEqual({ key: "1:2", how: "top" });
+  expect(v.scrollTo).toEqual({ key: "1:2", how: "top", keep: true });
   expect([v.win.from, v.win.to]).toEqual(["0:1", "1:2"]);
   expect(v.current()).toBe(s2);
   expect(s2.turns.length).toBe(2);
@@ -1476,7 +1476,7 @@ test("a read a /clear supersedes while it applies its chunk lets the older sessi
 test("a jump on its way to an older turn the trim lets go leaves the reader's top row kept", async () => {
   const { v } = await clearMidChunk((v) => { v.scrollTo = { key: "0:1", how: "top" }; });
   expect(tailOf(v.sessions[0])).not.toBeNull();
-  expect(v.scrollTo).toEqual({ key: "1:2", how: "top" });
+  expect(v.scrollTo).toEqual({ key: "1:2", how: "top", keep: true });
 }, 20000);
 
 // Red at 145573e5: the link rules' memo and the Markdown heights kept the text of the older
@@ -1569,7 +1569,7 @@ test("a trim keeps the reader's place while a re-wrap's held place is due or tak
     const { at } = trimNow();
     expect(v.anchor).toBeNull();
     expect(v.anchorDue).toBe(false);
-    expect(v.scrollTo).toEqual({ key: at(58), how: "top" });
+    expect(v.scrollTo).toEqual({ key: at(58), how: "top", keep: true });
   }
 }, 40000);
 
