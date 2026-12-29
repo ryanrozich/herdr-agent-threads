@@ -13,9 +13,10 @@ const STOP = new Error("stopped by Herdr");
 const paras = (n) => Array.from({ length: n }, (_, i) => `Paragraph ${i + 1}: the cart total rounds per line.`).join("\n\n");
 
 // A pane on the made-up session, its last turn's reply made n short paragraphs. Returns the
-// pane, the turn's key, and a draw that counts a stop instead of throwing it.
-async function longReply(n) {
-  const { v, cx } = await pane(fixture("--extra", "2"), { sliced: true });
+// pane, the turn's key, and a draw that counts a stop instead of throwing it. sliced: false for
+// a pane whose builds never run out of a draw's time (render-harness.js unsliced).
+async function longReply(n, { sliced = true } = {}) {
+  const { v, cx } = await pane(fixture("--extra", "2"), { sliced });
   v.debug = false;
   const turn = v.sessions.at(-1).turns.at(-1);
   turn.after = [paras(n)];
@@ -265,8 +266,10 @@ test("a draw Herdr stops as the running row works out its height for a new kind 
 // the card again before that build: the key is then the one the rows had before the open, the
 // rows looked built, and the build that clears the mark never came. The mark is read before the
 // key is.
+// The pane builds without time slices: with little CPU a build ran out of its time in the opening
+// or after the stop, and this test was red for that and not for the mark.
 test("a card closed again right after a draw Herdr stopped in its opening splice is closed: the rows, their sizes and their index agree, and it opens again", async () => {
-  const { v, cx, key, run } = await longReply(40);
+  const { v, cx, key, run } = await longReply(40, { sliced: false });
   settleRows(v, cx);
   dropTimers(v, cx);
   const was = v.baseRows.map((x) => x.key).join("\n");
