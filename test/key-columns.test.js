@@ -186,3 +186,22 @@ test("no last key is cut off: the card is as tall as its columns' lines, also wi
     }
   } finally { H.herdrSettings = own; }
 });
+
+test("the wider count is for an interface font of the person's own only, by either name, and cuts the columns by it", async () => {
+  const { v } = await sheet(780, 5000);
+  const groups = keySheet("q", { herdr: v.modKeys ?? v.readModKeys() });
+  const own = H.herdrSettings;
+  try {
+    const at = (s) => { H.herdrSettings = { ...own, ...s }; return [v.keySheetH(groups), names(v.keySheetCols(groups))]; };
+    const usual = at({});
+    expect([at({ ui_font: "Geist" }), at({ ui_font: "" }), at({ ui_font_family: "Geist" })]).toEqual([usual, usual, usual]);
+    const wide = at({ ui_font: "Some Mono" });
+    expect(wide[0]).toBeGreaterThan(usual[0]);
+    expect(at({ ui_font_family: "Some Mono" })).toEqual(wide);
+    // The cut whose taller column is shortest at the count the card's height uses.
+    for (let paneW = 780; paneW < 1100; paneW++) {
+      v.paneW = paneW;
+      expect([paneW, v.keySheetH(groups)]).toEqual([paneW, 36 + 20 + 8 + Math.min(...cuts(groups, v.keySheetTextW() * (6.2 / 8.2)))]);
+    }
+  } finally { H.herdrSettings = own; }
+});
