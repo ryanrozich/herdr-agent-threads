@@ -773,6 +773,8 @@ const LOST_TRIES = 3;
 const LOST_WAIT_MS = 500;
 const LOST_SPAN_MS = 40000;
 const LOST_AGAIN_MS = 30000;
+// The longest wait before a read of a session on another machine that failed is made again.
+const READ_AGAIN_MAX_MS = 30000;
 const LOST_SOON_MS = 4000;
 const LOST_SOON_SPAN_MS = 120000;
 // Whether to ask a silent machine again now: at, the last ask; since, when it went silent.
@@ -4383,6 +4385,8 @@ export default class Threads extends View {
     cx.spawn(async (cx) => {
       // Whether the machine gave no answer the last time round.
       let silent = false;
+      // How many reads in a row have failed.
+      let failed = 0;
       const pace = new FollowPace();
       try {
         while (!this.forgotten && live() && waits().get(key) === this && this.current() === s && this.waitKey === key) {
@@ -4434,6 +4438,11 @@ export default class Threads extends View {
               await cx.sleep(250);
               // Whichever pane of the window reads it: a follow from the old cursor brings the same turns.
               while ((this.reading || readerOf(s)?.reading) && !this.forgotten && this.current() === s) await cx.sleep(50);
+              // A read that failed is made again after 1 s, then twice as long each time: the cursor
+              // is still the old one, so the next follow answers at once. Any read that works, or
+              // that is asked for meanwhile (Retry), ends the wait.
+              if (!s.error) failed = 0;
+              else for (const until = Date.now() + Math.min(READ_AGAIN_MAX_MS, 1000 * 2 ** failed++); Date.now() < until && s.error && !this.reading && !this.forgotten && this.current() === s;) await cx.sleep(250);
             }
             continue;
           }

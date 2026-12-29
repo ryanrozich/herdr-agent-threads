@@ -421,3 +421,30 @@ for (const [how, ends] of [["lands", false], ["is given up", true]]) {
     expect(winOf(s).floor).toBe(0);
   }, 60000);
 }
+
+test("a read on another machine that keeps failing is made again after a second, then after longer, and one that works ends the wait", async () => {
+  const { st, v, cx, s } = await shown(130);
+  const hook = H.rpcHook;
+  const at = [];
+  st.replace();
+  H.rpcHook = async (on, req) => {
+    if (req.op !== "turns" || req.since != null) return hook(on, req);
+    at.push(Date.now());
+    return failure(req.id, "internal", "a made-up failure");
+  };
+  v.read(cx);
+  // One read makes a few requests, one right after the other: the first of each read.
+  const reads = () => at.filter((t, i) => !i || t - at[i - 1] > 500);
+  expect(await waitFor(() => reads().length >= 3, 15000)).toBe(true);
+  const [one, two, three] = reads();
+  expect(two - one).toBeGreaterThanOrEqual(900);
+  expect(three - two).toBeGreaterThanOrEqual(1900);
+  expect(at.length).toBeLessThan(20);
+  expect(prompts(s)).toEqual(range(81, 130));
+  // Asked for by the reader (Retry), it does not wait for the next round.
+  H.rpcHook = hook;
+  const t = Date.now();
+  v.read(cx);
+  expect(await waitFor(() => renewed(v) && !s.error)).toBe(true);
+  expect(Date.now() - t).toBeLessThan(1500);
+}, 60000);
