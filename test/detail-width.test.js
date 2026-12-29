@@ -506,6 +506,39 @@ test("a drag let go at the width it started from keeps nothing and writes nothin
   expect(layout(b.v).detailW).toBe(640);
 });
 
+test("a drag let go where it started keeps nothing where the detail's own width is not whole px, and it still grows with the pane", async () => {
+  const real = H.herdrSettings;
+  H.herdrSettings = { font_family: "Mono", zoom: 2 };
+  try {
+    H.keepSettings = true;
+    // 1,460.5 px along the bottom: the dock's own detail is what the list leaves past 1,100 px.
+    const { v, cx } = await detailPane(["a pane along the bottom", 1460.5, true, "bottom"]);
+    const own = { side: "right", detailW: 360.5, listW: 1100 };
+    expect([v.zoom(), layout(v)]).toEqual([2, own]);
+    // 40 px to the left and back, in window px at zoom 2.
+    const e = edge(v, cx);
+    e.press(1000);
+    e.move(920);
+    expect(layout(v).detailW).toBe(401);
+    e.move(1000);
+    e.up();
+    await settled(cx);
+    expect([settingsWrites.length, v.trajReport().detailKept, layout(v)]).toEqual([0, null, own]);
+    // A resize comes in window px: 1,600 px of pane, and back.
+    resize(v, cx, 3200);
+    expect(layout(v)).toEqual({ side: "right", detailW: 500, listW: 1100 });
+    resize(v, cx, 2921);
+    expect(layout(v)).toEqual(own);
+    // Let go 1 px from where it started, it is a width the reader gave: kept.
+    e.press(1000);
+    e.move(920);
+    e.move(998);
+    e.up();
+    await settled(cx);
+    expect([written(), layout(v).detailW]).toEqual([[{ detailWidth: { bottom: 362 } }], 362]);
+  } finally { H.herdrSettings = real; }
+});
+
 test("with a width kept, a drag let go where it started writes nothing more, and one kept for a wider pane is not cut to the narrower pane it was shown in", async () => {
   H.keepSettings = true;
   const fits = await detailPane(RIGHT);
