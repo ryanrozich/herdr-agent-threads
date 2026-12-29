@@ -5,7 +5,8 @@
 // the caller then runs the script (index.js extract). That is an agent other than those in
 // READERS, an extractor switch in env (SWITCHES), a line over LINE_MAX, a line that does not
 // parse, bytes that are not UTF-8, half a surrogate pair, a number put in a text that jq writes
-// another way, and any error.
+// another way, and any error. Two differences are left in: an object put in a text has its
+// number-like keys first, and a line nested thousands of levels deep is read, not dropped.
 //
 // The programs are nojq.js's, the ones a machine with no jq runs. A read of up to HERE_MAX runs
 // here. A longer one runs in a worker thread, this same file, so no request waits for it; the
