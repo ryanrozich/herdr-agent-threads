@@ -184,7 +184,7 @@ const READ_TURN_MS = 40;
 // fails on a field that holds a key and is on neither. A person's text (pins, notes, what was
 // copied) is on neither: a trim never drops it.
 const TURN_KEYED = Object.freeze([
-  ["sel", "key"], ["topKey", "key"], ["stay", ["key"], { lazy: true }], ["winSeen", "key", { lazy: true }], ["placeBase", "key", { lazy: true }],
+  ["sel", "key"], ["topKey", "key"], ["stay", ["key", "head"], { lazy: true }], ["winSeen", "key", { lazy: true }], ["placeBase", "key", { lazy: true }],
   ["pinVisit", "key"], ["pinAgain", "key"], ["tsel", "key"], ["tselAuto", "key"], ["selAuto", "key", { lazy: true }], ["tnewest", "key", { lazy: true }], ["tscrollTo", "key", { lazy: true }], ["ttop", "key", { lazy: true }], ["tback", ["key"], { lazy: true, keep: true }],
   ["textSel", "key", { lazy: true }], ["selecting", "key"],
   ["open", "set"], ["full", "set"], ["lineOpen", "set"], ["lineTouched", "set"], ["groupOpen", "set"], ["groupTouched", "set"],
@@ -7746,8 +7746,8 @@ export default class Threads extends View {
   askEnd() { this.scrollAsk = { end: true }; this.scroll.scroll_to_bottom(); }
 
   // What a reader who does not follow looks at, from each layout (stay): the first row of a turn
-  // on screen, and how far its top is from the top edge, in px (below zero: above it), at the
-  // list's offset then (off). Px, not a share of the row: its text is drawn from its top, so a
+  // on screen, or the one under it, and how far its top is from the top edge, in px (below zero:
+  // above it), at the list's offset then (off). Px, not a share of the row: its text is drawn from its top, so a
   // height that was only estimated can change with nothing on screen moving. A lift on row 0
   // (letGo, landExact) is for one layout, so the place is where the rows are without it.
   noteStay(rows, slots, range) {
@@ -7755,8 +7755,16 @@ export default class Threads extends View {
     const off = this.listOff ?? 0;
     let i = range.start;
     while (i < range.end - 1 && !rowTurnKey(rows[i])) i++;
-    const lift = i > 0 ? (this.anchorLift ?? 0) + Math.ceil(this.landLift ?? 0) : 0;
-    this.stay = rowTurnKey(rows[i]) ? { key: rows[i].key, y: this.slotPre(slots)[i] - lift - off, off, rows, slots, q: this.filterText() } : null;
+    const pre = this.slotPre(slots);
+    const lift = (this.anchorLift ?? 0) + Math.ceil(this.landLift ?? 0);
+    const at = (k) => pre[k] - (k > 0 ? lift : 0) - off;
+    // The row at the edge itself (head), and what the turns had open: for a change the reader
+    // makes to that row (stayRow).
+    const head = { head: rows[i].key, headY: at(i), headEnd: at(i + 1), sets: this.rowBuild?.sets };
+    // A row that ends in the upper half, its top above the edge: the row under it fills more of
+    // the view, and is the one to hold when that row's estimated height was wrong.
+    if (pre[i] < off && pre[i + 1] - off < this.listH / 2 && i + 1 < range.end && rowTurnKey(rows[i + 1])) i++;
+    this.stay = rowTurnKey(rows[i]) ? { key: rows[i].key, y: at(i), end: at(i + 1), ...head, off, rows, slots, q: this.filterText() } : null;
   }
   // Whether the list this draw gives Herdr is other than the one last laid out, for a reader
   // with a place to keep: not following, no scroll or held place (takeAnchor) of its own on the
@@ -7771,44 +7779,74 @@ export default class Threads extends View {
     if ((this.scrollTo && !this.scrollTo.keep) || this.view === "pinned" || this.outlined() || p.q !== this.filterText()) return false;
     return rows !== p.rows || slots !== p.slots || this.padSeen(slots);
   }
-  // Whether the reader has scrolled to within a page of the px row 0 has over (stayPad), which
-  // are blank.
-  padSeen(slots) { return this.stayPad > 0 && this.offNow() < slots[0] + this.listH; }
+  // Whether the reader has scrolled up to within a page of the px row 0 has over (stayPad), which
+  // are blank. Only by a scroll of theirs since the px were set (padOff): taking them away can
+  // show another place for a frame (anchorPlan's lift), which a still reader would see.
+  padSeen(slots) {
+    if (!(this.stayPad > 0)) return false;
+    const off = this.offNow();
+    return off < slots[0] + this.listH && (off < (this.padOff ?? 0) - 1 || off < this.padEnd(slots[0]));
+  }
+  // Where the blank px end: before the gap's own, which are blank too, or with row 0.
+  padEnd(h) { return this.rowsMemo?.[0]?.kind === "gap" ? (this.stayPad ?? 0) : h; }
   // The list's offset now: Herdr's, or the pane's own count of it.
   offNow() { return scrollPos(this.scroll)?.off ?? this.listOff ?? 0; }
+  // The row of that place to hold (its key, top and end). When the reader opened or closed a part
+  // of a turn since (Show all, a step group, a folded message), it is the row at the edge: what
+  // they opened comes in below it, and what was on screen stays. Held by the row under it, the
+  // code before a Show all went up out of view by all the lines it added. Not when that row got
+  // shorter (Show less), where the button they pressed stays under the pointer.
+  stayRow(p, pre) {
+    const now = this.rowBuild?.sets;
+    if (p.head === p.key || !p.sets || !now || p.sets === now || !now.some((x, k) => x.size !== p.sets[k].size)) return p;
+    const i = this.rowIndex(p.head);
+    return i >= 0 && pre[i + 1] - pre[i] >= p.headEnd - p.headY ? { ...p, key: p.head, y: p.headY, end: p.headEnd } : p;
+  }
   // Puts that row back at its px, in this draw: older turns come in above, a reply grows, a row
   // gets its measured height. The list keeps its offset in px, so without this the same offset
   // showed another part of the session, and the next frames took that for the reader's place.
   // A wheel since that layout (the offset now) moves the place with it.
   stayPut(rows, slots, cx) {
-    const p = this.stay;
+    const pre = this.slotPre(slots);
+    const p = this.stayRow(this.stay, pre);
     const i = this.rowIndex(p.key);
     if (i < 0) return;
     // The scroll this takes the place of (trimmedCurrent) also ends an earlier jump's later asks:
     // the turns have new numbers, so their row's key names another turn now.
     if (this.scrollTo) { this.scrollTo = null; this.landN = (this.landN ?? 0) + 1; }
-    const pre = this.slotPre(slots);
     const now = this.offNow();
     const room = (all) => Math.max(0, all - this.listH);
-    let want = Math.max(0, Math.min(pre[i] - p.y + (now - p.off), room(pre[slots.length])));
+    // By its top, or by its end when at its new height none of it would be left on screen (no
+    // lower than the view's bottom edge, where a row taller than the view had its end).
+    let to = pre[i] - p.y;
+    if (pre[i + 1] <= to) to = pre[i + 1] - Math.min(p.end, this.listH);
+    // The offset that scroll began at: the last layout's, or the one asked for here since (at), when
+    // Herdr laid that out and stopped the draw before noteStay. Taken for a wheel, it moved twice.
+    const base = p.at != null && Math.abs(now - p.at) < Math.abs(now - p.off) ? p.at : p.off;
+    let want = Math.max(0, Math.min(to + (now - base), room(pre[slots.length])));
     const pad = this.stayPad ?? 0;
-    const seen = this.padSeen(slots);
+    // Blank px go once they would show, or sooner if that takes no lift: a taller pane, or a
+    // wheel still short of them, moved the row for a frame.
+    const seen = this.padSeen(slots) && (now < this.padEnd(slots[0]) || !anchorPlan(pre.map((y, k) => (k > 0 ? y - pad : y)), Math.max(0, want - pad), now, this.listH)?.lift);
+    // No blank px come on screen: the rows above are gone, and the list starts here.
+    if (pad > 0 && !seen && rows[0].kind === "gap") want = Math.max(want, pad);
     // The rows above came to less than they were: Herdr cannot scroll up to a px with nothing off
     // for a frame (anchorPlan), so row 0, out of view, makes up for it (stayPad), and the offset
     // stays. It goes as the rows above grow, or as the reader comes near it.
-    if (want < now && !seen && i > 0 && pre[1] <= want) { this.setPad(pad + now - want); return; }
+    if (want < now && !seen && i > 0 && this.padEnd(pre[1]) <= want) { this.setPad(pad + now - want); return; }
     const less = seen ? pad : Math.min(pad, Math.max(0, want - now));
     let at = pre;
     if (less > 0) { this.setPad(pad - less); this.rows(); at = this.slotPre(this.slotsMemo); want = Math.max(0, want - less); }
     const plan = anchorPlan(at, want, Math.min(now, room(at[at.length - 1])), this.listH);
     if (!plan) return;
+    this.stay.at = plan.end ? room(at[at.length - 1]) : want;
     if (plan.end) { this.askEnd(); this.scrollAsk.stay = true; return; }
     if (plan.lift || plan.slot) { this.anchorLift = plan.lift; this.anchorSlot = plan.slot ?? null; this.fitKey = null; this.after(cx, 0, (cx) => cx.notify()); }
     this.ownAsk(plan.j, plan.how);
     this.scrollAsk.stay = true;
   }
   // What row 0 is taller by (stayPut), in whole px as the list's heights are.
-  setPad(px) { this.stayPad = Math.max(0, Math.round(px)); this.fitKey = null; }
+  setPad(px) { this.stayPad = Math.max(0, Math.round(px)); this.padOff = this.offNow(); this.fitKey = null; }
 
   // The place on screen just before a re-wrap's rows come in (buildStep): the row at the top
   // edge, the share of its height above the edge, and the heights the list has for the rows
@@ -7897,6 +7935,9 @@ export default class Threads extends View {
     const key = this.rowsMemo[at.i]?.key;
     const rows = this.rows();
     const slots = this.slotsMemo;
+    // In the Chat this draw puts the row the reader looks at back at its px (stayPut), where the
+    // lift below would show the place up to half the view off for a frame.
+    if (this.stayDue(rows, slots) && this.rowIndex(this.stay.key) >= 0) return;
     const i = rows[at.i]?.key === key ? at.i : rows.findIndex((r) => r.key === key);
     if (i < 0) return;
     const pre = this.slotPre(slots);
