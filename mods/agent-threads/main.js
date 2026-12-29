@@ -4039,6 +4039,10 @@ export default class Threads extends View {
     if (si >= 0 && (this.selEditor?.key?.startsWith(`${si}:`) || this.selecting?.startsWith(`${si}:`))) this.endSelect();
     // A restart drops the look (the file may be another one): its lines are empty until the next.
     if (this.opening && this.current() === s) Object.assign(this.opening, { peek: false, mtime: null, newest: null, chart: null });
+    // The session stays the same object, so a build would take its turns for the old ones grown
+    // and keep their rows (keptFrom, jobGoesOn): the next build is of every row.
+    this.rowsKey = null;
+    this.rowJob = null;
     this.dropAnchor();
     this.stay = null;
     this.stayPad = 0;
