@@ -33,10 +33,11 @@ def text_of:
 # finds, and a regex over each line of every result would be most of a read.
 # The search starts only at the start of a line, as in extract.jq: a long line with no word
 # is then gone over once, not once from each of its characters.
+# Only the line's start is collapsed, up to its 81st character that is not a space (extract.jq).
 def first_line:
   if type == "string" then
     (match("(?:\\A|(?<=\n))[^\n]*[\\p{L}\\p{N}][^\n]*") | .string
-     | if test("^\\S+( \\S+)*$") then . else gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ") end) // null
+     | if test("^\\S+( \\S+)*$") then . else match("\\A(?:\\s*\\S){1,81}").string | gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ") end) // null
     | if . == null then null elif length > 80 then .[0:79] + "…" else . end
   else null end;
 

@@ -91,13 +91,16 @@ def brief:
 # stand one space apart is taken as it is, since gsub costs at each run of space it finds (a
 # first line of 13 words: 3.4 s of such a read, 1.6 s taken as it is). After the runs of space
 # are one, at most one stands at each end.
+# Only the start of the line is collapsed, since gsub over 40,000 characters of runs took seconds:
+# up to its 81st character that is not a space, which is enough for the 80 and for the "…". A
+# cut at a number of characters would lose the words after a long run of spaces.
 # The search starts only at the start of a line: started anywhere, a long line with no word
 # in it (a rule of 40,000 dashes in a subagent's result, which no cap shortens) was gone over
 # again from each of its characters, a minute where this takes 0.01 s.
 def first_line:
   if type == "string" then
     (match("(?:\\A|(?<=\n))[^\n]*[\\p{L}\\p{N}][^\n]*") | .string
-     | if test("^\\S+( \\S+)*$") then . else gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ") end) // null
+     | if test("^\\S+( \\S+)*$") then . else match("\\A(?:\\s*\\S){1,81}").string | gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ") end) // null
     | if . == null then null elif length > 80 then .[0:79] + "…" else . end
   else null end;
 # Each call result in a line jq sees (a subagent's launch result) and in the short lines
