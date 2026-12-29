@@ -146,6 +146,7 @@ export class CardMethods {
     this.settingsOpen = false;
     this.cardRing = null;
     this.ringShow = null;
+    this.ringDone = null;
     this.leaveLinks();
     this.dropField();
   }
@@ -752,6 +753,8 @@ export class CardMethods {
       const was = all[key];
       const moved = Math.abs((was?.h ?? -1) - vh) > 1;
       all[key] = { h: vh, of: bodyH };
+      // The wheel and the keys count from it now, not from the next draw.
+      place.viewH = Math.min(bodyH, vh);
       // The place holds the view in from now on: a reveal just done took the view for taller
       // than it is, so it is asked for again, once (REVEAL_WAIT, and nothing moved since).
       const d = this.ringDone;
@@ -784,7 +787,9 @@ export class CardMethods {
         // A pointer press anywhere on the card takes the keyboard ring away.
         .on_mouse_down("left", (_e, cx) => { this.ringDone = null; this.ringShow = null; if (this.cardRing) { this.cardRing = null; cx.notify(); } })
         .on_mouse_down_out((_e, cx) => { if (this.settingsOpen) { this.closeSettings(); cx.notify(); } })
-        .child(head)
+        // A press on the bar stops there, before the card's own handler. A press outside the
+        // head is heard before the bar gets it, so the head hears that one for the card.
+        .child(head.on_mouse_down_out(() => { this.ringDone = null; this.ringShow = null; }))
         // The always-drawn bar sits in a strip at the right edge, so it takes no press meant
         // for a row.
         .child(this.cardBar
@@ -921,7 +926,8 @@ export class CardMethods {
   // (cardReveal), by bringing one mark into view as the keys do, from the next frame. Nothing
   // moves when it shows already, or for a control in the head or foot. It waits for the
   // heights it needs, for REVEAL_WAIT at the most; the user's own scroll (the wheel or the
-  // keys), another page or closing the card drops it. Nothing else shows.
+  // keys), a press, another page or closing the card drops it, up to the scroll itself (ringDone
+  // is then no longer this one's). Nothing else shows.
   revealRing(cx, key) {
     const want = this.ringShow;
     if (!want) return;
@@ -941,13 +947,12 @@ export class CardMethods {
     if (!span) return;
     this.ringShow = null;
     // Until the view is next found held in (settingsCard), or the reader scrolls or presses.
-    this.ringDone = { key, at: Date.now(), id: want.id, head: want.head };
+    const done = this.ringDone = { key, at: Date.now(), id: want.id, head: want.head };
     const place = this.cardPlace(key);
     const r = cardReveal(span[0], span[1], place.y, h, place.viewH);
     if (!r) return;
-    place.y = r.y;
-    const go = () => handle.scroll_to_item(1 + r.mark);
-    if (cx?.timer) this.after(cx, 0, (cx) => { go(); cx.notify(); });
+    const go = () => { place.y = r.y; handle.scroll_to_item(1 + r.mark); };
+    if (cx?.timer) this.after(cx, 0, (cx) => { if (this.ringDone === done) { go(); cx.notify(); } });
     else go();
   }
   // The ring's control was not drawn this time (a press or a file change took it away, and no
