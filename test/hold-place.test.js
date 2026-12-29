@@ -43,13 +43,17 @@ function onScreen(f) {
 }
 // The layouts since `from`, with no wheel before them, that moved what was on screen: by how many
 // px, or "gone". Told by the first row of a turn on screen in the layout before, by its top edge: a
-// row's text is drawn from its top. (A day's line can go as older turns of that day come in.)
+// row's text is drawn from its top. One cut by the edge that ends in the upper half of the view is
+// not the row held (noteStay): the one under it is, which fills more of the view. (A day's line can
+// go as older turns of that day come in.)
 function moves({ sim, wheels }, from) {
   const out = [];
   for (let i = from; i < sim.frames.length; i++) {
     if (wheels.has(i)) continue;
     const [a, b] = [onScreen(sim.frames[i - 1]), onScreen(sim.frames[i])];
-    const first = [...a.keys()].find((k) => /prompt|Prompt/.test(k)) ?? [...a.keys()][0];
+    const turns = [...a.keys()].filter((k) => /prompt|Prompt/.test(k));
+    const [top, end] = a.get(turns[0]) ?? [0, 0];
+    const first = (top < 0 && end < LIST_H / 2 ? turns[1] : null) ?? turns[0] ?? [...a.keys()][0];
     if (!b.has(first)) out.push("gone");
     else { const by = b.get(first)[0] - a.get(first)[0]; if (Math.abs(by) > 1) out.push(Math.round(by)); }
   }
