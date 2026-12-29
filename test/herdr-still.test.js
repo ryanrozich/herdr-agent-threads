@@ -304,7 +304,8 @@ test("herdr-still.sh with a fake Herdr: a still after its --do commands, and a f
   // the app included, is given fd 3.
   expect(calls.length).toBeGreaterThan(0);
   expect(existsSync(join(f.d, "fd3.log")) ? readFileSync(join(f.d, "fd3.log"), "utf8") : "").toBe("");
-}, 30000);
+  // Four whole runs of the script, over 30 s on a busy machine. The limit only ends a hung run.
+}, 120000);
 
 // The mod check goes by the command's own name: a report under another name fails, a command
 // with an argument is checked by the part before the colon, and a command that names this mod

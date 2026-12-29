@@ -251,14 +251,15 @@ export function startDaemon(env) {
 }
 // core/rpc.sh with one request: { code, stdout, stderr, reply (parsed, or null) }. As the mod
 // does, a call that finds no daemon (exit 7) starts one (startDaemon) and asks again until it
-// answers, for up to 3 s or until that daemon exits with an error; start: false only asks.
+// answers, or until that daemon exits with an error; start: false only asks. The 15 s end a wait
+// for a daemon that never answers: on a busy machine one took more than 3 s to start.
 export async function rpcRun(env, req, { node, start = true } = {}) {
   let r = await rpcOnce(env, req, node);
   if (r.code !== 7 || !start || node) return r;
   const d = startDaemon(env);
   let failed = false;
   d.on("exit", (code) => { failed = code !== 0; });
-  for (const until = Date.now() + 3000; r.code === 7 && !failed && Date.now() < until;) {
+  for (const until = Date.now() + 15000; r.code === 7 && !failed && Date.now() < until;) {
     await new Promise((res) => setTimeout(res, 50));
     r = await rpcOnce(env, req, node);
   }
