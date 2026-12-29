@@ -370,7 +370,7 @@ test("packed scripts are the same bytes there, and a machine that cannot unpack 
   const run = (a, env = {}) => { try { execFileSync("sh", a, { stdio: "ignore", env: { ...process.env, HOME: m.root, ...env } }); return 0; } catch (e) { return e.status; } };
   expect(run(args, { PATH: onlySh() })).toBe(4);
   // The stream cut short: nothing is written either, not even the texts before the cut.
-  expect(run(args.map((a, i) => (i === args.length - 1 ? a.slice(0, 400) : a)))).toBe(4);
+  expect(run(args.map((a, i) => (i === args.length - 1 ? a.slice(0, a.length >> 1) : a)))).toBe(4);
   expect(existsSync(dir)).toBe(false);
   expect(run(args)).toBe(0);
   for (const [n, t] of texts) expect(read(join(dir, n)), n).toBe(t);
