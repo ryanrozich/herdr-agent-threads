@@ -722,7 +722,7 @@ function* numbersGen(out, heads, nti, nx, nw) {
   // place of the numbers before it that it touches. Touching the first turn's, it has none.
   const lt = nti[m - 1];
   if (lt === heads.length - 1 && lt !== 0 && list.at(-1)?.ti !== lt) {
-    const text = `${heads[lt].n}`;
+    const text = `${heads[lt].no ?? heads[lt].n}`;
     const x = Math.min(nx[m - 1], Math.max(0, cw - tlNumW(text)));
     const touches = (l) => l.x + tlNumW(l.text) + TL_NUM_GAP > x;
     let keep = list.length;
@@ -761,7 +761,7 @@ export function tlNumbers(L, heads, ti) {
   const x = t.x * L.z - L.x0;
   const w = t.w * L.z;
   if (x >= L.cw || x + w <= 0) return L.labels;
-  const text = `${heads[ti].n}`;
+  const text = `${heads[ti].no ?? heads[ti].n}`;
   const sw = tlNumW(text);
   const sx = Math.min(Math.max(0, x), Math.max(0, L.cw - sw));
   const touches = (l) => (l.x <= sx ? l.x + tlNumW(l.text) + TL_NUM_GAP > sx : sx + sw + TL_NUM_GAP > l.x);
