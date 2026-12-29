@@ -21,20 +21,20 @@ const LONG = 60000;
 // The extractor's answers for a made-up session of st.n turns, 16,000 bytes each. A call for
 // 2 MiB that does not start where a turn does is a look at the file's end; the read's own calls
 // from st.hold bytes on wait, and see the file as it is once they go on. st.mtime is the file's
-// last write, st.stats how often it was asked for.
+// last write, st.stats how often it was asked for. Turns from st.typed on are no person's.
 function reader(file) {
-  const st = { reads: [], peeks: 0, stats: 0, hold: 0, holdPeek: 0, n: N, mtime: T0 };
+  const st = { reads: [], peeks: 0, stats: 0, hold: 0, holdPeek: 0, n: N, typed: Infinity, fail: false, mtime: T0 };
   H.extractHook = async (args) => {
     if (args[1] !== file) return null;
     const off = Number(args[2]);
     const peek = Number(args[3]) === 2 * MiB && off % PER !== 0;
     if (peek) { const nth = ++st.peeks; while (st.holdPeek === nth) await sleep(5); }
-    else { st.reads.push(off); while (off >= st.hold) await sleep(5); }
+    else { st.reads.push(off); while (off >= st.hold) await sleep(5); if (st.fail) throw new Error("made-up failure"); }
     const size = st.n * PER;
     const a = Math.floor(off / PER);
     const b = Math.min(st.n, Math.floor((off + Number(args[3])) / PER));
     const lines = peek ? [] : [{ k: "file", size }, { k: "chunk", used: Math.max(0, b - a) * PER }];
-    for (let i = a; i < b; i++) lines.push({ k: "p", o: "human", ts: iso(i), t: `prompt ${i + 1}` }, { k: "t", ts: iso(i), t: `reply ${i + 1}` }, { k: "d", ts: iso(i), ms: 1000 });
+    for (let i = a; i < b; i++) lines.push(i < st.typed ? { k: "p", o: "human", ts: iso(i), t: `prompt ${i + 1}` } : { k: "p", o: "peer", ts: iso(i), t: `<teammate-message teammate_id="reviewer">note ${i + 1}</teammate-message>` }, { k: "t", ts: iso(i), t: `reply ${i + 1}` }, { k: "d", ts: iso(i), ms: 1000 });
     return { code: 0, stdout: `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`, stderr: "" };
   };
   H.locateHook = (args) => {
@@ -147,6 +147,75 @@ test("one look at a time: none is asked for while one is out, and after a slow o
   const from = look.next - budget.LOOK_EVERY;
   budget.lookRest(look, 40000);
   expect(look.next - from).toBeGreaterThanOrEqual(400000);
+}, LONG);
+
+test("a look that never answers does not hold up the next read's", async () => {
+  const { st, chat, pin, s } = await twoPanes();
+  st.n = N + 10;
+  st.holdPeek = st.peeks + 1;
+  older(s);
+  await oneChunk(st, s);
+  await until(() => st.peeks === st.holdPeek, "the look that hangs");
+  // The read stops between two chunks, and another one goes on from there.
+  chat.v.readBeat = Date.now() - 3600000;
+  tick(chat);
+  older(s);
+  st.hold = s.offset + 1;
+  const was = s.offset;
+  for (let i = 0; i < 300 && s.offset === was; i++) { tick(chat); tick(pin); await sleep(10); }
+  await until(() => budget.lookOf(s).newest?.text === `prompt ${N + 10}`, "the next read's look");
+  expect(st.peeks).toBe(st.holdPeek + 1);
+  st.holdPeek = 0;
+  st.hold = Infinity;
+  await settle(chat.v, 1200);
+}, LONG);
+
+test("a look that finds no prompt a person typed at the file's end keeps the one found before", async () => {
+  const { file, st, chat, s } = await twoPanes();
+  Object.assign(st, { n: N + 300, typed: N, mtime: T0 + 60000 });
+  older(s);
+  await oneChunk(st, s);
+  await until(() => budget.lookOf(s).size === (N + 300) * PER, "the second look");
+  const late = await open(file, { view: "pinned" });
+  for (const p of [chat, late]) expect(said(p)).toEqual([T0 + 60000, `prompt ${N}`]);
+  st.hold = Infinity;
+  await settle(chat.v, 1500);
+}, LONG);
+
+test("what was written while a look was out is looked at by the next one", async () => {
+  const { st, chat, s } = await twoPanes();
+  st.n = N + 10;
+  st.holdPeek = st.peeks + 1;
+  older(s);
+  await oneChunk(st, s);
+  await until(() => st.peeks === st.holdPeek, "the look");
+  st.n = N + 20;
+  await oneChunk(st, s);
+  st.holdPeek = 0;
+  await until(() => budget.lookOf(s).newest.text === `prompt ${N + 10}`, "its answer");
+  older(s);
+  await oneChunk(st, s);
+  await until(() => budget.lookOf(s).newest.text === `prompt ${N + 20}`, "the next look");
+  st.hold = Infinity;
+  await settle(chat.v, 1200);
+}, LONG);
+
+test("a read that failed, and one another read took over, half way through a chunk keep what was found of the file", async () => {
+  const { st, chat, s } = await twoPanes();
+  // The call throws with part of a chunk applied.
+  s.partial = true;
+  st.fail = true;
+  st.hold = Infinity;
+  await until(() => s.error, "the failed read");
+  expect([s.turns.length, budget.lookOf(s)?.newest?.text]).toEqual([0, `prompt ${N}`]);
+  st.fail = false;
+  // The next read finds part of a chunk applied before it starts.
+  s.partial = true;
+  st.hold = 0;
+  chat.v.read(chat.cx);
+  expect([s.partial, budget.lookOf(s)?.newest?.text]).toEqual([false, `prompt ${N}`]);
+  st.hold = Infinity;
+  await settle(chat.v, 1200);
 }, LONG);
 
 test("the newest prompt is kept as at most 2,000 characters, never with half a character at its end", () => {

@@ -200,9 +200,10 @@ export const forgetSize = (s) => { META.delete(s); };
 // reads it looks once, for every pane on it (main.js openPeek). by: the read that looked: one that
 // was cut short (its pane closed) or failed is taken up by the next read. While the read goes on
 // a look is made again (next), so a card that comes up late in a long read is not as old as the
-// read's first chunk: LOOK_EVERY ms after the last, and never sooner than ten times what that one
-// took, so on a slow connection the session itself is what is read. One at a time (out: the read
-// whose look has not answered). Weak, and nothing in it holds the session.
+// read's first chunk: LOOK_EVERY ms after the last, and never sooner than ten times what reading
+// the file's end took, so on a slow connection the session itself is what is read. A read has one
+// such read of the end out at a time (out: whose has not answered); one that never answers holds
+// up its own read's looks, not the next read's. Weak, and nothing in it holds the session.
 export const LOOK_EVERY = 10000;
 const LOOKS = new WeakMap();
 export const lookOf = (s) => LOOKS.get(s) ?? null;
@@ -216,17 +217,17 @@ export function openLook(s, by) {
 export function lookRest(k, ms) { k.next = clock() + Math.max(LOOK_EVERY, 10 * ms); }
 export const dropLook = (s) => { LOOKS.delete(s); };
 // The same file is read from the top again: what was found of it stays until the next look, which
-// is due at once and reads the file's end whatever its size.
+// is due at once.
 export function oldLook(s) {
   const k = LOOKS.get(s);
-  if (k) Object.assign(k, { again: true, size: null });
+  if (k) k.again = true;
 }
 // Whether the read `by` is to look at s: nobody has, an earlier read's look came to nothing, or
 // the last one is old.
 export function lookDue(s, by) {
   const k = LOOKS.get(s);
   if (!k || k.again || (k.by !== by && !(k.peeked && k.mtime != null))) return true;
-  return k.out !== k.by && clock() >= k.next;
+  return k.out !== by && clock() >= k.next;
 }
 // When the session started, in ms: its first timed turn's time, also once a trim let it go. A time
 // that could not be read is NaN (turns.js), which is no time.

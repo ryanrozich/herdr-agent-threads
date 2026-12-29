@@ -287,7 +287,7 @@ const READ_CHUNK = 16 * 1024 * 1024;
 const SLICE_MS = 8; // synchronous work before read() yields to the app
 // The opening (openGate): a pane whose list is ready within OPEN_QUIET_MS of its first draw
 // goes straight to it, and paints nothing before; a longer one shows the loading state
-// (openView). OPEN_PEEK: the bytes at the file's end read once for the newest prompt.
+// (openView). OPEN_PEEK: the bytes at the file's end a look reads for the newest prompt.
 const OPEN_QUIET_MS = 300;
 // The loading state's figures held at their peak (openInfo).
 const OPEN_PEAKS = ["offset", "size", "turns", "prompts", "tools", "tokens"];
@@ -12392,7 +12392,7 @@ export default class Threads extends View {
       }
     });
   }
-  // The file's last write, for "last active": at the first chunk, and again once it is read.
+  // The file's last write, for "last active": with each look, and again once it is read.
   // Of two stats out at once (a second read, a follower's), an answer is kept unless a stat asked
   // for after it was kept already; one that came to nothing keeps nothing and holds back none.
   openStat(s, cx) {
