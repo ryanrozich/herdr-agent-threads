@@ -93,7 +93,7 @@ test("thinking with no text says why, and gives the setting only where one can h
   // None in the turn has text: the setting, in the file of the machine the session runs on.
   const bare = { st: "ok", found: true, cells: new Map([[1, { text: "", held: 1 }]]) };
   const claude = thinkingView(bare, 1).empty;
-  expect(claude.fix).toEqual({ lead: "If it is off, add this setting to ~/.claude/settings.json to see thinking in later turns:", code: '"showThinkingSummaries": true' });
+  expect(claude.fix).toEqual({ lead: "To see thinking in later turns, add this setting, if it is not there, to ~/.claude/settings.json:", code: '"showThinkingSummaries": true' });
   expect(claude.why).toContain("one thinking block");
   expect(JSON.parse(`{${claude.fix.code}}`)).toEqual({ showThinkingSummaries: true });
   expect(thinkingView(bare, 1, "claude", "m1").empty.fix.lead).toContain("~/.claude/settings.json on m1:");
@@ -103,7 +103,7 @@ test("thinking with no text says why, and gives the setting only where one can h
   // both and never that the setting is off.
   expect(claude.why).toBe("The session has one thinking block here, but only as an encrypted copy that can't be read. Claude sends a readable summary only when Claude Code asks for it, which it does only with a setting that starts off.");
   expect(claude.foot).toBe("If it is on already, this step may be older than the change, and it stays empty. If new steps are empty too, start a new session. Some can still come without a summary, and the setting has no effect on claude -p runs.");
-  expect(codex.fix.lead).toBe("If it is not set, add this line at the top of ~/.codex/config.toml on m1 to ask for summaries in new chats:");
+  expect(codex.fix.lead).toBe("To ask for summaries in new chats, add this line, if it is not there, at the top of ~/.codex/config.toml on m1:");
   expect(codex.foot).toBe("If it is set already, this step may be older than the change, or its chat may be: a chat that is open keeps the setting it started with. Newer Codex versions ask OpenAI models without the setting. This step stays empty, and some new ones can still come without a summary.");
   // No thinking at all: no setting is blamed, for either agent.
   for (const h of ["claude", "codex"]) expect(thinkingView(bare, 2, h).empty).toMatchObject({ title: "No thinking before this step", fix: null });
