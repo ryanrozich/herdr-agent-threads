@@ -136,6 +136,8 @@ out=""
 trap 'rm -f "$tmp" "$out"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# The shell says on stderr which of its commands were ended, and its reader may be gone.
+trap 'exit 141' PIPE
 tmp=$(mktemp "${TMPDIR:-/tmp}/agent-threads.XXXXXX")
 out=$(mktemp "${TMPDIR:-/tmp}/agent-threads.XXXXXX")
 cut=0

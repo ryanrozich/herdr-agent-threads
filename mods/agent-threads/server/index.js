@@ -1002,7 +1002,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // The pins this machine keeps for a session (pins.js). appHome: Herdr's folder, which only a
   // server for a person is given (daemon.js, serve.js); without it there are none.
   function pins(req) {
-    const got = pinsOf(pinsRead(appHome), pinsKey(req));
+    let got = null;
+    // The code alone: a fault's own message has the file's whole path.
+    try { got = pinsOf(pinsRead(appHome), pinsKey(req)); } catch (err) { got = { error: `pins.json cannot be read (${err.code ?? "no code"})` }; }
     if (got.error) return JSON.stringify(failure(req.id, "read_failed", got.error, req.v));
     const line = JSON.stringify(reply(req.id, { pins: got.pins, version: got.version }, req.v));
     return Buffer.byteLength(line) + 1 <= CAP ? line : JSON.stringify(failure(req.id, "read_failed", "the session's pins are over the reply limit", req.v));

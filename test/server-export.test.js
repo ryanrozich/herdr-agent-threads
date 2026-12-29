@@ -307,6 +307,26 @@ test("a script that takes no notice of SIGTERM is killed, and serve.js ended by 
   }
 });
 
+test("extract.sh ended with its reader already gone still removes its temporary files", async () => {
+  const tmp = join(dir, "tmp-pipe");
+  mkdirSync(tmp);
+  rmSync(`${hold}s`, { force: true });
+  writeFileSync(hold, "");
+  const p = spawn("sh", [join(modDir, "core/extract.sh"), staged, "0", "1000000"], { env: { ...process.env, PATH: slowPath, TMPDIR: tmp }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const ended = new Promise((r) => p.on("exit", r));
+  try {
+    expect(await until(() => existsSync(`${hold}s`))).toBe(true);
+    expect(readdirSync(tmp).length).toBe(2);
+    // The export's process went first: what the shell says of its ended commands has no reader.
+    p.stdout.destroy();
+    p.stderr.destroy();
+    await sleep(200);
+    process.kill(-p.pid, "SIGTERM");
+    await ended;
+    expect(readdirSync(tmp)).toEqual([]);
+  } finally { rmSync(hold, { force: true }); try { process.kill(-p.pid, "SIGKILL"); } catch { /* gone */ } }
+});
+
 test("closing the server ends the export it is writing, and starts none that waits", async () => {
   const [file, waits] = [copy("closing.jsonl"), copy("waits.jsonl")];
   writeFileSync(hold, "");
