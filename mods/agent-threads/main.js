@@ -109,7 +109,7 @@ import {
   noteSkip, skipNote, markTurn, STEP_TEXT,
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
-import { ServerSearch, newSince, turnMatch } from "./search.js";
+import { SEARCH_PAUSE_MS, ServerSearch, newSince, turnMatch } from "./search.js";
 import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
@@ -504,6 +504,8 @@ const STATUS_H = 24;
 // switch) and "search:" (a search set by command).
 const READER_ACTIONS = new Set(["prev", "next", "first", "latest", "olderMatch", "newerMatch", "open", "jump", "prevDay", "nextDay",
   "outline", "outline:on", "outline:off", "pinned", "trajectory", "select", "legend", "deeper", "shallower", "filter", "escape"]);
+// Enter and the steps: pressed while typed words wait to be asked for, they end the wait (searchNow).
+const SEARCH_STEPS = new Set(["open", "prev", "next", "olderMatch", "newerMatch"]);
 // The edge on the bubble of a message a sender rule matched (the designer's option 2, which
 // the owner chose on 18 Nov): "dashed", a 1 px dashed line (bubbleEdge). "none" leaves the
 // words "matched by rule" and the tag icon to mark it alone (option 1).
@@ -1660,7 +1662,7 @@ export default class Threads extends View {
     // them the scroll area's own bar shows while it scrolls.
     this.cardBar = Boolean(gpuiBase.Scrollbar?.vertical) && "mode" in div();
     this.input = InputState.new({ placeholder: "Filter turns, or #12 to jump" });
-    this.input.on("change", (_e, cx) => { if (!this.searchSetting) this.readerMoved(); this.setQuery(this.input.value(), cx); cx.notify(); });
+    this.input.on("change", (_e, cx) => { if (!this.searchSetting) this.readerMoved(); this.setQuery(this.input.value(), cx, !this.searchSetting); cx.notify(); });
     this.quoteInput = InputState.new({ placeholder: "", value: "q" });
     this.quoteInput.on("change", (_e, cx) => { this.quoteTyped(cx); cx.notify(); });
     this.quoteInput.on("focus", (_e, cx) => { this.fieldFocused = "quote"; cx.notify(); });
@@ -1966,6 +1968,8 @@ export default class Threads extends View {
     if (this.forgotten) return;
     this.wokeAt = Date.now();
     this.fastWake(cx);
+    // Typed words whose pause ended off screen (searchPause).
+    this.searchNow(cx);
     if (this.current() && !this.reading) this.read(cx);
     if (this.lookDue) { this.lookDue = false; this.lookSoon(cx); }
     this.poll(cx);
@@ -9500,6 +9504,13 @@ export default class Threads extends View {
     // The trajectory action while the Trajectory shows leaves it, and leaveTraj counts that.
     if ((READER_ACTIONS.has(name) && !(name === "trajectory" && this.traj)) || /^(go|pick|search):/.test(name)) this.readerMoved();
     if (this.textSel && !["copy", "quote", "keys"].includes(name)) this.textSel = null;
+    // Typed words not asked for yet: asked now. The list holds none of their matches to open or
+    // step to, so that is all the press does, and the search still goes to its newest match.
+    if (SEARCH_STEPS.has(name) && this.searchNow(cx) && this.searchPending(this.filterText())) {
+      if (name === "open") this.toList();
+      if (this.findLand) this.findLand.moves = this.readerMoves;
+      return true;
+    }
     const keys = this.turnKeys(this.allRows());
     // A selection the list's window left out (it moved on while following, or a block came in
     // the other way) stays selected, and the first key that acts on it brings the window back
@@ -11416,9 +11427,11 @@ export default class Threads extends View {
     // The server's numbers are the whole session's; the pane's start after the turns it let go of.
     return turnMatch(view?.set ?? null, t, q, () => threadMatches(s.turns, t, q), droppedOf(s), view?.upTo ?? null);
   }
-  // What the server has for a search of this session, or null (search.js view).
+  // What the server has for a search of this session, or null (search.js view). Typed words
+  // not asked for yet (searchPause) read as a search that is out and has brought nothing.
   searchView(s, q) {
-    return this.srvSearch && searchOn(s) ? this.srvSearch.view(s.file, q, searchStamp(s)) : null;
+    if (!this.srvSearch || !searchOn(s)) return null;
+    return this.srvSearch.view(s.file, q, searchStamp(s)) ?? (this.searchWait?.q === q ? this.searchWait.view : null);
   }
   // What a count of this session's matches was taken from, beside the session itself: the
   // server's result as it is now (which set, how much of it is in, how many turns it covers),
@@ -11442,6 +11455,8 @@ export default class Threads extends View {
     // The field moved on: a search still reading its pages for other words reads no more.
     if (this.srvSearch) for (const s of this.sessions) this.srvSearch.leave(s.file, q);
     if (!q || !cx) return;
+    // The reader is still typing these words: a read or another pane's asks no sooner.
+    if (this.searchWait?.q === q) return;
     for (const s of this.sessions) {
       if (!searchOn(s)) continue;
       const search = (this.srvSearch ??= new ServerSearch());
@@ -11479,6 +11494,29 @@ export default class Threads extends View {
         if (this.sessions.includes(s) && this.filterText() === q) this.askSearch(cx);
       });
     }
+  }
+
+  // Typed words wait for a pause (SEARCH_PAUSE_MS) before a server is asked, so a word is one
+  // search and not one for each letter; each change starts the pause over. Not when no server
+  // would be asked: no session read through one, or a result in hand. Off screen, the words
+  // wait until the pane wakes (wake).
+  searchPause(cx) {
+    this.searchWait = null;
+    const q = this.filterText();
+    if (!q || !cx?.timer) return;
+    const search = (this.srvSearch ??= new ServerSearch());
+    if (!this.sessions.some((s) => searchOn(s) && search.wants(s.file, q, searchStamp(s)))) return;
+    const wait = (this.searchWait = { q, view: { set: new Set(), upTo: null, pending: true } });
+    this.after(cx, SEARCH_PAUSE_MS, (cx) => { if (this.searchWait === wait && !this.resting) this.searchNow(cx); });
+  }
+  // Ends the pause and asks. False when no words wait.
+  searchNow(cx) {
+    if (!this.searchWait) return false;
+    this.searchWait = null;
+    this.askSearch(cx);
+    // Drawn again: a server lost meanwhile is not asked, and the pane searches by itself.
+    cx?.notify();
+    return true;
   }
 
   // The text the list is filtered by: none while the field holds a "#12" jump.
@@ -11659,10 +11697,12 @@ export default class Threads extends View {
   }
 
   // Sets the filter field's text. "#12" selects turn 12 and scrolls to it; a hidden agent
-  // turn turns agent messages on first.
-  setQuery(text, cx) {
+  // turn turns agent messages on first. typed: by the reader, so a server is asked after a
+  // pause (searchPause); any other text is asked for at once.
+  setQuery(text, cx, typed = false) {
     this.query = text ?? "";
     this.matchTop = null;
+    if (typed) this.searchPause(cx); else this.searchWait = null;
     this.askSearch(cx);
     const n = jumpTarget(this.query);
     // A search starts at its newest match: the selection moves there unless it is on a match.
