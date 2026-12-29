@@ -18,8 +18,7 @@ import { problems } from "../atif-schema.js";
 // cache_creation_input_tokens, with no cache_write_input_tokens and no session total · R12 a
 // task notification after a finished turn is a turn of its own with an empty user message ·
 // R13 OpenCode reasoning is not read · R14 a failed call says so in
-// extra.tool_result_is_error, with its error text as content, not in extra.error · R15
-// OpenCode call arguments are not read · R16 one agent name, opencode, for both OpenCode
+// extra.tool_result_is_error, with its error text as content, not in extra.error · R16 one agent name, opencode, for both OpenCode
 // versions · R17 a Pi session is named by its file, and its model is the reply's own, with
 // no run version · R18 Pi's compaction, branch_summary and custom_message entries are not
 // steps · R19 a Pi file is read in file order, a branch left behind included · R20 an
@@ -98,7 +97,6 @@ export const EXPECTED_DIFFERENCES = [
   { id: "opencode: no_user_step_without_instruction_or_event", reason: "R3", kind: "by design", note: "Without a prompt the session has no turn, so the export prints no trajectory; Harbor writes the agent step alone." },
   { id: "opencode: reasoning_content_is_captured", reason: "R13", kind: "not handled", note: "Agent Threads does not read OpenCode's reasoning parts, so the step has no reasoning_content." },
   { id: "opencode: text_only_turn", reason: "R8", kind: "not handled", note: "The step and its tokens match; Agent Threads writes no cost_usd." },
-  { id: "opencode: tool_call_turn", reason: "R15", kind: "not handled", note: "The call, its id and its result match, but OpenCode's calls.sh prints no arguments, so arguments is {} with extra.arguments_unread." },
   { id: "opencode-v2: failed_tool_is_an_observation_with_error_metadata[0]", reason: "R14", kind: "by design", note: "The failed call (a text error, no output; a 1.x database) has tool_result_is_error true and the successful one false, where Harbor writes extra.error on the failure and no extra on the success." },
   { id: "opencode-v2: failed_tool_is_an_observation_with_error_metadata[1]", reason: "R14", kind: "by design", note: "The failed call (a text error, no output; a 2.x database) has tool_result_is_error true and the successful one false, where Harbor writes extra.error on the failure and no extra on the success." },
   { id: "opencode-v2: failed_tool_is_an_observation_with_error_metadata[2]", reason: "R14", kind: "by design", note: "The failed call (an error object, no output; a 1.x database) has tool_result_is_error true and the successful one false, where Harbor writes extra.error on the failure and no extra on the success. Its content is the error's message, not Python's text of the object." },
@@ -229,4 +227,4 @@ export const LEFT_OUT = [
 export const OUR_DIFFERENCES = [
   { id: "ours: task_notification_after_a_finished_turn", reason: "R12", kind: "by design", note: "A task notification that wakes the agent after a turn has finished starts a turn of its own: a user step with message \"\" and extra.sender { kind: \"task-notification\" }, then the agent's steps. Agent Threads does not keep the notice's text (the <task-notification> block is the harness's, not a person's words, and the Chat shows only \"Background task finished\"); Harbor would most likely carry that text as the user message. A notice while a turn is open stays on that turn." },
 ];
-export const COUNTS = { items: { pass: 50, listed: 102, leftOut: 59, total: 211 }, functions: { claude: 52, codex: 30, opencode: 24, "opencode-v2": 7, pi: 15, antigravity: 21, total: 149 } };
+export const COUNTS = { items: { pass: 51, listed: 101, leftOut: 59, total: 211 }, functions: { claude: 52, codex: 30, opencode: 24, "opencode-v2": 7, pi: 15, antigravity: 21, total: 149 } };
