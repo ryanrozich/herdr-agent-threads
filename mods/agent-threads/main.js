@@ -2731,9 +2731,11 @@ export default class Threads extends View {
   goPin(i, cx) {
     const p = this.pinnedList()[i];
     if (!p) return false;
+    // Also a pin of a Pinned pane whose turns are on their way already (pinsComing).
+    if (!p.turn && p.state === "loading" && this.reachFor(p.s, p.pin.n, cx, { pin: p.pin })) return true;
     if (!p.turn) {
       // Before the turns held: they load back to it, and the pin is gone to then (endwin.js).
-      if (p.state !== "gone" && this.reachFor(p.s, p.pin.n, cx, { pin: p.pin })) return true;
+      if (p.state === "beyond" && this.reachFor(p.s, p.pin.n, cx, { pin: p.pin })) return true;
       this.say(p.state === "gone" ? `${pinName(p.pin, "This turn")} is no longer in this session. Unpin to clear it.` : p.state === "beyond" ? `${pinName(p.pin, "This turn")} is older than the turns this session shows` : "Still reading this session", "pin", cx, 4000);
       return true;
     }
