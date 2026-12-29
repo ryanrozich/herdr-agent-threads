@@ -382,6 +382,10 @@ const READ_STALL = 4000;
 // The same while the read awaits the extractor: a slow call or a busy disk is not an
 // interrupt, and the read then resumes at its offset (nothing was applied yet).
 const EXEC_STALL = 30000;
+// The same for a session on another machine: Herdr ends a call there itself, at 30 s, and one
+// step can be several calls (a request made again, a machine asked for its hello). A slow or
+// dropped link is that call's to report (unreached), not a read that stopped.
+const REMOTE_STALL = 150000;
 // The 1 s timer did not run for this long (the computer slept, the app was suspended):
 // the read's clock starts again instead of the read being judged stalled.
 const TICK_GAP = 3000;
@@ -706,7 +710,10 @@ async function shOn(at, name, args, ms = null, tries = 1) {
     try { r = await exec("sh", [`${at.dir}/${name}`, ...args], ms && at.on ? { on: at.on, timeout: ms } : onOpt(at.on)); }
     catch (e) {
       if (tries > 1 && Date.now() - t0 < AGAIN_SPAN_MS) continue;
-      at.lost = true; at.why = errLine(e); forgetMachine(at.on, at.m); throw e;
+      at.lost = true; at.why = errLine(e); forgetMachine(at.on, at.m);
+      // A read this ends says the machine can't be reached (s.lost), as one that finds no machine.
+      if (at.on && e && typeof e === "object") e.lost = { on: at.on, why: at.why, tries: null };
+      throw e;
     }
     if (!r) break;
   }
@@ -787,7 +794,9 @@ async function askMachine(on) {
   // This computer without the server's Node: no script is written here, no server asked.
   if (!on && !canServe(m)) return { ...m, dir, ready: false, server: false, serverWhy: noServeWhy(m) };
   if (!m.hashOk || rewrite().has(on)) {
-    const b = await exec("sh", bootArgs(dir, core.hash, core.texts), onOpt(on)).catch(() => null);
+    const b = await exec("sh", bootArgs(dir, core.hash, core.texts), onOpt(on)).catch((e) => { threw = e; return null; });
+    // A copy that could not run is a machine that went away since its hello, not one that refuses.
+    if (threw) return lostBecause(on, errLine(threw));
     if (b?.code !== 0) return { ...m, dir, ready: false, unwritable: true };
     rewrite().delete(on);
   }
@@ -2797,6 +2806,9 @@ export default class Threads extends View {
   // all, as a lookup's (resolve). null when none answered; reachTries is how many it made.
   async reach(on, cx, live = () => true) {
     const t0 = Date.now();
+    // A wait like the extractor's, not a stalled read (watchRead).
+    this.readWaiting = true;
+    this.readBeat = t0;
     let m = await machineOf(on).catch(() => null);
     this.reachTries = 1;
     for (let n = 1; !m && n < LOST_TRIES && Date.now() - t0 < LOST_SPAN_MS && live() && !this.forgotten; n++) {
@@ -2804,6 +2816,7 @@ export default class Threads extends View {
       m = await machineOf(on).catch(() => null);
       this.reachTries = n + 1;
     }
+    if (live()) { this.readWaiting = false; this.readBeat = Date.now(); }
     return m;
   }
   // The machine this pane's session is on gave no answer, and the pane has turns to keep on
@@ -3073,8 +3086,9 @@ export default class Threads extends View {
           // back) starts over from the top: neither reader can go on from the other's state.
           // A session read through a server that was lost since (its machine forgotten): the
           // machine is asked first. One that cannot be reached keeps the turns the pane has and
-          // says so, where slice 1's reader would start over and fail with nothing to show.
-          if (s.on && s.srv && !serverOn(s.on)) {
+          // says so, where slice 1's reader would start over and fail with nothing to show. The
+          // same before slice 1's reader, when the window has no answer of the machine's.
+          if (s.on && (s.srv ? !serverOn(s.on) : !machines().get(s.on)?.m?.ready)) {
             const m = await this.reach(s.on, cx, live);
             if (!live()) return;
             if (!m?.ready) throw unreached(s.on, this.reachTries);
@@ -3200,6 +3214,14 @@ export default class Threads extends View {
               // One more try with a quarter of the bytes before the error banner.
               if (retried) throw e;
               retried = true;
+              // Its machine went away: asked again first, with waits between (reach), the window's
+              // read turn let go meanwhile.
+              if (e?.lost?.on) {
+                if (this.mem) dropRead(this.mem, gen);
+                const m = await this.reach(s.on, cx, live);
+                if (!live()) return;
+                if (!m?.ready) throw unreached(s.on, this.reachTries);
+              }
               chunk = Math.max(1 << 20, Math.floor(chunk / 4));
               continue;
             }
@@ -3340,7 +3362,7 @@ export default class Threads extends View {
         if (this.readGen === gen) {
           // A throw mid-apply: drop the half-applied chunk so no later read repeats it.
           if (s.partial) this.restart(s, true);
-          s.error = String(e?.message ?? e);
+          s.error = e?.lost?.on ? `${e.lost.on} can't be reached` : String(e?.message ?? e);
           // Its machine gave no answer: said once, by the banner (lostNow), and read again
           // by the 5 s timer (lostDue).
           s.lost = e?.lost ? { ...e.lost, at: Date.now(), since: s.lost?.since ?? Date.now() } : null;
@@ -4104,9 +4126,9 @@ export default class Threads extends View {
   turnKeyed() { return { moved: TURN_KEYED, reset: TURN_KEYED_RESET }; }
 
   // On the 1 s timer: a read with no heartbeat for READ_STALL (EXEC_STALL while it awaits
-  // the extractor) was interrupted mid-step (the interpreter's deadline), so its flags never
-  // cleared and every later read() would only set readAgain. The read is dropped and started
-  // again: from the top when a chunk was half applied (s.partial), else from its offset, so
+  // the extractor, REMOTE_STALL while it awaits another machine) was interrupted mid-step
+  // (the interpreter's deadline), so its flags never cleared and every later
+  // read() would only set readAgain. The read is dropped and started again: from the top when a chunk was half applied (s.partial), else from its offset, so
   // a loaded session keeps its turns. A second stall in a row is shown as an error with
   // Retry, the session left whole (no half-applied chunk stays in it).
   watchRead(cx) {
@@ -4116,8 +4138,8 @@ export default class Threads extends View {
     if (!this.reading || this.readBeat == null) return;
     // The timer itself did not run (sleep, a suspended app): nothing was judged meanwhile.
     if (gap > TICK_GAP) { this.readBeat = at; return; }
-    if (at - this.readBeat < (this.readWaiting ? EXEC_STALL : READ_STALL)) return;
     const s = this.current();
+    if (at - this.readBeat < (!this.readWaiting ? READ_STALL : (this.readClaim ?? s)?.on ? REMOTE_STALL : EXEC_STALL)) return;
     // The stalled read's claim on the session it read goes too (not the pane's current one, if a
     // /clear moved it on), or a pane on it would wait for a read that never ends (followShared,
     // the 1 s timer); by its generation, so a newer one stays.
@@ -4242,6 +4264,8 @@ export default class Threads extends View {
     waits().set(key, this);
     this.waitKey = key;
     cx.spawn(async (cx) => {
+      // Whether the machine gave no answer the last time round.
+      let silent = false;
       try {
         while (!this.forgotten && live() && waits().get(key) === this && this.current() === s && this.waitKey === key) {
           // While the window rests, no follow goes out, so nothing crosses the network; the pane
@@ -4274,6 +4298,11 @@ export default class Threads extends View {
             continue;
           }
           const m = await machineOf(s.on);
+          // Gone while nothing is read (an idle session): a read finds that out, asks again and
+          // says so. The first answer after that takes the banner away, with no wait for the timer.
+          if (!m && !s.lost && !this.lost && !this.reading && !this.resolving && !this.resting) this.read(cx);
+          else if (m && silent) { if (this.lost) this.resolve(cx); else if (s.lost) this.read(cx); }
+          silent = !m;
           // An OpenCode session is a row in a database, not a file to wait on: read again after a while.
           const db = harnessOfFile(s.file) === "opencode";
           if (db) await cx.sleep(REMOTE_DB_MS);
