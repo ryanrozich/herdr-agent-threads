@@ -48,11 +48,11 @@ test("a session's 3 pins are read with a version, and a change to them gives ano
   const less = (await M.ask(session)).ok;
   expect(less.pins).toEqual(three.slice(1));
   const versions = new Set([r.version, less.version]);
-  for (const other of [[pin(2), pin(1), pin(3)], [{ ...pin(1), text: "Other" }, pin(2), pin(3)], [pin(1), pin(2), { ...pin(3), seen: { len: 30, fu: 1 } }]]) {
+  for (const other of [[pin(2), pin(1), pin(3)], [{ ...pin(1), text: "Other" }, pin(2), pin(3)], [pin(1), pin(2), { ...pin(3), seen: { len: 30, fu: 1 } }], [pin(1), pin(2), { ...pin(3), anchor: ["head"] }]]) {
     M.put(store({ [KEY]: other }));
     versions.add((await M.ask(session)).ok.version);
   }
-  expect(versions.size).toBe(5);
+  expect(versions.size).toBe(6);
 });
 
 test("a session on another machine has pins of its own", async () => {
@@ -66,6 +66,10 @@ test("a session with no pins, a machine with no pins file and one with no Herdr 
   const none = (await machine(store({ "claude:other": [pin(1)] })).ask(session)).ok;
   expect(none.pins).toEqual([]);
   expect((await machine(null).ask(session)).ok).toEqual(none);
+  // A file where Herdr's folder would be holds no pins either.
+  const odd = createServer({ appHome: join(modDir, "main.js") });
+  servers.push(odd);
+  expect(JSON.parse(await odd.handle(JSON.stringify({ id: "p", v: 1, op: "pins", ...session }))).ok).toEqual(none);
   const bare = createServer();
   servers.push(bare);
   expect(JSON.parse(await bare.handle(JSON.stringify({ id: "p", v: 1, op: "pins", ...session }))).ok).toEqual(none);
