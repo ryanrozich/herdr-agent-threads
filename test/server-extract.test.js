@@ -66,6 +66,11 @@ const LINES = [
   raw("c4", `${"a".repeat(599)}\\ud83d\\ude00tail`),
   raw("c5", `${"a".repeat(597)}\\\\\\\\u00e9`),
   user("An escaped pair \\ud83d\\ude00").replaceAll("\\\\ud", "\\ud"),
+  // Text about an escape, its backslash escaped too, is no half of an emoji.
+  user("Talk of \\ud83d and \\ude00, and after a real one: \\\\\ud83d\ude00"),
+  user("PAIR then \\ude00").replace("PAIR", "\\\\\\ud83d\\ude00"),
+  // Numbers where text goes, as Claude Code writes them.
+  said([call("t6", { query: 42 }), call("t7", { pattern: { a: [1, 2.5, -3], b: "1.0 \\" } }), text(7)]),
   J({ type: "system", subtype: "turn_duration", durationMs: 1500, timestamp: at(1) }),
   J({ type: "system", subtype: "stop_hook_summary", timestamp: at(1) }),
   J({ type: "system", subtype: "compact_boundary", timestamp: at(1) }),
@@ -86,6 +91,12 @@ const LEFT = {
   "a NUL": Buffer.from('{"type":"user","message":{"content":"a\0b"}}'),
   "half an emoji": Buffer.from('{"type":"user","message":{"content":"half \\ud83d here"}}'),
   "the other half": Buffer.from('{"type":"user","message":{"content":"half \\ude00 here"}}'),
+  "half an emoji after an escaped backslash": Buffer.from('{"type":"user","message":{"content":"half \\\\\\ud83d here"}}'),
+  "two halves with a backslash between": Buffer.from('{"type":"user","message":{"content":"\\ud83d\\\\\\ude00"}}'),
+  "a small number as text": Buffer.from('{"type":"user","message":{"content":[{"type":"text","text":1e-7}]}}'),
+  "a number over 1e21 in a call": Buffer.from('{"type":"assistant","message":{"content":[{"type":"tool_use","id":"n1","name":"Q","input":{"query":1e+21}}]}}'),
+  "a number with a last zero as text": Buffer.from('{"type":"user","message":{"content":[{"type":"text","text":1.50}]}}'),
+  "a long number in a call's object": Buffer.from('{"type":"assistant","message":{"content":[{"type":"tool_use","id":"n2","name":"Q","input":{"query":{"id":123456789012345678}}}]}}'),
   "a message jq stops on": Buffer.from('{"type":"user","message":"text"}'),
 };
 

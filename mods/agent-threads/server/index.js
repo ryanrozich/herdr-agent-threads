@@ -160,8 +160,8 @@ function readArgs(e, offset, chunk) {
   return [script("extract.sh"), e.file, String(offset), String(chunk), e.harness];
 }
 
-// Reads e's session from its offset to the end (core/read.js). No budget and no pauses: the session is whole between two awaits. onChunk runs after
-// each applied chunk.
+// Reads e's session from its offset to the end (core/read.js). No budget and no pauses: the
+// session is whole between two awaits. onChunk runs after each applied chunk.
 export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}) {
   const s = e.s;
   const read = readSession(s, { now, seen: e.watched === true, restart: () => { restart(e); } });

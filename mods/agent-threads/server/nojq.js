@@ -78,7 +78,14 @@ function slice(x, a, b) {
   throw new JqError(`Cannot index ${type(x)} with object`);
 }
 function tojson(x) { return JSON.stringify(x === undefined ? null : x); }
-function tostr(x) { return typeof x === "string" ? x : tojson(x); }
+// n counts the values other than strings written into a text, which jq can write another way
+// than JSON.stringify (extract.js writtenAsJq).
+const written = { n: 0 };
+function tostr(x) {
+  if (typeof x === "string") return x;
+  written.n++;
+  return tojson(x);
+}
 // "\(x)": a string as it is, anything else as JSON.
 const interp = tostr;
 // split("\n"): jq gives no parts for an empty string.
@@ -91,7 +98,7 @@ function join(a, by) {
   return a.map((x) => {
     if (x === null || x === undefined) return "";
     if (typeof x === "string") return x;
-    if (typeof x === "number" || typeof x === "boolean") return String(x);
+    if (typeof x === "number" || typeof x === "boolean") { written.n++; return String(x); }
     throw new JqError(`Cannot join with ${type(x)}`);
   }).join(by);
 }
@@ -1117,5 +1124,5 @@ function main() {
   if (out.length) process.stdout.write(`${out.join("\n")}\n`);
 }
 
-module.exports = { runLines, OTHER, PER_LINE, BYTES, JqError };
+module.exports = { runLines, OTHER, PER_LINE, BYTES, JqError, written };
 if (require.main === module) main();

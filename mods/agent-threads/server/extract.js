@@ -4,7 +4,8 @@
 // script would print, or to null for whatever this does not read exactly as the script does:
 // the caller then runs the script (index.js extract). That is an agent other than those in
 // READERS, an extractor switch in env (SWITCHES), a line over LINE_MAX, a line that does not
-// parse, bytes that are not UTF-8, half a surrogate pair, and any error.
+// parse, bytes that are not UTF-8, half a surrogate pair, a number put in a text that jq writes
+// another way, and any error.
 //
 // The programs are nojq.js's, the ones a machine with no jq runs. A read of up to HERE_MAX runs
 // here. A longer one runs in a worker thread, this same file, so no request waits for it; the
@@ -15,7 +16,7 @@ import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 
-const { BYTES, JqError, PER_LINE } = createRequire(import.meta.url)("./nojq.js");
+const { BYTES, JqError, PER_LINE, written } = createRequire(import.meta.url)("./nojq.js");
 
 export const HERE_MAX = 256 * 1024;
 export const WORKER_IDLE_MS = 5000;
@@ -36,8 +37,11 @@ const READERS = {
     headBytes: 65536,
   },
 };
-const PAIR = /\\u[dD][89abAB][0-9A-Fa-f]{2}\\u[dD][c-fC-F][0-9A-Fa-f]{2}/g;
+// A whole pair, or an escaped backslash: a u after that one starts no escape.
+const PAIR = /\\\\|\\u[dD][89abAB][0-9A-Fa-f]{2}\\u[dD][c-fC-F][0-9A-Fa-f]{2}/g;
 const HALF = /\\u[dD][89a-fA-F]/;
+const STRING = /"[^"\\]*(?:\\.[^"\\]*)*"/g;
+const NUMBER = /-?\d[\d.eE+-]*/g;
 
 function readAt(fd, offset, length) {
   const b = Buffer.allocUnsafe(length);
@@ -48,6 +52,14 @@ function readAt(fd, offset, length) {
     got += n;
   }
   return b.subarray(0, got);
+}
+
+// Whether jq writes the values of this line into a text as JSON.stringify does. jq keeps a
+// number's digits as they are in the file (1.50) and writes its exponent its own way (1E-7), and
+// some versions escape U+007F.
+function writtenAsJq(line) {
+  if (line.includes("\x7f") || /\\u007f/i.test(line)) return false;
+  return (line.replace(STRING, "").match(NUMBER) ?? []).every((n) => !/e/i.test(n) && String(Number(n)) === n);
 }
 
 // The events of whole lines as JSON lines, with their size in bytes, or null (see the top).
@@ -64,14 +76,16 @@ function eventsOf(b, reader) {
     const text = reader.drop.test(raw) ? "" : reader.short(raw);
     if (text !== "" && text.trim() !== "") {
       failed = false;
-      if (HALF.test(text) && HALF.test(text.replace(PAIR, ""))) return null;
+      if (HALF.test(text) && HALF.test(text.replace(PAIR, " "))) return null;
       let l;
       try { l = JSON.parse(text === raw ? b.utf8Slice(at, end) : Buffer.from(text, "latin1").toString("utf8")); } catch { return null; }
       if (l !== null && typeof l === "object" && !Array.isArray(l)) {
+        written.n = 0;
         try { reader.events(l, emit, { reasoning: "0" }, {}); } catch (e) {
           if (!(e instanceof JqError)) throw e;
           failed = true;
         }
+        if (written.n > 0 && !writtenAsJq(text)) return null;
       }
     }
     at = end;
