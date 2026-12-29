@@ -251,19 +251,21 @@ export function linesTo(row, scroll) {
 }
 
 // What the toast says after "Focused t4 · Claude Code · " when the terminal was not scrolled to
-// turn `n`, by the reason showTurn() notes; null where the focus alone is all there is to say
-// (the newest turn, a Herdr before 0.1.19). `total` is the rows the terminal's history held,
-// grouped by hand: Herdr's JavaScript has no locale formatting (seen in 0.1.20).
+// turn `n` (its number in the whole session, or null while that is not known), by the reason
+// showTurn() notes; null where the focus alone is all there is to say (the newest turn, a Herdr
+// before 0.1.19). `total` is the rows the terminal's history held, grouped by hand: Herdr's
+// JavaScript has no locale formatting (seen in 0.1.20).
 export function jumpTold(why, n, total = null) {
   const rows = Number.isFinite(total) ? `the ${String(Math.max(0, Math.floor(total))).replace(/\B(?=(\d{3})+$)/g, ",")} rows of history the terminal keeps` : "its history";
+  const it = n == null ? "this turn" : `#${n}`;
   return {
-    screen: `the program draws the full screen itself, so there is no history to scroll to #${n}`,
-    none: `#${n} is not in ${rows}`,
-    bound: `#${n} is further back than Threads looks`,
+    screen: `the program draws the full screen itself, so there is no history to scroll to ${it}`,
+    none: `${it} is not in ${rows}`,
+    bound: `${it} is further back than Threads looks`,
     moved: "its history moved, press t again",
-    unsure: `#${n} cannot be told from a later prompt`,
-    sender: `#${n} was not typed in the terminal, so it has no row there`,
-    prompt: `#${n} has no text to look for`,
+    unsure: `${it} cannot be told from a later prompt`,
+    sender: `${it} was not typed in the terminal, so it has no row there`,
+    prompt: `${it} has no text to look for`,
     view: "its rows could not be read",
   }[why] ?? null;
 }
