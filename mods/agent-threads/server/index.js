@@ -1038,6 +1038,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (e.harness !== "opencode") {
       stops.push(watchFolder(dirname(e.file), (paths) => {
         for (const p of paths) if (p !== e.file && !e.fresh.includes(p)) e.fresh.push(p);
+        // Each subscription's own too: a follow that is told empties e.fresh.
+        for (const f of e.follows) if (f.fresh) for (const p of paths) if (p !== e.file && !f.fresh.includes(p)) f.fresh.push(p);
         if (e.fresh.length) wake(e);
       }, { skip: basename(e.file) }));
     }
@@ -1340,7 +1342,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   function subscribe(req, notify) {
     const e = entryOf(req);
     watchOn(e);
-    const sub = { id: ++subs, since: req.cursor ?? null, count: null, told: new Set(e.fresh), missing: Boolean(e.s.missing), done: false };
+    const sub = { id: ++subs, since: req.cursor ?? null, count: null, fresh: [], missing: Boolean(e.s.missing), done: false };
     sub.check = () => { if (!sub.done && !closed && !e.reading) notify(); };
     e.follows.add(sub);
     pull(e).then(sub.check, sub.check);
@@ -1348,9 +1350,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       if (sub.done || e.reading) return null;
       e.used = now();
       const s = e.s;
-      const fresh = e.fresh.filter((p) => !sub.told.has(p));
-      if (fresh.length) {
-        for (const p of fresh) sub.told.add(p);
+      if (sub.fresh.length) {
+        const fresh = sub.fresh.splice(0);
         return { kind: "new", since: sub.since, ok: JSON.stringify({ fresh, cursor: cursorOf(s, GEN) }) };
       }
       if (sub.since && stale(e, sub.since)) {
