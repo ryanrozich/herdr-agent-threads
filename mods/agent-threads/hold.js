@@ -6,6 +6,7 @@ import { newSession } from "./core/turns.js";
 import { firstKey } from "./core/held.js";
 import { fileKey } from "./remote.js";
 import { BUDGET, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, trim, shiftKey, movedBy, windowBytes, noteFile, letSession, sharers, chatHolds, shareWeight, sharedBytes, readerOf, holdersOf } from "./budget.js";
+import { stepBack } from "./endwin.js";
 export class HoldMethods {
   // The window's memory guard (budget.js), after each chunk: this pane's estimate in the
   // registry, and past the budget the Chat keeps the newest turns that fit (with a note over
@@ -107,6 +108,7 @@ export class HoldMethods {
   trimmed(s, k) {
     const si = this.sessions.indexOf(s);
     if (si < 0) return;
+    stepBack(this, si, k);
     // What it last saw names the newest turn by its old key (newestSig): the same turn's new one,
     // so a reply that came with the trimming chunk is still noted as new (followShared).
     const was = this.shareSeen;

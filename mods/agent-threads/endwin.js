@@ -14,7 +14,7 @@
 // what each number moves by, tailShift). guard() is the window's memory guard, true when the
 // read is to stop. done() gives the window's read turn back and tells the other panes on the
 // session. caps: the server's capabilities (hello).
-import { cutHead, droppedOf, dropLook, forgetSize, growHead, measure, openTail, sharers, startOf, tailNote, tailOf } from "./budget.js";
+import { cutHead, droppedOf, dropLook, forgetSize, growHead, measure, openTail, sharers, shiftKey, startOf, tailNote, tailOf } from "./budget.js";
 import { feedAgain, feedReset } from "./ledgerfeed.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
 import { firstKey, heldBefore } from "./core/held.js";
@@ -117,6 +117,23 @@ export function tailShift(s, fresh, at = null, tailN = null) {
   // Alike: a number, so that 0 is no move at all (openEnd).
   if (moves.every((m) => m === moves[0])) return moves[0];
   return (k) => moves[k - 1] ?? -delta;
+}
+// Pane p's place in turns that are not in what takes the tail's place, ahead of its keys moving by
+// k (tailShift; hold.js trimmed): the newest turn, as a rule, when it grew too large for one reply
+// while the reader was in it. The selection, the rows at the top and the jumps on their way go to
+// the nearest turn before it that stays, or the view would go to the tail's first turn. With none
+// before it, they go with the turn as in a trim. What was opened in the turn goes too.
+const PLACE = ["sel", "selAuto", "topKey", "placeBase", "tsel", "tselAuto", "tnewest", "tscrollTo", "ttop"];
+export function stepBack(p, si, k) {
+  if (typeof k !== "function") return;
+  const near = (key) => {
+    if (key == null || shiftKey(key, si, k) != null) return key;
+    let n = turnIn(key, si) - 1;
+    while (n > 0 && n - k(n) < 1) n--;
+    return n > 0 ? `${si}:${n}` : key;
+  };
+  for (const f of PLACE) if (p[f] != null) p[f] = near(p[f]);
+  for (const f of ["scrollTo", "tback"]) if (p[f]?.key != null) p[f] = { ...p[f], key: near(p[f].key) };
 }
 
 // ---- the end of a file on another machine, read with no server (main.js read) ----

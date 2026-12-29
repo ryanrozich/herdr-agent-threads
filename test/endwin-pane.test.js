@@ -450,6 +450,42 @@ test("the selected turn stays when the newest turn grows too large for a reply a
   }
 }, 90000);
 
+test("a reader in the newest turn is on the turn before it, not at the first, when that turn grows too large for a reply and leaves the tail", async () => {
+  const { held, file, v, w, s, key, at } = await tailWithout390();
+  try {
+    // One pane reads the turn, with it open; one is on its way to it from further up; and one
+    // is a Trajectory with a step of it selected and its list there.
+    const { v: x } = await secondPane("m1/t4", "trajectory", (p) => p.current()?.loaded);
+    expect(x.current()).toBe(s);
+    place(v, key(400), key(400));
+    v.open.add(key(400));
+    place(w, key(392), key(400));
+    w.scrollTo = { key: key(400), how: "center" };
+    const step = `tr:${key(400)}:0`;
+    Object.assign(x, { tsel: step, ttop: step, tend: false, tback: null, tscrollTo: null });
+    appendFileSync(file, `${replyLine(400, "z".repeat(70000))}\n`);
+    expect(await waitFor(() => s.endTail && s.turns.at(-1).prompt === "prompt 399")).toBe(true);
+    const seen = () => {
+      expect(at(v, v.sel)).toBe("prompt 399");
+      expect(at(v, v.scrollTo.key)).toBe("prompt 399");
+      // The turn before was closed, and stays so.
+      expect([...v.open]).toEqual([]);
+      expect(at(w, w.sel)).toBe("prompt 399");
+      expect(at(w, w.scrollTo.key)).toBe("prompt 399");
+      expect(w.scrollTo.how).toBe("center");
+      expect(at(x, x.tsel)).toBe("prompt 399");
+      expect(at(x, x.tback.key)).toBe("prompt 399");
+    };
+    seen();
+    held.release();
+    expect(await waitFor(() => !s.endTail && s.loaded && [v, w, x].every((p) => !p.reading), 30000)).toBe(true);
+    expect(prompts(s)).toContain("prompt 400");
+    seen();
+  } finally {
+    held.release();
+  }
+}, 90000);
+
 test("the selected turn stays when the server is gone and the pane's own reader brings back the turn the tail left out", async () => {
   const { held, v, w, s, key, at } = await tailWithout390();
   try {

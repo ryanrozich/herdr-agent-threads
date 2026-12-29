@@ -10,7 +10,7 @@ import { newSession } from "../mods/agent-threads/core/turns.js";
 import { cutHead, droppedOf, growHead, measure, openTail, tailOf } from "../mods/agent-threads/budget.js";
 import {
   END_AGAIN_MS, OLDER_WAIT, WIN_BULK, WIN_KEEP, WIN_PAGE, canPage, endNote, endOff, endOk, endRetry, endShift, letGo, loadOlder, numOf, olderHit, olderHits,
-  tailShift, olderPlan, openAtEnd, openEnd, pageOlder, reach, shownNote, sideOn, unreach, winOf, forgetWin,
+  stepBack, tailShift, olderPlan, openAtEnd, openEnd, pageOlder, reach, shownNote, sideOn, unreach, winOf, forgetWin,
 } from "../mods/agent-threads/endwin.js";
 import { capabilities, failure, fromWire } from "../mods/agent-threads/server/protocol.js";
 import { ID, heldRead, session } from "./endwin-harness.js";
@@ -136,6 +136,19 @@ test("the turns of a tail that left some out each move to their own place, whate
   expect(tailShift(left, ts(4, 5, 7, 8), [-5, -4, -2, -1])).toBe(-1);
   // The budget let go of the tail's first turn meanwhile.
   expect(places({ turns: ts(5, 7, 9), endTail: { at: [-6, -5, -3, -1] } }, all)).toEqual(["p5", "p7", "p9"]);
+});
+
+test("a place in a turn that is gone goes to the nearest turn before it that stays", () => {
+  // Turns 1, 3 and 4 go; turn 2 takes the number 1 and turn 5 the number 2.
+  const k = (n) => ({ 2: 1, 5: 3 })[n] ?? n;
+  const p = { sel: "0:4", topKey: "tr:0:3:1", tsel: "0:5", ttop: "1:4", tselAuto: "0:1", tnewest: null, scrollTo: { key: "0:3", how: "top", or: ["0:4"] } };
+  stepBack(p, 0, k);
+  // Still by the old numbers: the keys move after it. None stays before turn 1.
+  expect(p).toEqual({ sel: "0:2", topKey: "0:2", tsel: "0:5", ttop: "1:4", tselAuto: "0:1", tnewest: null, scrollTo: { key: "0:2", how: "top", or: ["0:4"] } });
+  // Turns that go from the front, as in a trim, leave every place to it.
+  const q = { sel: "0:1" };
+  stepBack(q, 0, 2);
+  expect(q).toEqual({ sel: "0:1" });
 });
 
 test("a session of 130 turns opens with its newest 50 numbered 81 to 130, and the read goes on from its cursor", async () => {
