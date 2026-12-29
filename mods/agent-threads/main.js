@@ -234,6 +234,15 @@ const DETAIL_SETTLE_MS = 150;
 const DETAIL_WAIT_MS = 10000;
 // calls.sh --detail prints no whole input for these: their Input tab shows the summary.
 const NO_WHOLE = new Set(["opencode"]);
+// Whether all is known of a call's whole input (its cache entry c): read, or not there. A tail
+// read that found none settles nothing, as the input can be before the file's last part: one read
+// of the whole file is due (miss "due"), and once it is made there is no second one (false).
+const wholeKnown = (c, file) => NO_WHOLE.has(harnessOfFile(file)) || typeof c?.whole === "string" || (c?.whole === null && (c.miss ?? false) === false);
+// Whether the detail has nothing to read for a call at a session version. A read that found
+// nothing, or failed, waits for the session to move before another. miss is a number after a read
+// of the whole file that failed: the version it failed at, which a later read by the Chat leaves.
+const detailSettled = (c, file, version) => Boolean(c) && c.st !== "wait"
+  && (c.st !== "ok" ? c.ver === version : typeof c.miss === "number" ? c.miss === version : wholeKnown(c, file) && (c.out != null || c.ver === version));
 // A clear colour, for what a hover reveals.
 const CLEAR = "#00000000";
 // The Jump to latest pill's height and its gap over the footer.
@@ -1902,10 +1911,8 @@ export default class Threads extends View {
     if (s?.file !== w.file || (s?.on ?? null) !== (w.on ?? null)) return false;
     const c = this.calls.get(w.key);
     if (!c || c.st === "wait") return true;
-    const whole = NO_WHOLE.has(harnessOfFile(w.file)) || c.whole !== undefined;
-    const settled = c.st !== "ok" ? c.ver === s.version : whole && (c.out != null || c.ver === s.version);
     // Its pages too (pagepane.js).
-    return !settled || !c.view || pageBusy(this);
+    return !detailSettled(c, w.file, s.version) || !c.view || pageBusy(this);
   }
   // Something happened in the pane: the 120 ms timer runs from now, for FAST_IDLE_MS at least.
   fastWake(cx) {
@@ -5868,8 +5875,10 @@ export default class Threads extends View {
     // Kept by machine too (callKey), and read on that machine (on).
     const key = this.callKey(s, r.call);
     const w = this.dwant;
-    if (w?.key === key) return w;
-    return { key, file: s.file, on: s.on ?? null, srv: Boolean(s.srv), id: r.call, si: r.si, at: now(), shell: toolKind(r.tool) === "command", tail: r.lk === "running" };
+    const tail = r.lk === "running";
+    // The same call goes on as it was, but a call that ended meanwhile is no running one.
+    if (w?.key === key) return w.tail === tail ? w : { ...w, tail };
+    return { key, file: s.file, on: s.on ?? null, srv: Boolean(s.srv), id: r.call, si: r.si, at: now(), shell: toolKind(r.tool) === "command", tail };
   }
   // From the 120 ms timer: reads the wanted call once its selection is DETAIL_SETTLE_MS old and
   // its entry has no result, no whole input or no cut texts. An entry with a result is final at
@@ -5887,19 +5896,15 @@ export default class Threads extends View {
     if (s?.file !== w.file || (s?.on ?? null) !== (w.on ?? null)) return;
     const c = this.calls.get(w.key);
     if (c?.st === "wait" && now() - (c.waitAt ?? 0) < DETAIL_WAIT_MS) return;
-    // whole: the entry was read with --detail (whole is then a string, or null when none came).
-    const whole = NO_WHOLE.has(harnessOfFile(w.file)) || c?.whole !== undefined;
-    // A read that found nothing, or failed, waits for the session to move before another.
-    const settled = c && c.st !== "wait" && (c.st !== "ok" ? c.ver === s.version : whole && (c.out != null || c.ver === s.version));
-    if (settled) {
+    if (detailSettled(c, w.file, s.version)) {
       const seen = c.view ? c : { ...c, view: callView(c, w.shell) };
       if (seen !== c) { this.calls.set(w.key, seen); cx.notify(); }
       pageTick(this, cx, w, seen, () => gpuiBase.ScrollHandle?.new?.() ?? null);
       return;
     }
-    // --tail only for an entry whose whole input is known (or a running call): a call the Chat
-    // read before the file's last part has none, and a tail read would never find it.
-    this.detailRead(cx, w, s.version, (Boolean(c) && whole) || w.tail);
+    // --tail only for an entry whose whole input is known, or for a running call's first read: a
+    // call the Chat read before the file's last part has none, and a tail read would never find it.
+    this.detailRead(cx, w, s.version, c && wholeKnown(c, w.file) ? true : w.tail && c?.whole === undefined);
   }
   // One run of calls.sh --detail for the wanted call. Its answer is one assignment to the entry,
   // kept only if no later request took the entry since (tok); the frame it asks for draws the
@@ -5908,7 +5913,11 @@ export default class Threads extends View {
   // else: callVer is the Chat's rows key, and the Chat's turns need not build again for it.
   detailRead(cx, w, ver, tail) {
     const tok = (this.callTok = (this.callTok ?? 0) + 1);
-    this.calls.set(w.key, { ...this.calls.get(w.key), st: "wait", tok, waitAt: now(), detail: true, chat: false });
+    // The entry this read takes over may be one the Chat waits for: marked by wantCalls, or read
+    // by the Chat's own queue, whose answer then has no entry to land in. Its mark goes on.
+    const old = this.calls.get(w.key);
+    const chat = old?.st === "wait" && (old.chat === true || !old.detail);
+    this.calls.set(w.key, { ...old, st: "wait", tok, waitAt: now(), detail: true, chat });
     cx.spawn(async (cx) => {
       let got = null;
       let ok = false;
@@ -5923,9 +5932,12 @@ export default class Threads extends View {
       const was = this.calls.get(w.key);
       if (!was || was.tok !== tok) return;
       // A read that finds nothing new keeps what the entry had.
-      const c = got || was.input != null ? { ...was, ...got, st: "ok", ver } : { st: ok ? "none" : "err", ver };
+      const c = got || was.input != null || was.out != null ? { ...was, ...got, st: "ok", ver } : { st: ok ? "none" : "err", ver };
       // Read with --detail: whole is known now, as null when calls.sh printed none.
       c.whole = got?.whole ?? was.whole ?? null;
+      if (c.whole != null || NO_WHOLE.has(harnessOfFile(w.file))) c.miss = false;
+      else if (tail) c.miss = was.miss ?? "due";
+      else c.miss = ok ? false : ver;
       c.view = callView(c, w.shell);
       delete c.detail;
       delete c.chat;
@@ -15834,7 +15846,7 @@ export default class Threads extends View {
       if (st) return [dim(`${pre}-state`, st)];
       if (pg) return paged(pre).filter(Boolean);
       return [textBox(`${pre}-text`, v?.input?.text ?? String(c?.whole ?? c?.input ?? "")),
-        v?.summary ? dim(`${pre}-summary`, "The summary only: Threads does not read this agent's whole input") : null].filter(Boolean);
+        v?.summary ? dim(`${pre}-summary`, `The summary only: ${c?.miss === "due" ? "the whole input is being read" : typeof c?.miss === "number" ? "the whole input could not be read" : "Threads does not read this agent's whole input"}`) : null].filter(Boolean);
     };
     const resultPart = (pre) => {
       const st = bodyState(c, "result", { open });

@@ -288,7 +288,7 @@ const outLong = (out) => String(out).length >= OUT_CAP && chars(String(out)) >= 
 export function bodyState(c, tab, { open = false } = {}) {
   if (!c || (c.st === "wait" && c.out == null && c.input == null)) return "Reading…";
   if (c.st === "err") return "Could not read this call";
-  if (tab === "input") return c.whole != null || c.input != null ? null : c.st === "wait" ? "Reading…" : "No input recorded";
+  if (tab === "input") return c.whole != null || c.input != null ? null : c.st === "wait" || (c.st === "ok" && c.miss === "due") ? "Reading…" : typeof c.miss === "number" ? "Could not read this call" : "No input recorded";
   if (c.out == null) return c.st === "wait" ? "Reading…" : open || c.st === "ok" ? "No result yet" : "Could not read this call";
   // A result as long as the first read keeps (OUT_CAP) may have more than its white space:
   // its pages show what it has (callView outMore).
