@@ -539,7 +539,7 @@ The server keeps the read of the last four subagents asked for, so a second requ
 
 ### `export`
 
-Answers the session in the trajectory form: ATIF (Agent Trajectory Interchange Format), version 1.7, the format the Harbor project uses. It is the session `core/atif.js` writes on the command line for the same file: every step, each call with its whole input and result, and the subagents' own trajectories. The server runs that same code, in a process of its own. It asks nothing of the session the server holds, and its temporary files are gone when it ends.
+Answers the session in the trajectory form: ATIF (Agent Trajectory Interchange Format), version 1.7, the format the Harbor project uses. It is the session `core/atif.js` writes on the command line for the same file: every step, each call with its whole input and its result (up to 4,194,304 characters, then a marker with the whole length), and the subagents' own trajectories. The server runs that same code, in a process of its own. It asks nothing of the session the server holds, and its temporary files are gone when it ends.
 
 **An export is as sensitive as the transcript.** Whatever a tool printed, a secret included, is in it.
 
