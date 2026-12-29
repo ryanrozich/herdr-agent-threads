@@ -139,18 +139,33 @@ test("a server that never has the page in time is read from the top with the old
 test("a re-read that fails keeps the turns under the error banner, and the next read goes on", async () => {
   const { st, v, cx, s } = await shown(130);
   const hook = H.rpcHook;
+  // The follow of the new server has the pane read again as soon as a read has failed, over and
+  // over, so the pane is hardly ever between two reads. The second read is held out: that it came
+  // says the first one ended, and what the pane shows is looked at while it reads.
+  let go;
+  const gate = new Promise((r) => { go = r; });
+  let failed = 0;
+  let out = false;
   st.replace();
-  H.rpcHook = async (on, req) => (req.op === "turns" && req.since == null
-    ? failure(req.id, "internal", "a made-up failure") : hook(on, req));
+  H.rpcHook = async (on, req) => {
+    if (req.op !== "turns" || req.since != null) return hook(on, req);
+    if (failed) { out = true; await gate; }
+    if (req.from !== "end") failed++;
+    return failure(req.id, "internal", "a made-up failure");
+  };
   v.read(cx);
-  expect(await waitFor(() => Boolean(s.error) && !v.reading)).toBe(true);
+  expect(await waitFor(() => out)).toBe(true);
+  expect(v.reading).toBe(true);
+  expect(s.error).toContain("a made-up failure");
   expect(prompts(s)).toEqual(range(81, 130));
   expect(v.bannerTitles()).toContain("Could not read the transcript");
   expect(texts(v, cx)).not.toContain(SIGN);
   H.rpcHook = hook;
   v.read(cx);
+  go();
   expect(await waitFor(() => renewed(v) && !s.error)).toBe(true);
   expect(prompts(s)).toEqual(range(81, 130));
+  expect(v.bannerTitles()).not.toContain("Could not read the transcript");
 }, 60000);
 
 test("a server replaced again while the pane reads the session again is asked once more", async () => {
@@ -356,7 +371,12 @@ for (const more of [0, 2, 570]) {
     expect(winOf(s).by === v).toBe(true);
     expect(await pageUntil(v, cx, () => winOf(s).floor === 0)).toBe(true);
     expect(v.findTurn(v.sel).prompt).toBe("prompt 1");
-    expect(v.scrollTo?.key).toBe("0:1");
+    // The next draw takes the jump's scroll. One of the read's own draws (watch) may have taken it
+    // already: the ask of the list is then still due.
+    frame(v, cx);
+    cx.flush(60);
+    expect(v.rows()[v.scrollAsk?.i]?.key).toBe("0:1");
+    expect(v.scrollAsk.how).toBe("center");
     expect(v.follow).toBe(false);
   }, 60000);
 }

@@ -37,6 +37,24 @@ export const END_AGAIN_MS = 250;
 export const OLDER_WAIT = Object.freeze([1000, 5000, 30000]);
 // The revision of turns that has before (server/protocol.js capabilities).
 export const END_REV = 3;
+// Over a link to another machine a page is held to bytes too (fill, revision 4 of turns), since a
+// page of 50 whole turns can take longer than Herdr lets a call run: FAR_FILL for the first page
+// and one a reader is near, FAR_BULK for one that reaches back, and no reply there over FAR_MAX (a
+// larger turn comes in pieces of that). A session opened so has few turns, so the pages before
+// come after it unasked, FAR_PAGES of them at most, until it holds FAR_TURNS, and on to a whole
+// page while all it holds fits the pane, where there is nothing to scroll.
+export const FAR_FILL = 96 * 1024;
+export const FAR_BULK = 384 * 1024;
+export const FAR_MAX = 384 * 1024;
+export const FAR_PAGES = 4;
+export const FAR_TURNS = 20;
+export const FAR_REV = 4;
+export const farOk = (caps) => (caps?.turns?.rev ?? 0) >= FAR_REV;
+// A turns request (f) for a session on machine on, held to those bytes.
+export function farAsk(on, caps, f) {
+  if (!on || !farOk(caps)) return f;
+  return f.from === "end" ? { ...f, fill: f.limit > WIN_PAGE ? FAR_BULK : FAR_FILL, max: FAR_MAX } : { ...f, max: FAR_MAX };
+}
 const LINKS = ["answeredIn", "answeredBy"];
 // The keys whose numbers are not a turn's (budget.js shiftKey's own list).
 const NOT_A_TURN = /^(day|hid|pday|pins|tail|empty|div|sess|old):/;
@@ -268,6 +286,7 @@ export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
     s.cursor = r.cursor;
     const w = WIN.get(s);
     if (w) Object.assign(w, { fails: 0, wait: 0 });
+    if (s.on && cut && farOk(io.caps)) winOf(s).more = FAR_PAGES;
   }
   // Every pane on the session names its turns by their new numbers, now.
   const k = was != null ? cut - was : old.length ? moved : 0;
@@ -384,7 +403,7 @@ export async function pageOlder(s, io, limit, waits = OLDER_WAIT) {
     w.fails++;
     pause = got === "wait" ? END_AGAIN_MS : waits[Math.min(w.fails, waits.length) - 1];
     w.wait = Date.now() + pause;
-  } else if (got === "came") Object.assign(w, { fails: 0, wait: 0 });
+  } else if (got === "came") Object.assign(w, { fails: 0, wait: 0, ...(w.more ? { more: w.more - 1 } : {}) });
   if (w.floor && (got === "off" || !stands(s, w))) unreach(s);
   return { got, pause, land: landed(s, io.pane) };
 }
@@ -510,7 +529,16 @@ export function olderPlan(p, s, { caps, all = false, room = true } = {}) {
     const pin = pinFloor(p, s);
     return pin ? { limit: Math.min(WIN_BULK, cut - pin + 1) } : null;
   }
-  return nearOldest(p, s) ? { limit: WIN_PAGE } : null;
+  if (nearOldest(p, s)) return { limit: WIN_PAGE };
+  return moreAfter(p, s, w) ? { limit: WIN_PAGE - s.turns.length } : null;
+}
+// Whether the pages before a first page held to bytes (FAR_FILL) still come unasked for pane p.
+function moreAfter(p, s, w) {
+  if (w?.more == null || s.turns.length >= WIN_PAGE || p.current() !== s) return false;
+  if (w.more > 0 && s.turns.length < FAR_TURNS) return true;
+  const top = p.topKey;
+  const si = p.sessions.indexOf(s);
+  return Boolean(p.bottomShown && !p.toBottom && !p.scrollTo && !p.query && p.view !== "pinned" && (top === `tail:${si}` || top === `skip:${si}:head` || (turnIn(top, si) > 0 && !heldBefore(s.turns, turnIn(top, si)))));
 }
 // The number of the turn of session si a key names: a turn's key, or a part's with the turn's
 // "si:n" after its prefix (budget.js shiftKey). 0 for any other row, or another session's.
@@ -785,7 +813,10 @@ export function renewIn(p, s, t) {
     if (start) p.trimmedAll(s, start);
     for (const x of panes) if (x.follow && x.current() === s) x.sel = null;
   }
+  const more = WIN.get(t)?.more;
   forgetWin(s);
+  forgetWin(t);
+  if (more != null && droppedOf(s)) winOf(s).more = more;
   forgetSize(t);
   delete s.srvKeep;
   // The jump is the newer word on where that reader goes, so it is not replaced by the place
