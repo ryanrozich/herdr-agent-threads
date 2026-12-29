@@ -600,7 +600,7 @@ A pin:
 
 ### `pins.save`
 
-Changes a session's pins: the list sent takes the place of the one the client read. It is refused when the pins changed since, so no pin is lost. Open panes show a save within a second or so.
+Changes a session's pins: the list sent takes the place of the one the client read. It is refused when the pins changed since. Open panes show a save within a second or so: they watch the folder `pins.json` is in. When that file is a link to one in another folder, a pane shows the save the next time it reads the file.
 
 | Request field | Value |
 | --- | --- |
@@ -612,9 +612,12 @@ Reply: `pins` and `version`, as they are now.
 
 When the pins are at another version the error is `conflict`, whose `version` field says which. Read them again, put the change in, and save at that version.
 
-This is the one op that writes a file of a person's, and `pins.json` is the only one it writes. The other sessions in it stay as they are, except that those with no change for 90 days are left out, as in a pane's own save. A machine with no Herdr folder answers `bad_request`. A pins file that does not parse answers `read_failed` and is left alone.
+This is the one op that writes a file of a person's, and `pins.json` is the only one it writes. The other sessions in it stay as they are, except that those with no change for 90 days are left out, and those past the 200 changed last, as in a pane's own save. A machine with no Herdr folder answers `bad_request`. A pins file that does not parse, or cannot be read or written, answers `read_failed` and is left alone.
 
-**What the version does not cover.** A pane saves the pins as it has them, without a version. A pin changed in a pane in the same moment on the same session is written over the client's save.
+**What the version does not cover.** Two cases can still lose a save that was answered with its pins:
+
+- A pane saves the pins of a session as it has them, without a version, up to about 3 seconds after something of them changed there. Scrolling in an open pinned turn is such a change, since the pane keeps the place. A client's save of the same session in that time is written over, and one the pane was not told of (a linked file) can be written over later too.
+- Two servers that write in the same moment, such as the daemon and a `server/serve.js`, or daemons of two versions of the mod. The later one's file takes the place of the other's, for every session in it. Within one server saves go one after the other.
 
 ## Sender rules
 

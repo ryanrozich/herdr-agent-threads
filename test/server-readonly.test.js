@@ -139,7 +139,7 @@ test("writePins writes only pins.json: beside it under a name of its own, then i
   expect(body.slice(0, 3)).toEqual(["let file = pinsFile(appHome);", "mkdirSync(dirname(file), { recursive: true });", "try { file = realpathSync(file); } catch { /* no file yet */ }"]);
   expect(body).toContain("const temp = `${file}.${process.pid}.tmp`;");
   const writes = body.flatMap((l) => [...l.matchAll(new RegExp(`${WRITES.source}\\((.*?)[,)]`, "g"))].map((m) => `${m[1]} ${m.at(-1)}`));
-  expect(writes).toEqual(["mkdirSync dirname(file", "writeFileSync temp", "unlinkSync temp", "renameSync temp", "unlinkSync temp"]);
+  expect(writes).toEqual(["mkdirSync dirname(file", "writeFileSync temp", "chmodSync temp", "unlinkSync temp", "renameSync temp", "unlinkSync temp"]);
   expect(body.filter((l) => /^(let |const )?(file|temp) = /.test(l)).length).toBe(2);
   expect(lines).toContain('export const pinsFile = (appHome) => join(appHome, "data/agent-threads/pins.json");');
 });

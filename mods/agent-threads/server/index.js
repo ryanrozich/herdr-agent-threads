@@ -1011,7 +1011,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   }
   // With no await in it, so of two saves at one version the second finds the first's.
   function pinsSave(req) {
-    const got = savePins(appHome, pinsKey(req), req.version, req.pins, now());
+    let got = null;
+    try { got = savePins(appHome, pinsKey(req), req.version, req.pins, now()); } catch (err) { got = { error: `pins.json cannot be saved (${err.code ?? "no code"})` }; }
     if (got.none) return JSON.stringify(failure(req.id, "bad_request", "this machine has no Herdr folder to keep pins in", req.v));
     if (got.error) return JSON.stringify(failure(req.id, "read_failed", got.error, req.v));
     if (got.stale) return JSON.stringify(failure(req.id, "conflict", `the pins changed: they are at version ${got.stale}`, req.v, { version: got.stale }));

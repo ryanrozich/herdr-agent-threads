@@ -2,10 +2,10 @@
 // pins at the version it read them at, a change made on a stale version is refused with nothing
 // lost, and no file but pins.json changes. Everything here is made up.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PIN_LIMIT, parsePins, pinsText } from "../mods/agent-threads/pins.js";
+import { PIN_LIMIT, parsePins, partOf, pinsText } from "../mods/agent-threads/pins.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { pinsFile, writePins } from "../mods/agent-threads/server/pins.js";
 import { PINS_BYTES, capabilities, check } from "../mods/agent-threads/server/protocol.js";
@@ -118,15 +118,41 @@ test("a field a pin has that the server does not know is kept, and a list that i
   expect(M.read()[KEY].pins).toEqual([odd, pin(2)]);
 });
 
+test("a pin saved by a pane comes back as it was, at every place a pane can give it", async () => {
+  const places = [partOf("0:7", "0:7"), partOf("md:0:7:0.2", "0:7"), partOf("im:0:7", "0:7")];
+  expect(places).toEqual([["head"], ["md", "0.2"], ["im", null]]);
+  const pins = places.map((anchor, i) => ({ ...pin(i + 1), anchor }));
+  const M = machine(store({ [KEY]: pins }));
+  const got = (await M.ask("pins")).ok;
+  expect((await M.ask("pins.save", { version: got.version, pins: [...got.pins, pin(4)] })).ok.pins).toEqual([...pins, pin(4)]);
+});
+
+test("the pins of a session on another machine are saved under that machine's name", async () => {
+  const M = machine(store({ [KEY]: [pin(1)], [`mini|${KEY}`]: [pin(2)] }));
+  const { version } = (await M.ask("pins", { on: "mini" })).ok;
+  await M.ask("pins.save", { on: "mini", version, pins: [pin(3)] });
+  expect(M.read()).toMatchObject({ [KEY]: { pins: [pin(1)] }, [`mini|${KEY}`]: { pins: [pin(3)] } });
+});
+
+test("a save lets go of sessions with no change for 90 days, and keeps the rest", async () => {
+  const day = 86400000;
+  const at = (days) => Date.now() - days * day;
+  const M = machine(JSON.stringify({ version: 1, sessions: { "claude:old": { at: at(91), pins: [pin(1)] }, "claude:late": { at: at(89), pins: [pin(2)] } } }));
+  const { version } = (await M.ask("pins")).ok;
+  await M.ask("pins.save", { version, pins: [pin(3)] });
+  expect(Object.keys(M.read()).sort()).toEqual([KEY, "claude:late"].sort());
+});
+
 test("a linked pins file stays a link and keeps its mode", async () => {
   const M = machine(null);
   const real = join(dir, "dotfiles-pins.json");
-  writeFileSync(real, store({ [KEY]: [pin(1)] }), { mode: 0o640 });
+  writeFileSync(real, store({ [KEY]: [pin(1)] }));
+  chmodSync(real, 0o664);
   symlinkSync(real, pinsFile(M.appHome));
   const { version } = (await M.ask("pins")).ok;
   expect((await M.ask("pins.save", { version, pins: [pin(2)] })).ok.pins).toEqual([pin(2)]);
   expect(lstatSync(pinsFile(M.appHome)).isSymbolicLink()).toBe(true);
-  expect(statSync(real).mode & 0o777).toBe(0o640);
+  expect(statSync(real).mode & 0o777).toBe(0o664);
   expect(M.read()[KEY].pins).toEqual([pin(2)]);
 });
 
@@ -135,6 +161,9 @@ test("a pins file that does not parse is left alone, and a machine with no Herdr
   const M = machine(torn);
   expect((await M.ask("pins.save", { version: "0", pins: [] })).error.code).toBe("read_failed");
   expect(files(M.appHome)).toEqual({ "data/agent-threads/pins.json": torn });
+  const D = machine(null);
+  mkdirSync(pinsFile(D.appHome));
+  expect((await D.ask("pins.save", { version: "0", pins: [] })).error).toMatchObject({ code: "read_failed", message: "pins.json cannot be saved (EISDIR)" });
   const away = join(dir, "no-herdr-here");
   const S = machine(null, { appHome: away });
   const { version } = (await S.ask("pins")).ok;
@@ -150,6 +179,8 @@ test("hello lists the op, and a list the pane could not hold is refused by the f
   expect(why(undefined)).toContain("pins must be a list");
   expect(why([], { version: "" })).toContain("version");
   expect(why([], { on: "" })).toContain("on must be");
+  expect(why([{ ...pin(1), id: "x".repeat(257) }])).toContain("pins[0].id");
+  for (const anchor of [[], ["md", "0.2", "1"], [1], ["md", 2]]) expect(why([{ ...pin(1), anchor }])).toContain("pins[0].anchor");
   expect(why(Array.from({ length: PIN_LIMIT + 1 }, (_, i) => pin(i + 1)))).toContain(`at most ${PIN_LIMIT}`);
   expect(why([pin(1), pin(1)])).toContain("twice");
   for (const [k, v] of [["id", ""], ["n", 0], ["text", "x".repeat(81)], ["at", "now"], ["seen", { len: 1 }], ["anchor", "md"]]) expect(why([{ ...pin(1), [k]: v }])).toContain(`pins[0].${k}`);

@@ -156,7 +156,7 @@ function pinsShape(pins) {
     if (!isInt(p.at) || p.at < 0) return bad(`pins[${i}].at must be a time in milliseconds`);
     if (!p.seen || !isInt(p.seen.len) || !isInt(p.seen.fu) || p.seen.len < 0 || p.seen.fu < 0) return bad(`pins[${i}].seen must be { len, fu }, integers >= 0`);
     const a = p.anchor;
-    if (a != null && !(Array.isArray(a) && a.length === 2 && isStr(a[0]) && (a[1] === null || isStr(a[1])))) return bad(`pins[${i}].anchor must be [part, place] or null`);
+    if (a != null && !(Array.isArray(a) && (a.length === 1 || a.length === 2) && isStr(a[0]) && (a[1] == null || isStr(a[1])))) return bad(`pins[${i}].anchor must be [part], [part, place] or null`);
   }
   return utf8Length(JSON.stringify(pins)) <= PINS_BYTES ? null : bad(`pins must take at most ${PINS_BYTES} bytes`);
 }

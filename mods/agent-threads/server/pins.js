@@ -3,7 +3,7 @@
 // for each request, so an answer has what a pane saved a moment ago, and a save (writePins) goes
 // over what it holds then. This is the only file of a person's that the server writes.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { idOfFile } from "../core/ids.js";
 import { parsePins, pinsText } from "../core/pinfile.js";
@@ -38,12 +38,13 @@ export function pinsRead(appHome) {
 export function pinsOf(text, key) {
   const { store, error } = parsePins(text);
   const pins = store.sessions[key]?.pins ?? [];
-  return { error, pins, version: pinsVersion(pins) };
+  return { store, error, pins, version: pinsVersion(pins) };
 }
 
 // Puts text in the pins file in place of before (null for no file): written whole beside it and
 // then renamed, so no reader sees half of one. false, and nothing changed, when the file no
-// longer holds before. A link is followed and stays one, and the file keeps its mode.
+// longer holds before. A link to a file is followed and stays one, and the file keeps its mode.
+// Between the last look and the rename another process can still write: its save is then lost.
 export function writePins(appHome, text, before) {
   let file = pinsFile(appHome);
   mkdirSync(dirname(file), { recursive: true });
@@ -52,7 +53,9 @@ export function writePins(appHome, text, before) {
   try { mode = statSync(file).mode & 0o777; } catch { /* no file yet */ }
   const temp = `${file}.${process.pid}.tmp`;
   try {
-    writeFileSync(temp, text, { mode });
+    writeFileSync(temp, text, { mode: 0o600 });
+    // Set after, so the umask takes nothing from it.
+    chmodSync(temp, mode);
     if (pinsRead(appHome) !== before) { unlinkSync(temp); return false; }
     renameSync(temp, file);
     return true;
