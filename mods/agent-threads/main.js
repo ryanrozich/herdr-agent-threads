@@ -5615,9 +5615,10 @@ export default class Threads extends View {
         const box = outLines(c?.out, true, outWhole(c) ? 0 : c?.lines);
         const rows = box.lines.length ? Math.max(1, codeRows(box.lines.join("\n"), this.outPer())) : 1;
         const more = rows > OUT.SHOW;
+        const view = box.cut || box.clipped;
         out.push({ ...item, live: false, kind: "cout", key: `co:${key}:${i}:${j}`, id, gi: i, ci: j, all, going, name,
-          st: c?.st ?? "wait", box, rows, shown: all && more && !box.cut ? rows : Math.min(OUT.SHOW, rows) });
-        if (box.cut) out.push({ ...item, live: false, kind: "oall", key: `oa:${key}:${i}:${j}`, id, name, view: true, total: box.total });
+          st: c?.st ?? "wait", box, rows, shown: all && more && !view ? rows : Math.min(OUT.SHOW, rows) });
+        if (view) out.push({ ...item, live: false, kind: "oall", key: `oa:${key}:${i}:${j}`, id, name, view: true, total: box.total });
         else if (more) out.push({ ...item, live: false, kind: "oall", key: `oa:${key}:${i}:${j}`, id, name, all, left: rows - OUT.SHOW });
       });
       if (st.count > st.calls.length) out.push({ ...item, live: false, kind: "call", key: `cl:${key}:${i}:more`, more: st.count - st.calls.length });
@@ -14792,7 +14793,7 @@ export default class Threads extends View {
             .child(div().w_full().min_w(0).h(Math.max(1, r.shown) * OUT.LINE).overflow_hidden()
               .child(div().w_full().flex_none().h(Math.max(1, r.rows) * OUT.LINE).child(inner))));
       }
-      case "oall": return div().pl(18).child(this.showAllRow(t, r.view ? `Open all ${r.total.toLocaleString()} lines in a viewer` : r.all ? "Show less" : `Show all · ${plural(r.left, "more row")}`,
+      case "oall": return div().pl(18).child(this.showAllRow(t, r.view ? (r.total > 1 ? `Open all ${r.total.toLocaleString()} lines in a viewer` : "Open the whole line in a viewer") : r.all ? "Show less" : `Show all · ${plural(r.left, "more row")}`,
         r.view ? "panel-right" : r.all ? "chevron-up" : "chevron-down"));
       case "wspin":
         return h_flex().mt(STEP_GAP).h(GROUP_H).gap(6).items_center().text_size(12.5).text_color(t.working)

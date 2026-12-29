@@ -41,7 +41,7 @@ select json_object('id', id, 'k', 'in',
 from o
 union all
 -- A result that fills the panel's 24 KB also has its whole length (calls.sh outmore).
--- length() stops at a NUL, so a result with one gives no length: there may be more.
+-- SQLite stops at a NUL, in length() as in a text it prints, so a result with one gives no length.
 select json_patch(json_object('id', id, 'k', 'out',
   'ts', case when t1 is null then null else strftime('%Y-%m-%dT%H:%M:%fZ', t1 / 1000.0, 'unixepoch') end,
   'err', json(failed),

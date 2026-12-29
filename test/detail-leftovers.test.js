@@ -144,6 +144,9 @@ test("the output viewer says more is not shown only of a result that has more", 
   // Exactly as long as the first read keeps: all of it is there.
   const exact = (await viewer(text(OUT_CAP))).open();
   expect([exact.output.more, exact.note, exact.said.includes("1 line")]).toEqual([false, false, true]);
+  // One character less is whole with no length given, though JavaScript counts its emoji as two.
+  const under = await viewer(text(OUT_CAP - 1));
+  expect([under.entry().chars, under.open().output.more]).toEqual([null, false]);
   // One character more is cut.
   const cut = (await viewer(text(OUT_CAP + 1))).open();
   expect([cut.output.more, cut.note, cut.said.includes("1 line in the first 24 KB")]).toEqual([true, true, true]);
@@ -202,6 +205,12 @@ test("the row that opens the viewer counts the lines as the viewer does, and a s
   expect((await rows("one\ntwo\nthree\n")).link).toBeNull();
   const long = await rows(`${Array.from({ length: 450 }, (_, i) => `row ${i}`).join("\n")}\n`);
   expect([long.link.view, long.link.total, long.open().output.total]).toEqual([true, 450, 450]);
+  // A line longer than the box keeps is whole in the viewer only, with a last line end or not.
+  for (const end of ["", "\n"]) {
+    const wide = await rows(`${"y".repeat(10000)}${end}`);
+    expect([wide.link?.view, wide.link?.total, wide.open().output.text.length]).toEqual([true, 1, 10000 + end.length]);
+    expect((await rows(`${"y".repeat(2000)}${end}`)).link?.view).toBeFalsy();
+  }
   // One that is cut goes by the whole result's count, as the viewer does.
   const cut = await rows(Array.from({ length: 5000 }, (_, i) => `row ${i} of the log`).join("\n"));
   expect([cut.link.view, cut.link.total, cut.open().output.total]).toEqual([true, 5000, 5000]);

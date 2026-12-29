@@ -2293,8 +2293,10 @@ export function outLines(out, all = true, lines = 0) {
   const list = String(out ?? "").replace(/\r\n?/g, "\n").replace(/\n+$/, "").split("\n");
   if (list.length === 1 && list[0] === "") return { lines: [], total: 0, cut: false };
   const total = Math.max(list.length, Number(lines) || 0);
-  const shown = list.slice(0, all ? OUT.MAX : OUT.SHOW).map((l) => l.replace(/\t/g, "    ").slice(0, OUT.CHARS));
-  return { lines: shown, total, cut: total > shown.length };
+  const long = list.slice(0, all ? OUT.MAX : OUT.SHOW).map((l) => l.replace(/\t/g, "    "));
+  const shown = long.map((l) => l.slice(0, OUT.CHARS));
+  // clipped: a line is longer than the box keeps, so the rest of it is in the viewer only.
+  return { lines: shown, total, cut: total > shown.length, clipped: long.some((l) => l.length > OUT.CHARS) };
 }
 // The output box's height: its lines, or one line saying there are none, inside its padding
 // and 1 px border, 2 px above and below, and the Show all row when lines are left out or all
