@@ -29,7 +29,11 @@ export const IN_CAP = 16384;
 // read keeps, or one whose whole length (chars, calls.sh) is no longer than that. By the cap and
 // never by the text's own length, which can differ from SQLite's count of the same text (half of
 // a surrogate pair). A server or script from before chars gives none: then there may be more.
-export const outWhole = (c) => chars(String(c?.out ?? "")) < OUT_CAP || (c.chars != null && c.chars <= OUT_CAP);
+// Its length in UTF-16 units settles a short one at once: a row asks this as it is made.
+export const outWhole = (c) => {
+  const out = String(c?.out ?? "");
+  return out.length < OUT_CAP || (c.chars != null ? c.chars <= OUT_CAP : chars(out) < OUT_CAP);
+};
 // Copy reads the whole text first in pages of COPY_PAGE, and stops at COPY_MAX characters.
 export const COPY_PAGE = 524288;
 export const COPY_MAX = 4194304;
