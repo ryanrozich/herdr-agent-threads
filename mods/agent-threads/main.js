@@ -163,7 +163,7 @@ import("./build.js")
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
 import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
-  holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
+  holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine, windowPanes } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
@@ -1823,6 +1823,7 @@ export default class Threads extends View {
       // (budget.js sweepGhosts), unless this timer itself was held up (a sleep).
       if (this.mem) { const at = Date.now(); if (this.lastTick == null || at - this.lastTick <= TICK_GAP) sweepGhosts(this.mem, at); this.mem.beat = at; pruneWindow(); }
       this.watchRead(cx);
+      this.wsTend(cx);
       if (this.readHeld && !this.prefsLoaded) { this.prefsLate = true; this.read(cx); }
       // While the window is not on screen, only the beat above, a read already under way and a
       // pin save that is due go on.
@@ -3892,6 +3893,22 @@ export default class Threads extends View {
     if (!this.wsSubbed || this.wsSubbed === this.current()) return;
     this.wsSubbed = null;
     windowState().ws?.unsubscribe(this);
+  }
+  // From the 1 s clock, hidden or not: the server ends after its idle time once nothing is
+  // followed, and the link would start it again each time. So a pane whose session no pane on it
+  // follows (the one that did closed, or moved on) follows it from here, asked once (wsFollow).
+  // With no pane on a session of this computer, nor one held by its end (its older pages come over
+  // the link), the window lets the link go, as no failure: the next such session opens another.
+  wsTend(cx) {
+    const w = windowState();
+    const link = w.ws;
+    if (!link || link.state === "down") return;
+    const s = this.current();
+    if (s && !s.on && s.srv && s.loaded && !s.endTail && this.localOn() && !readerOf(s) && !sharers(s).some((p) => p.wsSubbed === s)) this.wsFollow(s, cx);
+    if (link.subs.size || link.pending.size || link.queue.length) return;
+    if (windowPanes().some((p) => p.sessions?.some((x) => !x.on && (x.endTail || x === p.current())))) return;
+    w.ws = null;
+    link.close();
   }
   // Follows session s by this computer's server's pushes (one subscription per pane): a change
   // is read with turns since the cursor, or with the push itself when it covers the cursor

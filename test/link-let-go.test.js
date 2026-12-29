@@ -2,7 +2,9 @@
 // goes from a local session to one on another machine, or to one another pane already reads,
 // ends its subscription to the session it left, so the server follows only what panes show. The
 // switch turned off while the window still looks for the server starts no server afterwards,
-// and a link opened meanwhile still gets one. The server is the real daemon in a home of the
+// and a link opened meanwhile still gets one. A link no pane has a use for is let go, and a session
+// whose follower closed is followed by the pane that still shows it, so a server that ends after
+// its idle time is not started again and again. The server is the real daemon in a home of the
 // test's own (localMachine), over the harness's stand-in for gpui-kit's WebSocket.
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, existsSync, readdirSync } from "node:fs";
@@ -10,7 +12,7 @@ import { join } from "node:path";
 import { setup, fixture, fakeMachine, localMachine, wsLog, wsSockets, H } from "./render-harness.js";
 import { cleanup, expected, hellos, localPane, msg, onReader, onServer, serverCalls, settled, sleep, turnText, turnsOf, waitFor, written } from "./local-harness.js";
 import { claudeOn, session } from "./endwin-harness.js";
-import { windowState } from "../mods/agent-threads/budget.js";
+import { claimRead, releaseRead, windowState } from "../mods/agent-threads/budget.js";
 
 setup();
 afterEach(cleanup);
@@ -144,7 +146,7 @@ test("a start one link has asked for goes on for the link that joined it, after 
   v.action("serverLocal", cx);
   expect(await waitFor(() => hellos() === first + 1)).toBe(true);
   // The second link's look is answered (the scripts are in place, no server yet): it joins.
-  await sleep(1500);
+  expect(await waitFor(() => windowState().serverStarts.get(null)?.wants.length === 2)).toBe(true);
   expect(link().state).toBe("opening");
   free();
   expect(await waitFor(() => onServer(v))).toBe(true);
@@ -160,4 +162,129 @@ test("a link that ran out of time is still the window's: the lookup it began sta
   link().settle("down");
   expect(await waitFor(() => localStarts().length === 1)).toBe(true);
   expect(await waitFor(() => onReader(v))).toBe(true);
+}, 60000);
+
+// A server that ends after 4 s with nothing asked or followed: long enough for a tick or two of the
+// clock on a busy computer.
+const IDLE = { termEnv: { THREADS_SERVER_IDLE_MS: "4000" } };
+// Runs the panes' 1 s clocks for ms, as Herdr does, and gives how many servers were started here
+// in all by then.
+async function clocks(ms, ...panes) {
+  for (const end = Date.now() + ms; Date.now() < end;) {
+    await sleep(1000);
+    for (const { v, cx } of panes) if (!v.forgotten) for (const x of cx.everies) if (x.ms === 1000) x.fn(cx);
+  }
+  return localStarts().length;
+}
+
+test("the only local pane goes to another machine: the link is let go, its server is not started again, and the next local session opens a new link at once", async () => {
+  localMachine(IDLE);
+  const m1 = fakeMachine("m1");
+  const there = claudeOn(m1, session(4));
+  const a = localPane(fixture("--only", "3"));
+  expect(await waitFor(() => onServer(a.v))).toBe(true);
+  show(a.v, a.cx, there, "m1");
+  expect(await clocks(14000, a)).toBe(1);
+  expect(a.v.current().on).toBe("m1");
+  expect(link()).toBeNull();
+  expect(windowState().wsFails ?? 0).toBe(0);
+  expect(windowState().wsDownAt ?? null).toBeNull();
+  const f = fixture("--only", "6");
+  a.v.pinnedOn = null;
+  show(a.v, a.cx, f);
+  expect(await waitFor(() => onServer(a.v) && a.v.current().file === f)).toBe(true);
+  expect(localStarts().length).toBe(2);
+}, 90000);
+
+test("the pane that followed a session closes: the one that still shows it follows it, once, and gets the next turn as a push", async () => {
+  localMachine(IDLE);
+  const f1 = fixture("--only", "3");
+  const f2 = fixture("--only", "6");
+  const a = localPane(f1);
+  expect(await waitFor(() => onServer(a.v))).toBe(true);
+  const b = localPane(f2);
+  expect(await waitFor(() => onServer(b.v))).toBe(true);
+  a.v.pick({ path: f2 }, a.cx);
+  expect(await waitFor(() => settled(a.v) && a.v.current() === b.v.current())).toBe(true);
+  // While the other pane follows it, this one does not.
+  await clocks(3000, a, b);
+  const subs = () => written("subscribe").filter((x) => x.file === f2).length;
+  expect(subs()).toBe(1);
+  const asks = written("turns").length;
+  b.v.close();
+  expect(await clocks(14000, a)).toBe(1);
+  expect(subs()).toBe(2);
+  expect(written("turns").length).toBe(asks);
+  expect(onServer(a.v)).toBe(true);
+  appendFileSync(f2, turnText(1));
+  expect(await waitFor(() => settled(a.v) && a.v.current().turns.length === 7)).toBe(true);
+  expect(turnsOf(a.v.current())).toEqual(expected(f2));
+}, 90000);
+
+test("the pane that followed a session moves to another machine: the one that still shows it follows it, and the server stays", async () => {
+  localMachine(IDLE);
+  const m1 = fakeMachine("m1");
+  const there = claudeOn(m1, session(4));
+  const f1 = fixture("--only", "3");
+  const a = localPane(f1);
+  expect(await waitFor(() => onServer(a.v))).toBe(true);
+  const b = localPane(fixture("--only", "6"));
+  expect(await waitFor(() => onServer(b.v))).toBe(true);
+  b.v.pick({ path: f1 }, b.cx);
+  expect(await waitFor(() => settled(b.v) && b.v.current() === a.v.current() && !b.v.wsSubbed)).toBe(true);
+  show(a.v, a.cx, there, "m1");
+  expect(await clocks(14000, a, b)).toBe(1);
+  expect(a.v.current().on).toBe("m1");
+  expect(onServer(b.v)).toBe(true);
+}, 90000);
+
+test("a link in use is not let go: a session held by its end, one still being read, a request still out", async () => {
+  localMachine();
+  const m1 = fakeMachine("m1");
+  const there = claudeOn(m1, session(4));
+  const a = localPane(fixture("--only", "3"));
+  expect(await waitFor(() => onServer(a.v))).toBe(true);
+  const b = localPane(there, () => { H.state.props.transcriptOn = "m1"; });
+  expect(await waitFor(() => settled(b.v) && b.v.current().on === "m1", 30000)).toBe(true);
+  const mine = link();
+  const s = a.v.current();
+  mine.unsubscribe(a.v);
+  a.v.wsSubbed = null;
+  expect(await waitFor(() => !mine.pending.size && !mine.queue.length)).toBe(true);
+  const kept = () => {
+    a.v.wsTend(a.cx);
+    b.v.wsTend(b.cx);
+    expect([mine.subs.size, link() === mine, mine.up]).toEqual([0, true, true]);
+  };
+  // Held by its end: neither followed nor let go of.
+  s.endTail = { size: 1, partial: false, left: 0 };
+  kept();
+  // Not read yet, being read again (the read follows it as it ends), and the switch turned off.
+  s.endTail = null;
+  s.loaded = false;
+  kept();
+  s.loaded = true;
+  expect(claimRead(a.v.mem, s, 999)).toBe(true);
+  kept();
+  releaseRead(a.v.mem, s, 999);
+  a.v.serverLocal = false;
+  kept();
+  a.v.serverLocal = true;
+  // No pane on a session of this computer, with a request out: it is answered first.
+  a.v.close();
+  const w = windowState();
+  if (!w.ws) { b.v.serverLocal = true; await b.v.wsUp(b.cx); }
+  const now = link();
+  expect(now.up).toBe(true);
+  const asked = now.request("hello", {}).then(() => "answered", (e) => (e.lost ? "lost" : "answered"));
+  b.v.wsTend(b.cx);
+  expect(link()).toBe(now);
+  expect(await asked).toBe("answered");
+  // Nor while an earlier session in a pane's list is held by its end.
+  b.v.sessions.unshift({ endTail: { size: 1 } });
+  b.v.wsTend(b.cx);
+  expect(link()).toBe(now);
+  b.v.sessions.shift();
+  b.v.wsTend(b.cx);
+  expect(link()).toBeNull();
 }, 60000);
