@@ -15152,7 +15152,6 @@ export default class Threads extends View {
     }
     this.buildSpent = (this.buildSpent ?? 0) + (now() - b0);
     if (job.next >= 0) return m ?? this.ledgerPart(job);
-    this.ledgerJob = null;
     // whole: the turns (their array) of the session the pane is on, when it was read whole; null
     // while it is not. Made here with the rows, by the key they were built for, which says whether
     // each session is read; a session started over (restart) has another array. One whose file was
@@ -15167,10 +15166,14 @@ export default class Threads extends View {
     // Rows came in over the ones listed: the reader's place is kept, as after a trim.
     if (m && m.fed !== fed) this.keepTop(this.sessions.indexOf(s));
     this.keepListed();
-    this.ledgerMemo = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, feeding ? olds.map((o, si) => o ?? feedRows(this.sessions[si], si, undefined, true)) : olds), going, partial: false, feeding, left: this.sessions.reduce((n, x) => n + (this.fedNow(x) ? feedLeft(x) : 0), 0), whole: s?.loaded && !feeding ? s.turns : null };
-    this.ledgerMemo.totals = ledgerTotals(this.ledgerMemo.rows);
+    // Kept whole or not at all: Herdr can stop the draw anywhere in here. Kept before its totals, a
+    // list with none stayed until the session changed, and every draw and report failed on it.
+    const L = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, feeding ? olds.map((o, si) => o ?? feedRows(this.sessions[si], si, undefined, true)) : olds), going, partial: false, feeding, left: this.sessions.reduce((n, x) => n + (this.fedNow(x) ? feedLeft(x) : 0), 0), whole: s?.loaded && !feeding ? s.turns : null };
+    L.totals = ledgerTotals(L.rows);
     this.ledgerShown = null;
-    return this.ledgerMemo;
+    this.ledgerJob = null;
+    this.ledgerMemo = L;
+    return L;
   }
   // The keys of rows left out of the list since (for lack of room, ledgerfeed.js) move to the first
   // turn listed: the selected row's, and the place kept. Not one whose turn is on its way (reachRow).
