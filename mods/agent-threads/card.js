@@ -149,6 +149,7 @@ export class CardMethods {
     this.settingsOpen = false;
     this.cardRing = null;
     this.ringShow = null;
+    this.ringDone = null;
     this.leaveLinks();
     this.dropField();
   }
@@ -750,8 +751,9 @@ export class CardMethods {
     const id = `th-set-body-${key}-${this.cardOpens}`;
     // Child 0 is the rows; the marks after it are what the keys bring into view (cardMarks).
     // Once a reveal is stopped they are all in the middle of the view, so a scroll to one that
-    // Herdr has still to do moves nothing.
-    const marks = handle && rowsH ? cardMarks(rowsH).map((y) => (still ? still.off + Math.min(still.view, viewH) / 2 : y)) : [];
+    // Herdr has still to do moves nothing. From the place, which is inside the rows: Herdr counts
+    // the marks in the height it scrolls, so one below shorter rows would leave the card blank.
+    const marks = handle && rowsH ? cardMarks(rowsH).map((y) => (still ? place.y + Math.min(still.view, viewH) / 2 : y)) : [];
     const wheel = (from) => (e, cx) => this.cardWheel(e, key, from, cx);
     // Its height is bodyH, and it shrinks (to nothing at the least) when the place is shorter.
     const view = (size, cx) => {
@@ -967,7 +969,8 @@ export class CardMethods {
   // drawn then. So the marks go where the view is, and the place is read from the list (still, in
   // settingsCard, which cx asks for), until the next scroll is asked for. For REVEAL_WAIT
   // every wheel and press asks for that draw, so the marks keep up with the view. Only with the
-  // always-drawn bar: without it Herdr works the scroll out a draw earlier.
+  // always-drawn bar, since without it Herdr works the scroll out a draw earlier, and where the
+  // list tells its place (scrollPos, Herdr 0.1.18).
   stopReveal(cx = null, key = this.cardPageKey()) {
     this.ringShow = null;
     this.ringDone = null;

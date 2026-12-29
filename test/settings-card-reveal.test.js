@@ -42,7 +42,8 @@ function herdr(v, cx) {
   cx.notifyHook = () => { dirty = true; };
   s.redraw = () => { dirty = true; };
   const sum = (n) => 2 * n.pad + n.cols.reduce((t, c) => t + (c ? sum(c) : PART), 0) + n.gap * Math.max(0, n.keys.length - 1);
-  s.to = (y) => { list().y = Math.max(0, Math.min(y, s.rows - s.view)); };
+  // The marks count in the height Herdr scrolls.
+  s.to = (y) => { list().y = Math.max(0, Math.min(y, Math.max(s.rows, ...marks.map((m) => m + 1)) - s.view)); };
   const report = (name, fn, height) => { if (sizes[name] !== height) { sizes[name] = height; fn({ width: 400, height }, cx); } };
   s.draw = () => {
     if (dirty) {
@@ -368,3 +369,44 @@ test("the Trajectory pane: a ring whose control goes away is drawn on the next o
   expect(asked).toBe(1);
   v.close();
 });
+
+const click = (s, cx, id) => { ownOf(s.c, id).find((e) => e[0] === "on_click").at(-1)({}, { ...cx, stop_propagation() {} }); s.redraw(); };
+
+test("a rule opened with the mouse, wheeled down to its buttons and closed: the shorter rows show with nothing blank under them", async () => {
+  const { v, cx, s } = await openCard({ hold: 240, page: "links" });
+  s.frames();
+  click(s, cx, "th-rule-add");
+  s.frames();
+  expect(s.rows).toBeGreaterThan(500);
+  s.wheel(1000);
+  s.frame();
+  expect(s.y).toBe(s.rows - s.view);
+  v.closeRule();
+  s.redraw();
+  s.frames();
+  expect(v.ruleEdit).toBe(null);
+  expect(s.y).toBeLessThanOrEqual(Math.max(0, s.rows - s.view));
+  expect(v.cardPlace("links").y).toBe(s.y);
+});
+
+test("a wheel while the scroll to the ring lands, and then the ring moved on: the card scrolls to where the ring is now", async () => {
+  const { v, s } = await atReveal("asked", ({ s }) => s.wheel(5));
+  expect(s.y).toBe(5);
+  v.ringTo("th-set-copy");
+  s.redraw();
+  s.frames();
+  const [top, end] = v.cardView().ringAt;
+  expect([top >= s.y, end <= s.y + s.view, s.y > 5]).toEqual([true, true, true]);
+});
+
+for (const when of ["asked", "taken"]) {
+  test(`a page's row pressed ${WHEN[when]}, and Back by the mouse: Settings shows where it was`, async () => {
+    const { v, cx, s } = await atReveal(when, ({ cx, s }) => { click(s, cx, "th-set-links"); });
+    expect(v.setPage).toBe("links");
+    s.press("foot");
+    click(s, cx, "th-set-back");
+    s.press("foot");
+    s.frames();
+    expect([v.setPage, s.y]).toEqual(["main", 0]);
+  });
+}
