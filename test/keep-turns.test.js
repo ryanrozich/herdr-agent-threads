@@ -5,7 +5,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { setup, fakeMachine, localMachine, frame, H } from "./render-harness.js";
-import { cleanup, claudeOn, endServer, heldRead, idle, pageUntil, paneOn, place, prompts, pulls, range, secondPane, session, turnLines, waitFor } from "./endwin-harness.js";
+import { cleanup, claudeOn, endServer, heldRead, idle, pageUntil, paneOn, place, prompts, pulls, range, secondPane, session, sleep, turnLines, waitFor } from "./endwin-harness.js";
 import { cleanup as localCleanup, localPane, onServer, servers } from "./local-harness.js";
 import { droppedOf, windowState } from "../mods/agent-threads/budget.js";
 import { winOf } from "../mods/agent-threads/endwin.js";
@@ -421,3 +421,39 @@ for (const [how, ends] of [["lands", false], ["is given up", true]]) {
     expect(winOf(s).floor).toBe(0);
   }, 60000);
 }
+
+test("a read on another machine that keeps failing is made again after a second, then after longer, and one that works ends the wait", async () => {
+  const { st, v, cx, s } = await shown(130);
+  const hook = H.rpcHook;
+  const at = [];
+  st.replace();
+  const failing = async (on, req) => {
+    if (req.op !== "turns" || req.since != null) return hook(on, req);
+    at.push(Date.now());
+    return failure(req.id, "internal", "a made-up failure");
+  };
+  H.rpcHook = failing;
+  v.read(cx);
+  // One read makes a few requests, one right after the other: the first of each read.
+  const reads = () => at.filter((t, i) => !i || t - at[i - 1] > 500);
+  expect(await waitFor(() => reads().length >= 3, 15000)).toBe(true);
+  const [one, two, three] = reads();
+  expect(two - one).toBeGreaterThanOrEqual(900);
+  expect(three - two).toBeGreaterThanOrEqual(1900);
+  expect(at.length).toBeLessThan(20);
+  expect(prompts(s)).toEqual(range(81, 130));
+  // Asked for by the reader (Retry), it does not wait for the next round.
+  H.rpcHook = hook;
+  const t = Date.now();
+  v.read(cx);
+  expect(await waitFor(() => renewed(v) && !s.error)).toBe(true);
+  expect(Date.now() - t).toBeLessThan(1500);
+  // The next one that fails starts from a second again.
+  await sleep(300);
+  at.length = 0;
+  st.replace();
+  H.rpcHook = failing;
+  v.read(cx);
+  expect(await waitFor(() => reads().length >= 2, 15000)).toBe(true);
+  expect(reads()[1] - reads()[0]).toBeLessThan(1900);
+}, 60000);
