@@ -105,7 +105,7 @@ function hostScope(fn) {
 }
 import {
   newSession, apply, rewindTail, newChunk, parseLine, nextChunk, readCap, replaced, reply, hasReply, answered, updatesText, stats, segments, threadMatches, remarkSenders, ruleSender, typedTurn, RULE_TEXT,
-  fmtTokens, fmtDuration, fmtClock, fmtTime, fmtBytes, shortModel, fmtPct, cacheLine, cachePct, commandParts, fmtCount, turnSums, sumsStats,
+  fmtTokens, fmtDuration, fmtClock, fmtTime, fmtBytes, shortModel, fmtPct, cacheLine, cachePct, commandParts, fmtCount, turnSums, addSums, sumsStats,
   noteSkip, skipNote, markTurn, STEP_TEXT,
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, sessionLines, decide, dividerLabel, candidates } from "./session.js";
@@ -134,7 +134,7 @@ import { HoldMethods } from "./hold.js";
 import { DockMethods } from "./dock.js";
 import { TabViewMethods } from "./tabview.js";
 import { hash } from "./core/ids.js";
-import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergeDirty, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime } from "./pins.js";
+import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergeDirty, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime, pinName } from "./pins.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
 import { edgeStrip, edgeMove, edgeUp, edgeDebug } from "./detail-edge.js";
 import { MOD } from "./name.js";
@@ -144,7 +144,7 @@ import {
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
   BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds, startCol, stopSign, lastSeen, STOP_QUIET_MS, rowNear,
 } from "./ledger.js";
-import { scriptPage, serverPage, msgRows, chars, OUT_CAP } from "./pages.js";
+import { scriptPage, serverPage, msgRows, outWhole } from "./pages.js";
 import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, copyNow, msgOf } from "./pagepane.js";
 import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, TABS_TIGHT_W, sheetTab, tabsExtra, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import { seekArgs, thinkArgs, thinkingFromWire, PROMPT_HEAD } from "./core/thinking.js";
@@ -162,7 +162,7 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, isPrompt, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
@@ -250,7 +250,7 @@ function callLines(stdout, id) {
     if (!x || x.id !== id) continue;
     c ??= {};
     if (x.k === "in") Object.assign(c, { input: String(x.in ?? ""), inTs: x.ts ?? null });
-    if (x.k === "out") Object.assign(c, { out: String(x.out ?? ""), err: x.err === true, lines: Number(x.lines) || 0, outTs: x.ts ?? null, ms: Number.isFinite(x.ms) ? x.ms : null });
+    if (x.k === "out") Object.assign(c, { out: String(x.out ?? ""), err: x.err === true, lines: Number(x.lines) || 0, chars: Number.isInteger(x.chars) ? x.chars : null, outTs: x.ts ?? null, ms: Number.isFinite(x.ms) ? x.ms : null });
     if (x.k === "whole") Object.assign(c, { whole: String(x.in ?? ""), wholeLen: Number(x.len) || 0 });
   }
   return c;
@@ -1799,6 +1799,9 @@ export default class Threads extends View {
     this.pinDirty = new Map(); // session key -> edit number, until a save holds that edit
     this.pinEdits = 0;
     this.pinDueAt = null; // when a changed reading place is saved
+    // The pins this pane made while their numbers were not known ("<session key> <pin id>"): null,
+    // then { k, id, n } once the number is, until a save holds it.
+    this.pinNums = new Map();
     this.pinUndo = []; // unpinned this pane's life, newest last
     this.pinVisit = null; // a pinned turn shown although the search or a setting hides it
     this.pinResume = null; // { key, part }: the "starts above" line a return put over a place
@@ -2398,8 +2401,9 @@ export default class Threads extends View {
     if (was.agentTurns && !values.agentTurns) this.reselect = true;
   }
 
-  // Changes settings from the panel, keys or commands: applied now, then written. A save
-  // that finds the file changed meanwhile reads it again and applies the change on top.
+  // Changes settings from the panel, keys or commands: applied now, then written. Each save
+  // applies its change to the file's text as it is replaced, not to the pane's values, which
+  // may be older; one that finds the file changed meanwhile reads it again first.
   // extra: keys written as they are (the card's quote key, the link rules). fits: given the
   // file's text, why extra may not be written over it, or null; asked before the save and
   // again on the text read after a stale one (writeRules). Returns the save.
@@ -2428,10 +2432,13 @@ export default class Threads extends View {
       const why = writable(this.prefsRaw) ? fits?.(this.prefsRaw) : null;
       if (why) { refuse(this.prefsRaw, why); return; }
       try {
-        await saveSettings(appHome(), next, this.prefsRaw, extra);
+        const values = { ...parseSettings(this.prefsRaw).values, ...patch };
+        await saveSettings(appHome(), values, this.prefsRaw, extra);
         if (this.forgotten) return;
-        this.prefsRaw = settingsText(next, this.prefsRaw, extra);
+        this.prefsRaw = settingsText(values, this.prefsRaw, extra);
         this.prefsError = null;
+        // The file holds other values than the pane: taken when the queue is done.
+        if (JSON.stringify(parseSettings(this.prefsRaw).values) !== JSON.stringify(next)) this.prefsMerged = true;
       } catch {
         if (this.forgotten) return closedSave();
         const text = await readTextFile(this.prefsPath()).catch(() => null);
@@ -2448,7 +2455,7 @@ export default class Threads extends View {
           this.prefsRaw = settingsText(merged, text, extra);
           this.prefsError = null;
           // Applied when the queue is done (below): a save queued behind this one is live in
-          // the pane already, and may write over this text before then.
+          // the pane already, and has yet to write its change on top of this text.
           this.prefsMerged = true;
         } catch (e) {
           if (this.forgotten) return closedSave();
@@ -2464,7 +2471,7 @@ export default class Threads extends View {
       if (this.forgotten) return;
       this.prefsSaving--;
       if (!this.prefsSaving) {
-        // A save written on top of a changed file, with none after it failed or refused: the
+        // A save that left the file unlike the pane, with none after it failed or refused: the
         // pane takes what the file holds now, extras too.
         if (this.prefsMerged) { this.prefsMerged = false; this.applyPrefs(this.prefsRaw, cx); }
         // An edit made in an editor while the save ran.
@@ -2558,7 +2565,10 @@ export default class Threads extends View {
   savePins(cx) {
     this.pinDueAt = null;
     const edits = new Map(this.pinDirty);
-    if (!edits.size) return;
+    // Numbers that became known (pinnedAll) are no edit of the session's pins: each goes on its
+    // pin in what the file holds by then, so a pin another pane made or removed meanwhile stays so.
+    const nums = [...this.pinNums].filter(([, x]) => x);
+    if (!edits.size && !nums.length) return;
     // The pins as this pane has them, kept for a save that ends after the pane closed (forget
     // empties its fields): the edits made before the close still reach the file.
     let mine = this.pinStore;
@@ -2570,6 +2580,10 @@ export default class Threads extends View {
         const { store, error } = parsePins(before);
         if (error) { if (!this.forgotten) { this.pinsError = error; this.pinRaw = before; } return; }
         const merged = mergeDirty(store, mine, edits.keys());
+        for (const [, { k, id, n }] of nums) {
+          const pin = merged.sessions[k]?.pins.find((x) => x.id === id);
+          if (pin) pin.n ??= n;
+        }
         const text = pinsText(merged);
         try {
           await savePinsText(home, text, before);
@@ -2578,6 +2592,7 @@ export default class Threads extends View {
           this.pinsError = null;
           this.pinStore = mergeDirty(merged, this.pinStore, this.pinDirty.keys());
           for (const [k, n] of edits) if (this.pinDirty.get(k) === n) this.pinDirty.delete(k);
+          for (const [key] of nums) this.pinNums.delete(key);
           this.pinVer++;
           return;
         } catch (e) { if (!this.forgotten) this.pinsError = `Could not save pins.json: ${clean(String(e?.message ?? e))}`; }
@@ -2630,14 +2645,26 @@ export default class Threads extends View {
       for (const pin of pins) {
         let turn = ids.get(pin.id) ?? null;
         // A pin brought to a copy (carryPins) whose prompts were given new times: the turn of
-        // the pin's number with the same prompt is its turn, and the pin takes its id.
-        if (!turn && s.leftFile && s.loaded && pin.n > dropped) {
+        // the pin's number with the same prompt is its turn, and the pin takes its id. Not in a
+        // tail (s.endTail), whose turns' numbers are not known.
+        if (!turn && s.leftFile && s.loaded && !s.endTail && pin.n > dropped) {
           const t = turnBy(s.turns, pin.n - dropped);
           const id = t ? turnId(s.turns, t, idsBefore(s)) : null;
           if (id && id.split("|")[1] === String(pin.id).split("|")[1]) { turn = t; pin.id = id; this.pinChangedLater(this.sessionKey(s)); }
         }
         const key = turn ? `${si}:${turn.n}` : null;
-        if (turn) pin.n = turn.n + dropped;
+        // A session shown by its tail does not know its turns' numbers: the pin keeps the one it
+        // has. One made then has none (togglePin) until it is known: every pane fills it in for
+        // itself, and the pane that made the pin saves it, at its next 1 s tick (savePins).
+        if (turn && !s.endTail) {
+          const n = turn.n + dropped;
+          const k = this.sessionKey(s);
+          if (pin.n == null && this.pinNums.has(`${k} ${pin.id}`)) {
+            this.pinNums.set(`${k} ${pin.id}`, { k, id: pin.id, n });
+            this.pinDueAt ??= Date.now();
+          }
+          pin.n = n;
+        }
         const live = turn ? this.isLive(s, si, placeOf(s.turns, turn.n)) : false;
         // An open, selected turn is being read, so nothing in it is new.
         if (turn && !live && key === this.sel && this.open.has(key)) {
@@ -2676,7 +2703,9 @@ export default class Threads extends View {
     const rec = (this.pinStore.sessions[k] ??= { at: 0, pins: [] });
     rec.at = Date.now();
     const pin = newPin(s.turns, turn, Date.now(), idsBefore(s));
-    pin.n = turn.n + droppedOf(s);
+    // null while only the session's tail is shown: pinnedAll gives the pin its number later.
+    pin.n = s.endTail ? null : turn.n + droppedOf(s);
+    if (s.endTail) this.pinNums.set(`${k} ${pin.id}`, null);
     this.notePlace(pin, key);
     rec.pins.push(pin);
     this.pinChanged(k, cx);
@@ -2684,7 +2713,7 @@ export default class Threads extends View {
     // A pin opens the Pinned column when there is room and it was not closed this pane's life.
     const col = !this.pinnedPane && !this.pinnedPaneOpen() && !this.pinColClosed && this.view === "all" && this.openPinned(cx, true);
     // The pin's number in the whole session, as the Pinned list shows it.
-    this.say(`Pinned #${pin.n} · ${col ? "in the Pinned column · " : ""}press ${i + 1} to come back`, "pin", cx, 3000);
+    this.say(`Pinned ${pinName(pin)} · ${col ? "in the Pinned column · " : ""}press ${i + 1} to come back`, "pin", cx, 3000);
     return true;
   }
 
@@ -2698,7 +2727,7 @@ export default class Threads extends View {
     rec.at = Date.now();
     this.pinUndo.push({ k, at, pin });
     this.pinChanged(k, cx);
-    this.say(`Unpinned #${p.pin.n} · u to undo`, "pin", cx, 5000);
+    this.say(`Unpinned ${pinName(p.pin)} · u to undo`, "pin", cx, 5000);
     return true;
   }
 
@@ -2711,7 +2740,7 @@ export default class Threads extends View {
     rec.pins.splice(Math.min(u.at, rec.pins.length), 0, u.pin);
     rec.at = Date.now();
     this.pinChanged(u.k, cx);
-    this.say(`Pinned #${u.pin.n} again`, "pin", cx, 2000);
+    this.say(`Pinned ${pinName(u.pin)} again`, "pin", cx, 2000);
     return true;
   }
 
@@ -2752,7 +2781,7 @@ export default class Threads extends View {
     if (!p.turn) {
       // Before the turns held: they load back to it, and the pin is gone to then (endwin.js).
       if (p.state === "beyond" && this.reachFor(p.s, p.pin.n, cx, { pin: p.pin })) return true;
-      this.say(p.state === "gone" ? `#${p.pin.n} is no longer in this session. Unpin to clear it.` : p.state === "beyond" ? `#${p.pin.n} is older than the turns this session shows` : "Still reading this session", "pin", cx, 4000);
+      this.say(p.state === "gone" ? `${pinName(p.pin, "This turn")} is no longer in this session. Unpin to clear it.` : p.state === "beyond" ? `${pinName(p.pin, "This turn")} is older than the turns this session shows` : "Still reading this session", "pin", cx, 4000);
       return true;
     }
     const { key, turn, pin, s } = p;
@@ -3069,6 +3098,8 @@ export default class Threads extends View {
     const dst = this.pinStore.sessions[to];
     if (!src || from === to || (dst ? !(src.at > dst.at) : !src.pins.length)) return;
     this.pinStore.sessions[to] = { at: src.at, pins: src.pins.map((p) => ({ ...p })) };
+    // A pin whose number is not known yet gets it, and its save, in the copy.
+    for (const p of src.pins) if (p.n == null && this.pinNums.has(`${from} ${p.id}`)) this.pinNums.set(`${to} ${p.id}`, null);
     this.pinChanged(to, cx);
   }
   // Once the copy a move went to is read (by this pane or the one it shares it with): the keys
@@ -4177,6 +4208,10 @@ export default class Threads extends View {
     // A restart drops the look (the file may be another one): its lines are empty until the next.
     // One of the same file keeps the look, and the card takes them from it again (takeLook).
     if (this.opening && this.current() === s) Object.assign(this.opening, { peek: false, mtime: null, newest: null, chart: null });
+    // The session stays the same object, so a build would take its turns for the old ones grown
+    // and keep their rows (keptFrom, jobGoesOn): the next build is of every row.
+    this.rowsKey = null;
+    this.rowJob = null;
     this.dropAnchor();
     this.stay = null;
     this.stayPad = 0;
@@ -4189,11 +4224,31 @@ export default class Threads extends View {
     // The server's result holds the old transcript's turn numbers: it goes, and a search of it
     // still out is ended.
     this.srvSearch?.drop(s.file);
+    this.sweepLedger(s);
+  }
+
+  // The Inspector's rows kept with each turn (turnLedger, made in ledger()). They name their turn,
+  // so a turn that goes is in a cycle with them, which QuickJS frees only when it collects, and at
+  // the memory guard's budget that comes close to the VM's limit (budget.js BUDGET). So the map is
+  // made again with the rows of the turns still held. gone: a session whose rows are all out of
+  // date (a trim or a page renumbered its turns, or it is read again); its rows go too.
+  sweepLedger(gone = null) {
+    const old = this.turnLedger;
+    if (!old) return;
+    this.turnLedger = new WeakMap();
+    this.ledgerKept = 0;
+    for (const s of this.sessions) {
+      if (s === gone) continue;
+      for (const t of s.turns ?? []) { const e = old.get(t); if (e) { this.ledgerKept++; this.turnLedger.set(t, e); } }
+    }
   }
 
   // After trim() let go of k turns of session si: every field on TURN_KEYED names the same turn
   // under its new number, and a key of a turn that went is dropped (budget.js shiftKey).
-  shiftKeys(si, k) { this.moveKeys((x) => shiftKey(x, si, k)); }
+  shiftKeys(si, k) {
+    this.sweepLedger(this.sessions[si]);
+    this.moveKeys((x) => shiftKey(x, si, k));
+  }
   // The same walk for any rewrite of a key, sh: the key's new text, or null for a turn that went.
   moveKeys(sh) {
     // A search's count holds keys by their old numbers: it starts over (findStep).
@@ -5674,12 +5729,14 @@ export default class Threads extends View {
         // Its lines wrap; the box shows OUT.SHOW rows, then Show all (oa:) shows the rest in
         // place, or, for an output longer than the panel holds (OUT.MAX lines), opens all of
         // it in the output viewer.
-        const box = outLines(c?.out, true, c?.lines);
+        // Of a result that is all here the lines are counted here, as the viewer does (openOutput).
+        const box = outLines(c?.out, true, outWhole(c) ? 0 : c?.lines);
         const rows = box.lines.length ? Math.max(1, codeRows(box.lines.join("\n"), this.outPer())) : 1;
         const more = rows > OUT.SHOW;
+        const view = box.cut || box.clipped;
         out.push({ ...item, live: false, kind: "cout", key: `co:${key}:${i}:${j}`, id, gi: i, ci: j, all, going, name,
-          st: c?.st ?? "wait", box, rows, shown: all && more && !box.cut ? rows : Math.min(OUT.SHOW, rows) });
-        if (box.cut) out.push({ ...item, live: false, kind: "oall", key: `oa:${key}:${i}:${j}`, id, name, view: true, total: box.total });
+          st: c?.st ?? "wait", box, rows, shown: all && more && !view ? rows : Math.min(OUT.SHOW, rows) });
+        if (view) out.push({ ...item, live: false, kind: "oall", key: `oa:${key}:${i}:${j}`, id, name, view: true, total: box.total });
         else if (more) out.push({ ...item, live: false, kind: "oall", key: `oa:${key}:${i}:${j}`, id, name, all, left: rows - OUT.SHOW });
       });
       if (st.count > st.calls.length) out.push({ ...item, live: false, kind: "call", key: `cl:${key}:${i}:more`, more: st.count - st.calls.length });
@@ -5809,7 +5866,7 @@ export default class Threads extends View {
             if (!x || typeof x.id !== "string" || !job.ids.includes(x.id)) continue;
             const c = got.get(x.id) ?? {};
             if (x.k === "in") Object.assign(c, { input: String(x.in ?? ""), inTs: x.ts ?? null });
-            if (x.k === "out") Object.assign(c, { out: String(x.out ?? ""), err: x.err === true, lines: Number(x.lines) || 0, outTs: x.ts ?? null, ms: Number.isFinite(x.ms) ? x.ms : null });
+            if (x.k === "out") Object.assign(c, { out: String(x.out ?? ""), err: x.err === true, lines: Number(x.lines) || 0, chars: Number.isInteger(x.chars) ? x.chars : null, outTs: x.ts ?? null, ms: Number.isFinite(x.ms) ? x.ms : null });
             got.set(x.id, c);
           }
         } catch { ok = false; }
@@ -6082,7 +6139,7 @@ export default class Threads extends View {
         out.push({ kind: "pday", key: `pday:${i}`, ...dayParts(p.turn.ts, now) });
       }
       if (!p.turn) {
-        out.push({ kind: "note", key: `pins:${i}`, pinNo: i + 1, text: p.state === "gone" ? `${i + 1} · #${p.pin.n} is no longer in this session. Click to unpin it.` : p.state === "beyond" ? `${i + 1} · #${p.pin.n} is older than the turns this session shows` : `${i + 1} · #${p.pin.n} · reading this session…` });
+        out.push({ kind: "note", key: `pins:${i}`, pinNo: i + 1, text: p.state === "gone" ? `${i + 1} · ${pinName(p.pin, "This turn")} is no longer in this session. Click to unpin it.` : p.state === "beyond" ? `${i + 1} · ${pinName(p.pin, "This turn")} is older than the turns this session shows` : `${i + 1} · ${pinName(p.pin, "This turn")} · reading this session…` });
         return;
       }
       const si = this.sessions.indexOf(p.s);
@@ -9243,12 +9300,17 @@ export default class Threads extends View {
   showTurn(key, paneId, said, cx) {
     const turn = this.findTurn(key);
     const [si, n] = String(key).split(":").map(Number);
+    // The number the toast gives the turn, in the whole session, taken now: a read can end while
+    // the search goes on, and the pane then no longer holds this turn. null while only the
+    // session's tail is shown, when the toast says "this turn". lastJump has the number among
+    // the turns held, as the debug report's rows and sel do.
+    const no = turn && !this.sessions[si].endTail ? this.no(turn) : null;
     const note = (result, more = {}) => { this.lastJump = { turn: turn?.n ?? null, result, ...more }; };
     // Why the terminal stays where it is, after what the focus said (jumpTold; nothing for
     // the newest turn or an older Herdr).
     const stay = (why, more = {}, total = null) => {
       note(why, more);
-      const tell = jumpTold(why, turn?.n, total);
+      const tell = jumpTold(why, no, total);
       // A notice: it says what could not be done (the tone say() takes once toasts have tones).
       if (tell) this.say(`${said} · ${tell}`, "square-terminal", cx, TOLD_MS, "notice");
     };
@@ -9296,7 +9358,7 @@ export default class Threads extends View {
       const lines = linesTo(s.row, at);
       if (lines !== 0) run("terminal.scroll", { terminal: this.terminal, lines });
       note("shown", { row: s.row, lines, ...stats });
-      this.say(`${said} · at #${this.no(turn)}`, "square-terminal", cx);
+      this.say(`${said} · at ${no == null ? "this turn" : `#${no}`}`, "square-terminal", cx);
     };
     step(cx);
   }
@@ -9849,7 +9911,7 @@ export default class Threads extends View {
         if (!this.settingsOpen) return false;
         this.cardScrollBy(name.slice(15));
         return true;
-      case "settingsPage:links": case "settingsPage:senders": case "settingsPage:main": if (!this.settingsOpen) return false; this.dropField(); this.leaveLinks(); this.setPage = name.slice(13); return true;
+      case "settingsPage:links": case "settingsPage:senders": case "settingsPage:main": if (!this.settingsOpen) return false; this.dropField(); this.leaveLinks(); this.stopReveal(); this.setPage = name.slice(13); return true;
       // The settings card's Tab, Shift-Tab and Enter or Space (key, ringKey).
       case "ring:next": case "ring:back": return this.settingsOpen && this.moveRing(name === "ring:next" ? 1 : -1);
       case "ring:press": return this.settingsOpen && this.pressRing(cx);
@@ -10019,6 +10081,7 @@ export default class Threads extends View {
     // read in flight) sees it whole, as before it was shared (budget.js letSession).
     if (this.mem) for (const s of this.sessions) letSession(this.mem, s, false);
     this.sessions = [];
+    this.sweepLedger();
     this.matchTop = null;
     this.shareSeen = null;
     this.readClaim = null;
@@ -10143,9 +10206,12 @@ export default class Threads extends View {
     const c = this.callEntry(r.si, r.id);
     if (!c?.out) return false;
     const n = String(c.out).replace(/\n+$/, "").split("\n").length;
+    // Whether the transcript has more of the result than the text here (pages.js outWhole). All
+    // there, its lines are the ones shown: calls.sh counts the empty one after a last line end too.
+    const more = !outWhole(c);
     openOverlay({ mod: MOD, kind: "dialog", frame: "none", width: 1, height: 1, props: { output: {
       title: `#${r.turn ? this.no(r.turn) : r.no ?? ""} · ${r.name}`, cmd: this.short(callText(r.name, c.input)).slice(0, 400),
-      text: String(c.out), lines: n, total: Math.max(n, Number(c.lines) || 0), more: chars(String(c.out)) >= OUT_CAP, lang: outLang(c.out, c.input, toolKind(r.name)),
+      text: String(c.out), lines: n, total: more ? Math.max(n, Number(c.lines) || 0) : n, more, lang: outLang(c.out, c.input, toolKind(r.name)),
     } } });
     this.outputOpened = { key: r.key, lines: n };
     return true;
@@ -10188,8 +10254,8 @@ export default class Threads extends View {
     const t = theme();
     const o = this.outv;
     const mono = this.mono();
-    // A result as long as the reader keeps (24 KB) has every line, and may be cut inside its
-    // last one or be exactly that long: the reader does not say which, so neither do these words.
+    // more: the transcript has, or may have, more than the 24 KB here (openOutput). With as many
+    // lines as the whole result the cut is inside the last one, so no line is called missing.
     const lines = o.total > o.lines ? `the first ${o.lines.toLocaleString()} of ${o.total.toLocaleString()} lines` : o.more ? `${plural(o.lines, "line")} in the first 24 KB` : plural(o.lines, "line");
     // The wheel over the output scrolls it alone: the box stops the event (as the rail does).
     // If that stop does not hold, the output still scrolls; there is no list under it.
@@ -12494,7 +12560,8 @@ export default class Threads extends View {
     Object.assign(o, { shows: s, mtime: null, newest: null, v: null, stats: null, chart: null });
   }
   // What the loading state shows now (ui.js openLines). The counts are summed again only when
-  // the session changed, as the status line's are (statusStats, whose tokens these are).
+  // the session changed, as the status line's are (statusStats): those, and after a trim the
+  // counts of the turns that went with them (budget.js countsBefore).
   openInfo(s) {
     const o = this.opening;
     this.openSwitch(s);
@@ -12508,18 +12575,22 @@ export default class Threads extends View {
     const v = `${s.version}|${s.turns.length}|${s.loaded ? 1 : 0}|${this.pinVer}`;
     if (o.v !== v || !o.stats) {
       o.v = v;
-      const st = this.statusStats();
-      let prompts = 0;
-      for (const t of s.turns) if (t.sender?.kind === "you" && !t.cmd) prompts++;
+      // With the turns the memory budget let go of as the session was read (budget.js trim).
+      const gone = countsBefore(s);
+      const shown = this.statusStats();
+      const st = gone ? sumsStats(addSums(gone.sums, this.statusMemo.sums)) : shown;
+      const turns = s.turns.length + (gone?.turns ?? 0);
+      let prompts = gone?.prompts ?? 0;
+      for (const t of s.turns) if (isPrompt(t)) prompts++;
       let model = null;
       for (let i = s.turns.length - 1; i >= 0 && !model; i--) model = s.turns[i].model ?? null;
-      o.stats = { tools: st.tools, tokens: st.tokens, cachePct: st.cachePct, prompts, model, pins: this.pinStore.sessions[this.sessionKey(s)]?.pins?.length ?? 0 };
+      o.stats = { tools: st.tools, tokens: st.tokens, cachePct: st.cachePct, turns, prompts, model, pins: this.pinStore.sessions[this.sessionKey(s)]?.pins?.length ?? 0 };
     }
     const h = harnessOfFile(s.file);
     const read = s.offset > 0 || s.loaded;
     const si = this.sessions.indexOf(s);
     const info = {
-      offset: s.offset, size: s.size, pct: o.pct, units: h === "opencode" ? "turns" : "bytes", turns: s.turns.length, loaded: Boolean(s.loaded),
+      offset: s.offset, size: s.size, pct: o.pct, units: h === "opencode" ? "turns" : "bytes", turns: o.stats.turns, loaded: Boolean(s.loaded),
       agent: h === "claude" ? "Claude Code" : this.agent().name, model: o.stats.model, start: startOf(s), active: o.mtime,
       working: Boolean(s.loaded && s.turns.length && this.isLive(s, si, s.turns.length - 1)),
       prompts: read ? o.stats.prompts : null, tools: read ? o.stats.tools : null, tokens: read ? o.stats.tokens : null, cachePct: read ? o.stats.cachePct : null, pins: o.stats.pins,
@@ -14857,7 +14928,7 @@ export default class Threads extends View {
             .child(div().w_full().min_w(0).h(Math.max(1, r.shown) * OUT.LINE).overflow_hidden()
               .child(div().w_full().flex_none().h(Math.max(1, r.rows) * OUT.LINE).child(inner))));
       }
-      case "oall": return div().pl(18).child(this.showAllRow(t, r.view ? `Open all ${r.total.toLocaleString()} lines in a viewer` : r.all ? "Show less" : `Show all · ${plural(r.left, "more row")}`,
+      case "oall": return div().pl(18).child(this.showAllRow(t, r.view ? (r.total > 1 ? `Open all ${r.total.toLocaleString()} lines in a viewer` : "Open the line in a viewer") : r.all ? "Show less" : `Show all · ${plural(r.left, "more row")}`,
         r.view ? "panel-right" : r.all ? "chevron-up" : "chevron-down"));
       case "wspin":
         return h_flex().mt(STEP_GAP).h(GROUP_H).gap(6).items_center().text_size(12.5).text_color(t.working)
@@ -14972,7 +15043,8 @@ export default class Threads extends View {
       const from = k;
       while (k < s.turns.length - 1 && s.turns[k].done) k++;
       const base = turnSums(s.turns, from, k, keep ? u.base : null);
-      this.statusMemo = { v, s, list: s.turns, stable: k, mark: s.turns[k - 1] ?? null, base, stats: sumsStats(turnSums(s.turns, k, s.turns.length, base)) };
+      const sums = turnSums(s.turns, k, s.turns.length, base);
+      this.statusMemo = { v, s, list: s.turns, stable: k, mark: s.turns[k - 1] ?? null, base, sums, stats: sumsStats(sums) };
     }
     return { turns: c.shownCur + droppedOf(s), hidden: c.hiddenCur, ...this.statusMemo.stats };
   }
@@ -15309,6 +15381,7 @@ export default class Threads extends View {
       if (!out) {
         out = ledgerTurn(x, turn, si, going && job.next === last, { ends, reading });
         if (cut) { out.head.no = turn.n + cut; for (const r of out.steps) r.no = turn.n + cut; }
+        if (turn.done && !kept) this.ledgerKept = (this.ledgerKept ?? 0) + 1;
         if (turn.done) this.turnLedger.set(turn, { si, out, v: turn.v, ends, cut, sub: out.steps.some((r) => r.sub), agentVer: x.agentVer });
       }
       job.outs[job.next--] = out;
@@ -15317,6 +15390,9 @@ export default class Threads extends View {
     this.buildSpent = (this.buildSpent ?? 0) + (now() - b0);
     if (job.next >= 0) return m ?? this.ledgerPart(job);
     this.ledgerJob = null;
+    // Each finished turn held has its rows now: more than that are of turns replaced since (a server
+    // that sent them again, endwin.js renewIn).
+    if (this.ledgerKept > job.all.reduce((n, x) => n + (x.turn.done ? 1 : 0), 0)) this.sweepLedger();
     // whole: the turns (their array) of the session the pane is on, when it was read whole; null
     // while it is not. Made here with the rows, by the key they were built for, which says whether
     // each session is read; a session started over (restart) has another array. One whose file was
@@ -15655,7 +15731,7 @@ export default class Threads extends View {
       .when(Boolean(this.prefs.keyHints), (el) => el.child(this.footer(t)))
       .when(this.statusShown(), (el) => el.child(this.ledgerFoot(t, L, w)))
       .when(this.keysOpen, (el) => el.child(this.keySheetView(t)))
-      .when(this.settingsOpen, (el) => el.child(this.settingsCard(t)))
+      .when(this.settingsOpen, (el) => el.child(this.settingsCard(t, cx)))
       .when(Boolean(this.toast), (el) => el.child(this.toastView(t)));
     // A timeline build left for later draws (timelineView): the next draw goes on with it.
     if (this.tlJob && !this.tlNext) {
