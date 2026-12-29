@@ -3,13 +3,16 @@
 // --bg session, and opencode attach uses a server's sessions. Synthetic paths and ids only; the
 // stand-in processes are sleep and bun, renamed with exec -a, and the scripts look them up with
 // stand-ins for pgrep and lsof (proc-tools.js).
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, copyFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { procTools } from "./proc-tools.js";
 import { pickCodexDaemon, claudeAttach, opencodeAttach } from "../mods/agent-threads/harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const locator = join(root, "mods/agent-threads/locate.sh");
@@ -230,9 +233,11 @@ test("locate.sh claude-bg names a live claude --bg session by id start, then nam
 
 test("opencode.sh server-dir names the folder of the local OpenCode server on a port", async () => {
   const dir = tmp("threads-oc-server-");
-  const port = 47000 + Math.floor(Math.random() * 900);
-  const bun = process.execPath;
-  const server = spawn("bash", ["-c", `exec -a "opencode serve --port ${port}" "${bun}" -e 'Bun.serve({ port: ${port}, fetch: () => new Response("") }); setTimeout(() => {}, 30000)'`], { cwd: dir, stdio: "ignore" });
+  // The system picks a free port and the stand-in says which: a port this test picked could be one
+  // another program held, a connection out included, and the stand-in then ended at its start.
+  const server = spawn("bash", ["-c", `exec -a "opencode serve" "${process.execPath}" -e 'console.log(Bun.serve({ port: 0, fetch: () => new Response("") }).port); setTimeout(() => {}, 60000)'`], { cwd: dir, stdio: ["ignore", "pipe", "ignore"] });
+  const port = Number(await new Promise((resolve) => { server.stdout.once("data", resolve); server.once("exit", () => resolve(0)); }));
+  expect(port).toBeGreaterThan(0);
   const tools = procTools();
   tools.add(server, { cwd: dir, port });
   const PATH = tools.path;

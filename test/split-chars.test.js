@@ -1,13 +1,16 @@
 // jq's -R decodes its input in pieces of about 4 KB, each on its own, so a character whose
 // bytes fell in two pieces came out as two or three U+FFFD: in a prompt, a reply or a tool
 // result the pane showed. The readers now give jq each line as a JSON string (core/lines.pl).
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, readdirSync, symlinkSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseChunk } from "../mods/agent-threads/core/turns.js";
 import { rpcRun } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const core = join(import.meta.dir, "../mods/agent-threads/core");
 const mod = join(import.meta.dir, "../mods/agent-threads");

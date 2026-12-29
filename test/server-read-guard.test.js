@@ -1,11 +1,14 @@
 // bun test: a read that fails while the session server adds what it read to a session leaves no
 // half of it there. The next read starts the session over, so no turn shows twice.
-import { expect, test } from "bun:test";
+import { expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const at = (n) => new Date(Date.UTC(2026, 10, 2, 9, 0, n)).toISOString();
 const user = (n, content) => ({ type: "user", uuid: `aaaa000${n}`, timestamp: at(n), sessionId: "s", origin: { kind: "human" }, promptSource: "typed", message: { role: "user", content } });

@@ -2,13 +2,16 @@
 // names the ledger's own version in methods and its bounds in capabilities; a version 2 ledger
 // request may carry the op's fields and any other is refused by name; and a ledger request
 // that waits for a read is ended by cancel and by a deadline.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { CAP, LEDGER_PAGE, LEDGER_PAGE_MAX, LEDGER_V, MAX_MIN, OPS, capabilities, check } from "../mods/agent-threads/server/protocol.js";
 import { root, sleep } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const servers = [];
 afterAll(() => { for (const s of servers) s.close(); });

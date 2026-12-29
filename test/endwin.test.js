@@ -4,7 +4,8 @@
 // what is let go (letGo), a page that fails or comes late, a turn too large for one reply, whose
 // reach it is, and the lines the pane shows. The pane's side is test/endwin-pane.test.js and
 // test/endwin-reach.test.js.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { newSession } from "../mods/agent-threads/core/turns.js";
 import { cutHead, droppedOf, growHead, measure, openTail, tailOf } from "../mods/agent-threads/budget.js";
@@ -14,6 +15,8 @@ import {
 } from "../mods/agent-threads/endwin.js";
 import { capabilities, failure, fromWire } from "../mods/agent-threads/server/protocol.js";
 import { ID, heldRead, session } from "./endwin-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const servers = [];
 afterEach(() => { for (const s of servers.splice(0)) s.close(); });

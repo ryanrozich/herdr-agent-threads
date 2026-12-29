@@ -3,12 +3,15 @@
 // and has no token for the page before them. The page is the one a next token gives, clamped to
 // the session's turns, refused with next or after or without from, and no turns at all while
 // the session is not read to its end (a number means nothing before that).
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { FIELDS, LIMIT_MAX, capabilities, check, fromWire } from "../mods/agent-threads/server/protocol.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const dirs = [];
 const servers = [];

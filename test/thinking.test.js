@@ -1,7 +1,8 @@
 // bun test: the Inspector detail's Thinking tab as data (core/thinking.js): one turn's thinking
 // read from a session with the real extractor, by the Inspector's cell, with what the agent
 // withheld counted and nothing kept of the turns before. Made-up transcript lines only.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +12,8 @@ import { ledgerBuild } from "../mods/agent-threads/core/ledger.js";
 import { readThinking, turnThinking, mayThink, thinkingView, heldText, emptyThinking, keepsThinking, shed } from "../mods/agent-threads/core/thinking.js";
 import { pageNow } from "../mods/agent-threads/pagepane.js";
 import { rowTabs } from "../mods/agent-threads/detail.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const extractor = join(root, "mods/agent-threads/core/extract.sh");

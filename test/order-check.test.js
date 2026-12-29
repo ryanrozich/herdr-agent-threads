@@ -1,10 +1,13 @@
 // The order check (test/order-check.js) names the pair when a test file fails only after another
 // one, and tells that from a file that fails on its own. The test files here are made up.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const CHECK = join(import.meta.dir, "order-check.js");
 const PASS = "";

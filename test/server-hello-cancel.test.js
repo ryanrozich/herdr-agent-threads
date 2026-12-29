@@ -4,7 +4,8 @@
 // refuses a field it does not know by name. cancel ends a request in flight on its own
 // connection, a deadline ends one by time, a closed connection ends everything it started, and
 // every error says whether to try again.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -14,6 +15,8 @@ import { createServer } from "../mods/agent-threads/server/index.js";
 import { listenWs } from "../mods/agent-threads/server/ws.js";
 import { parseServerHello } from "../mods/agent-threads/remote.js";
 import { daemonEnv, daemonPaths, root, rpcRun, serve, sleep, stopDaemons } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const S = serve();
 const homes = [];

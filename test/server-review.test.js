@@ -4,7 +4,8 @@
 // top is not loaded until that read ends; an extractor that hangs ends with read_failed in place
 // of holding the session; a lock with no pid that its daemon never finished is taken over; and
 // the thin client sends nothing to a socket in a run folder that is a link.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as listen } from "node:net";
 import { tmpdir } from "node:os";
@@ -13,6 +14,8 @@ import { newSession, noteSkip } from "../mods/agent-threads/core/turns.js";
 import * as idx from "../mods/agent-threads/server/index.js";
 import { CAP, fromWire, toWire } from "../mods/agent-threads/server/protocol.js";
 import { daemonEnv, daemonPaths, root, rpcRun, stopDaemons } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const homes = [];
 const shortRoots = [];

@@ -3,11 +3,14 @@
 // sha256 values committed in it), and test/herdr-still.sh takes the still. A real still needs
 // Linux and a display, so these run both scripts with stand-ins on the PATH (curl, uname,
 // sha256sum, tar, timeout, Xvfb and a fake Herdr) and start nothing real.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const settings = Bun.TOML.parse(readFileSync(join(root, ".catalyst/catalyst.toml"), "utf8"));

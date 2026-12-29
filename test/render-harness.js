@@ -19,6 +19,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { TEST_LIMIT_MS } from "./limits.js";
 
 export const root = join(import.meta.dir, "..");
 export const modDir = join(root, "mods/agent-threads");
@@ -445,10 +446,6 @@ export let drawBetweenAsks = false;
 // too many. Such a test has a limit of its own of a minute or more, so a hung call is still
 // named before bun ends the test.
 export const EXEC_LIMIT_S = 15;
-// How long a test on this harness has when it names no limit of its own, in ms: bun's 5 s is
-// less than a test that opens a long session takes on a machine with other work, and a test
-// ended there goes on in the background, into the next one. It only ends a test that hangs.
-export const TEST_LIMIT_MS = 60000;
 const FIRST_LIMIT_S = Number(process.env.THREADS_EXEC_LIMIT_S) > 0 ? Number(process.env.THREADS_EXEC_LIMIT_S) : EXEC_LIMIT_S;
 let execLimit = FIRST_LIMIT_S;
 export const EXEC_GUARD = `my $s = shift; my $late = 0;

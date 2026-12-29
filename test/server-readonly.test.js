@@ -7,10 +7,13 @@
 // answer, which write only in the box they are given. core/rpc.sh writes only in that box.
 // test/readonly.test.js leaves server/ to this file, since none of it runs in
 // Herdr.
-import { expect, test } from "bun:test";
+import { expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const mod = join(import.meta.dir, "../mods/agent-threads");
 const ALLOWED = ["ownDir", "writePid", "writeWs", "dropOwn"];

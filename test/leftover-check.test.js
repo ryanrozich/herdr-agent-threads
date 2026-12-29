@@ -4,11 +4,14 @@
 // in the PATH: they record their arguments and print made-up processes, so nothing here reads a
 // real process list, command line or environment, not even run against a check that asks for
 // one. The only real processes are sleeps these tests start, of 20 s each.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const CHECK = join(import.meta.dir, "leftover-check.sh");
 const PRELOAD = join(import.meta.dir, "preload.js");

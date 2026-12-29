@@ -1,13 +1,16 @@
 // bun test: a Pi tool call's result reaches the Inspector's row: when the call started, how long
 // it took, whether it failed and its result's first line. Pi's reader used to drop every
 // toolResult line before jq, so the row had a tool name and nothing else. Made-up sessions only.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readdirSync, symlinkSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply } from "../mods/agent-threads/core/turns.js";
 import { ledgerTurn } from "../mods/agent-threads/core/ledger.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const core = join(import.meta.dir, "../mods/agent-threads/core");
 // A PATH with every program this one has but the ones whose names match (as test/noperl.test.js).

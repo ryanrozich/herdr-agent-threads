@@ -2,11 +2,14 @@
 // append wakes a waiting follow within a second, no change returns at wait_ms, a new transcript
 // in the folder returns new with its path, and a file cut shorter says replaced. Over stdio, and
 // once over the daemon.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { daemonEnv, root, rpcRun, serve, sleep, stopDaemons } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const S = serve();
 const homes = [];
