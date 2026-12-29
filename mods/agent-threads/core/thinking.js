@@ -45,7 +45,8 @@ export const heldText = (n) => `And ${n} thinking block${n === 1 ? "" : "s"} wit
 //   on already, so it is not offered: a model can leave a summary out.
 // - held 0: the session has no thinking there. A model can skip it on a step.
 // The session does not say which of its reasons a block has no text for, so the words give the
-// usual one and what stays empty even then. on: the machine the session runs on, whose settings
+// usual one and what stays empty even then. Nor does it say whether the setting is on by now: a
+// step from before it was turned on looks the same, so the words never say that it is off. on: the machine the session runs on, whose settings
 // file it is (null: this computer).
 // OpenCode and Pi send what a model's provider gives, so no one setting brings it: their name, and
 // what to look at where every step has none.
@@ -86,14 +87,14 @@ export function emptyThinking({ held = 0, summaries = false, harness = "claude",
   if (codex) return {
     title: "Codex saved no readable thinking",
     why: `${why} OpenAI shares only a summary of the reasoning, and only when Codex asks for it.`,
-    fix: { lead: `To ask for summaries in new chats, add this line at the top of ${where("~/.codex/config.toml")}:`, code: 'model_reasoning_summary = "auto"' },
-    foot: "This step stays empty. Some new steps can still come without a summary.",
+    fix: { lead: `If it is not set, add this line at the top of ${where("~/.codex/config.toml")} to ask for summaries in new chats:`, code: 'model_reasoning_summary = "auto"' },
+    foot: "If it is set already, this step may be older than the change, or its chat may be: a chat that is open keeps the setting it started with. Newer Codex versions ask OpenAI models without the setting. This step stays empty, and some new ones can still come without a summary.",
   };
   return {
     title: "Claude Code saved no readable thinking",
-    why: `${why} Claude sends a readable summary only when Claude Code asks for it, and that is off by default.`,
-    fix: { lead: `To see thinking in later turns, add this setting to ${where("~/.claude/settings.json")}:`, code: '"showThinkingSummaries": true' },
-    foot: "If nothing changes, start a new session. This step stays empty, and some new ones can still come without a summary. The setting has no effect on claude -p runs.",
+    why: `${why} Claude sends a readable summary only when Claude Code asks for it, which it does only with a setting that starts off.`,
+    fix: { lead: `If it is off, add this setting to ${where("~/.claude/settings.json")} to see thinking in later turns:`, code: '"showThinkingSummaries": true' },
+    foot: "If it is on already, this step may be older than the change, and it stays empty. If new steps are empty too, start a new session. Some can still come without a summary, and the setting has no effect on claude -p runs.",
   };
 }
 
