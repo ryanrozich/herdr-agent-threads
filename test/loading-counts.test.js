@@ -1,0 +1,145 @@
+// bun test: the counts on the loading card go on once the window's memory guard has let go of a
+// session's oldest turns (budget.js cutHead, countsBefore): the turns, prompts, tool calls, tokens
+// and the cache share are of everything read so far. Made-up sessions only.
+import { test, expect } from "bun:test";
+import * as budget from "../mods/agent-threads/budget.js";
+import { addSums, apply, newSession, rewindTail, sessionStats, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
+import { fixture, settle, setup, H, makeCx, Threads, unsliced } from "./render-harness.js";
+
+setup();
+const T0 = Date.UTC(2026, 10, 1, 9);
+
+// Turn i of a made-up session: every third one another agent's, every tenth a command line, each with a call and its tokens,
+// which differ from turn to turn so that a turn counted twice or never shows.
+function add(s, from, to) {
+  for (let i = from; i < to; i++) {
+    const ts = new Date(T0 + i * 60000).toISOString();
+    apply(s, { k: "p", o: i % 3 === 2 ? "peer" : "human", ts, ...(i % 10 === 0 ? { cmd: true } : {}), t: i % 3 === 2 ? `<teammate-message teammate_id="helper-a">\nnote ${i}\n</teammate-message>` : `prompt ${i}` });
+    apply(s, { k: "u", id: `call${i}`, n: "Read", ts });
+    apply(s, { k: "m", id: `m${i}`, m: "claude-opus-5-5", u: { i: 10 + i, o: 5, cr: 100 * (i % 4), cc: 7 }, ts });
+    apply(s, { k: "t", ts, t: `reply ${i}` });
+    apply(s, { k: "d", ts, ms: 1000 });
+  }
+  budget.measure(s);
+  return s;
+}
+const made = (n) => add(newSession("made-up-counts", "/made/up/counts.jsonl"), 0, n);
+function cut(s, keep) {
+  for (let i = 0; s.turns.length > keep && i < 500; i++) budget.trim(s, budget.sessionBytes(s, 1) - 1, 1);
+}
+// A pane's loading card on s; read() gives its counts, with no highest value held from before.
+async function cardOf(s) {
+  H.state = {
+    terminals: [{ address: "t4", status: "idle", name: "claude" }],
+    panes: [{ pane: "p1", tab: "A", terminal: "t4", program: { key: "claude", name: "Claude Code" } }, { pane: "p2", tab: "A", terminal: null, mod: "agent-threads" }],
+    props: { terminal: "t4", transcript: fixture("--only", "1"), debug: true }, shared: H.state.shared ?? {},
+  };
+  const v = unsliced(new Threads());
+  v.init(H.state.props, makeCx());
+  await settle(v);
+  v.sessions = [s];
+  v.opening = { list: v.sessions, at: Date.now(), painted: true, done: false, pct: null, peek: s, shows: s, v: null, stats: null, newest: null, mtime: T0 };
+  s.size = 1000;
+  s.offset = 500;
+  const pick = ({ turns, prompts, tools, tokens, cachePct }) => ({ turns, prompts, tools, tokens, cachePct });
+  return { v, held: () => pick(v.openInfo(s)), read: () => { v.opening.peakFor = null; return pick(v.openInfo(s)); } };
+}
+
+test("the counts of a session shown in part are of every turn read, and grow by what the next chunk adds", async () => {
+  const s = made(60);
+  const card = await cardOf(s);
+  const before = card.read();
+  expect(before).toEqual({ turns: 60, prompts: 36, tools: 60, tokens: 60 * 22 + (59 * 60) / 2, cachePct: expect.any(Number) });
+  cut(s, 20);
+  expect(budget.droppedOf(s)).toBeGreaterThan(30);
+  expect(card.read()).toEqual(before);
+  // More is read, a second trim comes, and more is read again: as a session never cut.
+  add(s, 60, 75);
+  expect(card.held()).toEqual(await cardOf(made(75)).then((c) => c.read()));
+  cut(s, 10);
+  add(s, 75, 90);
+  expect(card.read()).toEqual(await cardOf(made(90)).then((c) => c.read()));
+}, 30000);
+
+test("a session opened at its end counts what it holds, and so does one that took turns back", async () => {
+  const s = made(30);
+  budget.openTail(s, 500);
+  const card = await cardOf(s);
+  expect(card.read()).toMatchObject({ turns: 30, prompts: 18, tools: 30 });
+  // A trim of it does not make the 500 turns before known.
+  cut(s, 20);
+  expect(budget.countsBefore(s)).toBeNull();
+  expect(card.read().turns).toBe(s.turns.length);
+  // Some of the turns taken back, then all: none of them is counted twice.
+  const b = made(30);
+  const first = b.turns.slice();
+  cut(b, 12);
+  const k = budget.droppedOf(b);
+  expect(budget.countsBefore(b).turns).toBe(k);
+  expect(budget.growHead(b, first.slice(k - 5, k))).toBe(5);
+  expect(budget.droppedOf(b)).toBe(k - 5);
+  expect(await cardOf(b).then((c) => c.read())).toMatchObject({ turns: 30 - k + 5, tools: 30 - k + 5 });
+  expect(budget.growHead(b, first.slice(0, k - 5))).toBe(k - 5);
+  expect(await cardOf(b).then((c) => c.read())).toMatchObject({ turns: 30, prompts: 18, tools: 30 });
+  // One that was cut, then opened at its end: what went before belongs to the old list.
+  const e = made(30);
+  cut(e, 12);
+  budget.openTail(e, 200);
+  expect(await cardOf(e).then((c) => c.read())).toMatchObject({ turns: e.turns.length });
+}, 30000);
+
+// OpenCode's last turns come again with each read until they are settled (rewindTail).
+test("OpenCode turns that went before they were settled are not counted twice when they come again", async () => {
+  const oc = () => newSession("ses_madeup1", "/made/up/opencode.db#ses_madeup1");
+  for (const settled of [4, 0]) {
+    const s = oc();
+    add(s, 0, settled);
+    if (settled) apply(s, { k: "settle", id: "a1" });
+    add(s, settled, 8);
+    cut(s, 2);
+    expect(s.turns.length).toBeLessThan(settled || 8);
+    rewindTail(s);
+    add(s, settled, 8);
+    expect(await cardOf(s).then((c) => c.read())).toEqual(await cardOf(add(oc(), 0, 8)).then((c) => c.read()));
+  }
+  // A session server sends none of the turns that went again (main.js serverPull).
+  const far = Object.assign(add(oc(), 0, 8), { srv: true });
+  cut(far, 2);
+  expect(await cardOf(far).then((c) => c.read())).toEqual(await cardOf(add(oc(), 0, 8)).then((c) => c.read()));
+}, 30000);
+
+test("a session read again from its start counts from nothing", () => {
+  const s = made(30);
+  cut(s, 12);
+  expect(budget.countsBefore(s).turns).toBeGreaterThan(0);
+  budget.forgetSize(s);
+  expect(budget.countsBefore(s)).toBeNull();
+});
+
+test("two sums added are the sum of all the turns, with the newer turns' context, also where one side has no count", () => {
+  const { turns } = made(12);
+  for (const k of [0, 1, 5, 11, 12]) {
+    const sums = addSums(turnSums(turns, 0, k), turnSums(turns, k));
+    expect(sumsStats(sums)).toEqual(sessionStats(turns));
+  }
+  const none = turnSums([]);
+  expect(sumsStats(addSums(none, none))).toEqual(sessionStats([]));
+});
+
+// A chunk cut short half way: the same file is read from its top again, so the card keeps what
+// was found at the file's end (budget.js oldLook), and what was let go is read, and counted, again.
+test("a read of the same file that starts over keeps the newest prompt and counts the turns let go before only once", async () => {
+  const s = made(30);
+  const card = await cardOf(s);
+  const look = Object.assign(budget.openLook(s, "read-1"), { peeked: true, mtime: T0, newest: { text: "prompt 29", ts: null } });
+  cut(s, 12);
+  expect(budget.countsBefore(s).turns).toBeGreaterThan(0);
+  s.partial = true;
+  card.v.restart(s, true, true);
+  expect([s.turns.length, s.partial, budget.countsBefore(s), budget.lookOf(s) === look, look.newest.text]).toEqual([0, false, null, true, "prompt 29"]);
+  Object.assign(s, { size: 1000, offset: 500 });
+  add(s, 0, 20);
+  cut(s, 5);
+  add(s, 20, 30);
+  expect(card.read()).toEqual(await cardOf(made(30)).then((c) => c.read()));
+}, 30000);
