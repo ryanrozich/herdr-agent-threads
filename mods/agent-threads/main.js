@@ -163,7 +163,7 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
@@ -288,7 +288,7 @@ const READ_CHUNK = 16 * 1024 * 1024;
 const SLICE_MS = 8; // synchronous work before read() yields to the app
 // The opening (openGate): a pane whose list is ready within OPEN_QUIET_MS of its first draw
 // goes straight to it, and paints nothing before; a longer one shows the loading state
-// (openView). OPEN_PEEK: the bytes at the file's end read once for the newest prompt.
+// (openView). OPEN_PEEK: the bytes at the file's end a look reads for the newest prompt.
 const OPEN_QUIET_MS = 300;
 // The loading state's figures held at their peak (openInfo).
 const OPEN_PEAKS = ["offset", "size", "turns", "prompts", "tools", "tokens"];
@@ -2678,9 +2678,11 @@ export default class Threads extends View {
     if (cur && holdersOf(s) <= 1) s.reason = moved ? cur.reason : "new";
     // Cursor records no turn times: the pane keeps the ones it watches (turns.js, clockStart).
     if (harnessOfFile(r.file) === "cursor" && !s.clock) s.clock = {};
+    // One the pane showed before is its last again (hold.js lastAgain).
+    const back = !moved && this.lastAgain(s);
     if (moved) this.moveOn(cur, s, r, cx);
     else {
-      if (!this.sessions.includes(s)) this.sessions.push(s);
+      if (!back) this.sessions.push(s);
       // A pane opened after the move never showed the session Claude Code left: its pins come
       // with the copy all the same.
       if (r.leftId) this.carryPins(sessionKeyOn(r.on ?? null, harnessOfFile(r.file), r.leftId), this.sessionKey(s), cx);
@@ -2688,13 +2690,15 @@ export default class Threads extends View {
     this.res = { ...r, ...this.endState(ended) };
     // A reader who left the newest turn stays where they are through a move to a copy.
     if (!moved) this.follow = true;
+    if (back && s.loaded) this.followNewest();
     this.known.add(fileKey(r.on, r.file));
     this.watch(dirname(r.file), cx);
-    // Another pane read it in full already: this one follows its turns, with no call of its own
+    // Another pane that shows it now read it in full: this one follows its turns, with no call of its own
     // (the next write is read by whichever pane's watch sees it first).
     // Its view is counted now: past the budget, the copy is trimmed (a Chat on it) or this pane
     // stands back (joined).
-    if (s.loaded && holdersOf(s) > 1) { this.readFollowing = false; this.shareSeen = null; this.joined(s); cx.notify(); return; }
+    // One a pane holds only above its current session is read by no one, and can have grown since.
+    if (s.loaded && sharers(s).some((p) => p !== this && p.current() === s)) { this.readFollowing = false; this.shareSeen = null; this.joined(s); cx.notify(); return; }
     this.read(cx);
   }
 
@@ -2794,7 +2798,7 @@ export default class Threads extends View {
     this.readFollowing = false;
     // A chunk applied only in part (an interrupt, a read superseded mid-apply, a throw):
     // its offset was never advanced, so reading on would apply its events twice. Start over.
-    if (s.partial) this.restart(s, true);
+    if (s.partial) this.restart(s, true, true);
     this.reading = true;
     this.readWaiting = false;
     this.readBeat = Date.now();
@@ -3089,8 +3093,8 @@ export default class Threads extends View {
               grown = false;
             }
             if (!s.loaded) cx.notify();
-            // Once a session, for every pane on it (budget.js lookOf): another one on the
-            // list is statted and peeked on its own.
+            // Once a session for every pane on it, and again every LOOK_EVERY ms (budget.js
+            // lookOf): another one on the list is statted and peeked on its own.
             if (!s.loaded && this.lookWanted(s) && lookDue(s, readId)) this.openPeek(s, cx, readId);
             // Let the panel draw the new percentage before the next chunk.
             beat();
@@ -3141,7 +3145,7 @@ export default class Threads extends View {
       } catch (e) {
         if (this.readGen === gen) {
           // A throw mid-apply: drop the half-applied chunk so no later read repeats it.
-          if (s.partial) this.restart(s, true);
+          if (s.partial) this.restart(s, true, true);
           s.error = e?.lost?.on ? `${e.lost.on} can't be reached` : String(e?.message ?? e);
           // Its machine gave no answer: said once, by the banner (lostNow), and read again
           // by the 5 s timer (lostDue).
@@ -3758,7 +3762,9 @@ export default class Threads extends View {
   // The session is the window's (budget.js holdSession): every pane on it starts over with it,
   // and a read of it by another pane (a Retry here while that pane reads) stops, so no chunk of
   // the old read lands in the new session.
-  restart(s, fresh = false) {
+  // same: the file is the one read so far (a chunk of it was cut short), so the loading card
+  // keeps its last write and newest prompt until the next look (budget.js oldLook).
+  restart(s, fresh = false, same = false) {
     const others = sharers(s).filter((p) => p !== this);
     for (const p of others) p.restartView(s);
     this.restartView(s, true);
@@ -3770,7 +3776,7 @@ export default class Threads extends View {
     const held = (s.srv || s.cursor) && endOk(capsOn(s.on)) ? s.turns.length : 0;
     forgetWin(s);
     forgetSize(s);
-    dropLook(s);
+    if (same) oldLook(s); else dropLook(s);
     feedReset(s);
     Object.assign(s, newSession(s.id, s.file, s.on ?? null), { reason: s.reason, version: s.version + 1, partial: false, clock: s.clock, senders: s.senders });
     if (cut) this.trimmedAll(s, -cut);
@@ -3841,6 +3847,7 @@ export default class Threads extends View {
     const si = this.sessions.indexOf(s);
     if (si >= 0 && (this.selEditor?.key?.startsWith(`${si}:`) || this.selecting?.startsWith(`${si}:`))) this.endSelect();
     // A restart drops the look (the file may be another one): its lines are empty until the next.
+    // One of the same file keeps the look, and the card takes them from it again (takeLook).
     if (this.opening && this.current() === s) Object.assign(this.opening, { peek: false, mtime: null, newest: null, chart: null });
     this.dropAnchor();
     this.stay = null;
@@ -3858,12 +3865,13 @@ export default class Threads extends View {
 
   // After trim() let go of k turns of session si: every field on TURN_KEYED names the same turn
   // under its new number, and a key of a turn that went is dropped (budget.js shiftKey).
-  shiftKeys(si, k) {
+  shiftKeys(si, k) { this.moveKeys((x) => shiftKey(x, si, k)); }
+  // The same walk for any rewrite of a key, sh: the key's new text, or null for a turn that went.
+  moveKeys(sh) {
     // A search's count holds keys by their old numbers: it starts over (findStep).
     this.find = null;
     this.found = null;
     this.matchMemo = null;
-    const sh = (x) => shiftKey(x, si, k);
     const props = (v, how, opt) => {
       const out = { ...v };
       for (const p of how) out[p] = Array.isArray(v[p]) ? v[p].map(sh).filter((x) => x != null) : sh(v[p]);
@@ -3993,7 +4001,7 @@ export default class Threads extends View {
     // Not a follower's mark any more: alone on s, the pane does not follow what its own stopped
     // read applied (followShared). What it saw stays, so with other panes on s new turns are noted.
     if (this.shareSeen?.s === s) this.shareSeen = { ...this.shareSeen, follower: false };
-    if (s.partial) this.restart(s, true);
+    if (s.partial) this.restart(s, true, true);
     this.readStalls = (this.readStalls ?? 0) + 1;
     if (this.readStalls > 1) {
       s.error = "The read stopped before it finished.";
@@ -4098,7 +4106,8 @@ export default class Threads extends View {
     const waits = () => (windowState().waits ??= new Map());
     const held = waits().get(key);
     if (held && held !== this && !held.forgotten && held.current() === s) return;
-    if (held === this && this.waitKey === key) return;
+    // This pane's own wait there is still out, also from before it left the session and came back.
+    if (held === this) { this.waitKey = key; return; }
     waits().set(key, this);
     this.waitKey = key;
     cx.spawn(async (cx) => {
@@ -4911,7 +4920,7 @@ export default class Threads extends View {
       const first = Boolean(from) && si === fromSi;
       const t0 = first ? from.ti : 0;
       if (!first && si > 0) out.push({ kind: "divider", key: `div:${si}`, s });
-      if (!first && s.reason && s.turns.length === 0 && s.loaded) out.push({ kind: "note", key: `empty:${si}`, text: "No turns in this session yet" });
+      if (!first && si > 0 && s.turns.length === 0 && s.loaded) out.push({ kind: "note", key: `empty:${si}`, text: "No turns in this session yet" });
       // A line skipped before the first turn (noteSkip).
       if (!first && s.skippedHead && !outline && !q) out.push({ kind: "note", key: `skip:${si}:head`, text: skipNote(s.skippedHead) });
       // Too large for the window: only its newest turns are kept (budget.js trim).
@@ -12090,10 +12099,14 @@ export default class Threads extends View {
     if (h === "opencode") { look.peeked = true; return; }
     this.openStat(s, cx);
     if (h === "cursor" || !(s.size > CHUNK)) { look.peeked = true; return; }
+    // Looked at before, and nothing was written since: its end is the same.
+    if (look.peeked && look.mtime != null && look.size === s.size) return;
+    const size = s.size;
+    const t0 = now();
+    look.out = by;
     const from = Math.max(0, s.size - OPEN_PEEK);
     cx.spawn(async (cx) => {
       try {
-        const t0 = now();
         const r = await readChunk(s, from, OPEN_PEEK);
         if (o) o.peekMs = now() - t0;
         if (this.forgotten || lookOf(s) !== look || look.by !== by || r.code !== 0) return;
@@ -12102,15 +12115,17 @@ export default class Threads extends View {
         const tail = newSession(s.id, s.file);
         tail.senders = s.senders;
         for (const e of c.events) apply(tail, e);
-        look.newest = newestPrompt(tail.turns);
-        look.peeked = true;
+        look.newest = newestPrompt(tail.turns) ?? look.newest;
+        Object.assign(look, { peeked: true, size });
         this.looked(s, cx);
       } catch {
         // No preview: the line stays empty.
+      } finally {
+        if (look.out === by) { look.out = null; lookRest(look, now() - t0); }
       }
     });
   }
-  // The file's last write, for "last active": at the first chunk, and again once it is read.
+  // The file's last write, for "last active": with each look, and again once it is read.
   // Of two stats out at once (a second read, a follower's), an answer is kept unless a stat asked
   // for after it was kept already; one that came to nothing keeps nothing and holds back none.
   openStat(s, cx) {
@@ -14260,7 +14275,7 @@ export default class Threads extends View {
 
   dividerItem(t, r) {
     return h_flex().px(16).py(8).gap(8).items_center()
-      .child(svg(ICON(r.s.clearAt ? "eraser" : "messages")).size(13).flex_none().text_color(t.dim))
+      .child(svg(ICON(r.s.clearAt && r.s.reason !== "back" ? "eraser" : "messages")).size(13).flex_none().text_color(t.dim))
       .child(div().flex_none().text_size(11.5).text_color(t.muted).child(dividerLabel(r.s)))
       .child(div().flex_1().h(1).bg(t.border));
   }
