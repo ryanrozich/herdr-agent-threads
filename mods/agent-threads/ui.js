@@ -3648,7 +3648,7 @@ export function modKeyOf({ section, action } = {}, name = MOD) {
 // A chord with its capital letter written out, as Herdr reads one in keys.json: "cmd-T" is
 // "cmd-shift-t".
 export function capitalOut(chord) {
-  return String(chord ?? "").replace(/(^|\s)([^\s]*-)?([A-Z])(?=\s|$)/g, (_m, sp, mods = "", key) => `${sp}${mods}${/(^|-)shift-/i.test(mods) ? "" : "shift-"}${key.toLowerCase()}`);
+  return String(chord ?? "").replace(/(^|\s)([^\s]*-)?(\p{Lu})(?=\s|$)/gu, (_m, sp, mods = "", key) => `${sp}${mods}${/(^|-)shift-/i.test(mods) ? "" : "shift-"}${key.toLowerCase()}`);
 }
 // A chord as the key sheet shows it: "cmd-alt-i" is "Cmd Opt I" on a Mac and "Super Alt I"
 // elsewhere, where Herdr's cmd is the Super key.
