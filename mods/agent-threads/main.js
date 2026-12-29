@@ -134,7 +134,7 @@ import { HoldMethods } from "./hold.js";
 import { DockMethods } from "./dock.js";
 import { TabViewMethods } from "./tabview.js";
 import { hash } from "./core/ids.js";
-import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergeDirty, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime } from "./pins.js";
+import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergeDirty, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime, pinName } from "./pins.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
 import { edgeStrip, edgeMove, edgeUp, edgeDebug } from "./detail-edge.js";
 import { MOD } from "./name.js";
@@ -167,7 +167,7 @@ import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBy
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
-import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, paneCheck, paneDue } from "./endwin.js";
+import { OLDER_ROOM, WIN_PAGE, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
@@ -2566,14 +2566,20 @@ export default class Threads extends View {
       for (const pin of pins) {
         let turn = ids.get(pin.id) ?? null;
         // A pin brought to a copy (carryPins) whose prompts were given new times: the turn of
-        // the pin's number with the same prompt is its turn, and the pin takes its id.
-        if (!turn && s.leftFile && s.loaded && pin.n > dropped) {
+        // the pin's number with the same prompt is its turn, and the pin takes its id. Not in a
+        // tail (s.endTail), whose turns' numbers are not known.
+        if (!turn && s.leftFile && s.loaded && !s.endTail && pin.n > dropped) {
           const t = turnBy(s.turns, pin.n - dropped);
           const id = t ? turnId(s.turns, t, idsBefore(s)) : null;
           if (id && id.split("|")[1] === String(pin.id).split("|")[1]) { turn = t; pin.id = id; this.pinChangedLater(this.sessionKey(s)); }
         }
         const key = turn ? `${si}:${turn.n}` : null;
-        if (turn) pin.n = turn.n + dropped;
+        // A session shown by its tail does not know its turns' numbers: the pin keeps the one it
+        // has. One made then has none (togglePin), and it is saved once it is known.
+        if (turn && !s.endTail) {
+          if (pin.n == null) this.pinChangedLater(this.sessionKey(s));
+          pin.n = turn.n + dropped;
+        }
         const live = turn ? this.isLive(s, si, placeOf(s.turns, turn.n)) : false;
         // An open, selected turn is being read, so nothing in it is new.
         if (turn && !live && key === this.sel && this.open.has(key)) {
@@ -2612,7 +2618,8 @@ export default class Threads extends View {
     const rec = (this.pinStore.sessions[k] ??= { at: 0, pins: [] });
     rec.at = Date.now();
     const pin = newPin(s.turns, turn, Date.now(), idsBefore(s));
-    pin.n = turn.n + droppedOf(s);
+    // null while only the session's tail is shown: pinnedAll gives the pin its number later.
+    pin.n = s.endTail ? null : turn.n + droppedOf(s);
     this.notePlace(pin, key);
     rec.pins.push(pin);
     this.pinChanged(k, cx);
@@ -2620,7 +2627,7 @@ export default class Threads extends View {
     // A pin opens the Pinned column when there is room and it was not closed this pane's life.
     const col = !this.pinnedPane && !this.pinnedPaneOpen() && !this.pinColClosed && this.view === "all" && this.openPinned(cx, true);
     // The pin's number in the whole session, as the Pinned list shows it.
-    this.say(`Pinned #${pin.n} · ${col ? "in the Pinned column · " : ""}press ${i + 1} to come back`, "pin", cx, 3000);
+    this.say(`Pinned ${pinName(pin)} · ${col ? "in the Pinned column · " : ""}press ${i + 1} to come back`, "pin", cx, 3000);
     return true;
   }
 
@@ -2634,7 +2641,7 @@ export default class Threads extends View {
     rec.at = Date.now();
     this.pinUndo.push({ k, at, pin });
     this.pinChanged(k, cx);
-    this.say(`Unpinned #${p.pin.n} · u to undo`, "pin", cx, 5000);
+    this.say(`Unpinned ${pinName(p.pin)} · u to undo`, "pin", cx, 5000);
     return true;
   }
 
@@ -2647,7 +2654,7 @@ export default class Threads extends View {
     rec.pins.splice(Math.min(u.at, rec.pins.length), 0, u.pin);
     rec.at = Date.now();
     this.pinChanged(u.k, cx);
-    this.say(`Pinned #${u.pin.n} again`, "pin", cx, 2000);
+    this.say(`Pinned ${pinName(u.pin)} again`, "pin", cx, 2000);
     return true;
   }
 
@@ -2687,8 +2694,10 @@ export default class Threads extends View {
     if (!p) return false;
     if (!p.turn) {
       // Before the turns held: they load back to it, and the pin is gone to then (endwin.js).
-      if (p.state === "beyond" && this.reachFor(p.s, p.pin.n, cx, { pin: p.pin })) return true;
-      this.say(p.state === "gone" ? `#${p.pin.n} is no longer in this session. Unpin to clear it.` : p.state === "beyond" ? `#${p.pin.n} is older than the turns this session shows` : "Still reading this session", "pin", cx, 4000);
+      // One with no number (its pane closed before it was known) is looked for a page at a time:
+      // each page lands here again (paneLand), until the turn is held or the session is.
+      if (p.state === "beyond" && this.reachFor(p.s, p.pin.n ?? Math.max(1, droppedOf(p.s) - WIN_PAGE + 1), cx, { pin: p.pin })) return true;
+      this.say(p.state === "gone" ? `${pinName(p.pin, "This turn")} is no longer in this session. Unpin to clear it.` : p.state === "beyond" ? `${pinName(p.pin, "This turn")} is older than the turns this session shows` : "Still reading this session", "pin", cx, 4000);
       return true;
     }
     const { key, turn, pin, s } = p;
@@ -5918,7 +5927,7 @@ export default class Threads extends View {
         out.push({ kind: "pday", key: `pday:${i}`, ...dayParts(p.turn.ts, now) });
       }
       if (!p.turn) {
-        out.push({ kind: "note", key: `pins:${i}`, pinNo: i + 1, text: p.state === "gone" ? `${i + 1} · #${p.pin.n} is no longer in this session. Click to unpin it.` : p.state === "beyond" ? `${i + 1} · #${p.pin.n} is older than the turns this session shows` : `${i + 1} · #${p.pin.n} · reading this session…` });
+        out.push({ kind: "note", key: `pins:${i}`, pinNo: i + 1, text: p.state === "gone" ? `${i + 1} · ${pinName(p.pin, "This turn")} is no longer in this session. Click to unpin it.` : p.state === "beyond" ? `${i + 1} · ${pinName(p.pin, "This turn")} is older than the turns this session shows` : `${i + 1} · ${pinName(p.pin, "This turn")} · reading this session…` });
         return;
       }
       const si = this.sessions.indexOf(p.s);
@@ -9079,12 +9088,17 @@ export default class Threads extends View {
   showTurn(key, paneId, said, cx) {
     const turn = this.findTurn(key);
     const [si, n] = String(key).split(":").map(Number);
+    // The number the toast gives the turn, in the whole session, taken now: a read can end while
+    // the search goes on, and the pane then no longer holds this turn. null while only the
+    // session's tail is shown, when the toast says "this turn". lastJump has the number among
+    // the turns held, as the debug report's rows and sel do.
+    const no = turn && !this.sessions[si].endTail ? this.no(turn) : null;
     const note = (result, more = {}) => { this.lastJump = { turn: turn?.n ?? null, result, ...more }; };
     // Why the terminal stays where it is, after what the focus said (jumpTold; nothing for
     // the newest turn or an older Herdr).
     const stay = (why, more = {}, total = null) => {
       note(why, more);
-      const tell = jumpTold(why, turn?.n, total);
+      const tell = jumpTold(why, no, total);
       // A notice: it says what could not be done (the tone say() takes once toasts have tones).
       if (tell) this.say(`${said} · ${tell}`, "square-terminal", cx, TOLD_MS, "notice");
     };
@@ -9132,7 +9146,7 @@ export default class Threads extends View {
       const lines = linesTo(s.row, at);
       if (lines !== 0) run("terminal.scroll", { terminal: this.terminal, lines });
       note("shown", { row: s.row, lines, ...stats });
-      this.say(`${said} · at #${this.no(turn)}`, "square-terminal", cx);
+      this.say(`${said} · at ${no == null ? "this turn" : `#${no}`}`, "square-terminal", cx);
     };
     step(cx);
   }
