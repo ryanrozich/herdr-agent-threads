@@ -6,7 +6,9 @@
 #                                                   2.x rows also carry "busy", when its last turn began
 #   opencode.sh server-dir <port>                   the folder a local opencode server on that port runs in
 #   opencode.sh peers <pid> <folder>                how many other opencode terminals run there
-#   opencode.sh read <db> <session> <turn> <max> [limit]  extractor events, as extract.sh prints them
+#   opencode.sh read <db> <session> <turn> <max> [limit [reasoning]]  extractor events, as extract.sh prints them
+#                                                   and "reasoning" after the limit keeps the model's reasoning
+#   opencode.sh seek <db> <session> <ms>            {"k":"seek","offset":N}: the turn whose prompt has that time
 #   opencode.sh calls <db> <session> <call id>...   those calls' input and output, as calls.sh prints them
 # OpenCode 2.x keeps sessions in session_v2 and session_message, and 1.x in session, message and
 # part. The tables decide which: 2.x copies 1.x sessions into its own tables and stops writing
@@ -76,6 +78,8 @@ read)
   case $off$max in "" | *[!0-9]*) echo "bad offset" >&2; exit 2 ;; esac
   case $limit in "" | *[!0-9]*) echo "bad limit" >&2; exit 2 ;; esac
   [ -f "$db" ] || { echo '{"k":"missing"}'; exit 0; }
+  think=0
+  [ "${6:-}" = reasoning ] && think=1
   prev=0
   [ "$off" -eq 0 ] || prev=$((off - 1))
   # anchor: the last settled prompt. An undone turn can be replaced without changing the count.
@@ -97,11 +101,25 @@ read)
   here=$(dirname "$0")
   while :; do
     ev=$(sqlite3 -readonly -batch -noheader -cmd ".timeout 3000" -cmd ".parameter set :sid '$sid'" \
-      -cmd ".parameter set :off $off" -cmd ".parameter set :win $win" "$db" < "$here/$sql")
+      -cmd ".parameter set :off $off" -cmd ".parameter set :win $win" -cmd ".parameter set :think $think" "$db" < "$here/$sql")
     [ "${#ev}" -gt "$limit" ] && [ "$win" -gt 1 ] || break
     win=$((win / 2))
   done
   printf '%s\n' "$ev" ;;
+seek)
+  # How many of the session's prompts come before the first one with this time (in ms), which is
+  # the <turn> a read of that one starts at, or null when none has it.
+  db=$1 sid=$2 ms=${3:-}
+  case $sid in "" | *[!0-9A-Za-z_-]*) echo "bad session id" >&2; exit 2 ;; esac
+  case $ms in "" | *[!0-9]*) echo "bad time" >&2; exit 2 ;; esac
+  [ -f "$db" ] || { echo '{"k":"missing"}'; exit 0; }
+  if v2 "$db"; then
+    from="session_message where session_id='$sid' and type in ('user','compaction')" by=seq
+  else
+    from="message where session_id='$sid' and json_extract(data,'\$.role')='user'" by="time_created, id"
+  fi
+  q "$db" "select json_object('k', 'seek', 'offset', (select n from
+    (select time_created t, row_number() over (order by $by) - 1 n from $from) where t = $ms order by n limit 1));" ;;
 calls)
   # Level 3: the tool calls with these ids, from 2.x's session_message table when it has the
   # session, else from 1.x's part table (2.x copies 1.x sessions, and 1.19 has both tables).
@@ -134,6 +152,6 @@ calls)
     -cmd ".parameter set :ids '[$ids]'" -cmd ".parameter set :cap $cap" -cmd ".parameter set :mark $mark" \
     -cmd ".parameter set :off $off" -cmd ".parameter set :page $page" "$db" < "$here/$sql" ;;
 *)
-  echo "usage: opencode.sh db|sessions|peers|read|calls ..." >&2
+  echo "usage: opencode.sh db|sessions|peers|read|seek|calls ..." >&2
   exit 2 ;;
 esac

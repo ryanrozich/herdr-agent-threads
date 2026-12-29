@@ -21,7 +21,7 @@ import { CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DE
 import { createSearchIndex, indexable } from "./searchindex.js";
 import { watchSession, watchFolder } from "./watch.js";
 import { imagePage, imageStore } from "./image.js";
-import { readThinking, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
+import { readThinking, seekArgs, thinkArgs, thinkChunks, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
 import { newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
 
 export { CHUNK, READ_CHUNK };
@@ -957,20 +957,20 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     return JSON.stringify(reply(req.id, ok, req.v));
   }
 
-  // One chunk of a file through the extractor with a fifth argument (reasoning, sidechain), for
-  // the two reads below, which ask nothing of the session the server holds.
-  const chunkOf = (file, harness, mode, signal) => async (offset, chunk) => {
-    const r = await run([script("extract.sh"), file, String(offset), String(chunk), harness, mode], env, runMs, signal);
-    if (r.code !== 0) throw new ReadFailed(String(r.stderr || `extract.sh exit ${r.code}`).slice(0, READ_ERR_CHARS));
+  // What a script of core/ prints (args: its name, then its arguments), for the two reads below,
+  // which ask nothing of the session the server holds.
+  const printed = async ([name, ...args], signal) => {
+    const r = await run([script(name), ...args], env, runMs, signal);
+    if (r.code !== 0) throw new ReadFailed(String(r.stderr || `${name} exit ${r.code}`).slice(0, READ_ERR_CHARS));
     return r.stdout;
   };
   // One turn's thinking, by the Inspector's cell (core/thinking.js): the session is read again
   // from its start with reasoning, to the turn, and nothing of it is kept.
   async function thinking(req, signal) {
     const got = await readThinking({
-      read: chunkOf(req.file, req.harness, "reasoning", signal), ts: req.ts ?? null, n: req.n ?? null,
+      ...thinkChunks(req.harness), read: (offset, chunk) => printed(thinkArgs(req, offset, chunk), signal), ts: req.ts ?? null, n: req.n ?? null,
       // From the turn's own line where its time names one (extract.sh seek), not the file's top.
-      seek: async (iso) => (await run([script("extract.sh"), req.file, "0", "0", req.harness, "seek", iso], env, runMs, signal)).stdout,
+      seek: async (iso) => { const [name, ...args] = seekArgs(req, iso); return (await run([script(name), ...args], env, runMs, signal)).stdout; },
       prompt: req.prompt_head ?? null, head: req.prompt_head != null ? PROMPT_HEAD : null, alive: () => !signal.aborted,
     });
     if (!got) return null;
@@ -998,7 +998,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     // A forked subagent's own records start after the ones it copied from its caller, the
     // session's file (extract.sh forkstart).
     const start = async () => (await run([script("extract.sh"), file, "0", "0", req.harness, "forkstart", req.file], env, runMs, signal)).stdout;
-    const job = c.q.then(() => readSteps(c.reader, chunkOf(file, req.harness, "sidechain", signal), () => !signal.aborted, start));
+    const job = c.q.then(() => readSteps(c.reader, (offset, chunk) => printed(["extract.sh", file, String(offset), String(chunk), req.harness, "sidechain"], signal), () => !signal.aborted, start));
     c.q = job.catch(() => {});
     let ok;
     try { ok = await job; } catch (err) { if (stepReads.get(file) === c) stepReads.delete(file); throw err; }

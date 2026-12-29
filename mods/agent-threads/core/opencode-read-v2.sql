@@ -1,10 +1,10 @@
 -- agent-threads: one read of an OpenCode 2.x session, from session_message (opencode.sh read).
 -- Same bindings and output as opencode-read.sql: :sid the session, :off the settled prompts to
--- skip, :win how many prompts to read. 2.x keeps a whole message in one row, typed user,
+-- skip, :win how many prompts to read, :think 1 to keep the model's reasoning. 2.x keeps a whole message in one row, typed user,
 -- assistant, idle, system or compaction, in seq order. A reply has no parent id: it belongs to
 -- the prompt before it. A queued prompt gets its row only once the turn before it ends, and an
--- "idle" row follows the last turn of a run. Selects named fields only: reasoning, tool input
--- and output, and image data never leave the database.
+-- "idle" row follows the last turn of a run. Selects named fields only: tool input and output
+-- and image data never leave the database, and reasoning only with :think.
 with msg as (
   select id, seq, type, time_created t, data from session_message where session_id=:sid),
 -- A prompt, or a compaction, which takes a prompt's place as it did in 1.x.
@@ -41,7 +41,12 @@ items as (
   select m.un, m.seq, m.id, c.key ord, json_extract(c.value,'$.type') ty, c.value v,
     json_extract(m.data,'$.finish') not in ('tool-calls','unknown','length') and json_extract(m.data,'$.error') is null ans
   from msgs m, json_each(m.data,'$.content') c
-  where m.type = 'assistant' and json_extract(c.value,'$.type') in ('text','tool')),
+  where m.type = 'assistant' and (json_extract(c.value,'$.type') in ('text','tool')
+    or (:think = 1 and json_extract(c.value,'$.type') = 'reasoning'))),
+thoughts as (
+  select un, seq, id, ord, json_extract(v,'$.time.completed') ended,
+    trim(replace(coalesce(json_extract(v,'$.text'), ''), '[REDACTED]', ''), char(9,10,13,32)) t
+  from items where ty = 'reasoning'),
 ev as (
   -- The prompt: its typed text and the image types. Image data stays in the database.
   select w.n un, w.seq, 0 ord, '' pid, w.id mid,
@@ -60,7 +65,13 @@ ev as (
       when x.ty = 'text' then json_object('k','t','t', substr(json_extract(x.v,'$.text'), 1, 200000))
       else json_object('k','u','n', json_extract(x.v,'$.name'), 'id', json_extract(x.v,'$.id')) end, null, ''
   from items x
-  where x.ty <> 'text' or length(json_extract(x.v,'$.text')) > 0
+  where x.ty = 'tool' or (x.ty = 'text' and length(json_extract(x.v,'$.text')) > 0)
+  union all
+  -- The model's reasoning, only when asked for (:think, for the Inspector's Thinking tab): its
+  -- text without the mark a provider leaves for what it hid, or w for a finished block with none.
+  select x.un, x.seq, 1, printf('%06d', x.ord), x.id,
+    case when x.t <> '' then json_object('k','h','t', substr(x.t, 1, 200000)) else json_object('k','h','w',1) end, null, ''
+  from thoughts x where x.t <> '' or x.ended is not null
   union all
   -- A reply's tokens. input leaves out the cached tokens, output leaves out reasoning.
   select m.un, m.seq, 2, '~', m.id,

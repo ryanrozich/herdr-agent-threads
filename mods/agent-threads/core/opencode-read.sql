@@ -1,7 +1,8 @@
 -- agent-threads: one read of an OpenCode session, as extractor events (opencode.sh read).
 -- Bound by the caller: :sid the session, :off the settled prompts to skip, :win how many prompts
--- to read. Prints the "chunk" line, the title, then each prompt's events in order. Selects named
--- fields only: reasoning, tool input and output, and image data never leave the database.
+-- to read, :think 1 to keep the model's reasoning. Prints the "chunk" line, the title, then each
+-- prompt's events in order. Selects named fields only: tool input and output and image data never
+-- leave the database, and reasoning only with :think.
 with users as (
   select id, time_created t, row_number() over (order by time_created, id) - 1 n
   from message where session_id=:sid and json_extract(data,'$.role')='user'),
@@ -28,7 +29,12 @@ parts as (
   select p.id, p.message_id, json_extract(p.data,'$.type') ty, p.data
   from part p join msgs m on m.id = p.message_id
   where p.session_id=:sid
-    and json_extract(p.data,'$.type') in ('text','tool','file','compaction')),
+    and (json_extract(p.data,'$.type') in ('text','tool','file','compaction')
+      or (:think = 1 and json_extract(p.data,'$.type') = 'reasoning'))),
+thoughts as (
+  select id, message_id, json_extract(data,'$.time.end') ended,
+    trim(replace(coalesce(json_extract(data,'$.text'), ''), '[REDACTED]', ''), char(9,10,13,32)) t
+  from parts where ty = 'reasoning'),
 ev as (
   -- The prompt: its typed text and the image types. Image data stays in the database.
   select m.un, m.ut, m.uid, 0 ord, m.mt, m.id mid, '' pid,
@@ -54,6 +60,13 @@ ev as (
   where m.role = 'assistant' and x.ty in ('text','tool')
     and coalesce(json_extract(m.data,'$.summary'),0) = 0
     and (x.ty <> 'text' or (coalesce(json_extract(x.data,'$.synthetic'),0) = 0 and length(json_extract(x.data,'$.text')) > 0))
+  union all
+  -- The model's reasoning, only when asked for (:think, for the Inspector's Thinking tab): its
+  -- text without the mark a provider leaves for what it hid, or w for a finished block with none.
+  select m.un, m.ut, m.uid, 1, m.mt, m.id, x.id,
+    case when x.t <> '' then json_object('k','h','t', substr(x.t, 1, 200000)) else json_object('k','h','w',1) end, null, 0
+  from msgs m join thoughts x on x.message_id = m.id
+  where m.role = 'assistant' and coalesce(json_extract(m.data,'$.summary'),0) = 0 and (x.t <> '' or x.ended is not null)
   union all
   -- A reply's tokens. input leaves out the cached tokens, output leaves out reasoning.
   select m.un, m.ut, m.uid, 2, m.mt, m.id, '~',
