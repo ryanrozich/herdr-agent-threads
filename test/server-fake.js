@@ -90,7 +90,10 @@ export function fakeServer(file, harness = "claude", { db = null, oid = null, ha
       return reply(req.id, { sv: SEARCH_V, q: req.q, matches, count: matches.length, from, scanned: n, turns: st.turns, next: n < st.turns ? n : null, cursor: cursorOf(s, gen), changed: st.changed, loaded: st.loaded, missing: Boolean(s.missing) });
     },
     follow: (req) => {
-      const done = (woke, fresh = []) => reply(req.id, { woke, cursor: cursorOf(s, gen), count: s.turns.length, fresh, replaced: stale(req.cursor) });
+      const done = (woke, fresh = []) => {
+        const page = woke === "change" && req.page != null && !stale(req.cursor) ? { page: ops.turns({ ...req, since: req.cursor, max: req.page }).ok } : {};
+        return reply(req.id, { woke, cursor: cursorOf(s, gen), count: s.turns.length, fresh, replaced: stale(req.cursor), ...page });
+      };
       if (stale(req.cursor) || s.version > parseSeq(req.cursor.seq).version) return done("change");
       return new Promise((resolve) => {
         const f = { resolve: (woke, fresh) => { clearTimeout(f.t); follows.delete(f); resolve(done(woke, fresh)); } };
