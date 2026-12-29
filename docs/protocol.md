@@ -633,7 +633,7 @@ The `ok` of a `matches` or a `replaced` push:
 | `gone` | The numbers of the turns that no longer match, in order. Empty when `from` is a number. |
 | `count` | How many matches the whole session has. |
 | `turns` | How many turns the session has. |
-| `more` | `true`: not all of it fit, and the rest follows in the next pushes by itself, as credit allows. |
+| `more` | `true`: not all of it fit, and the rest follows in the next pushes by itself, as credit allows. While the transcript is gone nothing follows; the rest comes once it is back. |
 | `cursor` | The subscription's cursor from here on. With `more` it is still the one from before the push (`null` when there was none), so a client that subscribes again before the rest came misses nothing. |
 | `loaded`, `missing` | As in `open`. With `loaded` false the matches are of the part read so far. |
 

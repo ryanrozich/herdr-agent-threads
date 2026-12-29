@@ -563,6 +563,17 @@ test("a transcript that goes away while a replaced push has more to follow is an
   expect(await next()).toMatchObject({ kind: "matches", since: old, ok: { from: null, more: false, cursor: cursorOf(s, "g-alone") } });
 });
 
+test("the rest of an answer cut while the transcript is gone comes once it is back", async () => {
+  const old = cursorOf({ head: "h", offset: 0, version: 5 }, "g-old");
+  const { s, take, next } = alone({ missing: true, since: old, page: 20 });
+  expect(await next()).toMatchObject({ kind: "replaced", since: old, ok: { from: 0, count: 30, more: true, cursor: old, missing: true } });
+  expect(take()).toBe(null);
+  s.missing = false;
+  const rest = await next();
+  expect(rest).toMatchObject({ kind: "matches", since: old, ok: { from: null, count: 30, more: false, cursor: cursorOf(s, "g-alone") } });
+  expect(rest.ok.matches.map((m) => m.n)).toEqual([21, 22, 23, 24, 25, 26, 27, 28, 29, 30]);
+});
+
 test("the subscription of a gone transcript answers as the plain one does", async () => {
   const { port } = await server();
   const c = await client(port);
