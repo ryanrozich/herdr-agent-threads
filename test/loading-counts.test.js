@@ -102,6 +102,10 @@ test("OpenCode turns that went before they were settled are not counted twice wh
     add(s, settled, 8);
     expect(await cardOf(s).then((c) => c.read())).toEqual(await cardOf(add(oc(), 0, 8)).then((c) => c.read()));
   }
+  // A session server sends none of the turns that went again (main.js serverPull).
+  const far = Object.assign(add(oc(), 0, 8), { srv: true });
+  cut(far, 2);
+  expect(await cardOf(far).then((c) => c.read())).toEqual(await cardOf(add(oc(), 0, 8)).then((c) => c.read()));
 }, 30000);
 
 test("a session read again from its start counts from nothing", () => {
