@@ -114,7 +114,7 @@ import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, pars
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
-import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn } from "./localsrv.js";
+import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST } from "./localsrv.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
@@ -780,12 +780,13 @@ function forgetMachine(on, m = null) {
 }
 // The machines whose scripts a call found missing: their next look writes them all again.
 const rewrite = () => (windowState().rewrite ??= new Set());
-async function askMachine(on) {
+// said: hello's answer, when a call already made has it (localWsInfo).
+async function askMachine(on, said = null) {
   const core = await readCore();
   const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
   if (!hello) return lostBecause(on, "this computer could not read the mod's own scripts");
   let threw = null;
-  const r = await exec("sh", ["-c", hello, "remote.sh", "hello", core.hash], onOpt(on)).catch((e) => { threw = e; return null; });
+  const r = said ?? await exec("sh", ["-c", hello, "remote.sh", "hello", core.hash], onOpt(on)).catch((e) => { threw = e; return null; });
   const m = parseHello(r?.code === 0 ? r.stdout : null);
   if (!m) return lostBecause(on, threw ? errLine(threw) : r?.code !== 0 ? `its first command ended with exit ${r?.code}${clean(r?.stderr) ? `: ${clean(r.stderr)}` : ""}` : "its first answer could not be read");
   lostWhy().delete(on);
@@ -800,6 +801,8 @@ async function askMachine(on) {
     if (b?.code !== 0) return { ...m, dir, ready: false, unwritable: true };
     rewrite().delete(on);
   }
+  // This computer's server is asked for its WebSocket instead (localWsInfo).
+  if (!on) return { ...m, dir, ready: true };
   return { ...m, dir, ready: true, ...(await helloServer(on, dir, core.hash)) };
 }
 // Whether the machine's session server answers (core/rpc.sh hello), once its scripts are in
@@ -886,15 +889,16 @@ const SERVER_START_FAR_MS = 10000;
 // nothing answers in time. One start per machine at a time in a window. A Herdr
 // mod has no setTimeout, so the hellos themselves (each one an exec) pace the wait. A hello that
 // could not run at all ends at once, so a short sleep on this computer paces those: without it a
-// dropped link gets hundreds of calls in the 10 s.
-function startServer(on, dir, hash) {
+// dropped link gets hundreds of calls in the 10 s. ask: what asks whether it answers (wsOnce on
+// this computer); what it gave (its h) is given back in place of true.
+function startServer(on, dir, hash, ask = helloOnce) {
   const starts = (windowState().serverStarts ??= new Map());
   if (starts.has(on)) return starts.get(on);
-  const p = startServerNow(on, dir, hash).catch(() => false).finally(() => starts.delete(on));
+  const p = startServerNow(on, dir, hash, ask).catch(() => false).finally(() => starts.delete(on));
   starts.set(on, p);
   return p;
 }
-async function startServerNow(on, dir, hash) {
+async function startServerNow(on, dir, hash, ask) {
   const here = (t) => (on ? String(t.address ?? "").startsWith(`${on}/`) : !String(t.address ?? "").includes("/"));
   const listed = () => terminals().some((t) => t.name === serverName(hash) && here(t));
   let ran = false;
@@ -903,8 +907,8 @@ async function startServerNow(on, dir, hash) {
       ran = true;
       if (!(await runServer(on, dir, hash))) return false;
     }
-    const h = await helloOnce(on, dir, hash);
-    if (h.h || (h.why !== "no answer" && h.code !== 7)) return Boolean(h.h);
+    const h = await ask(on, dir, hash);
+    if (h.h || (h.why !== "no answer" && h.code !== 7)) return h.h ?? false;
     if (on && h.code == null) await exec("sh", ["-c", "sleep 0.5"]).catch(() => null);
   }
   return false;
@@ -966,15 +970,34 @@ const searchStamp = (s) => `${s.turns.length}.${droppedOf(s)}.${s.version ?? 0}`
 // This computer's session server's host, port and token for the window's link (localsrv.js),
 // asked afresh (its server started when none answers): null when there is none. A computer
 // whose Node cannot run it is not asked again for an hour (setLocalNo).
+// One call does it when the server runs (localsrv.js WS_FIRST): the hello the link then says over
+// the socket shows the server and its version, and a server that does not outlive the call that
+// started it closes the socket. The same call says hello where that is no answer, so scripts not
+// in place, or a Node that cannot run the server, cost no call more.
 async function localWsInfo() {
   forgetMachine(null);
-  const m = await machineOf(null).catch(() => null);
-  if (isNodeWhy(m?.serverWhy)) setLocalNo(m.serverWhy);
-  if (!m?.ready || !m.server) return null;
-  const r = await shOn({ on: null, dir: m.dir, m }, "core/rpc.sh", ["--ws"]).catch(() => null);
-  let j = null;
-  if (r?.code === 0) { try { j = JSON.parse(String(r.stdout).trim()); } catch { j = null; } }
-  return j && j.host === "127.0.0.1" && Number.isInteger(j.port) && typeof j.token === "string" ? j : null;
+  const core = await readCore();
+  const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
+  if (!hello) return null;
+  const r = await exec("sh", ["-c", rewrite().has(null) ? hello : WS_FIRST + hello, "remote.sh", "hello", core.hash]).catch(() => null);
+  if (!r) return null;
+  const info = parseWsInfo(r);
+  if (info) return info;
+  let dir = r.code === 7 ? String(r.stdout).trim() : null;
+  if (!dir) {
+    const m = await machineOf(null, r).catch(() => null);
+    if (isNodeWhy(m?.serverWhy)) setLocalNo(m.serverWhy);
+    if (!m?.ready) return null;
+    dir = m.dir;
+    const one = await wsOnce(null, dir);
+    if (one.h || one.code !== 7) return one.h;
+  }
+  return (await startServer(null, dir, core.hash, wsOnce)) || null;
+}
+// core/rpc.sh --ws on this computer, once, answered as helloOnce answers.
+async function wsOnce(_on, dir) {
+  const r = await shOn({ on: null, dir }, "core/rpc.sh", ["--ws"]).catch(() => null);
+  return { h: parseWsInfo(r), why: SERVER_WHY[r?.code] ?? "no answer", code: r?.code ?? null };
 }
 // gpui-kit's WebSocket, loaded only once a link is opened (localsrv.js does without one).
 const wsModule = () => import("websocket");
@@ -994,11 +1017,11 @@ function serverAddr(file) {
   const harness = harnessOfFile(file);
   return harness === "opencode" ? { file, harness, db: dbOfFile(file), oid: idOfFile(file) } : { file, harness };
 }
-async function machineOf(on) {
+async function machineOf(on, said = null) {
   const map = machines();
   const was = map.get(on);
   if (was && Date.now() - was.at < MACHINE_MS) return was.ask;
-  const ask = askMachine(on);
+  const ask = askMachine(on, said);
   map.set(on, { ask, at: Date.now() });
   const m = await ask;
   const rec = map.get(on);

@@ -53,10 +53,23 @@ export function clearLocalNo() {
   if (w.ws?.state === "down") w.ws.downAt = null;
 }
 
+// The one call that opens the link while the server runs: this shell text goes before
+// core/remote.sh's own (sh -c, with that script's arguments, hello <hash>). With the scripts in
+// place it asks core/rpc.sh --ws, and ends there with the server's line (exit 0), or with the
+// scripts' folder when no server runs (exit 7). Anything else goes on to hello, which says what
+// is missing: the scripts, or the Node to run them.
+export const WS_FIRST = 'd="${HOME%/}/.cache/agent-threads/core-$2"; if [ "$(cat "$d/.hash" 2> /dev/null)" = "$2" ]; then sh "$d/core/rpc.sh" --ws; c=$?; [ $c = 7 ] && printf "%s\\n" "$d"; case $c in 0 | 7) exit $c ;; esac; fi\n';
+// The server's host, port and token in what core/rpc.sh --ws gave, or null.
+export function parseWsInfo(r) {
+  let j = null;
+  if (r?.code === 0) { try { j = JSON.parse(String(r.stdout).trim()); } catch { j = null; } }
+  return j && j.host === "127.0.0.1" && Number.isInteger(j.port) && typeof j.token === "string" ? j : null;
+}
+
 // ---- the window's link ---------------------------------------------------------------------
 
 // One link for the window (windowState().ws): the server is started on this computer as a
-// terminal, as on another machine (main.js machineOf(null), startServer), its port and token
+// terminal, as on another machine (main.js localWsInfo, startServer), its port and token
 // read with core/rpc.sh --ws, and the link opened. A link that went down is not opened again
 // for WS_RETRY_MS (as long as the window keeps what it knows of a machine), or until the switch
 // is turned off and on; its panes read with their own reader meanwhile.
