@@ -9816,7 +9816,7 @@ export default class Threads extends View {
         if (!this.settingsOpen) return false;
         this.cardScrollBy(name.slice(15));
         return true;
-      case "settingsPage:links": case "settingsPage:senders": case "settingsPage:main": if (!this.settingsOpen) return false; this.dropField(); this.leaveLinks(); this.setPage = name.slice(13); return true;
+      case "settingsPage:links": case "settingsPage:senders": case "settingsPage:main": if (!this.settingsOpen) return false; this.dropField(); this.leaveLinks(); this.stopReveal(); this.setPage = name.slice(13); return true;
       // The settings card's Tab, Shift-Tab and Enter or Space (key, ringKey).
       case "ring:next": case "ring:back": return this.settingsOpen && this.moveRing(name === "ring:next" ? 1 : -1);
       case "ring:press": return this.settingsOpen && this.pressRing(cx);
@@ -15636,7 +15636,7 @@ export default class Threads extends View {
       .when(Boolean(this.prefs.keyHints), (el) => el.child(this.footer(t)))
       .when(this.statusShown(), (el) => el.child(this.ledgerFoot(t, L, w)))
       .when(this.keysOpen, (el) => el.child(this.keySheetView(t)))
-      .when(this.settingsOpen, (el) => el.child(this.settingsCard(t)))
+      .when(this.settingsOpen, (el) => el.child(this.settingsCard(t, cx)))
       .when(Boolean(this.toast), (el) => el.child(this.toastView(t)));
     // A timeline build left for later draws (timelineView): the next draw goes on with it.
     if (this.tlJob && !this.tlNext) {
