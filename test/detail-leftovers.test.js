@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fixture, frame, makeCx, overlays, pane, setup, Threads, H } from "./render-harness.js";
+import { fixture, frame, makeCx, overlays, pane, rec, setup, theme, Threads, H } from "./render-harness.js";
 import { detailFit, trajLayout, LIST_MIN } from "../mods/agent-threads/ledger.js";
 import { chars, OUT_CAP } from "../mods/agent-threads/pages.js";
 
@@ -188,7 +188,11 @@ test("a cut OpenCode result with an odd character is never called all there", as
   expect(v.outputOpened).toBeTruthy();
 }, 60000);
 
-// The Chat's box of the same result counts its lines as the viewer does.
+// The Chat's box of the same result counts its lines as the viewer does. saysOf: a row's words.
+const saysOf = (v, r) => {
+  H.rec = [];
+  try { v.partContent(theme, r, false); return rec.filter((e) => e[0] === "child" && typeof e[1] === "string").map((e) => e[1]); } finally { H.rec = null; }
+};
 test("the row that opens the viewer counts the lines as the viewer does, and a short result has no such row for its last line end", async () => {
   const rows = async (out) => {
     const p = await viewer(out);
@@ -205,10 +209,12 @@ test("the row that opens the viewer counts the lines as the viewer does, and a s
   expect((await rows("one\ntwo\nthree\n")).link).toBeNull();
   const long = await rows(`${Array.from({ length: 450 }, (_, i) => `row ${i}`).join("\n")}\n`);
   expect([long.link.view, long.link.total, long.open().output.total]).toEqual([true, 450, 450]);
+  expect(saysOf(long.v, long.link)).toContain("Open all 450 lines in a viewer");
   // A line longer than the box keeps is whole in the viewer only, with a last line end or not.
   for (const end of ["", "\n"]) {
     const wide = await rows(`${"y".repeat(10000)}${end}`);
     expect([wide.link?.view, wide.link?.total, wide.open().output.text.length]).toEqual([true, 1, 10000 + end.length]);
+    expect(saysOf(wide.v, wide.link)).toContain("Open the line in a viewer");
     expect((await rows(`${"y".repeat(2000)}${end}`)).link?.view).toBeFalsy();
   }
   // One that is cut goes by the whole result's count, as the viewer does.

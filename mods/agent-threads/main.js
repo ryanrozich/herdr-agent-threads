@@ -14793,7 +14793,7 @@ export default class Threads extends View {
             .child(div().w_full().min_w(0).h(Math.max(1, r.shown) * OUT.LINE).overflow_hidden()
               .child(div().w_full().flex_none().h(Math.max(1, r.rows) * OUT.LINE).child(inner))));
       }
-      case "oall": return div().pl(18).child(this.showAllRow(t, r.view ? (r.total > 1 ? `Open all ${r.total.toLocaleString()} lines in a viewer` : "Open the whole line in a viewer") : r.all ? "Show less" : `Show all · ${plural(r.left, "more row")}`,
+      case "oall": return div().pl(18).child(this.showAllRow(t, r.view ? (r.total > 1 ? `Open all ${r.total.toLocaleString()} lines in a viewer` : "Open the line in a viewer") : r.all ? "Show less" : `Show all · ${plural(r.left, "more row")}`,
         r.view ? "panel-right" : r.all ? "chevron-up" : "chevron-down"));
       case "wspin":
         return h_flex().mt(STEP_GAP).h(GROUP_H).gap(6).items_center().text_size(12.5).text_color(t.working)
