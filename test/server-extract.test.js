@@ -276,7 +276,9 @@ test("a burst of lines is pushed while it goes on, a few pushes a second and not
   await sleep(READ_GAP_MS + 100);
   const from = pane.pushes.length;
   const t0 = performance.now();
-  const N = 80;
+  // Over 3 s, so that it holds where the system sends no file events (a home on a linked drive) and
+  // the server looks once a second.
+  const N = 200;
   for (let i = 0; i < N; i++) { appendFileSync(f, `${user(`Burst line ${i} end`)}\n`); await sleep(15); }
   const took = performance.now() - t0;
   const during = pane.pushes.length - from;
