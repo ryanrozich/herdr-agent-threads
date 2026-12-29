@@ -9,7 +9,8 @@
 // core/rpc.sh and removed here once read; `r.<n>`, the named pipe core/rpc.sh made for the reply.
 // Each request goes to the daemon with an id of this client's own, since two windows count
 // their ids alike, and its reply goes back with the id it came with. A request that cannot be
-// sent (bad JSON, no connection, an id the server would refuse, a cancel) or whose connection
+// sent (bad JSON, no connection, an id the server would refuse), that goes on a connection of its
+// own (ownWay: a cancel, an export's first page), or whose connection
 // is lost is answered "!", and core/rpc.sh then sends it the old way (server/rpc.js), which
 // also tells the mod when no daemon answers.
 // A lost connection is opened again after BACKOFF_MS; after GIVE_UP_MS without one, or once the
@@ -100,8 +101,12 @@ export function withId(line, id) {
 // requests share one, so a target could name another pane's request; on its own connection it
 // finds none, as it always did through core/rpc.sh. A detail with no call to name, in `call`
 // or in a string id: the server refuses it, and here this client's own id could pass for one.
+// An export's first page: it may take minutes to write, and the others wait for it, so it has to
+// end with the requester. The daemon sees that on a connection of its own only. Its later pages
+// are kept and come at once.
 export const ownWay = (req) => !req || typeof req !== "object" || Array.isArray(req) || idOf(req) === null || req.op === "cancel"
-  || (req.op === "detail" && typeof req.call !== "string" && typeof req.id !== "string");
+  || (req.op === "detail" && typeof req.call !== "string" && typeof req.id !== "string")
+  || (req.op === "export" && req.next == null && req.part == null);
 
 // The request as it goes to the daemon, with this client's id k. A detail of the first
 // revision in version 1 that names its call in its id (protocol.js callOf) keeps that name as
