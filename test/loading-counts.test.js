@@ -125,3 +125,21 @@ test("two sums added are the sum of all the turns, with the newer turns' context
   const none = turnSums([]);
   expect(sumsStats(addSums(none, none))).toEqual(sessionStats([]));
 });
+
+// A chunk cut short half way: the same file is read from its top again, so the card keeps what
+// was found at the file's end (budget.js oldLook), and what was let go is read, and counted, again.
+test("a read of the same file that starts over keeps the newest prompt and counts the turns let go before only once", async () => {
+  const s = made(30);
+  const card = await cardOf(s);
+  const look = Object.assign(budget.openLook(s, "read-1"), { peeked: true, mtime: T0, newest: { text: "prompt 29", ts: null } });
+  cut(s, 12);
+  expect(budget.countsBefore(s).turns).toBeGreaterThan(0);
+  s.partial = true;
+  card.v.restart(s, true, true);
+  expect([s.turns.length, s.partial, budget.countsBefore(s), budget.lookOf(s) === look, look.newest.text]).toEqual([0, false, null, true, "prompt 29"]);
+  Object.assign(s, { size: 1000, offset: 500 });
+  add(s, 0, 20);
+  cut(s, 5);
+  add(s, 20, 30);
+  expect(card.read()).toEqual(await cardOf(made(30)).then((c) => c.read()));
+}, 30000);
