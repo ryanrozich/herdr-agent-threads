@@ -106,7 +106,8 @@ const script = (name) => join(CORE, name);
 
 class ReadFailed extends Error {
   constructor(code, stderr) {
-    super(`The extractor stopped (exit ${code}): ${String(stderr ?? "").trim().slice(0, READ_ERR_CHARS) || "no message"}`);
+    // A script by its name alone: a long path to core/ would leave no room for the reason.
+    super(`The extractor stopped (exit ${code}): ${String(stderr ?? "").replaceAll(`${CORE}/`, "").trim().slice(0, READ_ERR_CHARS) || "no message"}`);
     this.code = code;
   }
 }
@@ -978,7 +979,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // which ask nothing of the session the server holds.
   const printed = async ([name, ...args], signal) => {
     const r = await run([script(name), ...args], env, runMs, signal);
-    if (r.code !== 0) throw new ReadFailed(String(r.stderr || `${name} exit ${r.code}`).slice(0, READ_ERR_CHARS));
+    if (r.code !== 0) throw new ReadFailed(r.code, r.stderr);
     return r.stdout;
   };
   // One turn's thinking, by the Inspector's cell (core/thinking.js): the session is read again

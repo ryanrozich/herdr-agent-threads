@@ -5,7 +5,8 @@
 // the box goes with the daemon. A box left behind, a reply cut short and a request ended by a
 // signal neither hang nor leave anything; a client that ends is started again; and a request
 // answers the same through the client as without it.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,6 +15,8 @@ import { packedArgs } from "../mods/agent-threads/remote.js";
 import { followBox } from "../mods/agent-threads/server/daemon.js";
 import { innerId, innerOf, outgoing, ownWay, withId } from "../mods/agent-threads/server/follow.js";
 import { bigFixture, daemonEnv, daemonPaths, rpcRun, rpcSh, sleep, stopDaemons } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const homes = [];
 afterAll(() => stopDaemons(homes));

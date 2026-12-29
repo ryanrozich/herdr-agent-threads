@@ -9,7 +9,7 @@ description: Build, check and verify a change to the Agent Threads mod, its inst
 
 ## 1. The automated checks: any machine, a hosted Linux run included
 
-Run them in this order, the order CI runs them (`.github/workflows/ci.yml`). They need bun 1.4.2, git, bash, jq, shellcheck, perl and sqlite3, and the tests also call `ps` and `pgrep` (procps on Linux), `lsof` and `rsync`. A bare Linux runner needs all of them installed.
+Run them in this order, the order CI runs them (`.github/workflows/ci.yml`). They need bun 1.4.2, git, bash, jq, shellcheck, perl and sqlite3, and the tests also call `ps` (procps on Linux) and `rsync`, and with `THREADS_REAL_PROC_TOOLS=1`, as in CI, `pgrep` and `lsof`. A bare Linux runner needs all of them installed.
 
 | Check | Command | What a pass proves | Time |
 |---|---|---|---|

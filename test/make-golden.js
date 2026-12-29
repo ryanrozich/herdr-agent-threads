@@ -109,7 +109,7 @@ export const STEPS = [
   ["cancel naming a request that is not in flight: found false", req("cancel-1", "cancel", { target: "turns-1" })],
   ["cancel with no target: bad_request", req("cancel-2", "cancel")],
   ["a deadline on a read that is done: no partial", req("open-4", "open", { ...addr, deadline_ms: 20000 })],
-  ["follow with a deadline shorter than its wait: timeout at the deadline", (r) => req("follow-4", "follow", { ...addr, cursor: r["turns-1"].ok.cursor, wait_ms: 25000, deadline_ms: 50 })],
+  ["follow with a deadline shorter than its wait: timeout at the deadline", (r) => req("follow-4", "follow", { ...addr, cursor: r["v2-2"].ok.cursor, wait_ms: 25000, deadline_ms: 50 })],
   ["a deadline out of range: bad_request", req("open-5", "open", { ...addr, deadline_ms: 0 })],
   ["an op the server does not have: unknown_op", req("op-1", "dance")],
   ["an agent the server does not read: bad_request", req("open-2", "open", { file: "$FILE", harness: "amp" })],

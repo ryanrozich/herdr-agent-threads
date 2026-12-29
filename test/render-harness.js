@@ -14,11 +14,12 @@
 // since the mod binds its keys once per process (ui.js), so a later file's panes bind nothing and the record of that
 // one binding has to stay; app and the mod copied into it, made once; and main.js and ui.js
 // themselves, loaded once, with their own module state.
-import { mock, expect } from "bun:test";
+import { mock, expect, setDefaultTimeout } from "bun:test";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { TEST_LIMIT_MS } from "./limits.js";
 
 export const root = join(import.meta.dir, "..");
 export const modDir = join(root, "mods/agent-threads");
@@ -431,19 +432,22 @@ export let settingsStale = false;
 // Herdr draws about every 16 ms between them. Off, they all run before the next frame's draw.
 // A timer due after the frame is kept for the next with it set, and dropped with it off.
 export let drawBetweenAsks = false;
-// A script that has not ended in 4 s is killed with everything it started, and the call fails
-// with a line naming it: a hung child ends before bun's 5 s test limit kills it as a dangling
+// A script that has not ended in 15 s is killed with everything it started, and the call fails
+// with a line naming it: a hung child ends before the test's own limit kills it as a dangling
 // process, which says nothing of which call it was (once in CI). The script runs in a process
 // group of its own under this perl, which kills the group: a timeout on the call alone stops
 // only sh, and the extractor's sh waits for its pipeline before it heeds a TERM.
-// The limit is of the wall clock, so it is for scripts that take a fraction of a second. A test
-// that reads megabytes on purpose asks for more (H.execLimit, in seconds; the S1 child takes
+// The limit is of the wall clock, and only there for a script that hangs: a pane whose call was
+// ended asks again, so a test on a busy machine saw another pane than on a quiet one. At 4 s it
+// ended an 8 MiB read that was still going (issue 448). It stays under the 20 s the shorter tests
+// give themselves. A test that reads megabytes on purpose asks for more (H.execLimit, in seconds; the S1 child takes
 // THREADS_EXEC_LIMIT_S): a 16 MiB extractor call takes 3 s on a fast machine and went past 4 s
 // on a CI runner, where the pane then asked again for a quarter and the test counted a call
 // too many. Such a test has a limit of its own of a minute or more, so a hung call is still
 // named before bun ends the test.
-export const EXEC_LIMIT_S = 4;
-let execLimit = Number(process.env.THREADS_EXEC_LIMIT_S) > 0 ? Number(process.env.THREADS_EXEC_LIMIT_S) : EXEC_LIMIT_S;
+export const EXEC_LIMIT_S = 15;
+const FIRST_LIMIT_S = Number(process.env.THREADS_EXEC_LIMIT_S) > 0 ? Number(process.env.THREADS_EXEC_LIMIT_S) : EXEC_LIMIT_S;
+let execLimit = FIRST_LIMIT_S;
 export const EXEC_GUARD = `my $s = shift; my $late = 0;
 my $pid = fork() // die "fork: $!";
 if (!$pid) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV; exit 127 }
@@ -626,6 +630,9 @@ export function paintKit(on) {
 // here before main.js is imported, and again by each test file as it starts: another file may
 // have put its own stand-ins in, or left settings behind.
 export function setup() {
+  setDefaultTimeout(TEST_LIMIT_MS); // for the test file that calls it
+  // Here and not in reset(): a file asks for more once, at its top, for all its tests.
+  execLimit = FIRST_LIMIT_S;
   reset();
   paintKit(false);
   mock.module("gpui-base", () => ({
@@ -826,8 +833,9 @@ export function makeCx() {
   };
   return cx;
 }
-// The watch and command loops never end, so wait for the read itself.
-export async function settle(v, tries = 200) {
+// The watch and command loops never end, so wait for the read itself. The tries, here and in
+// until(), only end a wait for what never comes: 20 s, inside a test's own limit.
+export async function settle(v, tries = 800) {
   for (let i = 0; i < tries; i++) {
     if (v.current()?.loaded && !v.reading && !v.resolving && v.prefsLoaded) return;
     await new Promise((r) => setTimeout(r, 25));
@@ -866,7 +874,7 @@ export async function pane(file, { sliced: keep = false } = {}) {
   return { v, cx };
 }
 // A pane on file whose cx is set up by prep before init (hooks must be in place for the read).
-export async function paneWith(file, prep, tries = 200) {
+export async function paneWith(file, prep, tries = 800) {
   state = {
     terminals: [{ address: "t4", status: "idle", name: "claude" }],
     panes: [{ pane: "p1", tab: "A", terminal: "t4", program: { key: "claude", name: "Claude Code" } }, { pane: "p2", tab: "A", terminal: null, mod: "agent-threads" }],
@@ -1107,7 +1115,7 @@ export const H = {
 export const tooltips = (v, cx) => { H.rec = []; v.render(cx); const out = rec.filter(([n]) => n === "tooltip").map(([, x]) => x); H.rec = null; return out; };
 export const svgs = (c) => c.filter((e) => e[0] === "svg").map((e) => e[1].split("/").pop());
 export const keyEv = (key, extra = {}) => ({ key, modifiers: { shift: false, control: false, alt: false, platform: false, function: false }, ...extra });
-export async function until(f, what, n = 400) {
+export async function until(f, what, n = 2000) {
   for (let i = 0; i < n; i++) { if (f()) return; await new Promise((r) => setTimeout(r, 10)); }
   throw new Error(`timed out waiting for ${what}`);
 }
@@ -1152,6 +1160,10 @@ export function scrolled(v, start, end) { drawRange(v, start, end); }
 export const ownOf = (c, id) => { const at = c.findIndex((e) => e[0] === "id" && e[1] === id); let end = c.findIndex((e, j) => j > at && e[0] === "id"); if (end < 0) end = c.length; return c.slice(at, end); };
 // The opening's pane and transcript, and the S1 timing child: render.test.js and
 // read-chunk.test.js use them.
+// The first chunk of the session shown is in, and its stat and peek are asked for: where a test
+// that waits for either holds the read. The offset alone moves before the chunk is measured, in
+// slices of the clock, so on a slow machine a hold on it stopped the read before it asked.
+export const chunkIn = (v) => v.current()?.offset > 0 && v.opening?.peek === v.current();
 // A pane armed by a draw before its session is read, whose read stops (each step waits) while
 // hold() says so. step(f) lets it go on until f() holds, then stops it again.
 export async function openingPane(file, holdAt = () => true) {

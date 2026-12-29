@@ -6,6 +6,7 @@ import { test, expect } from "bun:test";
 import { mkdirSync, copyFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setup, fakeMachine, fixture, makeCx, unsliced, until, Threads, H } from "./render-harness.js";
+import { procTools } from "./proc-tools.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { piFolder } from "../mods/agent-threads/harness.js";
 
@@ -99,7 +100,7 @@ test("a Claude Code pane on m1/t4 with no record there guesses from m1's project
 });
 
 test("a Codex pane on m1/t4 asks m1 which file its process has open", async () => {
-  fakeMachine("m1");
+  fakeMachine("m1", { path: procTools().path });
   const here = localLocates();
   const [v] = await panesOn(["m1/t4"], { name: "codex", argv: ["codex"], pid: PID, cwd: CWD });
   expect(remoteCalls("codex-open")).toEqual([[String(PID)]]);
