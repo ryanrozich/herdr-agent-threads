@@ -146,9 +146,14 @@ test("m1 takes many seconds to answer its hello: the read waits for it, and the 
   const { v, cx } = await paneOn();
   const n = v.current().turns.length;
   delete H.machines.m1;
+  // The follow that was out: an answer to it would say that m1 is there.
+  await waitFor(() => fakes.at(-1).held === 0);
   v.read(cx);
   await waitFor(() => !v.reading && v.current().lost);
   // Reachable again, with every call there held open until let go.
+  // The window has to ask it for its hello (it asks again after ten minutes): a follow or a read
+  // that could not run leaves what it knew of the machine as it was.
+  globalThis.__agentThreadsWindow.machines.delete("m1");
   const bin = join(fakeMachine("tools").root, "bin");
   const go = join(bin, "go");
   mkdirSync(bin);

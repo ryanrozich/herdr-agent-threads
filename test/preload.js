@@ -30,8 +30,10 @@ try {
   }
 } catch {}
 
-const root = mkdtempSync(join(base, `threads-run-${process.pid}-`));
-const realRoot = realpathSync(root);
+// Its real path, so a temp folder reached through a link (/tmp on macOS, or a folder that lives on
+// another drive) gives the tests the same paths the scripts find: a file a test wrote and the one
+// locate.sh names are then the same string.
+const root = realpathSync(mkdtempSync(join(base, `threads-run-${process.pid}-`)));
 process.env.TMPDIR = root;
 process.env.THREADS_TEST_ROOT = root;
 if (tmpdir() !== root) throw new Error(`preload: os.tmpdir() is ${tmpdir()}, not the run's folder ${root}`);
@@ -89,7 +91,7 @@ function leftovers() {
   const began = (by.get(process.pid)?.start ?? Number.POSITIVE_INFINITY) - 1000;
   const ask = rows.filter((r) => r.start >= began && OURS.has(r.comm) && !ours.has(r.pid) && !ancestors.has(r.pid)).map((r) => r.pid);
   for (const line of ask.length ? ps(["-ww", "-o", "pid=,args=", "-p", ask.join(",")]).split("\n") : []) {
-    if (line.includes(root) || line.includes(realRoot)) ours.add(Number(line.trim().split(/\s+/)[0]));
+    if (line.includes(root)) ours.add(Number(line.trim().split(/\s+/)[0]));
   }
   return rows.filter((r) => ours.has(r.pid) && r.pid > 1 && !ancestors.has(r.pid) && !(r.comm === "ps" && r.ppid === process.pid));
 }

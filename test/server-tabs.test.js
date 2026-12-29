@@ -3,7 +3,8 @@
 // transcript as its steps). Each must answer what the pane's own read of the same bytes gives
 // (core/thinking.js readThinking, core/steps.js readSteps), so a tab says the same whichever way
 // its session is read. Made-up transcript lines only.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +14,8 @@ import { newSteps, readSteps, stepList, stepsWire, stepsFromWire } from "../mods
 import { capabilities } from "../mods/agent-threads/server/protocol.js";
 import { serve, modDir } from "./server-harness.js";
 import { write, writeSession, subPath, subLines, at, AGENT } from "./steps-lines.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const S = serve();
 afterAll(() => S.close());

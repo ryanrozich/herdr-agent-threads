@@ -1,8 +1,11 @@
 // The mod's name lives in one line (name.js) and must match its folder and the keys.json
 // chord, so that sh rename.sh, an install and herdr.dev/mods all agree.
-import { test, expect, mock } from "bun:test";
+import { test, expect, mock, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 // settings.js imports herdr, the host's module: a stand-in, so this file runs on its own

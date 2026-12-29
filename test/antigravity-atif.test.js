@@ -5,12 +5,15 @@
 // DONE says nothing either way (a command that exits non-zero can still be DONE), so the flag is
 // left out. A step still RUNNING is no result. Synthetic transcripts in the shapes agy 1.5 writes,
 // built here step by step with made-up words.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { problems } from "./atif-schema.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const core = join(root, "mods/agent-threads/core");
