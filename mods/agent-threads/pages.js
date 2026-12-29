@@ -332,21 +332,37 @@ export class Pager {
       // many rows can still be another: Antigravity writes a step's record again).
       const p = this.pages[i];
       const f = foldRows(text, p.carry, p.last);
-      if (f.rows.length !== p.n || sigOf(text) !== p.sig) return false;
-      p.rows = f.rows;
+      if (f.rows.length !== p.n + p.cut || sigOf(text) !== p.sig) return false;
+      p.rows = f.rows.slice(0, p.n);
       return true;
     }
     // A page with no text and more to come would never end.
     if (!text && next != null) return false;
     const f = foldRows(text, this.carry, next == null);
-    this.pages.push({ key: i === 0 ? null : this.nextKey, carry: this.carry, rows: f.rows, n: f.rows.length, nls: f.nls, last: next == null, sig: sigOf(text) });
+    let blank = 0;
+    while (blank < f.rows.length && f.rows[f.rows.length - 1 - blank] === "") blank++;
+    this.pages.push({ key: i === 0 ? null : this.nextKey, carry: this.carry, rows: f.rows, n: f.rows.length, blank, cut: 0, nls: f.nls, last: next == null, sig: sigOf(text) });
     this.n += f.rows.length;
     this.nls += f.nls;
     this.mid = f.mid;
     this.carry = f.carry;
     this.nextKey = next;
     this.done = next == null;
+    // A last page with no rows: the text's end is on a page before it.
+    if (this.done && !f.rows.length) this.dropBlankEnd();
     return true;
+  }
+  // Takes the empty rows that end the text off the pages before the last, which were stored
+  // before the end was known. cut: how many a page lost, for when it is read again.
+  dropBlankEnd() {
+    for (let i = this.pages.length - 2; i >= 0; i--) {
+      const p = this.pages[i];
+      p.cut = p.blank;
+      p.n -= p.cut;
+      this.n -= p.cut;
+      if (p.rows) p.rows.length = p.n;
+      if (p.n > 0) break;
+    }
   }
 }
 
