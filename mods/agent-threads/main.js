@@ -110,7 +110,7 @@ import {
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, sessionLines, decide, dividerLabel, candidates } from "./session.js";
 import { ServerSearch, turnMatch } from "./search.js";
-import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, serverSaid, packedArgs, PACK_OPS, REMOTE_FILES, coreDir, bootArgs, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
+import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, serverSaid, packedArgs, PACK_OPS, REMOTE_FILES, coreDir, bootArgs, packArgs, packedBoot, UNBOOT_NO, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
@@ -780,8 +780,8 @@ function forgetMachine(on, m = null) {
 }
 // The machines whose scripts a call found missing: their next look writes them all again.
 const rewrite = () => (windowState().rewrite ??= new Set());
-// How long Herdr lets the copy of the scripts to a machine run: half a megabyte, which a slow
-// link does not carry in Herdr's own 30 s.
+// How long Herdr lets the copy of the scripts to a machine run: half a megabyte where it cannot
+// go packed, which a slow link does not carry in Herdr's own 30 s.
 const BOOT_MS = 180000;
 async function askMachine(on) {
   const core = await readCore();
@@ -801,7 +801,12 @@ async function askMachine(on) {
   let said = serverSaid(r.stdout);
   if (!m.hashOk || rewrite().has(on)) {
     said = [];
-    const b = await exec("sh", bootArgs(dir, core.hash, core.texts), on ? { on, timeout: BOOT_MS } : undefined).catch((e) => { threw = e; return null; });
+    // To another machine the scripts go packed, and as they are where they cannot be unpacked.
+    const put = (args) => exec("sh", args, on ? { on, timeout: BOOT_MS } : undefined).catch((e) => { threw = e; return null; });
+    const p = on ? await exec("sh", packArgs(core.texts)).catch(() => null) : null;
+    const packed = p?.code === 0 ? packedBoot(dir, core.hash, core.texts, p.stdout) : null;
+    let b = packed ? await put(packed) : null;
+    if (!threw && (!packed || b?.code === UNBOOT_NO)) b = await put(bootArgs(dir, core.hash, core.texts));
     // A copy that could not run is a machine that went away since its hello, not one that refuses.
     if (threw) return lostBecause(on, errLine(threw));
     if (b?.code !== 0) return { ...m, dir, ready: false, unwritable: true };

@@ -149,6 +149,21 @@ export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[!0-9a-f]*) exit 2 ;; 
 
 // The exec arguments that put texts ([name, text] pairs) in dir.
 export const bootArgs = (dir, hash, texts) => ["-c", BOOT, "sh", dir, hash, ...texts.flat()];
+// The same with the texts packed, for a slow link: sh -c UNBOOT sh <BOOT> <dir> <hash> <name>
+// <packed text> .... UNBOOT unpacks each text into BOOT's own arguments and hands over to BOOT,
+// so every check of the folder and of each name, and every write, is BOOT's and unchanged. It
+// writes nothing itself, and exits 4, before BOOT starts, when a text does not unpack (a machine
+// without the tools): the texts are then sent as they are.
+export const UNBOOT = 'b=$1 d=$2 h=$3; shift 3; n=$#; while [ "$n" -ge 2 ]; do t=$(printf %s "$2" | base64 --decode 2> /dev/null | gunzip 2> /dev/null && printf x) || exit 4; set -- "$@" "$1" "${t%x}"; shift 2; n=$((n - 2)); done; exec sh -c "$b" sh "$d" "$h" "$@"';
+export const UNBOOT_NO = 4;
+// Packs the texts on this computer, one line for each; packedBoot makes the arguments of it, or
+// null when it is not a line for each.
+export const packArgs = (texts) => ["-c", 'for t; do printf %s "$t" | gzip -9c | base64 | tr -d "\\n" && echo || exit 1; done', "sh", ...texts.map((x) => x[1])];
+export function packedBoot(dir, hash, texts, stdout) {
+  const lines = String(stdout ?? "").trim().split("\n");
+  if (lines.length !== texts.length || lines.some((l) => !/^[A-Za-z0-9+/=]+$/.test(l))) return null;
+  return ["-c", UNBOOT, "sh", BOOT, dir, hash, ...texts.flatMap(([n], i) => [n, lines[i]])];
+}
 
 // The mod's session server on a machine (server/, run through core/rpc.sh), protocol version 1
 // (the server also speaks 2, for other clients; the mod stays on 1).

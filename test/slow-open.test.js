@@ -119,3 +119,23 @@ test("a script there from before -z refuses it: the pane asks plain, and reads t
   // One refusal for the window.
   expect(L.calls.filter((c) => c.name === "rpc turns end").length).toBe(2);
 }, 60000);
+
+test("the scripts go to a new machine packed, at under half their bytes, and as they are to one that cannot unpack them", async () => {
+  const first = async (there) => {
+    newWindow();
+    const m = machine(session(3, 2));
+    ends.push(() => m.end());
+    const L = await slowLink({ rtt: 1, bw: 1e9 });
+    L.there = there;
+    const p = await open();
+    expect(p.v.current().srv).toBe(true);
+    p.close();
+    return L.calls.filter((c) => c.name === "scripts").map((c) => c.up);
+  };
+  const packed = await first(null);
+  const plain = await first((args) => (args[0] === "-c" && String(args[1]).includes("gunzip") ? { code: 4, stdout: "", stderr: "" } : null));
+  console.log(`slow-open: scripts packed ${packed}, plain ${plain}`);
+  expect(packed.length).toBe(1);
+  expect(plain.length).toBe(2);
+  expect(packed[0]).toBeLessThan(plain[1] / 2);
+}, 90000);

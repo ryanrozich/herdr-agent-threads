@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { setup, fakeMachine, fixture, makeCx, unsliced, Threads, H } from "./render-harness.js";
 import { fakeServers } from "./server-route.js";
 import { slug } from "../mods/agent-threads/session.js";
-import { BOOT } from "../mods/agent-threads/remote.js";
+import { BOOT, UNBOOT } from "../mods/agent-threads/remote.js";
 
 setup();
 
@@ -45,7 +45,7 @@ function machine() {
   Object.defineProperty(m, "path", { get() { if (m.drops(H.log.findLast((e) => e[0] === "exec-on").slice(2))) throw new Error(GONE); return m.bin ?? null; } });
   return m;
 }
-const isBoot = (c) => c[1] === "-c" && c[2] === BOOT;
+const isBoot = (c) => c[1] === "-c" && (c[2] === BOOT || (c[2] === UNBOOT && c[4] === BOOT));
 const isRead = (c) => String(c[1]).endsWith("/core/extract.sh");
 async function waitFor(f, n = 400) {
   for (let i = 0; i < n; i++) { if (f()) return true; await new Promise((r) => setTimeout(r, 25)); }
