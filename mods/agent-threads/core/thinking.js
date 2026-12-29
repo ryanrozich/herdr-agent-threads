@@ -6,14 +6,14 @@
 // pane, the session server or another client can run it with its own way of reading
 // (test/thinking.test.js).
 //
-// Which agents: the readers keep thinking for Claude Code, Codex and OpenCode, as text or as a
-// mark that the agent withheld it (an encrypted or empty block). Pi and Antigravity record
-// thinking that no reader here takes yet, and Cursor joins its thinking onto the reply, so
-// those three have no Thinking tab.
+// Which agents: the readers keep thinking for Claude Code, Codex, OpenCode and Pi, as text or as
+// a mark that the agent withheld it (an encrypted or empty block). Antigravity records thinking
+// that no reader here takes yet, and Cursor joins its thinking onto the reply, so those two
+// have no Thinking tab.
 
 import { newSession, apply, parseChunk, nextChunk, reply, rewindTail } from "./turns.js";
 
-const THINKS = new Set(["claude", "codex", "opencode"]);
+const THINKS = new Set(["claude", "codex", "opencode", "pi"]);
 // Whether an agent's session is read for thinking (harness: the reader's name for the agent).
 export const keepsThinking = (harness) => THINKS.has(harness ?? "claude");
 
@@ -47,14 +47,20 @@ export const heldText = (n) => `And ${n} thinking block${n === 1 ? "" : "s"} wit
 // The session does not say which of its reasons a block has no text for, so the words give the
 // usual one and what stays empty even then. on: the machine the session runs on, whose settings
 // file it is (null: this computer).
+// OpenCode and Pi send what a model's provider gives, so no one setting brings it: their name, and
+// what to look at where every step has none.
+const BY_PROVIDER = {
+  opencode: { name: "OpenCode", off: "the variant picked in OpenCode may have thinking off" },
+  pi: { name: "Pi", off: "Pi's thinking level may be off (/thinking)" },
+};
 export function emptyThinking({ held = 0, summaries = false, harness = "claude", on = null } = {}) {
   const codex = harness === "codex";
-  const open = harness === "opencode";
+  const open = BY_PROVIDER[harness];
   if (!held && open) return {
     title: "No thinking before this step",
     why: "The session has none here. Models can skip thinking on a step, often a simple one.",
     fix: null,
-    foot: "If every step says this, the model may not think, or the variant picked in OpenCode may have thinking off.",
+    foot: `If every step says this, the model may not think, or ${open.off}.`,
   };
   if (!held) return {
     title: "No thinking before this step",
@@ -65,7 +71,7 @@ export function emptyThinking({ held = 0, summaries = false, harness = "claude",
   const blocks = held === 1 ? "one thinking block" : `${held} thinking blocks`;
   const why = open ? `The session has ${blocks} here, but with no text.` : `The session has ${blocks} here, but only as an encrypted copy that can't be read.`;
   if (open) return {
-    title: summaries ? "No readable thinking for this step" : "OpenCode saved no readable thinking",
+    title: summaries ? "No readable thinking for this step" : `${open.name} saved no readable thinking`,
     why: `${why} Some providers keep their model's thinking to themselves, or send it encrypted.`,
     fix: null,
     foot: "What a step shows depends on the model and its provider. This step stays empty.",
