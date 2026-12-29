@@ -12,6 +12,8 @@
 // far: the server is on another machine, so the first pages are kept small (FEED_FIRST).
 // senders: the pane's sender rules as the settings file has them, which the server marks the
 // turns by before it makes the rows (open { senders }), or null to send none.
+// fmtCount: Herdr's own toLocaleString puts no commas in a number.
+import { fmtCount } from "./core/turns.js";
 import { ROWS_MAX, droppedOf, keepRows, rowBytes } from "./budget.js";
 import { parseSeq } from "./server/protocol.js";
 
@@ -182,7 +184,7 @@ export function feedLeft(s, cut = droppedOf(s)) {
   return f?.cap ? Math.max(0, Math.min(f.cap - 1, cut)) : 0;
 }
 // The line over a list of n turns that leaves out the `left` before them.
-export const feedNote = (n, left) => `Listing the newest ${n.toLocaleString("en-US")} of ${(n + left).toLocaleString("en-US")} turns. The older ones do not fit in the memory the Inspector may use`;
+export const feedNote = (n, left) => `Listing the newest ${fmtCount(n)} of ${fmtCount(n + left)} turns. The older ones do not fit in the memory the Inspector may use`;
 // key, or, where it is a row of a turn left out of the list of s (a pane's session si), the
 // heading of the first turn listed.
 export function feedKept(s, si, key) {
