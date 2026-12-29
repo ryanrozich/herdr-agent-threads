@@ -9786,7 +9786,7 @@ export default class Threads extends View {
         if (!this.settingsOpen) return false;
         this.cardScrollBy(name.slice(15));
         return true;
-      case "settingsPage:links": case "settingsPage:senders": case "settingsPage:main": if (!this.settingsOpen) return false; this.dropField(); this.leaveLinks(); this.setPage = name.slice(13); return true;
+      case "settingsPage:links": case "settingsPage:senders": case "settingsPage:main": if (!this.settingsOpen) return false; this.dropField(); this.leaveLinks(); this.stopReveal(); this.setPage = name.slice(13); return true;
       // The settings card's Tab, Shift-Tab and Enter or Space (key, ringKey).
       case "ring:next": case "ring:back": return this.settingsOpen && this.moveRing(name === "ring:next" ? 1 : -1);
       case "ring:press": return this.settingsOpen && this.pressRing(cx);
