@@ -122,37 +122,6 @@ seek)
   fi
   q "$db" "select json_object('k', 'seek', 'offset', (select n from
     (select time_created t, row_number() over (order by $by) - 1 n from $from) where t = $ms order by n limit 1));" ;;
-calls)
-  # Level 3: the tool calls with these ids, from 2.x's session_message table when it has the
-  # session, else from 1.x's part table (2.x copies 1.x sessions, and 1.19 has both tables).
-  db=$1 sid=$2
-  shift 2
-  case $sid in "" | *[!0-9A-Za-z_-]*) echo "bad session id" >&2; exit 2 ;; esac
-  [ -f "$db" ] || { echo "no database" >&2; exit 3; }
-  ids=
-  for id in "$@"; do
-    case $id in "" | *[!0-9A-Za-z_.:\|-]*) echo "bad call id" >&2; exit 2 ;; esac
-    ids="$ids${ids:+,}\"$id\""
-  done
-  [ -n "$ids" ] || exit 0
-  here=$(dirname "$0")
-  # A result's first 24 KB for the panel. For the ATIF export (THREADS_WHOLE=1) the whole of
-  # it up to 4,194,304 characters, and past that a marker with its whole length.
-  cap=24576 mark=0
-  [ "${THREADS_WHOLE:-}" = 1 ] && cap=4194304 mark=1
-  # The session server's paged detail (THREADS_WHOLE=2): the whole of it, cut there in pages.
-  [ "${THREADS_WHOLE:-}" = 2 ] && cap=2147483647 mark=0
-  # calls.sh --page out:<from>:<max> (the detail's pages): that page of the result, with its
-  # whole length in characters on the same line ("chars"). calls.sh has checked the numbers.
-  off=0 page=0
-  [ "${THREADS_PART:-}" = out ] && off=${THREADS_FROM:-0} cap=${THREADS_MAX:-24576} mark=0 page=1
-  sql=opencode-calls.sql
-  if v2 "$db" && [ "$(q "$db" "select count(*) from (select 1 from session_message where session_id='$sid' limit 1);")" = 1 ]; then
-    sql=opencode-calls-v2.sql
-  fi
-  sqlite3 -readonly -batch -noheader -cmd ".timeout 3000" -cmd ".parameter set :sid '$sid'" \
-    -cmd ".parameter set :ids '[$ids]'" -cmd ".parameter set :cap $cap" -cmd ".parameter set :mark $mark" \
-    -cmd ".parameter set :off $off" -cmd ".parameter set :page $page" "$db" < "$here/$sql" ;;
 bytes | has)
   # For the session server's search index: the database holds every session, so its file says
   # neither how long one is nor whether it is still there. Both go by an index on session_id.
@@ -185,6 +154,37 @@ bytes | has)
   # octet_length takes a text's length without reading the text. sqlite3 has it from 3.43; an
   # older one reads each of the session's rows for it.
   total "octet_length(data)" 2>/dev/null || total "length(cast(data as blob))" ;;
+calls)
+  # Level 3: the tool calls with these ids, from 2.x's session_message table when it has the
+  # session, else from 1.x's part table (2.x copies 1.x sessions, and 1.19 has both tables).
+  db=$1 sid=$2
+  shift 2
+  case $sid in "" | *[!0-9A-Za-z_-]*) echo "bad session id" >&2; exit 2 ;; esac
+  [ -f "$db" ] || { echo "no database" >&2; exit 3; }
+  ids=
+  for id in "$@"; do
+    case $id in "" | *[!0-9A-Za-z_.:\|-]*) echo "bad call id" >&2; exit 2 ;; esac
+    ids="$ids${ids:+,}\"$id\""
+  done
+  [ -n "$ids" ] || exit 0
+  here=$(dirname "$0")
+  # A result's first 24 KB for the panel. For the ATIF export (THREADS_WHOLE=1) the whole of
+  # it up to 4,194,304 characters, and past that a marker with its whole length.
+  cap=24576 mark=0
+  [ "${THREADS_WHOLE:-}" = 1 ] && cap=4194304 mark=1
+  # The session server's paged detail (THREADS_WHOLE=2): the whole of it, cut there in pages.
+  [ "${THREADS_WHOLE:-}" = 2 ] && cap=2147483647 mark=0
+  # calls.sh --page out:<from>:<max> (the detail's pages): that page of the result, with its
+  # whole length in characters on the same line ("chars"). calls.sh has checked the numbers.
+  off=0 page=0
+  [ "${THREADS_PART:-}" = out ] && off=${THREADS_FROM:-0} cap=${THREADS_MAX:-24576} mark=0 page=1
+  sql=opencode-calls.sql
+  if v2 "$db" && [ "$(q "$db" "select count(*) from (select 1 from session_message where session_id='$sid' limit 1);")" = 1 ]; then
+    sql=opencode-calls-v2.sql
+  fi
+  sqlite3 -readonly -batch -noheader -cmd ".timeout 3000" -cmd ".parameter set :sid '$sid'" \
+    -cmd ".parameter set :ids '[$ids]'" -cmd ".parameter set :cap $cap" -cmd ".parameter set :mark $mark" \
+    -cmd ".parameter set :off $off" -cmd ".parameter set :page $page" "$db" < "$here/$sql" ;;
 *)
   echo "usage: opencode.sh db|sessions|peers|read|seek|calls|bytes|has ..." >&2
   exit 2 ;;
