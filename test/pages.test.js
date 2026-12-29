@@ -405,7 +405,9 @@ test("readAll gives the whole text in pages of COPY_PAGE, and says when it stopp
   expect(all.whole).toBe(true);
   expect(all.text).toBe(text);
   expect(log.every(([, max]) => max === COPY_PAGE)).toBe(true);
-  expect(log.length).toBe(Math.ceil(text.length / COPY_PAGE));
+  // Each part once, then the parts before the last again (see the test of one version below).
+  const n = Math.ceil(text.length / COPY_PAGE);
+  expect(log.map(([from]) => from / COPY_PAGE)).toEqual([...Array(n).keys(), ...Array(n - 1).keys()]);
   const huge = "h".repeat(COPY_MAX + COPY_PAGE * 2);
   const part = await readAll(pagesOf(huge));
   expect(part.whole).toBe(false);
@@ -422,6 +424,27 @@ test("readAll starts over once on pages that are gone, and passes any other fail
   const always = (key, max) => { if (key != null) throw Object.assign(new Error("gone"), { restart: true }); return real(key, max); };
   await expect(readAll(always)).rejects.toThrow("gone");
   await expect(readAll(() => { throw new Error("no answer"); })).rejects.toThrow("no answer");
+});
+
+test("readAll reads the parts before the last again, and joins only parts of one version of the text", async () => {
+  // Three parts. The text is another one from read `when` on, of the same length and lines.
+  const old = "a".repeat(COPY_PAGE * 2 + 9);
+  const fresh = "b".repeat(COPY_PAGE * 2 + 9);
+  const changing = (when, log) => (key, max) => pagesOf(log.length >= when ? fresh : old, log)(key, max);
+  for (const [when, want, reads] of [[1, fresh, 9], [2, fresh, 9], [3, fresh, 9], [4, fresh, 10], [5, old, 5]]) {
+    const log = [];
+    const all = await readAll(changing(when, log));
+    expect([when, all.whole, all.text === want, log.length]).toEqual([when, true, true, reads]);
+  }
+  // A pane that closes while they are read again gets nothing.
+  let n = 0;
+  expect(await readAll(pagesOf(old), () => ++n < 4)).toBe(null);
+  // The server's pages are of the one text it keeps: none is read again.
+  const log = [];
+  const real = pagesOf(old, log);
+  const tokens = async (key, max) => { const r = await real(key == null ? null : Number(key.slice(1)), max); return { ...r, next: r.next == null ? null : `t${r.next}` }; };
+  expect((await readAll(tokens)).text === old).toBe(true);
+  expect(log.length).toBe(3);
 });
 
 test("scriptPage reads a page from calls.sh's lines, and the place of the one after it", () => {
