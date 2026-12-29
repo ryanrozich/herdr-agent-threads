@@ -15370,7 +15370,7 @@ export default class Threads extends View {
       // A failed read says so here too, with Retry (trajview.js readFault).
       .when(Boolean(fault), (el) => el.child(fault))
       .when(Boolean(left), (el) => el.child(div().id("th-traj-left").flex_none().px(10).py(4).border_b(1).border_color(t.border).tooltip(left)
-        .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(left))))
+        .child(div().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(left))))
       .child(right
         ? h_flex().id("th-traj-body").flex_1().min_h(0).w_full().items_start().relative().child(list).when(Boolean(panel), (el) => el.child(panel)).when(Boolean(edge), (el) => el.child(edge))
         : v_flex().id("th-traj-body").flex_1().min_h(0).w_full().child(list).when(Boolean(panel), (el) => el.child(panel)))
