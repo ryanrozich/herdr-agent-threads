@@ -2,12 +2,16 @@
 // Each program gets the same input as its jq source, and both outputs must be the same values
 // line by line (jq keeps a number as it was written, so 1.0 and 1 count as the same). The
 // scripts take the Node path when jq is missing, or with THREADS_NOJQ=1, as here.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { modDir } from "./render-harness.js";
+
+// Each test here starts many shells, jqs and Nodes one after another, which takes more than bun's
+// 5 s on a machine with other work. The limit only ends a hung run.
+setDefaultTimeout(60000);
 
 const core = join(modDir, "core");
 const NOJQ = join(modDir, "server/nojq.js");

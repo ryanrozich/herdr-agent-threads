@@ -17,6 +17,7 @@ import {
   app,
   bubbleMax,
   calls,
+  chunkIn,
   columnWidth,
   draw,
   drawRange,
@@ -5387,8 +5388,8 @@ function openFrames(v, cx, n = 300) {
 }
 
 test("the opening: while the session is read there are no rows and no scrolling, only the loading state; a turn whose end is in a later chunk is never running", async () => {
-  const { v, cx, go } = await openingPane(endInChunk2(), (v) => v.current()?.offset > 0);
-  go((v) => v.current()?.offset > 0);
+  const { v, cx, go } = await openingPane(endInChunk2(), chunkIn);
+  go(chunkIn);
   await until(() => v.current().offset > 0 && v.opening?.peek, "the first chunk");
   const s = v.current();
   expect(s.loaded).toBeFalsy();
@@ -5561,8 +5562,8 @@ test("the opening: a list ready within the quiet time is shown at once, and the 
 });
 
 test("the opening: the loading state's tokens are the status line's, and the newest prompt from the file's end is the newest one typed", async () => {
-  const { v, go } = await openingPane(busy(), (v) => v.current()?.offset > 0);
-  go((v) => v.current()?.offset > 0);
+  const { v, go } = await openingPane(busy(), chunkIn);
+  go(chunkIn);
   await until(() => v.opening?.newest, "the newest prompt");
   const s = v.current();
   expect(s.loaded).toBeFalsy();
@@ -5767,8 +5768,8 @@ test("the opening: last active is the file's last write at the first chunk, and 
   // A copy of the shared busy fixture, whose time is changed below.
   const file = join(mkdtempSync(join(tmpdir(), "threads-open-")), "b.jsonl");
   writeFileSync(file, readFileSync(busy()));
-  const { v, go } = await openingPane(file, (v) => v.current()?.offset > 0);
-  go((v) => v.current()?.offset > 0);
+  const { v, go } = await openingPane(file, chunkIn);
+  go(chunkIn);
   await until(() => v.opening?.mtime, "the first stat");
   const first = v.opening.mtime;
   // A write while it is read (as a live session's), with the size the same.
@@ -5798,8 +5799,8 @@ test("the opening: read, with its first rows still being built, keeps the loadin
 
 test("the opening: a new session on the list while the first is read starts from its own figures, not the first one's peaks", async () => {
   const { openLines } = await import("../mods/agent-threads/ui.js");
-  const { v, go } = await openingPane(busy(), (v) => v.current()?.offset > 0 && v.current().turns.length > 3);
-  go((v) => v.current()?.offset > 0 && v.current().turns.length > 3);
+  const { v, go } = await openingPane(busy(), (v) => chunkIn(v) && v.current().turns.length > 3);
+  go((v) => chunkIn(v) && v.current().turns.length > 3);
   await until(() => v.current().offset > 0 && v.current().turns.length > 3 && v.opening?.mtime && v.opening?.newest, "the first chunks, stat and peek");
   const was = v.openInfo(v.current());
   expect(was.turns).toBeGreaterThan(3);
@@ -5849,8 +5850,8 @@ test("the opening: a new session on the list with the same version and turn coun
 
 test("the opening: a new session on the list while the first is read shows its own last write and newest prompt, never the first one's", async () => {
   const { openLines } = await import("../mods/agent-threads/ui.js");
-  const { v, cx, go } = await openingPane(busy(), (v) => v.current()?.offset > 0);
-  go((v) => v.current()?.offset > 0);
+  const { v, cx, go } = await openingPane(busy(), chunkIn);
+  go(chunkIn);
   await until(() => v.opening?.mtime && v.opening?.newest, "the first session's stat and peek");
   const first = v.current();
   const was = { mtime: v.opening.mtime, newest: v.opening.newest.text };
@@ -5870,7 +5871,7 @@ test("the opening: a new session on the list while the first is read shows its o
   const second = v.current();
   expect(second).not.toBe(first);
   // Its first chunk: stat and peek again, for this session.
-  go((v) => v.current() === second && second.offset > 0);
+  go((v) => v.current() === second && chunkIn(v));
   await until(() => second.offset > 0 && v.opening.newest && v.opening.mtime, "the second session's stat and peek");
   expect(atPeek.map((x) => [x.s === second, x.mtime, x.newest])).toEqual([[true, null, null]]);
   expect(v.openActive()).toBe(true);
@@ -5896,7 +5897,7 @@ test("the opening: the first session's stat and peek that come back after anothe
       v.sessions.push(n);
       v.openInfo(n);
     }
-    return true;
+    return switched; // the steps before that chunk is in go on
   };
   const { v, go } = await openingPane(busy(), hold);
   go(hold);
