@@ -203,12 +203,14 @@ export class HoldMethods {
   }
   // What the list was laid out for, besides its rows (rowsWait).
   endLayout() { return `${this.sigBase()}|${Math.round(this.listH)}|${this.view}|${this.outlined()}|${this.filterText()}|${this.listGen ?? 0}`; }
+  // The parts the reader has open, of each kind.
+  openParts() { return this.turnSets().map((x) => [...x].join(",")).join("|"); }
   // Whether the list stays as it was last laid out for this draw, as rows that came in have a part
   // with no measure yet. The probe measures it in this draw, and the text then moves once, by what
   // the rows take. Shown at its estimate, which has a spare line, it moved too far and came back a
   // draw or two later. Two cases:
   // - what comes in at the end, for a reader who follows. END_WAIT_MS at most, so an answer whose
-  //   text changes in every draw still shows;
+  //   text changes in every draw still shows, and not for a part the reader opens;
   // - a turn the reader just opened (toggle), until its scroll's own time is up (until).
   // fit: what the rows of now are for (rows). Between draws, rows gives the new ones. Decided once
   // a draw (waitNow), which asks for the rows many times.
@@ -219,7 +221,7 @@ export class HoldMethods {
     const wait = () => {
       const st = this.scrollTo;
       if (!rows?.length || this.light) return false;
-      if (st ? !(st.opened && at < st.until) : !this.follow || at - (this.endWaitAt ?? at) >= END_WAIT_MS) return false;
+      if (st ? !(st.opened && at < st.until) : !this.follow || this.endOpen !== this.openParts() || at - (this.endWaitAt ?? at) >= END_WAIT_MS) return false;
       if (this.anchor || this.openHold || this.openActive() || this.rowJob || this.staleRows?.length || this.shapeLeft > 0) return false;
       if (this.view === "pinned" || this.outlined() || this.endAt !== this.endLayout()) return false;
       // From the first row on screen that is still there, its key still the same turn's (a trim, and

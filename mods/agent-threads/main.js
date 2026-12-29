@@ -11896,6 +11896,7 @@ export default class Threads extends View {
     this.endRows = rows;
     this.endSlots = slots;
     this.endAt = this.endLayout();
+    this.endOpen = this.openParts();
     // A list cut anew, or a window moved, since its last layout holds other items at the offset in px it kept,
     // which can be anywhere in them: the end of the session, for a turn after a long open one.
     // So a scroll to come has its row asked for at once, for this frame's layout, whether it is
@@ -12013,7 +12014,7 @@ export default class Threads extends View {
         const top = this.landTop(rows, i, how);
         // A turn just opened comes in with its heights (rowsWait), so it goes to that place in the
         // same frame: asked for in two steps after it, the text moved three times.
-        if (st.opened && !st.held) { this.landCard(slots, top, j, cx); rows = this.rows(); slots = this.slotsMemo; this.endRows = rows; this.endSlots = slots; }
+        if (st.opened && !st.held && this.listH > 0) { this.landCard(slots, top, j, cx); rows = this.rows(); slots = this.slotsMemo; this.endRows = rows; this.endSlots = slots; }
         else first(16, (cx) => { ask(j, "top"); cx.notify(); });
         this.after(cx, 48, (cx) => { ask(top, "top"); cx.notify(); });
       } else if (i >= 0 && how === "land") {
