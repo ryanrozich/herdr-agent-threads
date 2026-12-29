@@ -142,6 +142,54 @@ test("a Pager reads to the end of a long text as the view follows it, and every 
   expect(w.note).toBe(null);
 });
 
+// A reader that gives these pages, one after another.
+const given = (...pages) => async (key) => { const i = key ?? 0; return { text: pages[i], next: i + 1 < pages.length ? i + 1 : null }; };
+
+test("a Pager leaves out the blank lines that end a long result, as a whole text does", async () => {
+  const text = `x\n${"\n".repeat(65536)}`;
+  const p = new Pager({ seed: text.slice(0, OUT_CAP), whole: false, fetch: pagesOf(text) });
+  await p.load(0);
+  expect(p.rows).toBe(65535);
+  await drain(p, () => atEnd(p));
+  expect([p.done, p.rows]).toEqual([true, 1]);
+  const w = p.window(atEnd(p));
+  expect([w.a, w.b, w.text, w.top, w.bottom, w.note]).toEqual([0, 1, "x", 0, 0, null]);
+});
+
+test("a Pager leaves out blank lines that end a result on two pages or more, and keeps those between lines", async () => {
+  const body = Array.from({ length: 164 }, (_, i) => (i === 80 ? "" : `row ${i}`)).join("\n");
+  // The first page ends after the first of the 3 empty lines; then a page of nothing but line ends.
+  for (const pages of [[`${body}\n\n`, "\n\n"], [`${body}\n\n`, "\n", "\n"]]) {
+    const p = new Pager({ seed: "", whole: false, fetch: given(...pages) });
+    await drain(p, () => atEnd(p));
+    expect([p.done, p.rows]).toEqual([true, 164]);
+    expect(p.window(atEnd(p)).text).toBe(body.split("\n").slice(-WIN_ROWS).join("\n"));
+  }
+  // Text after the blank lines: every one of them stays.
+  const q = new Pager({ seed: "", whole: false, fetch: given("a\n\n", "\n", "b\n\n") });
+  await drain(q, () => null);
+  expect(q.window(null).text).toBe("a\n\n\nb");
+});
+
+test("a Pager that left out blank rows of a page reads that page again as the same text", async () => {
+  const body = lines(20000);
+  const text = `${body}${"\n".repeat(PAGE)}`;
+  const log = [];
+  const p = new Pager({ seed: text.slice(0, OUT_CAP), whole: false, fetch: pagesOf(text, log) });
+  await drain(p, () => atEnd(p));
+  const want = foldRows(body).rows;
+  expect([p.done, p.rows]).toEqual([true, want.length]);
+  // The page that lost rows is let go, then read again on the way back to the end.
+  const i = p.pages.findLastIndex((x) => x.n > 0);
+  await drain(p, () => at(p, 0));
+  expect(p.pages[i].rows).toBe(null);
+  const before = log.length;
+  await drain(p, () => atEnd(p));
+  expect(log.slice(before).map(([from]) => from)).toContain(i * PAGE);
+  expect([p.done, p.rows, p.err ?? null, p.resets ?? 0]).toEqual([true, want.length, null, 0]);
+  expect(p.window(atEnd(p)).text).toBe(want.slice(-WIN_ROWS).join("\n"));
+});
+
 test("a Pager keeps the rows of the pages near the view only, and reads a page again on the way back", async () => {
   const text = lines(20000);
   const want = foldRows(text).rows;
