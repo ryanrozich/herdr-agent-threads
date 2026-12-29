@@ -3,7 +3,8 @@
 import { test, expect, mock } from "bun:test";
 import { ALL_ROWS } from "../mods/agent-threads/core/ledger.js";
 import { rowNear } from "../mods/agent-threads/ledger.js";
-import { el, keyEv, scripted, settleRows, setup } from "./render-harness.js";
+import { claudeOn, cleanup, endServer, idle, paneOn, session, waitFor } from "./endwin-harness.js";
+import { el, fakeMachine, keyEv, scripted, settleRows, setup } from "./render-harness.js";
 
 setup();
 
@@ -146,4 +147,94 @@ test("moving the selection makes no rail tick again; a pin put on or taken off d
   expect(v.pinTurns === one).toBe(false);
   v.action("pin", cx);
   expect(pinned()).toEqual([]);
+}, 60000);
+
+// ---- opening a turn while a search is on ----
+
+// The rows as drawn, with their heights. The line that counts hidden turns has its place in its
+// key, which a splice leaves as it was: compared by what it says.
+const rowsOf = (v) => v.baseRows.map((r, i) => [r.kind, r.kind === "hidden" ? r.n : r.key, r.turnKey ?? null, r.fold ?? null, v.baseSizes[i]]);
+const railOf = (v) => v.railTurns.map((x) => [x.key, x.miss, x.live]);
+const agree = (v) => v.baseRows.length === v.baseSizes.length && v.baseIndex.size === v.baseRows.length && v.baseRows.every((r, i) => v.baseIndex.get(r.key) === i);
+// Every row built again from nothing.
+function rebuilt(v, cx) { v.rowsKey = null; v.rowBuild = null; settleRows(v, cx); return rowsOf(v); }
+// What f builds: builds of every row, and closed turns' rows made.
+function building(v, f) {
+  const n = { full: 0, turns: 0 };
+  const { buildRows, turnRows } = v;
+  v.buildRows = function (...a) { n.full++; return buildRows.apply(this, a); };
+  v.turnRows = function (...a) { n.turns++; return turnRows.apply(this, a); };
+  try { f(); } finally { delete v.buildRows; delete v.turnRows; }
+  return n;
+}
+const chat = (v) => Object.assign(v, { width: 600, paneW: 628, rootH: 900, listH: 800 });
+
+test("with a search on, opening or closing a turn builds that turn's rows and no other's, and the list is what a build of every row gives", async () => {
+  const { v, cx } = await scripted(turnsOf(100));
+  chat(v);
+  settleRows(v, cx);
+  // Ten matches with hidden turns between them, then every turn a match.
+  for (const [q, n] of [["walrus", 10], ["prompt", 100]]) {
+    v.setQuery(q, cx);
+    settleRows(v, cx);
+    const closed = rowsOf(v);
+    expect(v.matchKeys().length).toBe(n);
+    // A turn with matches on both sides of it, then the oldest match and the newest.
+    for (const key of ["0:55", "0:5", "0:95"]) {
+      const at = v.baseIndex.get(key);
+      const open = building(v, () => { v.sel = key; v.toggle(key, cx); settleRows(v, cx); });
+      expect([q, key, open]).toEqual([q, key, { full: 0, turns: 1 }]);
+      expect(v.baseRows.filter((r) => r.turn?.n === Number(key.slice(2))).length).toBeGreaterThan(1);
+      expect(agree(v)).toBe(true);
+      const got = [rowsOf(v), railOf(v)];
+      expect(got).toEqual([rebuilt(v, cx), railOf(v)]);
+      const shut = building(v, () => { v.toggle(key, cx); settleRows(v, cx); });
+      expect([q, key, shut]).toEqual([q, key, { full: 0, turns: 1 }]);
+      expect([v.baseIndex.get(key), agree(v)]).toEqual([at, true]);
+      expect(rowsOf(v)).toEqual(closed);
+    }
+  }
+  // Another text, and none, are still builds of every row that is shown.
+  expect(building(v, () => { v.setQuery("walrus", cx); settleRows(v, cx); }).full).toBeGreaterThan(0);
+  expect(v.matchKeys().length).toBe(10);
+}, 60000);
+
+test("a row made for a search is not kept for the list without it: an agent's message is folded again when the search closes", async () => {
+  const { v, cx, s } = await scripted(turnsOf(20));
+  s.turns[8].agent = true;
+  s.version++;
+  chat(v);
+  settleRows(v, cx);
+  const was = rowsOf(v);
+  expect(v.baseRows.find((r) => r.kind === "turn" && r.key === "0:9").fold).toBe("folded");
+  v.setQuery("prompt", cx);
+  settleRows(v, cx);
+  expect(v.baseRows.find((r) => r.kind === "turn" && r.key === "0:9").fold ?? null).toBe(null);
+  for (let k = 0; k < 2; k++) { v.toggle("0:9", cx); settleRows(v, cx); }
+  v.setQuery("", cx);
+  settleRows(v, cx);
+  expect(rowsOf(v)).toEqual(was);
+}, 60000);
+
+test("a search the session server answers: opening a turn builds that turn alone too", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m, session(700, { reply: (k) => (k % 7 === 0 && k > 640 ? `reply ${k} with a walrus` : `reply ${k}`) }));
+  endServer("m1");
+  try {
+    const { v, cx } = await paneOn("m1/t4");
+    chat(v);
+    v.setQuery("walrus", cx);
+    await waitFor(() => { settleRows(v, cx); return v.searchDone() && !v.searchPending("walrus") && idle(v); });
+    settleRows(v, cx);
+    expect(Boolean(v.searchView(v.current(), "walrus"))).toBe(true);
+    const mk = v.matchKeys();
+    expect(mk.length).toBeGreaterThan(4);
+    const key = mk[Math.floor(mk.length / 2)];
+    for (const turns of ["opened", "closed"]) {
+      expect([turns, building(v, () => { v.toggle(key, cx); settleRows(v, cx); })]).toEqual([turns, { full: 0, turns: 1 }]);
+      const got = rowsOf(v);
+      expect(agree(v)).toBe(true);
+      expect(got).toEqual(rebuilt(v, cx));
+    }
+  } finally { cleanup(); }
 }, 60000);

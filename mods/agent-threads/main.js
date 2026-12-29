@@ -5146,9 +5146,12 @@ export default class Threads extends View {
   // closed turn's rows kept (closedCached). Returns false when a full build is needed.
   spliceRows(status, key, rest, other) {
     const b = this.rowBuild;
+    // None while a search is on: the turn's rows are made for the search, and not kept
+    // (closedCached). Which turns match is in other and the sessions' versions, so the list
+    // shows the same turns.
     const cg = this.closedLookNow();
     // A cleared rowsKey asks for every row to be built.
-    if (this.rowsKey == null || !b?.sets || b.other !== other || !cg || !this.baseRows?.length || !this.baseIndex) return false;
+    if (this.rowsKey == null || !b?.sets || b.other !== other || this.view === "pinned" || this.outlined() || !this.baseRows?.length || !this.baseIndex) return false;
     const S = this.sessions;
     if (S.length !== b.sessions.length) return false;
     for (let i = 0; i < S.length; i++) if (S[i] !== b.sessions[i] || S[i].version !== b.vers[i] || S[i].turns.length !== b.lens[i]) return false;
