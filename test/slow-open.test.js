@@ -189,12 +189,14 @@ test("a step of a long running turn comes packed with the follow that waited for
     L.there = there;
     const p = await open();
     await until(() => p.v.current().loaded && !p.v.reading && L.calls.some((c) => c.name === "rpc follow"));
-    const n = p.v.current().turns.length;
     appendFileSync(m.file, turn(4, 60));
-    expect(await until(() => p.v.current().turns.length > n, 20000)).toBe(true);
+    // The step itself: an older page that comes in meanwhile makes the session longer too.
+    const most = () => L.calls.filter((c) => c.name === "rpc follow").reduce((n, c) => Math.max(n, c.down), 0);
+    expect(await until(() => most() > 2000, 20000)).toBe(true);
+    const down = most();
     p.close();
     await m.end();
-    return Math.max(...L.calls.filter((c) => c.name === "rpc follow").map((c) => c.down));
+    return down;
   };
   const packed = await step(null);
   // A script there from before -z.
