@@ -230,7 +230,7 @@ export class HoldMethods {
     this.stay = null;
     this.stayPad = 0;
     this.shareSeen = null;
-    for (const f of ["countsKey", "probeTries", "probeWalk", "railHover", "railQuiet", "hoverPin", "unpinDown", "stickyNow"]) this[f] = null;
+    for (const f of ["countsKey", "probeTries", "probeWalk", "railHover", "railQuiet", "railGrow", "hoverPin", "unpinDown", "stickyNow"]) this[f] = null;
     return true;
   }
   // The rows on screen in the sessions' new order (lastAgain), until the rebuild ends, as after a
@@ -241,7 +241,7 @@ export class HoldMethods {
     const n = this.sessions.length;
     const starts = [0];
     for (let i = 1; i < n; i++) starts.push(this.baseIndex?.get(`div:${i}`));
-    if (starts.includes(undefined)) { this.baseRows = null; this.staleRows = null; return; }
+    if (starts.includes(undefined)) { this.baseRows = null; this.baseSizes = null; this.baseIndex = null; this.staleRows = null; return; }
     const out = [];
     const sizes = [];
     [...starts.keys()].filter((i) => i !== si).concat(si).forEach((i, j) => {

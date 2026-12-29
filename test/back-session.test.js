@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { seatKey, tailOf } from "../mods/agent-threads/budget.js";
 import { dividerLabel, slug } from "../mods/agent-threads/session.js";
-import { app, fakeMachine, H, localMachine, makeCx, recordFiles, setup, sliced, Threads, unsliced } from "./render-harness.js";
+import { app, drawRange, fakeMachine, H, localMachine, makeCx, recordFiles, settleRows, setup, sliced, Threads, unsliced } from "./render-harness.js";
 
 setup();
 
@@ -173,6 +173,23 @@ test("until the rows are built again, the ones on screen are in the new order un
   sliced(v);
   await go(h, 2, p);
   expect(v.rows().some((r) => r.turn)).toBe(true);
+}, 60000);
+
+test("back to a session before the rows of the one just left were built: the pane goes on drawing", async () => {
+  for (const view of [null, "trajectory"]) {
+    const { h, v, cx } = await shown([6, 6], { view });
+    settleRows(v, cx);
+    const n = v.rows().length;
+    drawRange(v, Math.max(0, n - 4), n);
+    h.add(3, 3);
+    h.add(1, 1);
+    // Both lookups with no draw between: the rows on screen know nothing of session 3.
+    for (const x of [3, 1]) { h.record(x); v.resolve(cx); await waitFor(() => !v.resolving, `the lookup of session ${x}`); }
+    await waitFor(() => settled(v) && v.current().turns.length === 7, "session 1 read");
+    settleRows(v, cx);
+    expect([v.res.kind, v.res.error]).toEqual(["found", undefined]);
+    expect(said(v, v.sel)).toBe("s1 prompt 7");
+  }
 }, 60000);
 
 test("back to a session that was trimmed: its note is over it, and its turns keep their numbers in the whole session", async () => {
