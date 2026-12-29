@@ -12,7 +12,9 @@
 // far: the server is on another machine, so the first pages are kept small (FEED_FIRST).
 // senders: the pane's sender rules as the settings file has them, which the server marks the
 // turns by before it makes the rows (open { senders }), or null to send none.
-import { droppedOf } from "./budget.js";
+// fmtCount: Herdr's own toLocaleString puts no commas in a number.
+import { fmtCount } from "./core/turns.js";
+import { ROWS_MAX, copyBytes, droppedOf, keepRows, rowBytes } from "./budget.js";
 import { parseSeq } from "./server/protocol.js";
 
 // How many rows a page asks for (the server's most; a page also ends at the reply's bytes), how
@@ -31,6 +33,11 @@ export const FEED_AGAIN_MS = 100;
 export const FEED_PAUSE = Object.freeze([1000, 5000, 30000]);
 // After this many pulls in a row that failed, the server's rows are given up for (feedOff).
 export const FEED_FAILS = 3;
+// How much more room than when rows went for lack of it before the older ones are asked for again.
+// Room for the most a session's rows may take (ROWS_MAX) is enough too, when it is FEED_LAST more:
+// a list cut near that most has no FEED_MORE to wait for, and one cut at it is not asked for again.
+export const FEED_MORE = 8 * 1024 * 1024;
+export const FEED_LAST = 1024 * 1024;
 // The revision of ledger a server needs (server/protocol.js capabilities).
 export const FEED_REV = 1;
 
@@ -42,18 +49,48 @@ export const feedOk = (caps) => Boolean(caps) && typeof caps === "object" && (ca
 export function feedOff(caps) { if (caps && typeof caps === "object") OFF.add(caps); }
 
 // A session's rows from its server, kept here and not on the session. groups: turn number (the
-// whole session's) to { head, steps }, as the server sent them. lo and hi: every turn from lo
-// to hi has its rows here (0 and 0 for none). redo: the lowest turn whose rows may have changed
-// since (0 for none); they stay shown until a pull brings them again. out: a pull is under way.
+// whole session's) to { n, head, steps, bytes }, the server's own rows. made: by turn, the rows of
+// each place among a pane's sessions that listed them (make: the first has the groups' own, the
+// others copies). lo and hi: every turn from lo to hi has its rows here (0 and 0 for none). redo:
+// the lowest turn whose rows may have changed since (0 for none); they stay shown until a pull brings them again. out: a pull is under way.
 // fails and wait: the pause after one that failed. gen: the server run the rows are of. sent:
 // the sender rules the server was last given. ver: counts every change, for a pane's memo.
+// bytes: the rows' estimate (budget.js rowBytes), which the window's memory budget counts. cap: the
+// lowest turn whose rows are listed, with the ones before it left out for lack of room (0 for
+// none left out), and capRoom: how many bytes there were for the rows then.
 // subs: the turns with a subagent's row that has no end yet (a late notice changes it).
 const FEEDS = new WeakMap();
-const fresh = () => ({ groups: new Map(), lo: 0, hi: 0, redo: 0, late: 0, out: false, fails: 0, wait: 0, gen: null, sent: null, ver: 0, subs: new Set(), agentVer: null, made: new Map() });
+const fresh = () => ({ groups: new Map(), lo: 0, hi: 0, redo: 0, late: 0, out: false, fails: 0, wait: 0, gen: null, sent: null, ver: 0, bytes: 0, cap: 0, capRoom: 0, subs: new Set(), agentVer: null, made: new Map() });
 export function feedOf(s) {
   let f = FEEDS.get(s);
-  if (!f) { f = fresh(); FEEDS.set(s, f); }
+  if (!f) {
+    f = fresh();
+    FEEDS.set(s, f);
+    keepRows(s, { bytes: () => f.bytes, fit: (max) => fit(f, max), clear: () => feedReset(s) });
+  }
   return f;
+}
+function put(f, n, g) {
+  f.bytes += g.bytes - (f.groups.get(n)?.bytes ?? 0);
+  f.groups.set(n, g);
+  f.made.delete(n);
+}
+function drop(f, n) {
+  f.bytes -= f.groups.get(n)?.bytes ?? 0;
+  f.groups.delete(n);
+  f.subs.delete(n);
+  f.made.delete(n);
+}
+// Lets go of the oldest turns' rows until the rest are at most max bytes: the list starts at the
+// first turn left (cap).
+function fit(f, max) {
+  if (f.bytes <= max || !f.lo) return;
+  while (f.lo <= f.hi && f.bytes > max) drop(f, f.lo++);
+  f.cap = f.lo;
+  f.capRoom = max;
+  if (f.lo > f.hi) { f.lo = 0; f.hi = 0; f.redo = 0; }
+  if (f.redo) f.redo = Math.max(f.redo, f.lo);
+  f.ver++;
 }
 // The session started over (its file was replaced, or its server): its rows are another's.
 export function feedReset(s) {
@@ -90,8 +127,11 @@ export function oldTurn(key) {
   const p = oldParts(key);
   return p ? oldKey(p.si, p.n) : null;
 }
-// The server's key for a row ("0:<n>", "tr:0:<n>:<i>") as this pane's old key in session si.
+// The server's key for a row ("0:<n>", "tr:0:<n>:<i>"), or another place's old key, as this pane's
+// old key in session si.
 function fromWireKey(key, si) {
+  const old = oldParts(key);
+  if (old) return oldKey(si, old.n, old.i);
   const p = String(key).split(":");
   if (p[0] === "tr") return oldKey(si, Number(p[2]), p.slice(3).join(":"));
   return oldKey(si, Number(p[1]));
@@ -121,8 +161,10 @@ export function goneKey(key, si, k, before) {
 // are held now are let go, except the newest `ahead` of them, which a pane keeps for the turns
 // it is about to let go (endwin.js letGo).
 function tidy(f, cut) {
+  // Turns before the first one listed are held now: the list starts with them.
+  if (f.cap > cut + 1) { f.cap = cut + 1; f.ver++; }
   if (f.hi <= cut) return;
-  for (let n = cut + 1; n <= f.hi; n++) { f.groups.delete(n); f.subs.delete(n); f.made.delete(n); }
+  for (let n = cut + 1; n <= f.hi; n++) drop(f, n);
   f.hi = cut;
   if (f.hi < f.lo) { f.lo = 0; f.hi = 0; }
   if (f.redo > f.hi) f.redo = 0;
@@ -134,10 +176,32 @@ export function feedTidy(s) {
   const f = FEEDS.get(s);
   if (f) tidy(f, droppedOf(s));
 }
-// Whether the rows of every turn before the ones held of s are here (cut of them).
+// Whether the rows of every turn before the ones held of s are here (cut of them), but for the
+// ones left out for lack of room (feedLeft).
 export function feedReady(s, cut = droppedOf(s)) {
   const f = FEEDS.get(s);
-  return cut <= 0 || Boolean(f && f.lo === 1 && f.hi >= cut);
+  return cut <= 0 || Boolean(f && (f.cap > cut || (f.lo === (f.cap || 1) && f.hi >= cut)));
+}
+// How many of the oldest turns of s are not listed, for lack of room in the window's budget.
+export function feedLeft(s, cut = droppedOf(s)) {
+  const f = FEEDS.get(s);
+  return f?.cap ? Math.max(0, Math.min(f.cap - 1, cut)) : 0;
+}
+// The line over a list of n turns that leaves out the `left` before them.
+export const feedNote = (n, left) => `Listing the newest ${fmtCount(n)} of ${fmtCount(n + left)} turns. The older ones do not fit in the memory the Inspector may use`;
+// key, or, where it is a row of a turn left out of the list of s (a pane's session si), the
+// heading of the first turn listed.
+export function feedKept(s, si, key) {
+  const p = oldParts(key);
+  const f = FEEDS.get(s);
+  if (!p || p.si !== si || !f || p.n >= f.cap) return key;
+  return f.lo && f.lo <= droppedOf(s) ? oldKey(si, f.lo) : `${si}:1`;
+}
+// Whether there is room again for rows left out.
+function roomAgain(f, room) {
+  if (f.cap <= 1) return false;
+  const now = room();
+  return now >= f.capRoom + FEED_MORE || (now >= ROWS_MAX && now >= f.capRoom + FEED_LAST);
 }
 // What a pane's memo of the rows depends on.
 export function feedStamp(s) {
@@ -146,12 +210,13 @@ export function feedStamp(s) {
 }
 // Whether a pull is wanted now for s: it is read through a server to its end, turns before the
 // ones held are not here or may have changed, none is under way, and no pause holds. upto: the
-// highest turn wanted (the turns not held, and the ones a pane is about to let go).
-export function feedWants(s, caps, upto = droppedOf(s)) {
+// highest turn wanted (the turns not held, and the ones a pane is about to let go). room(): how
+// many bytes the rows of s may take now (budget.js rowsRoom).
+export function feedWants(s, caps, upto = droppedOf(s), room = () => 0) {
   if (!s?.srv || !s.loaded || !s.cursor || s.endTail || !feedOk(caps) || upto <= 0) return false;
   const f = feedOf(s);
   if (f.out || f.wait > Date.now()) return false;
-  return !(f.lo === 1 && f.hi >= upto) || f.redo > 0;
+  return !feedReady(s, upto) || f.redo > 0 || roomAgain(f, room);
 }
 // Turn n of the whole session changed (the server sent it again): its rows and the later turns'
 // here are asked for again. Shown as they are until then. While a pull is out the turn is noted
@@ -182,13 +247,21 @@ export function feedAgents(s) {
 const waits = (r) => Boolean(r.sub) && (r.open === true || r.noResult === true || r.sub.state === "running" || r.sub.state === "async_launched");
 // One turn's rows as the pane lists them in session si: the server's fields, under old keys,
 // with no turn (it is not held), no: the turn's number, and the heading's steps.
-function make(g, si) {
-  const row = (w) => ({ ...w, key: fromWireKey(w.key, si), si, n: g.n, no: g.n, old: true });
+// The first place to list them takes the server's own rows, changed in place, so each is held once;
+// another place gets copies, which count in the estimate of f.
+function make(f, g, si, first) {
+  const row = (w) => Object.assign(first ? w : { ...w }, { key: fromWireKey(w.key, si), si, n: g.n, no: g.n, old: true });
   const steps = g.steps.map(row);
   const head = row(g.head);
   head.steps = steps;
   head.failKeys = (g.head.failKeys ?? []).map((k) => fromWireKey(k, si));
   head.userKeys = (g.head.userKeys ?? []).map((k) => fromWireKey(k, si));
+  if (first) g.steps = steps;
+  else {
+    const more = steps.reduce((n, r) => n + copyBytes(r), copyBytes(head));
+    g.bytes += more;
+    f.bytes += more;
+  }
   return { head, steps };
 }
 // The rows of the turns before the ones held of s, oldest first (each heading, then its steps),
@@ -201,13 +274,13 @@ export function feedRows(s, si, cut = droppedOf(s), part = false) {
   const ready = feedReady(s, cut);
   if (!f || !(ready || (part && f.lo > 0 && f.hi >= cut))) return part ? [] : null;
   const rows = [];
-  for (let n = ready ? 1 : f.lo; n <= cut; n++) {
+  for (let n = ready ? f.cap || 1 : f.lo; n <= cut; n++) {
     const g = f.groups.get(n);
     if (!g) return part ? [] : null;
     let by = f.made.get(n);
     if (!by) { by = new Map(); f.made.set(n, by); }
     let m = by.get(si);
-    if (!m) { m = make(g, si); by.set(si, m); }
+    if (!m) { m = make(f, g, si, by.size === 0); by.set(si, m); }
     rows.push(m.head);
     for (const r of m.steps) rows.push(r);
   }
@@ -236,7 +309,8 @@ function take(got, rows) {
     const n = w?.n;
     if (!Number.isInteger(n) || n < 1 || w.big || (w.kind !== "trh" && w.kind !== "tr")) return false;
     let g = got.get(n);
-    if (!g) { g = { n, head: null, steps: [] }; got.set(n, g); }
+    if (!g) { g = { n, head: null, steps: [], bytes: 0 }; got.set(n, g); }
+    g.bytes += rowBytes(w);
     if (w.kind === "trh") g.head = w;
     else {
       let first = firsts.get(n);
@@ -250,7 +324,9 @@ function take(got, rows) {
 // One pull: asks the server for the rows from the newest back to the first turn that is wanted
 // (the lowest that may have changed, or the one after the newest held here), and keeps the rows
 // of the turns up to `upto`. The pages come newest first, and each is kept as it comes when it
-// joins the rows already here, so a long session's list fills from its end. Resolves to "ok",
+// joins the rows already here, so a long session's list fills from its end. Once the rows take
+// what the window has for them (io.room, budget.js makeRoom), the oldest go and no more are asked
+// for: the list has the newest turns that fit, and that is "ok" too. Resolves to "ok",
 // "stop" (the pane went, or the session started over), "later" (the server has not read the
 // session, or still makes the rows: asked again after a pause), "failed" (an error: a pause) or
 // "off" (this server's rows cannot be used: the pane brings the turns as before).
@@ -263,6 +339,7 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
   // The subagent records as they are before the first row is asked for: a change during the
   // pull is one its rows may not have (feedAgents sees it after).
   const agents = s.agentVer ?? 0;
+  const room = io.room ?? (() => Infinity);
   const live = () => io.live() && !f.stop && FEEDS.get(s) === f;
   const fail = (what) => {
     f.fails++;
@@ -279,14 +356,17 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
       if (!live()) return "stop";
       f.sent = sig;
     }
+    // Room again for the rows left out: the list is asked for whole.
+    if (roomAgain(f, room)) f.cap = 0;
     const redo = f.redo;
     // The lowest turn this pull must reach: every turn from it to upto comes again. Turn 1 when
     // the rows here do not start at it (a pull that failed after its first pages): the turns
     // before them are still to come.
-    const floor = f.hi && f.lo === 1 ? Math.min(redo || f.hi + 1, f.hi + 1) : 1;
+    const floor = f.hi && f.lo === (f.cap || 1) ? Math.min(redo || f.hi + 1, f.hi + 1) : 1;
     // The same once rows here have gone since (feedTidy, as the pane took their turns back):
     // the turn after the newest still here, so no turn between is left without rows.
-    const lowest = () => Math.min(floor, f.hi + 1);
+    // Never a turn left out for lack of room.
+    const lowest = () => Math.max(Math.min(floor, f.hi + 1), f.cap);
     const got = new Map();
     let next = null;
     let tries = 0;
@@ -319,6 +399,12 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
       for (const [n, g] of got) { if (n > top) top = n; if (g.head && n < low) low = n; }
       if (low === Infinity) { if (!next) break; continue; }
       const cut = Math.max(upto, droppedOf(s));
+      // Pages that do not join what is here yet and fill the room alone: the older rows go.
+      if (f.hi && low > f.hi + 1) {
+        let n = 0;
+        for (const g of got.values()) n += g.bytes;
+        if (n > room()) fit(f, 0);
+      }
       // This page joins what is here (or nothing is here): kept now, so the list has it.
       if (!f.hi || low <= f.hi + 1) {
         // From the lowest turn wanted on: the rows of the turns before it stay the ones they are.
@@ -326,8 +412,7 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
         for (let n = from; n <= Math.min(top, cut); n++) {
           const g = got.get(n);
           if (!g?.head) { feedOff(io.caps); return "off"; }
-          f.groups.set(n, g);
-          f.made.delete(n);
+          put(f, n, g);
           if (g.steps.some(waits)) f.subs.add(n); else f.subs.delete(n);
         }
         const hi = Math.min(top, cut);
@@ -335,6 +420,7 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
           f.lo = f.lo ? Math.min(f.lo, from) : from;
           f.hi = Math.max(f.hi, hi);
           f.ver++;
+          fit(f, room());
           io.tick?.();
         }
         for (const n of [...got.keys()]) if (n >= low) got.delete(n);
@@ -343,7 +429,7 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
       if (!next || low <= lowest()) break;
     }
     // The first row of the list came and turn 1 did not: not the list this pane can join.
-    if (!next && f.hi && f.lo !== 1 && floor === 1) { feedReset(s); f.stop = false; feedOff(io.caps); return "off"; }
+    if (!next && f.hi && f.lo !== (f.cap || 1) && floor === 1) { feedReset(s); f.stop = false; feedOff(io.caps); return "off"; }
     f.redo = 0;
     f.fails = 0;
     f.wait = 0;

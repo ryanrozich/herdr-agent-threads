@@ -217,8 +217,8 @@ export const TAB_NAMES = Object.freeze({ turn: "Turn", message: "Message", input
 // its start on its row and has no Timing tab.
 // has.steps: the call started a subagent whose own transcript the session names (core/steps.js
 // keepsSteps); then it has Steps, after Output.
-// has.thinking: the row's session is one the readers keep thinking of (core/thinking.js
-// keepsThinking); then a text the model wrote and a call have Thinking, read when it is picked.
+// has.thinking: the row's session is one whose agent has the tab (core/thinking.js
+// showsThinking); then a text the model wrote and a call have Thinking, read when it is picked.
 export function rowTabs(kind, has = {}) {
   if (kind === "turn") return ["turn", ...(has.usage ? ["usage"] : []), "timing"];
   if (kind === "model") return ["message", ...(has.usage ? ["usage"] : []), ...(has.thinking ? ["thinking"] : [])];

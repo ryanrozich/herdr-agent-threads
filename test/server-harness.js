@@ -270,8 +270,8 @@ function rpcOnce(env, req, node) {
     let out = "";
     let err = "";
     const p = spawn("sh", [rpcSh, line], { env: node ? { ...env, THREADS_NODE: node } : env, stdio: ["ignore", "pipe", "pipe"] });
-    p.stdout.on("data", (d) => { out += d; });
-    p.stderr.on("data", (d) => { err += d; });
+    p.stdout.setEncoding("utf8").on("data", (d) => { out += d; });
+    p.stderr.setEncoding("utf8").on("data", (d) => { err += d; });
     p.on("error", () => resolve({ code: -1, stdout: out, stderr: err, reply: null }));
     p.on("close", (code) => {
       let reply = null;

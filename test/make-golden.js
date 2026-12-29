@@ -92,7 +92,7 @@ export const STEPS = [
   ["thinking: the turn named by its start and the first 2,000 characters of its prompt", req("thinking-2", "thinking", { ...addr, ts: 1793524384000, prompt_head: "Fix the flaky login test so it stops timing out in CI [Image #1]" })],
   ["thinking for a turn the session does not have: found false", req("thinking-3", "thinking", { ...addr, n: 99 })],
   ["thinking with nothing that names a turn: bad_request", req("thinking-4", "thinking", { ...addr })],
-  ["thinking for an agent whose thinking is not read: bad_request", req("thinking-5", "thinking", { file: "$FILE", harness: "pi", n: 1 })],
+  ["thinking for an agent whose thinking is not read: bad_request", req("thinking-5", "thinking", { file: "$FILE", harness: "cursor", n: 1 })],
   ["steps: what a subagent did, from its own transcript beside the session", req("steps-1", "steps", { ...addr, agent: "a0000000000000001" })],
   ["steps for a subagent whose transcript is not there: missing", req("steps-2", "steps", { ...addr, agent: "a0000000000000009" })],
   ["steps with an agent that cannot name a file: bad_request", req("steps-3", "steps", { ...addr, agent: "../x" })],

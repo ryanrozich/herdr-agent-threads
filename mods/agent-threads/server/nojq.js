@@ -78,7 +78,14 @@ function slice(x, a, b) {
   throw new JqError(`Cannot index ${type(x)} with object`);
 }
 function tojson(x) { return JSON.stringify(x === undefined ? null : x); }
-function tostr(x) { return typeof x === "string" ? x : tojson(x); }
+// n counts the values other than strings written into a text, which jq can write another way
+// than JSON.stringify (extract.js writtenAsJq).
+const written = { n: 0 };
+function tostr(x) {
+  if (typeof x === "string") return x;
+  written.n++;
+  return tojson(x);
+}
 // "\(x)": a string as it is, anything else as JSON.
 const interp = tostr;
 // split("\n"): jq gives no parts for an empty string.
@@ -91,7 +98,7 @@ function join(a, by) {
   return a.map((x) => {
     if (x === null || x === undefined) return "";
     if (typeof x === "string") return x;
-    if (typeof x === "number" || typeof x === "boolean") return String(x);
+    if (typeof x === "number" || typeof x === "boolean") { written.n++; return String(x); }
     throw new JqError(`Cannot join with ${type(x)}`);
   }).join(by);
 }
@@ -497,13 +504,22 @@ function piPrompt(l, m, emit) {
   emit({ k: "p", o: "human", ts: get(l, "timestamp"), t: cap(c.t),
     ...(img.length > 0 && typeof id === "string" ? { img, u: id, ids: [...c.paths.map((_, i) => i + 1), ...blocks.map(() => null)], src: [...c.paths, ...blocks.map(() => null)] } : {}) });
 }
-function piReply(l, m, emit) {
+// A thinking block's text, without the words Pi writes where a provider withheld it.
+const PI_GONE = "[Reasoning redacted]";
+function piThought(b) {
+  const t = tostr(alt(() => get(b, "thinking"), () => ""));
+  return gsub(get(b, "redacted") === true || t === PI_GONE ? t.split(PI_GONE).join("") : t, TRIM, "");
+}
+function piReply(l, m, emit, named) {
   const ts = get(l, "timestamp");
   const stop = get(m, "stopReason");
   for (const b of each(opt(() => get(m, "content")) === NONE ? null : get(m, "content"))) {
     if (!isObj(b)) continue;
     if (b.type === "text" && len(alt(() => get(b, "text"), () => "")) > 0) emit({ k: "t", t: cap(b.text), ...(stop === "stop" ? { a: 1 } : {}), ...(typeof l.id === "string" ? { id: l.id } : {}) });
-    else if (b.type === "toolCall") emit({ k: "u", n: alt(() => get(b, "name"), () => "tool"), id: get(b, "id"), ts });
+    else if (b.type === "thinking" && (named.reasoning ?? "") === "1") {
+      const r = piThought(b);
+      emit(len(r) > 0 ? { k: "h", t: cap(r), ts } : { k: "h", w: 1, ts });
+    } else if (b.type === "toolCall") emit({ k: "u", n: alt(() => get(b, "name"), () => "tool"), id: get(b, "id"), ts });
   }
   const u = alt(() => get(m, "usage"), () => null);
   if (isObj(u) && gt0(alt(() => get(u, "totalTokens"), () => 0))) {
@@ -521,13 +537,13 @@ function piResult(id, ts, err, o, emit) {
   const f = firstLine(o);
   emit({ k: "x", id, ts, f: typeof err === "boolean" ? err : null, ...(f !== null ? { o: f } : {}) });
 }
-function extractPi(l, emit) {
+function extractPi(l, emit, named) {
   const ty = get(l, "type");
   if (ty === "message") {
     const m = alt(() => get(l, "message"), () => ({}));
     const role = get(m, "role");
     if (role === "user") piPrompt(l, m, emit);
-    else if (role === "assistant") piReply(l, m, emit);
+    else if (role === "assistant") piReply(l, m, emit, named);
     else if (role === "toolResult") {
       const c = get(m, "content");
       const o = typeof c === "string" ? c : Array.isArray(c) && isObj(c[0]) && c[0].type === "text" ? get(c[0], "text") : null;
@@ -818,7 +834,7 @@ function callsAgy(l, emit, named, env, state) {
 const PER_LINE = {
   extract: (l, emit, named, env) => extract(l, emit, named, env),
   "extract-codex": (l, emit, named) => extractCodex(l, emit, named),
-  "extract-pi": (l, emit) => extractPi(l, emit),
+  "extract-pi": (l, emit, named) => extractPi(l, emit, named),
   "extract-cursor": (l, emit) => extractCursor(l, emit),
   "extract-agy": (l, emit) => extractAgy(l, emit),
   "calls-claude": callsClaude,
@@ -1117,5 +1133,5 @@ function main() {
   if (out.length) process.stdout.write(`${out.join("\n")}\n`);
 }
 
-module.exports = { runLines, OTHER, PER_LINE, BYTES };
+module.exports = { runLines, OTHER, PER_LINE, BYTES, JqError, written };
 if (require.main === module) main();

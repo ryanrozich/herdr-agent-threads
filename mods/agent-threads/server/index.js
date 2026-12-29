@@ -6,8 +6,9 @@
 // the same connection has in flight, and closing the connection ends all of them.
 //
 // Each session is built as the mod's own reader builds it (main.js Threads.read), from the
-// same extractors run as child processes, and nothing of the budget: the server only reads
-// transcripts and writes nothing.
+// same extractors, and nothing of the budget: the server only reads transcripts and writes
+// nothing. A Claude Code transcript is read in this process (extract.js), the rest, and what
+// that leaves, by the scripts run as child processes.
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -20,6 +21,7 @@ import { countSender, parseSenders } from "../core/senders.js";
 import { CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
 import { createSearchIndex, indexable } from "./searchindex.js";
 import { watchSession, watchFolder } from "./watch.js";
+import { extractChunk } from "./extract.js";
 import { imagePage, imageStore } from "./image.js";
 import { readThinking, seekArgs, thinkArgs, thinkChunks, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
 import { newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
@@ -34,6 +36,10 @@ const READ_ERR_CHARS = 200;
 const RUN_MS = 120000;
 // How long a session's watchers stay after its last follow returned.
 const WATCH_KEEP_MS = 30000;
+// The least time between two reads that a followed session's changes start: the first change
+// after a quiet time is read at once, and those of a burst together, so a line every few
+// milliseconds does not make a push each.
+export const READ_GAP_MS = 250;
 // The sessions held stay while they take no more than KEEP_BYTES of memory together (heldBytes).
 // Past it the ones unused for ACTIVE_MS go, the one asked for longest ago first; one with a
 // follow out, a read or a marking going stays, and counts as used when that ends. A cursor
@@ -154,9 +160,8 @@ function readArgs(e, offset, chunk) {
   return [script("extract.sh"), e.file, String(offset), String(chunk), e.harness];
 }
 
-// Reads e's session from its offset to the end (core/read.js), with the extractor run as a child
-// process. No budget and no pauses: the session is whole between two awaits. onChunk runs after
-// each applied chunk.
+// Reads e's session from its offset to the end (core/read.js). No budget and no pauses: the
+// session is whole between two awaits. onChunk runs after each applied chunk.
 export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}) {
   const s = e.s;
   const read = readSession(s, { now, seen: e.watched === true, restart: () => { restart(e); } });
@@ -185,7 +190,10 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}
   e.watched = true;
   s.error = null;
 }
+// script: a tail's read (tailOf), which stays with the script.
 async function extract(e, chunk) {
+  const out = e.script ? null : await extractChunk({ file: e.file, offset: e.s.offset, max: chunk, harness: e.harness, env: e.env, ms: e.runMs });
+  if (out !== null) return out;
   const r = await run(readArgs(e, e.s.offset, chunk), e.env, e.runMs);
   if (r.code !== 0) throw new ReadFailed(r.code, r.stderr);
   return r.stdout;
@@ -631,7 +639,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     }
     if (tl.dead) return null;
     if (!tl.reading && (!tl.ready || size > tl.s.offset)) {
-      const te = { file: e.file, harness: e.harness, env: e.env, runMs: e.runMs, s: tl.s };
+      const te = { file: e.file, harness: e.harness, env: e.env, runMs: e.runMs, s: tl.s, script: true };
       // A file replaced while its tail is read has no tail to show, and a tail the session let
       // go of (read to its end, forgotten, the server closed) stops at its next chunk.
       const stop = (why) => { throw new Error(why); };
@@ -1012,7 +1020,19 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     cancel(e.keep);
     e.keep = null;
     if (e.watch) return;
-    const changed = () => { if (e.follows.size) pull(e).catch(() => {}); };
+    let due = false;
+    let last = Number.NEGATIVE_INFINITY;
+    const changed = async () => {
+      if (due || !e.follows.size) return;
+      due = true;
+      // A read under way ends first, so what it brought is sent before the next one starts.
+      if (e.reading) await e.reading.catch(() => {});
+      const left = last + READ_GAP_MS - performance.now();
+      if (left > 0) await sleep(left);
+      due = false;
+      last = performance.now();
+      if (e.follows.size && !closed) pull(e).catch(() => {});
+    };
     const stops = [watchSession({ file: e.file, harness: e.harness, db: e.db }, changed)];
     if (e.harness !== "opencode") {
       stops.push(watchFolder(dirname(e.file), (paths) => {
@@ -1179,7 +1199,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // version and whether it is read to its end) are built once and kept on the session until
   // that state changes. Only the newest turn's rows differ with going, so every other turn is
   // built once for both, and two clients that say going differently go on from each other's
-  // build. A request builds at most ledgerTurns turns, newest first, and lets the other
+  // build. An older turn's rows are kept past that too, until the turn itself changes (made), so
+  // a change costs the turns it touched, and a long build goes on while the agent works.
+  // A request builds at most ledgerTurns turns, newest first, and lets the other
   // requests run every ledgerSlice: one that does not finish answers partial with no rows and a
   // next, and the build goes on only when the client asks again, so a client that stops asking
   // has cancelled.
@@ -1197,20 +1219,33 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       if (!b || b.key !== key) {
         const all = ledgerItems([s]);
         // The agent is the session's (the pane's rule for a call with no result time). tails:
-        // the newest turn's rows with going off and on; done: the whole list for each.
-        b = e.ledger = { key, all, outs: new Array(all.length), at: all.length, ends: agentWritesEnds(e.harness) || sessionHasEnds(s), tails: [null, null], done: [null, null] };
+        // the newest turn's rows with going off and on; done: the whole list for each. kept:
+        // the older turns' rows by turn, from the build before while the agent's answer holds.
+        const ends = agentWritesEnds(e.harness) || sessionHasEnds(s);
+        const kept = b?.ends === ends ? b.kept : new WeakMap();
+        b = e.ledger = { key, all, outs: new Array(all.length), at: all.length, ends, tails: [null, null], done: [null, null], kept };
       }
       if (b.done[g]) return { b, d: b.done[g] };
       const last = b.all.length - 1;
       // going is taken only for a turn that can be running: the newest of a session read to its
       // end, with no end of its own (the running rule's open, core/ledger.js turnRunning).
-      const made = (i, live) => { const { x, turn } = b.all[i]; return ledgerTurn(x, turn, 0, live && Boolean(x.loaded) && !turn.done, { ends: b.ends, reading: readingTurn(x, turn) }); };
+      const make = (i, live) => { budget--; const { x, turn } = b.all[i]; return ledgerTurn(x, turn, 0, live && Boolean(x.loaded) && !turn.done, { ends: b.ends, reading: readingTurn(x, turn) }); };
+      // An older turn's rows: the ones kept while its version is the same and, with a subagent
+      // in it, no launch or notice came (agentVer), as main.js turnLedger; only new ones count
+      // against the budget.
+      const made = (i) => {
+        const { x, turn } = b.all[i];
+        const k = b.kept.get(turn);
+        if (k && k.v === turn.v && (!k.sub || k.agentVer === x.agentVer)) return k.out;
+        const out = make(i, false);
+        b.kept.set(turn, { v: turn.v, out, sub: out.steps.some((r) => r.sub), agentVer: x.agentVer });
+        return out;
+      };
       let moved = false;
       while (b.at > 0 && budget > 0 && !moved) {
         const i = --b.at;
-        if (i === last) b.tails[g] = made(i, going);
-        else b.outs[i] = made(i, false);
-        budget--;
+        if (i === last) b.tails[g] = make(i, going);
+        else b.outs[i] = made(i);
         if (b.at > 0 && budget > 0 && (last - i + 1) % ledgerSlice === 0) {
           await breath();
           // A read that went on meanwhile changed the session: its rows are made again.
@@ -1223,7 +1258,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       if (b.done[g]) return { b, d: b.done[g] };
       if (b.at > 0) return { b, d: null };
       if (last >= 0) {
-        b.tails[g] ??= made(last, going);
+        b.tails[g] ??= make(last, going);
         b.outs[last] = b.tails[g];
       }
       const rows = ledgerJoin(b.all, b.outs);
