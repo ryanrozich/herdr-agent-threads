@@ -3039,6 +3039,8 @@ export default class Threads extends View {
     const dst = this.pinStore.sessions[to];
     if (!src || from === to || (dst ? !(src.at > dst.at) : !src.pins.length)) return;
     this.pinStore.sessions[to] = { at: src.at, pins: src.pins.map((p) => ({ ...p })) };
+    // A pin whose number is not known yet gets it, and its save, in the copy.
+    for (const p of src.pins) if (p.n == null && this.pinNums.has(`${from} ${p.id}`)) this.pinNums.set(`${to} ${p.id}`, null);
     this.pinChanged(to, cx);
   }
   // Once the copy a move went to is read (by this pane or the one it shares it with): the keys

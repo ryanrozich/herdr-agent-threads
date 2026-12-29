@@ -196,15 +196,43 @@ test("only the pane that made a pin saves the number that became known, and it d
   for (const { v } of [a, b]) { v.pinVer++; v.pinnedAll(); expect(v.pinDueAt).toBe(null); }
 }, 90000);
 
+test("a pin with no number that is carried to a copy of its session gets its number there, shown and saved", async () => {
+  const { v, cx, s, held } = await tailPane();
+  try {
+    v.pinColClosed = true;
+    expect(v.togglePin(keyOf(v, "prompt 398"), cx)).toBe(true);
+    await saved();
+    // The terminal moved on to a copy of the session: the same turns under another id.
+    const from = v.sessionKey(s);
+    s.id = "copy";
+    const to = v.sessionKey(s);
+    expect(to).not.toBe(from);
+    v.carryPins(from, to, cx);
+    await saved();
+    held.release();
+    expect(await waitFor(numbered(v), 30000)).toBe(true);
+    expect(v.sessionKey(s)).toBe(to);
+    expect(shown(v)).toEqual([["prompt 398", 398]]);
+    tick(v, cx);
+    await saved();
+    expect(JSON.parse(H.recordFiles[PINS]).sessions[to].pins.map((p) => p.n)).toEqual([398]);
+  } finally {
+    held.release();
+  }
+}, 90000);
+
 test("a pin whose pane closed before its number was known says so in words, and has it once its turn is held", async () => {
   const { v, cx, held, file, st } = await tailPane();
-  held.release();
   expect(v.togglePin(keyOf(v, "prompt 398"), cx)).toBe(true);
   await saved();
   const [pin] = pinsOf(v).map((p) => ({ ...p }));
   expect(pin.n).toBe(null);
   v.close();
+  // A server that starts after the file grew, so the next pane is shown the newest 50 of 480 turns:
+  // one that has read the 400 already adds the 80 to the 50 it showed of those.
   appendFileSync(file, turnLines(401, 480));
+  held.release();
+  st.replace();
   const { v: w, cx: cx2 } = await paneOn(WHERE, (x) => x.current()?.loaded && !x.reading && !x.current().endTail && x.pinsRead);
   const s = w.current();
   expect(droppedOf(s)).toBe(430);
