@@ -2,7 +2,9 @@
 // reach, or answers without saying what runs there. The pane and Herdr are the stubs of
 // render-harness.js; hc get is held open or answered empty by the test.
 import { test, expect } from "bun:test";
-import { H, fixture, keyEv, log, pane, state } from "./render-harness.js";
+import { H, fixture, keyEv, log, pane, setup, state } from "./render-harness.js";
+
+setup();
 
 async function settleCx(cx) { await Promise.all(cx.pending); cx.pending = []; }
 const writes = () => log.filter((x) => x[0] === "run" || x[0] === "clipboard").map((x) => (x[0] === "run" ? `${x[1]}${x[2] ? ` ${JSON.stringify(x[2])}` : ""}` : "clipboard"));

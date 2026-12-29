@@ -56,6 +56,8 @@ export const MAX_IDS = 20;
 export const WAIT_MAX = 25000;
 export const WAIT_DEFAULT = 20000;
 export const MAX_MIN = 65536;
+// What a follow's own part of a reply may take beside the page it carries, in bytes.
+export const PAGE_ROOM = 65536;
 export const DEADLINE_MAX = 120000;
 export const MAX_VERSIONS = 16;
 // The longest string id sent back, in UTF-8 bytes; a longer one is refused with a null id.
@@ -193,7 +195,7 @@ export const FIELDS = {
   turn: [...ADDR, "n", "at", "tv"],
   detail: [...ADDR, "call", "tail", "rev", "next", "from", "max"],
   calls: [...ADDR, "ids", "tail"],
-  follow: [...ADDR, "cursor", "wait_ms"],
+  follow: [...ADDR, "cursor", "wait_ms", "page"],
   cancel: ["target"],
   search: [...ADDR, "q", "stream", "seq", "after", "since", "limit", "sv", "wait_ms"],
   "senders.check": [...ADDR, "rule", "from", "max", "wait_ms"],
@@ -351,6 +353,7 @@ export function check(req) {
       return onName(req) ?? pinsShape(req.pins);
     case "follow":
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
+      if (req.page != null && !(isInt(req.page) && req.page >= MAX_MIN && req.page <= CAP - PAGE_ROOM)) return bad(`page must be an integer ${MAX_MIN}..${CAP - PAGE_ROOM}`);
       return waitMs(req, true);
     case "search":
       if ("sv" in req && req.sv != null && req.sv !== SEARCH_V) return { code: "bad_version", message: `this server's search is sv ${SEARCH_V}` };
@@ -425,7 +428,7 @@ export function capabilities(ws = false) {
     turn: { rev: 1 },
     detail: { rev: 2, max_min: MAX_MIN, max_max: CAP },
     calls: { rev: 1, max_ids: MAX_IDS },
-    follow: { rev: 1, wait_max: WAIT_MAX },
+    follow: { rev: 2, wait_max: WAIT_MAX, page_min: MAX_MIN, page_max: CAP - PAGE_ROOM },
     cancel: { rev: 1 },
     search: { rev: 1, sv: SEARCH_V, max_q: MAX_Q, limit_default: SEARCH_PAGE, limit_max: SEARCH_PAGE_MAX, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
     "senders.check": { rev: 1, max_max: CHECK_MAX, rule_chars: RULE_CHARS, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },

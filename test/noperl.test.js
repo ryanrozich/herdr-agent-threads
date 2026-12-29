@@ -3,11 +3,15 @@
 // read as a chunk with no events, and the pane showed a session with no prompts or replies.
 // Node now runs the same filters there (server/nojq.js), and with neither perl nor Node the
 // lines go to jq as they are.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readdirSync, symlinkSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// Each test here starts many shells, jqs and Nodes one after another, which takes more than bun's
+// 5 s on a machine with other work. The limit only ends a hung run.
+setDefaultTimeout(60000);
 
 const core = join(import.meta.dir, "../mods/agent-threads/core");
 const nojq = join(import.meta.dir, "../mods/agent-threads/server/nojq.js");

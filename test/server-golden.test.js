@@ -5,7 +5,8 @@
 // request alone can cause; and docs/protocol.md names every op, code, agent and limit the
 // server has. A change to the protocol fails here
 // until the golden file and the document are changed with it.
-import { expect, test } from "bun:test";
+import { expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CAP, CHECK_MAX, CODES, CREDITS, CREDITS_MAX, DEADLINE_MAX, HARNESSES, LEDGER_FILTERS, LEDGER_LISTS, LEDGER_PAGE, LEDGER_PAGE_MAX, LEDGER_V, MAX_ID, MAX_IDS, MAX_MIN, MAX_VERSIONS, OPS, PUSH_KINDS, RETRY, RULE_CHARS, SENDERS_MAX, V, VERSIONS, WAIT_DEFAULT, WAIT_MAX, WS_OPS, check, checkWs, utf8Length, versionOf } from "../mods/agent-threads/server/protocol.js";
@@ -13,6 +14,8 @@ import { LEDGER_TURNS } from "../mods/agent-threads/server/index.js";
 import { ROW_LANES } from "../mods/agent-threads/core/ledger.js";
 import { WS_MAX } from "../mods/agent-threads/server/ws.js";
 import { GOLDEN, TRANSCRIPT, format, parse, readGolden, run, toWireLine } from "./make-golden.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const DOC = readFileSync(join(root, "docs/protocol.md"), "utf8");

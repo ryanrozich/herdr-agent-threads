@@ -18,7 +18,7 @@ shellcheck -S warning $(git ls-files '*.sh') # shell scripts
 sh test/scan-private.sh                      # no home paths, names, emails or real ids, in text and in PNGs
 ```
 
-Test switches (all off by default): `THREADS_TEST_HOST_THEMES=1` also runs the three tests in `test/ui.test.js` that read the themes installed in your own Herdr folder (`~/.config/herdr-app/themes`, read only). They show as skipped otherwise, because a test's result must not depend on what is in a person's own folder. `THREADS_IDLE_BENCH=1` makes `test/idle-cost.test.js` print its counts of what an idle pane costs.
+Test switches (all off by default): `THREADS_TEST_HOST_THEMES=1` also runs the three tests in `test/ui.test.js` that read the themes installed in your own Herdr folder (`~/.config/herdr-app/themes`, read only). They show as skipped otherwise, because a test's result must not depend on what is in a person's own folder. `THREADS_REAL_PROC_TOOLS=1` lets the tests that look up a process use the machine's own `pgrep` and `lsof` in place of the stand-ins (`test/proc-tools.js`), as CI does; without it the suite calls neither. `THREADS_IDLE_BENCH=1` makes `test/idle-cost.test.js` print its counts of what an idle pane costs.
 
 Fixtures and screenshots are synthetic (the staged `acme-web` session, `test/make-hero.js`). Never commit a real transcript, path or name.
 

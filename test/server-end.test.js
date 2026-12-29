@@ -2,13 +2,16 @@
 // answers summaries with no reply text or steps (summary: true), and for a large file it has
 // not read yet answers the newest turns from the file's last bytes while the read from the
 // top goes on.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, TAIL_MIN } from "../mods/agent-threads/server/index.js";
 import { LIMIT_MAX, PROMPT_START, check, fromWire } from "../mods/agent-threads/server/protocol.js";
 import { bigFixture, sleep } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const dirs = [];
 const servers = [];
