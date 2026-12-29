@@ -18,7 +18,7 @@ import { START_W } from "./ledger.js";
 // A stroked path (the timeline's hatched breaks, TRD-23), where Herdr has one.
 const strokeKit = () => (gpuiKit.PathBuilder?.stroke ? gpuiKit : null);
 // A row's mark by the pane's width (the icon square, or the kind's word from 900 px).
-import { rowLook, rowMark, rowWho, TAG_SIZE } from "./ledger.js";
+import { RULE_WORDS, rowLook, rowMark, rowWho, TAG_SIZE } from "./ledger.js";
 // The timeline's build from nothing, a draw (timeline.js tlBuildGo): at 5,600 turns the whole
 // build took 26 ms on the test machine, and it grows with the turns, so it goes on over draws.
 const TL_BUILD_MS = 8;
@@ -660,8 +660,13 @@ export class TrajViewMethods {
         .child(div().flex_none().font_family(mono).text_size(12).text_color(t.foreground).child(name))
         .when(Boolean(cd?.dir), (el) => el.child(div().flex_none().font_family(mono).text_size(12).text_color(t.dim).child(cd.dir)))
         .child(div().flex_1().min_w(0).truncate().font_family(mono).text_size(12).text_color(k.faint ? t.dim : t.muted).child(rowWords(cd ? cd.text : r.text, this.rowOut(r), room) || " "))
-      : div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t[k.tone] ?? t.foreground)
-        .child(rowWho(r));
+      : r.rule && r.sender
+        // The name gives way before the words, as in the Chat (main.js labelView): from 900 px
+        // they alone tell this row from a message an agent sent.
+        ? h_flex().flex_1().min_w(0).overflow_hidden().text_size(12.5).text_color(t[k.tone] ?? t.foreground)
+          .child(div().min_w(0).truncate().child(r.sender)).child(div().flex_none().whitespace_nowrap().child(` · ${RULE_WORDS} · `))
+          .child(div().flex_1().min_w(0).truncate().child(r.text || " "))
+        : div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t[k.tone] ?? t.foreground).child(rowWho(r));
     return h_flex().id(r.key).h(LEDGER_ROW).px(10).gap(8).items_center().cursor_pointer()
       .when(Boolean(tip), (el) => el.tooltip(tip))
       .when(on, (el) => el.bg(t.raised)).hover((s) => s.bg(t.hover))

@@ -187,11 +187,12 @@ export function compactRow(r, width, inner = width) {
 // It has the Chat's words for it, "matched by rule" (core/words.js kindWords), and the tag in
 // place of the bot, so it reads apart from a message an agent sent. r.rule is the row's own
 // (core/ledger.js), as a row the session's server made has no turn here.
+export const RULE_WORDS = kindWords({ rule: true });
 export function rowWho(r) {
   if (!r.sender) return r.text ?? "";
-  return [r.sender, ...(r.rule ? [kindWords({ rule: true })] : []), r.text ?? ""].join(" · ");
+  return [r.sender, ...(r.rule ? [RULE_WORDS] : []), r.text ?? ""].join(" · ");
 }
-const RULE_LOOK = Object.freeze({ ...LEDGER_KINDS.agent, mark: "tag" });
+const RULE_LOOK = Object.freeze({ ...LEDGER_KINDS.agent, mark: "tag", label: "Matched by rule" });
 export const rowLook = (r) => (r.rule ? RULE_LOOK : LEDGER_KINDS[r.lk] ?? LEDGER_KINDS.text);
 
 // ---- a row's mark: the kind's icon square, or its word from WIDE_MIN ----
@@ -488,7 +489,7 @@ export function detailOf(r) {
     if (r.lastAt != null) F.push(["Last activity", fmtTime(r.lastAt)]);
     return { kind: null, tag: "Turn", title: `Turn ${r.no ?? r.n}`, fields: F, text: null, code: false };
   }
-  const k = LEDGER_KINDS[r.lk] ?? LEDGER_KINDS.text;
+  const k = rowLook(r);
   const F = [];
   if (r.lk === "you") F.push(["From", "the user"]);
   else if (r.lk === "agent") F.push(["From", r.notice ? `the harness · ${r.turn?.self ? "work that started by itself" : "a background task finished"}, nobody typed this` : `${r.sender ?? "an agent"} · ${r.rule ? "matched by rule: typed in the terminal, and a sender rule reads it as an agent's" : "another agent, not the user"}`]);

@@ -2,8 +2,8 @@
 // a message another agent sent, whether the pane made the row or the session's server did. The
 // words and the tag are the Chat's (test/render.test.js). Made-up messages only.
 import { test, expect } from "bun:test";
-import { frame, scripted, setup } from "./render-harness.js";
-import { compactRow, detailOf, LEDGER_KINDS, rowLook, rowWho } from "../mods/agent-threads/ledger.js";
+import { frame, H, rec, scripted, setup, theme } from "./render-harness.js";
+import { compactRow, detailOf, LEDGER_KINDS, rowLook, rowWho, trajInks } from "../mods/agent-threads/ledger.js";
 import { wireRow } from "../mods/agent-threads/server/protocol.js";
 
 setup();
@@ -30,6 +30,8 @@ async function inspector(w = 700) {
   return { v, cx, rows };
 }
 const from = (r) => new Map(detailOf(r).fields).get("From");
+const recOf = (fn) => { H.rec = []; try { fn(); return rec; } finally { H.rec = null; } };
+const tags = (c) => c.filter((e) => e[0] === "svg" && String(e[1]).endsWith("tag.svg")).length;
 const words = (c) => c.filter((e) => e[0] === "child" && typeof e[1] === "string").map((e) => e[1]);
 
 test("a row of a prompt a rule marked says so, and one an agent sent and the person's own are as before", async () => {
@@ -41,7 +43,7 @@ test("a row of a prompt a rule marked says so, and one an agent sent and the per
   expect(rowWho(sent)).toBe("helper-a · The cart tests are green");
   expect([you, named, nightly, sent].map((r) => rowLook(r).mark)).toEqual(["user", "tag", "tag", "bot"]);
   // Nothing else of the kind's look changes, so filters, colours and lanes are as they were.
-  expect({ ...rowLook(named), mark: "bot" }).toEqual({ ...LEDGER_KINDS.agent });
+  expect({ ...rowLook(named), mark: "bot", label: "Agent message" }).toEqual({ ...LEDGER_KINDS.agent });
 });
 
 test("the detail never says another agent sent a prompt that was typed in the terminal", async () => {
@@ -53,6 +55,7 @@ test("the detail never says another agent sent a prompt that was typed in the te
   }
   expect(from(named)).toStartWith("helper-a · ");
   expect(from(sent)).toBe("helper-a · another agent, not the user");
+  expect([you, named, nightly, sent].map((r) => detailOf(r).title)).toEqual(["User message", "Matched by rule", "Matched by rule", "Agent message"]);
 });
 
 test("a row the session's server made has the mark too, and one from a server of before is as it was", async () => {
@@ -69,10 +72,15 @@ test("a row the session's server made has the mark too, and one from a server of
 test("the list draws the words and the tag, and a narrow list's tooltip has the words", async () => {
   const { v, cx, rows: [, named, , sent] } = await inspector(700);
   const c = frame(v, cx);
-  expect(words(c)).toEqual(expect.arrayContaining([rowWho(named), rowWho(sent)]));
-  const icons = c.filter((e) => e[0] === "svg").map((e) => String(e[1]));
-  expect(icons.some((x) => x.endsWith("tag.svg"))).toBe(true);
+  expect(words(c)).toEqual(expect.arrayContaining(["helper-a", " · matched by rule · ", named.text, rowWho(sent)]));
+  expect(tags(c)).toBe(2);
+  // The words keep their width, so a long name is cut before them.
+  const at = c.findIndex((e) => e[0] === "child" && e[1] === " · matched by rule · ");
+  expect(c.slice(Math.max(0, at - 3), at).map((e) => e[0])).toContain("flex_none");
   expect(compactRow(named, 150, 150).tip).toContain("helper-a · matched by rule · ");
+  // The narrow row itself has the tag too.
+  const n = recOf(() => v.ledgerCompact(theme, named, false, trajInks(theme, true), compactRow(named, 150, 150)));
+  expect(tags(n)).toBe(1);
   // A sent message's tip has no such words.
   expect(compactRow(sent, 150, 150).tip).not.toContain("matched by rule");
 });
