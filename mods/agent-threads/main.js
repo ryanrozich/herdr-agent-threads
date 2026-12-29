@@ -105,7 +105,7 @@ function hostScope(fn) {
 }
 import {
   newSession, apply, rewindTail, newChunk, parseLine, nextChunk, readCap, replaced, reply, hasReply, answered, updatesText, stats, segments, threadMatches, remarkSenders, ruleSender, typedTurn, RULE_TEXT,
-  fmtTokens, fmtDuration, fmtClock, fmtTime, fmtBytes, shortModel, fmtPct, cacheLine, cachePct, commandParts, fmtCount, turnSums, sumsStats,
+  fmtTokens, fmtDuration, fmtClock, fmtTime, fmtBytes, shortModel, fmtPct, cacheLine, cachePct, commandParts, fmtCount, turnSums, addSums, sumsStats,
   noteSkip, skipNote, markTurn, STEP_TEXT,
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, decide, dividerLabel, candidates } from "./session.js";
@@ -162,7 +162,7 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, isPrompt, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
@@ -12439,18 +12439,23 @@ export default class Threads extends View {
     const v = `${s.version}|${s.turns.length}|${s.loaded ? 1 : 0}|${this.pinVer}`;
     if (o.v !== v || !o.stats) {
       o.v = v;
-      const st = this.statusStats();
-      let prompts = 0;
-      for (const t of s.turns) if (t.sender?.kind === "you" && !t.cmd) prompts++;
+      // With the turns the memory budget let go of as the session was read (budget.js trim).
+      const gone = countsBefore(s);
+      this.statusStats();
+      const held = this.statusMemo?.sums ?? turnSums([]);
+      const st = sumsStats(gone ? addSums(gone.sums, held) : held);
+      const turns = s.turns.length + (gone?.turns ?? 0);
+      let prompts = gone?.prompts ?? 0;
+      for (const t of s.turns) if (isPrompt(t)) prompts++;
       let model = null;
       for (let i = s.turns.length - 1; i >= 0 && !model; i--) model = s.turns[i].model ?? null;
-      o.stats = { tools: st.tools, tokens: st.tokens, cachePct: st.cachePct, prompts, model, pins: this.pinStore.sessions[this.sessionKey(s)]?.pins?.length ?? 0 };
+      o.stats = { tools: st.tools, tokens: st.tokens, cachePct: st.cachePct, turns, prompts, model, pins: this.pinStore.sessions[this.sessionKey(s)]?.pins?.length ?? 0 };
     }
     const h = harnessOfFile(s.file);
     const read = s.offset > 0 || s.loaded;
     const si = this.sessions.indexOf(s);
     const info = {
-      offset: s.offset, size: s.size, pct: o.pct, units: h === "opencode" ? "turns" : "bytes", turns: s.turns.length, loaded: Boolean(s.loaded),
+      offset: s.offset, size: s.size, pct: o.pct, units: h === "opencode" ? "turns" : "bytes", turns: o.stats.turns, loaded: Boolean(s.loaded),
       agent: h === "claude" ? "Claude Code" : this.agent().name, model: o.stats.model, start: startOf(s), active: o.mtime,
       working: Boolean(s.loaded && s.turns.length && this.isLive(s, si, s.turns.length - 1)),
       prompts: read ? o.stats.prompts : null, tools: read ? o.stats.tools : null, tokens: read ? o.stats.tokens : null, cachePct: read ? o.stats.cachePct : null, pins: o.stats.pins,
@@ -14903,7 +14908,8 @@ export default class Threads extends View {
       const from = k;
       while (k < s.turns.length - 1 && s.turns[k].done) k++;
       const base = turnSums(s.turns, from, k, keep ? u.base : null);
-      this.statusMemo = { v, s, list: s.turns, stable: k, mark: s.turns[k - 1] ?? null, base, stats: sumsStats(turnSums(s.turns, k, s.turns.length, base)) };
+      const sums = turnSums(s.turns, k, s.turns.length, base);
+      this.statusMemo = { v, s, list: s.turns, stable: k, mark: s.turns[k - 1] ?? null, base, sums, stats: sumsStats(sums) };
     }
     return { turns: c.shownCur + droppedOf(s), hidden: c.hiddenCur, ...this.statusMemo.stats };
   }

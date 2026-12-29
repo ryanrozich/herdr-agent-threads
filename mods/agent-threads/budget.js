@@ -8,6 +8,7 @@
 // nothing. The same registry lets one read run at a time (takeRead) and lets a new copy of the
 // mod release what the copies it replaces still hold (releaseOlder).
 import { carryIds } from "./core/ids.js";
+import { turnSums } from "./core/turns.js";
 import { fileKey } from "./remote.js";
 
 const MiB = 1024 * 1024;
@@ -264,6 +265,8 @@ export function cutHead(s, k) {
   // The first timed turn to go is where the session started, whatever goes later.
   m.start ??= firstTime(went);
   const dropped = new Set(went);
+  // What the turns that went add to the counts so far (countsBefore), while every one is known.
+  if (!m.dropped || m.counts) m.counts = countTurns(went, m.counts);
   // A repeated prompt keeps its count among the whole session's (core/ids.js), so pins match.
   m.ids = carryIds(went, s.turns, m.ids);
   s.version++;
@@ -377,6 +380,7 @@ export function openTail(s, k, start = null) {
   m.dropped = Math.max(0, Math.floor(k) || 0);
   m.gone = [0, 0];
   m.ids = null;
+  m.counts = null;
   if (m.dropped && start != null && Number.isFinite(start)) m.start = start;
   else delete m.start;
 }
@@ -416,9 +420,23 @@ export function growHead(s, older) {
   m.fixed += fixed;
   m.gone = m.dropped ? [Math.max(0, m.gone[0] - text), Math.max(0, m.gone[1] - fixed)] : [0, 0];
   m.ids = null;
+  m.counts = null;
   if (!m.dropped) delete m.start;
   return k;
 }
+// Whether a turn is one of the prompts the loading card counts: a person typed it.
+export const isPrompt = (t) => t.sender?.kind === "you" && !t.cmd;
+// The counts of turns read: { turns, prompts, sums (core/turns.js turnSums) }, added onto old,
+// the counts of the turns before them.
+function countTurns(turns, old = null) {
+  let prompts = old?.prompts ?? 0;
+  for (const t of turns) if (isPrompt(t)) prompts++;
+  return { turns: (old?.turns ?? 0) + turns.length, prompts, sums: turnSums(turns, 0, turns.length, old?.sums ?? null) };
+}
+// Those of the turns the session let go of, or null when none went or not all of them are known:
+// a session opened at its end never had its first turns, and one that took turns back (growHead)
+// starts from what it holds.
+export const countsBefore = (s) => (droppedOf(s) ? META.get(s)?.counts ?? null : null);
 // The fingerprint counts of the turns trim() let go (core/ids.js carryIds), or null.
 export const idsBefore = (s) => META.get(s)?.ids ?? null;
 export const tailNote = (t) => `This session is too large to show in full: showing the newest ${t.shown.toLocaleString()} of ${t.of.toLocaleString()} turns`;
