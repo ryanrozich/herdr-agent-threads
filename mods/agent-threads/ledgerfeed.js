@@ -14,7 +14,7 @@
 // turns by before it makes the rows (open { senders }), or null to send none.
 // fmtCount: Herdr's own toLocaleString puts no commas in a number.
 import { fmtCount } from "./core/turns.js";
-import { ROWS_MAX, droppedOf, keepRows, rowBytes } from "./budget.js";
+import { ROWS_MAX, copyBytes, droppedOf, keepRows, rowBytes } from "./budget.js";
 import { parseSeq } from "./server/protocol.js";
 
 // How many rows a page asks for (the server's most; a page also ends at the reply's bytes), how
@@ -49,9 +49,10 @@ export const feedOk = (caps) => Boolean(caps) && typeof caps === "object" && (ca
 export function feedOff(caps) { if (caps && typeof caps === "object") OFF.add(caps); }
 
 // A session's rows from its server, kept here and not on the session. groups: turn number (the
-// whole session's) to { head, steps }, as the server sent them. lo and hi: every turn from lo
-// to hi has its rows here (0 and 0 for none). redo: the lowest turn whose rows may have changed
-// since (0 for none); they stay shown until a pull brings them again. out: a pull is under way.
+// whole session's) to { n, head, steps, bytes }, the server's own rows. made: by turn, the rows of
+// each place among a pane's sessions that listed them (make: the first has the groups' own, the
+// others copies). lo and hi: every turn from lo to hi has its rows here (0 and 0 for none). redo:
+// the lowest turn whose rows may have changed since (0 for none); they stay shown until a pull brings them again. out: a pull is under way.
 // fails and wait: the pause after one that failed. gen: the server run the rows are of. sent:
 // the sender rules the server was last given. ver: counts every change, for a pane's memo.
 // bytes: the rows' estimate (budget.js rowBytes), which the window's memory budget counts. cap: the
@@ -126,8 +127,11 @@ export function oldTurn(key) {
   const p = oldParts(key);
   return p ? oldKey(p.si, p.n) : null;
 }
-// The server's key for a row ("0:<n>", "tr:0:<n>:<i>") as this pane's old key in session si.
+// The server's key for a row ("0:<n>", "tr:0:<n>:<i>"), or another place's old key, as this pane's
+// old key in session si.
 function fromWireKey(key, si) {
+  const old = oldParts(key);
+  if (old) return oldKey(si, old.n, old.i);
   const p = String(key).split(":");
   if (p[0] === "tr") return oldKey(si, Number(p[2]), p.slice(3).join(":"));
   return oldKey(si, Number(p[1]));
@@ -243,13 +247,21 @@ export function feedAgents(s) {
 const waits = (r) => Boolean(r.sub) && (r.open === true || r.noResult === true || r.sub.state === "running" || r.sub.state === "async_launched");
 // One turn's rows as the pane lists them in session si: the server's fields, under old keys,
 // with no turn (it is not held), no: the turn's number, and the heading's steps.
-function make(g, si) {
-  const row = (w) => ({ ...w, key: fromWireKey(w.key, si), si, n: g.n, no: g.n, old: true });
+// The first place to list them takes the server's own rows, changed in place, so each is held once;
+// another place gets copies, which count in the estimate of f.
+function make(f, g, si, first) {
+  const row = (w) => Object.assign(first ? w : { ...w }, { key: fromWireKey(w.key, si), si, n: g.n, no: g.n, old: true });
   const steps = g.steps.map(row);
   const head = row(g.head);
   head.steps = steps;
   head.failKeys = (g.head.failKeys ?? []).map((k) => fromWireKey(k, si));
   head.userKeys = (g.head.userKeys ?? []).map((k) => fromWireKey(k, si));
+  if (first) g.steps = steps;
+  else {
+    const more = steps.reduce((n, r) => n + copyBytes(r), copyBytes(head));
+    g.bytes += more;
+    f.bytes += more;
+  }
   return { head, steps };
 }
 // The rows of the turns before the ones held of s, oldest first (each heading, then its steps),
@@ -268,7 +280,7 @@ export function feedRows(s, si, cut = droppedOf(s), part = false) {
     let by = f.made.get(n);
     if (!by) { by = new Map(); f.made.set(n, by); }
     let m = by.get(si);
-    if (!m) { m = make(g, si); by.set(si, m); }
+    if (!m) { m = make(f, g, si, by.size === 0); by.set(si, m); }
     rows.push(m.head);
     for (const r of m.steps) rows.push(r);
   }
