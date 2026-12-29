@@ -59,11 +59,13 @@ export function clearLocalNo() {
 // scripts' folder when no server runs (exit 7). Anything else goes on to hello, which says what
 // is missing: the scripts, or the Node to run them.
 export const WS_FIRST = 'd="$HOME/.cache/agent-threads/core-$2"; if [ "$(cat "$d/.hash" 2> /dev/null)" = "$2" ]; then sh "$d/core/rpc.sh" --ws; c=$?; [ $c = 7 ] && printf "%s\\n" "$d"; case $c in 0 | 7) exit $c ;; esac; fi\n';
-// The server's host, port and token in what core/rpc.sh --ws gave, or null.
+// The server's host, port and token in what core/rpc.sh --ws gave, with its process and run (pid,
+// gen), which the link holds hello's answer against (wslink.js), or null. A daemon writes all of
+// them, so a line without one is no server's.
 export function parseWsInfo(r) {
   let j = null;
   if (r?.code === 0) { try { j = JSON.parse(String(r.stdout).trim()); } catch { j = null; } }
-  return j && j.host === "127.0.0.1" && Number.isInteger(j.port) && typeof j.token === "string" ? j : null;
+  return j && j.host === "127.0.0.1" && Number.isInteger(j.port) && typeof j.token === "string" && Number.isInteger(j.pid) && typeof j.gen === "string" ? j : null;
 }
 
 // ---- the window's link ---------------------------------------------------------------------

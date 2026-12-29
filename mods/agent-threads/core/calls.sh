@@ -24,6 +24,7 @@
 # With THREADS_ARGS=1 (the ATIF export, core/atif.js) it also prints each call's whole input
 # as {"id","k":"args","args"}: an object, a JSON value that is not one as {"value"}, a Codex
 # custom tool's text as {"input"}, or {"id","k":"args","unread":true} when it is not JSON.
+# OpenCode's input that is not an object is unread too, and a missing or null one prints no line.
 # Claude also carries a non-null original input as "raw" for Harbor's raw_arguments.
 # With THREADS_LINE_MAX=<bytes> (the ATIF export) a Claude Code, Codex or Pi line longer than that
 # is skipped, as the export's own reader skips it.

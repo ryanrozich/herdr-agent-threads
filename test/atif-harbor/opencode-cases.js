@@ -242,15 +242,6 @@ export const OPENCODE_CASES = [
     id: "opencode: tool_call_turn",
     // Adapted: a prompt starts the turn, so Harbor's one step is the first agent step.
     files: session(() => [stepStart("s1", "m1"), text("s1", "m1", "Let me create that file."), toolUse("s1", "m1", "write", { filePath: "/app/hello.txt", content: "Hello!" }, "Wrote file successfully.", "toolu_abc"), stepFinish("s1", "m1", { cost: 0.02, input: 200, output: 80 })], { prompt: ADDED }),
-    diff: { reason: "R15", kind: "not handled", check: (t) => {
-      const steps = agentSteps(t);
-      assert.equal(steps.length, 1);
-      assert.equal(steps[0].tool_calls[0].tool_call_id, "toolu_abc");
-      assert.equal(steps[0].tool_calls[0].function_name, "write");
-      assert.deepEqual(steps[0].tool_calls[0].arguments, {});
-      assert.equal(steps[0].tool_calls[0].extra.arguments_unread, "not read");
-      assert.equal(steps[0].observation.results[0].content, "Wrote file successfully.");
-    } },
     facts: (t) => {
       const steps = agentSteps(t);
       assert.equal(steps.length, 1);
