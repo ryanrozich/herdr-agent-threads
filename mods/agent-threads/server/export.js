@@ -1,15 +1,16 @@
 // agent-threads session server: a session in the trajectory form (ATIF, core/atif.js), in pages
-// by step. The trajectory is made by the pane's own export, run as a process of its own
+// by step. The trajectory is made by the command line's export (core/atif.js), run as a process of its own
 // (exportrun.js), so the two are one piece of code, and so a session that takes seconds to
 // write holds up no other request. That process prints the trajectory in parts, a line each:
 // { before, after, big }, the JSON text on both sides of the steps and the names of the fields
-// left out of it as too large, then { big: name, json } for each of those, then one step a
+// left out of it as large, then the JSON text of each of those, in that order, then one step a
 // line. The server keeps the parts of the last exports for the pages after the first, and
 // writes nothing.
 //
 // createExports({ gen, run, env, now, later, cancel, keepMs, runMs, ReadFailed }) returns
-// { answer(req, signal), kept(), sweep() }: answer resolves to the reply line, or null for a
-// request that was ended.
+// { answer(req, signal), kept(), sweep(), close() }: answer resolves to the reply line, or null
+// for a request that was ended. close ends the export being written, whose process would run on
+// after the server, and every one that waits.
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CAP, failure, nextToken, parseNext, parseSeq, reply, seqOf } from "./protocol.js";
@@ -34,6 +35,7 @@ export function createExports({ gen, run, env, now, later, cancel, keepMs, runMs
   let timer = null;
   // One export is written at a time: each may hold a whole session in memory.
   let line = Promise.resolve();
+  const closing = new AbortController();
   const keep = Math.min(keepMs, EXPORT_KEEP_MS);
 
   function sweep() {
@@ -64,16 +66,19 @@ export function createExports({ gen, run, env, now, later, cancel, keepMs, runMs
   const keyOf = (req) => JSON.stringify([req.harness, req.file, req.db ?? null, req.oid ?? null]);
 
   // The export written now, or null when the request was ended meanwhile.
-  async function write(req, signal) {
+  async function write(req, own) {
+    const signal = own ? AbortSignal.any([own, closing.signal]) : closing.signal;
     const before = line;
     let free;
     line = new Promise((r) => { free = r; });
     try {
       await before;
-      if (signal?.aborted) return null;
+      if (signal.aborted) return null;
       const source = req.harness === "opencode" ? `${req.db}#${req.oid}` : req.file;
+      // run starts an sh, which hands over to the runner.
       const r = await run(["-c", 'exec "$@"', "sh", process.execPath, RUNNER, ...(req.reasoning === false ? ["--no-reasoning"] : []), source, req.harness], env, runMs, signal);
-      if (signal?.aborted) return null;
+      if (signal.aborted) return null;
+      if (r.over) return { over: r.over };
       const x = { tok: ++last, key: keyOf(req), missing: r.code === NO_FILE, none: r.code === NO_FILE || r.code === NO_TURNS, before: "", after: "", big: [], parts: new Map(), steps: [], chars: r.stdout.length, used: now() };
       if (x.none) return x;
       if (r.code !== 0) throw new ReadFailed(r.code, r.stderr);
@@ -109,6 +114,8 @@ export function createExports({ gen, run, env, now, later, cancel, keepMs, runMs
     }
     const x = await write(req, signal);
     if (!x) return null;
+    // The next try would come to the same, and hold up the others as long again.
+    if (x.over) return JSON.stringify(failure(req.id, "read_failed", `the export is over ${x.over} characters, the most the server takes in`, req.v, { retry: "no" }));
     if (x.none) return JSON.stringify(reply(req.id, { export: null, trajectory: null, first: null, count: 0, big: [], next: null, missing: x.missing }, req.v));
     // An export whose first page is all of it is not kept: nothing can ask for more of it.
     const out = page(req, x, 0);
@@ -167,5 +174,5 @@ export function createExports({ gen, run, env, now, later, cancel, keepMs, runMs
     }
   }
 
-  return { answer, sweep, kept: () => kept.size };
+  return { answer, sweep, kept: () => kept.size, close: () => closing.abort() };
 }

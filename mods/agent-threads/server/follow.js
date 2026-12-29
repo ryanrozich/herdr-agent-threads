@@ -100,8 +100,12 @@ export function withId(line, id) {
 // requests share one, so a target could name another pane's request; on its own connection it
 // finds none, as it always did through core/rpc.sh. A detail with no call to name, in `call`
 // or in a string id: the server refuses it, and here this client's own id could pass for one.
+// An export's first page: it may take minutes to write, and the others wait for it, so it has to
+// end with the requester. The daemon sees that on a connection of its own only. Its later pages
+// are kept and come at once.
 export const ownWay = (req) => !req || typeof req !== "object" || Array.isArray(req) || idOf(req) === null || req.op === "cancel"
-  || (req.op === "detail" && typeof req.call !== "string" && typeof req.id !== "string");
+  || (req.op === "detail" && typeof req.call !== "string" && typeof req.id !== "string")
+  || (req.op === "export" && req.next == null && req.part == null);
 
 // The request as it goes to the daemon, with this client's id k. A detail of the first
 // revision in version 1 that names its call in its id (protocol.js callOf) keeps that name as

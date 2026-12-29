@@ -143,7 +143,7 @@ Reply:
 | `image` | `max_min`, `max_max` |
 | `thinking` | `prompt_chars` |
 | `steps` | `steps_max` |
-| `export` | `atif` (the version of the trajectory form), `max_min`, `max_max` |
+| `export` | `atif` (the version of the trajectory form, `ATIF-v1.7`), `max_min`, `max_max` |
 | `subscribe` | `credits_default`, `credits_max` |
 
 A server from before `capabilities` answers the fields above it only. A client that finds no `capabilities` treats every op in `ops` as revision 1, and sends neither `cancel` nor `deadline_ms`.
@@ -539,7 +539,7 @@ The server keeps the read of the last four subagents asked for, so a second requ
 
 ### `export`
 
-Answers the session in the trajectory form: ATIF (Agent Trajectory Interchange Format), version 1.7, the format the Harbor project uses. It is the session `core/atif.js` writes on the command line for the same file: every step, each call with its whole input and result, and the subagents' own trajectories. The server runs that same code, in a process of its own. It asks nothing of the session the server holds, and writes no file.
+Answers the session in the trajectory form: ATIF (Agent Trajectory Interchange Format), version 1.7, the format the Harbor project uses. It is the session `core/atif.js` writes on the command line for the same file: every step, each call with its whole input and result, and the subagents' own trajectories. The server runs that same code, in a process of its own. It asks nothing of the session the server holds, and its temporary files are gone when it ends.
 
 **An export is as sensitive as the transcript.** Whatever a tool printed, a secret included, is in it.
 
@@ -554,19 +554,21 @@ Reply:
 
 | Field | Value |
 | --- | --- |
-| `export` | The name of this export, a string to send back with `part`. |
+| `export` | The name of this export, a string to send back with `part`. `null` when there are no turns. |
 | `trajectory` | On the first page the whole trajectory, with this page's steps in its `steps`. On a later page an object with `steps` only. |
-| `first` | The `step_id` of the page's first step. |
+| `first` | The `step_id` of the page's first step, `null` when there are no turns. |
 | `count` | How many steps the whole trajectory has. Step ids run from 1 to `count`. |
-| `big` | The names of the trajectory's fields that are left out as too large. Each is `null` in the first page's `trajectory`. Often `subagent_trajectories`. |
+| `big` | The names of the trajectory's fields with over 4,096 bytes of JSON, which are left out. Each is `null` in the first page's `trajectory`. Often `subagent_trajectories`. |
 | `next` | A token, or `null` on the last page. |
 | `missing` | The transcript is not there. |
 
 A client that puts the later pages' `steps` after the first page's, and each part in its place, has the export, its fields in the order the command line writes them. A session with no turns answers `trajectory: null` and `count: 0`, as does one that is `missing`.
 
-**A part too large for a page.** A step that no page can hold comes as `{ "step_id": 7, "big": true }`. Ask for it with `export` (the page's), `part: 7` and `at: 0`, and for a field in `big` with `part` its name. The reply has `export`, `part`, `json` (a piece of the part's JSON text), `at` (where the piece starts) and `of` (the whole text's length), counted in UTF-16 code units as for `turn`. Join the pieces until their lengths add up to `of`.
+**A part left out of a page.** A step too large for the page it would be on, at the request's `max`, comes as `{ "step_id": 7, "big": true }`. Ask for it with `export` (the page's), `part: 7` and `at: 0`, and for a field in `big` with `part` its name. The reply has `export`, `part`, `json` (a piece of the part's JSON text), `at` (where the piece starts) and `of` (the whole text's length), counted in UTF-16 code units as for `turn`. Join the pieces until their lengths add up to `of`. A `part` the export does not have answers `bad_request`.
 
-Every page and part of one export is of the session as it was at the first page. The server writes one export at a time, and a second request waits for the first. It keeps the last two exports that have more to give, each for two minutes after its last request. After that, `next` and `part` answer `bad_cursor`. An export may take ten minutes to write. A client that waits less sends `deadline_ms`, and gets `timeout`: the next request starts again from nothing.
+Every page and part of one export is of the session as it was at the first page. The server writes one export at a time, and a second request waits for the first. It keeps the last two exports that have more to give, each for two minutes after its last request, and only the newer of the two when they hold over 67,108,864 characters between them. After that, `next` and `part` answer `bad_cursor`. An export may take ten minutes to write, and answers `read_failed` after that. A client that waits less sends `deadline_ms`, and gets `timeout`: the next request starts again from nothing. An export ends when the connection that asked for it closes.
+
+An export of over 268,435,456 characters answers `read_failed` with `retry` `no`: write that one with `core/atif.js`. When the calls' inputs and results could not be read, the export comes without them, and its `notes` say how many calls that is.
 
 ## Sender rules
 
@@ -699,7 +701,7 @@ An error reply has a `code` from this list, a `message` for a person, and `retry
 | `bad_version` | `no` | `v`, or every version in hello's `versions`, is not one the server speaks. The error's `versions` field lists those it has. For `ledger`: `lv` is not the server's ledger version. |
 | `unknown_op` | `no` | The server has no such op. |
 | `bad_cursor` | `restart` | A `next` token of `turns` or `ledger` from another server run, or from before the session was read again, or of a `detail` result or an `export` the server no longer keeps. Start the pull over. |
-| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `image`: the prompt's line or its images were not found, and `retry` is `no`. |
+| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `image`: the prompt's line or its images were not found, and `retry` is `no`. For `export`: it is too large for the server, and `retry` is `no`. |
 | `internal` | `later` | A fault in the server. |
 | `bad_token` | `no` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
 | `cancelled` | `no` | The request was ended by `cancel`, or its connection closed, or it was a `search` that a newer search on the same `stream` took the place of. |

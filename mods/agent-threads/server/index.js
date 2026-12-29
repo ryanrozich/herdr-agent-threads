@@ -35,6 +35,8 @@ const ERR_CHARS = 2000;
 const READ_ERR_CHARS = 200;
 // How long one extractor call may run (a 16 MiB chunk takes about 1.5 s).
 const RUN_MS = 120000;
+// How long an extractor that was told to end has to remove its temporary files.
+const END_MS = 2000;
 // How long a session's watchers stay after its last follow returned.
 const WATCH_KEEP_MS = 30000;
 // The least time between two reads that a followed session's changes start: the first change
@@ -126,7 +128,10 @@ function run(args, env, ms = RUN_MS, signal = null) {
     let stdout = "";
     let stderr = "";
     let size = 0;
-    const end = () => { try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} } };
+    const send = (sig) => { try { process.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch {} } };
+    // SIGTERM first: extract.sh then removes its temporary files, which hold what it read.
+    let killer = null;
+    const end = () => { send("SIGTERM"); killer ??= setTimeout(send, END_MS, "SIGKILL").unref(); };
     const stop = () => { end(); done({ code: 125, stdout: "", stderr: "the request was ended" }); };
     const done = (r) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener("abort", stop); resolve(r); };
     const failed = (message) => done({ code: 1, stdout, stderr: stderr || message });
@@ -135,7 +140,7 @@ function run(args, env, ms = RUN_MS, signal = null) {
       stream.setEncoding("utf8");
       stream.on("data", (d) => {
         size += d.length;
-        if (size > MAX_BUFFER) { end(); failed(`the extractor wrote more than ${MAX_BUFFER} characters`); return; }
+        if (size > MAX_BUFFER) { end(); done({ code: 1, stdout, stderr: `the extractor wrote more than ${MAX_BUFFER} characters`, over: MAX_BUFFER }); return; }
         add(d);
       });
     };
@@ -143,6 +148,7 @@ function run(args, env, ms = RUN_MS, signal = null) {
     take(child.stderr, (d) => { stderr += d; });
     child.on("error", (err) => failed(String(err?.message ?? err)));
     child.on("close", (code, sig) => {
+      clearTimeout(killer);
       if (typeof code === "number") done({ code, stdout, stderr });
       else failed(`the extractor was ended by ${sig ?? "a signal"}`);
     });
@@ -1484,6 +1490,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     closed = true;
     for (const e of sessions.values()) { for (const f of [...e.follows]) f.check(); if (e.watch) { e.watch(); e.watch = null; } }
     index.close();
+    exports.close();
     rest();
     for (const t of timers) clearTimeout(t);
     timers.clear();
