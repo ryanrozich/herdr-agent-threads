@@ -410,6 +410,16 @@ function everyTurn(p, s) {
 // A Pinned pane looks at its pinned turns, so the turns from the oldest of them on are held.
 const pinsOnly = (p) => p.mem?.kind === "pinned";
 const pinsOf = (p, s) => (pinsOnly(p) ? p.pinnedAll().filter((x) => x.s === s) : []);
+// Whether the turns before are on their way to Pinned pane p, for a pin of s it does not hold:
+// that pin is still looked for, not gone.
+export function pinsComing(p, s) {
+  if (!pinsOnly(p) || !droppedOf(s)) return false;
+  const { caps, room } = p.endOpts(s);
+  return room && canPage(s, caps);
+}
+// Whether pin's turn has no time (pins.js turnId). Such an id counts the same prompts before it,
+// so it is known for sure only with every turn held.
+const timeless = (pin) => String(pin.id).startsWith("-|");
 // The turn (of the whole session) that Pinned pane p needs the pages before to reach: its oldest
 // pin that is not held, or 0. A pin whose number is of a turn held that is not its turn (the way
 // turns are counted changed since) can be anywhere before, so it looks through them, to turn 1.
@@ -417,15 +427,15 @@ function pinFloor(p, s) {
   const cut = droppedOf(s);
   let first = 0;
   for (const { pin, turn } of cut ? pinsOf(p, s) : []) {
-    if (turn) continue;
-    const n = pin.n >= 1 && pin.n <= cut ? pin.n : 1;
+    if (turn && !timeless(pin)) continue;
+    const n = !timeless(pin) && pin.n >= 1 && pin.n <= cut ? pin.n : 1;
     if (!first || n < first) first = n;
   }
   return first;
 }
 // How many of the oldest turns held of s Pinned pane p can do without: the ones before its oldest
 // pin, none while a pin's turn is not found.
-const pinSpare = (p, s) => Math.min(...pinsOf(p, s).map((x) => (x.turn ? heldBefore(s.turns, x.turn.n) : 0)), Infinity);
+const pinSpare = (p, s) => Math.min(...pinsOf(p, s).map((x) => (x.turn && !timeless(x.pin) ? heldBefore(s.turns, x.turn.n) : 0)), Infinity);
 // Whether the page before the turns held of s can be asked for at all: a session read through
 // a server whose turns has before, read to its end, with turns counted before the ones held.
 export function canPage(s, caps) {
@@ -698,9 +708,9 @@ export async function renewOpen(p, s, t, caps, io) {
   }
   return true;
 }
-// Whether a pane on s looks at turns before the newest: one that wants every turn, or a reader
-// who is not following.
-const stays = (s, p) => sideOn(s, p) || panesOn(s, p).some((x) => !x.follow);
+// Whether a pane on s looks at turns before the newest: one that wants every turn, a Pinned pane
+// with pins of s, or a reader who is not following.
+const stays = (s, p) => sideOn(s, p) || panesOn(s, p).some((x) => !x.follow || pinsOf(x, s).length > 0);
 
 const clock = () => globalThis.performance?.now?.() ?? Date.now();
 // Whether two values are the same, all the way down.

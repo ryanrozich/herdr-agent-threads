@@ -3,10 +3,12 @@
 // of the session, wherever its pins were, and nothing was let go while it was open. The real
 // server code answers, on a fake machine (test/endwin-harness.js). Made-up sessions only.
 import { afterEach, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
 import { fakeMachine, setup } from "./render-harness.js";
-import { claudeOn, cleanup, endServer, idle, older, pageUntil, paneOn, place, pulls, prompts, range, secondPane, session, sleep, waitFor } from "./endwin-harness.js";
+import { claudeOn, cleanup, endServer, heldRead, ID2, idle, older, pageUntil, paneOn, place, pulls, prompts, range, secondPane, session, sleep, waitFor } from "./endwin-harness.js";
 import { droppedOf } from "../mods/agent-threads/budget.js";
 import { newPin } from "../mods/agent-threads/pins.js";
+import { parseSeq } from "../mods/agent-threads/server/protocol.js";
 
 setup();
 afterEach(cleanup);
@@ -21,9 +23,9 @@ function setPins(panes, s, pins) {
   }
 }
 // The whole session's turns, read by a pane on a machine whose server has no pages.
-async function wholeTurns(n) {
+async function wholeTurns(n, src = session(n)) {
   const m = fakeMachine("m0");
-  claudeOn(m, session(n));
+  claudeOn(m, src);
   endServer("m0", { rev: 2 });
   const { v } = await paneOn("m0/t4");
   const turns = v.current().turns.slice();
@@ -31,16 +33,16 @@ async function wholeTurns(n) {
   cleanup();
   return turns;
 }
-async function chatAndPins(n, st = {}) {
+async function chatAndPins(n, st = {}, src = session(n)) {
   const m = fakeMachine("m1");
-  claudeOn(m, session(n));
+  claudeOn(m, src);
   endServer("m1", st);
   const chat = await paneOn("m1/t4");
   const side = await secondPane("m1/t4", "pinned");
   const s = chat.v.current();
   expect(side.v.current()).toBe(s);
   expect(side.v.mem.kind).toBe("pinned");
-  return { st, s, chat, side };
+  return { m, st, s, chat, side };
 }
 // What the panes ask on their own: some draws' worth of checks of both.
 async function settle({ s, chat, side }) {
@@ -124,4 +126,108 @@ test("turns before the oldest pin are let go with a Pinned pane open, and the pi
   setPins([w.chat.v, w.side.v], w.s, [pinOn(all, 420), pinOn(all, 600)]);
   await settle(w);
   expect(prompts(w.s)).toEqual(range(420, 700));
+});
+
+test("a pin that is gone loads the session once, says so then, and nothing goes back and forth", async () => {
+  const all = await wholeTurns(700);
+  const w = await chatAndPins(700);
+  setPins([w.chat.v, w.side.v], w.s, [{ ...pinOn(all, 690), id: "2026-01-01T00:00:00.000Z|0|0" }]);
+  // While turns are still to come, the pin is being looked for: "gone" would offer to unpin it.
+  expect(w.side.v.pinnedAll()[0].state).toBe("loading");
+  await settle(w);
+  expect(droppedOf(w.s)).toBe(0);
+  expect(w.side.v.pinnedAll()[0].state).toBe("gone");
+  const asked = older(w.st).length;
+  // The Chat follows the newest turn, so without the pin the oldest would go.
+  place(w.chat.v, null, null, true);
+  await settle(w);
+  expect([droppedOf(w.s), older(w.st).length]).toEqual([0, asked]);
+});
+
+test("fewer than a page of turns before the oldest pin stay, so they do not go a few at a time", async () => {
+  const all = await wholeTurns(700);
+  const w = await chatAndPins(700);
+  setPins([w.chat.v, w.side.v], w.s, [pinOn(all, 420)]);
+  await settle(w);
+  setPins([w.chat.v, w.side.v], w.s, [pinOn(all, 440)]);
+  place(w.chat.v, null, null, true);
+  await settle(w);
+  expect(droppedOf(w.s)).toBe(419);
+});
+
+test("a pin of a session above a /clear loads that session's turns, and none of the new one's", async () => {
+  const all = await wholeTurns(300);
+  const w = await chatAndPins(300);
+  claudeOn(w.m, session(300, { id: ID2, prompt: (k) => `later ${k}` }), ID2);
+  for (const { v, cx } of [w.chat, w.side]) {
+    v.lookSoon(cx);
+    expect(await waitFor(() => v.sessions.length === 2 && v.current() !== w.s && Boolean(v.current().loaded) && !v.reading)).toBe(true);
+  }
+  const now = w.side.v.current();
+  setPins([w.chat.v, w.side.v], w.s, [pinOn(all, 200)]);
+  await settle(w);
+  expect(w.side.v.pinnedAll().map((p) => p.turn?.prompt)).toEqual(["prompt 200"]);
+  expect([droppedOf(w.s), droppedOf(now)]).toEqual([199, 250]);
+});
+
+test("an open pin stays open while the session server is replaced", async () => {
+  const all = await wholeTurns(500);
+  // Replies of 64 KiB hold some 40 of these turns, so the pin is several pages back.
+  const w = await chatAndPins(500, { max: 65536 }, session(500, { reply: (k) => `reply ${k} ${"words ".repeat(250)}` }));
+  setPins([w.chat.v, w.side.v], w.s, [pinOn(all, 300)]);
+  expect(await pageUntil(w.side.v, w.side.cx, () => w.side.v.pinnedAll()[0].turn)).toBeTruthy();
+  await settle(w);
+  const cut = droppedOf(w.s);
+  const { key } = w.side.v.pinnedAll()[0];
+  place(w.side.v, key, key, true);
+  w.side.v.open.add(key);
+  const run = () => parseSeq(w.s.cursor?.seq)?.gen;
+  const was = run();
+  const seen = new Set();
+  const opened = () => [...w.side.v.open].map((k) => w.side.v.findTurn(k)?.prompt).join();
+  w.st.replace();
+  w.chat.v.read(w.chat.cx);
+  expect(await waitFor(() => { seen.add(`${droppedOf(w.s)} ${opened()}`); return run() !== was && idle(w.chat.v, w.s); })).toBe(true);
+  await settle(w);
+  seen.add(`${droppedOf(w.s)} ${opened()}`);
+  expect([...seen]).toEqual([`${cut} prompt 300`]);
+});
+
+test("a pin on a repeated prompt of a turn with no time is told apart by the whole session", async () => {
+  const src = () => {
+    const file = session(700, { prompt: (k) => (k % 10 ? `prompt ${k}` : "continue") });
+    writeFileSync(file, readFileSync(file, "utf8").replace(/"timestamp":"[^"]*",/g, ""));
+    return file;
+  };
+  const all = await wholeTurns(700, src());
+  expect(newPin(all, all[299], 1).id.startsWith("-|")).toBe(true);
+  const w = await chatAndPins(700, {}, src());
+  setPins([w.chat.v, w.side.v], w.s, [pinOn(all, 300)]);
+  await settle(w);
+  expect(w.side.v.pinnedAll().map((p) => [p.pin.n, p.turn?.n])).toEqual([[300, 300]]);
+  const asked = older(w.st).length;
+  place(w.chat.v, null, null, true);
+  await settle(w);
+  expect([droppedOf(w.s), older(w.st).length]).toEqual([0, asked]);
+});
+
+test("a pin keeps its number while only the end of the session's file is read", async () => {
+  const all = await wholeTurns(700);
+  const held = heldRead();
+  const m = fakeMachine("m1");
+  claudeOn(m, session(700));
+  endServer("m1", { opts: held.opts });
+  const { v, cx } = await paneOn("m1/t4", (x) => x.current()?.turns.length > 0, "pinned");
+  const s = v.current();
+  expect(Boolean(s.endTail)).toBe(true);
+  setPins([v], s, [pinOn(all, 695)]);
+  expect(v.pinnedAll().map((p) => [p.pin.n, p.turn?.prompt])).toEqual([[695, "prompt 695"]]);
+  held.release();
+  for (let i = 0; i < 40 && s.endTail; i++) {
+    v.read(cx);
+    await sleep(100);
+    await waitFor(() => !v.reading);
+  }
+  expect(Boolean(s.endTail)).toBe(false);
+  expect(v.pinnedAll().map((p) => [p.pin.n, p.turn?.prompt])).toEqual([[695, "prompt 695"]]);
 });
