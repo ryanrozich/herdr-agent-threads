@@ -1,12 +1,15 @@
 // bun test: the extractor over a synthetic Pi session file, built here line by line in the shapes
 // Pi 1.5.0 writes, with made-up text. Small chunks make turns cross chunk boundaries.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply, parseChunk, nextChunk, reply, stats } from "../mods/agent-threads/core/turns.js";
 import { harnessOf, harnessOfFile, idOfFile, piStartMs, piFolder, piArgv, pickOpenCode } from "../mods/agent-threads/harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = join(import.meta.dir, "..");
 const extractor = join(root, "mods/agent-threads/core/extract.sh");
