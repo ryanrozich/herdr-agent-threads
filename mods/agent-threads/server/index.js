@@ -106,7 +106,8 @@ const script = (name) => join(CORE, name);
 
 class ReadFailed extends Error {
   constructor(code, stderr) {
-    super(`The extractor stopped (exit ${code}): ${String(stderr ?? "").trim().slice(0, READ_ERR_CHARS) || "no message"}`);
+    // A script by its name alone: a long path to core/ would leave no room for the reason.
+    super(`The extractor stopped (exit ${code}): ${String(stderr ?? "").replaceAll(`${CORE}/`, "").trim().slice(0, READ_ERR_CHARS) || "no message"}`);
     this.code = code;
   }
 }
@@ -969,7 +970,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // which ask nothing of the session the server holds.
   const printed = async ([name, ...args], signal) => {
     const r = await run([script(name), ...args], env, runMs, signal);
-    if (r.code !== 0) throw new ReadFailed(String(r.stderr || `${name} exit ${r.code}`).slice(0, READ_ERR_CHARS));
+    if (r.code !== 0) throw new ReadFailed(r.code, r.stderr);
     return r.stdout;
   };
   // One turn's thinking, by the Inspector's cell (core/thinking.js): the session is read again
@@ -1072,7 +1073,11 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         sweep(e);
         const fresh = woke === "new" ? e.fresh.splice(0) : [];
         const s = e.s;
-        resolve(woke == null ? null : JSON.stringify(reply(req.id, { woke, cursor: cursorOf(s, GEN), count: s.turns.length, fresh, replaced: stale(e, req.cursor) }, req.v)));
+        const replaced = stale(e, req.cursor);
+        // The turns the client would ask for next, in the same reply (page: its limit in bytes):
+        // what turns answers to since: cursor. Not to a stale cursor, which has every turn sent.
+        const body = woke === "change" && !replaced && req.page != null ? { page: JSON.parse(page(e, { ...req, since: req.cursor }, req.page, 1, null)).ok ?? null } : {};
+        resolve(woke == null ? null : JSON.stringify(reply(req.id, { woke, cursor: cursorOf(s, GEN), count: s.turns.length, fresh, replaced, ...body }, req.v)));
         watchDone(e);
       };
       f.check = () => {

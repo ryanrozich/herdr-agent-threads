@@ -5,10 +5,13 @@
 // (timelineHit), the torn end, and a running turn whose bars grow without the rest moving
 // (timelineModel, tlGrow). Nothing here draws. The turns are made up in the reader's shape
 // (turns.js), as in test/ledger.test.js.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { ledgerTurn, slantPoints, TL_TRACK, TL_OPEN, TL_FAILED } from "../mods/agent-threads/ledger.js";
 // As a namespace, so a name the module lacks fails only the tests that use it.
 import * as TL from "../mods/agent-threads/timeline.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const {
   TL_LANES, TL_ROOM_MIN, TL_ROOM_GROW, liveRoom, timelineGeo, timelineLayout, timelineHit, itemBox, tlMaxZoom, tlClamp, tlZoomAt, tlBox, bandRows,

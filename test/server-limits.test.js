@@ -3,7 +3,8 @@
 // from one version of it, even when the turn changes between two pieces; sessions stay
 // held up to a memory budget, the one asked for longest ago going first, and a cursor from
 // before that is answered with every turn again; and a lock left with a pid now held by another process is taken over.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { spawn } from "node:child_process";
 import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +12,8 @@ import { join } from "node:path";
 import { createServer, restartSession } from "../mods/agent-threads/server/index.js";
 import { newSession } from "../mods/agent-threads/core/turns.js";
 import { assemble, daemonEnv, daemonPaths, pullAll, refBuild, root, rpcRun, serve, sessionDiff, stopDaemons } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const S = serve();
 const homes = [];

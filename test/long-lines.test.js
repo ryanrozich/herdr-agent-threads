@@ -2,12 +2,15 @@
 // chunk's whole lines end without tail -n 1 (uutils coreutils 0.10.0, on Ubuntu 26.04, prints
 // only the last 983,040 bytes of a line with no newline), and skips a line longer than its
 // ceiling instead of reading it in ever larger chunks.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, symlinkSync, existsSync, chmodSync, openSync, writeSync, closeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply, parseChunk, nextChunk, noteSkip, skipNote, readCap } from "../mods/agent-threads/core/turns.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const core = join(import.meta.dir, "../mods/agent-threads/core");
 const CHUNK = 2 * 1024 * 1024; // main.js

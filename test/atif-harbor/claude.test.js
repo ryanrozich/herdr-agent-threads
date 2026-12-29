@@ -2,7 +2,7 @@
 // and tests/unit/agents/installed/test_codex_trajectory.py at 110c71b32c268e1d113c3856869202842f8e37a6 (0.26.0).
 // Copyright the Harbor authors. Apache-2.0; see LICENSE. Cases: CLAUDE_CASES in claude-cases.js.
 // Changed from Harbor's original: this runner is ours (pytest's role); the fixed corpus test replaces Harbor's Hypothesis property.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +10,9 @@ import { join } from "node:path";
 import { CLAUDE_CASES, user, assistant, writeSession } from "./claude-cases.js";
 import { checkCase, OUR_DIFFERENCES } from "./differences.js";
 import { problems } from "../atif-schema.js";
+import { TEST_LIMIT_MS } from "../limits.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const cli = join(import.meta.dir, "../../mods/agent-threads/core/atif.js");
 // A case's export, or null when the export says exactly "no turns" (exit 1); anything else throws.
