@@ -14,14 +14,16 @@ setDefaultTimeout(60000);
 
 const TOKEN = "t".repeat(48);
 // The listener over the real server; "peak" on its standard input answers the most memory the
-// buffers it held on to took since it last was asked, in bytes.
+// buffers it held on to took since it last was asked, in bytes. It counts from the first time it
+// is asked: the collections that takes would slow every other test on a busy machine.
 const HOST = `
 import { createServer } from ${JSON.stringify(join(serverDir, "index.js"))};
 import { listenWs } from ${JSON.stringify(join(serverDir, "ws.js"))};
 const w = await listenWs(createServer({}), { token: ${JSON.stringify(TOKEN)} });
 let peak = 0;
-setInterval(() => { global.gc(); peak = Math.max(peak, process.memoryUsage().arrayBuffers); }, 10);
-process.stdin.on("data", () => { console.log(peak); peak = 0; });
+let on = false;
+setInterval(() => { if (!on) return; global.gc(); peak = Math.max(peak, process.memoryUsage().arrayBuffers); }, 10);
+process.stdin.on("data", () => { on = true; console.log(peak); peak = 0; });
 console.log(w.port);
 `;
 const host = spawn(process.env.THREADS_NODE ?? "node", ["--expose-gc", "--input-type=module", "-e", HOST], { stdio: ["pipe", "pipe", "inherit"] });
@@ -170,11 +172,12 @@ test("20 clients that connect at once are all let in, and a burst of 100 that sa
 test("a connection that never makes the handshake is closed, and so is one refused it that stays open", async () => {
   for (const c of conns) c.sock.destroy();
   const plain = (first) => {
-    const c = { sock: connect({ host: "127.0.0.1", port, allowHalfOpen: true }), gone: false };
+    const c = { sock: connect({ host: "127.0.0.1", port, allowHalfOpen: true }), ended: false, gone: false };
     conns.push(c);
     c.sock.on("error", () => {});
     c.sock.on("close", () => { c.gone = true; });
-    // This end is never closed, so only the server lets the socket go: a write then finds nobody.
+    c.sock.on("end", () => { c.ended = true; });
+    // This end is never closed, so only the server lets the socket go.
     c.sock.on("data", () => {});
     if (first) c.sock.write(first);
     return c;
@@ -183,8 +186,10 @@ test("a connection that never makes the handshake is closed, and so is one refus
   const half = plain("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n");
   const refused = plain("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
   await sleep(10500);
-  const over = (c) => until(() => { if (!c.gone) c.sock.write("x"); return c.gone; });
-  expect(await Promise.all([silent, half, refused].map(over))).toEqual([true, true, true]);
+  // Nothing was written to these since, so the server ended them of itself.
+  expect(await until(() => silent.ended && half.ended)).toBe(true);
+  // The refused one got its end with the refusal. That its socket is gone too shows in a write.
+  expect(await until(() => { if (!refused.gone) refused.sock.write("x"); return refused.gone; })).toBe(true);
 });
 
 test("what a refused connection goes on sending is not kept", async () => {

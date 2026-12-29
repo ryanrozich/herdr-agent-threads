@@ -18,8 +18,8 @@
 // no server for it built in: the handshake, masked frames from the client, fragments, ping, and
 // close. A message over WS_MAX (gpui-kit's own limit) closes the connection. Any process on this
 // computer can open one, so what one may cost before its hello is bounded: HELLO_MAX bytes after
-// the handshake, HELLO_MS for the handshake and again for the hello, and HELLO_CONNS such
-// connections at once. Nothing here writes a file.
+// the handshake, HELLO_MS from there to the hello and twice that from the connect, and
+// HELLO_CONNS such connections at once. Nothing here writes a file.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer as httpServer } from "node:http";
 import { CREDITS, WS_OPS, checkWs, failure, idOf, reply, versionOf } from "./protocol.js";
