@@ -1,0 +1,140 @@
+// bun test: a call the Inspector's detail reads more than once. A new read keeps the mark of a
+// Chat row that waits for the call, and a call read by its file's end only (--tail) whose input is
+// further up is read once in full. Made-up calls in a real file, read by calls.sh.
+import { test, expect } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fixture, frame, pane, setup } from "./render-harness.js";
+
+setup();
+const ts = (s) => `2026-11-01T09:00:${String(s).padStart(2, "0")}.000Z`;
+const CMD = "bun test cart";
+// Over 4 MB of lines: what is above them is out of a tail read's reach.
+const PAD = `${JSON.stringify({ type: "user", timestamp: ts(8), message: { role: "user", content: "x".repeat(1000) } })}\n`.repeat(4400);
+
+// One turn of one call, in the Inspector with the detail open on it. use: its input is in the
+// file; pad: the long lines come between its input and its result.
+async function readPane({ use = true, pad = false } = {}) {
+  const file = join(mkdtempSync(join(tmpdir(), "threads-read-again-")), "00000000-0000-4000-8000-00000000000f.jsonl");
+  const line = (x) => `${JSON.stringify(x)}\n`;
+  writeFileSync(file, [use ? line({ type: "assistant", timestamp: ts(1), message: { id: "m1", role: "assistant", content: [{ type: "tool_use", id: "toolu_r1", name: "Bash", input: { command: CMD } }] } }) : "",
+    pad ? PAD : "", line({ type: "user", timestamp: ts(3), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_r1", content: "12 pass", is_error: false }] } })].join(""));
+  const { newSession, apply } = await import("../mods/agent-threads/core/turns.js");
+  const { v, cx } = await pane(fixture("--only", "1"));
+  v.debug = false;
+  const s = newSession("00000000-0000-4000-8000-00000000000f", file);
+  for (const e of [{ k: "p", o: "human", t: "Fix the cart total", ts: ts(0) }, { k: "u", n: "Bash", id: "toolu_r1", in: CMD, ts: ts(1) }, { k: "x", id: "toolu_r1", ts: ts(3), f: false },
+    { k: "t", t: "Fixed." }, { k: "d", ms: 9000, ts: ts(9) }]) apply(s, e);
+  s.loaded = true;
+  v.sessions = [s];
+  v.width = 600;
+  v.paneW = 600;
+  v.enterTraj();
+  v.trajPane = false;
+  v.trajDock = "right";
+  v.tdetail = true;
+  cx.pending = [];
+  frame(v, cx);
+  const row = v.ledgerRows().find((r) => r.tool);
+  v.tsel = row.key;
+  frame(v, cx);
+  v.dwant.at -= 200;
+  const tails = [];
+  const real = v.detailRead;
+  v.detailRead = function (c, w, ver, tail) { tails.push(tail); return real.call(this, c, w, ver, tail); };
+  const timer = cx.everies.find((x) => x.ms === 120).fn;
+  const key = v.callKey(s, "toolu_r1");
+  return { v, cx, s, row, tails, tick: () => timer(cx), land: async () => { await Promise.all(cx.pending); cx.pending = []; }, entry: () => v.calls.get(key),
+    put: (x) => v.calls.set(key, x), late: () => v.calls.set(key, { ...v.calls.get(key), waitAt: -1e9 }) };
+}
+
+test("a detail read asked again keeps the mark of the Chat row that waits for it", async () => {
+  const p = await readPane();
+  p.tick();
+  p.v.wantCalls(0, ["toolu_r1"]);
+  expect(p.entry()).toMatchObject({ st: "wait", detail: true, chat: true });
+  p.late();
+  p.tick();
+  expect([p.tails.length, p.entry().chat]).toEqual([2, true]);
+  const ver = p.v.callVer ?? 0;
+  await p.land();
+  expect([p.entry().st, p.entry().chat, p.v.callVer]).toEqual(["ok", undefined, ver + 1]);
+});
+
+test("a detail read that takes over a call the Chat's own queue waits for has its rows built again as it lands", async () => {
+  const p = await readPane();
+  p.v.wantCalls(0, ["toolu_r1"]);
+  // The Chat's read never answers.
+  p.v.callDue = [];
+  expect(p.entry().detail).toBeUndefined();
+  p.late();
+  p.tick();
+  const ver = p.v.callVer ?? 0;
+  await p.land();
+  expect([p.entry().out, p.v.callVer]).toEqual(["12 pass", ver + 1]);
+  // A read of an entry nobody waits for leaves the Chat's rows alone.
+  p.put({ ...p.entry(), out: null });
+  p.s.version += 1;
+  p.tick();
+  await p.land();
+  expect([p.tails.length, p.v.callVer]).toEqual([2, ver + 1]);
+});
+
+test("whether a call is running is asked at each frame, and its selection goes on", async () => {
+  const p = await readPane();
+  const { at, key } = p.v.dwant;
+  expect(p.v.dwant.tail).toBe(false);
+  p.v.dwant = p.v.detailWant({ ...p.row, lk: "running" });
+  expect(p.v.dwant).toMatchObject({ tail: true, at, key });
+  frame(p.v, p.cx);
+  expect(p.v.dwant).toMatchObject({ tail: false, at, key });
+});
+
+test("a tail read that misses the input is followed by one read of the whole file, and the timer stays on for it", async () => {
+  const p = await readPane({ pad: true });
+  // Selected while it ran, and ended before the read.
+  p.v.dwant.tail = true;
+  p.tick();
+  await p.land();
+  expect(p.entry()).toMatchObject({ st: "ok", out: "12 pass", whole: null });
+  p.v.dwant.at -= 5000;
+  p.v.renderOpen = false;
+  expect(p.v.fastBusy()).toBe(true);
+  p.tick();
+  await p.land();
+  expect(p.tails).toEqual([true, false]);
+  expect(p.entry()).toMatchObject({ st: "ok", out: "12 pass", whole: CMD });
+  p.tick();
+  expect(p.tails.length).toBe(2);
+}, 30000);
+
+test("a call whose input is nowhere in the file is read in full once, whatever comes after", async () => {
+  const p = await readPane({ use: false });
+  p.v.dwant.tail = true;
+  p.tick();
+  await p.land();
+  p.tick();
+  await p.land();
+  expect([p.tails, p.entry().whole, p.entry().miss]).toEqual([[true, false], null, false]);
+  p.tick();
+  expect(p.tails.length).toBe(2);
+  // With no result yet, the session's growth asks the file's end only.
+  for (let i = 0; i < 3; i++) {
+    p.put({ ...p.entry(), out: null });
+    p.s.version += 1;
+    p.tick();
+    await p.land();
+  }
+  expect(p.tails).toEqual([true, false, true, true, true]);
+  // Nor when a read finds nothing at all, and the entry starts over.
+  writeFileSync(p.s.file, "");
+  p.put({ st: "ok", whole: null, miss: false, out: null, ver: -1 });
+  for (let i = 0; i < 3; i++) {
+    p.tick();
+    await p.land();
+    expect(p.entry()).toMatchObject({ st: "none", miss: false });
+    p.s.version += 1;
+  }
+  expect(p.tails.slice(5)).toEqual([true, true, true]);
+}, 30000);
