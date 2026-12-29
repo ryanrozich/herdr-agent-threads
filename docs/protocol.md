@@ -578,7 +578,7 @@ Answers which session an agent process is in, for a client that knows the proces
 | Request field | Value |
 | --- | --- |
 | `harness` | Optional. The agent that runs: one of the `harness` values above. `null` when none does: the folder's Claude Code sessions are then only choices. |
-| `pid` | Optional. The process, an integer from 1 to 2,147,483,647. |
+| `pid` | Optional. The process, an integer from 1 to 2,147,483,647. Without one, or with one that is gone, nothing tells which of the folder's sessions is meant: the newest is a `guess`, with the `choices`. |
 | `folders` | Optional. The folder it runs in, then every other spelling of it (`/tmp/x` beside `/private/tmp/x`): at most 8 absolute paths. |
 | `argv` | Optional. Its command line, at most 256 strings. |
 | `title` | Optional. The terminal's title, which names OpenCode's session. |
@@ -591,15 +591,15 @@ Reply, with every field always there and `null` where it says nothing:
 | Field | Value |
 | --- | --- |
 | `kind` | `found`; `pending` (the agent runs and has not written its session yet: watch `watch`, or ask again); `none`. |
-| `file`, `id` | The session, when found. A `pending` one can have its `id` already. An OpenCode file is `<database>#<session id>`: `open` takes the two halves as `db` and `oid`. |
+| `file`, `id` | The session, when found. A `pending` one can have its `id` already, as when the file `pi --session <path>` names is not there yet. An OpenCode file is `<database>#<session id>`: `open` takes the two halves as `db` and `oid`. |
 | `via` | What named it: `record` (Claude Code's own record of the process), `argv`, `attach` (a `claude --bg` session), `open file`, `daemon` (a file Codex's daemon holds), `title`, `folder` (the only agent there), `cwd` (the newest in the folder). |
 | `guess` | Whether another session could be the one. |
-| `choices` | The sessions it could be, newest first, 20 at most (hello's `choices_max`): `{ "id", "file", "mtime", "size", "label" }`. `mtime` is the last write in milliseconds since 1970, `size` is in bytes or `null`, and `label` is the session's title or the start of its first prompt, or `null` when neither is in the first 256 KiB. Empty when nothing is in doubt. |
+| `choices` | The sessions it could be, newest first, 20 at most (hello's `choices_max`): `{ "id", "file", "mtime", "size", "label" }`. `mtime` is the last write in milliseconds since 1970, `size` is in bytes or `null`, and `label` is the first 100 characters of the session's title or first prompt, or `null` when it has neither or they could not be read. For Claude Code and Codex only the first 256 KiB of the file are looked at. Empty when nothing is in doubt. |
 | `watch` | For `pending`: the folder its file will be written in. |
-| `moved`, `copied`, `left_id` | Claude Code goes on in a copy of a session under a new id after a login to another account. `moved`: what was found is `shown`, gone on in a copy (or back in `left`). `copied` says how it was seen: `named` (the record names the copy), `left` (it still names the session that was left, `left_id`) or `back`. |
+| `moved`, `copied`, `left_id` | Claude Code goes on in a copy of a session under a new id after a login to another account. The session of the id in `current` is never a copy, however `shown` is spelled. `moved`: what was found is `shown`, gone on in a copy (or back in `left`). `copied` says how it was seen: `named` (the record names the copy), `left` (it still names the session that was left, `left_id`) or `back`. |
 | `tried` | What was looked at, in order, for a person: `{ "what", "detail", "ok" }`. With `at`, a time in milliseconds that ends the detail, for the client to write in its own clock. |
 
-`deadline_ms` and `cancel` end the scripts it runs. One that ran too long answers `read_failed`, never `none`.
+`deadline_ms` and `cancel` end the scripts it runs. A script that ran too long, was killed, could not start or failed answers `read_failed`, never `none`. Only a `label` is left out instead.
 
 ## Sender rules
 

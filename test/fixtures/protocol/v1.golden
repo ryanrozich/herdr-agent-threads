@@ -270,9 +270,9 @@
 > {"id":"export-5","v":1,"op":"export","file":"$FILE","harness":"claude","part":1}
 < {"id":"export-5","v":1,"error":{"code":"bad_request","message":"part needs export, as the page gave it","retry":"no"}}
 
-# locate: the session a Pi command line names, found and no guess
+# locate: the session file a Pi command line names, not there yet: pending, with its id and folder
 > {"id":"locate-1","v":1,"op":"locate","harness":"pi","folders":["/home/dev/shop"],"argv":["pi","--session","/home/dev/shop/2026-11-01T09-00-00-000Z_00000000-0000-7000-8000-000000000001.jsonl"]}
-< {"id":"locate-1","v":1,"ok":{"kind":"found","id":"00000000-0000-7000-8000-000000000001","file":"/home/dev/shop/2026-11-01T09-00-00-000Z_00000000-0000-7000-8000-000000000001.jsonl","via":"argv","guess":false,"choices":[],"watch":null,"moved":false,"copied":null,"left_id":null,"tried":[]}}
+< {"id":"locate-1","v":1,"ok":{"kind":"pending","id":"00000000-0000-7000-8000-000000000001","file":null,"via":"argv","guess":false,"choices":[],"watch":"/home/dev/shop","moved":false,"copied":null,"left_id":null,"tried":[{"what":"Session file the command line names","detail":"not written yet","ok":false}]}}
 
 # locate for no process and no folder: none, with what was looked at
 > {"id":"locate-2","v":1,"op":"locate","harness":null,"pid":null,"folders":[]}

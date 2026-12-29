@@ -27,7 +27,7 @@ import { imagePage, imageStore } from "./image.js";
 import { createExports } from "./export.js";
 import { readThinking, seekArgs, thinkArgs, thinkChunks, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
 import { newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
-import { claudePaths, findSession, foundWire } from "../core/locate.js";
+import { claudePaths, findSession, foundWire, labelOf } from "../core/locate.js";
 
 export { CHUNK, READ_CHUNK };
 // An extractor's output is under 6 MiB; this only keeps a runaway from taking the machine.
@@ -53,8 +53,6 @@ export const READ_GAP_MS = 250;
 // locked to every other server meanwhile).
 export const KEEP_BYTES = 256 * 1024 * 1024;
 const KEEP_MS = 600000;
-// The most of a session's name in a choice of the locate op.
-const LABEL_CHARS = 100;
 // How many subagent transcripts' reads are kept for the steps op.
 const STEP_READS = 4;
 const ACTIVE_MS = 60000;
@@ -138,13 +136,14 @@ function run(args, env, ms = RUN_MS, signal = null) {
     const end = () => { send("SIGTERM"); killer ??= setTimeout(send, END_MS, "SIGKILL").unref(); };
     const stop = () => { end(); done({ code: 125, stdout: "", stderr: "the request was ended" }); };
     const done = (r) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener("abort", stop); resolve(r); };
-    const failed = (message) => done({ code: 1, stdout, stderr: stderr || message });
+    // lost: the script did not end by itself, or never began, so its code is no answer of its own.
+    const failed = (message) => done({ code: 1, stdout, stderr: stderr || message, lost: true });
     try { child = spawn("sh", args, { env, detached: true }); } catch (err) { failed(String(err?.message ?? err)); return; }
     const take = (stream, add) => {
       stream.setEncoding("utf8");
       stream.on("data", (d) => {
         size += d.length;
-        if (size > MAX_BUFFER) { end(); done({ code: 1, stdout, stderr: `the extractor wrote more than ${MAX_BUFFER} characters`, over: MAX_BUFFER }); return; }
+        if (size > MAX_BUFFER) { end(); done({ code: 1, stdout, stderr: `the extractor wrote more than ${MAX_BUFFER} characters`, over: MAX_BUFFER, lost: true }); return; }
         add(d);
       });
     };
@@ -165,6 +164,13 @@ function run(args, env, ms = RUN_MS, signal = null) {
     else signal?.addEventListener("abort", stop, { once: true });
   });
 }
+
+// Whether a lookup script's end (run) is its own answer: 0 with what it found, or 1 for nothing
+// there. Any other code, and one that was killed or never started, is a failure. So is a shell in
+// it that could not start a program, which then goes on as if that had printed nothing, and any
+// message of opencode.sh, whose sqlite3 also fails with 1.
+const NO_START = /: (?:Cannot fork|Pipe call failed|fork: |cannot make pipe)/;
+const answered = (name, r) => !r.lost && (r.code === 0 || (r.code === 1 && !(name.endsWith("opencode.sh") && r.stderr.trim()))) && !NO_START.test(r.stderr);
 
 // What one chunk of the session takes to read, as main.js readArgs (no output ceiling).
 function readArgs(e, offset, chunk) {
@@ -1006,17 +1012,23 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // terminal. Its scripts end with the request, and none starts after it.
   async function locate(req, signal) {
     const home = env.HOME || homedir();
+    const homeEnv = { ...env, HOME: home };
     const folders = req.folders ?? [];
     const found = foundWire(await findSession({
       home, claude: claudePaths(home), key: (p) => p, tilde: (p) => (p === home || p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p),
-      read: (path) => new Promise((r) => { readFile(path, "utf8", (err, text) => r(err ? null : text)); }),
+      read: (path) => new Promise((r, no) => {
+        readFile(path, "utf8", (err, text) => { if (err && err.code !== "ENOENT" && err.code !== "ENOTDIR") no(new ReadFailed(err.code, err.message)); else r(err ? null : text); });
+      }),
       script: async (name, args) => {
-        const r = await run([join(CORE, "..", name), ...args], env, runMs, signal);
+        const r = await run([join(CORE, "..", name), ...args], homeEnv, runMs, signal);
         // One that was ended found nothing out, which is not the same as nothing there.
         if (signal.aborted || r.code === 124) throw new ReadFailed(r.code, r.stderr);
+        // A name that can't be read is no name: the session is there without it.
+        if (args[0].endsWith("-label")) return r.code === 0 ? r.stdout.trim() : null;
+        if (!answered(name, r)) throw new ReadFailed(r.code, r.stderr);
         return r.code === 0 ? r.stdout.trim() : null;
       },
-    }, { harness: req.harness ?? null, pid: req.pid ?? null, cwd: folders[0] ?? null, cwds: folders, argv: req.argv ?? [], title: req.title ?? null, current: req.current ?? null, shown: req.shown ?? null, left: req.left ?? null }));
+    }, { harness: req.harness ?? null, pid: req.pid ?? null, cwd: folders[0] ?? null, cwds: folders, argv: req.argv ?? [], title: req.title ?? null, current: req.current ?? null, shown: req.shown ?? null, left: req.left ?? null, strict: true }));
     // OpenCode's choices are named from its database.
     if (req.harness !== "opencode") for (const c of found.choices) if (c.label == null && !signal.aborted) c.label = await nameOf(c.file, req.harness ?? "claude", signal).catch(() => null);
     return JSON.stringify(reply(req.id, found, req.v));
@@ -1027,8 +1039,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       ?? await printed(["extract.sh", file, "0", String(HERE_MAX), ...(harness === "claude" ? [] : [harness])], signal);
     const s = newSession(file, file);
     for (const e of parseChunk(out).events) apply(s, e);
-    const text = s.title || s.turns.find((t) => t.prompt?.trim())?.prompt || "";
-    return text.replace(/\s+/g, " ").trim().slice(0, LABEL_CHARS) || null;
+    return labelOf((s.title || s.turns.find((t) => t.prompt?.trim())?.prompt || "").replace(/\s+/g, " ").trim());
   }
   // What a subagent did (core/steps.js): its own transcript, read on from where the last request
   // for it ended, as its newest steps and the whole run's counts.

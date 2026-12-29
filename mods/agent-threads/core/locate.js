@@ -234,8 +234,9 @@ export function codexArgvSession(argv) {
 // that is the new one. Older sessions only when the command line resumes one (resumed).
 // With another Codex terminal in the folder (peers) any pick is a guess, with the choices
 // newest first, and the pane stays on the session it shows (current, an id) while it fits.
+// unsure makes any pick a guess: there is no process to count the others by.
 // { file, guess, choices }.
-export function pickCodexDaemon(files, cwds, startedAt, { peers = 0, current = null, resumed = false } = {}) {
+export function pickCodexDaemon(files, cwds, startedAt, { peers = 0, current = null, resumed = false, unsure = false } = {}) {
   const here = (files ?? []).filter((f) => f && !f.sub && f.path && cwds.includes(f.cwd) && (f.origin == null || /tui/i.test(f.origin)))
     .sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0));
   const since = startedAt == null ? here : here.filter((f) => {
@@ -244,7 +245,7 @@ export function pickCodexDaemon(files, cwds, startedAt, { peers = 0, current = n
   });
   const pool = since.length ? since : resumed ? here : [];
   if (!pool.length) return { file: null, guess: false, choices: [] };
-  const guess = peers > 0 || !since.length;
+  const guess = peers > 0 || !since.length || unsure;
   const stay = guess && current ? pool.find((f) => f.path.includes(current)) : null;
   return { file: (stay ?? pool[0]).path, guess, choices: guess ? pool : [] };
 }
@@ -405,13 +406,16 @@ async function heldIds(io, root, pid) {
 //   title    the terminal's title (OpenCode)
 //   current  the id of the session the client shows now, or null; shown: that session's file;
 //            left: the file it left for that one, when it came to it as a copy
+//   strict   the op locate's client, which knows less than a pane and may spell a path otherwise:
+//            a pick with no live process to go by is a guess, the session of the id it shows is
+//            no copy of it, and a file the command line names is found only when it is there
 // { kind: "found", id, file, via, guess, choices }, with a guess's choices newest first
 // ({ mtime, size, path, label }); { kind: "pending", id, via, watch } for a session not written
 // yet, with the folder to watch; or { kind: "none", choices }. tried: what was looked at, as
 // { what, detail, ok }, with at a time in ms that ends the detail. copyOf, copied and leftId: see
 // findClaude.
 export function findSession(io, q) {
-  const f = { cwds: [], argv: [], pid: null, cwd: null, title: null, current: null, shown: null, left: null, ...q };
+  const f = { cwds: [], argv: [], pid: null, cwd: null, title: null, current: null, shown: null, left: null, strict: false, ...q };
   switch (f.harness) {
     case "codex": return findCodex(io, f);
     case "pi": return findPi(io, f);
@@ -424,18 +428,46 @@ export function findSession(io, q) {
 
 // A lookup's result as the op locate answers it: every field there, null where it says nothing,
 // and the newest CHOICES_MAX choices. moved: the session found is the one shown, gone on in a copy.
+// A name is cut to LABEL_CHARS. An id is a file's or a database's own text and can't be cut: a
+// choice with one over ID_CHARS, which no agent writes, is left out. The session's own id can be
+// as long as an argument (ARG_CHARS).
 export const CHOICES_MAX = 20;
+const LABEL_CHARS = 100;
+const ID_CHARS = 255;
+const ARG_CHARS = 4096;
 export function foundWire(r) {
+  const fits = (id, max = ID_CHARS) => (id?.length ?? 0) <= max;
+  if (!fits(r.id, ARG_CHARS) || !fits(r.leftId, ARG_CHARS)) return foundWire({ kind: "none", choices: r.choices, tried: r.tried });
   return {
     kind: r.kind, id: r.id ?? null, file: r.file ?? null, via: r.via ?? null, guess: Boolean(r.guess),
-    choices: (r.choices ?? []).slice(0, CHOICES_MAX).map((c) => ({ id: idOfFile(c.path), file: c.path, mtime: c.mtime, size: c.size ?? null, label: c.label ?? null })),
+    choices: (r.choices ?? []).map((c) => ({ id: idOfFile(c.path), file: c.path, mtime: c.mtime, size: c.size ?? null, label: labelOf(c.label) })).filter((c) => fits(c.id)).slice(0, CHOICES_MAX),
     watch: r.watch ?? null, moved: Boolean(r.copyOf), copied: r.copied ?? null, left_id: r.leftId ?? null, tried: r.tried,
   };
 }
 
+// A session's name as the op gives it: its first LABEL_CHARS characters, never half a surrogate
+// pair, or null when it has none.
+export function labelOf(text) {
+  const s = text ?? "";
+  if (s.length <= LABEL_CHARS) return s || null;
+  const c = s.charCodeAt(LABEL_CHARS - 1);
+  return s.slice(0, c >= 0xd800 && c <= 0xdbff ? LABEL_CHARS - 1 : LABEL_CHARS);
+}
+
+// pickOpenCode for a process that has run for age ms, or null when there is none to ask: then
+// nothing tells which of the folder's sessions is meant, nor how many agents run there, and for a
+// strict lookup the newest is a guess, with the choices (its peers are then not counted: that
+// looks at every agent process there). The one shown stays while it is a choice.
+function pickSession({ strict, current }, list, age, peers, argv, title) {
+  const pick = pickOpenCode(list, age == null ? null : Date.now() - age, peers, argv, current, title);
+  if (!strict || age != null || pick.via !== "folder") return pick;
+  const choices = list.slice(0, 5);
+  return { id: (choices.find((x) => x.id === current) ?? choices[0]).id, guess: true, via: "cwd", choices };
+}
+
 // In this order: the pid's <claude home>/sessions/<pid>.json, then --resume/--session-id in argv,
 // then the transcripts for the folder (a guess, with up to five to choose from).
-async function findClaude(io, { harness, argv, pid, cwd, cwds, current, shown, left }) {
+async function findClaude(io, { harness, argv, pid, cwd, cwds, current, shown, left, strict }) {
   const live = harness != null;
   const P = io.claude;
   const tried = {};
@@ -479,8 +511,9 @@ async function findClaude(io, { harness, argv, pid, cwd, cwds, current, shown, l
       }
       // Another file than the one shown that went on from its end is its copy (copyOf): it takes
       // that session's place in the pane (adopt), where a /clear's new session follows it.
-      const back = Boolean(shown && current && left && left === file && shown !== file);
-      const moved = back || (shown && current && shown !== file && (await locate(io, "same-start", shown, file)));
+      const other = shown && current && shown !== file && !(strict && id === current);
+      const back = Boolean(other && left && left === file);
+      const moved = back || (other && (await locate(io, "same-start", shown, file)));
       if (moved && !copy) tried.copy = back ? { what: "Session Claude Code went back to", detail: `${id.slice(0, 8)} · the pane left it for its copy`, ok: true } : { what: "Copy Claude Code went on in", detail: `${id.slice(0, 8)} · the session record names it`, ok: true };
       // copied: which of the two the lookup saw, for the debug report ("left": the record
       // still names the session Claude Code left; "named": it names the copy; "back": it names
@@ -517,7 +550,7 @@ async function findClaude(io, { harness, argv, pid, cwd, cwds, current, shown, l
 // Plain codex runs the session in Codex's app-server daemon, which holds the file instead
 // (pickCodexDaemon). Codex writes no file until the first prompt, so a process with none is
 // waiting for one.
-async function findCodex(io, { argv, pid, cwd, cwds, current }) {
+async function findCodex(io, { argv, pid, cwd, cwds, current, strict }) {
   const open = pid ? await locate(io, "codex-open", String(pid)) : null;
   const openStep = { what: "Session file the process has open", detail: open ? idOfFile(open).slice(0, 8) : "none", ok: Boolean(open) };
   if (open) return { kind: "found", id: idOfFile(open), file: open, via: "open file", guess: false, tried: [openStep] };
@@ -541,8 +574,8 @@ async function findCodex(io, { argv, pid, cwd, cwds, current }) {
   const where = cwds ?? [cwd].filter(Boolean);
   const resumed = (argv ?? []).includes("resume");
   const near = held.some((f) => where.includes(f.cwd));
-  const peers = near && pid && cwd ? Number(await locate(io, "codex-peers", String(pid), cwd)) || 0 : 0;
-  const pick = pickCodexDaemon(held, where, age == null ? null : Date.now() - age, { peers, current, resumed });
+  const peers = near && pid && cwd && !(strict && age == null) ? Number(await locate(io, "codex-peers", String(pid), cwd)) || 0 : 0;
+  const pick = pickCodexDaemon(held, where, age == null ? null : Date.now() - age, { peers, current, resumed, unsure: strict && age == null });
   const daemonStep = {
     what: "Session file the Codex daemon has open",
     detail: !pick.file ? "none yet" : `${idOfFile(pick.file).slice(0, 8)}${pick.choices.length ? ` · ${pick.choices.length} in this folder` : ""}${peers ? ` · ${plural(peers + 1, "Codex terminal")} here` : ""}`,
@@ -557,7 +590,9 @@ async function findCodex(io, { argv, pid, cwd, cwds, current }) {
 
 // OpenCode records no process for a session, so the terminal title, its folder and its start time
 // decide (pickOpenCode).
-async function findOpenCode(io, { argv, pid, cwd, cwds, title, current }) {
+async function findOpenCode(io, f) {
+  const { argv, pid, cwd, title, strict } = f;
+  let { cwds } = f;
   const script = (...args) => io.script("core/opencode.sh", args);
   const db = await script("db");
   if (!db) return { kind: "none", tried: [{ what: "OpenCode's database", detail: "not found", ok: false }], choices: [] };
@@ -572,9 +607,9 @@ async function findOpenCode(io, { argv, pid, cwd, cwds, title, current }) {
   const lines = (await script("sessions", db, ...cwds)) ?? "";
   const list = lines.split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const age = pid ? etimeMs(await locate(io, "etime", String(pid))) : null;
-  const peers = pid && cwd ? Number(await script("peers", String(pid), cwd)) || 0 : 0;
+  const peers = pid && cwd && !(strict && age == null) ? Number(await script("peers", String(pid), cwd)) || 0 : 0;
   const file = (id) => `${db}#${id}`;
-  const pick = pickOpenCode(list, age == null ? null : Date.now() - age, peers, opencodeArgv(argv), current, title);
+  const pick = pickSession(f, list, age, peers, opencodeArgv(argv), title);
   const step = {
     what: "Sessions in this folder since the process started",
     detail: !pick.id ? "none yet" : `${pick.id.slice(0, 12)}${peers ? ` · ${plural(peers + 1, "OpenCode terminal")} here` : ""}`,
@@ -590,10 +625,19 @@ async function findOpenCode(io, { argv, pid, cwd, cwds, title, current }) {
 // directory, the process's start time and the command line decide, as for OpenCode
 // (pickOpenCode). Pi writes only the session it is on, so a file's last write is when its last
 // turn ran.
-async function findPi(io, { argv, pid, cwd, cwds, current }) {
+async function findPi(io, f) {
+  const { argv, pid, cwd, cwds, strict } = f;
   const root = (await locate(io, "pi-dir")) ?? `${io.home}/.pi/agent/sessions`;
   const named = piArgv(argv);
   // --session <path>: that file. One not written yet reads as missing until it is.
+  if (named.path && strict) {
+    const file = named.path.startsWith("/") || !cwd ? named.path : `${cwd}/${named.path}`;
+    const id = idOfFile(file);
+    const there = file.startsWith("/") && (await listMtimes(io, [file])).size > 0;
+    const tried = [{ what: "Session file the command line names", detail: there ? id.slice(0, 8) : "not written yet", ok: there }];
+    if (there) return { kind: "found", id, file, via: "argv", guess: false, tried };
+    return { kind: "pending", id, via: "argv", tried, watch: file.startsWith("/") ? dirname(file) || "/" : root };
+  }
   if (named.path)
     return { kind: "found", id: named.id, file: named.path, via: "argv", guess: false, tried: [] };
   let dir = null;
@@ -601,13 +645,13 @@ async function findPi(io, { argv, pid, cwd, cwds, current }) {
   for (const c of cwds) {
     if (files.length) break;
     dir = piFolder(root, c);
-    files = (await listFolder(io, dir)).filter((f) => harnessOfFile(f.path) === "pi");
+    files = (await listFolder(io, dir)).filter((x) => harnessOfFile(x.path) === "pi");
   }
   const list = files.map((f) => ({ id: idOfFile(f.path), path: f.path, created: piStartMs(f.path) ?? f.mtime, updated: f.mtime, busy: f.mtime }));
   const byId = named.id ? list.find((x) => x.id === named.id || x.id.startsWith(named.id)) : null;
   const age = pid ? etimeMs(await locate(io, "etime", String(pid))) : null;
-  const peers = pid && cwd ? Number(await locate(io, "pi-peers", String(pid), cwd)) || 0 : 0;
-  const pick = pickOpenCode(list, age == null ? null : Date.now() - age, peers, { id: byId?.id ?? null, cont: named.cont }, current, null);
+  const peers = pid && cwd && !(strict && age == null) ? Number(await locate(io, "pi-peers", String(pid), cwd)) || 0 : 0;
+  const pick = pickSession(f, list, age, peers, { id: byId?.id ?? null, cont: named.cont }, null);
   const step = {
     what: "Sessions in this folder since the process started",
     detail: !pick.id ? "none yet" : `${pick.id.slice(0, 8)}${peers ? ` · ${plural(peers + 1, "Pi terminal")} here` : ""}`,
@@ -623,7 +667,8 @@ async function findPi(io, { argv, pid, cwd, cwds, current }) {
 // A Cursor process keeps its chat's store open, and the store's path names the chat id; its
 // transcript is written with the first reply, under Cursor's data folder (cursorRoots). Without that, --resume <id>,
 // else the folder's newest transcript since the process started, as for Pi.
-async function findCursor(io, { argv, pid, cwd, cwds, current }) {
+async function findCursor(io, f) {
+  const { argv, pid, cwd, cwds, strict } = f;
   const store = pid ? cursorStore(await locate(io, "cursor-open", String(pid))) : null;
   const openStep = { what: "Chat the process has open", detail: store ? store.id.slice(0, 8) : "none", ok: Boolean(store) };
   // The transcripts' folder first: a newer Cursor keeps the store elsewhere (cursorRoots).
@@ -651,8 +696,8 @@ async function findCursor(io, { argv, pid, cwd, cwds, current }) {
   }
   const list = files.map((f) => ({ id: idOfFile(f.path), path: f.path, created: f.mtime, updated: f.mtime, busy: f.mtime }));
   const age = pid ? etimeMs(await locate(io, "etime", String(pid))) : null;
-  const peers = pid && cwd ? Number(await locate(io, "cursor-peers", String(pid), cwd)) || 0 : 0;
-  const pick = pickOpenCode(list, age == null ? null : Date.now() - age, peers, { id: null, cont: named.cont }, current, null);
+  const peers = pid && cwd && !(strict && age == null) ? Number(await locate(io, "cursor-peers", String(pid), cwd)) || 0 : 0;
+  const pick = pickSession(f, list, age, peers, { id: null, cont: named.cont }, null);
   const step = {
     what: "Chats in this folder since the process started",
     detail: !pick.id ? "none yet" : `${pick.id.slice(0, 8)}${peers ? ` · ${plural(peers + 1, "Cursor terminal")} here` : ""}`,

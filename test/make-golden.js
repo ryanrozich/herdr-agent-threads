@@ -102,7 +102,7 @@ export const STEPS = [
   ["export with a next token of another server run: bad_cursor", req("export-3", "export", { ...addr, next: "other.1.5" })],
   ["export: a part of an export the server does not keep, since its first page was all of it: bad_cursor", (r) => req("export-4", "export", { ...addr, export: r["export-1"].ok.export, part: 1 })],
   ["export: a part with no export named: bad_request", req("export-5", "export", { ...addr, part: 1 })],
-  ["locate: the session a Pi command line names, found and no guess", req("locate-1", "locate", { harness: "pi", folders: ["/home/dev/shop"], argv: ["pi", "--session", "/home/dev/shop/2026-11-01T09-00-00-000Z_00000000-0000-7000-8000-000000000001.jsonl"] })],
+  ["locate: the session file a Pi command line names, not there yet: pending, with its id and folder", req("locate-1", "locate", { harness: "pi", folders: ["/home/dev/shop"], argv: ["pi", "--session", "/home/dev/shop/2026-11-01T09-00-00-000Z_00000000-0000-7000-8000-000000000001.jsonl"] })],
   ["locate for no process and no folder: none, with what was looked at", req("locate-2", "locate", { harness: null, pid: null, folders: [] })],
   ["locate with a folder that is no absolute path: bad_request", req("locate-3", "locate", { harness: "claude", folders: ["shop"] })],
   ["a line that is not JSON: bad_json, with a null id", "{not json"],
