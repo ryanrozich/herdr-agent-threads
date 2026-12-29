@@ -8,7 +8,7 @@ import { afterEach, expect, test } from "bun:test";
 import { appendFileSync } from "node:fs";
 import { setup, fakeMachine, draw, frame, handlerAfterId } from "./render-harness.js";
 import { claudeOn, cleanup, endServer, idle, note, older, paneOn, pageUntil, place, prompts, range, secondPane, session, turnLines, waitFor } from "./endwin-harness.js";
-import { droppedOf } from "../mods/agent-threads/budget.js";
+import { BUDGET, droppedOf, windowBytes, windowState } from "../mods/agent-threads/budget.js";
 import { WIN_KEEP } from "../mods/agent-threads/endwin.js";
 import { feedOf, feedReady } from "../mods/agent-threads/ledgerfeed.js";
 import { parseSeq } from "../mods/agent-threads/server/protocol.js";
@@ -281,4 +281,79 @@ test("a server replaced while the Trajectory lists a session held by its end giv
   expect(pulls(st).length).toBe(2);
   const shown = side.ledgerRows();
   expect(shown[side.ledgerSel(shown)].text).toBe("reply 20");
+}, 60000);
+
+// Another pane of the window, holding all of its budget but `left` bytes.
+const phantom = (left) => { const e = { gen: null, ref: null, kind: "chat", bytes: BUDGET - windowBytes() - left, pane: null, beat: Date.now() }; windowState().panes.add(e); return e; };
+const said = (v, cx) => frame(v, cx).filter((c) => c[0] === "child" && typeof c[1] === "string" && /^Listing the newest/.test(c[1])).map((c) => c[1]);
+
+test("the rows of the turns not held count in the window's memory estimate", async () => {
+  const { side, scx, s } = await chatAndSide(700);
+  const was = windowBytes();
+  expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+  // 1,950 rows, each at least as many bytes as its line on the wire (285 on average).
+  expect(windowBytes() - was).toBeGreaterThan(1950 * 285);
+  expect(said(side, scx)).toEqual([]);
+}, 60000);
+
+test("a window with little room lists the newest turns that fit and says so, and lists every turn once there is room again", async () => {
+  const { side, scx, s } = await chatAndSide(700);
+  const other = phantom(0.1 * BUDGET + 600000);
+  expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+  expect(windowBytes()).toBeLessThanOrEqual(0.9 * BUDGET);
+  const listed = nos(side);
+  expect(listed.length).toBeGreaterThan(60);
+  expect(listed.length).toBeLessThan(600);
+  expect(listed).toEqual(seq(701 - listed.length, 700));
+  expect(side.ledgerHeld(side.ledger())).toBe(false);
+  expect(said(side, scx)).toEqual([`Listing the newest ${listed.length} of 700 turns. This window has no room to list older ones`]);
+  // It does not ask over and over for what it has no room for.
+  expect(side.feedDue()).toEqual([]);
+  other.bytes = 0;
+  expect(side.feedDue()).toEqual([s]);
+  expect(await checkUntil(side, scx, () => feedReady(s) && nos(side).length === 700)).toBe(true);
+  expect(said(side, scx)).toEqual([]);
+}, 60000);
+
+test("rows go before any turn does when the window fills, and the reader's row moves to the first turn listed", async () => {
+  const { v, side, scx, s } = await chatAndSide(700);
+  expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+  expect(nos(side)).toEqual(seq(1, 700));
+  side.tsel = "old:0:3:1";
+  side.ttop = "old:0:2";
+  side.tend = false;
+  phantom(-400000);
+  expect(v.guard(s)).toBe(false);
+  expect(s.turns.length).toBe(50);
+  expect(windowBytes()).toBeLessThanOrEqual(BUDGET);
+  const listed = nos(side);
+  expect(listed.length).toBeLessThan(700);
+  expect(listed.length).toBeGreaterThan(50);
+  expect(listed).toEqual(seq(listed[0], 700));
+  expect(side.tsel).toBe(`old:0:${listed[0]}`);
+  expect(side.tback.key).toBe(`old:0:${listed[0]}`);
+  expect(side.shareDue).toBe(true);
+  expect(side.feedDue()).toEqual([]);
+  // With no room for any, the list has the turns held, and they stay.
+  phantom(-feedOf(s).bytes);
+  v.guard(s);
+  expect(nos(side)).toEqual(seq(651, 700));
+  expect(said(side, scx)).toEqual(["Listing the newest 50 of 700 turns. This window has no room to list older ones"]);
+  // The turns held do not wait for the rows of turns there is no room to list.
+  expect(side.fedFor(s, 0)).toBe(true);
+}, 60000);
+
+test("a row picked keeps its place in the list's selection while its turn is on its way, though its row went to make room", async () => {
+  const { v, side, scx, s } = await chatAndSide(700);
+  expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+  expect(nos(side).length).toBe(700);
+  expect(side.ledgerClick("old:0:600:1", scx)).toBe(true);
+  phantom(-feedOf(s).bytes);
+  v.guard(s);
+  expect(nos(side)).toEqual(seq(651, 700));
+  expect(side.tsel).toBe("old:0:600:1");
+  // Room for the turns again: the turn comes, and its row is the selected one.
+  for (const e of windowState().panes) if (e.gen === null) e.bytes = 0;
+  expect(await checkUntil(side, scx, () => droppedOf(s) < 600)).toBe(true);
+  expect(side.tsel).toBe("tr:0:1:1");
 }, 60000);

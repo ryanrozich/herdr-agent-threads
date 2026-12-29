@@ -162,10 +162,10 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, lookDue, trim, shiftKey, tailOf, droppedOf, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
-import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
+import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
 import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, endShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
@@ -2996,7 +2996,7 @@ export default class Threads extends View {
     if (this.mem && this.mem.kind !== "chat" && !chatHolds(s) && !s.loaded && !s.offset) {
       const at = (w) => windowBytes(this.mem) + this.heldBytes(s) + fileBytes(fileKey(s.on, s.file), w);
       const w = shareWeight(s, this.paneWeight());
-      if (at(w) > BUDGET) {
+      if (at(w) > BUDGET && !fits(at(w) - windowBytes())) {
         // The panes already on it would fit without this one: this one stands back alone.
         if (heldElsewhere(s, this.mem) && at(w - (VIEW_WEIGHT[this.mem.kind] ?? 0)) <= BUDGET) this.standBack(s);
         else this.refuse(s);
@@ -3257,7 +3257,7 @@ export default class Threads extends View {
             // The shadow is counted with the window: past the budget it is let go, and the
             // session is read from the top as it was before (restart), its turns gone meanwhile.
             // The tail too, before it is shown.
-            if (rd !== s && this.mem && windowBytes() + sessionBytes(rd, shareWeight(s, this.paneWeight())) > BUDGET) {
+            if (rd !== s && this.mem && !fits(sessionBytes(rd, shareWeight(s, this.paneWeight())))) {
               forgetSize(rd);
               shadow = null;
               tail = null;
@@ -3577,7 +3577,7 @@ export default class Threads extends View {
   pullGuard(s, io) {
     if (!io?.of) return this.guard(s);
     measure(s);
-    if (this.mem && windowBytes() + sessionBytes(s, shareWeight(io.of, this.paneWeight())) > BUDGET) io.over = true;
+    if (this.mem && !fits(sessionBytes(s, shareWeight(io.of, this.paneWeight())))) io.over = true;
     return io.over;
   }
   // A read of this computer's server that is not back after CATCH_MS (a server starting, or
@@ -3702,7 +3702,7 @@ export default class Threads extends View {
       if (!s?.srv || !s.loaded || !this.fedBy(s)) return false;
       // A subagent's late notice changes a row of a turn that is not held.
       feedAgents(s);
-      return feedWants(s, capsOn(s.on), this.feedUpto(s));
+      return feedWants(s, capsOn(s.on), this.feedUpto(s), () => rowsRoom(s));
     });
   }
   // Asks each such session's server for the rows (ledgerfeed.js feedPull). A server that
@@ -3712,7 +3712,7 @@ export default class Threads extends View {
       const addr = serverAddr(s.file);
       const caps = capsOn(s.on);
       const io = {
-        caps, far: Boolean(s.on), senders: this.feedSenders(),
+        caps, far: Boolean(s.on), senders: this.feedSenders(), room: () => (this.mem ? rowsRoom(s) : Infinity),
         ask: (op, f) => rpcOn(s.on, op, { ...addr, ...f }, this),
         live: () => !this.forgotten && this.sessions.includes(s),
         sleep: (ms) => cx.sleep(ms),
@@ -3750,9 +3750,10 @@ export default class Threads extends View {
     const s = p ? this.sessions[p.si] : null;
     if (s && cx) this.reachFor(s, p.n, cx, { row: true });
   }
-  // What the line over a session held by its end depends on, and what olderPlan asks by.
+  // What the line over a session held by its end depends on, and what olderPlan asks by. The
+  // Inspector's rows leave room for a page: they go before it would not fit (rowsFirst).
   endOpts(s) {
-    return { caps: capsOn(s.on), room: !this.mem || windowBytes() <= BUDGET * OLDER_ROOM, all: this.olderAll(s) || sideOn(s, this) };
+    return { caps: capsOn(s.on), room: !this.mem || windowBytes() - windowRows() <= BUDGET * OLDER_ROOM, all: this.olderAll(s) || sideOn(s, this) };
   }
   // The line over session s's turns (endwin.js endNote), or null for one held whole.
   endLine(s) { return s.endTail || droppedOf(s) ? endNote(s, this.endOpts(s)) : null; }
@@ -14912,10 +14913,21 @@ export default class Threads extends View {
     const feeding = olds.some((o) => o === null);
     // Rows came in over the ones listed: the reader's place is kept, as after a trim.
     if (m && m.fed !== fed) this.keepTop(this.sessions.indexOf(s));
-    this.ledgerMemo = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, feeding ? olds.map((o, si) => o ?? feedRows(this.sessions[si], si, undefined, true)) : olds), going, partial: false, feeding, whole: s?.loaded && !feeding ? s.turns : null };
+    this.keepListed();
+    this.ledgerMemo = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, feeding ? olds.map((o, si) => o ?? feedRows(this.sessions[si], si, undefined, true)) : olds), going, partial: false, feeding, left: this.sessions.reduce((n, x) => n + (this.fedNow(x) ? feedLeft(x) : 0), 0), whole: s?.loaded && !feeding ? s.turns : null };
     this.ledgerMemo.totals = ledgerTotals(this.ledgerMemo.rows);
     this.ledgerShown = null;
     return this.ledgerMemo;
+  }
+  // The keys of rows left out of the list since (for lack of room, ledgerfeed.js) move to the first
+  // turn listed: the selected row's, and the place kept. Not one whose turn is on its way (reachRow).
+  keepListed() {
+    this.sessions.forEach((x, si) => {
+      if (!this.fedNow(x)) return;
+      const to = (key) => (key && winOf(x).floor !== oldParts(key)?.n ? feedKept(x, si, key) : key);
+      for (const f of ["tsel", "tselAuto", "tscrollTo"]) this[f] = to(this[f]);
+      if (this.tback?.key) this.tback = { ...this.tback, key: feedKept(x, si, this.tback.key) };
+    });
   }
   // Whether the rows of the turns before the ones held of x come from its server now: a session
   // read through one to its end, with turns counted before the ones held.
@@ -15173,6 +15185,9 @@ export default class Threads extends View {
     // takes its controls (trajHeading).
     const heading = this.trajHeading(t, L, shown, i, cols.filters);
     const fault = this.readFault(t);
+    // The list leaves out the oldest turns, for lack of room: said over it, since its counts,
+    // its filters and its first row are of the turns listed.
+    const left = L.left && !this.ledgerHeld(L) ? feedNote(L.totals.turns, L.left) : null;
     // A hidden strip keeps no model (about 452 B a turn at Fit, 2.5 MiB at 5,600 turns), no
     // build in progress and no painted paths: shown again, it places the turns anew.
     if (!tlOn) { this.tlModel = null; this.tlJob = null; this.tlKeep = null; this.tlHatch = null; this.tlFails = null; }
@@ -15208,6 +15223,8 @@ export default class Threads extends View {
       .when(tlOn, (el) => el.child(this.timelineView(t, L, shown, i, inks)))
       // A failed read says so here too, with Retry (trajview.js readFault).
       .when(Boolean(fault), (el) => el.child(fault))
+      .when(Boolean(left), (el) => el.child(div().id("th-traj-left").flex_none().px(10).py(4).border_b(1).border_color(t.border).tooltip(left)
+        .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(left))))
       .child(right
         ? h_flex().id("th-traj-body").flex_1().min_h(0).w_full().items_start().relative().child(list).when(Boolean(panel), (el) => el.child(panel)).when(Boolean(edge), (el) => el.child(edge))
         : v_flex().id("th-traj-body").flex_1().min_h(0).w_full().child(list).when(Boolean(panel), (el) => el.child(panel)))

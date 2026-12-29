@@ -2,8 +2,8 @@
 // cut by a page's end, a reply that is not built yet), what it keeps and asks for again, the
 // replies it gives up on, and the keys of the rows of turns a pane does not hold.
 import { expect, test } from "bun:test";
-import { openTail } from "../mods/agent-threads/budget.js";
-import { FEED_PAUSE, feedAgents, feedOf, feedOk, feedProgress, feedPull, feedReady, feedReset, feedRows, feedStale, feedStamp, feedTidy, feedWants, goneKey, heldKey, isOld, oldKey, oldParts, oldTurn } from "../mods/agent-threads/ledgerfeed.js";
+import { gut, openTail, rowBytes, rowsOf as keptBytes, sessionBytes } from "../mods/agent-threads/budget.js";
+import { FEED_MORE, FEED_PAUSE, feedAgents, feedOf, feedKept, feedLeft, feedOk, feedProgress, feedPull, feedReady, feedReset, feedRows, feedStale, feedStamp, feedTidy, feedWants, goneKey, heldKey, isOld, oldKey, oldParts, oldTurn } from "../mods/agent-threads/ledgerfeed.js";
 
 const CAPS = () => ({ ledger: { rev: 1 }, turns: { rev: 3 } });
 // A session of n turns of which the pane holds the newest `held`, read through a server.
@@ -407,4 +407,110 @@ test("the rows here so far are given on request, down from the newest, and none 
     expect(part).toEqual(part.map((_, i) => 30 - part.length + 1 + i));
   }
   expect(seen.at(-1)[1].length).toBe(30);
+});
+
+// How many turns' rows are listed, by their headings' numbers.
+const listed = (s) => feedRows(s, 0).filter((r) => r.kind === "trh").map((r) => r.no);
+const sum = (rows) => rows.reduce((n, r) => n + rowBytes(r), 0);
+
+test("the rows are part of the session's estimate, and go from it with the rows", async () => {
+  const s = sessionOf(40, 10);
+  await feedPull(s, serverOf(40, 7));
+  let want = 0;
+  for (let n = 1; n <= 30; n++) want += sum(rowsOf(n));
+  expect(keptBytes(s)).toBe(want);
+  expect(sessionBytes(s, 4)).toBe(want);
+  // The turns from 21 on came into the pane: their rows are not kept twice.
+  s.turns = Array.from({ length: 20 }, (_, i) => ({ n: i + 1 }));
+  openTail(s, 20);
+  feedTidy(s);
+  for (let n = 21; n <= 30; n++) want -= sum(rowsOf(n));
+  expect(keptBytes(s)).toBe(want);
+  feedStale(s, 5);
+  await feedPull(s, serverOf(40, 7));
+  expect(keptBytes(s)).toBe(want);
+  gut(s);
+  expect(keptBytes(s)).toBe(0);
+  expect(feedOf(s).groups.size).toBe(0);
+});
+
+test("rows past the room are not kept or asked for: the list has the newest turns that fit, and later turns push out the oldest", async () => {
+  const s = sessionOf(400, 10);
+  const one = sum(rowsOf(300));
+  let room = 100 * one;
+  const io = serverOf(400, 60);
+  io.room = () => room;
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(keptBytes(s)).toBeLessThanOrEqual(room);
+  const first = listed(s)[0];
+  expect(listed(s)).toEqual(Array.from({ length: 391 - first }, (_, i) => first + i));
+  expect(390 - first).toBeGreaterThan(90);
+  expect(feedLeft(s)).toBe(first - 1);
+  expect(feedReady(s)).toBe(true);
+  // It stopped there: 1,200 rows are 20 pages.
+  expect(io.reqs.length).toBeLessThan(8);
+  expect(feedWants(s, io.caps, 390, io.room)).toBe(false);
+  // A key of a turn left out is the first turn's listed.
+  expect(feedKept(s, 0, "old:0:3:1")).toBe(`old:0:${first}`);
+  expect(feedKept(s, 0, "old:0:380:1")).toBe("old:0:380:1");
+  expect(feedKept(s, 1, "old:0:3:1")).toBe("old:0:3:1");
+  // A change to a turn listed is asked for, back to that turn and no further.
+  feedStale(s, 380);
+  io.reqs.length = 0;
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(io.reqs.length).toBe(2);
+  expect(listed(s)[0]).toBe(first);
+  // Twenty more turns are let go: their rows come, and the oldest listed go.
+  const io2 = serverOf(420, 60);
+  io2.room = () => room;
+  openTail(s, 410);
+  expect(feedReady(s)).toBe(false);
+  expect(await feedPull(s, io2)).toBe("ok");
+  expect(listed(s).at(-1)).toBe(410);
+  expect(Math.abs(listed(s)[0] - first - 20)).toBeLessThan(3);
+  expect(keptBytes(s)).toBeLessThanOrEqual(room);
+  // A little more room changes nothing; much more brings every turn.
+  room += FEED_MORE - 1;
+  expect(feedWants(s, io2.caps, 410, io2.room)).toBe(false);
+  room += 1;
+  expect(feedWants(s, io2.caps, 410, io2.room)).toBe(true);
+  expect(await feedPull(s, io2)).toBe("ok");
+  expect(listed(s)).toEqual(Array.from({ length: 410 }, (_, i) => i + 1));
+  expect(feedLeft(s)).toBe(0);
+});
+
+test("with no room for any row the pull ends, and nothing waits for the rows", async () => {
+  const s = sessionOf(400, 10);
+  const io = serverOf(400, 60);
+  io.room = () => 0;
+  expect(await feedPull(s, io)).toBe("ok");
+  expect(feedRows(s, 0)).toEqual([]);
+  expect(feedReady(s)).toBe(true);
+  expect(feedLeft(s)).toBe(390);
+  expect(keptBytes(s)).toBe(0);
+  expect(feedWants(s, io.caps, 390, io.room)).toBe(false);
+  expect(feedKept(s, 0, "old:0:3")).toBe("0:1");
+  // The reader scrolled back: the turns held are listed, and only the ones before are left out.
+  openTail(s, 100);
+  feedTidy(s);
+  expect(feedLeft(s)).toBe(100);
+  // A session that starts over has nothing left out.
+  feedReset(s);
+  expect(feedLeft(s)).toBe(0);
+});
+
+test("many more turns let go than there is room for replace the rows here, with no more kept at a time than the room and a page", async () => {
+  const s = sessionOf(100, 10);
+  const one = sum(rowsOf(300));
+  const io = serverOf(100, 60);
+  io.room = () => 60 * one;
+  await feedPull(s, io);
+  openTail(s, 990);
+  const io2 = serverOf(1000, 60);
+  io2.room = io.room;
+  expect(await feedPull(s, io2)).toBe("ok");
+  expect(listed(s).at(-1)).toBe(990);
+  expect(listed(s).length).toBeGreaterThan(50);
+  expect(keptBytes(s)).toBeLessThanOrEqual(60 * one);
+  expect(io2.reqs.length).toBeLessThan(8);
 });

@@ -5,7 +5,7 @@
 import { newSession } from "./core/turns.js";
 import { firstKey } from "./core/held.js";
 import { fileKey } from "./remote.js";
-import { BUDGET, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, trim, shiftKey, windowBytes, noteFile, letSession, sharers, chatHolds, shareWeight, sharedBytes, readerOf, holdersOf } from "./budget.js";
+import { BUDGET, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, trim, shiftKey, windowBytes, shedRows, noteFile, letSession, sharers, chatHolds, shareWeight, sharedBytes, readerOf, holdersOf } from "./budget.js";
 export class HoldMethods {
   // The window's memory guard (budget.js), after each chunk: this pane's estimate in the
   // registry, and past the budget the Chat keeps the newest turns that fit (with a note over
@@ -15,6 +15,7 @@ export class HoldMethods {
     if (!this.mem) return false;
     measure(s);
     noteFile(s);
+    this.rowsFirst();
     // The session is counted once with every pane's view of it (budget.js shareWeight).
     const w = shareWeight(s, this.paneWeight());
     const room = BUDGET - windowBytes(this.mem);
@@ -36,6 +37,14 @@ export class HoldMethods {
     this.mem.bytes = mine;
     return false;
   }
+  // Past the budget, the Inspector's rows of turns not held go before any turn does.
+  rowsFirst() { shedRows(windowBytes(this.mem) + this.heldBytes() - BUDGET); }
+  // Rows this pane may list went (budget.js shedRows): it draws again. A pane at rest draws
+  // nothing, so its built list, which still holds them, goes now.
+  rowsWent() {
+    this.shareDue = true;
+    if (this.resting) this.ledgerMemo = this.ledgerShown = this.ledgerJob = null;
+  }
   // Every pane that holds s, this one first, after trim() let k of its turns go.
   trimmedAll(s, k) {
     const all = [this, ...sharers(s).filter((p) => p !== this)];
@@ -50,6 +59,7 @@ export class HoldMethods {
   joined(s) {
     if (!this.mem) return;
     measure(s);
+    this.rowsFirst();
     const room = BUDGET - windowBytes(this.mem);
     const mine = this.heldBytes();
     if (mine > room) {
@@ -152,6 +162,7 @@ export class HoldMethods {
   trimOlder(s) {
     const si = this.sessions.indexOf(s);
     if (!this.mem || si < 0 || s === this.current()) return;
+    this.rowsFirst();
     const w = shareWeight(s, this.paneWeight());
     const room = BUDGET - windowBytes(this.mem);
     const mine = this.heldBytes();
