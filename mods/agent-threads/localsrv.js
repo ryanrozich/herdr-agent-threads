@@ -58,7 +58,7 @@ export function clearLocalNo() {
 // place it asks core/rpc.sh --ws, and ends there with the server's line (exit 0), or with the
 // scripts' folder when no server runs (exit 7). Anything else goes on to hello, which says what
 // is missing: the scripts, or the Node to run them.
-export const WS_FIRST = 'd="${HOME%/}/.cache/agent-threads/core-$2"; if [ "$(cat "$d/.hash" 2> /dev/null)" = "$2" ]; then sh "$d/core/rpc.sh" --ws; c=$?; [ $c = 7 ] && printf "%s\\n" "$d"; case $c in 0 | 7) exit $c ;; esac; fi\n';
+export const WS_FIRST = 'd="$HOME/.cache/agent-threads/core-$2"; if [ "$(cat "$d/.hash" 2> /dev/null)" = "$2" ]; then sh "$d/core/rpc.sh" --ws; c=$?; [ $c = 7 ] && printf "%s\\n" "$d"; case $c in 0 | 7) exit $c ;; esac; fi\n';
 // The server's host, port and token in what core/rpc.sh --ws gave, or null.
 export function parseWsInfo(r) {
   let j = null;
