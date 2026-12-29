@@ -370,9 +370,14 @@ export class Pager {
 // when it stopped at COPY_MAX characters: the text is then its first COPY_MAX, never more, however
 // the pages fell. Characters are code points, as the readers count them (chars). alive(): asked
 // after each page; false ends the read with null.
+// The server's pages (their next is a token) are all of the one text it keeps. Each of the
+// script's (their next is a place in characters) is a new read of the file, which may hold
+// another text by then, so the parts before the last are read again once the last is in: one
+// that came back other than it was starts the read over, as pages that are gone do.
 export async function readAll(fetch, alive = () => true) {
   for (let tries = 0; ; tries++) {
     const parts = [];
+    const again = [];
     let size = 0;
     let key = null;
     try {
@@ -381,12 +386,20 @@ export async function readAll(fetch, alive = () => true) {
         if (!alive()) return null;
         const text = String(r?.text ?? "");
         const n = chars(text);
-        if (size + n > COPY_MAX) return { text: parts.join("") + firstChars(text, COPY_MAX - size), whole: false, chars: COPY_MAX };
-        parts.push(text);
-        size += n;
-        if (r?.next == null) return { text: parts.join(""), whole: true, chars: size };
-        if (size >= COPY_MAX || !text) return { text: parts.join(""), whole: false, chars: size };
-        key = r.next;
+        const over = size + n > COPY_MAX;
+        parts.push(over ? firstChars(text, COPY_MAX - size) : text);
+        size = over ? COPY_MAX : size + n;
+        if (!over && r?.next != null && size < COPY_MAX && text) {
+          if (typeof r.next === "number") again.push(key ?? 0);
+          key = r.next;
+          continue;
+        }
+        for (let i = 0; i < again.length; i++) {
+          const same = String((await fetch(again[i], COPY_PAGE))?.text ?? "") === parts[i];
+          if (!alive()) return null;
+          if (!same) throw Object.assign(new Error("the text changed while it was read"), { restart: true });
+        }
+        return { text: parts.join(""), whole: !over && r?.next == null, chars: size };
       }
     } catch (e) {
       if (!e?.restart || tries > 0) throw e;
