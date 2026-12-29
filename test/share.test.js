@@ -256,6 +256,66 @@ test("a Chat that joins a Pinned pane's copy, read in full, past the budget trim
   for (const p of [chat, pin]) expect(() => p.v.render(p.cx)).not.toThrow();
 }, 20000);
 
+// A Chat after n - 1 /clears, a session of 60 turns each, in a window with room for `fit` of them.
+// others(files[0]) opens other panes on the first session.
+async function afterClears(n, fit, others = () => []) {
+  const files = Array.from({ length: n }, (_, i) => fixture("--only", String((i % 5) + 1)));
+  fakeReader(Object.fromEntries(files.map((f) => [f, 60])), 16000);
+  const chat = openPane(files[0]);
+  await settle(chat.v);
+  const one = windowBytes();
+  const more = await others(files[0]);
+  phantom(BUDGET - (windowBytes() - one) - Math.floor(one * fit));
+  for (let i = 1; i < n; i++) {
+    chat.v.adopt({ kind: "found", id: `made-up-${i}`, file: files[i], live: true }, chat.cx);
+    await settle(chat.v, 800);
+  }
+  return { chat, more, kept: chat.v.sessions.map((s) => s.turns.length) };
+}
+
+test("after several /clear past the budget the session in use keeps every turn, and the oldest sessions are cut first", async () => {
+  const { chat, kept } = await afterClears(7, 3.5);
+  expect(kept.length).toBe(7);
+  expect(kept.slice(-2)).toEqual([60, 60]);
+  expect(kept.slice(0, 3)).toEqual([1, 1, 1]);
+  expect(kept).toEqual([...kept].sort((a, b) => a - b));
+  expect(tailOf(chat.v.current())).toBeNull();
+  expect(tailOf(chat.v.sessions[0])).toEqual({ shown: 1, of: 60 });
+  expect(windowBytes()).toBeLessThanOrEqual(BUDGET);
+  expect(() => chat.v.render(chat.cx)).not.toThrow();
+}, 60000);
+
+test("a session another pane shows as its current one is not cut for a /clear in this pane", async () => {
+  const { chat, more: [other], kept } = await afterClears(6, 3.5, async (file) => {
+    const p = openPane(file);
+    await settle(p.v);
+    return [p];
+  });
+  expect(other.v.current()).toBe(chat.v.sessions[0]);
+  expect(kept[0]).toBe(60);
+  expect(tailOf(other.v.current())).toBeNull();
+  expect(kept[1]).toBe(1);
+  expect(kept.at(-1)).toBe(60);
+  expect(windowBytes()).toBeLessThanOrEqual(BUDGET);
+}, 60000);
+
+test("a Chat whose /clear joins a copy another pane has read, past the budget, cuts its older session and not that copy", async () => {
+  const [f1, f2] = [fixture("--only", "1"), fixture("--only", "2")];
+  fakeReader({ [f1]: 60, [f2]: 60 });
+  const chat = openPane(f1);
+  await settle(chat.v);
+  const pin = openPane(f2, { view: "pinned" });
+  await settle(pin.v);
+  const s = pin.v.current();
+  phantom(BUDGET - windowBytes() - 1);
+  chat.v.adopt({ kind: "found", id: s.id, file: f2, live: true }, chat.cx);
+  await settle(chat.v);
+  expect(chat.v.current()).toBe(s);
+  expect(s.turns.length).toBe(60);
+  expect(tailOf(chat.v.sessions[0])?.of).toBe(60);
+  expect(windowBytes()).toBeLessThanOrEqual(BUDGET);
+}, 20000);
+
 test("a side pane that joins past the budget stands back alone, the pane already on it keeps it, and Retry takes the copy back once there is room", async () => {
   const file = fixture("--only", "1");
   const st = fakeReader({ [file]: 60 });

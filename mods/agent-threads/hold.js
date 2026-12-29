@@ -27,15 +27,30 @@ export class HoldMethods {
         this.mem.bytes = this.heldBytes();
         return false;
       }
+      mine = this.trimBefore(s, room);
       // TRIM_TO of what the pane's other sessions leave: of the whole room, less them, it went
       // below zero once they held more than TRIM_TO of it, and the session kept one turn.
-      const k = trim(s, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO), w);
+      const k = mine > room ? trim(s, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO), w) : 0;
       // Every pane on the session moves its keys and rows with the turns, now: none draws a
       // frame with keys of the old numbering (one VM, one thread).
       if (k) { this.trimmedAll(s, k); mine = this.heldBytes(); }
     }
     this.mem.bytes = mine;
     return false;
+  }
+  // Past the budget, the sessions before s in this pane's list (a /clear, a restart) go first, the
+  // oldest first, each down to its newest turn at the least: the one the person works in is cut only
+  // when that is not enough. Not one that is another pane's current session. Returns what is held.
+  trimBefore(s, room) {
+    for (const o of this.sessions.slice(0, Math.max(0, this.sessions.indexOf(s)))) {
+      const over = this.heldBytes() - Math.floor(room * TRIM_TO);
+      if (over <= 0) break;
+      if (sharers(o).some((p) => p.current() === o)) continue;
+      const w = shareWeight(o, this.paneWeight());
+      const k = trim(o, Math.max(0, sessionBytes(o, w) - over), w);
+      if (k) this.trimmedAll(o, k);
+    }
+    return this.heldBytes();
   }
   // Past the budget, the Inspector's rows of turns not held go before any turn does.
   rowsFirst() { shedRows(windowBytes(this.mem) + this.heldBytes() - BUDGET); }
@@ -61,11 +76,11 @@ export class HoldMethods {
     measure(s);
     this.rowsFirst();
     const room = BUDGET - windowBytes(this.mem);
-    const mine = this.heldBytes();
-    if (mine > room) {
+    if (this.heldBytes() > room) {
       if (chatHolds(s)) {
+        const mine = this.trimBefore(s, room);
         const w = shareWeight(s, this.paneWeight());
-        const k = trim(s, Math.max(0, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO)), w);
+        const k = mine > room ? trim(s, Math.max(0, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO)), w) : 0;
         if (k) this.trimmedAll(s, k);
       } else this.sideOver(s);
     }
