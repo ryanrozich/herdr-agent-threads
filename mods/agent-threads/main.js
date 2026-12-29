@@ -122,7 +122,7 @@ import {
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, linkify, escapeMd,
   quoteText, inReply, atLeast, quoteForeground, canQuote, QUOTE_WAIT, QUOTE_LONG, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, toastStyle, floatStyle, toastTone, TOAST_TONES, over, bubbleStyle, bubbleValue, BUBBLES,
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
-  REWRAP_PAUSE_MS, resizing, keySheet, modKeys, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
+  REWRAP_PAUSE_MS, resizing, keySheet, keyColumns, keyColumnH, modKeys, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
 import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, commandName, openerSelf, openerPlan, aloneColumn, TO_CHAT } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
@@ -481,6 +481,12 @@ const NOTE_CH = 7;
 const KEYS_COL = 128;
 const KEYS_COL_NARROW = 92;
 const KEYS_COL_MIN = 520;
+// The sheet's groups stand in two columns in a pane at least this wide. There each column has
+// its 128 px key column and 214 px for a description beside the scrollbar's strip: what a
+// 360 px pane's one column gives it, and room for every description of up to 34 characters
+// (all but four in the Chat's sheet) on one line. A narrower pane keeps the one column.
+const KEYS_TWO_MIN = 780;
+const KEYS_GUTTER = 24;
 // The card's one page: its sections in order, each with its rows in order (settingsRows draws
 // each row from its key). Moving a row or renaming a section is a change to this list alone.
 const CARD_SECTIONS = [
@@ -15738,12 +15744,22 @@ export default class Threads extends View {
       .children(this.footerHints().map(([k, label]) => hint(k, label)));
   }
 
-  // The sheet's card: as tall as its keys (a 36 px title, 10 px padding above and below, each
-  // group's 16 px name, 25 px a key row, 6 px gaps inside a group and 12 px between groups),
-  // and no taller than the room between the header and the footer, where its list scrolls.
+  // The px a description has in each of the sheet's two columns: the pane less the sheet's
+  // margins, edges, padding and scrollbar strip (20 + 2 + 24 + 10), the gutter, and each
+  // column's keys and the 8 px beside them. null in a pane too narrow for two.
+  keySheetTextW() {
+    return this.pw() >= KEYS_TWO_MIN ? (this.pw() - 46 - CARD_BAR_W - KEYS_GUTTER) / 2 - KEYS_COL - 8 : null;
+  }
+  keySheetCols(groups) {
+    const w = this.keySheetTextW();
+    return w == null ? [groups] : keyColumns(groups, w);
+  }
+  // The sheet's card: as tall as its taller column (ui.js keyColumnH) with a 36 px title and
+  // 10 px padding above and below, and no taller than the room between the header and the
+  // footer, where its list scrolls.
   keySheetWant(groups) {
-    const rows = groups.reduce((n, [, items]) => n + items.length, 0);
-    return 36 + 20 + groups.length * (16 + 6) + rows * 25 + (groups.length - 1) * 12 + 8;
+    const w = this.keySheetTextW() ?? undefined;
+    return 36 + 20 + Math.max(...this.keySheetCols(groups).map((c) => keyColumnH(c, w))) + 8;
   }
   keySheetH(groups) {
     const room = (this.rootH ?? 600) - 46 - this.footSpace() - 6;
@@ -15751,7 +15767,8 @@ export default class Threads extends View {
   }
 
   // ?: every key, grouped (ui.js keySheet), over the list between the header and the footer.
-  // Esc, ?, the close button or a click outside the card closes it.
+  // Esc, ?, the close button or a click outside the card closes it. In a wide pane the groups
+  // stand in two columns that scroll as one (KEYS_TWO_MIN).
   keySheetView(t) {
     const close = (_e, cx) => { cx.stop_propagation(); this.keysOpen = false; cx.notify(); };
     // A whole panel over a scrim: only its edge is the floating one (ui.js floatStyle). The
@@ -15767,11 +15784,14 @@ export default class Threads extends View {
     // Taller than its room: the list scrolls, and where Herdr has Scrollbar and its mode the bar
     // is drawn all the time, in a strip at the right edge, so the sheet shows there is more.
     const bar = this.cardBar && this.keySheetWant(groups) > sheetH;
+    const group = ([name, items]) => v_flex().gap(6)
+      .child(div().text_size(11).font_semibold().text_color(t.muted).child(name))
+      .children(items.map(row));
+    const cols = this.keySheetCols(groups);
     const list = v_flex().id("th-keys-list").flex_1().min_h(0)
       .when(bar, (el) => el.overflow_y_scroll().pr(12 + CARD_BAR_W)).when(!bar, (el) => el.overflow_y_scrollbar().pr(12)).pl(12).py(10).gap(12)
-      .children(groups.map(([group, items]) => v_flex().gap(6)
-        .child(div().text_size(11).font_semibold().text_color(t.muted).child(group))
-        .children(items.map(row))));
+      .children(cols.length < 2 ? groups.map(group) : [h_flex().flex_none().w_full().items_start().gap(KEYS_GUTTER)
+        .children(cols.map((c, i) => v_flex().id(`th-keys-col-${i}`).flex_1().min_w(0).gap(12).children(c.map(group))))]);
     return div().id("th-keys-scrim").absolute().top(0).left(0).right(0).bottom(0).bg(alpha(t.background, 0.6))
       .on_click(close)
       // Nothing under the sheet takes the wheel (covered()).
