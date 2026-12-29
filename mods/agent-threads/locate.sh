@@ -7,7 +7,7 @@
 #                                                    (with cwd-json, also scans for a folder
 #                                                    whose newest transcript ran there)
 #   locate.sh list <folder>                          "<mtime> <bytes> <path>", newest first, 20 at most
-#   locate.sh names <folder>                         every transcript path in the folder
+#   locate.sh names <folder>                         its real path, then every transcript path in it
 #   locate.sh held <claude-home> [own-pid]           session ids other live claude processes record
 #   locate.sh copy <claude-home> <file> [own-pid]    the newest transcript in the file's folder that
 #                                                    is a copy of it written after it, and since
@@ -118,6 +118,7 @@ list)
 names)
   cd -P "$1" 2>/dev/null || exit 1
   d=$(pwd -P)
+  printf '%s\n' "$d"
   for f in *.jsonl; do [ -f "$f" ] && printf '%s/%s\n' "$d" "$f"; done
   exit 0 ;;
 held)

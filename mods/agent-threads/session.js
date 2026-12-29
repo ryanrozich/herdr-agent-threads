@@ -75,7 +75,9 @@ export function decide(r, cur) {
 }
 
 // The divider above a session that followed another in the same pane.
+// reason "back": the terminal went back to a session shown before, whose own start is not now.
 export function dividerLabel(s) {
+  if (s.reason === "back") return s.startedAt ? `Back to session · started ${fmtTime(s.startedAt)}` : "Back to session";
   if (s.clearAt) return `New session · /clear at ${fmtTime(s.clearAt)}`;
   return s.startedAt ? `New session · ${fmtTime(s.startedAt)}` : "New session";
 }

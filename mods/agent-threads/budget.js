@@ -198,22 +198,36 @@ export const forgetSize = (s) => { META.delete(s); };
 // What the loading state says of a session that its turns do not: the file's last write
 // (mtime) and the newest prompt at its end (newest). The session's, not a pane's: the pane that
 // reads it looks once, for every pane on it (main.js openPeek). by: the read that looked: one that
-// was cut short (its pane closed) or failed is taken up by the next read, not by the same one. A
-// look that came in is not made again, so it is as old as its read's first chunk until the read
-// ends (openStat, newestPrompt). Weak, and nothing in it holds the session.
+// was cut short (its pane closed) or failed is taken up by the next read. While the read goes on
+// a look is made again (next), so a card that comes up late in a long read is not as old as the
+// read's first chunk: LOOK_EVERY ms after the last, and never sooner than ten times what reading
+// the file's end took, so on a slow connection the session itself is what is read. A read has one
+// such read of the end out at a time (out: whose has not answered); one that never answers holds
+// up its own read's looks, not the next read's. Weak, and nothing in it holds the session.
+export const LOOK_EVERY = 10000;
 const LOOKS = new WeakMap();
 export const lookOf = (s) => LOOKS.get(s) ?? null;
 export function openLook(s, by) {
   let k = LOOKS.get(s);
-  if (!k) LOOKS.set(s, (k = { by: null, peeked: false, mtime: null, newest: null }));
-  if (by) k.by = by;
+  if (!k) LOOKS.set(s, (k = { by: null, out: null, next: 0, peeked: false, mtime: null, newest: null }));
+  if (by) { Object.assign(k, { by, again: false }); lookRest(k, 0); }
   return k;
 }
+// The look k answered, or came to nothing, after ms.
+export function lookRest(k, ms) { k.next = clock() + Math.max(LOOK_EVERY, 10 * ms); }
 export const dropLook = (s) => { LOOKS.delete(s); };
-// Whether the read `by` is to look at s: nobody has, or an earlier read's look came to nothing.
+// The same file is read from the top again: what was found of it stays until the next look, which
+// is due at once.
+export function oldLook(s) {
+  const k = LOOKS.get(s);
+  if (k) k.again = true;
+}
+// Whether the read `by` is to look at s: nobody has, an earlier read's look came to nothing, or
+// the last one is old.
 export function lookDue(s, by) {
   const k = LOOKS.get(s);
-  return !k || (k.by !== by && !(k.peeked && k.mtime != null));
+  if (!k || k.again || (k.by !== by && !(k.peeked && k.mtime != null))) return true;
+  return k.out !== by && clock() >= k.next;
 }
 // When the session started, in ms: its first timed turn's time, also once a trim let it go. A time
 // that could not be read is NaN (turns.js), which is no time.
@@ -360,6 +374,17 @@ export function mapKey(key, to) {
   const n = Number(m[3]) + x.by;
   if (n < 1) return null;
   return `${key.slice(0, m.index)}${m[1]}${x.si}:${n}${key.slice(m.index + m[0].length)}`;
+}
+// A pane's key after its list of sessions was put in another order (hold.js lastAgain): at gives a
+// session's new index for its old one, or null for one that went. Turns keep their numbers, so a
+// key with only its session's index ("tail:1", "sess:1", "day:0:...", "old:0:5") moves too. The
+// Pinned view's own rows are numbered by pin, not by session.
+export function seatKey(key, at) {
+  if (typeof key !== "string" || /^(pday|pins):/.test(key)) return key;
+  const m = /(^|:)(\d+)(?=:|$)/.exec(key);
+  if (!m) return key;
+  const si = at(Number(m[2]));
+  return si == null ? null : `${key.slice(0, m.index)}${m[1]}${si}${key.slice(m.index + m[0].length)}`;
 }
 // { shown, of } for a session trim() cut, else null; and the line the list shows over it.
 export function tailOf(s) {
