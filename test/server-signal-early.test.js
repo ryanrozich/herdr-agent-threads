@@ -4,13 +4,16 @@
 // the signal at the first moment anything exists (while the pipe is being made), by a stand-in
 // mkfifo on the request's PATH, so it does not depend on timing. The second sends it the moment
 // the pipe is seen in the box.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { followBox } from "../mods/agent-threads/server/daemon.js";
 import { bigFixture, daemonEnv, rpcRun, rpcSh, sleep, stopDaemons } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const homes = [];
 afterAll(() => stopDaemons(homes));
