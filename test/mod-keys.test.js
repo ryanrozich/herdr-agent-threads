@@ -39,6 +39,8 @@ test("a chord reads as words, with the Mac's names on a Mac", () => {
   expect(chordLabel("cmd-alt-i", false)).toBe("Super Alt I");
   expect(chordLabel("ctrl-shift-pagedown", false)).toBe("Ctrl Shift Pagedown");
   expect(chordLabel("ctrl--", false)).toBe("Ctrl -");
+  // A capital in keys.json is Shift with the letter.
+  expect([chordLabel("cmd-T"), chordLabel("cmd-shift-T"), chordLabel("cmd-F6")]).toEqual(["Cmd Shift T", "Cmd Shift T", "Cmd F6"]);
   expect(chordLabel("ctrl-k ctrl-s", false)).toBe("Ctrl K, Ctrl S");
 });
 

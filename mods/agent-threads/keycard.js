@@ -6,7 +6,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import { appHome, readTextFile, updates } from "herdr";
-import { atLeast, chordLabel } from "./ui.js";
+import { atLeast, capitalOut, chordLabel } from "./ui.js";
 import { KEYS_UNREAD, parseChord, planKey, readKeys } from "./keysfile.js";
 import { keysPath, saveKeysText } from "./settings.js";
 import { CardParts } from "./card.js";
@@ -52,7 +52,7 @@ export class KeyCardMethods {
     }
     this.keyEdit = { id, fault: null, ask: null, busy: false };
     this.keySetting = true;
-    try { this.keyInput.set_value(k.chords[0] ?? ""); } finally { this.keySetting = false; }
+    try { this.keyInput.set_value(capitalOut(k.chords[0])); } finally { this.keySetting = false; }
     this.ringMove("th-key-field");
     this.fieldFocused = FIELD;
     this.keyInput.focus();

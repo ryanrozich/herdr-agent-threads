@@ -23,6 +23,8 @@ const SAME = {
   esc: "escape", return: "enter", del: "delete", pgup: "pageup", pgdn: "pagedown", spacebar: "space",
 };
 const NAMED = new Set(["escape", "enter", "tab", "space", "backspace", "delete", "insert", "home", "end", "pageup", "pagedown", "up", "down", "left", "right"]);
+// Many keyboards need Fn held to press these, or any F key.
+const BY_FN = new Set(["home", "end", "pageup", "pagedown", "up", "down", "left", "right", "delete", "insert"]);
 const isFn = (k) => /^f([1-9]|[12]\d|3[0-5])$/.test(k);
 
 // The characters Shift gives on a US keyboard, and the key each is on.
@@ -66,7 +68,11 @@ export function parseChord(typed, mac = true) {
   if (!isFn(key) && !words.some((w) => w === "cmd" || w === "ctrl" || w === "alt")) return { fault: "Add Cmd, Ctrl or Alt, or the key stops typing everywhere in Herdr." };
   // Herdr is told the sign that Shift gives and not that Shift is down, so "cmd-shift-?" would never
   // match: the sign alone is the key. A Mac tells it the key under the sign too ("cmd-shift-/").
-  if (Object.hasOwn(SHIFTED, key) && words.includes("shift")) words.splice(0, words.length, ...words.filter((w) => w !== "shift"));
+  // Nor is it told of Fn with a key that needs it, or of Fn at all off a Mac.
+  const fn = words.includes("fn");
+  const unheard = [Object.hasOwn(SHIFTED, key) && "shift", (isFn(key) || BY_FN.has(key)) && "fn"];
+  words.splice(0, words.length, ...words.filter((w) => !unheard.includes(w)));
+  if (fn && !mac && words.includes("fn")) return { fault: "Herdr hears Fn on a Mac only. Choose another key." };
   if (!mac && words.includes("shift") && [...key].length === 1 && !/^\p{L}$/u.test(key)) return { fault: `Shift with "${key}" gives another character. Type that character without Shift, such as ctrl-!.` };
   const chord = [...MODS.filter((m) => words.includes(m)), key].join("-");
   return sameKey(chord, mac) === RESERVED ? { fault: "Herdr keeps this key for resetting itself. Choose another." } : { chord };

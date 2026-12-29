@@ -3645,6 +3645,11 @@ export function modKeyOf({ section, action } = {}, name = MOD) {
   if (command === "pane.split" && args?.mod === name && args?.props?.open === "inspector") return "inspector";
   return null;
 }
+// A chord with its capital letter written out, as Herdr reads one in keys.json: "cmd-T" is
+// "cmd-shift-t".
+export function capitalOut(chord) {
+  return String(chord ?? "").replace(/(^|\s)([^\s]*-)?([A-Z])(?=\s|$)/g, (_m, sp, mods = "", key) => `${sp}${mods}${/(^|-)shift-/i.test(mods) ? "" : "shift-"}${key.toLowerCase()}`);
+}
 // A chord as the key sheet shows it: "cmd-alt-i" is "Cmd Opt I" on a Mac and "Super Alt I"
 // elsewhere, where Herdr's cmd is the Super key.
 export function chordLabel(chord, mac = true) {
@@ -3653,7 +3658,7 @@ export function chordLabel(chord, mac = true) {
     const parts = s === "-" ? ["-"] : s.endsWith("-") ? [...s.slice(0, -2).split("-"), "-"] : s.split("-");
     return parts.map((w) => words[w] ?? (w.length === 1 ? w.toUpperCase() : `${w[0].toUpperCase()}${w.slice(1)}`)).join(" ");
   };
-  return String(chord ?? "").toLowerCase().split(" ").filter(Boolean).map(one).join(", ");
+  return capitalOut(chord).toLowerCase().split(" ").filter(Boolean).map(one).join(", ");
 }
 // Each of MOD_KEYS as it stands. list: keys(), or null on a Herdr with no keys(), where the
 // mod cannot tell.

@@ -263,3 +263,25 @@ test("on Linux a chord is read as Linux has it: no Shift with a sign, and second
   await c.enter();
   expect(c.said()).toContain("Ctrl Shift Y already runs pane.zoom. Replace it?");
 });
+
+test("a key written with a capital is shown and opened with its Shift, so Enter alone does not change it", async () => {
+  const was = text({ global: { "cmd-T": "mod.open:agent-threads" } });
+  const c = await card(was);
+  expect(c.said()).toContain("Cmd Shift T");
+  await c.press("th-key-chat");
+  expect(c.v.keyInput.value()).toBe("cmd-shift-t");
+  await c.enter();
+  expect(JSON.parse(file())).toEqual({ global: { "cmd-shift-t": "mod.open:agent-threads" } });
+});
+
+test("a pane closed while the file is read does nothing with the answer", async () => {
+  const c = await card(text(CHAT));
+  let told = 0;
+  const cx = { ...c.cx, pending: [], notify: () => { told++; } };
+  cx.spawn = (f) => { const p = f(cx); cx.pending.push(p); return p; };
+  recordFiles[PATH] = "{ half an edit";
+  c.v.readKeysFile(cx);
+  c.v.forgotten = true;
+  await settle(cx);
+  expect([told, c.v.keysUnread]).toEqual([0, false]);
+});
