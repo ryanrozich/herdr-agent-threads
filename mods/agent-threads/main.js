@@ -115,7 +115,7 @@ import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, pars
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
 import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST } from "./localsrv.js";
-import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
+import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
   rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, isShown, agentReplied, countLabel,
@@ -4342,18 +4342,17 @@ export default class Threads extends View {
     this.watched = dir;
     const gen = (this.watchGen = (this.watchGen ?? 0) + 1);
     cx.spawn(async (cx) => {
+      // The folder's real path, then the transcripts in it.
+      const [real, ...names] = ((await locate(null, "names", dir)) ?? "").split("\n");
+      // Emptied meanwhile by a reload that failed, which stops no task (forget).
+      if (this.forgotten) return;
       // Transcripts already in the folder are other sessions, not a new one of ours.
-      if (!this.watchFor) {
-        const names = ((await locate(null, "names", dir)) ?? "").split("\n");
-        // Emptied meanwhile by a reload that failed, which stops no task (forget).
-        if (this.forgotten) return;
-        for (const p of names) if (p) this.known.add(p);
-      }
+      if (!this.watchFor) for (const p of underDir(names, real, dir)) if (p) this.known.add(p);
       while (this.watchGen === gen) {
         let changed;
         try { changed = await watchFolder(dir); } catch { if (this.watched === dir) this.watched = null; return; }
         if (this.watchGen !== gen) return;
-        this.watchChanged(changed, dir, cx);
+        this.watchChanged(underDir(changed, real, dir), dir, cx);
       }
     });
   }
