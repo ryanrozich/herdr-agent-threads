@@ -2,6 +2,7 @@
 // Chat row that waits for the call, and a call read by its file's end only (--tail) whose input is
 // further up is read once in full. Made-up calls in a real file, read by calls.sh.
 import { test, expect } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtempSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,10 +22,26 @@ async function readPane({ use = true, pad = false } = {}) {
   const line = (x) => `${JSON.stringify(x)}\n`;
   writeFileSync(file, [use ? line({ type: "assistant", timestamp: ts(1), message: { id: "m1", role: "assistant", content: [{ type: "tool_use", id: "toolu_r1", name: "Bash", input: { command: CMD } }] } }) : "",
     pad ? PAD : "", line({ type: "user", timestamp: ts(3), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_r1", content: "12 pass", is_error: false }] } })].join(""));
+  return paneOn(file, "00000000-0000-4000-8000-00000000000f");
+}
+// The same call in a made-up OpenCode database, still running; done() ends it.
+async function openCodePane() {
+  const db = join(mkdtempSync(join(tmpdir(), "threads-read-again-")), "opencode.db");
+  const d = new Database(db);
+  d.run("create table session (id text primary key, parent_id text, directory text, title text, time_created integer, time_updated integer, time_archived integer)");
+  d.run("create table message (id text primary key, session_id text, time_created integer, data text)");
+  d.run("create table part (id text primary key, message_id text, session_id text, data text)");
+  d.run("insert into session values ('ses_0001demo', null, '/home/dev/shop', 'Cart', 1000, 9000, null)");
+  const part = (state) => JSON.stringify({ type: "tool", tool: "bash", callID: "toolu_r1", state: { input: { command: CMD }, ...state } });
+  d.run("insert into part values ('p1', 'm1', 'ses_0001demo', ?)", [part({ status: "running", time: { start: 1000 } })]);
+  const p = await paneOn(`${db}#ses_0001demo`, "ses_0001demo");
+  return { ...p, db, done: () => d.run("update part set data = ?", [part({ status: "completed", output: "12 pass", metadata: { exit: 0 }, time: { start: 1000, end: 4000 } })]) };
+}
+async function paneOn(file, id) {
   const { newSession, apply } = await import("../mods/agent-threads/core/turns.js");
   const { v, cx } = await pane(fixture("--only", "1"));
   v.debug = false;
-  const s = newSession("00000000-0000-4000-8000-00000000000f", file);
+  const s = newSession(id, file);
   for (const e of [{ k: "p", o: "human", t: "Fix the cart total", ts: ts(0) }, { k: "u", n: "Bash", id: "toolu_r1", in: CMD, ts: ts(1) }, { k: "x", id: "toolu_r1", ts: ts(3), f: false },
     { k: "t", t: "Fixed." }, { k: "d", ms: 9000, ts: ts(9) }]) apply(s, e);
   s.loaded = true;
@@ -46,7 +63,9 @@ async function readPane({ use = true, pad = false } = {}) {
   v.detailRead = function (c, w, ver, tail) { tails.push(tail); return real.call(this, c, w, ver, tail); };
   const timer = cx.everies.find((x) => x.ms === 120).fn;
   const key = v.callKey(s, "toolu_r1");
-  return { v, cx, s, row, tails, tick: () => timer(cx), land: async () => { await Promise.all(cx.pending); cx.pending = []; }, entry: () => v.calls.get(key),
+  // The line under an input of which only the summary is known.
+  const summary = () => { v.dtab = "input"; return frame(v, cx).find((e) => e[0] === "child" && typeof e[1] === "string" && e[1].startsWith("The summary only: "))?.[1].slice(18) ?? null; };
+  return { v, cx, s, row, tails, summary, tick: () => timer(cx), land: async () => { await Promise.all(cx.pending); cx.pending = []; }, entry: () => v.calls.get(key),
     put: (x) => v.calls.set(key, x), late: () => v.calls.set(key, { ...v.calls.get(key), waitAt: -1e9 }) };
 }
 
@@ -143,18 +162,20 @@ test("a call whose input is nowhere in the file is read in full once, whatever c
 test("a read of the whole file that fails is made again only once the session moves, and what was read stays", async () => {
   for (const input of [undefined, CMD]) {
     const p = await readPane({ pad: true });
+    // The input's summary, as a Chat row that read the call leaves it.
+    if (input) p.put({ st: "ok", input, ver: p.s.version });
     p.v.dwant.tail = true;
     p.tick();
     await p.land();
-    // The input's summary, as a Chat row that read the call leaves it.
-    if (input) p.put({ ...p.entry(), input, view: null });
+    expect(p.summary()).toBe(input ? "the whole input is being read" : null);
     const away = `${p.s.file}.away`;
     renameSync(p.s.file, away);
     for (let i = 0; i < 5; i++) { p.tick(); await p.land(); }
     expect(p.tails).toEqual([true, false]);
-    expect(p.entry()).toMatchObject({ out: "12 pass", miss: "failed" });
+    expect(p.entry()).toMatchObject({ out: "12 pass", miss: p.s.version });
     expect(bodyState(p.entry(), "input")).toBe(input ? null : "Could not read this call");
     expect(bodyState(p.entry(), "result")).toBe(null);
+    expect(p.summary()).toBe(input ? "the whole input could not be read" : null);
     renameSync(away, p.s.file);
     p.tick();
     expect(p.tails.length).toBe(2);
@@ -189,3 +210,48 @@ test("a detail read nobody in the Chat waits for leaves the Chat's rows alone, a
   await p.land();
   expect([p.tails.length, p.entry().st, p.v.callVer ?? 0]).toEqual([2, "ok", ver]);
 });
+
+test("a Chat read that comes before the next try does not stand for it", async () => {
+  const p = await readPane({ pad: true });
+  renameSync(p.s.file, `${p.s.file}.away`);
+  p.tick();
+  await p.land();
+  renameSync(`${p.s.file}.away`, p.s.file);
+  p.s.version += 1;
+  // What the Chat's own read leaves of the entry (flushCalls).
+  p.put({ ...p.entry(), st: "ok", out: "12 pass", lines: 1, err: false, ver: p.s.version, view: null });
+  p.tick();
+  await p.land();
+  p.tick();
+  expect([p.tails, p.entry().whole]).toEqual([[false, false], CMD]);
+});
+
+test("a running call with nothing found yet has no input recorded, and one whose input the first read finds owes none", async () => {
+  expect(bodyState({ st: "none", ver: 1, whole: null, miss: "due" }, "input", { open: true })).toBe("No input recorded");
+  const p = await readPane();
+  p.v.dwant.tail = true;
+  p.tick();
+  await p.land();
+  expect([p.tails, p.entry().whole, p.entry().miss]).toEqual([[true], CMD, false]);
+});
+
+// calls.sh prints no whole input of an OpenCode call: there is none to wait for, or to miss.
+test("an OpenCode call says that its whole input is not read, selected while it runs or after a read that failed", async () => {
+  const NONE = "Threads does not read this agent's whole input";
+  const p = await openCodePane();
+  p.v.dwant.tail = true;
+  p.tick();
+  await p.land();
+  expect(p.summary()).toBe(NONE);
+  p.done();
+  for (let i = 0; i < 3; i++) { p.s.version += 1; p.tick(); await p.land(); }
+  expect([p.tails, p.entry().out, p.summary()]).toEqual([[true, true], "12 pass", NONE]);
+  const q = await openCodePane();
+  q.done();
+  renameSync(q.db, `${q.db}.away`);
+  q.tick();
+  await q.land();
+  renameSync(`${q.db}.away`, q.db);
+  for (let i = 0; i < 3; i++) { q.s.version += 1; q.tick(); await q.land(); }
+  expect([q.tails, q.entry().out, q.summary()]).toEqual([[false, true], "12 pass", NONE]);
+}, 60000);
