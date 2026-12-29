@@ -328,7 +328,7 @@ const plainPairs = (pairs) => ["-c", BOOT, "sh", ...pairs];
 function packedPairs([dir, hash, ...pairs]) {
   const texts = [];
   for (let i = 0; i < pairs.length; i += 2) texts.push([pairs[i], pairs[i + 1]]);
-  return packedBoot(dir, hash, texts, execFileSync("sh", packArgs(texts), { encoding: "utf8" }));
+  return packedBoot(dir, hash, execFileSync("sh", packArgs(texts), { encoding: "utf8" }));
 }
 for (const [how, argsOf] of [["as they are", plainPairs], ["packed", packedPairs]]) test(`BOOT writes nowhere but <home>/.cache/agent-threads/core-<hash>, and only the scripts' names (${how})`, () => {
   const m = fakeMachine("m1");
@@ -346,12 +346,15 @@ for (const [how, argsOf] of [["as they are", plainPairs], ["packed", packedPairs
   expect(boot(join(m.root, ".cache/agent-threads", `core-${h}`), h, "main.js", "a")).toBe(2);
   expect(existsSync(join(m.root, "x"))).toBe(false);
   // The names it takes, with texts kept exactly, a newline at the end and a % included.
-  expect(boot(join(m.root, ".cache/agent-threads", `core-${h}`), h, "locate.sh", "a %s\n\n", "core/x.jq", "-n", "core/t.js", "export {};\n", "server/s.js", "// s\n")).toBe(0);
+  expect(boot(join(m.root, ".cache/agent-threads", `core-${h}`), h, "locate.sh", "a %s\n\n", "core/x.jq", "-n", "core/t.js", "export {};\n", "server/s.js", "// s\n", "core/g.sh", "*", "core/e.sh", "", "core/u.pl", "\u0081 \u00b7 \u2014\t\\036 'q\" ")).toBe(0);
   const dir = join(m.root, ".cache/agent-threads", `core-${h}`);
   expect(read(join(dir, "locate.sh"))).toBe("a %s\n\n");
   expect(read(join(dir, "core/x.jq"))).toBe("-n");
   expect(read(join(dir, "core/t.js"))).toBe("export {};\n");
   expect(read(join(dir, "server/s.js"))).toBe("// s\n");
+  expect(read(join(dir, "core/g.sh"))).toBe("*");
+  expect(read(join(dir, "core/e.sh"))).toBe("");
+  expect(read(join(dir, "core/u.pl"))).toBe("\u0081 \u00b7 \u2014\t\\036 'q\" ");
   expect(read(join(dir, ".hash"))).toBe(h);
   expect(list(dir)).toEqual([".hash", "core", "locate.sh", "server"]);
 }, 30000);
@@ -361,20 +364,37 @@ test("packed scripts are the same bytes there, and a machine that cannot unpack 
   const texts = REMOTE_FILES.map((n) => [n, readFileSync(join(modDir, n), "utf8")]);
   const out = execFileSync("sh", packArgs(texts), { encoding: "utf8", maxBuffer: 1 << 26 });
   const dir = coreDir(m.root, HASH);
-  const args = packedBoot(dir, HASH, texts, out);
+  const args = packedBoot(dir, HASH, out);
   const size = (l) => l.reduce((n, a) => n + Buffer.byteLength(a), 0);
   expect(size(args)).toBeLessThan(size(texts.flat()) / 2);
   const run = (a, env = {}) => { try { execFileSync("sh", a, { stdio: "ignore", env: { ...process.env, HOME: m.root, ...env } }); return 0; } catch (e) { return e.status; } };
   expect(run(args, { PATH: onlySh() })).toBe(4);
-  // One text cut short in the middle: nothing is written either, not even the texts before it.
+  // The stream cut short: nothing is written either, not even the texts before the cut.
   expect(run(args.map((a, i) => (i === args.length - 1 ? a.slice(0, 400) : a)))).toBe(4);
   expect(existsSync(dir)).toBe(false);
   expect(run(args)).toBe(0);
   for (const [n, t] of texts) expect(read(join(dir, n)), n).toBe(t);
   expect(read(join(dir, ".hash"))).toBe(HASH);
-  // An answer of the packing that is not a line for each text packs nothing.
-  expect(packedBoot(dir, HASH, texts, "")).toBe(null);
-  expect(packedBoot(dir, HASH, texts.slice(1), out)).toBe(null);
+  // An answer of the packing that is not base64 packs nothing.
+  expect(packedBoot(dir, HASH, "")).toBe(null);
+  expect(packedBoot(dir, HASH, "gzip: no")).toBe(null);
+  // The character that ends each name and text in the stream is in none of them, and no part is
+  // over what Linux takes in one argument.
+  expect(texts.flat().filter((t) => t.includes("\x1e"))).toEqual([]);
+  for (const a of args) expect(a.length).toBeLessThan(128 * 1024);
+}, 30000);
+
+test("unpacking the scripts runs gzip and base64 once there, not once for each script", () => {
+  const m = fakeMachine("m1");
+  const texts = REMOTE_FILES.map((n) => [n, readFileSync(join(modDir, n), "utf8")]);
+  const args = packedBoot(coreDir(m.root, HASH), HASH, execFileSync("sh", packArgs(texts), { encoding: "utf8", maxBuffer: 1 << 26 }));
+  const bin = join(m.root, "bin");
+  const log = join(m.root, "ran");
+  mkdirSync(bin);
+  for (const n of ["gzip", "gunzip", "base64"]) writeFileSync(join(bin, n), `#!/bin/sh\necho ${n} >> "${log}"\nexec "${Bun.which(n)}" "$@"\n`, { mode: 0o755 });
+  execFileSync("sh", args, { stdio: "ignore", env: { ...process.env, HOME: m.root, PATH: `${bin}:${process.env.PATH}` } });
+  expect(read(join(coreDir(m.root, HASH), ".hash"))).toBe(HASH);
+  expect(read(log).trim().split("\n").sort()).toEqual(["base64", "gzip"]);
 }, 30000);
 
 test("every file BOOT sends fits one argument (Linux takes 128 KiB), and all of them 1 MiB", () => {

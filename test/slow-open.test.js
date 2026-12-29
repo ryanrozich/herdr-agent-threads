@@ -142,7 +142,7 @@ test("a long reply comes packed, at under half its bytes, with the same turns; t
     return { got, pages: L.calls.filter((c) => c.name.startsWith("rpc turns end")).map((c) => c.down) };
   };
   const packed = await read();
-  L.here = (args) => (String(args[1]).includes("gunzip") ? { code: 127, stdout: "", stderr: "gunzip: not found" } : null);
+  L.here = (args) => (String(args[1]).includes("base64 --decode") ? { code: 127, stdout: "", stderr: "gunzip: not found" } : null);
   const plain = await read();
   L.here = null;
   expect(plain.got).toBe(packed.got);
@@ -176,7 +176,7 @@ test("the scripts go to a new machine packed, at under half their bytes, and as 
     return L.calls.filter((c) => c.name === "scripts").map((c) => c.up);
   };
   const packed = await first(null);
-  const plain = await first((args) => (args[0] === "-c" && String(args[1]).includes("gunzip") ? { code: 4, stdout: "", stderr: "" } : null));
+  const plain = await first((args) => (args[0] === "-c" && String(args[1]).includes("base64 --decode") ? { code: 4, stdout: "", stderr: "" } : null));
   console.log(`slow-open: scripts packed ${packed}, plain ${plain}`);
   expect(packed.length).toBe(1);
   expect(plain.length).toBe(2);

@@ -804,7 +804,7 @@ async function askMachine(on) {
     // To another machine the scripts go packed, and as they are where they cannot be unpacked.
     const put = (args) => exec("sh", args, on ? { on, timeout: BOOT_MS } : undefined).catch((e) => { threw = e; return null; });
     const p = on ? await exec("sh", packArgs(core.texts)).catch(() => null) : null;
-    const packed = p?.code === 0 ? packedBoot(dir, core.hash, core.texts, p.stdout) : null;
+    const packed = p?.code === 0 ? packedBoot(dir, core.hash, p.stdout) : null;
     let b = packed ? await put(packed) : null;
     if (!threw && (!packed || b?.code === UNBOOT_NO)) b = await put(bootArgs(dir, core.hash, core.texts));
     // A copy that could not run is a machine that went away since its hello, not one that refuses.

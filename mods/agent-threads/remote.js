@@ -149,21 +149,22 @@ export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[!0-9a-f]*) exit 2 ;; 
 
 // The exec arguments that put texts ([name, text] pairs) in dir.
 export const bootArgs = (dir, hash, texts) => ["-c", BOOT, "sh", dir, hash, ...texts.flat()];
-// The same with the texts packed, for a slow link: sh -c UNBOOT sh <BOOT> <dir> <hash> <name>
-// <packed text> .... UNBOOT unpacks each text into BOOT's own arguments and hands over to BOOT,
-// so every check of the folder and of each name, and every write, is BOOT's and unchanged. It
-// writes nothing itself, and exits 4, before BOOT starts, when a text does not unpack (a machine
-// without the tools): the texts are then sent as they are.
-// biome-ignore lint/suspicious/noTemplateCurlyInString: shell text, not a template.
-export const UNBOOT = 'b=$1 d=$2 h=$3; shift 3; n=$#; while [ "$n" -ge 2 ]; do t=$(printf %s "$2" | base64 --decode 2> /dev/null | gunzip 2> /dev/null && printf x) || exit 4; set -- "$@" "$1" "${t%x}"; shift 2; n=$((n - 2)); done; exec sh -c "$b" sh "$d" "$h" "$@"';
+// The same with the texts packed, for a slow link: sh -c UNBOOT sh <BOOT> <dir> <hash> <part> ...,
+// the parts one stream, in base64, of every name and text, each ended by the character 036, which
+// none has. One stream, since unpacking each text by itself runs four programs for each: a second
+// or more on a busy machine. UNBOOT splits it into BOOT's own arguments and hands over to BOOT, so
+// every check of the folder and of each name, and every write, is BOOT's and unchanged. It writes
+// nothing itself, and exits 4, before BOOT starts, when the stream does not unpack whole (a
+// machine without the tools): the texts are then sent as they are.
+export const UNBOOT = 'b=$1 d=$2 h=$3; shift 3; a=$(printf %s "$@" | base64 --decode 2> /dev/null | gzip -dc 2> /dev/null) || exit 4; set -f; IFS=$(printf "\\036"); exec sh -c "$b" sh "$d" "$h" $a';
 export const UNBOOT_NO = 4;
-// Packs the texts on this computer, one line for each; packedBoot makes the arguments of it, or
-// null when it is not a line for each.
-export const packArgs = (texts) => ["-c", 'for t; do printf %s "$t" | gzip -9c | base64 | tr -d "\\n" && echo || exit 1; done', "sh", ...texts.map((x) => x[1])];
-export function packedBoot(dir, hash, texts, stdout) {
-  const lines = String(stdout ?? "").trim().split("\n");
-  if (lines.length !== texts.length || lines.some((l) => !/^[A-Za-z0-9+/=]+$/.test(l))) return null;
-  return ["-c", UNBOOT, "sh", BOOT, dir, hash, ...texts.flatMap(([n], i) => [n, lines[i]])];
+// Packs the texts on this computer; packedBoot makes the arguments of what that printed, in parts
+// under the 128 KB Linux takes in one argument, or null when it is not base64.
+export const packArgs = (texts) => ["-c", 'printf "%s\\036" "$@" | gzip -9c | base64 | tr -d "\\n"', "sh", ...texts.flat()];
+export function packedBoot(dir, hash, stdout) {
+  const all = String(stdout ?? "").trim();
+  if (!/^[A-Za-z0-9+/=]+$/.test(all)) return null;
+  return ["-c", UNBOOT, "sh", BOOT, dir, hash, ...all.match(/.{1,65536}/g)];
 }
 
 // The mod's session server on a machine (server/, run through core/rpc.sh), protocol version 1
