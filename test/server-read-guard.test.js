@@ -22,7 +22,7 @@ function failing() {
   chmodSync(join(dir, "jq"), 0o755);
   const file = join(dir, "s.jsonl");
   writeFileSync(file, `${[user(1, "First"), said(2, "One."), user(3, "Second"), said(4, "Two.")].map((l) => JSON.stringify(l)).join("\n")}\n`);
-  return { file, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } };
+  return { file, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, THREADS_SCRIPT_READ: "1" } };
 }
 
 test("a read that failed part way through adding turns is not added twice by the next read", async () => {
