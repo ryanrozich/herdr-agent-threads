@@ -220,6 +220,7 @@ test("a long count takes several draws, each a few ms, and the card asks for the
   } finally { performance.now = real; }
   expect(drawn.length).toBeGreaterThan(2);
   expect(drawn).toEqual([...drawn].sort((a, b) => a - b));
+  expect(drawn[1]).toBeLessThan(1500);
   expect(drawn.at(-1)).toBe(1500);
   expect(card.held()).toEqual(await cardOf(made(1500)).then((c) => c.read()));
   // As a pane draws it: a count that is not at its end asks for a frame, one that is does not.
