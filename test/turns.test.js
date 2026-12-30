@@ -106,6 +106,7 @@ test("running turn stays open until turn_duration", () => {
 test("formatting", () => {
   expect(fmtTokens(18234)).toBe("18.2k");
   expect(fmtTokens(950)).toBe("950");
+  expect([999949999, 999950000, 2239.8e6].map(fmtTokens)).toEqual(["999.9M", "1B", "2.2B"]);
   expect(fmtDuration(102000)).toBe("1m 42s");
   expect(segments("a\n```\nx\n```").map((s) => s.kind)).toEqual(["md", "code"]);
 });
