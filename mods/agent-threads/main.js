@@ -15948,12 +15948,16 @@ export default class Threads extends View {
       // and left, since its number can be another turn now.
       // The key is the other pane's: this pane finds its own turn with that id (a trim
       // numbers a Chat's tail from 1).
-      const key = !e.id ? null : this.turnIdAt(e.key) === e.id ? e.key : this.keyOfId(e.key, e.id);
+      // Looked for once while it waits (late): that walks the session's turns, and this runs on every draw.
+      const sig = `${e.at}|${e.by}|${this.sessions.map((x) => x.version).join()}`;
+      late = this.selLate?.sig === sig && this.selLate.index === this.baseIndex && this.rowsLate();
+      const key = late || !e.id ? null : this.turnIdAt(e.key) === e.id ? e.key : this.keyOfId(e.key, e.id);
       const have = key != null;
       // A turn the Chat's list has no row for: left while the list is still being built (late), and
       // seen but not taken when it hides the turn. Neither sends the Chat's own turn back.
       const pick = have && !e.auto && !this.trajPane && this.sel !== key;
-      late = pick && !this.baseIndex?.has(key) && this.rowsLate();
+      late ||= pick && !this.baseIndex?.has(key) && this.rowsLate();
+      this.selLate = late ? { sig, index: this.baseIndex } : null;
       // A turn this pane has not read yet: wait for it a little, then let it go.
       if (!late && (have || !e.id || Date.now() - e.at > SEL_WAIT)) this.selSeenAt = e.at;
       // A follow's own move (auto): the Chat leaves the Trajectory's, which never stops its follow,
@@ -15961,7 +15965,7 @@ export default class Threads extends View {
       if (have && e.auto && (!this.trajPane || this.tfollow === false)) return false;
       if (have && !late && (!pick || this.chatShows(key))) {
         // As this pane would send it (below), so it does not send it back.
-        this.selSent = `${key}|${e.id}|${Boolean(e.auto)}`;
+        this.selSent = this.sentAs(key, e.id, Boolean(e.auto));
         if (this.trajPane) {
           if (this.turnOfRow(this.tsel) !== key) {
             this.tsel = key;
@@ -15993,17 +15997,21 @@ export default class Threads extends View {
     // The follow's own move does not go over a pick that waits for the Chat's rows.
     if (late && auto) return false;
     const was = this.selSent;
-    this.selSent = `${mine}|${id}|${auto}`;
+    this.selSent = this.sentAs(mine, id, auto);
     if (this.selSent === was) return false;
     // The turn sent or taken last, under another number (turns came in before it, or went): no pick.
     // Sent as one, it took the other pane off a turn its reader had just gone to (Home). This pane's
     // own entry gets the number and keeps its time, and the other pane's is left.
-    const moved = Boolean(e) && was?.slice(was.indexOf("|")) === `|${id}|${auto}`;
-    if (moved && e.by !== this.selId) return false;
+    const turnOf = (x) => x?.slice(x.indexOf("|"));
+    const moved = turnOf(was) === turnOf(this.selSent);
+    if (moved && e?.by !== this.selId) return false;
     const keep = Object.fromEntries(Object.entries(map).filter(([k, v]) => k !== this.terminal && Date.now() - (v?.at ?? 0) < DAY_MS));
     setShared(SEL_KEY, { ...keep, [this.terminal]: { key: mine, id, by: this.selId, at: moved ? e.at : Date.now(), pane: this.trajPane ? "trajectory" : "chat", ...(auto ? { auto } : {}) } });
     return false;
   }
+
+  // A selected turn as syncSel sent or took it: its key, then what stays when its number changes.
+  sentAs(key, id, auto) { return `${key}|${this.sessions[Number(key.split(":")[0])]?.id}|${id}|${auto}`; }
 
   // The id of the selected turn, worked out again only when the key or its session changed:
   // turnIdAt walks the session's turns, and syncSel runs on every draw.

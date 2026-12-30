@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { droppedOf } from "../mods/agent-threads/budget.js";
 import { pageOlder } from "../mods/agent-threads/endwin.js";
 import { claudeOn, cleanup, endServer, ID, idle, paneOn, secondPane, turnLines, waitFor } from "./endwin-harness.js";
-import { fakeMachine, frame, setup, state } from "./render-harness.js";
+import { fakeMachine, frame, setup, state, Threads } from "./render-harness.js";
 
 setup();
 setDefaultTimeout(60000);
@@ -91,19 +91,57 @@ async function chatOf(n) {
 
 test("a Chat whose rows are still being built takes the Inspector's turn once they are, however long that is", async () => {
   const { v } = await chatOf(120);
-  const [own, rows, index, build] = [v.sel, v.baseRows, v.baseIndex, v.rowBuild];
+  const [own, index, rowBuild] = [v.sel, v.baseIndex, v.rowBuild];
   expect(own).not.toBe("0:1");
-  Object.assign(v, { baseRows: rows.slice(-8), baseIndex: new Map([...index].filter(([k]) => k !== "0:1")), rowBuild: null });
-  const at = Date.now() - 60000;
-  v.selSeenAt = at - 1;
-  pickIn(v, "0:1", at);
-  for (let i = 0; i < 3; i++) expect(v.syncSel()).toBe(false);
-  expect(v.sel).toBe(own);
-  expect(state.shared[SEL][v.terminal]).toMatchObject({ key: "0:1", by: "insp" });
-  Object.assign(v, { baseRows: rows, baseIndex: index, rowBuild: build });
+  const { rowsKey } = v;
+  // Each way the rows can be behind: none built, a build under way, one due, older than the session.
+  const behind = [{ rowBuild: null }, { rowJob: {} }, { rowsKey: null }, { rowBuild: { ...rowBuild, vers: [-1] } }];
+  for (const [i, how] of behind.entries()) {
+    v.sel = own;
+    v.selSent = v.sentAs(own, v.turnIdAt(own), false);
+    Object.assign(v, { baseIndex: new Map([...index].filter(([k]) => k !== "0:1")) }, how);
+    const at = Date.now() - 60000 + i;
+    v.selSeenAt = at - 1;
+    pickIn(v, "0:1", at);
+    let walks = 0;
+    v.turnIdAt = (key) => { walks++; return Threads.prototype.turnIdAt.call(v, key); };
+    for (let k = 0; k < 5; k++) expect(v.syncSel()).toBe(false);
+    delete v.turnIdAt;
+    // The turn is looked for once, and once the Chat's own.
+    expect(walks).toBeLessThan(3);
+    expect(v.sel).toBe(own);
+    expect(state.shared[SEL][v.terminal]).toMatchObject({ key: "0:1", by: "insp" });
+    // Done in a new index, or in the one there was (spliceRows).
+    if (i % 2) v.baseIndex.set("0:1", index.get("0:1"));
+    else v.baseIndex = index;
+    Object.assign(v, { rowBuild, rowJob: null, rowsKey });
+    expect(v.syncSel()).toBe(true);
+    expect([v.sel, v.follow]).toEqual(["0:1", false]);
+    expect(state.shared[SEL][v.terminal]).toMatchObject({ key: "0:1", by: "insp" });
+  }
+});
+
+test("a turn the Chat already has a row for is taken at once, with a build under way", async () => {
+  const { v } = await chatOf(120);
+  pickIn(v, "0:30", Date.now() + 1000);
+  v.rowJob = {};
   expect(v.syncSel()).toBe(true);
-  expect([v.sel, v.follow]).toEqual(["0:1", false]);
-  expect(state.shared[SEL][v.terminal]).toMatchObject({ key: "0:1", by: "insp" });
+  expect(v.sel).toBe("0:30");
+  v.rowJob = null;
+});
+
+test("a turn under another number is no pick when the entry is gone, and the same turn id in another session is one", async () => {
+  const { v } = await chatOf(120);
+  const [own, id] = [v.sel, v.turnIdAt(v.sel)];
+  v.selAuto = null;
+  // The entry is let go after a day, by any terminal's write.
+  state.shared[SEL] = {};
+  v.selSent = v.sentAs(own, id, false).replace(own, "0:7");
+  v.syncSel();
+  expect(state.shared[SEL][v.terminal]).toBeUndefined();
+  v.selSent = v.sentAs(own, id, false).replace(own, "1:7").replace(v.current().id, "another-session");
+  v.syncSel();
+  expect(state.shared[SEL][v.terminal]).toMatchObject({ key: own, id, by: v.selId });
 });
 
 test("while the Chat waits for its rows, its reader's own pick is sent and stands, and its follow's move is not", async () => {
