@@ -2,7 +2,7 @@
 // pane opens and resizes to, the probe for a weight, and the widths kept for a pane that comes
 // back to them. Moved whole from render.test.js, in the order they had there; helpers that more
 // than one render file uses are in test/render-shared.js.
-import { test, expect } from "bun:test";
+import { test, expect, spyOn } from "bun:test";
 import { keepingWeight, weightLine, weightFor, weightNear, REWRAP_PAUSE_MS } from "../mods/agent-threads/ui.js";
 
 import {
@@ -875,6 +875,15 @@ test("a second drag holds the column too: the draw asked for once the pane is st
 
 test("the hold is for a conversation whose last full re-wrap took over 150 ms, or, before one has finished, one of over 500 turns", async () => {
   const { v, cx } = await longSession(60);
+  // By a clock a hundred times slower: on a busy machine these 60 turns took over 150 ms too.
+  const real = performance.now.bind(performance);
+  const t0 = real();
+  const slow = spyOn(performance, "now").mockImplementation(() => t0 + (real() - t0) / 100);
+  try {
+    slowHold(v, cx);
+  } finally { slow.mockRestore(); }
+});
+function slowHold(v, cx) {
   v.debug = false;
   const size = (w) => {
     H.rec = [];
@@ -894,14 +903,8 @@ test("the hold is for a conversation whose last full re-wrap took over 150 ms, o
   expect(v.widthHeld).toBe(false);
   // The re-wrap at 500, a width not kept, is timed until nothing is left to do.
   expect(v.rewrap?.full).toBe(true);
-  // Until the probe has nothing left (it tries each part three times here, with no sizes). By a
-  // clock a hundred times slower: on a busy machine these 60 turns took over 150 ms too.
-  const real = performance.now;
-  const done = () => {
-    const t0 = real.call(performance);
-    performance.now = () => t0 + (real.call(performance) - t0) / 100;
-    try { settleRows(v, cx); for (let i = 0; i < 100 && v.rewrap; i++) draw(v, cx); } finally { performance.now = real; }
-  };
+  // Until the probe has nothing left (it tries each part three times here, with no sizes).
+  const done = () => { settleRows(v, cx); for (let i = 0; i < 100 && v.rewrap; i++) draw(v, cx); };
   done();
   expect(v.rewrap).toBe(null);
   expect(v.rewrapMs).toBeGreaterThan(0);
@@ -936,7 +939,7 @@ test("the hold is for a conversation whose last full re-wrap took over 150 ms, o
     v.sessions = [{ turns: { length: 300 } }, { turns: { length: 200 } }];
     expect(v.rewrapCostly()).toBe(false);
   } finally { v.sessions = saved; }
-});
+}
 
 test("a column width seen before is not walked again by the probe, and the walk waits while rows are built", async () => {
   const { v, cx } = await longSession(300);
