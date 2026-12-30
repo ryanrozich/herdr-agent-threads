@@ -16574,10 +16574,13 @@ export default class Threads extends View {
         // In Herdr 0.1.21 on Linux an overflow_scrollbar() area scrolls sideways only. This one scrolls
         // both ways and draws no bar: its bars are elements beside it (scrollBars), from the first
         // turn of the wheel. Drawn with the area's first frame they warn in Herdr's log.
-        .relative().child(v_flex().id(area).flex_1().min_h(0).overflow_scroll().px(12).py(8).gap(6)
+        .relative().child(v_flex().id(area).flex_1().min_h(0).overflow_scroll()
           .on_scroll_wheel((_e, cx) => { if (pg?.handle) wake(_e, cx); if (this.dbars !== area) { this.dbars = area; cx.notify(); } })
           .when(Boolean(pg?.handle), (el) => el.track_scroll(pg.handle))
-          .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out")))
+          // The space around the text is this element's: Herdr counts an area's own twice, and a
+          // text that fits would scroll by it.
+          .child(v_flex().id("th-traj-detail-in").flex_none().self_start().px(12).py(8).gap(6)
+            .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out"))))
         .children(this.dbars === area ? scrollBars(area) : []))
       .when(place === "line" && !sheet, (el) => el.child(addButtons(h_flex().id("th-traj-detail-buttons").flex_none().h(35).px(12).gap(6).items_center().border_t(1).border_color(t.border), tab)));
   }

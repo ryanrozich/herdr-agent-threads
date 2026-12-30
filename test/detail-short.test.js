@@ -1,0 +1,30 @@
+// bun test: a call's Output that fits the Inspector's detail does not scroll (issue 904). What
+// Herdr does with an area is not in the harness: Herdr 0.1.21 counts the space an area has around
+// its content twice, so the area has none, and the element in it has it.
+import { expect, test } from "bun:test";
+import { callView } from "../mods/agent-threads/detail.js";
+import { frame, ownOf, scripted, setup } from "./render-harness.js";
+
+setup();
+
+const at = (s) => new Date(Date.UTC(2026, 10, 1, 9, 0) + s * 1000).toISOString();
+
+for (const tab of ["result", "input"]) {
+  test(`the area that scrolls a call's ${tab === "input" ? "Input" : "Output"} has no space of its own around the text`, async () => {
+    const { v, cx } = await scripted([{ k: "p", o: "human", t: "Print it", ts: at(0) }, { k: "u", n: "Bash", id: "toolu_1", in: "print", ts: at(1) },
+      { k: "x", id: "toolu_1", ts: at(2), f: false }, { k: "t", t: "Done." }, { k: "d", ms: 9000, ts: at(9) }]);
+    Object.assign(v, { debug: false, width: 960, paneW: 960 });
+    v.enterTraj();
+    Object.assign(v, { trajPane: true, trajDock: "right", rootH: 720, tlistH: 526, tdetail: true, dtab: tab });
+    for (let k = 0; k < 2; k++) { v.tsel = v.ledgerRows().find((r) => r.tool).key; frame(v, cx); }
+    const e = { st: "ok", input: "print", whole: "print", wholeLen: 5, out: "one line", lines: 1, err: false };
+    v.calls.set(v.dwant.key, { ...e, view: callView(e, true) });
+    const c = frame(v, cx);
+    const area = c.find((x) => x[0] === "id" && String(x[1]).startsWith("th-traj-detail-scroll"))[1];
+    const space = (id) => ownOf(c, id).filter((x) => /^(p|px|py|pt|pb|pl|pr|gap)$/.test(x[0])).map((x) => [x[0], x[1]]);
+    expect(space(area)).toEqual([]);
+    expect(space("th-traj-detail-in")).toEqual([["px", 12], ["py", 8], ["gap", 6]]);
+    // As wide as its text, so a long line still scrolls the area sideways.
+    expect(ownOf(c, "th-traj-detail-in").map((x) => x[0])).toContain("self_start");
+  });
+}
