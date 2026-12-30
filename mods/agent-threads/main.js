@@ -170,6 +170,7 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
+import { LOOK_LOST, askAnew, askOnce, askOwner, askStep, asking, lookLost, sweepAsks } from "./onceask.js";
 import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, sumsBefore, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
@@ -862,8 +863,12 @@ function forgetMachine(on, m = null) {
   const was = machines().get(on);
   if (m && was && was.m !== m) return false;
   machines().delete(on);
+  askAnew(askKey(on));
   return true;
 }
+// The question machineOf asks once for the window (onceask.js), and a server's start (startServer).
+const askKey = (on) => `machine ${on ?? ""}`;
+const startKey = (on) => `start ${on ?? ""}`;
 // The machines whose scripts a call found missing: their next look writes them all again.
 const rewrite = () => (windowState().rewrite ??= new Set());
 // How long Herdr lets the copy of the scripts to a machine run: half a megabyte where it cannot
@@ -889,7 +894,7 @@ async function askMachine(on, hi = null) {
   if (!m.hashOk || rewrite().has(on)) {
     said = [];
     // To another machine the scripts go packed, and as they are where they cannot be unpacked.
-    const put = (args) => exec("sh", args, on ? { on, timeout: BOOT_MS } : undefined).catch((e) => { threw = e; return null; });
+    const put = (args) => (askStep(askKey(on), BOOT_MS), exec("sh", args, on ? { on, timeout: BOOT_MS } : undefined).catch((e) => { threw = e; return null; }));
     const p = on ? await exec("sh", packArgs(core.texts)).catch(() => null) : null;
     const packed = p?.code === 0 ? packedBoot(dir, core.hash, p.stdout) : null;
     let b = packed ? await put(packed) : null;
@@ -921,7 +926,7 @@ async function helloOnce(on, dir, hash) {
   let r = null;
   const t0 = Date.now();
   for (let n = 0; n < (on ? CALL_TRIES : 1) && r?.code !== 0 && !SERVER_WHY[r?.code] && Date.now() - t0 < AGAIN_SPAN_MS; n++)
-    r = await exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], on ? { on, timeout: HELLO_MS } : undefined).catch(() => null);
+    askStep(askKey(on), HELLO_MS), r = await exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], on ? { on, timeout: HELLO_MS } : undefined).catch(() => null);
   return helloSaid(r, hash);
 }
 // What a hello's result says: { h } or { why, code }.
@@ -931,6 +936,7 @@ function helloSaid(r, hash) {
   return h.ok ? { h } : { why: "version" };
 }
 async function helloServer(on, dir, hash, said = []) {
+  askStep(askKey(on));
   const got = await askServer(on, dir, hash, said);
   if (!got.server) serverOff(on);
   return got;
@@ -998,11 +1004,8 @@ const SERVER_START_FAR_MS = 10000;
 // dropped link gets hundreds of calls in the 10 s. ask: what asks whether it answers (wsOnce on
 // this computer).
 function startServer(on, dir, hash, ask = helloOnce) {
-  const starts = (windowState().serverStarts ??= new Map());
-  if (starts.has(on)) return starts.get(on);
-  const p = startServerNow(on, dir, hash, ask).catch(() => false).finally(() => starts.delete(on));
-  starts.set(on, p);
-  return p;
+  askStep(askKey(on));
+  return askOnce(startKey(on), () => startServerNow(on, dir, hash, ask).catch(() => false), { owner: askOwner(askKey(on)), lost: false });
 }
 // On this computer only the window's link asks for a server, so a start ends, with no terminal run,
 // once the window has none (the switch turned off). One opened meanwhile joins it.
@@ -1150,11 +1153,13 @@ function serverAddr(file) {
   const harness = harnessOfFile(file);
   return harness === "opencode" ? { file, harness, db: dbOfFile(file), oid: idOfFile(file) } : { file, harness };
 }
-async function machineOf(on, said = null) {
+// owner: the pane that asks (its entry in the window's registry), so that its question is taken for lost
+// when it closes (onceask.js).
+async function machineOf(on, said = null, owner = null) {
   const map = machines();
   const was = map.get(on);
-  if (was && Date.now() - was.at < MACHINE_MS) return was.ask;
-  const ask = askMachine(on, said);
+  if (was && Date.now() - was.at < MACHINE_MS && (was.m || asking(was.ask))) return was.m ?? was.ask;
+  const ask = askOnce(askKey(on), () => askMachine(on, said), { owner });
   map.set(on, { ask, at: Date.now() });
   const m = await ask;
   const rec = map.get(on);
@@ -1194,14 +1199,14 @@ async function heldIds(at, root, pid) {
 // then the transcripts for the folder (a guess, with up to five to choose from).
 // A terminal on another machine ("m1/t4") is looked up the same way on that machine, and what
 // is found carries its name (on).
-async function resolve(address, claudeHome, current = null, shown = null, left = null) {
+async function resolve(address, claudeHome, current = null, shown = null, left = null, owner = null) {
   const { on } = splitAddress(address);
   if (!on) return resolveOn(null, address, claudeHome, current, shown, left);
   if (!terminals().some((t) => t.address === address)) return { kind: "gone" };
   // Herdr is asked of the terminal while the machine is: neither needs the other's answer, and
   // each is a round trip.
   const get = hc(["get", address, "--json"]).then((r) => r, (e) => ({ threw: e }));
-  const m = await machineOf(on);
+  const m = await machineOf(on, null, owner);
   if (!m) return { kind: "remote", on, unreachable: true, why: lostWhy().get(on) ?? null };
   if (!m.ok) return { kind: "remote", on, missing: m.missing };
   if (!m.ready) return { kind: "remote", on, unwritable: true };
@@ -1966,6 +1971,7 @@ export default class Threads extends View {
       // (budget.js sweepGhosts), unless this timer itself was held up (a sleep).
       if (this.mem) { const at = Date.now(); if (this.lastTick == null || at - this.lastTick <= TICK_GAP) sweepGhosts(this.mem, at); this.mem.beat = at; pruneWindow(); }
       this.watchRead(cx);
+      this.lookWatch(cx);
       this.wsTend(cx);
       if (this.readHeld && !this.prefsLoaded) { this.prefsLate = true; this.read(cx); }
       // While the window is not on screen, only the beat above, a read already under way and a
@@ -3073,6 +3079,10 @@ export default class Threads extends View {
     if (splitAddress(this.terminal ?? "").on && this.mem && !windowState().panes.has(this.mem)) return;
     if (this.resolving) { this.resolveAgain = true; return; }
     this.resolving = true;
+    this.lookAt = Date.now();
+    // A lookup taken for lost (lookWatch) that comes back after all finds another in its place.
+    const mine = (this.lookNo = (this.lookNo ?? 0) + 1);
+    const over = () => this.forgotten || mine !== this.lookNo;
     cx.spawn(async (cx) => {
       try {
         do {
@@ -3080,7 +3090,7 @@ export default class Threads extends View {
           // pick() bumps the generation: a lookup that started before it is dropped and
           // the loop runs again for the picked file.
           const gen = this.resolveGen ?? 0;
-          const look = () => resolve(this.terminal, this.claudeHome, this.current()?.id ?? null, this.current()?.file ?? null, this.current()?.leftFile ?? null);
+          const look = () => { this.lookAt = Date.now(); return resolve(this.terminal, this.claudeHome, this.current()?.id ?? null, this.current()?.file ?? null, this.current()?.leftFile ?? null, this.mem); };
           // The span of the tries is counted from before the first (LOST_SPAN_MS).
           const t0 = Date.now();
           let r = this.pinned ? this.pinnedResult() : await look();
@@ -3091,25 +3101,39 @@ export default class Threads extends View {
           // Retry is a person's ask: the full number of tries.
           const quiet = Boolean(this.res?.unreachable || this.lost) && !this.lostAsked;
           this.lostAsked = false;
-          while (r.unreachable && !quiet && tries < LOST_TRIES && Date.now() - t0 < LOST_SPAN_MS && !this.forgotten && gen === (this.resolveGen ?? 0)) {
+          while (r.unreachable && !quiet && tries < LOST_TRIES && Date.now() - t0 < LOST_SPAN_MS && !over() && gen === (this.resolveGen ?? 0)) {
             await cx.sleep(LOST_WAIT_MS * tries);
+            if (over()) return;
             tries++;
             r = await look();
           }
-          if (r.unreachable) { r = { ...r, tries: quiet ? ((this.lost ?? this.res).tries ?? 1) + 1 : tries }; this.lostAt = Date.now(); if (!quiet) this.lostSince = this.lostAt; }
           // Closed meanwhile (forget): no session is adopted into a pane that is gone.
-          if (this.forgotten) return;
+          if (over()) return;
+          this.lookStalls = 0;
+          if (r.unreachable) { r = { ...r, tries: quiet ? ((this.lost ?? this.res).tries ?? 1) + 1 : tries }; this.lostAt = Date.now(); if (!quiet) this.lostSince = this.lostAt; }
           if (gen !== (this.resolveGen ?? 0)) { this.resolveAgain = true; continue; }
           this.adopt(r, cx);
           this.wsLeave();
         } while (this.resolveAgain);
       } catch (e) {
-        if (!this.forgotten) this.res = { kind: "error", error: String(e?.message ?? e) };
+        if (!over()) this.res = { kind: "error", error: String(e?.message ?? e) };
       } finally {
-        if (!this.forgotten) { this.resolving = false; cx.notify(); }
+        if (!over()) { this.resolving = false; cx.notify(); }
       }
     });
   }
+  // On the 1 s timer: a lookup that gives no sign any more (its work ended with another pane's, or in
+  // the middle of a step) is made again, and a pane with nothing to show says so meanwhile.
+  lookWatch(cx) {
+    sweepAsks();
+    const { on } = splitAddress(this.terminal ?? "");
+    if (!lookLost(this, askKey(on))) return;
+    if (on && !this.current()) { this.res = { kind: "remote", on, unreachable: true, why: LOOK_LOST, tries: this.lookStalls }; this.lostSince ??= Date.now(); }
+    this.lookAnew(cx);
+    cx.notify();
+  }
+  // Looks again whatever lookup is under way (a person's Retry, or lookWatch).
+  lookAnew(cx) { this.lookNo = (this.lookNo ?? 0) + 1; this.resolving = false; this.resolve(cx); }
 
   // The session's machine is read by slice 1's reader since its server gave no answer: the
   // server is asked again once that is due (serverAgain), and one that answers is read from now
@@ -3128,11 +3152,11 @@ export default class Threads extends View {
     // A wait like the extractor's, not a stalled read (watchRead).
     this.readWaiting = true;
     this.readBeat = t0;
-    let m = await machineOf(on).catch(() => null);
+    let m = await machineOf(on, null, this.mem).catch(() => null);
     this.reachTries = 1;
     for (let n = 1; !m && n < LOST_TRIES && Date.now() - t0 < LOST_SPAN_MS && live() && !this.forgotten; n++) {
       await cx.sleep(LOST_WAIT_MS * n);
-      m = await machineOf(on).catch(() => null);
+      m = await machineOf(on, null, this.mem).catch(() => null);
       this.reachTries = n + 1;
     }
     if (live()) { this.readWaiting = false; this.readBeat = Date.now(); }
@@ -3156,7 +3180,7 @@ export default class Threads extends View {
     const lost = this.lostNow();
     if (!lost) return null;
     return [t?.blocked, "alert", `${lost.on} can't be reached`, `${lostFoot(lost) ?? "Herdr could not run a command there."} The turns read so far stay here, and Threads keeps looking again by itself.`,
-      () => [this.button(t, "th-retry", "Retry", (_e, cx) => { forgetMachine(lost.on); this.lostAsked = true; this.resolve(cx); const read = this.current()?.lost; if (read) read.since = Date.now(); if (read && !this.reading) this.read(cx); cx.notify(); }, "refresh")]];
+      () => [this.button(t, "th-retry", "Retry", (_e, cx) => { forgetMachine(lost.on); this.lostAsked = true; this.lookAnew(cx); const read = this.current()?.lost; if (read) read.since = Date.now(); if (read && !this.reading) this.read(cx); cx.notify(); }, "refresh")]];
   }
 
   pinnedResult() {
@@ -4824,7 +4848,7 @@ export default class Threads extends View {
             }
             continue;
           }
-          const m = await machineOf(s.on);
+          const m = await machineOf(s.on, null, this.mem);
           // Gone while nothing is read (an idle session): a read finds that out, asks again and
           // says so. The first answer after that takes the banner away, with no wait for the timer.
           if (!m && !s.lost && !this.lost && !this.reading && !this.resolving && !this.resting) this.read(cx);
@@ -13382,7 +13406,7 @@ export default class Threads extends View {
   // asks it again), or the session is found and not read yet.
   remoteEmpty(t, r) {
     const on = r.on ?? splitAddress(this.terminal).on ?? "That machine";
-    const retry = () => [this.button(t, "th-retry", "Retry", (_e, cx) => { forgetMachine(r.on); this.lostAsked = true; if (r.unreachable && !this.current()) this.res = { kind: "resolving" }; this.resolve(cx); cx.notify(); }, "refresh")];
+    const retry = () => [this.button(t, "th-retry", "Retry", (_e, cx) => { forgetMachine(r.on); this.lostAsked = true; if (r.unreachable && !this.current()) this.res = { kind: "resolving" }; this.lookAnew(cx); cx.notify(); }, "refresh")];
     if (r.missing?.includes("jq")) return this.empty(t, "cpu", `${on} needs Node.js or jq to read sessions`, "Install either one there, then Retry.", null, retry());
     if (r.unreachable) return this.empty(t, "cpu", `${on} can't be reached`, "Herdr could not run a command there. Check that it is connected, then Retry.", lostFoot(r), retry());
     if (r.unwritable) return this.empty(t, "cpu", `${on} would not take the reader's scripts`, "They go in ~/.cache/agent-threads on that machine. Check that the folder can be written, then Retry.", null, retry());
@@ -13446,7 +13470,7 @@ export default class Threads extends View {
             .child(div().text_size(12).text_color(t.foreground).child(x.what))
             .child(div().text_size(11).font_family(this.mono()).text_color(t.dim).child(x.detail))))))
       .child(h_flex().gap(6).flex_wrap()
-        .child(this.button(t, "th-retry", "Retry", (_e, cx) => { this.res = { kind: "resolving" }; this.resolve(cx); cx.notify(); }, "refresh"))
+        .child(this.button(t, "th-retry", "Retry", (_e, cx) => { this.res = { kind: "resolving" }; this.lookAnew(cx); cx.notify(); }, "refresh"))
         .children(this.chooseButton(t, r.choices))
         .children(this.closeButtons(t)))
       .when(!r.harness, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("Starting claude with --resume, or upgrading Claude Code, makes the match exact.")));
