@@ -417,7 +417,7 @@ A heading (`trh`) also has:
 | `going` | The turn is running (the request said `going` and this is the newest turn). |
 | `timed` | Its steps have times. When `false` every step's `start` and `dur` is `null`. |
 | `interrupted` | The turn was interrupted. |
-| `agent` | The prompt came from another agent, not the user. |
+| `agent` | The prompt is not the user's: another agent sent it, or a sender rule marked it (its step has `rule`). |
 | `stale`, `lastAt` | The turn has no end and is not running, and when its last event was recorded (milliseconds since 1970, else `null`). |
 | `reading` | The session is still being read and this is the last turn read so far. |
 | `partial` | The turn has calls the reader did not keep, so `fails` is a least count. |
@@ -439,7 +439,8 @@ A step (`tr`) also has:
 | `out` | For a call: the first line of its result, when the reader kept one. |
 | `by` | For a `text` or a `reply`: the model response that wrote it. A string is that response's id, the key of its count in the turn's `usage` (which may not hold it: a response with no count); a number is its place among the turn's token counts (the values of `usage`, in order), for an agent whose session does not name a text's response. Left out when the session does not say. |
 | `sub` | For a subagent call: `{ "state", "tokens", "span" }`. `span` is the time in ms from the call's line to its result's, or `null` when either has no time; the row's `dur` is the subagent's own figure for its run where it gave one, which can be longer. A row from a server before `span` has none. |
-| `sender` | For a prompt from another agent: its name, else `null`. |
+| `sender` | For a prompt from another agent, or one a sender rule marked: the sender's name, else `null`. |
+| `rule` | `true` for a prompt typed in the terminal that a sender rule marked as an agent's. A row from a server before this field has none. |
 | `notice` | `true` for a turn that started by itself (a task notification, a goal). |
 | `open` | `true` for a call with no result yet. |
 | `noResult` | `true` for a subagent whose outcome was not recorded. |
