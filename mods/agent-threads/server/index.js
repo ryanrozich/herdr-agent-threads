@@ -13,7 +13,7 @@ import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { apply, matchPlace, searchHead, newSession, remarkSenders } from "../core/turns.js";
+import { apply, hiddenBy, matchPlace, searchHead, newSession, remarkSenders } from "../core/turns.js";
 import { CHUNK, READ_CHUNK, readSession } from "../core/read.js";
 import { turnBy } from "../core/held.js";
 import { turnIds } from "../core/ids.js";
@@ -47,6 +47,8 @@ const WATCH_KEEP_MS = 30000;
 export const READ_GAP_MS = 250;
 // How long a search's subscription waits after a fault before it looks again (searchpush.js).
 const SEARCH_RETRY_MS = 1000;
+// How long after its deadline a search that has not answered is given up.
+const SEARCH_LATE_MS = 1000;
 // The sessions held stay while they take no more than KEEP_BYTES of memory together (heldBytes).
 // Past it the ones unused for ACTIVE_MS go, the one asked for longest ago first; one with a
 // follow out, a read or a marking going stays, and counts as used when that ends. A cursor
@@ -497,7 +499,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   }
   // Waits for a pull, at most ms, and no longer than the request lives (signal); rejects when
   // the pull failed within that time. The pull itself goes on: it is the session's, not the
-  // request's.
+  // request's. True when it was done in time.
   const pulled = (e, ms, signal = null) => within(pull(e), ms, signal);
   // Waits for a promise, at most ms and no longer than the request lives; rejects when it
   // failed within that time.
@@ -506,7 +508,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     let off = null;
     const timeout = new Promise((r) => { t = later(ms, r); });
     const ended = new Promise((r) => { off = () => r(); signal?.addEventListener("abort", off, { once: true }); });
-    try { await Promise.race([p, timeout, ended]); } finally { cancel(t); signal?.removeEventListener("abort", off); }
+    try { return await Promise.race([p.then(() => true), timeout, ended]) === true; } finally { cancel(t); signal?.removeEventListener("abort", off); }
   }
   // How long a request waits for a read: its wait_ms, and no longer than its deadline.
   const waitOf = (req) => Math.min(req.wait_ms ?? WAIT_DEFAULT, req.deadline_ms ?? DEADLINE_MAX);
@@ -1186,9 +1188,11 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   const scans = new Map();
   // The pause between two slices: one turn of the loop (a test passes its own, to act in it).
   const searchPause = searchBreath ?? (() => new Promise((r) => setImmediate(r)));
-  // signal: the request's own; once it is ended (cancel, a deadline, a closed connection) the
-  // scan stops at its next pause and handle answers for it.
+  // signal: the request's own; once it is ended (cancel, a closed connection) the scan stops at
+  // its next pause and handle answers for it. A deadline ends the scan itself, after the slice it
+  // is in: it answers the matches so far (partial) and the next to go on from.
   async function search(req, signal = null) {
+    const end = req.deadline_ms == null ? Infinity : now() + req.deadline_ms;
     const key = `${req.file}\u0000${req.stream}`;
     const gone = () => JSON.stringify(failure(req.id, "cancelled", "a newer search took this one's place", req.v));
     // The stream's newest seq: the one remembered, or that of a scan still under way when the
@@ -1207,20 +1211,29 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     scans.set(key, others.add(mine));
     const live = () => !closed && !mine.over && (streams.get(key) ?? req.seq) === req.seq;
     try {
-      return await scan(req, live, gone, signal);
+      return await scan(req, live, gone, signal, end);
     } finally {
       others.delete(mine);
       if (!others.size && scans.get(key) === others) scans.delete(key);
     }
   }
-  async function scan(req, live, gone, signal) {
+  async function scan(req, live, gone, signal, end) {
     const e = entryOf(req);
     // The first page reads what is new on disk first, as turns does; a later page goes on from it.
-    if (!e.s.loaded || !req.after) await pulled(e, waitOf(req), signal);
+    const read = (!e.s.loaded || !req.after) && await pulled(e, waitOf(req), signal);
     if (signal?.aborted) return null;
     if (!live()) return gone();
     const limit = req.limit ?? SEARCH_PAGE;
     const matches = [];
+    // The request's own sender rules, not the session's: the search only answers by them, so
+    // two clients with rules of their own do not mark the session over each other.
+    // A rule may take many steps on a prompt, so with any a slice also ends by time (markMs), as
+    // marking a session does.
+    const rules = req.senders != null ? parseSenders(req.senders).rules : null;
+    let until = performance.now() + markMs;
+    const late = () => Boolean(rules?.length) && performance.now() >= until;
+    const breathe = async () => { await searchPause(); until = performance.now() + markMs; };
+    const found = (t, n, place) => matches.push({ n, in: place, ...(rules && hiddenBy(rules, t, s.turns) ? { hidden: true } : {}) });
     let s = e.s;
     const version = s.version;
     // The state the scan starts from: a later search with it as since looks at what changed.
@@ -1229,6 +1242,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     // change after it; a later page goes on from after.
     const from = req.after ? req.after : req.since != null && !stale(e, req.since) ? searchHead(s.turns, parseSeq(req.since.seq).version) : 0;
     let n = from;
+    // Past the deadline. Looked at after a slice and never before the first, so every page goes on.
+    let past = false;
     // A session with an index: the index names the turns that can hold q among the oldest it
     // answers for, each is checked as the scan checks it, and the scan below takes the rest
     // (the newest turns, all of them when the index stops answering, and the rest of the page
@@ -1243,39 +1258,48 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       const got = index.candidates(e, req.q, n, cover, batch);
       if (!got) break;
       const n0 = n;
+      // The turn a slice ended at by time: the index is asked again from there.
+      let cut = false;
       for (const c of got.list) {
         const t = turnBy(s.turns, c);
         const place = t ? matchPlace(s.turns, t, req.q) : null;
         n = c;
-        if (place) matches.push({ n, in: place });
+        if (place) found(t, n, place);
         if (matches.length >= limit) break;
+        if (late()) { cut = true; break; }
       }
       if (matches.length >= limit) break;
       const dense = got.list.length * INDEX_DENSE >= got.end - n0;
       batch = searchSlice;
-      n = got.end;
-      await searchPause();
+      if (!cut) n = got.end;
+      await breathe();
       if (signal?.aborted) return null;
       if (!live()) return gone();
       e.used = now();
       s = e.s;
-      if (dense) break;
+      past = now() >= end;
+      if (dense || past) break;
     }
-    for (let looked = 0; n < s.turns.length && matches.length < limit; ) {
+    for (let looked = 0; !past && n < s.turns.length && matches.length < limit; ) {
       const t = s.turns[n++];
       const place = t ? matchPlace(s.turns, t, req.q) : null;
-      if (place) matches.push({ n, in: place });
-      if (++looked % searchSlice === 0) {
-        await searchPause();
+      if (place) found(t, n, place);
+      if (++looked % searchSlice === 0 || late()) {
+        await breathe();
         if (signal?.aborted) return null;
         if (!live()) return gone();
         e.used = now();
         s = e.s;
+        past = now() >= end;
       }
     }
+    // What a deadline kept out: turns not looked at, or lines of the file whose read still goes on
+    // or failed since (a session held from before is loaded meanwhile, so that would not say it).
+    const short = past && n < s.turns.length && matches.length < limit;
+    const behind = !s.loaded || (!read && (e.reading != null || e.failed));
     // changed: the session moved on while this page was scanned, so its matches can be from
     // two states of it; a search with since set to this page's cursor looks at the difference.
-    return JSON.stringify(reply(req.id, { sv: SEARCH_V, q: req.q, matches, count: matches.length, from, scanned: n, turns: s.turns.length, next: n < s.turns.length ? n : null, cursor, changed: s.version !== version, ...state(e) }, req.v));
+    return JSON.stringify(reply(req.id, { sv: SEARCH_V, q: req.q, matches, count: matches.length, from, scanned: n, turns: s.turns.length, next: n < s.turns.length ? n : null, cursor, changed: s.version !== version, ...state(e), ...(short || (req.deadline_ms != null && behind) ? { partial: true } : {}) }, req.v));
   }
 
   // ledger: the Trajectory's rows, totals and filters, made by core/ledger.js as the pane makes
@@ -1475,7 +1499,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
 
   // The ops that keep their own time: a deadline shortens their wait and they answer what they
   // have (open and the first page of turns with partial, follow with woke timeout). Any other
-  // op past its deadline answers the error timeout.
+  // op past its deadline answers the error timeout. search keeps its own too, and gets the error
+  // only when it has not answered SEARCH_LATE_MS after its deadline.
   const SELF_TIMED = ["open", "turns", "follow"];
   const ENDED = { cancelled: "the request was cancelled", timeout: "the request ran past its deadline" };
 
@@ -1512,7 +1537,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       const signal = ctl.signal;
       if (!flights.has(id)) flights.set(id, new Set());
       flights.get(id).add(ctl);
-      const timer = req.deadline_ms != null && !SELF_TIMED.includes(req.op) ? later(req.deadline_ms, () => ctl.abort("timeout")) : null;
+      const timer = req.deadline_ms != null && !SELF_TIMED.includes(req.op) ? later(req.deadline_ms + (req.op === "search" ? SEARCH_LATE_MS : 0), () => ctl.abort("timeout")) : null;
       const ended = new Promise((r) => signal.addEventListener("abort", () => r(null), { once: true }));
       // A search index's build waits while this is answered (quiet above): a follow only waits.
       const counts = req.op !== "follow";

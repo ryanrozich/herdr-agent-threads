@@ -935,6 +935,32 @@ export function hasReply(turn) {
   return Boolean(turn.finals?.length || turn.after?.length);
 }
 
+// An agent turn that keeps its reply on screen while agent messages are hidden, its message
+// folded to one line (the owner, 17 Nov: a reply written for the person was hidden because
+// an agent's message had started the turn). Not one with no reply text, and not one whose
+// reply an earlier turn of the person's already shows (main.js borrowedFrom: Claude answered
+// both in one reply). Reads the reply's pieces without joining them, since the counts call
+// this for every turn.
+export const agentReplied = (turn, turns) => Boolean(turn.agent) && saidOwn(turn, turns, (t) => t.agent);
+// agentReplied without the look at the turn's own sender. agent: whether a turn is one.
+function saidOwn(turn, turns, agent) {
+  if (!(turn.finals?.length || turn.after?.some((x) => /\S/.test(x)))) return false;
+  // Work that started by itself answers no other turn, and can stand between (linkAnswer).
+  if (turn.self) return true;
+  for (let i = placeOf(turns, turn.n) - 1; i >= 0 && turns[i] && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--) {
+    if (!hasReply(turns[i]) && !agent(turns[i])) return false;
+  }
+  return true;
+}
+// Whether a turn is an agent message with no reply of its own under these sender rules
+// (core/senders.js parseSenders), whatever rules the session is marked by: what a pane with
+// them does not show while agent messages are hidden (ui.js isShown). The rules are run only
+// on a turn whose reply does not already settle it.
+export function hiddenBy(rules, turn, turns) {
+  const agent = (t) => (typedTurn(t) ? ruleSender(rules, t.prompt) != null : Boolean(t.agent));
+  return !saidOwn(turn, turns, agent) && agent(turn);
+}
+
 // What every background update after the reply said, in order, one paragraph each: the
 // text under LATEST UPDATE. The last of turn.updates is always latest, so it is the earlier
 // ones, then latest.

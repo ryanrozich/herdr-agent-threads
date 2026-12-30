@@ -5,11 +5,13 @@
 // stopped by SIGINT, SIGTERM or SIGHUP) the processes it started that are still alive are
 // stopped and the folder is removed. A run killed outright (SIGKILL) leaves its folder; a
 // later run removes it once its pid is gone and it is over an hour old.
+// An sh that is dash is first on the run's PATH, where dash exists (test/dash.js).
 import { afterAll, beforeEach } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
+import { linkDash } from "./dash.js";
 
 const base = tmpdir();
 const parentRun = process.env.THREADS_TEST_ROOT;
@@ -37,6 +39,17 @@ const root = realpathSync(mkdtempSync(join(base, `threads-run-${process.pid}-`))
 process.env.TMPDIR = root;
 process.env.THREADS_TEST_ROOT = root;
 if (tmpdir() !== root) throw new Error(`preload: os.tmpdir() is ${tmpdir()}, not the run's folder ${root}`);
+
+// Every test that starts "sh", and every script that starts it, gets dash. execFileSync, spawn
+// and Bun.$ follow this PATH; Bun.spawnSync without env and Bun.which do not. A bun test run by
+// a test leaves the line about a missing dash to the run that started it.
+const dashBin = join(root, "sh-is-dash");
+try {
+  if (linkDash(dashBin, parentRun ? { say: () => {} } : {})) process.env.PATH = `${dashBin}${delimiter}${process.env.PATH}`;
+} catch (e) {
+  rmSync(root, { recursive: true, force: true });
+  throw e;
+}
 
 // Every ps call has a time limit, so a signal handler cannot hang on one, and the C locale,
 // so lstart's day and month names parse.

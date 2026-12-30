@@ -25,7 +25,8 @@
 // missing }: matches are turn numbers, oldest first, each with where the text is ("turn",
 // "answer" or "question"); count is matches.length; scanned is the last turn looked at; next
 // is the after of the next page, or null at the end. A page ends at limit matches (SEARCH_PAGE
-// when not given).
+// when not given), or at the request's deadline_ms, with partial true and what was found by then
+// (revision 3; before it a search past its deadline answered the error timeout).
 //
 // A searcher that has a result keeps it up with since, the cursor of that result's first page:
 // the server then looks only at the turns that changed after that cursor and the ones after
@@ -180,7 +181,7 @@ export const FIELDS = {
   calls: [...ADDR, "ids", "tail"],
   follow: [...ADDR, "cursor", "wait_ms", "page"],
   cancel: ["target"],
-  search: [...ADDR, "q", "stream", "seq", "after", "since", "limit", "sv", "wait_ms"],
+  search: [...ADDR, "q", "stream", "seq", "after", "since", "limit", "sv", "senders", "wait_ms"],
   "senders.check": [...ADDR, "rule", "from", "max", "wait_ms"],
   ledger: [...ADDR, "lv", "filter", "next", "limit", "max", "going", "wait_ms"],
   image: [...ADDR, "u", "i", "at", "max"],
@@ -347,7 +348,7 @@ export function check(req) {
       if ("after" in req && req.after != null && !(isInt(req.after) && req.after >= 0)) return bad("after must be an integer >= 0");
       if ("since" in req && req.since != null && !isCursor(req.since)) return bad("since must be a cursor or null");
       if ("limit" in req && req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= SEARCH_PAGE_MAX)) return bad(`limit must be an integer 1..${SEARCH_PAGE_MAX}`);
-      return waitMs(req);
+      return ("senders" in req && req.senders != null ? sendersShape(req.senders) : null) ?? waitMs(req);
     }
     case "ledger": {
       if ("lv" in req && req.lv != null && req.lv !== LEDGER_V) return { code: "bad_version", message: `this server's ledger is lv ${LEDGER_V}` };
@@ -414,7 +415,7 @@ export function capabilities(ws = false) {
     calls: { rev: 1, max_ids: MAX_IDS },
     follow: { rev: 2, wait_max: WAIT_MAX, page_min: MAX_MIN, page_max: CAP - PAGE_ROOM },
     cancel: { rev: 1 },
-    search: { rev: 1, sv: SEARCH_V, max_q: MAX_Q, limit_default: SEARCH_PAGE, limit_max: SEARCH_PAGE_MAX, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
+    search: { rev: 3, sv: SEARCH_V, max_q: MAX_Q, limit_default: SEARCH_PAGE, limit_max: SEARCH_PAGE_MAX, senders_max: SENDERS_MAX, rule_chars: RULE_CHARS, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
     "senders.check": { rev: 1, max_max: CHECK_MAX, rule_chars: RULE_CHARS, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
     ledger: { rev: 1, lv: LEDGER_V, limit_default: LEDGER_PAGE, limit_max: LEDGER_PAGE_MAX, max_min: MAX_MIN, max_max: CAP, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
     image: { rev: 1, max_min: IMAGE_PAGE_MIN, max_max: IMAGE_PAGE_MAX },

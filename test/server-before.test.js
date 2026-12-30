@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { FIELDS, LIMIT_MAX, capabilities, check, fromWire } from "../mods/agent-threads/server/protocol.js";
+import { SH } from "./dash.js";
 
 setDefaultTimeout(TEST_LIMIT_MS);
 
@@ -142,7 +143,7 @@ const SHIM = `#!/bin/sh
 if [ "$3" = "0" ]; then
   while [ -e "$SPAWN_HOLD" ]; do sleep 0.05; done
 fi
-exec /bin/sh "$@"
+exec ${SH} "$@"
 `;
 function held() {
   const dir = mkdtempSync(join(tmpdir(), "threads-srv-before-held-"));
