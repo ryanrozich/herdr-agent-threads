@@ -5,6 +5,7 @@ bun test                                   # extractor, turn assembly, session m
 sh test/leftover-check.sh                  # bun test, failing if the run leaves a temp file or a process behind
 bun test/order-check.js [--seed n] [--limit s] [--memory MB] [files]   # bun test in a shuffled order; names the file another one fails after
 bun test/make-fixture.js out.jsonl [id] [cwd] [flags]   # synthetic transcript; flags in the file header
+bun test/play-fixture.js in.jsonl out.jsonl [flags]     # plays it into out.jsonl a turn at a time
 bun test/make-big.js out.jsonl 600 [real|noisy|dense]   # very large synthetic transcript, for timing
 sh test/scan-private.sh                    # before committing: no home paths, names, emails, real ids or sidebars (PNGs via tesseract)
 bun test test/atif-harbor                   # Harbor ATIF cases; expected differences and omissions in test/atif-harbor/differences.js
@@ -64,6 +65,17 @@ shellcheck -S warning $(git ls-files '*.sh')
 ```
 
 `test/fixtures/session.jsonl` is synthetic: the line shapes of a Claude Code 2.1.316 transcript with made-up content. Never commit real transcript text. `test/codex.test.js` and `test/opencode.test.js` build a rollout and a database at run time, the same way, in the shapes Codex and OpenCode write. The OpenCode tests need the `sqlite3` command.
+
+**A chat that grows.** For a picture or a recording of a session arriving turn by turn, `test/play-fixture.js` plays a synthetic one into a file a pane reads, with no agent and no network:
+
+```sh
+bun test/make-fixture.js session.jsonl 00000000-0000-4000-8000-000000000001 /tmp/threads-demo --only 12
+touch "reply grows past the screen"
+bun test/play-fixture.js session.jsonl live.jsonl --pace 1.5 \
+  --name "7=reply grows past the screen" --hold "reply grows past the screen"
+```
+
+A piece is one turn: its prompt and what follows, in the session's own bytes, so every run gives the same file at every step and the whole run gives the session's file. Before each piece it prints `step 7/12: reply grows past the screen`. A step is named by the first line of its prompt, or by `--name N=NAME`. At a step named by a `--hold` file it appends nothing until that file is removed: take the picture, then `rm` it. Steps that share a name all hold while the file is there. The target must be empty or new. A session `test/scan-private.sh` flags is refused, and nothing is written.
 
 Try the panel in a separate Herdr window, never the one you work in: start one with its own `HERDR_APP_HOME` in a scratch folder, install the mod there (`HERDR_APP_HOME=… ./install.sh`), and run every `herdr-app do` and `hc` with that `HERDR_APP_HOME` (and `HC_SOCKET` unset). Then pin a pane to a fixture beside any throwaway terminal:
 
