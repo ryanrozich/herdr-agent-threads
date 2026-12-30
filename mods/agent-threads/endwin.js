@@ -978,6 +978,8 @@ function paneLand(p, s, land, cx) {
     if (i >= 0) p.goPin(i, cx);
     return;
   }
+  // The day before is looked for again, now that more turns are held (main.js dayStep).
+  if (land.day) { p.goDay(-1, cx, land.day === true ? null : land.day); return; }
   const si = p.sessions.indexOf(s);
   const key = `${si}:${land.n - cut}`;
   if (si < 0 || !p.findTurn(key)) return;
