@@ -3,11 +3,28 @@
 //
 // Today a session's turns are one run numbered from 1 as held: turn n is turns[n - 1]. (A
 // session held by its end, or trimmed, numbers the turns it holds again from 1, budget.js.)
+//
+// Beside the run it can hold single turns from before it (a pin far back), with none of the turns
+// between. Their numbers go on below 1 as if those were held: in a run that starts at turn 101
+// of the session, turn 100 is number 0 and turn 40 is -60. So every number moves by the same count
+// when turns come or go, and one of them has its place in the run once the run reaches it. 0 is a
+// turn's number like any other there: test for null, not for truth.
 
 // A turn's place in the array, from its number. Not checked against the array's length.
 export const placeOf = (_turns, n) => n - 1;
-// The turn numbered n, or undefined.
-export const turnBy = (turns, n) => turns?.[placeOf(turns, n)];
+// The turn numbered n, or undefined. One beside the run has no place in the array (placeOf).
+export const turnBy = (turns, n) => turns?.[placeOf(turns, n)] ?? (n < 1 ? apartOf(turns)?.get(n) : undefined);
+// The turns held beside a run, by number, oldest first; null with none. By the array, so they
+// are the run's own for as long as it is, and hold nothing up. Only budget.js, which counts their
+// memory, changes them.
+const APART = new WeakMap();
+export const apartOf = (turns) => (turns && APART.get(turns)) ?? null;
+export function setApart(turns, list) {
+  if (list?.length) APART.set(turns, new Map([...list].sort((a, b) => a.n - b.n).map((t) => [t.n, t])));
+  else if (turns) APART.delete(turns);
+}
+// Every turn held: those beside the run, then the run. The run's own array when it is all.
+export const allHeld = (turns) => { const apart = apartOf(turns); return apart ? [...apart.values(), ...turns] : turns; };
 // Whether session s holds this very turn (not one of the same number).
 export const holds = (s, turn) => Boolean(turn) && turnBy(s?.turns, turn.n) === turn;
 // The number of the oldest turn held: 1 with none.
