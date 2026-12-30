@@ -249,7 +249,8 @@ export function planKey(text, id, chord, { agreed = null, mac = true } = {}) {
   }
   // The steps, on the text and on its values, so the one can be checked against the other.
   let out = text;
-  const want = structuredClone(have);
+  // Not structuredClone: Herdr's engine has none (test/engine-names.test.js).
+  const want = JSON.parse(JSON.stringify(have));
   const drop = (e) => { out = without(out, e.section, e.key); delete want[e.section][e.key]; };
   const move = (e, to) => { if (e.key !== to) { out = renamed(out, e.section, e.key, to); delete want[e.section][e.key]; want[e.section][to] = e.action; } };
   const add = (section, key, action) => { out = added(out, section, key, JSON.stringify(action)); (want[section] ??= {})[key] = action; };

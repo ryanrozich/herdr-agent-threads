@@ -94,14 +94,15 @@ export class KeyCardMethods {
       let error = null;
       for (let tries = 0; tries < 2; tries++) {
         const text = await readTextFile(keysPath(appHome())).catch(() => null);
-        plan = planKey(text, id, chord, { agreed, mac: this.macKeys() });
+        // An error of ours is said like one of the write, and the field goes on working.
+        try { plan = planKey(text, id, chord, { agreed, mac: this.macKeys() }); } catch (e) { error = e; break; }
         error = null;
         if (plan.text == null || plan.text === text) break;
         try { await saveKeysText(appHome(), plan.text, text); break; } catch (e) { error = e; }
       }
       this.keyBusy = false;
       if (this.forgotten) return;
-      const fault = error ? `keys.json could not be written: ${error?.message ?? error}` : plan.fault ?? null;
+      const fault = error ? `keys.json could not be changed: ${error?.message ?? error}` : plan.fault ?? null;
       // The field it came from, unless it was closed or opened on the other key meanwhile.
       const e = this.keyEdit?.id === id ? this.keyEdit : null;
       if (e) e.busy = false;

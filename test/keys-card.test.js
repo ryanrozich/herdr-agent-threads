@@ -237,12 +237,12 @@ test("a write that fails is said, in the field for a save and under the row for 
   H.recordFiles = new Proxy(read, { get(o, k) { const v = o[k]; if (k === PATH && typeof v === "string") o[k] = `${text(CHAT)}${" ".repeat(++n)}`; return v; } });
   try {
     await c.press("th-key-chat-clear");
-    expect(c.said().some((w) => w.startsWith("keys.json could not be written: stale snapshot"))).toBe(true);
+    expect(c.said().some((w) => w.startsWith("keys.json could not be changed: stale snapshot"))).toBe(true);
     await c.press("th-key-chat");
     c.type("ctrl-shift-y");
     await c.enter();
     expect(c.ids()).toContain("th-key-field");
-    expect(c.said().some((w) => w.startsWith("keys.json could not be written: stale snapshot"))).toBe(true);
+    expect(c.said().some((w) => w.startsWith("keys.json could not be changed: stale snapshot"))).toBe(true);
   } finally { H.recordFiles = read; }
   expect(JSON.parse(file())).toEqual(CHAT);
 });
@@ -284,4 +284,19 @@ test("a pane closed while the file is read does nothing with the answer", async 
   c.v.forgotten = true;
   await settle(cx);
   expect([told, c.v.keysUnread]).toEqual([0, false]);
+});
+
+test("an error while the change is worked out is said under the field, which goes on working", async () => {
+  const c = await card(text(CHAT));
+  await c.press("th-key-inspector");
+  const parse = JSON.parse;
+  JSON.parse = () => { throw new Error("made up"); };
+  try {
+    c.type("cmd-alt-i");
+    await c.enter();
+  } finally { JSON.parse = parse; }
+  expect(file()).toBe(text(CHAT));
+  expect(c.v.keyBusy).toBe(false);
+  await c.enter();
+  expect(JSON.parse(file()).global["cmd-alt-i"]).toBeTruthy();
 });
