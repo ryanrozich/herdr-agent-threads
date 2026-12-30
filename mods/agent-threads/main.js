@@ -230,8 +230,8 @@ const CALLS_MAX = 800;
 const CALLS_READ = new Set(["claude", "codex", "pi", "opencode", "antigravity"]);
 // The Trajectory detail's read (detailTick): a selection this long settled starts it, and an entry
 // marked waiting this long that no detail read is out for is asked again. A read that is out is
-// waited for, as its answer still counts: only one with no answer for DETAIL_LOST_MS is lost,
-// longer than all the calls one read makes on another machine (Herdr ends each there after 30 s).
+// waited for: only one with no answer for DETAIL_LOST_MS counts as lost, longer than the calls
+// one read makes on another machine take (Herdr ends each there after 30 s), but for a very slow link.
 const DETAIL_SETTLE_MS = 150;
 const DETAIL_WAIT_MS = 10000;
 const DETAIL_LOST_MS = 120000;
@@ -5898,9 +5898,9 @@ export default class Threads extends View {
   // From the 120 ms timer: reads the wanted call once its selection is DETAIL_SETTLE_MS old and
   // its entry has no result, no whole input or no cut texts. An entry with a result is final at
   // any session version; one with none is read again (with --tail) when the version moves, and
-  // what it has stays on screen meanwhile. One read of a session's file is out at a time
-  // (detailOut), so on a transcript slow to read the scans do not pile up: another call's read
-  // waits for it. Nothing here runs in a draw.
+  // what it has stays on screen meanwhile. One detail read of a session's file is out at a
+  // time (detailOut), so on a transcript slow to read they do not pile up: another call's waits
+  // for it. Nothing here runs in a draw.
   detailTick(cx) {
     const w = this.dwant;
     // The pages read of another call, or of one whose detail is gone, are let go.
@@ -5918,13 +5918,18 @@ export default class Threads extends View {
       pageTick(this, cx, w, seen, () => gpuiBase.ScrollHandle?.new?.() ?? null);
       return;
     }
-    if (now() - (this.detailOut?.get(fileKey(w.on, w.file))?.at ?? -Infinity) < DETAIL_LOST_MS) return;
+    // What the Chat read of the call shows while its own read waits or runs.
+    if (c && !c.view && (c.out != null || c.input != null)) { this.calls.set(w.key, { ...c, view: callView(c, w.shell) }); cx.notify(); }
+    // One whose entry is gone (a refused session's) holds up nothing: its answer is not kept.
+    const out = this.detailOut?.get(fileKey(w.on, w.file));
+    if (out && now() - out.at < DETAIL_LOST_MS && this.calls.get(out.key)?.tok === out.tok) return;
     // --tail only for an entry whose whole input is known, or for a running call's first read: a
     // call the Chat read before the file's last part has none, and a tail read would never find it.
     this.detailRead(cx, w, s.version, c && wholeKnown(c, w.file) ? true : w.tail && c?.whole === undefined);
   }
   // One run of calls.sh --detail for the wanted call. Its answer is one assignment to the entry,
-  // kept only if no later request took the entry since (tok); the frame it asks for draws the
+  // kept only if no later request took the entry since (tok), or only a detail read asked for as
+  // this one seemed lost (first: the first of such a row of reads); the frame it asks for draws the
   // entry of the call then selected, so the order reads land in decides nothing. It asks for a
   // frame and, unless the Chat asked for the call while it read (chat, set by wantCalls), nothing
   // else: callVer is the Chat's rows key, and the Chat's turns need not build again for it.
@@ -5934,14 +5939,15 @@ export default class Threads extends View {
     // by the Chat's own queue, whose answer then has no entry to land in. Its mark goes on.
     const old = this.calls.get(w.key);
     const chat = old?.st === "wait" && (old.chat === true || !old.detail);
-    this.calls.set(w.key, { ...old, st: "wait", tok, waitAt: now(), detail: true, chat });
+    const first = old?.st === "wait" && old.detail ? old.first : tok;
+    this.calls.set(w.key, { ...old, st: "wait", tok, first, waitAt: now(), detail: true, chat });
     cx.spawn(async (cx) => {
       let got = null;
       let ok = false;
       // Marked as out only here, where the read runs: a spawn that never ran holds up nothing.
       const outs = (this.detailOut ??= new Map());
       const file = fileKey(w.on, w.file);
-      const out = { at: now() };
+      const out = { at: now(), key: w.key, tok };
       outs.set(file, out);
       try {
         const args = [...(tail ? ["--tail"] : []), "--detail", w.file, harnessOfFile(w.file), w.id];
@@ -5954,7 +5960,7 @@ export default class Threads extends View {
       // Closed meanwhile (forget), as in flushCalls.
       if (this.forgotten) return;
       const was = this.calls.get(w.key);
-      if (!was || was.tok !== tok) return;
+      if (!was || (was.tok !== tok && !(got && was.st === "wait" && was.detail && was.first <= tok))) return;
       // A read that finds nothing new keeps what the entry had.
       const c = got || was.input != null || was.out != null ? { ...was, ...got, st: "ok", ver } : { st: ok ? "none" : "err", ver };
       // Read with --detail: whole is known now, as null when calls.sh printed none.
@@ -5964,6 +5970,7 @@ export default class Threads extends View {
       else c.miss = ok ? false : ver;
       c.view = callView(c, w.shell);
       delete c.detail;
+      delete c.first;
       delete c.chat;
       this.calls.set(w.key, c);
       this.pruneCalls();
@@ -15883,7 +15890,7 @@ export default class Threads extends View {
       if (st) return [dim(`${pre}-state`, st)];
       if (pg) return paged(pre).filter(Boolean);
       return [textBox(`${pre}-text`, v?.input?.text ?? String(c?.whole ?? c?.input ?? "")),
-        v?.summary ? dim(`${pre}-summary`, `The summary only: ${c?.miss === "due" ? "the whole input is being read" : typeof c?.miss === "number" ? "the whole input could not be read" : "Threads does not read this agent's whole input"}`) : null].filter(Boolean);
+        v?.summary ? dim(`${pre}-summary`, `The summary only: ${c?.miss === "due" || (c?.whole === undefined && !NO_WHOLE.has(harnessOfFile(this.dwant?.file))) ? "the whole input is being read" : typeof c?.miss === "number" ? "the whole input could not be read" : "Threads does not read this agent's whole input"}`) : null].filter(Boolean);
     };
     const resultPart = (pre) => {
       const st = bodyState(c, "result", { open });

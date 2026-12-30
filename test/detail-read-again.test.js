@@ -329,3 +329,66 @@ test("a read with no answer for over two minutes is lost, one that never ran is 
   await r.land();
   expect([r.tails.length, r.entry().out]).toEqual([2, "12 pass"]);
 });
+
+// A read of another call of the same file is out, and does not end.
+const held = (p) => {
+  p.v.calls.set("other", { st: "wait", tok: -5, waitAt: performance.now(), detail: true });
+  p.v.detailOut = new Map([[p.v.dwant.key.split("#")[0], { at: performance.now(), key: "other", tok: -5 }]]);
+};
+
+test("a call the Chat read shows what is known of it while its read waits for another call's", async () => {
+  const p = await readPane();
+  held(p);
+  p.put({ st: "ok", input: CMD, out: "12 pass", lines: 1, err: false, ver: p.s.version, view: null });
+  p.tick();
+  expect([p.tails, p.entry().st]).toEqual([[], "ok"]);
+  p.v.dtab = "result";
+  expect(frame(p.v, p.cx).some((e) => e[0] === "child" && e[1] === "12 pass")).toBe(true);
+  expect(p.summary()).toBe("the whole input is being read");
+  // One read whole before has nothing to wait for: its pages are made.
+  p.put({ st: "ok", whole: CMD, miss: false, input: CMD, out: "12 pass", lines: 1, err: false, ver: p.s.version, view: null });
+  p.tick();
+  expect([p.tails, p.v.dpage?.key]).toEqual([[], p.v.dwant.key]);
+});
+
+test("a read whose call was let go of meanwhile holds up no other", async () => {
+  const p = await readPane();
+  p.tick();
+  // As a refused session does (hold.js dropTexts).
+  p.v.calls.clear();
+  p.tick();
+  expect(p.tails.length).toBe(2);
+  await p.land();
+  expect([p.entry().st, p.entry().out, p.entry().first]).toEqual(["ok", "12 pass", undefined]);
+});
+
+test("a read given up as lost whose answer comes after all is kept, but not that it failed", async () => {
+  for (const away of [false, true]) {
+    const p = await readPane();
+    if (away) renameSync(p.s.file, `${p.s.file}.away`);
+    p.tick();
+    const { spawn } = p.cx;
+    // Two more reads are asked for, and neither answers.
+    p.cx.spawn = () => {};
+    for (let i = 0; i < 2; i++) { p.late(); p.lost(); p.tick(); }
+    p.cx.spawn = spawn;
+    expect(p.tails.length).toBe(3);
+    await p.land();
+    expect([p.entry().st, p.entry().out]).toEqual(away ? ["wait", undefined] : ["ok", "12 pass"]);
+  }
+});
+
+test("the same path on another machine is another file", async () => {
+  const p = await readPane();
+  p.v.sessions = [p.s, { ...p.s, on: "mac" }];
+  p.tick();
+  p.v.dwant = { ...p.v.dwant, si: 1, on: "mac", key: p.v.callKey(p.v.sessions[1], "toolu_r1") };
+  p.tick();
+  expect([p.tails.length, p.v.detailOut.size]).toEqual([2, 2]);
+  p.tick();
+  want(p, { si: 1, on: "mac" });
+  p.tick();
+  expect(p.tails.length).toBe(2);
+  await p.land();
+  expect(p.v.detailOut.size).toBe(0);
+});
