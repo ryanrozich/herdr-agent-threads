@@ -121,7 +121,7 @@ import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, pars
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
 import { windowPanes } from "./budget.js";
-import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST } from "./localsrv.js";
+import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, endLeft, leaveLink } from "./localsrv.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
@@ -1973,6 +1973,8 @@ export default class Threads extends View {
         return;
       }
       this.fastWatch(cx);
+      // The pane that had opened the link this session is followed over has closed (endLeft).
+      if (this.linkLost) { this.linkLost = false; const s = this.current(); if (s?.srv && !s.on) { this.read(cx); cx.notify(); } }
       // Typed words whose timer Herdr refused, or whose wake was lost with a stopped draw.
       if (this.searchWait && now() - this.searchWait.at >= SEARCH_PAUSE_MS) this.searchNow(cx);
       this.farOut?.pace.tick();
@@ -2347,10 +2349,7 @@ export default class Threads extends View {
       const w = windowState();
       const link = w.ws;
       if (link?.owner === this) {
-        w.ws = null;
-        const others = [...link.subs.entries()].filter(([k]) => k !== this).map(([, sub]) => sub);
-        link.close();
-        for (const sub of others) sub.lost();
+        leaveLink(this);
       } else {
         link?.unsubscribe(this);
         // What this pane still has out is ended, so it holds none of the link's places.
@@ -4187,8 +4186,10 @@ export default class Threads extends View {
   // With no pane on a session of this computer, nor one that is held by its end or has older turns
   // to load (its pages come over the link), the window lets the link go, as no failure: the next
   // such session opens another.
+  // Before that, a link its pane has left, or that will never open, is let go (localsrv.js endLeft).
   wsTend(cx) {
     const w = windowState();
+    endLeft();
     const link = w.ws;
     if (!link || link.state === "down") return;
     const s = this.current();
