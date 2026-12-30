@@ -12243,13 +12243,15 @@ export default class Threads extends View {
     if (!key) return loads;
     // Shown already, and it is that day's first. A page that came in the middle of the landing
     // dropped the rest of it (hold.js keepRow): asked for again.
-    if (key === this.sel && !(this.landed?.n === this.landN && !this.landed.done)) return true;
+    if (key === this.sel && !this.landing()) return true;
     this.sel = key;
     this.follow = key === keys.at(-1);
     if (!this.follow) this.toBottom = false;
     this.scrollTo = { key, how: "head" };
     return true;
   }
+  // Whether the newest landing is still under way: its last ask has not come, or not been drawn.
+  landing() { const l = this.landed; return Boolean(l) && l.n === this.landN && !((this.renders ?? 0) > l.asked); }
   // The keys of the turns the list shows, oldest first. By the turns held, not by the rows:
   // those of a page that just came are still being built (rowJob). A search and the Pinned view
   // show some turns only, so theirs are the rows'.
@@ -12599,7 +12601,7 @@ export default class Threads extends View {
         let p = st.at == null ? landPlan(slots, i, this.listH, minTop, minTop, this.listH / 4) : null;
         if (!p || p.y < minTop) p = landExact(slots, i, Math.round(Math.max(minTop, st.at ?? minTop)));
         const lift = p.lift ?? 0;
-        const landed = this.landed = { key: rows[i]?.key ?? null, ...p, n: landN, done: false };
+        const landed = this.landed = { key: rows[i]?.key ?? null, ...p, n: landN, asked: Infinity };
         first(16, (cx) => { ask(j, "top"); cx.notify(); });
         // The lift goes with the ask, and comes off with any lift left by an older landing, whose
         // own end Herdr stopped before it was asked for (liftN): a newer landing keeps its own.
@@ -12611,7 +12613,7 @@ export default class Threads extends View {
             this.after(cx, 72, (cx) => { if (!(this.landLift > 0) || this.liftN > landN) return; this.landLift = 0; this.fitKey = null; cx.notify(); });
             this.landLift = lift; this.liftN = landN; this.fitKey = null;
           }
-          if (still()) landed.done = true;
+          if (still()) landed.asked = this.renders ?? 0;
           ask(p.j, p.how);
           cx.notify();
         });

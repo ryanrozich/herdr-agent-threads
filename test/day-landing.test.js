@@ -13,7 +13,8 @@ const FRAME = 16;
 const words = (i, k, max) => "word ".repeat((i * k) % max);
 
 // 130 turns, the newest 50 held (#81 on), over three days: the second starts at turn `first`.
-// "[" is pressed, and the page before the turns held comes before frame `page`. Returns the turn
+// "[" is pressed, and the page before the turns held comes before frame `page`, or for
+// "ask" right after the landing's last ask. Returns the turn
 // gone to and each place its top was drawn at, in px below the list's top.
 async function press(first, page) {
   let go;
@@ -46,6 +47,8 @@ async function press(first, page) {
       const now = due.filter((e) => e.at === at);
       due = due.filter((e) => e.at !== at);
       for (const e of now) e.fn(cx);
+      // Between the landing's last ask and the draw that carries it out.
+      if (page === "ask" && at === 48) { go(); await sleep(150); }
       shown();
     }
     t = end;
@@ -60,8 +63,8 @@ async function press(first, page) {
 
 // #81: the oldest turn held, which is the day's first already. #41: a turn of that page.
 for (const first of [81, 41]) {
-  for (const page of [0, 1, 2, 3, 30]) {
-    test(`the day's first turn, #${first}, is shown clear of the floating top, the page before frame ${page}`, async () => {
+  for (const page of [0, 1, 2, "ask", 3, 30]) {
+    test(`the day's first turn, #${first}, is shown clear of the floating top, the page at frame ${page}`, async () => {
       const { text, tops } = await press(first, page);
       expect([text, tops.at(-1)]).toEqual([String(first), 46]);
     }, 60000);

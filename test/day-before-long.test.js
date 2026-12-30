@@ -119,3 +119,14 @@ test("hidden agent messages are no turns to stop at, but one a pin went to is wh
   expect(go("0:21", "prevDay", "0:21")).toEqual([true, 12]);
   expect(go("0:21", "nextDay", "0:21")).toEqual([true, 32]);
 }, 60000);
+
+test("in a pane that has not landed anywhere yet, the page that comes ends without an error", async () => {
+  const { v, cx, s } = await on(130, (k) => (k <= 80 ? 0 : k <= 100 ? 1 : 2));
+  const errors = [];
+  const spawn = cx.spawn;
+  cx.spawn = (fn) => { const p = spawn(fn); p?.catch?.((e) => errors.push(String(e))); return p; };
+  expect([v.landed, v.landN]).toEqual([undefined, undefined]);
+  v.action("prevDay", cx);
+  expect(await waitFor(() => droppedOf(s) < 80 && idle(v))).toBe(true);
+  expect([at(v), errors]).toEqual([81, []]);
+}, 60000);
