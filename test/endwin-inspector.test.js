@@ -5,7 +5,7 @@
 // their rows are here, and a server with no ledger op (or one whose ledger fails) has every
 // turn brought as before. The server is the real one, in this process (endwin-harness.js).
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, copyFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, rmSync } from "node:fs";
 import { setup, fakeMachine, draw, frame, H, handlerAfterId, pane } from "./render-harness.js";
 import { ID2, claudeOn, cleanup, endServer, heldRead, idle, note, older, paneOn, pageUntil, place, prompts, range, secondPane, session, sleep, turnLines, waitFor } from "./endwin-harness.js";
 import { BUDGET, droppedOf, holdSession, leaveWindow, openTail, rowsOf, shedRows, windowBytes, windowState } from "../mods/agent-threads/budget.js";
@@ -627,6 +627,47 @@ test("a transcript replaced by another one: while the pane reads that one from i
   expect([...part]).toEqual([JSON.stringify([["Loading totals…"], "waits"])]);
   expect(foot(v, cx)[0]).toBe("700 turns · 1,400 steps");
   expect(strip(v, cx)).toBe("shown");
+}, 60000);
+
+test("a transcript replaced by another one that is deleted while the pane reads it: the turns read are never taken for the session's", async () => {
+  const f = session(900, { reply: (k) => `reply ${k} ${"x".repeat(9000)}` });
+  const { v, cx } = await pane(f);
+  v.traj = true;
+  wide(v);
+  expect(await waitFor(() => { draw(v, cx); return !v.ledgerJob; })).toBe(true);
+  copyFileSync(session(700, { id: ID2, prompt: (k) => `other ${k}`, reply: (k) => `other ${k} ${"y".repeat(9000)}` }), f);
+  v.read(cx);
+  const s = v.current();
+  expect(await waitFor(() => s.anew && s.turns.length > 0, 30000)).toBe(true);
+  rmSync(f);
+  expect(await waitFor(() => { draw(v, cx); return !v.reading && !v.ledgerJob; }, 30000)).toBe(true);
+  expect(s.missing).toBe(true);
+  expect(s.turns.length).toBeLessThan(700);
+  expect(foot(v, cx)).toEqual([]);
+}, 60000);
+
+test("rows that come after two failures: the words are back with the first page", async () => {
+  const { side, scx, s, st } = await chatAndSide(3000, { failLedger: 2 });
+  wide(side);
+  const f = feedOf(s);
+  for (let i = 1; i <= 2; i++) {
+    f.wait = 0;
+    side.olderCheck(scx);
+    expect(await waitFor(() => f.fails === i && !f.out)).toBe(true);
+  }
+  expect(st.failLedger).toBe(0);
+  expect(foot(side, scx)).toEqual(["3,000 turns"]);
+  const hook = H.rpcHook;
+  let open;
+  const gate = new Promise((r) => { open = r; });
+  H.rpcHook = async (on, req) => { if (req.op === "ledger" && req.next) await gate; return hook(on, req); };
+  f.wait = 0;
+  side.olderCheck(scx);
+  expect(await waitFor(() => f.hi > 0)).toBe(true);
+  expect(f.out).toBe(true);
+  expect(foot(side, scx)).toEqual(["3,000 turns", "Loading totals…"]);
+  open();
+  expect(await waitFor(() => feedReady(s) && !f.out, 20000)).toBe(true);
 }, 60000);
 
 test("a server that still reads the session is no failure: the words stay while its rows are asked for again and again", async () => {

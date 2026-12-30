@@ -452,6 +452,7 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
           f.lo = f.lo ? Math.min(f.lo, from) : from;
           f.hi = Math.max(f.hi, hi);
           f.ver++;
+          f.errs = 0;
           fit(f, room());
           io.tick?.();
         }

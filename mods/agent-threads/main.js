@@ -3616,7 +3616,8 @@ export default class Threads extends View {
             if (this.guard(s)) return;
           }
           s.loaded = true;
-          s.anew = false;
+          // Gone in the middle of the read: the turns are a part for good.
+          if (!s.missing) s.anew = false;
           s.error = null;
           s.lost = null;
           this.readStalls = 0;
