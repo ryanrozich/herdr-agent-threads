@@ -5287,7 +5287,7 @@ export default class Threads extends View {
       const index = from ? new Map(this.baseIndex) : new Map();
       if (from) for (let i = from.row; i < this.baseRows.length; i++) index.delete(this.baseRows[i].key);
       job = this.rowJob = {
-        key, owed, rest, other, sessions: this.sessions.slice(), vers: this.sessions.map((x) => x.version),
+        key, rest, other, sessions: this.sessions.slice(), vers: this.sessions.map((x) => x.version),
         // The rows before it, for noteRows when it is done, and how many of them it gives again
         // in their places so far: those it keeps (keptFrom), then each next one that comes out
         // as the same row (a closed turn's rows are kept, closedCached).
@@ -5297,6 +5297,7 @@ export default class Threads extends View {
         stale: from ? (this.staleRows ?? []).filter((i) => i < from.row) : [],
         sizes: from ? this.baseSizes.slice(0, from.row) : [],
         index,
+        owed,
       };
     }
     this.buildStale = job.stale;
