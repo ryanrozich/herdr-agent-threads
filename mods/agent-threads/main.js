@@ -134,7 +134,7 @@ import { HoldMethods } from "./hold.js";
 import { DockMethods } from "./dock.js";
 import { TabViewMethods } from "./tabview.js";
 import { hash } from "./core/ids.js";
-import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergeDirty, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime, pinName } from "./pins.js";
+import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergePins, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime, pinName } from "./pins.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
 import { edgeStrip, edgeMove, edgeUp, edgeDebug } from "./detail-edge.js";
 import { MOD } from "./name.js";
@@ -168,7 +168,7 @@ import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBy
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
 import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
-import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue } from "./endwin.js";
+import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
@@ -214,7 +214,7 @@ const TURN_KEYED_RESET = Object.freeze([
   "codeInfo", "landed", "diagramOpened", "outputOpened", "drawingRow", "drawError", "lastRange",
   "stickyShown", "stickyNow", "buildRail", "railMemo", "dayOfRows", "stickRows", "endRows", "endSlots", "endOpen", "staleRows", "buildStale", "hoverPin", "unpinDown", "railHover", "railQuiet", "railHeld",
   "dayAbove", "railSeen", "focusedEd", "ledgerShown", "ledgerJob", "tlFails", "shareSeen",
-  "find", "found", "matchMemo", "dmsg",
+  "find", "found", "matchMemo", "dmsg", "splicePut",
 ]);
 
 // The turn a list row belongs to, or null (a day band, the spacer, the tail).
@@ -1815,6 +1815,7 @@ export default class Threads extends View {
     this.remote = { key: null, repo: null, owner: null, why: "not looked up" }; // F3.3
     this.pinStore = parsePins(null).store; // pins.json, read below and watched
     this.pinRaw = null; // the file's text as last read or written
+    this.pinBase = null; // the same, of the last text that parsed: what this pane's edits are edits of
     this.pinsError = null;
     this.pinVer = 0;
     this.pinDirty = new Map(); // session key -> edit number, until a save holds that edit
@@ -2578,13 +2579,21 @@ export default class Threads extends View {
       const { store, error } = parsePins(text);
       this.pinsError = error;
       // A file that does not parse (a hand edit in progress): keep the pins already here.
-      if (!error) { this.pinStore = mergeDirty(store, this.pinStore, this.pinDirty.keys()); this.pinVer++; }
+      if (!error) {
+        // No text (no file, or a read that failed) says nothing about who unpinned what: the
+        // changes not saved yet stay whole. The base is read only when there are any.
+        const base = parsePins(text != null && this.pinDirty.size ? this.pinBase : null).store;
+        this.pinStore = mergePins(base, this.pinStore, store, this.pinDirty.keys());
+        this.pinBase = text;
+        this.pinVer++;
+      }
       cx.notify();
     });
   }
 
-  // Saves the sessions this pane changed over what the file holds now, so two panes keep
-  // each other's pins. A rejected write means another pane just wrote: read and try again.
+  // Saves what this pane changed over what the file holds now (pins.js mergePins), so two panes
+  // keep each other's pins, also of one session. A rejected write means another pane just wrote:
+  // read and try again.
   savePins(cx) {
     this.pinDueAt = null;
     const edits = new Map(this.pinDirty);
@@ -2593,16 +2602,24 @@ export default class Threads extends View {
     const nums = [...this.pinNums].filter(([, x]) => x);
     if (!edits.size && !nums.length) return;
     // The pins as this pane has them, kept for a save that ends after the pane closed (forget
-    // empties its fields): the edits made before the close still reach the file.
+    // empties its fields): the edits made before the close still reach the file. One that had
+    // to wait for another save goes on from what that one left.
     let mine = this.pinStore;
+    let base = this.pinBase;
+    const dirty = this.pinDirty;
+    const waits = this.pinSaving > 0;
     const home = appHome();
-    const chain = (this.pinChain ?? Promise.resolve()).then(async () => {
+    const chain = (this.pinChain ?? Promise.resolve()).then(async (left) => {
       for (let tries = 0; tries < 3; tries++) {
         const before = await readTextFile(pinsPath(home)).catch(() => null);
-        if (!this.forgotten) mine = this.pinStore;
+        if (!this.forgotten) { mine = this.pinStore; base = this.pinBase; } else if (waits && left) ({ mine, base } = left);
         const { store, error } = parsePins(before);
-        if (error) { if (!this.forgotten) { this.pinsError = error; this.pinRaw = before; } return; }
-        const merged = mergeDirty(store, mine, edits.keys());
+        if (error) { if (!this.forgotten) { this.pinsError = error; this.pinRaw = before; } break; }
+        const known = parsePins(before == null ? null : base).store;
+        const merged = mergePins(known, mine, store, edits.keys());
+        // This pane's pins as this save writes them, only of the sessions it writes: a pin made
+        // in another one meanwhile waits for its own save.
+        for (const k of edits.keys()) known.sessions[k] = JSON.parse(JSON.stringify(mine.sessions[k] ?? { pins: [] }));
         for (const [, { k, id, n }] of nums) {
           const pin = merged.sessions[k]?.pins.find((x) => x.id === id);
           if (pin) pin.n ??= n;
@@ -2610,16 +2627,20 @@ export default class Threads extends View {
         const text = pinsText(merged);
         try {
           await savePinsText(home, text, before);
-          if (this.forgotten) return;
-          this.pinRaw = text;
+          // An edit made while the file was read or written goes on top of what was written.
+          mine = mergePins(known, mine, merged, dirty.keys());
+          base = text;
+          for (const [k, n] of edits) if (dirty.get(k) === n) dirty.delete(k);
+          if (this.forgotten) break;
+          this.pinStore = mine;
+          this.pinBase = this.pinRaw = text;
           this.pinsError = null;
-          this.pinStore = mergeDirty(merged, this.pinStore, this.pinDirty.keys());
-          for (const [k, n] of edits) if (this.pinDirty.get(k) === n) this.pinDirty.delete(k);
           for (const [key] of nums) this.pinNums.delete(key);
           this.pinVer++;
-          return;
+          break;
         } catch (e) { if (!this.forgotten) this.pinsError = `Could not save pins.json: ${clean(String(e?.message ?? e))}`; }
       }
+      return { mine, base };
     });
     this.pinChain = chain;
     this.pinSaving = (this.pinSaving ?? 0) + 1;
@@ -2654,7 +2675,7 @@ export default class Threads extends View {
     // No terminal status in the key: whether a pin's turn is live does not depend on it
     // (isLive), and reading it here, once per row drawn, read Herdr's panes thousands of
     // times a draw in a long session.
-    const memoKey = `${this.pinVer}|${this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}.${droppedOf(s)}.${s.endTail ? 1 : 0}`).join(",")}|${this.sel}|${this.sel && this.open.has(this.sel) ? 1 : 0}`;
+    const memoKey = `${this.pinVer}|${this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}.${droppedOf(s)}.${s.endTail ? 1 : 0}.${pinsComing(this, s) ? 1 : 0}`).join(",")}|${this.sel}|${this.sel && this.open.has(this.sel) ? 1 : 0}`;
     if (this.pinMemoKey === memoKey) return this.pinMemo;
     const out = [];
     this.sessions.forEach((s, si) => {
@@ -2673,7 +2694,14 @@ export default class Threads extends View {
         if (!turn && s.leftFile && s.loaded && !s.endTail && pin.n > dropped) {
           const t = turnBy(s.turns, pin.n - dropped);
           const id = t ? turnId(s.turns, t, idsBefore(s)) : null;
-          if (id && id.split("|")[1] === String(pin.id).split("|")[1]) { turn = t; pin.id = id; this.pinChangedLater(this.sessionKey(s)); }
+          if (id && id.split("|")[1] === String(pin.id).split("|")[1]) {
+            const k = this.sessionKey(s);
+            this.pinChangedLater(k);
+            // Another pane brought it too, and its id was taken there first: one of them stays.
+            if (pins.some((p) => p.id === id)) { this.pinStore.sessions[k].pins = this.pinStore.sessions[k].pins.filter((p) => p !== pin); continue; }
+            turn = t;
+            pin.id = id;
+          }
         }
         const key = turn ? `${si}:${turn.n}` : null;
         // A session shown by its tail does not know its turns' numbers: the pin keeps the one it
@@ -2694,8 +2722,9 @@ export default class Threads extends View {
           const seen = seenOf(turn);
           if (seen.len !== pin.seen?.len || seen.fu !== pin.seen?.fu) { pin.seen = seen; this.pinChangedLater(this.sessionKey(s)); }
         }
-        // A session shown by its tail (endwin.js) is not read yet: a pin before the tail is not gone.
-        out.push({ pin, s, si, turn, key, state: pinState({ turn, loaded: s.loaded && !s.endTail, live, seen: pin.seen, n: pin.n, dropped }) });
+        // A session shown by its tail (endwin.js) is not read yet, nor one whose turns before are on
+        // their way to this Pinned pane: a pin before the turns held is not gone.
+        out.push({ pin, s, si, turn, key, state: pinState({ turn, loaded: s.loaded && !s.endTail && !pinsComing(this, s), live, seen: pin.seen, n: pin.n, dropped }) });
       }
     });
     out.sort(byTime);
@@ -2760,9 +2789,12 @@ export default class Threads extends View {
     if (this.pinnedAll().length >= PIN_LIMIT) { this.say(`Pins are full (${PIN_LIMIT}). Unpin one first.`, "circle-x", cx, 4000); return true; }
     this.pinUndo.pop();
     const rec = (this.pinStore.sessions[u.k] ??= { at: 0, pins: [] });
-    rec.pins.splice(Math.min(u.at, rec.pins.length), 0, u.pin);
-    rec.at = Date.now();
-    this.pinChanged(u.k, cx);
+    // Not a second time when another pane pinned the turn again meanwhile.
+    if (!rec.pins.some((p) => p.id === u.pin.id)) {
+      rec.pins.splice(Math.min(u.at, rec.pins.length), 0, u.pin);
+      rec.at = Date.now();
+      this.pinChanged(u.k, cx);
+    }
     this.say(`Pinned ${pinName(u.pin)} again`, "pin", cx, 2000);
     return true;
   }
@@ -2801,6 +2833,8 @@ export default class Threads extends View {
   goPin(i, cx) {
     const p = this.pinnedList()[i];
     if (!p) return false;
+    // Also a pin of a Pinned pane whose turns are on their way already (pinsComing).
+    if (!p.turn && p.state === "loading" && this.reachFor(p.s, p.pin.n, cx, { pin: p.pin })) return true;
     if (!p.turn) {
       // Before the turns held: they load back to it, and the pin is gone to then (endwin.js).
       if (p.state === "beyond" && this.reachFor(p.s, p.pin.n, cx, { pin: p.pin })) return true;
@@ -4274,6 +4308,8 @@ export default class Threads extends View {
   }
   // The same walk for any rewrite of a key, sh: the key's new text, or null for a turn that went.
   moveKeys(sh) {
+    // The rows on screen are moved next (hold.js shiftRows, seatRows), each with its size.
+    if (this.splicing) this.mendSplice();
     // A search's count holds keys by their old numbers: it starts over (findStep).
     this.find = null;
     this.found = null;
@@ -5012,7 +5048,8 @@ export default class Threads extends View {
     if (job && job.key !== key) job = job.rest === rest && this.jobGoesOn(job) ? job : null;
     // A splice of an opened turn's rows that Herdr stopped halfway (spliceRows) left the rows
     // and their index apart: a splice from there found the turn in no row, and the card never drew.
-    if (this.splicing) { this.splicing = false; this.rowsKey = null; }
+    // The build of every row can take several draws, so the ones on screen are put right first.
+    if (this.splicing) { this.mendSplice(); this.splicing = false; this.rowsKey = null; }
     if (!job && other != null && this.spliceRows(status, key, rest, other)) return;
     if (job) {
       job.key = key;
@@ -5518,6 +5555,7 @@ export default class Threads extends View {
     this.stepCut = false;
     // From here to its end the rows, their sizes and their index change together: a draw Herdr
     // stops in between leaves them apart, and the next build is of every row (buildStep).
+    this.splicePut = null;
     this.splicing = true;
     const stale = new Set(this.staleRows ?? []);
     let marks = b.marks;
@@ -5532,6 +5570,7 @@ export default class Threads extends View {
       for (const e of this.cacheNew) e.sizes = e.rows.map((_, j) => sizes[e.at + j]);
       const gone = z - a + 1;
       const d = out.length - gone;
+      this.splicePut = { a, gone, out, sizes };
       for (let i = a; i <= z; i++) this.baseIndex.delete(this.baseRows[i].key);
       const v0 = this.baseVer ?? 0;
       const dT = turnsIn(out, 0, out.length) - turnsIn(this.baseRows, a, z + 1);
@@ -5559,11 +5598,35 @@ export default class Threads extends View {
     this.againOpen = false;
     this.rowsKey = key;
     this.splicing = false;
+    this.splicePut = null;
     this.fitKey = null;
     this.probeList();
     if (this.reselect || this.selHidden()) this.reselectVisible();
     this.latestAfterBuild();
     return true;
+  }
+
+  // Puts the rows, their sizes and their index in step again after a splice Herdr stopped
+  // (spliceRows): the draws until every row is built again are of these rows. splicePut: the turn's
+  // rows it was putting in. If they are in, their sizes are put in too. Each step can be made
+  // twice, so a stop in here is mended in the next draw. No rows: they were dropped since
+  // (refuseView), and nothing is left to mend.
+  mendSplice() {
+    const p = this.splicePut;
+    const rows = this.baseRows;
+    const sizes = this.baseSizes;
+    if (!rows) { this.splicePut = null; return; }
+    if (p?.out.every((r, i) => rows[p.a + i] === r)) {
+      if (sizes.length !== rows.length) sizes.splice(p.a, p.gone, ...p.sizes);
+      else if (p.out.length === p.gone) p.sizes.forEach((h, i) => { sizes[p.a + i] = h; });
+    }
+    this.baseIndex = new Map(rows.map((r, i) => [r.key, i]));
+    // These are places in the rows as they were before the splice. The build of every row finds
+    // the rows that wait for a new shape again.
+    this.staleRows = [];
+    this.fitKey = null;
+    this.probeList();
+    this.splicePut = null;
   }
 
   // A closed turn's rows from the last build that made them, while nothing they depend on
