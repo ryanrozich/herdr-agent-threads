@@ -159,9 +159,9 @@ function peerMsgs(t) {
 }
 // What a teammate's hand-off carries. When a teammate ends its turn, Claude Code sends the
 // session that started it a record, not plain text: {"type":"idle_notification","from":…,
-// "timestamp":…,"idleReason":…, …,"result":"<the reply>"}. Gives the reply. The name "result" is
-// not confirmed on a real session, so with none the reply is the record's last field, when that
-// is text and not one of the notice's own (NOTICE). Any other text, JSON or not, and a
+// "timestamp":…,"idleReason":…, …,"result":"<the reply>"}. Gives the reply. The name is
+// "result" in real sessions (2.1.333 to 2.1.348). Should another version rename it, the reply is
+// the record's last field, when that is text and not one of the notice's own (NOTICE). Any other text, JSON or not, and a
 // notice with no reply, is given back as it is.
 const NOTICE = new Set(["type", "from", "timestamp", "idleReason", "summary", "completedTaskId", "completedStatus", "failureReason"]);
 function handoff(text) {
