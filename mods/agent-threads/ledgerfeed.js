@@ -5,7 +5,7 @@
 // ledger op, which makes them with core/ledger.js as the pane does), and the pane goes on making
 // the rows of the turns it holds. The turns stay out of the pane; only their rows come.
 // No Herdr imports and no timers: main.js gives a pull what it needs as io, and asks here what
-// to do (feedWants, feedRows). Tested under bun (test/ledgerfeed.test.js).
+// to do (feedWants, feedList). Tested under bun (test/ledgerfeed.test.js).
 //
 // io: ask(op, fields) sends one request for the session and resolves to its ok, or throws (an
 // error reply has a code). live() is whether the pane still shows the session. sleep(ms) waits.
@@ -14,7 +14,7 @@
 // turns by before it makes the rows (open { senders }), or null to send none.
 // fmtCount: Herdr's own toLocaleString puts no commas in a number.
 import { fmtCount } from "./core/turns.js";
-import { addTotals, newTotals } from "./core/ledger.js";
+import { addTotals, dropLast, newTotals } from "./core/ledger.js";
 import { ROWS_MAX, copyBytes, droppedOf, keepRows, rowBytes } from "./budget.js";
 import { parseSeq } from "./server/protocol.js";
 
@@ -62,6 +62,7 @@ export function feedOff(caps) { if (caps && typeof caps === "object") OFF.add(ca
 // lists: the rows as a place lists them (feedList), until one of them changes.
 // subs: the turns with a subagent's row that has no end yet (a late notice changes it).
 const FEEDS = new WeakMap();
+const clock = () => globalThis.performance?.now?.() ?? Date.now();
 // Turns by number: an object, not a Map. In Herdr's script engine a Map finds a number the slower
 // the more it holds (16 us with 1,300, 24 us with 2,000; an object takes under 1 us), so a draw
 // that looked up every turn ran past the 50 ms Herdr gives it, and so did each one after it.
@@ -79,13 +80,29 @@ export function feedOf(s) {
 function put(f, n, g) {
   f.bytes += g.bytes - (f.groups[n]?.bytes ?? 0);
   f.groups[n] = g;
-  f.lists.clear();
+  cutLists(f, n);
 }
 function drop(f, n) {
   f.bytes -= f.groups[n]?.bytes ?? 0;
   delete f.groups[n];
   f.subs.delete(n);
-  f.lists.clear();
+  cutLists(f, n);
+}
+// The rows of turn n and later leave the lists made so far (feedList), which go on from there: when
+// turns come into the pane or go from it, only the rows of those turns are listed anew, so the
+// row the reader has stays listed.
+function cutLists(f, n) {
+  for (const [si, l] of f.lists) {
+    if (n >= l.n) continue;
+    if (n <= l.lo || l.busy) { f.lists.delete(si); continue; }
+    l.busy = true;
+    while (l.n > n) {
+      l.rows.length -= 1 + l.totals.heads[l.totals.heads.length - 1].steps.length;
+      dropLast(l.totals);
+      l.n--;
+    }
+    l.busy = false;
+  }
 }
 // Lets go of the oldest turns' rows until the rest are at most max bytes: the list starts at the
 // first turn left (cap).
@@ -274,7 +291,7 @@ function make(f, g, si, first) {
 // for a pane that has s at place si: { rows, totals (core/ledger.js), ready, done }. ready: they
 // are all here; else rows has the ones here so far, down from the newest. A turn's rows are the
 // same objects from one call to the next until the server sends them again. until: when to stop
-// (performance.now), a turn at least each call; not done, the next call goes on from there, so a
+// (clock), a turn at least each call; not done, the next call goes on from there, so a
 // long session's list takes a few draws and not one longer than Herdr gives a draw. The list is
 // kept, so a running turn's next change does not make it again. Its rows are not to be changed.
 export function feedList(s, si, until = Infinity, cut = droppedOf(s)) {
@@ -285,7 +302,7 @@ export function feedList(s, si, until = Infinity, cut = droppedOf(s)) {
   const lo = ready ? f.cap || 1 : f.lo;
   let l = f.lists.get(si);
   // busy: Herdr stopped the draw in the middle of a turn, so the list may have half of it.
-  if (!l || l.lo !== lo || l.cut !== cut || l.busy) f.lists.set(si, l = { lo, cut, n: lo, rows: [], totals: newTotals(), busy: false });
+  if (!l || l.lo !== lo || l.n > cut + 1 || l.busy) f.lists.set(si, l = { lo, n: lo, rows: [], totals: newTotals(), busy: false });
   l.busy = true;
   while (l.n <= cut) {
     const g = f.groups[l.n];
@@ -297,17 +314,12 @@ export function feedList(s, si, until = Infinity, cut = droppedOf(s)) {
     for (const r of m.steps) l.rows.push(r);
     addTotals(l.totals, m.head);
     l.n++;
-    if (l.n <= cut && performance.now() > until) break;
+    if (l.n <= cut && clock() > until) break;
   }
   l.busy = false;
   return { rows: l.rows, totals: l.totals, ready, done: l.n > cut };
 }
-// The same in one go: the rows alone, or null while they are not all here (part: the ones here).
-export function feedRows(s, si, cut = droppedOf(s), part = false) {
-  const l = feedList(s, si, Infinity, cut);
-  return l.ready || part ? l.rows : null;
-}
-// Whether heading h (one feedRows gave) is still the one listed for its turn.
+// Whether heading h (one feedList gave) is still the one listed for its turn.
 export function feedHas(s, h) {
   const f = FEEDS.get(s);
   return Boolean(h?.old && f?.groups[h.no]?.made?.get(h.si)?.head === h);

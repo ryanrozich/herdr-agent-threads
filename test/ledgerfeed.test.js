@@ -2,9 +2,9 @@
 // cut by a page's end, a reply that is not built yet), what it keeps and asks for again, the
 // replies it gives up on, and the keys of the rows of turns a pane does not hold.
 import { expect, test } from "bun:test";
-import { ROWS_MAX, copyBytes, gut, openTail, rowBytes, rowsOf as keptBytes, sessionBytes } from "../mods/agent-threads/budget.js";
+import { ROWS_MAX, copyBytes, droppedOf, gut, openTail, rowBytes, rowsOf as keptBytes, sessionBytes } from "../mods/agent-threads/budget.js";
 import { ledgerTotals } from "../mods/agent-threads/core/ledger.js";
-import { FEED_LAST, FEED_MORE, FEED_PAUSE, feedAgents, feedOf, feedKept, feedLeft, feedList, feedOk, feedProgress, feedPull, feedReady, feedReset, feedRows, feedStale, feedStamp, feedTidy, feedWants, goneKey, heldKey, isOld, oldKey, oldParts, oldTurn } from "../mods/agent-threads/ledgerfeed.js";
+import { FEED_LAST, FEED_MORE, FEED_PAUSE, feedAgents, feedOf, feedKept, feedLeft, feedList, feedOk, feedProgress, feedPull, feedReady, feedReset, feedStale, feedStamp, feedTidy, feedWants, goneKey, heldKey, isOld, oldKey, oldParts, oldTurn } from "../mods/agent-threads/ledgerfeed.js";
 
 const CAPS = () => ({ ledger: { rev: 1 }, turns: { rev: 3 } });
 // A session of n turns of which the pane holds the newest `held`, read through a server.
@@ -46,6 +46,11 @@ function serverOf(n, page, o = {}) {
     },
   };
   return io;
+}
+// The rows in one go, or null while they are not all here (part: the ones here).
+function feedRows(s, si, cut = droppedOf(s), part = false) {
+  const l = feedList(s, si, Infinity, cut);
+  return l.ready || part ? l.rows : null;
 }
 const texts = (rows) => rows.filter((r) => r.kind === "tr").map((r) => r.text);
 
@@ -94,13 +99,42 @@ test("the list is made in slices, goes on where the last one stopped, and is kep
   expect(l.totals.turns).toBe(300);
   expect(feedList(s, 0, -1).rows).toBe(l.rows);
   expect(feedRows(s, 0)).toBe(l.rows);
-  // Another place among the sessions has its own, and a change starts the list over.
+  // Another place among the sessions has its own, and a change lists the turns from there anew.
   expect(feedList(s, 1).rows[0].key).toBe("old:1:1");
   feedStale(s, 299);
   expect(feedList(s, 0, -1).rows).toBe(l.rows);
   expect(await feedPull(s, io)).toBe("ok");
-  expect(feedList(s, 0, -1)).toMatchObject({ done: false, ready: true });
-  expect(feedRows(s, 0)).toEqual(l.rows);
+  const again = feedList(s, 0, -1);
+  expect([again.done, again.ready, again.rows.length]).toEqual([false, true, 3 * 299]);
+  expect(feedRows(s, 0).map((r) => r.key)).toEqual(want.map((r) => (r.kind === "trh" ? `old:0:${r.n}` : r.key.replace("tr:", "old:"))));
+});
+
+test("a list keeps the rows of the turns still not held when turns come into the pane or go from it, with its totals", async () => {
+  const s = sessionOf(400, 100);
+  // Every number a heading has differs from turn to turn, so a wrong one shows in the totals.
+  const io = serverOf(400, 70, { steps: (n) => Array.from({ length: 1 + n % 3 }, (_, i) => ({ lk: "you", text: `p ${n}`, failed: (n + i) % 2 === 0 })) });
+  const ask = io.ask;
+  io.ask = async (op, f) => {
+    const r = await ask(op, f);
+    for (const w of r.rows ?? []) if (w.kind === "trh") Object.assign(w, { calls: w.n % 5, tokens: w.n * 7, span: w.n * 1000, partial: w.n % 4 === 0, cnt: { steps: 1 + w.n % 3, input: w.n % 2, model: w.n % 6, tools: w.n % 7, user: w.n % 8, agent: w.n % 9, failed: w.failKeys.length } });
+    return r;
+  };
+  expect(await feedPull(s, io)).toBe("ok");
+  const first = feedList(s, 0).rows[0];
+  const held = (n) => { s.turns = Array.from({ length: n }, (_, i) => ({ n: i + 1 })); openTail(s, 400 - n); };
+  // 50 turns came in: their rows leave the list, and no draw is needed for the rest.
+  held(150);
+  feedTidy(s);
+  let l = feedList(s, 0, -1);
+  expect([l.done, l.rows[0] === first, l.totals.turns, l.rows.at(-1).no]).toEqual([true, true, 250, 250]);
+  expect(l.totals).toEqual(ledgerTotals(l.rows));
+  // They go again: only their rows are listed, a turn a slice here.
+  held(100);
+  expect(await feedPull(s, io)).toBe("ok");
+  let slices = 0;
+  do { l = feedList(s, 0, -1); slices++; } while (!l.done && slices < 1000);
+  expect([slices, l.rows[0] === first, l.totals.turns]).toEqual([50, true, 300]);
+  expect(l.totals).toEqual(ledgerTotals(l.rows));
 });
 
 test("a list whose slice Herdr stopped in the middle of a turn is made again, with no row twice", async () => {

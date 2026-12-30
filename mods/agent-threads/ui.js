@@ -170,10 +170,33 @@ function paneKeys(quoteKey, { outline, ledger, call, tabs, inPane, bottom, timel
     ]],
   ];
 }
+// The key sheet's groups in one column, estimated in px: each group's 16 px name, a 6 px gap and
+// 25 px a key row, 12 px between groups, and 19 px for each further line a description takes in
+// textW px (12 px text, about 6.2 px a character). With no textW no description wraps.
+const KEYS_PX = { HEAD: 22, ROW: 25, LINE: 19, GAP: 12, CHAR: 6.2 };
+export function keyColumnH(groups, textW = Infinity) {
+  const per = Math.floor(textW / KEYS_PX.CHAR);
+  const group = ([, items]) => items.reduce((h, [, what]) => h + KEYS_PX.ROW + (wrappedLines(what, per) - 1) * KEYS_PX.LINE, KEYS_PX.HEAD);
+  return groups.reduce((h, g) => h + group(g), 0) + Math.max(0, groups.length - 1) * KEYS_PX.GAP;
+}
+// The groups in two columns, read down the left one and then the right: whole groups in their
+// order, cut where the taller column is shortest (the later cut of two equal ones, so the left
+// column is the taller). Worked out from the rows, so a new group or row moves the cut by
+// itself. Fewer than two groups stay in one column.
+export function keyColumns(groups, textW = Infinity) {
+  let best = [groups];
+  let least = Infinity;
+  for (let i = 1; i < groups.length; i++) {
+    const cut = [groups.slice(0, i), groups.slice(i)];
+    const h = Math.max(...cut.map((c) => keyColumnH(c, textW)));
+    if (h <= least) { best = cut; least = h; }
+  }
+  return best;
+}
 
 // The footer's hints on one row: an estimate of each hint's width (the key cap at 10.5 px,
 // a 4 px gap, the label at 11.5 px), and the hints that fit in width px. The last hint
-// ("? keys") always stays; the one before it gives way first.
+// ("? keybindings") always stays; the one before it gives way first.
 export function hintWidth([k, label]) {
   return Math.max(18, 12 + Math.ceil(String(k).length * 6.6)) + 4 + Math.ceil(String(label).length * 6.4);
 }

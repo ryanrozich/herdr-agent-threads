@@ -313,6 +313,20 @@ export function addTotals(t, r) {
   for (const k of r.failKeys ?? []) t.fails.push(k);
   for (const k of r.userKeys ?? []) t.users.push(k);
 }
+// The newest turn's numbers out of t again: the one added last.
+export function dropLast(t) {
+  const r = t.heads.pop();
+  if (!r) return;
+  const c = r.cnt ?? {};
+  t.turns--;
+  t.calls -= r.calls;
+  t.tokens -= r.tokens ?? 0;
+  t.worked -= r.total ?? r.span ?? 0;
+  if (r.partial) t.partial.pop();
+  for (const k of ["steps", "input", "model", "tools", "user", "agent", "failed"]) t[k] -= c[k] ?? 0;
+  t.fails.length -= r.failKeys?.length ?? 0;
+  t.users.length -= r.userKeys?.length ?? 0;
+}
 // The numbers of some rows after the ones t has, made apart (newTotals, addTotals), into t.
 export function joinTotals(t, o) {
   for (const k of Object.keys(o)) t[k] = Array.isArray(o[k]) ? t[k].concat(o[k]) : t[k] + o[k];
