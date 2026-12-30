@@ -78,8 +78,9 @@ export function turnTiming(h) {
   const calls = steps.filter(isCall);
   const rows = [{ label: "Started", value: h.t0 != null ? clockText(h.t0) : "not recorded" }];
   const blocks = [{ title: "This turn", rows, note: null }];
-  // A turn with no step times has its own end: its time may be what the pane watched.
-  const end = h.total == null || h.t0 == null ? null : (!h.timed && h.turn?.endTs) || h.t0 + h.total;
+  // In a turn with no step times total may be the time it was watched for (Cursor), so its end is
+  // from span, the end less the start, which a row the server sent has too.
+  const end = h.total == null || h.t0 == null ? null : h.t0 + (h.timed ? h.total : h.span ?? h.total);
   // A turn still being read claims no end: its end may be in the part not read.
   if (end != null) rows.push({ label: "Ended", value: `${clockText(end)}${h.interrupted ? ", interrupted" : ""}` });
   else if (h.t0 != null && !h.reading) rows.push({ label: "Ended", value: h.going ? "still running" : h.interrupted ? "interrupted, at no recorded time" : "no end recorded" });

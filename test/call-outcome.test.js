@@ -77,8 +77,11 @@ test("a turn the pane timed itself (Cursor) says the time it watched, as the Cha
   const { head } = ledgerTurn(s, s.turns[0], 0, false, {});
   expect(s.turns[0].durationMs).toBe(12000);
   expect([headParts(head).total, field(detailOf(head), "Took"), head.total]).toEqual(["12s", "12s", 12000]);
-  const said = rowsOf(turnTiming({ ...head, n: 1 }));
-  expect([said.Took, said.Ended]).toEqual(["12s", clockText(T0 + 62000)]);
+  // Also for the row as the session server sends it, which has no turn.
+  for (const h of [{ ...head, n: 1 }, { ...head, n: 1, turn: undefined, steps: [] }]) {
+    const said = rowsOf(turnTiming(h));
+    expect([said.Took, said.Ended]).toEqual(["12s", clockText(T0 + 62000)]);
+  }
 });
 
 test("the last call of a running turn has the result the pane read, once it ended, and is running before that", () => {
