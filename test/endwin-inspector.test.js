@@ -650,17 +650,14 @@ test("rows that come after two failures: the words are back with the first page"
   const { side, scx, s, st } = await chatAndSide(3000, { failLedger: 2 });
   wide(side);
   const f = feedOf(s);
-  for (let i = 1; i <= 2; i++) {
-    f.wait = 0;
-    side.olderCheck(scx);
-    expect(await waitFor(() => f.fails === i && !f.out)).toBe(true);
-  }
+  // The pane may have asked once by itself.
+  expect(await waitFor(() => { if (!f.out && f.fails < 2) { f.wait = 0; side.olderCheck(scx); } return f.fails === 2 && !f.out; })).toBe(true);
   expect(st.failLedger).toBe(0);
   expect(foot(side, scx)).toEqual(["3,000 turns"]);
   const hook = H.rpcHook;
   let open;
   const gate = new Promise((r) => { open = r; });
-  H.rpcHook = async (on, req) => { if (req.op === "ledger" && req.next) await gate; return hook(on, req); };
+  H.rpcHook = async (on, req) => { if (req.op === "ledger" && f.hi > 0) await gate; return hook(on, req); };
   f.wait = 0;
   side.olderCheck(scx);
   expect(await waitFor(() => f.hi > 0)).toBe(true);
