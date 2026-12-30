@@ -159,13 +159,13 @@ test("a row of a session the new pane does not show is dropped for its newest tu
   }
 });
 
-// e in the Inspector along the bottom, with a Chat of width px and a width of kept px; room:
+// e in the Inspector along the bottom, with a Chat of width px and a kept width of kept px; room:
 // what the new pane measures at the Chat's right. The px the two panes got, and where it shows.
 // first: a width it measures before that, as the split left it, at the first two of times (ms).
 async function wayBack(width, room, first = null, times = [first ? 100 : 400, 420, 800, 1200], kept = 960) {
   const w = await tab({ width, dock: "bottom" });
   const { chat, insp } = w;
-  H.state.shared["threads.trajWidth"] = { px: kept };
+  H.state.shared["threads.trajWidth"] = kept ? { px: kept } : {};
   let from = H.log.length;
   press(w, insp, "e");
   expect(runs(from, "pane.close")).toEqual([{ pane: "p3" }]);
@@ -255,6 +255,11 @@ test("on the way back a Chat gives no more than it does for any Inspector, and o
   expect(wide.chat.filter((px) => px < 700)).toEqual([]);
   expect(wide.insp.length).toBe(1);
   expect((await wayBack(460, 300)).own).toBe(true);
+});
+
+test("an Inspector that was never widened comes back beside a Chat of 700 px at the width y gives it, and beside one of 460 px at 560 px", async () => {
+  expect(await wayBack(700, 1100, null, undefined, null)).toMatchObject({ own: false, insp: [462] });
+  expect(await wayBack(460, 1100, null, undefined, null)).toMatchObject({ own: false, insp: [560] });
 });
 
 test("a Chat of 460 px with its Pinned column under it shows the Inspector in its own pane", async () => {
