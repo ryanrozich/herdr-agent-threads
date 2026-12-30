@@ -3127,7 +3127,7 @@ export default class Threads extends View {
     // (the next write is read by whichever pane's watch sees it first).
     // Its view is counted now: past the budget, the copy is trimmed (a Chat on it) or this pane
     // stands back (joined).
-    // One a pane holds only above its current session is read by no one, and can have grown since.
+    // One a pane holds only above its current session is not read on, and can have grown since.
     if (s.loaded && sharers(s).some((p) => p !== this && p.current() === s)) { this.readFollowing = false; this.shareSeen = null; this.joined(s); cx.notify(); return; }
     this.read(cx);
   }
@@ -3702,10 +3702,12 @@ export default class Threads extends View {
         // The turns the window's budget let go of (budget.js trim) are not taken back, and
         // the rest keep their numbers less those, as trim gave them. Counted again after a big
         // turn's pieces: another pane joining the session meanwhile can trim it (joined).
+        // Each piece of a large turn is a sign of life of the read (endIo's big).
+        const beating = () => { const on = live(); if (on) beat(); return on; };
         for (const w of r.turns ?? []) {
           // A turn before the ones held changed: its rows from the server are asked for again.
           if (w.n <= droppedOf(s)) { feedStale(s, w.n); continue; }
-          const t = w?.big ? await this.serverTurn(s, addr, w.n, live) : fromWire(w);
+          const t = w?.big ? await this.serverTurn(s, addr, w.n, beating) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
           // Let go of while its pieces came (another pane's trim): its rows from the server too.
@@ -3791,7 +3793,8 @@ export default class Threads extends View {
   // session go) while every pane on it keeps the turns it has: into a copy, by the same pull
   // (io.of), which takes their place once it is read (endwin.js renewIn). Until then s keeps its
   // old cursor, so a read cut short does all of this again. A copy the window has no room for
-  // beside s: s starts over, with its loading state. As serverPull's own answers.
+  // beside s: s starts over, with its loading state, unless it is one above the current session
+  // (io.older, endwin.js reopen), which keeps its turns. As serverPull's own answers.
   async renew(s, cx, io) {
     catchUp(s, io.readId);
     this.tellSharers(s);
@@ -3801,7 +3804,7 @@ export default class Threads extends View {
       const to = { ...io, of: s, over: false, last: null };
       const got = await this.serverPull(t, cx, to);
       if (to.over) {
-        if (!io.live()) return null;
+        if (!io.live() || io.older) return null;
         forgetSize(t);
         this.restart(s, true);
         return this.serverPull(s, cx, io);
@@ -3862,7 +3865,8 @@ export default class Threads extends View {
     return {
       pane: this, caps: capsOn(s.on), live,
       ask: io ? (f) => this.heldAsk(io, cx, () => ask(f)) : ask,
-      big: (n) => this.serverTurn(s, addr, n, live),
+      // Each piece of a large turn is a sign of life of the read.
+      big: (n) => this.serverTurn(s, addr, n, () => { const on = live(); if (on) io?.beat(); return on; }),
       mark: (t) => markTurn(t, s.senders),
       sleep: (ms) => cx.sleep(ms),
       tick: () => { io?.beat(); if (!this.resting) cx.notify(); },
@@ -4630,7 +4634,7 @@ export default class Threads extends View {
               else { this.read(cx); cx.notify(); }
               await cx.sleep(250);
               // Whichever pane of the window reads it: a follow from the old cursor brings the same turns.
-              while ((this.reading || readerOf(s)?.reading) && !this.forgotten && this.current() === s) await cx.sleep(50);
+              while ((this.reading || readerOf(s)?.reading || (catching(s) && readerOf(s))) && !this.forgotten && this.current() === s) await cx.sleep(50);
               // A read that failed is made again after 1 s, then twice as long each time: the cursor
               // is still the old one, so the next follow answers at once. Any read that works, or
               // that is asked for meanwhile (Retry), ends the wait.
