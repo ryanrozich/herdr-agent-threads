@@ -13,9 +13,10 @@ import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { apply, matchPlace, searchHead, newSession, remarkSenders } from "../core/turns.js";
+import { apply, hiddenBy, matchPlace, searchHead, newSession, remarkSenders } from "../core/turns.js";
 import { CHUNK, READ_CHUNK, readSession } from "../core/read.js";
 import { turnBy } from "../core/held.js";
+import { turnIds } from "../core/ids.js";
 import { ALL_ROWS, agentWritesEnds, filterRows, ledgerItems, ledgerJoin, ledgerTotals, ledgerTurn, readingTurn, sessionHasEnds } from "../core/ledger.js";
 import { countSender, parseSenders } from "../core/senders.js";
 import { CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
@@ -772,17 +773,39 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     return line;
   }
 
+  // The turn numbered n, or the one whose stable id (core/ids.js) is turn_id, whatever n says: a
+  // number can be of another turn by now. The first piece by id has the cursor its text is as of,
+  // so a client that has read further since knows to ask again. Of a session read to its end, an
+  // id among the turns held is answered from them; one that is not, only after what the file
+  // gained is read, and with loaded false when that read was not done in time, so "no such turn"
+  // is never said too early.
   async function turn(req, signal) {
     const e = entryOf(req);
-    if (!e.s.loaded && !e.reading) await pulled(e, WAIT_DEFAULT, signal);
+    const byId = () => turnIds(e.s.turns, [req.turn_id]).get(req.turn_id)?.n ?? null;
+    let n = req.n;
+    // Whether this request's own read was done in time. Not e.reading: on a session that is
+    // watched and grows, the next read is out as soon as this one ends.
+    let read = true;
+    if (req.turn_id != null) {
+      n = e.s.loaded ? byId() : null;
+      if (n == null) {
+        read = false;
+        await within(pull(e).then(() => { read = true; }), WAIT_DEFAULT, signal);
+        n = byId();
+      }
+    } else if (!e.s.loaded && !e.reading) await pulled(e, WAIT_DEFAULT, signal);
     if (signal?.aborted) return null;
     const s = e.s;
-    if (req.n > s.turns.length) return JSON.stringify(failure(req.id, "bad_request", `turn ${req.n} is past the last, ${s.turns.length}`, req.v));
+    const more = req.turn_id != null && !(req.at > 0) ? { cursor: cursorOf(s, GEN), ...state(e), ...(n == null && !read ? { loaded: false } : {}) } : {};
+    if (n == null) return JSON.stringify(reply(req.id, { n: null, json: "", at: 0, of: 0, tv: null, ...more }, req.v));
+    if (n > s.turns.length) return JSON.stringify(failure(req.id, "bad_request", `turn ${n} is past the last, ${s.turns.length}`, req.v));
     // A later piece (at past 0, with the tv the first piece gave) is cut from the text that piece
     // was, kept in e.snaps, even when the turn changed since; the first piece, or one whose text
     // is no longer kept, from the turn as it is now, with its version as tv.
-    const t = turnBy(s.turns, req.n);
-    const key = (v) => `${req.n}.${v}`;
+    const t = turnBy(s.turns, n);
+    // Kept under the id where that is how it is asked for: its number can be another turn's by the
+    // next piece, and two turns can have one version (sender rules mark many at once).
+    const key = (v) => `${req.turn_id ?? n}.${v}`;
     const old = (req.at ?? 0) > 0 && req.tv != null ? e.snaps.get(key(req.tv)) : undefined;
     const tv = old === undefined ? t.v : req.tv;
     const all = old ?? JSON.stringify(toWire(t));
@@ -794,7 +817,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     }
     const at = Math.min(req.at ?? 0, all.length);
     const max = req.max ?? CAP;
-    const room = max - 1 - Buffer.byteLength(JSON.stringify(reply(req.id, { n: req.n, json: "", at, of: all.length, tv }, req.v)));
+    const room = max - 1 - Buffer.byteLength(JSON.stringify(reply(req.id, { n, json: "", at, of: all.length, tv, ...more }, req.v)));
     // As many chars as fit once escaped; never half a surrogate pair.
     let len = Math.min(all.length - at, room);
     let line = "";
@@ -803,7 +826,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         const c = all.charCodeAt(at + len - 1);
         if (c >= 0xd800 && c <= 0xdbff) len--;
       }
-      line = JSON.stringify(reply(req.id, { n: req.n, json: all.slice(at, at + len), at, of: all.length, tv }, req.v));
+      line = JSON.stringify(reply(req.id, { n, json: all.slice(at, at + len), at, of: all.length, tv, ...more }, req.v));
       const size = Buffer.byteLength(line) + 1;
       if (size <= max || len <= 1) break;
       len = Math.max(1, Math.floor(len * (max - 1024) / size));
@@ -1198,6 +1221,15 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!live()) return gone();
     const limit = req.limit ?? SEARCH_PAGE;
     const matches = [];
+    // The request's own sender rules, not the session's: the search only answers by them, so
+    // two clients with rules of their own do not mark the session over each other.
+    // A rule may take many steps on a prompt, so with any a slice also ends by time (markMs), as
+    // marking a session does.
+    const rules = req.senders != null ? parseSenders(req.senders).rules : null;
+    let until = performance.now() + markMs;
+    const late = () => Boolean(rules?.length) && performance.now() >= until;
+    const breathe = async () => { await searchPause(); until = performance.now() + markMs; };
+    const found = (t, n, place) => matches.push({ n, in: place, ...(rules && hiddenBy(rules, t, s.turns) ? { hidden: true } : {}) });
     let s = e.s;
     const version = s.version;
     // The state the scan starts from: a later search with it as since looks at what changed.
@@ -1220,18 +1252,21 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       const got = index.candidates(e, req.q, n, cover, batch);
       if (!got) break;
       const n0 = n;
+      // The turn a slice ended at by time: the index is asked again from there.
+      let cut = false;
       for (const c of got.list) {
         const t = turnBy(s.turns, c);
         const place = t ? matchPlace(s.turns, t, req.q) : null;
         n = c;
-        if (place) matches.push({ n, in: place });
+        if (place) found(t, n, place);
         if (matches.length >= limit) break;
+        if (late()) { cut = true; break; }
       }
       if (matches.length >= limit) break;
       const dense = got.list.length * INDEX_DENSE >= got.end - n0;
       batch = searchSlice;
-      n = got.end;
-      await searchPause();
+      if (!cut) n = got.end;
+      await breathe();
       if (signal?.aborted) return null;
       if (!live()) return gone();
       e.used = now();
@@ -1241,9 +1276,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     for (let looked = 0; n < s.turns.length && matches.length < limit; ) {
       const t = s.turns[n++];
       const place = t ? matchPlace(s.turns, t, req.q) : null;
-      if (place) matches.push({ n, in: place });
-      if (++looked % searchSlice === 0) {
-        await searchPause();
+      if (place) found(t, n, place);
+      if (++looked % searchSlice === 0 || late()) {
+        await breathe();
         if (signal?.aborted) return null;
         if (!live()) return gone();
         e.used = now();
