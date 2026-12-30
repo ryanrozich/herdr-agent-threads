@@ -448,7 +448,9 @@ export async function pageOlder(s, io, limit, waits = OLDER_WAIT) {
 export function countDue(s, o) {
   if (!o.count || !countOk(o.caps) || !canPage(s, o.caps) || !hiddenDue(s)) return false;
   const y = WIN.get(s)?.tally;
-  if (!y || y.out) return !y;
+  if (!y) return true;
+  // An ask that went with its pane has no end.
+  if (y.out && !y.out.forgotten) return false;
   if (y.sig !== rulesSig(s.senders)) return true;
   return Date.now() >= y.wait && (y.fails < COUNT_TRIES || y.seq !== s.cursor.seq);
 }
@@ -459,14 +461,14 @@ export async function countOlder(s, io, waits = OLDER_WAIT) {
   const w = winOf(s);
   if (w.tally?.sig !== c.sig) w.tally = { sig: c.sig, fails: 0, counted: 0 };
   const y = w.tally;
-  Object.assign(y, { out: true, seq: s.cursor.seq });
+  Object.assign(y, { out: io.pane, seq: s.cursor.seq });
   let r = null;
   let most = COUNT_TRIES;
   try { r = await io.ask({ from: "end", before: droppedOf(s) + 2, limit: 1, summary: true, ...rulesOf(c) }); } catch (e) { if (endRetry(e) === "lost") most--; }
   const got = takeCount(s, r, c);
   const counted = r?.rest?.counted ?? 0;
   y.fails = got || counted > y.counted ? 0 : Math.min(y.fails + 1, most);
-  Object.assign(y, { out: false, counted: got ? 0 : Math.max(y.counted, counted), wait: Date.now() + (y.fails ? waits[Math.min(y.fails, waits.length) - 1] : COUNT_GAP) });
+  Object.assign(y, { out: null, counted: got ? 0 : Math.max(y.counted, counted), wait: Date.now() + (y.fails ? waits[Math.min(y.fails, waits.length) - 1] : COUNT_GAP) });
   return got;
 }
 

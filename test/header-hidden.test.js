@@ -366,6 +366,11 @@ test("a number that is another server's, another file's or of other turns is not
   expect(tally.wait - Date.now()).toBeGreaterThan(COUNT_GAP - 500);
   tally.wait = 0;
   expect(countDue(s, v.endOpts(s))).toBe(true);
+  // One at a time, and one of a pane that has closed since is not waited for.
+  tally.out = v;
+  expect(countDue(s, v.endOpts(s))).toBe(false);
+  tally.out = { forgotten: true };
+  expect(countDue(s, v.endOpts(s))).toBe(true);
 }, 60000);
 
 test("asks that bring no number have longer pauses and end, but for a machine that is away, until the session moves on or the rules change", async () => {
