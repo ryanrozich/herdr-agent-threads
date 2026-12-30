@@ -364,8 +364,11 @@ test("a number that is another server's, another file's or of other turns is not
   expect([hiddenDue(s), countDue(s, v.endOpts(s))]).toEqual([true, false]);
   const { tally } = winOf(s);
   expect(tally.wait - Date.now()).toBeGreaterThan(COUNT_GAP - 500);
+  expect(v.olderNow()).toBe(false);
   tally.wait = 0;
   expect(countDue(s, v.endOpts(s))).toBe(true);
+  // The pane's 1 s timer sees it with no draw.
+  expect(v.olderNow()).toBe(true);
   // One at a time, and one of a pane that has closed since is not waited for.
   tally.out = v;
   expect(countDue(s, v.endOpts(s))).toBe(false);
