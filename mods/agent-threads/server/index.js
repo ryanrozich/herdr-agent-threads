@@ -1180,7 +1180,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     const from = req.after ? req.after : req.since != null && !stale(e, req.since) ? searchHead(s.turns, parseSeq(req.since.seq).version) : 0;
     let n = from;
     // Past the deadline. Looked at after a slice and never before the first, so every page goes on.
-    let late = false;
+    let past = false;
     // A session with an index: the index names the turns that can hold q among the oldest it
     // answers for, each is checked as the scan checks it, and the scan below takes the rest
     // (the newest turns, all of them when the index stops answering, and the rest of the page
@@ -1211,10 +1211,10 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       if (!live()) return gone();
       e.used = now();
       s = e.s;
-      late = now() >= end;
-      if (dense || late) break;
+      past = now() >= end;
+      if (dense || past) break;
     }
-    for (let looked = 0; !late && n < s.turns.length && matches.length < limit; ) {
+    for (let looked = 0; !past && n < s.turns.length && matches.length < limit; ) {
       const t = s.turns[n++];
       const place = t ? matchPlace(s.turns, t, req.q) : null;
       if (place) matches.push({ n, in: place });
@@ -1224,16 +1224,16 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         if (!live()) return gone();
         e.used = now();
         s = e.s;
-        late = now() >= end;
+        past = now() >= end;
       }
     }
     // What a deadline kept out: turns not looked at, or lines of the file whose read still goes on
     // or failed since (a session held from before is loaded meanwhile, so that would not say it).
-    const cut = late && n < s.turns.length && matches.length < limit;
+    const short = past && n < s.turns.length && matches.length < limit;
     const behind = !s.loaded || (!read && (e.reading != null || e.failed));
     // changed: the session moved on while this page was scanned, so its matches can be from
     // two states of it; a search with since set to this page's cursor looks at the difference.
-    return JSON.stringify(reply(req.id, { sv: SEARCH_V, q: req.q, matches, count: matches.length, from, scanned: n, turns: s.turns.length, next: n < s.turns.length ? n : null, cursor, changed: s.version !== version, ...state(e), ...(cut || (req.deadline_ms != null && behind) ? { partial: true } : {}) }, req.v));
+    return JSON.stringify(reply(req.id, { sv: SEARCH_V, q: req.q, matches, count: matches.length, from, scanned: n, turns: s.turns.length, next: n < s.turns.length ? n : null, cursor, changed: s.version !== version, ...state(e), ...(short || (req.deadline_ms != null && behind) ? { partial: true } : {}) }, req.v));
   }
 
   // ledger: the Trajectory's rows, totals and filters, made by core/ledger.js as the pane makes
