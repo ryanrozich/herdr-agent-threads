@@ -3445,6 +3445,7 @@ export default class Threads extends View {
           // whose server answers again meanwhile goes on from the cursor it had. The same while
           // the pane shows the end of a file on another machine (tail, below), which its reader
           // now reads whole.
+          let short = false;
           let shadow = !srv && s.turns.length && (s.srv || (s.on && s.endTail)) ? this.shadowOf(s) : null;
           // The other way (the link is up again after a fallback), with the session whole: the
           // pane keeps its turns, and the server's take their places as they come, asked for
@@ -3573,7 +3574,7 @@ export default class Threads extends View {
               // The whole file, or none: the session's own first chunk.
               if (!c.at) { tail = null; rd = s; } else startTail(tail, c.at);
             }
-            if (c.missing) { rd.missing = true; break; }
+            if (c.missing) { rd.missing = true; short = rd === s && s.offset > 0; break; }
             rd.missing = false;
             if (replaced(rd, c)) {
               // Transcripts only grow. A shorter file, or one that starts differently, was
@@ -3684,9 +3685,9 @@ export default class Threads extends View {
             shadow = null;
             if (this.guard(s)) return;
           }
+          // A file gone in the middle of a read from its start: the turns stay a part (ledgerHas).
+          s.anew = short && (!s.loaded || Boolean(s.anew));
           s.loaded = true;
-          // Gone in the middle of the read: the turns are a part for good.
-          if (!s.missing) s.anew = false;
           s.error = null;
           s.lost = null;
           this.readStalls = 0;

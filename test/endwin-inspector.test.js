@@ -646,6 +646,20 @@ test("a transcript replaced by another one that is deleted while the pane reads 
   expect(foot(v, cx)).toEqual([]);
 }, 60000);
 
+test("a session read whole keeps its figures when its file is gone, also started over through a server that still has it", async () => {
+  const { side, scx, s, file } = await chatAndSide(40);
+  wide(side);
+  const all = foot(side, scx);
+  expect(all[0]).toBe("40 turns · 80 steps");
+  rmSync(file);
+  side.restart(s, true);
+  side.read(scx);
+  expect(await waitFor(() => s.loaded && idle(side) && s.turns.length === 40)).toBe(true);
+  expect(s.missing).toBe(true);
+  expect(await waitFor(() => { draw(side, scx); return !side.ledgerJob; })).toBe(true);
+  expect(foot(side, scx)).toEqual(all);
+}, 60000);
+
 test("rows that come after two failures: the words are back with the first page", async () => {
   const { side, scx, s, st } = await chatAndSide(3000, { failLedger: 2 });
   wide(side);
