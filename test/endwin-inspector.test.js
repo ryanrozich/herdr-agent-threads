@@ -12,7 +12,7 @@ import { BUDGET, droppedOf, holdSession, leaveWindow, openTail, rowsOf, shedRows
 import { WIN_KEEP } from "../mods/agent-threads/endwin.js";
 import { feedOf, feedPull, feedReady } from "../mods/agent-threads/ledgerfeed.js";
 import { parseSeq } from "../mods/agent-threads/server/protocol.js";
-import { COMPACT_W, compactRow, detailOf } from "../mods/agent-threads/ledger.js";
+import { COMPACT_W, compactRow, detailOf, ledgerTotals } from "../mods/agent-threads/ledger.js";
 
 setup();
 afterEach(cleanup);
@@ -44,6 +44,69 @@ async function chatAndSide(n, st = {}) {
   const side = await secondPane("m1/t4", "trajectory");
   return { v, cx, side: side.v, scx: side.cx, s: v.current(), st, file };
 }
+
+test("a very long session's rows are listed a slice a draw, the held turns' first, and the finished list is kept", async () => {
+  const { side, scx, s } = await chatAndSide(700);
+  expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+  const want = side.ledger();
+  // Drawn anew, with no time for a slice: a turn at least each draw.
+  Object.assign(side, { ledgerMemo: null, ledgerJob: null, ledgerShown: null, buildMax: () => -1 });
+  feedOf(s).lists.clear();
+  draw(side, scx);
+  const first = side.ledgerPart(side.ledgerJob);
+  expect(first.partial).toBe(true);
+  let draws = 1;
+  while (!side.ledgerMemo && draws < 2000) { draw(side, scx); draws++; }
+  expect(draws).toBeGreaterThan(200);
+  expect(draws).toBeLessThan(710);
+  const L = side.ledger();
+  expect([L.partial, L.feeding]).toEqual([false, false]);
+  expect(L.rows.map((r) => r.key)).toEqual(want.rows.map((r) => r.key));
+  expect(L.totals).toEqual(want.totals);
+  expect(L.totals).toEqual(ledgerTotals(L.rows));
+  // A turn that is written does not make the rows of the turns not held again.
+  const old = feedOf(s).lists.get(0).rows;
+  s.version++;
+  draws = 0;
+  while ((side.ledgerJob || !draws) && draws < 2000) { draw(side, scx); draws++; }
+  expect(draws).toBeLessThanOrEqual(50);
+  expect(side.ledger().rows.length).toBe(2100);
+  expect(feedOf(s).lists.get(0).rows).toBe(old);
+}, 60000);
+
+test("the row picked stays picked in every draw while turns come into the pane and go from it", async () => {
+  const { v, cx, side, scx, s } = await chatAndSide(1500);
+  expect(await checkUntil(side, scx, () => feedReady(s), 80)).toBe(true);
+  draw(side, scx);
+  side.tsel = "old:0:100";
+  // The row shown as picked, in each draw until the list is whole. A look at the clock takes long
+  // enough here that the whole list does not fit in one draw() (two slices), and the held turns do.
+  const picked = () => {
+    const real = performance.now;
+    let t = real.call(performance);
+    const seen = [];
+    side.buildMax = () => 50;
+    performance.now = () => (t += 0.12);
+    try {
+      do {
+        draw(side, scx);
+        const shown = side.ledgerShown.shown;
+        seen.push(shown[side.ledgerSel(shown)]?.key);
+      } while (side.ledgerJob && seen.length < 100);
+    } finally { performance.now = real; side.buildMax = () => 1e9; }
+    return [...new Set(seen)];
+  };
+  expect(picked()).toEqual(["old:0:100"]);
+  const cut = droppedOf(s);
+  expect(await pageUntil(v, cx, () => droppedOf(s) < cut, () => place(v, "0:1", "0:1"))).toBe(true);
+  expect(picked()).toEqual(["old:0:100"]);
+  expect(await pageUntil(v, cx, () => s.turns.length >= 300, () => place(v, "0:1", "0:1"))).toBe(true);
+  expect(picked()).toEqual(["old:0:100"]);
+  place(v, "0:290", "0:300", true);
+  expect(await checkUntil(v, cx, () => s.turns.length === 200, 40, { v: side, cx: scx })).toBe(true);
+  expect(picked()).toEqual(["old:0:100"]);
+  expect(nos(side)).toEqual(seq(1, 1500));
+}, 60000);
 
 test("a Trajectory beside the Chat lists every turn of a 700-turn session while the pane holds its newest 50, and asks for no page before", async () => {
   const { v, side, scx, s, st } = await chatAndSide(700);
