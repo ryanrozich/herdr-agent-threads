@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import { claimRead, holdSession, measure, releaseRead, sessionBytes, trim } from "../mods/agent-threads/budget.js";
 import { apply, newSession } from "../mods/agent-threads/core/turns.js";
-import { showTail } from "../mods/agent-threads/endwin.js";
+import { openEnd, showTail } from "../mods/agent-threads/endwin.js";
 import { LEDGER_ROW } from "../mods/agent-threads/ledger.js";
 import { frame, H, scripted, setup } from "./render-harness.js";
 
@@ -168,7 +168,7 @@ test("a replaced file with more turns than before, in parts: a reader at the new
   expect(list.shows(last(s))).toBe(true);
 }, 20000);
 test("a replaced file in a pane with an older session, a draw before anything of it is read: the selected turn stays selected and in view", async () => {
-  const { v, s, list } = await inspector(true);
+  const { v, list } = await inspector(true);
   const s2 = newSession("00000000-0000-4000-8000-00000000000d", "/tmp/threads-demo/two.jsonl");
   v.sessions.push(s2);
   add(s2, 0, TURNS);
@@ -226,6 +226,24 @@ for (const [who, move, end] of [["wheeled up", (_v, list) => wheelTo(list, 100),
     s.loaded = true;
     list.settle();
     expect([list.shows(last(s)), v.tfollow !== false]).toEqual([end, end]);
+  }, 20000);
+}
+
+// A server's tail, before the page with the real numbers. A pane that held turns when the session was
+// started over has its keys moved by that page alone (was).
+for (const [was, kept] of [[0, true], [null, false]]) {
+  test(`a session read again whose server shows its tail first, ${kept ? "after a restart that held turns: the reader's row is kept for the page" : "with nothing held before: the row goes"}`, async () => {
+    const { v, s, list } = await inspector(true);
+    hold(v, s);
+    list.settle();
+    wheelTo(list, 100);
+    const key = v.ttop;
+    v.restart(s, true);
+    const t = newSession(s.id, s.file);
+    add(t, 40, TURNS);
+    const io = { caps: {}, live: () => true, ask: async () => ({ from: "end", turns: t.turns.map((x) => JSON.parse(JSON.stringify(x))), tail: { size: 9 }, version: 1 }), mark() {}, shifted() {}, guard: () => false, done() {}, tick() {} };
+    expect(await openEnd(s, io, 50, was)).toBe("tail");
+    expect(v.tback?.key ?? null).toBe(kept ? key : null);
   }, 20000);
 }
 

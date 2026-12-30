@@ -287,7 +287,9 @@ export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
   openTail(s, cut, tail ? null : (r.rest?.first ?? null));
   if (tail) {
     s.endTail = { size: r.tail.size, partial: Boolean(r.tail.partial), left: holes, ...(at ? { at } : {}) };
-    tailPlaces(s);
+    // With was, the page after it moves every key by the turns before it, which is right for one that
+    // has the whole session's number.
+    if (was == null) tailPlaces(s);
     s.cursor = null;
   } else {
     delete s.endTail;
