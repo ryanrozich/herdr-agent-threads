@@ -7,6 +7,7 @@ import { v_flex, h_flex, v_virtual_list } from "gpui-base";
 import { home } from "herdr";
 import { fmtTokens, fmtTime } from "./core/turns.js";
 import { turnBy } from "./core/held.js";
+import { NO_TIMES } from "./core/timing.js";
 import { detailUnder } from "./ledger.js";
 import { alpha, toolKind } from "./ui.js";
 import { LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN, SUB_ALPHA, filterButtons, slantPoints, BAR_W, BAR_H, BAR_SLANT, rowsLeft } from "./ledger.js";
@@ -223,6 +224,13 @@ export class TrajViewMethods {
         kids.push(div().id("th-tl-sel").absolute().left(b.x0 - 2).w(b.x1 - b.x0 + 4).top(TL_LANES.indexOf(lane) * TL_LANE + (b.track ? 8 : 2) - 2)
           .h((b.track ? 6 : 12) + 4).rounded(2).border_1().border_color(t.foreground));
       }
+    }
+    // No bar at all, though the turns have rows for one: they have no times (OpenCode, Cursor and
+    // Antigravity). One dim line says so, in the Model lane, over the hatching.
+    const bare = !T.spans.size && !M.grow.length && M.heads.some((h) => h.cnt?.input || h.cnt?.model || h.cnt?.tools);
+    if (bare) {
+      kids.push(h_flex().id("th-tl-none").absolute().top(TL_LANE).left(0).h(TL_LANE).bg(t.background)
+        .child(h_flex().h_full().px(5).items_center().bg(alpha(t.foreground, 0.025)).text_size(12).text_color(t.dim).child(NO_TIMES)));
     }
     const band = seen
       ? div().id("th-tl-band").absolute().top(TL_PT).left(Math.max(0, tb.x)).w(Math.max(2, Math.min(cw, tb.x + tb.w) - Math.max(0, tb.x)))
