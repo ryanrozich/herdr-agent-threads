@@ -5786,7 +5786,10 @@ export default class Threads extends View {
     tc.set(key, e);
     this.cacheNew.push(e);
   }
-  closedSig(key, turn, si, cg) { return `${cg}|${si}|${turn.v}|${this.keptFor().meas.get(key) ?? 0}|${turn.agent ? (this.foldState({ key, turn, si }) ?? "") : ""}`; }
+  // The turn with its answer counts too: the row can show that one's reply (borrowedFrom), and
+  // it can come after the row was made.
+  closedSig(key, turn, si, cg) { return `${cg}|${si}|${turn.v}|${this.answerTurn(turn, si)?.v ?? ""}|${this.keptFor().meas.get(key) ?? 0}|${turn.agent ? (this.foldState({ key, turn, si }) ?? "") : ""}`; }
+  answerTurn(turn, si) { const n = turn.answeredBy ?? turn.answeredIn; return n ? turnBy(this.sessions[si]?.turns, n) : null; }
   // Closed turns' kept rows (closedCached) and how often the probe has changed a measure of
   // each turn's parts since (closedSig), per layout of the parts (sigBase: the width, zoom,
   // font and text size), for the last WIDTHS_KEPT of them, the last used last. A drag back to
