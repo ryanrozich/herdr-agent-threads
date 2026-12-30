@@ -46,7 +46,10 @@ test("a new window whose server runs opens its link with one call, and so does t
   const was = link();
   H.log = [];
   a.v.close();
-  expect(await waitFor(() => link() && link() !== was && link().up)).toBe(true);
+  // The pane that stays finds it on its own 1 s timer (localsrv.js endLeft), which no test runs by itself.
+  const second = () => { for (const x of b.cx.everies) if (x.ms === 1000) x.fn(b.cx); };
+  for (let i = 0; i < 15 && !(link() && link() !== was && link().up); i++) { await new Promise((r) => setTimeout(r, 1000)); second(); }
+  expect(Boolean(link() && link() !== was && link().up)).toBe(true);
   expect(serverCalls()).toEqual(["remote.sh"]);
   expect(localStarts().length).toBe(n0);
 }, 60000);
