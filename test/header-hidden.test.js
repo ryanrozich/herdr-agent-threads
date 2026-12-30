@@ -10,8 +10,9 @@ import { H, setup, fakeMachine, draw, frame as drawFrame } from "./render-harnes
 import { ID2, claudeOn, cleanup, endServer, ends, idle, older, pageUntil, paneOn, place, promptLine, secondPane, session, sleep, tallies, turnLines, waitFor } from "./endwin-harness.js";
 import { cutHead, droppedOf, forgetSize, hiddenBefore, hiddenDue, hiddenMoved, openTail, sessionBytes, setHidden, trim } from "../mods/agent-threads/budget.js";
 import { apply, newSession } from "../mods/agent-threads/core/turns.js";
-import { COUNT_GAP, WIN_KEEP, winOf } from "../mods/agent-threads/endwin.js";
+import { COUNT_GAP, WIN_KEEP, countOlder, winOf } from "../mods/agent-threads/endwin.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
+import { parseSeq, seqOf } from "../mods/agent-threads/server/protocol.js";
 
 setup();
 afterEach(cleanup);
@@ -352,6 +353,21 @@ test("a number of an older state than a change among the turns not held is not t
   openTail(s, 10);
   expect([hiddenBefore(s), hiddenDue(s)]).toEqual([null, true]);
 });
+
+test("a number from another server, or of a state before the one the pane has read to, is not taken", async () => {
+  const { v, cx, s, says } = await opened(session(300, mail((k) => k % 5 === 0)));
+  expect(await says("240 turns · 60 hidden")).toBe("240 turns · 60 hidden");
+  const io = v.endIo(s, cx);
+  const answer = (cursor) => ({ ...io, ask: async () => ({ from: "end", turns: [], rest: { count: 250, hidden: 9 }, cursor }) });
+  const now = parseSeq(s.cursor.seq);
+  const took = async (cursor) => [await countOlder(s, answer(cursor)), hiddenBefore(s)];
+  expect(await took({ ...s.cursor, seq: s.cursor.seq.replace(now.gen, `${now.gen}x`) })).toEqual([false, 50]);
+  // The pane has read on since the answer was made.
+  const made = { ...s.cursor };
+  s.cursor = { ...s.cursor, seq: seqOf(now.gen, now.version + 1) };
+  expect(await took(made)).toEqual([false, 50]);
+  expect(await took({ ...s.cursor })).toEqual([true, 9]);
+}, 60000);
 
 // The server alone.
 const servers = [];
