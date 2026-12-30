@@ -16,7 +16,7 @@ import { createServer } from "../mods/agent-threads/server/index.js";
 import { capabilities, fromWire, parseSeq } from "../mods/agent-threads/server/protocol.js";
 import { STATUS_LOADING, statusGroups, statusWidth } from "../mods/agent-threads/ui.js";
 import { claudeOn, cleanup, endServer, ends, heldRead, ID, idle, older, pageUntil, paneOn, place, promptLine, waitFor } from "./endwin-harness.js";
-import { fakeMachine, fixture, frame, H, pane, setup, theme } from "./render-harness.js";
+import { fakeMachine, fixture, frame, H, pane, settle, setup, theme } from "./render-harness.js";
 
 setup();
 afterEach(cleanup);
@@ -464,3 +464,69 @@ test("a session read again is summed on the way, a little in each draw, so the f
   inTip(v, made(900).turns);
   expect(read).toBeLessThan(5);
 });
+
+// ---- a file the pane reads by itself, read again (no session server) ----
+// About 10 MB for 100 turns, so a read takes a call of 2 MiB and more after it.
+const FAT = { fat: 100000 };
+// What the line and the tooltip say at each call to the reader, and once more at its end.
+async function said(v, cx, change) {
+  const out = [];
+  const say = () => out.push({ from: v.current().offset, turns: v.current().turns.length, line: lineIn(v, cx), tip: v.bindingTip() });
+  H.extractHook = async () => { say(); return null; };
+  try { change(); v.read(cx); await waitFor(() => !v.reading, 30000); } finally { H.extractHook = null; }
+  say();
+  return out;
+}
+const inFull = async (v, file, x) => { expect(x.line).toEqual(wholeLine(await allTurns(file))); inTip(v, await allTurns(file)); };
+
+for (const [what, change] of [
+  ["replaced by another one", (file) => writeFileSync(file, lines(1, 100, { ...FAT, id: "00000000-0000-4000-8000-0000000000bb" }).replaceAll('"uuid":"', '"uuid":"b'))],
+  ["much longer at once", (file) => appendFileSync(file, lines(61, 160, FAT))],
+]) test(`a file the pane reads by itself, ${what}: no figure of the part read so far, and the whole ones at its end`, async () => {
+  const file = fileOf(60, FAT);
+  const { v, cx } = await pane(file);
+  await settle(v);
+  await inFull(v, file, { line: lineIn(v, cx) });
+  const before = { line: lineIn(v, cx), tip: v.bindingTip() };
+  const seen = await said(v, cx, () => change(file));
+  // The first call finds the change: until then the old file's figures stand.
+  expect(seen[0]).toMatchObject(before);
+  const part = seen.slice(1, -1);
+  expect(part.filter((x) => x.turns > 0).length).toBeGreaterThan(1);
+  for (const x of part) {
+    expect(x.line).toEqual([STATUS_LOADING]);
+    expect(x.tip).toContain(STATUS_LOADING);
+    expect(x.tip).not.toContain(" tokens");
+  }
+  expect(v.current().turns.length).toBeGreaterThanOrEqual(100);
+  await inFull(v, file, seen.at(-1));
+}, 60000);
+
+test("a read of the rest that fails leaves no figure and no placeholder, and the figures are back once it is read", async () => {
+  const file = fileOf(60, FAT);
+  const { v, cx } = await pane(file);
+  await settle(v);
+  const size = v.current().offset;
+  appendFileSync(file, lines(61, 160, FAT));
+  H.extractHook = async (args) => (Number(args[2]) > size ? { code: 1, stdout: "", stderr: "made up" } : null);
+  v.read(cx);
+  await waitFor(() => !v.reading, 30000);
+  H.extractHook = null;
+  expect(v.current().error).toContain("made up");
+  expect(v.current().turns.length).toBeGreaterThan(60);
+  expect(lineIn(v, cx)).toEqual([]);
+  expect(v.bindingTip()).not.toMatch(/Loading totals| tokens/);
+  v.read(cx);
+  await waitFor(() => !v.reading, 30000);
+  await inFull(v, file, { line: lineIn(v, cx) });
+}, 60000);
+
+test("a few new turns, and a last line still being written, never put the placeholder there", async () => {
+  const file = fileOf(60, FAT);
+  const { v, cx } = await pane(file);
+  await settle(v);
+  const more = lines(61, 62);
+  const seen = await said(v, cx, () => appendFileSync(file, `${more}${more.slice(0, 40)}`));
+  for (const x of seen) expect(x.line).not.toContain(STATUS_LOADING);
+  expect(seen.at(-1)).toMatchObject({ turns: 62, line: wholeLine(v.current().turns) });
+}, 60000);

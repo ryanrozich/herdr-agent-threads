@@ -3582,7 +3582,7 @@ export default class Threads extends View {
             if (replaced(rd, c)) {
               // Transcripts only grow. A shorter file, or one that starts differently, was
               // replaced: read it again from the top.
-              if (shadow) { forgetSize(shadow); shadow = this.shadowOf(s); } else { if (tail) forgetSize(tail); tail = null; this.restart(s); }
+              if (shadow) { forgetSize(shadow); shadow = this.shadowOf(s); } else { if (tail) forgetSize(tail); tail = null; this.restart(s); s.behind = true; }
               chunk = CHUNK;
               cap = READ_CHUNK;
               grown = false;
@@ -3590,6 +3590,9 @@ export default class Threads extends View {
             }
             if (c.head && !rd.head) rd.head = c.head;
             rd.size = c.size;
+            // More of the file is to come after this chunk: no figure is of the whole session until
+            // the read is at its end (endwin.js totalsOf).
+            if (rd === s && rd.offset + chunk < c.size) s.behind = true;
             // From here until the offset moves, rd holds part of this chunk.
             rd.partial = true;
             if (c.rewind) rewindTail(rd);
@@ -3689,6 +3692,7 @@ export default class Threads extends View {
             if (this.guard(s)) return;
           }
           s.loaded = true;
+          if (!s.missing) s.behind = false;
           s.error = null;
           s.lost = null;
           this.readStalls = 0;
@@ -11633,7 +11637,7 @@ export default class Threads extends View {
     const s = this.current();
     if (!s) return `Reading ${this.terminal ?? "no terminal"}`;
     // What is read so far is summed on the way, so little is left for the first draw once it is.
-    if (!s.loaded) this.heldSums(s, OPEN_COUNT_MS);
+    if (!s.loaded || s.behind) this.heldSums(s, OPEN_COUNT_MS);
     // Of the whole session, or not there: while they are read, the status line's words for it.
     const { have, sums } = s.loaded ? this.wholeSums(s) : { have: s.error || s.missing ? "none" : "coming", sums: null };
     const { input, output, cacheRead: cr, cacheWrite: cc } = sums ?? {};
@@ -15764,13 +15768,14 @@ export default class Threads extends View {
     // Only what is of the whole session: with the turns not held, the figures are the held ones'
     // and the sums of the rest (budget.js sumsBefore). A figure not known is left out: the hidden
     // count, which only turns held have (the turns are then all of them), and the turns too while
-    // only the session's end is read (endTail). The context is the newest prompt's either way.
+    // only the session's end is read (endTail). The context is the newest prompt's either way. With
+    // the file read in part (behind) the turns held are not the newest: no turns, no context.
     const { stats } = this.heldSums(s);
     const cut = droppedOf(s);
     const { have, sums } = this.wholeSums(s);
     if (sums && !cut) return { turns: c.shownCur, hidden: c.hiddenCur, ...stats };
-    const all = sums ? sumsStats(sums) : { ...stats, tools: 0, tokens: null, cachePct: null };
-    return { turns: s.endTail ? null : s.turns.length + cut, hidden: 0, ...all, ...(have === "coming" ? { loading: true } : {}) };
+    const all = sums ? sumsStats(sums) : { ...stats, tools: 0, tokens: null, cachePct: null, ...(s.behind ? { context: null, contextPct: null } : {}) };
+    return { turns: s.endTail || s.behind ? null : s.turns.length + cut, hidden: 0, ...all, ...(have === "coming" ? { loading: true } : {}) };
   }
   statusGroupsShown() { return statusGroups(this.statusStats(), this.pw()); }
   statusRow(t) {
