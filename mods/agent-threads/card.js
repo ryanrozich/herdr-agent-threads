@@ -1122,8 +1122,8 @@ export class CardMethods {
   }
 
   // Reset to defaults, once, at the end of the page: every control on the card, faded when
-  // every one is at its default. Link rules, sender rules and the quote key are never
-  // touched, which the line under the button says.
+  // every one is at its default. Link rules, sender rules and the keys of the Keybindings
+  // section are never touched, which the line under the button says.
   resetRow(t) {
     const differ = this.prefsDiffer();
     const { note } = this.cardKit(t);
@@ -1131,7 +1131,7 @@ export class CardMethods {
     return v_flex().gap(6).items_start()
       .child(this.cardStop(this.button(t, "th-set-reset", "Reset to defaults", reset, "refresh", CARD_BUTTON)
         .when(!differ, (el) => el.opacity(0.45)), t, "th-set-reset", (e, cx) => { cx.stop_propagation(); reset(e, cx); }))
-      .child(note("Link rules, sender rules and the quote key stay."));
+      .child(note("Link rules, sender rules and keybindings stay."));
   }
   prefsDiffer() { return CARD_KEYS.some((k) => this.prefs[k] !== DEFAULTS[k]); }
   // Under Reset: what the window's Threads panes hold by the mod's own estimate, beside the

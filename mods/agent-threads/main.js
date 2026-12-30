@@ -10186,7 +10186,7 @@ export default class Threads extends View {
       case "agents:off": this.setAgents(false, cx); return true;
       case "settings": if (!this.settingsOpen) cardKeys.ask(cx, "open"); return this.setSettings(!this.settingsOpen, cx);
       case "keys": this.keysOpen = !this.keysOpen; if (this.keysOpen) { this.readModKeys(); this.closeSettings(); this.detailsOpen = false; this.quietRail(); } return true;
-      // Every control on the settings card back to its default; link rules, sender rules and the quote key stay.
+      // Every control on the settings card back to its default; link rules, sender rules and keybindings stay.
       case "resetSettings": this.changePrefs(Object.fromEntries(CARD_KEYS.map((k) => [k, DEFAULTS[k]])), cx); this.fitColumn(); return true;
       // The card's keys as commands (for key bindings, and for a window no keys reach).
       case "settingsScroll:down": case "settingsScroll:up": case "settingsScroll:pagedown": case "settingsScroll:pageup":

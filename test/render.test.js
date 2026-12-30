@@ -4282,12 +4282,12 @@ test("card ring: a move to a control out of view scrolls the card to show it in 
     const place = v.cardPlace("main");
     expect(place.viewH).toBeLessThan(rowsH);
     // By hand: Text size sits under the first heading; Copy path under the File heading, after
-    // four sections and their 20 px gaps; Reset after the six (the server's is the sixth).
+    // five sections and their 20 px gaps; Reset after the seven (the server's is the seventh).
     const before = (n) => 16 + top.slice(0, n).reduce((s, k) => s + H[k] + 20, 0);
     const at = (id) => v.ringSpan(v.cardRoot, v.cardStops.findIndex((s) => s.id === id));
     expect(at("th-textSize-minus")).toEqual([16 + 16 + 4, 16 + 16 + 4 + 28]);
-    expect(at("th-set-copy")).toEqual([before(4) + 16 + 4, before(4) + 16 + 4 + 28]);
-    expect(at("th-set-reset")).toEqual([before(6), before(6) + 28]);
+    expect(at("th-set-copy")).toEqual([before(5) + 16 + 4, before(5) + 16 + 4 + 28]);
+    expect(at("th-set-reset")).toEqual([before(7), before(7) + 28]);
     expect(at("th-set-close")).toBeNull();
     expect(at("th-set-keys")).toBeNull();
     // Tab through every control and back: after each move the control shows in full, and the

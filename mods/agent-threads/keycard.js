@@ -23,7 +23,7 @@ const takesArgs = () => { try { return atLeast(updates().app.version, ARGS_FROM)
 const SMALL = { h: 24, px: 8, gap: 5, icon: 12 };
 
 export class KeyCardMethods {
-  // Whether the card has the section: only when Herdr's keys() says what is bound (readModKeys).
+  // Whether the section has the mod's two keys: only when Herdr's keys() says what is bound (readModKeys).
   modKeysKnown() { return this.modKeys?.[0]?.known === true; }
 
   // Read as the card opens: whether keys.json can be changed here at all.
