@@ -401,6 +401,9 @@ test("asks that bring no number have longer pauses and end, but for a machine th
   for (const n of [40, 80, 81, 200]) expect(await after(at(n))).toBe(COUNT_GAP);
   for (const n of [200, 60, 199]) { expect(due()).toBe(true); expect(await after(at(n))).toBeGreaterThan(COUNT_GAP - 1); }
   expect(due()).toBe(false);
+  // Nor is another server's word on how far it is.
+  await after(async () => ({ from: "end", turns: [], rest: { count: 250, counted: 240 }, cursor: { ...s.cursor, seq: "another.1" } }));
+  expect(due()).toBe(false);
   // A turn that changed starts the count over: less than before is further, on the new state.
   s.cursor = { ...s.cursor, seq: `${s.cursor.seq}1` };
   for (const n of [20, 39, 56]) { await after(at(n)); expect(winOf(s).tally.bad).toBe(0); }
@@ -497,6 +500,15 @@ test("a session above a /clear whose server is replaced again and again: each ch
     const text = `200 turns · ${i % 2 ? 1 : 3} hidden`;
     expect(await says(text)).toBe(text);
     expect([asks(), winOf(was).others]).toEqual([i + 1, 0]);
+  }
+  // As often for the same rules, when a turn not held may have changed.
+  for (let i = 0; i < 5; i++) {
+    st.replace();
+    v.read(cx);
+    expect(await waitFor(() => { frame(v, cx); return idle(v); })).toBe(true);
+    hiddenMoved(was, 1e9);
+    expect(await waitFor(() => { frame(v, cx); return idle(v) && !hiddenDue(was); }, 5000)).toBe(true);
+    expect(asks()).toBe(i + 6);
   }
 }, 60000);
 

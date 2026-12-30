@@ -961,7 +961,7 @@ function checkOne(p, s, cx) {
         const y = WIN.get(s)?.tally;
         // Its tries go on in the new window while the count is still missing. The pages' own
         // (others) are not touched.
-        if (got === "other" && !p.forgotten && p.current() !== s && y.bad < COUNT_TRIES && (await reopen(p, s, cx)) && hiddenDue(s)) winOf(s).tally = { ...y, wait: 0, seq: s.cursor.seq };
+        if (got === "other" && !p.forgotten && p.current() !== s && y.bad < COUNT_TRIES && (await reopen(p, s, cx)) && hiddenDue(s)) winOf(s).tally = y;
         if (!got || p.forgotten) return;
         p.tellSharers(s);
         if (!p.resting) cx.notify();
