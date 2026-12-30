@@ -95,7 +95,12 @@ test("a save that is refused shows the file's rules in the count too", async () 
   expect(await says("1 of 2 · newest first · 3 hidden")).toBe("1 of 2 · newest first · 3 hidden");
   // Another window took the rule out of the file, and this pane's edit of it no longer fits.
   v.prefsRaw = JSON.stringify({ agentTurns: false, senders: [] });
-  await v.changePrefs({}, cx, { senders: RELAY }, () => "The file changed meanwhile");
+  // The click's cx is good for its own call only.
+  let over = false;
+  const click = new Proxy(cx, { get: (o, k) => { if (over) throw new Error("a cx used after its call"); const x = Reflect.get(o, k); return typeof x === "function" ? x.bind(o) : x; } });
+  const saved = v.changePrefs({}, click, { senders: RELAY }, () => "The file changed meanwhile");
+  over = true;
+  await saved;
   expect(v.prefsError).toBe("The file changed meanwhile");
   expect(await says("1 of 5 · newest first")).toBe("1 of 5 · newest first");
 }, 60000);
