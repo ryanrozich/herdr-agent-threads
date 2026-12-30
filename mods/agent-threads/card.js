@@ -6,7 +6,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import * as gpuiBase from "gpui-base";
 import { ruleSender, typedTurn, RULE_TEXT, fmtCount } from "./core/turns.js";
-import { nextStop, alpha, repoFits, bubbleStyle, BUBBLES, linkPieces, cardMarks, cardScroll, cardReveal, MONO_EM, cutPath } from "./ui.js";
+import { nextStop, alpha, repoFits, bubbleStyle, BUBBLES, linkPieces, cardMarks, cardScroll, cardReveal, scrollPos, MONO_EM, cutPath } from "./ui.js";
 import { DEFAULTS, RANGES, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, writable } from "./settings.js";
 import { windowBytes, memoryLine } from "./budget.js";
 import { maybe, ICON, TOP_BAND, CARD_BAR_W, CARD_KEYS, tilde, now } from "./shared.js";
@@ -129,6 +129,9 @@ export class CardMethods {
     this.cardViewH = {};
     this.cardSizes = {};
     this.cardSlots = {};
+    // Search and the outline close the card without closeSettings.
+    this.ringShow = null;
+    this.ringDone = null;
     // A handle keeps its place from the last opening: its mark at 0 (child 1) takes the view
     // back to the top, the way a new opening starts.
     for (const h of Object.values(this.cardScrolls ?? {})) h.scroll_to_item(1);
@@ -146,6 +149,7 @@ export class CardMethods {
     this.settingsOpen = false;
     this.cardRing = null;
     this.ringShow = null;
+    this.ringDone = null;
     this.leaveLinks();
     this.dropField();
   }
@@ -737,14 +741,20 @@ export class CardMethods {
     const rows = () => (page === "links" ? this.linkRulesRows(t, w) : page === "senders" ? this.senderRulesRows(t, w) : this.settingsRows(t, w));
     const place = this.cardPlace(key);
     place.viewH = viewH;
+    const handle = this.cardScrolls?.[key] ?? null;
+    // The reader stopped a reveal (stopReveal): the place is where the list is.
+    const still = place.still ? scrollPos(handle) : null;
+    if (still) place.y = still.off;
     // When the rows get shorter (a rule closes), the place stays inside them, as Herdr's own
     // scroll does; a scroll to the ring is worked out from there.
     if (rowsH != null) place.y = Math.max(0, Math.min(place.y, rowsH - viewH));
-    const handle = this.cardScrolls?.[key] ?? null;
     const id = `th-set-body-${key}-${this.cardOpens}`;
     // Child 0 is the rows; the marks after it are what the keys bring into view (cardMarks).
-    const marks = handle && rowsH ? cardMarks(rowsH) : [];
-    const wheel = (from) => (e) => this.cardWheel(e, key, from);
+    // Once a reveal is stopped they are all in the middle of the view, so a scroll to one that
+    // Herdr has still to do moves nothing. From the place, which is inside the rows: Herdr counts
+    // the marks in the height it scrolls, so one below shorter rows would leave the card blank.
+    const marks = handle && rowsH ? cardMarks(rowsH).map((y) => (still ? place.y + Math.min(still.view, viewH) / 2 : y)) : [];
+    const wheel = (from) => (e, cx) => this.cardWheel(e, key, from, cx);
     // Its height is bodyH, and it shrinks (to nothing at the least) when the place is shorter.
     const view = (size, cx) => {
       const vh = size.height / this.zoom();
@@ -752,6 +762,8 @@ export class CardMethods {
       const was = all[key];
       const moved = Math.abs((was?.h ?? -1) - vh) > 1;
       all[key] = { h: vh, of: bodyH };
+      // The wheel and the keys count from it now, not from the next draw.
+      place.viewH = Math.min(bodyH, vh);
       // The place holds the view in from now on: a reveal just done took the view for taller
       // than it is, so it is asked for again, once (REVEAL_WAIT, and nothing moved since).
       const d = this.ringDone;
@@ -782,9 +794,11 @@ export class CardMethods {
         .rounded(8).border_1().border_color(t.border).bg(this.solidFill(t)).shadow_2xl()
         .on_click((_e, cx) => cx.stop_propagation())
         // A pointer press anywhere on the card takes the keyboard ring away.
-        .on_mouse_down("left", (_e, cx) => { this.ringDone = null; this.ringShow = null; if (this.cardRing) { this.cardRing = null; cx.notify(); } })
+        .on_mouse_down("left", (_e, cx) => { this.stopReveal(cx); if (this.cardRing) { this.cardRing = null; cx.notify(); } })
         .on_mouse_down_out((_e, cx) => { if (this.settingsOpen) { this.closeSettings(); cx.notify(); } })
-        .child(head)
+        // A press on the bar stops there, before the card's own handler. A press outside the
+        // head is heard before the bar gets it, so the head hears that one for the card.
+        .child(head.on_mouse_down_out((e, cx) => { if (e.button === "left") this.stopReveal(cx); }))
         // The always-drawn bar sits in a strip at the right edge, so it takes no press meant
         // for a row.
         .child(this.cardBar
@@ -921,7 +935,8 @@ export class CardMethods {
   // (cardReveal), by bringing one mark into view as the keys do, from the next frame. Nothing
   // moves when it shows already, or for a control in the head or foot. It waits for the
   // heights it needs, for REVEAL_WAIT at the most; the user's own scroll (the wheel or the
-  // keys), another page or closing the card drops it. Nothing else shows.
+  // keys), a press, another page or closing the card drops it, until the timer asks Herdr for
+  // the scroll (ringDone is then no longer this one's). From there stopReveal has it.
   revealRing(cx, key) {
     const want = this.ringShow;
     if (!want) return;
@@ -941,14 +956,29 @@ export class CardMethods {
     if (!span) return;
     this.ringShow = null;
     // Until the view is next found held in (settingsCard), or the reader scrolls or presses.
-    this.ringDone = { key, at: Date.now(), id: want.id, head: want.head };
+    const done = this.ringDone = { key, at: Date.now(), id: want.id, head: want.head };
     const place = this.cardPlace(key);
     const r = cardReveal(span[0], span[1], place.y, h, place.viewH);
     if (!r) return;
-    place.y = r.y;
-    const go = () => handle.scroll_to_item(1 + r.mark);
-    if (cx?.timer) this.after(cx, 0, (cx) => { go(); cx.notify(); });
+    const go = () => { place.y = r.y; place.due = Date.now(); place.still = false; handle.scroll_to_item(1 + r.mark); };
+    if (cx?.timer) this.after(cx, 0, (cx) => { if (this.ringDone === done) { go(); cx.notify(); } });
     else go();
+  }
+  // The wheel, a press or another page stops a scroll to the ring. One asked for already (due)
+  // can't be taken back: Herdr does it in the second draw after (0.1.20), by where its mark is
+  // drawn then. So the marks go where the view is, and the place is read from the list (still, in
+  // settingsCard, which cx asks for), until the next scroll is asked for. For REVEAL_WAIT
+  // every wheel and press asks for that draw, so the marks keep up with the view. Only with the
+  // always-drawn bar, since without it Herdr works the scroll out a draw earlier, and where the
+  // list tells its place (scrollPos, Herdr 0.1.18).
+  stopReveal(cx = null, key = this.cardPageKey()) {
+    this.ringShow = null;
+    this.ringDone = null;
+    const place = this.cardPlace(key);
+    if (!place.due || !this.cardBar) return;
+    if (place.still && Date.now() - place.due > REVEAL_WAIT) { place.due = null; return; }
+    place.still = true;
+    cx?.notify();
   }
   // The ring's control was not drawn this time (a press or a file change took it away, and no
   // press said where the ring goes): the ring goes to the control that now follows where it
@@ -987,21 +1017,22 @@ export class CardMethods {
     const r = handle && h ? cardScroll(kind, place.y, h, place.viewH) : null;
     if (!r) return false;
     place.y = r.y;
+    place.due = null;
+    place.still = false;
     handle.scroll_to_item(1 + r.mark);
     return true;
   }
   // The wheel or trackpad moved the card: its place follows, so the keys go on from there.
   // The rows and the area both listen (the area's own scrolling may stop the event before
   // the area's listener runs); the same event reaching both counts once.
-  cardWheel(e, key, from) {
+  cardWheel(e, key, from, cx = null) {
     const dy = Number(e?.delta?.y) || 0;
     if (!dy) return;
-    this.ringShow = null;
-    this.ringDone = null;
     const place = this.cardPlace(key);
     const k = `${e?.position?.x},${e?.position?.y},${dy},${e?.touch_phase}`;
     if (from === "area" && place.wheelKey === k) return;
     place.wheelKey = from === "rows" ? k : null;
+    this.stopReveal(cx, key);
     const h = this.cardBody?.key === key ? this.cardBody.h : 0;
     place.y = Math.max(0, Math.min(Math.max(0, h - place.viewH), place.y - dy));
   }
@@ -1009,7 +1040,7 @@ export class CardMethods {
   // The close and back buttons sit 5 px out, so their glyphs (not their boxes) are on the inset.
   // The settings key (,) is in the sliders icon's tooltip and on the keys sheet.
   cardHead(t, page, close, pad) {
-    const back = (_e, cx) => { this.dropField(); this.leaveLinks(); this.setPage = "main"; this.ringMove(page === "senders" ? "th-set-senders" : "th-set-links"); cx.notify(); };
+    const back = (_e, cx) => { this.dropField(); this.leaveLinks(); this.stopReveal(cx); this.setPage = "main"; this.ringMove(page === "senders" ? "th-set-senders" : "th-set-links"); cx.notify(); };
     return h_flex().flex_none().h(CARD_HEAD).px(pad).gap(8).items_center().border_b(1).border_color(t.border)
       .when(Boolean(page), (el) => el.child(this.cardStop(this.iconButton(t, "th-set-back", "chevron-left", "Back to settings", back).ml(-5), t, "th-set-back", back, { radius: 5, label: "Back to settings" })))
       .child(div().flex_1().min_w(0).truncate().text_size(14).font_semibold().text_color(t.foreground).child(page === "links" ? "Link rules" : page === "senders" ? "Sender rules" : "Settings"))
@@ -1114,7 +1145,7 @@ export class CardMethods {
   // many are not working in the blocked color, and a chevron. Each page has its own row
   // method, so the row can move to another section on its own (CARD_SECTIONS).
   pageEntry(t, id, page, name, n, bad) {
-    const open = (_e, cx) => { cx.stop_propagation(); this.dropField(); this.leaveLinks(); this.setPage = page; this.ringMove("th-set-back"); cx.notify(); };
+    const open = (_e, cx) => { cx.stop_propagation(); this.dropField(); this.leaveLinks(); this.stopReveal(cx); this.setPage = page; this.ringMove("th-set-back"); cx.notify(); };
     return this.cardStop(h_flex().id(id).min_h(28).gap(8).items_center().cursor_pointer().rounded(6)
       .hover((s) => s.bg(t.hover))
       .on_click(open)

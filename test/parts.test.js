@@ -10,23 +10,24 @@ import { join } from "node:path";
 import { Threads, modDir, setup } from "./render-harness.js";
 // The classes the loop names and the file of each (namedIn, fileOf) are read in
 // test/pane-files.js, which the tests that read the pane's whole text use too.
-import { fileOf, importsOf, namedIn, paneFiles, partFiles } from "./pane-files.js";
+import { fileOf, importsOf, methodOn, namedIn, paneFiles, partFiles } from "./pane-files.js";
 
 setup();
 
-// The methods a class writes, read from its text: `  name(` at the class's own indent, from the
-// line that opens the class to the `}` that closes it.
-function written(text, head) {
+// The lines of a class, from the one that opens it to the `}` that closes it, both left out.
+function classLines(text, head) {
   const lines = text.split("\n");
   const a = lines.findIndex((l) => l.startsWith(head) && l.endsWith("{"));
   const z = lines.findIndex((l, i) => i > a && l === "}");
-  const names = [];
-  for (let i = a + 1; a >= 0 && i < z; i++) {
-    const m = /^ {2}(?:async |get |set |static )*\*?([A-Za-z_$][\w$]*)\(/.exec(lines[i]);
-    if (m) names.push(m[1]);
-  }
-  return names;
+  return a < 0 ? [] : lines.slice(a + 1, z);
 }
+// The methods a class writes, read from its text: `  name(` at the class's own indent, or the
+// name in quotes (pane-files.js methodOn).
+const written = (text, head) => classLines(text, head).map(methodOn).filter((n) => n != null);
+// The private fields and methods a class writes at its own indent. A method copied onto the
+// pane's class still reads them from the class it was written in, so on the pane it throws. No
+// loaded class shows them, so they are read from the text.
+const privates = (text, head) => classLines(text, head).map((l) => /^ {2}(?:async |get |set |static )*\*?(#[A-Za-z_$][\w$]*)\s*(?:[=;(]|\/[/*]|$)/.exec(l)?.[1]).filter(Boolean);
 // Every method name the pane's class and the files write, sorted, and each one written more
 // than once, with the two places.
 function scan(mainText, files) {
@@ -88,6 +89,12 @@ test("the check catches a name written in the class and in a file, a name writte
   expect(scan(inClass, files).twice).toEqual([`${n}: main.js and ${f.file}`]);
   const other = { name: "Other", file: "other.js", text: `export class Other {\n  async ${n}(a) {\n    return a;\n  }\n}\n` };
   expect(scan(main, [...files, other]).twice).toEqual([`${n}: ${f.file} and other.js`]);
+  // A name in quotes is the same method, in the class and in a file.
+  for (const q of [`"${n}"`, `'${n}'`, `["${n}"]`]) {
+    const quoted = main.replace(/^export default class Threads [^\n]*\{\n/m, (m) => `${m}  ${q}() {}\n`);
+    expect(scan(quoted, files).twice).toEqual([`${n}: main.js and ${f.file}`]);
+    expect(scan(main, [...files, { ...other, text: other.text.replace(`${n}(`, `${q}(`) }]).twice).toEqual([`${n}: ${f.file} and other.js`]);
+  }
   // A method at another indent is not read, so the names fall short of the pane's.
   const lines = f.text.split("\n");
   const at = lines.findIndex((l) => new RegExp(`^ {2}(?:async )?${n}\\(`).test(l));
@@ -103,7 +110,12 @@ test("a file of the pane's methods holds nothing the loop leaves behind: no stat
   for (const f of files) {
     const mod = await import(join(modDir, f.file));
     expect([f.file, leftBehind(mod[f.name])]).toEqual([f.file, []]);
+    expect([f.file, privates(f.text, `export class ${f.name} `)]).toEqual([f.file, []]);
   }
+  // Written at the class's own indent, each kind of private name is found; one inside a method,
+  // in a string or in a comment is not one.
+  const secret = 'export class Secret {\n  #n = 1;\n  #bare;\n  #said // how many\n  #why /* made */ = 1;\n  static #s = 2;\n  async #go() {}\n  // #388\n  a() {\n    #n in this;\n    return "#x(";\n  }\n}\n';
+  expect(privates(secret, "export class Secret ")).toEqual(["#n", "#bare", "#said", "#why", "#s", "#go"]);
   class Plain { a() {} async b() {} }
   class Static { a() {} static s() {} }
   class Field { n = 1; a() {} }

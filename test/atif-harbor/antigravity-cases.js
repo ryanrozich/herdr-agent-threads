@@ -35,23 +35,10 @@ const liveRecords = () => [
   { step_index: 3, source: "SYSTEM", type: "CHECKPOINT", status: "DONE", created_at: "2026-08-18T19:24:50Z", content: "{{ CHECKPOINT 0 }} summary" },
   { step_index: 4, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-08-18T19:24:50Z", content: "Created hello.txt." },
 ];
-// The call, with its arguments read whole from calls.sh, and its CODE_ACTION result not read
-// (R20): an observation entry marked as having none.
-const writeCall = (step) => {
-  assert.deepEqual(step.tool_calls, [{ tool_call_id: "s1.0", function_name: "write_to_file", arguments: { TargetFile: "/app/hello.txt" } }]);
-  assert.deepEqual(step.observation.results, [{ source_call_id: "s1.0", extra: { no_result: true } }]);
-};
-
 export const ANTIGRAVITY_CASES = [
   {
     id: "antigravity: converts_live_shaped_transcript_to_atif",
     files: transcript(liveRecords),
-    diff: { reason: "R20", kind: "not handled", check: (t) => {
-      assert.deepEqual(t.steps.map((s) => s.source), ["user", "agent", "agent"]);
-      writeCall(t.steps[1]);
-      assert.equal(t.steps[2].message, "Created hello.txt.");
-      assert.ok(!t.steps.some((s) => JSON.stringify(s).includes("CHECKPOINT")));
-    } },
     facts: (t) => {
       const sources = t.steps.map((s) => s.source);
       assert.deepEqual(sources, ["user", "agent", "agent"]);
@@ -70,10 +57,6 @@ export const ANTIGRAVITY_CASES = [
       const pending = { ...records[4], status: "PENDING", content: "partial…" };
       return [...records.slice(0, 4), pending, records[4]];
     }),
-    diff: { reason: "R21", kind: "not handled", check: (t) => {
-      // The PENDING snapshot is read, and the DONE one after it too: both texts, in one reply.
-      assert.deepEqual(t.steps.filter((s) => s.source === "agent").map((s) => s.message), ["", "partial…\n\nCreated hello.txt."]);
-    } },
     facts: (t) => {
       const finalMessages = t.steps.filter((s) => s.source === "agent").map((s) => s.message);
       assert.ok(!finalMessages.includes("partial…"));

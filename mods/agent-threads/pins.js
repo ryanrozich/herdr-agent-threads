@@ -11,6 +11,8 @@
 //
 // A turn's number can change when the way rows are built changes, so a pin keeps a
 // fingerprint: the prompt's time in seconds, a hash of its text, and a count for repeats.
+// n is the number in the whole session, or null in a pin made while only the session's tail
+// was read (main.js pinnedAll fills it in).
 
 import { reply, firstLine } from "./core/turns.js";
 import { turnIds, turnId } from "./core/ids.js";
@@ -51,6 +53,10 @@ export function seenOf(turn) { return { len: reply(turn).length, fu: turn.follow
 export function newPin(turns, turn, now = Date.now(), before = null) {
   return { id: turnId(turns, turn, before), n: turn.n, text: firstLine(turn.prompt ?? "").slice(0, PIN_TEXT), at: now, seen: seenOf(turn) };
 }
+
+// The pin's turn as a sentence names it: its number in the whole session, or words for a pin
+// made while the session's numbers were not known yet (n is null until they are).
+export const pinName = (pin, words = "this turn") => (pin.n == null ? words : `#${pin.n}`);
 
 // gone: the session is fully read and the turn is not in it. loading: not read yet. beyond:
 // read, but the session keeps only its newest turns (budget.js trim let go of the first
