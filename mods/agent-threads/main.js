@@ -114,6 +114,7 @@ import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, pars
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
+import { windowPanes } from "./budget.js";
 import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST } from "./localsrv.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
@@ -959,11 +960,15 @@ function startServer(on, dir, hash, ask = helloOnce) {
   starts.set(on, p);
   return p;
 }
+// On this computer only the window's link asks for a server, so a start ends, with no terminal run,
+// once the window has none (the switch turned off). One opened meanwhile joins it.
 async function startServerNow(on, dir, hash, ask) {
   const here = (t) => (on ? String(t.address ?? "").startsWith(`${on}/`) : !String(t.address ?? "").includes("/"));
   const listed = () => terminals().some((t) => t.name === serverName(hash) && here(t));
+  const w = windowState();
   let ran = false;
   for (const until = Date.now() + (on ? SERVER_START_FAR_MS : SERVER_START_MS); Date.now() < until;) {
+    if (!on && !w.ws) return false;
     if (!ran && !listed()) {
       ran = true;
       if (!(await runServer(on, dir, hash))) return false;
@@ -1052,16 +1057,21 @@ const searchStamp = (s) => `${s.turns.length}.${droppedOf(s)}.${s.version ?? 0}`
 // the socket shows the server and its version, and a server that does not outlive the call that
 // started it closes the socket. The same call says hello where that is no answer, so scripts not
 // in place, or a Node that cannot run the server, cost no call more.
+// With the window's link let go meanwhile (the switch turned off), no scripts are written here
+// and no server is started (startServerNow). w: the window this began in, so what is still out
+// when that one is gone does nothing for the next (the tests' windows follow each other).
 async function localWsInfo() {
+  const w = windowState();
   forgetMachine(null);
   const core = await readCore();
   const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
-  if (!hello) return null;
+  if (!hello || !w.ws) return null;
   const r = await exec("sh", ["-c", rewrite().has(null) ? hello : WS_FIRST + hello, "remote.sh", "hello", core.hash]).catch(() => null);
   if (!r) return null;
   const info = parseWsInfo(r);
   if (info) return info;
   let dir = r.code === 7 ? String(r.stdout).trim() : null;
+  if (!w.ws) return null;
   if (!dir) {
     const m = await machineOf(null, r).catch(() => null);
     if (isNodeWhy(m?.serverWhy)) setLocalNo(m.serverWhy);
@@ -1069,6 +1079,7 @@ async function localWsInfo() {
     dir = m.dir;
     const one = await wsOnce(null, dir);
     if (one.h || one.code !== 7) return one.h;
+    if (!w.ws) return null;
   }
   return (await startServer(null, dir, core.hash, wsOnce)).h ?? null;
 }
@@ -1909,6 +1920,7 @@ export default class Threads extends View {
       // (budget.js sweepGhosts), unless this timer itself was held up (a sleep).
       if (this.mem) { const at = Date.now(); if (this.lastTick == null || at - this.lastTick <= TICK_GAP) sweepGhosts(this.mem, at); this.mem.beat = at; pruneWindow(); }
       this.watchRead(cx);
+      this.wsTend(cx);
       if (this.readHeld && !this.prefsLoaded) { this.prefsLate = true; this.read(cx); }
       // While the window is not on screen, only the beat above, a read already under way and a
       // pin save that is due go on.
@@ -2981,6 +2993,7 @@ export default class Threads extends View {
           if (this.forgotten) return;
           if (gen !== (this.resolveGen ?? 0)) { this.resolveAgain = true; continue; }
           this.adopt(r, cx);
+          this.wsLeave();
         } while (this.resolveAgain);
       } catch (e) {
         if (!this.forgotten) this.res = { kind: "error", error: String(e?.message ?? e) };
@@ -3273,6 +3286,10 @@ export default class Threads extends View {
       }
       return true;
     };
+    // The turns of a copy of s (shadowOf) marked by the rules s has now, where they changed since
+    // the copy was begun (remark marks s's own turns only). Whoever waits asks live() and compares
+    // the rules again after it, with no wait between that and showing the copy.
+    const marked = (t, cx) => { const rules = (t.senders = s.senders); return sliced(t.turns, (x) => markTurn(x, rules), cx); };
     cx.spawn(async (cx) => {
       try {
         do {
@@ -3521,6 +3538,7 @@ export default class Threads extends View {
             // The file's end is read: shown, and the whole file is next (readAgain). With no turn
             // in it, the file is read from the top as it was.
             if (tail && !chunk) {
+              while (tail.senders !== s.senders) { await marked(tail, cx); if (!live()) return; }
               forgetSize(tail);
               if (showTail(s, tail)) { s.loaded = true; this.readAgain = true; grew = true; cx.notify(); break; }
               tail = null;
@@ -3555,6 +3573,7 @@ export default class Threads extends View {
             shadow = null;
             s.missing = true;
           } else if (shadow) {
+            while (shadow.senders !== s.senders) { await marked(shadow, cx); if (!live()) return; }
             this.shadowIn(s, shadow);
             shadow = null;
             if (this.guard(s)) return;
@@ -4033,6 +4052,31 @@ export default class Threads extends View {
     if (!link) return;
     link.unsubscribe(this);
     if (link.subs.size) return;
+    w.ws = null;
+    link.close();
+  }
+  // A lookup is over: the subscription to a session the pane no longer shows ends. Not left to the
+  // next read's subscribe, which takes its place: a session on another machine has none, and one
+  // another pane has read is not read by this one.
+  wsLeave() {
+    if (!this.wsSubbed || this.wsSubbed === this.current()) return;
+    this.wsSubbed = null;
+    windowState().ws?.unsubscribe(this);
+  }
+  // From the 1 s clock, hidden or not: the server ends after its idle time once nothing is
+  // followed, and the link would start it again each time. So a pane whose session no pane on it
+  // follows (the one that did closed, or moved on) follows it from here, asked once (wsFollow).
+  // With no pane on a session of this computer, nor one that is held by its end or has older turns
+  // to load (its pages come over the link), the window lets the link go, as no failure: the next
+  // such session opens another.
+  wsTend(cx) {
+    const w = windowState();
+    const link = w.ws;
+    if (!link || link.state === "down") return;
+    const s = this.current();
+    if (s && !s.on && s.srv && s.loaded && !s.endTail && this.localOn() && !readerOf(s) && !sharers(s).some((p) => p.wsSubbed === s)) this.wsFollow(s, cx);
+    if (link.subs.size || windowPanes().some((p) => p.sessions?.some((x) => !x.on && (x.endTail || (x.srv && droppedOf(x) > 0) || x === p.current())))) return;
+    if (link.pending.size || link.queue.length) return;
     w.ws = null;
     link.close();
   }
