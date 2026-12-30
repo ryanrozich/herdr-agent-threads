@@ -7,7 +7,7 @@ import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setup, fakeMachine, makeCx, unsliced, H, Threads } from "./render-harness.js";
 import { REOPEN_STALL, claimRead, deadRead, dropRead, droppedOf, holdRead, holdSession, readerOf, takeRead } from "../mods/agent-threads/budget.js";
-import { OTHER_TRIES, WIN_KEEP, catching, letGo, pageOlder, winOf } from "../mods/agent-threads/endwin.js";
+import { OTHER_TRIES, WIN_KEEP, catching, forgetWin, letGo, pageOlder, winOf } from "../mods/agent-threads/endwin.js";
 import { failure, parseSeq } from "../mods/agent-threads/server/protocol.js";
 import { CWD, ID2, claudeOn, cleanup, endServer, ends, idle, older, pageUntil, paneOn, place, prompts, range, secondPane, session, sleep, turnLines, waitFor } from "./endwin-harness.js";
 import { TEST_LIMIT_MS } from "./limits.js";
@@ -356,6 +356,24 @@ test("Retry in another pane while the session is opened again reads it at once",
   expect(old.turns.every((t, i) => t === turns[i])).toBe(true);
 });
 
+test("a session that starts over takes the claim and the read turn from its opening, and from nobody else", async () => {
+  const { v, old } = await above();
+  const b = await secondPane("m1/t4");
+  const by = { pane: v, at: Date.now() };
+  expect([claimRead(v.mem, old, by), takeRead(v.mem, by)]).toEqual([true, true]);
+  holdRead(v.mem, by, Date.now(), true);
+  winOf(old).again = by;
+  expect(takeRead(b.v.mem, 1)).toBe(false);
+  forgetWin(old);
+  expect([readerOf(old), takeRead(b.v.mem, 1)]).toEqual([null, true]);
+  // The turn is the other pane's now.
+  holdRead(b.v.mem, 1, Date.now(), true);
+  winOf(old).again = by;
+  forgetWin(old);
+  expect(takeRead(v.mem, by)).toBe(false);
+  dropRead(b.v.mem, 1);
+});
+
 test("an opening that was dead when its answer came leaves the count of the one after it alone", async () => {
   const { st, v, cx, old } = await above();
   const g = held(oldId(old));
@@ -371,10 +389,13 @@ test("an opening that was dead when its answer came leaves the count of the one 
   expect([winOf(old).others, prompts(old).length]).toEqual([0, 130]);
 });
 
-test("a large turn that comes in many slow pieces does not have its opening taken for dead", async () => {
+// How the copy is read, a page from the end or the whole session (a Trajectory whose rows
+// its server cannot send).
+for (const whole of [false, true]) test(`large turns that come in many slow pieces do not have their opening taken for dead${whole ? ", nor in a read of the whole session" : ""}`, async () => {
   const { st, v, cx, old, file } = await above();
   st.max = 65536;
   appendFileSync(file, turnLines(131, 132, { reply: () => "z".repeat(600000) }));
+  if (whole) { v.traj = true; v.fedBy = () => false; }
   const hook = H.rpcHook;
   let pieces = 0;
   H.rpcHook = async (on, req) => {
@@ -384,9 +405,11 @@ test("a large turn that comes in many slow pieces does not have its opening take
   };
   st.replace();
   v.action("first", cx);
-  expect(await ticks(v, cx, () => runOf(old) === "endwin-2" && free(v, old))).toBe(true);
-  expect(pieces).toBeGreaterThan(3);
-  expect(ends(st).filter((r) => r.before == null && r.file === older(st)[0].file).length).toBe(2);
+  expect(await ticks(v, cx, () => (runOf(old) === "endwin-2" || winOf(old).halt?.has(v)) && free(v, old))).toBe(true);
+  expect([runOf(old), pieces > 3]).toEqual(["endwin-2", true]);
+// One opening: its first page is of the whole session, or the newest page.
+  const firsts = st.reqs.filter((q) => q.op === "turns" && q.before == null && !q.since && !q.next && q.file.includes(oldId(old)));
+  expect(firsts.map((q) => q.from ?? "whole")).toEqual(whole ? ["end", "whole"] : ["end", "end"]);
 });
 
 test("a mark that a stopped read left on the session does not end another pane's follow", async () => {
@@ -453,8 +476,10 @@ test("the opening waits for the pane's own read, and does not have a later one t
   v.reading = true;
   v.action("first", cx);
   expect(await ticks(v, cx, () => winOf(old).again != null)).toBe(true);
-  await ticks(v, cx, () => false, 300);
-  expect(g.hits).toBe(0);
+  // However long that read takes, the opening is not taken for dead and started anew.
+  const by = winOf(old).again;
+  for (let i = 0; i < 3; i++) { later(100000); await ticks(v, cx, () => false, 150); }
+  expect([g.hits, winOf(old).again === by, catching(old)]).toEqual([0, true, true]);
   v.reading = false;
   expect(await ticks(v, cx, () => g.hits === 1)).toBe(true);
   // Another one starts beside the opening, and waits for its reply (watchRead).

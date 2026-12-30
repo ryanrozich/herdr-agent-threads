@@ -3682,10 +3682,12 @@ export default class Threads extends View {
         // The turns the window's budget let go of (budget.js trim) are not taken back, and
         // the rest keep their numbers less those, as trim gave them. Counted again after a big
         // turn's pieces: another pane joining the session meanwhile can trim it (joined).
+        // Each piece of a large turn is a sign of life of the read (endIo's big).
+        const beating = () => { const on = live(); if (on) beat(); return on; };
         for (const w of r.turns ?? []) {
           // A turn before the ones held changed: its rows from the server are asked for again.
           if (w.n <= droppedOf(s)) { feedStale(s, w.n); continue; }
-          const t = w?.big ? await this.serverTurn(s, addr, w.n, live) : fromWire(w);
+          const t = w?.big ? await this.serverTurn(s, addr, w.n, beating) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
           // Let go of while its pieces came (another pane's trim): its rows from the server too.
