@@ -694,7 +694,7 @@ export class CardMethods {
   // less 12 px each side when narrower). The keys sheet's two pieces: a clear layer over the
   // pane closes it on a press anywhere else in the pane, and the card stops the press. A press
   // in another pane closes it too (on_mouse_down_out), if Herdr delivers it. One page: the
-  // title stays put while the rows scroll under it, and the session's line and "? keys" sit
+  // title stays put while the rows scroll under it, and the session's line and "? keybindings" sit
   // at the foot. It opens at the top. No preview: a change shows in the list behind the card.
   // Spacing (settings-spacing): every band has the same side inset (cardPad), so the title,
   // the labels and the foot share one left edge and the controls one right edge.
@@ -1050,7 +1050,7 @@ export class CardMethods {
       .child(this.cardStop(this.iconButton(t, "th-set-close", "x", "Close (Esc)", close).mr(-5), t, "th-set-close", close, { radius: 5, label: "Close" }));
   }
 
-  // The card's foot, under the scroll: the mod's name and version (versionRow), and "? keys",
+  // The card's foot, under the scroll: the mod's name and version (versionRow), and "? keybindings",
   // the way to every key while the key hints are off. The chat's agent, counts and title
   // were here with the floating top; the owner wants the version here, and the chat's stats
   // are now the status line at the pane's foot (statusRow).
@@ -1058,9 +1058,9 @@ export class CardMethods {
     const keys = (_e, cx) => { cx.stop_propagation(); this.action("keys", cx); cx.notify(); };
     return h_flex().id("th-set-foot").flex_none().h(CARD_FOOT).px(pad).gap(8).items_center().border_t(1).border_color(t.border)
       .child(this.versionRow(t))
-      .child(this.cardStop(h_flex().id("th-set-keys").flex_none().gap(4).items_center().cursor_pointer().tooltip("Every key (?)")
+      .child(this.cardStop(h_flex().id("th-set-keys").flex_none().gap(4).items_center().cursor_pointer().tooltip("All keybindings (?)")
         .on_click(keys)
-        .child(this.kbd(t, "?")).child(div().flex_none().text_size(12).text_color(t.muted).child("keys")), t, "th-set-keys", keys, { radius: 4, label: "Every key" }));
+        .child(this.kbd(t, "?")).child(div().flex_none().text_size(12).text_color(t.muted).child("keybindings")), t, "th-set-keys", keys, { radius: 4, label: "All keybindings" }));
   }
 
   // The pieces every row of the card is made of. A row is 28 px high at least, 4 px from the

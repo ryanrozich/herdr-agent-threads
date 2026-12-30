@@ -24,7 +24,7 @@
 // alwaysShowTime: keep each message's time under its bubble (false, the default: the time
 // shows under the selected turn's bubble only).
 // railSide: the side of the list the turn rail sits on, "right" (the default) or "left".
-// keyHints: the row of key hints at the pane's foot (false, the default: "? keys" at the
+// keyHints: the row of key hints at the pane's foot (false, the default: "? keybindings" at the
 // settings card's foot and ? still show every key).
 // statusLine: the chat's stats in one row at the pane's very bottom (true, the default).
 // width and readingWidth (the Width setting and "Keep the pane at this width") are gone: the

@@ -1,4 +1,4 @@
-// bun test: the settings card's Keys section, on the render harness: the chord each of the mod's
+// bun test: the settings card's Keybindings section, on the render harness: the chord each of the mod's
 // keys has, and a key set, changed or cleared there, in a keys.json that Herdr reads again.
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -166,11 +166,13 @@ test("Tab reaches Change, Clear and the open field's controls, and the ring goes
   expect(c.v.cardRing).toBe("th-key-chat");
 });
 
-test("on a Herdr whose mods cannot read the keys the card has no Keys section", async () => {
+test("on a Herdr whose mods cannot read the keys the card has no Keybindings section", async () => {
   const c = await card(text(CHAT));
+  expect(c.said()).toContain("Keybindings");
   c.v.action("settings", c.cx);
   H.herdrKeys = null;
   c.v.action("settings", c.cx);
+  expect(c.said()).not.toContain("Keybindings");
   expect(c.said()).not.toContain("Open Inspector");
   expect(c.ids()).not.toContain("th-key-chat");
 });

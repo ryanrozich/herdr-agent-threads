@@ -1,4 +1,4 @@
-// agent-threads: the settings card's Keys section, as methods of the pane. It shows the chord each
+// agent-threads: the settings card's Keybindings section, as methods of the pane. It shows the chord each
 // of the mod's keys from anywhere in Herdr has (Open Chat, Open Inspector), and sets, changes or
 // clears one in the person's own keys.json. The loop at the end of main.js copies each method of
 // KeyCardMethods onto the pane's class, so `this` is the pane, as in a method written there.
