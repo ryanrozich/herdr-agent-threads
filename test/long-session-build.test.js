@@ -72,6 +72,21 @@ test("a prompt that comes while the rows are built is in its day's count, and th
   } finally { o.back(); }
 }, 60000);
 
+test("a day that gains turns while the build has passed its band has them in its count, whatever the slices", async () => {
+  // Days of 24 turns. The build stops in the last day; two turns come to it and thirty after them.
+  for (const stopAt of [97, 105, 118]) {
+    const o = await sliced(119, HOUR, 1);
+    try {
+      o.start();
+      while (o.v.rowJob.from.ti < stopAt) { o.cx.flush(0); draw(o.v, o.cx); }
+      for (let i = 119; i < 151; i++) for (const e of ask(i, HOUR)) apply(o.s, e);
+      o.s.version++;
+      o.end();
+      expect([stopAt, dayRows(o.v.baseRows)]).toEqual([stopAt, dayRows(o.whole())]);
+    } finally { o.back(); }
+  }
+}, 60000);
+
 test("rows kept from the middle of a day, and the prompts after them built one a slice: the day counts all its turns", async () => {
   const o = await sliced(120, 1500, 1);
   try {
@@ -144,3 +159,18 @@ test("places move with the rows put in, and come back in order", () => {
     expect(placesAfter(places, a, z, d, fresh)).toEqual([...moved].sort((p, q) => p - q));
   }
 });
+
+test("a turn closed again before its shape is made waits for it in its new place", async () => {
+  const o = await sliced(20, 60, 1000);
+  try {
+    const { v, cx } = o;
+    v.toggle("0:8", cx);
+    settleRows(v, cx);
+    v.shapes.delete(v.findTurn("0:8"));
+    v.staleRows = [];
+    v.shapeMax = () => -1;
+    v.open.delete("0:8");
+    v.rows();
+    expect(v.staleRows.map((i) => v.baseRows[i].key)).toEqual(["0:8"]);
+  } finally { o.back(); }
+}, 60000);

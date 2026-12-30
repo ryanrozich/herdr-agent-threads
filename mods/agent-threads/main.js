@@ -5622,6 +5622,8 @@ export default class Threads extends View {
         }
         const r = first && from.before ? days.get(from.day ?? from.d) : null;
         if (r) r.count += from.before;
+        // That band's day item, kept, has the new count, also when this slice ends before the build.
+        if (first && from.before && from.dayRow != null) out[from.dayRow] = { ...out[from.dayRow], count: r?.count ?? from.before };
       }
       const multi = first ? from.multi ?? true : days.size > 1;
       if (si === lastSi) this.buildInfo.multi = multi;
@@ -5692,11 +5694,6 @@ export default class Threads extends View {
         if (turn.skipped && !q) out.push({ kind: "note", key: `skip:${key}`, text: skipNote(turn.skipped) });
       }
       flush();
-      // Built from inside a day band: the band's day item, kept, counts its turns again.
-      if (first && from.before && from.dayRow != null) {
-        const dd = from.day ?? from.d;
-        out[from.dayRow] = { ...out[from.dayRow], count: days.get(dd)?.count ?? from.before };
-      }
     }
     this.buildInfo.marks = marks;
     return out;
