@@ -88,7 +88,9 @@ let views = [];
 export function endServer(on, st = {}) {
   st.reqs = [];
   st.runs = 0;
-  const make = () => createServer({ hash: "endwin-test", gen: `endwin-${++st.runs}`, ...(st.opts ?? {}) });
+  // It runs in the machine's home, as a server there does: it looks a pane's session up in it.
+  const env = () => ({ ...(st.opts?.env ?? process.env), ...(H.machines[on] ? { HOME: H.machines[on].root } : {}) });
+  const make = () => createServer({ hash: "endwin-test", gen: `endwin-${++st.runs}`, ...(st.opts ?? {}), env: env() });
   st.srv = make();
   st.replace = () => { st.srv.close(); st.srv = make(); };
   made.push(st);

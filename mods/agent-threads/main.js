@@ -189,6 +189,7 @@ import { landingAt, landingDue, landingSeen } from "./landdue.js";
 import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
 import { LOOK_LOST, askAnew, askOnce, askOwner, askStep, asking, lookLost, sweepAsks } from "./onceask.js";
 import { askAgain, askEarly } from "./early.js";
+import { askLocate } from "./locateask.js";
 import { apartOf } from "./core/held.js";
 import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, pagesOn, letGo, endNote, numOf, shownNote, totalsOf, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
@@ -1252,10 +1253,15 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
     .flatMap((c) => [c, c.replace(/^\/private(?=\/(tmp|var|etc)\/)/, "")]))];
   const harness = harnessOf(fg, pane);
   const other = harness && harness !== "claude";
-  const r = await findSession(lookupOn(at, claudeHome), {
+  const q = {
     harness: other ? harness : live ? "claude" : null,
     argv, pid, cwd, cwds, current, shown, left, title: info.title ?? pane?.title ?? term.title,
-  });
+  };
+  // A test pane's claudeHome is not the home this computer's server reads.
+  const on = at?.on ?? null;
+  const rev = claudeHome && !on ? 0 : serverRev(on, "locate");
+  const send = (f, timeout) => (on ? exec("sh", [`${at.dir}/core/rpc.sh`, JSON.stringify(rpcReq("locate", f))], { on, timeout }) : rpcOn(null, "locate", f));
+  const r = (await askLocate(at, rev, q, send)) ?? (await findSession(lookupOn(at, claudeHome), q));
   const what = other ? cmd : claude ? `claude${version ? ` ${version}` : ""}` : cmd || "?";
   const first = { what: "Program in pane", detail: `${what}${pid ? ` · pid ${pid}` : ""}`, ok: Boolean(other || claude) };
   // A step that ends in a time is worded here, in this computer's clock.

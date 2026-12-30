@@ -173,7 +173,7 @@ function sendersShape(list) {
 // What locate is told of an agent process, which any client can send: each goes to a script as
 // one argument, or is compared with what one prints. So no text has a control character, and a
 // path is absolute (none can be taken for an option).
-const isText = (x) => isStr(x) && x.length <= TEXT_MAX && !/\p{Cc}/u.test(x);
+export const isText = (x) => isStr(x) && x.length <= TEXT_MAX && !/\p{Cc}/u.test(x);
 const isPath = (x) => isText(x) && x.startsWith("/");
 function agentProcess(req) {
   const text = `of at most ${TEXT_MAX} characters, with no control character`;

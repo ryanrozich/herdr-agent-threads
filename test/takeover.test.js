@@ -72,7 +72,7 @@ test("a session still being read is taken too, and the new pane reads on once th
   const w = machine();
   let asked = false;
   // The lookup is answered, the read of the turns is not.
-  H.rpcHook = async (on, req) => { if (req?.op !== "hello" && w.held) { asked = true; await w.held; } return w.serve(on, req); };
+  H.rpcHook = async (on, req) => { if (!["hello", "locate"].includes(req?.op) && w.held) { asked = true; await w.held; } return w.serve(on, req); };
   w.hold();
   H.hcWait = null;
   const a = open();
