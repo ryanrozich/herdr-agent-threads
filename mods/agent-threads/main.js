@@ -4137,10 +4137,10 @@ export default class Threads extends View {
   // keeps its last write and newest prompt until the next look (budget.js oldLook).
   restart(s, fresh = false, same = false) {
     const others = sharers(s).filter((p) => p !== this);
+    const at = [this, ...others].map((p) => [p, p.trajPlace()]);
     for (const p of others) p.restartView(s);
     this.restartView(s, true);
-    // Its turns go and come in again, and Herdr's list would stay at the top it is cut to.
-    for (const p of [this, ...others]) if (p.current() === s) p.trajAnew();
+    for (const [p, x] of at) if (x) p.tback = { ...x, again: s, n: Math.max(x.n ?? 0, s.turns.length) };
     // A server-read session that held only its newest turns (endwin.js): its panes' keys name
     // turns by their place among those. They take the whole session's numbers, which a read
     // from the top gives, and a session opened at its end again moves back (pullEnd: back).
@@ -4329,6 +4329,18 @@ export default class Threads extends View {
     this.tcut = (this.tcut ?? 0) + 1;
     if (!this.tback && this.tend != null) this.tback = { end: this.tend, key: this.ttop };
     if (this.tback) this.tback.key ??= firstKey(this.sessions[si], si);
+  }
+  // Where the Trajectory's reader is, for a session read again (restart): its turns go and come in
+  // again, as a rule under the same numbers. They keep the list's end or the row at the view's top,
+  // as after a trim, but until the session is read (againOn): the rows can come in a part at a time.
+  trajPlace() {
+    return this.tback ?? (this.ttop == null ? null : { end: this.tend === true, key: this.ttop });
+  }
+  // Whether the session a kept place waits for is still being read. A file read again after it was
+  // replaced stays marked as loaded, so that goes by its bytes, or by as many turns as it had.
+  againOn() {
+    const { again: s, n } = this.tback ?? {};
+    return s != null && this.sessions.includes(s) && (!s.loaded || (s.offset < s.size && s.turns.length < n));
   }
   // The reader moved the Trajectory's list or its selection: nothing takes them back.
   // tmoves: a count of them, for a scroll's repeat (ledgerList).
@@ -15239,22 +15251,16 @@ export default class Threads extends View {
       this.h?.focus();
     }
     this.tsel = this.sel && this.findTurn(this.sel) ? this.sel : null;
-    this.trajAnew();
+    this.tscrolled = false;
+    this.tbuilt = false;
+    this.tread = false;
+    this.tmoved = false;
     this.dropTop();
     this.tscrollTo = this.tsel;
     // What the way back goes by (leaveTraj): whether the reader followed on the newest turn now, and the turn it opens
     // on: with nothing selected the Chat's newest, though the Trajectory shows a hidden agent turn after it as selected.
     const newest = this.newestTurn();
     this.trajFrom = { follow: this.follow && (!this.tsel || this.tsel === newest), turn: this.tsel ?? newest };
-  }
-  // The Trajectory's list is shown as on the way in (ledgerList): at its first draw, at the end of
-  // the first build and at the end of the read it is taken to the selected row, or to the newest
-  // turn with none, until its reader moves it.
-  trajAnew() {
-    this.tscrolled = false;
-    this.tbuilt = false;
-    this.tread = false;
-    this.tmoved = false;
   }
   // Every way back to the Chat counts here once (y, Esc, its Chat button, a command): the Chat
   // scrolls to the Trajectory's turn. A reader who followed on the newest turn on the way in, follows

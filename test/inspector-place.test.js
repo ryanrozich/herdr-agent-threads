@@ -93,25 +93,65 @@ function readAgain(s, list, during = () => {}) {
   list.settle();
 }
 
-for (const split of [false, true]) {
+const topRow = (list) => list.rows[Math.floor(list.off / LEDGER_ROW)]?.key;
+
+for (const split of [false, true]) for (const [how, fresh] of [["Retry", true], ["a replaced file", false]]) {
   const pane = split ? "beside its Chat" : "in the Chat's pane";
-  for (const [who, move, turn] of [
-    ["at the newest turn", () => {}, TURNS],
-    ["with an older turn selected", (v, list) => { pickTurn(v, 20); list.settle(); }, 20],
-    ["who had wheeled up", (_v, list) => wheelTo(list, 100), TURNS],
-  ]) {
-    test(`an Inspector ${pane}, its reader ${who}: once its session is read again from the start, the selected turn is in view`, async () => {
-      const { v, s, list } = await inspector(split);
+  const again = async (move, turns = TURNS) => {
+    const { v, s, list } = await inspector(split);
+    list.settle();
+    move(v, list);
+    const was = { top: topRow(list), sel: v.tsel, follow: v.tfollow };
+    v.restart(s, fresh);
+    // A file read by its bytes: more to come until the last part.
+    if (!fresh) s.size = turns;
+    list.layout();
+    let at = 0;
+    for (const n of [10, 30, turns]) {
+      add(s, at, n);
+      s.version++;
+      at = n;
+      if (!fresh) s.offset = n;
+      if (n === turns) s.loaded = true;
       list.settle();
-      move(v, list);
-      v.restart(s, true);
-      list.layout();
-      readAgain(s, list);
-      expect(s.turns.length).toBe(TURNS);
-      expect(list.shows(s.turns[turn - 1])).toBe(true);
-    }, 20000);
-  }
+    }
+    return { v, s, list, was };
+  };
+  test(`${how}, an Inspector ${pane}, its reader at the newest turn: the newest turn is in view`, async () => {
+    const { s, list } = await again(() => {});
+    expect(list.shows(last(s))).toBe(true);
+  }, 20000);
+  test(`${how}, an Inspector ${pane}, its reader wheeled up: the same row is at the top`, async () => {
+    const { list, was } = await again((_v, list) => wheelTo(list, 100));
+    expect(topRow(list)).toBe(was.top);
+  }, 20000);
+  test(`${how}, an Inspector ${pane}, an older turn selected, and one new turn came: the turn stays selected, in view, and the list follows no more than before`, async () => {
+    const { v, s, list, was } = await again((v, list) => { pickTurn(v, 20); list.settle(); }, TURNS + 1);
+    expect([was.sel, was.follow]).toEqual(["0:20", false]);
+    expect([v.tsel, v.tfollow, list.shows(s.turns[19])]).toEqual(["0:20", false, true]);
+  }, 20000);
 }
+
+test("a file replaced by a shorter one, its reader wheeled up to a turn it no longer has: the list shows its newest turn", async () => {
+  const { v, s, list } = await inspector();
+  list.settle();
+  wheelTo(list, 200);
+  v.restart(s);
+  add(s, 0, 25);
+  list.settle();
+  expect(list.shows(last(s))).toBe(true);
+  expect(v.tback).toBeNull();
+}, 20000);
+test("a file replaced and read in one go, with no empty list drawn: a reader who wheeled up keeps their row", async () => {
+  const { v, s, list } = await inspector();
+  list.settle();
+  wheelTo(list, 100);
+  const top = topRow(list);
+  v.restart(s);
+  add(s, 0, TURNS);
+  list.settle();
+  expect(topRow(list)).toBe(top);
+}, 20000);
 
 test("a reader who wheels while the session is read again keeps the row they went to", async () => {
   const { v, s, list } = await inspector();
@@ -170,3 +210,17 @@ for (const [when, before] of [
     expect(list.shows(s.turns[19])).toBe(true);
   }, 20000);
 }
+test("a reader who wheels after a draw Herdr stopped at its ask is not taken to the row asked for", async () => {
+  const { v, list } = await inspector();
+  list.settle();
+  pickTurn(v, 20);
+  const ask = v.tscroll.scroll_to_item;
+  v.tscroll.scroll_to_item = () => { throw STOP; };
+  try { list.layout(); } catch (e) { if (e !== STOP) throw e; v.renderOpen = true; }
+  v.tscroll.scroll_to_item = ask;
+  list.paint();
+  list.wheel(-60 * LEDGER_ROW);
+  const off = list.off;
+  list.settle();
+  expect(list.off).toBe(off);
+}, 20000);

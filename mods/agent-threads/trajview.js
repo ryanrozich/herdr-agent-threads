@@ -497,9 +497,13 @@ export class TrajViewMethods {
     // and shown before then is where the reader is. "center" is the one ask that lands a row at the
     // same place from above it and from below: the row half a view under the reader's brings theirs
     // to the top (less than a row past it).
-    const back = j >= 0 || !this.ledgerShown?.partial ? this.tback : null;
+    // After a restart (trajPlace) not before its session is read and the rows of all it brought are
+    // built; a row that did not come back leaves the reader at the end.
+    const again = this.tback?.again != null;
+    const back = j >= 0 || (!this.ledgerShown?.partial && !(again && (!shown.length || this.ledgerJob || this.againOn()))) ? this.tback : null;
     if (back && j < 0) {
-      const at = back.end ? shown.length - 1 : place(back.key, shown);
+      let at = back.end ? shown.length - 1 : place(back.key, shown);
+      if (at < 0 && again) at = shown.length - 1;
       if (at >= 0) this.tAsk(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
     }
     // Until then it is asked for too, each time rows come in over the ones built, once its row is
@@ -521,7 +525,7 @@ export class TrajViewMethods {
     const anchor = this.tanchor;
     // A reader who moved nothing keeps the selected row, the newest turn as the list opens: without
     // it the list showed the oldest rows built while the ones before them were on their way.
-    if (anchor && first && !goTo && !back && anchor.cut === cut && anchor.src === src && anchor.moves === this.tmoves && anchor.n !== shown.length) {
+    if (anchor && first && !goTo && !back && !again && anchor.cut === cut && anchor.src === src && anchor.moves === this.tmoves && anchor.n !== shown.length) {
       const at = place(this.tmoved ? anchor.key : sel, shown);
       if (at >= 0) this.tAsk(this.tmoved ? Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)) : at, "center");
     }
@@ -530,6 +534,7 @@ export class TrajViewMethods {
       // Now, and again once the list has its size (a timer asked for in a draw may not run
       // before the list is laid out at a new width).
       if (j >= 0) {
+        this.tasking = true;
         this.tAsk(j, "center");
         this.after(cx, 16, (cx) => {
           // By key: rows can have come in over it since. Not after a trim: the key then names
@@ -542,6 +547,7 @@ export class TrajViewMethods {
       }
       // Let go of last: a draw Herdr stops before this asks again.
       this.tscrollTo = null;
+      this.tasking = false;
     }
     // Whether this frame draws a detail under the list (trajFrame), for the room they share (noteRoom).
     const under = !right && this.detailOpen() && Boolean(shown[i]);
@@ -585,6 +591,8 @@ export class TrajViewMethods {
         // Down from the list's end, which a trim's build goes back to (keepTop), is no move: a wheel
         // runs on for a while after the reader let go of it.
         if (this.tback?.end && Number(e?.delta?.y) < 0) return;
+        // A row asked for in a draw Herdr stopped: the reader moved since, so it is not asked again.
+        if (this.tasking) { this.tasking = false; this.tscrollTo = null; }
         this.trajMoved();
       })
       .child(v_virtual_list("th-traj-list", shown.length, LEDGER_ROW, (j) => shown[j]?.key ?? `gone:${j}`,
@@ -603,8 +611,9 @@ export class TrajViewMethods {
             // Kept through a layout with the end off (tatEnd), for a list made shorter.
             if (this.tend) this.tatEnd = true;
             // The end of a whole list in view: the reader is at the newest (followTraj), until they
-            // move. Not of a list still built from the newest turn on: its end is always near.
-            if (this.tend && built) this.tfollow = true;
+            // move. Not of a list still built from the newest turn on: its end is always near. Nor of
+            // a session read again (trajPlace), whose first rows are few.
+            if (this.tend && built && this.tback?.again == null) this.tfollow = true;
             if (back === this.tback) this.tback = null;
           }
           const out = [];
