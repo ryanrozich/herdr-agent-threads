@@ -8,8 +8,9 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cutHead, droppedOf, sumsBefore } from "../mods/agent-threads/budget.js";
-import { sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
+import { cutHead, droppedOf, measure, sumsBefore } from "../mods/agent-threads/budget.js";
+import { apply, newSession, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
+import { askSums, sumsMoved } from "../mods/agent-threads/oldsums.js";
 import { fromWire } from "../mods/agent-threads/server/protocol.js";
 import { claudeOn, cleanup, endServer, idle, older, paneOn, session, waitFor } from "./endwin-harness.js";
 import { fakeMachine, H, setup } from "./render-harness.js";
@@ -155,4 +156,56 @@ test("a trim while the sums are asked for: they are asked for again, for the tur
   expect(sumsAsked(st).slice(0, 2).map((r) => r.before)).toEqual([cut + 2, cut + 7]);
   expect(sumsBefore(s).tools).toBe(2);
   expect(says()).toEqual([31, 2, 2400]);
+});
+
+// ---- the question itself ----
+// A session of 6 turns with a call each, the first 3 let go of.
+const held = (file = "/made/up/opencode.db#ses_1") => {
+  const s = newSession("made-up", file);
+  for (let i = 0; i < 6; i++) for (const e of [{ k: "p", o: "human", t: `prompt ${i}` }, { k: "u", id: `c${i}`, n: "Read" }]) apply(s, { ...e, ts: new Date(T0 + i * 1000).toISOString() });
+  measure(s);
+  cutHead(s, 3);
+  return s;
+};
+const last = { cursor: { head: "h", seq: "g1.7" } };
+const rest = { count: 3, sums: { tools: 9, input: 1, output: 0, cacheRead: 0, cacheWrite: 0, any: true } };
+const io = (reply, over = {}) => { const x = { caps: { turns: { rev: 5 } }, asked: 0, live: () => true, ask: async () => { x.asked++; return reply; }, ...over }; return x; };
+
+for (const [name, cursor, tools] of [
+  ["the read's own state", { head: "h", seq: "g1.7" }, 9],
+  ["a later state", { head: "h", seq: "g1.8" }, 9],
+  ["another server", { head: "h", seq: "g2.8" }, null],
+  ["another file", { head: "k", seq: "g1.8" }, null],
+]) {
+  test(`an answer from ${name} ${tools ? "gives the figures" : "leaves them out"}`, async () => {
+    const s = held();
+    sumsMoved(s);
+    await askSums(s, last, io({ cursor, rest }));
+    expect(sumsBefore(s)?.tools ?? null).toBe(tools);
+  });
+}
+
+test("a read that brought no such turn asks nothing, nor does one after the answer", async () => {
+  const s = held();
+  const x = io({ cursor: last.cursor, rest });
+  await askSums(s, last, x);
+  expect([x.asked, sumsBefore(s).tools]).toEqual([0, 3]);
+  sumsMoved(s);
+  await askSums(s, last, x);
+  await askSums(s, last, x);
+  expect([x.asked, sumsBefore(s).tools]).toEqual([1, 9]);
+  // The other agents' older turns take nothing more.
+  const c = held("/made/up/a.jsonl");
+  sumsMoved(c);
+  await askSums(c, last, x);
+  expect([x.asked, sumsBefore(c).tools]).toEqual([1, 3]);
+});
+
+test("a read that stopped while it asked leaves the question to the next one", async () => {
+  const s = held();
+  sumsMoved(s);
+  await askSums(s, last, io({ cursor: last.cursor, rest }, { live: () => false }));
+  expect(sumsBefore(s).tools).toBe(3);
+  await askSums(s, last, io({ cursor: last.cursor, rest }));
+  expect(sumsBefore(s).tools).toBe(9);
 });
