@@ -196,7 +196,7 @@ export function keyColumns(groups, textW = Infinity) {
 
 // The footer's hints on one row: an estimate of each hint's width (the key cap at 10.5 px,
 // a 4 px gap, the label at 11.5 px), and the hints that fit in width px. The last hint
-// ("? keys") always stays; the one before it gives way first.
+// ("? keybindings") always stays; the one before it gives way first.
 export function hintWidth([k, label]) {
   return Math.max(18, 12 + Math.ceil(String(k).length * 6.6)) + 4 + Math.ceil(String(label).length * 6.4);
 }

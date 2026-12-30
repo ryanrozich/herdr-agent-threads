@@ -11731,7 +11731,7 @@ export default class Threads extends View {
 
   // The card's last row: the mod's name and version (version.js), with the commit install.sh
   // found. A plain line, not a control; a copy without a build says the commit is not known,
-  // and its tooltip says why. It takes the room "? keys" leaves and truncates in a narrow card,
+  // and its tooltip says why. It takes the room "? keybindings" leaves and truncates in a narrow card,
   // so otherwise its tooltip is the whole line.
   versionRow(t) {
     const line = versionLine(VERSION, this.build === undefined ? built : this.build);
@@ -15218,15 +15218,15 @@ export default class Threads extends View {
   }
 
   // Key hints that apply now, on one row: [key, label]. The most-used keys (move, open,
-  // copy, quote, filter, pin) and "? keys", which opens the sheet with every key; what does
-  // not fit the pane's width gives way from the right, "? keys" last (ui.js fitHints). In
+  // copy, quote, filter, pin) and "? keybindings", which opens the sheet with every key; what does
+  // not fit the pane's width gives way from the right, "? keybindings" last (ui.js fitHints). In
   // Select view: how to select, copy, quote and go back.
   footerHints() {
     if (this.traj) {
       const detail = this.trajShape(false).side !== "none" ? [["↵", "detail"]] : [];
       // A call's detail: its tabs and the viewer.
       if (this.detailOpen() && this.dwant) detail.push(...(this.detailTabs() ? [["[ ]", "tab"]] : []), ["o", "viewer"]);
-      return fitHints([["↑↓", "move"], ...detail, ["f", "next failure"], ["m", "user message"], ["y", "chat"], ["?", "keys"]], this.pw());
+      return fitHints([["↑↓", "move"], ...detail, ["f", "next failure"], ["m", "user message"], ["y", "chat"], ["?", "keybindings"]], this.pw());
     }
     const narrow = this.narrow();
     if (this.selecting) return narrow ? [["⌘C", "copy"], [this.quoteKey, "quote"], ["Esc", "back"]]
@@ -15235,12 +15235,12 @@ export default class Threads extends View {
     const pin = this.quoteKey !== "p";
     const pinHint = pin ? [["p", this.sel && this.isPinned(this.sel) ? "unpin" : "pin"]] : [];
     // The outline: move, open the turn, back to the list, then search and pin.
-    if (this.outlined()) return fitHints([["↑↓", "move"], ["↵", "open"], ["Esc", "list"], ["/", "filter"], ...pinHint, ["?", "keys"]], this.pw());
+    if (this.outlined()) return fitHints([["↑↓", "move"], ["↵", "open"], ["Esc", "list"], ["/", "filter"], ...pinHint, ["?", "keybindings"]], this.pw());
     // The Pinned column has no outline; in the list the outline's hint gives way first.
     const out = this.view === "pinned"
       ? [["↑↓", "next pin"], ["↵", "open"], ["c", "copy"], ...quote, ...(pin ? [["p", "unpin"]] : [])]
       : [["↑↓", "move"], ["↵", "open"], ["c", "copy"], ...quote, ["/", "filter"], ...pinHint, ["→", "work"], ["o", "outline"]];
-    return fitHints([...out, ["?", "keys"]], this.pw());
+    return fitHints([...out, ["?", "keybindings"]], this.pw());
   }
 
   // The room the key hints and the status line take at the pane's foot: none for either while
@@ -16202,7 +16202,7 @@ export default class Threads extends View {
 
   footer(t) {
     const hint = (k, label) => (k === "?"
-      ? h_flex().id("th-keys-hint").cursor_pointer().tooltip("Every key (?)")
+      ? h_flex().id("th-keys-hint").cursor_pointer().tooltip("All keybindings (?)")
         .on_click((_e, cx) => { cx.stop_propagation(); this.action("keys", cx); cx.notify(); })
       : h_flex()).flex_none().gap(4).items_center().child(this.kbd(t, k)).child(div().flex_none().whitespace_nowrap().text_size(11.5).text_color(t.dim).child(label));
     // One row: the hints that fit (footerHints), and a toast sits above them.
@@ -16278,7 +16278,7 @@ export default class Threads extends View {
         .rounded(8).border_1().border_color(edge).bg(this.solidFill(t)).shadow_md()
         .on_click((_e, cx) => cx.stop_propagation())
         .child(h_flex().flex_none().h(36).px(12).gap(8).items_center().border_b(1).border_color(t.border)
-          .child(div().flex_1().min_w(0).text_size(13).font_semibold().text_color(t.foreground).child("Keys"))
+          .child(div().flex_1().min_w(0).text_size(13).font_semibold().text_color(t.foreground).child("Keybindings"))
           .child(this.kbd(t, "?"))
           .child(this.iconButton(t, "th-keys-close", "x", "Close (Esc)", close)))
         .child(bar
