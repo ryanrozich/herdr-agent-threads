@@ -409,15 +409,21 @@ test("while the session is read the tooltip says so in place of a figure, and wh
   const { v } = await pane(fixture("--only", "1"));
   const s = made(30);
   v.sessions = [s];
-  // The selected turn's own cache is of that turn, and stays.
   v.sel = null;
   const none = () => { const tip = v.bindingTip(); expect(tip).not.toMatch(/tokens|cache/); return tip; };
   // Not read to its end yet, by the pane itself.
   s.loaded = false;
   expect(none()).toContain(STATUS_LOADING);
-  s.error = "made up";
-  expect(none()).not.toContain(STATUS_LOADING);
-  Object.assign(s, { error: null, loaded: true });
+  for (const k of ["error", "missing"]) {
+    s[k] = "made up";
+    expect(none()).not.toContain(STATUS_LOADING);
+    s[k] = null;
+  }
+  // The selected turn's own cache is of that turn, and stays.
+  v.sel = "0:3";
+  expect(v.bindingTip()).toMatch(/Loading totals… · turn #3: cache /);
+  v.sel = null;
+  s.loaded = true;
   inTip(v, made(30).turns);
   // Its end alone.
   s.endTail = { size: 1 };
@@ -427,4 +433,34 @@ test("while the session is read the tooltip says so in place of a figure, and wh
   budget.openTail(s, 100);
   expect(none()).not.toContain(STATUS_LOADING);
   expect(none()).toMatch(/^Reading \S+ · session /);
+  // An agent that records no tokens, as Cursor.
+  const bare = Object.assign(newSession("made-up-bare", "/made/up/bare.jsonl"), { loaded: true });
+  for (const e of [{ k: "p", o: "human", t: "prompt" }, { k: "u", id: "c1", n: "Read" }, { k: "t", t: "reply" }]) apply(bare, { ...e, ts: new Date(T0).toISOString() });
+  v.sessions = [bare];
+  expect(none()).not.toContain(STATUS_LOADING);
+});
+
+test("a session read again is summed on the way, a little in each draw, so the first draw after it has little left", async () => {
+  const { v } = await pane(fixture("--only", "1"));
+  const s = made(900);
+  s.loaded = false;
+  v.sessions = [s];
+  v.sel = null;
+  let read = 0;
+  for (const t of s.turns) { const x = t.tools; Object.defineProperty(t, "tools", { configurable: true, get() { read++; return x; } }); }
+  // A clock that goes on 2 ms each time it is asked: no draw may sum it all.
+  const real = performance.now;
+  let clock = real.call(performance);
+  performance.now = () => (clock += 2);
+  try {
+    v.bindingTip();
+    expect(read).toBeGreaterThan(0);
+    expect(read).toBeLessThan(900);
+    for (let i = 0; i < 20; i++) v.bindingTip();
+  } finally { performance.now = real; }
+  s.loaded = true;
+  s.version += 1;
+  read = 0;
+  inTip(v, made(900).turns);
+  expect(read).toBeLessThan(5);
 });

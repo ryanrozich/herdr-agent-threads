@@ -11632,14 +11632,16 @@ export default class Threads extends View {
   bindingTip() {
     const s = this.current();
     if (!s) return `Reading ${this.terminal ?? "no terminal"}`;
+    // What is read so far is summed on the way, so little is left for the first draw once it is.
+    if (!s.loaded) this.heldSums(s, OPEN_COUNT_MS);
     // Of the whole session, or not there: while they are read, the status line's words for it.
     const { have, sums } = s.loaded ? this.wholeSums(s) : { have: s.error || s.missing ? "none" : "coming", sums: null };
     const { input, output, cacheRead: cr, cacheWrite: cc } = sums ?? {};
-    const pct = sums && cachePct(cr, input + cc + cr);
+    const pct = sums?.any ? cachePct(cr, input + cc + cr) : null;
     // The selected turn's own cache counts too (its chip in the card cannot carry a tooltip).
     const sel = this.sel ? this.findTurn(this.sel) : null;
     const st = sel ? stats(sel) : null;
-    return [`Reading ${this.terminal} · session ${s.id.slice(0, 8)}`, s.agentName ? `agent ${s.agentName}` : null, sums ? `${fmtTokens(input + cc + output)} tokens` : have === "coming" ? STATUS_LOADING : null,
+    return [`Reading ${this.terminal} · session ${s.id.slice(0, 8)}`, s.agentName ? `agent ${s.agentName}` : null, sums?.any ? `${fmtTokens(input + cc + output)} tokens` : have === "coming" ? STATUS_LOADING : null,
       pct != null ? `cache ${fmtPct(pct)} (read ${fmtCount(cr)} · written ${fmtCount(cc)} · new input ${fmtCount(input)})` : null,
       st?.cachePct != null ? `turn #${this.no(sel)}: cache ${fmtPct(st.cachePct)} (${cacheLine(st).replace(/^cache /, "")})` : null]
       .filter(Boolean).join(" · ");
