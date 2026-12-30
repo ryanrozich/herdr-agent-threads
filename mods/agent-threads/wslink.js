@@ -234,8 +234,6 @@ export class WsLink {
   // One request: its ok, or a throw (an error reply, with its code and retry; a lost
   // connection, lost). onOk(ok) runs as the reply is read, before the next message is. owner:
   // whose request it is (a pane), for cancel.
-  // Whether a request made now would wait for the ones before it.
-  get busy() { return this.out >= IN_FLIGHT || this.queue.length > 0; }
   request(op, fields = {}, onOk = null, owner = null) {
     if (!this.sock || this.state === "down") return Promise.reject(lostError());
     return new Promise((resolve, reject) => {
@@ -243,6 +241,8 @@ export class WsLink {
       this.pump();
     });
   }
+  // Whether a request made now would wait for the ones before it.
+  get busy() { return this.out >= IN_FLIGHT || this.queue.length > 0; }
   // Ends owner's requests: one not sent yet fails here with the code cancelled; one already
   // sent is named to the server, which answers it cancelled (a server with no cancel op is
   // told nothing, and the request ends when it would have). How many it ended or named.
