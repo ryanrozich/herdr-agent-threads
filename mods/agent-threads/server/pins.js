@@ -2,8 +2,8 @@
 // file, <Herdr's folder>/data/agent-threads/pins.json (pins.js has its format). It is read again
 // for each request, so an answer has what a pane saved a moment ago, and a save (writePins) goes
 // over what it holds then. This is the only file of a person's that the server writes.
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { idOfFile } from "../core/ids.js";
 import { parsePins, pinsText } from "../core/pinfile.js";
@@ -43,11 +43,11 @@ export function pinsOf(text, key) {
 
 // Puts text in the pins file in place of before (null for no file): written whole beside it and
 // then renamed, so no reader sees half of one. false, and nothing changed, when the file no
-// longer holds before. A link to a file is followed and stays one, and the file keeps its mode.
-// Between the last look and the rename another process can still write: its save is then lost.
-export function writePins(appHome, text, before) {
+// longer holds before, or held() says the lock is gone. A link to a file is followed and stays one, and the file keeps its mode.
+// Between the last look and the rename another process could still write, and its save would be
+// lost: the caller holds the lock (takeLock), as a pane does while it saves.
+export function writePins(appHome, text, before, held = () => true) {
   let file = pinsFile(appHome);
-  mkdirSync(dirname(file), { recursive: true });
   try { file = realpathSync(file); } catch { /* no file yet */ }
   let mode = 0o600;
   try { mode = statSync(file).mode & 0o777; } catch { /* no file yet */ }
@@ -56,7 +56,7 @@ export function writePins(appHome, text, before) {
     writeFileSync(temp, text, { mode: 0o600 });
     // Set after, so the umask takes nothing from it.
     chmodSync(temp, mode);
-    if (pinsRead(appHome) !== before) { unlinkSync(temp); return false; }
+    if (pinsRead(appHome) !== before || !held()) { unlinkSync(temp); return false; }
     renameSync(temp, file);
     return true;
   } catch (err) {
@@ -65,22 +65,96 @@ export function writePins(appHome, text, before) {
   }
 }
 
+// The lock on pins.json for the few milliseconds of a save: a folder beside it with one empty
+// file in it, named by its holder. Making a folder either works or not, for every process alike.
+// A server of another version of the mod and the panes (pinlock.sh) take the same one. It is
+// removed only by the name in it, or as an old one. A holder that was held up can have lost it by
+// then, so it looks once more before it writes (holds).
+const lockDir = (appHome) => join(dirname(pinsFile(appHome)), "pins.lock");
+// A lock this old was left by a process that ended. pinlock.sh has the same number.
+export const LOCK_OLD_MS = 5000;
+// How long a save waits: past an old lock's age, so one left behind does not refuse it.
+const LOCK_WAIT_MS = 8000;
+const LOCK_STEP_MS = 10;
+
+// lstat: of a link, the link's own age.
+function lockOld(dir) {
+  try { return Math.abs(Date.now() - lstatSync(dir).mtimeMs) > LOCK_OLD_MS; } catch { return false; }
+}
+// Whether token has the lock, and nobody else.
+function holds(appHome, token) {
+  try { return readdirSync(lockDir(appHome)).join() === token; } catch { return false; }
+}
+// true when the lock is token's now, false when another has it. Any other fault is thrown.
+function makeLock(appHome, token) {
+  const dir = lockDir(appHome);
+  mkdirSync(dirname(dir), { recursive: true });
+  try { mkdirSync(dir, { mode: 0o700 }); } catch (err) {
+    if (err.code === "EEXIST") return false;
+    throw err;
+  }
+  // Another can have taken the empty folder for an old one, and even have a new one there.
+  try { writeFileSync(join(dir, token), "", { mode: 0o600 }); } catch (err) {
+    if (err.code === "ENOENT") return false;
+    throw err;
+  }
+  if (holds(appHome, token)) return true;
+  dropLock(appHome, token);
+  return false;
+}
+// Removes the lock when it is token's.
+export function dropLock(appHome, token) {
+  const dir = lockDir(appHome);
+  try { unlinkSync(join(dir, token)); rmdirSync(dir); } catch { /* another's now, or gone */ }
+}
+// Takes an old lock away: moved to a name of its own first, which only one process can do. Of a
+// link, only the link goes. One that cannot be moved stays, and the save is refused in the end.
+function clearLock(appHome, token) {
+  const dir = lockDir(appHome);
+  const mine = `${dir}.${token}`;
+  try { if (lockOld(dir)) { renameSync(dir, mine); rmSync(mine, { recursive: true, force: true }); } } catch { /* another was first, or it stays */ }
+}
+// The token of the lock once it is this call's, or null when others kept it for wait ms or
+// signal ended the request.
+export async function takeLock(appHome, wait = LOCK_WAIT_MS, signal = null) {
+  const token = randomBytes(8).toString("hex");
+  for (const until = Date.now() + wait; !signal?.aborted;) {
+    if (makeLock(appHome, token)) return token;
+    if (Date.now() >= until) return null;
+    clearLock(appHome, token);
+    await new Promise((r) => setTimeout(r, LOCK_STEP_MS));
+  }
+  return null;
+}
+
 // Saves a session's pins as the client that read them at `version` has them: { pins, version }
 // as they are now, { stale } with the version there is when that is not the client's, or
-// { error }. Another writer between the read and the write (a pane) is read again.
+// { error }, also when signal ended the request while it waited. A pane that could not wait for
+// the lock writes without it: a write of its own between the read and the write here, and a lock
+// that is not this save's any more, are both seen, and the save begins again.
 const TRIES = 3;
-export function savePins(appHome, key, version, pins, now) {
+export async function savePins(appHome, key, version, pins, now, { wait = LOCK_WAIT_MS, signal } = {}) {
   if (!appHome || !existsSync(appHome)) return { none: true };
+  const until = Date.now() + wait; // for all its tries together
   for (let i = 0; i < TRIES; i++) {
-    const before = pinsRead(appHome);
-    const had = pinsOf(before, key);
-    if (had.error) return { error: had.error };
-    if (had.version !== version) return { stale: had.version };
-    const next = pinsVersion(pins);
-    if (next === version) return { pins, version };
-    if (pins.length) had.store.sessions[key] = { at: now, pins };
-    else delete had.store.sessions[key];
-    if (writePins(appHome, pinsText(had.store, now), before)) return { pins, version: next };
+    const token = await takeLock(appHome, until - Date.now(), signal);
+    if (token == null) return { error: "another program is saving pins.json" };
+    try {
+      const got = saveHeld(appHome, key, version, pins, now, token);
+      if (got) return got;
+    } finally { dropLock(appHome, token); }
   }
   return { error: "pins.json changed each time it was to be written" };
+}
+// The same with the lock held, and with no wait in it; null when it is to begin again.
+function saveHeld(appHome, key, version, pins, now, token) {
+  const before = pinsRead(appHome);
+  const had = pinsOf(before, key);
+  if (had.error) return { error: had.error };
+  if (had.version !== version) return { stale: had.version };
+  const next = pinsVersion(pins);
+  if (next === version) return { pins, version };
+  if (pins.length) had.store.sessions[key] = { at: now, pins };
+  else delete had.store.sessions[key];
+  return writePins(appHome, pinsText(had.store, now), before, () => holds(appHome, token)) ? { pins, version: next } : null;
 }

@@ -5,7 +5,7 @@
 // searchindex.js's ownFolder, dropFiles and touch, which write only the search index's own
 // folder and files in it named as an index is, and follow.js's makeBox, dropBox, takeReq and
 // answer, which write only in the box they are given, and pins.js's writePins, which writes only
-// the mod's pins.json. core/rpc.sh writes only in that box.
+// the mod's pins.json, and its makeLock, dropLock and clearLock, the lock beside it. core/rpc.sh writes only in that box.
 // test/readonly.test.js leaves server/ to this file, since none of it runs in
 // Herdr.
 import { expect, test, setDefaultTimeout } from "bun:test";
@@ -18,7 +18,7 @@ setDefaultTimeout(TEST_LIMIT_MS);
 
 const mod = join(import.meta.dir, "../mods/agent-threads");
 const ALLOWED = ["ownDir", "writePid", "writeWs", "dropOwn", "takeOver", "dropOld"];
-const WRITERS = { "daemon.js": ALLOWED, "searchindex.js": ["ownFolder", "dropFiles", "touch"], "follow.js": ["makeBox", "dropBox", "takeReq", "answer"], "pins.js": ["writePins"] };
+const WRITERS = { "daemon.js": ALLOWED, "searchindex.js": ["ownFolder", "dropFiles", "touch"], "follow.js": ["makeBox", "dropBox", "takeReq", "answer"], "pins.js": ["writePins", "makeLock", "dropLock", "clearLock"] };
 const WRITES = /\b(writeFile|writeFileSync|appendFile|appendFileSync|mkdir|mkdirSync|mkdtemp|mkdtempSync|rm|rmSync|rmdir|rmdirSync|unlink|unlinkSync|rename|renameSync|copyFile|copyFileSync|symlink|symlinkSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|utimes|utimesSync|createWriteStream|fs\/promises|cp|cpSync)\b/;
 
 // [name, first line, last line] of every top-level function in a file.
@@ -139,12 +139,28 @@ test("writePins writes only pins.json: beside it under a name of its own, then i
   const lines = readFileSync(join(mod, "server/pins.js"), "utf8").split("\n");
   const [, from, to] = functions(lines).find(([n]) => n === "writePins");
   const body = lines.slice(from + 1, to).map((l) => l.replace(/\/\/.*$/, "").trim());
-  expect(body.slice(0, 3)).toEqual(["let file = pinsFile(appHome);", "mkdirSync(dirname(file), { recursive: true });", "try { file = realpathSync(file); } catch { /* no file yet */ }"]);
+  expect(body.slice(0, 2)).toEqual(["let file = pinsFile(appHome);", "try { file = realpathSync(file); } catch { /* no file yet */ }"]);
   expect(body).toContain("const temp = `${file}.${process.pid}.tmp`;");
   const writes = body.flatMap((l) => [...l.matchAll(new RegExp(`${WRITES.source}\\((.*?)[,)]`, "g"))].map((m) => `${m[1]} ${m.at(-1)}`));
-  expect(writes).toEqual(["mkdirSync dirname(file", "writeFileSync temp", "chmodSync temp", "unlinkSync temp", "renameSync temp", "unlinkSync temp"]);
+  expect(writes).toEqual(["writeFileSync temp", "chmodSync temp", "unlinkSync temp", "renameSync temp", "unlinkSync temp"]);
   expect(body.filter((l) => /^(let |const )?(file|temp) = /.test(l)).length).toBe(2);
   expect(lines).toContain('export const pinsFile = (appHome) => join(appHome, "data/agent-threads/pins.json");');
+});
+
+test("the lock's functions write only the folder pins.lock beside pins.json, and one it is moved to", () => {
+  const lines = readFileSync(join(mod, "server/pins.js"), "utf8").split("\n");
+  const fns = functions(lines);
+  const writes = (name) => {
+    const [, from, to] = fns.find(([n]) => n === name);
+    const body = lines.slice(from + 1, to).map((l) => l.replace(/\/\/.*$/, "").trim());
+    expect(body[0]).toBe("const dir = lockDir(appHome);");
+    return body.flatMap((l) => [...l.matchAll(new RegExp(`${WRITES.source}\\(((?:join|dirname)\\([^)]*\\)|[^,)]*)`, "g"))].map((m) => `${m[1]} ${m.at(-1)}`));
+  };
+  expect(writes("makeLock")).toEqual(["mkdirSync dirname(dir)", "mkdirSync dir", "writeFileSync join(dir, token)"]);
+  expect(writes("dropLock")).toEqual(["unlinkSync join(dir, token)", "rmdirSync dir"]);
+  expect(writes("clearLock")).toEqual(["renameSync dir", "rmSync mine"]);
+  expect(lines).toContain('const lockDir = (appHome) => join(dirname(pinsFile(appHome)), "pins.lock");');
+  expect(lines).toContain("  const mine = `${dir}.${token}`;");
 });
 
 test("core/rpc.sh writes only in the follow box and runs only node", () => {

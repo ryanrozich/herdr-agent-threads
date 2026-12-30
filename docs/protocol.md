@@ -63,7 +63,7 @@ What version 2 changes from version 1:
 
 - `open` and the first page of `turns` wait for the read no longer than the deadline. When the read is not done by then the reply is what the server has so far, with `partial: true` beside `loaded: false`. The reply's cursor is where to go on from.
 - `follow` waits no longer than the deadline, and answers `woke: "timeout"`.
-- `turn`, `calls`, `detail` and `export` answer the error `timeout`. A `calls` or `detail` script, or an export, still running is ended, with every process it started.
+- `turn`, `calls`, `detail` and `export` answer the error `timeout`, and so does a `pins.save` that still waits for the lock then: nothing was changed. A `calls` or `detail` script, or an export, still running is ended, with every process it started.
 
 A request with no `deadline_ms` behaves as before.
 
@@ -629,12 +629,14 @@ Reply: `pins` and `version`, as they are now.
 
 When the pins are at another version the error is `conflict`, whose `version` field says which. Read them again, put the change in, and save at that version.
 
-This is the one op that writes a file of a person's, and `pins.json` is the only one it writes. The other sessions in it stay as they are, except that those with no change for 90 days are left out, and those past the 200 changed last, as in a pane's own save. A machine with no Herdr folder answers `bad_request`. A pins file that does not parse, or cannot be read or written, answers `read_failed` and is left alone.
+This is the one op that writes a file of a person's, and `pins.json` is the only one it writes, with a lock beside it for a moment. The other sessions in it stay as they are, except that those with no change for 90 days are left out, and those past the 200 changed last, as in a pane's own save. A machine with no Herdr folder answers `bad_request`. A pins file that does not parse, or cannot be read or written, answers `read_failed` and is left alone.
 
-**What the version does not cover.** Two cases can still lose a save that was answered with its pins:
+**The lock.** A save holds a lock while it reads, compares and writes: the folder `pins.lock` beside `pins.json`, with one empty file in it that names its holder. A server of another version of the mod and the panes take the same one, so they write one after the other. A save waits up to 8 seconds for it and then answers `read_failed` with nothing changed. A save cancelled while it waits changes nothing either. A lock over 5 seconds old was left by a program that ended, and is cleared. A save that was held up that long looks whether the lock is still its own just before it writes, and begins again when it is not.
 
-- A pane saves the pins of a session as it has them, without a version, up to about 3 seconds after something of them changed there, or later when its own save failed. Scrolling in an open pinned turn is such a change, since the pane keeps the place. A client's save of the same session in that time is written over, and one the pane was not told of (a linked file) can be written over later too.
-- Two servers that write in the same moment, such as the daemon and a `server/serve.js`, or daemons of two versions of the mod. The later one's file takes the place of the other's, for every session in it. Within one server saves go one after the other.
+**What the version does not cover.**
+
+- A pane saves without a version: what changed in it goes on top of what the file holds, pin by pin and field by field. When a pane and a client change the same field of one pin, the later save has it. Scrolling in an open pinned turn changes the pin's `anchor`.
+- A pane that does not get the lock within a second saves without it, so that it never waits long. A pane or a server that is held up for over 5 seconds while it has the lock can lose it, and so, rarely, can one that takes it just as an old lock is cleared. In each case two programs can write in the same moment, and one of the two saves can then be lost, the client's or the pane's.
 
 ## Sender rules
 
@@ -799,12 +801,12 @@ An error reply has a `code` from this list, a `message` for a person, and `retry
 | `bad_version` | `no` | `v`, or every version in hello's `versions`, is not one the server speaks. The error's `versions` field lists those it has. For `ledger`: `lv` is not the server's ledger version. |
 | `unknown_op` | `no` | The server has no such op. |
 | `bad_cursor` | `restart` | A `next` token of `turns` or `ledger` from another server run, or from before the session was read again, or of a `detail` result or an `export` the server no longer keeps. Start the pull over. |
-| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `pins`: the pins file cannot be read or does not parse, and nothing is guessed from it, or the session's pins are over the reply limit. For `pins.save` also: the file cannot be written, or another program changed it at each of three tries. For `image`: the prompt's line or its images were not found, and `retry` is `no`. For `export`: it is too large for the server, and `retry` is `no`. |
+| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `pins`: the pins file cannot be read or does not parse, and nothing is guessed from it, or the session's pins are over the reply limit. For `pins.save` also: the file cannot be written, another program held its lock all the time, or changed it at each of three tries. For `image`: the prompt's line or its images were not found, and `retry` is `no`. For `export`: it is too large for the server, and `retry` is `no`. |
 | `internal` | `later` | A fault in the server. |
 | `bad_token` | `no` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
 | `cancelled` | `no` | The request was ended by `cancel`, or its connection closed, or it was a `search` that a newer search on the same `stream` took the place of. |
 | `conflict` | `restart` | A `pins.save` named a version that is not the pins' any more. The error's `version` field has the one they are at. Nothing was changed. Read the pins again. |
-| `timeout` | `later` | The request ran past its `deadline_ms` and has nothing to answer with (`turn`, `calls`, `detail`, `export`). |
+| `timeout` | `later` | The request ran past its `deadline_ms` and has nothing to answer with (`turn`, `calls`, `detail`, `export`, `pins.save`). |
 
 A transcript that is not there is not an error. The reply says `missing: true`.
 

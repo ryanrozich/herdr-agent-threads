@@ -1080,10 +1080,11 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     const line = JSON.stringify(reply(req.id, { pins: got.pins, version: got.version }, req.v));
     return Buffer.byteLength(line) + 1 <= CAP ? line : JSON.stringify(failure(req.id, "read_failed", "the session's pins are over the reply limit", req.v));
   }
-  // With no await in it, so of two saves at one version the second finds the first's.
-  function pinsSave(req) {
+  // One at a time, by the lock on the file (pins.js), so of two saves at one version the second
+  // finds the first's.
+  async function pinsSave(req, signal) {
     let got = null;
-    try { got = savePins(appHome, pinsKey(req), req.version, req.pins, now()); } catch (err) { got = { error: `pins.json cannot be saved (${err.code ?? "no code"})` }; }
+    try { got = await savePins(appHome, pinsKey(req), req.version, req.pins, now(), { signal }); } catch (err) { got = { error: `pins.json cannot be saved (${err.code ?? "no code"})` }; }
     if (got.none) return JSON.stringify(failure(req.id, "bad_request", "this machine has no Herdr folder to keep pins in", req.v));
     if (got.error) return JSON.stringify(failure(req.id, "read_failed", got.error, req.v));
     if (got.stale) return JSON.stringify(failure(req.id, "conflict", `the pins changed: they are at version ${got.stale}`, req.v, { version: got.stale }));
@@ -1554,7 +1555,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           case "steps": return steps(req, signal);
           case "export": return exports.answer(req, signal);
           case "pins": return pins(req);
-          case "pins.save": return pinsSave(req);
+          case "pins.save": return pinsSave(req, signal);
         }
         return JSON.stringify(failure(id, "unknown_op", "unknown op", v));
       })();

@@ -411,6 +411,8 @@ export let extractCalls = null;
 export let extractHook = null;
 // The same for locate.sh (its first argument names the lookup: mtimes, list, ...).
 export let locateHook = null;
+// The same for pinlock.sh: its answer for these arguments, or null to run it.
+export let pinLockHook = null;
 // A test's stand-in for the session server on a fake machine: (on, request) for each run of
 // core/rpc.sh there, answering a reply object (sent as its one line), an exec result
 // ({ code, stdout, stderr }), or null to run it as the machine would (test/server-fake.js).
@@ -588,6 +590,7 @@ export function reset() {
   extractCalls = null;
   extractHook = null;
   locateHook = null;
+  pinLockHook = null;
   rpcHook = null;
   hcRunHook = null;
   terminalStarts.length = 0;
@@ -679,6 +682,7 @@ export function setup() {
       // A test's stand-in for the extractor: its answer, or null to run it.
       if (extractHook && !m && String(args?.[0] ?? "").endsWith("core/extract.sh")) { const r = await extractHook(args); if (r) return r; }
       if (locateHook && !m && String(args?.[0] ?? "").endsWith("locate.sh")) { const r = await locateHook(args); if (r) return r; }
+      if (pinLockHook && String(args?.[0] ?? "").endsWith("/pinlock.sh")) { const r = await pinLockHook(args); if (r) return r; }
       // The session server's calls on this computer (see local): logged as ["exec-local",
       // cmd, first arg, the request or the -c script's name], run with local's home.
       if (!m && localServerCall(cmd, args)) {
@@ -1098,6 +1102,8 @@ export const H = {
   set extractHook(x) { extractHook = x; },
   get locateHook() { return locateHook; },
   set locateHook(x) { locateHook = x; },
+  get pinLockHook() { return pinLockHook; },
+  set pinLockHook(x) { pinLockHook = x; },
   get rpcHook() { return rpcHook; },
   set rpcHook(x) { rpcHook = x; },
   get hcRunHook() { return hcRunHook; },

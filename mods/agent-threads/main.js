@@ -135,6 +135,7 @@ import { DockMethods } from "./dock.js";
 import { TabViewMethods } from "./tabview.js";
 import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergePins, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime, pinName } from "./pins.js";
+import { holdPins } from "./pinlock.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
 import { edgeStrip, edgeMove, edgeUp, edgeDebug } from "./detail-edge.js";
 import { MOD } from "./name.js";
@@ -2274,6 +2275,8 @@ export default class Threads extends View {
   // failed keeps running this code: it draws a note (render) and its timers do nothing.
   forget() {
     if (this.forgotten) return;
+    // A save that waits for the lock on pins.json goes on without it (holdPins).
+    this.pinWake?.();
     // The sessions first: they are what the memory is, whatever the calls below do. One another
     // pane still holds stays whole for it (leaveWindow lets go of this pane's hold; the last
     // holder empties it).
@@ -2625,7 +2628,7 @@ export default class Threads extends View {
     const dirty = this.pinDirty;
     const waits = this.pinSaving > 0;
     const home = appHome();
-    const chain = (this.pinChain ?? Promise.resolve()).then(async (left) => {
+    const save = async (left) => {
       for (let tries = 0; tries < 3; tries++) {
         const before = await readTextFile(pinsPath(home)).catch(() => null);
         if (!this.forgotten) { mine = this.pinStore; base = this.pinBase; } else if (waits && left) ({ mine, base } = left);
@@ -2657,10 +2660,18 @@ export default class Threads extends View {
         } catch (e) { if (!this.forgotten) this.pinsError = `Could not save pins.json: ${clean(String(e?.message ?? e))}`; }
       }
       return { mine, base };
+    };
+    let begun;
+    const task = new Promise((r) => { begun = r; });
+    const chain = (this.pinChain ?? Promise.resolve()).then(async (left) => {
+      // A pane that closed saves at once: Herdr itself may be closing.
+      const free = this.forgotten ? null : await holdPins(this, task, (mode, token) => exec("sh", [SCRIPT("pinlock.sh"), mode, home, token]));
+      try { return await save(left); } finally { free?.(); }
     });
     this.pinChain = chain;
     this.pinSaving = (this.pinSaving ?? 0) + 1;
     cx.spawn(async (cx) => {
+      begun(cx);
       await chain;
       if (this.forgotten) return;
       this.pinSaving--;
