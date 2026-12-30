@@ -225,9 +225,10 @@ export class TrajViewMethods {
           .h((b.track ? 6 : 12) + 4).rounded(2).border_1().border_color(t.foreground));
       }
     }
-    // No bar at all, though the turns have rows for one: they have no times (OpenCode, Cursor and
-    // Antigravity). One dim line says so, in the Model lane, over the hatching.
-    const bare = !T.spans.size && !M.grow.length && M.heads.some((h) => h.cnt?.input || h.cnt?.model || h.cnt?.tools);
+    // No bar at all, though there are calls: they have no times (OpenCode, Cursor and Antigravity).
+    // One dim line says so, in the Model lane, over the hatching. Not before the first call: a turn
+    // with only its prompt has no bar yet, whatever the agent.
+    const bare = !T.spans.size && !M.grow.length && M.heads.some((h) => h.cnt?.tools);
     if (bare) {
       kids.push(h_flex().id("th-tl-none").absolute().top(TL_LANE).left(0).h(TL_LANE).bg(t.background)
         .child(h_flex().h_full().px(5).items_center().bg(alpha(t.foreground, 0.025)).text_size(12).text_color(t.dim).child(NO_TIMES)));

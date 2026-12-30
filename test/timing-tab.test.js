@@ -159,6 +159,11 @@ test("the timeline of a session with no time for its calls says so in its empty 
   expect(none.line).toContainEqual(["text_color", theme.dim]);
   const timed = await strip(TIMED);
   expect([timed.lanes, timed.bars > 0, timed.line]).toEqual([true, true, null]);
+  // Only a prompt so far, running or stopped: no bar either, and no call the line could speak of.
+  for (const events of [TIMED.slice(0, 1), [TIMED[0], { k: "i" }]]) {
+    const first = await strip(events);
+    expect([first.lanes, first.bars, first.line]).toEqual([true, 0, null]);
+  }
 });
 
 test("the Timing tab's sheet is made once for a row and again when the session has read on", async () => {
