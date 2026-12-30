@@ -14,14 +14,14 @@
 export const placeOf = (_turns, n) => n - 1;
 // The turn numbered n, or undefined. One beside the run has no place in the array (placeOf).
 export const turnBy = (turns, n) => turns?.[placeOf(turns, n)] ?? (n < 1 ? apartOf(turns)?.get(n) : undefined);
-// The turns held beside a run, by number, oldest first; null with none. By the array, so they
-// are the run's own for as long as it is, and hold nothing up. Only budget.js, which counts their
-// memory, changes them.
-const APART = new WeakMap();
-export const apartOf = (turns) => (turns && APART.get(turns)) ?? null;
+// The turns held beside a run, by number, oldest first; null with none. On the run's array itself,
+// under a name that a newer copy of the mod has too, which empties what an older one held
+// (budget.js gut). Only budget.js, which counts their memory, changes them.
+const APART = Symbol.for("agent-threads turns beside the run");
+export const apartOf = (turns) => turns?.[APART] ?? null;
 export function setApart(turns, list) {
-  if (list?.length) APART.set(turns, new Map([...list].sort((a, b) => a.n - b.n).map((t) => [t.n, t])));
-  else if (turns) APART.delete(turns);
+  if (list?.length) turns[APART] = new Map([...list].sort((a, b) => a.n - b.n).map((t) => [t.n, t]));
+  else if (turns) delete turns[APART];
 }
 // Every turn held: those beside the run, then the run. The run's own array when it is all.
 export const allHeld = (turns) => { const apart = apartOf(turns); return apart ? [...apart.values(), ...turns] : turns; };

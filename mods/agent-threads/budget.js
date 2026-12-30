@@ -306,17 +306,22 @@ export function cutHead(s, k, keep = null) {
     const b = SIZES.get(t);
     if (b) b[2] = t.v;
   }
-  if (s.calls) for (const [id, c] of s.calls) if (dropped.has(c.turn)) s.calls.delete(id);
+  letTurns(s, dropped);
   dropAgents(s);
-  s.open = s.open.filter((t) => !dropped.has(t));
-  for (const key of ["updateAt", "guess"]) if (dropped.has(s[key]?.turn)) s[key] = null;
-  if (dropped.has(s.xTurn)) s.xTurn = null;
   if (s.settled) s.settled = Math.max(0, s.settled - k);
   m.gone = [m.gone[0] + m.text - text, m.gone[1] + m.fixed - fixed];
   m.text = text;
   m.fixed = fixed;
   m.dropped += k;
   return k;
+}
+// What else the session has of the turns in went, which it let go of: the calls still waiting for
+// their output, the turns still open, and the turn its last update was of.
+function letTurns(s, went) {
+  if (s.calls) for (const [id, c] of s.calls) if (went.has(c.turn)) s.calls.delete(id);
+  if (s.open) s.open = s.open.filter((t) => !went.has(t));
+  for (const key of ["updateAt", "guess"]) if (went.has(s[key]?.turn)) s[key] = null;
+  if (went.has(s.xTurn)) s.xTurn = null;
 }
 // ---- turns held beside the run (core/held.js) ----
 // Turn t of the session, numbered as in the whole of it, is held beside the run: a pin's, from
@@ -325,7 +330,7 @@ export function cutHead(s, k, keep = null) {
 export function putApart(s, t) {
   const cut = droppedOf(s);
   if (!(t.n >= 1 && t.n <= cut)) return false;
-  dropApart(s, (x) => x.n === t.n - cut);
+  outApart(s, (x) => x.n === t.n - cut);
   s.version++;
   moveOne(t, -cut, s.version);
   setApart(s.turns, [...(apartOf(s.turns)?.values() ?? []), t]);
@@ -336,13 +341,21 @@ export function putApart(s, t) {
 }
 // Lets go of the turns beside the run that which says. Returns how many went.
 export function dropApart(s, which = () => true) {
+  const n = outApart(s, which);
+  if (n) dropAgents(s);
+  return n;
+}
+// The same for one whose place another copy of it takes, which names its subagents too.
+function outApart(s, which) {
   const all = [...(apartOf(s.turns)?.values() ?? [])];
-  const went = all.filter(which);
-  if (!went.length) return 0;
-  setApart(s.turns, all.filter((t) => !went.includes(t)));
-  for (const t of went) { const b = SIZES.get(t) ?? [0, 0]; weighed(s, -b[0], -b[1]); }
+  const went = new Set(all.filter(which));
+  if (!went.size) return 0;
+  const calls = callsBy(s);
+  setApart(s.turns, all.filter((t) => !went.has(t)));
+  for (const t of went) { const b = SIZES.get(t) ?? [0, 0]; weighed(s, -b[0], -b[1] - (calls.get(t) ?? 0) * PER_INFO); }
+  letTurns(s, went);
   s.version++;
-  return went.length;
+  return went.size;
 }
 // The session's estimate, and that of what it let go, once text and fixed came to be held (below
 // zero: went).
@@ -426,7 +439,8 @@ export function shiftKey(key, si, k, apart = null) {
 // same turns of them (a Chat opened in another's stead, dock.js keepLand). to: for each session
 // index the key's pane had, { si, by } (its index in this pane, and how far its turns' numbers
 // moved), or null for a session this pane does not show. A turn's "si:n" in the key is written
-// for this pane; a key of a session not shown, or of a turn before the ones held, is null. A
+// for this pane; a key of a session not shown, or of a turn before the run (one held beside it
+// too), is null. A
 // key with a session's index and no turn's number (NOT_A_TURN) is kept only where nothing
 // moved, and a key with neither stays as it is.
 export function mapKey(key, to) {
@@ -483,7 +497,7 @@ export function growHead(s, older) {
   const k = older.length;
   if (!k || k > droppedOf(s)) return 0;
   const m = meta(s);
-  dropApart(s, (t) => t.n + k >= 1);
+  outApart(s, (t) => t.n + k >= 1);
   s.version++;
   moveApart(s, k);
   for (const t of s.turns) {

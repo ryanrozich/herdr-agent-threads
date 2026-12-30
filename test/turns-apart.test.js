@@ -3,7 +3,10 @@
 // and go. No pane puts one there yet. Made-up sessions only.
 import { expect, test } from "bun:test";
 import { allHeld, apartOf, firstNo, holds, setApart, turnBy } from "../mods/agent-threads/core/held.js";
-import { cutHead, droppedOf, dropApart, forgetSize, growHead, gut, mapKey, measure, openTail, putApart, sessionBytes, shiftKey, trim, turnBytes } from "../mods/agent-threads/budget.js";
+import { countsBefore, cutHead, droppedOf, dropApart, fileBytes, forgetFile, forgetSize, growHead, gut, idsBefore, mapKey, measure, noteFile, openTail, putApart, sessionBytes, shiftKey, startOf, trim, turnBytes } from "../mods/agent-threads/budget.js";
+import { HoldMethods } from "../mods/agent-threads/hold.js";
+import { fileKey } from "../mods/agent-threads/remote.js";
+import { Threads } from "./render-harness.js";
 
 // Turn n of the whole session, with text of its own size.
 const turn = (n, more = {}) => ({ n, v: 1, ts: 1793520000000 + n * 1000, prompt: `prompt ${n} ${"x".repeat(Math.max(0, n))}`, sender: { kind: "you" }, steps: [], after: [], ...more });
@@ -156,8 +159,87 @@ test("a pane's key moves with its turn into the run and out of it, and goes with
   expect(turnBy(s.turns, 10).prompt).toStartWith("prompt 40 ");
   // One let go of meanwhile.
   expect(shiftKey("0:-40", 0, -20, null)).toBeNull();
-  // Another pane's key: a turn beside the run is one it does not hold.
+  // As a key of another pane it is kept only for a turn of its run.
   expect([mapKey("0:-40", [{ si: 0, by: 0 }]), mapKey("0:-40", [{ si: 1, by: 60 }])]).toEqual([null, "1:20"]);
+});
+
+test("a page whose oldest turn is one beside the run has it in the run, once", () => {
+  const s = open();
+  const t = turn(90);
+  putApart(s, t);
+  expect(growHead(s, range(90, 100).map((n) => turn(n)))).toBe(11);
+  expect([apartOf(s.turns), holds(s, t), whole(s)]).toEqual([null, false, range(90, 150)]);
+  weighs(s);
+});
+
+test("what the session says of the turns before its run is the same with some of them kept", () => {
+  const [a, b] = [open(1, 150), open(1, 150)];
+  for (const s of [a, b]) { for (const n of [100, 101, 102]) Object.assign(s.turns[n - 1], { prompt: "again", ts: 1793520100000 }); s.loaded = true; measure(s); }
+  const size = () => { noteFile(b); const x = fileBytes(fileKey(b.on, b.file), 4); forgetFile(fileKey(b.on, b.file)); return x; };
+  const all = size();
+  cutHead(a, 101);
+  cutHead(b, 101, new Set([b.turns[0], b.turns[99], b.turns[100]]));
+  expect(whole(b).slice(0, 4)).toEqual([1, 100, 101, 102]);
+  expect(idsBefore(a).size).toBe(1);
+  expect([countsBefore(b), idsBefore(b), startOf(b), droppedOf(b)]).toEqual([countsBefore(a), idsBefore(a), startOf(a), 101]);
+  // The whole session's estimate counts each turn once, wherever it is held or not.
+  expect(size()).toBe(all);
+  dropApart(b, (t) => t.n + 101 === 100);
+  expect(size()).toBe(all);
+  putApart(b, { ...turn(100), prompt: "again" });
+  expect(size()).toBe(all);
+});
+
+test("a turn let go of from beside the run leaves nothing of it in the session", () => {
+  const s = open(1, 60);
+  const t = s.turns[9];
+  t.steps = [{ k: "group", ids: ["call-a"], calls: [] }];
+  const agent = { id: "a", st: "done" };
+  s.calls.set("call-a", { turn: t });
+  s.agents.set("call-a", agent);
+  s.agentIds.set("a", agent);
+  Object.assign(s, { open: [t], xTurn: t, updateAt: { turn: t }, guess: { turn: t } });
+  measure(s);
+  cutHead(s, 30, new Set([t]));
+  expect([s.calls.size, s.agents.size, s.open.length, s.xTurn === t]).toEqual([1, 1, 1, true]);
+  expect(dropApart(s)).toBe(1);
+  expect([s.calls.size, s.agents.size, s.agentIds.size, s.open.length, s.xTurn, s.updateAt, s.guess]).toEqual([0, 0, 0, 0, null, null, null]);
+  weighs(s);
+});
+
+test("a newer copy of the mod finds the turns an older one put beside the run", async () => {
+  const s = open();
+  putApart(s, turn(40));
+  const newer = await import("../mods/agent-threads/core/held.js?newer");
+  expect(newer.apartOf).not.toBe(apartOf);
+  expect(newer.apartOf(s.turns)?.size).toBe(1);
+  // Nothing that goes through the run or writes it out sees them.
+  expect([Object.keys(s.turns).length, JSON.parse(JSON.stringify(s.turns)).length, apartOf(s.turns.slice())]).toEqual([50, 50, null]);
+});
+
+test("a pane's rows, calls and keys follow a turn out of the run and back in", () => {
+  const s = open(1, 60);
+  const t = s.turns[9];
+  t.steps = [{ k: "group", ids: ["call-10"], calls: [] }];
+  s.turns[10].steps = [{ k: "group", ids: ["call-11"], calls: [] }];
+  const pre = `${fileKey(s.on, s.file)}#`;
+  const p = Object.assign(Object.create(HoldMethods.prototype), { sessions: [s], calls: new Map([[`${pre}call-10`, 1], [`${pre}call-11`, 1]]), baseSizes: [], height: () => 1, putRows(rows) { this.baseRows = rows; } });
+  p.baseRows = [...s.turns.map((x) => ({ kind: "head", key: `0:${x.n}`, si: 0, turn: x })), { kind: "md", key: "md:0:10:1", turnKey: "0:10", si: 0, turn: t }];
+  const pane = { sessions: [s], sel: "0:10", topKey: "0:11", sweepLedger() {}, moveKeys(to) { this.sel = to(this.sel); this.topKey = to(this.topKey); } };
+  const moved = (k) => { p.shiftRows(s, 0, k); p.dropTexts(s); Threads.prototype.shiftKeys.call(pane, 0, k); };
+  cutHead(s, 30, new Set([t]));
+  moved(30);
+  expect([p.baseRows.length, p.baseRows[0].key, p.baseRows.at(-1).key, p.baseRows.at(-1).turnKey]).toEqual([32, "0:-20", "md:0:-20:1", "0:-20"]);
+  expect(p.baseRows.every((r) => holds(s, r.turn))).toBe(true);
+  expect([...p.calls.keys()]).toEqual([`${pre}call-10`]);
+  expect([pane.sel, pane.topKey]).toEqual(["0:-20", null]);
+  const page = range(5, 30).map((n) => turn(n));
+  // The same turns as the ones that went, sent again.
+  for (const x of page) Object.assign(x, { ts: 1793520000000 + x.n * 1000 });
+  growHead(s, page);
+  moved(-26);
+  expect([p.baseRows.length, p.baseRows[0].key, p.baseRows.at(-1).key, pane.sel]).toEqual([32, "0:6", "md:0:6:1", "0:6"]);
+  expect(p.baseRows.every((r) => holds(s, r.turn))).toBe(true);
 });
 
 test("the subagents that a turn beside the run started stay known", () => {
