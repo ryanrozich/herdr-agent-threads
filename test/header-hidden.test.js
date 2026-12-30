@@ -516,6 +516,31 @@ for (const seed of [11, 222, 3333, 44444]) {
   }, 60000);
 }
 
+test("the number is asked for again after a cut only when an answer that went can be to a turn not held before it", () => {
+  // Each turn: a, an agent's, or p, a person's; r, with a reply; s, work that started by itself; >, answered by the next.
+  const cut = (turns, k, before = 10) => {
+    const s = newSession("s", "/w/s.jsonl");
+    for (const _ of turns) apply(s, { k: "p", o: "human", t: "step", ts: null });
+    turns.forEach((x, i) => Object.assign(s.turns[i], {
+      ...(x.includes("a") ? { agent: true, sender: { kind: "peer" } } : {}), ...(x.includes("r") ? { after: ["done"] } : {}),
+      ...(x.includes("s") ? { self: true, agent: true, sender: { kind: "scheduled" } } : {}), ...(x.includes(">") ? { answeredBy: i + 2 } : {}),
+    }));
+    if (before) { openTail(s, before); setHidden(s, 3, "[]", 1); }
+    cutHead(s, k);
+    return [hiddenBefore(s), hiddenDue(s)];
+  };
+  expect(cut(["ar", "p"], 1)).toEqual([3, true]);
+  expect(cut(["sr", "ar", "p"], 2)).toEqual([3, true]);
+  expect(cut(["a>", "ar", "p"], 2)).toEqual([4, true]);
+  // The answer is to a person's turn held before it, or it stays, or is none, or is the person's
+  // own turn's, or no turn comes before it at all.
+  expect(cut(["p>", "ar", "p"], 2)).toEqual([4, false]);
+  expect(cut(["sr", "ar", "p"], 1)).toEqual([3, false]);
+  expect(cut(["a", "ar", "p"], 2)).toEqual([4, false]);
+  expect(cut(["pr", "ar", "p"], 2)).toEqual([3, false]);
+  expect(cut(["ar", "p"], 1, 0)).toEqual([0, false]);
+});
+
 test("turns let go of while new rules are still on their way over the marks are counted by the new ones", () => {
   const s = newSession("s", "/w/s.jsonl");
   for (let k = 1; k <= 6; k++) apply(s, { k: "p", o: "human", t: `[bot] step ${k}`, ts: null });
