@@ -15940,6 +15940,7 @@ export default class Threads extends View {
     const map = shared(SEL_KEY) ?? {};
     const e = map[this.terminal];
     const from = this.trajPane ? "chat" : "trajectory";
+    let late = false;
     // Another pane's turn (an older copy's, or one no pane should write): seen, and left.
     if (e && e.by !== this.selId && e.at > (this.selSeenAt ?? 0) && e.pane !== from) this.selSeenAt = e.at;
     else if (e && e.by !== this.selId && e.at > (this.selSeenAt ?? 0)) {
@@ -15949,12 +15950,16 @@ export default class Threads extends View {
       // numbers a Chat's tail from 1).
       const key = !e.id ? null : this.turnIdAt(e.key) === e.id ? e.key : this.keyOfId(e.key, e.id);
       const have = key != null;
+      // A turn the Chat's list has no row for: left while the list is still being built (late), and
+      // seen but not taken when it hides the turn. Neither sends the Chat's own turn back.
+      const pick = have && !e.auto && !this.trajPane && this.sel !== key;
+      late = pick && !this.baseIndex?.has(key) && this.rowsLate();
       // A turn this pane has not read yet: wait for it a little, then let it go.
-      if (have || !e.id || Date.now() - e.at > SEL_WAIT) this.selSeenAt = e.at;
+      if (!late && (have || !e.id || Date.now() - e.at > SEL_WAIT)) this.selSeenAt = e.at;
       // A follow's own move (auto): the Chat leaves the Trajectory's, which never stops its follow,
       // and the Trajectory takes the Chat's only at its newest. A reader's pick is taken.
       if (have && e.auto && (!this.trajPane || this.tfollow === false)) return false;
-      if (have) {
+      if (have && !late && (!pick || this.chatShows(key))) {
         // As this pane would send it (below), so it does not send it back.
         this.selSent = `${key}|${e.id}|${Boolean(e.auto)}`;
         if (this.trajPane) {
@@ -15966,7 +15971,7 @@ export default class Threads extends View {
             if (!e.auto) this.tfollow = false;
             return true;
           }
-        } else if (this.sel !== key && this.chatShows(key)) { this.readerMoved(); this.openWait = null; this.sel = key; this.follow = false; this.toBottom = false; this.scrollTo = { key, how: "center" }; return true; }
+        } else if (pick) { this.readerMoved(); this.openWait = null; this.sel = key; this.follow = false; this.toBottom = false; this.scrollTo = { key, how: "center" }; return true; }
         return false;
       }
     }
@@ -15985,10 +15990,18 @@ export default class Threads extends View {
     const own = this.trajPane ? this.tsel : this.sel;
     if (this[field] !== own) this[field] = null;
     const auto = this[field] === own;
-    if (`${mine}|${id}|${auto}` === this.selSent) return false;
+    // The follow's own move does not go over a pick that waits for the Chat's rows.
+    if (late && auto) return false;
+    const was = this.selSent;
     this.selSent = `${mine}|${id}|${auto}`;
+    if (this.selSent === was) return false;
+    // The turn sent or taken last, under another number (turns came in before it, or went): no pick.
+    // Sent as one, it took the other pane off a turn its reader had just gone to (Home). This pane's
+    // own entry gets the number and keeps its time, and the other pane's is left.
+    const moved = Boolean(e) && was?.slice(was.indexOf("|")) === `|${id}|${auto}`;
+    if (moved && e.by !== this.selId) return false;
     const keep = Object.fromEntries(Object.entries(map).filter(([k, v]) => k !== this.terminal && Date.now() - (v?.at ?? 0) < DAY_MS));
-    setShared(SEL_KEY, { ...keep, [this.terminal]: { key: mine, id, by: this.selId, at: Date.now(), pane: this.trajPane ? "trajectory" : "chat", ...(auto ? { auto } : {}) } });
+    setShared(SEL_KEY, { ...keep, [this.terminal]: { key: mine, id, by: this.selId, at: moved ? e.at : Date.now(), pane: this.trajPane ? "trajectory" : "chat", ...(auto ? { auto } : {}) } });
     return false;
   }
 
@@ -16026,6 +16039,12 @@ export default class Threads extends View {
   // a selection it does not draw.
   chatShows(key) {
     return Boolean(this.baseRows) && this.turnKeys(this.baseRows).includes(key);
+  }
+
+  // Whether the Chat's rows are not those of the sessions as they are now: a build is under way or due.
+  rowsLate() {
+    const b = this.rowBuild;
+    return !this.baseRows || !b || Boolean(this.rowJob) || this.rowsKey == null || this.sessions.some((x, i) => x.version !== b.vers[i]);
   }
 
   // The ledger's rows for every session (ledger.js ledgerTurn), with a divider between
