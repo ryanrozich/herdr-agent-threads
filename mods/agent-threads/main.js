@@ -3689,12 +3689,10 @@ export default class Threads extends View {
         // The turns the window's budget let go of (budget.js trim) are not taken back, and
         // the rest keep their numbers less those, as trim gave them. Counted again after a big
         // turn's pieces: another pane joining the session meanwhile can trim it (joined).
-        // Each piece of a large turn is a sign of life of the read (endIo's big).
-        const beating = () => { const on = live(); if (on) beat(); return on; };
         for (const w of r.turns ?? []) {
           // A turn before the ones held changed: its rows from the server are asked for again.
           if (w.n <= droppedOf(s)) { feedStale(s, w.n); continue; }
-          const t = w?.big ? await this.serverTurn(s, addr, w.n, beating) : fromWire(w);
+          const t = w?.big ? await this.heldTurn(s, addr, w.n, io) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
           // Let go of while its pieces came (another pane's trim): its rows from the server too.
@@ -3852,8 +3850,7 @@ export default class Threads extends View {
     return {
       pane: this, caps: capsOn(s.on), live,
       ask: io ? (f) => this.heldAsk(io, cx, () => ask(f)) : ask,
-      // Each piece of a large turn is a sign of life of the read.
-      big: (n) => this.serverTurn(s, addr, n, () => { const on = live(); if (on) io?.beat(); return on; }),
+      big: (n) => (io ? this.heldTurn(s, addr, n, io) : this.serverTurn(s, addr, n, live)),
       mark: (t) => markTurn(t, s.senders),
       sleep: (ms) => cx.sleep(ms),
       tick: () => { io?.beat(); if (!this.resting) cx.notify(); },
@@ -3883,6 +3880,19 @@ export default class Threads extends View {
     this.readWaiting = false;
     beat();
     return r;
+  }
+  // One large turn of a read, in pieces (serverTurn). The read waits for a reply until the last of
+  // them is here, as it does for a page (heldAsk), and each one is a sign of life of it: a slow
+  // link is not a read that stopped (watchRead), and no other pane's read starts meanwhile.
+  async heldTurn(s, addr, n, { gen, live, beat }) {
+    const waits = () => { if (!live()) return false; this.readWaiting = true; beat(); return true; };
+    const hold = (inCall) => { if (this.mem) holdRead(this.mem, gen, Date.now(), inCall); };
+    waits();
+    hold(true);
+    let t;
+    try { t = await this.serverTurn(s, addr, n, waits); } finally { hold(false); }
+    if (live()) { this.readWaiting = false; beat(); }
+    return t;
   }
   // Whether this pane wants every turn before the ones held of s, wherever its reader is: it
   // shows its Trajectory, with no rows from the session's server (fedBy). Or it searches, and s
