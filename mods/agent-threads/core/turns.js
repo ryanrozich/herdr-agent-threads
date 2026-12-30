@@ -1000,11 +1000,19 @@ export function turnSums(turns, from = 0, to = turns.length, base = null) {
   }
   return a;
 }
+const ADDED = ["tools", "input", "output", "cacheRead", "cacheWrite"];
 // The sums of older turns and of the turns after them, as one: the context and its window are the
 // newer turns' where they have a count.
 export function addSums(old, a) {
   const out = { ...(a.any ? a : { ...a, context: old.context, window: old.window }), any: old.any || a.any };
-  for (const k of ["tools", "input", "output", "cacheRead", "cacheWrite"]) out[k] = old[k] + a[k];
+  for (const k of ADDED) out[k] = old[k] + a[k];
+  return out;
+}
+// The other way: old without the turns a is of, which were its newest. The context stays old's: it
+// shows only while no newer turn has a count, and the turns taken off are newer.
+export function lessSums(old, a) {
+  const out = { ...old };
+  for (const k of ADDED) out[k] = old[k] - a[k];
   return out;
 }
 export function sumsStats(a) {

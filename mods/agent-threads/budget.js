@@ -8,7 +8,7 @@
 // nothing. The same registry lets one read run at a time (takeRead) and lets a new copy of the
 // mod release what the copies it replaces still hold (releaseOlder).
 import { carryIds } from "./core/ids.js";
-import { turnSums } from "./core/turns.js";
+import { lessSums, turnSums } from "./core/turns.js";
 import { harnessOfFile } from "./harness.js";
 import { fileKey } from "./remote.js";
 
@@ -285,6 +285,8 @@ export function cutHead(s, k) {
   // rewindTail), so one of those is not counted here. A session server gives each turn once.
   const kept = harnessOfFile(s.file) === "opencode" && !s.srv ? went.slice(0, s.settled ?? 0) : went;
   if (!m.dropped || m.counts) m.counts = countTurns(kept, m.counts);
+  // Until that read, whose rewind moves the version on, the counts lack that turn (sumsBefore).
+  if (kept.length < went.length) m.short = s.version + 1;
   // A repeated prompt keeps its count among the whole session's (core/ids.js), so pins match.
   m.ids = carryIds(went, s.turns, m.ids);
   s.version++;
@@ -403,13 +405,14 @@ export function tailOf(s) {
 export const droppedOf = (s) => META.get(s)?.dropped ?? 0;
 // A session opened at its end (endwin.js openEnd): the k turns before the ones it holds were
 // never here, and count as let go, so turns[n - 1] is turn n + k of the whole session. start:
-// when the session started (its first timed turn is not held).
-export function openTail(s, k, start = null) {
+// when the session started (its first timed turn is not held). sums: those turns' (core/turns.js
+// turnSums), where the server gave them.
+export function openTail(s, k, start = null, sums = null) {
   const m = meta(s);
   m.dropped = Math.max(0, Math.floor(k) || 0);
   m.gone = [0, 0];
   m.ids = null;
-  m.counts = null;
+  m.counts = m.dropped && sums ? { turns: m.dropped, prompts: null, sums } : null;
   if (m.dropped && start != null && Number.isFinite(start)) m.start = start;
   else delete m.start;
 }
@@ -417,7 +420,9 @@ export function openTail(s, k, start = null) {
 // put before them and numbered from 1, and the held ones are numbered on from them. The counts
 // carried for a repeated prompt (ids) were of the turns let go as they were then: they go, so a
 // turn that is back is not counted twice (a repeat within one second across the new edge is
-// counted from the turns held). Returns how many came: 0 when there are more than were let go.
+// counted from the turns held). The turns that came are taken off the counts of the ones still
+// gone, whose own calls and tokens cannot have changed: only a session's last turn takes more
+// (core/turns.js applyOne). Returns how many came: 0 when there are more than were let go.
 export function growHead(s, older) {
   const k = older.length;
   if (!k || k > droppedOf(s)) return 0;
@@ -449,23 +454,39 @@ export function growHead(s, older) {
   m.fixed += fixed;
   m.gone = m.dropped ? [Math.max(0, m.gone[0] - text), Math.max(0, m.gone[1] - fixed)] : [0, 0];
   m.ids = null;
-  m.counts = null;
+  if (m.counts) m.counts = m.dropped ? lessTurns(m.counts, older) : null;
   if (!m.dropped) delete m.start;
   return k;
 }
 // Whether a turn is one of the prompts the loading card counts: a person typed it.
 export const isPrompt = (t) => t.sender?.kind === "you" && !t.cmd;
 // The counts of turns read: { turns, prompts, sums (core/turns.js turnSums) }, added onto old,
-// the counts of the turns before them.
+// the counts of the turns before them. prompts is null where those are a server's, which gives
+// the sums alone (openTail).
 export function countTurns(turns, old = null) {
-  let prompts = old?.prompts ?? 0;
-  for (const t of turns) if (isPrompt(t)) prompts++;
+  let prompts = old ? old.prompts : 0;
+  if (prompts != null) for (const t of turns) if (isPrompt(t)) prompts++;
   return { turns: (old?.turns ?? 0) + turns.length, prompts, sums: turnSums(turns, 0, turns.length, old?.sums ?? null) };
 }
+// old without the turns that came back, its newest. A turn that sender rules since made a prompt
+// was not counted as one, so there can be fewer than came.
+function lessTurns(old, turns) {
+  const c = countTurns(turns);
+  return { turns: old.turns - c.turns, prompts: old.prompts == null ? null : Math.max(0, old.prompts - c.prompts), sums: lessSums(old.sums, c.sums) };
+}
 // Those of the turns the session let go of, or null when none went or not all of them are known:
-// a session opened at its end never had its first turns, and one that took turns back (growHead)
-// starts from what it holds.
-export const countsBefore = (s) => (droppedOf(s) ? META.get(s)?.counts ?? null : null);
+// a session opened at its end never had its first turns.
+export const countsBefore = (s) => { const c = droppedOf(s) ? META.get(s)?.counts : null; return c && c.prompts != null ? c : null; };
+// The sums of the turns before the ones held, whether they were read here or a server gave them
+// (openTail). null when none are gone or these are not known, or not yet: a trim let go of an
+// OpenCode turn that the next read brings again (cutHead).
+export const sumsBefore = (s) => { const m = droppedOf(s) ? META.get(s) : null; return m?.counts && m.short !== s.version ? m.counts.sums : null; };
+// s goes on with the turns of its copy t (endwin.js renewIn), as many of them gone: the sums t has
+// are s's where s has none.
+export function takeSums(s, t) {
+  const m = meta(s);
+  if (droppedOf(s) && droppedOf(s) === droppedOf(t)) m.counts ??= META.get(t)?.counts ?? null;
+}
 // The fingerprint counts of the turns trim() let go (core/ids.js carryIds), or null.
 export const idsBefore = (s) => META.get(s)?.ids ?? null;
 export const tailNote = (t) => `This session is too large to show in full: showing the newest ${t.shown.toLocaleString()} of ${t.of.toLocaleString()} turns`;

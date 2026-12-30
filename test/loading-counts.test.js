@@ -3,7 +3,7 @@
 // and the cache share are of everything read so far. Made-up sessions only.
 import { test, expect } from "bun:test";
 import * as budget from "../mods/agent-threads/budget.js";
-import { addSums, apply, newSession, rewindTail, sessionStats, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
+import { addSums, apply, lessSums, newSession, rewindTail, sessionStats, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
 import { fixture, settle, setup, H, makeCx, theme, Threads, unsliced } from "./render-harness.js";
 
 setup();
@@ -68,11 +68,16 @@ test("the counts of a session shown in part are of every turn read, and grow by 
   expect(card.read()).toEqual(await cardOf(made(90)).then((c) => c.read()));
 }, 30000);
 
-test("a session opened at its end counts what it holds, and so does one that took turns back", async () => {
+test("a session opened at its end counts what it holds, and one that took turns back counts them once", async () => {
   const s = made(30);
   budget.openTail(s, 500);
   const card = await cardOf(s);
   expect(card.read()).toMatchObject({ turns: 30, prompts: 18, tools: 30 });
+  // The sums its server gives of the 500 before are for the status line: the card counts what is read.
+  budget.openTail(s, 500, null, turnSums(made(500).turns));
+  expect(budget.sumsBefore(s).tools).toBe(500);
+  expect(await cardOf(s).then((c) => c.read())).toMatchObject({ turns: 30, prompts: 18, tools: 30 });
+  budget.openTail(s, 500);
   // A trim of it does not make the 500 turns before known.
   cut(s, 20);
   expect(budget.countsBefore(s)).toBeNull();
@@ -85,7 +90,7 @@ test("a session opened at its end counts what it holds, and so does one that too
   expect(budget.countsBefore(b).turns).toBe(k);
   expect(budget.growHead(b, first.slice(k - 5, k))).toBe(5);
   expect(budget.droppedOf(b)).toBe(k - 5);
-  expect(await cardOf(b).then((c) => c.read())).toMatchObject({ turns: 30 - k + 5, tools: 30 - k + 5 });
+  expect(await cardOf(b).then((c) => c.read())).toMatchObject({ turns: 30, prompts: 18, tools: 30 });
   expect(budget.growHead(b, first.slice(0, k - 5))).toBe(k - 5);
   expect(await cardOf(b).then((c) => c.read())).toMatchObject({ turns: 30, prompts: 18, tools: 30 });
   // One that was cut, then opened at its end: what went before belongs to the old list.
@@ -128,6 +133,11 @@ test("two sums added are the sum of all the turns, with the newer turns' context
   for (const k of [0, 1, 5, 11, 12]) {
     const sums = addSums(turnSums(turns, 0, k), turnSums(turns, k));
     expect(sumsStats(sums)).toEqual(sessionStats(turns));
+  }
+  // And the newer turns taken off again, also where only the ones before them have a count.
+  for (const list of [turns, turns.map((t, i) => (i < 3 ? t : { ...t, usage: {}, usageLast: null }))]) {
+    const old = lessSums(turnSums(list, 0, 9), turnSums(list, 5, 9));
+    expect(sumsStats(addSums(old, turnSums(list, 5)))).toEqual(sessionStats(list));
   }
   const none = turnSums([]);
   expect(sumsStats(addSums(none, none))).toEqual(sessionStats([]));
@@ -281,6 +291,29 @@ test("new sender rules while the session is read count its prompts again", async
   const now = card.read().prompts;
   expect(now).toBeLessThan(before);
   expect(now).toBe(s.turns.filter(budget.isPrompt).length);
+}, 30000);
+
+test("turns let go of as a peer's messages count as prompts when they come back after the rule is gone", async () => {
+  const s = newSession("made-up-rule", "/made/up/rule.jsonl");
+  for (let i = 0; i < 30; i++) {
+    const ts = new Date(T0 + i * 60000).toISOString();
+    for (const e of [{ k: "p", o: "human", t: `prompt ${i}` }, { k: "t", t: `reply ${i}` }, { k: "d", ms: 1000 }]) apply(s, { ...e, ts });
+  }
+  budget.measure(s);
+  const first = s.turns.slice(0, 10);
+  const you = first.map((t) => t.sender);
+  for (const t of first) t.sender = { kind: "peer" };
+  const card = await cardOf(s);
+  expect(card.read()).toMatchObject({ turns: 30, prompts: 20 });
+  expect(budget.cutHead(s, 10)).toBe(10);
+  expect(card.read()).toMatchObject({ turns: 30, prompts: 20 });
+  // The rule is taken away, and they come back in two pages, each turn marked anew. The ones still
+  // gone count as they were let go.
+  first.forEach((t, i) => { t.sender = you[i]; });
+  expect(budget.growHead(s, first.slice(4))).toBe(6);
+  expect(card.read()).toMatchObject({ turns: 30, prompts: 26 });
+  expect(budget.growHead(s, first.slice(0, 4))).toBe(4);
+  expect(card.read()).toMatchObject({ turns: 30, prompts: 30 });
 }, 30000);
 
 // The status line and the header's tooltip sum the turns held for the first draw of the list.

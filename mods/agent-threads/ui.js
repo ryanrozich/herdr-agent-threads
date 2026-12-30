@@ -3,7 +3,7 @@
 import { MOD } from "./name.js";
 import { harnessOf, runsScript } from "./harness.js";
 import { placeOf } from "./core/held.js";
-import { fmtTokens, fmtPct, fmtDuration, fmtTime, shortModel, fmtBytes, hasReply } from "./core/turns.js";
+import { fmtCount, fmtTokens, fmtPct, fmtDuration, fmtTime, shortModel, fmtBytes, hasReply } from "./core/turns.js";
 import { PASTE_OPEN, PASTE_CLOSE, pasteEnd, pasteSplit, around, matchRanges, outlineText, flattenMd, noticeTurn, kindWords } from "./core/words.js";
 
 // The words of a row, kept in core/ for the session server, under the names they had here.
@@ -190,10 +190,14 @@ export function fitHints(hints, width, gap = 10, pad = 26) {
 // not record (Cursor's tokens) is left out, never shown as 0. In a narrow pane, what gives way
 // first: the cache hit, the hidden count, the tokens; then "tool calls" shortens to "tools",
 // then the tool count goes, then the ring and percent, then the turns. The context count
-// always stays, and without one the turns do. note: what the tool calls and tokens are of, where
-// that is not the whole session (endwin.js shownNote).
+// always stays, and without one the turns do.
+// Every figure is of the whole session: one that is not known is left out (turns null). loading:
+// the ones left out are on their way, and one placeholder stands where they come, the first to give
+// way.
+export const STATUS_LOADING = "Loading totals…";
 const STATUS = { char: 6.3, icon: 17, gap: 18, pad: 24 };
-const n = (x) => x.toLocaleString();
+// Herdr's own toLocaleString puts no commas in a number.
+const n = fmtCount;
 const many = (x, w) => `${n(x)} ${w}${x === 1 ? "" : "s"}`;
 export function statusWidth(groups) {
   return groups.reduce((sum, g) => sum + STATUS.icon + Math.ceil(g.text.length * STATUS.char), 0) + STATUS.gap * Math.max(0, groups.length - 1) + STATUS.pad;
@@ -207,12 +211,12 @@ export function ringStep(pct) {
 }
 export function statusGroups(s, width) {
   const context = s.context != null;
-  const on = { turns: true, hidden: s.hidden > 0, tools: s.tools > 0, tokens: s.tokens != null, cache: s.cachePct != null, ring: context && s.contextPct != null };
+  const on = { loading: s.loading === true, turns: s.turns != null, hidden: s.hidden > 0, tools: s.tools > 0, tokens: s.tokens != null, cache: s.cachePct != null, ring: context && s.contextPct != null };
   let short = false;
-  const note = s.note ?? "";
   const build = () => [
-    { key: "turns", icon: "messages", text: on.turns ? [many(s.turns, "turn"), on.hidden ? `${n(s.hidden)} hidden` : null, on.tools ? `${many(s.tools, short ? "tool" : "tool call")}${note.replace(/ turns$/, "")}` : null].filter(Boolean).join(" · ") : "" },
-    { key: "tokens", icon: "database", text: [on.tokens ? `${fmtTokens(s.tokens)} tokens` : null, on.tokens && on.cache ? `${fmtPct(s.cachePct)} cache hit` : null].filter(Boolean).join(" · ") + (on.tokens ? note : "") },
+    { key: "turns", icon: "messages", text: on.turns ? [many(s.turns, "turn"), on.hidden ? `${n(s.hidden)} hidden` : null, on.tools ? many(s.tools, short ? "tool" : "tool call") : null].filter(Boolean).join(" · ") : "" },
+    { key: "tokens", icon: "database", text: [on.tokens ? `${fmtTokens(s.tokens)} tokens` : null, on.tokens && on.cache ? `${fmtPct(s.cachePct)} cache hit` : null].filter(Boolean).join(" · ") },
+    { key: "loading", icon: "database", text: on.loading ? STATUS_LOADING : "" },
     // The tokens in the context window, for every agent that records them. Where the count
     // states the window (Codex), the percent too, behind a ring filled to that share: shown up
     // to 999%, since only a crafted transcript states a window so small that it goes past.
@@ -220,7 +224,7 @@ export function statusGroups(s, width) {
   ].filter((g) => g.text);
   // The owner (TRD-17): the count in the context window always shows. So the other stats go
   // first, then the ring and percent, then the turns (only when a count is left to show).
-  const steps = [() => { on.cache = false; }, () => { on.hidden = false; }, () => { on.tokens = false; }, () => { short = true; }, () => { on.tools = false; }, () => { on.ring = false; }, () => { on.turns = !context; }];
+  const steps = [() => { on.loading = false; }, () => { on.cache = false; }, () => { on.hidden = false; }, () => { on.tokens = false; }, () => { short = true; }, () => { on.tools = false; }, () => { on.ring = false; }, () => { on.turns = on.turns && !context; }];
   let out = build();
   for (const step of steps) {
     if (statusWidth(out) <= width) break;

@@ -7,6 +7,7 @@ import { TEST_LIMIT_MS } from "./limits.js";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { turnSums } from "../mods/agent-threads/core/turns.js";
 import { createServer, TAIL_MIN } from "../mods/agent-threads/server/index.js";
 import { LIMIT_MAX, PROMPT_START, check, fromWire } from "../mods/agent-threads/server/protocol.js";
 import { bigFixture, sleep } from "./server-harness.js";
@@ -76,7 +77,7 @@ test("turns from the end with a limit of 50 answers the newest 50 of 3,000 turns
     seen.unshift(...numbers(page));
   }
   expect(seen).toEqual(range(1, 3000));
-  expect(page.ok.rest).toEqual({ count: 0, size: 0, first: null, last: null });
+  expect(page.ok.rest).toEqual({ count: 0, size: 0, first: null, last: null, sums: turnSums([]) });
 });
 
 test("a page from the end stays under the reply limit and its token goes on from where it was cut", async () => {
