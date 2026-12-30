@@ -945,9 +945,10 @@ function startServer(on, dir, hash, ask = helloOnce) {
 async function startServerNow(on, dir, hash, ask) {
   const here = (t) => (on ? String(t.address ?? "").startsWith(`${on}/`) : !String(t.address ?? "").includes("/"));
   const listed = () => terminals().some((t) => t.name === serverName(hash) && here(t));
+  const w = windowState();
   let ran = false;
   for (const until = Date.now() + (on ? SERVER_START_FAR_MS : SERVER_START_MS); Date.now() < until;) {
-    if (!on && !windowState().ws) return false;
+    if (!on && !w.ws) return false;
     if (!ran && !listed()) {
       ran = true;
       if (!(await runServer(on, dir, hash))) return false;
@@ -1037,18 +1038,20 @@ const searchStamp = (s) => `${s.turns.length}.${droppedOf(s)}.${s.version ?? 0}`
 // started it closes the socket. The same call says hello where that is no answer, so scripts not
 // in place, or a Node that cannot run the server, cost no call more.
 // With the window's link let go meanwhile (the switch turned off), no scripts are written here
-// and no server is started (startServerNow).
+// and no server is started (startServerNow). w: the window this began in, so what is still out
+// when that one is gone does nothing for the next (the tests' windows follow each other).
 async function localWsInfo() {
+  const w = windowState();
   forgetMachine(null);
   const core = await readCore();
   const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
-  if (!hello) return null;
+  if (!hello || !w.ws) return null;
   const r = await exec("sh", ["-c", rewrite().has(null) ? hello : WS_FIRST + hello, "remote.sh", "hello", core.hash]).catch(() => null);
   if (!r) return null;
   const info = parseWsInfo(r);
   if (info) return info;
   let dir = r.code === 7 ? String(r.stdout).trim() : null;
-  if (!windowState().ws) return null;
+  if (!w.ws) return null;
   if (!dir) {
     const m = await machineOf(null, r).catch(() => null);
     if (isNodeWhy(m?.serverWhy)) setLocalNo(m.serverWhy);
@@ -1056,6 +1059,7 @@ async function localWsInfo() {
     dir = m.dir;
     const one = await wsOnce(null, dir);
     if (one.h || one.code !== 7) return one.h;
+    if (!w.ws) return null;
   }
   return (await startServer(null, dir, core.hash, wsOnce)).h ?? null;
 }

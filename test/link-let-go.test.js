@@ -10,7 +10,7 @@ import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { setup, fixture, fakeMachine, localMachine, wsLog, wsSockets, H } from "./render-harness.js";
-import { cleanup, expected, hellos, localPane, msg, onReader, onServer, serverCalls, settled, sleep, turnText, turnsOf, waitFor, written } from "./local-harness.js";
+import { cleanup, expected, hellos, localPane, msg, newWindow, onReader, onServer, serverCalls, settled, sleep, turnText, turnsOf, waitFor, written } from "./local-harness.js";
 import { claudeOn, session } from "./endwin-harness.js";
 import { claimRead, releaseRead, windowState } from "../mods/agent-threads/budget.js";
 
@@ -106,6 +106,20 @@ test("the switch turned off while this computer is asked what it has: no scripts
   expect(localStarts()).toEqual([]);
   expect(scripts()).toEqual([]);
   expect(turnsOf(v.current())).toEqual(expected(file));
+}, 60000);
+
+test("a window that is gone while this computer is asked what it has: nothing is written or started for it, though the next window has a link", async () => {
+  localMachine();
+  const { v } = localPane(fixture("--only", "3"));
+  for (const end = Date.now() + 15000; Date.now() < end && hellos() !== 1;) await sleep(1);
+  expect(hellos()).toBe(1);
+  v.close();
+  newWindow();
+  windowState().ws = { state: "up", close() {} };
+  await sleep(2000);
+  expect(serverCalls().length).toBe(1);
+  expect(localStarts()).toEqual([]);
+  expect(scripts()).toEqual([]);
 }, 60000);
 
 test("the switch turned off while the server is asked for its port: no server is started", async () => {
