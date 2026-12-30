@@ -16,13 +16,13 @@ import { fmtClock, fmtTokens, fmtDuration, fmtTime } from "./core/turns.js";
 import { callTime } from "./ui.js";
 import { kindWords } from "./core/words.js";
 import {
-  ROW_LANES, laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals, workedAt,
+  ROW_LANES, laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals, joinTotals, workedAt,
   ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds, stopSign, lastSeen, STOP_QUIET_MS,
 } from "./core/ledger.js";
 
 // The rows, totals and filters (core/ledger.js), under the names they had here.
 export {
-  laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals, workedAt,
+  laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals, joinTotals, workedAt,
   ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds, stopSign, lastSeen, STOP_QUIET_MS,
 };
 
