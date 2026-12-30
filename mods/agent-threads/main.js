@@ -4016,7 +4016,8 @@ export default class Threads extends View {
   // The ones of them that run, for a search (search.js setRules).
   searchSenders() {
     const m = this.searchSendersMemo;
-    if (m?.ver === this.senderListVer) return m.list;
+    // With no m and no rules read yet both sides are undefined.
+    if (m && m.ver === this.senderListVer) return m.list;
     const list = (this.senderList ?? []).filter((r) => r.rule && r.on).map((r) => (r.prefix ? { prefix: r.prefix } : { pattern: r.pattern }));
     this.searchSendersMemo = { ver: this.senderListVer, list };
     return list;

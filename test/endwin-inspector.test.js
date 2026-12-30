@@ -455,6 +455,13 @@ test("with a settings file that is no JSON since the pane opened, the rows of th
   expect(pulls(st).length).toBe(1);
   // The session's rules are every client's: a pane that read none must not take them off.
   expect(st.reqs.slice(at).filter((r) => r.senders != null)).toEqual([]);
+  // A search goes out too, with no rules.
+  side.searchSendersMemo = undefined;
+  side.query = "reply 3";
+  side.askSearch(scx);
+  expect(await waitFor(() => st.reqs.some((r) => r.op === "search"))).toBe(true);
+  expect(side.searchSenders()).toEqual([]);
+  side.query = "";
   // Once a file brings some, they are sent, as one list for the same rules.
   side.setSenders([], [{ name: "bot", prefix: "[{name}]", on: true }], 1);
   expect(side.feedSenders()).toEqual([{ name: "bot", prefix: "[{name}]" }]);
