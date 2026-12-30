@@ -127,7 +127,7 @@ test("the settings card: over the list, opens at the top with the keyboard, clos
   draw(v, cx);
 });
 
-test("one page: Messages, Agent messages, Layout, Links and keys and File, in that order, then Reset once", async () => {
+test("one page: Messages, Agent messages, Layout, Links, Keybindings and File, in that order, then Reset once", async () => {
   const { v, cx } = await pane(fixture("--extra", "4", "--agents"));
   v.width = 545; v.paneW = 573; v.rootH = 700;
   v.action("settings", cx);
@@ -140,7 +140,8 @@ test("one page: Messages, Agent messages, Layout, Links and keys and File, in th
     ["Messages", ["Text size", "User message color", "Shorten long messages", "Always show time"]],
     ["Agent messages", ["Show agent messages", "Agent messages on the rail", "Agent message color", "Sender rules"]],
     ["Layout", ["Rail side", "Key hints at the bottom"]],
-    ["Links and keys", ["Link rules", "Quote key"]],
+    ["Links", ["Link rules"]],
+    ["Keybindings", ["Quote key"]],
     ["File", ["Copy path"]],
   ];
   const heads = PAGE.map(([name]) => gs.indexOf(name));
@@ -156,7 +157,7 @@ test("one page: Messages, Agent messages, Layout, Links and keys and File, in th
   });
   // Then Reset, once, with its line, at the end.
   expect(gs.indexOf("Reset to defaults")).toBeGreaterThan(gs.indexOf("Copy path"));
-  expect(gs.indexOf("Link rules, sender rules and the quote key stay.")).toBeGreaterThan(gs.indexOf("Reset to defaults"));
+  expect(gs.indexOf("Link rules, sender rules and keybindings stay.")).toBeGreaterThan(gs.indexOf("Reset to defaults"));
   for (const x of ["Left", "Right"]) expect(gs).toContain(x);
   for (const x of ["General", "Chat", "Text", "Colors", "Text and colors", "Rules and keys", "User messages", "From an agent", "From the user", "Your name", "Message patterns", "Dock side"]) expect(gs).not.toContain(x);
   expect(gs.filter((x) => x === "Reset to defaults")).toHaveLength(1);
@@ -784,7 +785,7 @@ test("the card's spacing: a 16 px inset on every band, 40 px head and foot, no t
   expect(own(c, "th-bubbleColor-blue")).toContainEqual(["size", 24]);
   expect(own(c, "th-bubbleColor-plain")).toContainEqual(["border_color", muted]);
   // Reset's line is under the button, muted, whole.
-  expect(strsOf(c)).toContain("Link rules, sender rules and the quote key stay.");
+  expect(strsOf(c)).toContain("Link rules, sender rules and keybindings stay.");
   // The file's path: muted 11.5 mono, cut at a slash, whole in its tooltip.
   const path = own(c, "th-set-path");
   for (const x of [["text_size", 11.5], ["text_color", muted]]) expect(path).toContainEqual(x);
@@ -2305,7 +2306,7 @@ test("Reset leaves sender rules alone, and its note names them", async () => {
   const { v, cx } = await sendersPane();
   try {
     v.setPage = "main";
-    expect(strsOf(cardOf(v)).filter((x) => x === "Link rules, sender rules and the quote key stay.")).toHaveLength(1);
+    expect(strsOf(cardOf(v)).filter((x) => x === "Link rules, sender rules and keybindings stay.")).toHaveLength(1);
     v.action("textSize:+", cx);
     await settleAll(cx);
     v.action("resetSettings", cx);

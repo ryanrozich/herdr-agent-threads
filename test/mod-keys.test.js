@@ -39,13 +39,15 @@ test("a chord reads as words, with the Mac's names on a Mac", () => {
   expect(chordLabel("cmd-alt-i", false)).toBe("Super Alt I");
   expect(chordLabel("ctrl-shift-pagedown", false)).toBe("Ctrl Shift Pagedown");
   expect(chordLabel("ctrl--", false)).toBe("Ctrl -");
+  // A capital in keys.json is Shift with the letter.
+  expect([chordLabel("cmd-T"), chordLabel("cmd-shift-T"), chordLabel("cmd-F6"), chordLabel("cmd-Ö")]).toEqual(["Cmd Shift T", "Cmd Shift T", "Cmd F6", "Cmd Shift Ö"]);
   expect(chordLabel("ctrl-k ctrl-s", false)).toBe("Ctrl K, Ctrl S");
 });
 
 test("with the keys in keys.json the sheet shows the person's own chords, and nothing is hinted", () => {
   const mine = { global: { "ctrl-shift-y": "mod.open:agent-threads", "cmd-alt-i": repoKeys.global["cmd-alt-i"], f6: repoKeys.global["cmd-alt-i"] } };
   const state = modKeys(listing(mine), { name: MOD, mac: true });
-  expect(state.map((k) => [k.id, k.keys, k.hint])).toEqual([["chat", ["Ctrl Shift Y"], null], ["inspector", ["Cmd Opt I", "F6"], null]]);
+  expect(state.map((k) => [k.id, k.keys])).toEqual([["chat", ["Ctrl Shift Y"]], ["inspector", ["Cmd Opt I", "F6"]]]);
   const group = keySheet("q", { herdr: state }).at(-1);
   expect(group).toEqual(["From anywhere in Herdr", [[["Ctrl Shift Y"], "Open the Chat"], [["Cmd Opt I", "F6"], "Open or close the Inspector"]]]);
 });
@@ -54,16 +56,14 @@ test("a key that keys.json lacks is said to be unset, with the palette entry tha
   const state = modKeys(listing({ global: { "cmd-shift-t": "mod.open:agent-threads" } }), { name: MOD, mac: true });
   const ins = state.find((k) => k.id === "inspector");
   expect(ins.keys).toEqual([]);
-  expect(ins.row).toBe('Open or close the Inspector: no key is set. Use "Open Inspector" in the command palette');
-  expect(ins.hint).toBe('No key is set to open or close the Inspector. Use "Open Inspector" in the command palette, or add the key to Herdr\'s keys.json.');
-  expect(state.find((k) => k.id === "chat").hint).toBe(null);
+  expect(ins.row).toBe('Open or close the Inspector: no keybinding is set. Use "Open Inspector" in the command palette');
 });
 
 test("on a Herdr with no keys() the sheet shows the repo's chord and names the palette entry", () => {
   const state = modKeys(null, { name: MOD, mac: false });
-  expect(state.map((k) => [k.keys, k.row, k.hint])).toEqual([
-    [["Super Shift T"], 'Open the Chat, or "Open Chat" in the command palette', null],
-    [["Super Alt I"], 'Open or close the Inspector, or "Open Inspector" in the command palette', null],
+  expect(state.map((k) => [k.keys, k.row])).toEqual([
+    [["Super Shift T"], 'Open the Chat, or "Open Chat" in the command palette'],
+    [["Super Alt I"], 'Open or close the Inspector, or "Open Inspector" in the command palette'],
   ]);
   // No group when the sheet is asked for without them, as before.
   expect(keySheet("q").some(([g]) => g === "From anywhere in Herdr")).toBe(false);
@@ -75,8 +75,9 @@ test("the pane's key sheet and settings card say which keys are unset, read when
   H.herdrKeys = [{ section: "global", keys: "cmd-t", action: "tab.new" }];
   v.action("settings", cx);
   let said = words(frame(v, cx));
-  expect(said).toContain('No key is set to open the Chat. Use "Open Chat" in the command palette, or add the key to Herdr\'s keys.json.');
-  expect(said).toContain('No key is set to open or close the Inspector. Use "Open Inspector" in the command palette, or add the key to Herdr\'s keys.json.');
+  expect(said.filter((w) => w === "not set").length).toBe(2);
+  expect(said.some((w) => w.startsWith('Use "Open Chat" in the command palette'))).toBe(true);
+  expect(said.some((w) => w.startsWith('Use "Open Inspector" in the command palette'))).toBe(true);
   v.action("settings", cx);
   // The keys were added meanwhile: the sheet reads them again when it opens.
   H.herdrKeys = listing(repoKeys);
@@ -85,15 +86,15 @@ test("the pane's key sheet and settings card say which keys are unset, read when
   expect(said).toContain("From anywhere in Herdr");
   expect(said).toContain("Open the Chat");
   expect(said).toContain("Super Shift T");
-  expect(said.some((w) => w.includes("no key is set"))).toBe(false);
+  expect(said.some((w) => w.includes("no keybinding is set"))).toBe(false);
   v.action("keys", cx);
   v.action("settings", cx);
-  expect(words(frame(v, cx)).some((w) => w.startsWith("No key is set"))).toBe(false);
+  expect(words(frame(v, cx))).not.toContain("not set");
   v.action("settings", cx);
   // A Herdr with no keys(): no hint on the card, and the palette entry on the sheet's row.
   H.herdrKeys = null;
   v.action("settings", cx);
-  expect(words(frame(v, cx)).some((w) => w.startsWith("No key is set"))).toBe(false);
+  expect(words(frame(v, cx))).not.toContain("not set");
   v.action("settings", cx);
   v.action("keys", cx);
   expect(words(frame(v, cx))).toContain('Open the Chat, or "Open Chat" in the command palette');

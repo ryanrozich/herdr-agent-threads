@@ -116,10 +116,11 @@ const REGEX_REFERENCE = "https://developer.mozilla.org/en-US/docs/Web/JavaScript
 export class CardMethods {
   // Opens the card at the top of its one page and gives the pane the keyboard, so one Esc
   // closes it; or closes it.
-  setSettings(open) {
+  setSettings(open, cx = null) {
     if (!open) { this.closeSettings(); return true; }
     this.settingsOpen = true;
     this.readModKeys();
+    this.readKeysFile(cx);
     this.filtering = false;
     this.keysOpen = false;
     this.detailsOpen = false;
@@ -215,8 +216,10 @@ export class CardMethods {
   // A rule's Edit button on its page's list (n counts from 1).
   editStop(kind, n) { return kind === "senders" ? `th-sender-edit-btn-${n}` : `th-rule-edit-btn-${n}`; }
   // Leaving the Link rules or Sender rules page: a rule open in the editor is dropped unkept,
-  // and Undo goes.
+  // and Undo goes. A key being changed (keycard.js) is dropped the same way.
   leaveLinks() {
+    this.keyEdit = null;
+    this.keyFault = null;
     this.ruleEdit = null;
     this.senderHits = null;
     this.ruleUndo = null;
@@ -1119,8 +1122,8 @@ export class CardMethods {
   }
 
   // Reset to defaults, once, at the end of the page: every control on the card, faded when
-  // every one is at its default. Link rules, sender rules and the quote key are never
-  // touched, which the line under the button says.
+  // every one is at its default. Link rules, sender rules and the keys of the Keybindings
+  // section are never touched, which the line under the button says.
   resetRow(t) {
     const differ = this.prefsDiffer();
     const { note } = this.cardKit(t);
@@ -1128,7 +1131,7 @@ export class CardMethods {
     return v_flex().gap(6).items_start()
       .child(this.cardStop(this.button(t, "th-set-reset", "Reset to defaults", reset, "refresh", CARD_BUTTON)
         .when(!differ, (el) => el.opacity(0.45)), t, "th-set-reset", (e, cx) => { cx.stop_propagation(); reset(e, cx); }))
-      .child(note("Link rules, sender rules and the quote key stay."));
+      .child(note("Link rules, sender rules and keybindings stay."));
   }
   prefsDiffer() { return CARD_KEYS.some((k) => this.prefs[k] !== DEFAULTS[k]); }
   // Under Reset: what the window's Threads panes hold by the mod's own estimate, beside the

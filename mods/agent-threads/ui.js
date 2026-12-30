@@ -166,7 +166,7 @@ function paneKeys(quoteKey, { outline, ledger, call, tabs, inPane, bottom, timel
       [["Tab", "Shift Tab"], "Next or previous control, then ↵ or Space to press it"], [["Esc", ","], "Close it"],
     ]],
     ["View", [
-      [["w"], "Fit the pane to its column"], [["-", "="], "The pane to the right narrower or wider: the Inspector if open, else the Pinned column"], [[","], "Settings"], [["?"], "Show or hide these keys"],
+      [["w"], "Fit the pane to its column"], [["-", "="], "The pane to the right narrower or wider: the Inspector if open, else the Pinned column"], [[","], "Settings"], [["?"], "Show or hide these keybindings"],
     ]],
   ];
 }
@@ -3667,6 +3667,11 @@ export function modKeyOf({ section, action } = {}, name = MOD) {
   if (command === "pane.split" && args?.mod === name && args?.props?.open === "inspector") return "inspector";
   return null;
 }
+// A chord with its capital letter written out, as Herdr reads one in keys.json: "cmd-T" is
+// "cmd-shift-t".
+export function capitalOut(chord) {
+  return String(chord ?? "").replace(/(^|\s)([^\s]*-)?(\p{Lu})(?=\s|$)/gu, (_m, sp, mods = "", key) => `${sp}${mods}${/(^|-)shift-/i.test(mods) ? "" : "shift-"}${key.toLowerCase()}`);
+}
 // A chord as the key sheet shows it: "cmd-alt-i" is "Cmd Opt I" on a Mac and "Super Alt I"
 // elsewhere, where Herdr's cmd is the Super key.
 export function chordLabel(chord, mac = true) {
@@ -3675,20 +3680,21 @@ export function chordLabel(chord, mac = true) {
     const parts = s === "-" ? ["-"] : s.endsWith("-") ? [...s.slice(0, -2).split("-"), "-"] : s.split("-");
     return parts.map((w) => words[w] ?? (w.length === 1 ? w.toUpperCase() : `${w[0].toUpperCase()}${w.slice(1)}`)).join(" ");
   };
-  return String(chord ?? "").toLowerCase().split(" ").filter(Boolean).map(one).join(", ");
+  return capitalOut(chord).toLowerCase().split(" ").filter(Boolean).map(one).join(", ");
 }
 // Each of MOD_KEYS as it stands. list: keys(), or null on a Herdr with no keys(), where the
 // mod cannot tell.
 // keys: the chords bound to it, as the sheet's chips (none when it has none, or cannot tell).
-// row: the sheet's row. hint: one line for the settings card when it is known to have no key.
+// chords: the same as keys.json writes them. row: the sheet's row.
 export function modKeys(list, { name = MOD, mac = true } = {}) {
   const known = Array.isArray(list);
   return MOD_KEYS.map((k) => {
-    const keys = known ? [...new Set(list.filter((b) => modKeyOf(b, name) === k.id).map((b) => chordLabel(b.keys, mac)))] : [];
+    const chords = known ? list.filter((b) => modKeyOf(b, name) === k.id).map((b) => b.keys) : [];
+    const keys = [...new Set(chords.map((c) => chordLabel(c, mac)))];
     const palette = `"${k.title}" in the command palette`;
-    if (keys.length) return { ...k, known, keys, row: k.does, hint: null };
-    if (!known) return { ...k, known, keys: [chordLabel(k.chord, mac)], row: `${k.does}, or ${palette}`, hint: null };
-    return { ...k, known, keys: [], row: `${k.does}: no key is set. Use ${palette}`, hint: `No key is set to ${k.does[0].toLowerCase()}${k.does.slice(1)}. Use ${palette}, or add the key to Herdr's keys.json.` };
+    if (keys.length) return { ...k, known, chords, keys, row: k.does };
+    if (!known) return { ...k, known, chords, keys: [chordLabel(k.chord, mac)], row: `${k.does}, or ${palette}` };
+    return { ...k, known, chords, keys, row: `${k.does}: no keybinding is set. Use ${palette}` };
   });
 }
 
