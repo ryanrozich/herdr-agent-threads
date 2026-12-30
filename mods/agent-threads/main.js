@@ -3111,7 +3111,7 @@ export default class Threads extends View {
     // (the next write is read by whichever pane's watch sees it first).
     // Its view is counted now: past the budget, the copy is trimmed (a Chat on it) or this pane
     // stands back (joined).
-    // One a pane holds only above its current session is read by no one, and can have grown since.
+    // One a pane holds only above its current session is not read on, and can have grown since.
     if (s.loaded && sharers(s).some((p) => p !== this && p.current() === s)) { this.readFollowing = false; this.shareSeen = null; this.joined(s); cx.notify(); return; }
     this.read(cx);
   }
@@ -3771,7 +3771,8 @@ export default class Threads extends View {
   // session go) while every pane on it keeps the turns it has: into a copy, by the same pull
   // (io.of), which takes their place once it is read (endwin.js renewIn). Until then s keeps its
   // old cursor, so a read cut short does all of this again. A copy the window has no room for
-  // beside s: s starts over, with its loading state. As serverPull's own answers.
+  // beside s: s starts over, with its loading state, unless it is one above the current session
+  // (io.older, endwin.js reopen), which keeps its turns. As serverPull's own answers.
   async renew(s, cx, io) {
     catchUp(s, io.readId);
     this.tellSharers(s);
@@ -3781,7 +3782,6 @@ export default class Threads extends View {
       const to = { ...io, of: s, over: false, last: null };
       const got = await this.serverPull(t, cx, to);
       if (to.over) {
-        // A session above the current one keeps its turns: nothing reads it again (endwin.js reopen).
         if (!io.live() || io.older) return null;
         forgetSize(t);
         this.restart(s, true);
@@ -4608,7 +4608,7 @@ export default class Threads extends View {
               else { this.read(cx); cx.notify(); }
               await cx.sleep(250);
               // Whichever pane of the window reads it: a follow from the old cursor brings the same turns.
-              while ((this.reading || readerOf(s)?.reading) && !this.forgotten && this.current() === s) await cx.sleep(50);
+              while ((this.reading || readerOf(s)?.reading || catching(s)) && !this.forgotten && this.current() === s) await cx.sleep(50);
               // A read that failed is made again after 1 s, then twice as long each time: the cursor
               // is still the old one, so the next follow answers at once. Any read that works, or
               // that is asked for meanwhile (Retry), ends the wait.

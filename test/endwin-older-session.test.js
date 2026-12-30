@@ -3,17 +3,19 @@
 // has it opened again (reopen), with every pane's turns, place and reach kept. One whose pages go
 // on being another server's stops being asked for after OTHER_TRIES until a reader asks again.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { rmSync } from "node:fs";
-import { setup, fakeMachine, H } from "./render-harness.js";
-import { claimRead, droppedOf, holdSession } from "../mods/agent-threads/budget.js";
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setup, fakeMachine, makeCx, unsliced, H, Threads } from "./render-harness.js";
+import { REOPEN_STALL, claimRead, deadRead, dropRead, droppedOf, holdRead, holdSession, readerOf, takeRead } from "../mods/agent-threads/budget.js";
 import { OTHER_TRIES, catching, winOf } from "../mods/agent-threads/endwin.js";
 import { failure, parseSeq } from "../mods/agent-threads/server/protocol.js";
-import { ID2, claudeOn, cleanup, endServer, ends, idle, older, pageUntil, paneOn, place, prompts, range, secondPane, session, sleep, waitFor } from "./endwin-harness.js";
+import { CWD, ID2, claudeOn, cleanup, endServer, ends, idle, older, pageUntil, paneOn, place, prompts, range, secondPane, session, sleep, turnLines, waitFor } from "./endwin-harness.js";
 import { TEST_LIMIT_MS } from "./limits.js";
 
 setup();
 setDefaultTimeout(TEST_LIMIT_MS);
-afterEach(cleanup);
+const more = [];
+afterEach(() => { for (const v of more.splice(0)) v.close(); cleanup(); });
 const runOf = (s) => parseSeq(s.cursor?.seq)?.gen;
 const free = (v, s) => idle(v, s) && !catching(s);
 
@@ -29,7 +31,7 @@ async function above(n = 130) {
   expect(await waitFor(() => v.sessions.length === 2 && v.current() !== old && Boolean(v.current().loaded) && !v.reading)).toBe(true);
   expect(droppedOf(old)).toBe(n - 50);
   v.olderWait = [20, 20, 20];
-  return { st, v, cx, old, now: v.current(), file };
+  return { m, st, v, cx, old, now: v.current(), file };
 }
 // As the pane's draws and its 1 s timer do, until `until` holds or ms are over.
 async function ticks(v, cx, until, ms = 15000) {
@@ -48,6 +50,49 @@ function everNew(id) {
   };
 }
 const oldId = (old) => old.id;
+// Every page before is of another server run; a session opened again is not.
+function pagesNew(id) {
+  const hook = H.rpcHook;
+  let run = 0;
+  H.rpcHook = async (on, req) => {
+    const r = await hook(on, req);
+    const c = r?.ok?.cursor;
+    if (req.op === "turns" && req.before != null && req.file.includes(id) && c) c.seq = c.seq.replace(/^[^.]+/, `other-${++run}`);
+    return r;
+  };
+}
+// A pane on another terminal of the machine, whose agent has the older session again: its
+// current one.
+async function onOlder(m, id) {
+  const pid = 99999996;
+  mkdirSync(join(m.root, ".claude/sessions"), { recursive: true });
+  writeFileSync(join(m.root, ".claude/sessions", `${pid}.json`), JSON.stringify({ pid, sessionId: id, cwd: CWD }));
+  H.state.terminals.push({ address: "m1/t5", status: "idle", name: "claude" });
+  H.state.panes.push({ pane: "b0", tab: "A", terminal: "m1/t5", program: { key: "claude", name: "Claude Code" } });
+  H.hcBy["m1/t5"] = JSON.stringify({ foreground: { name: "claude", argv: ["claude"], pid, cwd: CWD }, cwd: CWD });
+  const v = unsliced(new Threads());
+  more.push(v);
+  v.waitMs = 1000;
+  const cx = makeCx();
+  const was = H.state.props;
+  H.state.props = { terminal: "m1/t5", debug: true };
+  v.init(H.state.props, cx);
+  expect(await waitFor(() => !v.resolving && v.prefsLoaded && Boolean(v.current()?.loaded) && !v.reading)).toBe(true);
+  H.state.props = was;
+  v.olderWait = [20, 20, 20];
+  return { v, cx };
+}
+// The first page of an opening of session id waits until release().
+function held(id) {
+  const hook = H.rpcHook;
+  const g = { hits: 0, release: null };
+  const p = new Promise((r) => { g.release = r; });
+  H.rpcHook = async (on, req) => {
+    if (!g.hits && req.op === "turns" && req.from === "end" && req.before == null && req.file.includes(id)) { g.hits++; await p; }
+    return hook(on, req);
+  };
+  return g;
+}
 
 test("Home on a session above a /clear whose server was replaced loads and selects its first turn", async () => {
   const { st, v, cx, old, now } = await above();
@@ -149,6 +194,91 @@ test("two panes on the older session: it is opened again once, and the other pan
   expect(v.findTurn(v.sel).prompt).toBe("prompt 1");
 });
 
+test("a session that opens again well, but whose pages stay another server's, is asked for three times too", async () => {
+  const { st, v, cx, old } = await above();
+  st.replace();
+  pagesNew(oldId(old));
+  v.action("first", cx);
+  expect(await ticks(v, cx, () => older(st).length >= OTHER_TRIES && free(v, old))).toBe(true);
+  expect(runOf(old)).toBe("endwin-2");
+  await ticks(v, cx, () => false, 400);
+  expect(older(st).length).toBe(OTHER_TRIES);
+});
+
+test("a pane that comes after the others stopped has the session opened again when its reader scrolls up", async () => {
+  const { st, v, cx, old } = await above();
+  const hook = H.rpcHook;
+  everNew(oldId(old));
+  v.action("first", cx);
+  expect(await ticks(v, cx, () => older(st).length >= OTHER_TRIES && free(v, old))).toBe(true);
+  await ticks(v, cx, () => false, 200);
+  H.rpcHook = hook;
+  st.replace();
+  const b = await secondPane("m1/t4");
+  if (!b.v.sessions.includes(old)) { holdSession(b.v.mem, old.id, old.file, () => old, old.on ?? null); b.v.sessions.unshift(old); }
+  b.v.olderWait = [20, 20, 20];
+  winOf(old).wait = 0;
+  place(b.v, "0:2", "0:3");
+  expect(await ticks(b.v, b.cx, () => droppedOf(old) < 80)).toBe(true);
+});
+
+test("a pane whose current session it is does not follow it while another pane opens it again", async () => {
+  const { m, st, v, cx, old } = await above();
+  const b = await onOlder(m, oldId(old));
+  expect(b.v.current()).toBe(old);
+  for (const x of [cx, b.cx]) x.sleepHook = sleep;
+  await sleep(300);
+  const g = held(oldId(old));
+  st.replace();
+  v.action("first", cx);
+  expect(await ticks(v, cx, () => g.hits === 1)).toBe(true);
+  expect(readerOf(old)).toBe(v);
+  // The follow that was out ends with the server; none goes on from the old cursor.
+  await sleep(500);
+  const n = st.reqs.length;
+  await sleep(1500);
+  expect(st.reqs.slice(n).filter((r) => r.op === "follow" && r.file.includes(oldId(old))).length).toBe(0);
+  g.release();
+  expect(await ticks(v, cx, () => droppedOf(old) === 0)).toBe(true);
+  expect(b.v.current().turns.length).toBe(130);
+});
+
+test("an opening that Herdr stops in the middle holds the session for 150 s at most", async () => {
+  const { m, st, v, cx, old, file } = await above();
+  const b = await onOlder(m, oldId(old));
+  const g = held(oldId(old));
+  st.replace();
+  v.action("first", cx);
+  expect(await ticks(v, cx, () => g.hits === 1)).toBe(true);
+  const by = winOf(old).again;
+  expect([catching(old), readerOf(old)]).toEqual([true, v]);
+  by.at = Date.now() - REOPEN_STALL - 1;
+  expect([deadRead(by), catching(old), readerOf(old)]).toEqual([true, false, null]);
+  // The other pane reads what the session gained.
+  appendFileSync(file, turnLines(131, 131));
+  b.v.read(b.cx);
+  expect(await waitFor(() => old.turns.at(-1).prompt === "prompt 131" && !b.v.reading)).toBe(true);
+  expect(runOf(old)).toBe("endwin-2");
+  // The answer that comes after all changes nothing.
+  const turns = old.turns.slice();
+  g.release();
+  await sleep(200);
+  expect(old.turns).toEqual(turns);
+  expect([catching(old), readerOf(old)]).toEqual([false, null]);
+});
+
+test("the window's read turn of an opening that stopped in a call goes to the next pane after 150 s", async () => {
+  const { v } = await above();
+  const b = await secondPane("m1/t4");
+  const by = { pane: v, at: Date.now() };
+  expect(takeRead(v.mem, by)).toBe(true);
+  holdRead(v.mem, by, Date.now(), true);
+  expect(takeRead(b.v.mem, 1)).toBe(false);
+  by.at = Date.now() - REOPEN_STALL - 1;
+  expect(takeRead(b.v.mem, 1)).toBe(true);
+  dropRead(b.v.mem, 1);
+});
+
 test("a server that is away is not given up: five time-outs, then the page", async () => {
   const { st, v, cx, old } = await above();
   st.failOlder = 5;
@@ -174,9 +304,9 @@ test("a server that gives no answer to the opening leaves the session as it was,
   st.replace();
   const hook = H.rpcHook;
   let refused = 0;
-  H.rpcHook = async (on, req) => (req.op === "turns" && req.before == null && req.file.includes(oldId(old)) && refused < 1 ? (refused++, failure(req.id, "timeout", "made up")) : hook(on, req));
+  H.rpcHook = async (on, req) => (req.op === "turns" && req.before == null && req.file.includes(oldId(old)) && refused++ < 1 ? failure(req.id, "timeout", "made up") : hook(on, req));
   v.action("first", cx);
-  expect(await ticks(v, cx, () => refused === 1 && free(v, old))).toBe(true);
+  expect(await ticks(v, cx, () => refused >= 1 && free(v, old))).toBe(true);
   expect(prompts(old)).toEqual(range(81, 130));
   expect(old.loaded).toBe(true);
   expect(await ticks(v, cx, () => droppedOf(old) === 0)).toBe(true);
@@ -203,7 +333,11 @@ test("a pane that closes while it opens the session again leaves it free for the
   // The opening's first page never comes, as for a pane whose task ended with it.
   const hook = H.rpcHook;
   let stuck = false;
-  H.rpcHook = (on, req) => (!stuck && req.op === "turns" && req.before == null && req.file.includes(oldId(old)) ? ((stuck = true), new Promise(() => {})) : hook(on, req));
+  H.rpcHook = (on, req) => {
+    if (stuck || req.op !== "turns" || req.before != null || !req.file.includes(oldId(old))) return hook(on, req);
+    stuck = true;
+    return new Promise(() => {});
+  };
   v.action("first", cx);
   expect(await ticks(v, cx, () => stuck)).toBe(true);
   expect(catching(old)).toBe(true);

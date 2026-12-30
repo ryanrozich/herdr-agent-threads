@@ -14,7 +14,7 @@
 // what each number moves by, tailShift). guard() is the window's memory guard, true when the
 // read is to stop. done() gives the window's read turn back and tells the other panes on the
 // session. caps: the server's capabilities (hello).
-import { claimRead, cutHead, dropRead, droppedOf, dropLook, forgetSize, growHead, measure, openTail, releaseRead, sharers, shiftKey, startOf, tailNote, tailOf } from "./budget.js";
+import { claimRead, cutHead, deadRead, dropRead, droppedOf, dropLook, forgetSize, growHead, measure, openTail, releaseRead, sharers, shiftKey, startOf, tailNote, tailOf } from "./budget.js";
 import { feedAgain, feedReset } from "./ledgerfeed.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
 import { firstKey, heldBefore } from "./core/held.js";
@@ -106,8 +106,9 @@ export function catchUp(s, by) { winOf(s).again = by; }
 export function caughtUp(s, by) { const w = WIN.get(s); if (w?.again === by) w.again = null; }
 export const catching = (s) => busy(WIN.get(s));
 // Not by a pane that has closed (reopen): its task may have ended with the pane, with no end of
-// the read, and the other panes on s would wait for it for good.
-const busy = (w) => Boolean(w?.again && !w.again.pane?.forgotten);
+// the read, and the other panes on s would wait for it for good. Nor by one with no sign of life
+// for a while, which Herdr stopped in the middle (budget.js deadRead).
+const busy = (w) => Boolean(w?.again && !w.again.pane?.forgotten && !deadRead(w.again));
 
 // The newest turn the pane held (old) that is also in the turns that take their place (fresh), as
 // its place in each: told by its time and prompt. The newest of all can be gone, when it grew too
@@ -482,8 +483,7 @@ export function canPage(s, caps) {
 export function reach(s, n, land = null, by = null) {
   const cut = droppedOf(s);
   if (!Number.isInteger(n) || n < 1 || n > cut) return false;
-  Object.assign(winOf(s), { floor: n, land, by, at: by ? movesOf(by) : 0, fails: 0, wait: 0, others: 0 });
-  if (by) winOf(s).halt?.delete(by);
+  Object.assign(winOf(s), { floor: n, land, by, at: by ? movesOf(by) : 0, fails: 0, wait: 0 });
   return true;
 }
 // The reach ends: nothing is reached for, but the places of other panes that waited for it
@@ -880,8 +880,8 @@ function checkOne(p, s, cx) {
     if (k) { p.trimmedAll(s, k); for (const x of panesOn(s, p)) if (x.mem) x.mem.bytes = x.heldBytes(); }
     return;
   }
-  // Its reader asks again: a new count.
-  if (w?.halt?.delete(p)) w.others = 0;
+  // Its reader asks again, or the pane came after the others stopped: a new count.
+  if (w?.others >= OTHER_TRIES) { w.others = 0; w.halt?.delete(p); }
   cx.spawn(async (cx) => {
     let { got, pause, land } = await pageOlder(s, p.endIo(s, cx), plan.limit, p.olderWait);
     if (p.forgotten) return;
@@ -913,29 +913,33 @@ function checkOne(p, s, cx) {
 async function reopen(p, s, cx) {
   const w = winOf(s);
   if (busy(w)) return false;
-  const by = { pane: p };
-  const live = () => !p.forgotten && p.sessions.includes(s) && WIN.get(s)?.again === by;
+  // Its mark on s, on the claim and on the window's read turn, with the time of its last sign of
+  // life: nothing watches it as watchRead does a pane's own read, so each runs out by itself.
+  const by = { pane: p, at: Date.now() };
+  let got = null;
+  const live = () => !p.forgotten && !deadRead(by) && p.sessions.includes(s) && WIN.get(s)?.again === by;
   catchUp(s, by);
   try {
-    // The pane reads one session at a time.
-    while (live() && p.reading) await cx.sleep(REOPEN_MS);
+    // After the pane's own read. One that starts meanwhile (a push, the 1 s timer) goes beside it.
+    while (live() && p.reading) { by.at = Date.now(); await cx.sleep(REOPEN_MS); }
     if (!live() || (p.mem && !claimRead(p.mem, s, by))) return false;
     // The pull says when it waits for a reply (main.js readWaiting), which is of the pane's own
     // read: one that is out meanwhile is not taken for stalled over it (watchRead).
-    const beat = () => { if (p.reading) p.readWaiting = true; };
-    await p.renew(s, cx, { gen: by, readId: by, live, beat, older: true });
+    const beat = () => { by.at = Date.now(); if (p.reading) p.readWaiting = true; };
+    got = await p.renew(s, cx, { gen: by, readId: by, live, beat, older: true });
   } catch {
     // As a page that failed: asked for again after the pause.
   } finally {
     if (p.mem) { dropRead(p.mem, by); releaseRead(p.mem, s, by); }
     if (!p.reading) p.readWaiting = false;
     caughtUp(s, by);
+    p.tellSharers(s);
   }
   if (WIN.get(s) === w) return false;
   // The count goes on in the new window: a page that comes ends it, and a server that is another
   // one in every reply does not have s opened again for ever.
   winOf(s).others = w.others;
-  return true;
+  return got != null;
 }
 // Whether paneCheck has something to do now for a session the pane shows: a page to ask for,
 // turns to let go, or a reach to end or land.
