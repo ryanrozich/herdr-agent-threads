@@ -8414,8 +8414,29 @@ export default class Threads extends View {
   // A card's place in one layout: its last part (j) at the near edge, then its top.
   landCard(slots, top, j, cx) {
     const pre = this.slotPre(slots);
-    const off = this.offNow();
-    this.takePlan(anchorPlan(pre, Math.min(pre[top], Math.max(off, pre[j + 1] - this.listH)), off, this.listH), cx);
+    this.landAt(slots, Math.min(pre[top], Math.max(this.offNow(), pre[j + 1] - this.listH)), cx);
+  }
+  // A turn taller than the list (tallTop): its top at the list's, clear of the floating top but for
+  // 1 px. Row 0, as high as that top, keeps 1 px (anchorPlan): with none to spare the lift would
+  // be one of hundreds of px, and the frame it lasts shows another turn.
+  landTall(slots, top, cx) {
+    const want = this.slotPre(slots)[top] - (this.floating() ? TOP_BAND - 1 : 0);
+    this.landAt(slots, want > 1 ? want : 0, cx);
+  }
+  // Whether rows top to i, a turn and what comes along with it (landTop), are taller than the list
+  // has room for: centred, its question would be above the top edge. Not known before the list's
+  // first layout.
+  tallTop(slots, top, i) {
+    const pre = this.slotPre(slots);
+    return this.listH > 0 && pre[i + 1] - pre[top] > this.listH - (this.floating() ? TOP_BAND : 0);
+  }
+  // The list at want px, in this frame's own layout, but for the px anchorPlan's lift puts it off
+  // by when the list goes up.
+  landAt(slots, want, cx) {
+    const plan = anchorPlan(this.slotPre(slots), want, this.offNow(), this.listH);
+    // At the start already: asked for all the same, in place of an ask this draw made before (held).
+    if (!plan && want < 0.5) this.ownAsk(0, "top");
+    this.takePlan(plan, cx);
   }
   // A landing whose timers ran with no draw between (a draw held): the row's top y px down the
   // list, in one layout. The offset is the one without the landing's lift, which may still be on
@@ -10141,6 +10162,9 @@ export default class Threads extends View {
         let i = at < 0 ? steps.length : at + d;
         if (at < 0) do i--; while (i > 0 && !stop(steps[i]));
         else while (i >= 0 && i < steps.length && !stop(steps[i])) i += d;
+        // Down from the newest turn with the end on screen, while following: it stays there. Not
+        // over a landing still to come, nor from the head of an open turn, where the end is not shown.
+        if (d > 0 && i >= steps.length && this.follow && !this.scrollTo && (this.bottomShown || this.toBottom)) { this.toBottom = true; return true; }
         go(i >= 0 && i < steps.length ? i : at);
         return true;
       }
@@ -12725,6 +12749,15 @@ export default class Threads extends View {
           cx.notify();
         });
         if (lift > 0) this.after(cx, 120, (cx) => { if ((this.liftN ?? 0) > landN) return; if (landing) late(cx); this.landLift = 0; this.fitKey = null; cx.notify(); });
+      } else if (i >= 0 && how === "center" && this.tallTop(slots, lead(i), i)) {
+        // Centred, a turn taller than the list has its question off the screen: its top goes
+        // to the top in this frame, with no step a later key or wheel could fall between.
+        // A reader who stepped onto the newest turn reads it from there: following would take them
+        // to its end. The next step asks in its own frame too, as after a landing not asked yet.
+        this.follow = false;
+        this.landTall(slots, lead(i), cx);
+        rows = this.rows(); slots = this.slotsMemo; this.endRows = rows; this.endSlots = slots;
+        this.stepDue = landN;
       } else if (i >= 0) {
         const top = lead(i);
         // A key held down can repeat before the ask below, which a newer jump drops, every time.
