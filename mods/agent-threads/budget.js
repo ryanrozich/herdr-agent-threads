@@ -564,16 +564,24 @@ export function staleSums(s) {
   if (m && harnessOfFile(s.file) === "opencode") m.counts = null;
 }
 // The sums of the turns still gone, as the server gave them with the page that just came
-// (endwin.js loadOlder): they go before what is left of the older ones (growHead).
+// (endwin.js loadOlder): they go before what is left of the older ones (growHead). A server from
+// before turns revision 5 gives none: an OpenCode turn of the page may have changed since it was
+// added up, so what is left of those is not known either.
 export function freshSums(s, sums) {
   const m = meta(s);
-  if (m.dropped && sums) m.counts = { turns: m.dropped, prompts: m.counts?.prompts ?? null, sums };
+  if (!sums) staleSums(s);
+  else if (m.dropped) m.counts = { turns: m.dropped, prompts: m.counts?.prompts ?? null, sums };
 }
 // s goes on with the turns of its copy t (endwin.js renewIn), as many of them gone: the sums t has
-// are s's where s has none.
+// are s's where s has none. In OpenCode always, or none: one of those turns may have changed while
+// the server was away (staleSums).
 export function takeSums(s, t) {
   const m = meta(s);
-  if (droppedOf(s) && droppedOf(s) === droppedOf(t)) m.counts ??= META.get(t)?.counts ?? null;
+  const was = m.counts;
+  staleSums(s);
+  if (!droppedOf(s) || droppedOf(s) !== droppedOf(t)) return;
+  m.counts ??= META.get(t)?.counts ?? null;
+  if (m.counts && was?.prompts != null) m.counts = { ...m.counts, prompts: was.prompts };
 }
 // The fingerprint counts of the turns trim() let go (core/ids.js carryIds), or null.
 export const idsBefore = (s) => META.get(s)?.ids ?? null;
