@@ -4945,7 +4945,8 @@ export default class Threads extends View {
     if (job && job.key !== key) job = job.rest === rest && this.jobGoesOn(job) ? job : null;
     // A splice of an opened turn's rows that Herdr stopped halfway (spliceRows) left the rows
     // and their index apart: a splice from there found the turn in no row, and the card never drew.
-    if (this.splicing) { this.splicing = false; this.rowsKey = null; }
+    // The build of every row can take several draws, so the ones on screen are put right first.
+    if (this.splicing) { this.mendSplice(); this.splicing = false; this.rowsKey = null; }
     if (!job && other != null && this.spliceRows(status, key, rest, other)) return;
     if (job) {
       job.key = key;
@@ -5451,6 +5452,7 @@ export default class Threads extends View {
     this.stepCut = false;
     // From here to its end the rows, their sizes and their index change together: a draw Herdr
     // stops in between leaves them apart, and the next build is of every row (buildStep).
+    this.splicePut = null;
     this.splicing = true;
     const stale = new Set(this.staleRows ?? []);
     let marks = b.marks;
@@ -5465,6 +5467,7 @@ export default class Threads extends View {
       for (const e of this.cacheNew) e.sizes = e.rows.map((_, j) => sizes[e.at + j]);
       const gone = z - a + 1;
       const d = out.length - gone;
+      this.splicePut = { a, gone, out, sizes };
       for (let i = a; i <= z; i++) this.baseIndex.delete(this.baseRows[i].key);
       const v0 = this.baseVer ?? 0;
       const dT = turnsIn(out, 0, out.length) - turnsIn(this.baseRows, a, z + 1);
@@ -5492,11 +5495,32 @@ export default class Threads extends View {
     this.againOpen = false;
     this.rowsKey = key;
     this.splicing = false;
+    this.splicePut = null;
     this.fitKey = null;
     this.probeList();
     if (this.reselect || this.selHidden()) this.reselectVisible();
     this.latestAfterBuild();
     return true;
+  }
+
+  // Puts the rows, their sizes and their index in step again after a splice Herdr stopped
+  // (spliceRows): the draws until every row is built again are of these rows. splicePut: the turn's
+  // rows that were going in. Once they are in, their sizes are put in too. Each step can be made
+  // twice, so a stop in here is mended in the next draw.
+  mendSplice() {
+    const p = this.splicePut;
+    const rows = this.baseRows;
+    const sizes = this.baseSizes;
+    if (p?.out.every((r, i) => rows[p.a + i] === r)) {
+      if (sizes.length !== rows.length) sizes.splice(p.a, p.gone, ...p.sizes);
+      else p.sizes.forEach((h, i) => { sizes[p.a + i] = h; });
+    }
+    this.baseIndex = new Map(rows.map((r, i) => [r.key, i]));
+    // Places in the rows from before it. The build finds the rows that wait for a new shape again.
+    this.staleRows = [];
+    this.fitKey = null;
+    this.probeList();
+    this.splicePut = null;
   }
 
   // A closed turn's rows from the last build that made them, while nothing they depend on
