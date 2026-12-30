@@ -66,7 +66,9 @@ async function paneOn(file, id) {
   // The line under an input of which only the summary is known.
   const summary = () => { v.dtab = "input"; return frame(v, cx).find((e) => e[0] === "child" && typeof e[1] === "string" && e[1].startsWith("The summary only: "))?.[1].slice(18) ?? null; };
   return { v, cx, s, row, tails, summary, tick: () => timer(cx), land: async () => { await Promise.all(cx.pending); cx.pending = []; }, entry: () => v.calls.get(key),
-    put: (x) => v.calls.set(key, x), late: () => v.calls.set(key, { ...v.calls.get(key), waitAt: -1e9 }) };
+    put: (x) => v.calls.set(key, x), late: () => v.calls.set(key, { ...v.calls.get(key), waitAt: -1e9 }),
+    // A read that is out and has not answered for over two minutes.
+    lost: () => { for (const o of v.detailOut.values()) o.at = -1e9; } };
 }
 
 test("a detail read asked again keeps the mark of the Chat row that waits for it", async () => {
@@ -75,6 +77,7 @@ test("a detail read asked again keeps the mark of the Chat row that waits for it
   p.v.wantCalls(0, ["toolu_r1"]);
   expect(p.entry()).toMatchObject({ st: "wait", detail: true, chat: true });
   p.late();
+  p.lost();
   p.tick();
   expect([p.tails.length, p.entry().chat]).toEqual([2, true]);
   const ver = p.v.callVer ?? 0;
@@ -205,6 +208,7 @@ test("a detail read nobody in the Chat waits for leaves the Chat's rows alone, a
   const p = await readPane();
   p.tick();
   p.late();
+  p.lost();
   p.tick();
   const ver = p.v.callVer ?? 0;
   await p.land();
@@ -255,3 +259,73 @@ test("an OpenCode call says that its whole input is not read, selected while it 
   for (let i = 0; i < 3; i++) { q.s.version += 1; q.tick(); await q.land(); }
   expect([q.tails, q.entry().out, q.summary()]).toEqual([[false, true], "12 pass", NONE]);
 }, 60000);
+
+// The wanted call is now another one, selected long enough: by default a call the file has not.
+const want = (p, x = {}) => { p.v.dwant = { ...p.v.dwant, id: "toolu_r2", key: p.v.callKey(p.v.sessions[x.si ?? 0], "toolu_r2"), ...x }; };
+
+test("a read that takes over ten seconds is not asked for again, and its answer counts", async () => {
+  const p = await readPane();
+  p.tick();
+  p.v.wantCalls(0, ["toolu_r1"]);
+  for (let i = 0; i < 3; i++) { p.late(); p.tick(); }
+  expect([p.tails.length, p.v.fastBusy()]).toEqual([1, true]);
+  const ver = p.v.callVer ?? 0;
+  await p.land();
+  expect([p.entry().st, p.entry().whole, p.entry().out, p.v.callVer]).toEqual(["ok", CMD, "12 pass", ver + 1]);
+  p.tick();
+  expect(p.tails.length).toBe(1);
+});
+
+test("one read of a session's file is out at a time: another call's comes after it, one of another file at once", async () => {
+  const p = await readPane();
+  p.tick();
+  want(p);
+  for (let i = 0; i < 3; i++) p.tick();
+  expect([p.tails.length, p.v.fastBusy()]).toEqual([1, true]);
+  // The first call's answer is kept, though another is selected now.
+  await p.land();
+  expect(p.entry()).toMatchObject({ st: "ok", out: "12 pass" });
+  p.tick();
+  expect(p.tails.length).toBe(2);
+  const other = `${p.s.file}.other.jsonl`;
+  writeFileSync(other, "");
+  p.v.sessions = [p.s, { ...p.s, file: other }];
+  want(p, { si: 1, file: other });
+  p.tick();
+  expect(p.tails.length).toBe(3);
+  await p.land();
+  expect(p.v.detailOut.size).toBe(0);
+});
+
+test("a read with no answer for over two minutes is lost, one that never ran is asked again after ten seconds", async () => {
+  const p = await readPane();
+  p.tick();
+  for (const o of p.v.detailOut.values()) o.at -= 110000;
+  p.late();
+  p.tick();
+  expect(p.tails.length).toBe(1);
+  for (const o of p.v.detailOut.values()) o.at -= 11000;
+  p.tick();
+  expect(p.tails.length).toBe(2);
+  await p.land();
+  expect(p.entry()).toMatchObject({ st: "ok", out: "12 pass" });
+  // A lost read that ends after all leaves the mark of the one asked for since.
+  const q = await readPane();
+  q.tick();
+  const [file] = q.v.detailOut.keys();
+  const since = { at: performance.now() };
+  q.v.detailOut.set(file, since);
+  await q.land();
+  expect(q.v.detailOut.get(file)).toBe(since);
+  const r = await readPane();
+  const { spawn } = r.cx;
+  r.cx.spawn = () => {};
+  r.tick();
+  r.tick();
+  expect(r.tails.length).toBe(1);
+  r.cx.spawn = spawn;
+  r.late();
+  r.tick();
+  await r.land();
+  expect([r.tails.length, r.entry().out]).toEqual([2, "12 pass"]);
+});

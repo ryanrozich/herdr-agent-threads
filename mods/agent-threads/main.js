@@ -228,10 +228,13 @@ const CALL_H = 20;
 const CALLS_MAX = 800;
 // The agents whose calls calls.sh reads.
 const CALLS_READ = new Set(["claude", "codex", "pi", "opencode", "antigravity"]);
-// The Trajectory detail's read (detailTick): a selection this long settled starts it, and a read
-// marked waiting this long with no answer is asked again.
+// The Trajectory detail's read (detailTick): a selection this long settled starts it, and an entry
+// marked waiting this long that no detail read is out for is asked again. A read that is out is
+// waited for, as its answer still counts: only one with no answer for DETAIL_LOST_MS is lost,
+// longer than all the calls one read makes on another machine (Herdr ends each there after 30 s).
 const DETAIL_SETTLE_MS = 150;
 const DETAIL_WAIT_MS = 10000;
+const DETAIL_LOST_MS = 120000;
 // calls.sh --detail prints no whole input for these: their Input tab shows the summary.
 const NO_WHOLE = new Set(["opencode"]);
 // Whether all is known of a call's whole input (its cache entry c): read, or not there. A tail
@@ -5895,8 +5898,9 @@ export default class Threads extends View {
   // From the 120 ms timer: reads the wanted call once its selection is DETAIL_SETTLE_MS old and
   // its entry has no result, no whole input or no cut texts. An entry with a result is final at
   // any session version; one with none is read again (with --tail) when the version moves, and
-  // what it has stays on screen meanwhile. A read marked waiting over DETAIL_WAIT_MS is lost and
-  // asked again. Nothing here runs in a draw.
+  // what it has stays on screen meanwhile. One read of a session's file is out at a time
+  // (detailOut), so on a transcript slow to read the scans do not pile up: another call's read
+  // waits for it. Nothing here runs in a draw.
   detailTick(cx) {
     const w = this.dwant;
     // The pages read of another call, or of one whose detail is gone, are let go.
@@ -5914,6 +5918,7 @@ export default class Threads extends View {
       pageTick(this, cx, w, seen, () => gpuiBase.ScrollHandle?.new?.() ?? null);
       return;
     }
+    if (now() - (this.detailOut?.get(fileKey(w.on, w.file))?.at ?? -Infinity) < DETAIL_LOST_MS) return;
     // --tail only for an entry whose whole input is known, or for a running call's first read: a
     // call the Chat read before the file's last part has none, and a tail read would never find it.
     this.detailRead(cx, w, s.version, c && wholeKnown(c, w.file) ? true : w.tail && c?.whole === undefined);
@@ -5933,12 +5938,19 @@ export default class Threads extends View {
     cx.spawn(async (cx) => {
       let got = null;
       let ok = false;
+      // Marked as out only here, where the read runs: a spawn that never ran holds up nothing.
+      const outs = (this.detailOut ??= new Map());
+      const file = fileKey(w.on, w.file);
+      const out = { at: now() };
+      outs.set(file, out);
       try {
         const args = [...(tail ? ["--tail"] : []), "--detail", w.file, harnessOfFile(w.file), w.id];
         const r = w.on ? await callsOn(w.on, args) : await exec("sh", [SCRIPT("core/calls.sh"), ...args]);
         ok = r.code === 0;
         if (ok) got = callLines(r.stdout, w.id);
       } catch { ok = false; }
+      // Not a later read's mark, where this one was given up as lost.
+      if (outs.get(file) === out) outs.delete(file);
       // Closed meanwhile (forget), as in flushCalls.
       if (this.forgotten) return;
       const was = this.calls.get(w.key);
