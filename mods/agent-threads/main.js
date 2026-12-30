@@ -367,6 +367,8 @@ const PROBE_NEAR = 24;
 const MD_MEMO = 400;
 // Rows can be rebuilt from inside a day band every BAND_MARK shown turns (keptFrom).
 const BAND_MARK = 100;
+// The first turn still open, or the number of turns when none is.
+const firstOpen = (turns) => { const i = turns.findIndex((t) => !t.done); return i < 0 ? turns.length : i; };
 // One slice of a rows build: past this, buildRows stops at the next turn and the next frame
 // goes on (buildStep).
 const BUILD_MS = 10;
@@ -5216,6 +5218,7 @@ export default class Threads extends View {
       job.from = { ...res, rows: out, railRows: this.buildRail, own: true };
       job.vers = this.sessions.map((x) => x.version);
       job.lens = this.sessions.map((x) => x.turns.length);
+      job.open = firstOpen(this.sessions.at(-1)?.turns ?? []);
       this.buildsLeft = (this.buildsLeft ?? 0) + 1;
       if (!this.baseRows) { this.baseRows = []; this.baseSizes = []; this.baseIndex = new Map(); this.probeList(); this.fitKey = null; }
       return;
@@ -5243,7 +5246,7 @@ export default class Threads extends View {
     this.baseIndex = job.index;
     this.staleRows = job.stale;
     this.probeList();
-    this.rowBuild = { rest, sessions: this.sessions.slice(), lens: this.sessions.map((x) => x.turns.length), vers: this.sessions.map((x) => x.version), multi: this.buildInfo.multi, marks: this.buildInfo.marks,
+    this.rowBuild = { rest, sessions: this.sessions.slice(), lens: this.sessions.map((x) => x.turns.length), vers: this.sessions.map((x) => x.version), open: firstOpen(this.sessions.at(-1)?.turns ?? []), multi: this.buildInfo.multi, marks: this.buildInfo.marks,
       other: job.other ?? null, sets: this.turnSets().map((x) => new Set(x)), callVer: this.callVer ?? 0, loaded: this.sessions.every((x) => x.loaded) };
     this.rowsKey = key;
     this.fitKey = null;
@@ -5271,16 +5274,19 @@ export default class Threads extends View {
     if (job.from.si !== L) return false;
     const turns = S[L].turns;
     if (turns.length < job.lens[L]) return false;
-    return job.from.ti <= this.firstChanged(turns, job.lens[L], job.vers[L]);
+    return job.from.ti <= this.firstChanged(turns, job.lens[L], job.vers[L], job.open);
   }
 
-  // The first turn that can have changed since a build that had n turns, at session version ver:
-  // what is above a turn that is done and has its reply stays as it was. A row that started by
-  // itself answers no other (linkAnswer), so it says nothing of the prompt above it: that one
-  // stays too unless it was answered since (turn.v). Such rows are stepped over, not built
-  // again: a loop's ticks after a prompt a limit cut off can be thousands.
-  firstChanged(turns, n, ver) {
-    for (let safe = n - 1; ; ) {
+  // The first turn that can have changed since a build that had n turns, at session version ver,
+  // the first of them then still open at index open: what is above a turn that is done and has
+  // its reply stays as it was, but for a turn then open, which a later one can answer. That one
+  // counts once it has ended: while it is still open, so are the others (they end together; a
+  // new row ends only one with its reply, the newest), and nothing above has changed. A row
+  // that started by itself answers no other (linkAnswer), so it says nothing of the prompt above
+  // it: that one stays too unless it was answered since (turn.v). Such rows are stepped over,
+  // not built again: a loop's ticks after a prompt a limit cut off can be thousands.
+  firstChanged(turns, n, ver, open = n) {
+    for (let safe = turns[open]?.done ? Math.min(n - 1, open) : n - 1; ; ) {
       while (safe > 0 && !(turns[safe - 1].done && hasReply(turns[safe - 1]))) safe--;
       let i = safe - 1;
       while (i >= 0 && turns[i].self) i--;
@@ -5307,7 +5313,7 @@ export default class Threads extends View {
     const turns = S[L].turns;
     const was = b.lens[L];
     if (turns.length < was || was < 2) return null;
-    const safe = this.firstChanged(turns, was, b.vers[L]);
+    const safe = this.firstChanged(turns, was, b.vers[L], b.open);
     for (let k = b.marks.length - 1; k >= 0; k--) {
       const m = b.marks[k];
       if (m.ti <= safe) return { ...m, marks: b.marks.slice(0, k) };
