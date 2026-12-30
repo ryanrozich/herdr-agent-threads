@@ -444,3 +444,16 @@ test("an answer that comes after a later read failed is kept, one from before th
   await q.land();
   expect([q.tails.length, q.entry().st, q.entry().out]).toEqual([2, "wait", undefined]);
 });
+
+test("the word that a call waits comes and goes by itself, also when its lost read ends after all", async () => {
+  const p = await readPane();
+  held(p);
+  let drawn = 0;
+  p.cx.notify = () => { drawn += 1; };
+  // How many draws three ticks ask for.
+  const ticks = () => { drawn = 0; for (let i = 0; i < 3; i++) p.tick(); return drawn; };
+  const { view } = p.put({ st: "err", ver: p.s.version - 1, view: { lines: 0 } }).get(p.v.dwant.key);
+  expect([ticks(), p.v.dheld]).toEqual([1, p.v.dwant.key]);
+  p.put({ st: "err", ver: p.s.version, view });
+  expect([ticks(), p.v.dheld]).toEqual([1, null]);
+});
