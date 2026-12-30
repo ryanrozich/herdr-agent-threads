@@ -63,7 +63,7 @@ What version 2 changes from version 1:
 
 - `open` and the first page of `turns` wait for the read no longer than the deadline. When the read is not done by then the reply is what the server has so far, with `partial: true` beside `loaded: false`. The reply's cursor is where to go on from.
 - `follow` waits no longer than the deadline, and answers `woke: "timeout"`.
-- `search` looks at the session a slice at a time and stops at the first slice that ends past the deadline. The reply holds the matches found by then, with `partial: true`, and `next` to go on from. It always looks at one slice, so a client that sends `next` as `after` gets to the end however short its deadline is. A read of new lines that the deadline cut short makes the reply `partial` too. It answers the error `timeout` only when it still has no answer a second after the deadline. This is revision 2 of the op; revision 1 always answered `timeout`.
+- `search` looks at the session a slice at a time and stops at the first slice that ends past the deadline. The reply holds the matches found by then, with `partial: true`, and `next` to go on from. It always looks at one slice, so a client that sends `next` as `after` gets to the end however short its deadline is. A read of new lines that the deadline cut short makes the reply `partial` too. It answers the error `timeout` only when it still has no answer a second after the deadline. This is revision 3 of the op; revisions 1 and 2 always answered `timeout`.
 - `turn`, `calls`, `detail` and `export` answer the error `timeout`. A `calls` or `detail` script, or an export, still running is ended, with every process it started.
 
 A request with no `deadline_ms` behaves as before.

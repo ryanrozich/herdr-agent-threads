@@ -204,6 +204,8 @@ test("hello says the search answers at a deadline: revision 3", async () => {
 for (const minBytes of [Infinity, 1]) {
   test(`a search with sender rules and a deadline, ${minBytes === 1 ? "with" : "without"} an index: no match is left out or told twice between two pages`, async () => {
     const file = session(600);
+    // Two matches next to each other, turns 601 and 602.
+    appendFileSync(file, turn(640) + turn(680));
     const s = server(0, { markMs: -1, searchSlice: 200, searchIndex: { dir: join(temp(), "search"), minBytes } });
     const senders = [{ prefix: "Ask the {name} team" }];
     const whole = await pages(s, file, { q: "wombat", senders });
@@ -211,10 +213,10 @@ for (const minBytes of [Infinity, 1]) {
     for (const end = Date.now() + 30000; minBytes === 1 && Date.now() < end && !covered();) await new Promise((r) => setTimeout(r, 20));
     expect(covered()).toBe(minBytes === 1);
     expect(whole.length).toBe(1);
-    expect(whole[0].matches.map((m) => m.n)).toEqual(every(40, 600).filter((n) => n % 7));
+    expect(whole[0].matches.map((m) => m.n)).toEqual([...every(40, 600).filter((n) => n % 7), 601, 602]);
     s.clock.step = 6000;
     const cut = await pages(s, file, { q: "wombat", senders, deadline_ms: 5000 });
-    expect(cut.length).toBe(minBytes === 1 ? 13 : 600);
+    expect(cut.length).toBe(minBytes === 1 ? 15 : 602);
     expect(cut.slice(0, -1).every((p) => p.partial === true)).toBe(true);
     expect(found(cut)).toEqual(whole[0].matches);
   });
