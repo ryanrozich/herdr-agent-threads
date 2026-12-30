@@ -143,6 +143,7 @@ import { TabViewMethods } from "./tabview.js";
 import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergePins, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime, pinName } from "./pins.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
+import { leaveBack, takeBack, viewerTakes } from "./viewer-back.js";
 import { edgeStrip, edgeMove, edgeUp, edgeDebug } from "./detail-edge.js";
 import { MOD } from "./name.js";
 import { needleOf, laterRepeats, hiddenRepeat, newSearch, searchSlice, rowCells, typed, rowReader, scrollOf, linesTo, jumpTold, TOLD_MS, JUMP_MS, JUMP_SLICE_MS } from "./termjump.js";
@@ -2314,7 +2315,7 @@ export default class Threads extends View {
     // The launcher, the gallery and the output viewer (overlays) return from init() before any
     // of this exists.
     if (this.outv?.st) this.outv.st.release();
-    if (this.gal || this.outv) this.closed = true;
+    if (this.gal || this.outv) { this.closed = true; leaveBack((this.gal ?? this.outv).pane); }
     if (this.launcher || this.gal || this.outv) return;
     // Whatever throws here, the pane still leaves the window and empties its sessions.
     try {
@@ -4958,6 +4959,7 @@ export default class Threads extends View {
     this.pairPoll(cx);
     this.rowPoll(cx);
     if (this.syncSel()) this.selMoved = true;
+    takeBack(this, cx);
     this.lookRepo(cx);
     this.ruleRepoCheck();
     const t = this.term();
@@ -10479,7 +10481,7 @@ export default class Threads extends View {
     const at = Math.max(0, list.findIndex((x) => x.j === i));
     this.galleryOpened = { turn: turn.n, at, count: list.length };
     openOverlay({ mod: MOD, kind: "dialog", frame: "none", width: 1, height: 1,
-      props: { gallery: { images: list.map(({ j: _j, ...x }) => x), at, title: `#${this.no(turn)}`, panel: this.prefs.viewerReply !== false, turn: this.viewerTurn(turn) } } });
+      props: { gallery: { pane: this.me()?.pane ?? null, images: list.map(({ j: _j, ...x }) => x), at, title: `#${this.no(turn)}`, panel: this.prefs.viewerReply !== false, turn: this.viewerTurn(turn) } } });
     return true;
   }
   // The turn as the viewer's panel shows it, a copy taken when the viewer opens (a turn still
@@ -10508,7 +10510,7 @@ export default class Threads extends View {
     const images = Array.isArray(g.images) ? g.images.filter((x) => x && typeof x.path === "string") : [];
     const turn = g.turn && typeof g.turn === "object" ? g.turn : null;
     this.gal = {
-      overlay: p.overlay ?? null, images, i: Math.max(0, Math.min(images.length - 1, Math.round(Number(g.at) || 0))), title: String(g.title ?? ""),
+      overlay: p.overlay ?? null, pane: g.pane ?? null, images, i: Math.max(0, Math.min(images.length - 1, Math.round(Number(g.at) || 0))), title: String(g.title ?? ""),
       turn, panel: Boolean(turn) && g.panel !== false, top: 0, y: 0, sizes: [], viewH: 0, paints: 0, copied: 0,
       blocks: turn ? replyBlocks(escapeDollars(String(turn.md ?? ""))) : [],
     };
@@ -10538,7 +10540,7 @@ export default class Threads extends View {
     // j, k and Space step the images as before.
     this.galScroll = gpuiBase.ScrollHandle?.new?.() ?? null;
     this.h = cx.focus_handle();
-    this.after(cx, 0, () => this.h.focus());
+    this.after(cx, 0, () => viewerTakes(this));
     // "agent-threads.galleryNext", galleryPrev, galleryClose, galleryReply (show or hide the
     // panel), galleryCopy, galleryDown and galleryUp (for key bindings, and for a window no
     // keys reach). Other commands are the panes'.
@@ -10577,6 +10579,7 @@ export default class Threads extends View {
     // there, its lines are the ones shown: calls.sh counts the empty one after a last line end too.
     const more = !outWhole(c);
     openOverlay({ mod: MOD, kind: "dialog", frame: "none", width: 1, height: 1, props: { output: {
+      pane: this.me()?.pane ?? null,
       title: `#${r.turn ? this.no(r.turn) : r.no ?? ""} · ${r.name}`, cmd: this.short(callText(r.name, c.input)).slice(0, 400),
       text: String(c.out), lines: n, total: more ? Math.max(n, Number(c.lines) || 0) : n, more, lang: outLang(c.out, c.input, toolKind(r.name)),
     } } });
@@ -10594,6 +10597,7 @@ export default class Threads extends View {
     const text = d.art ? d.art.replace(/^ +/gm, (m) => "\u00a0".repeat(m.length)) : src;
     const n = text.split("\n").length;
     openOverlay({ mod: MOD, kind: "dialog", frame: "none", width: 1, height: 1, props: { output: {
+      pane: this.me()?.pane ?? null,
       title: `#${r.turn ? this.no(r.turn) : ""} · ${d.art ? "Diagram" : "Mermaid source"}`, cmd: "", note: d.error ?? "", wrap: !d.art, numbers: !d.art,
       text, lines: n, total: n, lang: "text",
     } } });
@@ -10604,8 +10608,8 @@ export default class Threads extends View {
     const o = p.output ?? {};
     // The viewer takes the keyboard, so Esc closes it.
     this.h = cx.focus_handle();
-    this.after(cx, 0, () => this.h.focus());
-    this.outv = { overlay: p.overlay ?? null, title: String(o.title ?? ""), cmd: String(o.cmd ?? ""), text: String(o.text ?? ""),
+    this.after(cx, 0, () => viewerTakes(this));
+    this.outv = { overlay: p.overlay ?? null, pane: o.pane ?? null, title: String(o.title ?? ""), cmd: String(o.cmd ?? ""), text: String(o.text ?? ""),
       lines: Number(o.lines) || 0, total: Number(o.total) || 0, more: o.more === true, st: null, note: String(o.note ?? ""), wrap: o.wrap !== false, numbers: o.numbers !== false };
     try {
       this.outv.st = EditorState.new({
