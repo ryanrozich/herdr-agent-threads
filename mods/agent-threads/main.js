@@ -317,9 +317,8 @@ const SHAPE_LEARN = 4000;
 // interrupted). The rest are measured over the next frames.
 const PROBE_MAX = 16;
 // And only while the draw is expected to end in time (probeRoom): a part is started only if it
-// should be done by PROBE_AIM_MS into the draw. HOST_STOP_MS is about when Herdr stops one.
+// should be done by PROBE_AIM_MS into the draw. Herdr stops one at about 50.
 const PROBE_AIM_MS = 35;
-const HOST_STOP_MS = 50;
 // Draws in a row with no time for a part before parts are measured all the same, up to
 // PROBE_LATE_MS: where every draw is slow, and while rows are reshaped, which ends by itself.
 const PROBE_WAITS = 3;
@@ -13625,10 +13624,7 @@ export default class Threads extends View {
     if (!p?.keys.length) return;
     const only = p.begun === 1;
     const cause = p.begun > 0 && (p.at > 0 || p.end > PROBE_AIM_MS);
-    if (cause) {
-      if (p.at || only) (this.probeSolo ??= new Set()).add(p.keys[p.begun - 1]);
-      this.probeCost = Math.max(this.probeCost ?? 0, p.at ? HOST_STOP_MS - p.at : PROBE_AIM_MS);
-    }
+    if (cause && (p.at || only)) (this.probeSolo ??= new Set()).add(p.keys[p.begun - 1]);
     this.probeUntry(cause && only && p.alone ? 1 : 0);
     this.probing = null;
     const c = (this.probeCuts ??= { row: 0, all: 0, rests: 0, until: 0, base: null });
