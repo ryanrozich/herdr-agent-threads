@@ -172,10 +172,10 @@ function searchShape(x) {
 // The fields each op takes, beside id, v, op and deadline_ms. Version 2 refuses any other.
 const ADDR = ["file", "harness", "db", "oid"];
 export const FIELDS = {
-  hello: ["hash", "versions", "client"],
+  hello: ["hash", "versions", "client", "stats"],
   open: [...ADDR, "wait_ms", "senders"],
   turns: [...ADDR, "since", "next", "max", "wait_ms", "from", "limit", "summary", "after", "before", "fill"],
-  turn: [...ADDR, "n", "at", "tv", "max"],
+  turn: [...ADDR, "n", "at", "tv", "max", "turn_id"],
   detail: [...ADDR, "call", "tail", "rev", "next", "from", "max"],
   calls: [...ADDR, "ids", "tail"],
   follow: [...ADDR, "cursor", "wait_ms", "page"],
@@ -240,6 +240,7 @@ export function check(req) {
   if (extra) return extra;
   if (req.op === "hello") {
     if ("client" in req && req.client != null && !isStr(req.client)) return bad("client must be a string");
+    if (req.stats != null && typeof req.stats !== "boolean") return bad("stats must be a boolean");
     return "hash" in req && req.hash != null && !isStr(req.hash) ? bad("hash must be a string") : null;
   }
   if (req.op === "cancel") return isId(req.target) ? null : bad("target must be a request's id");
@@ -272,7 +273,9 @@ export function check(req) {
       return waitMs(req);
     }
     case "turn":
-      if (!isInt(req.n) || req.n < 1) return bad("n must be an integer >= 1");
+      if ("turn_id" in req && req.turn_id != null && !(isStr(req.turn_id) && req.turn_id)) return bad("turn_id must be a turn's id");
+      // With an id the number is not read, so a client that has none leaves it out.
+      if (req.turn_id == null && (!isInt(req.n) || req.n < 1)) return bad("n must be an integer >= 1");
       if ("at" in req && req.at != null && !(isInt(req.at) && req.at >= 0)) return bad("at must be an integer >= 0");
       if ("tv" in req && req.tv != null && !(isInt(req.tv) && req.tv >= 0)) return bad("tv must be an integer >= 0");
       if (req.max != null && !(isInt(req.max) && req.max >= MAX_MIN && req.max <= CAP)) return bad(`max must be an integer ${MAX_MIN}..${CAP}`);
@@ -403,10 +406,10 @@ export function wireTotals(t) {
 // bounds of its fields. ws: the WebSocket's three ops too, which a line does not have.
 export function capabilities(ws = false) {
   const caps = {
-    hello: { rev: 1, max_versions: MAX_VERSIONS },
+    hello: { rev: 2, max_versions: MAX_VERSIONS },
     open: { rev: 2, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, senders_max: SENDERS_MAX, rule_chars: RULE_CHARS },
     turns: { rev: 4, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP, limit_max: LIMIT_MAX, limit_default: LIMIT_DEFAULT },
-    turn: { rev: 2, max_min: MAX_MIN, max_max: CAP },
+    turn: { rev: 3, max_min: MAX_MIN, max_max: CAP },
     detail: { rev: 2, max_min: MAX_MIN, max_max: CAP },
     calls: { rev: 1, max_ids: MAX_IDS },
     follow: { rev: 2, wait_max: WAIT_MAX, page_min: MAX_MIN, page_max: CAP - PAGE_ROOM },
