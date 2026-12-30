@@ -190,7 +190,7 @@ const TURN_KEYED = Object.freeze([
   ["textSel", "key", { lazy: true }], ["selecting", "key"],
   ["open", "set"], ["full", "set"], ["lineOpen", "set"], ["lineTouched", "set"], ["groupOpen", "set"], ["groupTouched", "set"],
   ["callOpen", "set"], ["callAll", "set"], ["codeDue", "set", { lazy: true }], ["liveCode", "set", { lazy: true }],
-  ["mdBroken", "set", { lazy: true }],
+  ["mdBroken", "set", { lazy: true }], ["searchFrom", ["key", "at"], { lazy: true, keep: true }],
   ["code", "editors"], ["cutRows", "map", { lazy: true }], ["railTurns", "rail", { lazy: true }],
   // The probe's measures, by part ("md:0:12:3"): a measure stays its turn's under the turn's new
   // number, so a page before or a trim measures no part again. (Left under its old key it
@@ -2540,6 +2540,56 @@ export default class Threads extends View {
   setSearchField(v) {
     this.searchSetting = true;
     try { this.input.set_value(v); } finally { this.searchSetting = false; }
+  }
+  // Closes the search: every turn again, and the keyboard back in the list.
+  clearSearch() {
+    const was = this.filterText();
+    this.setSearchField("");
+    this.query = "";
+    this.filtering = false;
+    this.h.focus();
+    this.searchLeft(was);
+  }
+  // The list keeps its place in px, and with more turns back in it (the search closed, or a letter
+  // taken off) that is another part of the session than the match the reader was at. So the list
+  // goes to that turn (placeTurn). was: the search's text before.
+  searchLeft(was) {
+    const q = this.filterText();
+    // A jump still to come is where the reader is going: it lands in the new rows.
+    if (!was || was === q || !was.includes(q) || this.scrollTo) return;
+    const from = this.searchFrom;
+    const key = this.placeTurn() ?? (q ? from?.at : from?.key);
+    if (!key) return;
+    // A reader who followed the session and was moved nowhere by the search follows on. A follow
+    // that began in the search's list is of its last match.
+    if (this.follow || this.toBottom) {
+      if (from?.follow || key === this.newestTurn()) return;
+      this.follow = false; this.toBottom = false;
+    }
+    this.scrollTo = { key, how: "center" };
+    // A server's result still out: the rows come with it, and the list goes there then (landFind).
+    if (from && this.searchPending(q)) { from.at = key; from.due = true; }
+  }
+  // The turn the reader is at: the selected one while it is in view, or the first one in view (the
+  // top row can be the line of the turns left out). Null with no turn in the list.
+  placeTurn() {
+    const top = (this.rowsMemo ?? []).slice(...(this.viewRange ?? [0, 0])).map(rowTurnKey).find(Boolean);
+    return top && this.sel && this.onScreen(this.sel) ? this.sel : top ?? null;
+  }
+  // Before a search's text changes: where the reader is, for when the list has no turn to tell it
+  // by (nothing found, or a server's result still out). at: the last turn they were at. key: the
+  // one they went to by themselves, or were at before the search. follow: they followed the
+  // session then, and still do (a draw without it takes it off).
+  searchPlace(typed) {
+    const at = this.placeTurn();
+    // A typed letter counts as one move of the reader's (the field's change event).
+    const moves = (this.readerMoves ?? 0) - (typed ? 1 : 0);
+    if (!this.filterText()) this.searchFrom = { key: at ?? this.sel, at: at ?? this.sel, follow: Boolean(this.follow) };
+    else if (this.searchFrom && at) {
+      this.searchFrom.at = at;
+      if (moves > this.searchFrom.moves) this.searchFrom.key = at;
+    }
+    if (this.searchFrom) { this.searchFrom.moves = this.readerMoves ?? 0; this.searchFrom.due = false; }
   }
   setQuoteField(v) {
     this.quoteSetting = true;
@@ -10073,7 +10123,7 @@ export default class Threads extends View {
         if (this.settingsOpen) { this.closeSettings(); return true; }
         if (this.choosing) { this.choosing = false; return true; }
         if (this.selecting) { this.endSelect(); return true; }
-        if (this.filtering || this.query) { this.setSearchField(""); this.query = ""; this.filtering = false; this.h.focus(); return true; }
+        if (this.filtering || this.query) { this.clearSearch(); return true; }
         if (this.outlined()) return this.leaveOutline(null);
         if (this.sel && this.open.has(this.sel)) { this.toggle(this.sel, cx); return true; }
         if (this.view === "pinned" && !this.pinnedPane) { this.setView("all"); return true; }
@@ -10838,6 +10888,7 @@ export default class Threads extends View {
     this.light = light;
     this.renders = (this.renders ?? 0) + 1;
     this.monoFont = null;
+    if (this.searchFrom?.follow && !this.follow) this.searchFrom.follow = false; // searchPlace
     if (this.stickStep) this.applyStick();
     this.fitColumn();
     // A column held through a drag (fitColumn): a draw once the pane has been still.
@@ -11598,7 +11649,7 @@ export default class Threads extends View {
         this.filtering = !this.filtering;
         this.settingsOpen = false;
         if (this.filtering) this.input.focus();
-        else { this.setSearchField(""); this.query = ""; this.h.focus(); }
+        else this.clearSearch();
       } else this.action(act, cx);
       cx.notify();
     };
@@ -11617,7 +11668,7 @@ export default class Threads extends View {
         .when(Boolean(q), (el) => el.child(div().id("th-search-count").flex_none().text_size(11.5).font_family(this.mono()).text_color(t.dim)
           .child(this.filterCount())))
         .when(Boolean(this.filterText()) && this.matchPlace().n > 0, (el) => el.children(this.stepButtons(t)))
-        .child(this.iconButton(t, "th-clear", "x", "Clear (Esc)", (_e, cx) => { this.readerMoved(); this.setSearchField(""); this.query = ""; this.filtering = false; this.h.focus(); cx.notify(); }));
+        .child(this.iconButton(t, "th-clear", "x", "Clear (Esc)", (_e, cx) => { this.readerMoved(); this.clearSearch(); cx.notify(); }));
   }
 
   // The search field's two steps: older (up, the way back through the list) and newer. The
@@ -12009,6 +12060,9 @@ export default class Threads extends View {
     if (!f || f.q !== q) return;
     // A server's first result is still out: its matches so far are the oldest, not the newest.
     if (this.searchPending(q)) return;
+    // Where the reader was in the wider search's list (searchLeft).
+    const back = this.searchFrom;
+    if (back?.due) { back.due = false; if (back.at) this.scrollTo = { key: back.at, how: "center" }; }
     // The selection is on a match: it stays, and a reader who follows still does.
     if (this.sel && f.set.has(this.sel)) { this.findLand = null; return; }
     if (L.at == null) {
@@ -12084,6 +12138,8 @@ export default class Threads extends View {
   // pause (searchPause) and a short session is searched here meanwhile (searchView); any other
   // text is asked for at once.
   setQuery(text, cx, typed = false) {
+    const was = this.filterText();
+    this.searchPlace(typed);
     this.query = text ?? "";
     this.matchTop = null;
     // The sessions searched here for these words (searchView): none for a text not typed.
@@ -12095,6 +12151,7 @@ export default class Threads extends View {
     // The newest match is known once the search's count has reached it (findStep, newest
     // first): at once on most sessions, in a later frame when the newest turns hold none.
     if (n == null && this.filterText()) {
+      this.searchLeft(was);
       this.findLand = { moves: this.readerMoves ?? 0, sel: this.sel, at: null };
       // The rows for the new text, one slice of them: the match is gone to once they hold it.
       this.allRows();
@@ -12104,7 +12161,7 @@ export default class Threads extends View {
     }
     this.findLand = null;
     const key = n ? this.jumpKey(n) : null;
-    if (!key) return;
+    if (!key) { this.searchLeft(was); return; }
     this.showJumped(key, cx);
     // The end asked for and not drawn yet (latest) would take the draw from this: dropped.
     this.sel = key; this.follow = false; this.toBottom = false; this.scrollTo = { key, how: "center", flash: true };
