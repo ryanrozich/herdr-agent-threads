@@ -74,7 +74,9 @@ test("ownDir, writePid, dropOwn, takeOver and dropOld take every path from paths
     for (const l of body) {
       expect(/process\.env|homedir|HOME|tmpdir|"\/|`\//.test(l) ? `${name}: ${l.trim()}` : null).toBe(null);
       // Every path a write takes is one of p's.
-      if (WRITES.test(l)) expect((/\((p\.(dir|sock|lock|pid|ws|oldWs|oldPid|old))[,)]/.test(l) && (!/rename/.test(l) || /renameSync\((p\.lock, p\.old|p\.old, p\.lock)\)/.test(l))) ? null : `${name}: ${l.trim()}`).toBe(null);
+      const calls = [...l.matchAll(new RegExp(`${WRITES.source}\\(`, "g"))].length;
+      const good = [...l.matchAll(/\b(?:renameSync\((?:p\.lock, p\.old|p\.old, p\.lock)\)|(?:mkdirSync|chmodSync|writeFileSync|unlinkSync|rmdirSync)\(p\.(?:dir|sock|lock|pid|ws|oldWs|oldPid|old)[,)])/g)].length;
+      expect(calls === good ? null : `${name}: ${l.trim()}`).toBe(null);
     }
   }
   const paths = fns.find(([n]) => n === "paths");

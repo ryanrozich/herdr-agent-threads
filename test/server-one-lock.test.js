@@ -77,6 +77,8 @@ test("two daemons find one dead lock, and the slower one takes it away when the 
   expect(first.code).toBe(0);
   const pid = first.reply.ok.pid;
   expect(pid).not.toBe(slow.pid);
+  // The WebSocket's file is written a moment after the first reply: `rpc.sh --ws` waits for it too.
+  expect(await until(() => existsSync(p.ws))).toBe(true);
   hold.go();
   // It sees whose lock it is, and leaves.
   expect(await until(() => code() !== undefined)).toBe(true);
@@ -101,6 +103,44 @@ test("two clients that find one dead lock at the same moment get their replies f
     await stopDaemons([h]);
     expect(locks(p)).toEqual([]);
   }
+});
+
+// A Node module that changes one call of the daemon's: body has the call's own function as real.
+function changed(call, body) {
+  const dir = mkdtempSync(join(tmpdir(), "threads-lock-"));
+  dirs.push(dir);
+  const file = join(dir, "change.mjs");
+  writeFileSync(file, `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const real = fs.${call};
+const { rmdirSync } = fs;
+const fail = (code) => { throw Object.assign(new Error(code), { code }); };
+let done = false;
+fs.${call} = (path, ...rest) => { ${body} return real(path, ...rest); };
+syncBuiltinESMExports();
+`);
+  return { NODE_OPTIONS: `--import=${file}` };
+}
+
+test("a dead lock that came with a container's image, which no process there can move, is removed and does not stop every start", async () => {
+  const { h, p } = await staleHome();
+  // overlayfs gives EXDEV for a folder of the image.
+  const env = { ...daemonEnv(h, 60000), ...changed("renameSync", 'if (String(path).endsWith(".sock.lock")) fail("EXDEV");') };
+  const { code, reply } = await rpcRun(env, { op: "hello" });
+  expect(code).toBe(0);
+  expect(readFileSync(p.pid, "utf8")).toBe(String(reply.ok.pid));
+  expect(locks(p).length).toBe(1);
+});
+
+test("a daemon whose new lock is moved away before its pid is in it takes the lock again", async () => {
+  const { h, p } = await staleHome();
+  rmSync(p.lock, { recursive: true });
+  const env = { ...daemonEnv(h, 60000), ...changed("writeFileSync", 'if (!done && String(path).endsWith(".sock.lock/pid")) { done = true; rmdirSync(String(path).slice(0, -4)); }') };
+  const d = startDaemon(env);
+  const code = ended(d);
+  expect(await until(() => existsSync(p.sock) || code() !== undefined)).toBe(true);
+  expect(code()).toBe(undefined);
+  expect(readFileSync(p.pid, "utf8")).toBe(String(d.pid));
 });
 
 test("a machine whose home is the root folder takes the scripts under /.cache/agent-threads, and no other folder there", () => {
