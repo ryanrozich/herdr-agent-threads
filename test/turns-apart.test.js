@@ -6,7 +6,9 @@ import { allHeld, apartOf, firstNo, holds, setApart, turnBy } from "../mods/agen
 import { countsBefore, cutHead, droppedOf, dropApart, fileBytes, forgetFile, forgetSize, growHead, gut, idsBefore, mapKey, measure, noteFile, openTail, putApart, sessionBytes, shiftKey, startOf, trim, turnBytes } from "../mods/agent-threads/budget.js";
 import { HoldMethods } from "../mods/agent-threads/hold.js";
 import { fileKey } from "../mods/agent-threads/remote.js";
-import { Threads } from "./render-harness.js";
+import { setup, Threads } from "./render-harness.js";
+
+setup();
 
 // Turn n of the whole session, with text of its own size.
 const turn = (n, more = {}) => ({ n, v: 1, ts: 1793520000000 + n * 1000, prompt: `prompt ${n} ${"x".repeat(Math.max(0, n))}`, sender: { kind: "you" }, steps: [], after: [], ...more });
