@@ -13,6 +13,11 @@
 #                                                    is a copy of it written after it, and since
 #                                                    process own-pid started, which no other live
 #                                                    claude process records
+#   locate.sh session <claude-home> <pid>           what process pid's session record says and the
+#                                                    two lookups after it, in one call for a slow
+#                                                    link: three lines (the session id it names,
+#                                                    find's answer for it, copy's, each blank when
+#                                                    there is none), then the record as it is
 #   locate.sh same-start <file> <copy>               exits 0 when the second starts as the first
 #                                                    does and went on from its end
 #   locate.sh codex-dir                              the folder Codex keeps its sessions in
@@ -168,6 +173,14 @@ copy)
 $newer
 LIST
   exit 1 ;;
+session)
+  case ${2:-} in "" | *[!0-9]*) echo "bad pid" >&2; exit 2 ;; esac
+  rec=$(cat "$1/sessions/$2.json" 2>/dev/null) || exit 1
+  id=$(printf '%s\n' "$rec" | sed -n 's/.*"sessionId"[[:space:]]*:[[:space:]]*"\([0-9a-f-]*\)".*/\1/p' | head -n 1)
+  file='' copy=''
+  [ -n "$id" ] && file=$(sh "$0" find "$1" "$id")
+  [ -n "$file" ] && copy=$(sh "$0" copy "$1" "$file" "$2")
+  printf '%s\n%s\n%s\n%s\n' "$id" "$file" "$copy" "$rec" ;;
 same-start)
   alike "$(lead "$1")" "$(lead "$2")" || exit 1
   goes_on "$1" "$2" || exit 1

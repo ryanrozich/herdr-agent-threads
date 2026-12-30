@@ -61,6 +61,16 @@ export function recordSession(text) {
   }
 }
 
+// What locate.sh session printed: { text (the record), id, file, copy }, or null when there is no
+// record there. id is the script's own reading of the record, and file and copy its answers for
+// that id, so they stand only where the record read as JSON names the same one.
+export function sessionLines(out) {
+  if (typeof out !== "string") return null;
+  const [id, file, copy, ...rest] = out.split("\n");
+  const text = rest.join("\n");
+  return text.trim() ? { text, id: recordSession(text) === id ? id : null, file: file || null, copy: copy || null } : null;
+}
+
 // Candidates for a guess: transcripts in the folder, newest first, minus the ones another
 // live Claude process is writing (held: session ids from the other live records).
 export function candidates(files, held, max = 5) {
@@ -363,6 +373,8 @@ export function openCodeLabel(x) {
 //   script(name, args)  what a script of the mod prints ("locate.sh", "core/opencode.sh"),
 //                       trimmed, or null when it exits with anything but 0
 //   read(path)          a text file's content, or null
+//   session(root, pid)  optional, for a machine where each call is slow: what "locate.sh session"
+//                       prints, as it is, or null
 //   home                the home folder where the session is
 //   claude              Claude Code's folders there (claudePaths)
 //   key(path)           the file's key across machines (codexMeta)
@@ -487,9 +499,12 @@ async function findClaude(io, { harness, argv, pid, cwd, cwds, current, shown, l
   };
   let id = null;
   let via = null;
+  let told = null;
   if (live && pid) {
     const path = P.record(pid);
-    const text = await io.read(path);
+    // Where a call is slow (io.session), its record, its transcript and that one's copy come in one.
+    if (io.session) told = sessionLines(await io.session(P.root, pid));
+    const text = told ? told.text : await io.read(path);
     id = recordSession(text);
     tried.record = { what: "Live session record", detail: `${P.show(path)}${id ? ` · ${id.slice(0, 8)}` : text == null ? " missing" : " names no session"}`, ok: Boolean(id) };
     if (id) via = "record";
@@ -506,12 +521,13 @@ async function findClaude(io, { harness, argv, pid, cwd, cwds, current, shown, l
   }
   const order = () => ["argv", "record", "attach", "copy", "file", "newest"].map((k) => tried[k]).filter(Boolean);
   if (id) {
-    let file = await locate(io, "find", P.root, id);
+    if (told?.id !== id) told = null;
+    let file = told ? told.file : await locate(io, "find", P.root, id);
     if (file) {
       // Claude Code went on in a copy of the conversation under a new id (after a login to
       // another account), and its record can still name the id it left: the newest copy
       // written after that file, unless another live claude records it (issue 540).
-      const copy = await locate(io, "copy", P.root, file, String(pid ?? ""));
+      const copy = told ? told.copy : await locate(io, "copy", P.root, file, String(pid ?? ""));
       const recorded = id;
       if (copy) {
         tried.copy = { what: "Copy Claude Code went on in", detail: `${idOfFile(copy).slice(0, 8)} · the session record still names ${id.slice(0, 8)}`, ok: true };

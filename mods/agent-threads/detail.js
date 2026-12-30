@@ -169,8 +169,8 @@ export function callView(c, shell = false) {
   const input = whole ?? (c.input != null ? String(c.input) : null);
   // The whole input's length past what calls.sh printed (16,384 characters), else null.
   const inputOf = whole != null && Number(c.wholeLen) > chars(whole) ? Number(c.wholeLen) : null;
-  // calls.sh keeps a result's first OUT_CAP characters and does not say when it cut one: a
-  // result that long may have more, which its pages settle.
+  // calls.sh keeps a result's first OUT_CAP characters. A result that long may have more, which
+  // its pages settle (the output viewer, which has no pages, goes by outWhole).
   const outMore = c.out != null && outLong(c.out);
   return {
     input: input != null ? cutText(input, 0, inputOf != null) : null,
@@ -288,7 +288,7 @@ const outLong = (out) => String(out).length >= OUT_CAP && chars(String(out)) >= 
 export function bodyState(c, tab, { open = false } = {}) {
   if (!c || (c.st === "wait" && c.out == null && c.input == null)) return "Reading…";
   if (c.st === "err") return "Could not read this call";
-  if (tab === "input") return c.whole != null || c.input != null ? null : c.st === "wait" ? "Reading…" : "No input recorded";
+  if (tab === "input") return c.whole != null || c.input != null ? null : c.st === "wait" || (c.st === "ok" && c.miss === "due") ? "Reading…" : typeof c.miss === "number" ? "Could not read this call" : "No input recorded";
   if (c.out == null) return c.st === "wait" ? "Reading…" : open || c.st === "ok" ? "No result yet" : "Could not read this call";
   // A result as long as the first read keeps (OUT_CAP) may have more than its white space:
   // its pages show what it has (callView outMore).

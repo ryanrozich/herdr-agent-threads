@@ -3,8 +3,8 @@
 // session is in core/locate.js, which the session server runs too, and is given on from here.
 
 import { fmtTime } from "./core/turns.js";
-import { argvSession, candidates, claudePaths, recordSession, slug, validId } from "./core/locate.js";
-export { argvSession, candidates, claudePaths, recordSession, slug, validId };
+import { argvSession, candidates, claudePaths, recordSession, sessionLines, slug, validId } from "./core/locate.js";
+export { argvSession, candidates, claudePaths, recordSession, sessionLines, slug, validId };
 
 // What to do with a lookup result, given the session the pane shows now.
 //   r: { id, file } (file null when the id's transcript is not on disk yet), or null.
