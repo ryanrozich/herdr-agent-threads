@@ -334,14 +334,16 @@ export function ledgerItems(sessions) {
   return all;
 }
 // The rows of the turns from the i-th on (all: ledgerItems; outs: each one's ledgerTurn), with a
-// divider before each session after the first: the heading, then its steps.
-export function ledgerJoin(all, outs, from = 0) {
+// divider before each session after the first: the heading, then its steps. heads: an array
+// that takes the headings listed, in order, for totals that need no pass over every row.
+export function ledgerJoin(all, outs, from = 0, heads = null) {
   const rows = [];
   for (let i = from; i < all.length; i++) {
     const { x, si, turn } = all[i];
     if (si > 0 && turn === x.turns[0]) rows.push({ kind: "sess", key: `sess:${si}`, si, ts: turn.ts ?? null });
     const o = outs[i];
     rows.push(o.head);
+    heads?.push(o.head);
     for (const r of o.steps) rows.push(r);
   }
   return rows;

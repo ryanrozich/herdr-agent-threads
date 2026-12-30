@@ -15663,8 +15663,10 @@ export default class Threads extends View {
     this.keepListed();
     // Kept whole or not at all: Herdr can stop the draw anywhere in here. Kept before its totals, a
     // list with none stayed until the session changed, and every draw and report failed on it.
-    const L = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, feeding ? olds.map((o, si) => o ?? feedRows(this.sessions[si], si, undefined, true)) : olds), going, partial: false, feeding, left: this.sessions.reduce((n, x) => n + (this.fedNow(x) ? feedLeft(x) : 0), 0), whole: s?.loaded && !feeding ? s.turns : null };
-    L.totals = ledgerTotals(L.rows);
+    const heads = [];
+    const L = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, feeding ? olds.map((o, si) => o ?? feedRows(this.sessions[si], si, undefined, true)) : olds, heads), going, partial: false, feeding, left: this.sessions.reduce((n, x) => n + (this.fedNow(x) ? feedLeft(x) : 0), 0), whole: s?.loaded && !feeding ? s.turns : null };
+    // From the headings alone: they hold their turns' numbers (core/ledger.js addTotals).
+    L.totals = ledgerTotals(heads);
     this.ledgerShown = null;
     this.ledgerJob = null;
     this.ledgerMemo = L;
@@ -15687,9 +15689,9 @@ export default class Threads extends View {
   // the first (core/ledger.js ledgerJoin: the heading, then its steps, kept apart, so they make
   // no cycle).
   // olds: for each session, the rows of its turns before the ones held (ledger), listed ahead
-  // of the held turns' rows.
-  ledgerJoin(job, from, olds = null) {
-    if (from > 0 || !olds?.some((o) => o?.length)) return ledgerJoin(job.all, job.outs, from);
+  // of the held turns' rows. heads: takes the headings of the rows listed, those of olds too.
+  ledgerJoin(job, from, olds = null, heads = null) {
+    if (from > 0 || !olds?.some((o) => o?.length)) return ledgerJoin(job.all, job.outs, from, heads);
     const rows = [];
     let at = -1;
     for (let i = 0; i < job.all.length; i++) {
@@ -15698,10 +15700,14 @@ export default class Threads extends View {
         at = si;
         const old = olds[si] ?? [];
         if (si > 0) rows.push({ kind: "sess", key: `sess:${si}`, si, ts: old[0]?.ts ?? turn.ts ?? null });
-        for (const r of old) rows.push(r);
+        for (const r of old) {
+          rows.push(r);
+          if (r.kind === "trh") heads?.push(r);
+        }
       }
       const o = job.outs[i];
       rows.push(o.head);
+      heads?.push(o.head);
       for (const r of o.steps) rows.push(r);
     }
     return rows;
@@ -15709,8 +15715,9 @@ export default class Threads extends View {
   // Before the first build is done: the newest turns its first slice built, kept until it is.
   ledgerPart(job) {
     if (job.part) return job.part;
-    const rows = this.ledgerJoin(job, job.next + 1);
-    job.part = { key: null, sessions: job.sessions, rows, totals: ledgerTotals(rows), going: job.going, partial: true };
+    const heads = [];
+    const rows = this.ledgerJoin(job, job.next + 1, null, heads);
+    job.part = { key: null, sessions: job.sessions, rows, totals: ledgerTotals(heads), going: job.going, partial: true };
     this.ledgerShown = null;
     return job.part;
   }
