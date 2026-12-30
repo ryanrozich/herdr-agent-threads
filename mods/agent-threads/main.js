@@ -180,6 +180,8 @@ import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, end
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
+// The rows the debug report gives a detail string for, at most (report()).
+const DETAIL_ROWS = 400;
 // How often a read waiting for the window's turn (budget.js takeRead) asks again.
 const READ_TURN_MS = 40;
 // Every field of a pane that keeps a turn's key ("si:n", or a row or part key that holds one),
@@ -2145,6 +2147,11 @@ export default class Threads extends View {
     // The Trajectory draws no Chat rows, so its report builds none (they cost a draw's time
     // in a long session); its part is traj.
     const rows = !this.traj && (this.res.kind === "found" || s) ? this.rows() : [];
+    // detail is text for DETAIL_ROWS rows round the view, the newest before a draw: with one for
+    // every row, a long session's report ran the pane out of memory.
+    const [top, end] = this.viewRange ?? [rows.length, rows.length];
+    const from = Math.max(0, Math.min(rows.length - DETAIL_ROWS, Math.floor((top + end - DETAIL_ROWS) / 2)));
+    const to = Math.min(rows.length, from + DETAIL_ROWS);
     const snap = {
       pins: { list: this.pinnedAll().map((p) => ({ n: p.turn?.n ?? null, stored: p.pin.n, state: p.state, anchor: p.pin.anchor ?? null, text: p.pin.text })), top: this.topKey, view: this.view, pinnedPane: this.pinnedPane, rootH: Math.round(this.rootH), listH: Math.round(this.listH), visit: this.pinVisit, error: this.pinsError, undo: this.pinUndo.length },
       renders: this.renders ?? 0, me: this.myPane ?? null, props: Object.keys(props() ?? {}),
@@ -2177,8 +2184,10 @@ export default class Threads extends View {
       measuredWidth: this.measuredWidth ?? null, timing: this.timing ?? null, zoom: this.zoom(),
       // Round 3: each open-card part's estimate, measured height and list slot.
       parts: this.partReport(),
-      // v1 feedback: what each row and card part shows, as text.
-      detail: rows.map((r) => this.rowDetail(r)).filter(Boolean),
+      // v1 feedback: what each row and card part shows, as text, for the rows detailRows names
+      // (indexes into rows; to is one past the last).
+      detail: rows.slice(from, to).map((r) => this.rowDetail(r)).filter(Boolean),
+      detailRows: { from, to, of: rows.length },
       counts: this.sessions.length ? this.counts() : null,
       headerButtons: this.headerButtons().map((b) => `${b[0]}${b[6] ? `[${b[6]}]` : ""}${b[5] != null ? `(${b[5]})` : ""}${b[4] ? ":on" : ""}${b[7] ? ":dot" : ""}${b[8] ? ":off" : ""}|${b[2]}`),
       headerLayout: this.headerLayout(), badgeTip: this.badgeTip(),
@@ -2211,11 +2220,12 @@ export default class Threads extends View {
     };
     const text = JSON.stringify(snap);
     if (text === this.lastReport) return;
-    this.lastReport = text;
     // Side panes read the same terminal as their Chat: each reports under its own key
     // ("<terminal>:pinned", "<terminal>:trajectory"), so the Chat's entry is never overwritten.
     const key = this.pinnedPane ? `${this.terminal}:pinned` : this.trajPane ? `${this.terminal}:trajectory` : this.terminal;
     setShared("threads.debug", { ...(shared("threads.debug") ?? {}), [key]: snap });
+    // Only now: a publish that threw is tried again at the next tick.
+    this.lastReport = text;
   }
 
   // One row or card part as text for the debug report: "turn#3 p2/r3 h89 cmd:/review-pr",
