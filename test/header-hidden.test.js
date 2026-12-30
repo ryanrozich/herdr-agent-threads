@@ -8,8 +8,9 @@ import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { H, setup, fakeMachine, draw, frame as drawFrame } from "./render-harness.js";
 import { ID2, claudeOn, cleanup, endServer, ends, idle, older, pageUntil, paneOn, place, promptLine, secondPane, session, sleep, tallies, turnLines, waitFor } from "./endwin-harness.js";
-import { cutHead, droppedOf, hiddenBefore, sessionBytes, trim } from "../mods/agent-threads/budget.js";
-import { COUNT_GAP, WIN_KEEP } from "../mods/agent-threads/endwin.js";
+import { cutHead, droppedOf, forgetSize, hiddenBefore, hiddenDue, hiddenMoved, openTail, sessionBytes, setHidden, trim } from "../mods/agent-threads/budget.js";
+import { apply, newSession } from "../mods/agent-threads/core/turns.js";
+import { COUNT_GAP, WIN_KEEP, winOf } from "../mods/agent-threads/endwin.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 
 setup();
@@ -80,7 +81,7 @@ test("no figure changes at any page as the older turns load, to the first one", 
 }, 60000);
 
 test("no figure changes when the pane lets turns go, by itself or for room, and nothing is asked for it", async () => {
-  const { v, cx, s, st, seen, look } = await opened(session(700, mail((k) => k % 5 === 0)));
+  const { v, cx, s, st, seen, look } = await opened(session(700, mail((k) => k % 5 === 0, (k) => k % 7 === 0 && k % 5 !== 0)));
   look();
   expect(await pageUntil(v, cx, () => s.turns.length >= 400, () => place(v, "0:1", "0:1"))).toBe(true);
   look();
@@ -227,11 +228,22 @@ test("a server that gives no number is not asked again at every draw", async () 
   const { v, cx } = await paneOn("m1/t4");
   expect(v.current().file).toBe(file);
   const { says, look } = reading(v, cx);
+  // The pause after one that brought none: longer than the test, and over() ends it.
+  v.olderWait = [600000];
+  const over = () => { winOf(v.current()).tally.wait = 0; };
   for (let i = 0; i < 30; i++) { expect(look()).toBe("295 turns · 5 hidden"); await sleep(5); }
   expect(tallies(st).length).toBe(1);
   deaf = false;
+  over();
   expect(await says("270 turns · 30 hidden")).toBe("270 turns · 30 hidden");
   expect(tallies(st).length).toBe(2);
+  // A page with none: the number of more turns than are not loaded now does not stand.
+  deaf = true;
+  expect(await pageUntil(v, cx, () => droppedOf(v.current()) < 250, () => place(v, "0:1", "0:1"))).toBe(true);
+  place(v, "0:80", "0:80");
+  expect(look()).toBe("290 turns · 10 hidden");
+  deaf = false;
+  expect(await says("270 turns · 30 hidden")).toBe("270 turns · 30 hidden");
 }, 60000);
 
 test("a live session that grows keeps the number of the turns not loaded, with no request for it", async () => {
@@ -274,6 +286,14 @@ test("a server that was replaced: the number is the new one's", async () => {
   v.read(cx);
   expect(await says("272 turns · 68 hidden")).toBe("272 turns · 68 hidden");
   expect(hiddenBefore(s)).toBe(droppedOf(s) / 5);
+  // More than one reply holds, with no turn in common: its page's number, with no other request.
+  appendFileSync(file, turnLines(341, 1000, src));
+  st.replace();
+  v.read(cx);
+  expect(await says("800 turns · 200 hidden")).toBe("800 turns · 200 hidden");
+  expect(s.turns.length).toBeLessThan(660);
+  expect(hiddenBefore(s)).toBe(droppedOf(s) / 5);
+  expect(tallies(st)).toEqual([]);
 }, 60000);
 
 test("a session above a /clear: its hidden turns not loaded are in the hidden count, and the turn figure is the newer one's", async () => {
@@ -307,6 +327,31 @@ test("with every turn hidden, loaded or not, the empty list counts them all", as
   expect(said).toContain("No user messages yet");
   expect(said).toContain("No user messages in this session yet. 200 agent messages are hidden.");
 }, 60000);
+
+test("a number of an older state than a change among the turns not held is not the last word, and a turn let go of that changes later asks too", () => {
+  const s = newSession("s", "/w/s.jsonl");
+  for (let k = 1; k <= 6; k++) { apply(s, { k: "p", o: "human", t: `step ${k}`, ts: null }); }
+  openTail(s, 10);
+  expect([hiddenBefore(s), hiddenDue(s)]).toEqual([null, true]);
+  hiddenMoved(s, 7);
+  setHidden(s, 3, "[]", 5);
+  expect([hiddenBefore(s), hiddenDue(s)]).toEqual([3, true]);
+  setHidden(s, 4, "[]", 7);
+  hiddenMoved(s, 7);
+  expect([hiddenBefore(s), hiddenDue(s)]).toEqual([4, false]);
+  // The turn that goes is of the state the pane has read, older than the number's.
+  cutHead(s, 1);
+  expect([droppedOf(s), hiddenBefore(s), hiddenDue(s)]).toEqual([11, 4, false]);
+  hiddenMoved(s, 6);
+  expect([hiddenBefore(s), hiddenDue(s)]).toEqual([4, true]);
+  // Opened at its end again, and started over.
+  openTail(s, 12);
+  expect([hiddenBefore(s), hiddenDue(s)]).toEqual([null, true]);
+  setHidden(s, 4, "[]", 7);
+  forgetSize(s);
+  openTail(s, 10);
+  expect([hiddenBefore(s), hiddenDue(s)]).toEqual([null, true]);
+});
 
 // The server alone.
 const servers = [];
@@ -401,6 +446,8 @@ test("a session that changes while the count pauses: the number is of the state 
   expect([r.count, r.rest.count, r.rest.hidden]).toEqual([310, 305, 6]);
   during = null;
   expect((await ask({ limit: 1 })).ok.cursor).toEqual(r.cursor);
+  // The rules it was counted for before: turn 300 is counted again, now that it has its reply.
+  expect((await ask({ limit: 5, senders: [] })).ok.rest).toMatchObject({ count: 305, hidden: 6 });
 });
 
 test("a file replaced while the count pauses: the page and its number are of the new one, and its token is refused", async () => {
