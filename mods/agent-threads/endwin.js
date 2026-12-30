@@ -961,7 +961,7 @@ export async function renewOpen(p, s, t, caps, io) {
   return true;
 }
 // Whether a pane on s looks at turns before the newest: one that wants every turn, a Pinned pane
-// with pins of s in its run, or a reader who is not following.
+// with a pin of s that does not come by itself, or a reader who is not following.
 const stays = (s, p) => sideOn(s, p) || panesOn(s, p).some((x) => (pinsOnly(x) ? pinSpare(x, s) < Infinity : !x.follow));
 
 const clock = () => globalThis.performance?.now?.() ?? Date.now();
@@ -1007,7 +1007,7 @@ export function renewIn(p, s, t) {
   let grew = false;
   if (same) {
     cutHead(t, cut - start);
-    const k = cutHead(s, start - cut);
+    const k = letGoNow(s, Math.max(0, start - cut), p);
     if (k) p.trimmedAll(s, k);
     // Newest first: past the time, it is the older turns that are built again.
     const until = clock() + ALIKE_MS;
