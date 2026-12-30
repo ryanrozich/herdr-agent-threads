@@ -153,7 +153,7 @@ import {
 } from "./ledger.js";
 import { scriptPage, serverPage, msgRows, outWhole } from "./pages.js";
 import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, copyNow, msgOf } from "./pagepane.js";
-import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, TABS_TIGHT_W, sheetTab, tabsExtra, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
+import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, TABS_TIGHT_W, sheetTab, tabsExtra, detailButtons, dollarRows, dollarText, bodyState, callHead, callRead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import { seekArgs, thinkArgs, thinkingFromWire, PROMPT_HEAD } from "./core/thinking.js";
 import { stepsFromWire } from "./core/steps.js";
 import {
@@ -175,6 +175,7 @@ import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBy
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedList, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
 import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
+import { apartOf } from "./core/held.js";
 import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, pagesOn, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
@@ -269,7 +270,7 @@ function callLines(stdout, id) {
     if (!x || x.id !== id) continue;
     c ??= {};
     if (x.k === "in") Object.assign(c, { input: String(x.in ?? ""), inTs: x.ts ?? null });
-    if (x.k === "out") Object.assign(c, { out: String(x.out ?? ""), err: x.err === true, lines: Number(x.lines) || 0, chars: Number.isInteger(x.chars) ? x.chars : null, outTs: x.ts ?? null, ms: Number.isFinite(x.ms) ? x.ms : null });
+    if (x.k === "out") Object.assign(c, { out: String(x.out ?? ""), err: x.err === true, good: x.err === false, lines: Number(x.lines) || 0, chars: Number.isInteger(x.chars) ? x.chars : null, outTs: x.ts ?? null, ms: Number.isFinite(x.ms) ? x.ms : null });
     if (x.k === "whole") Object.assign(c, { whole: String(x.in ?? ""), wholeLen: Number(x.len) || 0 });
   }
   return c;
@@ -468,6 +469,9 @@ const ROOM_WEIGHT = 1000;
 const ROOM_FIRST = 400;
 const ROOM_STILL = 200;
 const ROOM_WAIT = 1500;
+// On the way back from the bottom of the tab the Chat and the new pane are drawn anew together,
+// and the width it was split at held for 170 ms on the rig: the first width must hold this long.
+const ROOM_BACK = 600;
 // How long the Trajectory pane's width stays held (threads.trajWidth) after the probe ends: the
 // fitted width's resize, and the pane measuring it.
 const TRAJ_W_HOLD = 1500;
@@ -2448,12 +2452,16 @@ export default class Threads extends View {
   setSenders(rules, list, count, cx = null) {
     this.senderCount = count;
     this.senderList = list;
+    const first = this.senderListVer == null;
     this.senderListVer = (this.senderListVer ?? 0) + 1;
     const ssig = JSON.stringify(rules.map((r) => [r.n, r.re.source, r.label]));
-    if (ssig !== (this.sendersSig ?? "[]")) {
+    const changed = ssig !== (this.sendersSig ?? "[]");
+    // The server's rows of the turns not held are marked by the rules too: asked for again. Also
+    // at the first rules read, if none: rows that came before were asked for without any
+    // (feedSenders), so they have the marks another client's rules gave them.
+    if (changed || first) for (const s of this.sessions ?? []) feedStale(s, 1);
+    if (changed) {
       this.sendersSig = ssig; this.senders = rules; this.sendersVer++; this.remark(cx);
-      // The server's rows of the turns not held are marked by the rules too: asked for again.
-      for (const s of this.sessions ?? []) feedStale(s, 1);
       // And so is which of a search's matches are hidden.
       if (this.query) this.askSearch(cx);
     }
@@ -3298,7 +3306,7 @@ export default class Threads extends View {
     const si = this.sessions.indexOf(m.s);
     const k = droppedOf(m.s) - m.dropped;
     if (k) this.shiftKeys(si, k);
-    const key = k ? shiftKey(m.key, si, k) : m.key;
+    const key = k ? shiftKey(m.key, si, k, apartOf(m.s.turns)) : m.key;
     if (key && !this.follow && !this.toBottom && !this.scrollTo) this.scrollTo = { key, how: "top" };
   }
 
@@ -4060,8 +4068,11 @@ export default class Threads extends View {
     const caps = capsOn(s.on);
     return droppedOf(s) + (this.olderAll(s) || sideOn(s, this) ? 0 : letGo(s, caps, this, false));
   }
-  // The sender rules as the settings file has them, for the server to mark the turns by.
+  // The sender rules as the settings file has them, for the server to mark the turns by. Null
+  // before any were read (also with a file that does not parse since the pane opened): none are
+  // sent then, and the session keeps those another client gave it.
   feedSenders() {
+    if (this.senderListVer == null) return null;
     const m = this.feedSendersMemo;
     if (m?.ver === this.senderListVer) return m.list;
     const list = (this.senderList ?? []).map((r) => ({ name: r.name, ...(r.prefix ? { prefix: r.prefix } : {}), ...(r.pattern ? { pattern: r.pattern } : {}), ...(r.on ? {} : { on: false }) }));
@@ -4071,7 +4082,8 @@ export default class Threads extends View {
   // The ones of them that run, for a search (search.js setRules).
   searchSenders() {
     const m = this.searchSendersMemo;
-    if (m?.ver === this.senderListVer) return m.list;
+    // With no m and no rules read yet both sides are undefined.
+    if (m && m.ver === this.senderListVer) return m.list;
     const list = (this.senderList ?? []).filter((r) => r.rule && r.on).map((r) => (r.prefix ? { prefix: r.prefix } : { pattern: r.pattern }));
     this.searchSendersMemo = { ver: this.senderListVer, list };
     return list;
@@ -4483,8 +4495,9 @@ export default class Threads extends View {
   // After trim() let go of k turns of session si: every field on TURN_KEYED names the same turn
   // under its new number, and a key of a turn that went is dropped (budget.js shiftKey).
   shiftKeys(si, k) {
-    this.sweepLedger(this.sessions[si]);
-    this.moveKeys((x) => shiftKey(x, si, k));
+    const s = this.sessions[si];
+    this.sweepLedger(s);
+    this.moveKeys((x) => shiftKey(x, si, k, apartOf(s?.turns)));
   }
   // The same walk for any rewrite of a key, sh: the key's new text, or null for a turn that went.
   moveKeys(sh) {
@@ -6163,7 +6176,7 @@ export default class Threads extends View {
             if (!x || typeof x.id !== "string" || !job.ids.includes(x.id)) continue;
             const c = got.get(x.id) ?? {};
             if (x.k === "in") Object.assign(c, { input: String(x.in ?? ""), inTs: x.ts ?? null });
-            if (x.k === "out") Object.assign(c, { out: String(x.out ?? ""), err: x.err === true, lines: Number(x.lines) || 0, chars: Number.isInteger(x.chars) ? x.chars : null, outTs: x.ts ?? null, ms: Number.isFinite(x.ms) ? x.ms : null });
+            if (x.k === "out") Object.assign(c, { out: String(x.out ?? ""), err: x.err === true, good: x.err === false, lines: Number(x.lines) || 0, chars: Number.isInteger(x.chars) ? x.chars : null, outTs: x.ts ?? null, ms: Number.isFinite(x.ms) ? x.ms : null });
             got.set(x.id, c);
           }
         } catch { ok = false; }
@@ -6654,9 +6667,9 @@ export default class Threads extends View {
     if (!panes().some((p) => p.pane === a.made)) { this.splitAsk = null; return; }
     const at = Date.now();
     const w = shared(WIDTH_KEY)?.[a.made];
-    const late = at - a.probeAt > ROOM_WAIT;
-    if (Number.isFinite(w) && a.seen?.w !== w) a.seen = { w, at };
-    const still = a.seen && at - a.seen.at >= ROOM_STILL && at - a.probeAt >= ROOM_FIRST;
+    if (Number.isFinite(w) && a.seen?.w !== w) a.seen = { w, at, hold: a.want && !a.seen ? ROOM_BACK : ROOM_STILL };
+    const late = at - a.probeAt > ROOM_WAIT && !(a.seen?.hold === ROOM_BACK && at - a.seen.at < ROOM_BACK);
+    const still = a.seen && at - a.seen.at >= a.seen.hold && at - a.probeAt >= ROOM_FIRST;
     if (!still && !late) {
       if (cx?.timer && !this.roomTimer) { this.roomTimer = true; this.after(cx, 50, (cx) => { this.roomTimer = false; this.settleSplit(cx); }); }
       return;
@@ -6670,7 +6683,14 @@ export default class Threads extends View {
     // Not measured in time: the width asked for, as before.
     if (!a.seen) { run("layout.resize", { id: a.made, px: a.px }); return; }
     const me = this.me();
-    const fit = trajFit(a.chat, a.px, a.seen.w + PANE_FRAME, this.trajKeep(me, a.made));
+    const room = a.seen.w + PANE_FRAME;
+    const keep = this.trajKeep(me, a.made);
+    // Back from the bottom of the tab (openTraj): the width it had, as far as the terminals have
+    // it to give. The Chat gives no more for it than for any other Inspector.
+    const want = a.want ? Math.max(a.px, Math.min(a.want, room - keep)) : a.px;
+    // A Chat under TRAJ_SPLIT_MIN is not cut in two for one: with no more room, it shows it itself.
+    // The probe measures up to a few px less than the row has (its weight beside the terminals').
+    const fit = a.want && a.chat < TRAJ_SPLIT_MIN && room - keep < Math.min(a.want, TRAJ_SPLIT_MIN) - 8 ? null : trajFit(a.chat, want, room, keep);
     if (!fit) {
       // At a px it gives no weight to its neighbour as it closes (Herdr gives a closed pane's
       // weight to the pane before it, the Chat).
@@ -15648,7 +15668,7 @@ export default class Threads extends View {
       layout: { side: shape.side, detailW: shape.detailW, listW: shape.listW }, detailKept: this.dkeep?.[this.dock()] ?? null,
       listH: this.tlistH != null ? Math.round(this.tlistH) : null, rowsLeft: rowsLeft(this.tlistH),
       rows: shown.length, sel: shown[i]?.key ?? null, fails: this.failCount(L, shown, i), filter: this.tfilter,
-      detail: this.detailOpen() && shown[i] ? detailOf(shown[i]) : null,
+      detail: this.detailOpen() && shown[i] ? detailOf(shown[i], callRead(this.dwant ? this.calls.get(this.dwant.key) : null)) : null,
       call: this.dwant ? this.callReport(shown[i]) : null,
       // The selected row's tabs and the one shown, and what a figures tab says (tabview.js).
       tabs: this.detailOpen() && shown[i] ? this.tabReport(shown[i]) : null,
@@ -15693,7 +15713,11 @@ export default class Threads extends View {
     // Last left along the bottom: it opens there (dock.js).
     if (cx && !this.splitAsk && this.dockOpen(cx)) return true;
     const me = this.me();
-    if (!me || this.pw() < TRAJ_SPLIT_MIN) { this.enterTraj(); return true; }
+    // Back from the bottom of the tab (dock.js) a Chat of any width gets it at its right again, on
+    // the room of the terminals beside it (settleTraj). Not one under its column: nothing is
+    // measured there.
+    const aside = this.dockAsk === "right" && !this.stacked();
+    if (!me || (this.pw() < TRAJ_SPLIT_MIN && !aside)) { this.enterTraj(); return true; }
     if (this.splitAsk) return true;
     // The kept width, or TRAJ_COL, held to what the Chat can give (its 240 px floor). The
     // Chat at that px first, and both stay at px while the Trajectory is open (pinPx). An open
@@ -15707,7 +15731,7 @@ export default class Threads extends View {
     const chat = this.pinPx(me, back, !stack);
     if (stack) this.rowForget(null);
     const px = trajColumn(chat, this.keptTrajWidth() ?? TRAJ_COL);
-    this.splitAsk = { before: panes().map((p) => p.pane), px, chat, back: null, map: TRAJ_MAP_KEY, until: Date.now() + 4000, stack };
+    this.splitAsk = { before: panes().map((p) => p.pane), px, chat, back: null, map: TRAJ_MAP_KEY, until: Date.now() + 4000, stack, ...(aside ? { want: this.keptTrajWidth() ?? (chat < TRAJ_SPLIT_MIN ? TRAJ_COL : px) } : {}) };
     // The widths the new pane passes through on its way (settleTraj) are not the owner's.
     this.holdTrajWidth(5000);
     this.trajOpen = true;
@@ -15801,6 +15825,8 @@ export default class Threads extends View {
     if (!this.terminal || this.launcher || this.pinnedPane) return false;
     if (!this.trajPane) this.trajOpen = Boolean(this.trajPaneOpen());
     if (!this.trajPane && !this.trajOpen) return false;
+    // The row a dock move left goes first: a turn picked in the Chat since then is taken over it.
+    if (this.dockSaw) this.dockSeat();
     const map = shared(SEL_KEY) ?? {};
     const e = map[this.terminal];
     const from = this.trajPane ? "chat" : "trajectory";
@@ -15834,6 +15860,9 @@ export default class Threads extends View {
         return false;
       }
     }
+    // A Chat a dock move opened is on its newest turn first: sent, it would take the Inspector off
+    // its row.
+    if (!this.trajPane && this.keepDue()) return false;
     const mine = this.trajPane ? this.turnOfRow(this.tsel) : this.sel;
     // Sent again when another turn comes in under the same number (its id), and not before the
     // turn is read: an entry with no id is left by the other pane.
@@ -16468,10 +16497,11 @@ export default class Threads extends View {
   // the $ line, a slice of at most two lines' characters.
   callDetail(t, d, r, inks, right, width) {
     const mono = this.mono();
+    const c = this.calls.get(this.dwant.key) ?? null;
+    d = detailOf(r, callRead(c)) ?? d;
     const k = d.kind ? LEDGER_KINDS[d.kind] : null;
     const ink = k ? inks[k.ink] ?? t.dim : t.muted;
     const tagInk = d.kind === "failed" ? t.blocked : ink;
-    const c = this.calls.get(this.dwant.key) ?? null;
     const v = c?.view ?? null;
     const open = Boolean(r.open) || r.lk === "running" || r.lk === "noresult";
     const { kind, tabs, tab } = this.rowTabs(r, true);
