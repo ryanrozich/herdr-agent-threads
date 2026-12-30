@@ -11,7 +11,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { droppedOf } from "./budget.js";
 import { ICON } from "./shared.js";
-import { rowTabs, tabKind, tabNow, stepTab, sheetTab, TAB_FIRST, THINK_PAGE } from "./detail.js";
+import { rowTabs, tabKind, tabNow, stepTab, sheetTab, callRead, TAB_FIRST, THINK_PAGE } from "./detail.js";
 import { harnessOfFile } from "./harness.js";
 import { keepsThinking, mayThink, readThinking, showsThinking, thinkingView, thinkChunks, PROMPT_HEAD } from "./core/thinking.js";
 import { keepsSteps, subFile, newSteps, readSteps, stepList, stepsView } from "./core/steps.js";
@@ -86,7 +86,9 @@ export class TabViewMethods {
     // on the row, so Timing is made from it, and its counts come with the turn once it is back.
     if (!s || (!turn && !(tab === "timing" && r.old))) return null;
     const dropped = droppedOf(s);
-    const k = `${r.key}|${tab}|${s.file ?? ""}|${s.turns.length}.${dropped}.${s.version ?? 0}|${Object.keys(turn?.usage ?? {}).length}|${turn?.model ?? ""}|${turn?.effort ?? ""}|${r.by ?? ""}`;
+    // The call as the pane read it: its outcome and its time, where the reader knows neither.
+    const read = tab === "timing" && r.call && s.file ? callRead(this.calls?.get(this.callKey(s, r.call))) : null;
+    const k = `${r.key}|${tab}|${read ? `${read.failed}.${read.good}.${read.ms}.${read.pending ?? ""}` : ""}|${s.file ?? ""}|${s.turns.length}.${dropped}.${s.version ?? 0}|${Object.keys(turn?.usage ?? {}).length}|${turn?.model ?? ""}|${turn?.effort ?? ""}|${r.by ?? ""}`;
     if (this.dsheet?.k === k && this.dsheet.r === r) return this.dsheet.sheet;
     let sheet;
     if (tab === "timing") {
@@ -94,7 +96,7 @@ export class TabViewMethods {
       // session's own number.
       const h = this.headOf(r);
       const hn = h ? { ...h, n: h.old ? h.n : h.n + dropped } : null;
-      sheet = r.kind === "trh" ? turnTiming(hn) : callTiming(hn, r);
+      sheet = r.kind === "trh" ? turnTiming(hn) : callTiming(hn, r, read);
     } else sheet = r.kind === "trh" ? turnSheet(s, turn, { dropped }) : stepSheet(s, turn, r.by ?? null, { dropped });
     this.dsheet = { k, r, sheet };
     return sheet;
