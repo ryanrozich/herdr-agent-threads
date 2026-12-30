@@ -12,7 +12,7 @@ import { cutHead, droppedOf, freshSums, measure, sumsBefore } from "../mods/agen
 import { apply, newSession, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
 import { askSums, checkSums, sumsDue, sumsMoved } from "../mods/agent-threads/oldsums.js";
 import { fromWire } from "../mods/agent-threads/server/protocol.js";
-import { claudeOn, cleanup, endServer, idle, older, paneOn, session, waitFor } from "./endwin-harness.js";
+import { claudeOn, cleanup, endServer, idle, older, paneOn, secondPane, session, waitFor } from "./endwin-harness.js";
 import { fakeMachine, frame, H, setup } from "./render-harness.js";
 
 setup();
@@ -147,6 +147,26 @@ test("a draw asks for the sums, with no timer", async () => {
   expect(v.olderNow()).toBe(false);
 });
 
+test("the answer has the other panes on the session draw too", async () => {
+  let answer;
+  const gate = new Promise((go) => { answer = go; });
+  const { oc, st, v, cx, s, cut, says } = await open({ on: async () => { await gate; return null; } });
+  const b = await secondPane("m1/t4");
+  expect(b.v.current()).toBe(s);
+  oc.step(2);
+  oc.ask(31);
+  v.read(cx);
+  expect(await waitFor(() => idle(v) && cut + s.turns.length === 31)).toBe(true);
+  v.olderCheck(cx);
+  expect(await waitFor(() => st.open === 1)).toBe(true);
+  // The other pane drew after the read, with the figures of before.
+  b.v.shareDue = false;
+  expect(says()[1]).toBe(1);
+  answer();
+  expect(await waitFor(() => says()[1] === 2 && !st.open)).toBe(true);
+  expect(await waitFor(() => b.v.shareDue)).toBe(true);
+});
+
 // Asking makes the server look at the database too. If that alone made the waiting turns new, the
 // pane would be sent them, ask again, and so on.
 test("with nothing new, no turn comes again and nothing is asked again", async () => {
@@ -273,7 +293,7 @@ test("an answer from before the session's state is asked for again at once", asy
 });
 
 // A pane's part: its draws ask, and run what they start.
-const pane = (x) => { const p = { asks: [], drawn: 0, endIo: () => x, forgotten: false, resting: false }; const cx = { spawn: (f) => { p.asks.push(f(cx)); }, notify() { p.drawn++; } }; return { p, cx }; };
+const pane = (x) => { const p = { asks: [], drawn: 0, endIo: () => x, forgotten: false, resting: false, told: 0, tellSharers() { p.told++; } }; const cx = { spawn: (f) => { p.asks.push(f(cx)); }, notify() { p.drawn++; } }; return { p, cx }; };
 
 test("only a turn that came asks, once at a time, and only in OpenCode", async () => {
   const s = held();
@@ -322,7 +342,7 @@ test("a slow question leaves the figures out, once and with a draw, until someth
   checkSums(s, a.p, a.cx);
   expect([a.p.drawn, sumsBefore(s).tools]).toEqual([0, 3]);
   later(6000, () => checkSums(s, a.p, a.cx));
-  expect([a.p.drawn, sumsBefore(s)]).toEqual([1, null]);
+  expect([a.p.drawn, a.p.told, sumsBefore(s)]).toEqual([1, 1, null]);
   // A page of older turns brought them.
   freshSums(s, rest.sums);
   later(7000, () => checkSums(s, a.p, a.cx));

@@ -38,7 +38,7 @@ export function sumsDue(s) {
 export function checkSums(s, p, cx) {
   if (!sumsDue(s)) {
     const o = OUT.get(s);
-    if (o && !o.slow && Date.now() - o.at > SLOW) { o.slow = true; staleSums(s); cx.notify(); }
+    if (o && !o.slow && Date.now() - o.at > SLOW) { o.slow = true; staleSums(s); cx.notify(); p.tellSharers(s); }
     return;
   }
   const mine = { p, at: Date.now() };
@@ -46,6 +46,8 @@ export function checkSums(s, p, cx) {
   cx.spawn(async (cx) => {
     try { await askSums(s, p.endIo(s, cx)); } finally { if (OUT.get(s) === mine) OUT.delete(s); }
     if (!p.forgotten && !p.resting) cx.notify();
+    // The other panes on s show the same figures, and may have nothing else to draw for.
+    p.tellSharers(s);
   });
 }
 // How often the sums are asked for at a time, when the turns before the ones held become more or
