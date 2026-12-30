@@ -1,4 +1,4 @@
-// bun test: a turn too large for one reply comes in pieces (main.js heldTurn). On a slow link a
+// bun test: a turn too large for one reply comes in pieces (main.js serverTurn). On a slow link a
 // piece can take longer than the 4 s a pane gives its own work: the read waits for a reply then,
 // and is not one that stopped (watchRead). Against the server's real code, on a clock that is
 // moved on for each piece. Made-up sessions only.
@@ -86,11 +86,45 @@ test("a piece that never comes still ends the read, after the time a call to ano
   v.read(cx);
   expect(await waitFor(() => out === 1)).toBe(true);
   const gen = v.readGen;
-  for (let i = 0; i < 149; i++) { ahead += 1000; v.watchRead(cx); }
+  for (let i = 0; i < 120; i++) { ahead += 1000; v.watchRead(cx); }
   expect(v.readGen).toBe(gen);
-  for (let i = 0; i < 3; i++) { ahead += 1000; v.watchRead(cx); }
+  for (let i = 0; i < 35; i++) { ahead += 1000; v.watchRead(cx); }
   expect(v.readGen).toBeGreaterThan(gen);
   // Read again from where it was, and whole.
   expect(await waitFor(() => s.turns.at(-1).prompt === "prompt 5" && !v.reading)).toBe(true);
   expect(s.error ?? null).toBe(null);
+});
+
+test("a read cut off once the pieces are here is found after 4 s, as any stop in the pane's own work", async () => {
+  const { v, cx, more, s } = await open();
+  const turn = v.serverTurn.bind(v);
+  let cut = 0;
+  // As an interrupt in the middle of the step: the task ends there, with no catch and no finally.
+  v.serverTurn = async (...a) => { const t = await turn(...a); return cut++ ? t : new Promise(() => {}); };
+  slow(v, cx, 1000);
+  more();
+  v.read(cx);
+  expect(await waitFor(() => cut === 1)).toBe(true);
+  const gen = v.readGen;
+  expect(v.readWaiting).toBe(false);
+  for (let i = 0; i < 6; i++) { ahead += 1000; v.watchRead(cx); }
+  expect(v.readGen).toBeGreaterThan(gen);
+  expect(await waitFor(() => s.turns.at(-1).prompt === "prompt 5" && !v.reading)).toBe(true);
+});
+
+test("a late piece of a read that was dropped leaves the marks of the read after it alone", async () => {
+  const { v, cx, more, s } = await open();
+  const hook = H.rpcHook;
+  let late = null;
+  H.rpcHook = (on, req) => (req.op === "turn" && !late ? new Promise((r) => { late = () => r(hook(on, req)); }) : hook(on, req));
+  more();
+  v.read(cx);
+  expect(await waitFor(() => late != null)).toBe(true);
+  for (let i = 0; i < 155; i++) { ahead += 1000; v.watchRead(cx); }
+  expect(await waitFor(() => s.turns.at(-1).prompt === "prompt 5" && !v.reading)).toBe(true);
+  // A read that is applying what it got, when the piece comes at last.
+  Object.assign(v, { readWaiting: false, readBeat: 1 });
+  late();
+  await sleep(100);
+  expect([v.readWaiting, v.readBeat]).toEqual([false, 1]);
 });
