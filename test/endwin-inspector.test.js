@@ -12,7 +12,7 @@ import { BUDGET, droppedOf, holdSession, leaveWindow, openTail, rowsOf, shedRows
 import { WIN_KEEP } from "../mods/agent-threads/endwin.js";
 import { feedOf, feedPull, feedReady } from "../mods/agent-threads/ledgerfeed.js";
 import { parseSeq } from "../mods/agent-threads/server/protocol.js";
-import { COMPACT_W, compactRow, detailOf } from "../mods/agent-threads/ledger.js";
+import { COMPACT_W, compactRow, detailOf, ledgerTotals } from "../mods/agent-threads/ledger.js";
 
 setup();
 afterEach(cleanup);
@@ -36,14 +36,45 @@ const heads = (v) => v.ledger().rows.filter((r) => r.kind === "trh");
 // Each heading's number as its row shows it.
 const nos = (v) => heads(v).map((r) => r.no ?? r.n);
 const seq = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+// A list is built in one go here, however slow the machine: slices have a test of their own.
+const whole = (p) => { p.v.buildMax = () => Infinity; return p; };
 async function chatAndSide(n, st = {}) {
   const m = fakeMachine("m1");
   const file = claudeOn(m, session(n));
   endServer("m1", st);
   const { v, cx } = await paneOn("m1/t4");
-  const side = await secondPane("m1/t4", "trajectory");
+  const side = whole(await secondPane("m1/t4", "trajectory"));
   return { v, cx, side: side.v, scx: side.cx, s: v.current(), st, file };
 }
+
+test("a very long session's rows are listed a slice a draw, and the list before stays with its counts waiting until they are whole", async () => {
+  const { side, scx, s } = await chatAndSide(700);
+  expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+  const want = side.ledger();
+  // Drawn anew, with no time for a slice: a turn at least each draw.
+  Object.assign(side, { ledgerMemo: null, ledgerJob: null, ledgerShown: null, buildMax: () => -1 });
+  feedOf(s).lists.clear();
+  draw(side, scx);
+  const first = side.ledgerPart(side.ledgerJob);
+  expect(first.partial).toBe(true);
+  let draws = 1;
+  while (!side.ledgerMemo && draws < 2000) { draw(side, scx); draws++; }
+  expect(draws).toBeGreaterThan(200);
+  expect(draws).toBeLessThan(710);
+  const L = side.ledger();
+  expect([L.partial, L.feeding]).toEqual([false, false]);
+  expect(L.rows.map((r) => r.key)).toEqual(want.rows.map((r) => r.key));
+  expect(L.totals).toEqual(want.totals);
+  expect(L.totals).toEqual(ledgerTotals(L.rows));
+  // A turn that is written does not make the rows of the turns not held again.
+  const old = feedOf(s).lists.get(0).rows;
+  s.version++;
+  draws = 0;
+  while ((side.ledgerJob || !draws) && draws < 2000) { draw(side, scx); draws++; }
+  expect(draws).toBeLessThanOrEqual(50);
+  expect(side.ledger().rows.length).toBe(2100);
+  expect(feedOf(s).lists.get(0).rows).toBe(old);
+}, 60000);
 
 test("a Trajectory beside the Chat lists every turn of a 700-turn session while the pane holds its newest 50, and asks for no page before", async () => {
   const { v, side, scx, s, st } = await chatAndSide(700);
@@ -119,7 +150,7 @@ test("a Trajectory pane that reads the session itself opens at its end and lists
   const m = fakeMachine("m1");
   claudeOn(m, session(130));
   const st = endServer("m1");
-  const { v, cx } = await paneOn("m1/t4", undefined, "trajectory");
+  const { v, cx } = whole(await paneOn("m1/t4", undefined, "trajectory"));
   const s = v.current();
   expect(s.loaded).toBe(true);
   expect(droppedOf(s)).toBe(80);

@@ -141,7 +141,7 @@ import { edgeStrip, edgeMove, edgeUp, edgeDebug } from "./detail-edge.js";
 import { MOD } from "./name.js";
 import { needleOf, laterRepeats, hiddenRepeat, newSearch, searchSlice, rowCells, typed, rowReader, scrollOf, linesTo, jumpTold, TOLD_MS, JUMP_MS, JUMP_SLICE_MS } from "./termjump.js";
 import {
-  LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, ledgerTurn, headParts, ledgerTotals, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN,
+  LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, ledgerTurn, headParts, ledgerTotals, newTotals, addTotals, joinTotals, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN,
   WIDE_MIN, trajInks, SUB_ALPHA, ALL_ROWS, filterRows, filterButtons, toggleFilter, ledgerStatus, detailOf, turnRunning, slantPoints, sessionHasEnds,
   BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds, startCol, stopSign, lastSeen, STOP_QUIET_MS, rowNear,
 } from "./ledger.js";
@@ -166,7 +166,7 @@ import { isDiagram, drawDiagram } from "./diagram.js";
 import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
-import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
+import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedList, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
 import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
 import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue } from "./endwin.js";
@@ -15695,8 +15695,19 @@ export default class Threads extends View {
       job.outs[job.next--] = out;
       if (job.next >= 0 && now() > until) break;
     }
+    // The rows of the turns before the ones held, from each session's server, a slice a draw too
+    // (ledgerfeed.js feedList). Not ready for a session whose rows have not all come (feeding: the
+    // list has the held turns' rows and the newest of the others that are here, and its counts
+    // wait, ledgerHeld).
+    const olds = [];
+    let more = job.next >= 0;
+    for (let si = 0; si < this.sessions.length && !more; si++) {
+      const x = this.sessions[si];
+      olds.push(this.fedNow(x) ? feedList(x, si, until) : null);
+      more = olds[si]?.done === false || (now() > until && si < this.sessions.length - 1);
+    }
     this.buildSpent = (this.buildSpent ?? 0) + (now() - b0);
-    if (job.next >= 0) return m ?? this.ledgerPart(job);
+    if (more) return m ?? this.ledgerPart(job);
     // Each finished turn held has its rows now: more than that are of turns replaced since (a server
     // that sent them again, endwin.js renewIn).
     if (this.ledgerKept > job.all.reduce((n, x) => n + (x.turn.done ? 1 : 0), 0)) this.sweepLedger();
@@ -15706,18 +15717,14 @@ export default class Threads extends View {
     // replaced after it was read (read: restart, not fresh; an undo of OpenCode's finished turns too)
     // stays marked read, so its new array counts as whole while it is read again: the turns read so
     // far, at first none (after a clear, the turns before it).
-    // The rows of the turns before the ones held, from each session's server: null for a
-    // session whose rows have not all come (feeding: the list has the held turns' rows and the
-    // newest of the others that are here, and its counts wait, ledgerHeld).
-    const olds = this.sessions.map((x, si) => (this.fedNow(x) ? feedRows(x, si) : []));
-    const feeding = olds.some((o) => o === null);
+    const feeding = olds.some((o) => o?.ready === false);
     // Rows came in over the ones listed: the reader's place is kept, as after a trim.
     if (m && m.fed !== fed) this.keepTop(this.sessions.indexOf(s));
     this.keepListed();
     // Kept whole or not at all: Herdr can stop the draw anywhere in here. Kept before its totals, a
     // list with none stayed until the session changed, and every draw and report failed on it.
-    const L = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, feeding ? olds.map((o, si) => o ?? feedRows(this.sessions[si], si, undefined, true)) : olds), going, partial: false, feeding, left: this.sessions.reduce((n, x) => n + (this.fedNow(x) ? feedLeft(x) : 0), 0), whole: s?.loaded && !feeding ? s.turns : null };
-    L.totals = ledgerTotals(L.rows);
+    const L = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, olds), going, partial: false, feeding, left: this.sessions.reduce((n, x) => n + (this.fedNow(x) ? feedLeft(x) : 0), 0), whole: s?.loaded && !feeding ? s.turns : null };
+    L.totals = this.ledgerSum(job, olds, L.rows);
     this.ledgerShown = null;
     this.ledgerJob = null;
     this.ledgerMemo = L;
@@ -15740,24 +15747,35 @@ export default class Threads extends View {
   // the first (core/ledger.js ledgerJoin: the heading, then its steps, kept apart, so they make
   // no cycle).
   // olds: for each session, the rows of its turns before the ones held (ledger), listed ahead
-  // of the held turns' rows.
+  // of the held turns' rows, or null. Taken over whole (concat), which the engine does at once.
   ledgerJoin(job, from, olds = null) {
-    if (from > 0 || !olds?.some((o) => o?.length)) return ledgerJoin(job.all, job.outs, from);
-    const rows = [];
+    if (from > 0 || !olds?.some((o) => o?.rows.length)) return ledgerJoin(job.all, job.outs, from);
+    let rows = [];
     let at = -1;
     for (let i = 0; i < job.all.length; i++) {
       const { si, turn } = job.all[i];
       if (si !== at) {
         at = si;
-        const old = olds[si] ?? [];
+        const old = olds[si]?.rows ?? [];
         if (si > 0) rows.push({ kind: "sess", key: `sess:${si}`, si, ts: old[0]?.ts ?? turn.ts ?? null });
-        for (const r of old) rows.push(r);
+        rows = rows.concat(old);
       }
       const o = job.outs[i];
       rows.push(o.head);
       for (const r of o.steps) rows.push(r);
     }
     return rows;
+  }
+  // The numbers of the rows ledgerJoin made: the ones not held have theirs with them.
+  ledgerSum(job, olds, rows) {
+    if (!olds.some((o) => o?.rows.length)) return ledgerTotals(rows);
+    const t = newTotals();
+    let at = -1;
+    job.all.forEach(({ si }, i) => {
+      if (si !== at) { at = si; if (olds[si]) joinTotals(t, olds[si].totals); }
+      addTotals(t, job.outs[i].head);
+    });
+    return t;
   }
   // Before the first build is done: the newest turns its first slice built, kept until it is.
   ledgerPart(job) {

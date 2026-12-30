@@ -313,6 +313,11 @@ export function addTotals(t, r) {
   for (const k of r.failKeys ?? []) t.fails.push(k);
   for (const k of r.userKeys ?? []) t.users.push(k);
 }
+// The numbers of some rows after the ones t has, made apart (newTotals, addTotals), into t.
+export function joinTotals(t, o) {
+  for (const k of Object.keys(o)) t[k] = Array.isArray(o[k]) ? t[k].concat(o[k]) : t[k] + o[k];
+  return t;
+}
 // The time worked as the clock has it at now (ms): while the newest turn runs, that turn counts
 // from its start to now, not to its newest event, so the figure goes on through a long call
 // with no event, as the turn's own "Working for" clock does. Never less than what the events
