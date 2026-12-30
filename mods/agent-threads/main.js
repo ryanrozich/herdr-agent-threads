@@ -1969,7 +1969,7 @@ export default class Threads extends View {
       // comes back without a press on Retry.
       // A pane that kept its turns (lostNow) looks again the same way, and reads again when it
       // was the read that got no answer.
-      if ((this.res.unreachable || this.res.unsure || this.lost) && lostDue(this.lostAt, this.lostSince)) this.resolve(cx);
+      else if ((this.res.unreachable || this.res.unsure || this.lost) && lostDue(this.lostAt, this.lostSince)) this.resolve(cx);
       const lostRead = this.current()?.lost;
       if (lostRead && !this.reading && lostDue(lostRead.at, lostRead.since)) { lostRead.at = Date.now(); this.read(cx); }
       this.serverCheck(cx);
@@ -3222,8 +3222,9 @@ export default class Threads extends View {
       this.lost = null;
       if (cur?.lost && !this.reading) { cur.lost.at = Date.now(); this.read(cx); }
     }
-    // Not told what runs there: what is shown stays as it was, and not as an agent that exited.
-    if (cur) this.res = { ...this.res, unsure: Boolean(r.unsure) };
+    // Not told what runs there: what is shown stays as it was, and not as an agent that exited. The
+    // machine did answer, so the card that it can't be reached goes from over the session.
+    if (cur) this.res = { ...this.res, unsure: Boolean(r.unsure), ...(r.unsure && this.res.kind === "remote" ? { kind: "found", unreachable: false } : {}) };
     if (r.unsure && cur) return;
     if (r.kind === "pending") {
       // The record names a session whose transcript is not written yet: keep what is shown
