@@ -162,7 +162,7 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, isPrompt, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
@@ -301,6 +301,16 @@ const SLICE_MS = 8; // synchronous work before read() yields to the app
 // goes straight to it, and paints nothing before; a longer one shows the loading state
 // (openView). OPEN_PEEK: the bytes at the file's end a look reads for the newest prompt.
 const OPEN_QUIET_MS = 300;
+// How long one draw of the loading state counts turns, and how far each session is counted
+// (countRead).
+const OPEN_COUNT_MS = 5;
+// How many turns one step of a count or a sum takes, kept before the next.
+const COUNT_STEP = 64;
+// Whether turn i takes no more calls or tokens, so a count may keep it: it is done, or so far
+// before the last one that only a file which never gave its end leaves it open. Without the
+// second, every draw would walk all the turns after such a turn.
+const turnFixed = (turns, i, last) => turns[i].done || i < last - 200;
+const COUNTED = new WeakMap();
 // The loading state's figures held at their peak (openInfo).
 const OPEN_PEAKS = ["offset", "size", "turns", "prompts", "tools", "tokens"];
 const OPEN_PEEK = 2 * 1024 * 1024;
@@ -2406,6 +2416,9 @@ export default class Threads extends View {
           await cx.sleep(0);
           if (this.remarkGen !== gen) return;
         } while (i < s.turns.length);
+        // A turn marked anew may be a prompt no longer, or one again (countRead).
+        COUNTED.delete(s);
+        if (this.opening) this.opening.v = null;
       }
       cx?.notify();
     };
@@ -11356,24 +11369,8 @@ export default class Threads extends View {
   bindingTip() {
     const s = this.current();
     if (!s) return `Reading ${this.terminal ?? "no terminal"}`;
-    // The session's totals, summed again only when the session changed (every event read
-    // bumps its version): summed on every draw, they took a seventh of Herdr's time for a
-    // draw in a session of 2,000 turns.
-    // Done turns before the newest are summed once (kept while the turn at their end is the
-    // same object), and only the turns after them again.
-    const v = `${s.id}|${s.version}|${s.turns.length}`;
-    if (this.usageMemo?.v !== v) {
-      const u = this.usageMemo;
-      const keep = u && u.s === s && u.stable <= s.turns.length && (u.stable === 0 || s.turns[u.stable - 1] === u.mark);
-      const base = keep ? [...u.base] : [0, 0, 0, 0];
-      const add = (acc, t) => { for (const x of Object.values(t.usage)) { acc[0] += x.i ?? 0; acc[1] += x.o ?? 0; acc[2] += x.cr ?? 0; acc[3] += x.cc ?? 0; } };
-      let k = keep ? u.stable : 0;
-      while (k < s.turns.length - 1 && s.turns[k].done) add(base, s.turns[k++]);
-      const sum = [...base];
-      for (let j = k; j < s.turns.length; j++) add(sum, s.turns[j]);
-      this.usageMemo = { v, s, stable: k, mark: s.turns[k - 1] ?? null, base, input: sum[0], output: sum[1], cr: sum[2], cc: sum[3] };
-    }
-    const { input, output, cr, cc } = this.usageMemo;
+    // The session's totals (heldSums).
+    const { input, output, cacheRead: cr, cacheWrite: cc } = this.heldSums(s).sums;
     const pct = cachePct(cr, input + cc + cr);
     // The selected turn's own cache counts too (its chip in the card cannot carry a tooltip).
     const sel = this.sel ? this.findTurn(this.sel) : null;
@@ -12578,7 +12575,10 @@ export default class Threads extends View {
     this.openDrew = true;
     if (!o.painted && Date.now() - o.at < OPEN_QUIET_MS) { this.openTick(cx); return v_flex().flex_1().min_h(0).bg(t.background); }
     o.painted = true;
-    return this.openView(t, s);
+    const view = this.openView(t, s);
+    // Turns still to be counted: the next draw goes on.
+    if (!o.v && !o.next) { o.next = true; this.after(cx, 16, (cx) => { o.next = false; cx.notify(); }); }
+    return view;
   }
   // A frame when the quiet time ends, so the loading state paints even if nothing else draws.
   openTick(cx) {
@@ -12766,9 +12766,38 @@ export default class Threads extends View {
     if (!o || o.shows === s) return;
     Object.assign(o, { shows: s, mtime: null, newest: null, v: null, stats: null, chart: null });
   }
-  // What the loading state shows now (ui.js openLines). The counts are summed again only when
-  // the session changed, as the status line's are (statusStats): those, and after a trim the
-  // counts of the turns that went with them (budget.js countsBefore).
+  // The counts of every turn read of s, for the loading state: those held and, while they are
+  // known, those the memory budget let go of (budget.js trim, countsBefore). Herdr stops a draw
+  // that takes too long wherever it is, so a draw counts for OPEN_COUNT_MS at most, going on from
+  // where the one before got to (COUNTED), and each step is kept as it is made. at: how many
+  // turns are in it, the ones let go included, so a trim starts nothing over. more: some are
+  // still to be counted. OpenCode's turns past the last settled one come again (rewindTail), so
+  // they are counted anew each time, as the newest turn is.
+  countRead(s) {
+    const gone = countsBefore(s);
+    const before = gone?.turns ?? 0;
+    const { turns } = s;
+    let m = COUNTED.get(s);
+    let k = m?.list === turns ? m.at - before : 0;
+    if (k < 1 || k > turns.length || turns[k - 1] !== m.mark) { k = 0; m = { list: turns, at: before, mark: null, counts: countTurns([], gone), model: null }; }
+    const last = Math.min(turns.length - 1, s.settled || turns.length);
+    const from = now();
+    const modelOf = (part) => part.findLast((t) => t.model)?.model ?? m.model;
+    while (k < last && turnFixed(turns, k, last)) {
+      let to = k + 1;
+      while (to < last && to - k < COUNT_STEP && turnFixed(turns, to, last)) to++;
+      const part = turns.slice(k, to);
+      m = { ...m, at: before + to, mark: turns[to - 1], counts: countTurns(part, m.counts), model: modelOf(part) };
+      COUNTED.set(s, m);
+      k = to;
+      // Asked after a step, so every draw makes at least one.
+      if (k < last && now() - from >= OPEN_COUNT_MS) return { ...m.counts, model: m.model, more: true };
+    }
+    const rest = turns.slice(k);
+    return { ...countTurns(rest, m.counts), model: modelOf(rest), more: false };
+  }
+  // What the loading state shows now (ui.js openLines). The counts are made again only when the
+  // session changed, and count as made only once every turn is in them (countRead).
   openInfo(s) {
     const o = this.opening;
     this.openSwitch(s);
@@ -12781,17 +12810,12 @@ export default class Threads extends View {
     if (pct != null) o.pct = Math.max(o.pct ?? 0, pct);
     const v = `${s.version}|${s.turns.length}|${s.loaded ? 1 : 0}|${this.pinVer}`;
     if (o.v !== v || !o.stats) {
-      o.v = v;
-      // With the turns the memory budget let go of as the session was read (budget.js trim).
-      const gone = countsBefore(s);
-      const shown = this.statusStats();
-      const st = gone ? sumsStats(addSums(gone.sums, this.statusMemo.sums)) : shown;
-      const turns = s.turns.length + (gone?.turns ?? 0);
-      let prompts = gone?.prompts ?? 0;
-      for (const t of s.turns) if (isPrompt(t)) prompts++;
-      let model = null;
-      for (let i = s.turns.length - 1; i >= 0 && !model; i--) model = s.turns[i].model ?? null;
-      o.stats = { tools: st.tools, tokens: st.tokens, cachePct: st.cachePct, turns, prompts, model, pins: this.pinStore.sessions[this.sessionKey(s)]?.pins?.length ?? 0 };
+      const c = this.countRead(s);
+      const st = sumsStats(c.sums);
+      o.stats = { tools: st.tools, tokens: st.tokens, cachePct: st.cachePct, turns: s.turns.length + (countsBefore(s)?.turns ?? 0), prompts: c.prompts, model: c.model ?? (c.more ? o.stats?.model : null) ?? null, pins: this.pinStore.sessions[this.sessionKey(s)]?.pins?.length ?? 0 };
+      // The sums the first draw of the list needs are made along the way.
+      const ready = this.heldSums(s, OPEN_COUNT_MS);
+      o.v = c.more || !ready ? null : v;
     }
     const h = harnessOfFile(s.file);
     const read = s.offset > 0 || s.loaded;
@@ -15241,32 +15265,43 @@ export default class Threads extends View {
   // it is off (settings keyHints and statusLine).
   footSpace() { return (this.prefs.keyHints ? (this.footerH ?? 38) : 0) + (this.statusShown() ? STATUS_H : 0); }
 
+  // The sums of the turns the pane holds of s, for the status line and the header's tooltip:
+  // summed again only when the session changes, and then only from the newest fixed turn on. Each
+  // step is kept as it is made: Herdr stops a draw past about 50 ms, less than the sum of a very
+  // long session takes, and the next draw goes on from there. ms: the time it may take (the
+  // loading state, openInfo, so little is left to sum when the list is first drawn), with null
+  // when that was not enough.
+  heldSums(s, ms = Infinity) {
+    // The session's own objects are part of the key: a session read again from the start gets
+    // a new turns list, so the same id and counts can never bring back the old line.
+    const v = `${s.id}|${s.version}|${s.turns.length}`;
+    const { turns } = s;
+    let u = this.statusMemo;
+    if (u?.s !== s || u.list !== turns || u.stable > turns.length || (u.stable && turns[u.stable - 1] !== u.mark)) u = { v: null, s, list: turns, stable: 0, mark: null, base: null };
+    if (u.v === v) return u;
+    const from = now();
+    const last = turns.length - 1;
+    let k = u.stable;
+    while (k < last && turnFixed(turns, k, last)) {
+      let to = k + 1;
+      while (to < last && to - k < COUNT_STEP && turnFixed(turns, to, last)) to++;
+      u = this.statusMemo = { v: null, s, list: turns, stable: to, mark: turns[to - 1], base: turnSums(turns, k, to, u.base) };
+      k = to;
+      if (k < last && now() - from >= ms) return null;
+    }
+    const sums = turnSums(turns, k, turns.length, u.base);
+    return (this.statusMemo = { ...u, v, sums, stats: sumsStats(sums) });
+  }
   // The status line: the chat's stats for the session the pane reads, once it is read (the
   // owner, 2026-11-19: a slim line at the very bottom). Only what the transcript records:
   // turns, hidden turns and tool calls for every agent; tokens, cache hit and context for
   // the agents that record usage (sessionStats). It takes no click and shows no tooltip.
   statusShown() { return this.prefs.statusLine !== false && Boolean(this.current()?.loaded); }
-  // Summed again only when the session changes, and then only from the newest done turn on,
-  // as bindingTip's totals are: a sum over every turn on every draw is too slow in a long
-  // session (Herdr stops a draw past about 50 ms).
   statusStats() {
     const c = this.counts();
     const s = this.current();
     if (!s) return { turns: c.shownCur, hidden: c.hiddenCur, ...sumsStats(turnSums([])) };
-    // The session's own objects are part of the key: a session read again from the start gets
-    // a new turns list, so the same id and counts can never bring back the old line.
-    const v = `${s.id}|${s.version}|${s.turns.length}`;
-    const u = this.statusMemo;
-    if (u?.v !== v || u.s !== s || u.list !== s.turns) {
-      const keep = u && u.s === s && u.list === s.turns && u.stable <= s.turns.length && (u.stable === 0 || s.turns[u.stable - 1] === u.mark);
-      let k = keep ? u.stable : 0;
-      const from = k;
-      while (k < s.turns.length - 1 && s.turns[k].done) k++;
-      const base = turnSums(s.turns, from, k, keep ? u.base : null);
-      const sums = turnSums(s.turns, k, s.turns.length, base);
-      this.statusMemo = { v, s, list: s.turns, stable: k, mark: s.turns[k - 1] ?? null, base, sums, stats: sumsStats(sums) };
-    }
-    return { turns: c.shownCur + droppedOf(s), hidden: c.hiddenCur, ...this.statusMemo.stats };
+    return { turns: c.shownCur + droppedOf(s), hidden: c.hiddenCur, ...this.heldSums(s).stats };
   }
   // The totals are of the turns held: a session held in part says so after its tokens.
   statusGroupsShown() {
