@@ -619,15 +619,16 @@ export function letGo(s, caps, pane = null, feed = true) {
 export const letGoNow = (s, k) => cutHead(s, k);
 
 // How many of a search's matches (set: turn numbers of the whole session, search.js) are in
-// turns before the ones held, and the newest of those, or 0.
-export function olderHits(set, cut) {
+// turns before the ones held, and the newest of those, or 0. Not the ones in less (a Set, or
+// null).
+export function olderHits(set, cut, less = null) {
   let n = 0;
-  if (set && cut > 0) for (const x of set) if (x <= cut) n++;
+  if (set && cut > 0) for (const x of set) if (x <= cut && !less?.has(x)) n++;
   return n;
 }
-export function olderHit(set, cut) {
+export function olderHit(set, cut, less = null) {
   let best = 0;
-  if (set && cut > 0) for (const x of set) if (x <= cut && x > best) best = x;
+  if (set && cut > 0) for (const x of set) if (x <= cut && x > best && !less?.has(x)) best = x;
   return best;
 }
 
