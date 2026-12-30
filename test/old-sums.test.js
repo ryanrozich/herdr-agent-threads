@@ -8,9 +8,9 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cutHead, droppedOf, measure, sumsBefore } from "../mods/agent-threads/budget.js";
+import { cutHead, droppedOf, freshSums, measure, sumsBefore } from "../mods/agent-threads/budget.js";
 import { apply, newSession, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
-import { askSums, checkSums, sumsMoved } from "../mods/agent-threads/oldsums.js";
+import { askSums, checkSums, sumsDue, sumsMoved } from "../mods/agent-threads/oldsums.js";
 import { fromWire } from "../mods/agent-threads/server/protocol.js";
 import { claudeOn, cleanup, endServer, idle, older, paneOn, session, waitFor } from "./endwin-harness.js";
 import { fakeMachine, frame, H, setup } from "./render-harness.js";
@@ -273,7 +273,7 @@ test("an answer from before the session's state is asked for again at once", asy
 });
 
 // A pane's part: its draws ask, and run what they start.
-const pane = (x) => { const p = { asks: [], drawn: 0, endIo: () => x, forgotten: false, resting: false }; return { p, cx: { spawn: (f) => { p.asks.push(f({ notify() { p.drawn++; } })); } } }; };
+const pane = (x) => { const p = { asks: [], drawn: 0, endIo: () => x, forgotten: false, resting: false }; const cx = { spawn: (f) => { p.asks.push(f(cx)); }, notify() { p.drawn++; } }; return { p, cx }; };
 
 test("only a turn that came asks, once at a time, and only in OpenCode", async () => {
   const s = held();
@@ -311,24 +311,37 @@ test("a pane that closed while it asked leaves the question to another one", asy
   expect(sumsBefore(s).tools).toBe(9);
 });
 
-test("a question whose pane closed without an end is asked by another pane, and a slow one leaves the figures out", async () => {
+const never = () => pane(io(null, { ask: () => new Promise(() => {}) }));
+const later = (ms, f) => { const was = Date.now; Date.now = () => was() + ms; try { f(); } finally { Date.now = was; } };
+
+test("a slow question leaves the figures out, once and with a draw, until something brings them", () => {
   const s = held();
-  const stuck = pane(io(null, { ask: () => new Promise(() => {}) }));
+  const a = never();
   sumsMoved(s);
-  checkSums(s, stuck.p, stuck.cx);
+  checkSums(s, a.p, a.cx);
+  checkSums(s, a.p, a.cx);
+  expect([a.p.drawn, sumsBefore(s).tools]).toEqual([0, 3]);
+  later(6000, () => checkSums(s, a.p, a.cx));
+  expect([a.p.drawn, sumsBefore(s)]).toEqual([1, null]);
+  // A page of older turns brought them.
+  freshSums(s, rest.sums);
+  later(7000, () => checkSums(s, a.p, a.cx));
+  expect([a.p.asks.length, a.p.drawn, sumsBefore(s).tools]).toEqual([1, 1, 9]);
+});
+
+test("a question whose pane closed without an end is asked by another pane, though no turn came since", async () => {
+  const s = held();
+  const a = never();
   sumsMoved(s);
+  checkSums(s, a.p, a.cx);
   const b = pane(io({ cursor, rest }));
   checkSums(s, b.p, b.cx);
-  expect([b.p.asks.length, sumsBefore(s).tools]).toEqual([0, 3]);
-  const was = Date.now;
-  Date.now = () => was() + 6000;
-  try { checkSums(s, b.p, b.cx); } finally { Date.now = was; }
-  expect([b.p.asks.length, sumsBefore(s)]).toEqual([0, null]);
-  stuck.p.forgotten = true;
+  expect([sumsDue(s), b.p.asks.length]).toEqual([false, 0]);
+  a.p.forgotten = true;
+  expect(sumsDue(s)).toBe(true);
   checkSums(s, b.p, b.cx);
-  expect(b.p.asks.length).toBe(1);
   await b.p.asks[0];
-  expect(sumsBefore(s).tools).toBe(9);
+  expect([sumsDue(s), b.p.asks.length, sumsBefore(s).tools]).toEqual([false, 1, 9]);
 });
 
 test("a question lost on the way is asked again after its time, and its late end leaves the newer one be", async () => {
@@ -337,11 +350,8 @@ test("a question lost on the way is asked again after its time, and its late end
   const lost = pane(io(null, { ask: () => new Promise((r) => { end = r; }) }));
   sumsMoved(s);
   checkSums(s, lost.p, lost.cx);
-  sumsMoved(s);
-  const b = pane(io(null, { ask: () => new Promise(() => {}) }));
-  const was = Date.now;
-  Date.now = () => was() + 151000;
-  try { checkSums(s, b.p, b.cx); } finally { Date.now = was; }
+  const b = never();
+  later(151000, () => { checkSums(s, b.p, b.cx); });
   expect(b.p.asks.length).toBe(1);
   end(null);
   await lost.p.asks[0];

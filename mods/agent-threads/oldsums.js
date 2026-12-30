@@ -27,17 +27,20 @@ export function sumsMoved(s) {
   if (harnessOfFile(s.file) === "opencode") MOVED.add(s);
 }
 // Whether s's sums are to be asked for now. Not while a question is out, but one whose pane has closed
-// may have ended with it, with no end of its own, and one can be lost (as endwin.js busy).
+// may have ended with it, with no end of its own, and one can be lost (as endwin.js busy): it is due
+// again, also when no turn came since.
 export function sumsDue(s) {
   const o = OUT.get(s);
-  return MOVED.has(s) && !(o && !o.p.forgotten && !deadRead(o));
+  return o ? Boolean(o.p.forgotten || deadRead(o)) : MOVED.has(s);
 }
 // Asked by pane p's draws and its timer (endwin.js paneCheck), beside a read and not in it: no read
 // waits for the answer, on a machine that is slow to give it either.
 export function checkSums(s, p, cx) {
-  const o = OUT.get(s);
-  if (o && Date.now() - o.at > SLOW) staleSums(s);
-  if (!sumsDue(s)) return;
+  if (!sumsDue(s)) {
+    const o = OUT.get(s);
+    if (o && !o.slow && Date.now() - o.at > SLOW) { o.slow = true; staleSums(s); cx.notify(); }
+    return;
+  }
   const mine = { p, at: Date.now() };
   OUT.set(s, mine);
   cx.spawn(async (cx) => {
