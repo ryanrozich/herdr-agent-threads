@@ -49,6 +49,20 @@ test("the pieces are the whole paragraph, each starts at a word and has as many 
   expect(mdChunks(`one ${long}  two`, 40)).toEqual(["one ", `${long}  `, "two"]);
 });
 
+test("text whose characters fit and whose bytes do not is split, and paragraphs fill a piece with the blank lines between them counted", () => {
+  // 3,000 characters, 9,000 bytes less a few.
+  const block = words("漢字漢字", 480).slice(0, 3000).trim();
+  expect(block.length).toBeLessThan(MD_MAX);
+  expect(mdChunks(block).every((p) => bytes(p) <= MD_MAX)).toBe(true);
+  for (const one of ["漢", "漢a", "cart", "é"]) {
+    const paras = Array.from({ length: 2400 }, () => one);
+    const parts = mdChunks(paras.join("\n\n"));
+    expect(parts.join("\n\n").split("\n\n")).toEqual(paras);
+    const full = Math.floor((MD_MAX + 2) / (bytes(one) + 2));
+    expect(parts.slice(0, -1).map((p) => p.split("\n\n").length)).toEqual(parts.slice(0, -1).map(() => full));
+  }
+});
+
 // A pane with one link rule and the parts of a long reply. asked: the parts looked through for links.
 async function linked() {
   const { v } = await pane(fixture("--extra", "2"));
@@ -125,4 +139,23 @@ test("the parts kept are the ones used last, and a session let go takes them alo
   part(1);
   expect(asked.length).toBe(402);
   expect(v.linkMemo.get("parts").map.size).toBe(400);
+});
+
+test("a segment drawn in parts is not looked through whole for links, and takes none from the ones after it", async () => {
+  const { v, text } = await linked();
+  const [long, short] = v.linkedSegs("0:1", [{ kind: "md", text }, { kind: "md", text: "See ACME-7." }]);
+  expect(long).toEqual({ md: text, links: 0 });
+  expect([short.links, short.md]).toEqual([1, "See [ACME\\-7](https://example.com/ACME-7)."]);
+});
+
+test("the time a running answer's parts take is counted once in the draw's", async () => {
+  const { v, text } = await linked();
+  const real = performance.now;
+  let t = real.call(performance);
+  const { linkOne } = v;
+  v.linkOne = (md) => { t += 3; return linkOne(md); };
+  v.cutKept = null;
+  performance.now = () => t;
+  try { v.keptCut("0:1", text); } finally { performance.now = real; }
+  expect(v.shapeSpent).toBeCloseTo(3 * mdChunks(text).length);
 });
