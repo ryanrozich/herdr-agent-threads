@@ -214,7 +214,7 @@ const TURN_KEYED_RESET = Object.freeze([
   "codeInfo", "landed", "diagramOpened", "outputOpened", "drawingRow", "drawError", "lastRange",
   "stickyShown", "stickyNow", "buildRail", "railMemo", "dayOfRows", "stickRows", "endRows", "endSlots", "staleRows", "buildStale", "hoverPin", "unpinDown", "railHover", "railQuiet", "railHeld",
   "dayAbove", "railSeen", "focusedEd", "ledgerShown", "ledgerJob", "tlFails", "shareSeen",
-  "find", "found", "matchMemo", "dmsg",
+  "find", "found", "matchMemo", "dmsg", "splicePut",
 ]);
 
 // The turn a list row belongs to, or null (a day band, the spacer, the tail).
@@ -4207,6 +4207,8 @@ export default class Threads extends View {
   }
   // The same walk for any rewrite of a key, sh: the key's new text, or null for a turn that went.
   moveKeys(sh) {
+    // The rows on screen are moved next (hold.js shiftRows, seatRows), each with its size.
+    if (this.splicing) this.mendSplice();
     // A search's count holds keys by their old numbers: it starts over (findStep).
     this.find = null;
     this.found = null;
@@ -5505,18 +5507,21 @@ export default class Threads extends View {
 
   // Puts the rows, their sizes and their index in step again after a splice Herdr stopped
   // (spliceRows): the draws until every row is built again are of these rows. splicePut: the turn's
-  // rows that were going in. Once they are in, their sizes are put in too. Each step can be made
-  // twice, so a stop in here is mended in the next draw.
+  // rows it was putting in. If they are in, their sizes are put in too. Each step can be made
+  // twice, so a stop in here is mended in the next draw. No rows: they were dropped since
+  // (refuseView), and nothing is left to mend.
   mendSplice() {
     const p = this.splicePut;
     const rows = this.baseRows;
     const sizes = this.baseSizes;
+    if (!rows) { this.splicePut = null; return; }
     if (p?.out.every((r, i) => rows[p.a + i] === r)) {
       if (sizes.length !== rows.length) sizes.splice(p.a, p.gone, ...p.sizes);
-      else p.sizes.forEach((h, i) => { sizes[p.a + i] = h; });
+      else if (p.out.length === p.gone) p.sizes.forEach((h, i) => { sizes[p.a + i] = h; });
     }
     this.baseIndex = new Map(rows.map((r, i) => [r.key, i]));
-    // Places in the rows from before it. The build finds the rows that wait for a new shape again.
+    // These are places in the rows as they were before the splice. The build of every row finds
+    // the rows that wait for a new shape again.
     this.staleRows = [];
     this.fitKey = null;
     this.probeList();

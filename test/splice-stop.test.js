@@ -4,6 +4,7 @@
 // draws: until it was done the list was drawn from rows whose sizes did not match. Here the stop is
 // an error thrown at one chosen call, and every build after it takes several draws.
 import { expect, test } from "bun:test";
+import { letGoNow } from "../mods/agent-threads/endwin.js";
 import { draw, dropTimers, scripted, settleRows, setup } from "./render-harness.js";
 
 setup();
@@ -89,7 +90,6 @@ test("a draw stopped as the second of two cards goes in, or as an open card's ro
       v.callVer = (v.callVer ?? 0) + 1;
     }
     const st = stopIn(v.baseSizes, "splice", (...a) => a.length > 2 && ++puts === (how === "two" ? 2 : 1));
-    // The first put of two is let through as Herdr would run it.
     expect(() => draw(v, cx)).toThrow(STOP);
     expect(st.hit).toBe(true);
     if (how === "same") expect(v.baseRows.length).toBe(n);
@@ -99,3 +99,30 @@ test("a draw stopped as the second of two cards goes in, or as an open card's ro
     expect(during).toBeGreaterThan(1);
   }
 }, 60000);
+
+test("the session refused, or its oldest turns let go, between a stopped draw and the next: the pane draws, and no turn that went is kept for the splice", async () => {
+  for (const how of ["refused", "trimmed"]) {
+    const { v, cx } = await scripted(events());
+    v.debug = false;
+    const key = `0:${TURNS - 3}`;
+    settleRows(v, cx);
+    dropTimers(v, cx);
+    stopIn(v.baseSizes, "splice", (...a) => a.length > 2);
+    v.toggle(key, cx);
+    expect(() => draw(v, cx)).toThrow(STOP);
+    expect(v.splicePut).toBeTruthy();
+    const s = v.current();
+    if (how === "refused") v.refuse(s);
+    else { const k = letGoNow(s, 5); expect(k).toBe(5); v.trimmedAll(s, k); }
+    v.buildMax = () => 0;
+    for (let k = 0; k < 300; k++) {
+      draw(v, cx);
+      if (how === "trimmed") {
+        expect(agree(v)).toBe(true);
+        expect(v.baseRows.every((r, i) => v.height(r) === v.baseSizes[i])).toBe(true);
+      }
+      if (!v.rowJob) break;
+    }
+    expect([v.splicing, v.splicePut]).toEqual([false, null]);
+  }
+}, 30000);
