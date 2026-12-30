@@ -405,3 +405,30 @@ test("a resumed build Herdr stops in the running turn's last row, whose done eve
     ["0:121", "it:0:121:0", "gp:0:121:1", "it:0:121:2", "ws:0:121"], false, 1, ["it:0:121:0", "gp:0:121:1", "it:0:121:2"], true, true, [], ["0:121"],
   ]);
 }, 60000);
+
+// The Inspector's list is kept with its totals: a stop while the totals are counted, after the
+// rows, leaves no list without them, which every draw and the debug report read next.
+test("an Inspector draw stopped while it counts the session's totals leaves no list without them", async () => {
+  const { v, cx } = await pane(fixture("--extra", "6"));
+  v.width = 600;
+  v.paneW = 600;
+  v.enterTraj();
+  draw(v, cx);
+  const whole = v.ledger();
+  for (const f of ["ledgerMemo", "ledgerJob"]) v[f] = null;
+  let armed = true;
+  let stops = 0;
+  const join = v.ledgerJoin;
+  v.ledgerJoin = function (...a) {
+    const rows = join.apply(this, a);
+    if (armed) rows[Symbol.iterator] = function () { armed = false; delete rows[Symbol.iterator]; throw STOP; };
+    return rows;
+  };
+  try { v.ledger(); } catch (e) { if (e !== STOP) throw e; stops++; }
+  delete v.ledgerJoin;
+  expect([armed, stops]).toEqual([false, 1]);
+  const report = v.trajReport();
+  expect(report.rows).toBe(whole.rows.length);
+  expect(v.ledger().totals).toEqual(whole.totals);
+  draw(v, cx);
+}, 60000);
