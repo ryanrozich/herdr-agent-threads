@@ -54,7 +54,7 @@ test("text whose characters fit and whose bytes do not is split, and paragraphs 
   const block = words("漢字漢字", 480).slice(0, 3000).trim();
   expect(block.length).toBeLessThan(MD_MAX);
   expect(mdChunks(block).every((p) => bytes(p) <= MD_MAX)).toBe(true);
-  for (const one of ["漢", "漢a", "cart", "é"]) {
+  for (const one of ["漢", "漢字漢字漢字漢字漢字", "漢a", "cart", "é"]) {
     const paras = Array.from({ length: 2400 }, () => one);
     const parts = mdChunks(paras.join("\n\n"));
     expect(parts.join("\n\n").split("\n\n")).toEqual(paras);
