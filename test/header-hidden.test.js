@@ -313,14 +313,6 @@ test("a session above a /clear: its hidden turns not loaded are in the hidden co
   expect(tallies(st)).toEqual([]);
 }, 60000);
 
-test("with every turn loaded hidden, the empty list says so of the turns loaded when others are shown", async () => {
-  const { v, cx, says } = await opened(session(200, mail((k) => k > 150 || k <= 10)));
-  expect(await says("140 turns · 60 hidden")).toBe("140 turns · 60 hidden");
-  const said = drawnText(drawFrame(v, cx));
-  expect(said).toContain("No user messages here");
-  expect(said).toContain("No user messages in the newest 50 turns. 60 agent messages are hidden.");
-}, 60000);
-
 test("with every turn hidden, loaded or not, the empty list counts them all", async () => {
   const { v, cx, says } = await opened(session(200, mail(() => true)));
   expect(await says("0 turns · 200 hidden")).toBe("0 turns · 200 hidden");

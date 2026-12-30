@@ -12148,10 +12148,8 @@ export default class Threads extends View {
     // be one open turn's last items, with no turn's head among them.
     if (s?.loaded && !this.filterText() && this.counts().hiddenAll > 0 && !this.allRows().some((r) => TURN_KINDS.has(r.kind))) {
       const n = this.counts().hiddenAll;
-      // With turns not held that are not hidden, it speaks of the ones held.
-      const part = this.counts().olderCur > 0;
-      return this.empty(t, "bot", part ? "No user messages here" : "No user messages yet",
-        `No user messages in ${part ? `the newest ${plural(s.turns.length, "turn")}` : "this session yet"}. ${plural(n, "agent message")} ${n === 1 ? "is" : "are"} hidden.`, null,
+      return this.empty(t, "bot", "No user messages yet",
+        `No user messages in this session yet. ${plural(n, "agent message")} ${n === 1 ? "is" : "are"} hidden.`, null,
         [this.button(t, "th-show-agents", "Show them", (_e, cx) => { this.setAgents(true, cx); cx.notify(); }, "bot")]);
     }
     let slots = this.slotsMemo;
