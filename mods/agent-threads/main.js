@@ -121,7 +121,7 @@ import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, pars
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
 import { windowPanes } from "./budget.js";
-import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST } from "./localsrv.js";
+import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, endLeft, leaveLink } from "./localsrv.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
@@ -208,7 +208,7 @@ const TURN_KEYED = Object.freeze([
   ["scrollTo", ["key", "or", "head"], { lazy: true }], ["openWait", ["key"], { lazy: true }], ["pinResume", ["key", "part"]],
   ["outlineBack", ["sel", "top"]], ["flash", ["key"], { lazy: true }], ["railGrow", ["key"], { lazy: true }], ["selEditor", ["key"]],
   ["latestDue", ["sel"], { lazy: true, keep: true }], ["trajFrom", ["turn"], { lazy: true, keep: true }],
-  ["findLand", ["sel"], { lazy: true, keep: true }], ["matchTop", ["key"], { lazy: true }],
+  ["findLand", ["sel"], { lazy: true, keep: true }], ["matchTop", ["key"], { lazy: true }], ["landLate", ["key"], { lazy: true }],
   ["renderWant", { scrollTo: ["key", "or", "head"] }, { lazy: true }],
 ]);
 // Fields keyed by turn that a trim does not move: it starts them over (guard, dropAnchor,
@@ -568,6 +568,8 @@ const BUTTON = { h: 26, px: 9, gap: 5, icon: 13 };
 // image viewer's own switch (i), and quoteKey, links and senders are never reset.
 // The status line's height (statusRow).
 const STATUS_H = 24;
+// How many older turns at a time the day before is looked for in (reachDay).
+const DAY_REACH = 200;
 // The actions by which the reader moves the list or leaves the view (readerMoved): the moving
 // keys (j, k, Home, End, the days, n and Shift n, Enter and the arrows into and out of a
 // turn), the outline, the Pinned view, the Trajectory, the select mode, the Turn card, the
@@ -1973,6 +1975,8 @@ export default class Threads extends View {
         return;
       }
       this.fastWatch(cx);
+      // The pane that had opened the link this session is followed over has closed (endLeft).
+      if (this.linkLost) { this.linkLost = false; const s = this.current(); if (s?.srv && !s.on) { this.read(cx); cx.notify(); } }
       // Typed words whose timer Herdr refused, or whose wake was lost with a stopped draw.
       if (this.searchWait && now() - this.searchWait.at >= SEARCH_PAUSE_MS) this.searchNow(cx);
       this.farOut?.pace.tick();
@@ -2347,10 +2351,7 @@ export default class Threads extends View {
       const w = windowState();
       const link = w.ws;
       if (link?.owner === this) {
-        w.ws = null;
-        const others = [...link.subs.entries()].filter(([k]) => k !== this).map(([, sub]) => sub);
-        link.close();
-        for (const sub of others) sub.lost();
+        leaveLink(this);
       } else {
         link?.unsubscribe(this);
         // What this pane still has out is ended, so it holds none of the link's places.
@@ -4187,8 +4188,10 @@ export default class Threads extends View {
   // With no pane on a session of this computer, nor one that is held by its end or has older turns
   // to load (its pages come over the link), the window lets the link go, as no failure: the next
   // such session opens another.
+  // Before that, a link its pane has left, or that will never open, is let go (localsrv.js endLeft).
   wsTend(cx) {
     const w = windowState();
+    endLeft();
     const link = w.ws;
     if (!link || link.state === "down") return;
     const s = this.current();
@@ -8413,8 +8416,43 @@ export default class Threads extends View {
   // A card's place in one layout: its last part (j) at the near edge, then its top.
   landCard(slots, top, j, cx) {
     const pre = this.slotPre(slots);
-    const off = this.offNow();
-    const plan = anchorPlan(pre, Math.min(pre[top], Math.max(off, pre[j + 1] - this.listH)), off, this.listH);
+    this.landAt(slots, Math.min(pre[top], Math.max(this.offNow(), pre[j + 1] - this.listH)), cx);
+  }
+  // A turn taller than the list (tallTop): its top at the list's, clear of the floating top but for
+  // 1 px. Row 0, as high as that top, keeps 1 px (anchorPlan): with none to spare the lift would
+  // be one of hundreds of px, and the frame it lasts shows another turn.
+  landTall(slots, top, cx) {
+    const want = this.slotPre(slots)[top] - (this.floating() ? TOP_BAND - 1 : 0);
+    this.landAt(slots, want > 1 ? want : 0, cx);
+  }
+  // Whether rows top to i, a turn and what comes along with it (landTop), are taller than the list
+  // has room for: centred, its question would be above the top edge. Not known before the list's
+  // first layout.
+  tallTop(slots, top, i) {
+    const pre = this.slotPre(slots);
+    return this.listH > 0 && pre[i + 1] - pre[top] > this.listH - (this.floating() ? TOP_BAND : 0);
+  }
+  // The list at want px, in this frame's own layout, but for the px anchorPlan's lift puts it off
+  // by when the list goes up.
+  landAt(slots, want, cx) {
+    const plan = anchorPlan(this.slotPre(slots), want, this.offNow(), this.listH);
+    // At the start already: asked for all the same, in place of an ask this draw made before (held).
+    if (!plan && want < 0.5) this.ownAsk(0, "top");
+    this.takePlan(plan, cx);
+  }
+  // A landing whose timers ran with no draw between (a draw held): the row's top y px down the
+  // list, in one layout. The offset is the one without the landing's lift, which may still be on
+  // for this layout and comes off by its own timer. A row there already is asked for too, by the
+  // row at the bottom edge, which moves nothing and takes the place of a timer's ask still waiting.
+  landLateDraw(slots, late, cx) {
+    const i = this.rowIndex(late.key);
+    if (i < 0) return;
+    const pre = this.slotPre(slots);
+    const lift = Math.ceil(this.landLift ?? 0);
+    const want = Math.max(0, Math.min(pre[i] - late.y, pre[slots.length] - this.listH) - lift);
+    this.takePlan(anchorPlan(pre, want, this.offNow(), this.listH) ?? anchorPlan(pre, want, want - 1, this.listH), cx);
+  }
+  takePlan(plan, cx) {
     if (!plan) return;
     if (plan.end) { this.askEnd(); return; }
     if (plan.lift || plan.slot) { this.anchorLift = plan.lift; this.anchorSlot = plan.slot ?? null; this.fitKey = null; this.after(cx, 0, (cx) => cx.notify()); }
@@ -10126,6 +10164,9 @@ export default class Threads extends View {
         let i = at < 0 ? steps.length : at + d;
         if (at < 0) do i--; while (i > 0 && !stop(steps[i]));
         else while (i >= 0 && i < steps.length && !stop(steps[i])) i += d;
+        // Down from the newest turn with the end on screen, while following: it stays there. Not
+        // over a landing still to come, nor from the head of an open turn, where the end is not shown.
+        if (d > 0 && i >= steps.length && this.follow && !this.scrollTo && (this.bottomShown || this.toBottom)) { this.toBottom = true; return true; }
         go(i >= 0 && i < steps.length ? i : at);
         return true;
       }
@@ -10187,13 +10228,7 @@ export default class Threads extends View {
         return true;
       case "jump": this.filtering = true; this.setSearchField("#"); this.query = "#"; this.input.focus(); return true;
       case "prevDay": case "nextDay": {
-        const k = this.dayStep(name === "nextDay" ? 1 : -1);
-        if (!k) return false;
-        this.sel = k;
-        this.follow = k === keys[keys.length - 1];
-        if (!this.follow) this.toBottom = false;
-        this.scrollTo = { key: k, how: "top" };
-        return true;
+        return this.goDay(name === "nextDay" ? 1 : -1, cx);
       }
       case "outline": return this.setOutline(!this.outlined());
       case "outline:on": return this.setOutline(true);
@@ -11024,6 +11059,7 @@ export default class Threads extends View {
     let out;
     try { out = this.frame(cx, light); } catch (e) { this.renderOpen = false; this.probing = null; throw e; }
     this.renderOpen = false;
+    if (this.landLate?.done) this.landLate = null;
     if (this.cutWait && now() - this.cutCalm >= CUT_MS) {
       this.cutCalm = now();
       this.cutWait = this.cutWait > CUT_FIRST_MS ? this.cutWait / 2 : 0;
@@ -12352,22 +12388,66 @@ export default class Threads extends View {
     if (cx && this.findTurn(key)?.agent && !this.prefs.agentTurns && !this.turnKeys(this.allRows()).includes(key)) this.setAgents(true, cx);
   }
 
-  // The first turn of the day before or after the selected turn's day.
-  dayStep(dir) {
-    const keys = this.turnKeys(this.allRows());
-    if (!keys.length) return null;
+  // Selects and shows the first turn of the day before (-1) or after (1). False with no such day.
+  // of: the day meant, when its older turns just came (endwin.js paneLand).
+  goDay(dir, cx, of = null) {
+    const keys = this.dayKeys();
+    const { key, from } = this.dayStep(keys, dir, of);
+    // The day may start in turns that are not held, or be all in them: they are asked for, and
+    // this is done again once they came. The oldest turn held of it shows meanwhile, and stays
+    // when they cannot come.
+    const loads = Boolean(from) && this.reachDay(from.s, from.day, cx);
+    if (!key) return loads;
+    // Shown already, and it is that day's first. A page that came in the middle of the landing
+    // dropped the rest of it (hold.js keepRow): asked for again.
+    if (key === this.sel && !this.landing()) return true;
+    this.sel = key;
+    this.follow = key === keys.at(-1);
+    if (!this.follow) this.toBottom = false;
+    this.scrollTo = { key, how: "head" };
+    return true;
+  }
+  // Whether the newest landing is still under way: its last ask has not come, or not been drawn.
+  landing() { const l = this.landed; return Boolean(l) && l.n === this.landN && !((this.renders ?? 0) > l.asked); }
+  // The keys of the turns the list shows, oldest first. By the turns held, not by the rows:
+  // those of a page that just came are still being built (rowJob). A search and the Pinned view
+  // show some turns only, so theirs are the rows'.
+  dayKeys() {
+    if (this.filterText() || this.view === "pinned") return this.turnKeys(this.allRows());
+    const { agentTurns } = this.prefs;
+    // A hidden turn a pin went to shows while the reader is on it (pinVisit).
+    return this.sessions.flatMap((s, si) => s.turns.filter((t, ti) => `${si}:${t.n}` === this.pinVisit || isShown(t, { agentTurns, live: this.isLive(s, si, ti), turns: s.turns })).map((t) => `${si}:${t.n}`));
+  }
+  // key: the first turn held of the day before or after the selected turn's (or of day `of`, which
+  // the selected turn is on). from: the session whose turns before the ones held may belong to
+  // the day before ({ s, day }, no day when none of it is held).
+  dayStep(keys, dir, of = null) {
+    if (!keys.length) return {};
     const day = (k) => this.findTurn(k)?.day ?? dayKey(this.findTurn(k)?.ts);
     let i = Math.max(0, keys.indexOf(this.sel));
     const here = day(keys[i]);
     if (dir > 0) {
       while (i < keys.length && day(keys[i]) === here) i++;
-      return keys[i] ?? null;
+      return { key: keys[i] };
     }
-    while (i > 0 && day(keys[i]) === here) i--;
-    const prev = day(keys[i]);
-    if (prev === here) return null;
-    while (i > 0 && day(keys[i - 1]) === prev) i--;
-    return keys[i];
+    let prev = of === here ? of : null;
+    for (; i >= 0; i--) {
+      const d = day(keys[i]);
+      if (prev == null && d !== here) prev = d;
+      if (prev != null && d !== prev) return { key: keys[i + 1] };
+      const si = keys[i].split(":")[0];
+      const s = this.sessions[Number(si)];
+      if (keys[i - 1]?.split(":")[0] !== si && this.dayPages(s)) return { key: prev == null ? null : keys[i], from: { s, day: prev } };
+    }
+    return { key: prev == null ? null : keys[0] };
+  }
+  // Whether the day before is looked for in s's turns before the ones held too: not in a search or
+  // the Pinned view, which show some turns only.
+  dayPages(s) { return !this.filterText() && this.view !== "pinned" && canPage(s, capsOn(s.on)); }
+  // Asks for them, DAY_REACH at a time. With a turn of the day on screen, a window with no room is no news.
+  reachDay(s, day, cx) {
+    if (day != null && !this.endOpts(s).room) return false;
+    return this.reachFor(s, Math.max(1, droppedOf(s) - DAY_REACH + 1), cx, { day: day ?? true });
   }
 
   kbd(t, k) {
@@ -12681,22 +12761,44 @@ export default class Threads extends View {
         let p = st.at == null ? landPlan(slots, i, this.listH, minTop, minTop, this.listH / 4) : null;
         if (!p || p.y < minTop) p = landExact(slots, i, Math.round(Math.max(minTop, st.at ?? minTop)));
         const lift = p.lift ?? 0;
-        this.landed = { key: rows[i]?.key ?? null, ...p };
-        first(16, (cx) => { ask(j, "top"); cx.notify(); });
+        const landed = this.landed = { key: rows[i]?.key ?? null, ...p, n: landN, asked: Infinity };
+        // Each ask below needs a draw after the one before it. A timer that finds none since (a
+        // draw held) also leaves the landing to the next draw, in one layout (landLateDraw).
+        const key = landed.key;
+        let drawn = null;
+        let landing = false; // the 48 ms ask was made, so the 120 ms one comes after it
+        const late = (cx) => {
+          const none = drawn === this.renders;
+          drawn = this.renders;
+          if (none && still()) { this.landLate = { key, y: p.y, wheels, landN }; cx.notify(); }
+        };
+        first(16, (cx) => { late(cx); ask(j, "top"); cx.notify(); });
         // The lift goes with the ask, and comes off with any lift left by an older landing, whose
         // own end Herdr stopped before it was asked for (liftN): a newer landing keeps its own.
         // Herdr can stop this draw between the two asks, and after a wheel or a newer jump the next
         // draw does not land this one again (renderWant). So the lift's own callback asks for an end
         // too, before it puts the lift on: with no lift left to take off, that end does nothing.
         this.after(cx, 48, (cx) => {
+          late(cx);
+          landing = true;
           if (lift > 0 && still()) {
             this.after(cx, 72, (cx) => { if (!(this.landLift > 0) || this.liftN > landN) return; this.landLift = 0; this.fitKey = null; cx.notify(); });
             this.landLift = lift; this.liftN = landN; this.fitKey = null;
           }
+          if (still()) landed.asked = this.renders ?? 0;
           ask(p.j, p.how);
           cx.notify();
         });
-        if (lift > 0) this.after(cx, 120, (cx) => { if ((this.liftN ?? 0) > landN) return; this.landLift = 0; this.fitKey = null; cx.notify(); });
+        if (lift > 0) this.after(cx, 120, (cx) => { if ((this.liftN ?? 0) > landN) return; if (landing) late(cx); this.landLift = 0; this.fitKey = null; cx.notify(); });
+      } else if (i >= 0 && how === "center" && this.tallTop(slots, lead(i), i)) {
+        // Centred, a turn taller than the list has its question off the screen: its top goes
+        // to the top in this frame, with no step a later key or wheel could fall between.
+        // A reader who stepped onto the newest turn reads it from there: following would take them
+        // to its end. The next step asks in its own frame too, as after a landing not asked yet.
+        this.follow = false;
+        this.landTall(slots, lead(i), cx);
+        rows = this.rows(); slots = this.slotsMemo; this.endRows = rows; this.endSlots = slots;
+        this.stepDue = landN;
       } else if (i >= 0) {
         const top = lead(i);
         // A key held down can repeat before the ask below, which a newer jump drops, every time.
@@ -12709,6 +12811,14 @@ export default class Threads extends View {
         if (top !== i) this.after(cx, 48, (cx) => { ask(top, how); cx.notify(); });
       }
     }
+    // A landing left to this draw (landLate), unless the reader has wheeled or a newer scroll
+    // has come since. It is let go once a draw ends (renderIn): one Herdr stops lands it again.
+    const late = this.landLate;
+    if (late && (this.wheelN ?? 0) === late.wheels && this.landN === late.landN && !this.scrollTo && !this.toBottom) {
+      this.landLateDraw(slots, late, cx);
+      rows = this.rows(); slots = this.slotsMemo; this.endRows = rows; this.endSlots = slots;
+    }
+    if (late) late.done = true;
     // The cut this frame lays out (capSpan).
     this.capLaid = this.capSpan;
     const dim = Boolean(this.res.ended);
