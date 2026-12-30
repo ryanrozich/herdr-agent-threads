@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as budget from "../mods/agent-threads/budget.js";
 import { apartOf } from "../mods/agent-threads/core/held.js";
-import { apply, newSession, rewindTail, sessionStats, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
+import { apply, fmtCount, fmtTokens, newSession, rewindTail, sessionStats, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
 import { WIN_KEEP, totalsOf } from "../mods/agent-threads/endwin.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { capabilities, fromWire, parseSeq } from "../mods/agent-threads/server/protocol.js";
@@ -381,3 +381,50 @@ test("the server's sums are those of the turns before the page, for a page from 
   } finally { srv.close(); }
   expect(capabilities().turns.rev).toBe(5);
 }, 30000);
+
+// ---- the header's tooltip ----
+const tokensOf = (turns) => { const { input, output, cacheRead: r, cacheWrite: w } = turnSums(turns); return [`${fmtTokens(input + w + output)} tokens`, `(read ${fmtCount(r)} · written ${fmtCount(w)} · new input ${fmtCount(input)})`]; };
+const inTip = (v, turns) => { const tip = v.bindingTip(); for (const x of tokensOf(turns)) expect(tip).toContain(x); expect(tip).not.toContain("newest"); };
+
+test("the header's tooltip gives the tokens and the cache of the whole session, held in part or not", async () => {
+  const m = fakeMachine("m1");
+  const file = claudeOn(m, fileOf(130));
+  endServer("m1");
+  const { v, cx } = await paneOn("m1/t4");
+  const s = v.current();
+  expect(budget.droppedOf(s)).toBe(80);
+  inTip(v, await allTurns(file));
+  expect(await pageUntil(v, cx, () => s.turns.length === 130, () => place(v, "0:1", "0:1"))).toBe(true);
+  inTip(v, await allTurns(file));
+  // The memory budget lets some go of a session the pane read by itself.
+  const own = made(60);
+  const { v: p } = await pane(fixture("--only", "1"));
+  p.sessions = [own];
+  cut(own, 20);
+  expect(budget.droppedOf(own)).toBeGreaterThan(20);
+  inTip(p, made(60).turns);
+}, 60000);
+
+test("while the session is read the tooltip says so in place of a figure, and where the sums can't come it has neither", async () => {
+  const { v } = await pane(fixture("--only", "1"));
+  const s = made(30);
+  v.sessions = [s];
+  // The selected turn's own cache is of that turn, and stays.
+  v.sel = null;
+  const none = () => { const tip = v.bindingTip(); expect(tip).not.toMatch(/tokens|cache/); return tip; };
+  // Not read to its end yet, by the pane itself.
+  s.loaded = false;
+  expect(none()).toContain(STATUS_LOADING);
+  s.error = "made up";
+  expect(none()).not.toContain(STATUS_LOADING);
+  Object.assign(s, { error: null, loaded: true });
+  inTip(v, made(30).turns);
+  // Its end alone.
+  s.endTail = { size: 1 };
+  expect(none()).toContain(STATUS_LOADING);
+  delete s.endTail;
+  // Turns before it that nobody summed.
+  budget.openTail(s, 100);
+  expect(none()).not.toContain(STATUS_LOADING);
+  expect(none()).toMatch(/^Reading \S+ · session /);
+});

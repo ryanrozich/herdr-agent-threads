@@ -129,7 +129,7 @@ import {
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, linkify, escapeMd,
   quoteText, inReply, atLeast, quoteForeground, canQuote, QUOTE_WAIT, QUOTE_LONG, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, toastStyle, floatStyle, toastTone, TOAST_TONES, over, bubbleStyle, bubbleValue, BUBBLES,
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
-  REWRAP_PAUSE_MS, resizing, keySheet, keyColumns, keyColumnH, modKeys, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
+  REWRAP_PAUSE_MS, resizing, keySheet, keyColumns, keyColumnH, modKeys, fitHints, STATUS_LOADING, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
 import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, commandName, openerSelf, openerPlan, aloneColumn, TO_CHAT, IN_PALETTE } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
@@ -11632,13 +11632,14 @@ export default class Threads extends View {
   bindingTip() {
     const s = this.current();
     if (!s) return `Reading ${this.terminal ?? "no terminal"}`;
-    // The session's totals (heldSums).
-    const { input, output, cacheRead: cr, cacheWrite: cc } = this.heldSums(s).sums;
-    const pct = cachePct(cr, input + cc + cr);
+    // Of the whole session, or not there: while they are read, the status line's words for it.
+    const { have, sums } = s.loaded ? this.wholeSums(s) : { have: s.error || s.missing ? "none" : "coming", sums: null };
+    const { input, output, cacheRead: cr, cacheWrite: cc } = sums ?? {};
+    const pct = sums && cachePct(cr, input + cc + cr);
     // The selected turn's own cache counts too (its chip in the card cannot carry a tooltip).
     const sel = this.sel ? this.findTurn(this.sel) : null;
     const st = sel ? stats(sel) : null;
-    return [`Reading ${this.terminal} · session ${s.id.slice(0, 8)}`, s.agentName ? `agent ${s.agentName}` : null, `${fmtTokens(input + cc + output)} tokens${shownNote(s)}`,
+    return [`Reading ${this.terminal} · session ${s.id.slice(0, 8)}`, s.agentName ? `agent ${s.agentName}` : null, sums ? `${fmtTokens(input + cc + output)} tokens` : have === "coming" ? STATUS_LOADING : null,
       pct != null ? `cache ${fmtPct(pct)} (read ${fmtCount(cr)} · written ${fmtCount(cc)} · new input ${fmtCount(input)})` : null,
       st?.cachePct != null ? `turn #${this.no(sel)}: cache ${fmtPct(st.cachePct)} (${cacheLine(st).replace(/^cache /, "")})` : null]
       .filter(Boolean).join(" · ");
@@ -15741,6 +15742,14 @@ export default class Threads extends View {
     const sums = turnSums(turns, k, turns.length, u.base);
     return (this.statusMemo = { ...u, v, sums, stats: sumsStats(sums) });
   }
+  // What all of s adds up to, the turns not held included: sums, or null while that is not known,
+  // with have as totalsOf says it.
+  wholeSums(s) {
+    const have = totalsOf(s, capsOn(s.on));
+    if (have !== "whole") return { have, sums: null };
+    const { sums } = this.heldSums(s);
+    return { have, sums: droppedOf(s) ? addSums(sumsBefore(s), sums) : sums };
+  }
   // The status line: the chat's stats for the session the pane reads, once it is read (the
   // owner, 2026-11-19: a slim line at the very bottom). Only what the transcript records:
   // turns, hidden turns and tool calls for every agent; tokens, cache hit and context for
@@ -15754,11 +15763,11 @@ export default class Threads extends View {
     // and the sums of the rest (budget.js sumsBefore). A figure not known is left out: the hidden
     // count, which only turns held have (the turns are then all of them), and the turns too while
     // only the session's end is read (endTail). The context is the newest prompt's either way.
-    const { sums, stats } = this.heldSums(s);
+    const { stats } = this.heldSums(s);
     const cut = droppedOf(s);
-    const have = totalsOf(s, capsOn(s.on));
-    if (have === "whole" && !cut) return { turns: c.shownCur, hidden: c.hiddenCur, ...stats };
-    const all = have === "whole" ? sumsStats(addSums(sumsBefore(s), sums)) : { ...stats, tools: 0, tokens: null, cachePct: null };
+    const { have, sums } = this.wholeSums(s);
+    if (sums && !cut) return { turns: c.shownCur, hidden: c.hiddenCur, ...stats };
+    const all = sums ? sumsStats(sums) : { ...stats, tools: 0, tokens: null, cachePct: null };
     return { turns: s.endTail ? null : s.turns.length + cut, hidden: 0, ...all, ...(have === "coming" ? { loading: true } : {}) };
   }
   statusGroupsShown() { return statusGroups(this.statusStats(), this.pw()); }
