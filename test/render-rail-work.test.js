@@ -1659,6 +1659,8 @@ test("anchorPlan: one layout brings the offset to the place asked, with the leas
   expect(anchorPlan([0, 400, 800, 1200], 30, 90, 300)).toEqual({ j: 1, how: "top", lift: -370 });
   // The start itself: nothing to put anywhere but the start at the top.
   expect(anchorPlan([0, 400, 800, 1200], 0, 90, 300)).toEqual({ j: 0, how: "top", lift: 0 });
+  // Also where a row's middle at the middle would do with a lift of 107.
+  expect(anchorPlan([0, 32, 84, 302, 533, 900, 1400], 0, 500, 600)).toEqual({ j: 0, how: "top", lift: 0 });
   // Every plan lands where it was asked, as listOffset lands it: the lifted rows for the
   // layout, then the lift taken away with the offset left in px.
   let seed = 7;
