@@ -399,7 +399,7 @@ test("a query on few turns of a long session is answered from the index in sever
   await new Promise((r2) => setTimeout(r2, 50));
   expect(breaths).toBe(2);
   at.clear();
-  // A deadline it cannot meet ends it the same way, as a timeout.
+  // A pause that outlasts its deadline by a second ends it the same way, as a timeout.
   let release;
   at.set(1, () => new Promise((r2) => { release = r2; }));
   breaths = 0;
