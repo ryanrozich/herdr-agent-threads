@@ -813,7 +813,7 @@ function callsAgy(l, emit, named, env, state) {
       if (env.THREADS_DETAIL === "1") emit(whole(w.id, isObj(a) && typeof get(a, "CommandLine") === "string" ? a.CommandLine : typeof a === "string" ? a : tojson(a), env));
       if (env.THREADS_ARGS === "1") emit({ id: w.id, k: "args", args: isObj(a) ? a : { value: a } });
     }
-  } else if (l.type === "GENERIC" && st !== "RUNNING" && st !== "PENDING") {
+  } else if ((l.type === "GENERIC" || l.type === "CODE_ACTION") && st !== "RUNNING" && st !== "PENDING") {
     for (const w of alt(() => (has(results, key) ? results[key] : null), () => [])) {
       const failed = st === "ERROR" || st === "FAILED";
       const lines = split(tostr(alt(() => get(l, "content"), () => "")), "\n");
