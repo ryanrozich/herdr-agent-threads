@@ -3827,6 +3827,7 @@ export default class Threads extends View {
         // The turns the window's budget let go of (budget.js trim) are not taken back, and
         // the rest keep their numbers less those, as trim gave them. Counted again after a big
         // turn's pieces: another pane joining the session meanwhile can trim it (joined).
+        let other = false;
         for (const w of r.turns ?? []) {
           // A turn before the ones held changed: its rows from the server are asked for again.
           // One held beside the run (core/held.js) is taken as it is now.
@@ -3843,13 +3844,14 @@ export default class Threads extends View {
             if (t.answeredBy) t.answeredBy = Math.max(0, t.answeredBy - cut) || null;
           }
           markTurn(t, s.senders);
+          if (s.turns[t.n - 1]) other = true;
           s.turns[t.n - 1] = t;
           grew = true;
         }
-        // A page that brings turns, or during which the version moved on (a turn beside the run
-        // taken, another pane's trim), ends on a new one: every page of a round has the server's
-        // same version, and a draw made since the last one can have kept rows under it.
-        s.version = Math.max(s.version + (s.version === shown && !r.turns?.length ? 0 : 1), s.srvV + vbase);
+        // A page that brings a turn held already, or during which the version moved on (a turn
+        // beside the run taken, another pane's trim), ends on a new one: every page of a round has
+        // the server's same version, and a draw made since the last one can have kept rows under it.
+        s.version = Math.max(s.version + (s.version === shown && !other ? 0 : 1), s.srvV + vbase);
         next = r.next ?? null;
         last = r;
         // The window's guard after each page, as slice 1's reader runs it after each chunk: a
