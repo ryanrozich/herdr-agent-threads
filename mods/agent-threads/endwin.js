@@ -477,7 +477,7 @@ export async function countOlder(s, io, waits = OLDER_WAIT) {
   const c = io.count?.() ?? null;
   if (!c) return false;
   const w = winOf(s);
-  if (w.tally && w.tally.sig !== c.sig) Object.assign(w, { tally: null, others: 0, halt: null });
+  if (w.tally && w.tally.sig !== c.sig) Object.assign(w, { tally: null, others: 0 });
   w.tally ??= { sig: c.sig, fails: 0, counted: 0 };
   const y = w.tally;
   Object.assign(y, { out: io.pane, seq: s.cursor.seq });
