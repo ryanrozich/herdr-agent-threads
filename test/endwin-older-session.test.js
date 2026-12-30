@@ -7,7 +7,7 @@ import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setup, fakeMachine, makeCx, unsliced, H, Threads } from "./render-harness.js";
 import { REOPEN_STALL, claimRead, deadRead, dropRead, droppedOf, holdRead, holdSession, readerOf, takeRead } from "../mods/agent-threads/budget.js";
-import { OTHER_TRIES, catching, winOf } from "../mods/agent-threads/endwin.js";
+import { OTHER_TRIES, WIN_KEEP, catching, letGo, pageOlder, winOf } from "../mods/agent-threads/endwin.js";
 import { failure, parseSeq } from "../mods/agent-threads/server/protocol.js";
 import { CWD, ID2, claudeOn, cleanup, endServer, ends, idle, older, pageUntil, paneOn, place, prompts, range, secondPane, session, sleep, turnLines, waitFor } from "./endwin-harness.js";
 import { TEST_LIMIT_MS } from "./limits.js";
@@ -416,16 +416,104 @@ test("a server that is away is not given up: five time-outs, then the page", asy
   expect(older(st).length).toBe(6);
 });
 
-test("a time-out between two pages of another server starts the count again", async () => {
+for (const before of [1, 2]) test(`a time-out after ${before} of another server's pages starts the count again`, async () => {
   const { st, v, cx, old } = await above();
   everNew(oldId(old));
   v.action("first", cx);
-  expect(await ticks(v, cx, () => older(st).length >= 2 && free(v, old))).toBe(true);
-  expect(winOf(old).others).toBe(2);
+  expect(await ticks(v, cx, () => older(st).length >= before && free(v, old))).toBe(true);
+  expect(winOf(old).others).toBe(before);
   st.failOlder = 1;
-  expect(await ticks(v, cx, () => older(st).length >= 3 + OTHER_TRIES && free(v, old))).toBe(true);
+  const all = before + 1 + OTHER_TRIES;
+  expect(await ticks(v, cx, () => older(st).length >= all && free(v, old))).toBe(true);
   await ticks(v, cx, () => false, 400);
-  expect(older(st).length).toBe(3 + OTHER_TRIES);
+  expect(older(st).length).toBe(all);
+});
+
+test("once the session is open again the page is asked for at once, not after the pause of a failure", async () => {
+  const { st, v, cx, old } = await above();
+  v.olderWait = [60000];
+  let long = 0;
+  cx.sleepHook = (ms) => { if (ms === 60000) long++; return sleep(Math.min(ms, 5)); };
+  st.replace();
+  v.action("first", cx);
+  expect(await ticks(v, cx, () => droppedOf(old) === 0 && free(v, old))).toBe(true);
+  expect(long).toBe(0);
+});
+
+test("the opening waits for the pane's own read, and does not have a later one taken for stalled", async () => {
+  const { st, v, cx, old, now } = await above();
+  const g = held(oldId(old));
+  st.replace();
+  // A read of the current session is out when the page turns out to be another server's.
+  v.reading = true;
+  v.action("first", cx);
+  expect(await ticks(v, cx, () => winOf(old).again != null)).toBe(true);
+  await ticks(v, cx, () => false, 300);
+  expect(g.hits).toBe(0);
+  v.reading = false;
+  expect(await ticks(v, cx, () => g.hits === 1)).toBe(true);
+  // Another one starts beside the opening, and waits for its reply (watchRead).
+  v.reading = true;
+  v.readWaiting = true;
+  g.release();
+  expect(await waitFor(() => winOf(old).again == null)).toBe(true);
+  expect(v.readWaiting).toBe(true);
+  v.reading = false;
+  v.readWaiting = false;
+  expect(v.current()).toBe(now);
+});
+
+test("an opening that failed leaves no wait for a reply behind in its pane", async () => {
+  const { st, v, cx, old } = await above();
+  st.replace();
+  const hook = H.rpcHook;
+  let out = 0;
+  let end;
+  H.rpcHook = (on, req) => {
+    if (out || req.op !== "turns" || req.before != null || !req.file.includes(oldId(old))) return hook(on, req);
+    out++;
+    return new Promise((r) => { end = () => r(failure(req.id, "internal", "made up")); });
+  };
+  v.olderWait = [60000];
+  v.action("first", cx);
+  expect(await ticks(v, cx, () => out === 1)).toBe(true);
+  expect(await waitFor(() => !v.reading)).toBe(true);
+  // As the call that is out set it (heldAsk), whatever a read of the current session did since.
+  v.readWaiting = true;
+  end();
+  expect(await waitFor(() => winOf(old).again == null)).toBe(true);
+  expect(v.readWaiting).toBe(false);
+});
+
+test("a page that comes for one pane ends the stop in the others", async () => {
+  const { st, v, cx, old } = await above();
+  const hook = H.rpcHook;
+  everNew(oldId(old));
+  v.action("first", cx);
+  expect(await ticks(v, cx, () => older(st).length >= OTHER_TRIES && free(v, old))).toBe(true);
+  await ticks(v, cx, () => false, 200);
+  expect(winOf(old).halt.has(v)).toBe(true);
+  H.rpcHook = hook;
+  // The page itself comes from the server its turns are from.
+  const w = winOf(old);
+  w.wait = 0;
+  expect((await pageOlder(old, v.endIo(old, cx), 50)).got).toBe("came");
+  expect([winOf(old) === w, w.halt]).toEqual([true, null]);
+});
+
+test("the mark of an opening whose pane closed, or that is dead, does not keep turns from being let go", () => {
+  const s = { srv: true, loaded: true, cursor: { seq: "g.1" }, turns: range(1, WIN_KEEP + 200).map((n) => ({ n })) };
+  const caps = { turns: { rev: 4 } };
+  const n = letGo(s, caps);
+  expect(n).toBeGreaterThan(0);
+  const by = { pane: {}, at: Date.now() };
+  winOf(s).again = by;
+  expect(letGo(s, caps)).toBe(0);
+  by.pane.forgotten = true;
+  expect(letGo(s, caps)).toBe(n);
+  by.pane.forgotten = false;
+  by.at -= REOPEN_STALL + 1;
+  expect(letGo(s, caps)).toBe(n);
 });
 
 test("a server that gives no answer to the opening leaves the session as it was, and it is tried again", async () => {
