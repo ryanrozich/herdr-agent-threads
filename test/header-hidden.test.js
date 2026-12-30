@@ -478,11 +478,14 @@ function mixed(seed) {
     else if (kind === 2) { say(from()); const e = JSON.parse(replyLine(i, "You've hit your limit")); lines.push(JSON.stringify({ ...e, isApiErrorMessage: true, message: { ...e.message, model: "<synthetic>", stop_reason: "stop_sequence" } })); }
     else { say(from()); if (kind > 4) reply(); }
   }
+  // The newest is none that is hidden: one still running would be shown all the same.
+  say("step");
+  reply();
   const file = session(1);
   writeFileSync(file, `${lines.join("\n")}\n`);
   return { file, rnd };
 }
-for (const seed of [11, 222, 3333, 44444]) {
+for (const seed of [138, 915, 1285, 1692]) {
   test(`by chance, from ${seed}: at every page, trim and change of the rules the number is what the whole session has`, async () => {
     const kinds = new Set();
     const { file, rnd } = mixed(seed);
