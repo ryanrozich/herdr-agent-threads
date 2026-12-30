@@ -10,7 +10,7 @@ import { H, setup, fakeMachine, draw, frame as drawFrame } from "./render-harnes
 import { ID2, claudeOn, cleanup, endServer, ends, idle, older, pageUntil, paneOn, place, promptLine, replyLine, secondPane, session, sleep, tallies, turnLines, waitFor } from "./endwin-harness.js";
 import { cutHead, droppedOf, forgetSize, hiddenBefore, hiddenDue, hiddenMoved, openTail, sessionBytes, setHidden, trim } from "../mods/agent-threads/budget.js";
 import { agentBy, apply, hiddenBy, newSession, remarkSenders } from "../mods/agent-threads/core/turns.js";
-import { COUNT_GAP, COUNT_TRIES, OLDER_WAIT, OTHER_TRIES, WIN_KEEP, countDue, countOlder, winOf } from "../mods/agent-threads/endwin.js";
+import { COUNT_GAP, COUNT_TRIES, OLDER_WAIT, WIN_KEEP, countDue, countOlder, forgetWin, winOf } from "../mods/agent-threads/endwin.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { parseSenders } from "../mods/agent-threads/core/senders.js";
 import { parseSeq } from "../mods/agent-threads/server/protocol.js";
@@ -386,9 +386,11 @@ test("asks that bring no number have longer pauses and end, but for a machine th
   const after = async (ask) => { await countOlder(s, { ...io, ask }); const { tally } = winOf(s); const ms = tally.wait - Date.now(); tally.wait = 0; return Math.round(ms / 1000) * 1000; };
   const away = async () => { throw new Error("no reply line"); };
   const none = async () => ({ from: "end", turns: [], rest: { count: 0 }, cursor: s.cursor });
-  for (let i = 0; i < 6; i++) { expect(await after(away)).toBe(i ? OLDER_WAIT[1] : OLDER_WAIT[0]); expect(due()).toBe(true); }
-  expect(await after(none)).toBe(OLDER_WAIT[2]);
-  expect(due()).toBe(false);
+  for (let i = 0; i < 6; i++) { expect(await after(away)).toBe(OLDER_WAIT[Math.min(i, 2)]); expect(due()).toBe(true); }
+  // Nor do answers that say "later"; COUNT_TRIES others in a row end it.
+  const later = async () => { throw Object.assign(new Error("not now"), { code: "timeout", retry: "later" }); };
+  for (let i = 0; i < 4; i++) { expect(await after(later)).toBe(OLDER_WAIT[2]); expect(due()).toBe(true); }
+  for (let i = 1; i <= COUNT_TRIES; i++) { expect(await after(none)).toBe(OLDER_WAIT[2]); expect(due()).toBe(i < COUNT_TRIES); }
   s.cursor = { ...s.cursor, seq: `${s.cursor.seq}1` };
   expect(due()).toBe(true);
   expect(await after(none)).toBe(OLDER_WAIT[2]);
@@ -397,8 +399,11 @@ test("asks that bring no number have longer pauses and end, but for a machine th
   s.cursor = { ...s.cursor, seq: `${s.cursor.seq}1` };
   const at = (counted) => async () => ({ from: "end", turns: [], rest: { count: 250, counted }, cursor: s.cursor });
   for (const n of [40, 80, 81, 200]) expect(await after(at(n))).toBe(COUNT_GAP);
-  for (const n of [200, 60, 199]) { expect(due()).toBe(true); expect(await after(at(n))).toBeGreaterThan(0); }
+  for (const n of [200, 60, 199]) { expect(due()).toBe(true); expect(await after(at(n))).toBeGreaterThan(COUNT_GAP - 1); }
   expect(due()).toBe(false);
+  // A turn that changed starts the count over: less than before is further, on the new state.
+  s.cursor = { ...s.cursor, seq: `${s.cursor.seq}1` };
+  for (const n of [20, 39, 56]) { await after(at(n)); expect(winOf(s).tally.bad).toBe(0); }
 }, 60000);
 
 test("a count that takes many requests comes, and the figure with it", async () => {
@@ -473,12 +478,32 @@ test("a session above a /clear whose every count is another server's is not aske
   for (const senders of [RELAY, OTHER]) {
     setting(v, cx, senders);
     const w = () => winOf(was);
-    expect(await waitFor(() => { frame(v, cx); return w().others === OTHER_TRIES && !w().tally?.out && !w().again; }, 5000)).toBe(true);
+    expect(await waitFor(() => { frame(v, cx); return w().tally?.bad === COUNT_TRIES && !w().tally.out && !w().again; }, 5000)).toBe(true);
     // Each but the last had it opened again.
-    expect(asks()).toBe(n += OTHER_TRIES);
+    expect([asks(), w().others]).toEqual([n += COUNT_TRIES, 0]);
     for (let i = 0; i < 20; i++) { frame(v, cx); await sleep(5); }
     expect([asks(), v.olderNow()]).toEqual([n, false]);
   }
+}, 60000);
+
+test("a session above a /clear whose server is replaced again and again: each changed rule has the right figure, and the pages' own tries are left alone", async () => {
+  const { v, cx, st, was, asks, says } = await clearedOn();
+  v.olderWait = [5, 5, 5];
+  for (let i = 0; i < 5; i++) {
+    st.replace();
+    v.read(cx);
+    expect(await waitFor(() => { frame(v, cx); return idle(v); })).toBe(true);
+    setting(v, cx, i % 2 ? OTHER : RELAY);
+    const text = `200 turns · ${i % 2 ? 1 : 3} hidden`;
+    expect(await says(text)).toBe(text);
+    expect([asks(), winOf(was).others]).toEqual([i + 1, 0]);
+  }
+}, 60000);
+
+test("a count whose window is gone when the answer comes is nobody's", async () => {
+  const { v, cx, s } = await opened(session(300, mail((k) => k % 5 === 0)));
+  const io = { ...v.endIo(s, cx), ask: async () => { forgetWin(s); return { from: "end", turns: [], rest: { count: 250, hidden: 9 }, cursor: { ...s.cursor, seq: "another.1" } }; } };
+  expect(await countOlder(s, io)).toBe(false);
 }, 60000);
 
 test("the pane's own session is not opened again for a count that is another server's: its read finds that out", async () => {

@@ -455,12 +455,11 @@ export async function pageOlder(s, io, limit, waits = OLDER_WAIT) {
 // rules the turns are marked by now, or it is not sure (budget.js hiddenDue), as a page of one
 // turn, the oldest held, as a summary: the turns that page leaves out are the ones not held.
 // One request at a time for a session, COUNT_GAP apart at least while they bring what they can: the
-// count, or a server's word that it got further than ever with it (rest.counted, which ends at the
-// number of turns). One that brought neither
-// is asked again with the pauses of a page that failed, COUNT_TRIES in a row at most (one with no
-// answer at all, from a machine that is away, does not end it). Then only other rules start it
-// anew, or the session moving on. Another server's or another file's answer counts as such a page
-// does (otherCame), so it ends where the pages do (halted), and other rules start that anew too.
+// count, or a server's word that it got further with it (rest.counted, which ends at the number of
+// turns). One that brought neither is asked again with the pauses of a page that failed, and
+// COUNT_TRIES answers in a row with neither end it, until the rules change or the session moves
+// on. No answer, or one that says "later", does not count to that end. Another server's or
+// another file's answer has a session above the one a pane reads opened again (checkOne, reopen).
 // o.count: whether pane p has a use for it (main.js endOpts).
 export function countDue(p, s, o) {
   if (!o.count || !countOk(o.caps) || !canPage(s, o.caps) || !hiddenDue(s)) return false;
@@ -468,28 +467,31 @@ export function countDue(p, s, o) {
   const y = w?.tally;
   // An ask that went with its pane has no end.
   if (busy(w) || (y?.out && !y.out.forgotten)) return false;
-  if (y && y.sig !== rulesSig(s.senders)) return true;
-  if (halted(p, w)) return false;
-  return !y || (Date.now() >= y.wait && (y.fails < COUNT_TRIES || y.seq !== s.cursor.seq));
+  if (!y || y.sig !== rulesSig(s.senders)) return true;
+  return Date.now() >= y.wait && (y.bad < COUNT_TRIES || y.seq !== s.cursor.seq);
 }
-// Whether the count came, or "other": it is another server's or another file's.
+// Whether the count came, or "other": it is another server's or another file's. tally: fails, the
+// asks in a row that brought nothing (the pause), and bad, those of them that were answered (the end).
 export async function countOlder(s, io, waits = OLDER_WAIT) {
   const c = io.count?.() ?? null;
   if (!c) return false;
   const w = winOf(s);
-  if (w.tally && w.tally.sig !== c.sig) Object.assign(w, { tally: null, others: 0 });
-  w.tally ??= { sig: c.sig, fails: 0, counted: 0 };
+  if (w.tally?.sig !== c.sig) w.tally = { sig: c.sig, fails: 0, bad: 0, counted: 0 };
   const y = w.tally;
   Object.assign(y, { out: io.pane, seq: s.cursor.seq });
   let r = null;
-  let most = COUNT_TRIES;
-  try { r = await io.ask({ from: "end", before: droppedOf(s) + 2, limit: 1, summary: true, ...rulesOf(c) }); } catch (e) { if (endRetry(e) === "lost") most--; }
+  let bad = 1;
+  try { r = await io.ask({ from: "end", before: droppedOf(s) + 2, limit: 1, summary: true, ...rulesOf(c) }); } catch (e) { if (endRetry(e) !== "off") bad = 0; }
+  y.out = null;
+  // The window this was asked for is gone (opened again, a restart), as for a page (pageOlder).
+  if (WIN.get(s) !== w) return false;
   const got = takeCount(s, r, c);
   const other = Boolean(r?.cursor && s.cursor) && otherOf(s, r);
-  if (other) w.others++;
   const counted = r?.rest?.counted ?? 0;
-  y.fails = got || counted > y.counted ? 0 : Math.min(y.fails + 1, most);
-  Object.assign(y, { out: null, counted: got ? 0 : Math.max(y.counted, counted), wait: Date.now() + (y.fails ? waits[Math.min(y.fails, waits.length) - 1] : COUNT_GAP) });
+  // How far it got is held against the last word on the same state: a turn that changed starts it over.
+  if (got || (!other && counted > (r?.cursor?.seq === y.of ? y.counted : 0))) Object.assign(y, { fails: 0, bad: 0, counted: got ? 0 : counted, of: r.cursor.seq });
+  else Object.assign(y, { fails: y.fails + 1, bad: y.bad + bad });
+  y.wait = Date.now() + (y.fails ? waits[Math.min(y.fails, waits.length) - 1] : COUNT_GAP);
   return other ? "other" : got;
 }
 
@@ -956,7 +958,10 @@ function checkOne(p, s, cx) {
     if (countDue(p, s, o)) {
       cx.spawn(async (cx) => {
         const got = await countOlder(s, p.endIo(s, cx), p.olderWait);
-        if (got === "other" && !p.forgotten && p.current() !== s) await otherCame(p, s, cx);
+        const y = WIN.get(s)?.tally;
+        // Its tries go on in the new window while the count is still missing. The pages' own
+        // (others) are not touched.
+        if (got === "other" && !p.forgotten && p.current() !== s && y.bad < COUNT_TRIES && (await reopen(p, s, cx)) && hiddenDue(s)) winOf(s).tally = { ...y, wait: 0, seq: s.cursor.seq };
         if (!got || p.forgotten) return;
         p.tellSharers(s);
         if (!p.resting) cx.notify();
@@ -976,7 +981,8 @@ function checkOne(p, s, cx) {
     if ((got === "off" || got === "failed" || got === "other") && p.current() === s) p.read(cx);
     else if (got === "other") {
       // Open again: the page is asked for at once, by the draw below.
-      if (await otherCame(p, s, cx)) pause = 0;
+      const w = winOf(s);
+      if (w.others < OTHER_TRIES) { if (await reopen(p, s, cx)) pause = 0; } else for (const x of panesOn(s, p)) if (x.current() !== s) (w.halt ??= new WeakMap()).set(x, movesOf(x));
       if (p.forgotten) return;
     }
     if (land && p.sessions.includes(s)) paneLand(p, s, land, cx);
@@ -986,15 +992,6 @@ function checkOne(p, s, cx) {
     await cx.sleep(pause);
     if (!p.forgotten && !p.resting) cx.notify();
   });
-}
-// An answer of another server or another file came for s, a session above the one pane p reads: it
-// is opened again, or, after OTHER_TRIES in a row, its panes ask no more (halted). Whether it is
-// open again.
-async function otherCame(p, s, cx) {
-  const w = winOf(s);
-  if (w.others < OTHER_TRIES) return reopen(p, s, cx);
-  for (const x of panesOn(s, p)) if (x.current() !== s) (w.halt ??= new WeakMap()).set(x, movesOf(x));
-  return false;
 }
 // Lets go of the claim on s and of the window's read turn that the opening by holds.
 function letRead(s, by) { dropRead(by.pane.mem, by); releaseRead(by.pane.mem, s, by); }
