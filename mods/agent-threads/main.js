@@ -181,7 +181,7 @@ import { landingAt, landingDue, landingSeen } from "./landdue.js";
 import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
 import { LOOK_LOST, askAnew, askOnce, askOwner, askStep, asking, lookLost, sweepAsks } from "./onceask.js";
 import { apartOf } from "./core/held.js";
-import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, totalsOf, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue, apartKeys, pinGo, pinHad, pinSeen } from "./endwin.js";
+import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, totalsOf, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue, apartKeys, pinGo, pinHad, pinSeen, passedBy } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
@@ -3907,12 +3907,12 @@ export default class Threads extends View {
         for (const w of r.turns ?? []) {
           // A turn before the ones held changed: its rows from the server are asked for again.
           // One held beside the run (core/held.js) is taken as it is now.
-          if (w.n <= droppedOf(s)) { feedStale(s, w.n); staleSums(s); if (!turnBy(s.turns, w.n - droppedOf(s))) continue; }
+          if (w.n <= droppedOf(s)) { feedStale(s, w.n); staleSums(s); passedBy(s, w.n); if (!turnBy(s.turns, w.n - droppedOf(s))) continue; }
           const t = w?.big ? await this.serverTurn(s, addr, w.n, live, (call) => this.heldAsk(io, cx, call)) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
           // Let go of while its pieces came (another pane's trim): its rows from the server too.
-          if (w.n <= cut) { feedStale(s, w.n); staleSums(s); markTurn(t, s.senders); if (takeApart(s, t)) grew = true; continue; }
+          if (w.n <= cut) { feedStale(s, w.n); staleSums(s); passedBy(s, w.n); markTurn(t, s.senders); if (takeApart(s, t)) grew = true; continue; }
           t.v += vbase;
           if (cut) {
             t.n -= cut;
