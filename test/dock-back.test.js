@@ -159,13 +159,13 @@ test("a row of a session the new pane does not show is dropped for its newest tu
   }
 });
 
-// e in the Inspector along the bottom, with a Chat of width px and a kept width of 960 px; room:
+// e in the Inspector along the bottom, with a Chat of width px and a width of kept px; room:
 // what the new pane measures at the Chat's right. The px the two panes got, and where it shows.
-// first: a width it measures before that, for 300 ms, as the split left it.
-async function wayBack(width, room, first = null) {
+// first: a width it measures before that, as the split left it, at the first two of times (ms).
+async function wayBack(width, room, first = null, times = [first ? 100 : 400, 420, 800, 1200], kept = 960) {
   const w = await tab({ width, dock: "bottom" });
   const { chat, insp } = w;
-  H.state.shared["threads.trajWidth"] = { px: 960 };
+  H.state.shared["threads.trajWidth"] = { px: kept };
   let from = H.log.length;
   press(w, insp, "e");
   expect(runs(from, "pane.close")).toEqual([{ pane: "p3" }]);
@@ -181,9 +181,9 @@ async function wayBack(width, room, first = null) {
   chat.v.poll(chat.cx);
   const real = Date.now;
   try {
-    for (const ms of [first ? 100 : 400, 420, 800, 1200]) {
+    for (const ms of times) {
       Date.now = () => real() + ms;
-      H.state.shared["threads.width"] = { ...H.state.shared["threads.width"], n1: first && ms < 500 ? first : room };
+      H.state.shared["threads.width"] = { ...H.state.shared["threads.width"], n1: first && times.indexOf(ms) < 2 ? first : room };
       chat.v.poll(chat.cx);
     }
   } finally { Date.now = real; }
@@ -218,6 +218,35 @@ test("the pane at the right of the Chat selects the step the one along the botto
     seen.push([side.v.tsel, side.v.tfilter.user ?? false]);
   }
   expect(seen).toEqual([[step, true], [newest, false]]);
+});
+
+test("on the way back a first width that comes only as the wait ends is not taken either, and a few px too little still open it beside the Chat", async () => {
+  // Measured first 1,400 ms after the split, and the row's room 200 ms later.
+  expect(await wayBack(463, 1435, 385, [1400, 1550, 1600, 1900])).toMatchObject({ own: false, insp: [960] });
+  expect(await wayBack(438, 657, null, undefined, 460)).toMatchObject({ own: false, insp: [459] });
+});
+
+test("a turn picked in the Chat before the new pane knows its session is not undone by the row the move left", async () => {
+  const w = await tab({ dock: "bottom" });
+  const rows = w.insp.v.ledgerRows();
+  const step = rows.find((r) => r.tool).key;
+  const picked = w.insp.v.turnOfRow(rows.filter((r) => r.kind === "trh").at(-2).key);
+  expect(w.insp.v.turnOfRow(step)).not.toBe(picked);
+  Object.assign(w.insp.v, { tsel: step, tfollow: false });
+  press(w, w.insp, "e");
+  const { dock: _d, ...props } = w.insp.props;
+  const side = await w.mount("n1", props);
+  const { v } = side;
+  const sessions = v.sessions;
+  v.sessions = [];
+  w.turn(side);
+  w.as(w.chat);
+  Object.assign(w.chat.v, { sel: picked, follow: false, trajOpen: true });
+  w.chat.v.syncSel();
+  w.as(side);
+  v.sessions = sessions;
+  for (let k = 0; k < 3; k++) { v.poll(side.cx); frame(v, side.cx); }
+  expect(v.turnOfRow(v.tsel)).toBe(picked);
 });
 
 test("on the way back a Chat gives no more than it does for any Inspector, and one of 460 px with no room beside it shows it in its own pane", async () => {

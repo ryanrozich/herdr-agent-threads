@@ -6464,8 +6464,8 @@ export default class Threads extends View {
     if (!panes().some((p) => p.pane === a.made)) { this.splitAsk = null; return; }
     const at = Date.now();
     const w = shared(WIDTH_KEY)?.[a.made];
-    const late = at - a.probeAt > ROOM_WAIT;
     if (Number.isFinite(w) && a.seen?.w !== w) a.seen = { w, at, hold: a.want && !a.seen ? ROOM_BACK : ROOM_STILL };
+    const late = at - a.probeAt > ROOM_WAIT && !(a.seen?.hold === ROOM_BACK && at - a.seen.at < ROOM_BACK);
     const still = a.seen && at - a.seen.at >= a.seen.hold && at - a.probeAt >= ROOM_FIRST;
     if (!still && !late) {
       if (cx?.timer && !this.roomTimer) { this.roomTimer = true; this.after(cx, 50, (cx) => { this.roomTimer = false; this.settleSplit(cx); }); }
@@ -6486,7 +6486,8 @@ export default class Threads extends View {
     // it to give. The Chat gives no more for it than for any other Inspector.
     const want = a.want ? Math.max(a.px, Math.min(a.want, room - keep)) : a.px;
     // A Chat under TRAJ_SPLIT_MIN is not cut in two for one: with no more room, it shows it itself.
-    const fit = a.want && a.chat < TRAJ_SPLIT_MIN && want < Math.min(a.want, TRAJ_SPLIT_MIN) ? null : trajFit(a.chat, want, room, keep);
+    // The probe measures up to a few px less than the row has (its weight beside the terminals').
+    const fit = a.want && a.chat < TRAJ_SPLIT_MIN && want < Math.min(a.want, TRAJ_SPLIT_MIN) - 8 ? null : trajFit(a.chat, want, room, keep);
     if (!fit) {
       // At a px it gives no weight to its neighbour as it closes (Herdr gives a closed pane's
       // weight to the pane before it, the Chat).
@@ -15461,6 +15462,8 @@ export default class Threads extends View {
     if (!this.terminal || this.launcher || this.pinnedPane) return false;
     if (!this.trajPane) this.trajOpen = Boolean(this.trajPaneOpen());
     if (!this.trajPane && !this.trajOpen) return false;
+    // The row a dock move left goes first: a turn picked in the Chat since then is taken over it.
+    if (this.dockSaw) this.dockSeat();
     const map = shared(SEL_KEY) ?? {};
     const e = map[this.terminal];
     const from = this.trajPane ? "chat" : "trajectory";
@@ -15871,7 +15874,6 @@ export default class Threads extends View {
   trajFrame(cx) {
     const t = theme();
     if (this.refusedNow()) return v_flex().id("threads-root").track_focus(this.h).on_key_down((e, cx) => this.key(e, cx)).size_full().bg(t.background).text_color(t.foreground).text_size(13).child(this.refusedView(t));
-    if (this.dockSaw) this.dockSeat();
     // The column beside the Trajectory's pane, kept for its close (shareWidth).
     if (this.trajPane) { const col = this.pinnedPaneOpen(); if (col) this.colId = col.pane; }
     const w = this.pw();
