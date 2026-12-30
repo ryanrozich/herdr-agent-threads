@@ -307,6 +307,16 @@ export function callHead(fields) {
   return [t, /^\d/.test(started) ? `at ${started}` : null].filter(Boolean);
 }
 
+// What the pane's own read of a call says of it (main.js calls, from calls.sh), for the detail of
+// a row whose reader knows no more than the call's name (OpenCode, Antigravity): whether it failed
+// or ran well (neither where the session does not say), and how long it took in ms, or null.
+// null for a call that is not read, or has no result yet; pending while it is being read.
+export function callRead(c) {
+  if (c?.out == null) return c?.st === "wait" ? { failed: false, good: false, ms: null, pending: true } : null;
+  const ms = Number.isFinite(c.ms) ? c.ms : Date.parse(c.outTs ?? "") - Date.parse(c.inTs ?? "");
+  return { failed: c.err === true, good: c.good === true, ms: ms >= 0 ? ms : null };
+}
+
 // The call's state that Output says first, as one line: that its turn was interrupted, and its
 // subagent's recorded state. null where there is neither. r is the row (ledger.js).
 export function callState(r) {

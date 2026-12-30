@@ -47,7 +47,7 @@ async function pane([, w, trajPane, dock] = PLACES[1], events = TIMED) {
   // A call's detail as read, so that its tabs draw.
   const read = (r) => {
     sel(r);
-    const e = { st: "ok", input: "bun test", whole: "bun test", wholeLen: 8, out: "ok", lines: 1, err: false };
+    const e = { st: "ok", input: "bun test", whole: "bun test", wholeLen: 8, out: "ok", lines: 1, err: false, good: true };
     v.calls.set(v.dwant.key, { ...e, view: callView(e, true) });
     return frame(v, cx);
   };
@@ -135,12 +135,11 @@ test("a session with no time for its calls says so on the turn's Timing tab and 
   const { v, cx, sel, head, calls, read } = await pane(PLACES[1], UNTIMED);
   v.dtabs = { turn: "timing" };
   let c = sel(head());
-  expect(body(c).slice(0, 6)).toEqual(["This turn", "Started", "not recorded", "This agent's session records no time for its calls", "Calls by tool", "1 call"]);
+  expect(body(c).slice(0, 6)).toEqual(["This turn", "Started", "not recorded", "The list has no times for this agent's calls", "Calls by tool", "1 call"]);
   v.dtab = "timing";
   c = read(calls()[0]);
-  // No Started, Ended, Took or Waited: only the turn, what came of the call, and the line.
-  const b = body(c).slice(0, 6);
-  expect([b.slice(0, 4), b[5]]).toEqual([["This call", "Turn", "1", "Result"], "This agent's session records no time for its calls"]);
+  // No Started, Ended, Took or Waited: only the turn, what the read says came of the call, and the line.
+  expect(body(c).slice(0, 6)).toEqual(["This call", "Turn", "1", "Result", "ok", "The list has no times for this agent's calls"]);
   expect(frame(v, cx).some((e) => e[0] === "id" && e[1] === "th-traj-sheet-none")).toBe(false);
 });
 

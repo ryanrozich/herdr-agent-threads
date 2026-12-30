@@ -267,7 +267,9 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
   const head = {
     // going, not live or running: those mark the chat's live rows, which tick a clock (main.js).
     kind: "trh", key, turn, si, n: turn.n, ts: turn.ts ?? null, going: live, calls, fails, timed,
-    tokens: stats(turn).tokens, total: tr.end != null && t0 != null && (tr.done || tr.interrupted) ? tr.end - t0 : null,
+    // A turn with no step times took what the Chat says (durationMs): for one the pane timed
+    // itself (Cursor, core/turns.js clockEnd) that is not its end less its prompt's time.
+    tokens: stats(turn).tokens, total: tr.end == null || t0 == null || !(tr.done || tr.interrupted) ? null : !timed && turn.durationMs > 0 ? turn.durationMs : tr.end - t0,
     interrupted: Boolean(tr.interrupted), agent: Boolean(turn.agent), stale, lastAt, reading,
     // Calls past what the reader keeps: their failures are not known, so the count is a floor.
     partial: cells.some((c) => c.kind === "more"),
@@ -312,6 +314,25 @@ export function addTotals(t, r) {
   t.failed += c.failed ?? 0;
   for (const k of r.failKeys ?? []) t.fails.push(k);
   for (const k of r.userKeys ?? []) t.users.push(k);
+}
+// The newest turn's numbers out of t again: the one added last.
+export function dropLast(t) {
+  const r = t.heads.pop();
+  if (!r) return;
+  const c = r.cnt ?? {};
+  t.turns--;
+  t.calls -= r.calls;
+  t.tokens -= r.tokens ?? 0;
+  t.worked -= r.total ?? r.span ?? 0;
+  if (r.partial) t.partial.pop();
+  for (const k of ["steps", "input", "model", "tools", "user", "agent", "failed"]) t[k] -= c[k] ?? 0;
+  t.fails.length -= r.failKeys?.length ?? 0;
+  t.users.length -= r.userKeys?.length ?? 0;
+}
+// The numbers of some rows after the ones t has, made apart (newTotals, addTotals), into t.
+export function joinTotals(t, o) {
+  for (const k of Object.keys(o)) t[k] = Array.isArray(o[k]) ? t[k].concat(o[k]) : t[k] + o[k];
+  return t;
 }
 // The time worked as the clock has it at now (ms): while the newest turn runs, that turn counts
 // from its start to now, not to its newest event, so the figure goes on through a long call
