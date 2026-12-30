@@ -15,7 +15,7 @@
 import { fmtClock, fmtTokens, fmtDuration, fmtTime } from "./core/turns.js";
 import { callTime } from "./ui.js";
 import { kindWords } from "./core/words.js";
-import { resultText } from "./core/timing.js";
+import { resultText, readSettles } from "./core/timing.js";
 import {
   ROW_LANES, laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals, workedAt,
   ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds, stopSign, lastSeen, STOP_QUIET_MS,
@@ -493,7 +493,9 @@ export function detailOf(r, read = null) {
     return { kind: null, tag: "Turn", title: `Turn ${r.no ?? r.n}`, fields: F, text: null, code: false };
   }
   // A call only its own read says failed: the detail is a failed call's, as the Chat's row is.
-  const lk = read?.failed && resultText(r, read) === "failed" ? "failed" : r.lk;
+  // One a running turn still lists as running, whose result the read has, is a call that ended.
+  const settled = readSettles(r, read);
+  const lk = read?.failed && resultText(r, read) === "failed" ? "failed" : settled && (r.lk === "running" || r.lk === "noresult") ? "tool" : r.lk;
   const k = rowLook(lk === r.lk ? r : { ...r, lk });
   const F = [];
   if (r.lk === "you") F.push(["From", "the user"]);
@@ -505,9 +507,9 @@ export function detailOf(r, read = null) {
   const call = laneOf(r.lk) === "tools" && r.lk !== "more";
   // A call with no result took no time the transcript knows: Took is left out, and Result says
   // "No result" once.
-  const cut = r.lk === "noresult" || r.noResult || (r.open && r.lastAt != null) || r.interrupted;
+  const cut = !settled && (r.lk === "noresult" || r.noResult || (r.open && r.lastAt != null) || r.interrupted);
   if ((call || r.lk === "reply") && !(cut && r.dur == null)) {
-    const took = r.dur != null ? durText(r.dur) : read?.ms != null && !r.open ? durText(read.ms) : r.reading ? "" : r.lk === "running" || r.open ? "still running" : "not recorded";
+    const took = r.dur != null ? durText(r.dur) : read?.ms != null && (settled || !r.open) ? durText(read.ms) : r.reading || read?.pending ? "" : !settled && (r.lk === "running" || r.open) ? "still running" : "not recorded";
     F.push(["Took", took]);
   }
   if (call) {

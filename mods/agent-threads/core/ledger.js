@@ -267,7 +267,9 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
   const head = {
     // going, not live or running: those mark the chat's live rows, which tick a clock (main.js).
     kind: "trh", key, turn, si, n: turn.n, ts: turn.ts ?? null, going: live, calls, fails, timed,
-    tokens: stats(turn).tokens, total: tr.end != null && t0 != null && (tr.done || tr.interrupted) ? tr.end - t0 : null,
+    // A turn with no step times took what the Chat says (durationMs): for one the pane timed
+    // itself (Cursor, core/turns.js clockEnd) that is not its end less its prompt's time.
+    tokens: stats(turn).tokens, total: tr.end == null || t0 == null || !(tr.done || tr.interrupted) ? null : !timed && turn.durationMs > 0 ? turn.durationMs : tr.end - t0,
     interrupted: Boolean(tr.interrupted), agent: Boolean(turn.agent), stale, lastAt, reading,
     // Calls past what the reader keeps: their failures are not known, so the count is a floor.
     partial: cells.some((c) => c.kind === "more"),

@@ -88,7 +88,7 @@ export class TabViewMethods {
     const dropped = droppedOf(s);
     // The call as the pane read it: its outcome and its time, where the reader knows neither.
     const read = tab === "timing" && r.call && s.file ? callRead(this.calls?.get(this.callKey(s, r.call))) : null;
-    const k = `${r.key}|${tab}|${read ? `${read.failed}.${read.good}.${read.ms}` : ""}|${s.file ?? ""}|${s.turns.length}.${dropped}.${s.version ?? 0}|${Object.keys(turn?.usage ?? {}).length}|${turn?.model ?? ""}|${turn?.effort ?? ""}|${r.by ?? ""}`;
+    const k = `${r.key}|${tab}|${read ? `${read.failed}.${read.good}.${read.ms}.${read.pending ?? ""}` : ""}|${s.file ?? ""}|${s.turns.length}.${dropped}.${s.version ?? 0}|${Object.keys(turn?.usage ?? {}).length}|${turn?.model ?? ""}|${turn?.effort ?? ""}|${r.by ?? ""}`;
     if (this.dsheet?.k === k && this.dsheet.r === r) return this.dsheet.sheet;
     let sheet;
     if (tab === "timing") {

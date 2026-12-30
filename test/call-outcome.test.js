@@ -4,7 +4,7 @@
 // the call says (core/calls.sh, as the Chat's open group reads it) is said in the detail too.
 import { test, expect } from "bun:test";
 import { newSession, apply } from "../mods/agent-threads/core/turns.js";
-import { callTiming, resultText } from "../mods/agent-threads/core/timing.js";
+import { callTiming, clockText, resultText, turnTiming } from "../mods/agent-threads/core/timing.js";
 import { callRead, callView } from "../mods/agent-threads/detail.js";
 import { detailOf, headParts, ledgerTurn } from "../mods/agent-threads/ledger.js";
 import { frame, scripted, setup } from "./render-harness.js";
@@ -67,6 +67,38 @@ test("the turn's heading gives the time it took where the session has it, and 'n
   expect(headParts(built().head).total).toBe("29s");
   expect(field(detailOf(built().head), "Took")).toBe("29s");
   expect(headParts(built([{ k: "p", o: "human", t: "Go" }, { k: "u", n: "Shell" }, { k: "d" }]).head).total).toBe("no times");
+});
+
+test("a turn the pane timed itself (Cursor) says the time it watched, as the Chat does, not one from its prompt's minute", () => {
+  // The prompt's stamp is the minute it was written in; the pane saw it 50 s later, for 12 s.
+  const s = Object.assign(newSession("made-up", "made-up"), { clock: {} });
+  const events = [{ k: "p", o: "human", t: "Go", ts: at(0), at: T0 + 50000 }, { k: "u", n: "Shell" }, { k: "t", a: 1, t: "Done." }, { k: "d", at: T0 + 62000 }];
+  for (const e of events) apply(s, e);
+  const { head } = ledgerTurn(s, s.turns[0], 0, false, {});
+  expect(s.turns[0].durationMs).toBe(12000);
+  expect([headParts(head).total, field(detailOf(head), "Took"), head.total]).toEqual(["12s", "12s", 12000]);
+  const said = rowsOf(turnTiming({ ...head, n: 1 }));
+  expect([said.Took, said.Ended]).toEqual(["12s", clockText(T0 + 62000)]);
+});
+
+test("the last call of a running turn has the result the pane read, once it ended, and is running before that", () => {
+  const s = newSession("made-up", "made-up");
+  for (const e of [{ k: "p", o: "human", ts: at(0), t: "Go" }, { k: "u", n: "shell", id: "c1" }]) apply(s, e);
+  const { head } = ledgerTurn(s, s.turns[0], 0, true, {});
+  const r = head.steps.find((x) => x.tool);
+  expect(r.lk).toBe("running");
+  const say = (read) => [field(detailOf(r, read), "Took"), field(detailOf(r, read), "Result"), detailOf(r, read).kind, rowsOf(callTiming(head, r, read))];
+  const running = ["still running", "Running, no result yet", "running", { Turn: "1", Result: "Running, no result yet" }];
+  expect(say(null)).toEqual(running);
+  expect(say(callRead({ st: "wait", input: "ls" })).slice(1)).toEqual(running.slice(1));
+  expect(say({ failed: true, good: false, ms: 3000 })).toEqual(["3s", "failed", "failed", { Turn: "1", Took: "3.0s", Result: "failed" }]);
+  expect(say({ failed: false, good: true, ms: 3000 })).toEqual(["3s", "ok", "tool", { Turn: "1", Took: "3.0s", Result: "ok" }]);
+});
+
+test("while the call is being read its outcome is blank, and 'not recorded' is said only once the read says nothing", () => {
+  const { calls } = built();
+  expect([resultText(calls[0], callRead({ st: "wait" })), field(detailOf(calls[0], callRead({ st: "wait" })), "Took")]).toEqual(["", ""]);
+  expect([callRead({ st: "err" }), resultText(calls[0], callRead({ st: "err" }))]).toEqual([null, "not recorded"]);
 });
 
 test("in the pane: a failed call's detail says failed on its heading and its Timing tab once it is read, as the Chat does", async () => {

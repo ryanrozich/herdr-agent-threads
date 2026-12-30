@@ -78,7 +78,8 @@ export function turnTiming(h) {
   const calls = steps.filter(isCall);
   const rows = [{ label: "Started", value: h.t0 != null ? clockText(h.t0) : "not recorded" }];
   const blocks = [{ title: "This turn", rows, note: null }];
-  const end = h.total != null && h.t0 != null ? h.t0 + h.total : null;
+  // A turn with no step times has its own end: its time may be what the pane watched.
+  const end = h.total == null || h.t0 == null ? null : (!h.timed && h.turn?.endTs) || h.t0 + h.total;
   // A turn still being read claims no end: its end may be in the part not read.
   if (end != null) rows.push({ label: "Ended", value: `${clockText(end)}${h.interrupted ? ", interrupted" : ""}` });
   else if (h.t0 != null && !h.reading) rows.push({ label: "Ended", value: h.going ? "still running" : h.interrupted ? "interrupted, at no recorded time" : "no end recorded" });
@@ -110,17 +111,22 @@ export function turnTiming(h) {
   return { blocks, none: null };
 }
 
-// What came of a call, for its detail (ledger.js detailOf, and the Timing tab). A call of a turn
-// with no step times has no mark for an unrecorded time either (core/ledger.js): the reader
-// has no end of it, so its outcome is not known, and it is not called ok for that. read: the call
-// as the pane read it for its detail (detail.js callRead), which can say what the row does not.
+// Whether the pane's read of a call (detail.js callRead) has the call's result where its row has
+// no time at all: the turn's reader knows such a call by its name alone, so while the turn runs
+// its last call stands as running also once it has ended, and the read settles it.
+export const readSettles = (r, read) => read != null && !read.pending && r.start == null && !r.startQ && r.dur == null;
+
+// What came of a call, for its detail (ledger.js detailOf, and the Timing tab). A call with no
+// recorded time is not called ok for want of one: its outcome is what read says, the call as the
+// pane read it for its detail, and "not recorded" where that says nothing. Blank while it is read.
 export function resultText(r, read = null) {
   if (r.failed) return "failed";
   if (r.reading) return "";
-  if (r.lk === "running") return "Running, no result yet";
-  if (r.lk === "noresult" || r.noResult) return r.interrupted ? "No result: the turn was interrupted" : "No result";
+  const settled = readSettles(r, read);
+  if (r.lk === "running" && !settled) return "Running, no result yet";
+  if ((r.lk === "noresult" || r.noResult) && !settled) return r.interrupted ? "No result: the turn was interrupted" : "No result";
   if (!r.durQ && (r.dur != null || r.start != null || r.startQ)) return "ok";
-  return read?.failed ? "failed" : read?.good ? "ok" : "not recorded";
+  return read?.failed ? "failed" : read?.good ? "ok" : read?.pending ? "" : "not recorded";
 }
 
 // One call (r, a step row of heading h): when it started, as a clock time and into its turn,
@@ -142,7 +148,7 @@ export function callTiming(h, r, read = null) {
     if (!(cut && r.dur == null)) rows.push({ label: "Took", value: r.dur != null ? tookText(r.dur) : r.reading ? "" : r.lk === "running" || r.open ? "still running" : "not recorded" });
     const wait = waited(steps, r);
     if (wait != null) rows.push({ label: "Waited", value: wait });
-  } else if (read?.ms != null) rows.push({ label: "Took", value: tookText(read.ms) });
+  } else if (read?.ms != null && (!r.open || readSettles(r, read))) rows.push({ label: "Took", value: tookText(read.ms) });
   const result = resultText(r, read);
   rows.push({ label: "Result", value: result, ...(result === "failed" ? { bad: true } : {}) });
   if (r.lastAt != null) rows.push({ label: "Last activity", value: clockText(r.lastAt) });

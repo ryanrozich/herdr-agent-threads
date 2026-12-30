@@ -15334,7 +15334,7 @@ export default class Threads extends View {
       layout: { side: shape.side, detailW: shape.detailW, listW: shape.listW }, detailKept: this.dkeep?.[this.dock()] ?? null,
       listH: this.tlistH != null ? Math.round(this.tlistH) : null, rowsLeft: rowsLeft(this.tlistH),
       rows: shown.length, sel: shown[i]?.key ?? null, fails: this.failCount(L, shown, i), filter: this.tfilter,
-      detail: this.detailOpen() && shown[i] ? detailOf(shown[i]) : null,
+      detail: this.detailOpen() && shown[i] ? detailOf(shown[i], callRead(this.dwant ? this.calls.get(this.dwant.key) : null)) : null,
       call: this.dwant ? this.callReport(shown[i]) : null,
       // The selected row's tabs and the one shown, and what a figures tab says (tabview.js).
       tabs: this.detailOpen() && shown[i] ? this.tabReport(shown[i]) : null,
