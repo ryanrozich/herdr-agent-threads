@@ -114,6 +114,7 @@ import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, pars
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
+import { windowPanes } from "./budget.js";
 import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST } from "./localsrv.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
@@ -369,6 +370,8 @@ const PROBE_NEAR = 24;
 const MD_MEMO = 400;
 // Rows can be rebuilt from inside a day band every BAND_MARK shown turns (keptFrom).
 const BAND_MARK = 100;
+// The first turn still open, or the number of turns when none is.
+const firstOpen = (turns) => { const i = turns.findIndex((t) => !t.done); return i < 0 ? turns.length : i; };
 // One slice of a rows build: past this, buildRows stops at the next turn and the next frame
 // goes on (buildStep).
 const BUILD_MS = 10;
@@ -633,7 +636,7 @@ const idOf = (p) => idOfFile(p);
 // How long a pane followed by this computer's server waits for the push of a change it heard
 // of before it asks for the turns itself (wsAwait).
 const WS_OWED_MS = 500;
-const POLL_MS = 3000; // how often a pane on Codex, OpenCode, Pi, Cursor or Antigravity looks for a new session
+const POLL_MS = 3000; // how often a pane on Codex, OpenCode, Pi, Cursor or Antigravity looks again (lookPolled)
 const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? "" : "s"}`;
 // One stderr line for a banner, with folders cut to the file name.
 const clean = (s) => (s ?? "").trim().split("\n")[0].replace(/\/[^\s:'"]+/g, (p) => p.split("/").pop()).slice(0, 200);
@@ -962,11 +965,15 @@ function startServer(on, dir, hash, ask = helloOnce) {
   starts.set(on, p);
   return p;
 }
+// On this computer only the window's link asks for a server, so a start ends, with no terminal run,
+// once the window has none (the switch turned off). One opened meanwhile joins it.
 async function startServerNow(on, dir, hash, ask) {
   const here = (t) => (on ? String(t.address ?? "").startsWith(`${on}/`) : !String(t.address ?? "").includes("/"));
   const listed = () => terminals().some((t) => t.name === serverName(hash) && here(t));
+  const w = windowState();
   let ran = false;
   for (const until = Date.now() + (on ? SERVER_START_FAR_MS : SERVER_START_MS); Date.now() < until;) {
+    if (!on && !w.ws) return false;
     if (!ran && !listed()) {
       ran = true;
       if (!(await runServer(on, dir, hash))) return false;
@@ -1055,16 +1062,21 @@ const searchStamp = (s) => `${s.turns.length}.${droppedOf(s)}.${s.version ?? 0}`
 // the socket shows the server and its version, and a server that does not outlive the call that
 // started it closes the socket. The same call says hello where that is no answer, so scripts not
 // in place, or a Node that cannot run the server, cost no call more.
+// With the window's link let go meanwhile (the switch turned off), no scripts are written here
+// and no server is started (startServerNow). w: the window this began in, so what is still out
+// when that one is gone does nothing for the next (the tests' windows follow each other).
 async function localWsInfo() {
+  const w = windowState();
   forgetMachine(null);
   const core = await readCore();
   const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
-  if (!hello) return null;
+  if (!hello || !w.ws) return null;
   const r = await exec("sh", ["-c", rewrite().has(null) ? hello : WS_FIRST + hello, "remote.sh", "hello", core.hash]).catch(() => null);
   if (!r) return null;
   const info = parseWsInfo(r);
   if (info) return info;
   let dir = r.code === 7 ? String(r.stdout).trim() : null;
+  if (!w.ws) return null;
   if (!dir) {
     const m = await machineOf(null, r).catch(() => null);
     if (isNodeWhy(m?.serverWhy)) setLocalNo(m.serverWhy);
@@ -1072,6 +1084,7 @@ async function localWsInfo() {
     dir = m.dir;
     const one = await wsOnce(null, dir);
     if (one.h || one.code !== 7) return one.h;
+    if (!w.ws) return null;
   }
   return (await startServer(null, dir, core.hash, wsOnce)).h ?? null;
 }
@@ -1912,6 +1925,7 @@ export default class Threads extends View {
       // (budget.js sweepGhosts), unless this timer itself was held up (a sleep).
       if (this.mem) { const at = Date.now(); if (this.lastTick == null || at - this.lastTick <= TICK_GAP) sweepGhosts(this.mem, at); this.mem.beat = at; pruneWindow(); }
       this.watchRead(cx);
+      this.wsTend(cx);
       if (this.readHeld && !this.prefsLoaded) { this.prefsLate = true; this.read(cx); }
       // While the window is not on screen, only the beat above, a read already under way and a
       // pin save that is due go on.
@@ -2989,6 +3003,7 @@ export default class Threads extends View {
           if (this.forgotten) return;
           if (gen !== (this.resolveGen ?? 0)) { this.resolveAgain = true; continue; }
           this.adopt(r, cx);
+          this.wsLeave();
         } while (this.resolveAgain);
       } catch (e) {
         if (!this.forgotten) this.res = { kind: "error", error: String(e?.message ?? e) };
@@ -3281,6 +3296,10 @@ export default class Threads extends View {
       }
       return true;
     };
+    // The turns of a copy of s (shadowOf) marked by the rules s has now, where they changed since
+    // the copy was begun (remark marks s's own turns only). Whoever waits asks live() and compares
+    // the rules again after it, with no wait between that and showing the copy.
+    const marked = (t, cx) => { const rules = (t.senders = s.senders); return sliced(t.turns, (x) => markTurn(x, rules), cx); };
     cx.spawn(async (cx) => {
       try {
         do {
@@ -3529,6 +3548,7 @@ export default class Threads extends View {
             // The file's end is read: shown, and the whole file is next (readAgain). With no turn
             // in it, the file is read from the top as it was.
             if (tail && !chunk) {
+              while (tail.senders !== s.senders) { await marked(tail, cx); if (!live()) return; }
               forgetSize(tail);
               if (showTail(s, tail)) { s.loaded = true; this.readAgain = true; grew = true; cx.notify(); break; }
               tail = null;
@@ -3563,6 +3583,7 @@ export default class Threads extends View {
             shadow = null;
             s.missing = true;
           } else if (shadow) {
+            while (shadow.senders !== s.senders) { await marked(shadow, cx); if (!live()) return; }
             this.shadowIn(s, shadow);
             shadow = null;
             if (this.guard(s)) return;
@@ -4060,6 +4081,31 @@ export default class Threads extends View {
     if (!link) return;
     link.unsubscribe(this);
     if (link.subs.size) return;
+    w.ws = null;
+    link.close();
+  }
+  // A lookup is over: the subscription to a session the pane no longer shows ends. Not left to the
+  // next read's subscribe, which takes its place: a session on another machine has none, and one
+  // another pane has read is not read by this one.
+  wsLeave() {
+    if (!this.wsSubbed || this.wsSubbed === this.current()) return;
+    this.wsSubbed = null;
+    windowState().ws?.unsubscribe(this);
+  }
+  // From the 1 s clock, hidden or not: the server ends after its idle time once nothing is
+  // followed, and the link would start it again each time. So a pane whose session no pane on it
+  // follows (the one that did closed, or moved on) follows it from here, asked once (wsFollow).
+  // With no pane on a session of this computer, nor one that is held by its end or has older turns
+  // to load (its pages come over the link), the window lets the link go, as no failure: the next
+  // such session opens another.
+  wsTend(cx) {
+    const w = windowState();
+    const link = w.ws;
+    if (!link || link.state === "down") return;
+    const s = this.current();
+    if (s && !s.on && s.srv && s.loaded && !s.endTail && this.localOn() && !readerOf(s) && !sharers(s).some((p) => p.wsSubbed === s)) this.wsFollow(s, cx);
+    if (link.subs.size || windowPanes().some((p) => p.sessions?.some((x) => !x.on && (x.endTail || (x.srv && droppedOf(x) > 0) || x === p.current())))) return;
+    if (link.pending.size || link.queue.length) return;
     w.ws = null;
     link.close();
   }
@@ -4834,9 +4880,12 @@ export default class Threads extends View {
 
   // Codex, OpenCode, Pi, Cursor and Antigravity report no status here and name a new session
   // (/new) nowhere the pane is told about, so a pane on one of them looks again every few seconds
-  // while it runs.
+  // while it runs. A pinned pane looks too, to read its file again: the folder watch says nothing
+  // until the agent closes it. Not one on another machine or read through a session server,
+  // which is told of what is written.
   lookPolled() {
-    if (this.pinned || !this.res?.live || !["codex", "opencode", "pi", "cursor", "antigravity"].includes(this.res.harness)) return false;
+    if (!this.res?.live || !["codex", "opencode", "pi", "cursor", "antigravity"].includes(this.res.harness)) return false;
+    if (this.pinned && (this.res.on || this.current()?.srv)) return false;
     const at = Date.now();
     if (at - (this.lastPoll ?? 0) < POLL_MS) return false;
     this.lastPoll = at;
@@ -5196,6 +5245,7 @@ export default class Threads extends View {
       job.from = { ...res, rows: out, railRows: this.buildRail, own: true };
       job.vers = this.sessions.map((x) => x.version);
       job.lens = this.sessions.map((x) => x.turns.length);
+      job.open = firstOpen(this.sessions.at(-1)?.turns ?? []);
       this.buildsLeft = (this.buildsLeft ?? 0) + 1;
       if (!this.baseRows) { this.baseRows = []; this.baseSizes = []; this.baseIndex = new Map(); this.probeList(); this.fitKey = null; }
       return;
@@ -5223,7 +5273,7 @@ export default class Threads extends View {
     this.baseIndex = job.index;
     this.staleRows = job.stale;
     this.probeList();
-    this.rowBuild = { rest, sessions: this.sessions.slice(), lens: this.sessions.map((x) => x.turns.length), vers: this.sessions.map((x) => x.version), multi: this.buildInfo.multi, marks: this.buildInfo.marks,
+    this.rowBuild = { rest, sessions: this.sessions.slice(), lens: this.sessions.map((x) => x.turns.length), vers: this.sessions.map((x) => x.version), open: firstOpen(this.sessions.at(-1)?.turns ?? []), multi: this.buildInfo.multi, marks: this.buildInfo.marks,
       other: job.other ?? null, sets: this.turnSets().map((x) => new Set(x)), callVer: this.callVer ?? 0, loaded: this.sessions.every((x) => x.loaded) };
     this.rowsKey = key;
     this.fitKey = null;
@@ -5251,16 +5301,19 @@ export default class Threads extends View {
     if (job.from.si !== L) return false;
     const turns = S[L].turns;
     if (turns.length < job.lens[L]) return false;
-    return job.from.ti <= this.firstChanged(turns, job.lens[L], job.vers[L]);
+    return job.from.ti <= this.firstChanged(turns, job.lens[L], job.vers[L], job.open);
   }
 
-  // The first turn that can have changed since a build that had n turns, at session version ver:
-  // what is above a turn that is done and has its reply stays as it was. A row that started by
-  // itself answers no other (linkAnswer), so it says nothing of the prompt above it: that one
-  // stays too unless it was answered since (turn.v). Such rows are stepped over, not built
-  // again: a loop's ticks after a prompt a limit cut off can be thousands.
-  firstChanged(turns, n, ver) {
-    for (let safe = n - 1; ; ) {
+  // The first turn that can have changed since a build that had n turns, at session version ver,
+  // the first of them then still open at index open: what is above a turn that is done and has
+  // its reply stays as it was, but for a turn then open, which a later one can answer. That one
+  // counts once it has ended: while it is still open, so are the others (they end together; a
+  // new row ends only one with its reply, the newest), and nothing above has changed. A row
+  // that started by itself answers no other (linkAnswer), so it says nothing of the prompt above
+  // it: that one stays too unless it was answered since (turn.v). Such rows are stepped over,
+  // not built again: a loop's ticks after a prompt a limit cut off can be thousands.
+  firstChanged(turns, n, ver, open = n) {
+    for (let safe = turns[open]?.done ? Math.min(n - 1, open) : n - 1; ; ) {
       while (safe > 0 && !(turns[safe - 1].done && hasReply(turns[safe - 1]))) safe--;
       let i = safe - 1;
       while (i >= 0 && turns[i].self) i--;
@@ -5287,7 +5340,7 @@ export default class Threads extends View {
     const turns = S[L].turns;
     const was = b.lens[L];
     if (turns.length < was || was < 2) return null;
-    const safe = this.firstChanged(turns, was, b.vers[L]);
+    const safe = this.firstChanged(turns, was, b.vers[L], b.open);
     for (let k = b.marks.length - 1; k >= 0; k--) {
       const m = b.marks[k];
       if (m.ti <= safe) return { ...m, marks: b.marks.slice(0, k) };

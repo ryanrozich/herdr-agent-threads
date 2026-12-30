@@ -773,6 +773,8 @@ export function letSession(e, s, empty = true) {
 export const heldElsewhere = (s, e = null) => { const r = SHARE.get(s); return Boolean(r) && liveHolders(r).some((h) => h !== e); };
 // Whether s is the window's (held through holdSession), not a pane's own.
 export const isShared = (s) => SHARE.has(s);
+// Every pane in the window that is live and not emptied.
+export const windowPanes = () => [...windowState().panes].map(deref).filter((p) => p && !p.forgotten);
 // The panes that hold s (live, not emptied), or none for a session not shared.
 export function sharers(s) {
   const r = SHARE.get(s);
