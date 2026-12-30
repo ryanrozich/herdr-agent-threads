@@ -12341,7 +12341,10 @@ export default class Threads extends View {
     // rig showed a 79 px slip there, and a 15 px one on a short session's first frame shown).
     const partsDue = bottomHeld && (this.openActive() || this.openHold);
     if (this.openHold && !(this.probeLeft > 0)) this.openHold = false;
-    if ((this.toBottom || this.scrollTo) && (unsettled || partsDue) && (bottomHeld || Date.now() - this.scrollWait < SCROLL_WAIT_MS)) {
+    // A turn the rows do not hold yet, while they are built, is waited for as long as that takes:
+    // a long session's took 13 s on a busy computer, and a jump taken before found no row to go to.
+    const rowDue = Boolean(this.rowJob && this.scrollTo && !this.toBottom && this.scrollRow(this.scrollTo).i < 0);
+    if ((this.toBottom || this.scrollTo) && (unsettled || partsDue) && (bottomHeld || rowDue || Date.now() - this.scrollWait < SCROLL_WAIT_MS)) {
       // A return's wait for the probe (until, below) starts once the rows are reshaped.
       if (this.scrollTo?.until) this.scrollTo.until = Math.max(this.scrollTo.until, Date.now() + 400);
       // To the end in this frame, every frame while they settle: rows reshaped above the view
