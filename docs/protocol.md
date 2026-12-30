@@ -589,6 +589,7 @@ Answers which session an agent process is in, for a client that knows the proces
 | `argv` | Optional. Its command line, at most 256 strings. |
 | `title` | Optional. The terminal's title, which names OpenCode's session. |
 | `current`, `shown`, `left` | Optional, for a client that shows a session of this process already: its `id`, its file (an absolute path), and the file the client left for it when it came to it as a copy. |
+| `labels` | Optional boolean. With `false`, the choices of Claude Code and Codex have no `label`: the server reads the start of each file for one, which a client that draws no names can save. |
 
 Every text is at most 4,096 characters with no control character (hello's `text_max`; `folders_max` and `args_max` are the two counts). Anything else answers `bad_request`. Of `argv` only options and what they name are read, so a client puts an empty string in the place of an argument that breaks these rules, such as a long prompt.
 

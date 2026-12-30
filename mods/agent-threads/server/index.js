@@ -1057,8 +1057,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         return r.code === 0 ? r.stdout.trim() : null;
       },
     }, { harness: req.harness ?? null, pid: req.pid ?? null, cwd: folders[0] ?? null, cwds: folders, argv: req.argv ?? [], title: req.title ?? null, current: req.current ?? null, shown: req.shown ?? null, left: req.left ?? null, strict: true }));
-    // OpenCode's choices are named from its database.
-    if (req.harness !== "opencode") for (const c of found.choices) if (c.label == null && !signal.aborted) c.label = await nameOf(c.file, req.harness ?? "claude", signal).catch(() => null);
+    // OpenCode's choices are named from its database. labels false: the client draws no names.
+    if (req.harness !== "opencode" && req.labels !== false) for (const c of found.choices) if (c.label == null && !signal.aborted) c.label = await nameOf(c.file, req.harness ?? "claude", signal).catch(() => null);
     return JSON.stringify(reply(req.id, found, req.v));
   }
   // A session's title, or the start of its first prompt, from the start of its file, or null.
