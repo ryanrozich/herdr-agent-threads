@@ -135,6 +135,7 @@ import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, pan
 import { chartModel, CHART } from "./chart.js";
 import { BURN } from "./core/burn.js";
 import { maybe, paintKit, ICON, TOP_BAND, CARD_BAR_W, CARD_KEYS, PANE_FRAME, tilde, now } from "./shared.js";
+import { inOrder, placesAfter } from "./places.js";
 import { CardMethods, CardParts, RULE_FIELDS, SENDER_FIELDS, SENDER_TYPES, fieldTag } from "./card.js";
 import { TrajViewMethods } from "./trajview.js";
 import { HoldMethods } from "./hold.js";
@@ -5650,15 +5651,25 @@ export default class Threads extends View {
       // still read, as a later chunk may hold the turn's end (a later session has no opening).
       const liveTi = s.turns.length && this.isLive(s, si, s.turns.length - 1) ? s.turns.length - 1 : -1;
       const shown = (turn, ti) => isShown(turn, { agentTurns: agents, live: ti === liveTi, turns: s.turns });
-      // Day dividers when the session spans more than one day; counts are of shown turns.
-      const days = new Map();
-      for (let ti = t0; ti < s.turns.length; ti++) {
-        const t = s.turns[ti];
-        const d = t.day === undefined ? (t.day = dayKey(t.ts)) : t.day;
-        if (!d || !shown(t, ti)) continue;
-        const r = days.get(d) ?? { ts: t.ts, count: 0 };
-        r.count++;
-        days.set(d, r);
+      // Day dividers when the session spans more than one day; counts are of shown turns, a band
+      // begun before this slice (from.before) with the ones it has. A build's slices share the
+      // count while the session stays as it is: over 3,000 turns it takes 15 ms in Herdr, more than
+      // a slice has (BUILD_MS), and counted in each, every slice built one turn.
+      const known = first && from.days?.ver === s.version && from.days.n === s.turns.length && from.days.live === liveTi ? from.days : null;
+      const days = known?.of ?? new Map();
+      if (!known) {
+        for (let ti = t0; ti < s.turns.length; ti++) {
+          const t = s.turns[ti];
+          const d = t.day === undefined ? (t.day = dayKey(t.ts)) : t.day;
+          if (!d || !shown(t, ti)) continue;
+          const r = days.get(d) ?? { ts: t.ts, count: 0 };
+          r.count++;
+          days.set(d, r);
+        }
+        const r = first && from.before ? days.get(from.day ?? from.d) : null;
+        if (r) r.count += from.before;
+        // That band's day item, kept, has the new count, also when this slice ends before the build.
+        if (first && from.before && from.dayRow != null) out[from.dayRow] = { ...out[from.dayRow], count: r?.count ?? from.before };
       }
       const multi = first ? from.multi ?? true : days.size > 1;
       if (si === lastSi) this.buildInfo.multi = multi;
@@ -5670,7 +5681,7 @@ export default class Threads extends View {
       const flush = () => { if (unmatched) out.push({ kind: "hidden", key: `hid:${si}:${out.length}`, n: unmatched }); unmatched = 0; };
       // Where a slice stops: before turn ti, with what was built before it.
       const stop = (ti, a) => {
-        this.buildInfo.resume = { si, ti, row: a.row, rail: a.rail, before: a.band, d: a.day, day: a.day, dayRow: a.dayRow, multi, unmatched: a.unmatched, marks };
+        this.buildInfo.resume = { si, ti, row: a.row, rail: a.rail, before: a.band, d: a.day, day: a.day, dayRow: a.dayRow, multi, unmatched: a.unmatched, marks, days: known ?? { of: days, ver: s.version, n: s.turns.length, live: liveTi } };
         this.buildInfo.marks = marks;
         return out;
       };
@@ -5729,11 +5740,6 @@ export default class Threads extends View {
         if (turn.skipped && !q) out.push({ kind: "note", key: `skip:${key}`, text: skipNote(turn.skipped) });
       }
       flush();
-      // Built from inside a day band: the band's day item, kept, counts its turns again.
-      if (first && from.before && from.dayRow != null) {
-        const dd = from.day ?? from.d;
-        out[from.dayRow] = { ...out[from.dayRow], count: from.before + (days.get(dd)?.count ?? 0) };
-      }
     }
     this.buildInfo.marks = marks;
     return out;
@@ -5825,7 +5831,7 @@ export default class Threads extends View {
     // stops in between leaves them apart, and the next build is of every row (buildStep).
     this.splicePut = null;
     this.splicing = true;
-    const stale = new Set(this.staleRows ?? []);
+    let stale = inOrder(this.staleRows ?? []);
     let marks = b.marks;
     for (const { k, a, z, r, ti } of runs) {
       const { turn, s, si } = r;
@@ -5852,15 +5858,11 @@ export default class Threads extends View {
       const to = d === 0 ? a + out.length : this.baseRows.length;
       for (let i = a; i < to; i++) this.baseIndex.set(this.baseRows[i].key, i);
       // Rows that wait to be reshaped, and the places a later build can start, move with it.
-      const moved = new Set();
-      for (const i of stale) { if (i < a) moved.add(i); else if (i > z) moved.add(i + d); }
-      for (const i of this.buildStale) moved.add(a + i);
-      stale.clear();
-      for (const i of moved) stale.add(i);
+      stale = placesAfter(stale, a, z, d, this.buildStale);
       if (d) marks = marks.map((m) => (m.row > a || (m.dayRow != null && m.dayRow > a) ? { ...m, row: m.row > a ? m.row + d : m.row, dayRow: m.dayRow != null && m.dayRow > a ? m.dayRow + d : m.dayRow } : m));
     }
     this.rowJob = null;
-    this.staleRows = [...stale].sort((x, y) => x - y);
+    this.staleRows = stale;
     this.buildStale = this.staleRows;
     this.rowBuild = { ...b, rest, marks, sets: now.map((x) => new Set(x)), callVer: this.callVer ?? 0 };
     this.againOpen = false;
