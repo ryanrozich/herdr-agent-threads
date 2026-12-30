@@ -5270,6 +5270,9 @@ export default class Threads extends View {
       // One slice a frame: rows() is asked for more than once in a draw.
       if (job.frame === this.renders) return;
     } else {
+      // An open turn still owed its links or heights is built again, not kept (keptFrom): with a
+      // new prompt right after it was opened, it stayed without them until it was opened anew.
+      const owed = this.otherLeft > 0 || this.againOpen;
       this.shapeStart();
       this.shapeLeft = 0;
       this.otherLeft = 0;
@@ -5278,7 +5281,7 @@ export default class Threads extends View {
       this.shapeInView(status);
       // Only the newest turns changed (a turn came in, the running one grew, the next piece
       // of a long session was read): the rows before them are kept (keptFrom).
-      const from = this.rowsKey != null && this.baseRows?.length ? this.keptFrom(rest) : null;
+      const from = this.rowsKey != null && this.baseRows?.length && !owed ? this.keptFrom(rest) : null;
       const index = from ? new Map(this.baseIndex) : new Map();
       if (from) for (let i = from.row; i < this.baseRows.length; i++) index.delete(this.baseRows[i].key);
       job = this.rowJob = {

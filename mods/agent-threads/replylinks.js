@@ -5,14 +5,15 @@
 import { now } from "./shared.js";
 import { linkify, MD_MAX } from "./ui.js";
 
-// The parts whose links are kept, the ones used last: as many as the parts' Markdown (MD_MEMO in
-// main.js).
-const PARTS = 400;
+// The parts whose links are kept, the ones used last. More than the open turns of a pane hold
+// (a reply of 200,000 characters has about 60): with fewer, each build let go the part the next
+// one asked for first, and some never had their links.
+const PARTS = 1500;
 
 export class ReplyLinkMethods {
   // Link rules on a reply's prose segments, kept per turn until the reply, the rules or the
   // repo change. The caps (20,000 characters, 25 links) are for all of them together. A segment
-  // that is drawn in parts has its links found in each part (linkPart), not here for nothing.
+  // that is drawn in parts has its links found in each part (linkPart), not here for nothing: null.
   linkedSegs(key, segs) {
     if (!this.links.length) return null;
     const sig = `${this.linksVer}|${this.repoSig()}|${segs.map((x) => `${x.kind}${x.text.length}`).join(",")}`;
@@ -24,14 +25,18 @@ export class ReplyLinkMethods {
     let chars = 20000;
     let matches = 25;
     const out = segs.map((seg) => {
-      if (seg.kind === "md" && seg.text.length > MD_MAX) return { md: seg.text, links: 0 };
+      if (seg.kind === "md" && seg.text.length > MD_MAX) return null;
       if (seg.kind !== "md" || chars <= 0 || matches <= 0) { chars -= seg.text.length; return seg.kind === "md" ? { md: seg.text, links: 0 } : null; }
       const r = linkify(seg.text, this.links, ctx, { maxChars: chars, maxMatches: matches });
       chars -= seg.text.length;
       matches -= r.links;
       return r;
     });
-    if (memo.size > 200) memo.clear();
+    if (memo.size > 200) {
+      const parts = memo.get("parts"); // linkPart's
+      memo.clear();
+      if (parts) memo.set("parts", parts);
+    }
     memo.set(key, { sig, segs, out });
     return out;
   }

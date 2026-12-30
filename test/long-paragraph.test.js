@@ -5,7 +5,8 @@
 // rows, so build after build was stopped at the same turn, and the pane showed no new rows.
 import { test, expect } from "bun:test";
 import { escapeDollars, linkify, MD_MAX, mdChunks } from "../mods/agent-threads/ui.js";
-import { fixture, pane, setup } from "./render-harness.js";
+import { apply } from "../mods/agent-threads/core/turns.js";
+import { draw, fixture, pane, scripted, settleRows, setup } from "./render-harness.js";
 
 setup();
 
@@ -130,21 +131,26 @@ test("a part past the draw's time shows as written and is asked for again, not k
 test("the parts kept are the ones used last, and a session let go takes them along", async () => {
   const { v, asked } = await linked();
   const part = (i) => { v.shapeSpent = 0; return v.linkPart(`ACME-${i}`); };
-  for (let i = 0; i < 400; i++) part(i);
+  for (let i = 0; i < 1500; i++) part(i);
   part(0);
-  part(400);
-  expect(asked.length).toBe(401);
+  part(1500);
+  expect(asked.length).toBe(1501);
   part(0);
-  expect(asked.length).toBe(401);
+  expect(asked.length).toBe(1501);
   part(1);
-  expect(asked.length).toBe(402);
-  expect(v.linkMemo.get("parts").map.size).toBe(400);
+  expect(asked.length).toBe(1502);
+  expect(v.linkMemo.get("parts").map.size).toBe(1500);
+  // Short replies' links, kept by turn, let go of theirs and not of the parts'.
+  for (let i = 0; i < 210; i++) v.linkedSegs(`0:${i}`, [{ kind: "md", text: `ACME-${i}` }]);
+  expect(v.linkMemo.size).toBeLessThan(210);
+  part(1);
+  expect(asked.length).toBe(1502);
 });
 
 test("a segment drawn in parts is not looked through whole for links, and takes none from the ones after it", async () => {
   const { v, text } = await linked();
   const [long, short] = v.linkedSegs("0:1", [{ kind: "md", text }, { kind: "md", text: "See ACME-7." }]);
-  expect(long).toEqual({ md: text, links: 0 });
+  expect(long).toBe(null);
   expect([short.links, short.md]).toEqual([1, "See [ACME\\-7](https://example.com/ACME-7)."]);
 });
 
@@ -159,3 +165,41 @@ test("the time a running answer's parts take is counted once in the draw's", asy
   try { v.keptCut("0:1", text); } finally { performance.now = real; }
   expect(v.shapeSpent).toBeCloseTo(3 * mdChunks(text).length);
 });
+
+test("a long text with no space in it, one part, has its links", async () => {
+  const { v } = await linked();
+  const text = `${"漢".repeat(1700)}ACME-7${"字".repeat(1900)}`.replace("ACME-7", "。ACME-7。");
+  expect(text.length).toBeGreaterThan(MD_MAX);
+  const { parts } = v.cutReply("0:1", [{ kind: "md", text }]).cut[0];
+  expect([parts.length, parts[0].lk.links]).toEqual([1, 1]);
+});
+
+test("a new prompt right after a turn was opened: the turn has all its links all the same", async () => {
+  const ts = (n) => new Date(Date.UTC(2026, 10, 1, 9, 0, 0) + n * 1000).toISOString();
+  const long = Array.from({ length: 900 }, (_, i) => `ACME-${i} is done.`).join(" ");
+  const events = [];
+  for (let i = 0; i < 300; i++) events.push({ k: "p", o: "human", t: `Ask ${i}`, ts: ts(i * 1000) }, { k: "t", t: i === 100 ? long : `Reply ${i}.` }, { k: "d", ms: 1000, ts: ts(i * 1000 + 5) });
+  const { v, cx, s } = await scripted(events);
+  v.debug = false;
+  v.applyPrefs(JSON.stringify({ links: [{ name: "Issue", pattern: "ACME-(\\d+)", url: "https://example.com/ACME-$1" }] }));
+  settleRows(v, cx);
+  // Each part's links take longer than a draw has for them.
+  const real = performance.now;
+  let clock = real.call(performance) + 1e5;
+  performance.now = () => clock;
+  try {
+    v.linkOne = (md) => { clock += 15; return linkify(md, v.links, v.linkCtx()); };
+    v.shapeBudget = 12;
+    const key = `0:${v.current().turns[100].n}`;
+    const links = () => v.baseRows.filter((r) => r.kind === "md" && r.key.startsWith(`md:${key}:`)).map((r) => r.links > 0);
+    v.toggle(key, cx);
+    draw(v, cx);
+    cx.flush(0);
+    expect(links().filter(Boolean).length).toBeLessThan(links().length);
+    apply(s, { k: "p", o: "human", t: "One more", ts: ts(300 * 1000) });
+    s.version++;
+    for (let i = 0; i < 40; i++) { draw(v, cx); cx.flush(0); }
+    expect(links()).toEqual(links().map(() => true));
+    expect(links().length).toBeGreaterThan(3);
+  } finally { performance.now = real; }
+}, 60000);
