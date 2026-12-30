@@ -3011,6 +3011,7 @@ export default class Threads extends View {
 
   // The keyboard back to the list, with any search kept.
   toList() {
+    this.listPress = null; // released
     this.filtering = false;
     this.h.focus();
     this.editorFocused = false;
@@ -11262,7 +11263,9 @@ export default class Threads extends View {
     // A press in the list gives the keyboard to the text under it, and the click gives it back
     // (toList). No click comes while the session opens, or when the row was drawn anew between
     // press and release: then the pane showed as focused and no key reached it.
-    if (this.listPress) { this.listPress = false; this.after(cx, CLICK_KEYS_MS, () => this.takeKeys()); }
+    // A click that comes calls this off (toList): it may open a viewer, whose keys these are then.
+    const press = this.listPress;
+    if (press) this.after(cx, CLICK_KEYS_MS, () => { if (this.listPress === press) { this.listPress = null; this.takeKeys(); } });
   }
   // The keyboard for this pane when Herdr shows it as the focused one and nothing in it has the
   // keys. One of its own fields or editors keeps them.
@@ -12854,7 +12857,7 @@ export default class Threads extends View {
       // Where the press landed, for the action bar (a list item takes one click handler,
       // so its parts are told apart by position), in design px.
       .on_mouse_down("left", (e, cx) => {
-        this.listPress = true; // released
+        this.listPress = {}; // released: this press, and no later one
         if (this.covered()) return;
         const x = e.local_position?.x;
         const w = e.bounds?.width;

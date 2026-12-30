@@ -19,7 +19,8 @@ async function chat({ focused = true } = {}) {
   v.input.focus = () => { s.took.push("search"); s.hand = "search"; };
   // Herdr's text view takes the keyboard on a press.
   s.press = () => { handlerAfterId(frame(v, cx), "threads-body", "on_mouse_down")({ click_count: 1, position: { x: 90, y: 90 }, local_position: { x: 90, y: 90 }, bounds: { width: 400 } }, cx); s.hand = "text"; };
-  s.release = () => frame(v, cx).find((e) => e[0] === "on_window_mouse_up").at(-1)({ button: "left" }, cx);
+  s.up = () => { const up = frame(v, cx).find((e) => e[0] === "on_window_mouse_up").at(-1); return () => up({ button: "left" }, cx); };
+  s.release = () => s.up()();
   s.later = () => cx.flush(60, 1);
   s.row = () => v.rows().find((r) => r.turn).key;
   // Its first look at the focus takes the keyboard (react): done before the test starts.
@@ -94,4 +95,37 @@ test("a field or an editor that has the keyboard keeps it, and so does another p
   s.release();
   s.later();
   expect(s.took).toEqual([]);
+});
+
+test("a click that opens a viewer leaves the keyboard with the viewer", async () => {
+  const opens = {
+    openGallery: (v, key) => { v.findTurn(key).images = [{ n: 1 }]; v.tileAt = () => 0; return `imgs:${key}`; },
+    openOutput: (v, key) => { v.baseRows.push({ key: `oa:${key}:1`, kind: "outall", view: true }); return `oa:${key}:1`; },
+    openDiagram: (v, key) => { v.baseRows.push({ key: `mv:${key}:1`, kind: "mview", seg: { text: "graph TD" } }); return `mv:${key}:1`; },
+  };
+  for (const [open, row] of Object.entries(opens)) {
+    for (const first of ["release", "click"]) {
+      const s = await chat();
+      s.v[open] = () => { s.took.push("viewer"); s.hand = "viewer"; return true; };
+      s.press();
+      const up = s.up();
+      if (first === "release") up();
+      s.v.click(row(s.v, s.row()), s.cx);
+      if (first === "click") up();
+      s.later();
+      expect([open, first, s.took, s.hand]).toEqual([open, first, ["list", "viewer"], "viewer"]);
+    }
+  }
+});
+
+test("a second press still held keeps the keyboard with the text until its own release", async () => {
+  const s = await chat();
+  s.press();
+  s.release();
+  s.press();
+  s.later();
+  expect([s.took, s.hand]).toEqual([[], "text"]);
+  s.release();
+  s.later();
+  expect([s.took, s.hand]).toEqual([["list"], "list"]);
 });
