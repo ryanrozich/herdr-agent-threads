@@ -3,7 +3,7 @@
 // and leaves the keyboard on nothing: the pane shows as focused, and no key reached it until a
 // click. The viewer's copy is told that it closes, and leaves word (viewer-back.js).
 import { expect, test } from "bun:test";
-import { fixture, H, makeCx, overlays, pane, setup, Threads } from "./render-harness.js";
+import { draw, dropTimers, fixture, H, makeCx, overlays, pane, setup, Threads } from "./render-harness.js";
 
 setup();
 
@@ -43,7 +43,12 @@ const openImage = (c) => {
   return overlays.at(-1);
 };
 
-for (const [name, open] of Object.entries({ "a tool's output": openOutput, "an image": openImage })) {
+const openDiagram = (c) => {
+  expect(c.v.openDiagram({ key: "d", seg: { text: "graph TD\n  A --> B" }, turn: 1 })).toBe(true);
+  return overlays.at(-1);
+};
+
+for (const [name, open] of Object.entries({ "a tool's output": openOutput, "an image": openImage, "a diagram": openDiagram })) {
   test(`the pane has the keyboard again after the viewer with ${name} closes`, async () => {
     const c = await chat();
     const spec = open(c);
@@ -91,11 +96,54 @@ test("a word is taken once: a pane the reader leaves with nothing focused later 
   expect(c.took).toEqual(["list"]);
 });
 
+test("a word up to 3 seconds old still counts: the pane may look only at its next watch", async () => {
+  const c = await chat();
+  shut(openOutput(c));
+  H.state.shared[WORD] = { ...H.state.shared[WORD], at: Date.now() - 2500 };
+  look(c);
+  expect(c.took).toEqual(["list"]);
+});
+
+test("the draw that the word asks for is enough, and one that loses its timers is made good by the next", async () => {
+  const c = await chat();
+  shut(openOutput(c));
+  draw(c.v, c.cx);
+  dropTimers(c.v, c.cx);
+  expect(c.took).toEqual([]);
+  draw(c.v, c.cx);
+  c.cx.flush(0);
+  expect(c.took).toEqual(["list"]);
+});
+
+test("a viewer opened right after keeps the keyboard", async () => {
+  const c = await chat();
+  shut(openOutput(c));
+  c.v.poll(c.cx);
+  c.cx.flush(0);
+  expect(c.took).toEqual(["list"]);
+  for (const open of [openOutput, openImage]) {
+    c.v.h.is_focused = () => false;
+    H.state.shared[WORD] = { pane: c.at.pane, at: Date.now() - 10 };
+    c.took.length = 0;
+    const x = new Threads();
+    H.state.props = { ...open(c).props, overlay: "ov2" };
+    const cx = makeCx();
+    let own = 0;
+    cx.focus_handle = () => ({ focus() { own++; }, is_focused: () => own > 0 });
+    x.init(H.state.props, cx);
+    cx.flush(0);
+    expect(own).toBe(1);
+    look(c);
+    expect(c.took).toEqual([]);
+  }
+});
+
 test("the keyboard is asked for again when the viewer takes it along as it goes", async () => {
   const c = await chat();
   shut(openOutput(c));
   let n = 0;
-  c.v.h = { focus() { n++; }, is_focused: () => n > 1 };
+  c.v.h = { focus() { n++; }, is_focused: () => false };
+  c.v.poll(c.cx);
   look(c);
-  expect(n).toBe(2);
+  expect(n).toBe(3);
 });

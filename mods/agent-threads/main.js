@@ -143,7 +143,7 @@ import { TabViewMethods } from "./tabview.js";
 import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergePins, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime, pinName } from "./pins.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
-import { leaveBack, takeBack } from "./viewer-back.js";
+import { leaveBack, takeBack, viewerTakes } from "./viewer-back.js";
 import { edgeStrip, edgeMove, edgeUp, edgeDebug } from "./detail-edge.js";
 import { MOD } from "./name.js";
 import { needleOf, laterRepeats, hiddenRepeat, newSearch, searchSlice, rowCells, typed, rowReader, scrollOf, linesTo, jumpTold, TOLD_MS, JUMP_MS, JUMP_SLICE_MS } from "./termjump.js";
@@ -10453,7 +10453,7 @@ export default class Threads extends View {
     // j, k and Space step the images as before.
     this.galScroll = gpuiBase.ScrollHandle?.new?.() ?? null;
     this.h = cx.focus_handle();
-    this.after(cx, 0, () => this.h.focus());
+    this.after(cx, 0, () => viewerTakes(this));
     // "agent-threads.galleryNext", galleryPrev, galleryClose, galleryReply (show or hide the
     // panel), galleryCopy, galleryDown and galleryUp (for key bindings, and for a window no
     // keys reach). Other commands are the panes'.
@@ -10521,7 +10521,7 @@ export default class Threads extends View {
     const o = p.output ?? {};
     // The viewer takes the keyboard, so Esc closes it.
     this.h = cx.focus_handle();
-    this.after(cx, 0, () => this.h.focus());
+    this.after(cx, 0, () => viewerTakes(this));
     this.outv = { overlay: p.overlay ?? null, pane: o.pane ?? null, title: String(o.title ?? ""), cmd: String(o.cmd ?? ""), text: String(o.text ?? ""),
       lines: Number(o.lines) || 0, total: Number(o.total) || 0, more: o.more === true, st: null, note: String(o.note ?? ""), wrap: o.wrap !== false, numbers: o.numbers !== false };
     try {
