@@ -41,9 +41,10 @@ export const V = 1;
 export const VERSIONS = [1, 2];
 import { keepsThinking, PROMPT_HEAD } from "../core/thinking.js";
 import { keepsSteps, subFile, STEPS_MAX } from "../core/steps.js";
+import { CHOICES_MAX } from "../core/locate.js";
 
 export const CAP = 1048576;
-export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image", "thinking", "steps", "export"];
+export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image", "thinking", "steps", "export", "locate"];
 export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token", "cancelled", "timeout"];
 // Whether the same request is worth sending again, by code: no, later, or restart (start the
 // pull over, from open or from turns with no next).
@@ -81,6 +82,12 @@ export const CHECK_MAX = 10000;
 export const LIMIT_MAX = 500;
 export const LIMIT_DEFAULT = 50;
 export const PROMPT_START = 200;
+// locate: the most folders and arguments a request names, and the characters in each and in every
+// other text of it.
+export const FOLDERS_MAX = 8;
+export const ARGS_MAX = 256;
+export const TEXT_MAX = 4096;
+const PID_MAX = 2147483647;
 
 // ledger: the op's own version (hello names it in methods.ledger, a request may carry it as
 // lv, and every reply does), the rows in a page when no limit is given, the most a request may
@@ -157,6 +164,23 @@ function sendersShape(list) {
   return null;
 }
 
+// What locate is told of an agent process, which any client can send: each goes to a script as
+// one argument, or is compared with what one prints. So no text has a control character, and a
+// path is absolute (none can be taken for an option).
+const isText = (x) => isStr(x) && x.length <= TEXT_MAX && !/\p{Cc}/u.test(x);
+const isPath = (x) => isText(x) && x.startsWith("/");
+function agentProcess(req) {
+  const text = `of at most ${TEXT_MAX} characters, with no control character`;
+  if (req.harness != null && !HARNESSES.includes(req.harness)) return bad(`harness must be null or one of ${HARNESSES.join(", ")}`);
+  if (req.pid != null && !(isInt(req.pid) && req.pid >= 1 && req.pid <= PID_MAX)) return bad(`pid must be an integer 1..${PID_MAX} or null`);
+  if (req.folders != null && !(Array.isArray(req.folders) && req.folders.length <= FOLDERS_MAX && req.folders.every(isPath))) return bad(`folders must be at most ${FOLDERS_MAX} absolute paths, each ${text}`);
+  if (req.argv != null && !(Array.isArray(req.argv) && req.argv.length <= ARGS_MAX && req.argv.every(isText))) return bad(`argv must be at most ${ARGS_MAX} strings, each ${text}`);
+  for (const k of ["title", "current"]) if (req[k] != null && !isText(req[k])) return bad(`${k} must be a string ${text}`);
+  if (req.labels != null && typeof req.labels !== "boolean") return bad("labels must be a boolean or null");
+  for (const k of ["shown", "left"]) if (req[k] != null && !isPath(req[k])) return bad(`${k} must be an absolute path ${text}`);
+  return null;
+}
+
 // A search's version and words, as the search op and a subscription's search have them.
 function searchWords(x) {
   if ("sv" in x && x.sv != null && x.sv !== SEARCH_V) return { code: "bad_version", message: `this server's search is sv ${SEARCH_V}` };
@@ -188,6 +212,7 @@ export const FIELDS = {
   thinking: [...ADDR, "ts", "prompt_head", "n"],
   steps: [...ADDR, "agent"],
   export: [...ADDR, "reasoning", "next", "export", "part", "at", "max"],
+  locate: ["harness", "pid", "folders", "argv", "title", "current", "shown", "left", "labels"],
   subscribe: [...ADDR, "cursor", "credits", "search"],
   unsubscribe: ["sub"],
   ack: ["upto"],
@@ -245,6 +270,7 @@ export function check(req) {
     return "hash" in req && req.hash != null && !isStr(req.hash) ? bad("hash must be a string") : null;
   }
   if (req.op === "cancel") return isId(req.target) ? null : bad("target must be a request's id");
+  if (req.op === "locate") return agentProcess(req);
   const a = address(req);
   if (a) return a;
   switch (req.op) {
@@ -422,6 +448,7 @@ export function capabilities(ws = false) {
     thinking: { rev: 1, prompt_chars: PROMPT_HEAD },
     steps: { rev: 1, steps_max: STEPS_MAX },
     export: { rev: 1, atif: ATIF, max_min: MAX_MIN, max_max: CAP },
+    locate: { rev: 1, folders_max: FOLDERS_MAX, args_max: ARGS_MAX, text_max: TEXT_MAX, choices_max: CHOICES_MAX },
   };
   if (ws) Object.assign(caps, { subscribe: { rev: 2, credits_default: CREDITS, credits_max: CREDITS_MAX, sv: SEARCH_V, max_q: MAX_Q }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });
   return caps;

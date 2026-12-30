@@ -10,10 +10,11 @@
 // nothing. A Claude Code transcript is read in this process (extract.js), the rest, and what
 // that leaves, by the scripts run as child processes.
 import { spawn } from "node:child_process";
-import { statSync } from "node:fs";
+import { readFile, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { apply, hiddenBy, matchPlace, searchHead, newSession, remarkSenders } from "../core/turns.js";
+import { apply, hiddenBy, matchPlace, parseChunk, searchHead, newSession, remarkSenders } from "../core/turns.js";
 import { CHUNK, READ_CHUNK, readSession } from "../core/read.js";
 import { turnBy } from "../core/held.js";
 import { turnIds } from "../core/ids.js";
@@ -23,11 +24,12 @@ import { CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DE
 import { createSearchIndex, indexable } from "./searchindex.js";
 import { createSearchPush } from "./searchpush.js";
 import { watchSession, watchFolder } from "./watch.js";
-import { extractChunk } from "./extract.js";
+import { HERE_MAX, extractChunk } from "./extract.js";
 import { imagePage, imageStore } from "./image.js";
 import { createExports } from "./export.js";
 import { readThinking, seekArgs, thinkArgs, thinkChunks, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
 import { newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
+import { claudePaths, findSession, foundWire, labelOf } from "../core/locate.js";
 
 export { CHUNK, READ_CHUNK };
 // An extractor's output is under 6 MiB; this only keeps a runaway from taking the machine.
@@ -148,14 +150,15 @@ function runGroup(args, env, ms = RUN_MS, signal = null, live = null) {
     const end = () => { send("SIGTERM"); killer ??= setTimeout(send, END_MS, "SIGKILL").unref(); };
     const stop = () => { end(); done({ code: 125, stdout: "", stderr: "the request was ended" }); };
     const done = (r) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener("abort", stop); resolve(r); };
-    const failed = (message) => done({ code: 1, stdout, stderr: stderr || message });
+    // lost: the script did not end by itself, or never began, so its code is no answer of its own.
+    const failed = (message) => done({ code: 1, stdout, stderr: stderr || message, lost: true });
     try { child = spawn("sh", args, { env, detached: true }); } catch (err) { failed(String(err?.message ?? err)); return; }
     live?.add(send);
     const take = (stream, add) => {
       stream.setEncoding("utf8");
       stream.on("data", (d) => {
         size += d.length;
-        if (size > MAX_BUFFER) { end(); done({ code: 1, stdout, stderr: `the extractor wrote more than ${MAX_BUFFER} characters`, over: MAX_BUFFER }); return; }
+        if (size > MAX_BUFFER) { end(); done({ code: 1, stdout, stderr: `the extractor wrote more than ${MAX_BUFFER} characters`, over: MAX_BUFFER, lost: true }); return; }
         add(d);
       });
     };
@@ -177,6 +180,24 @@ function runGroup(args, env, ms = RUN_MS, signal = null, live = null) {
     else signal?.addEventListener("abort", stop, { once: true });
   });
 }
+
+// Whether a lookup script's end (r, as run gives it) is its own answer: 0 with what it found, or 1
+// for nothing there. Any other code, and one that was killed or never started, is a failure. So is
+// a shell in it that could not start a program (noStart), which then goes on as if that had
+// printed nothing, and any message of opencode.sh, whose sqlite3 also fails with 1: but for a
+// database with no table yet, which holds no session. etime's failure is a machine without ps:
+// the process's age is then not known.
+function answered(path, args, r) {
+  if (r.lost || noStart(path, r.stderr)) return false;
+  if (r.code === 0 || (args[0] === "etime" && r.code !== 124)) return true;
+  if (!path.endsWith("opencode.sh")) return r.code === 1;
+  return /\bno such table: session\b/.test(r.stderr) || (r.code === 1 && !r.stderr.trim());
+}
+// Whether the shell that ran the script at path said, in a line of its own, that it could not start
+// a program: "<path>: 12: Cannot fork" (dash) or "<path>: fork: Resource temporarily unavailable"
+// (bash, whose "fork: retry: …" before that is not the end of it).
+const NO_START = /^(?:(?:line )?\d+: )?(?:[^\s:]+: )?(?:Cannot fork|Pipe call failed|cannot make pipe[^:]*: [^:]+|fork: (?!retry: )[^:]+)$/;
+const noStart = (path, stderr) => stderr.split("\n").some((l) => l.startsWith(`${path}: `) && NO_START.test(l.slice(path.length + 2)));
 
 // What one chunk of the session takes to read, as main.js readArgs (no output ceiling).
 function readArgs(e, offset, chunk) {
@@ -397,7 +418,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // The scripts running now, each as the function that signals its process group. None starts
   // once the server is closed.
   const live = new Set();
-  const run = (args, env, ms, signal) => (closed ? Promise.resolve({ code: 125, stdout: "", stderr: "the server is closed" }) : runGroup(args, env, ms, signal, live));
+  const run = (args, env, ms, signal) => (closed ? Promise.resolve({ code: 125, stdout: "", stderr: "the server is closed", lost: true }) : runGroup(args, env, ms, signal, live));
   // One of the EXTRACTORS places, for as long as fn takes, or placeMs if that is less.
   let reads = 0;
   const line = [];
@@ -1109,6 +1130,39 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!wire) return JSON.stringify(failure(req.id, "internal", "the turn's steps with thinking alone are over the reply limit", req.v, { retry: "no" }));
     return JSON.stringify(reply(req.id, wire, req.v));
   }
+  // Which session an agent process is in (core/locate.js), by the lookup a pane runs for its own
+  // terminal. Its scripts end with the request, and none starts after it.
+  async function locate(req, signal) {
+    const home = env.HOME || homedir();
+    const homeEnv = { ...env, HOME: home };
+    const folders = req.folders ?? [];
+    const found = foundWire(await findSession({
+      home, claude: claudePaths(home), key: (p) => p, tilde: (p) => (p === home || p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p),
+      read: (path) => new Promise((r, no) => {
+        readFile(path, "utf8", (err, text) => { if (err && err.code !== "ENOENT" && err.code !== "ENOTDIR") no(new ReadFailed(err.code, err.message)); else r(err ? null : text); });
+      }),
+      script: async (name, args) => {
+        const path = join(CORE, "..", name);
+        const r = await run([path, ...args], homeEnv, runMs, signal);
+        // One that was ended, or ran too long (124), found nothing out, which is not the same as
+        // nothing there. But a name that can't be read is no name: the session is there without it.
+        if (signal.aborted) throw new ReadFailed(r.code, r.stderr);
+        if (!args[0].endsWith("-label") && !answered(path, args, r)) throw new ReadFailed(r.code, r.stderr);
+        return r.code === 0 ? r.stdout.trim() : null;
+      },
+    }, { harness: req.harness ?? null, pid: req.pid ?? null, cwd: folders[0] ?? null, cwds: folders, argv: req.argv ?? [], title: req.title ?? null, current: req.current ?? null, shown: req.shown ?? null, left: req.left ?? null, strict: true }));
+    // OpenCode's choices are named from its database. labels false: the client draws no names.
+    if (req.harness !== "opencode" && req.labels !== false) for (const c of found.choices) if (c.label == null && !signal.aborted) c.label = await nameOf(c.file, req.harness ?? "claude", signal).catch(() => null);
+    return JSON.stringify(reply(req.id, found, req.v));
+  }
+  // A session's title, or the start of its first prompt, from the start of its file, or null.
+  async function nameOf(file, harness, signal) {
+    const out = await extractChunk({ file, offset: 0, max: HERE_MAX, harness, env, ms: runMs })
+      ?? await printed(["extract.sh", file, "0", String(HERE_MAX), ...(harness === "claude" ? [] : [harness])], signal);
+    const s = newSession(file, file);
+    for (const e of parseChunk(out).events) apply(s, e);
+    return labelOf((s.title || s.turns.find((t) => t.prompt?.trim())?.prompt || "").replace(/\s+/g, " ").trim());
+  }
   // What a subagent did (core/steps.js): its own transcript, read on from where the last request
   // for it ended, as its newest steps and the whole run's counts.
   async function steps(req, signal) {
@@ -1595,6 +1649,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           case "thinking": return thinking(req, signal);
           case "steps": return steps(req, signal);
           case "export": return exports.answer(req, signal);
+          case "locate": return locate(req, signal);
         }
         return JSON.stringify(failure(id, "unknown_op", "unknown op", v));
       })();
