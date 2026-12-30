@@ -38,8 +38,10 @@ export const givenId = (turn) => given.get(turn) ?? null;
 // The counts turnIds and turnId start from in the run: before, and no less than those of the turns
 // beside it, which all come first. (A session opened at its end does not know the counts before.)
 function countsIn(turns, before) {
+  const apart = apartOf(turns);
+  if (!apart) return before;
   const seen = new Map(before ?? []);
-  for (const t of apartOf(turns)?.values() ?? []) {
+  for (const t of apart.values()) {
     const [, b, k] = /^(.*)\|(\d+)$/.exec(givenId(t) ?? "") ?? [];
     if (b && Number(k) > (seen.get(b) ?? 0)) seen.set(b, Number(k));
   }
@@ -54,7 +56,7 @@ export const idFits = (id, turn) => String(id).startsWith(`${baseOf(turn)}|`);
 // in the whole session. A turn beside the run is under the id it was given.
 export function turnIds(turns, ids = null, before = null) {
   const only = ids ? new Set(Array.from(ids, (id) => String(id).split("|")[0])) : null;
-  const seen = countsIn(turns, before);
+  const seen = new Map(countsIn(turns, before) ?? []);
   const out = new Map();
   for (const t of turns) {
     if (only && !only.has(secOf(t))) continue;
@@ -71,7 +73,7 @@ export function turnId(turns, turn, before = null) {
   const b = baseOf(turn);
   if (turn.n < 1) return givenId(turn) ?? `${b}|1`;
   const sec = secOf(turn);
-  let k = countsIn(turns, before).get(b) ?? 0;
+  let k = countsIn(turns, before)?.get(b) ?? 0;
   for (const t of turns) { if (t !== turn && secOf(t) !== sec) continue; if (baseOf(t) === b) k++; if (t === turn) break; }
   return `${b}|${k}`;
 }

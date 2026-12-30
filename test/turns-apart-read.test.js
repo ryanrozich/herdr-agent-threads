@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { parseSenders } from "../mods/agent-threads/core/senders.js";
 import { fakeMachine, H, rec, setup, theme } from "./render-harness.js";
-import { claudeOn, cleanup, endServer, paneOn, session, waitFor } from "./endwin-harness.js";
+import { claudeOn, cleanup, endServer, pageUntil, paneOn, place, session, waitFor } from "./endwin-harness.js";
 import { countsBefore, cutHead, dropApart, droppedOf, idsBefore, measure, openTail, putApart, sessionBytes, takeApart } from "../mods/agent-threads/budget.js";
 import { apartOf, turnBy } from "../mods/agent-threads/core/held.js";
 import { idFits, turnId, turnIds } from "../mods/agent-threads/core/ids.js";
@@ -91,6 +91,40 @@ test("a page that brings a turn beside the run and then a large one ends on a ve
   H.rpcHook = real;
   expect(seen[0][1]).toBe(true);
   expect(s.version).toBeGreaterThan(seen[0][0]);
+});
+
+test("rows drawn between two pages of a read are built again for the turns the later pages bring", async () => {
+  // Turns 397 to 399 have some 200 KB each, so late results for all three come in several pages.
+  const src = session(400);
+  const lines = readFileSync(src, "utf8").trimEnd().split("\n");
+  const ask = JSON.parse(lines[0]);
+  for (const n of [399, 398, 397]) {
+    const say = JSON.parse(lines[2 * n - 1]);
+    const line = (id, content) => JSON.stringify({ ...say, message: { ...say.message, id, content } });
+    lines.splice(2 * n - 1, 0, line(`msg_${n}`, [{ type: "tool_use", id: `toolu_${n}`, name: "Bash", input: { command: "ls" } }]),
+      ...[0, 1, 2].map((i) => line(`msg_${n}_${i}`, [{ type: "text", text: `part ${i} ${"words ".repeat(12000)}` }])));
+  }
+  writeFileSync(src, `${lines.join("\n")}\n`);
+  const file = claudeOn(fakeMachine("m1"), src);
+  endServer("m1", { max: 393216 });
+  const { v, cx } = await paneOn("m1/t4");
+  const s = v.current();
+  await pageUntil(v, cx, () => droppedOf(s) < 390, () => place(v, "0:1", "0:1"));
+  const cut = droppedOf(s);
+  v.follow = false;
+  for (const n of [397, 398, 399]) v.open.add(`0:${n - cut}`);
+  v.rows();
+  const real = H.rpcHook;
+  let pages = 0;
+  H.rpcHook = async (on, req) => { if (req.op === "turns" && req.next) { pages++; v.rows(); } return real(on, req); };
+  const was = s.cursor.seq;
+  appendFileSync(file, [397, 398, 399].map((n) => `${JSON.stringify({ ...ask, timestamp: new Date(PROMPT + 900000 + n).toISOString(), message: { role: "user", content: [{ type: "tool_result", tool_use_id: `toolu_${n}`, content: "late words", is_error: true }] } })}\n`).join(""));
+  v.wsTake = () => null;
+  v.read(cx);
+  expect(await waitFor(() => s.cursor.seq !== was && !v.reading)).toBe(true);
+  H.rpcHook = real;
+  expect(pages).toBeGreaterThan(0);
+  expect(v.rows().filter((x) => x.turn && x.turn !== turnBy(s.turns, x.turn.n)).map((x) => x.turn.n + cut)).toEqual([]);
 });
 
 test("new sender rules mark a turn beside the run too, and a changed one that comes", async () => {
@@ -231,6 +265,13 @@ test("the pane's own readers of a key and of a link take a number below 1", asyn
   putApart(s, turn(350, { after: ["Both done."], latest: "Both done.", latestParts: ["Both done."] }));
   putApart(s, q);
   expect(q.answeredBy).toBe(0);
+  // Its answer is an agent's with no reply yet: the row says it when agent messages show.
+  const agent = Object.assign(turnBy(s.turns, 0), { agent: true });
+  const after = [agent.after, agent.latest, agent.latestParts];
+  Object.assign(agent, { after: [], latest: "", latestParts: [] });
+  const words = (on) => { v.prefs = { ...v.prefs, agentTurns: on }; return JSON.stringify(v.shape(q)); };
+  expect([words(false).includes("agent message #350"), words(true).includes("agent message #350")]).toEqual([true, false]);
+  Object.assign(agent, { agent: false, after: after[0], latest: after[1], latestParts: after[2] });
   const shape = v.shape(q);
   expect(JSON.stringify(shape)).toContain("Answered together with #350");
   v.sel = "0:20";

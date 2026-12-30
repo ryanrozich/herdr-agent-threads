@@ -3846,9 +3846,10 @@ export default class Threads extends View {
           s.turns[t.n - 1] = t;
           grew = true;
         }
-        // One moved on during the page (a turn beside the run taken, another pane's trim) can be
-        // the version of a draw made while a large turn's pieces came: the page ends on a new one.
-        s.version = Math.max(s.version + (s.version === shown ? 0 : 1), s.srvV + vbase);
+        // A page that brings turns, or during which the version moved on (a turn beside the run
+        // taken, another pane's trim), ends on a new one: every page of a round has the server's
+        // same version, and a draw made since the last one can have kept rows under it.
+        s.version = Math.max(s.version + (s.version === shown && !r.turns?.length ? 0 : 1), s.srvV + vbase);
         next = r.next ?? null;
         last = r;
         // The window's guard after each page, as slice 1's reader runs it after each chunk: a
