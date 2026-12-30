@@ -13,9 +13,13 @@ users as (
     lead(seq) over (order by seq) nseq
   from msg where type in ('user','compaction')),
 win as (select * from users where n >= :off and n < :off + :win),
+-- Each prompt's messages by the index on (session_id, seq), prompts first (cross join keeps that
+-- order): with the prompts looked up for every message, a read went through the whole session
+-- several times.
 msgs as (
-  select m.id, m.seq, m.t mt, m.type, m.data, u.n un, u.t ut, u.id uid
-  from msg m join win u on m.seq > u.seq and (u.nseq is null or m.seq < u.nseq)
+  select m.id, m.seq, m.time_created mt, m.type, m.data, u.n un, u.t ut, u.id uid
+  from win u cross join session_message m
+    on m.session_id=:sid and m.seq > u.seq and m.seq < coalesce(u.nseq, 9e18)
   where m.type in ('assistant','idle')),
 last as (
   select un, data, row_number() over (partition by un order by seq desc) r

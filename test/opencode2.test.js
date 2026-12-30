@@ -290,3 +290,28 @@ test("2.x: calls.sh gives the panel a result's first 24 KB, and the ATIF export 
   expect(whole.call_mid).toBe(mid);
   expect(whole.call_huge).toBe(`${"h".repeat(4194304)}\n\n… (cut at 4,194,304 characters of 4194404)`);
 });
+
+// The database's own count of its steps (sqlite3's .stats), not the time, which depends on the
+// machine. The indexes are the ones OpenCode 2.x makes.
+test("a read of 40 prompts from a long session takes only their messages, not the whole session for each part of the answer", () => {
+  const o = open();
+  o.db.run("create unique index session_message_session_seq_idx on session_message (session_id, seq)");
+  o.db.run("create index session_message_session_type_seq_idx on session_message (session_id, type, seq)");
+  o.db.run("create index session_message_session_time_created_id_idx on session_message (session_id, time_created, id)");
+  o.db.run("create index session_message_time_created_idx on session_message (time_created)");
+  o.db.transaction(() => {
+    for (let i = 0; i < 600; i++) {
+      user(o, `u${i}`, `prompt ${i}`, i * 10000);
+      assistant(o, `a${i}`, i * 10000 + 1000, [text("Looking."), tool("bash")], { finish: "tool-calls" });
+      assistant(o, `b${i}`, i * 10000 + 3000, [text(`reply ${i}`)]);
+      idle(o, `i${i}`, i * 10000 + 5000);
+    }
+  })();
+  const sql = readFileSync(join(root, "mods/agent-threads/core/opencode-read-v2.sql"), "utf8");
+  const bind = Object.entries({ sid: `'${SID}'`, off: 300, win: 40, think: 1 }).flatMap(([k, v]) => ["-cmd", `.parameter set :${k} ${v}`]);
+  const out = execFileSync("sqlite3", ["-readonly", "-batch", "-noheader", "-cmd", ".stats vmstep", ...bind, o.path], { encoding: "utf8", input: sql });
+  expect(out.match(/"t":"prompt \d+"/g)).toEqual(Array.from({ length: 40 }, (_, i) => `"t":"prompt ${300 + i}"`));
+  expect(out.match(/"t":"reply \d+"/g)).toEqual(Array.from({ length: 40 }, (_, i) => `"t":"reply ${300 + i}"`));
+  // About 0.2 million; 10 million when each message looked for its prompt.
+  expect(Number(/VM-steps: (\d+)/.exec(out)?.[1])).toBeLessThan(1000000);
+});
