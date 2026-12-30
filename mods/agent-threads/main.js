@@ -12241,7 +12241,9 @@ export default class Threads extends View {
     // when they cannot come.
     const loads = Boolean(from) && this.reachDay(from.s, from.day, cx);
     if (!key) return loads;
-    if (key === this.sel) return true;
+    // Shown already, and it is that day's first. A page that came in the middle of the landing
+    // dropped the rest of it (hold.js keepRow): asked for again.
+    if (key === this.sel && !(this.landed?.n === this.landN && !this.landed.done)) return true;
     this.sel = key;
     this.follow = key === keys.at(-1);
     if (!this.follow) this.toBottom = false;
@@ -12597,7 +12599,7 @@ export default class Threads extends View {
         let p = st.at == null ? landPlan(slots, i, this.listH, minTop, minTop, this.listH / 4) : null;
         if (!p || p.y < minTop) p = landExact(slots, i, Math.round(Math.max(minTop, st.at ?? minTop)));
         const lift = p.lift ?? 0;
-        this.landed = { key: rows[i]?.key ?? null, ...p };
+        const landed = this.landed = { key: rows[i]?.key ?? null, ...p, n: landN, done: false };
         first(16, (cx) => { ask(j, "top"); cx.notify(); });
         // The lift goes with the ask, and comes off with any lift left by an older landing, whose
         // own end Herdr stopped before it was asked for (liftN): a newer landing keeps its own.
@@ -12609,6 +12611,7 @@ export default class Threads extends View {
             this.after(cx, 72, (cx) => { if (!(this.landLift > 0) || this.liftN > landN) return; this.landLift = 0; this.fitKey = null; cx.notify(); });
             this.landLift = lift; this.liftN = landN; this.fitKey = null;
           }
+          if (still()) landed.done = true;
           ask(p.j, p.how);
           cx.notify();
         });
