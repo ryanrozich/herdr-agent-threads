@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { droppedOf } from "../mods/agent-threads/budget.js";
 import { pageOlder } from "../mods/agent-threads/endwin.js";
-import { claudeOn, cleanup, endServer, ID, idle, paneOn, secondPane, turnLines, waitFor } from "./endwin-harness.js";
+import { claudeOn, cleanup, endServer, ID, ID2, idle, paneOn, secondPane, turnLines, waitFor } from "./endwin-harness.js";
 import { fakeMachine, frame, setup, state, Threads } from "./render-harness.js";
 
 setup();
@@ -31,7 +31,7 @@ async function both(n) {
   expect(chat.v.current()).toBe(insp.v.current());
   const draw = () => { for (const x of [chat, insp]) { x.cx.flush(10000, 1); frame(x.v, x.cx); x.v.syncSel(); } };
   expect(await waitFor(() => { draw(); return insp.v.ledgerShown && !insp.v.ledgerHeld(insp.v.ledger()) && insp.v.ledgerRows()[0]?.key === "old:0:1"; })).toBe(true);
-  return { chat, insp, st, draw, s: chat.v.current() };
+  return { m, chat, insp, st, draw, s: chat.v.current() };
 }
 
 test("Home after a click on a row goes to the first turn, in the Inspector and in the Chat", async () => {
@@ -170,4 +170,26 @@ test("a turn the Chat hides stays selected in the Inspector: the Chat does not s
   for (let i = 0; i < 3; i++) v.syncSel();
   expect(v.sel).toBe(own);
   expect(state.shared[SEL][v.terminal]).toMatchObject({ key: "0:30", by: "insp" });
+});
+
+test("Claude Code going on in a copy of the session moves neither pane to the other's turn", async () => {
+  const { m, chat, insp, draw } = await both(120);
+  insp.v.ledgerClick("tr:0:20:0", insp.cx);
+  draw();
+  draw();
+  chat.v.jumpLatest(true);
+  chat.v.selAuto = chat.v.sel;
+  // Its reader is not at the newest turn: the Chat's follow does not take it along.
+  insp.v.tfollow = false;
+  chat.v.syncSel();
+  insp.v.syncSel();
+  const at = () => [no(chat.v, chat.v.sel), no(insp.v, insp.v.turnOfRow(insp.v.tsel))];
+  expect(at()).toEqual([120, 90]);
+  const copy = join(mkdtempSync(join(tmpdir(), "threads-copy-")), `${ID2}.jsonl`);
+  writeFileSync(copy, turnLines(1, 120));
+  claudeOn(m, copy, ID2);
+  for (const p of [chat, insp]) await p.v.resolve(p.cx);
+  expect(await waitFor(() => { draw(); return [chat.v, insp.v].every((v) => v.current().id === ID2 && idle(v)); })).toBe(true);
+  for (let i = 0; i < 4; i++) draw();
+  expect(at()).toEqual([120, 90]);
 });

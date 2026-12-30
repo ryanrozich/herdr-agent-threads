@@ -3272,6 +3272,8 @@ export default class Threads extends View {
     if (!s.loaded && holdersOf(s) <= 1) s.version = Math.max(s.version, cur.version + 1);
     this.sessions[i] = s;
     s.leftFile = cur.file;
+    // The selected turn is the same one in the copy, not a pick to send (syncSel).
+    this.selSent = this.selSent?.replace(`|${cur.id}|`, `|${s.id}|`) ?? null;
     this.movedOn = { n: (this.movedOn?.n ?? 0) + 1, record: r.copied ?? null, from: cur.id.slice(-4), to: s.id.slice(-4) };
     // What is kept by the sessions' versions and counts alone (the rows, the pins, the
     // Inspector's ledger) is made again.
