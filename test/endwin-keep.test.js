@@ -235,9 +235,10 @@ test("a server replaced by one that has not read the file yet leaves the window 
 test("a turn too large for one reply shows whole in the pane, from the newest page and from a page before", async () => {
   const big = (k) => `reply ${k} ${"y".repeat(70000)}`;
   const m = fakeMachine("m1");
-  // Turns 5 and 55 are over the 64 KiB a reply holds here.
+  // Turns 5 and 55 are over the 64 KiB a reply holds here, on a server whose page is not held to a
+  // fill (revision 3), so it is of 50 turns.
   claudeOn(m, session(60, { reply: (k) => (k === 5 || k === 55 ? big(k) : `reply ${k}`) }));
-  const st = endServer("m1", { max: 65536 });
+  const st = endServer("m1", { max: 65536, rev: 3 });
   const { v, cx } = await paneOn("m1/t4");
   const s = v.current();
   const fetched = () => [...new Set(st.reqs.filter((r) => r.op === "turn").map((r) => r.n))];
@@ -254,4 +255,32 @@ test("a turn too large for one reply shows whole in the pane, from the newest pa
   expect(JSON.stringify(s.turns[4])).toContain("y".repeat(70000));
   expect(numbers(v)[4]).toBe("5");
   expect(note(v)).toBe(null);
+}, 60000);
+
+test("a first page held to bytes stops at a turn too large for one reply, which comes in pieces, and the turns before it come after", async () => {
+  const big = (k) => `reply ${k} ${"y".repeat(100000)}`;
+  const m = fakeMachine("m1");
+  // Turns 41 to 60 are each over the 64 KiB a reply holds here: a page that named them all would
+  // have the pane fetch 2 MB before it showed a turn.
+  claudeOn(m, session(60, { reply: (k) => (k > 40 ? big(k) : `reply ${k}`) }));
+  const st = endServer("m1", { max: 65536 });
+  const { v } = await paneOn("m1/t4", (v) => v.current()?.turns.length > 0);
+  const s = v.current();
+  expect(prompts(s)).toEqual(["prompt 60"]);
+  expect([...new Set(st.reqs.filter((r) => r.op === "turn").map((r) => r.n))]).toEqual([60]);
+  expect(st.reqs.filter((r) => r.op === "turn").every((r) => r.max > 0)).toBe(true);
+  expect(JSON.stringify(s.turns[0])).toContain("y".repeat(100000));
+  expect(numbers(v)).toEqual(["60"]);
+}, 60000);
+
+test("a server from before fill is asked as it was, for a page of 50 turns and no more", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m, session(120, { reply: (k) => `reply ${k} ${"x".repeat(9000)}` }));
+  const st = endServer("m1", { rev: 3 });
+  const { v, cx } = await paneOn("m1/t4");
+  expect(prompts(v.current())).toEqual(range(71, 120));
+  v.olderCheck(cx);
+  await waitFor(() => idle(v));
+  expect(ends(st).length).toBe(1);
+  expect(st.reqs.filter((r) => r.op === "turns" && ("fill" in r || "max" in r))).toEqual([]);
 }, 60000);
