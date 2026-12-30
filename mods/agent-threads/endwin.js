@@ -518,10 +518,9 @@ const pinsKept = (s, p) => pinnedApart(s, panesOn(s, p).flatMap((x) => pinsOf(x,
 // the run, and for a Pinned pane of its pins, which are asked for again after a restart.
 export function apartKeys(p, s) {
   const apart = apartOf(s?.turns);
-  const caps = s && pinsOnly(p) ? p.endOpts(s).caps : null;
-  if (!pinsById(caps)) return apart;
+  if (!s || !pinsOnly(p) || !pinsById(p.endOpts(s).caps)) return apart;
   const cut = droppedOf(s);
-  return new Set([...(apart?.keys() ?? []), ...p.pinsIn(s).filter((x) => x.n != null && comesAlone(s, caps, x) && pinHad(s, x) !== false && pinHad(s, x) !== "big").map((x) => x.n - cut)]);
+  return new Set([...(apart?.keys() ?? []), ...p.pinsIn(s).filter((x) => x.n != null && pinHad(s, x) !== false && pinHad(s, x) !== "big").map((x) => x.n - cut)]);
 }
 // The turn (of the whole session) that Pinned pane p needs the pages before to reach: its oldest
 // pin that is not held, or 0. A pin whose number is of a turn held that is not its turn (the way

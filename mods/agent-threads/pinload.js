@@ -93,7 +93,6 @@ export async function loadPin(s, w, pin, io) {
       io.mark(x);
       putApart(s, x, x === t ? pin.id : null);
     }
-    is.fails = 0;
     if (io.guard()) return 0;
     if (!apartOf(s.turns)?.has(t.n)) is.had = "big";
     io.done();
