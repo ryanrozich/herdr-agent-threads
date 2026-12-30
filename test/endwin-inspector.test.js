@@ -441,19 +441,22 @@ test("a Chat back from its own Inspector keeps the rows while there is room, and
   expect(nos(v)).toEqual(seq(1, 700));
 }, 60000);
 
-test("with a settings file that is no JSON since the pane opened, the rows of the turns not held are asked for, and listed", async () => {
+test("with a settings file that is no JSON since the pane opened, the rows of the turns not held are listed, and no sender rules are sent", async () => {
   const { side, scx, s, st } = await chatAndSide(200);
-  // As a pane has them whose settings file never parsed (applyExtras leaves the rules alone), and
-  // as any pane has them until its settings are read.
-  Object.assign(side, { senderList: undefined, senderListVer: undefined, feedSendersMemo: undefined });
+  // As a pane whose settings file never parsed has them (applyExtras leaves the rules alone),
+  // and as any pane has them until its settings are read.
+  Object.assign(side, { senderList: [], senderListVer: undefined, feedSendersMemo: undefined });
   side.applyPrefs("{ broken");
   expect(side.senderListVer).toBe(undefined);
+  expect(side.feedSenders()).toBe(null);
+  const at = st.reqs.length;
   expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
   expect(nos(side)).toEqual(seq(1, 200));
   expect(pulls(st).length).toBe(1);
-  // The list is made once for the same rules, and again once a file brings some.
-  expect(side.feedSenders()).toEqual([]);
-  expect(side.feedSenders()).toBe(side.feedSenders());
+  // The session's rules are every client's: a pane that read none must not take them off.
+  expect(st.reqs.slice(at).filter((r) => r.senders != null)).toEqual([]);
+  // Once a file brings some, they are sent, as one list for the same rules.
   side.setSenders([], [{ name: "bot", prefix: "[{name}]", on: true }], 1);
   expect(side.feedSenders()).toEqual([{ name: "bot", prefix: "[{name}]" }]);
+  expect(side.feedSenders()).toBe(side.feedSenders());
 }, 60000);

@@ -3929,10 +3929,13 @@ export default class Threads extends View {
     const caps = capsOn(s.on);
     return droppedOf(s) + (this.olderAll(s) || sideOn(s, this) ? 0 : letGo(s, caps, this, false));
   }
-  // The sender rules as the settings file has them, for the server to mark the turns by.
+  // The sender rules as the settings file has them, for the server to mark the turns by. Null
+  // before any were read (also with a file that does not parse since the pane opened): none are
+  // sent then, and the session keeps those another client gave it.
   feedSenders() {
+    if (this.senderListVer == null) return null;
     const m = this.feedSendersMemo;
-    if (m && m.ver === this.senderListVer) return m.list;
+    if (m?.ver === this.senderListVer) return m.list;
     const list = (this.senderList ?? []).map((r) => ({ name: r.name, ...(r.prefix ? { prefix: r.prefix } : {}), ...(r.pattern ? { pattern: r.pattern } : {}), ...(r.on ? {} : { on: false }) }));
     this.feedSendersMemo = { ver: this.senderListVer, list };
     return list;
