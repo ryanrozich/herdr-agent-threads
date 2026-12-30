@@ -4,7 +4,7 @@
 import { test, expect } from "bun:test";
 import * as budget from "../mods/agent-threads/budget.js";
 import { addSums, apply, newSession, rewindTail, sessionStats, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
-import { fixture, settle, setup, H, makeCx, Threads, unsliced } from "./render-harness.js";
+import { fixture, settle, setup, H, makeCx, theme, Threads, unsliced } from "./render-harness.js";
 
 setup();
 const T0 = Date.UTC(2026, 10, 1, 9);
@@ -27,6 +27,13 @@ const made = (n) => add(newSession("made-up-counts", "/made/up/counts.jsonl"), 0
 function cut(s, keep) {
   for (let i = 0; s.turns.length > keep && i < 500; i++) budget.trim(s, budget.sessionBytes(s, 1) - 1, 1);
 }
+// Runs fn with a clock that stands still, so a count is not cut at its few ms on a busy machine.
+function still(fn) {
+  const real = performance.now;
+  const at = real.call(performance);
+  performance.now = () => at;
+  try { return fn(); } finally { performance.now = real; }
+}
 // A pane's loading card on s; read() gives its counts, with no highest value held from before.
 async function cardOf(s) {
   H.state = {
@@ -42,7 +49,7 @@ async function cardOf(s) {
   s.size = 1000;
   s.offset = 500;
   const pick = ({ turns, prompts, tools, tokens, cachePct }) => ({ turns, prompts, tools, tokens, cachePct });
-  return { v, held: () => pick(v.openInfo(s)), read: () => { v.opening.peakFor = null; return pick(v.openInfo(s)); } };
+  return { v, held: () => still(() => pick(v.openInfo(s))), read: () => { v.opening.peakFor = null; return still(() => pick(v.openInfo(s))); } };
 }
 
 test("the counts of a session shown in part are of every turn read, and grow by what the next chunk adds", async () => {
@@ -142,4 +149,175 @@ test("a read of the same file that starts over keeps the newest prompt and count
   cut(s, 5);
   add(s, 20, 30);
   expect(card.read()).toEqual(await cardOf(made(30)).then((c) => c.read()));
+}, 30000);
+
+// Counts the reads of one field of each turn: "sender" as the card's prompts read it, "tools" as
+// every sum does. stop: the turn at which the draw is stopped, once, as Herdr stops one that takes
+// too long.
+function watched(s, key, { stop = -1 } = {}) {
+  const seen = { n: 0 };
+  for (const [i, t] of s.turns.entries()) {
+    const x = t[key];
+    let due = i === stop;
+    Object.defineProperty(t, key, { configurable: true, enumerable: true, get() { seen.n++; if (due) { due = false; throw new Error("stopped"); } return x; } });
+  }
+  return seen;
+}
+
+test("a draw Herdr stops while it counts loses nothing: the next one goes on from there, with no walk over every turn of the list", async () => {
+  const s = made(900);
+  const card = await cardOf(s);
+  card.v.counts = () => { throw new Error("every turn was looked at"); };
+  const seen = watched(s, "sender", { stop: 700 });
+  expect(() => card.read()).toThrow("stopped");
+  expect(seen.n).toBeGreaterThan(600);
+  seen.n = 0;
+  expect(card.read()).toEqual(await cardOf(made(900)).then((c) => c.read()));
+  expect(seen.n).toBeLessThan(350);
+  // One more chunk: only what is new is counted.
+  seen.n = 0;
+  add(s, 900, 910);
+  expect(card.read().turns).toBe(910);
+  expect(seen.n).toBeLessThan(5);
+}, 30000);
+
+test("a trim does not start the counts over", async () => {
+  const s = made(900);
+  const card = await cardOf(s);
+  card.read();
+  cut(s, 500);
+  const seen = watched(s, "sender");
+  add(s, 900, 910);
+  expect(card.read()).toEqual(await cardOf(made(910)).then((c) => c.read()));
+  expect(seen.n).toBeLessThan(5);
+}, 30000);
+
+test("OpenCode's turns that come again with a read are all that is counted again", async () => {
+  const oc = () => newSession("ses_madeup1", "/made/up/opencode.db#ses_madeup1");
+  const s = add(oc(), 0, 900);
+  apply(s, { k: "settle", id: "a1" });
+  add(s, 900, 908);
+  const card = await cardOf(s);
+  card.read();
+  const seen = watched(s, "sender");
+  rewindTail(s);
+  add(s, 900, 910);
+  expect(card.read()).toEqual(await cardOf(add(oc(), 0, 910)).then((c) => c.read()));
+  expect(seen.n).toBeLessThan(20);
+}, 30000);
+
+test("a long count takes several draws, each a few ms, and the card asks for the next one itself", async () => {
+  const s = made(1500);
+  const card = await cardOf(s);
+  const { v } = card;
+  const real = performance.now;
+  // Each look at the clock is 2 ms later.
+  let at = real.call(performance);
+  performance.now = () => (at += 2);
+  const drawn = [];
+  try {
+    for (let i = 0; i < 20 && v.opening.v == null; i++) drawn.push(v.openInfo(s).tools);
+  } finally { performance.now = real; }
+  expect(drawn.length).toBeGreaterThan(2);
+  expect(drawn).toEqual([...drawn].sort((a, b) => a - b));
+  expect(drawn[1]).toBeLessThan(1500);
+  expect(drawn.at(-1)).toBe(1500);
+  expect(card.held()).toEqual(await cardOf(made(1500)).then((c) => c.read()));
+  // As a pane draws it: a count that is not at its end asks for a frame, one that is does not.
+  for (const more of [true, false]) {
+    const cx = makeCx();
+    let asked = 0;
+    v.after = (_cx, _ms, fn) => { asked += 1; fn({ notify() {} }); };
+    if (more) v.countRead = () => ({ turns: 1, prompts: 1, sums: turnSums([]), model: null, more: true });
+    else delete v.countRead;
+    v.opening.v = null;
+    v.openCover(theme, s, cx);
+    expect([more, asked]).toEqual([more, more ? 1 : 0]);
+  }
+}, 30000);
+
+test("an old turn whose end the file never gave does not have every draw walk the turns after it", async () => {
+  const open = () => { const x = made(900); x.turns[100].done = false; return x; };
+  const s = open();
+  const card = await cardOf(s);
+  const all = card.read();
+  expect(all).toEqual(await cardOf(made(900)).then((c) => c.read()));
+  const seen = watched(s, "sender");
+  const summed = watched(s, "tools");
+  add(s, 900, 910);
+  expect(card.read().turns).toBe(910);
+  expect(seen.n).toBeLessThan(300);
+  // By the card's count and by the sum for the status line.
+  expect(summed.n).toBeLessThan(500);
+}, 30000);
+
+test("the model is known from any turn counted, and is no other file's", async () => {
+  const s = made(300);
+  for (const t of s.turns.slice(10)) t.model = null;
+  const card = await cardOf(s);
+  card.read();
+  expect(card.v.openInfo(s).model).toBe(s.turns[9].model);
+  for (const t of s.turns) t.model = null;
+  const other = await cardOf(Object.assign(made(3), { turns: s.turns.slice(0, 3) }));
+  other.v.opening.stats = { model: "of-the-file-before" };
+  other.read();
+  expect(other.v.opening.stats.model).toBe(null);
+}, 30000);
+
+test("new sender rules while the session is read count its prompts again", async () => {
+  const s = made(300);
+  const card = await cardOf(s);
+  const { v } = card;
+  const before = card.read().prompts;
+  v.senders = [{ re: /^prompt 1/, name: "helper" }];
+  for (const t of s.turns) if (t.sender.kind === "you" && t.n % 2) t.sender = { kind: "peer" };
+  s.version += 1;
+  const { senders } = v;
+  v.senders = s.senders;
+  v.remark(null);
+  v.senders = senders;
+  // Also where a draw came between two slices of it, and the version is the same after.
+  expect(v.opening.v).toBe(null);
+  const now = card.read().prompts;
+  expect(now).toBeLessThan(before);
+  expect(now).toBe(s.turns.filter(budget.isPrompt).length);
+}, 30000);
+
+// The status line and the header's tooltip sum the turns held for the first draw of the list.
+test("the sums the list's first draw needs are made while the card shows, and a stopped sum goes on", async () => {
+  const s = made(900);
+  const card = await cardOf(s);
+  card.read();
+  const seen = watched(s, "tools");
+  s.loaded = true;
+  s.version += 1;
+  const want = sessionStats(made(900).turns);
+  expect(card.v.statusStats()).toMatchObject(want);
+  expect(card.v.bindingTip()).toContain("tokens");
+  expect(seen.n).toBeLessThan(5);
+  // After a trim and as many new turns, the sum is of the turns held now.
+  const c = made(300);
+  const other = await cardOf(c);
+  other.read();
+  cut(c, 200);
+  add(c, 300, 500);
+  expect(c.turns.length).toBeGreaterThan(300);
+  expect(other.v.statusStats()).toMatchObject(sessionStats(c.turns));
+  // With nothing summed before: a stop at turn 700 costs one step.
+  card.v.statusMemo = null;
+  const again = watched(s, "tools", { stop: 700 });
+  expect(() => card.v.statusStats()).toThrow("stopped");
+  again.n = 0;
+  expect(card.v.statusStats()).toMatchObject(want);
+  expect(again.n).toBeLessThan(300);
+  // The card is not at its end while they are not: the next draw goes on.
+  card.v.statusMemo = null;
+  s.version += 1;
+  const real = performance.now;
+  let at = real.call(performance);
+  performance.now = () => (at += 2);
+  let draws = 0;
+  try { do { card.v.openInfo(s); draws += 1; } while (card.v.opening.v == null && draws < 50); } finally { performance.now = real; }
+  expect(draws).toBeGreaterThan(2);
+  expect(card.v.statusMemo.stable).toBe(899);
 }, 30000);
