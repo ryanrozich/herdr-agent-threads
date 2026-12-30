@@ -147,6 +147,22 @@ test("the parts kept are the ones used last, and a session let go takes them alo
   expect(asked.length).toBe(1502);
 });
 
+test("the parts kept are at most 8 million characters, the ones used last", async () => {
+  const { v } = await linked();
+  let asked = 0;
+  v.linkOne = (md) => { asked++; return { md, links: 0 }; };
+  v.shapeMax = () => Infinity;
+  const part = (i) => v.linkPart(`${i}`.padEnd(1e5, "a"));
+  for (let i = 0; i < 40; i++) part(i);
+  part(0);
+  expect([asked, v.linkMemo.get("parts").map.size]).toEqual([40, 40]);
+  part(40);
+  part(0);
+  expect([asked, v.linkMemo.get("parts").map.size]).toEqual([41, 40]);
+  part(1);
+  expect(asked).toBe(42);
+});
+
 test("a segment drawn in parts is not looked through whole for links, and takes none from the ones after it", async () => {
   const { v, text } = await linked();
   const [long, short] = v.linkedSegs("0:1", [{ kind: "md", text }, { kind: "md", text: "See ACME-7." }]);
@@ -174,32 +190,81 @@ test("a long text with no space in it, one part, has its links", async () => {
   expect([parts.length, parts[0].lk.links]).toEqual([1, 1]);
 });
 
-test("a new prompt right after a turn was opened: the turn has all its links all the same", async () => {
-  const ts = (n) => new Date(Date.UTC(2026, 10, 1, 9, 0, 0) + n * 1000).toISOString();
+// A session of n turns, turn 100 with a long paragraph full of links, on a clock of the test's own:
+// one part's links take 15 ms, more than a draw has for them, and tick is a turn's rows.
+async function longTurn(n, { slice = 10, tick = 0 } = {}) {
+  const ts = (at) => new Date(Date.UTC(2026, 10, 1, 9, 0, 0) + at * 1000).toISOString();
   const long = Array.from({ length: 900 }, (_, i) => `ACME-${i} is done.`).join(" ");
   const events = [];
-  for (let i = 0; i < 300; i++) events.push({ k: "p", o: "human", t: `Ask ${i}`, ts: ts(i * 1000) }, { k: "t", t: i === 100 ? long : `Reply ${i}.` }, { k: "d", ms: 1000, ts: ts(i * 1000 + 5) });
+  for (let i = 0; i < n; i++) events.push({ k: "p", o: "human", t: `Ask ${i}`, ts: ts(i * 1000) }, { k: "t", t: i === 100 ? long : `Reply ${i}.` }, { k: "d", ms: 1000, ts: ts(i * 1000 + 5) });
   const { v, cx, s } = await scripted(events);
   v.debug = false;
   v.applyPrefs(JSON.stringify({ links: [{ name: "Issue", pattern: "ACME-(\\d+)", url: "https://example.com/ACME-$1" }] }));
   settleRows(v, cx);
-  // Each part's links take longer than a draw has for them.
   const real = performance.now;
   let clock = real.call(performance) + 1e5;
   performance.now = () => clock;
+  v.linkOne = (md) => { clock += 15; return linkify(md, v.links, v.linkCtx()); };
+  v.shapeBudget = 12;
+  v.buildMax = () => slice;
+  const { turnRows } = v;
+  v.turnRows = function (...a) { clock += tick; return turnRows.apply(this, a); };
+  const key = (i) => `0:${s.turns[i].n}`;
+  let at = n * 1000;
+  return {
+    v, cx, s, key,
+    back: () => { performance.now = real; },
+    frame: () => { draw(v, cx); cx.flush(0); },
+    ask: () => { apply(s, { k: "p", o: "human", t: "One more", ts: ts(at += 20) }); s.version++; },
+    // Whether each part of the open reply has its links.
+    links: () => v.baseRows.filter((r) => r.kind === "md" && r.key.startsWith(`md:${key(100)}:`)).map((r) => r.links > 0),
+  };
+}
+
+test("a new prompt right after a turn was opened: the turn has all its links all the same", async () => {
+  const p = await longTurn(300);
   try {
-    v.linkOne = (md) => { clock += 15; return linkify(md, v.links, v.linkCtx()); };
-    v.shapeBudget = 12;
-    const key = `0:${v.current().turns[100].n}`;
-    const links = () => v.baseRows.filter((r) => r.kind === "md" && r.key.startsWith(`md:${key}:`)).map((r) => r.links > 0);
-    v.toggle(key, cx);
-    draw(v, cx);
-    cx.flush(0);
-    expect(links().filter(Boolean).length).toBeLessThan(links().length);
-    apply(s, { k: "p", o: "human", t: "One more", ts: ts(300 * 1000) });
-    s.version++;
-    for (let i = 0; i < 40; i++) { draw(v, cx); cx.flush(0); }
-    expect(links()).toEqual(links().map(() => true));
-    expect(links().length).toBeGreaterThan(3);
-  } finally { performance.now = real; }
+    p.v.toggle(p.key(100), p.cx);
+    p.frame();
+    expect(p.links()).toContain(false);
+    p.ask();
+    for (let i = 0; i < 40; i++) p.frame();
+    expect(p.links()).toEqual(p.links().map(() => true));
+    expect(p.links().length).toBeGreaterThan(3);
+  } finally { p.back(); }
+}, 60000);
+
+test("prompts that come while an open turn is owed its links are in the list at once", async () => {
+  // Every row takes six slices: built anew for each prompt, they were never done while prompts came.
+  const p = await longTurn(900, { slice: 3, tick: 0.02 });
+  try {
+    p.v.toggle(p.key(100), p.cx);
+    p.frame();
+    const newest = [];
+    for (let i = 0; i < 12; i++) {
+      p.ask();
+      p.frame();
+      newest.push(p.v.baseRows.some((r) => r.turn === p.s.turns.at(-1)));
+    }
+    expect(newest).toEqual(newest.map(() => true));
+    expect(p.links()).toContain(false);
+    for (let i = 0; i < 40; i++) p.frame();
+    expect(p.links()).toEqual(p.links().map(() => true));
+  } finally { p.back(); }
+}, 60000);
+
+test("a build of every row that is dropped halfway leaves the open turn owed its links", async () => {
+  const p = await longTurn(300, { slice: 3, tick: 0.1 });
+  try {
+    p.v.toggle(p.key(100), p.cx);
+    p.frame();
+    expect(p.links()).toContain(false);
+    // The look changes and changes back.
+    p.v.linksVer++;
+    p.frame();
+    expect(Boolean(p.v.rowJob)).toBe(true);
+    p.v.linksVer--;
+    for (let i = 0; i < 20; i++) p.frame();
+    expect(p.links()).toEqual(p.links().map(() => true));
+  } finally { p.back(); }
 }, 60000);

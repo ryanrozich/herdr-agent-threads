@@ -5270,9 +5270,10 @@ export default class Threads extends View {
       // One slice a frame: rows() is asked for more than once in a draw.
       if (job.frame === this.renders) return;
     } else {
-      // An open turn still owed its links or heights is built again, not kept (keptFrom): with a
-      // new prompt right after it was opened, it stayed without them until it was opened anew.
-      const owed = this.otherLeft > 0 || this.againOpen;
+      // An open turn still owed its links or heights has them made after this build (spliceRows),
+      // also when its rows are kept: with a new prompt right after it was opened, it stayed without
+      // them until it was opened anew. A build that is dropped hands this on to the next.
+      const owed = this.otherLeft > 0 || this.againOpen || Boolean(this.rowJob?.owed);
       this.shapeStart();
       this.shapeLeft = 0;
       this.otherLeft = 0;
@@ -5281,11 +5282,12 @@ export default class Threads extends View {
       this.shapeInView(status);
       // Only the newest turns changed (a turn came in, the running one grew, the next piece
       // of a long session was read): the rows before them are kept (keptFrom).
-      const from = this.rowsKey != null && this.baseRows?.length && !owed ? this.keptFrom(rest) : null;
+      const from = this.rowsKey != null && this.baseRows?.length ? this.keptFrom(rest) : null;
+      if (from && owed) { this.shapeLeft++; this.otherLeft++; }
       const index = from ? new Map(this.baseIndex) : new Map();
       if (from) for (let i = from.row; i < this.baseRows.length; i++) index.delete(this.baseRows[i].key);
       job = this.rowJob = {
-        key, rest, other, sessions: this.sessions.slice(), vers: this.sessions.map((x) => x.version),
+        key, owed, rest, other, sessions: this.sessions.slice(), vers: this.sessions.map((x) => x.version),
         // The rows before it, for noteRows when it is done, and how many of them it gives again
         // in their places so far: those it keeps (keptFrom), then each next one that comes out
         // as the same row (a closed turn's rows are kept, closedCached).
@@ -5743,7 +5745,7 @@ export default class Threads extends View {
     // mark stays until the record below is made: a splice Herdr stopped before it (its stop
     // falls at any call) left nothing to rebuild the open turns. otherLeft is cleared here, so
     // what this rebuild leaves out of time is counted again.
-    const again = this.againOpen;
+    const again = this.againOpen || Boolean(this.rowJob?.owed);
     if (again) this.otherLeft = 0;
     if ((this.callVer ?? 0) !== b.callVer || again) {
       for (const k of this.open) keys.add(k);

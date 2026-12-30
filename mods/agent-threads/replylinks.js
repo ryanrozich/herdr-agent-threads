@@ -9,6 +9,8 @@ import { linkify, MD_MAX } from "./ui.js";
 // (a reply of 200,000 characters has about 60): with fewer, each build let go the part the next
 // one asked for first, and some never had their links.
 const PARTS = 1500;
+// And at most this many characters of them, before the links and after.
+const PART_CHARS = 8e6;
 
 export class ReplyLinkMethods {
   // Link rules on a reply's prose segments, kept per turn until the reply, the rules or the
@@ -79,7 +81,7 @@ export class ReplyLinkMethods {
     const memo = (this.linkMemo ??= new Map());
     const ver = this.linksFor();
     let parts = memo.get("parts");
-    if (parts?.ver !== ver) memo.set("parts", (parts = { ver, map: new Map() }));
+    if (parts?.ver !== ver) memo.set("parts", (parts = { ver, map: new Map(), chars: 0 }));
     const { map } = parts;
     let made = map.get(md);
     if (made) map.delete(md); // set again below, as the one used last
@@ -92,7 +94,12 @@ export class ReplyLinkMethods {
       const t0 = now();
       made = this.linkOne(md);
       this.shapeSpent = (this.shapeSpent ?? 0) + (now() - t0);
-      if (map.size >= PARTS) map.delete(map.keys().next().value);
+      parts.chars += md.length + made.md.length;
+      while (map.size && (map.size >= PARTS || parts.chars > PART_CHARS)) {
+        const [old, was] = map.entries().next().value;
+        map.delete(old);
+        parts.chars -= old.length + was.md.length;
+      }
     }
     map.set(md, made);
     return made;
