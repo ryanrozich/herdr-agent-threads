@@ -111,6 +111,8 @@ export function endServer(on, st = {}) {
       if (st.rev != null && r.ok.capabilities?.turns) r.ok.capabilities.turns.rev = st.rev;
       if (st.noLedger) { delete r.ok.capabilities?.ledger; r.ok.ops = (r.ok.ops ?? []).filter((o) => o !== "ledger"); }
     }
+    // A server from before revision 5 of turns does not say what the turns before a page add up to.
+    if (st.rev < 5 && r.ok?.rest) delete r.ok.rest.sums;
     return r;
   };
   return st;

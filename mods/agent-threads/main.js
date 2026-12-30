@@ -170,14 +170,14 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, sumsBefore, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedList, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
 import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
 import { apartOf } from "./core/held.js";
-import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue } from "./endwin.js";
+import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, totalsOf, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
@@ -13119,7 +13119,9 @@ export default class Threads extends View {
   // known, those the memory budget let go of (budget.js trim, countsBefore). Herdr stops a draw
   // that takes too long wherever it is, so a draw counts for OPEN_COUNT_MS at most, going on from
   // where the one before got to (COUNTED), and each step is kept as it is made. at: how many
-  // turns are in it, the ones let go included, so a trim starts nothing over. more: some are
+  // turns are in it, the ones let go included, so a trim starts nothing over. gone: how many of
+  // those were let go: with fewer now, some came back, marked by today's sender rules, and may be
+  // prompts where they were none, so the count starts over. more: some are
   // still to be counted. OpenCode's turns past the last settled one come again (rewindTail), so
   // they are counted anew each time, as the newest turn is.
   countRead(s) {
@@ -13128,7 +13130,8 @@ export default class Threads extends View {
     const { turns } = s;
     let m = COUNTED.get(s);
     let k = m?.list === turns ? m.at - before : 0;
-    if (k < 1 || k > turns.length || turns[k - 1] !== m.mark) { k = 0; m = { list: turns, at: before, mark: null, counts: countTurns([], gone), model: null }; }
+    if (k < 1 || k > turns.length || turns[k - 1] !== m.mark || before < m.gone) { k = 0; m = { list: turns, at: before, mark: null, counts: countTurns([], gone), model: null }; }
+    m.gone = before;
     const last = Math.min(turns.length - 1, s.settled || turns.length);
     const from = now();
     const modelOf = (part) => part.findLast((t) => t.model)?.model ?? m.model;
@@ -15745,14 +15748,18 @@ export default class Threads extends View {
     const c = this.counts();
     const s = this.current();
     if (!s) return { turns: c.shownCur, hidden: c.hiddenCur, ...sumsStats(turnSums([])) };
-    return { turns: c.shownCur + droppedOf(s), hidden: c.hiddenCur, ...this.heldSums(s).stats };
+    // Only what is of the whole session: with the turns not held, the figures are the held ones'
+    // and the sums of the rest (budget.js sumsBefore). A figure not known is left out: the hidden
+    // count, which only turns held have (the turns are then all of them), and the turns too while
+    // only the session's end is read (endTail). The context is the newest prompt's either way.
+    const { sums, stats } = this.heldSums(s);
+    const cut = droppedOf(s);
+    const have = totalsOf(s, capsOn(s.on));
+    if (have === "whole" && !cut) return { turns: c.shownCur, hidden: c.hiddenCur, ...stats };
+    const all = have === "whole" ? sumsStats(addSums(sumsBefore(s), sums)) : { ...stats, tools: 0, tokens: null, cachePct: null };
+    return { turns: s.endTail ? null : s.turns.length + cut, hidden: 0, ...all, ...(have === "coming" ? { loading: true } : {}) };
   }
-  // The totals are of the turns held: a session held in part says so after its tokens.
-  statusGroupsShown() {
-    const note = shownNote(this.current());
-    const groups = statusGroups(this.statusStats(), this.pw());
-    return note ? groups.map((g) => (g.key === "tokens" ? { ...g, text: `${g.text}${note}` } : g)) : groups;
-  }
+  statusGroupsShown() { return statusGroups(this.statusStats(), this.pw()); }
   statusRow(t) {
     const groups = this.statusGroupsShown();
     return h_flex().id("th-status").flex_none().h(STATUS_H).px(12).gap(18).items_center().justify_center().overflow_hidden()
@@ -15760,7 +15767,7 @@ export default class Threads extends View {
         // The ring takes the text's colour: in dim its arc barely parts from its faint track on a
         // dark theme (rig stills).
         .child(svg(ICON(g.icon)).flex_none().size(12).text_color(g.icon.startsWith("ring-") ? t.muted : t.dim))
-        .child(div().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(g.text))));
+        .child(div().min_w(0).truncate().text_size(11.5).text_color(g.key === "loading" ? t.dim : t.muted).child(g.text))));
   }
 
   // ---- the Trajectory (ledger.js) ----
