@@ -6477,7 +6477,7 @@ export default class Threads extends View {
     // Not measured in time: the width asked for, as before.
     if (!a.seen) { run("layout.resize", { id: a.made, px: a.px }); return; }
     const me = this.me();
-    const fit = trajFit(a.chat, a.px, a.seen.w + PANE_FRAME, this.trajKeep(me, a.made));
+    const fit = trajFit(a.chat, a.want ?? a.px, a.seen.w + PANE_FRAME, this.trajKeep(me, a.made));
     if (!fit) {
       // At a px it gives no weight to its neighbour as it closes (Herdr gives a closed pane's
       // weight to the pane before it, the Chat).
@@ -15340,7 +15340,10 @@ export default class Threads extends View {
     // Last left along the bottom: it opens there (dock.js).
     if (cx && !this.splitAsk && this.dockOpen(cx)) return true;
     const me = this.me();
-    if (!me || this.pw() < TRAJ_SPLIT_MIN) { this.enterTraj(); return true; }
+    // Back from the bottom of the tab (dock.js) a Chat of any width gets it at its right: the
+    // terminals gave the room, and give it again (settleTraj's fit has the last word).
+    const aside = this.dockAsk === "right";
+    if (!me || (this.pw() < TRAJ_SPLIT_MIN && !aside)) { this.enterTraj(); return true; }
     if (this.splitAsk) return true;
     // The kept width, or TRAJ_COL, held to what the Chat can give (its 240 px floor). The
     // Chat at that px first, and both stay at px while the Trajectory is open (pinPx). An open
@@ -15354,7 +15357,7 @@ export default class Threads extends View {
     const chat = this.pinPx(me, back, !stack);
     if (stack) this.rowForget(null);
     const px = trajColumn(chat, this.keptTrajWidth() ?? TRAJ_COL);
-    this.splitAsk = { before: panes().map((p) => p.pane), px, chat, back: null, map: TRAJ_MAP_KEY, until: Date.now() + 4000, stack };
+    this.splitAsk = { before: panes().map((p) => p.pane), px, chat, back: null, map: TRAJ_MAP_KEY, until: Date.now() + 4000, stack, ...(aside ? { want: this.keptTrajWidth() ?? TRAJ_COL } : {}) };
     // The widths the new pane passes through on its way (settleTraj) are not the owner's.
     this.holdTrajWidth(5000);
     this.trajOpen = true;
@@ -15481,6 +15484,9 @@ export default class Threads extends View {
         return false;
       }
     }
+    // A Chat opened by a dock move sends nothing until it is back on the turn it had (keepLand):
+    // before that it is on its newest, and the Inspector would leave its row for that turn.
+    if (!this.trajPane && (this.keepBack || this.keepPlace)) return false;
     const mine = this.trajPane ? this.turnOfRow(this.tsel) : this.sel;
     // Sent again when another turn comes in under the same number (its id), and not before the
     // turn is read: an entry with no id is left by the other pane.

@@ -14,7 +14,7 @@ import { TRAJ_MIN_H, trajectoryExtra } from "./settings.js";
 // shared("threads.dockMove"): terminal -> the move under way, { id, to, mode, phase, at, from,
 // chat, pin, term, before, view }, written by the key that asked for it and carried out by the
 // pane it opened, whose props carry the id (dockTick). before: the panes open when it began,
-// so the new pane knows itself; view: the row and the filters the old pane showed.
+// so the new pane knows itself; view: what the old pane showed (dockView).
 const DOCK_KEY = "threads.dockMove";
 // shared("threads.chatKeep"): terminal -> the Chat's place as it closed for a move (keepState),
 // which the Chat opened in its stead takes when it is at most KEEP_FRESH_MS old.
@@ -63,6 +63,12 @@ export class DockMethods {
     if (this.dockMoving() || this.closing) return true;
     return this.trajDock === "bottom" ? this.dockToRight(cx) : this.dockToBottom(cx, false);
   }
+  // What the new pane shows of this one: the selected row, the filters, the newest turn seen and
+  // whether the list follows it (main.js followTraj). Without the newest turn, the new pane takes
+  // it for one that just came in, and selects it in place of the row.
+  dockView() {
+    return { row: this.tsel ?? null, filter: { ...this.tfilter }, newest: this.tnewest ?? null, ...(this.tfollow === false ? { follow: false } : {}) };
+  }
   // The bottom dock: a new Inspector pane split down from the terminal's pane (under the whole
   // tab, or alone under the terminal) or from the Chat's (a tab with another terminal). The new
   // pane does the rest (dockTick). fromChat: y in a Chat whose Inspector was last left at the
@@ -79,7 +85,7 @@ export class DockMethods {
     const plan = {
       id, to: "bottom", mode: m.mode, term: m.term, at: Date.now(), phase: m.mode === "tab" && !fromChat ? "save" : "saved",
       from: fromChat ? null : me.pane, chat: chat?.pane ?? null, pin: pin?.pane ?? null, before: all.map((p) => p.pane),
-      view: fromChat ? null : { row: this.tsel ?? null, filter: { ...this.tfilter } },
+      view: fromChat ? null : this.dockView(),
     };
     this.dockPut(plan);
     // Under the Chat and its column: the column closes first and the Chat opens it again once
@@ -110,7 +116,7 @@ export class DockMethods {
     const m = dockMode(all, this.terminal, null);
     if (!m) return false;
     const id = moveId();
-    this.dockPut({ id, to: "right", mode: "alone", term: m.term, at: Date.now(), phase: "saved", from: me.pane, chat: null, pin: null, before: all.map((p) => p.pane), view: { row: this.tsel ?? null, filter: { ...this.tfilter } } });
+    this.dockPut({ id, to: "right", mode: "alone", term: m.term, at: Date.now(), phase: "saved", from: me.pane, chat: null, pin: null, before: all.map((p) => p.pane), view: this.dockView() });
     run("pane.split", { pane: m.term, direction: "right", mod: MOD, props: this.dockProps({ view: "trajectory", alone: true, move: id }) });
     this.saveTraj({ dock: "right" }, cx);
     return true;
@@ -148,6 +154,8 @@ export class DockMethods {
     const self = this.myPane ?? null;
     if (self && !this.moveSt && plan.view) {
       if (plan.view.row) { this.tsel = plan.view.row; this.tscrollTo = plan.view.row; }
+      if (plan.view.newest) this.tnewest = plan.view.newest;
+      if (plan.view.follow === false) this.tfollow = false;
       if (plan.view.filter) this.tfilter = { ...this.tfilter, ...plan.view.filter };
     }
     const before = new Set(plan.before);
