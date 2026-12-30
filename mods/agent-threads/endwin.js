@@ -327,7 +327,7 @@ export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
 }
 // The sums a page's rest has of the cut turns before it, or null: an older server gives none.
 const SUMS = ["tools", "input", "output", "cacheRead", "cacheWrite"];
-function restSums(rest, cut) {
+export function restSums(rest, cut) {
   const a = rest?.count === cut ? rest.sums : null;
   return a && typeof a === "object" && SUMS.every((k) => Number.isFinite(a[k])) ? { context: null, window: null, ...a, any: a.any === true } : null;
 }

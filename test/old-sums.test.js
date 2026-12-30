@@ -1,0 +1,158 @@
+// bun test: the status line of an OpenCode session held in part, read through the session server,
+// keeps the tool calls and tokens of the whole session while turns before the ones held come again
+// (oldsums.js). The server is the real one on a real database, in this process. The pane finds the
+// session by the record of a Claude Code one, and its requests are sent for the OpenCode one.
+// Made-up sessions only.
+import { Database } from "bun:sqlite";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { cutHead, droppedOf, sumsBefore } from "../mods/agent-threads/budget.js";
+import { sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
+import { fromWire } from "../mods/agent-threads/server/protocol.js";
+import { claudeOn, cleanup, endServer, idle, older, paneOn, session, waitFor } from "./endwin-harness.js";
+import { fakeMachine, H, setup } from "./render-harness.js";
+
+setup();
+setDefaultTimeout(60000);
+afterEach(cleanup);
+const SID = "ses_000000000000000000000001";
+const T0 = Date.UTC(2026, 10, 2);
+// Prompt 5 runs and the ones after it wait. step(k): the running turn's step k ends, with 1,000
+// tokens and one more call. ask(k): one more prompt waits.
+function openCode(n) {
+  const path = join(mkdtempSync(join(tmpdir(), "threads-old-sums-")), "opencode.db");
+  const db = new Database(path);
+  // The server reads the file at the same time.
+  db.run("pragma busy_timeout = 5000");
+  db.run("create table session (id text primary key, parent_id text, directory text, title text, time_created integer, time_updated integer, time_archived integer)");
+  db.run("create table message (id text primary key, session_id text, time_created integer, data text)");
+  db.run("create table part (id text primary key, message_id text, session_id text, data text)");
+  db.run("insert into session values (?, null, '/w/shop', 'Made up', 1000, 9000, null)", [SID]);
+  let parts = 0;
+  const put = (id, d, t) => db.run("insert or replace into message values (?,?,?,?)", [id, SID, T0 + t, JSON.stringify(d)]);
+  const part = (id, d) => db.run("insert into part values (?,?,?,?)", [`p${String(++parts).padStart(5, "0")}`, id, SID, JSON.stringify(d)]);
+  const said = (id, k, t, finish, tok) => put(id, { role: "assistant", parentID: `u${k}`, modelID: "stub", ...(finish ? { finish } : {}), tokens: { input: tok, output: 0, reasoning: 0, total: tok, cache: { read: 0, write: 0 } }, time: { created: T0 + t, ...(finish ? { completed: T0 + t + 5 } : {}) } }, t);
+  const ask = (k) => { put(`u${k}`, { role: "user" }, k * 10000); part(`u${k}`, { type: "text", text: `prompt ${k} ${"x".repeat(3000)}` }); };
+  const step = (k) => { said(`a5-${k}`, 5, 50000 + k * 10, "tool-calls", 1000); part(`a5-${k}`, { type: "tool", tool: "bash", callID: `c${k}` }); };
+  for (let k = 1; k <= n; k++) {
+    ask(k);
+    if (k < 5) { said(`a${k}`, k, k * 10000 + 10, "stop", 100); part(`a${k}`, { type: "text", text: "ok" }); }
+    if (k === 5) step(1);
+  }
+  return { path, ask, step };
+}
+// A pane on 30 turns, whose long prompts do not all fit the server's page: turn 5 is not held.
+// The server reads 40 prompts past the last finished turn at most (opencode.sh).
+async function open(st = {}) {
+  const n = 30;
+  st.max = 65536;
+  const oc = openCode(n);
+  const m = fakeMachine("m1");
+  claudeOn(m, session(1));
+  endServer("m1", st);
+  const hook = H.rpcHook;
+  const real = (req) => (req.file ? { ...req, harness: "opencode", file: `${oc.path}#${SID}`, db: oc.path, oid: SID } : req);
+  H.rpcHook = async (on, req) => (await st.on?.(req)) ?? hook(on, real(req));
+  const { v, cx } = await paneOn("m1/t4");
+  const s = v.current();
+  const cut = droppedOf(s);
+  expect(cut).toBeGreaterThan(5);
+  expect(cut + s.turns.length).toBe(n);
+  s.file = `${join(m.root, "opencode.db")}#${SID}`;
+  const says = () => { const { turns, tools, tokens } = v.statusStats(); return [turns, tools, tokens]; };
+  const truth = async () => {
+    const r = JSON.parse(await st.srv.handle({ id: 1, v: 1, op: "turns", ...real({ file: "x" }), since: null, wait_ms: 15000 })).ok;
+    const c = sumsStats(turnSums(r.turns.map(fromWire)));
+    return [r.count, c.tools, c.tokens];
+  };
+  let have = n;
+  // One more prompt waits, and the pane reads.
+  const grow = async () => {
+    oc.ask(++have);
+    v.read(cx);
+    expect(await waitFor(() => idle(v) && droppedOf(s) + s.turns.length === have)).toBe(true);
+  };
+  return { oc, st, v, cx, s, cut, says, truth, grow };
+}
+const sumsAsked = (st) => older(st).filter((r) => r.summary);
+
+test("the figures stay while turns before the ones held come again unchanged", async () => {
+  const { st, cut, says, truth, grow } = await open();
+  expect(says()).toEqual([30, 1, 1400]);
+  await grow();
+  expect(says()).toEqual([31, 1, 1400]);
+  expect(says()).toEqual(await truth());
+  // Only small requests: a summary of one turn, never a page of them.
+  expect(older(st).length).toBeGreaterThan(0);
+  for (const q of older(st)) expect([q.before, q.limit, q.summary]).toEqual([cut + 2, 1, true]);
+});
+
+test("a step of the running turn before the ones held is in the figures after the read", async () => {
+  const { oc, says, truth, grow } = await open();
+  for (let k = 2; k <= 4; k++) {
+    oc.step(k);
+    await grow();
+    expect(says()).toEqual([29 + k, k, 400 + 1000 * k]);
+    expect(says()).toEqual(await truth());
+  }
+});
+
+test("the figures of the read before stand while the new ones are asked for", async () => {
+  let go;
+  const gate = new Promise((r) => { go = r; });
+  const { oc, st, v, cx, says } = await open({ on: async (req) => { if (req.summary) await gate; return null; } });
+  oc.step(2);
+  oc.ask(31);
+  v.read(cx);
+  expect(await waitFor(() => v.reading && st.reqs.filter((r) => r.op === "turns").length > 1)).toBe(true);
+  for (let i = 0; i < 10; i++) { expect(says().slice(1)).toEqual([1, 1400]); await Bun.sleep(20); }
+  go();
+  expect(await waitFor(() => idle(v))).toBe(true);
+  expect(says()).toEqual([31, 2, 2400]);
+});
+
+test("without an answer the figures are left out, and the next read brings them back", async () => {
+  const { oc, st, says, grow } = await open();
+  oc.step(2);
+  st.failOlder = 100;
+  await grow();
+  expect(says()).toEqual([31, 0, null]);
+  st.failOlder = 0;
+  await grow();
+  expect(says()).toEqual([32, 2, 2400]);
+});
+
+test("an answer from before the read leaves the figures out", async () => {
+  let old = null;
+  let sent = 0;
+  const { oc, st, cut, says, grow, truth } = await open({ on: async (req) => { if (!req.summary || !old) return null; sent++; return old; } });
+  // The very answer to come, made now.
+  old = JSON.parse(await st.srv.handle({ id: 1, v: 1, op: "turns", file: `${oc.path}#${SID}`, harness: "opencode", db: oc.path, oid: SID, from: "end", before: cut + 2, limit: 1, summary: true, wait_ms: 15000 }));
+  expect(old.ok.rest.sums.tools).toBe(1);
+  oc.step(2);
+  await truth();
+  await grow();
+  expect(sent).toBeGreaterThan(0);
+  expect(says()).toEqual([31, 0, null]);
+});
+
+test("a server that gives no sums is not asked for them", async () => {
+  const { st, says, grow } = await open({ rev: 4 });
+  await grow();
+  expect(sumsAsked(st)).toEqual([]);
+  expect(says()).toEqual([31, 0, null]);
+});
+
+test("a trim while the sums are asked for: they are asked for again, for the turns then gone", async () => {
+  let trim = null;
+  const { oc, st, v, s, cut, says, grow } = await open({ on: async (req) => { if (req.summary && trim) { const f = trim; trim = null; f(); } return null; } });
+  oc.step(2);
+  trim = () => { cutHead(s, 5); v.trimmedAll(s, 5); };
+  await grow();
+  expect(droppedOf(s)).toBe(cut + 5);
+  expect(sumsAsked(st).slice(0, 2).map((r) => r.before)).toEqual([cut + 2, cut + 7]);
+  expect(sumsBefore(s).tools).toBe(2);
+  expect(says()).toEqual([31, 2, 2400]);
+});
