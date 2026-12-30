@@ -4,7 +4,7 @@
 import { test, expect } from "bun:test";
 import * as budget from "../mods/agent-threads/budget.js";
 import { addSums, apply, newSession, rewindTail, sessionStats, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
-import { fixture, settle, setup, H, makeCx, Threads, unsliced } from "./render-harness.js";
+import { fixture, settle, setup, H, makeCx, theme, Threads, unsliced } from "./render-harness.js";
 
 setup();
 const T0 = Date.UTC(2026, 10, 1, 9);
@@ -142,4 +142,75 @@ test("a read of the same file that starts over keeps the newest prompt and count
   cut(s, 5);
   add(s, 20, 30);
   expect(card.read()).toEqual(await cardOf(made(30)).then((c) => c.read()));
+}, 30000);
+
+// Reads of a turn's tool calls, as the sums read them: how many turns were counted. stop: the turn
+// at which the draw is stopped, once, as Herdr stops one that takes too long.
+function watched(s, { stop = -1 } = {}) {
+  const seen = { n: 0 };
+  for (const [i, t] of s.turns.entries()) {
+    if (Object.getOwnPropertyDescriptor(t, "tools").get) { t.watch = seen; continue; }
+    const { tools } = t;
+    let due = i === stop;
+    t.watch = seen;
+    Object.defineProperty(t, "tools", { configurable: true, enumerable: true, get() { t.watch.n++; if (due) { due = false; throw new Error("stopped"); } return tools; } });
+  }
+  return seen;
+}
+
+test("a draw Herdr stops while it counts loses nothing: the next one goes on from there, with no walk over every turn of the list", async () => {
+  const s = made(900);
+  const card = await cardOf(s);
+  card.v.counts = () => { throw new Error("every turn was looked at"); };
+  const seen = watched(s, { stop: 700 });
+  expect(() => card.read()).toThrow("stopped");
+  expect(seen.n).toBeGreaterThan(600);
+  seen.n = 0;
+  expect(card.read()).toEqual(await cardOf(made(900)).then((c) => c.read()));
+  expect(seen.n).toBeLessThan(350);
+  // One more chunk: only what is new is counted.
+  seen.n = 0;
+  add(s, 900, 910);
+  expect(card.read().turns).toBe(910);
+  expect(seen.n).toBeLessThan(5);
+}, 30000);
+
+test("a trim does not start the counts over", async () => {
+  const s = made(900);
+  const card = await cardOf(s);
+  card.read();
+  cut(s, 500);
+  const seen = watched(s);
+  add(s, 900, 910);
+  expect(card.read()).toEqual(await cardOf(made(910)).then((c) => c.read()));
+  expect(seen.n).toBeLessThan(5);
+}, 30000);
+
+test("a long count takes several draws, each a few ms, and the card asks for the next one itself", async () => {
+  const s = made(1500);
+  const card = await cardOf(s);
+  const { v } = card;
+  const real = performance.now;
+  // Each look at the clock is 2 ms later.
+  let at = real.call(performance);
+  performance.now = () => (at += 2);
+  const drawn = [];
+  try {
+    for (let i = 0; i < 20 && v.opening.v == null; i++) drawn.push(card.held().tools);
+  } finally { performance.now = real; }
+  expect(drawn.length).toBeGreaterThan(2);
+  expect(drawn).toEqual([...drawn].sort((a, b) => a - b));
+  expect(drawn.at(-1)).toBe(1500);
+  expect(card.held()).toEqual(await cardOf(made(1500)).then((c) => c.read()));
+  // As a pane draws it: a count that is not at its end asks for a frame, one that is does not.
+  for (const more of [true, false]) {
+    const cx = makeCx();
+    let asked = 0;
+    v.after = (_cx, _ms, fn) => { asked += 1; fn({ notify() {} }); };
+    if (more) v.countRead = () => ({ turns: 1, prompts: 1, sums: turnSums([]), model: null, more: true });
+    else delete v.countRead;
+    v.opening.v = null;
+    v.openCover(theme, s, cx);
+    expect([more, asked]).toEqual([more, more ? 1 : 0]);
+  }
 }, 30000);
