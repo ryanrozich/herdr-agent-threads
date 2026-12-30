@@ -267,6 +267,45 @@ test("an opening that Herdr stops in the middle holds the session for 150 s at m
   expect([catching(old), readerOf(old)]).toEqual([false, null]);
 });
 
+test("an opening whose answer comes after 150 s is over: it puts nothing in the turns' place", async () => {
+  const { st, v, cx, old } = await above();
+  const g = held(oldId(old));
+  st.replace();
+  v.olderWait = [60000];
+  v.action("first", cx);
+  expect(await ticks(v, cx, () => g.hits === 1)).toBe(true);
+  winOf(old).again.at = Date.now() - REOPEN_STALL - 1;
+  g.release();
+  expect(await waitFor(() => winOf(old).again == null)).toBe(true);
+  expect([runOf(old), readerOf(old)]).toEqual(["endwin-1", null]);
+  expect(prompts(old)).toEqual(range(81, 130));
+});
+
+test("a pane that says it is updating is told when another pane's opening ends with nothing", async () => {
+  const { m, st, v, cx, old } = await above();
+  const b = await onOlder(m, oldId(old));
+  const hook = H.rpcHook;
+  let release;
+  let out = false;
+  const gate = new Promise((r) => { release = r; });
+  st.replace();
+  H.rpcHook = async (on, req) => {
+    if (req.op === "follow") return new Promise(() => {});
+    if (req.op !== "turns" || req.before != null || !req.file.includes(oldId(old))) return hook(on, req);
+    out = true;
+    await gate;
+    return failure(req.id, "internal", "made up");
+  };
+  v.olderWait = [60000];
+  v.action("first", cx);
+  expect(await ticks(v, cx, () => out)).toBe(true);
+  expect(b.v.catchingUp()).toBe(true);
+  b.v.shareDue = false;
+  release();
+  expect(await waitFor(() => !catching(old))).toBe(true);
+  expect([b.v.catchingUp(), b.v.shareDue]).toEqual([false, true]);
+});
+
 test("the window's read turn of an opening that stopped in a call goes to the next pane after 150 s", async () => {
   const { v } = await above();
   const b = await secondPane("m1/t4");
