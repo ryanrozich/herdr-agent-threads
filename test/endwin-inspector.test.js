@@ -36,18 +36,16 @@ const heads = (v) => v.ledger().rows.filter((r) => r.kind === "trh");
 // Each heading's number as its row shows it.
 const nos = (v) => heads(v).map((r) => r.no ?? r.n);
 const seq = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
-// A list is built in one go here, however slow the machine: slices have a test of their own.
-const whole = (p) => { p.v.buildMax = () => Infinity; return p; };
 async function chatAndSide(n, st = {}) {
   const m = fakeMachine("m1");
   const file = claudeOn(m, session(n));
   endServer("m1", st);
   const { v, cx } = await paneOn("m1/t4");
-  const side = whole(await secondPane("m1/t4", "trajectory"));
+  const side = await secondPane("m1/t4", "trajectory");
   return { v, cx, side: side.v, scx: side.cx, s: v.current(), st, file };
 }
 
-test("a very long session's rows are listed a slice a draw, and the list before stays with its counts waiting until they are whole", async () => {
+test("a very long session's rows are listed a slice a draw, the held turns' first, and the finished list is kept", async () => {
   const { side, scx, s } = await chatAndSide(700);
   expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
   const want = side.ledger();
@@ -74,6 +72,40 @@ test("a very long session's rows are listed a slice a draw, and the list before 
   expect(draws).toBeLessThanOrEqual(50);
   expect(side.ledger().rows.length).toBe(2100);
   expect(feedOf(s).lists.get(0).rows).toBe(old);
+}, 60000);
+
+test("the row picked stays picked in every draw while turns come into the pane and go from it", async () => {
+  const { v, cx, side, scx, s } = await chatAndSide(1500);
+  expect(await checkUntil(side, scx, () => feedReady(s), 80)).toBe(true);
+  draw(side, scx);
+  side.tsel = "old:0:100";
+  // The row shown as picked, in each draw until the list is whole. A look at the clock takes long
+  // enough here that the whole list does not fit in one draw() (two slices), and the held turns do.
+  const picked = () => {
+    const real = performance.now;
+    let t = real.call(performance);
+    const seen = [];
+    side.buildMax = () => 50;
+    performance.now = () => (t += 0.12);
+    try {
+      do {
+        draw(side, scx);
+        const shown = side.ledgerShown.shown;
+        seen.push(shown[side.ledgerSel(shown)]?.key);
+      } while (side.ledgerJob && seen.length < 100);
+    } finally { performance.now = real; side.buildMax = () => 1e9; }
+    return [...new Set(seen)];
+  };
+  expect(picked()).toEqual(["old:0:100"]);
+  const cut = droppedOf(s);
+  expect(await pageUntil(v, cx, () => droppedOf(s) < cut, () => place(v, "0:1", "0:1"))).toBe(true);
+  expect(picked()).toEqual(["old:0:100"]);
+  expect(await pageUntil(v, cx, () => s.turns.length >= 300, () => place(v, "0:1", "0:1"))).toBe(true);
+  expect(picked()).toEqual(["old:0:100"]);
+  place(v, "0:290", "0:300", true);
+  expect(await checkUntil(v, cx, () => s.turns.length === 200, 40, { v: side, cx: scx })).toBe(true);
+  expect(picked()).toEqual(["old:0:100"]);
+  expect(nos(side)).toEqual(seq(1, 1500));
 }, 60000);
 
 test("a Trajectory beside the Chat lists every turn of a 700-turn session while the pane holds its newest 50, and asks for no page before", async () => {
@@ -150,7 +182,7 @@ test("a Trajectory pane that reads the session itself opens at its end and lists
   const m = fakeMachine("m1");
   claudeOn(m, session(130));
   const st = endServer("m1");
-  const { v, cx } = whole(await paneOn("m1/t4", undefined, "trajectory"));
+  const { v, cx } = await paneOn("m1/t4", undefined, "trajectory");
   const s = v.current();
   expect(s.loaded).toBe(true);
   expect(droppedOf(s)).toBe(80);

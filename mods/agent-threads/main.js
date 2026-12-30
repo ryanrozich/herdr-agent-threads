@@ -15831,7 +15831,7 @@ export default class Threads extends View {
     for (let si = 0; si < this.sessions.length && !more; si++) {
       const x = this.sessions[si];
       olds.push(this.fedNow(x) ? feedList(x, si, until) : null);
-      more = olds[si]?.done === false || (now() > until && si < this.sessions.length - 1);
+      more = olds[si]?.done === false;
     }
     this.buildSpent = (this.buildSpent ?? 0) + (now() - b0);
     if (more) return m ?? this.ledgerPart(job);
