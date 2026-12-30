@@ -8172,6 +8172,9 @@ export default class Threads extends View {
     if (rows[i - 1]?.kind === "pday") i -= 1;
     return i;
   }
+  // Whether a row h px high does not fit in the list, under what floats over its top. Not known
+  // before the list's first layout.
+  tallRow(h) { return this.listH > 0 && h > this.listH - (this.floating() ? TOP_BAND : 0); }
   // The row a scroll (scrollTo) goes to in the list's rows (rowsMemo), and how: its own key, else the next best
   // (or, a pin's place that may be gone), else its turn's head, which a card's scroll takes.
   scrollRow(st) {
@@ -8289,6 +8292,15 @@ export default class Threads extends View {
     const pre = this.slotPre(slots);
     const off = this.offNow();
     const plan = anchorPlan(pre, Math.min(pre[top], Math.max(off, pre[j + 1] - this.listH)), off, this.listH);
+    if (!plan) return;
+    if (plan.end) { this.askEnd(); return; }
+    if (plan.lift || plan.slot) { this.anchorLift = plan.lift; this.anchorSlot = plan.slot ?? null; this.fitKey = null; this.after(cx, 0, (cx) => cx.notify()); }
+    this.ownAsk(plan.j, plan.how);
+  }
+  // A tall turn's place in one layout: its top (row i) just under the floating top.
+  landTall(slots, i, cx) {
+    const pre = this.slotPre(slots);
+    const plan = anchorPlan(pre, Math.max(0, pre[i] - (this.floating() ? TOP_BAND : 0)), this.offNow(), this.listH);
     if (!plan) return;
     if (plan.end) { this.askEnd(); return; }
     if (plan.lift || plan.slot) { this.anchorLift = plan.lift; this.anchorSlot = plan.slot ?? null; this.fitKey = null; this.after(cx, 0, (cx) => cx.notify()); }
@@ -12529,6 +12541,15 @@ export default class Threads extends View {
           cx.notify();
         });
         if (lift > 0) this.after(cx, 120, (cx) => { if ((this.liftN ?? 0) > landN) return; this.landLift = 0; this.fitKey = null; cx.notify(); });
+      } else if (i >= 0 && how === "center" && this.tallRow(slots[i])) {
+        // Centred, a turn taller than the list has its question off the screen: its top goes
+        // to the top in this frame, with no step a later key or wheel could fall between.
+        // A reader who stepped onto the newest turn reads it from there: following would take them
+        // to its end. The next step asks in its own frame too, as after a landing not asked yet.
+        this.follow = false;
+        this.landTall(slots, lead(i), cx);
+        rows = this.rows(); slots = this.slotsMemo; this.endRows = rows; this.endSlots = slots;
+        this.stepDue = landN;
       } else if (i >= 0) {
         const top = lead(i);
         // A key held down can repeat before the ask below, which a newer jump drops, every time.
