@@ -110,6 +110,7 @@ Says what the server is and what it can do. It is the one op a client may send w
 | `versions` | Optional. Every version the client speaks, a list of 1 to 16 integers. The server picks the highest it also speaks. With `versions`, the request's `v` is not read and may be left out. |
 | `hash` | Optional string: the mod version of the client. The server does not use it. |
 | `client` | Optional string: the client's name. The server does not use it. |
+| `stats` | Optional boolean (revision 2). `true`: the reply has the server's counters, `stats`. A server from before it leaves it out in version 1 and refuses it by name in version 2. |
 
 Reply:
 
@@ -127,6 +128,7 @@ Reply:
 | `capabilities` | One entry for each op this connection can send, by name: `rev`, the op's revision, an integer from 1 that rises when the op gains a field, and the bounds of its fields (the table below). A client uses an op only when it is listed, and keeps its own way of doing the work otherwise. |
 | `codes` | Every error code the server can answer (see "Errors"). |
 | `deadline_max` | The longest `deadline_ms`, 120,000. |
+| `stats` | Only with `stats: true`: counts, sizes in bytes and times in milliseconds since the server started, with no session's id, path or text. `up_ms`: how long it has run. `fresh`: sessions read from nothing to their end, how many (`n`), how many of those it had let go of since their last read (`again`), their time together (`ms`) and the longest (`max_ms`), tries that failed on the way included, and their files' `bytes` (an OpenCode session has no file of its own and adds none). `fresh.failed`: how many such tries failed. `memory`: `open` requests, and `turns` requests for a first page with no `since`, that found the session read already. One whose file was replaced since counts in `fresh` too. `dropped`: sessions let go of for the memory budget, `n` and about their `bytes` in memory. `held`: the sessions it holds now, the same. |
 | `pushes` | The kinds of push this connection can get after `subscribe`: empty on a line, and the five kinds over the WebSocket. |
 
 | Op | Bounds in its `capabilities` entry |
