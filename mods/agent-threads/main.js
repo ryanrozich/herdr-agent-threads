@@ -2428,7 +2428,7 @@ export default class Threads extends View {
     const home = appHome();
     const path = this.prefsPath();
     // Not written: the pane shows the file as it is, and the card says why.
-    const refuse = (text, why) => { this.rulesPending = { links: null, senders: null }; this.prefsMerged = false; this.applyPrefs(text); this.prefsError = why; };
+    const refuse = (text, why) => { this.rulesPending = { links: null, senders: null }; this.prefsMerged = false; this.applyPrefs(text, cx); this.prefsError = why; };
     // The pane closed while this save waited its turn or ran (forget empties its fields, the
     // text it last read with them): the change still reaches the file, on top of what the file
     // holds now, and nothing is kept in the pane.

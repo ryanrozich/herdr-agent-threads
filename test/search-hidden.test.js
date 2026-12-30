@@ -10,6 +10,8 @@ import { join } from "node:path";
 import { setup, fakeMachine, draw } from "./render-harness.js";
 import { claudeOn, cleanup, endServer, idle, older, paneOn, session, waitFor } from "./endwin-harness.js";
 import { droppedOf } from "../mods/agent-threads/budget.js";
+import { parseSenders } from "../mods/agent-threads/core/senders.js";
+import { hiddenBy } from "../mods/agent-threads/core/turns.js";
 import { olderHit, olderHits } from "../mods/agent-threads/endwin.js";
 import { ServerSearch } from "../mods/agent-threads/search.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
@@ -87,16 +89,25 @@ test("the pane's sender rules decide which matches not loaded are hidden, and on
   expect(older(st)).toEqual([]);
 }, 60000);
 
-test("rules another client set on the session do not hide this pane's own matches", async () => {
-  const { v, cx, s, st, file, says } = await searched(relayed());
+test("a save that is refused shows the file's rules in the count too", async () => {
+  const { v, cx, says } = await searched(relayed());
+  setting(v, cx, RELAY);
+  expect(await says("1 of 2 · newest first · 3 hidden")).toBe("1 of 2 · newest first · 3 hidden");
+  // Another window took the rule out of the file, and this pane's edit of it no longer fits.
+  v.prefsRaw = JSON.stringify({ agentTurns: false, senders: [] });
+  await v.changePrefs({}, cx, { senders: RELAY }, () => "The file changed meanwhile");
+  expect(v.prefsError).toBe("The file changed meanwhile");
   expect(await says("1 of 5 · newest first")).toBe("1 of 5 · newest first");
+}, 60000);
+
+test("rules another client set on the session do not hide this pane's own matches", async () => {
+  const { v, cx, s, st, file } = await searched(relayed(), {}, "");
   // As an Inspector in another window does, whose settings have a rule this pane's do not.
   const other = JSON.parse(await st.srv.handle(JSON.stringify({ id: 1, v: 1, op: "open", file, harness: "claude", senders: RELAY })));
   expect(other.ok.senders.rules).toBe(1);
-  v.setQuery("", cx);
-  v.setQuery("deploy ", cx);
   v.setQuery("deploy", cx);
-  expect(await says("1 of 5 · newest first")).toBe("1 of 5 · newest first");
+  const five = () => { draw(v, cx); cx.flush(0); v.olderCheck(cx); return v.filterCount() === "1 of 5 · newest first" && idle(v); };
+  expect(await waitFor(five, 5000)).toBe(true);
   for (let i = 0; i < 8 && v.findTurn(v.sel)?.n + droppedOf(s) !== 20; i++) {
     v.action("olderMatch", cx);
     await waitFor(() => { draw(v, cx); cx.flush(0); v.olderCheck(cx); return idle(v); }, 5000);
@@ -182,6 +193,59 @@ test("a search answered from the index says the same matches are hidden", async 
     expect(await waitFor(() => { const st = srv.searchIndexOf(file); return st?.ready && !st.running && st.cover >= 100; }, 10000)).toBe(true);
     expect(await ask(2)).toEqual(scanned);
     expect(scanned.filter((m) => m.hidden).map((m) => m.n)).toEqual([20, 40, 60]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("rules changed while a search is out: its reply is not taken, and the next search is a whole one by the new rules", async () => {
+  const search = client(RELAY);
+  const reply = (hidden) => ({ sv: 1, matches: [{ n: 2, ...(hidden ? { hidden } : {}) }], next: null, turns: 9, loaded: true, changed: false, from: 0, cursor: { head: "h", offset: 1, seq: "g.1" } });
+  let answer;
+  const first = search.fetch("f", "deploy", "a", () => new Promise((r) => { answer = r; }));
+  search.setRules([]);
+  expect(search.wants("f", "deploy", "a")).toBe(true);
+  answer(reply(true));
+  expect(await first).toBe(false);
+  expect(search.view("f", "deploy", "a")).toBe(null);
+  let sent = null;
+  expect(await search.fetch("f", "deploy", "a", async (r) => { sent = r; return reply(false); })).toBe(true);
+  expect([sent.senders, sent.since]).toEqual([[], undefined]);
+  expect([...search.view("f", "deploy", "a").hidden]).toEqual([]);
+});
+
+test("a reply that also answers a relay's message before it is the agent's own under the pane's rules", () => {
+  const turn = (n, prompt, more) => ({ n, prompt, sender: { kind: "you" }, agent: false, after: [], finals: [], ...more });
+  const turns = [turn(1, "[bot] deploy", { answeredBy: 2 }), turn(2, "[bot] deploy now", { after: ["Done."] })];
+  const { rules } = parseSenders(RELAY);
+  // The first has no reply of its own. The second's reply answers it too, and no prompt of the
+  // person's, so it stays shown; it would not with the first one theirs.
+  expect(turns.map((t) => hiddenBy(rules, t, turns))).toEqual([true, false]);
+  expect(turns.map((t) => hiddenBy(rules, t, [turn(1, "deploy", { answeredBy: 2 }), turns[1]]))).toEqual([true, true]);
+  expect(turns.map((t) => hiddenBy([], t, turns))).toEqual([false, false]);
+});
+
+test("a search with rules lets other requests in by time, and finds the same", async () => {
+  const file = relayed();
+  const dir = mkdtempSync(join(tmpdir(), "threads-hidden-slice-"));
+  try {
+    const found = [];
+    // markMs -1: every turn is a slice of its own. With no rules the slices are by turns alone.
+    for (const [markMs, senders] of [[25, RELAY], [-1, RELAY], [-1, []]]) for (const minBytes of [Infinity, 1]) {
+      let pauses = 0;
+      const srv = createServer({ markMs, searchIndex: { dir: join(dir, `${markMs}-${senders.length}-${minBytes}`), minBytes }, searchBreath: () => { pauses++; return new Promise((r) => setImmediate(r)); } });
+      servers.push(srv);
+      let id = 0;
+      const ask = async () => JSON.parse(await srv.handle(JSON.stringify({ id: ++id, v: 1, op: "search", file, harness: "claude", q: "deploy", stream: "a", seq: id, senders }))).ok.matches;
+      await ask();
+      if (minBytes === 1) expect(await waitFor(() => { const st = srv.searchIndexOf(file); return st?.ready && !st.running && st.cover >= 100; }, 10000)).toBe(true);
+      pauses = 0;
+      found.push({ markMs, rules: senders.length, indexed: minBytes === 1, ns: (await ask()).map((m) => (m.hidden ? -m.n : m.n)), pauses });
+    }
+    const by = (markMs, rules, indexed) => found.find((f) => f.markMs === markMs && f.rules === rules && f.indexed === indexed);
+    for (const f of found) expect(f.ns).toEqual(f.rules ? [-20, -40, -60, 100, 290] : [20, 40, 60, 100, 290]);
+    expect(by(-1, 1, false).pauses).toBe(300);
+    expect(by(-1, 0, false).pauses).toBe(1);
+    // A pause for each of the matches the index names, and one for each turn after its cover.
+    expect(by(-1, 1, true).pauses).toBeGreaterThan(by(-1, 0, true).pauses + 3);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
