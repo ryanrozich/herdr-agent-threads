@@ -207,7 +207,7 @@ const TURN_KEYED = Object.freeze([
   ["scrollTo", ["key", "or", "head"], { lazy: true }], ["openWait", ["key"], { lazy: true }], ["pinResume", ["key", "part"]],
   ["outlineBack", ["sel", "top"]], ["flash", ["key"], { lazy: true }], ["railGrow", ["key"], { lazy: true }], ["selEditor", ["key"]],
   ["latestDue", ["sel"], { lazy: true, keep: true }], ["trajFrom", ["turn"], { lazy: true, keep: true }],
-  ["findLand", ["sel"], { lazy: true, keep: true }], ["matchTop", ["key"], { lazy: true }],
+  ["findLand", ["sel"], { lazy: true, keep: true }], ["matchTop", ["key"], { lazy: true }], ["landLate", ["key"], { lazy: true }],
   ["renderWant", { scrollTo: ["key", "or", "head"] }, { lazy: true }],
 ]);
 // Fields keyed by turn that a trim does not move: it starts them over (guard, dropAnchor,
@@ -8414,7 +8414,21 @@ export default class Threads extends View {
   landCard(slots, top, j, cx) {
     const pre = this.slotPre(slots);
     const off = this.offNow();
-    const plan = anchorPlan(pre, Math.min(pre[top], Math.max(off, pre[j + 1] - this.listH)), off, this.listH);
+    this.takePlan(anchorPlan(pre, Math.min(pre[top], Math.max(off, pre[j + 1] - this.listH)), off, this.listH), cx);
+  }
+  // A landing whose timers ran with no draw between (a draw held): the row's top y px down the
+  // list, in one layout. The offset is the one without the landing's lift, which may still be on
+  // for this layout and comes off by its own timer. A row there already is asked for too, by the
+  // row at the bottom edge, which moves nothing and takes the place of a timer's ask still waiting.
+  landLateDraw(slots, late, cx) {
+    const i = this.rowIndex(late.key);
+    if (i < 0) return;
+    const pre = this.slotPre(slots);
+    const lift = Math.ceil(this.landLift ?? 0);
+    const want = Math.max(0, Math.min(pre[i] - late.y, pre[slots.length] - this.listH) - lift);
+    this.takePlan(anchorPlan(pre, want, this.offNow(), this.listH) ?? anchorPlan(pre, want, want - 1, this.listH), cx);
+  }
+  takePlan(plan, cx) {
     if (!plan) return;
     if (plan.end) { this.askEnd(); return; }
     if (plan.lift || plan.slot) { this.anchorLift = plan.lift; this.anchorSlot = plan.slot ?? null; this.fitKey = null; this.after(cx, 0, (cx) => cx.notify()); }
@@ -11016,6 +11030,7 @@ export default class Threads extends View {
     let out;
     try { out = this.frame(cx, light); } catch (e) { this.renderOpen = false; this.probing = null; throw e; }
     this.renderOpen = false;
+    if (this.landLate?.done) this.landLate = null;
     if (this.cutWait && now() - this.cutCalm >= CUT_MS) {
       this.cutCalm = now();
       this.cutWait = this.cutWait > CUT_FIRST_MS ? this.cutWait / 2 : 0;
@@ -12718,13 +12733,25 @@ export default class Threads extends View {
         if (!p || p.y < minTop) p = landExact(slots, i, Math.round(Math.max(minTop, st.at ?? minTop)));
         const lift = p.lift ?? 0;
         const landed = this.landed = { key: rows[i]?.key ?? null, ...p, n: landN, asked: Infinity };
-        first(16, (cx) => { ask(j, "top"); cx.notify(); });
+        // Each ask below needs a draw after the one before it. A timer that finds none since (a
+        // draw held) also leaves the landing to the next draw, in one layout (landLateDraw).
+        const key = landed.key;
+        let drawn = null;
+        let landing = false; // the 48 ms ask was made, so the 120 ms one comes after it
+        const late = (cx) => {
+          const none = drawn === this.renders;
+          drawn = this.renders;
+          if (none && still()) { this.landLate = { key, y: p.y, wheels, landN }; cx.notify(); }
+        };
+        first(16, (cx) => { late(cx); ask(j, "top"); cx.notify(); });
         // The lift goes with the ask, and comes off with any lift left by an older landing, whose
         // own end Herdr stopped before it was asked for (liftN): a newer landing keeps its own.
         // Herdr can stop this draw between the two asks, and after a wheel or a newer jump the next
         // draw does not land this one again (renderWant). So the lift's own callback asks for an end
         // too, before it puts the lift on: with no lift left to take off, that end does nothing.
         this.after(cx, 48, (cx) => {
+          late(cx);
+          landing = true;
           if (lift > 0 && still()) {
             this.after(cx, 72, (cx) => { if (!(this.landLift > 0) || this.liftN > landN) return; this.landLift = 0; this.fitKey = null; cx.notify(); });
             this.landLift = lift; this.liftN = landN; this.fitKey = null;
@@ -12733,7 +12760,7 @@ export default class Threads extends View {
           ask(p.j, p.how);
           cx.notify();
         });
-        if (lift > 0) this.after(cx, 120, (cx) => { if ((this.liftN ?? 0) > landN) return; this.landLift = 0; this.fitKey = null; cx.notify(); });
+        if (lift > 0) this.after(cx, 120, (cx) => { if ((this.liftN ?? 0) > landN) return; if (landing) late(cx); this.landLift = 0; this.fitKey = null; cx.notify(); });
       } else if (i >= 0) {
         const top = lead(i);
         // A key held down can repeat before the ask below, which a newer jump drops, every time.
@@ -12746,6 +12773,14 @@ export default class Threads extends View {
         if (top !== i) this.after(cx, 48, (cx) => { ask(top, how); cx.notify(); });
       }
     }
+    // A landing left to this draw (landLate), unless the reader has wheeled or a newer scroll
+    // has come since. It is let go once a draw ends (renderIn): one Herdr stops lands it again.
+    const late = this.landLate;
+    if (late && (this.wheelN ?? 0) === late.wheels && this.landN === late.landN && !this.scrollTo && !this.toBottom) {
+      this.landLateDraw(slots, late, cx);
+      rows = this.rows(); slots = this.slotsMemo; this.endRows = rows; this.endSlots = slots;
+    }
+    if (late) late.done = true;
     // The cut this frame lays out (capSpan).
     this.capLaid = this.capSpan;
     const dim = Boolean(this.res.ended);
