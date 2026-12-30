@@ -37,9 +37,11 @@ import { v_flex, h_flex, InputState, Input, VirtualListScrollHandle, v_virtual_l
 import * as gpuiBase from "gpui-base";
 // Popup (the rail card) is new in 0.1.15 too: without it the rail keeps its one-line tooltip.
 const Popup = gpuiBase.Popup?.new ? gpuiBase.Popup : null;
-// Off screen for longer than this, the pane was not watching (wake): as long as the server
-// keeps a watch no one asks after (server/index.js WATCH_KEEP_MS).
+// Not watching a session for longer than this, the pane did not see a new Cursor prompt arrive
+// (watching): as long as the server keeps a watch no one asks after (server/index.js
+// WATCH_KEEP_MS).
 const LAPSE_MS = 30000;
+const WATCHED = new WeakMap(); // when a pane last watched each session
 // The two bars of an overflow_scroll() area, drawn over its edges, for the element around it. They
 // show while it scrolls. id: the area's.
 const scrollBars = (id) => [
@@ -1964,6 +1966,7 @@ export default class Threads extends View {
         if (this.pinDueAt != null && Date.now() >= this.pinDueAt) this.savePins(cx);
         return;
       }
+      this.watching(cx);
       this.fastWatch(cx);
       // Typed words whose timer Herdr refused, or whose wake was lost with a stopped draw.
       if (this.searchWait && now() - this.searchWait.at >= SEARCH_PAUSE_MS) this.searchNow(cx);
@@ -2092,6 +2095,21 @@ export default class Threads extends View {
     this.cutPoke(cx);
   }
 
+  // The pane is on screen and watching its current session (Cursor's clock): not while a read is
+  // out or its machine gives no answer. WATCHED has when it last was. After longer than LAPSE_MS
+  // with none (another session shown, off screen, the computer asleep), what the next read brings
+  // was not seen arriving (s.lapsed), and that read is made now.
+  watching(cx) {
+    const s = this.current();
+    if (!s?.clock || !s.loaded || this.reading || this.lost || s.lost || s.error) return;
+    const at = Date.now();
+    const away = at - WATCHED.get(s) > LAPSE_MS;
+    WATCHED.set(s, at);
+    if (!away) return;
+    s.lapsed = true;
+    this.read(cx);
+  }
+
   // Whether the window is off screen now, and the change when it moved: resting tells the
   // window's server link to hold its pushes; waking catches up (wake). Run from the clock's
   // timer, which keeps running while the window is hidden, and woken early by a draw (render).
@@ -2104,7 +2122,7 @@ export default class Threads extends View {
       return rest;
     }
     this.resting = rest;
-    if (rest) { this.rests = (this.rests ?? 0) + 1; this.restedAt = Date.now(); }
+    if (rest) this.rests = (this.rests ?? 0) + 1;
     this.wsRest(rest);
     if (!rest) this.wake(cx);
     return rest;
@@ -2115,8 +2133,6 @@ export default class Threads extends View {
   wake(cx) {
     if (this.forgotten) return;
     this.wokeAt = Date.now();
-    // Off screen for long: a prompt the next read brings was not seen arriving (Cursor).
-    if (this.wokeAt - (this.restedAt ?? this.wokeAt) > LAPSE_MS) for (const s of this.sessions) s.lapsed = true;
     this.fastWake(cx);
     // Typed words whose pause ended off screen (searchPause).
     this.searchNow(cx);
@@ -3533,6 +3549,7 @@ export default class Threads extends View {
             // Once read in full, a prompt or end of turn that turns up was seen as it happened.
             if (rd.clock && rd.loaded) {
               const at = Date.now();
+              if (at - WATCHED.get(s) > LAPSE_MS) s.lapsed = true;
               for (const e of c.events) if ((e.k === "p" && !s.lapsed) || e.k === "d" || e.k === "i") e.at = at;
             }
             if (!(await sliced(c.events, (e) => apply(rd, e), cx))) { counted(); return; }
@@ -3622,6 +3639,7 @@ export default class Threads extends View {
           }
           s.loaded = true;
           s.lapsed = false;
+          WATCHED.set(s, Date.now());
           s.error = null;
           s.lost = null;
           this.readStalls = 0;

@@ -207,13 +207,89 @@ test("the pane shows when it first saw a prompt, and not for one that arrived wh
   const tick = () => { for (const x of cx.everies) if (x.ms === 1000) x.fn(cx); };
   H.windowVisible = false;
   tick();
-  v.restedAt -= HOUR;
-  appendFileSync(f, turn("Unseen"));
-  H.windowVisible = true;
+  await withClock(async (hourOn) => {
+    hourOn();
+    appendFileSync(f, turn("Unseen"));
+    H.windowVisible = true;
+    tick();
+    for (let i = 0; i < 800 && (v.reading || turns().length < 3); i++) await new Promise((r) => setTimeout(r, 25));
+    expect(turns()[2].ts).toBe(null);
+    appendFileSync(f, user("Seen again"));
+    await readAgain(v, cx);
+    expect(turns()[3].tsSeen).toBe(true);
+  });
+});
+
+// Runs fn with a way to move the clock on an hour, for what the pane times itself.
+async function withClock(fn) {
+  const real = Date.now;
+  let on = 0;
+  Date.now = () => real() + on;
+  try { await fn(() => { on += HOUR; }); } finally { Date.now = real; }
+}
+const tickOf = (cx) => () => { for (const x of cx.everies) if (x.ms === 1000) x.fn(cx); };
+async function settled(v) {
+  for (let i = 0; i < 800 && v.reading; i++) await new Promise((r) => setTimeout(r, 25));
+}
+
+test("the pane gives no time to a prompt written while it showed another chat", async () => {
+  const a = paneFile(turn("Old"));
+  const b = paneFile(turn("Other"));
+  const { v, cx } = await pane(a);
+  const tick = tickOf(cx);
+  const show = async (file) => {
+    v.adopt({ kind: "found", id: file.split("/").at(-2), file, live: true }, cx);
+    await settled(v);
+  };
+  const first = v.current();
   tick();
-  for (let i = 0; i < 800 && (v.reading || turns().length < 3); i++) await new Promise((r) => setTimeout(r, 25));
-  expect(turns()[2].ts).toBe(null);
-  appendFileSync(f, user("Seen again"));
-  await readAgain(v, cx);
-  expect(turns()[3].tsSeen).toBe(true);
+  await show(b);
+  expect(v.current()).not.toBe(first);
+  tick();
+  await withClock(async (hourOn) => {
+    hourOn();
+    appendFileSync(a, turn("While away"));
+    await show(a);
+    expect(v.current()).toBe(first);
+    expect(times(first.turns)).toEqual([null, null]);
+    appendFileSync(a, user("Seen"));
+    await readAgain(v, cx);
+    expect(first.turns[2].tsSeen).toBe(true);
+  });
+});
+
+// The machine gave no answer for long: the pane was not watching, however its next read starts.
+test("the pane gives no time to a prompt its machine could not be asked about", async () => {
+  const f = paneFile(turn("Old"));
+  const { v, cx } = await pane(f);
+  const tick = tickOf(cx);
+  tick();
+  v.current().lost = { at: Date.now(), since: Date.now() };
+  await withClock(async (hourOn) => {
+    hourOn();
+    appendFileSync(f, turn("Unreached"));
+    // The tick reads again for a session whose read got no answer.
+    tick();
+    await settled(v);
+    await readAgain(v, cx);
+    expect(times(v.current().turns)).toEqual([null, null]);
+  });
+});
+
+// A computer that slept: the pane reads at once, so only what was written meanwhile has no time.
+test("the pane reads at once after its clock stood still, and sees what comes after", async () => {
+  const f = paneFile(turn("Old"));
+  const { v, cx } = await pane(f);
+  const tick = tickOf(cx);
+  tick();
+  await withClock(async (hourOn) => {
+    hourOn();
+    appendFileSync(f, turn("Asleep"));
+    tick();
+    await settled(v);
+    expect(times(v.current().turns)).toEqual([null, null]);
+    appendFileSync(f, user("Awake"));
+    await readAgain(v, cx);
+    expect(v.current().turns[2].tsSeen).toBe(true);
+  });
 });
