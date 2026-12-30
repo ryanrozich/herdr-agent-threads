@@ -415,7 +415,55 @@ test("a session that goes on while a pin's text is on the way has the pin at its
   expect(prompts(w.s).at(-1)).not.toBe("prompt 400");
 });
 
-test("the turns from a pin's answer on stay while the pin is there", async () => {
+test("old turns are let go with their pins open: the pins stay as they are, and nothing is asked for", async () => {
+  const { src, late } = withCall(400);
+  const w = await chatAndPins(400, {}, src);
+  // The Chat's reader goes back to the first turn, and one in the Pinned pane opens two pins.
+  while (droppedOf(w.s)) { place(w.chat.v, "0:1", "0:1"); w.chat.v.olderCheck(w.chat.cx); await sleep(10); await waitFor(() => idle(w.chat.v, w.s)); }
+  setPins(w, [pinOn(40), pinOn(150), pinOn(390)]);
+  w.side.v.goPin(1, w.side.cx);
+  w.side.v.goPin(0, w.side.cx);
+  const [one, two] = w.side.v.pinnedAll().map((p) => p.turn);
+  const reqs = w.st.reqs.length;
+  place(w.chat.v, null, null, true);
+  await settle(w);
+  const now = () => [w.s.turns.length, w.side.v.sel, [...w.side.v.open].sort(), shown(w).map((x) => [x[0], x[1], x[3]])];
+  expect(now()).toEqual([200, "0:-160", ["0:-160", "0:-50"], [[40, "prompt 40", "quiet"], [150, "prompt 150", "quiet"], [390, "prompt 390", "quiet"]]]);
+  expect(w.side.v.pinnedAll().slice(0, 2).map((p) => p.turn)).toEqual([one, two]);
+  expect([...apartOf(w.s.turns).values()]).toEqual([one, two]);
+  expect(w.st.reqs.slice(reqs).filter((r) => r.op === "turn" || r.before != null)).toEqual([]);
+  expect(w.side.v.mem.bytes).toBe(w.side.v.heldBytes());
+  // A late change reaches it from the read itself.
+  late(w.file);
+  await read(w);
+  expect([steps(w).includes("late words"), asked(w.st)]).toEqual([true, []]);
+  // Back in the run with the Chat's pages, and let go again.
+  while (droppedOf(w.s) > 100) { place(w.chat.v, "0:1", "0:1"); w.chat.v.olderCheck(w.chat.cx); await sleep(10); await waitFor(() => idle(w.chat.v, w.s)); }
+  expect([...apartOf(w.s.turns).values()].map((t) => t.prompt)).toEqual(["prompt 40"]);
+  place(w.chat.v, null, null, true);
+  await settle(w);
+  expect([w.s.turns.length, shown(w).map((x) => x[1])]).toEqual([200, ["prompt 40", "prompt 150", "prompt 390"]]);
+  // Both go with their pins, and with the pane.
+  setPins(w, [pinOn(40)]);
+  await settle(w);
+  expect([...apartOf(w.s.turns).values()].map((t) => t.prompt)).toEqual(["prompt 40"]);
+  w.side.v.close();
+  w.chat.v.olderCheck(w.chat.cx);
+  expect([apartOf(w.s.turns), asked(w.st)]).toEqual([null, []]);
+});
+
+test("a pin and its answer, both in the turns that go, both stay", async () => {
+  const w = await chatAndPins(400);
+  while (droppedOf(w.s)) { place(w.chat.v, "0:1", "0:1"); w.chat.v.olderCheck(w.chat.cx); await sleep(10); await waitFor(() => idle(w.chat.v, w.s)); }
+  w.s.turns[99].answeredBy = 103;
+  setPins(w, [pinOn(100)]);
+  place(w.chat.v, null, null, true);
+  await settle(w);
+  expect([...apartOf(w.s.turns).values()].map((t) => [t.prompt, t.n, t.answeredBy ?? null])).toEqual([["prompt 100", -100, -97], ["prompt 103", -97, null]]);
+  expect([w.s.turns.length, w.st.reqs.filter((r) => r.op === "turn").length]).toEqual([200, 0]);
+});
+
+test("the answer of a pin beside the run stays with it when the turns around the answer go", async () => {
   const w = await chatAndPins(700);
   while (droppedOf(w.s) > 350) { place(w.chat.v, "0:1", "0:1"); w.chat.v.olderCheck(w.chat.cx); await sleep(10); await waitFor(() => idle(w.chat.v, w.s)); }
   const cut = droppedOf(w.s);
@@ -433,8 +481,8 @@ test("the turns from a pin's answer on stay while the pin is there", async () =>
   expect([cut < 340 || answer(), droppedOf(w.s)]).toEqual(["prompt 475", cut]);
   place(w.chat.v, null, null, true);
   await settle(w);
-  // The Chat needs the newest 200 alone: the ones before the answer went, and no more.
-  expect([answer(), droppedOf(w.s)]).toEqual(["prompt 475", 474]);
+  expect([answer(), droppedOf(w.s)]).toEqual(["prompt 475", 500]);
+  expect([...apartOf(w.s.turns).values()].map((t) => t.prompt)).toEqual(["prompt 340", "prompt 475"]);
 });
 
 test("of two equal prompts in one second, on either side of the first turn held, the later one's pin is found", async () => {

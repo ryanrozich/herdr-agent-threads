@@ -19,7 +19,7 @@ import { feedAgain, feedReset } from "./ledgerfeed.js";
 import { goOut, isOut, noteOf } from "./oneout.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
 import { checkSums, restSums, sumsDue, sumsOk } from "./oldsums.js";
-import { apartOf, firstKey, heldBefore } from "./core/held.js";
+import { apartOf, firstKey, heldBefore, turnBy } from "./core/held.js";
 import { answerOf, loadPin, passed, pinnedApart, pinsById, timeless, wantPin } from "./pinload.js";
 // The hidden agent messages among the turns not held.
 import { hiddenDue, rulesSig, setHidden, takeHidden } from "./budget.js";
@@ -618,13 +618,25 @@ function pinFloor(p, s) {
   return first;
 }
 // How many of the oldest turns held of s Pinned pane p can do without: the ones before its oldest
-// pin in the run, or the oldest answer there of a pin beside it; none while a pin's turn is not
-// found that does not come by itself.
+// pin that does not come by itself, none while the turn of one of those is not found. One that does
+// is held beside the run when the turns around it go (pinsAt).
 function pinSpare(p, s) {
   if (!pinsOnly(p)) return Infinity;
   const { caps } = p.endOpts(s);
-  const before = (n) => (n >= 1 ? heldBefore(s.turns, n) : Infinity);
-  return Math.min(...pinsOf(p, s).map(({ pin, turn }) => (timeless(pin) || (!turn && !comesAlone(s, caps, pin)) ? 0 : !turn ? Infinity : before(turn.n >= 1 ? turn.n : answerOf(turn)))), Infinity);
+  return Math.min(...pinsOf(p, s).filter((x) => !comesAlone(s, caps, x.pin)).map(({ pin, turn }) => (timeless(pin) || !turn ? 0 : turn.n < 1 ? Infinity : heldBefore(s.turns, turn.n))), Infinity);
+}
+// The turns of the run that stay beside it when the k oldest go: the pins of every Pinned pane on s,
+// and the turns with the answers to them.
+function pinsAt(s, p, k) {
+  const w = winOf(s);
+  const keep = new Set();
+  for (const { pin, turn } of panesOn(s, p).flatMap((x) => pinsOf(x, s))) {
+    if (!turn) continue;
+    for (const t of [turn, turnBy(s.turns, answerOf(turn))]) if (t?.n >= 1 && t.n <= k) keep.add(t);
+    // It is as new as the run is, so the server is not asked for it.
+    if (keep.has(turn)) (w.pins ??= new Map()).set(pin.id, { fails: 0, ...w.pins.get(pin.id), had: true });
+  }
+  return keep;
 }
 // Whether the page before the turns held of s can be asked for at all: a session read through
 // a server whose turns has before, read to its end, with turns counted before the ones held.
@@ -763,8 +775,8 @@ function nearOldest(p, s) {
 // How many of the oldest turns held of s the window lets go of now (budget.js cutHead), 0 for
 // none: every pane on it is a Chat following the newest turn with the end of its list on
 // screen and no search, nothing reaches back, no page is out, and more than WIN_KEEP and a
-// page are held. A Pinned pane's oldest pin in them stays held, and the turns after it. They come back
-// as the reader reaches them, so only a session that can page.
+// page are held. A Pinned pane's pins stay held (pinSpare). They come back as the reader reaches
+// them, so only a session that can page.
 export function letGo(s, caps, pane = null, feed = true) {
   if (!s?.srv || !s.loaded || !s.cursor || s.endTail || !endOk(caps)) return 0;
   let extra = s.turns.length - WIN_KEEP;
@@ -785,8 +797,8 @@ export function letGo(s, caps, pane = null, feed = true) {
   }
   return extra;
 }
-// Lets go of them: how many went (the caller moves the panes' keys, as after a trim).
-export const letGoNow = (s, k) => cutHead(s, k);
+// Lets go of them, for pane p: how many went (the caller moves the panes' keys, as after a trim).
+export const letGoNow = (s, k, p = null) => cutHead(s, k, k ? pinsAt(s, p, k) : null);
 
 // How many of a search's matches (set: turn numbers of the whole session, search.js) are in
 // turns before the ones held, and the newest of those, or 0. Not the ones in less (a Set, or
@@ -1079,7 +1091,7 @@ function checkOne(p, s, cx) {
     return;
   }
   if (!plan) {
-    const k = o.all ? 0 : cutHead(s, letGo(s, o.caps, p));
+    const k = o.all ? 0 : letGoNow(s, letGo(s, o.caps, p), p);
     if (k) { p.trimmedAll(s, k); for (const x of panesOn(s, p)) if (x.mem) x.mem.bytes = x.heldBytes(); }
     // No page to ask for, which would bring the count.
     if (countDue(s, o)) {
