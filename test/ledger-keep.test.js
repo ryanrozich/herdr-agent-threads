@@ -10,7 +10,7 @@ import { contentOf, droppedOf } from "../mods/agent-threads/budget.js";
 import { feedGroup, feedOf, feedReady, isOld } from "../mods/agent-threads/ledgerfeed.js";
 import { pageOlder } from "../mods/agent-threads/endwin.js";
 import { claudeOn, cleanup, CWD, endServer, ID, idle, paneOn, promptLine, replyLine, waitFor } from "./endwin-harness.js";
-import { draw, fakeMachine, setup } from "./render-harness.js";
+import { draw, fakeMachine, H, setup } from "./render-harness.js";
 
 setup();
 setDefaultTimeout(60000);
@@ -127,4 +127,62 @@ test("the server's rows are not used on for a turn that may have changed, has a 
   f.redo = 0;
   f.subs.add(2);
   expect([1, 2, 3].map(has)).toEqual([true, false, true]);
+});
+
+for (const when of ["before the list is drawn", "before the list is laid out", "once the list is laid out"]) test(`Home goes to the first row when a page of turns comes ${when}, and its heading is not cut`, async () => {
+  const { v, cx, s } = await inspector(900);
+  const asks = [];
+  v.tscroll = { scroll_to_bottom() { asks.push("end"); }, scroll_to_item(j, how) { asks.push([v.ledgerShown.shown[j]?.key, how]); } };
+  v.ledgerClick(`tr:0:${s.turns.at(-3).n}:0`, cx);
+  draw(v, cx);
+  expect(v.ledgerAction("lfirst", cx)).toBe(true);
+  // This draw asks for the row, and a layout of the first rows follows it, or none (a draw Herdr stopped).
+  if (!when.endsWith("drawn")) {
+    H.listWindow = () => (when.startsWith("once") ? { start: 0, end: 20 } : null);
+    draw(v, cx);
+    H.listWindow = null;
+    expect(asks.at(-1)).toEqual(["old:0:1", "center"]);
+  }
+  // The pages Home asks for come before the first draw, and each draw builds one turn's rows.
+  const max = v.buildMax;
+  v.buildMax = () => -1;
+  let pages = 0;
+  while (droppedOf(s)) {
+    const before = droppedOf(s);
+    v.olderCheck(cx);
+    expect(await waitFor(() => droppedOf(s) < before && idle(v))).toBe(true);
+    pages++;
+    draw(v, cx);
+    expect(v.ledgerShown.partial).toBe(true);
+    expect(v.tback).toMatchObject({ end: false, key: droppedOf(s) ? "old:0:1" : "0:1" });
+  }
+  expect(pages).toBeGreaterThan(1);
+  v.buildMax = max;
+  asks.length = 0;
+  v.tlistH = 480;
+  whole(v, cx);
+  draw(v, cx);
+  expect(asks[0]).toEqual(["0:1", "center"]);
+  expect(asks.every((a) => a[0] === "0:1")).toBe(true);
+  expect(v.tsel).toBe("0:1");
+});
+
+test("a row asked for in a draw with no layout is asked for again at the view's middle, and a place that waits for a read stays", async () => {
+  const { v, cx, s } = await inspector(120);
+  const asks = [];
+  v.tscroll = { scroll_to_bottom() { asks.push("end"); }, scroll_to_item(j, how) { asks.push([v.ledgerShown.shown[j]?.key, how]); } };
+  v.tlistH = 480;
+  v.tsel = v.tscrollTo = "old:0:40";
+  H.listWindow = () => null;
+  draw(v, cx);
+  draw(v, cx);
+  expect(asks).toEqual([["old:0:40", "center"], ["old:0:40", "center"]]);
+  H.listWindow = null;
+  draw(v, cx);
+  expect(v.tback).toBe(null);
+  // The list built again a turn a draw, with a place kept for a session read again (trajPlace).
+  Object.assign(v, { ledgerMemo: null, ledgerJob: null, buildMax: () => -1, tscrollTo: "old:0:2", tback: { end: false, key: "old:0:30", again: s } });
+  draw(v, cx);
+  expect(v.ledgerShown.partial).toBe(true);
+  expect(v.tback).toMatchObject({ key: "old:0:30", again: s });
 });
