@@ -103,11 +103,9 @@ test("the same on a session its index answers for", async () => {
     expect(found(cut).map((m) => m.n)).toEqual(want);
   }
 });
-  expect(cut.length).toBeGreaterThan(5);
-  for (const p of cut.slice(0, -1)) expect(p.partial).toBe(true);
-  expect(found(cut).map((m) => m.n)).toEqual(EVERY_SEVENTH(1400));
-});
-  await pages(s, file, {});
+
+test("a deadline that is over before the first slice still looks at one slice, so a client that asks again gets to the end", async () => {
+  const file = session(300);
   // Each look at the clock finds it 5 ms later.
   let looks = 0;
   const hurried = createServer({ hash: "test", gen: "g-deadline", searchSlice: 10, now: () => Date.now() + 5 * ++looks });
