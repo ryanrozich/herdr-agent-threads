@@ -150,6 +150,7 @@ Reply:
 | `steps` | `steps_max` |
 | `export` | `atif` (the version of the trajectory form, `ATIF-v1.7`), `max_min`, `max_max` |
 | `pins` | `limit` (the most pins a session has in the pane, 7) |
+| `locate` | `folders_max`, `args_max`, `text_max`, `choices_max` |
 | `subscribe` | `credits_default`, `credits_max`; `sv`, `max_q` (revision 2, which has `search`) |
 
 A server from before `capabilities` answers the fields above it only. A client that finds no `capabilities` treats every op in `ops` as revision 1, and sends neither `cancel` nor `deadline_ms`.
@@ -624,6 +625,38 @@ A pin:
 | `at` | When it was pinned, in milliseconds. |
 | `seen` | How much of the turn the person had seen: `len`, the reply's length, and `fu`, its follow-ups. A longer reply is new to them. |
 | `anchor` | Where in the turn they were reading, in the pane's own names: `[part, place]`, or `["head"]` for the turn's heading. `place` may be `null`. Left out when the pane has no place for it, and then it is the turn's top. |
+
+### `locate`
+
+Answers which session an agent process is in, for a client that knows the process and not its transcript: the lookup a pane runs for its own terminal (`core/locate.js` `findSession`). The client says what it knows of the process, and the server looks at the processes and the agents' folders of its own machine and user. It opens no session (send `open` with what it found), writes nothing, and reads no process's environment.
+
+| Request field | Value |
+| --- | --- |
+| `harness` | Optional. The agent that runs: one of the `harness` values above. `null` when none does: the folder's Claude Code sessions are then only choices. |
+| `pid` | Optional. The process, an integer from 1 to 2,147,483,647. Without one, or with one that is gone, the session can still be named: by Claude Code's record of that `pid`, which stays after a process that was killed, by `argv`, or by `title`. When none of them names it, the folder's newest is a `guess`, with the `choices`. The same goes for a machine that does not tell how long the process has run, or which other agents run in the folder (no `ps`, `pgrep` or `lsof`). Codex is found by the files its processes hold open, so without `ps` or `lsof` a Codex session that `argv` does not name is `pending`. |
+| `folders` | Optional. The folder it runs in, then every other spelling of it (`/tmp/x` beside `/private/tmp/x`): at most 8 absolute paths. |
+| `argv` | Optional. Its command line, at most 256 strings. |
+| `title` | Optional. The terminal's title, which names OpenCode's session. |
+| `current`, `shown`, `left` | Optional, for a client that shows a session of this process already: its `id`, its file (an absolute path), and the file the client left for it when it came to it as a copy. |
+| `labels` | Optional boolean. With `false`, the choices of Claude Code and Codex have no `label`: the server reads the start of each file for one, which a client that draws no names can save. |
+
+Every text is at most 4,096 characters with no control character (hello's `text_max`; `folders_max` and `args_max` are the two counts). Anything else answers `bad_request`. Of `argv` only options and what they name are read, so a client puts an empty string in the place of an argument that breaks these rules, such as a long prompt.
+
+Reply, with every field always there and `null` where it says nothing:
+
+| Field | Value |
+| --- | --- |
+| `kind` | `found`; `pending` (the agent runs and has not written its session yet: watch `watch`, or ask again); `none`. |
+| `file`, `id` | The session, when found. A `pending` one can have its `id` already, as when the file `pi --session <path>` names is not there yet. An OpenCode file is `<database>#<session id>`: `open` takes the two halves as `db` and `oid`. |
+| `via` | What named it: `record` (Claude Code's own record of the process), `argv`, `attach` (a `claude --bg` session), `open file`, `daemon` (a file Codex's daemon holds), `title`, `folder` (the only agent there), `cwd` (the newest in the folder). |
+| `guess` | Whether another session could be the one. |
+| `unsure` | Whether it is a `guess` only because the server could not tell how long the process has run, or which other agents run in the folder. A client that sees more of the machine can look for itself then. |
+| `choices` | The sessions it could be, newest first, 20 at most (hello's `choices_max`): `{ "id", "file", "mtime", "size", "label" }`. `mtime` is the last write in milliseconds since 1970, `size` is in bytes or `null`, and `label` is the first 100 characters of the session's title or first prompt, or `null` when it has neither or they could not be read. For Claude Code and Codex only the first 256 KiB of the file are looked at. Empty when nothing is in doubt. |
+| `watch` | For `pending`: the folder its file will be written in. |
+| `moved`, `copied`, `left_id` | Claude Code goes on in a copy of a session under a new id after a login to another account. The session of the id in `current` is never a copy, however `shown` is spelled. `moved`: what was found is `shown`, gone on in a copy (or back in `left`). `copied` says how it was seen: `named` (the record names the copy), `left` (it still names the session that was left, `left_id`) or `back`. |
+| `tried` | What was looked at, in order, for a person: `{ "what", "detail", "ok" }`. With `at`, a time in milliseconds that ends the detail, for the client to write in its own clock. |
+
+`deadline_ms` and `cancel` end the scripts it runs. A script that ran too long, was killed, could not start or failed answers `read_failed`, never `none`. Only a `label` is left out instead.
 
 ## Sender rules
 
