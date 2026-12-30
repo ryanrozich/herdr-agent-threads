@@ -280,11 +280,11 @@
 
 # locate: the session file a Pi command line names, not there yet: pending, with its id and folder
 > {"id":"locate-1","v":1,"op":"locate","harness":"pi","folders":["/home/dev/shop"],"argv":["pi","--session","/home/dev/shop/2026-11-01T09-00-00-000Z_00000000-0000-7000-8000-000000000001.jsonl"]}
-< {"id":"locate-1","v":1,"ok":{"kind":"pending","id":"00000000-0000-7000-8000-000000000001","file":null,"via":"argv","guess":false,"choices":[],"watch":"/home/dev/shop","moved":false,"copied":null,"left_id":null,"tried":[{"what":"Session file the command line names","detail":"not written yet","ok":false}]}}
+< {"id":"locate-1","v":1,"ok":{"kind":"pending","id":"00000000-0000-7000-8000-000000000001","file":null,"via":"argv","guess":false,"unsure":false,"choices":[],"watch":"/home/dev/shop","moved":false,"copied":null,"left_id":null,"tried":[{"what":"Session file the command line names","detail":"not written yet","ok":false}]}}
 
 # locate for no process and no folder: none, with what was looked at
 > {"id":"locate-2","v":1,"op":"locate","harness":null,"pid":null,"folders":[]}
-< {"id":"locate-2","v":1,"ok":{"kind":"none","id":null,"file":null,"via":null,"guess":false,"choices":[],"watch":null,"moved":false,"copied":null,"left_id":null,"tried":[{"what":"Session id in arguments","ok":false,"detail":"no --resume or --session-id"},{"what":"Live session record","detail":"no claude process to look up","ok":false},{"what":"Newest transcript in project folder","detail":"the terminal reports no folder","ok":false}]}}
+< {"id":"locate-2","v":1,"ok":{"kind":"none","id":null,"file":null,"via":null,"guess":false,"unsure":false,"choices":[],"watch":null,"moved":false,"copied":null,"left_id":null,"tried":[{"what":"Session id in arguments","ok":false,"detail":"no --resume or --session-id"},{"what":"Live session record","detail":"no claude process to look up","ok":false},{"what":"Newest transcript in project folder","detail":"the terminal reports no folder","ok":false}]}}
 
 # locate with a folder that is no absolute path: bad_request
 > {"id":"locate-3","v":1,"op":"locate","harness":"claude","folders":["shop"]}

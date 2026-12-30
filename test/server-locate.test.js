@@ -55,7 +55,7 @@ test("a claude process with one session, by its pid, folder, command line and ag
   record(home, 4242, 1);
   const r = await find(serve(home), { harness: "claude", pid: 4242, folders: [CWD], argv: ["claude"] });
   expect(r).toEqual({
-    kind: "found", id: ID(1), file, via: "record", guess: false, choices: [], watch: null, moved: false, copied: null, left_id: null,
+    kind: "found", id: ID(1), file, via: "record", guess: false, unsure: false, choices: [], watch: null, moved: false, copied: null, left_id: null,
     tried: [
       { what: "Session id in arguments", detail: "no --resume or --session-id", ok: false },
       { what: "Live session record", detail: "~/.claude/sessions/4242.json · 00000000", ok: true },
@@ -253,7 +253,7 @@ test("with no pid, or one that is gone, the folder's newest session is a guess w
     const id = harness === "opencode" ? openCodeId : ID;
     for (const pid of [null, PID]) {
       const r = await find(s, { harness, pid, folders: [CWD], argv: [] });
-      expect(r, `${harness} ${pid}`).toMatchObject({ kind: "found", id: id(3), guess: true });
+      expect(r, `${harness} ${pid}`).toMatchObject({ kind: "found", id: id(3), guess: true, unsure: true });
       expect(r.choices.map((c) => c.id), harness).toEqual([3, 2, 1].map(id));
       expect(r.via).toBe(harness === "codex" ? "daemon" : "cwd");
       // The session the client shows stays while it is one of them.
@@ -369,7 +369,7 @@ test("on a machine without ps the age of a process is unknown: its session is a 
   for (const harness of ["pi", "cursor", "opencode", "codex"]) {
     const id = harness === "opencode" ? openCodeId : ID;
     const r = await find(s, { harness, pid: p.pid, folders: [CWD], argv: [] });
-    expect(r, harness).toMatchObject({ kind: "found", id: id(3), guess: true });
+    expect(r, harness).toMatchObject({ kind: "found", id: id(3), guess: true, unsure: true });
     expect(r.choices.map((c) => c.id), harness).toEqual([3, 2, 1].map(id));
   }
 });
@@ -394,9 +394,10 @@ test("agents there that could not be counted are not none: a guess with the choi
     ["no pgrep", ["pgrep"], { ps: OLD }, true],
     ["a pgrep that fails", [], { ps: OLD, pgrep: "exit 3" }, true],
     ["one in another folder", [], { ps: OLD, pgrep: found, lsof: "printf 'n/w/other\\n'" }, false],
+    ["one in this folder", [], { ps: OLD, pgrep: found, lsof: `printf 'n${CWD}\\n'` }, true, false],
     ["no other, and no lsof", ["lsof"], { ps: OLD, pgrep: "exit 1" }, false],
   ];
-  for (const [what, without, standIns, guess] of cases) {
+  for (const [what, without, standIns, guess, unsure = guess] of cases) {
     const home = newHome();
     const files = three(home);
     // Codex's daemon holds its files: an lsof that names them for its pid alone.
@@ -408,7 +409,7 @@ test("agents there that could not be counted are not none: a guess with the choi
     for (const harness of ["pi", "cursor", "opencode", ...(codexToo ? ["codex"] : [])]) {
       const id = harness === "opencode" ? openCodeId : ID;
       const r = await find(s, { harness, pid: agent.pid, folders: [CWD], argv: [] });
-      expect(r, `${what}: ${harness}`).toMatchObject({ kind: "found", id: id(3), guess });
+      expect(r, `${what}: ${harness}`).toMatchObject({ kind: "found", id: id(3), guess, unsure });
       expect(r.choices.map((c) => c.id), `${what}: ${harness}`).toEqual(guess ? [3, 2, 1].map(id) : []);
     }
   }
