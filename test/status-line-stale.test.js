@@ -8,7 +8,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { countsBefore, cutHead, droppedOf, freshSums, measure, staleSums, sumsBefore, takeSums } from "../mods/agent-threads/budget.js";
+import { countsBefore, cutHead, droppedOf, freshSums, measure, openTail, staleSums, sumsBefore, takeSums } from "../mods/agent-threads/budget.js";
 import { addSums, apply, newSession, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
 import { loadOlder, openEnd, renewIn } from "../mods/agent-threads/endwin.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
@@ -181,8 +181,8 @@ test("in the other agents a changed turn before the ones held leaves the figures
   // In OpenCode the copy's come, and the count of prompts stays the pane's own.
   const o = made("/made/up/opencode.db#ses_1");
   const p = made("/made/up/opencode.db#ses_1");
-  freshSums(p, { ...sumsBefore(p), tools: 7 });
-  expect(sumsBefore(o).tools).toBe(3);
+  openTail(p, 3, null, { ...sumsBefore(p), tools: 7 });
+  expect([sumsBefore(o).tools, countsBefore(p)]).toEqual([3, null]);
   takeSums(o, p);
   expect([sumsBefore(o).tools, countsBefore(o).prompts, countsBefore(o).turns]).toEqual([7, 3, 3]);
 });
