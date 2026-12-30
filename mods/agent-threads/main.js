@@ -5970,7 +5970,7 @@ export default class Threads extends View {
     if (detailSettled(c, w.file, s.version)) {
       const seen = c.view ? c : { ...c, view: callView(c, w.shell) };
       if (seen !== c) { this.calls.set(w.key, seen); cx.notify(); }
-      if (this.dheld) { this.dheld = null; cx.notify(); }
+      this.dheld = null;
       pageTick(this, cx, w, seen, () => gpuiBase.ScrollHandle?.new?.() ?? null);
       return;
     }

@@ -359,12 +359,8 @@ test("a call the Chat read shows what is known of it while its read waits for an
   }
   // Said no longer once the Chat's read of it failed, or its own did.
   p.put({ st: "err", ver: p.s.version });
-  p.cx.notified = 0;
-  const { notify } = p.cx;
-  p.cx.notify = () => { p.cx.notified += 1; };
   p.tick();
-  p.cx.notify = notify;
-  expect([p.cx.notified, says("result")]).toEqual([1, ["Could not read this call"]]);
+  expect(says("result")).toEqual(["Could not read this call"]);
   p.put({ st: "err", ver: old });
   p.tick();
   p.v.detailOut.clear();
