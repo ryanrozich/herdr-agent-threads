@@ -216,12 +216,11 @@ export const tailKept = (p, s, caps) => Boolean(s.endTail && s.turns.length && e
 // other. Whether there was one that is the pane's to take: an older server gives none, nor one
 // that ran out of time, and another server's or another file's is of other turns.
 function takeCount(s, r, c) {
-  const at = parseSeq(r?.cursor?.seq);
-  if (!c || !at || at.gen !== parseSeq(s.cursor?.seq)?.gen || (r.cursor.head ?? null) !== (s.cursor.head ?? null)) return false;
-  if (r.rest?.count !== droppedOf(s) || !Number.isInteger(r.rest.hidden)) return false;
-  setHidden(s, r.rest.hidden, c.sig, at.version);
+  if (!c || !r?.cursor || otherOf(s, r) || r.rest?.count !== droppedOf(s) || !Number.isInteger(r.rest.hidden)) return false;
+  setHidden(s, r.rest.hidden, c.sig, parseSeq(r.cursor.seq).version);
   return true;
 }
+const otherOf = (s, r) => parseSeq(r.cursor.seq)?.gen !== parseSeq(s.cursor?.seq)?.gen || (r.cursor.head ?? null) !== (s.cursor.head ?? null);
 const rulesOf = (c) => (c ? { senders: c.senders } : {});
 
 // The newest page of session s, asked of its server before anything else. "page": the
@@ -460,32 +459,40 @@ export async function pageOlder(s, io, limit, waits = OLDER_WAIT) {
 // number of turns). One that brought neither
 // is asked again with the pauses of a page that failed, COUNT_TRIES in a row at most (one with no
 // answer at all, from a machine that is away, does not end it). Then only other rules start it
-// anew, or the session moving on. o.count: whether pane p has a use for it (main.js endOpts).
-export function countDue(s, o) {
+// anew, or the session moving on. Another server's or another file's answer counts as such a page
+// does (otherCame), so it ends where the pages do (halted), and other rules start that anew too.
+// o.count: whether pane p has a use for it (main.js endOpts).
+export function countDue(p, s, o) {
   if (!o.count || !countOk(o.caps) || !canPage(s, o.caps) || !hiddenDue(s)) return false;
-  const y = WIN.get(s)?.tally;
-  if (!y) return true;
+  const w = WIN.get(s);
+  const y = w?.tally;
+  if (busy(w)) return false;
+  if (!y) return !halted(p, w);
   // An ask that went with its pane has no end.
   if (y.out && !y.out.forgotten) return false;
   if (y.sig !== rulesSig(s.senders)) return true;
-  return Date.now() >= y.wait && (y.fails < COUNT_TRIES || y.seq !== s.cursor.seq);
+  return !halted(p, w) && Date.now() >= y.wait && (y.fails < COUNT_TRIES || y.seq !== s.cursor.seq);
 }
-// Whether the count came.
+// Whether the count came, or "other": it is another server's or another file's.
 export async function countOlder(s, io, waits = OLDER_WAIT) {
   const c = io.count?.() ?? null;
   if (!c) return false;
   const w = winOf(s);
-  if (w.tally?.sig !== c.sig) w.tally = { sig: c.sig, fails: 0, counted: 0 };
+  if (w.tally && w.tally.sig !== c.sig) Object.assign(w, { tally: null, others: 0, halt: null });
+  w.tally ??= { sig: c.sig, fails: 0, counted: 0 };
   const y = w.tally;
   Object.assign(y, { out: io.pane, seq: s.cursor.seq });
   let r = null;
   let most = COUNT_TRIES;
   try { r = await io.ask({ from: "end", before: droppedOf(s) + 2, limit: 1, summary: true, ...rulesOf(c) }); } catch (e) { if (endRetry(e) === "lost") most--; }
   const got = takeCount(s, r, c);
+  const other = Boolean(r?.cursor && s.cursor) && otherOf(s, r);
+  if (other) w.others++;
+  else if (got) Object.assign(w, { others: 0, halt: null });
   const counted = r?.rest?.counted ?? 0;
   y.fails = got || counted > y.counted ? 0 : Math.min(y.fails + 1, most);
   Object.assign(y, { out: null, counted: got ? 0 : Math.max(y.counted, counted), wait: Date.now() + (y.fails ? waits[Math.min(y.fails, waits.length) - 1] : COUNT_GAP) });
-  return got;
+  return other ? "other" : got;
 }
 
 // The panes that show s: the one asking, and every other pane of the window on it.
@@ -948,9 +955,11 @@ function checkOne(p, s, cx) {
     const k = o.all ? 0 : cutHead(s, letGo(s, o.caps, p));
     if (k) { p.trimmedAll(s, k); for (const x of panesOn(s, p)) if (x.mem) x.mem.bytes = x.heldBytes(); }
     // No page to ask for, which would bring the count.
-    if (countDue(s, o)) {
+    if (countDue(p, s, o)) {
       cx.spawn(async (cx) => {
-        if (!(await countOlder(s, p.endIo(s, cx), p.olderWait)) || p.forgotten) return;
+        const got = await countOlder(s, p.endIo(s, cx), p.olderWait);
+        if (got === "other" && !p.forgotten && p.current() !== s) await otherCame(p, s, cx);
+        if (!got || p.forgotten) return;
         p.tellSharers(s);
         if (!p.resting) cx.notify();
       });
@@ -968,9 +977,8 @@ function checkOne(p, s, cx) {
     if (got === "off" && p.current() === s) { p.restartView(s); p.restart(s, true); }
     if ((got === "off" || got === "failed" || got === "other") && p.current() === s) p.read(cx);
     else if (got === "other") {
-      const w = winOf(s);
       // Open again: the page is asked for at once, by the draw below.
-      if (w.others < OTHER_TRIES) { if (await reopen(p, s, cx)) pause = 0; } else for (const x of panesOn(s, p)) if (x.current() !== s) (w.halt ??= new WeakMap()).set(x, movesOf(x));
+      if (await otherCame(p, s, cx)) pause = 0;
       if (p.forgotten) return;
     }
     if (land && p.sessions.includes(s)) paneLand(p, s, land, cx);
@@ -980,6 +988,15 @@ function checkOne(p, s, cx) {
     await cx.sleep(pause);
     if (!p.forgotten && !p.resting) cx.notify();
   });
+}
+// An answer of another server or another file came for s, a session above the one pane p reads: it
+// is opened again, or, after OTHER_TRIES in a row, its panes ask no more (halted). Whether it is
+// open again.
+async function otherCame(p, s, cx) {
+  const w = winOf(s);
+  if (w.others < OTHER_TRIES) return reopen(p, s, cx);
+  for (const x of panesOn(s, p)) if (x.current() !== s) (w.halt ??= new WeakMap()).set(x, movesOf(x));
+  return false;
 }
 // Lets go of the claim on s and of the window's read turn that the opening by holds.
 function letRead(s, by) { dropRead(by.pane.mem, by); releaseRead(by.pane.mem, s, by); }
@@ -1029,7 +1046,7 @@ export function paneDue(p) {
   return p.sessions.some((s) => {
     if (!s?.srv || !s.loaded) return false;
     const o = p.endOpts(s);
-    return Boolean(reachDue(p, s) || (droppedOf(s) && olderPlan(p, s, o)) || (!o.all && letGo(s, o.caps, p)) || countDue(s, o));
+    return Boolean(reachDue(p, s) || (droppedOf(s) && olderPlan(p, s, o)) || (!o.all && letGo(s, o.caps, p)) || countDue(p, s, o));
   });
 }
 // The turn reached for is held (reach). A pin is gone to as its key goes. The places kept
