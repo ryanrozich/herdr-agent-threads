@@ -1,6 +1,6 @@
 // bun test: the session server only reads transcripts. No server/*.js line writes a file, makes
 // or removes a folder, or renames, except in daemon.js's ownDir, writePid, writeWs (the
-// WebSocket's port and token, in the lock folder) and dropOwn, which take
+// WebSocket's port and token, in the lock folder), dropOwn, takeOver and dropOld, which take
 // every path from paths() (built from runDir(): the run folder) and name no other, and in
 // searchindex.js's ownFolder, dropFiles and touch, which write only the search index's own
 // folder and files in it named as an index is, and follow.js's makeBox, dropBox, takeReq and
@@ -16,7 +16,7 @@ import { join } from "node:path";
 setDefaultTimeout(TEST_LIMIT_MS);
 
 const mod = join(import.meta.dir, "../mods/agent-threads");
-const ALLOWED = ["ownDir", "writePid", "writeWs", "dropOwn"];
+const ALLOWED = ["ownDir", "writePid", "writeWs", "dropOwn", "takeOver", "dropOld"];
 const WRITERS = { "daemon.js": ALLOWED, "searchindex.js": ["ownFolder", "dropFiles", "touch"], "follow.js": ["makeBox", "dropBox", "takeReq", "answer"] };
 const WRITES = /\b(writeFile|writeFileSync|appendFile|appendFileSync|mkdir|mkdirSync|mkdtemp|mkdtempSync|rm|rmSync|rmdir|rmdirSync|unlink|unlinkSync|rename|renameSync|copyFile|copyFileSync|symlink|symlinkSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|utimes|utimesSync|createWriteStream|fs\/promises|cp|cpSync)\b/;
 
@@ -52,13 +52,13 @@ function serverWrites(dir) {
   return out;
 }
 
-test("no server file writes outside daemon.js ownDir, writePid and dropOwn, and searchindex.js ownFolder, dropFiles and touch", () => {
+test("no server file writes outside daemon.js ownDir, writePid, dropOwn, takeOver and dropOld, and searchindex.js ownFolder, dropFiles and touch", () => {
   const dir = join(mod, "server");
   expect(existsSync(join(dir, "daemon.js"))).toBe(true);
   expect(serverWrites(dir)).toEqual([]);
 });
 
-test("ownDir, writePid and dropOwn take every path from paths(), which is built from runDir()", () => {
+test("ownDir, writePid, dropOwn, takeOver and dropOld take every path from paths(), which is built from runDir()", () => {
   const file = join(mod, "server/daemon.js");
   const lines = existsSync(file) ? readFileSync(file, "utf8").split("\n") : [];
   const fns = functions(lines);
@@ -67,13 +67,16 @@ test("ownDir, writePid and dropOwn take every path from paths(), which is built 
     expect(f ? name : null).toBe(name);
     if (!f) continue;
     const body = lines.slice(f[1] + 1, f[2]).map((l) => l.replace(/\/\/.*$/, ""));
-    // No parameter that could carry a path in (dropOwn's which names keys, not paths).
-    expect(lines[f[1]]).toMatch(name === "dropOwn" ? /^function dropOwn\(which = \["sock", "pid", "lock"\]\) \{$/ : new RegExp(`^function ${name}\\(\\) \\{$`));
+    // No parameter that could carry a path in (dropOwn's which names keys, not paths; takeOver's
+    // was is an inode and a time).
+    expect(lines[f[1]]).toMatch(name === "dropOwn" ? /^function dropOwn\(which = \["sock", "pid", "lock"\]\) \{$/ : new RegExp(`^function ${name}\\(${name === "takeOver" ? "was" : ""}\\) \\{$`));
     expect(body[0].trim()).toBe("const p = paths();");
     for (const l of body) {
       expect(/process\.env|homedir|HOME|tmpdir|"\/|`\//.test(l) ? `${name}: ${l.trim()}` : null).toBe(null);
       // Every path a write takes is one of p's.
-      if (WRITES.test(l)) expect(/\((p\.(dir|sock|lock|pid|ws))[,)]/.test(l) ? null : `${name}: ${l.trim()}`).toBe(null);
+      const calls = [...l.matchAll(new RegExp(`${WRITES.source}\\(`, "g"))].length;
+      const good = [...l.matchAll(/\b(?:renameSync\((?:p\.lock, p\.old|p\.old, p\.lock)\)|(?:mkdirSync|chmodSync|writeFileSync|unlinkSync|rmdirSync)\(p\.(?:dir|sock|lock|pid|ws|oldWs|oldPid|old)[,)])/g)].length;
+      expect(calls === good ? null : `${name}: ${l.trim()}`).toBe(null);
     }
   }
   const paths = fns.find(([n]) => n === "paths");
