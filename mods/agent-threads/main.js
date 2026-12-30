@@ -675,6 +675,7 @@ const idOf = (p) => idOfFile(p);
 // How long a pane followed by this computer's server waits for the push of a change it heard
 // of before it asks for the turns itself (wsAwait).
 const WS_OWED_MS = 500;
+const CLICK_KEYS_MS = 60; // after a release in the list: its click, and a field's or editor's focus event, come first
 const POLL_MS = 3000; // how often a pane on Codex, OpenCode, Pi, Cursor or Antigravity looks again (lookPolled)
 const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? "" : "s"}`;
 // One stderr line for a banner, with folders cut to the file name.
@@ -10446,10 +10447,9 @@ export default class Threads extends View {
     const name = commandName(asked);
     // Herdr's command palette closes with the keyboard on nothing when it was opened over a mod's
     // pane: the pane shows as focused, and no key reached it until a click. One of its own fields
-    // keeps the keyboard (a chord bound in keys.json, pressed while typing), and so does the image
-    // viewer over it, whose commands the palette does not list.
-    const held = this.fieldFocused || this.editorFocused || this.searchFocused;
-    if (IN_PALETTE.has(name) && this.me()?.focused && !held && this.panelFocused() === false) (this.filtering ? this.input : this.h).focus();
+    // keeps the keyboard (takeKeys: a chord bound in keys.json, pressed while typing), and so does
+    // the image viewer over it, whose commands the palette does not list.
+    if (IN_PALETTE.has(name)) this.takeKeys();
     this.openWait = null;
     if (String(asked) === "inspector" && this.trajPane && this.me()?.focused && this.closeInspector(cx)) {
       if (this.debug) this.lastCommand = { n: (this.lastCommand?.n ?? 0) + 1, name: "inspector", acted: true };
@@ -11259,6 +11259,16 @@ export default class Threads extends View {
   released(cx) {
     this.dragUpAt = Date.now();
     if (this.widthHeld) cx.notify();
+    // A press in the list gives the keyboard to the text under it, and the click gives it back
+    // (toList). No click comes while the session opens, or when the row was drawn anew between
+    // press and release: then the pane showed as focused and no key reached it.
+    if (this.listPress) { this.listPress = false; this.after(cx, CLICK_KEYS_MS, () => this.takeKeys()); }
+  }
+  // The keyboard for this pane when Herdr shows it as the focused one and nothing in it has the
+  // keys. One of its own fields or editors keeps them.
+  takeKeys() {
+    if (this.fieldFocused || this.editorFocused || this.searchFocused || !this.me()?.focused || this.panelFocused() !== false) return;
+    (this.filtering ? this.input : this.h).focus();
   }
   fitColumn() {
     if (this.forcedWidth || this.paneW == null) return;
@@ -12844,6 +12854,7 @@ export default class Threads extends View {
       // Where the press landed, for the action bar (a list item takes one click handler,
       // so its parts are told apart by position), in design px.
       .on_mouse_down("left", (e, cx) => {
+        this.listPress = true; // released
         if (this.covered()) return;
         const x = e.local_position?.x;
         const w = e.bounds?.width;
