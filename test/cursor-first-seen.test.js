@@ -1,0 +1,219 @@
+// bun test: a Cursor prompt Cursor gave no time shows when it was first seen, through the
+// session server and in the pane's own reader. Such a time is only shown: the turn's id is the
+// one of a turn with no time, so pins find it whoever watched it arrive.
+import { test, expect } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setup, pane, H, app } from "./render-harness.js";
+import { modDir } from "./server-harness.js";
+import { createServer } from "../mods/agent-threads/server/index.js";
+import { fromWire } from "../mods/agent-threads/server/protocol.js";
+import { turnIds } from "../mods/agent-threads/core/ids.js";
+import { endShift } from "../mods/agent-threads/endwin.js";
+
+setup();
+
+const line = (o) => `${JSON.stringify(o)}\n`;
+const user = (q, at = null) => line({ role: "user", message: { content: [{ type: "text", text: `${at ? `<timestamp>${at}</timestamp>\n` : ""}<user_query>\n${q}\n</user_query>` }] } });
+const said = (t) => line({ role: "assistant", message: { content: [{ type: "text", text: t }] } });
+const ended = () => line({ type: "turn_ended", status: "success" });
+const turn = (q, at = null) => user(q, at) + said(`Answer to ${q}.`) + ended();
+const SEEN = Date.UTC(2026, 10, 5, 18, 43);
+const HOUR = 3600000;
+
+const cursorFile = (body) => {
+  const f = join(mkdtempSync(join(tmpdir(), "threads-first-seen-")), "chat.jsonl");
+  writeFileSync(f, body);
+  return f;
+};
+// A server on one Cursor file with a clock of its own.
+function onCursor(file, start = SEEN - 5000) {
+  const at = { ms: start };
+  const srv = createServer({ now: () => at.ms });
+  let cursor = null;
+  const ask = async (o) => JSON.parse(await srv.handle(JSON.stringify({ id: 1, v: 1, file, harness: "cursor", ...o })));
+  const turns = async () => {
+    const r = await ask({ op: "turns", since: null, next: null, wait_ms: 20000 });
+    cursor = r.ok.cursor;
+    return r.ok.turns.map((t) => fromWire(t));
+  };
+  // A follow from the last read, answered once write() has changed the file.
+  const follow = async (write) => {
+    const woke = ask({ op: "follow", cursor, wait_ms: 20000 });
+    write();
+    expect((await woke).ok.woke).toBe("change");
+  };
+  return { at, turns, follow, close: () => srv.close() };
+}
+const times = (list) => list.map((t) => t.ts);
+const ids = (list) => [...turnIds(list).keys()];
+// The time the pane writes on a computer in time zone tz.
+const shown = (ts, tz) => execFileSync(process.execPath, ["-e", `const { fmtTime } = await import(${JSON.stringify(join(modDir, "core/turns.js"))}); console.log(fmtTime(${ts}));`], { encoding: "utf8", env: { ...process.env, TZ: tz } }).trim();
+
+test("a prompt with no time of its own shows when it was first seen, in the reader's time zone", async () => {
+  const f = cursorFile(turn("Old"));
+  const s = onCursor(f);
+  try {
+    await s.turns();
+    s.at.ms = SEEN;
+    appendFileSync(f, user("New"));
+    const list = await s.turns();
+    expect(times(list)).toEqual([null, SEEN]);
+    expect(shown(list[1].ts, "America/Costa_Rica")).toBe("12:43\u00a0PM");
+  } finally { s.close(); }
+});
+
+test("a time Cursor wrote is kept", async () => {
+  const f = cursorFile(turn("Old"));
+  const s = onCursor(f);
+  try {
+    await s.turns();
+    s.at.ms = SEEN;
+    appendFileSync(f, user("Stamped", "Thursday, Nov 5, 2026, 12:40 PM (UTC-6)"));
+    const t = (await s.turns())[1];
+    expect([t.ts, t.tsSeen]).toEqual([SEEN - 3 * 60000, undefined]);
+  } finally { s.close(); }
+});
+
+test("prompts nobody watched arrive show no time", async () => {
+  const s = onCursor(cursorFile([1, 2, 3, 4, 5].map((n) => turn(`Prompt ${n}`)).join("")));
+  try {
+    expect(times(await s.turns())).toEqual([null, null, null, null, null]);
+  } finally { s.close(); }
+});
+
+test("a server that held a session nothing followed gives what arrived meanwhile no time", async () => {
+  const f = cursorFile(turn("Old"));
+  const s = onCursor(f);
+  try {
+    await s.turns();
+    s.at.ms += HOUR;
+    appendFileSync(f, turn("While away"));
+    expect(times(await s.turns())).toEqual([null, null]);
+    // Read again since: what comes now is seen.
+    s.at.ms += 1000;
+    appendFileSync(f, user("Back"));
+    expect(times(await s.turns())).toEqual([null, null, s.at.ms]);
+  } finally { s.close(); }
+});
+
+test("a followed session is watched however long nothing happens", async () => {
+  const f = cursorFile(turn("Old"));
+  const s = onCursor(f);
+  try {
+    await s.turns();
+    await s.follow(() => appendFileSync(f, turn("First")));
+    await s.turns();
+    s.at.ms += HOUR;
+    await s.follow(() => appendFileSync(f, user("An hour on")));
+    expect((await s.turns())[2].ts).toBe(s.at.ms);
+  } finally { s.close(); }
+});
+
+test("a watched and an unwatched prompt have the same id, also after the file is written again", async () => {
+  const f = cursorFile(turn("Old"));
+  const s = onCursor(f);
+  let watched;
+  try {
+    await s.turns();
+    s.at.ms = SEEN;
+    appendFileSync(f, turn("New"));
+    await s.turns();
+    // Written again from the top: an earlier line changed.
+    s.at.ms += 10000;
+    writeFileSync(f, user("Old") + said("In other words.") + ended() + turn("New"));
+    watched = await s.turns();
+  } finally { s.close(); }
+  expect(times(watched)).toEqual([null, SEEN]);
+  const other = onCursor(f);
+  try {
+    const unwatched = await other.turns();
+    expect(times(unwatched)).toEqual([null, null]);
+    expect(ids(watched)).toEqual(ids(unwatched));
+    // A turn held by one reader is the same turn in another's copy.
+    expect(endShift([watched[1]], [unwatched[1], unwatched[0]])).toBe(0);
+  } finally { other.close(); }
+});
+
+// Cursor can write its file again shorter, without a turn it had, and with a new prompt where
+// that one was.
+for (const watched of [true, false]) {
+  test(`a new prompt in a removed ${watched ? "watched" : "unwatched"} turn's place shows its own time`, async () => {
+    const f = cursorFile(turn("Old") + (watched ? "" : turn("A long task")));
+    const s = onCursor(f);
+    try {
+      await s.turns();
+      if (watched) {
+        s.at.ms = SEEN;
+        appendFileSync(f, turn("A long task"));
+        await s.turns();
+      }
+      // Still followed, so what comes 25 minutes on is seen.
+      await s.follow(() => appendFileSync(f, said("More.")));
+      await s.turns();
+      s.at.ms = SEEN + 25 * 60000;
+      writeFileSync(f, turn("Old") + user("Retry"));
+      const list = await s.turns();
+      expect(list.map((t) => [t.prompt, t.ts, t.durationMs])).toEqual([["Old", null, 0], ["Retry", s.at.ms, 0]]);
+    } finally { s.close(); }
+  });
+}
+
+test("prompts of the same text keep their own times when the file is written again", async () => {
+  const f = cursorFile(turn("Old"));
+  const s = onCursor(f);
+  try {
+    await s.turns();
+    s.at.ms = SEEN;
+    appendFileSync(f, turn("Go on"));
+    await s.turns();
+    s.at.ms = SEEN + 10000;
+    appendFileSync(f, turn("Go on"));
+    await s.turns();
+    s.at.ms = SEEN + 20000;
+    writeFileSync(f, user("Old") + said("In other words.") + ended() + turn("Go on") + turn("Go on"));
+    expect(times(await s.turns())).toEqual([null, SEEN, SEEN + 10000]);
+  } finally { s.close(); }
+});
+
+let panes = 0;
+function paneFile(body) {
+  const id = `00000000-0000-4000-8000-0000000001${String(++panes).padStart(2, "0")}`;
+  const dir = join(app, "projects", "home-dev-shop", "agent-transcripts", id);
+  mkdirSync(dir, { recursive: true });
+  const f = join(dir, `${id}.jsonl`);
+  writeFileSync(f, body);
+  return f;
+}
+async function readAgain(v, cx) {
+  v.read(cx);
+  for (let i = 0; i < 800 && v.reading; i++) await new Promise((r) => setTimeout(r, 25));
+}
+
+test("the pane shows when it first saw a prompt, and not for one that arrived while it was off screen", async () => {
+  const f = paneFile(turn("Old"));
+  const { v, cx } = await pane(f);
+  const turns = () => v.current().turns;
+  expect(times(turns())).toEqual([null]);
+  const before = Date.now();
+  appendFileSync(f, turn("New"));
+  await readAgain(v, cx);
+  expect(turns()[1].tsSeen).toBe(true);
+  expect(turns()[1].ts).toBeGreaterThanOrEqual(before);
+  expect(ids(turns()).map((id) => id.split("|")[0])).toEqual(["-", "-"]);
+
+  const tick = () => { for (const x of cx.everies) if (x.ms === 1000) x.fn(cx); };
+  H.windowVisible = false;
+  tick();
+  v.restedAt -= HOUR;
+  appendFileSync(f, turn("Unseen"));
+  H.windowVisible = true;
+  tick();
+  for (let i = 0; i < 800 && (v.reading || turns().length < 3); i++) await new Promise((r) => setTimeout(r, 25));
+  expect(turns()[2].ts).toBe(null);
+  appendFileSync(f, user("Seen again"));
+  await readAgain(v, cx);
+  expect(turns()[3].tsSeen).toBe(true);
+});

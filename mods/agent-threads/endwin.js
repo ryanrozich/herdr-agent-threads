@@ -19,6 +19,7 @@ import { feedAgain, feedReset } from "./ledgerfeed.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
 import { firstKey, heldBefore } from "./core/held.js";
 import { apply } from "./core/turns.js";
+import { ownTs } from "./core/ids.js";
 
 // How many turns a page holds, how many when the pane reaches for a turn far back or wants every
 // turn (a Trajectory with no rows from the server: the server's most), how many turns the
@@ -104,7 +105,7 @@ export const catching = (s) => Boolean(WIN.get(s)?.again);
 // large for one reply. With none in both, the newest of each are taken for the same one.
 function newestBoth(old, fresh) {
   for (let j = old.length - 1; j >= 0; j--) {
-    for (let i = fresh.length - 1; i >= 0; i--) if (fresh[i].ts === old[j].ts && fresh[i].prompt === old[j].prompt) return [j, i];
+    for (let i = fresh.length - 1; i >= 0; i--) if (ownTs(fresh[i]) === ownTs(old[j]) && fresh[i].prompt === old[j].prompt) return [j, i];
   }
   return [old.length - 1, fresh.length - 1];
 }
@@ -779,7 +780,7 @@ export function renewIn(p, s, t) {
   const file = Boolean(head) && head === t.cursor?.head;
   const w = WIN.get(s);
   const reached = file && w?.floor && stands(s, w) ? { floor: w.floor, land: w.land, by: w.by, at: w.at, kept: w.kept ?? [] } : null;
-  const same = file && Boolean(a && b) && a.ts === b.ts && a.prompt === b.prompt;
+  const same = file && Boolean(a && b) && ownTs(a) === ownTs(b) && a.prompt === b.prompt;
   let grew = false;
   if (same) {
     cutHead(t, cut - start);

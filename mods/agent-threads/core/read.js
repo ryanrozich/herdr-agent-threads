@@ -31,9 +31,10 @@ const isStep = (i) => i % STEP === STEP - 1;
 
 // restart(s): starts s over from the top (a replaced file), and gives the session to go on with
 // when that is another one. seen: s was read in full before, so a prompt or an end of turn that
-// turns up now happened now (s.clock, Cursor). now: that time, in ms. event(e): the event to
+// turns up now happened now (s.clock, Cursor). lapsed: nothing watched s for a while, so a
+// prompt that turns up was not seen arriving. now: that time, in ms. event(e): the event to
 // apply in place of e, or null for none.
-export function* readSession(s, { restart, seen = false, now = Date.now, event = null }) {
+export function* readSession(s, { restart, seen = false, lapsed = false, now = Date.now, event = null }) {
   let chunk = CHUNK;
   let cap = READ_CHUNK;
   let grown = false;
@@ -75,7 +76,7 @@ export function* readSession(s, { restart, seen = false, now = Date.now, event =
     if (c.skipped) { s.skipped = { lines: (s.skipped?.lines ?? 0) + 1, bytes: (s.skipped?.bytes ?? 0) + c.skipped }; noteSkip(s, c.skipped); }
     if (s.clock && seen) {
       const at = now();
-      for (const e of c.events) if (e.k === "p" || e.k === "d" || e.k === "i") e.at = at;
+      for (const e of c.events) if ((e.k === "p" && !lapsed) || e.k === "d" || e.k === "i") e.at = at;
     }
     for (let i = 0; i < c.events.length; i++) {
       const e = event ? event(c.events[i]) : c.events[i];

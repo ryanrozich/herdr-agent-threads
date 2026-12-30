@@ -37,6 +37,9 @@ import { v_flex, h_flex, InputState, Input, VirtualListScrollHandle, v_virtual_l
 import * as gpuiBase from "gpui-base";
 // Popup (the rail card) is new in 0.1.15 too: without it the rail keeps its one-line tooltip.
 const Popup = gpuiBase.Popup?.new ? gpuiBase.Popup : null;
+// Off screen for longer than this, the pane was not watching (wake): as long as the server
+// keeps a watch no one asks after (server/index.js WATCH_KEEP_MS).
+const LAPSE_MS = 30000;
 // How long the pointer rests on a line's info icon before its Turn card shows, and how long the
 // card stays after the pointer leaves the icon and the card (time to cross the gap between).
 const HOVER_OPEN_MS = 300;
@@ -2046,7 +2049,7 @@ export default class Threads extends View {
       return rest;
     }
     this.resting = rest;
-    if (rest) this.rests = (this.rests ?? 0) + 1;
+    if (rest) { this.rests = (this.rests ?? 0) + 1; this.restedAt = Date.now(); }
     this.wsRest(rest);
     if (!rest) this.wake(cx);
     return rest;
@@ -2057,6 +2060,8 @@ export default class Threads extends View {
   wake(cx) {
     if (this.forgotten) return;
     this.wokeAt = Date.now();
+    // Off screen for long: a prompt the next read brings was not seen arriving (Cursor).
+    if (this.wokeAt - (this.restedAt ?? this.wokeAt) > LAPSE_MS) for (const s of this.sessions) s.lapsed = true;
     this.fastWake(cx);
     // Typed words whose pause ended off screen (searchPause).
     this.searchNow(cx);
@@ -3461,7 +3466,7 @@ export default class Threads extends View {
             // Once read in full, a prompt or end of turn that turns up was seen as it happened.
             if (rd.clock && rd.loaded) {
               const at = Date.now();
-              for (const e of c.events) if (e.k === "p" || e.k === "d" || e.k === "i") e.at = at;
+              for (const e of c.events) if ((e.k === "p" && !s.lapsed) || e.k === "d" || e.k === "i") e.at = at;
             }
             if (!(await sliced(c.events, (e) => apply(rd, e), cx))) { counted(); return; }
             if (c.events.length && rd !== tail) grew = true;
@@ -3547,6 +3552,7 @@ export default class Threads extends View {
             if (this.guard(s)) return;
           }
           s.loaded = true;
+          s.lapsed = false;
           s.error = null;
           s.lost = null;
           this.readStalls = 0;

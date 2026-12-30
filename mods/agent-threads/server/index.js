@@ -176,7 +176,7 @@ function readArgs(e, offset, chunk) {
 // session is whole between two awaits. onChunk runs after each applied chunk.
 export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}) {
   const s = e.s;
-  const read = readSession(s, { now, seen: e.watched === true, restart: () => { restart(e); } });
+  const read = readSession(s, { now, seen: e.watched === true, lapsed: e.lapsed === true, restart: () => { restart(e); } });
   try {
     let r = read.next();
     while (!r.done) {
@@ -200,6 +200,8 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}
   // From here on what turns up is seen as it happens, also in a file written again from the top
   // (restartSession: not loaded, but watched), as the pane has it.
   e.watched = true;
+  e.lapsed = false;
+  e.readAt = now();
   s.error = null;
 }
 // script: a tail's read (tailOf), which stays with the script.
@@ -449,8 +451,15 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     retired.set(e.file, e.s.version);
   }
 
+  // With no watch on the file, and none since the last read for as long as one is kept
+  // (WATCH_KEEP_MS), nothing saw what the next read brings arrive (core/read.js lapsed).
+  function lapse(e) {
+    if (!e.watch && e.readAt != null && now() - e.readAt > WATCH_KEEP_MS) e.lapsed = true;
+  }
+
   // Reads what is new, once at a time: a pull asked for while one runs runs again after it.
   function pull(e) {
+    lapse(e);
     if (e.reading) { e.again = true; return e.reading; }
     e.reading = (async () => {
       let t = 0;
@@ -1076,6 +1085,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // Follow: the session's watchers, kept while follows come.
   function wake(e) { for (const f of e.follows) f.check(); }
   function watchOn(e) {
+    lapse(e);
     cancel(e.keep);
     e.keep = null;
     if (e.watch) return;
