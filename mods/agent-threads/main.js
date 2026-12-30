@@ -135,7 +135,7 @@ import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, pan
 import { chartModel, CHART } from "./chart.js";
 import { BURN } from "./core/burn.js";
 import { maybe, paintKit, ICON, TOP_BAND, CARD_BAR_W, CARD_KEYS, PANE_FRAME, tilde, now } from "./shared.js";
-import { placesAfter } from "./places.js";
+import { inOrder, placesAfter } from "./places.js";
 import { CardMethods, CardParts, RULE_FIELDS, SENDER_FIELDS, SENDER_TYPES, fieldTag } from "./card.js";
 import { TrajViewMethods } from "./trajview.js";
 import { HoldMethods } from "./hold.js";
@@ -5783,9 +5783,7 @@ export default class Threads extends View {
     // stops in between leaves them apart, and the next build is of every row (buildStep).
     this.splicePut = null;
     this.splicing = true;
-    let stale = this.staleRows ?? [];
-    // The newest first (reshapeStale, following): put back in the rows' order.
-    if (stale[0] > stale.at(-1)) stale = stale.slice().reverse();
+    let stale = inOrder(this.staleRows ?? []);
     let marks = b.marks;
     for (const { k, a, z, r, ti } of runs) {
       const { turn, s, si } = r;

@@ -14,3 +14,13 @@ export function placesAfter(places, a, z, d, fresh) {
   for (const i of after) out.push(i);
   return out;
 }
+
+// The places in the rows' order. Most come in it, or the newest first (reshapeStale), and are only
+// looked at: a sort of 3,000 takes 12 ms.
+export function inOrder(places) {
+  let up = true;
+  let down = true;
+  for (let k = 1; k < places.length; k++) if (places[k - 1] < places[k]) down = false; else up = false;
+  if (up) return places;
+  return down ? places.slice().reverse() : places.slice().sort((x, y) => x - y);
+}
