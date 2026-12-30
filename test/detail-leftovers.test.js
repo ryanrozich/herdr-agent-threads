@@ -184,6 +184,9 @@ test("a cut OpenCode result with an odd character is never called all there", as
     const all = outOf([opencode(form, `\ud83d${"x".repeat(OUT_CAP - 1)}`), "opencode", "call_1"], {});
     set({ out: all.out, lines: all.lines, chars: all.chars ?? null });
     expect([form, open().output.more]).toEqual([form, false]);
+    // Nor is one that has the letters of a NUL's escape and no NUL.
+    const letters = `\\u0000${"x".repeat(OUT_CAP - 6)}`;
+    expect(outOf([opencode(form, letters), "opencode", "call_1"], {})).toMatchObject({ out: letters, chars: OUT_CAP });
   }
   expect(v.outputOpened).toBeTruthy();
 }, 60000);

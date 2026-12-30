@@ -200,7 +200,7 @@ function serveConn(socket, head, server, tokenOk, track, known) {
       // Its pushes carry the version the subscribe was sent in.
       sub.v = req.v;
       subs.set(sub.id, sub);
-      write(JSON.stringify(reply(req.id, { sub: sub.id, credits }, req.v)));
+      write(JSON.stringify(reply(req.id, { sub: sub.id, credits, ...sub.about }, req.v)));
       flush();
       return;
     }
