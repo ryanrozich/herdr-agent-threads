@@ -1219,12 +1219,14 @@ async function resolve(address, claudeHome, current = null, shown = null, left =
   if (why != null) return { kind: "remote", on, unreachable: true, why };
   const r = await resolveOn(at, address, claudeHome, current, shown, left);
   if (at.lost) return { kind: "remote", on, unreachable: true, why: at.why ?? null };
-  // On a link that does not answer, Herdr tells of the terminal and not of the program in it (no
-  // foreground, exit 0). Nothing found then is no answer yet: looked at again (the 5 s timer).
-  return { ...r, on, unsure: r.kind === "none" && noProgram(await get) };
+  // A machine that does not get to answer for its terminals: Herdr tells of the terminal and not of
+  // the program in it (no foreground, exit 0). What the lookup makes of that is looked at again (the
+  // 5 s timer), and a pane that shows a session stays as it was (adopt).
+  return { ...r, on, unsure: noProgram(await get) };
 }
+// A finished terminal has no program either, and that is an answer.
 function noProgram(r) {
-  try { return !JSON.parse(r.stdout).foreground; } catch { return false; }
+  try { const t = JSON.parse(r.stdout); return !t.foreground && t.state !== "finished"; } catch { return false; }
 }
 // Why hc get gave no answer about a terminal on another machine, or null when it did. That there
 // is no such terminal (not_found), or that hc does not take the command (exit 2), is an answer.
@@ -3214,6 +3216,9 @@ export default class Threads extends View {
       this.lost = null;
       if (cur?.lost && !this.reading) { cur.lost.at = Date.now(); this.read(cx); }
     }
+    // Not told what runs there: what is shown stays as it was, and not as an agent that exited.
+    if (cur) this.res = { ...this.res, unsure: Boolean(r.unsure) };
+    if (r.unsure && cur) return;
     if (r.kind === "pending") {
       // The record names a session whose transcript is not written yet: keep what is shown
       // and watch for that file.
