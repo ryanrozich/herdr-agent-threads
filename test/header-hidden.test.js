@@ -424,17 +424,20 @@ test("a count that takes many requests comes, and the figure with it", async () 
 }, 60000);
 
 // A session of 300 turns above a /clear, held by its newest 50, and one of 200 turns under it.
-async function clearedOn(st = {}) {
+async function clearedOn(st = {}, panes = 1) {
   const m = fakeMachine("m1");
   claudeOn(m, relayed());
   endServer("m1", st);
   const { v, cx } = await paneOn("m1/t4");
   v.width = 600; v.paneW = 628; v.rootH = 700;
   const was = v.current();
+  const two = panes > 1 ? await secondPane("m1/t4") : null;
   claudeOn(m, session(200, { id: ID2 }), ID2);
-  v.lookSoon(cx);
-  expect(await waitFor(() => v.sessions.length === 2 && v.current() !== was && Boolean(v.current().loaded) && !v.reading)).toBe(true);
-  return { v, cx, st, was, asks: () => tallies(st).filter((r) => r.file === was.file).length, ...reading(v, cx) };
+  for (const x of two ? [{ v, cx }, two] : [{ v, cx }]) {
+    x.v.lookSoon(x.cx);
+    expect(await waitFor(() => x.v.sessions.length === 2 && x.v.current() !== was && Boolean(x.v.current().loaded) && !x.v.reading)).toBe(true);
+  }
+  return { v, cx, two, st, was, asks: () => tallies(st).filter((r) => r.file === was.file).length, ...reading(v, cx) };
 }
 test("a session above a /clear whose server was replaced: a changed rule has it opened again, and the figure is right", async () => {
   const { v, cx, st, was, asks, says, look } = await clearedOn();
@@ -512,6 +515,40 @@ test("a session above a /clear whose server is replaced again and again: each ch
     hiddenMoved(was, 1e9);
     expect(await waitFor(() => { frame(v, cx); return idle(v) && !hiddenDue(was); }, 5000)).toBe(true);
     expect(asks()).toBe(i + 6);
+  }
+}, 60000);
+
+test("a pane that closes while its count is out: the other pane on the session asks, whether the answer is another server's or never comes", async () => {
+  for (const never of [true, false]) {
+    const { v, cx, two, st, was, asks, says } = await clearedOn({}, 2);
+    expect(two.v.sessions).toContain(was);
+    const failed = [];
+    const { spawn } = two.cx;
+    two.cx.spawn = (f) => spawn.call(two.cx, async (c) => { try { return await f(c); } catch (e) { failed.push(e); } });
+    st.replace();
+    for (const x of [two, { v, cx }]) x.v.read(x.cx);
+    expect(await waitFor(() => { frame(v, cx); frame(two.v, two.cx); return idle(v) && idle(two.v); })).toBe(true);
+    const real = H.rpcHook;
+    let go = null;
+    const held = new Promise((r) => { go = r; });
+    let first = true;
+    H.rpcHook = async (on, req) => {
+      const mine = first && req.file === was.file && req.summary;
+      if (mine) first = false;
+      const r = await real(on, req);
+      if (mine) await (never ? new Promise(() => {}) : held);
+      return r;
+    };
+    setting(two.v, two.cx, RELAY);
+    setting(v, cx, RELAY);
+    expect(await waitFor(() => { frame(two.v, two.cx); return asks() === 1; })).toBe(true);
+    two.v.forget();
+    go();
+    expect(await says("200 turns · 3 hidden")).toBe("200 turns · 3 hidden");
+    expect(failed).toEqual([]);
+    H.rpcHook = real;
+    cleanup();
+    setup();
   }
 }, 60000);
 
