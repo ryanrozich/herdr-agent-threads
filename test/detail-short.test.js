@@ -9,17 +9,21 @@ setup();
 
 const at = (s) => new Date(Date.UTC(2026, 10, 1, 9, 0) + s * 1000).toISOString();
 
+async function detail(tab, width = 960) {
+  const { v, cx } = await scripted([{ k: "p", o: "human", t: "Print it", ts: at(0) }, { k: "u", n: "Bash", id: "toolu_1", in: "print", ts: at(1) },
+    { k: "x", id: "toolu_1", ts: at(2), f: false }, { k: "t", t: "Done." }, { k: "d", ms: 9000, ts: at(9) }]);
+  Object.assign(v, { debug: false, width, paneW: width });
+  v.enterTraj();
+  Object.assign(v, { trajPane: true, trajDock: "right", rootH: 720, tlistH: 526, tdetail: true, dtab: tab });
+  for (let k = 0; k < 2; k++) { v.tsel = v.ledgerRows().find((r) => r.tool).key; frame(v, cx); }
+  const e = { st: "ok", input: "print", whole: "print", wholeLen: 5, out: "one line", lines: 1, err: false };
+  v.calls.set(v.dwant.key, { ...e, view: callView(e, true) });
+  return { v, c: frame(v, cx) };
+}
+
 for (const tab of ["result", "input"]) {
   test(`the area that scrolls a call's ${tab === "input" ? "Input" : "Output"} has no space of its own around the text`, async () => {
-    const { v, cx } = await scripted([{ k: "p", o: "human", t: "Print it", ts: at(0) }, { k: "u", n: "Bash", id: "toolu_1", in: "print", ts: at(1) },
-      { k: "x", id: "toolu_1", ts: at(2), f: false }, { k: "t", t: "Done." }, { k: "d", ms: 9000, ts: at(9) }]);
-    Object.assign(v, { debug: false, width: 960, paneW: 960 });
-    v.enterTraj();
-    Object.assign(v, { trajPane: true, trajDock: "right", rootH: 720, tlistH: 526, tdetail: true, dtab: tab });
-    for (let k = 0; k < 2; k++) { v.tsel = v.ledgerRows().find((r) => r.tool).key; frame(v, cx); }
-    const e = { st: "ok", input: "print", whole: "print", wholeLen: 5, out: "one line", lines: 1, err: false };
-    v.calls.set(v.dwant.key, { ...e, view: callView(e, true) });
-    const c = frame(v, cx);
+    const { c } = await detail(tab);
     const area = c.find((x) => x[0] === "id" && String(x[1]).startsWith("th-traj-detail-scroll"))[1];
     const space = (id) => ownOf(c, id).filter((x) => /^(p|px|py|pt|pb|pl|pr|gap)$/.test(x[0])).map((x) => [x[0], x[1]]);
     expect(space(area)).toEqual([]);
@@ -28,3 +32,16 @@ for (const tab of ["result", "input"]) {
     expect(ownOf(c, "th-traj-detail-in").map((x) => x[0])).toContain("self_start");
   });
 }
+
+test("the $ line fits the detail beside the list, with the space around it and the detail's own line", async () => {
+  const w = (c, id) => ownOf(c, id).find((x) => x[0] === "w")?.[1];
+  // Beside the list in a wide pane, under it in a narrow one.
+  for (const [width, line] of [[960, 1], [420, 0]]) {
+    const { v, c } = await detail("result", width);
+    const own = ownOf(c, "th-traj-detail").map((x) => x[0]);
+    expect([width, own.includes("border_l")]).toEqual([width, line === 1]);
+    const box = line ? w(c, "th-traj-detail") : v.pw();
+    const dollar = c.map((x) => (x[0] === "id" ? String(x[1]) : "")).find((x) => x.endsWith("-dollar"));
+    expect([width, w(c, dollar) + 24 + line]).toEqual([width, box]);
+  }
+});

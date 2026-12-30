@@ -16475,7 +16475,8 @@ export default class Threads extends View {
     // as wide as it is), and what is around it (the fields, the states, the $ line, the line that
     // says what is shown) keeps the detail's width less its padding, so it stays in view while
     // the lines run past the edge.
-    const inner = Math.max(0, bodyW - 24);
+    // Beside the list the detail's own line at its left takes one more.
+    const inner = Math.max(0, bodyW - 24 - (right ? 1 : 0));
     const dim = (id, text) => div().id(id).w(inner).text_size(11.5).text_color(t.dim).child(text);
     const textBox = (id, text) => div().id(id).flex_none().self_start().whitespace_nowrap().text_size(12).text_color(t.foreground).font_family(mono).child(text);
     const openView = () => this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, no: r.no, name: r.tool });
