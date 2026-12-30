@@ -4,13 +4,15 @@
 //
 // view(key, q, stamp) is what the pane draws a search from, or null when the server has
 // nothing for that query (the pane then searches by itself, as it does with no server):
-// { set, upTo, pending }. set holds the matching turn numbers, the whole session's: a pane
-// that let go of its oldest turns adds how many went to its own turn's number (turnMatch's
-// off). For exactly this state of the session, upTo is null. For an older state of it (a live
-// session moves on at each write), upTo is how many turns that result covers: the pane looks
-// at the turns after them by itself, a handful, until the next result is in. pending is true
-// while the first search for the query is out: set is what its pages have brought so far, and
-// the pane says it is still searching instead of walking the session in a draw.
+// { set, hidden, upTo, pending }. set holds the matching turn numbers, the whole session's: a
+// pane that let go of its oldest turns adds how many went to its own turn's number
+// (turnMatch's off). hidden holds the ones of set the server says are agent messages with no
+// reply of their own, which a pane that hides agent messages does not show; an older server
+// says none. For exactly this state of the session, upTo is null. For an older state of it (a
+// live session moves on at each write), upTo is how many turns that result covers: the pane
+// looks at the turns after them by itself, a handful, until the next result is in. pending is
+// true while the first search for the query is out: set is what its pages have brought so
+// far, and the pane says it is still searching instead of walking the session in a draw.
 // get(key, q, stamp) is the set for exactly that query and state, or null.
 //
 // fetch(key, q, stamp, send, need) asks the server, page by page, and resolves true once a
@@ -25,8 +27,9 @@
 // running one's place: its higher seq ends the older scan on the server, and the older fetch
 // resolves false. A fetch for the same query and a newer state waits for the running one
 // (wants is false), and the caller asks again after it (wait says how long until then).
-// leave(key, q) ends a running search for any other query, as when the field goes back to
-// words whose result is kept, or is cleared.
+// leave(key, q) ends a running search for any other query, as when the reader types on (the
+// next words are asked for after a pause, SEARCH_PAUSE_MS), when the field goes back to words
+// whose result is kept, or when it is cleared.
 // drop(key) lets go of a session's result and ends its running search (the session started
 // over: its turn numbers are another transcript's), and clear() does so for every session (the
 // pane closed).
@@ -39,6 +42,11 @@ const MAX_PAGES = 1000;
 const MAX_ROUNDS = 6;
 // How long a session's search is not asked again after one that failed or that just started, in ms.
 const GAP_MS = 1000;
+// How long the typing in the search field pauses before a server is asked, in ms: longer than
+// the gap between two letters of a quick, even hand. At 60 words a minute (5 letters a second)
+// the mean gap is already this long, so an ordinary uneven hand still asks for some half words,
+// each ended by the next letter. A longer pause would hold up every search's result by as much.
+export const SEARCH_PAUSE_MS = 200;
 // The sessions whose results are kept; past it the oldest is let go.
 const KEEP = 8;
 
@@ -53,7 +61,7 @@ export class ServerSearch {
   entry(key) {
     let e = this.byKey.get(key);
     if (!e) {
-      e = { q: null, stamp: null, set: null, cursor: null, turns: 0, job: null, at: -Infinity };
+      e = { q: null, stamp: null, set: null, hidden: null, cursor: null, turns: 0, job: null, at: -Infinity };
       this.byKey.set(key, e);
       while (this.byKey.size > KEEP) this.byKey.delete(this.byKey.keys().next().value);
     }
@@ -66,9 +74,19 @@ export class ServerSearch {
   view(key, q, stamp) {
     const e = this.byKey.get(key);
     if (!e || !q) return null;
-    if (e.set && e.q === q) return { set: e.set, upTo: e.stamp === stamp ? null : e.turns, pending: false };
-    if (e.job && e.job.q === q) return { set: e.job.set, upTo: null, pending: true };
+    if (e.set && e.q === q) return { set: e.set, hidden: e.hidden, upTo: e.stamp === stamp ? null : e.turns, pending: false };
+    if (e.job && e.job.q === q) return { set: e.job.set, hidden: e.job.hidden, upTo: null, pending: true };
     return null;
+  }
+  // The pane's sender rules (a settings file's list), sent with each search from here on, by
+  // which the server says which matches are hidden. New ones ask for every result again, whole;
+  // the ones held are drawn from until then.
+  setRules(list) {
+    const sig = JSON.stringify(list);
+    if (sig === this.rulesSig) return;
+    this.rulesSig = sig;
+    this.rules = list;
+    for (const e of this.byKey.values()) Object.assign(e, { stamp: null, cursor: null, job: null, asked: null });
   }
   // Whether fetch would ask now: no result and no running search for this query and state,
   // and the last one for it not started within the gap.
@@ -96,20 +114,21 @@ export class ServerSearch {
   async fetch(key, q, stamp, send, need = 0) {
     if (!this.wants(key, q, stamp)) return false;
     const e = this.entry(key);
-    const job = { q, stamp, seq: ++this.seq, set: new Set() };
+    const job = { q, stamp, seq: ++this.seq, set: new Set(), hidden: new Set() };
     e.job = job;
     e.asked = q;
     e.at = this.now();
     // What is kept for this query, and the cursor it is true for.
     let kept = e.set && e.q === q && e.cursor ? e.set : null;
+    let keptHidden = kept ? e.hidden : null;
     let since = kept ? e.cursor : null;
     let done = false;
     try {
       for (let round = 0; round < MAX_ROUNDS; round++) {
-        let after = 0, first = null, moved = false, turns = 0, set = null;
+        let after = 0, first = null, moved = false, turns = 0, set = null, hidden = null;
         for (let page = 0; ; page++) {
           if (page >= MAX_PAGES) return false;
-          const ok = await send({ q, stream: this.stream, seq: job.seq, after, sv: SEARCH_SV, ...(since && !after ? { since } : {}) });
+          const ok = await send({ q, stream: this.stream, seq: job.seq, after, sv: SEARCH_SV, ...(since && !after ? { since } : {}), ...(this.rules ? { senders: this.rules } : {}) });
           // The session's entry was let go of meanwhile (drop, clear, or pushed out by newer ones): no further page.
           if (this.byKey.get(key) !== e || e.job !== job) return false;
           if (!ok || ok.sv !== SEARCH_SV || !Array.isArray(ok.matches)) return false;
@@ -120,25 +139,27 @@ export class ServerSearch {
             const from = ok.from ?? 0;
             if (!Number.isInteger(from) || from < 0 || (from > 0 && !kept)) return false;
             set = new Set();
-            if (from > 0) for (const n of kept) if (n <= from) set.add(n);
+            hidden = new Set();
+            if (from > 0) for (const n of kept) if (n <= from) { set.add(n); if (keptHidden.has(n)) hidden.add(n); }
             first = ok.cursor ?? null;
           } else if ((ok.cursor?.seq ?? null) !== (first?.seq ?? null)) moved = true;
           if (ok.changed) moved = true;
-          for (const m of ok.matches) if (Number.isInteger(m?.n)) set.add(m.n);
-          if (!kept) job.set = set;
+          for (const m of ok.matches) if (Number.isInteger(m?.n)) { set.add(m.n); if (m.hidden) hidden.add(m.n); }
+          if (!kept) Object.assign(job, { set, hidden });
           turns = ok.turns;
           if (ok.next == null) break;
           if (!Number.isInteger(ok.next) || ok.next <= after) return false;
           after = ok.next;
         }
         if (!moved) {
-          Object.assign(e, { q, stamp, set, cursor: first, turns });
+          Object.assign(e, { q, stamp, set, hidden, cursor: first, turns });
           done = true;
           return true;
         }
         // The session moved on under the scan: what changed since the scan's start is asked next.
         if (!first) return false;
         kept = set;
+        keptHidden = hidden;
         since = first;
       }
       return false;
@@ -147,15 +168,16 @@ export class ServerSearch {
     } finally {
       if (e.job === job) {
         e.job = null;
-        if (!done && e.q === q) Object.assign(e, { q: null, stamp: null, set: null, cursor: null, turns: 0 });
+        if (!done && e.q === q) Object.assign(e, { q: null, stamp: null, set: null, hidden: null, cursor: null, turns: 0 });
       }
     }
   }
   // Ends a running search for another query (the field moved on, or was cleared): it asks for
   // no further page and keeps no result, and what is kept for the session stays.
   leave(key, q) {
+    // It may be asked again at once: it brought no result, and going back to it is no write.
     const e = this.byKey.get(key);
-    if (e?.job && e.job.q !== q) e.job = null;
+    if (e?.job && e.job.q !== q) Object.assign(e, { job: null, asked: null });
   }
   drop(key) { this.byKey.delete(key); }
   clear() { this.byKey.clear(); }

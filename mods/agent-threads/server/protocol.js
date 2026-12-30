@@ -25,7 +25,8 @@
 // missing }: matches are turn numbers, oldest first, each with where the text is ("turn",
 // "answer" or "question"); count is matches.length; scanned is the last turn looked at; next
 // is the after of the next page, or null at the end. A page ends at limit matches (SEARCH_PAGE
-// when not given).
+// when not given), or at the request's deadline_ms, with partial true and what was found by then
+// (revision 3; before it a search past its deadline answered the error timeout).
 //
 // A searcher that has a result keeps it up with since, the cursor of that result's first page:
 // the server then looks only at the turns that changed after that cursor and the ones after
@@ -178,15 +179,15 @@ function searchShape(x) {
 // The fields each op takes, beside id, v, op and deadline_ms. Version 2 refuses any other.
 const ADDR = ["file", "harness", "db", "oid"];
 export const FIELDS = {
-  hello: ["hash", "versions", "client"],
+  hello: ["hash", "versions", "client", "stats"],
   open: [...ADDR, "wait_ms", "senders"],
   turns: [...ADDR, "since", "next", "max", "wait_ms", "from", "limit", "summary", "after", "before", "fill"],
-  turn: [...ADDR, "n", "at", "tv", "max"],
+  turn: [...ADDR, "n", "at", "tv", "max", "turn_id"],
   detail: [...ADDR, "call", "tail", "rev", "next", "from", "max"],
   calls: [...ADDR, "ids", "tail"],
   follow: [...ADDR, "cursor", "wait_ms", "page"],
   cancel: ["target"],
-  search: [...ADDR, "q", "stream", "seq", "after", "since", "limit", "sv", "wait_ms"],
+  search: [...ADDR, "q", "stream", "seq", "after", "since", "limit", "sv", "senders", "wait_ms"],
   "senders.check": [...ADDR, "rule", "from", "max", "wait_ms"],
   ledger: [...ADDR, "lv", "filter", "next", "limit", "max", "going", "wait_ms"],
   image: [...ADDR, "u", "i", "at", "max"],
@@ -247,6 +248,7 @@ export function check(req) {
   if (extra) return extra;
   if (req.op === "hello") {
     if ("client" in req && req.client != null && !isStr(req.client)) return bad("client must be a string");
+    if (req.stats != null && typeof req.stats !== "boolean") return bad("stats must be a boolean");
     return "hash" in req && req.hash != null && !isStr(req.hash) ? bad("hash must be a string") : null;
   }
   if (req.op === "cancel") return isId(req.target) ? null : bad("target must be a request's id");
@@ -279,7 +281,9 @@ export function check(req) {
       return waitMs(req);
     }
     case "turn":
-      if (!isInt(req.n) || req.n < 1) return bad("n must be an integer >= 1");
+      if ("turn_id" in req && req.turn_id != null && !(isStr(req.turn_id) && req.turn_id)) return bad("turn_id must be a turn's id");
+      // With an id the number is not read, so a client that has none leaves it out.
+      if (req.turn_id == null && (!isInt(req.n) || req.n < 1)) return bad("n must be an integer >= 1");
       if ("at" in req && req.at != null && !(isInt(req.at) && req.at >= 0)) return bad("at must be an integer >= 0");
       if ("tv" in req && req.tv != null && !(isInt(req.tv) && req.tv >= 0)) return bad("tv must be an integer >= 0");
       if (req.max != null && !(isInt(req.max) && req.max >= MAX_MIN && req.max <= CAP)) return bad(`max must be an integer ${MAX_MIN}..${CAP}`);
@@ -353,7 +357,7 @@ export function check(req) {
       if ("after" in req && req.after != null && !(isInt(req.after) && req.after >= 0)) return bad("after must be an integer >= 0");
       if ("since" in req && req.since != null && !isCursor(req.since)) return bad("since must be a cursor or null");
       if ("limit" in req && req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= SEARCH_PAGE_MAX)) return bad(`limit must be an integer 1..${SEARCH_PAGE_MAX}`);
-      return waitMs(req);
+      return ("senders" in req && req.senders != null ? sendersShape(req.senders) : null) ?? waitMs(req);
     }
     case "ledger": {
       if ("lv" in req && req.lv != null && req.lv !== LEDGER_V) return { code: "bad_version", message: `this server's ledger is lv ${LEDGER_V}` };
@@ -412,15 +416,15 @@ export function wireTotals(t) {
 // bounds of its fields. ws: the WebSocket's three ops too, which a line does not have.
 export function capabilities(ws = false) {
   const caps = {
-    hello: { rev: 1, max_versions: MAX_VERSIONS },
+    hello: { rev: 2, max_versions: MAX_VERSIONS },
     open: { rev: 2, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, senders_max: SENDERS_MAX, rule_chars: RULE_CHARS },
     turns: { rev: 4, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP, limit_max: LIMIT_MAX, limit_default: LIMIT_DEFAULT },
-    turn: { rev: 2, max_min: MAX_MIN, max_max: CAP },
+    turn: { rev: 3, max_min: MAX_MIN, max_max: CAP },
     detail: { rev: 2, max_min: MAX_MIN, max_max: CAP },
     calls: { rev: 1, max_ids: MAX_IDS },
     follow: { rev: 2, wait_max: WAIT_MAX, page_min: MAX_MIN, page_max: CAP - PAGE_ROOM },
     cancel: { rev: 1 },
-    search: { rev: 1, sv: SEARCH_V, max_q: MAX_Q, limit_default: SEARCH_PAGE, limit_max: SEARCH_PAGE_MAX, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
+    search: { rev: 3, sv: SEARCH_V, max_q: MAX_Q, limit_default: SEARCH_PAGE, limit_max: SEARCH_PAGE_MAX, senders_max: SENDERS_MAX, rule_chars: RULE_CHARS, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
     "senders.check": { rev: 1, max_max: CHECK_MAX, rule_chars: RULE_CHARS, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
     ledger: { rev: 1, lv: LEDGER_V, limit_default: LEDGER_PAGE, limit_max: LEDGER_PAGE_MAX, max_min: MAX_MIN, max_max: CAP, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
     image: { rev: 1, max_min: IMAGE_PAGE_MIN, max_max: IMAGE_PAGE_MAX },

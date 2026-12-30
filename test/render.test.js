@@ -2003,19 +2003,21 @@ test("in Select view q quotes what ⌘C copied from the reply, and never the who
   expect(v.selectHint()).toBe("⌘C, then q quotes it · s returns");
 });
 
-test("the footer is one row of the most-used keys with q quote for a local terminal, and ? keys last", async () => {
+test("the footer is one row of the most-used keys with q quote for a local terminal, and ? keybindings last", async () => {
   const { v, cx } = await quotePane();
   const hints = () => v.footerHints().map(([k, l]) => `${k} ${l}`);
-  v.width = 545; // the reading width
+  v.width = 573; // the width a Chat opens at
   // → work comes before o outline, which gives way first.
-  expect(hints()).toEqual(["↑↓ move", "↵ open", "c copy", "q quote", "/ filter", "p pin", "→ work", "? keys"]);
+  expect(hints()).toEqual(["↑↓ move", "↵ open", "c copy", "q quote", "/ filter", "p pin", "→ work", "? keybindings"]);
   v.width = 380;
-  expect(hints()).toEqual(["↑↓ move", "↵ open", "c copy", "q quote", "? keys"]);
+  expect(hints()).toEqual(["↑↓ move", "↵ open", "c copy", "q quote", "? keybindings"]);
   v.toggle(v.sel, cx);
   expect(hints()).not.toContain("s select");
-  v.width = 240;
-  // What does not fit gives way from the right; ? keys stays.
-  expect(hints()).toEqual(["↑↓ move", "↵ open", "? keys"]);
+  // What does not fit gives way from the right; ? keybindings stays.
+  for (const [w, left] of [[360, ["↑↓ move", "↵ open", "c copy"]], [300, ["↑↓ move", "↵ open"]], [240, ["↑↓ move"]]]) {
+    v.width = w;
+    expect(hints()).toEqual([...left, "? keybindings"]);
+  }
   // quoteKey from the settings file.
   v.width = 380;
   v.applyPrefs('{"quoteKey": "y"}');
@@ -4427,7 +4429,7 @@ test("card ring: on a rules page the card scrolls to a control inside an open ru
     expect(keep[0]).toBeGreaterThan(at("th-rule-type-custom")[0]);
     expect(at("th-rule-f-example")[0]).toBeGreaterThan(at("th-rule-f-url")[0]);
     expect(rowsH).toBeGreaterThan(place.viewH + 200);
-    // Shift-Tab from no ring goes to the last control (? keys, in the foot), then back up.
+    // Shift-Tab from no ring goes to the last control (? keybindings, in the foot), then back up.
     for (let i = 0; i < 40 && v.cardRing !== "th-rule-keep"; i++) { pressKey(v, cx, "tab", tabEv(true)); cardWithCx(v, cx); cx.flush(0); }
     expect(v.cardRing).toBe("th-rule-keep");
     expect(keep[0] >= place.y && keep[1] <= place.y + place.viewH).toBe(true);
@@ -4869,7 +4871,7 @@ test("card keys: where the ring goes when a press takes its control away (Link r
   } finally { done(v); }
 });
 
-test("card keys: the card closing (x, Esc, ? keys, a press elsewhere) drops the ring, and the pane keeps or takes back the keyboard", async () => {
+test("card keys: the card closing (x, Esc, ? keybindings, a press elsewhere) drops the ring, and the pane keeps or takes back the keyboard", async () => {
   const { v, cx } = await cardPane();
   v.cardRing = "th-set-close"; stopsOf(v);
   pressKey(v, cx, "enter");
@@ -5744,8 +5746,8 @@ test("the opening: a read started over part way never shows less than was shown 
   await until(() => v.current().offset > 0 && v.current().turns.length > 3, "the first chunks");
   const s = v.current();
   // busy() has no tool counts in its status figures: 7 before, as a session with tools would.
-  const stats = v.statusStats.bind(v);
-  v.statusStats = () => ({ ...stats(), tools: 7 });
+  const stats = v.countRead.bind(v);
+  v.countRead = (x) => { const c = stats(x); return { ...c, sums: { ...c.sums, tools: 7 } }; };
   const was = v.openInfo(s);
   const shown = openLines(was);
   expect(was.turns).toBeGreaterThan(3);
@@ -5756,7 +5758,7 @@ test("the opening: a read started over part way never shows less than was shown 
   v.restart(s);
   s.offset = 1;
   s.version++;
-  v.statusStats = () => ({ ...stats(), tools: 0 });
+  v.countRead = (x) => { const c = stats(x); return { ...c, sums: { ...c.sums, tools: 0 } }; };
   const now = v.openInfo(s);
   for (const k of ["offset", "size", "pct", "turns", "prompts", "tools", "tokens"]) expect(now[k]).toBe(was[k]);
   expect(openLines(now).slice(1, 3)).toEqual(shown.slice(1, 3));
@@ -5828,8 +5830,8 @@ test("the opening: a new session on the list with the same version and turn coun
   go((v) => v.current()?.offset > 0 && v.current().turns.length > 3);
   await until(() => v.current().offset > 0 && v.current().turns.length > 3, "the first chunks");
   const first = v.current();
-  const stats = v.statusStats.bind(v);
-  v.statusStats = () => ({ ...stats(), tools: 7, tokens: 7000 });
+  const stats = v.countRead.bind(v);
+  v.countRead = (x) => { const c = stats(x); return { ...c, sums: { ...c.sums, any: true, tools: 7, input: 7000, cacheWrite: 0, output: 0 } }; };
   const was = v.openInfo(first);
   expect([was.tools, was.tokens]).toEqual([7, 7000]);
   // A /clear part way: a new session whose version, turn count and read state match the
@@ -5842,7 +5844,7 @@ test("the opening: a new session on the list with the same version and turn coun
   n.size = first.size;
   v.sessions.push(n);
   expect(v.current()).toBe(n);
-  v.statusStats = () => ({ ...stats(), tools: 3, tokens: 300 });
+  v.countRead = (x) => { const c = stats(x); return { ...c, sums: { ...c.sums, any: true, tools: 3, input: 300, cacheWrite: 0, output: 0 } }; };
   const now = v.openInfo(n);
   expect([now.tools, now.tokens, now.model]).toEqual([3, 300, "made-up-model-b"]);
   go(() => false);

@@ -4,7 +4,7 @@
 // loop at the end of main.js copies each method of HoldMethods onto the pane's class, so `this` is
 // the pane, as in a method written there. Nothing here keeps state.
 import { newSession } from "./core/turns.js";
-import { firstKey, turnBy } from "./core/held.js";
+import { allHeld, apartOf, firstKey, turnBy } from "./core/held.js";
 import { fileKey } from "./remote.js";
 import { BUDGET, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, trim, shiftKey, seatKey, movedBy, windowBytes, shedRows, noteFile, letSession, sharers, chatHolds, shareWeight, sharedBytes, readerOf, holdersOf } from "./budget.js";
 import { stepBack } from "./endwin.js";
@@ -157,7 +157,7 @@ export class HoldMethods {
     // What it last saw names the newest turn by its old key (newestSig): the same turn's new one,
     // so a reply that came with the trimming chunk is still noted as new (followShared).
     const was = this.shareSeen;
-    if (was?.s === s) this.shareSeen = { ...was, n: Math.max(0, was.n - movedBy(k, was.n)), sig: shiftKey(was.sig, si, k) };
+    if (was?.s === s) this.shareSeen = { ...was, n: Math.max(0, was.n - movedBy(k, was.n)), sig: shiftKey(was.sig, si, k, apartOf(s.turns)) };
     // The Trajectory's rows of turns that go, where the session's server gives them (fedBy), keep
     // their place under the keys those rows have from there (feedKeys).
     this.feedKeys(s, si, k, true);
@@ -365,13 +365,13 @@ export class HoldMethods {
     this.dropTexts(s);
     const a = this.anchor;
     if (a && !a.end && (its(a.key) || its(a.turn) || [...(a.held?.keys() ?? [])].some(its))) this.dropAnchor();
-    for (const f of ["capKey", "viewEndKey"]) if (its(this[f])) this[f] = shiftKey(this[f], si, k);
+    for (const f of ["capKey", "viewEndKey"]) if (its(this[f])) this[f] = shiftKey(this[f], si, k, apartOf(s.turns));
     // The row window's range: a start in the older session whose turn went starts at its
     // first kept turn, so the newer session's rows stay in the window; only an end that went
     // starts the window over.
     if (its(this.win.from) || its(this.win.to)) {
-      const from = its(this.win.from) ? (shiftKey(this.win.from, si, k) ?? firstKey(s, si)) : this.win.from;
-      const to = its(this.win.to) ? shiftKey(this.win.to, si, k) : this.win.to;
+      const from = its(this.win.from) ? (shiftKey(this.win.from, si, k, apartOf(s.turns)) ?? firstKey(s, si)) : this.win.from;
+      const to = its(this.win.to) ? shiftKey(this.win.to, si, k, apartOf(s.turns)) : this.win.to;
       if (this.win.to != null && to == null) this.win.reset();
       else { this.win.from = from; this.win.to = to; this.win.at = null; }
     }
@@ -395,17 +395,18 @@ export class HoldMethods {
   shiftRows(s, si, k) {
     const rows = this.baseRows;
     if (!rows?.length) return;
-    const kept = new Set(s.turns);
+    const kept = new Set(allHeld(s.turns));
+    const apart = apartOf(s.turns);
     const out = [];
     const sizes = [];
     const moved = new Map();
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
-      const key = shiftKey(r.key, si, k);
-      const turnKey = r.turnKey == null ? r.turnKey : shiftKey(r.turnKey, si, k);
+      const key = shiftKey(r.key, si, k, apart);
+      const turnKey = r.turnKey == null ? r.turnKey : shiftKey(r.turnKey, si, k, apart);
       let turn = r.turn;
       if (turn && r.si === si && !kept.has(turn)) {
-        turn = turnBy(s.turns, Number(/(?:^|:)\d+:(\d+)(?=:|$)/.exec(turnKey ?? key)?.[1]));
+        turn = turnBy(s.turns, Number(/(?:^|:)\d+:(-?\d+)(?=:|$)/.exec(turnKey ?? key)?.[1]));
         // A turn cut by the tail's start has no prompt there.
         if (!turn || (r.turn.prompt && (turn.ts !== r.turn.ts || turn.prompt !== r.turn.prompt))) continue;
       }
@@ -477,7 +478,7 @@ export class HoldMethods {
     this.pinTurns = new Set();
     const pre = `${fileKey(s.on, s.file)}#`;
     const kept = new Set();
-    if (!all) for (const t of s.turns) for (const st of t.steps ?? []) for (const id of st.ids ?? []) if (id) kept.add(id);
+    if (!all) for (const t of allHeld(s.turns)) for (const st of t.steps ?? []) for (const id of st.ids ?? []) if (id) kept.add(id);
     for (const k of [...this.calls.keys()]) if (k.startsWith(pre) && !kept.has(k.slice(pre.length))) this.calls.delete(k);
   }
 

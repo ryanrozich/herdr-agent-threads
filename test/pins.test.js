@@ -1,6 +1,6 @@
 // bun test: pins as data. Everything here is made up.
 import { test, expect, describe } from "bun:test";
-import { turnIds, turnId, parsePins, pinsText, mergeDirty, newPin, pinState, partOf, partKeys, placeAtTop, placeItem, NOT_A_PLACE, pinTime, byTime } from "../mods/agent-threads/pins.js";
+import { turnIds, turnId, parsePins, pinsText, mergePins, newPin, pinState, partOf, partKeys, placeAtTop, placeItem, NOT_A_PLACE, pinTime, byTime } from "../mods/agent-threads/pins.js";
 import { keyAction, TAKEN_LETTERS, stripLayout, boxHit } from "../mods/agent-threads/ui.js";
 
 const DAY = 86400000;
@@ -101,7 +101,27 @@ describe("the file", () => {
   test("a save keeps another pane's sessions and this pane's edits, removals included", () => {
     const fresh = { sessions: { other: { pins: [{ id: "o" }] }, mine: { pins: [{ id: "stale" }] }, gone: { pins: [{ id: "g" }] } } };
     const ours = { sessions: { mine: { pins: [{ id: "new" }] } } };
-    expect(mergeDirty(fresh, ours, ["mine", "gone"]).sessions).toEqual({ other: { pins: [{ id: "o" }] }, mine: { pins: [{ id: "new" }] } });
+    expect(mergePins(fresh, ours, fresh, ["mine", "gone"]).sessions).toEqual({ other: { pins: [{ id: "o" }] }, mine: { pins: [{ id: "new" }] } });
+  });
+
+  // base is the file as both panes knew it, there is what the other pane wrote since.
+  const merged = (base, ours, there) => mergePins(...[base, ours, there].map((pins, i) => ({ sessions: { s: { at: i, pins } } })), ["s"]).sessions.s;
+
+  test("in one session, a pin added or removed on either side is added or removed", () => {
+    const [a, b, c, d] = ["a", "b", "c", "d"].map((id) => ({ id }));
+    expect(merged([a, b], [b, c], [a, d]).pins).toEqual([d, c]);
+    expect(merged([a], [a, b], [a, c]).pins).toEqual([a, c, b]);
+    expect(merged([a], [], [a, b]).pins).toEqual([b]);
+    // Both pinned the same turn: once.
+    expect(merged([], [{ ...a, n: 1 }], [{ ...a, n: 1 }, b]).pins).toEqual([{ ...a, n: 1 }, b]);
+    expect(merged([a], [a, b], [a, c]).at).toBe(2);
+  });
+
+  test("a pin changed on both sides keeps each side's fields", () => {
+    const base = [{ id: "a", n: null, seen: { len: 1, fu: 0 }, anchor: ["head"], whole: true }];
+    const ours = [{ id: "a", n: null, seen: { len: 1, fu: 0 }, anchor: ["md", "0.2"] }];
+    const there = [{ id: "a", n: 4, seen: { len: 9, fu: 1 }, anchor: ["head"], whole: true }];
+    expect(merged(base, ours, there).pins).toEqual([{ id: "a", n: 4, seen: { len: 9, fu: 1 }, anchor: ["md", "0.2"] }]);
   });
 
   test("a pin keeps 80 characters of the prompt's first line and nothing after it", () => {
