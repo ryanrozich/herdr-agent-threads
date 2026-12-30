@@ -5970,6 +5970,7 @@ export default class Threads extends View {
     if (detailSettled(c, w.file, s.version)) {
       const seen = c.view ? c : { ...c, view: callView(c, w.shell) };
       if (seen !== c) { this.calls.set(w.key, seen); cx.notify(); }
+      this.dheld = null;
       pageTick(this, cx, w, seen, () => gpuiBase.ScrollHandle?.new?.() ?? null);
       return;
     }
@@ -5977,14 +5978,19 @@ export default class Threads extends View {
     if (c && !c.view && (c.out != null || c.input != null)) { this.calls.set(w.key, { ...c, view: callView(c, w.shell) }); cx.notify(); }
     // One whose entry is gone (a refused session's) holds up nothing: its answer is not kept.
     const out = this.detailOut?.get(fileKey(w.on, w.file));
-    if (out && now() - out.at < DETAIL_LOST_MS && this.calls.get(out.key)?.tok === out.tok) return;
+    if (out && now() - out.at < DETAIL_LOST_MS && this.calls.get(out.key)?.tok === out.tok) {
+      // Its own read is to come, so what its entry lacks is still being read (bodyState).
+      if (this.dheld !== w.key) { this.dheld = w.key; cx.notify(); }
+      return;
+    }
+    this.dheld = null;
     // --tail only for an entry whose whole input is known, or for a running call's first read: a
     // call the Chat read before the file's last part has none, and a tail read would never find it.
     this.detailRead(cx, w, s.version, c && wholeKnown(c, w.file) ? true : w.tail && c?.whole === undefined);
   }
   // One run of calls.sh --detail for the wanted call. Its answer is one assignment to the entry,
   // kept only if no later request took the entry since (tok), or only a detail read asked for as
-  // this one seemed lost (first: the first of such a row of reads); the frame it asks for draws the
+  // this one seemed lost (first: the first of such a row of reads, kept while they fail); the frame it asks for draws the
   // entry of the call then selected, so the order reads land in decides nothing. It asks for a
   // frame and, unless the Chat asked for the call while it read (chat, set by wantCalls), nothing
   // else: callVer is the Chat's rows key, and the Chat's turns need not build again for it.
@@ -6015,7 +6021,7 @@ export default class Threads extends View {
       // Closed meanwhile (forget), as in flushCalls.
       if (this.forgotten) return;
       const was = this.calls.get(w.key);
-      if (!was || (was.tok !== tok && !(got && was.st === "wait" && was.detail && was.first <= tok))) return;
+      if (!was || (was.tok !== tok && !(got && (was.st !== "wait" || was.detail) && was.first <= tok))) return;
       // A read that finds nothing new keeps what the entry had.
       const c = got || was.input != null || was.out != null ? { ...was, ...got, st: "ok", ver } : { st: ok ? "none" : "err", ver };
       // Read with --detail: whole is known now, as null when calls.sh printed none.
@@ -6025,11 +6031,13 @@ export default class Threads extends View {
       else c.miss = ok ? false : ver;
       c.view = callView(c, w.shell);
       delete c.detail;
-      delete c.first;
+      if (got) delete c.first;
+      else c.first = was.first;
       delete c.chat;
       this.calls.set(w.key, c);
       this.pruneCalls();
-      if (was.chat) this.callVer = (this.callVer ?? 0) + 1;
+      // Also for an answer after a failure the Chat was told of.
+      if (was.chat || (was.st !== "wait" && was.first != null)) this.callVer = (this.callVer ?? 0) + 1;
       cx.notify();
     });
   }
@@ -15938,9 +15946,10 @@ export default class Threads extends View {
         .when(n.later, act("later", "Later", "The rows after these", () => P.step(1)))];
     };
     // Until the read lands, the row's own text (the reader's 120 characters) stands for the input.
+    const held = this.dheld === this.dwant?.key;
     const early = c?.whole == null && c?.input == null && r.text ? String(r.text) : null;
     const inputPart = (pre) => {
-      const st = bodyState(c, "input", { open });
+      const st = bodyState(c, "input", { open, held });
       if (st && early) return [textBox(`${pre}-text`, early), dim(`${pre}-state`, st)];
       if (st) return [dim(`${pre}-state`, st)];
       if (pg) return paged(pre).filter(Boolean);
@@ -15948,7 +15957,7 @@ export default class Threads extends View {
         v?.summary ? dim(`${pre}-summary`, `The summary only: ${c?.miss === "due" || (c?.whole === undefined && !NO_WHOLE.has(harnessOfFile(this.dwant?.file))) ? "the whole input is being read" : typeof c?.miss === "number" ? "the whole input could not be read" : "Threads does not read this agent's whole input"}`) : null].filter(Boolean);
     };
     const resultPart = (pre) => {
-      const st = bodyState(c, "result", { open });
+      const st = bodyState(c, "result", { open, held });
       const out = [];
       const said = callState(r);
       if (said) out.push(div().id(`${pre}-state-line`).w(inner).flex_none().text_size(11.5).text_color(t.dim).truncate().tooltip(said).child(said));

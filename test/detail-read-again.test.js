@@ -345,6 +345,18 @@ test("a call the Chat read shows what is known of it while its read waits for an
   p.v.dtab = "result";
   expect(frame(p.v, p.cx).some((e) => e[0] === "child" && e[1] === "12 pass")).toBe(true);
   expect(p.summary()).toBe("the whole input is being read");
+  // Its texts are made once, not at every tick.
+  const { view } = p.entry();
+  p.tick();
+  expect(p.entry().view).toBe(view);
+  // What is not known of it is being read, whatever the read before found.
+  const says = (tab) => { p.v.dtab = tab; return frame(p.v, p.cx).filter((e) => e[0] === "child" && typeof e[1] === "string" && /^(Reading…|No input recorded|No result yet|Could not read this call)$/.test(e[1])).map((e) => e[1]); };
+  const old = p.s.version - 1;
+  for (const [entry, tab] of [[{ st: "ok", out: "12 pass", lines: 1, ver: old, view: null }, "input"], [{ st: "ok", input: CMD, ver: old, view: null }, "result"], [{ st: "err", ver: old }, "input"], [{ st: "err", ver: old }, "result"]]) {
+    p.put(entry);
+    p.tick();
+    expect([entry, says(tab)]).toEqual([entry, ["Reading…"]]);
+  }
   // One read whole before has nothing to wait for: its pages are made.
   p.put({ st: "ok", whole: CMD, miss: false, input: CMD, out: "12 pass", lines: 1, err: false, ver: p.s.version, view: null });
   p.tick();
@@ -391,4 +403,33 @@ test("the same path on another machine is another file", async () => {
   expect(p.tails.length).toBe(2);
   await p.land();
   expect(p.v.detailOut.size).toBe(0);
+});
+
+test("an answer that comes after a later read failed is kept, one from before the call was let go of is not", async () => {
+  const p = await readPane();
+  const { spawn } = p.cx;
+  let first = null;
+  p.cx.spawn = (fn) => { first = fn; };
+  p.tick();
+  p.cx.spawn = spawn;
+  // The read after it finds no file.
+  renameSync(p.s.file, `${p.s.file}.away`);
+  p.late();
+  p.tick();
+  await p.land();
+  expect([p.tails.length, p.entry().st]).toEqual([2, "err"]);
+  renameSync(`${p.s.file}.away`, p.s.file);
+  const ver = p.v.callVer ?? 0;
+  await first(p.cx);
+  expect([p.entry().st, p.entry().out, p.entry().first, p.v.callVer]).toEqual(["ok", "12 pass", undefined, ver + 1]);
+
+  const q = await readPane();
+  q.tick();
+  q.v.calls.clear();
+  const held = q.cx.spawn;
+  q.cx.spawn = () => {};
+  q.tick();
+  q.cx.spawn = held;
+  await q.land();
+  expect([q.tails.length, q.entry().st, q.entry().out]).toEqual([2, "wait", undefined]);
 });
