@@ -1123,18 +1123,18 @@ test("the key sheet lists every key the panel takes, and a pin key gives way to 
   expect(keySheet("u").find(([g]) => g === "Pins")[1].some(([k]) => k[0] === "u")).toBe(false);
 });
 
-test("the footer's hints keep to one row: what does not fit gives way from the right, ? keys last", () => {
-  const hints = [["↑↓", "move"], ["↵", "open"], ["c", "copy"], ["q", "quote"], ["/", "filter"], ["p", "pin"], ["?", "keys"]];
+test("the footer's hints keep to one row: what does not fit gives way from the right, ? keybindings last", () => {
+  const hints = [["↑↓", "move"], ["↵", "open"], ["c", "copy"], ["q", "quote"], ["/", "filter"], ["p", "pin"], ["?", "keybindings"]];
   const total = (h) => h.reduce((s, x) => s + hintWidth(x), 0) + 10 * (h.length - 1) + 26;
   expect(fitHints(hints, 2000)).toEqual(hints);
   for (const w of [200, 240, 300, 380, 440, 545]) {
     const out = fitHints(hints, w);
-    expect(out.at(-1)).toEqual(["?", "keys"]);
+    expect(out.at(-1)).toEqual(["?", "keybindings"]);
     expect(out.length === 1 || total(out) <= w).toBe(true);
-    expect(out).toEqual(hints.filter((h) => out.includes(h))); // order kept, a prefix plus ? keys
+    expect(out).toEqual(hints.filter((h) => out.includes(h))); // order kept, a prefix plus ? keybindings
     expect(out.slice(0, -1)).toEqual(hints.slice(0, out.length - 1));
   }
-  expect(fitHints(hints, 20)).toEqual([["?", "keys"]]);
+  expect(fitHints(hints, 20)).toEqual([["?", "keybindings"]]);
 });
 
 test("the agent's state: Claude Code's reported status, else only what the transcript shows", () => {

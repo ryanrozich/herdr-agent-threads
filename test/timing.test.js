@@ -169,10 +169,10 @@ test("an agent whose session has no time for its calls says so, on the turn and 
   const turn = turnTiming(h);
   expect(turn.blocks.map((b) => b.title)).toEqual(["This turn", "Calls by tool"]);
   expect(rowsOf(turn.blocks[0])).toEqual({ Started: "not recorded" });
-  expect(turn.blocks[0].note).toBe("This agent's session records no time for its calls");
+  expect(turn.blocks[0].note).toBe("The list has no times for this agent's calls");
   const one = callTiming(h, calls(h)[0]);
-  expect(rowsOf(one.blocks[0])).toEqual({ Turn: "1", Result: "ok" });
-  expect(one.blocks[0].note).toBe("This agent's session records no time for its calls");
+  expect(rowsOf(one.blocks[0])).toEqual({ Turn: "1", Result: "not recorded" });
+  expect(one.blocks[0].note).toBe("The list has no times for this agent's calls");
   // A turn with no calls at all has no such line.
   const none = session([{ k: "p", o: "human", t: "Hi", ts: at(0) }, { k: "t", t: "Hello.", ts: at(2), a: 1 }, { k: "d", ms: 2000, ts: at(2) }]);
   expect(turnTiming(head(none))).toEqual({ blocks: [{ title: "This turn", rows: [{ label: "Started", value: clock(0) }, { label: "Ended", value: clock(2) }, { label: "Took", value: "2.0s" }], note: null }], none: null });

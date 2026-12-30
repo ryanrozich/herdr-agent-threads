@@ -1,7 +1,7 @@
 // bun test: the pane counts the Inspector's totals (core/ledger.js ledgerTotals) from the
-// headings its join collects, with no pass over every row: in a whole build, in the part
-// listed before the first build is done, and with the turns a session's server gave the rows
-// of (ledgerfeed.js), whose headings count as the held turns' do.
+// turns' headings, with no pass over every row: in a whole build, in the part listed before
+// the first build is done, and with the turns a session's server gave the rows of
+// (ledgerfeed.js), which come with their totals.
 import { afterEach, expect, test } from "bun:test";
 import { setup, fakeMachine, fixture, pane, unsliced } from "./render-harness.js";
 import { claudeOn, cleanup, endServer, idle, paneOn, session, waitFor } from "./endwin-harness.js";
@@ -13,7 +13,7 @@ setup();
 afterEach(cleanup);
 
 // The ledger built anew, any walk of the rows its join made throwing until it is done.
-// Returns the ledger, and the headings the join collected.
+// Returns the ledger, and the array the join was given to take the headings.
 function builtWithoutWalking(v) {
   for (const f of ["ledgerMemo", "ledgerJob"]) v[f] = null;
   const join = v.ledgerJoin;
@@ -55,7 +55,7 @@ test("a whole build and the part listed before it count their totals from the he
   counted(part);
 }, 60000);
 
-test("the turns whose rows came from the server are in the totals, counted from their headings", async () => {
+test("the turns whose rows came from the server are in the totals, with no pass over every row", async () => {
   const m = fakeMachine("m1");
   claudeOn(m, session(130));
   endServer("m1");
@@ -71,6 +71,6 @@ test("the turns whose rows came from the server are in the totals, counted from 
   const got = builtWithoutWalking(v);
   expect(got.L.feeding).toBe(false);
   expect(got.L.totals.turns).toBe(130);
-  expect(got.heads.filter((h) => h.old).length).toBe(80);
-  counted(got);
+  expect(headings(got.L).filter((h) => h.old).length).toBe(80);
+  expect(got.L.totals).toEqual(ledgerTotals(got.L.rows));
 }, 60000);
