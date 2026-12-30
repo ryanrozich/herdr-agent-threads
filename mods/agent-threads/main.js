@@ -128,7 +128,7 @@ import {
   rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, isShown, agentReplied, countLabel,
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, linkify, escapeMd,
   quoteText, inReply, atLeast, quoteForeground, canQuote, QUOTE_WAIT, QUOTE_LONG, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, toastStyle, floatStyle, toastTone, TOAST_TONES, over, bubbleStyle, bubbleValue, BUBBLES,
-  thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
+  thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, MD_MAX, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
   REWRAP_PAUSE_MS, resizing, keySheet, keyColumns, keyColumnH, modKeys, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
 import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, commandName, openerSelf, openerPlan, aloneColumn, TO_CHAT, IN_PALETTE } from "./ui.js";
@@ -8125,7 +8125,7 @@ export default class Threads extends View {
       // the text as written. A return to a pin lands at the start of its item.
       // A table is an item of its own ("table"), so it can run wider than the reading line.
       const parts = mdChunks(md).flatMap((src) => splitTables(src));
-      cut.push({ seg, i, parts: parts.map(({ text: src, table }) => ({ src, table, lk: plain ? { md: src, links: 0 } : parts.length === 1 && linked?.[i] && src === seg.text ? linked[i] : this.linkOne(src) })) });
+      cut.push({ seg, i, parts: parts.map(({ text: src, table }) => ({ src, table, lk: plain ? { md: src, links: 0 } : parts.length === 1 && linked?.[i] && src === seg.text ? linked[i] : this.linkPart(src) })) });
     });
     return { cut, left };
   }
@@ -8146,9 +8146,12 @@ export default class Threads extends View {
       return { segs, ...this.cutReply(key, segs, true) };
     }
     const t0 = now();
+    const spent = this.shapeSpent ?? 0;
+    const late = this.otherLeft ?? 0;
     const made = { key, text, ver, segs, ...this.cutReply(key, segs) };
-    this.cutKept = made;
-    this.shapeSpent = (this.shapeSpent ?? 0) + (now() - t0);
+    // Not kept with a part whose links are for the next frame (linkPart).
+    if ((this.otherLeft ?? 0) === late) this.cutKept = made;
+    this.shapeSpent = spent + (now() - t0);
     return made;
   }
 
@@ -9609,7 +9612,8 @@ export default class Threads extends View {
     let chars = 20000;
     let matches = 25;
     const out = segs.map((seg) => {
-      if (seg.kind !== "md" || chars <= 0 || matches <= 0) { chars -= seg.text.length; return seg.kind === "md" ? { md: seg.text, links: 0 } : null; }
+      // One that is drawn in parts has its links found in each (linkPart), not here for nothing.
+      if (seg.kind !== "md" || chars <= 0 || matches <= 0 || seg.text.length > MD_MAX) { chars -= seg.text.length; return seg.kind === "md" ? { md: seg.text, links: 0 } : null; }
       const r = linkify(seg.text, this.links, ctx, { maxChars: chars, maxMatches: matches });
       chars -= seg.text.length;
       matches -= r.links;
@@ -9646,6 +9650,30 @@ export default class Threads extends View {
   // What link rules fill {repo} and {owner} from: the terminal's origin, with its host.
   linkCtx() { return { repo: this.remote.repo, owner: this.remote.owner, host: this.remote.host ?? null }; }
   repoSig() { return this.remote.repo ? `${this.remote.host ?? ""}/${this.remote.repo}` : ""; }
+  // A part of a reply with its links, kept for the parts used last: every build of the open turn's
+  // rows asks, and one that Herdr stopped goes on from the parts it had. Past the draw's reshaping
+  // time (SHAPE_MS) a part shows as written, and the next frame links it.
+  linkPart(md) {
+    if (!this.links.length) return { md, links: 0 };
+    const ver = `${this.linksVer}|${this.links.length}|${this.repoSig()}|${this.remote.owner ?? ""}`;
+    if (this.partLinks?.ver !== ver) this.partLinks = { ver, map: new Map() };
+    const { map } = this.partLinks;
+    let made = map.get(md);
+    if (made) map.delete(md);
+    else {
+      if ((this.shapeSpent ?? 0) > this.shapeMax()) {
+        this.shapeLeft = (this.shapeLeft ?? 0) + 1;
+        this.otherLeft = (this.otherLeft ?? 0) + 1;
+        return { md, links: 0 };
+      }
+      const t0 = now();
+      made = this.linkOne(md);
+      this.shapeSpent = (this.shapeSpent ?? 0) + (now() - t0);
+      if (map.size >= MD_MEMO) map.delete(map.keys().next().value);
+    }
+    map.set(md, made);
+    return made;
+  }
   linkOne(md) { return this.links.length ? linkify(md, this.links, this.linkCtx()) : { md, links: 0 }; }
 
   // Focuses the terminal this pane reads, by its pane id: pane.focus {terminal} prefers the

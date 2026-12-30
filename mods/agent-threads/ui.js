@@ -349,8 +349,12 @@ export const MD_MAX = 3500;
 // UTF-8 bytes in a string, by UTF-16 unit: four for a surrogate pair, three for a lone
 // surrogate, as TextEncoder counts. A for...of walk over the string cost 36 ms for a 34 KB
 // reply in Herdr's QuickJS.
+// A character takes 2 us in Herdr's engine, a pattern a tenth of that: text of plain ASCII, most
+// of it, is known by one search.
+const WIDE = /[^\x00-\x7f]/;
 function utf8Len(s) {
   let n = s.length;
+  if (!WIDE.test(s)) return n;
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
     if (c < 0x80) continue;
@@ -369,19 +373,34 @@ const FENCE = /^(\s*)(`{3,}(?=[^`]*$)|~{3,})/;
 // Whether a line closes the fence `open` (a FENCE match): the same character, at least as many,
 // nothing after but space, and at most 3 columns further in than the opening line.
 const endsFence = (line, open) => closesFence(dropIndent(line, indentOf(open[1])), open[2]);
-// Pieces joined by sep into runs of at most max UTF-8 bytes (a longer piece alone). Each run's
-// length is kept as it grows: measuring the whole run again for every piece made a reply with
-// long tables cost more than Herdr's time for a draw.
+// Whether text takes more than max UTF-8 bytes. A character takes one to three (a pair of two
+// takes four), so its length alone mostly says it.
+const tooLong = (s, max) => s.length > max || (s.length * 3 > max && utf8Len(s) > max);
+// Pieces joined by sep (ASCII) into runs of at most max UTF-8 bytes (a longer piece alone). Each
+// run's length is kept as it grows: measuring the whole run again for every piece made a reply
+// with long tables cost more than Herdr's time for a draw. Bytes are counted only where the
+// length in characters does not say whether a piece still fits.
 function packed(pieces, sep, max) {
   const out = [];
-  const sepLen = utf8Len(sep);
   let chunk = [];
-  let len = 0;
+  let chars = 0;
+  let bytes = 0; // of the first `known` pieces of the run
+  let known = 0;
   for (const p of pieces) {
-    const pLen = utf8Len(p);
-    if (!chunk.length) { chunk = [p]; len = pLen; }
-    else if (len + sepLen + pLen > max) { out.push(chunk.join(sep)); chunk = [p]; len = pLen; }
-    else { chunk.push(p); len += sepLen + pLen; }
+    if (chunk.length) {
+      const n = chars + sep.length + p.length;
+      let fits = n <= max;
+      if (fits && n * 3 > max) {
+        for (; known < chunk.length; known++) bytes += (known ? sep.length : 0) + utf8Len(chunk[known]);
+        fits = bytes + sep.length + utf8Len(p) <= max;
+      }
+      if (fits) { chunk.push(p); chars = n; continue; }
+      out.push(chunk.join(sep));
+    }
+    chunk = [p];
+    chars = p.length;
+    bytes = 0;
+    known = 0;
   }
   if (chunk.length) out.push(chunk.join(sep));
   return out;
@@ -434,7 +453,7 @@ export function tableNeed(md, charW) {
 
 export function mdChunks(md, max = MD_MAX) {
   const text = String(md ?? "");
-  if (utf8Len(text) <= max) return [text];
+  if (!tooLong(text, max)) return [text];
   const blocks = [];
   let cur = [];
   let fence = null;
@@ -445,7 +464,7 @@ export function mdChunks(md, max = MD_MAX) {
     cur.push(line);
   }
   if (cur.length) blocks.push(cur.join("\n"));
-  const pieces = blocks.flatMap((b) => (utf8Len(b) <= max ? [b] : splitBlock(b, max) ?? packed(wordsIn(b.split("\n"), max), "\n", max)));
+  const pieces = blocks.flatMap((b) => (!tooLong(b, max) ? [b] : splitBlock(b, max) ?? packed(wordsIn(b.split("\n"), max), "\n", max)));
   return packed(pieces, "\n\n", max);
 }
 
@@ -493,7 +512,41 @@ function splitBlock(b, max) {
   return [...rest(pre), ...own, ...(tail.length ? splitBlock(tail.join("\n"), max) ?? rest(tail) : [])];
 }
 // Lines, with any line longer than the room split at words.
-function wordsIn(ls, room) { return ls.flatMap((l) => (utf8Len(l) <= room ? [l] : packed(l.match(/\S+\s*/g) ?? [l], "", room))); }
+function wordsIn(ls, room) { return ls.flatMap((l) => (tooLong(l, room) ? cutWords(l, room) : [l])); }
+// A line in pieces of at most room UTF-8 bytes that start at a word (a longer word alone, with the
+// space after it), as many words in each as fit. Found from the place where the room ends, back to
+// the word there: taken word by word, the 6,000 characters of one paragraph were 25 ms in Herdr.
+const SPACE = /\s/;
+const WORD = /\S+\s*/y;
+function cutWords(l, room) {
+  let at = l.search(/\S/);
+  if (at < 0) return [l];
+  const out = [];
+  while (at < l.length) {
+    let end = fitEnd(l, at, room);
+    if (end < l.length) {
+      while (end > at && !(SPACE.test(l[end - 1]) && !SPACE.test(l[end]))) end--;
+      if (end === at) { WORD.lastIndex = at; end += WORD.exec(l)[0].length; }
+    }
+    out.push(l.slice(at, end));
+    at = end;
+  }
+  return out;
+}
+// The furthest end of the text from `at` that takes at most room UTF-8 bytes.
+function fitEnd(l, at, room) {
+  const end = Math.min(l.length, at + room);
+  if (!WIDE.test(l.slice(at, end))) return end;
+  let n = 0;
+  for (let i = at; i < end; i++) {
+    const c = l.charCodeAt(i);
+    const pair = c >= 0xd800 && c < 0xdc00 && l.charCodeAt(i + 1) >= 0xdc00 && l.charCodeAt(i + 1) < 0xe000;
+    n += c < 0x80 ? 1 : c < 0x800 ? 2 : pair ? 4 : 3;
+    if (n > room) return i;
+    if (pair) i++;
+  }
+  return end;
+}
 
 // Herdr's Markdown reads $…$ as inline math and shows the text between as written, so a
 // **bold** span between two prices keeps its asterisks. Dollar signs outside code are
