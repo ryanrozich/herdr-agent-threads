@@ -16,6 +16,7 @@
 // session. caps: the server's capabilities (hello).
 import { claimRead, cutHead, deadRead, dropRead, droppedOf, dropLook, forgetSize, freshSums, growHead, measure, openTail, releaseRead, sharers, shiftKey, startOf, sumsBefore, tailNote, tailOf, takeSums } from "./budget.js";
 import { feedAgain, feedReset } from "./ledgerfeed.js";
+import { goOut, isOut } from "./oneout.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
 import { firstKey, heldBefore } from "./core/held.js";
 import { apply } from "./core/turns.js";
@@ -425,14 +426,16 @@ export async function loadOlder(s, io, limit = WIN_PAGE) {
 // (what the asking pane was reaching for, once it is held: { n, ...what reach was given }). A
 // reach of another pane's is left for that pane to land (paneCheck), and one that no longer
 // stands (its reader moved, its pane went) ends here.
-export async function pageOlder(s, io, limit, waits = OLDER_WAIT) {
+export async function pageOlder(s, pane, limit, waits = OLDER_WAIT) {
   const w = winOf(s);
-  if (w.out) return { got: "moved", pause: 0, land: null };
-  w.out = true;
+  if (isOut(w)) return { got: "moved", pause: 0, land: null };
+  const { io, end } = goOut(w, pane, ["ask", "big"]);
   let got = "failed";
-  try { got = await loadOlder(s, io, limit); } catch { got = "failed"; } finally { w.out = false; }
-  // The window this was asked for is gone (a restart): its state is not this page's to change.
-  if (WIN.get(s) !== w) return { got: got === "came" ? "came" : "moved", pause: 0, land: null };
+  let own = true;
+  try { got = await loadOlder(s, io, limit); } catch { got = "failed"; } finally { own = end(); }
+  // The window this was asked for is gone (a restart), or this page was taken for lost and another
+  // is out: the state is not this page's to change.
+  if (WIN.get(s) !== w || !own) return { got: got === "came" ? "came" : "moved", pause: 0, land: null };
   let pause = 0;
   if (got === "other") w.others++;
   else if (got === "failed" || got === "came") w.others = 0;
@@ -559,7 +562,7 @@ export function olderPlan(p, s, { caps, all = false, room = true } = {}) {
   if (!canPage(s, caps)) return null;
   const cut = droppedOf(s);
   const w = WIN.get(s);
-  if (w?.out || busy(w) || (w?.wait ?? 0) > Date.now() || halted(p, w)) return null;
+  if (isOut(w) || busy(w) || (w?.wait ?? 0) > Date.now() || halted(p, w)) return null;
   // A turn reached for that is held already is no reach (its pane lands it, paneCheck).
   const floor = w?.floor && w.floor <= cut && (!w.by || w.by === p) && stands(s, w) ? w.floor : 0;
   if (floor) return room ? { limit: Math.min(WIN_BULK, cut - floor + 1) } : { stop: floor };
@@ -611,7 +614,7 @@ export function letGo(s, caps, pane = null, feed = true) {
   let extra = s.turns.length - WIN_KEEP;
   if (extra <= WIN_PAGE) return 0;
   const w = WIN.get(s);
-  if (w?.out || busy(w) || w?.floor) return 0;
+  if (isOut(w) || busy(w) || w?.floor) return 0;
   for (const p of panesOn(s, pane)) extra = Math.min(extra, pinSpare(p, s));
   if (extra <= WIN_PAGE) return 0;
   for (const p of panesOn(s, pane)) {

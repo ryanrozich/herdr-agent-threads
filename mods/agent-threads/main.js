@@ -4148,7 +4148,7 @@ export default class Threads extends View {
       const addr = serverAddr(s.file);
       const caps = capsOn(s.on);
       const io = {
-        caps, far: Boolean(s.on), senders: this.feedSenders(), room: () => (this.mem ? makeRoom(s) : Infinity),
+        pane: this, caps, far: Boolean(s.on), senders: this.feedSenders(), room: () => (this.mem ? makeRoom(s) : Infinity),
         ask: (op, f) => rpcOn(s.on, op, { ...addr, ...f }, this),
         live: () => !this.forgotten && this.sessions.includes(s),
         sleep: (ms) => cx.sleep(ms),
