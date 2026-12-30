@@ -13701,6 +13701,7 @@ export default class Threads extends View {
   probe(t, due) {
     this.hlCur = false;
     const hash = (x) => { let h = 5381; for (let i = 0; i < x.length; i++) h = ((h * 33) ^ x.charCodeAt(i)) >>> 0; return h.toString(36); };
+    const box = div().absolute().top(0).left(0).w(this.width).h(0).overflow_hidden().opacity(0);
     const p = this.probing;
     // Before the first part: a part's own links count as reshaping too.
     if (p) p.alone = (this.shapeSpent ?? 0) + (this.buildSpent ?? 0) < 1;
@@ -13709,15 +13710,13 @@ export default class Threads extends View {
       if (p && !this.probeRoom(parts.length)) { if (!parts.length) this.probeWaits = (this.probeWaits ?? 0) + 1; this.probeUntry(parts.length); break; }
       const t0 = now();
       if (p) { p.begun++; p.at = t0 - (this.renderAt ?? 0); }
-      const part = this.partContent(t, r, true);
+      const el = v_flex().id(`th-probe-${r.key}-${hash(sig)}`).flex_none().w(this.inner())
+        .on_size_change((size, cx) => this.probed(r.key, sig, size, cx));
+      parts.push(el.child(this.partContent(t, r, true)));
       if (p) { p.at = 0; this.probeCost = Math.max(now() - t0, (this.probeCost ?? 0) * 0.8); }
       this.probeWaits = 0;
-      parts.push(v_flex().id(`th-probe-${r.key}-${hash(sig)}`).flex_none().w(this.inner())
-        .on_size_change((size, cx) => this.probed(r.key, sig, size, cx))
-        .child(part));
     }
-    return div().absolute().top(0).left(0).w(this.width).h(0).overflow_hidden().opacity(0)
-      .child(v_flex().w(this.width).children(parts));
+    return box.child(v_flex().w(this.width).children(parts));
   }
 
   // LATEST UPDATE, collapsed: its box shows whole 21 px lines up to LATEST_LINES, and Show
