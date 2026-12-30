@@ -106,8 +106,12 @@ test("Home on a session above a /clear whose server was replaced loads and selec
   const { st, v, cx, old, now } = await above();
   const held = old.turns.slice();
   st.replace();
-  v.action("first", cx);
-  expect(await pageUntil(v, cx, () => droppedOf(old) === 0, null, 40, old)).toBe(true);
+  // The clock held, so the comparing is not cut short (ALIKE_MS) by a stall of the test machine.
+  const still = spyOn(performance, "now").mockReturnValue(performance.now());
+  try {
+    v.action("first", cx);
+    expect(await pageUntil(v, cx, () => droppedOf(old) === 0, null, 40, old)).toBe(true);
+  } finally { still.mockRestore(); }
   expect(prompts(old)).toEqual(range(1, 130));
   expect(v.sel).toBe("0:1");
   expect(runOf(old)).toBe("endwin-2");

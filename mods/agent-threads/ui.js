@@ -3610,6 +3610,8 @@ export function nameStep(current, mark, want, at = Date.now()) {
 // pinnedByTerminal shared("threads.pinnedByTerminal"), sideIds the Pinned and Trajectory
 // panes, side whether this copy is one of them, name the command.
 export const TO_CHAT = new Set(["pinned", "filter", "outline", "agents"]);
+// The mod's own commands that the command palette lists (mod.json).
+export const IN_PALETTE = new Set(["filter", "latest", "outline", "agents", "focus", "copy", "pin", "keys", "settings"]);
 // The Inspector's command is "inspector"; "trajectory", its name before, is the same command,
 // so a keys.json entry written for it still works. commandName gives the name the mod acts on.
 export function commandName(name) {
