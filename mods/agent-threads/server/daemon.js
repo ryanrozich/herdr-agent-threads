@@ -16,7 +16,7 @@
 // both ends agree when the terminal's environment and the app's differ. A socket path over 100 bytes (macOS takes 104, and its temp folders are long) moves
 // to /tmp/agent-threads-<uid>/<h>-<hash>.sock, h from the home, refused when that folder is a
 // link or another user's.
-import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { connect, createServer as listen } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -103,7 +103,9 @@ export function runDir({ env = process.env, hash = HASH } = {}) {
 }
 export function paths(opts) {
   const { dir, sock } = runDir(opts);
-  return { dir, sock, lock: `${sock}.lock`, pid: `${sock}.lock/pid`, ws: `${sock}.lock/ws.json` };
+  // old: where this process moves a dead daemon's lock before it removes it (takeOver).
+  const old = `${sock}.lock.${process.pid}`;
+  return { dir, sock, lock: `${sock}.lock`, pid: `${sock}.lock/pid`, ws: `${sock}.lock/ws.json`, old, oldPid: `${old}/pid`, oldWs: `${old}/ws.json` };
 }
 
 // The box of the daemon's long-lived client (follow.js), where core/rpc.sh leaves a request: a
@@ -151,6 +153,31 @@ function dropOwn(which = ["sock", "pid", "lock"]) {
   if (which.includes("lock")) { try { rmdirSync(p.lock); } catch {} }
 }
 
+// Which lock folder is there, or null: its inode and the time something was last put in it, which
+// a daemon's writes change and a rename does not.
+function lockId(at = "lock") {
+  try { const st = lstatSync(paths()[at]); return `${st.ino}.${st.mtimeMs}`; } catch { return null; }
+}
+// Takes away the dead daemon's lock that lockId named was. Two daemons can find one dead at the
+// same time, and the first can hold a new lock by the time the second gets here, so the folder is
+// moved to a name of this process's own, which only one of them can do, and looked at there: a
+// lock that is not the dead one goes back to its daemon. The socket stays: only the daemon that
+// holds the lock removes it (main).
+function takeOver(was) {
+  const p = paths();
+  dropOld();
+  if (was == null || lockId() !== was) return;
+  try { renameSync(p.lock, p.old); } catch { return; }
+  if (lockId("old") === was) dropOld();
+  else { try { renameSync(p.old, p.lock); } catch {} }
+}
+function dropOld() {
+  const p = paths();
+  try { unlinkSync(p.oldWs); } catch {}
+  try { unlinkSync(p.oldPid); } catch {}
+  try { rmdirSync(p.old); } catch {}
+}
+
 const alive = (pid) => {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; }
 };
@@ -182,8 +209,9 @@ function answers(sock) {
 // there: it is waited on until it names a pid or is no longer young, so the second is taken over
 // within the client's 3 s rather than left to block every start.
 async function takeLock() {
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < 3; i++) {
     if (writePid()) return true;
+    const was = lockId();
     let pid = lockOwner();
     const until = Date.now() + LOCK_YOUNG_MS + 200;
     while (!pid && lockAge() < LOCK_YOUNG_MS && Date.now() < until) {
@@ -194,8 +222,8 @@ async function takeLock() {
       if (lockAge() < LOCK_YOUNG_MS) return "other";
       if (pid && (await answers(paths().sock))) return "other";
     }
-    // A dead daemon's lock (only daemons make it): its files go, and the lock is taken again.
-    dropOwn();
+    // A dead daemon's lock (only daemons make it): it goes, and the lock is taken again.
+    takeOver(was);
   }
   return false;
 }
