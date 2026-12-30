@@ -199,6 +199,14 @@ export function dbOfFile(file) {
   return i < 0 ? f : f.slice(0, i);
 }
 
+// A folder watch and locate.sh name files under the folder's real path (real). The pane knows
+// them under the path it watches (dir), which may go through a symlink: paths under real,
+// spelled under dir, so that they compare as strings.
+export function underDir(paths, real, dir) {
+  if (!real || real === dir) return paths;
+  return paths.map((p) => (p.startsWith(`${real}/`) ? `${dir}${p.slice(real.length)}` : p));
+}
+
 // Whether a folder watch's changed paths touch this session's file. OpenCode writes to the
 // database's -wal file next to it.
 export function fileChanged(file, changed) {

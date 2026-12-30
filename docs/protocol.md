@@ -83,7 +83,7 @@ Every op but `hello`, `cancel`, `unsubscribe` and `ack` names its session with t
 | `harness` | The agent that wrote it: `claude`, `codex`, `opencode`, `pi`, `cursor` or `antigravity`. |
 | `db`, `oid` | For `opencode` only, and needed there: the database's path and the session's id in it. |
 
-The server reads a session the first time it is named and keeps it in memory. The sessions it holds may take about 256 MiB of memory together. Past that it lets go of the one used longest ago first, but never of one used within the last minute, and never of the one used last. When a request that reads the file (`open`, `turns`, `follow`, a first page of `ledger` or `search`) names a session it still holds, it reads on from where the last read ended, so what the file gained since is in the answer. A cursor from before that is answered as replaced (see "Cursors").
+The server reads a session the first time it is named and keeps it in memory. The sessions it holds may take about 256 MiB of memory together. Past that it lets go of the one used longest ago first, but never of one used within the last minute, and never of the one used last. When a request that reads the file (`open`, `turns`, `follow`, a first page of `ledger` or `search`, a `turn` by an id the server does not hold) names a session it still holds, it reads on from where the last read ended, so what the file gained since is in the answer. A cursor from before that is answered as replaced (see "Cursors").
 
 ## Cursors
 
@@ -110,6 +110,7 @@ Says what the server is and what it can do. It is the one op a client may send w
 | `versions` | Optional. Every version the client speaks, a list of 1 to 16 integers. The server picks the highest it also speaks. With `versions`, the request's `v` is not read and may be left out. |
 | `hash` | Optional string: the mod version of the client. The server does not use it. |
 | `client` | Optional string: the client's name. The server does not use it. |
+| `stats` | Optional boolean (revision 2). `true`: the reply has the server's counters, `stats`. A server from before it leaves it out in version 1 and refuses it by name in version 2. |
 
 Reply:
 
@@ -127,13 +128,15 @@ Reply:
 | `capabilities` | One entry for each op this connection can send, by name: `rev`, the op's revision, an integer from 1 that rises when the op gains a field, and the bounds of its fields (the table below). A client uses an op only when it is listed, and keeps its own way of doing the work otherwise. |
 | `codes` | Every error code the server can answer (see "Errors"). |
 | `deadline_max` | The longest `deadline_ms`, 120,000. |
-| `pushes` | The kinds of push this connection can get after `subscribe`: empty on a line, and the five kinds over the WebSocket. |
+| `stats` | Only with `stats: true`: counts, sizes in bytes and times in milliseconds since the server started, with no session's id, path or text. `up_ms`: how long it has run. `fresh`: sessions read from nothing to their end, how many (`n`), how many of those it had let go of since their last read (`again`), their time together (`ms`) and the longest (`max_ms`), tries that failed on the way included, and their files' `bytes` (an OpenCode session has no file of its own and adds none). `fresh.failed`: how many such tries failed. `memory`: `open` requests, and `turns` requests for a first page with no `since`, that found the session read already. One whose file was replaced since counts in `fresh` too. `dropped`: sessions let go of for the memory budget, `n` and about their `bytes` in memory. `held`: the sessions it holds now, the same. |
+| `pushes` | The kinds of push this connection can get after `subscribe`: empty on a line, and the six kinds over the WebSocket. |
 
 | Op | Bounds in its `capabilities` entry |
 | --- | --- |
 | `hello` | `max_versions` |
 | `open` | `wait_max`, `wait_default`; `senders_max`, `rule_chars` (revision 2, which has `senders`) |
-| `turns` | `wait_max`, `wait_default`, `max_min`, `max_max`; `limit_max`, `limit_default` (revision 2, which has `from: "end"`; revision 3 has `before`) |
+| `turns` | `wait_max`, `wait_default`, `max_min`, `max_max`; `limit_max`, `limit_default` (revision 2, which has `from: "end"`; revision 3 has `before`, revision 4 has `fill`) |
+| `turn` | `max_min`, `max_max` (revision 2; revision 3 has `turn_id`) |
 | `detail` | `max_min`, `max_max` (revision 2) |
 | `calls` | `max_ids` |
 | `follow` | `wait_max`, `page_min`, `page_max` (revision 2, which has `page`) |
@@ -146,7 +149,7 @@ Reply:
 | `export` | `atif` (the version of the trajectory form, `ATIF-v1.7`), `max_min`, `max_max` |
 | `pins` | `limit` (the most pins a session has in the pane, 7) |
 | `pins.save` | `limit`, `max_bytes` |
-| `subscribe` | `credits_default`, `credits_max` |
+| `subscribe` | `credits_default`, `credits_max`; `sv`, `max_q` (revision 2, which has `search`) |
 
 A server from before `capabilities` answers the fields above it only. A client that finds no `capabilities` treats every op in `ops` as revision 1, and sends neither `cancel` nor `deadline_ms`.
 
@@ -186,7 +189,7 @@ A turn too large to fit in one reply beside the header comes as `{ "n": 7, "big"
 
 #### From the newest turn
 
-Five more optional fields page a session from its end. A request without them is answered as above.
+Six more optional fields page a session from its end. A request without them is answered as above.
 
 | Request field | Value |
 | --- | --- |
@@ -195,12 +198,15 @@ Five more optional fields page a session from its end. A request without them is
 | `summary` | `true`: each turn comes as a summary. It works from either end. |
 | `after` | With `from: "end"` and no `next`: the `tail.size` of the tail page the client has (see below). |
 | `before` | With `from: "end"` and no `next` or `after`: a turn's number, an integer of 2 or more. The page ends at the turn before it (revision 3). |
+| `fill` | With `from: "end"`: how many bytes of turns to aim for, 65,536 to 1,048,576 (revision 4). |
 
 The reply has `from: "end"` too. A server from before these fields ignores them and answers from the top, without `from`, so a client can tell which it got.
 
 The turns are the newest `limit`, oldest first, fewer when they would pass the reply's limit in bytes. `next` is a token for the page before them, `null` when the page starts at turn 1. Send it back with `from: "end"`.
 
 A client that holds a session's turns from number `n` on, and no token for the page before them (it let go of older turns it once had, or the token is from before the session was read again), asks with `before: n`. The reply is the page a `next` token would give, of the session as it is now, with its `cursor`: the turns up to `n - 1`, or up to the last turn when the session has fewer. The server waits up to `wait_ms` for the whole session, since a number means nothing before that, and answers no turns with `count: null` when the wait runs out. A server whose `turns` is under revision 3 does not have `before`: on version 1 it ignores the field and answers its newest page, and on version 2 it refuses the request with `bad_request`, as it does any field an op does not have. So a client asks only when hello says revision 3, and checks that the page ends at `n - 1`.
+
+With `fill` the page takes turns from the newest until one more would pass that many bytes. The newest goes whatever its size, so a page always gets somewhere. It is for a client on a slow link, where `max` alone does not serve: a turn over `max` comes as `{ "n", "big": true }`, a few bytes, so a page of large turns would still name all `limit` of them, each to be fetched whole. Under `fill` such a turn counts for its real size. On a tail page (below) `fill` sets `max` aside, since a tail's turn cannot be fetched in pieces. A server under revision 4 ignores `fill` on version 1 and refuses it on version 2, so a client asks only when hello says revision 4.
 
 `rest` is what the page leaves out, the turns before it: `count`, `size` (about the characters of those turns' JSON), and `first` and `last`, the first and last of their times in milliseconds, each `null` when no turn has one.
 
@@ -225,9 +231,11 @@ Answers one turn as text, in pieces that fit a reply.
 
 | Request field | Value |
 | --- | --- |
-| `n` | The turn's number, from 1. |
+| `n` | The turn's number, from 1. Not needed, and not read, with a `turn_id`. |
 | `at` | Optional. The place in the text to start from, 0 when not given. |
 | `tv` | Optional. The `tv` the first piece gave, sent with every later piece. |
+| `max` | Optional. The most bytes one piece's reply takes, 65,536 to 1,048,576 (revision 2; revision 1 ignores it). |
+| `turn_id` | Optional (revision 3). The turn's stable id, a string, which names the turn in place of `n`. |
 
 Reply: `n`, `json` (a piece of the turn's JSON text), `at` (where the piece starts), `of` (the whole text's length) and `tv` (the turn's version this text is of).
 
@@ -236,6 +244,14 @@ Reply: `n`, `json` (a piece of the turn's JSON text), `at` (where the piece star
 Join the pieces until their lengths add up to `of`, then parse the text as one wire-form turn. Every later piece must come back with the same `tv` as the first. When it does not, the server no longer has that version's text: start the turn over from `at` 0.
 
 An `n` past the last turn answers `bad_request`.
+
+A turn's number can change when the agent rewrites its transcript. Its stable id is made from the turn itself: the prompt's time in whole seconds since 1970 (`-` when it has none), a hash of the prompt (`w:` and what started it, for work that started by itself), and which of the turns with the same two it is, from 1, joined by `|`. It is the id a pin is kept under, and `core/ids.js` makes it. It changes only when the prompt or its time does, or when an earlier turn with the same two comes or goes.
+
+With a `turn_id`, once the session was read to its end, a turn the server holds is answered as of its last read of the file, without reading it again: `n` in the reply is the number the turn had then. The reply to the first piece (`at` 0) also has `cursor` (what the text is as of, see "Cursors"), `loaded` and `missing`, as `turns` gives them. `turns` or `follow` from that cursor brings what changed since. Send the same `turn_id` with every later piece.
+
+When the server holds no turn with the id, it first reads what the file gained, for up to 20 seconds. If there is still none, it answers `n: null`, with an empty `json` and `tv: null`, which is not an error. With `loaded: true` the session has no such turn. With `loaded: false` the read was not done in that time: ask again. A later piece can be answered this way too, without `loaded` and `missing`, when the turn went in between: start over from `at` 0.
+
+The revisions before 3 do not have `turn_id`. They answer turn `n` in version 1 and refuse the field with `bad_request` in version 2, so send it only when `capabilities` lists `turn` with `rev` 3 or more.
 
 ### `calls`
 
@@ -246,7 +262,7 @@ Answers the inputs and results of tool calls, as `core/calls.sh` prints them.
 | `ids` | A list of 1 to 20 call ids. |
 | `tail` | Optional boolean. Read only the end of the transcript, for a call still running. |
 
-Reply: `code` (the script's exit code), `stdout` (one JSON line per part found: `{"id","k":"in","ts","in"}` for a call and `{"id","k":"out","ts","err","out","lines"}` for its result), `stderr` (at most 2,000 characters) and `rest`.
+Reply: `code` (the script's exit code), `stdout` (one JSON line per part found: `{"id","k":"in","ts","in"}` for a call and `{"id","k":"out","ts","err","out","lines"}` for its result, with `"chars"`, its whole length in characters, when that is 24,576 or more), `stderr` (at most 2,000 characters) and `rest`.
 
 When the output does not fit in one reply, `stdout` keeps whole lines only, and `rest` lists the ids left out. Ask for those again.
 
@@ -419,7 +435,7 @@ A heading (`trh`) also has:
 | `going` | The turn is running (the request said `going` and this is the newest turn). |
 | `timed` | Its steps have times. When `false` every step's `start` and `dur` is `null`. |
 | `interrupted` | The turn was interrupted. |
-| `agent` | The prompt came from another agent, not the user. |
+| `agent` | The prompt is not the user's: another agent sent it, or a sender rule marked it (its step has `rule`). |
 | `stale`, `lastAt` | The turn has no end and is not running, and when its last event was recorded (milliseconds since 1970, else `null`). |
 | `reading` | The session is still being read and this is the last turn read so far. |
 | `partial` | The turn has calls the reader did not keep, so `fails` is a least count. |
@@ -441,7 +457,8 @@ A step (`tr`) also has:
 | `out` | For a call: the first line of its result, when the reader kept one. |
 | `by` | For a `text` or a `reply`: the model response that wrote it. A string is that response's id, the key of its count in the turn's `usage` (which may not hold it: a response with no count); a number is its place among the turn's token counts (the values of `usage`, in order), for an agent whose session does not name a text's response. Left out when the session does not say. |
 | `sub` | For a subagent call: `{ "state", "tokens", "span" }`. `span` is the time in ms from the call's line to its result's, or `null` when either has no time; the row's `dur` is the subagent's own figure for its run where it gave one, which can be longer. A row from a server before `span` has none. |
-| `sender` | For a prompt from another agent: its name, else `null`. |
+| `sender` | For a prompt from another agent, or one a sender rule marked: the sender's name, else `null`. |
+| `rule` | `true` for a prompt typed in the terminal that a sender rule marked as an agent's. A row from a server before this field has none. |
 | `notice` | `true` for a turn that started by itself (a task notification, a goal). |
 | `open` | `true` for a call with no result yet. |
 | `noResult` | `true` for a subagent whose outcome was not recorded. |
@@ -655,9 +672,9 @@ The machine's daemon also listens on a WebSocket, for a client on the same compu
 
 The call connects to the daemon's socket before it prints, so the file of a daemon that was killed is not given out. It exits 7 when no daemon answers.
 
-**The first message** on a connection is `hello` with the token, `{ "id": "h", "v": 1, "op": "hello", "token": "…" }`. Any other first message, or another token, answers the error `bad_token`, and the server closes the connection. So does a connection that sends no good hello within 5 seconds.
+**The first message** on a connection is `hello` with the token, `{ "id": "h", "v": 1, "op": "hello", "token": "…" }`. Any other first message, or another token, answers the error `bad_token`, and the server closes the connection. A connection that sends no good hello within 5 seconds of its handshake, or within 10 seconds of connecting, is closed too. `hello`'s reply names the server's process and run (`pid`, `gen`). When they are not the ones in the file, another program has the port of a server that is gone: close the connection and read the file again.
 
-**Limits.** A message from the client over 8,388,608 bytes (8 MiB) closes the connection. Replies keep the reply limit of a line, and a push is under it too.
+**Limits.** From its handshake up to its hello a connection may send 4,096 bytes in all, that message, its frames' heads and any pings included. At most 64 connections without a good hello stay open, plain HTTP ones counted: a new one closes the oldest. After it a message from the client may be 8,388,608 bytes (8 MiB). A longer one closes the connection with the code 1009, as soon as its length is announced. Replies keep the reply limit of a line, and a push is under it too.
 
 ### `subscribe`
 
@@ -667,10 +684,11 @@ Starts pushes for one session. A connection can hold several subscriptions.
 | --- | --- |
 | `cursor` | A cursor or `null`: how far the client has read. With `null` the first push carries every turn. |
 | `credits` | Optional. How many pushes the connection may have out that the client has not acknowledged, an integer from 1 to 6. 4 when not given. It is one number for the whole connection, and the last `subscribe` that gives it sets it. |
+| `search` | Optional, or `null`. An object, `{ "q": "error" }`: push the matches of these words in place of the session's turns (see "A search's pushes"). Revision 2. |
 
-Reply: `sub` (the subscription's number, for its pushes and for `unsubscribe`) and `credits` (the connection's number now).
+Reply: `sub` (the subscription's number, for its pushes and for `unsubscribe`) and `credits` (the connection's number now). With `search` also `sv`, the search version.
 
-A push follows whenever the session is past the subscription's cursor:
+A push follows whenever the session is past the subscription's cursor (with `search`, see "A search's pushes"):
 
 ```json
 { "v": 1, "push": 1, "sub": 1, "kind": "appended", "since": null, "ok": { } }
@@ -688,13 +706,44 @@ A push follows whenever the session is past the subscription's cursor:
 | --- | --- | --- |
 | `appended` | The session has more turns than at the last push. A subscription's first push of turns is always this kind. | What `turns` answers for `since`: `session`, `count`, `turns`, `next`, `cursor`, `loaded`, `missing` and `replaced`. |
 | `updated` | Turns changed and none was added. | As `appended`. |
-| `replaced` | The subscription's cursor went stale. Drop what is held and pull every turn with `turns`. | `cursor` and `count`. |
+| `replaced` | The subscription's cursor went stale. Drop what is held and pull every turn with `turns`. With `search` the push has every match itself. | `cursor` and `count`. With `search`, see "A search's pushes". |
 | `new` | Other transcripts appeared in the session's folder. | `fresh` (their paths) and `cursor`. |
-| `ended` | The transcript went away. | `cursor` and `missing: true`. |
+| `ended` | The transcript went away. | `cursor` and `missing: true`. With `search`, `cursor` is the subscription's own, and may be `null`. |
+| `matches` | Only for a subscription with `search`: its matches, or what changed in them. | See "A search's pushes". |
 
-After an `appended`, `updated` or `replaced` push the subscription's cursor is the push's `ok.cursor`. `new` and `ended` leave it where it was. When an `appended` or `updated` push has a `next` that is not `null`, its turns did not all fit: pull the rest with `turns`, sending the push's `since` and that `next`.
+After an `appended`, `updated`, `replaced` or `matches` push the subscription's cursor is the push's `ok.cursor`. `new` and `ended` leave it where it was. When an `appended` or `updated` push has a `next` that is not `null`, its turns did not all fit: pull the rest with `turns`, sending the push's `since` and that `next`.
 
 The server sends a push only while the connection has credit, that is while fewer than `credits` pushes are unacknowledged. What changes meanwhile is not queued one push per change: the next push, once there is credit, carries everything since the subscription's cursor.
+
+#### A search's pushes
+
+With `search` a subscription follows one search in place of the session's turns. Its pushes are of the kinds `matches`, `replaced` and `ended` only. A client that wants the turns too, or a second search, holds a subscription for each. A client sends `search` only when hello gives `subscribe` as revision 2 or more. An older server ignores the field on version 1 and pushes turns (its reply has no `sv`), and on version 2 it refuses the request.
+
+`search` has two keys, and any other is refused in both versions: `q`, the words, as in the `search` op, and `sv`, optional, the search version the client speaks (any other than the server's is refused with `bad_version`).
+
+The `cursor` is `null`, or the cursor of the state the client's matches are of: the `cursor` of its last push, whatever its kind, or that of the first page of a `search` for the same words. With `null` the first push has every match, and is sent also when there is none. When the session moved past the cursor, a first push comes too, with a match changed or not. When it did not, nothing is sent until a match changes. For a transcript the server already knows to be gone nothing is sent until it is back, except that a stale cursor is answered with `replaced`.
+
+The `ok` of a `matches` or a `replaced` push:
+
+| Field | Value |
+| --- | --- |
+| `sv` | The search version. |
+| `from` | `null`: the push names what changed since the last one, and what did not fit in it. A number: `matches` is every match after turn `from`. It is 0 for a push of every match, and higher for a client that came back with a cursor, when the turns up to it did not change. |
+| `matches` | A list of `{ n, in }`, as `search` answers, in order. With `from` `null`: the matches the client was not sent yet, and those whose `in` changed. |
+| `gone` | The numbers of the turns that no longer match, in order. Empty when `from` is a number. |
+| `count` | How many matches the whole session has. |
+| `turns` | How many turns the session has. |
+| `more` | `true`: not all of it fit, and the rest follows in the next pushes by itself, as credit allows. While the transcript is gone nothing follows; the rest comes once it is back. |
+| `cursor` | The subscription's cursor from here on. With `more` it is still the one from before the push (`null` when there was none), so a client that subscribes again before the rest came misses nothing. |
+| `loaded`, `missing` | As in `open`. With `loaded` false the matches are of the part read so far. |
+
+To take a push: when `from` is a number, drop the matches held after that turn. Then drop those in `gone`, and put in those of `matches`, each in place of one held for the same turn.
+
+A change of the session that changes no match gives no push, so a turn that grows and matches already gives none. Three pushes can come with no match changed: the first one, one that says `loaded` changed, and the last one after a `more` whose rest stopped matching. A push names at most 20,000 turns, which keeps it under the reply limit.
+
+`replaced` says that the cursor was stale, or that the transcript was read again from its top. Its `from` is 0 and it starts every match over, so there is nothing to pull.
+
+The server looks through the whole session once, for the first push, and after that only at the turns from the first one that changed. It looks only while the connection has credit.
 
 ### `ack`
 
@@ -778,7 +827,7 @@ These are planned as additions. Until they land a client cannot rely on them:
 - `calls` answers a script's raw output, not fields. `detail` does from revision 2.
 - `detail` pages a call's output only. An input over 16,384 characters is cut, not paged, and there is no page before a `from: "end"` page.
 - The ledger is paged from the newest only.
-- The ledger has no pushes: a client asks again when the session's `seq` moves.
+- The ledger has no pushes: a client asks again when the session's `seq` moves. A subscription follows a session's turns or a search's matches.
 - The ledger lists one session. A reader that joins several sessions gives each row its session's place itself.
 - A session is named by its path and agent in every request, not by an id the server gives.
 - Sender rules are one list for a session. Two clients that send different rules for the same session each undo the other's marks.

@@ -20,9 +20,14 @@
 // The file is as private as the transcript. FTS5 keeps every three characters of a row with
 // their place, so the turns' text can be read back from it (no copy of the text as such is
 // stored, but that is no protection). So: the folder is 0700 and each file 0600, never beside
-// a transcript; an index goes when its session file is gone (at once in the server that reads
-// the session, else the next time the folder is tidied), when it was not used in maxAgeMs (14
-// days), and when the index is turned off (capBytes 0: THREADS_SEARCH_INDEX=0).
+// a transcript; an index goes when its session file is gone, or its OpenCode session is deleted
+// (at once in the server that reads the session, else the next time the folder is tidied), when
+// it was not used in maxAgeMs (14 days), and when the index is turned off (capBytes 0:
+// THREADS_SEARCH_INDEX=0).
+//
+// Which sessions: one whose file is minBytes or more. OpenCode keeps every session in one
+// database, and its size here is a count of prompts, so there it is the bytes of the session's
+// own rows (weigh), asked of the database in a process of its own that no search waits for.
 //
 // When it writes: only for a search. A search starts the first build and, later, one pass
 // over the turns that changed since the last; a read of new lines writes nothing, so a turn
@@ -49,7 +54,7 @@ import { turnBy } from "../core/held.js";
 
 // The version of the file's layout and of what a row's text is: another version's file is removed.
 export const INDEX_V = 1;
-// The session file size from which an index is built (test/search-index-bench.js has the
+// The session's size from which an index is built (test/search-index-bench.js has the
 // numbers), the folder's most bytes, and how long an unused index stays.
 export const MIN_BYTES = 200 * 1024 * 1024;
 export const CAP_BYTES = 2 * 1024 * 1024 * 1024;
@@ -62,6 +67,8 @@ export const SLICE_CHARS = 65536;
 export const SLICE_ROWS = 2000;
 // Index bytes per character of text, for the estimate before a build (measured 2.8 to 3.4).
 export const EST = 3.5;
+// How long an OpenCode session found too small for an index is not asked about again.
+export const WEIGH_MS = 600000;
 const CHECK_SLICES = 8;
 const TOUCH_MS = 3600000;
 const NAME = /^([0-9a-f]{32})\.v(\d+)\.sqlite(-wal|-shm|-journal)?$/;
@@ -157,10 +164,12 @@ function openDb(Db, dir, name) {
   return new Db(join(dir, name));
 }
 // What an index's file says without taking it: { held: true } when a server has it open (its
-// lock refuses the read), else { meta } with its meta rows, or {} for a file SQLite cannot read.
+// lock refuses the read), else { meta } with its meta rows, or {} for a file SQLite cannot read
+// or one that is gone (another server removed it), which opening it would make again, empty.
 function peek(Db, dir, name) {
   let db = null;
   try {
+    statSync(join(dir, name));
     db = openDb(Db, dir, name);
     db.exec("PRAGMA busy_timeout = 0");
     return { meta: Object.fromEntries(db.prepare("SELECT k, v FROM meta").all().map((r) => [r.k, r.v])) };
@@ -225,12 +234,15 @@ export function tidy(dir, { cap = CAP_BYTES, maxAgeMs = MAX_AGE_MS, now = Date.n
 // The indexes of one server. dir null (or no usable SQLite) means none: every call is then a
 // no-op and cover() is 0. pause is the wait between two slices of a build (index.js passes one
 // that also waits until no request is being answered). capBytes 0 turns the index off: nothing
-// is built and the folder's files are removed.
-export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes = CAP_BYTES, maxAgeMs = MAX_AGE_MS, rowMax = ROW_MAX, sliceChars = SLICE_CHARS, sliceRows = SLICE_ROWS, now = Date.now, pause = () => new Promise((r) => setImmediate(r)), sqlite = probe } = {}) {
+// is built and the folder's files are removed. rows(op, db, session) asks an OpenCode database
+// (core/opencode.sh bytes and has) and resolves to a number, or null when it cannot say.
+export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes = CAP_BYTES, maxAgeMs = MAX_AGE_MS, rowMax = ROW_MAX, sliceChars = SLICE_CHARS, sliceRows = SLICE_ROWS, now = Date.now, pause = () => new Promise((r) => setImmediate(r)), sqlite = probe, rows = async () => null } = {}) {
   // By session entry: { name, db, base, version, rows, big, ready, running, used, st }.
   const open = new Map();
   // Sessions that get no index while this server holds them, and why.
   const off = new WeakMap();
+  // What an OpenCode session's rows take, by entry: { base, bytes, at, asking } (weigh).
+  const weights = new WeakMap();
   let closed = false;
   let building = 0;
   // node:sqlite's DatabaseSync once a probe gave it, and when the folder was last tidied.
@@ -240,6 +252,8 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
   const names = () => [...open.values()].map((ix) => ix.name);
   // The session file an index is for: the one whose loss makes the index go.
   const fileOf = (e) => (e.harness === "opencode" ? e.db : e.file) ?? "";
+  // Whether the session is gone: its file, or in OpenCode's database every prompt it had.
+  const gone = (e) => Boolean(e.s?.missing) || (e.harness === "opencode" && e.s?.size === 0);
   // Measures the folder, letting go of what it may: whether it is within its size.
   const fits = () => tidy(dir, { cap: capBytes, maxAgeMs, now: now(), keep: names(), Db: DbOf }) <= capBytes;
   // Tidies the folder at most once in TOUCH_MS, and only when it has an index (so a machine
@@ -251,8 +265,22 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
     if (!isOwn(dir) || !listIndexes(dir).length) return;
     sqlite().then((Db) => {
       DbOf = Db ?? null;
-      if (!closed) tidy(dir, { cap: capBytes, maxAgeMs, now: now(), keep: names(), Db: DbOf, sessions: true });
+      if (closed) return;
+      tidy(dir, { cap: capBytes, maxAgeMs, now: now(), keep: names(), Db: DbOf, sessions: true });
+      if (DbOf) dropDeleted(DbOf);
     }, () => {});
+  }
+  // The indexes of OpenCode sessions that were deleted: their database is still there, so tidy
+  // keeps them, and the database is asked, one index at a time. No answer leaves the index.
+  async function dropDeleted(Db) {
+    for (const { name, v } of listIndexes(dir)) {
+      const ours = () => closed || names().includes(name);
+      if (v !== INDEX_V || ours()) continue;
+      const { oid, file } = peek(Db, dir, name).meta ?? {};
+      if (!oid) continue;
+      const has = await rows("has", file, oid).catch(() => null);
+      if (has === 0 && !ours() && !peek(Db, dir, name).held) dropFiles(dir, name);
+    }
   }
 
   function shut(e, { remove = false, why = null } = {}) {
@@ -283,12 +311,14 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
         db.exec("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS rows (n INTEGER PRIMARY KEY, h BLOB)");
         db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS t USING fts5(x, tokenize='trigram', content='', contentless_delete=1)");
         const meta = Object.fromEntries(db.prepare("SELECT k, v FROM meta").all().map((r) => [r.k, r.v]));
-        if (meta.v == null) {
+        if (meta.v != null && (meta.v !== String(INDEX_V) || meta.head !== head)) { db.close(); return null; }
+        if (meta.v == null || (e.harness === "opencode" && meta.oid == null)) {
           const put = db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)");
           put.run("v", String(INDEX_V));
           put.run("head", head);
           put.run("file", fileOf(e));
-        } else if (meta.v !== String(INDEX_V) || meta.head !== head) { db.close(); return null; }
+          if (e.harness === "opencode") put.run("oid", e.oid);
+        }
         return db;
       } catch (err) { try { db.close(); } catch {} throw err; }
     };
@@ -314,6 +344,7 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
         },
       };
       open.set(e, ix);
+      dropDeleted(Db);
       return ix;
     } catch {
       // Held by another server, or not a database SQLite can use: scan.
@@ -391,6 +422,23 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
     }
   }
 
+  // The session's size in bytes, as far as it is known now. An OpenCode session's is asked for
+  // here when it is not known, or was too small WEIGH_MS ago; the answer comes later, and one
+  // large enough starts the index (poke). Once large enough it is not asked for again.
+  function weigh(e) {
+    if (e.harness !== "opencode") return e.s.size ?? 0;
+    let w = weights.get(e);
+    if (w?.base !== e.base) weights.set(e, w = { base: e.base, bytes: 0, at: Number.NEGATIVE_INFINITY, asking: false });
+    if (w.asking || w.bytes >= minBytes || now() - w.at < WEIGH_MS) return w.bytes;
+    w.asking = true;
+    rows("bytes", e.db, e.oid).catch(() => null).then((n) => {
+      Object.assign(w, { bytes: n ?? 0, at: now(), asking: false });
+      // Not for a session let go of (forget) or read again from its top meanwhile.
+      if (weights.get(e) === w && w.base === e.base && w.bytes >= minBytes) poke(e);
+    });
+    return w.bytes;
+  }
+
   // Called when a session was searched (begin true) or read. A search starts the index of a
   // session that is due one, or one pass over what changed since the last, in the background.
   // A read writes nothing: it only lets go of an index whose session file was replaced or is
@@ -400,15 +448,15 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
     keepHouse();
     const s = e.s;
     let ix = open.get(e);
-    // The session was read again from its top (its file was replaced), or its file is gone:
-    // the index goes, and its file with it.
-    if (ix && (ix.base !== e.base || s.missing)) { shut(e, { remove: true }); ix = null; }
+    // The session was read again from its top (its file was replaced), or it is gone: the
+    // index goes, and its file with it.
+    if (ix && (ix.base !== e.base || gone(e))) { shut(e, { remove: true }); ix = null; }
     if (off.has(e) || !begin) return;
     if (ix) {
       if (!ix.running && s.loaded && s.version !== ix.version) build(e, ix);
       return;
     }
-    if (!(capBytes > 0) || !s.loaded || s.missing || !((s.size ?? 0) >= minBytes) || e.starting) return;
+    if (!(capBytes > 0) || !s.loaded || gone(e) || e.starting || !(weigh(e) >= minBytes)) return;
     e.starting = true;
     sqlite().then((Db) => {
       e.starting = false;
@@ -468,12 +516,12 @@ export function createSearchIndex({ dir = null, minBytes = MIN_BYTES, capBytes =
   // For tests and the bench: what the index of a session is doing.
   function stateOf(e) {
     const ix = open.get(e);
-    return { off: off.get(e) ?? null, open: Boolean(ix), ready: Boolean(ix?.ready), running: Boolean(ix?.running), rows: ix?.rows ?? 0, wrote: ix?.wrote ?? 0, slices: ix?.slices ?? 0, big: ix ? [...ix.big] : [], name: ix?.name ?? null, cover: cover(e) };
+    return { off: off.get(e) ?? null, open: Boolean(ix), ready: Boolean(ix?.ready), running: Boolean(ix?.running), rows: ix?.rows ?? 0, wrote: ix?.wrote ?? 0, slices: ix?.slices ?? 0, big: ix ? [...ix.big] : [], name: ix?.name ?? null, cover: cover(e), bytes: weights.get(e)?.bytes ?? null };
   }
 
   // The server lets go of the session: the index is closed, and stays for a later server
-  // unless the session file is gone.
-  const forget = (e) => shut(e, { remove: Boolean(e.s?.missing) });
+  // unless the session is gone.
+  const forget = (e) => { weights.delete(e); shut(e, { remove: gone(e) }); };
 
   return { poke, cover, candidates, forget, close, stateOf, busy: () => building > 0, enabled: Boolean(dir) };
 }

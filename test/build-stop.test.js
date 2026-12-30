@@ -13,9 +13,10 @@ const STOP = new Error("stopped by Herdr");
 const paras = (n) => Array.from({ length: n }, (_, i) => `Paragraph ${i + 1}: the cart total rounds per line.`).join("\n\n");
 
 // A pane on the made-up session, its last turn's reply made n short paragraphs. Returns the
-// pane, the turn's key, and a draw that counts a stop instead of throwing it.
-async function longReply(n) {
-  const { v, cx } = await pane(fixture("--extra", "2"), { sliced: true });
+// pane, the turn's key, and a draw that counts a stop instead of throwing it. sliced: false for
+// a pane whose builds never run out of a draw's time (render-harness.js unsliced).
+async function longReply(n, { sliced = true } = {}) {
+  const { v, cx } = await pane(fixture("--extra", "2"), { sliced });
   v.debug = false;
   const turn = v.sessions.at(-1).turns.at(-1);
   turn.after = [paras(n)];
@@ -265,8 +266,10 @@ test("a draw Herdr stops as the running row works out its height for a new kind 
 // the card again before that build: the key is then the one the rows had before the open, the
 // rows looked built, and the build that clears the mark never came. The mark is read before the
 // key is.
+// The pane builds without time slices: with little CPU a build ran out of its time in the opening
+// or after the stop, and this test was red for that and not for the mark.
 test("a card closed again right after a draw Herdr stopped in its opening splice is closed: the rows, their sizes and their index agree, and it opens again", async () => {
-  const { v, cx, key, run } = await longReply(40);
+  const { v, cx, key, run } = await longReply(40, { sliced: false });
   settleRows(v, cx);
   dropTimers(v, cx);
   const was = v.baseRows.map((x) => x.key).join("\n");
@@ -401,4 +404,31 @@ test("a resumed build Herdr stops in the running turn's last row, whose done eve
   expect([live, armed, stops, held, ended === job, v.baseIndex.size === rows.length, wrong, rows.filter((x) => x.key.includes("0:121")).map((x) => x.key)]).toEqual([
     ["0:121", "it:0:121:0", "gp:0:121:1", "it:0:121:2", "ws:0:121"], false, 1, ["it:0:121:0", "gp:0:121:1", "it:0:121:2"], true, true, [], ["0:121"],
   ]);
+}, 60000);
+
+// The Inspector's list is kept with its totals: a stop while the totals are counted, after the
+// rows, leaves no list without them, which every draw and the debug report read next.
+test("an Inspector draw stopped while it counts the session's totals leaves no list without them", async () => {
+  const { v, cx } = await pane(fixture("--extra", "6"));
+  v.width = 600;
+  v.paneW = 600;
+  v.enterTraj();
+  draw(v, cx);
+  const whole = v.ledger();
+  for (const f of ["ledgerMemo", "ledgerJob"]) v[f] = null;
+  let armed = true;
+  let stops = 0;
+  const join = v.ledgerJoin;
+  v.ledgerJoin = function (...a) {
+    const rows = join.apply(this, a);
+    if (armed) rows[Symbol.iterator] = function () { armed = false; delete rows[Symbol.iterator]; throw STOP; };
+    return rows;
+  };
+  try { v.ledger(); } catch (e) { if (e !== STOP) throw e; stops++; }
+  delete v.ledgerJoin;
+  expect([armed, stops]).toEqual([false, 1]);
+  const report = v.trajReport();
+  expect(report.rows).toBe(whole.rows.length);
+  expect(v.ledger().totals).toEqual(whole.totals);
+  draw(v, cx);
 }, 60000);

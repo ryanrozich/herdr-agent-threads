@@ -50,7 +50,7 @@ const IMAGE_CACHE_WRITES = [
 
 // The mod's one write on another machine (remote.js BOOT): the reader's scripts, into
 // <home>/.cache/agent-threads/core-<hash>/ there and nowhere else. This exact line, in remote.js.
-const REMOTE_BOOT = `export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[!0-9a-f]*) exit 2 ;; esac; case $d in /*/.cache/agent-threads/core-"$h") ;; *) exit 2 ;; esac; case $d in *..* | *[[:cntrl:]]*) exit 2 ;; esac; umask 077; mkdir -p "$d/core" "$d/server" || exit 3; while [ $# -ge 2 ]; do case $1 in locate.sh | image.sh | core/*.sh | core/*.jq | core/*.pl | core/*.sql | core/*.js | server/*.js) ;; *) exit 2 ;; esac; case $1 in *..* | core/*/* | server/*/*) exit 2 ;; esac; printf %s "$2" > "$d/$1.$$" && mv -f "$d/$1.$$" "$d/$1" || exit 3; shift 2; done; printf %s "$h" > "$d/.hash.$$" && mv -f "$d/.hash.$$" "$d/.hash"';`;
+const REMOTE_BOOT = `export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[!0-9a-f]*) exit 2 ;; esac; case $d in /*/.cache/agent-threads/core-"$h" | /.cache/agent-threads/core-"$h") ;; *) exit 2 ;; esac; case $d in *..* | *[[:cntrl:]]*) exit 2 ;; esac; umask 077; mkdir -p "$d/core" "$d/server" || exit 3; while [ $# -ge 2 ]; do case $1 in locate.sh | image.sh | core/*.sh | core/*.jq | core/*.pl | core/*.sql | core/*.js | server/*.js) ;; *) exit 2 ;; esac; case $1 in *..* | core/*/* | server/*/*) exit 2 ;; esac; printf %s "$2" > "$d/$1.$$" && mv -f "$d/$1.$$" "$d/$1" || exit 3; shift 2; done; printf %s "$h" > "$d/.hash.$$" && mv -f "$d/.hash.$$" "$d/.hash"';`;
 
 // The mod's one hc other than get: the session server started as a background terminal on a
 // machine, or on this computer with no --on (main.js startServer), Herdr's exec ending whatever a call leaves running. It runs the
@@ -299,14 +299,28 @@ test("the one write on another machine is remote.js BOOT, into .cache/agent-thre
   const inject = (text) => { writeFileSync(file, text); return violations(dir, join(root, "install.sh")).filter((x) => x.startsWith("remote.js")); };
   expect(inject(src)).toEqual([]);
   // BOOT changed to write anywhere under the home, or anywhere at all.
-  expect(inject(src.replace('case $d in /*/.cache/agent-threads/core-"$h") ;;', 'case $d in /*) ;;')).some((x) => x.includes("file write"))).toBe(true);
-  expect(inject(src.replace('case $d in /*/.cache/agent-threads/core-"$h")', 'case $d in /*/.claude/"$h")')).some((x) => x.includes("file write"))).toBe(true);
+  expect(inject(src.replace('case $d in /*/.cache/agent-threads/core-"$h" | /.cache/agent-threads/core-"$h") ;;', 'case $d in /*) ;;')).some((x) => x.includes("file write"))).toBe(true);
+  expect(inject(src.replace('case $d in /*/.cache/agent-threads/core-"$h" | /.cache/agent-threads/core-"$h")', 'case $d in /*/.claude/"$h")')).some((x) => x.includes("file write"))).toBe(true);
   // A second mkdir in remote.js.
   expect(inject(`${src}\nexport const MORE = 'mkdir -p "$HOME/x"';\n`).some((x) => x.includes("file write"))).toBe(true);
   // The same line in another file is not allowed.
   writeFileSync(file, src);
   writeFileSync(join(dir, "main.js"), `${readFileSync(join(mod, "main.js"), "utf8")}\n${REMOTE_BOOT}\n`);
   expect(violations(dir, join(root, "install.sh")).some((x) => x.startsWith("main.js") && x.includes("file write"))).toBe(true);
+});
+
+// The scripts go to another machine packed (remote.js UNBOOT). That line only unpacks them into
+// arguments and hands over to BOOT, whose line, checks and writes are the ones above: it has no
+// redirect and no command that changes a file, and BOOT is the only script given to it.
+const REMOTE_UNBOOT = String.raw`export const UNBOOT = 'b=$1 d=$2 h=$3; shift 3; a=$(printf %s "$@" | base64 --decode 2> /dev/null | gzip -dc 2> /dev/null) || exit 4; set -f; IFS=$(printf "\\036"); exec sh -c "$b" sh "$d" "$h" $a';`;
+test("the packed copy of the scripts writes through BOOT alone", () => {
+  const src = readFileSync(join(mod, "remote.js"), "utf8");
+  expect(src.split("\n").filter((l) => l === REMOTE_UNBOOT).length).toBe(1);
+  expect(REMOTE_UNBOOT.replaceAll("2> /dev/null", "").replace("=>", "")).not.toMatch(/>|\b(mkdir|mv|cp|rm|touch|tee|truncate|ln|chmod)\b/);
+  const code = src.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+  expect(code.match(/\bUNBOOT\b/g).length).toBe(2);
+  expect(code).toContain('return ["-c", UNBOOT, "sh", BOOT, dir, hash, ');
+  expect(readFileSync(join(mod, "main.js"), "utf8")).not.toMatch(/\bUNBOOT\b/);
 });
 
 test("the one hc other than get is main.js starting the session server as a terminal, in this exact form", () => {

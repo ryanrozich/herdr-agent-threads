@@ -228,7 +228,14 @@ test("a rule save that ends after its pane closed does nothing", async () => {
 // Some of the pane's methods are written in other files, and main.js hands the pane to
 // functions in others still (test/pane-files.js reads every file main.js loads). One of those
 // asking Herdr itself would miss after()'s check for the close, so they are read too.
-const timerAsks = (files) => files.flatMap((f) => f.text.split("\n").filter((l) => /\.timer\??\.after\(/.test(l)).map((l) => `${f.file}: ${l.trim()}`));
+// The call may go on over the next line, with a comment between: it is given as one line, from
+// the start of the line it begins on to the end of the one it ends on.
+const TIMER = /\.timer(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*\??\.(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*after\s*\(/g;
+const timerAsks = (files) => files.flatMap(({ file, text }) => [...text.matchAll(TIMER)].map((m) => {
+  const end = text.indexOf("\n", m.index + m[0].length);
+  const said = m[0].replace(/\/\/[^\n]*\n|\/\*[\s\S]*?\*\/|\s/g, "");
+  return `${file}: ${`${text.slice(text.lastIndexOf("\n", m.index) + 1, m.index)}${said}${text.slice(m.index + m[0].length, end < 0 ? text.length : end)}`.trim()}`;
+}));
 test("main.js asks Herdr for a one-shot timer in one place only", () => {
   const files = paneFiles();
   const asks = timerAsks(files);
@@ -240,5 +247,10 @@ test("main.js asks Herdr for a one-shot timer in one place only", () => {
   for (const f of files) {
     const more = files.map((x) => (x === f ? { ...x, text: `${x.text}\n    cx.timer.after(0, () => {});\n` } : x));
     expect(timerAsks(more).filter((a) => a !== asks[0])).toEqual([`${f.file}: cx.timer.after(0, () => {});`]);
+  }
+  // And one written over two lines, however the line is broken.
+  for (const call of ["cx.timer\n      .after(0, () => {});", "cx.timer.\n      after(0, () => {});", "cx.timer // soon\n      .after(0, () => {});", "cx.timer. // soon\n      after(0, () => {});", "cx.timer /* soon */\n      .after(0, () => {});", "cx.timer\n      ?.after(0, () => {});"]) {
+    const more = [{ file: "x.js", text: `a();\n    ${call}\nb();\n` }];
+    expect(timerAsks(more)).toEqual([`x.js: cx.timer${call.includes("?") ? "?" : ""}.after(0, () => {});`]);
   }
 });

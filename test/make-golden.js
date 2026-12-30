@@ -13,6 +13,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hash } from "../mods/agent-threads/core/ids.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { listenWs } from "../mods/agent-threads/server/ws.js";
 
@@ -32,6 +33,8 @@ const WS_WAIT = 30000;
 const WS_AFTER = 150;
 
 const addr = { file: "$FILE", harness: "claude" };
+// The stable id of the transcript's first turn (core/ids.js).
+const ID1 = `${Date.parse("2026-11-01T09:12:30.000Z") / 1000}|${hash("What does the auth mock warning in the test output mean?")}|1`;
 const j = (x) => JSON.stringify(x);
 const req = (id, op, fields = {}) => j({ id, v: 1, op, ...fields });
 // The steps: [note, request line], the line a string or a function of the replies so far (by
@@ -50,12 +53,16 @@ export const STEPS = [
   ["turns from the end, the newest one: a token for the page before it and what it leaves out", req("turns-6", "turns", { ...addr, from: "end", limit: 1 })],
   ["turns from the end with that token: the page before", (r) => req("turns-7", "turns", { ...addr, from: "end", limit: 1, next: r["turns-6"].ok.next })],
   ["turns from the end before a turn's number: the page that ends just before it", req("turns-10", "turns", { ...addr, from: "end", limit: 1, before: 2 })],
+  ["turns from the end held to a fill of bytes: as many turns as come under it", req("turns-12", "turns", { ...addr, from: "end", limit: 50, fill: 65536 })],
+  ["a fill with no from: bad_request", req("turns-13", "turns", { ...addr, fill: 65536 })],
   ["turns before a number with no from: bad_request", req("turns-11", "turns", { ...addr, before: 2 })],
   ["turns as summaries: no reply text and no steps", req("turns-8", "turns", { ...addr, since: null, next: null, summary: true })],
   ["turns from the start by name: bad_request", req("turns-9", "turns", { ...addr, from: "start" })],
   ["turn: one turn's JSON as text, from character 0", req("turn-1", "turn", { ...addr, n: 1 })],
   ["turn: a later piece of the same version", (r) => req("turn-2", "turn", { ...addr, n: 1, at: 200, tv: r["turn-1"].ok.tv })],
   ["turn past the last: bad_request", req("turn-3", "turn", { ...addr, n: 99 })],
+  ["turn by its stable id, revision 3: the turn with that id, whatever n says, and the cursor its text is as of", req("turn-4", "turn", { ...addr, n: 99, turn_id: ID1 })],
+  ["turn by an id no turn has: n null", req("turn-5", "turn", { ...addr, turn_id: "0|none|1" })],
   ["calls: the results of a list of calls", req("calls-1", "calls", { ...addr, ids: ["toolu_000002_Read"] })],
   ["calls with no ids: bad_request", req("calls-2", "calls", { ...addr, ids: [] })],
   ["detail: one call in full, named by call", req("detail-1", "detail", { ...addr, call: "toolu_000002_Read" })],
@@ -145,6 +152,9 @@ export const WS_STEPS = [
   ["an op the server does not have: unknown_op", req("ws-op-1", "dance")],
   ["version 2 over the WebSocket: a subscribe field it does not have is refused by name", j({ id: "ws-v2-1", v: 2, op: "subscribe", ...addr, cursor: null, credit: 2 })],
   ["cancel over the WebSocket", req("ws-cancel-1", "cancel", { target: "ws-open-1" })],
+  ["subscribe to a search: the reply has its version, then a push of every match", req("ws-sub-4", "subscribe", { ...addr, cursor: null, search: { q: "test" } }), 1],
+  ["subscribe to a search from a cursor of another server run: every match, replaced", req("ws-sub-5", "subscribe", { ...addr, cursor: { head: null, offset: 0, seq: "other.0" }, search: { q: "test" } }), 1],
+  ["subscribe to a search with no words: bad_request", req("ws-sub-6", "subscribe", { ...addr, cursor: null, search: {} })],
 ];
 
 const esc = (s) => j(s).slice(1, -1);

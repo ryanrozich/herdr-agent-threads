@@ -359,7 +359,7 @@ test("a tab with nothing to show says why, drawn from the entry", async () => {
   expect(await say({ ...LINT, out: "", lines: 1 })).toContain("No output");
   expect(await say({ ...LINT, out: undefined, lines: undefined })).toContain("No result yet");
   // No whole input (an agent calls.sh reads none for): the summary, said so.
-  const sum = await say({ st: "ok", input: "cd /work/docs-site && npm run lint", out: "ok", lines: 1 }, "input");
+  const sum = await say({ st: "ok", whole: null, input: "cd /work/docs-site && npm run lint", out: "ok", lines: 1 }, "input");
   expect(sum).toContain("The summary only: Threads does not read this agent's whole input");
 });
 

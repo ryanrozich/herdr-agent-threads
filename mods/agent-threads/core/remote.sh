@@ -3,6 +3,14 @@
 #   remote.sh hello <hash>    the machine's home and system, whether the mod's scripts for <hash>
 #                             are in place there, and which tools it has, as one JSON line:
 #                             {"home":..,"os":..,"hash_ok":true|false,"missing":[..],"have":[..]}
+#   remote.sh hello <hash> <request>
+#                             the same, and with the scripts in place, what the session server
+#                             there says to <request> (its own hello, one JSON line, sent by
+#                             core/rpc.sh) on the lines after: its reply, or {"exit":<code>} when
+#                             rpc.sh gave none (124 when it was ended here, after 5 s), and a
+#                             second reply when a second ask's differs (a server that does not
+#                             outlive a call). A call of its own for each would cross a slow link
+#                             one after another.
 #   remote.sh wait <file> <size> <ms>
 #                             returns once <file>'s size is not <size> (exit 0), or after <ms>
 #                             with no change (exit 1): the pane's follow of a session there. With
@@ -16,6 +24,21 @@
 # are kept in $HOME/.cache/agent-threads/core-<hash>/ (put there by remote.js BOOT, not here).
 # Reads only; writes nothing. Exits 2 on a bad argument, 3 when wait's file is not there, 4 when
 # the home cannot be written as JSON.
+# One request to the session server here, its reply printed; ends with its exit code, or 124 when
+# it had to be ended after 5 s: rpc.sh, ended, exits 7, which says no server is running. The one
+# that ends it is past our own kill from then on, so its exit tells. Nothing either starts holds
+# this script's output, so a server that hangs costs the 5 s and no more.
+ask() {
+  sh "$1/core/rpc.sh" "$2" 2> /dev/null &
+  a=$!
+  (sleep 5; trap '' TERM; kill "$a") > /dev/null 2>&1 < /dev/null &
+  k=$!
+  wait "$a" 2> /dev/null
+  rc=$?
+  kill "$k" 2> /dev/null
+  wait "$k" 2> /dev/null && [ "$rc" != 0 ] && rc=124
+  return "$rc"
+}
 size_of() { wc -c < "$1" 2> /dev/null | tr -d ' '; }
 set -u
 cmd=${1:-}
@@ -50,7 +73,18 @@ hello)
   3) have="$have${have:+,}\"node\"" ;;
   *) missing="$missing${missing:+,}\"node\"" ;;
   esac
-  printf '{"home":"%s","os":"%s","hash_ok":%s,"missing":[%s],"have":[%s]}\n' "$home" "$os" "$ok" "$missing" "$have" ;;
+  printf '{"home":"%s","os":"%s","hash_ok":%s,"missing":[%s],"have":[%s]}\n' "$home" "$os" "$ok" "$missing" "$have"
+  if [ "$ok" = true ] && [ -n "${2:-}" ]; then
+    core="$home/.cache/agent-threads/core-$hash"
+    if one=$(ask "$core" "$2"); then
+      printf '%s\n' "$one"
+      two=$(ask "$core" "$2") || two="{\"exit\":$?}"
+      [ "$two" = "$one" ] || printf '%s\n' "$two"
+    else
+      printf '{"exit":%s}\n' "$?"
+    fi
+  fi
+  exit 0 ;;
 wait)
   f=${1:-} size=${2:-} ms=${3:-}
   case $f in /*) ;; *) echo "bad file" >&2; exit 2 ;; esac
@@ -80,6 +114,6 @@ wait)
   done
   exit 1 ;;
 *)
-  echo "usage: remote.sh hello HASH | wait FILE SIZE MS" >&2
+  echo "usage: remote.sh hello HASH [REQUEST] | wait FILE SIZE MS" >&2
   exit 2 ;;
 esac
