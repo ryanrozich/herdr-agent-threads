@@ -384,7 +384,7 @@ function packed(pieces, sep, max) {
   const out = [];
   let chunk = [];
   let chars = 0;
-  let bytes = 0; // of the first `known` pieces of the run
+  let bytes = 0; // of the first `known` pieces of the chunk
   let known = 0;
   for (const p of pieces) {
     if (chunk.length) {
