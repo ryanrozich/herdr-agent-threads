@@ -5193,8 +5193,9 @@ export default class Threads extends View {
       this.baseRows[i] = nr;
       this.baseSizes[i] = h;
       // A closed turn of one row, shaped at last: kept for the next rebuild (closedCached), as
-      // if the build had shaped it. Most rows of a long session are shaped this way.
-      if (cg && !r.live && !r.last && !r.split && this.open.has(r.key) === false) {
+      // if the build had shaped it. Most rows of a long session are shaped this way. Not one with a
+      // row of its own over it (split, fold), which would be lost.
+      if (cg && !r.live && !r.last && !r.split && !r.fold && this.open.has(r.key) === false) {
         this.keptFor().rows.set(r.key, { turn: r.turn, s: r.s, sig: this.closedSig(r.key, r.turn, r.si, cg), rows: [nr], sizes: [this.baseSizes[i]], at: i, shape: sh });
       }
     }
