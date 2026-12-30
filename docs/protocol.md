@@ -40,7 +40,7 @@ A reply is one of:
 
 A reply's `id` is `null` when the request line was not JSON, or had no `id`, or one over 256 bytes. A push is not a reply: it has no `id` and no `ok` of a request, and is told apart by its `push` field.
 
-No reply line is over 1,048,576 UTF-8 bytes (1 MiB), its newline included. What does not fit is paged (`turns`, `ledger`), cut in pieces (`turn`) or left for another request (`calls`).
+No reply line is over 1,048,576 UTF-8 bytes (1 MiB), its newline included. What does not fit is paged (`turns`, `ledger`, `export`), cut in pieces (`turn`, a part of an `export`) or left for another request (`calls`).
 
 A client ignores a reply field it does not know.
 
@@ -63,7 +63,7 @@ What version 2 changes from version 1:
 
 - `open` and the first page of `turns` wait for the read no longer than the deadline. When the read is not done by then the reply is what the server has so far, with `partial: true` beside `loaded: false`. The reply's cursor is where to go on from.
 - `follow` waits no longer than the deadline, and answers `woke: "timeout"`.
-- `turn`, `calls` and `detail` answer the error `timeout`. A `calls` or `detail` script still running is ended, with every process it started.
+- `turn`, `calls`, `detail` and `export` answer the error `timeout`. A `calls` or `detail` script, or an export, still running is ended, with every process it started.
 
 A request with no `deadline_ms` behaves as before.
 
@@ -133,7 +133,8 @@ Reply:
 | --- | --- |
 | `hello` | `max_versions` |
 | `open` | `wait_max`, `wait_default`; `senders_max`, `rule_chars` (revision 2, which has `senders`) |
-| `turns` | `wait_max`, `wait_default`, `max_min`, `max_max`; `limit_max`, `limit_default` (revision 2, which has `from: "end"`; revision 3 has `before`) |
+| `turns` | `wait_max`, `wait_default`, `max_min`, `max_max`; `limit_max`, `limit_default` (revision 2, which has `from: "end"`; revision 3 has `before`, revision 4 has `fill`) |
+| `turn` | `max_min`, `max_max` (revision 2) |
 | `detail` | `max_min`, `max_max` (revision 2) |
 | `calls` | `max_ids` |
 | `follow` | `wait_max`, `page_min`, `page_max` (revision 2, which has `page`) |
@@ -143,6 +144,7 @@ Reply:
 | `image` | `max_min`, `max_max` |
 | `thinking` | `prompt_chars` |
 | `steps` | `steps_max` |
+| `export` | `atif` (the version of the trajectory form, `ATIF-v1.7`), `max_min`, `max_max` |
 | `subscribe` | `credits_default`, `credits_max` |
 
 A server from before `capabilities` answers the fields above it only. A client that finds no `capabilities` treats every op in `ops` as revision 1, and sends neither `cancel` nor `deadline_ms`.
@@ -183,7 +185,7 @@ A turn too large to fit in one reply beside the header comes as `{ "n": 7, "big"
 
 #### From the newest turn
 
-Five more optional fields page a session from its end. A request without them is answered as above.
+Six more optional fields page a session from its end. A request without them is answered as above.
 
 | Request field | Value |
 | --- | --- |
@@ -192,12 +194,15 @@ Five more optional fields page a session from its end. A request without them is
 | `summary` | `true`: each turn comes as a summary. It works from either end. |
 | `after` | With `from: "end"` and no `next`: the `tail.size` of the tail page the client has (see below). |
 | `before` | With `from: "end"` and no `next` or `after`: a turn's number, an integer of 2 or more. The page ends at the turn before it (revision 3). |
+| `fill` | With `from: "end"`: how many bytes of turns to aim for, 65,536 to 1,048,576 (revision 4). |
 
 The reply has `from: "end"` too. A server from before these fields ignores them and answers from the top, without `from`, so a client can tell which it got.
 
 The turns are the newest `limit`, oldest first, fewer when they would pass the reply's limit in bytes. `next` is a token for the page before them, `null` when the page starts at turn 1. Send it back with `from: "end"`.
 
 A client that holds a session's turns from number `n` on, and no token for the page before them (it let go of older turns it once had, or the token is from before the session was read again), asks with `before: n`. The reply is the page a `next` token would give, of the session as it is now, with its `cursor`: the turns up to `n - 1`, or up to the last turn when the session has fewer. The server waits up to `wait_ms` for the whole session, since a number means nothing before that, and answers no turns with `count: null` when the wait runs out. A server whose `turns` is under revision 3 does not have `before`: on version 1 it ignores the field and answers its newest page, and on version 2 it refuses the request with `bad_request`, as it does any field an op does not have. So a client asks only when hello says revision 3, and checks that the page ends at `n - 1`.
+
+With `fill` the page takes turns from the newest until one more would pass that many bytes. The newest goes whatever its size, so a page always gets somewhere. It is for a client on a slow link, where `max` alone does not serve: a turn over `max` comes as `{ "n", "big": true }`, a few bytes, so a page of large turns would still name all `limit` of them, each to be fetched whole. Under `fill` such a turn counts for its real size. On a tail page (below) `fill` sets `max` aside, since a tail's turn cannot be fetched in pieces. A server under revision 4 ignores `fill` on version 1 and refuses it on version 2, so a client asks only when hello says revision 4.
 
 `rest` is what the page leaves out, the turns before it: `count`, `size` (about the characters of those turns' JSON), and `first` and `last`, the first and last of their times in milliseconds, each `null` when no turn has one.
 
@@ -225,6 +230,7 @@ Answers one turn as text, in pieces that fit a reply.
 | `n` | The turn's number, from 1. |
 | `at` | Optional. The place in the text to start from, 0 when not given. |
 | `tv` | Optional. The `tv` the first piece gave, sent with every later piece. |
+| `max` | Optional. The most bytes one piece's reply takes, 65,536 to 1,048,576 (revision 2; revision 1 ignores it). |
 
 Reply: `n`, `json` (a piece of the turn's JSON text), `at` (where the piece starts), `of` (the whole text's length) and `tv` (the turn's version this text is of).
 
@@ -243,7 +249,7 @@ Answers the inputs and results of tool calls, as `core/calls.sh` prints them.
 | `ids` | A list of 1 to 20 call ids. |
 | `tail` | Optional boolean. Read only the end of the transcript, for a call still running. |
 
-Reply: `code` (the script's exit code), `stdout` (one JSON line per part found: `{"id","k":"in","ts","in"}` for a call and `{"id","k":"out","ts","err","out","lines"}` for its result), `stderr` (at most 2,000 characters) and `rest`.
+Reply: `code` (the script's exit code), `stdout` (one JSON line per part found: `{"id","k":"in","ts","in"}` for a call and `{"id","k":"out","ts","err","out","lines"}` for its result, with `"chars"`, its whole length in characters, when that is 24,576 or more), `stderr` (at most 2,000 characters) and `rest`.
 
 When the output does not fit in one reply, `stdout` keeps whole lines only, and `rest` lists the ids left out. Ask for those again.
 
@@ -416,7 +422,7 @@ A heading (`trh`) also has:
 | `going` | The turn is running (the request said `going` and this is the newest turn). |
 | `timed` | Its steps have times. When `false` every step's `start` and `dur` is `null`. |
 | `interrupted` | The turn was interrupted. |
-| `agent` | The prompt came from another agent, not the user. |
+| `agent` | The prompt is not the user's: another agent sent it, or a sender rule marked it (its step has `rule`). |
 | `stale`, `lastAt` | The turn has no end and is not running, and when its last event was recorded (milliseconds since 1970, else `null`). |
 | `reading` | The session is still being read and this is the last turn read so far. |
 | `partial` | The turn has calls the reader did not keep, so `fails` is a least count. |
@@ -438,7 +444,8 @@ A step (`tr`) also has:
 | `out` | For a call: the first line of its result, when the reader kept one. |
 | `by` | For a `text` or a `reply`: the model response that wrote it. A string is that response's id, the key of its count in the turn's `usage` (which may not hold it: a response with no count); a number is its place among the turn's token counts (the values of `usage`, in order), for an agent whose session does not name a text's response. Left out when the session does not say. |
 | `sub` | For a subagent call: `{ "state", "tokens", "span" }`. `span` is the time in ms from the call's line to its result's, or `null` when either has no time; the row's `dur` is the subagent's own figure for its run where it gave one, which can be longer. A row from a server before `span` has none. |
-| `sender` | For a prompt from another agent: its name, else `null`. |
+| `sender` | For a prompt from another agent, or one a sender rule marked: the sender's name, else `null`. |
+| `rule` | `true` for a prompt typed in the terminal that a sender rule marked as an agent's. A row from a server before this field has none. |
 | `notice` | `true` for a turn that started by itself (a task notification, a goal). |
 | `open` | `true` for a call with no result yet. |
 | `noResult` | `true` for a subagent whose outcome was not recorded. |
@@ -535,6 +542,39 @@ Reply:
 | `steps` | The newest steps, oldest first, 200 at most (hello's `steps_max`): `{ "kind", "name", "text", "took", "failed", "open" }`. `kind` is `text` or `call`; `name` is the tool's name (`Text` for a text); `text` is the step's first line, at most 200 characters; `took` is a call's time in milliseconds, or `null`; `open` is a call with no result yet. Texts with no call between them are one step. |
 
 The server keeps the read of the last four subagents asked for, so a second request for a running one reads only what was added. It reads the whole transcript on the first.
+
+### `export`
+
+Answers the session in the trajectory form: ATIF (Agent Trajectory Interchange Format), version 1.7, the format the Harbor project uses. It is the session `core/atif.js` writes on the command line for the same file: every step, each call with its whole input and its result (up to 4,194,304 characters, then a marker with the whole length), and the subagents' own trajectories. The server runs that same code, in a process of its own. It asks nothing of the session the server holds, and its temporary files are gone when it ends.
+
+**An export is as sensitive as the transcript.** Whatever a tool printed, a secret included, is in it.
+
+| Request field | Value |
+| --- | --- |
+| `reasoning` | Optional boolean, on the first page. `false` leaves the model's reasoning out, as `--no-reasoning` does. |
+| `next` | `null` or left out for the first page, else the `next` of the page before. |
+| `export`, `part`, `at` | For a part too large for a page (below). |
+| `max` | Optional. The reply's limit in bytes, an integer from 65,536 to 1,048,576. |
+
+Reply:
+
+| Field | Value |
+| --- | --- |
+| `export` | The name of this export, a string to send back with `part`. `null` when there are no turns. |
+| `trajectory` | On the first page the whole trajectory, with this page's steps in its `steps`. On a later page an object with `steps` only. |
+| `first` | The `step_id` of the page's first step, `null` when there are no turns. |
+| `count` | How many steps the whole trajectory has. Step ids run from 1 to `count`. |
+| `big` | The names of the trajectory's fields with over 4,096 bytes of JSON, which are left out. Each is `null` in the first page's `trajectory`. Often `subagent_trajectories`. |
+| `next` | A token, or `null` on the last page. |
+| `missing` | The transcript is not there. |
+
+A client that puts the later pages' `steps` after the first page's, and each part in its place, has the export, its fields in the order the command line writes them. A session with no turns answers `trajectory: null` and `count: 0`, as does one that is `missing`.
+
+**A part left out of a page.** A step too large for the page it would be on, at the request's `max`, comes as `{ "step_id": 7, "big": true }`. Ask for it with `export` (the page's), `part: 7` and `at: 0`, and for a field in `big` with `part` its name. The reply has `export`, `part`, `json` (a piece of the part's JSON text), `at` (where the piece starts) and `of` (the whole text's length), counted in UTF-16 code units as for `turn`. Join the pieces until their lengths add up to `of`. A `part` the export does not have answers `bad_request`.
+
+Every page and part of one export is of the session as it was at the first page. The server writes one export at a time, and a second request waits for the first. It keeps the last two exports that have more to give, each for two minutes after its last request, and only the newer of the two when they hold over 67,108,864 characters between them. After that, `next` and `part` answer `bad_cursor`. An export may take ten minutes to write, and answers `read_failed` after that. A client that waits less sends `deadline_ms`, and gets `timeout`: the next request starts again from nothing. An export ends when the connection that asked for it closes.
+
+An export of over 268,435,456 characters answers `read_failed` with `retry` `no`: write that one with `core/atif.js`. When the calls' inputs and results could not be read, the export comes without them, and its `notes` say how many calls that is.
 
 ## Sender rules
 
@@ -666,12 +706,12 @@ An error reply has a `code` from this list, a `message` for a person, and `retry
 | `bad_request` | `no` | A field is missing, of the wrong type or out of range, or in version 2 not one the op has. The message names it. |
 | `bad_version` | `no` | `v`, or every version in hello's `versions`, is not one the server speaks. The error's `versions` field lists those it has. For `ledger`: `lv` is not the server's ledger version. |
 | `unknown_op` | `no` | The server has no such op. |
-| `bad_cursor` | `restart` | A `next` token of `turns` or `ledger` from another server run, or from before the session was read again, or of a `detail` result the server no longer keeps. Start the pull over. |
-| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `image`: the prompt's line or its images were not found, and `retry` is `no`. |
+| `bad_cursor` | `restart` | A `next` token of `turns` or `ledger` from another server run, or from before the session was read again, or of a `detail` result or an `export` the server no longer keeps. Start the pull over. |
+| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `image`: the prompt's line or its images were not found, and `retry` is `no`. For `export`: it is too large for the server, and `retry` is `no`. |
 | `internal` | `later` | A fault in the server. |
 | `bad_token` | `no` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
 | `cancelled` | `no` | The request was ended by `cancel`, or its connection closed, or it was a `search` that a newer search on the same `stream` took the place of. |
-| `timeout` | `later` | The request ran past its `deadline_ms` and has nothing to answer with (`turn`, `calls`, `detail`). |
+| `timeout` | `later` | The request ran past its `deadline_ms` and has nothing to answer with (`turn`, `calls`, `detail`, `export`). |
 
 A transcript that is not there is not an error. The reply says `missing: true`.
 

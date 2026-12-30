@@ -68,7 +68,10 @@ export function methodFiles(dir = modDir) {
 // written over the next method too, and never stops short of the method's own end, whatever
 // the method holds (a template's line that reads as a closing brace, a default of `{}`). Read
 // as text, the way test/parts.test.js reads the names.
-const METHOD = /^ {2}(?:async |get |set |static )*\*?([A-Za-z_$][\w$]*)\(/;
+const METHOD = /^ {2}(?:async |get |set |static )*\*?(?:([A-Za-z_$][\w$]*)|\[?(["'`])([^"'`]+)\2\]?)\(/;
+// The name of the method a line of a class starts, or null: `  name(`, or the name in quotes,
+// with or without brackets (`  "name"(`, `  ["name"](`), which is the same method.
+export const methodOn = (line) => { const m = METHOD.exec(line); return m ? m[1] ?? m[3] : null; };
 export function methodsNamed(name, files = methodFiles()) {
   const out = [];
   for (const f of files) {
@@ -76,9 +79,9 @@ export function methodsNamed(name, files = methodFiles()) {
     const a = lines.findIndex((l) => l.startsWith(f.head) && l.endsWith("{"));
     const z = lines.findIndex((l, i) => i > a && l === "}");
     for (let i = a + 1; a >= 0 && i < z; i++) {
-      if (METHOD.exec(lines[i])?.[1] !== name) continue;
+      if (methodOn(lines[i]) !== name) continue;
       let end = i + 1;
-      while (end < z && !METHOD.test(lines[end])) end++;
+      while (end < z && methodOn(lines[end]) == null) end++;
       out.push({ file: f.file, line: i + 1, text: lines.slice(i, end).join("\n") });
     }
   }

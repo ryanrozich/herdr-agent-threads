@@ -23,6 +23,7 @@ import { createSearchIndex, indexable } from "./searchindex.js";
 import { watchSession, watchFolder } from "./watch.js";
 import { extractChunk } from "./extract.js";
 import { imagePage, imageStore } from "./image.js";
+import { createExports } from "./export.js";
 import { readThinking, seekArgs, thinkArgs, thinkChunks, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
 import { newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
 
@@ -34,6 +35,8 @@ const ERR_CHARS = 2000;
 const READ_ERR_CHARS = 200;
 // How long one extractor call may run (a 16 MiB chunk takes about 1.5 s).
 const RUN_MS = 120000;
+// How long an extractor that was told to end has to remove its temporary files.
+const END_MS = 2000;
 // How long a session's watchers stay after its last follow returned.
 const WATCH_KEEP_MS = 30000;
 // The least time between two reads that a followed session's changes start: the first change
@@ -125,7 +128,10 @@ function run(args, env, ms = RUN_MS, signal = null) {
     let stdout = "";
     let stderr = "";
     let size = 0;
-    const end = () => { try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} } };
+    const send = (sig) => { try { process.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch {} } };
+    // SIGTERM first: extract.sh then removes its temporary files, which hold what it read.
+    let killer = null;
+    const end = () => { send("SIGTERM"); killer ??= setTimeout(send, END_MS, "SIGKILL").unref(); };
     const stop = () => { end(); done({ code: 125, stdout: "", stderr: "the request was ended" }); };
     const done = (r) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener("abort", stop); resolve(r); };
     const failed = (message) => done({ code: 1, stdout, stderr: stderr || message });
@@ -134,7 +140,7 @@ function run(args, env, ms = RUN_MS, signal = null) {
       stream.setEncoding("utf8");
       stream.on("data", (d) => {
         size += d.length;
-        if (size > MAX_BUFFER) { end(); failed(`the extractor wrote more than ${MAX_BUFFER} characters`); return; }
+        if (size > MAX_BUFFER) { end(); done({ code: 1, stdout, stderr: `the extractor wrote more than ${MAX_BUFFER} characters`, over: MAX_BUFFER }); return; }
         add(d);
       });
     };
@@ -142,6 +148,8 @@ function run(args, env, ms = RUN_MS, signal = null) {
     take(child.stderr, (d) => { stderr += d; });
     child.on("error", (err) => failed(String(err?.message ?? err)));
     child.on("close", (code, sig) => {
+      // A child of the sh can outlive it: the timer is for that one.
+      try { if (killer) process.kill(-child.pid, 0); } catch { clearTimeout(killer); }
       if (typeof code === "number") done({ code, stdout, stderr });
       else failed(`the extractor was ended by ${sig ?? "a signal"}`);
     });
@@ -293,9 +301,13 @@ function restOf(list, first) {
 // the reply is full, given back oldest first. first: the number of its oldest turn (last + 1
 // with none). A turn too large for one reply goes as { n, big }, as in pageOf.
 // low: the lowest number taken. shift: added to every number sent (a tail's turns, tailPage).
-function endPageOf(list, last, limit, max, base, summary, low = 1, shift = 0) {
+// fill: the bytes past which no more turns are taken, the newest going whatever its size. A turn
+// sent as big counts for all its bytes there, since the client fetches those next (not a tail's,
+// which it cannot fetch).
+function endPageOf(list, last, limit, max, base, summary, low = 1, shift = 0, fill = null) {
   const parts = [];
   let used = base;
+  let took = base;
   let n = Math.min(last, list.length);
   for (; n >= low && parts.length < limit; n--) {
     const t = list[n - 1];
@@ -304,8 +316,11 @@ function endPageOf(list, last, limit, max, base, summary, low = 1, shift = 0) {
     if (shift) for (const k of ["n", "answeredBy", "answeredIn"]) if (typeof w[k] === "number") w[k] += shift;
     let json = JSON.stringify(w);
     let size = Buffer.byteLength(json) + 1;
+    const whole = size;
     if (base + size > max) { json = JSON.stringify({ n: t.n + shift, big: true }); size = Buffer.byteLength(json) + 1; }
-    if (used + size > max && parts.length) break;
+    const cost = shift ? size : whole;
+    if (parts.length && (used + size > max || (fill != null && took + cost > fill))) break;
+    took += cost;
     parts.push(json);
     used += size;
   }
@@ -332,7 +347,7 @@ export function restartSession(e) {
   if (e.ledger) e.ledger = null;
 }
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null } = {}) {
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, exportMs, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
   const sessions = new Map();
   // The version each session let go of had, by file: one asked for again starts above it, so a
@@ -353,7 +368,12 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   const resting = [];
   const rest = () => { if (active === 0 || closed) for (const r of resting.splice(0)) r(); };
   const quiet = () => new Promise((r) => setImmediate(() => { if (active === 0 || closed) r(); else resting.push(r); }));
-  const index = createSearchIndex({ now, pause: quiet, ...(searchIndex ?? {}) });
+  // What it asks of an OpenCode database (opencode.sh bytes and has): a number, or null.
+  const rows = async (op, db, oid) => {
+    const r = await run([script("opencode.sh"), op, db, oid], env, runMs);
+    return r.code === 0 && /^\d+\s*$/.test(r.stdout) ? Number(r.stdout) : null;
+  };
+  const index = createSearchIndex({ now, pause: quiet, rows, ...(searchIndex ?? {}) });
   // The subagent transcripts read for steps, by file: { reader, at, q }. STEP_READS at most, the
   // one asked for longest ago let go first.
   const stepReads = new Map();
@@ -365,6 +385,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   };
   const cancel = (t) => { if (t) { clearTimeout(t); timers.delete(t); } };
   const sleep = (ms) => new Promise((r) => later(ms, r));
+  // The session in the trajectory form (export.js), which asks nothing of the sessions held.
+  const exports = createExports({ gen: GEN, run, env, now, later, cancel, keepMs, runMs: exportMs, ReadFailed });
 
   function entryOf(req) {
     let e = sessions.get(req.file);
@@ -664,9 +686,10 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     const low = all.length > 1 ? 2 : partial ? 1 : 2;
     const ok = { session: wireSession(s), count: null, next: null, cursor: cursorOf(s, GEN), ...state(e), replaced: false, from: "end",
       tail: { at: tl.from, size: tl.s.offset, turns: all.length - low + 1, partial }, rest: { count: null, size: null, bytes: tl.from, first: s.startedAt ?? null, last: null } };
-    const max = req.max ?? CAP;
+    // A tail's turn cannot be fetched in pieces, so with a fill a large one still comes whole.
+    const max = req.fill != null ? CAP : (req.max ?? CAP);
     const base = Buffer.byteLength(withList(req, ok, "turns", [])) + 1 + END_ROOM;
-    const pg = endPageOf(all, all.length, req.limit ?? LIMIT_DEFAULT, max, base, req.summary === true, low, -(all.length + 1));
+    const pg = endPageOf(all, all.length, req.limit ?? LIMIT_DEFAULT, max, base, req.summary === true, low, -(all.length + 1), req.fill);
     const line = withList(req, ok, "turns", pg.parts);
     if (Buffer.byteLength(line) + 1 > max) return JSON.stringify(failure(req.id, "internal", "the session header alone is over the reply limit", req.v));
     return line;
@@ -690,7 +713,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     const ok = { session: wireSession(s), count: s.turns.length, next: null, cursor, ...state(e), replaced: false, from: "end", tail: null, rest: null };
     const max = req.max ?? CAP;
     const base = Buffer.byteLength(withList(req, ok, "turns", [])) + 1 + 64 + END_ROOM;
-    const pg = endPageOf(s.turns, last, req.limit ?? LIMIT_DEFAULT, max, base, req.summary === true);
+    const pg = endPageOf(s.turns, last, req.limit ?? LIMIT_DEFAULT, max, base, req.summary === true, 1, 0, req.fill);
     ok.next = pg.first > 1 ? nextToken(GEN, v1, pg.first) : null;
     ok.rest = restOf(s.turns, pg.first);
     const line = withList(req, ok, "turns", pg.parts);
@@ -736,7 +759,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       sweep(e);
     }
     const at = Math.min(req.at ?? 0, all.length);
-    const room = CAP - 1 - Buffer.byteLength(JSON.stringify(reply(req.id, { n: req.n, json: "", at, of: all.length, tv }, req.v)));
+    const max = req.max ?? CAP;
+    const room = max - 1 - Buffer.byteLength(JSON.stringify(reply(req.id, { n: req.n, json: "", at, of: all.length, tv }, req.v)));
     // As many chars as fit once escaped; never half a surrogate pair.
     let len = Math.min(all.length - at, room);
     let line = "";
@@ -747,8 +771,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       }
       line = JSON.stringify(reply(req.id, { n: req.n, json: all.slice(at, at + len), at, of: all.length, tv }, req.v));
       const size = Buffer.byteLength(line) + 1;
-      if (size <= CAP || len <= 1) break;
-      len = Math.max(1, Math.floor(len * (CAP - 1024) / size));
+      if (size <= max || len <= 1) break;
+      len = Math.max(1, Math.floor(len * (max - 1024) / size));
     }
     return line;
   }
@@ -1444,6 +1468,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           case "image": return image(req);
           case "thinking": return thinking(req, signal);
           case "steps": return steps(req, signal);
+          case "export": return exports.answer(req, signal);
         }
         return JSON.stringify(failure(id, "unknown_op", "unknown op", v));
       })();
@@ -1481,6 +1506,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     closed = true;
     for (const e of sessions.values()) { for (const f of [...e.follows]) f.check(); if (e.watch) { e.watch(); e.watch = null; } }
     index.close();
+    exports.close();
     rest();
     for (const t of timers) clearTimeout(t);
     timers.clear();
@@ -1497,9 +1523,11 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
 
   // How many calls' results it keeps for their later pages (detail, revision 2).
   const kept = () => details.size;
+  // How many exports it keeps for theirs.
+  const exportsKept = () => exports.kept();
 
   // What a session's search index is doing (tests and the bench), or null for one not held.
   const searchIndexOf = (file) => (sessions.has(file) ? index.stateOf(sessions.get(file)) : null);
 
-  return { handle, connection, close, waiting, count, held, kept, tails, subscribe, gen: GEN, sleep, searchIndexOf };
+  return { handle, connection, close, waiting, count, held, kept, exportsKept, tails, subscribe, gen: GEN, sleep, searchIndexOf };
 }
