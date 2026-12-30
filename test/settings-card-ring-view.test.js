@@ -6,6 +6,13 @@
 // as tall as the row that was there is never reported. Whether a real Herdr does that isn't
 // shown here. Where a control is comes from the heights the stand-in gives the parts, not
 // from what the card measured.
+//
+// Each test fails when its line in card.js is taken out (run with bun 1.4.2 on 2026-12-30):
+// 1. In cardPartH, without the cardSlots fallback, the first test fails:
+//    expect(s.scrolled()).toBeGreaterThan(from), Expected: > 11, Received: 11.
+// 2. In revealRing, with the span worked out whether or not `fresh` holds, the second test
+//    fails: expect(s.inView()).toBe(true), Received: false.
+// In each run the other test passes.
 import { afterEach, test, expect } from "bun:test";
 
 import { fixture, H, handlerAfterId, keyEv, pane, rec, recordFiles, setup, theme } from "./render-harness.js";
