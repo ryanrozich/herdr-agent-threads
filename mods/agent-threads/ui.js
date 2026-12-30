@@ -2748,6 +2748,8 @@ export function anchorPlan(pre, want, off, H) {
     if (pre[k] >= off) return { j: k, how: "top", lift: 0, slot: { i: k, h: Math.round(want + H - pre[k]) } };
     return { j: k, how: "center", lift: 0, slot: { i: k, h: Math.round(2 * (want - pre[k]) + H) } };
   }
+  // The start of the list: row 0's top at the top edge is that place, with nothing off.
+  if (want < 0.5) return { j: 0, how: "top", lift: 0 };
   const short = 1 - pre[1];
   let best = null;
   const take = (j, how, lift) => {
