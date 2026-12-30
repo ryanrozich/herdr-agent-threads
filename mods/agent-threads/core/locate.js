@@ -423,7 +423,7 @@ async function heldIds(io, root, pid) {
 //            no copy of it, and a file the command line names is found only when it is there
 // { kind: "found", id, file, via, guess, choices }, with a guess's choices newest first
 // ({ mtime, size, path, label }); { kind: "pending", id, via, watch } for a session not written
-// yet, with the folder to watch; or { kind: "none", choices }. tried: what was looked at, as
+// yet, with the folder to watch; or { kind: "none", choices }. unsure: see blind. tried: what was looked at, as
 // { what, detail, ok }, with at a time in ms that ends the detail. copyOf, copied and leftId: see
 // findClaude.
 export function findSession(io, q) {
@@ -451,7 +451,7 @@ export function foundWire(r) {
   const fits = (id, max = ID_CHARS) => (id?.length ?? 0) <= max;
   if (!fits(r.id, ARG_CHARS) || !fits(r.leftId, ARG_CHARS)) return foundWire({ kind: "none", choices: r.choices, tried: r.tried });
   return {
-    kind: r.kind, id: r.id ?? null, file: r.file ?? null, via: r.via ?? null, guess: Boolean(r.guess),
+    kind: r.kind, id: r.id ?? null, file: r.file ?? null, via: r.via ?? null, guess: Boolean(r.guess), unsure: Boolean(r.unsure),
     choices: (r.choices ?? []).map((c) => ({ id: idOfFile(c.path), file: c.path, mtime: c.mtime, size: c.size ?? null, label: labelOf(c.label) })).filter((c) => fits(c.id)).slice(0, CHOICES_MAX),
     watch: r.watch ?? null, moved: Boolean(r.copyOf), copied: r.copied ?? null, left_id: r.leftId ?? null, tried: r.tried,
   };
@@ -474,6 +474,10 @@ async function countPeers({ pid, cwd, strict }, age, ask) {
   const out = await ask(String(pid), cwd, ...(strict ? ["sure"] : []));
   return strict && !/^\d+$/.test(out ?? "") ? null : Number(out) || 0;
 }
+
+// Whether a strict lookup could not tell how long the process has run or which others there are: a
+// guess made then is unsure, and a client that sees more of the machine may know better.
+const blind = ({ strict }, age, peers) => strict && (age == null || peers == null);
 
 // pickOpenCode for a process that has run for age ms, or null when that is not known: then nothing
 // tells which of the folder's sessions is meant, and for a strict lookup the newest is a guess,
@@ -576,7 +580,7 @@ async function findClaude(io, { harness, argv, pid, cwd, cwds, current, shown, l
 // (pickCodexDaemon). Codex writes no file until the first prompt, so a process with none is
 // waiting for one.
 async function findCodex(io, f) {
-  const { argv, pid, cwd, cwds, current, strict } = f;
+  const { argv, pid, cwd, cwds, current } = f;
   const open = pid ? await locate(io, "codex-open", String(pid)) : null;
   const openStep = { what: "Session file the process has open", detail: open ? idOfFile(open).slice(0, 8) : "none", ok: Boolean(open) };
   if (open) return { kind: "found", id: idOfFile(open), file: open, via: "open file", guess: false, tried: [openStep] };
@@ -601,7 +605,7 @@ async function findCodex(io, f) {
   const resumed = (argv ?? []).includes("resume");
   const near = held.some((x) => where.includes(x.cwd));
   const peers = near ? await countPeers(f, age, (...args) => locate(io, "codex-peers", ...args)) : 0;
-  const pick = pickCodexDaemon(held, where, age == null ? null : Date.now() - age, { peers, current, resumed, unsure: strict && (age == null || peers == null) });
+  const pick = pickCodexDaemon(held, where, age == null ? null : Date.now() - age, { peers, current, resumed, unsure: blind(f, age, peers) });
   const daemonStep = {
     what: "Session file the Codex daemon has open",
     detail: !pick.file ? "none yet" : `${idOfFile(pick.file).slice(0, 8)}${pick.choices.length ? ` · ${pick.choices.length} in this folder` : ""}${peers ? ` · ${plural(peers + 1, "Codex terminal")} here` : ""}`,
@@ -609,7 +613,7 @@ async function findCodex(io, f) {
   };
   const tried = [openStep, daemonStep];
   const choices = pick.choices.map((x) => ({ mtime: x.mtime, size: null, path: x.path }));
-  if (pick.file) return { kind: "found", id: idOfFile(pick.file), file: pick.file, via: "daemon", guess: pick.guess, choices, tried };
+  if (pick.file) return { kind: "found", id: idOfFile(pick.file), file: pick.file, via: "daemon", guess: pick.guess, ...(pick.guess && blind(f, age, peers) ? { unsure: true } : {}), choices, tried };
   const watch = await locate(io, "codex-dir");
   return { kind: "pending", id: null, via: null, tried, watch };
 }
@@ -644,7 +648,7 @@ async function findOpenCode(io, f) {
   const choices = pick.choices.map((x) => ({ mtime: x.updated, size: null, path: file(x.id), label: openCodeLabel(x) }));
   tried.push(step);
   if (!pick.id) return { kind: "pending", id: null, via: null, tried, watch: dirname(db), choices };
-  return { kind: "found", id: pick.id, file: file(pick.id), via: pick.via, guess: pick.guess, choices, tried };
+  return { kind: "found", id: pick.id, file: file(pick.id), via: pick.via, guess: pick.guess, ...(pick.guess && blind(f, age, peers) ? { unsure: true } : {}), choices, tried };
 }
 
 // Pi keeps no session file open and records no process, so its sessions folder for the working
@@ -687,7 +691,7 @@ async function findPi(io, f) {
   const found = pick.id && list.find((x) => x.id === pick.id);
   // A fresh Pi writes its file with the first reply; the folder may not exist before then.
   if (!found) return { kind: "pending", id: null, via: null, tried: [step], watch: files.length ? dir : root, choices };
-  return { kind: "found", id: found.id, file: found.path, via: pick.via, guess: pick.guess, choices, tried: [step] };
+  return { kind: "found", id: found.id, file: found.path, via: pick.via, guess: pick.guess, ...(pick.guess && blind(f, age, peers) ? { unsure: true } : {}), choices, tried: [step] };
 }
 
 // A Cursor process keeps its chat's store open, and the store's path names the chat id; its
@@ -732,7 +736,7 @@ async function findCursor(io, f) {
   const choices = await Promise.all(pick.choices.map(async (x) => ({ mtime: x.updated, size: null, path: x.path, label: (await locate(io, "cursor-label", x.path)) || null })));
   const found = pick.id && list.find((x) => x.id === pick.id);
   if (!found) return { kind: "pending", id: null, via: null, tried: [openStep, step], watch: files.length ? dir : `${data}/projects`, choices };
-  return { kind: "found", id: found.id, file: found.path, via: pick.via, guess: pick.guess, choices, tried: [openStep, step] };
+  return { kind: "found", id: found.id, file: found.path, via: pick.via, guess: pick.guess, ...(pick.guess && blind(f, age, peers) ? { unsure: true } : {}), choices, tried: [openStep, step] };
 }
 
 // An agy process keeps its conversation's folder open (<data>/brain/<id>), which names it
