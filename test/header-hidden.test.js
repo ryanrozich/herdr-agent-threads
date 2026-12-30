@@ -468,9 +468,11 @@ test("a session above a /clear whose every count is another server's is not aske
   const { v, cx, was, asks } = await clearedOn();
   const real = H.rpcHook;
   let run = 0;
+  let opened = 0;
   H.rpcHook = async (on, req) => {
     const r = await real(on, req);
     if (req.file !== was.file || !r?.ok?.rest) return r;
+    if (!req.summary) opened++;
     // The page it is opened again with comes, with no number.
     delete r.ok.rest.hidden;
     if (req.summary) r.ok.cursor.seq = `run-${++run}.${parseSeq(r.ok.cursor.seq).version}`;
@@ -483,6 +485,7 @@ test("a session above a /clear whose every count is another server's is not aske
     const w = () => winOf(was);
     expect(await waitFor(() => { frame(v, cx); return w().tally?.bad === COUNT_TRIES && !w().tally.out && !w().again; }, 5000)).toBe(true);
     // Each but the last had it opened again.
+    expect(opened).toBe(n / COUNT_TRIES * (COUNT_TRIES - 1) + COUNT_TRIES - 1);
     expect([asks(), w().others]).toEqual([n += COUNT_TRIES, 0]);
     for (let i = 0; i < 20; i++) { frame(v, cx); await sleep(5); }
     expect([asks(), v.olderNow()]).toEqual([n, false]);
@@ -697,11 +700,11 @@ test("a page of a token from before the session moved on gives no number, since 
 });
 
 test("the count lets other requests in by time, is not taken again for a page, and only the turns that changed are looked at", async () => {
-  // markMs -1: every turn is a slice of its own.
+  // markMs -1: every turn is a slice of its own. countMs: a busy machine may take its time.
   let pauses = 0;
   let during = null;
   const file = relayed();
-  const ask = serve(file, { markMs: -1, searchBreath: async () => { pauses++; await during?.(); return new Promise((r) => setImmediate(r)); } });
+  const ask = serve(file, { markMs: -1, countMs: 1e9, searchBreath: async () => { pauses++; await during?.(); return new Promise((r) => setImmediate(r)); } });
   let served = 0;
   // Another client's request, answered while the count is on its way.
   during = async () => { during = null; const r = await ask({ limit: 1 }); served = r.ok.count; };
@@ -724,7 +727,7 @@ test("a session that changes while the count pauses: the number is of the state 
   const whole = readFileSync(file, "utf8").trimEnd().split("\n");
   writeFileSync(file, `${whole.slice(0, -1).join("\n")}\n`);
   let during = null;
-  const ask = serve(file, { markMs: -1, searchBreath: async () => { await during?.(); return new Promise((r) => setImmediate(r)); } });
+  const ask = serve(file, { markMs: -1, countMs: 1e9, searchBreath: async () => { await during?.(); return new Promise((r) => setImmediate(r)); } });
   const before = (await ask({ limit: 1, before: 301, senders: [] })).ok;
   expect([before.rest.count, before.rest.hidden]).toEqual([299, 1]);
   let n = 0;
@@ -748,7 +751,7 @@ test("a session that changes while the count pauses: the number is of the state 
 test("a file replaced while the count pauses: the page and its number are of the new one, and its token is refused", async () => {
   const file = relayed();
   let during = null;
-  const ask = serve(file, { markMs: -1, searchBreath: async () => { await during?.(); return new Promise((r) => setImmediate(r)); } });
+  const ask = serve(file, { markMs: -1, countMs: 1e9, searchBreath: async () => { await during?.(); return new Promise((r) => setImmediate(r)); } });
   const first = (await ask({ limit: 10 })).ok;
   const swap = (n) => {
     let k = 0;
@@ -785,7 +788,7 @@ test("a count that takes too long is left out and gone on with by the next reque
 
 test("a session keeps the counts of the four lists of rules asked with last", async () => {
   let pauses = 0;
-  const ask = serve(relayed(100), { markMs: -1, searchBreath: async () => { pauses++; } });
+  const ask = serve(relayed(100), { markMs: -1, countMs: 1e9, searchBreath: async () => { pauses++; } });
   const cost = async (k) => { pauses = 0; await ask({ limit: 50, senders: [{ prefix: `${k}: {name}` }] }); return pauses > 0; };
   for (const k of ["a", "b", "c", "d"]) expect(await cost(k)).toBe(true);
   expect(await cost("a")).toBe(false);

@@ -374,7 +374,7 @@ export function restartSession(e) {
   if (e.ledger) e.ledger = null;
 }
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, exportMs, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null } = {}) {
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, exportMs, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, countMs = COUNT_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
   const sessions = new Map();
   // The version each session let go of had, by file: one asked for again starts above it, so a
@@ -676,13 +676,13 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     return c;
   }
   // For a page from the end whose request has rules: counts up to turn n, markMs at a time with
-  // other requests let in between, for COUNT_MS at most. The page is made after it, of the
+  // other requests let in between, for countMs at most. The page is made after it, of the
   // session as it is then, and takes its number with no pause (hiddenOf). A count that did not get
   // there is gone on with by the next request.
   async function counted(e, req, n) {
     if (req.senders == null) return;
     const c = countFor(e, req.senders);
-    const until = performance.now() + COUNT_MS;
+    const until = performance.now() + countMs;
     while (e.s.loaded && countOn(e.s, c, Math.min(n, e.s.turns.length), performance.now() + markMs) == null) {
       if (performance.now() >= until) return;
       await searchPause();
