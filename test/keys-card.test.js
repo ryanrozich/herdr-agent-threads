@@ -289,12 +289,14 @@ test("a pane closed while the file is read does nothing with the answer", async 
 test("an error while the change is worked out is said under the field, which goes on working", async () => {
   const c = await card(text(CHAT));
   await c.press("th-key-inspector");
-  const parse = JSON.parse;
-  JSON.parse = () => { throw new Error("made up"); };
+  // Where the change is worked out, not where the file is read: that has its own words.
+  const stringify = JSON.stringify;
+  JSON.stringify = () => { throw new Error("made up"); };
   try {
     c.type("cmd-alt-i");
     await c.enter();
-  } finally { JSON.parse = parse; }
+  } finally { JSON.stringify = stringify; }
+  expect(c.said().some((w) => w.startsWith("keys.json could not be changed: made up"))).toBe(true);
   expect(file()).toBe(text(CHAT));
   expect(c.v.keyBusy).toBe(false);
   await c.enter();
