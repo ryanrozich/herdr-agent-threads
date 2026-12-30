@@ -8,7 +8,7 @@
 // nothing. The same registry lets one read run at a time (takeRead) and lets a new copy of the
 // mod release what the copies it replaces still hold (releaseOlder).
 import { carryIds } from "./core/ids.js";
-import { turnSums } from "./core/turns.js";
+import { agentReplied, turnSums } from "./core/turns.js";
 import { harnessOfFile } from "./harness.js";
 import { fileKey } from "./remote.js";
 
@@ -276,6 +276,7 @@ export function cutHead(s, k) {
     text -= b[0];
     fixed -= b[1] + (calls.get(t) ?? 0) * PER_INFO;
   }
+  cutHidden(s, m, k);
   const went = s.turns.splice(0, k);
   // The first timed turn to go is where the session started, whatever goes later.
   m.start ??= firstTime(went);
@@ -410,8 +411,52 @@ export function openTail(s, k, start = null) {
   m.gone = [0, 0];
   m.ids = null;
   m.counts = null;
+  m.hid = null;
   if (m.dropped && start != null && Number.isFinite(start)) m.start = start;
   else delete m.start;
+}
+// ---- the hidden agent messages among the turns not held ----
+// How many of the turns not held (droppedOf) are agent messages with no reply of their own, which
+// a pane that hides agent messages does not count as shown: m.hid, { n, sig, v, stale }. The
+// session's server says it with each page from the end (endwin.js), and the turns that go from here
+// are counted as they go. sig: the sender rules it is by. One by other rules than the session's
+// turns are marked by (s.senders) is no number, so new rules forget it, and two panes on one
+// session with rules of their own do not ask in turn. v: the server's version of the session it is
+// of. stale: a turn among them changed since, so it is asked for again and stands until then.
+const RULE_SIGS = new WeakMap();
+export function rulesSig(rules) {
+  if (!rules?.length) return "[]";
+  let sig = RULE_SIGS.get(rules);
+  if (!sig) RULE_SIGS.set(rules, (sig = JSON.stringify(rules.map((r) => [r.re.source, Boolean(r.named)]))));
+  return sig;
+}
+const hidOf = (s) => { const h = META.get(s)?.hid; return h && h.sig === rulesSig(s.senders) ? h : null; };
+// 0 for a session held whole, null when it is not known.
+export const hiddenBefore = (s) => (droppedOf(s) ? hidOf(s)?.n ?? null : 0);
+export const hiddenDue = (s) => droppedOf(s) > 0 && (hidOf(s)?.stale ?? true);
+export function setHidden(s, n, sig, v) {
+  const m = meta(s);
+  m.hid = { n, sig, v, stale: v < (m.passed ?? 0) };
+}
+// A turn not held changed, at the server's version v.
+export function hiddenMoved(s, v) {
+  const m = meta(s);
+  m.passed = Math.max(m.passed ?? 0, v);
+  if (m.hid && !(v <= m.hid.v)) m.hid.stale = true;
+}
+// The copy t of session s took its place (endwin.js renewIn), read from another server: its number
+// is s's now, when both leave out as many turns.
+export function takeHidden(s, t) {
+  Object.assign(meta(s), { hid: droppedOf(t) === droppedOf(s) ? META.get(t)?.hid ?? null : null, passed: META.get(t)?.passed ?? 0 });
+}
+// The k oldest turns are about to go (cutHead). They are counted by their marks, as main.js counts
+// does while they are held, and as they are here: any later change of a turn not held asks again.
+function cutHidden(s, m, k) {
+  const was = m.dropped ? hidOf(s) : { n: 0, stale: false };
+  if (!was) { m.hid = null; return; }
+  let n = was.n;
+  for (let i = 0; i < k; i++) { const t = s.turns[i]; if (t?.agent && !agentReplied(t, s.turns)) n++; }
+  m.hid = { n, sig: rulesSig(s.senders), v: -1, stale: was.stale };
 }
 // The other way from cutHead(): older, the turns just before the ones held (oldest first), are
 // put before them and numbered from 1, and the held ones are numbered on from them. The counts
@@ -450,6 +495,7 @@ export function growHead(s, older) {
   m.gone = m.dropped ? [Math.max(0, m.gone[0] - text), Math.max(0, m.gone[1] - fixed)] : [0, 0];
   m.ids = null;
   m.counts = null;
+  m.hid = null;
   if (!m.dropped) delete m.start;
   return k;
 }

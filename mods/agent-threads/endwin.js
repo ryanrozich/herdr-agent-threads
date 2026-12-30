@@ -13,8 +13,10 @@
 // moves every pane's keys after k turns went from the front (k below zero: came; a function:
 // what each number moves by, tailShift). guard() is the window's memory guard, true when the
 // read is to stop. done() gives the window's read turn back and tells the other panes on the
-// session. caps: the server's capabilities (hello).
-import { cutHead, droppedOf, dropLook, forgetSize, growHead, measure, openTail, sharers, shiftKey, startOf, tailNote, tailOf } from "./budget.js";
+// session. caps: the server's capabilities (hello). count() is what a request says to have the
+// hidden turns it leaves out counted: { senders, sig }, the pane's sender rules as a request takes
+// them and their name (budget.js rulesSig), or null.
+import { cutHead, droppedOf, dropLook, forgetSize, growHead, hiddenBefore, hiddenDue, measure, openTail, rulesSig, setHidden, sharers, shiftKey, startOf, tailNote, tailOf, takeHidden } from "./budget.js";
 import { feedAgain, feedReset } from "./ledgerfeed.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
 import { firstKey, heldBefore } from "./core/held.js";
@@ -55,6 +57,12 @@ export function farAsk(on, caps, f) {
   if (!on || !farOk(caps)) return f;
   return f.from === "end" ? { ...f, fill: f.limit > WIN_PAGE ? FAR_BULK : FAR_FILL, max: FAR_MAX } : { ...f, max: FAR_MAX };
 }
+// The revision of turns whose page from the end counts the hidden ones among the turns it leaves out
+// by the rules a request carries (senders, rest.hidden), and the least time between two asks for a
+// count that is there but no longer sure (budget.js hiddenMoved).
+export const COUNT_REV = 5;
+export const countOk = (caps) => (caps?.turns?.rev ?? 0) >= COUNT_REV;
+export const COUNT_GAP = 1000;
 const LINKS = ["answeredIn", "answeredBy"];
 // The keys whose numbers are not a turn's (budget.js shiftKey's own list).
 const NOT_A_TURN = /^(day|hid|pday|pins|tail|empty|div|sess|old):/;
@@ -187,6 +195,27 @@ export function showTail(s, t) {
 // s takes a session by its end from it. Else the session starts over.
 export const tailKept = (p, s, caps) => Boolean(s.endTail && s.turns.length && endOk(caps) && !everyTurn(p, s) && !sideOn(s, p));
 
+// What a page's cursor says of the pane's own of session s, as the pane's is now: "failed" for
+// another server's or another file's, "moved" for a page made before the state the pane has read
+// to (a read since may have skipped a change to one of its turns, as one the pane did not hold:
+// the page would put the turn back as it was), else null. main.js wsTake holds a push to the same.
+function fits(s, r) {
+  const a = parseSeq(s.cursor?.seq);
+  const b = parseSeq(r.cursor?.seq);
+  if (!a || !b || a.gen !== b.gen || (r.cursor.head ?? null) !== (s.cursor.head ?? null)) return "failed";
+  return b.version < a.version ? "moved" : null;
+}
+// The count of hidden turns a page brought for the ones not held of s, asked with rules c
+// (io.count): kept with them, in the same go as the page's turns, so no draw has one without the
+// other. Whether there was one: an older server gives none, nor one that ran out of time.
+function takeCount(s, r, c) {
+  const n = r.rest?.hidden;
+  if (!c || !Number.isInteger(n) || n < 0 || n > droppedOf(s) || r.rest.count !== droppedOf(s)) return false;
+  setHidden(s, n, c.sig, parseSeq(r.cursor?.seq)?.version ?? 0);
+  return true;
+}
+const rulesOf = (c) => (c ? { senders: c.senders } : {});
+
 // The newest page of session s, asked of its server before anything else. "page": the
 // session's newest turns by their numbers, with its count and cursor: the pane holds those,
 // counts the ones before as never here (budget.js openTail), and the read goes on from the
@@ -201,8 +230,9 @@ export const tailKept = (p, s, caps) => Boolean(s.endTail && s.turns.length && e
 // last open (a server that was replaced): the panes' keys move by the difference.
 export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
   let r;
+  const c = io.count?.() ?? null;
   try {
-    r = await io.ask({ from: "end", limit, ...(s.endTail && s.turns.length ? { after: s.endTail.size } : {}) });
+    r = await io.ask({ from: "end", limit, ...(s.endTail && s.turns.length ? { after: s.endTail.size } : {}), ...rulesOf(c) });
   } catch (e) {
     const why = endRetry(e);
     if (why === "lost") throw e;
@@ -284,6 +314,7 @@ export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
   } else {
     delete s.endTail;
     s.cursor = r.cursor;
+    takeCount(s, r, c);
     const w = WIN.get(s);
     if (w) Object.assign(w, { fails: 0, wait: 0 });
     if (s.on && cut && farOk(io.caps)) winOf(s).more = FAR_PAGES;
@@ -329,19 +360,10 @@ export async function loadOlder(s, io, limit = WIN_PAGE) {
   // before the ones it holds as this one did.
   const win = WIN.get(s);
   const same = () => io.live() && WIN.get(s) === win && droppedOf(s) === cut && Boolean(s.cursor) && !s.endTail && Boolean(s.srv);
-  // What the page's cursor says of the pane's, as the pane's is now: "failed" for another
-  // server's or another file's, "moved" for a page made before the state the pane has read to
-  // (a read since may have skipped a change to one of its turns, as one the pane did not hold:
-  // the page would put the turn back as it was), else null. main.js wsTake holds a push to the same.
-  const fits = (r) => {
-    const a = parseSeq(s.cursor.seq);
-    const b = parseSeq(r.cursor?.seq);
-    if (!a || !b || a.gen !== b.gen || (r.cursor.head ?? null) !== (s.cursor.head ?? null)) return "failed";
-    return b.version < a.version ? "moved" : null;
-  };
   let r;
+  const c = io.count?.() ?? null;
   try {
-    r = await io.ask({ from: "end", before: cut + 1, limit: Math.max(1, Math.min(limit, cut, LIMIT_MAX)) });
+    r = await io.ask({ from: "end", before: cut + 1, limit: Math.max(1, Math.min(limit, cut, LIMIT_MAX)), ...rulesOf(c) });
   } catch (e) {
     const why = endRetry(e);
     if (why === "off") { endOff(io.caps); return "off"; }
@@ -350,7 +372,7 @@ export async function loadOlder(s, io, limit = WIN_PAGE) {
   if (r == null || !same()) return "moved";
   if (r.from !== "end" || !Array.isArray(r.turns)) { endOff(io.caps); return "off"; }
   if (r.count == null) return "wait";
-  const off = fits(r);
+  const off = fits(s, r);
   if (off) return off;
   const k = r.turns.length;
   if (!k || r.turns[k - 1]?.n !== cut || r.turns[0]?.n !== cut - k + 1) return "failed";
@@ -367,8 +389,9 @@ export async function loadOlder(s, io, limit = WIN_PAGE) {
     older.push(t);
   }
   // The cursor again, after the waits for a large turn: a read may have moved it meanwhile.
-  if (!same() || fits(r)) return "moved";
+  if (!same() || fits(s, r)) return "moved";
   if (!growHead(s, older)) return "moved";
+  takeCount(s, r, c);
   // A pane whose top row is the line over the turns (the reader is at the very top) keeps the
   // turn that was first there: kept on that line, it would be at the top of the page that
   // came, and ask for the one before it, and so on to turn 1 with no scroll.
@@ -406,6 +429,38 @@ export async function pageOlder(s, io, limit, waits = OLDER_WAIT) {
   } else if (got === "came") Object.assign(w, { fails: 0, wait: 0, ...(w.more ? { more: w.more - 1 } : {}) });
   if (w.floor && (got === "off" || !stands(s, w))) unreach(s);
   return { got, pause, land: landed(s, io.pane) };
+}
+
+// ---- the hidden agent messages among the turns not held, asked for alone ----
+// Each page brings their count (takeCount). It is asked for by itself when there is none for the
+// rules the turns are marked by now, or a turn among them changed (budget.js hiddenDue), as a page
+// of one turn, the oldest held, as a summary: the turns that page leaves out are the ones not held.
+// One request at a time for a session, not while a page is out (it brings the count), and with
+// the pauses of a page that failed after one that brought none. o.count: whether pane p has a use
+// for it (main.js endOpts).
+export function countDue(s, o) {
+  if (!o.count || !countOk(o.caps) || !canPage(s, o.caps) || !hiddenDue(s)) return false;
+  const w = WIN.get(s);
+  if (w?.out || w?.again || w?.tally?.out) return false;
+  // One that is there and not sure is asked for again no sooner than COUNT_GAP after the last.
+  return Date.now() >= Math.max(w?.tally?.wait ?? 0, hiddenBefore(s) == null ? 0 : (w?.tally?.at ?? 0) + COUNT_GAP);
+}
+// Whether the count came.
+export async function countOlder(s, io, waits = OLDER_WAIT) {
+  const c = io.count?.() ?? null;
+  const cut = droppedOf(s);
+  if (!c || !cut) return false;
+  const w = winOf(s);
+  w.tally ??= { out: false, fails: 0, wait: 0, at: 0 };
+  const y = w.tally;
+  y.out = true;
+  let r = null;
+  try { r = await io.ask({ from: "end", before: cut + 2, limit: 1, summary: true, ...rulesOf(c) }); } catch { r = null; } finally { y.out = false; }
+  // Another window, another edge or other rules since: that state's own to ask for, with no pause.
+  if (!io.live() || WIN.get(s) !== w || droppedOf(s) !== cut || c.sig !== rulesSig(s.senders)) return false;
+  const got = Boolean(r) && !fits(s, r) && takeCount(s, r, c);
+  Object.assign(y, got ? { fails: 0, wait: 0, at: Date.now() } : { fails: y.fails + 1, wait: Date.now() + waits[Math.min(y.fails, waits.length - 1)] });
+  return got;
 }
 
 // The panes that show s: the one asking, and every other pane of the window on it.
@@ -777,6 +832,7 @@ export function renewIn(p, s, t) {
     if (start) p.trimmedAll(s, start);
     for (const x of panes) if (x.follow && x.current() === s) x.sel = null;
   }
+  takeHidden(s, t);
   const more = WIN.get(t)?.more;
   forgetWin(s);
   forgetWin(t);
@@ -803,7 +859,8 @@ const tailStart = (t) => (droppedOf(t) ? startOf(t) : null);
 // fails leaves the turns held as they are and is asked for again after a pause; the session is
 // read at once meanwhile, which says what the page could not (a server that is another one, a
 // machine that is not reached). A reach that no longer stands ends here, whichever pane sees
-// it, and one whose turn another pane's page brought is landed by its own pane.
+// it, and one whose turn another pane's page brought is landed by its own pane. With no page to
+// ask for, the count of the hidden turns not held is asked for when it is due (countDue).
 export function paneCheck(p, cx) {
   if (p.resting || p.forgotten) return;
   for (const s of [...p.sessions]) if (s?.srv && s.loaded) checkOne(p, s, cx);
@@ -825,6 +882,13 @@ function checkOne(p, s, cx) {
   if (!plan) {
     const k = o.all ? 0 : cutHead(s, letGo(s, o.caps, p));
     if (k) { p.trimmedAll(s, k); for (const x of panesOn(s, p)) if (x.mem) x.mem.bytes = x.heldBytes(); }
+    if (countDue(s, o)) {
+      cx.spawn(async (cx) => {
+        if (!(await countOlder(s, p.endIo(s, cx), p.olderWait)) || p.forgotten) return;
+        p.tellSharers(s);
+        if (!p.resting) cx.notify();
+      });
+    }
     return;
   }
   cx.spawn(async (cx) => {
@@ -844,13 +908,13 @@ function checkOne(p, s, cx) {
   });
 }
 // Whether paneCheck has something to do now for a session the pane shows: a page to ask for,
-// turns to let go, or a reach to end or land.
+// turns to let go, a count to ask for, or a reach to end or land.
 export function paneDue(p) {
   if (p.resting) return false;
   return p.sessions.some((s) => {
     if (!s?.srv || !s.loaded) return false;
     const o = p.endOpts(s);
-    return Boolean(reachDue(p, s) || (droppedOf(s) && olderPlan(p, s, o)) || (!o.all && letGo(s, o.caps, p)));
+    return Boolean(reachDue(p, s) || (droppedOf(s) && olderPlan(p, s, o)) || (!o.all && letGo(s, o.caps, p)) || countDue(s, o));
   });
 }
 // The turn reached for is held (reach). A pin is gone to as its key goes. The places kept

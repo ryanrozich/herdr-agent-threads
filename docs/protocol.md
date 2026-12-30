@@ -133,7 +133,7 @@ Reply:
 | --- | --- |
 | `hello` | `max_versions` |
 | `open` | `wait_max`, `wait_default`; `senders_max`, `rule_chars` (revision 2, which has `senders`) |
-| `turns` | `wait_max`, `wait_default`, `max_min`, `max_max`; `limit_max`, `limit_default` (revision 2, which has `from: "end"`; revision 3 has `before`, revision 4 has `fill`) |
+| `turns` | `wait_max`, `wait_default`, `max_min`, `max_max`; `limit_max`, `limit_default` (revision 2, which has `from: "end"`; revision 3 has `before`, revision 4 has `fill`); `senders_max`, `rule_chars` (revision 5, which has `senders`) |
 | `turn` | `max_min`, `max_max` (revision 2) |
 | `detail` | `max_min`, `max_max` (revision 2) |
 | `calls` | `max_ids` |
@@ -185,7 +185,7 @@ A turn too large to fit in one reply beside the header comes as `{ "n": 7, "big"
 
 #### From the newest turn
 
-Six more optional fields page a session from its end. A request without them is answered as above.
+Seven more optional fields page a session from its end. A request without them is answered as above.
 
 | Request field | Value |
 | --- | --- |
@@ -195,6 +195,7 @@ Six more optional fields page a session from its end. A request without them is 
 | `after` | With `from: "end"` and no `next`: the `tail.size` of the tail page the client has (see below). |
 | `before` | With `from: "end"` and no `next` or `after`: a turn's number, an integer of 2 or more. The page ends at the turn before it (revision 3). |
 | `fill` | With `from: "end"`: how many bytes of turns to aim for, 65,536 to 1,048,576 (revision 4). |
+| `senders` | With `from: "end"`: the client's sender rules, a list (see "Sender rules"; `[]` for none). `rest` then says how many of the turns it leaves out are hidden by these rules, not the session's (revision 5). They mark nothing and are kept for no later request, so send them with every page. |
 
 The reply has `from: "end"` too. A server from before these fields ignores them and answers from the top, without `from`, so a client can tell which it got.
 
@@ -205,6 +206,8 @@ A client that holds a session's turns from number `n` on, and no token for the p
 With `fill` the page takes turns from the newest until one more would pass that many bytes. The newest goes whatever its size, so a page always gets somewhere. It is for a client on a slow link, where `max` alone does not serve: a turn over `max` comes as `{ "n", "big": true }`, a few bytes, so a page of large turns would still name all `limit` of them, each to be fetched whole. Under `fill` such a turn counts for its real size. On a tail page (below) `fill` sets `max` aside, since a tail's turn cannot be fetched in pieces. A server under revision 4 ignores `fill` on version 1 and refuses it on version 2, so a client asks only when hello says revision 4.
 
 `rest` is what the page leaves out, the turns before it: `count`, `size` (about the characters of those turns' JSON), and `first` and `last`, the first and last of their times in milliseconds, each `null` when no turn has one.
+
+When the request gave `senders`, `rest` also has `hidden`: how many of those turns are agent messages with no reply of their own by the rules sent, which the pane does not show while agent messages are hidden. It is the number for the session at the reply's `cursor`. The turns are counted for at most half a second, and no longer than `wait_ms` allows, with other requests let in between. The count is kept, so a later page needs none of it again but for the turns that changed. When it is not done in time, or the session changed since the first page of a `next` token, `rest` has no `hidden`: ask again. A client with the turns from number `n` on that wants the number alone asks for the page of that one turn as a summary, `before: n + 1`, `limit: 1`, `summary: true`. A server under revision 5 ignores `senders` on version 1 and refuses it on version 2, so a client asks only when hello says revision 5.
 
 A summary is `{ n, v, ts, end, prompt, size, tools, flags }`: the turn's number and version, its start and end times, the first 200 characters of its prompt, about the characters of its JSON, how many tool calls it made, and which of `agent`, `cmd`, `done`, `interrupted`, `self` and `errors` it has. It holds no reply text and no steps.
 
@@ -597,7 +600,7 @@ A field of a rule that is `null` is read as not given, as in the settings file. 
 
 A turn a rule matches has `sender` set to `{ "kind": "peer", "name": "relay", "rule": 1, "ruleLabel": "Relay" }` (`rule` is the rule's place in the list, from 1) and `agent` set to `true`. A turn no rule matches keeps `{ "kind": "you" }`.
 
-The rules of an `open` belong to the session, not to the client or its connection (those of a `search` only decide that reply's `hidden`): the last `open` that sent `senders` sets them for every client of that session, and they last for the server's run, also after the server let go of the session and read it again. Sending `[]` takes the marks off. When the rules change, each turn whose sender changes takes the session's next version, so a client that holds a cursor gets those turns from `turns`, `follow` or its subscription like any other change. Sending the same list again changes nothing. An `open` waits for the marking and the read together at most `wait_ms`: turns still to be marked when it answers are marked after it, and come as changes too.
+The rules of an `open` belong to the session, not to the client or its connection (those of a `search`, or of a `turns` from the end, only decide that reply's `hidden`): the last `open` that sent `senders` sets them for every client of that session, and they last for the server's run, also after the server let go of the session and read it again. Sending `[]` takes the marks off. When the rules change, each turn whose sender changes takes the session's next version, so a client that holds a cursor gets those turns from `turns`, `follow` or its subscription like any other change. Sending the same list again changes nothing. An `open` waits for the marking and the read together at most `wait_ms`: turns still to be marked when it answers are marked after it, and come as changes too.
 
 A session that no `open` sent `senders` for is not marked, and its replies are what they were before this field existed.
 

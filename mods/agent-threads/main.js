@@ -162,13 +162,13 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, isPrompt, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, hiddenBefore, hiddenMoved, rulesSig, countsBefore, isPrompt, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedRows, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
 import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
-import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue } from "./endwin.js";
+import { OLDER_ROOM, winOf, forgetWin, endOk, countOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
@@ -2373,7 +2373,8 @@ export default class Threads extends View {
       this.sendersSig = ssig; this.senders = rules; this.sendersVer++; this.remark(cx);
       // The server's rows of the turns not held are marked by the rules too: asked for again.
       for (const s of this.sessions ?? []) feedStale(s, 1);
-      // And so is which of a search's matches are hidden.
+      // And so is which of a search's matches are hidden. The count of hidden turns among those
+      // not held is by the rules the turns are marked by, so the draw after remark asks (countDue).
       if (this.query) this.askSearch(cx);
     }
   }
@@ -3643,12 +3644,13 @@ export default class Threads extends View {
         // turn's pieces: another pane joining the session meanwhile can trim it (joined).
         for (const w of r.turns ?? []) {
           // A turn before the ones held changed: its rows from the server are asked for again.
-          if (w.n <= droppedOf(s)) { feedStale(s, w.n); continue; }
+          // And the count of the hidden ones among them.
+          if (w.n <= droppedOf(s)) { feedStale(s, w.n); hiddenMoved(s, w.v ?? s.srvV); continue; }
           const t = w?.big ? await this.serverTurn(s, addr, w.n, live) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
           // Let go of while its pieces came (another pane's trim): its rows from the server too.
-          if (w.n <= cut) { feedStale(s, w.n); continue; }
+          if (w.n <= cut) { feedStale(s, w.n); hiddenMoved(s, t.v); continue; }
           t.v += vbase;
           if (cut) {
             t.n -= cut;
@@ -3803,6 +3805,7 @@ export default class Threads extends View {
       ask: io ? (f) => this.heldAsk(io, cx, () => ask(f)) : ask,
       big: (n) => this.serverTurn(s, addr, n, live),
       mark: (t) => markTurn(t, s.senders),
+      count: () => this.countRules(s),
       sleep: (ms) => cx.sleep(ms),
       tick: () => { io?.beat(); if (!this.resting) cx.notify(); },
       shifted: (k) => this.trimmedAll(s, k),
@@ -3893,6 +3896,13 @@ export default class Threads extends View {
     this.searchSendersMemo = { ver: this.senderListVer, list };
     return list;
   }
+  // The same for the count of hidden agent messages among the turns not held of s (endwin.js
+  // takeCount), or null: from an older server, or when the session's turns are marked by another
+  // pane's rules, which are that pane's to ask by, or the two would ask in turn for good.
+  countRules(s) {
+    const sig = rulesSig(s.senders);
+    return countOk(capsOn(s.on)) && sig === rulesSig(this.senders) ? { senders: this.searchSenders(), sig } : null;
+  }
   // The sessions whose older rows a pull is due for now.
   feedDue() {
     if (!this.traj || this.resting) return [];
@@ -3950,8 +3960,9 @@ export default class Threads extends View {
   }
   // What the line over a session held by its end depends on, and what olderPlan asks by. The
   // Inspector's rows leave room for a page: they go before it would not fit (rowsFirst).
+  // count: whether the figures leave out hidden turns, so their count is wanted (countDue).
   endOpts(s) {
-    return { caps: capsOn(s.on), room: !this.mem || windowBytes() - windowRows() <= BUDGET * OLDER_ROOM, all: this.olderAll(s) || sideOn(s, this) };
+    return { count: !this.prefs.agentTurns && Boolean(this.countRules(s)), caps: capsOn(s.on), room: !this.mem || windowBytes() - windowRows() <= BUDGET * OLDER_ROOM, all: this.olderAll(s) || sideOn(s, this) };
   }
   // The line over session s's turns (endwin.js endNote), or null for one held whole.
   endLine(s) { return s.endTail || droppedOf(s) ? endNote(s, this.endOpts(s)) : null; }
@@ -7395,17 +7406,24 @@ export default class Threads extends View {
   }
 
   // Counts for the header, the Agents button and the empty state, kept until the turns,
-  // the status or the setting change. cur: the newest session; all: every session.
+  // the status or the setting change. cur: the newest session; all: every session. The hidden
+  // turns not held count too, where their number is known (budget.js hiddenBefore). olderCur: the
+  // rest of the newest session's turns not held, which count as shown.
   counts() {
     const status = this.status();
     // A session's read ending can make its newest turn live (isLive), so loaded is in the key,
     // as it is in rows() and pinnedAll().
-    const key = `${this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}`).join(",")}|${status}|${this.prefs.agentTurns ? 1 : 0}`;
+    const key = `${this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}.${droppedOf(s)}.${hiddenBefore(s) ?? "-"}`).join(",")}|${status}|${this.prefs.agentTurns ? 1 : 0}`;
     if (this.countsKey === key) return this.countsMemo;
     const agents = Boolean(this.prefs.agentTurns);
     // folded: agent turns shown for their reply, their message one line (foldState).
-    const c = { agentAll: 0, hiddenAll: 0, shownAll: 0, foldedAll: 0, agentCur: 0, hiddenCur: 0, shownCur: 0 };
+    const c = { agentAll: 0, hiddenAll: 0, shownAll: 0, foldedAll: 0, agentCur: 0, hiddenCur: 0, shownCur: 0, olderCur: 0 };
     const lastSi = this.sessions.length - 1;
+    this.sessions.forEach((s, si) => {
+      const hidden = agents ? 0 : hiddenBefore(s) ?? 0;
+      c.hiddenAll += hidden;
+      if (si === lastSi) { c.hiddenCur = hidden; c.olderCur = droppedOf(s) - hidden; }
+    });
     this.sessions.forEach((s, si) => s.turns.forEach((t, ti) => {
       const live = this.isLive(s, si, ti, status);
       const on = isShown(t, { agentTurns: agents, live, turns: s.turns });
@@ -11121,7 +11139,7 @@ export default class Threads extends View {
     // (headerText).
     if (this.pinnedPane) return [pinBtn, ["th-pinned", null, "Back to Threads, all turns (v)", "pinned", false, null, "All turns"]];
     const narrow = this.narrow();
-    const showAgents = (c.agentAll > 0 || this.prefs.agentTurns) && !narrow;
+    const showAgents = (c.agentAll > 0 || c.hiddenAll > 0 || this.prefs.agentTurns) && !narrow;
     const out = [["th-search", "search", "Filter (/)", "filterToggle", this.filtering || Boolean(this.query), null, null]];
     if (showAgents) {
       const on = Boolean(this.prefs.agentTurns);
@@ -11308,7 +11326,7 @@ export default class Threads extends View {
     // hidden in the whole list, the same number as the Agents button's count and tooltip
     // (from 300 px; below that only the button's count says it).
     // The count is the session's, with the turns before the ones held (endwin.js, budget.js).
-    return [plural(c.shownCur + droppedOf(s), "turn"), c.hiddenAll && !this.narrow() ? `· ${c.hiddenAll.toLocaleString()} hidden` : "",
+    return [plural(c.shownCur + c.olderCur, "turn"), c.hiddenAll && !this.narrow() ? `· ${c.hiddenAll.toLocaleString()} hidden` : "",
       s.title ? `· ${s.title}` : "", this.res.guess ? "· guessed" : ""].filter(Boolean).join(" ");
   }
 
@@ -12130,8 +12148,10 @@ export default class Threads extends View {
     // be one open turn's last items, with no turn's head among them.
     if (s?.loaded && !this.filterText() && this.counts().hiddenAll > 0 && !this.allRows().some((r) => TURN_KINDS.has(r.kind))) {
       const n = this.counts().hiddenAll;
-      return this.empty(t, "bot", "No user messages yet",
-        `No user messages in this session yet. ${plural(n, "agent message")} ${n === 1 ? "is" : "are"} hidden.`, null,
+      // With turns not held that are not hidden (scrolling up loads them), it speaks of the ones held.
+      const part = this.counts().olderCur > 0;
+      return this.empty(t, "bot", part ? "No user messages here" : "No user messages yet",
+        `No user messages in ${part ? `the newest ${plural(s.turns.length, "turn")}` : "this session yet"}. ${plural(n, "agent message")} ${n === 1 ? "is" : "are"} hidden.`, null,
         [this.button(t, "th-show-agents", "Show them", (_e, cx) => { this.setAgents(true, cx); cx.notify(); }, "bot")]);
     }
     let slots = this.slotsMemo;
@@ -15120,7 +15140,7 @@ export default class Threads extends View {
       const sums = turnSums(s.turns, k, s.turns.length, base);
       this.statusMemo = { v, s, list: s.turns, stable: k, mark: s.turns[k - 1] ?? null, base, sums, stats: sumsStats(sums) };
     }
-    return { turns: c.shownCur + droppedOf(s), hidden: c.hiddenCur, ...this.statusMemo.stats };
+    return { turns: c.shownCur + c.olderCur, hidden: c.hiddenCur, ...this.statusMemo.stats };
   }
   // The totals are of the turns held: a session held in part says so after its tokens.
   statusGroupsShown() {
