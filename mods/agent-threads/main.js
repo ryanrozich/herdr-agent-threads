@@ -12710,13 +12710,14 @@ export default class Threads extends View {
     const fixed = (i) => turns[i].done || i < last - 200;
     const modelOf = (part) => part.findLast((t) => t.model)?.model ?? m.model;
     while (k < last && fixed(k)) {
-      if (now() - from >= OPEN_COUNT_MS) return { ...m.counts, model: m.model, more: true };
       let to = k + 1;
       while (to < last && to - k < COUNT_STEP && fixed(to)) to++;
       const part = turns.slice(k, to);
       m = { ...m, at: before + to, mark: turns[to - 1], counts: countTurns(part, m.counts), model: modelOf(part) };
       COUNTED.set(s, m);
       k = to;
+      // Asked after a step, so every draw makes at least one.
+      if (k < last && now() - from >= OPEN_COUNT_MS) return { ...m.counts, model: m.model, more: true };
     }
     const rest = turns.slice(k);
     return { ...countTurns(rest, m.counts), model: modelOf(rest), more: false };
@@ -15207,11 +15208,11 @@ export default class Threads extends View {
     const from = now();
     let k = u.stable;
     while (k < turns.length - 1 && turns[k].done) {
-      if (now() - from >= ms) return null;
       let to = k + 1;
       while (to < turns.length - 1 && to - k < COUNT_STEP && turns[to].done) to++;
       u = this.statusMemo = { v: null, s, list: turns, stable: to, mark: turns[to - 1], base: turnSums(turns, k, to, u.base) };
       k = to;
+      if (k < turns.length - 1 && now() - from >= ms) return null;
     }
     const sums = turnSums(turns, k, turns.length, u.base);
     return (this.statusMemo = { ...u, v, sums, stats: sumsStats(sums) });
