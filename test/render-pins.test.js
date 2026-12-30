@@ -555,8 +555,9 @@ test("the pins show in the Pinned view at every width; the header and footer say
   const pinned = () => v.headerButtons().find((b) => b[0] === "th-pinned");
   expect(pinned().slice(1, 7)).toEqual([null, "Open the Pinned column beside Threads (v)", "pinned", false, null, "Pinned 5"]);
   expect(v.footerHints().map((x) => x[1])).toContain("pin");
-  expect(v.footerHints().map((x) => x.join(" "))).toContain("? keys");
+  expect(v.footerHints().map((x) => x.join(" "))).toContain("? keybindings");
   v.sel = k[0];
+  v.width = 520; // "p unpin" is a little wider than "p pin", which fits at 500
   expect(v.footerHints().map((x) => x[1])).toContain("unpin");
   v.quoteKey = "p";
   expect(v.footerHints().filter((x) => x[0] === "p").map((x) => x[1])).toEqual(["quote"]);
@@ -590,7 +591,7 @@ test("v in a pane under 480 px shows Pinned in the same pane: pins oldest first,
   const rows = v.rows();
   // Pinned 3, 0, 5: shown and numbered oldest first.
   expect(rows.filter((r) => r.kind === "turn").map((r) => [r.key, r.pinNo])).toEqual([[k[0], 1], [k[3], 2], [k[5], 3]]);
-  expect(v.footerHints().map((x) => x.join(" "))).toEqual(["↑↓ next pin", "↵ open", "c copy", "q quote", "? keys"]);
+  expect(v.footerHints().map((x) => x.join(" "))).toEqual(["↑↓ next pin", "↵ open", "c copy", "? keybindings"]);
   // The selection moves from pin to pin, and Enter opens the pin at its place.
   v.sel = k[0];
   v.key(keyEv("down"), cx);
@@ -713,8 +714,8 @@ test("v in a pane from 480 px splits the Pinned column beside it, 380 px at 700,
   H.log = [];
   v.key(keyEv("-"), cx);
   expect(log.filter(([, n]) => n === "layout.resize").map((x) => x[2])).toEqual([{ id: "p3", px: 252 }, { id: "p2", px: 585 }]);
-  // The column's footer: the same one row, ? keys last (- and = are on the sheet).
-  expect(w.footerHints().map((x) => x.join(" "))).toEqual(["↑↓ next pin", "↵ open", "? keys"]);
+  // The column's footer: the same one row, ? keybindings last (- and = are on the sheet).
+  expect(w.footerHints().map((x) => x.join(" "))).toEqual(["↑↓ next pin", "? keybindings"]);
   // Threads closes: the column closes too, once.
   H.log = [];
   state.panes = state.panes.filter((p) => p.pane !== "p2");

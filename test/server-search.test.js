@@ -482,7 +482,7 @@ test("the pane keeps a result up with what changed, without a search of the whol
   expect(replies[1].from).toBeGreaterThanOrEqual(29);
   expect(replies[1].scanned - replies[1].from).toBeLessThanOrEqual(7);
   expect([...search.get(file, "cart", "36.0.2")].sort((a, b) => a - b)).toEqual(own(refBuild(file), "cart"));
-  expect(search.view(file, "cart", "36.0.2")).toEqual({ set: search.get(file, "cart", "36.0.2"), upTo: null, pending: false });
+  expect(search.view(file, "cart", "36.0.2")).toEqual({ set: search.get(file, "cart", "36.0.2"), hidden: new Set(), upTo: null, pending: false });
 });
 
 test("a session written while it is scanned still gets a whole result: what changed under the scan is asked next", async () => {
@@ -520,14 +520,14 @@ test("while the first result is out the pane has the matches so far, and after a
   };
   const job = search.fetch("f", "cart", "9.0.1", send, 9);
   // Started with the call, before any reply: the search is out, with nothing yet.
-  expect(search.view("f", "cart", "9.0.1")).toEqual({ set: new Set(), upTo: null, pending: true });
+  expect(search.view("f", "cart", "9.0.1")).toEqual({ set: new Set(), hidden: new Set(), upTo: null, pending: true });
   await new Promise((r) => setTimeout(r, 5));
   expect([...search.view("f", "cart", "9.0.1").set]).toEqual([2, 3]);
   expect(search.view("f", "cart", "9.0.1").pending).toBe(true);
   expect(search.view("f", "other", "9.0.1")).toBeNull();
   release();
   expect(await job).toBe(true);
-  expect(search.view("f", "cart", "9.0.1")).toEqual({ set: new Set([2, 3, 8]), upTo: null, pending: false });
+  expect(search.view("f", "cart", "9.0.1")).toEqual({ set: new Set([2, 3, 8]), hidden: new Set(), upTo: null, pending: false });
   // The next state's search fails: the older result goes too, and the pane searches by itself.
   expect(await search.fetch("f", "cart", "10.0.2", async () => { throw new Error("no server"); }, 10)).toBe(false);
   expect(search.view("f", "cart", "10.0.2")).toBeNull();
@@ -556,7 +556,7 @@ test("a search under way ends with cancel: it answers cancelled, looks at no mor
   const conn = st.srv.connection();
   const sent = async (req) => JSON.parse(await conn.handle({ v: 1, ...req }));
   const caps = (await sent({ id: "h", op: "hello" })).ok.capabilities;
-  expect(caps.search).toEqual({ rev: 2, sv: SEARCH_V, max_q: 1024, limit_default: 2000, limit_max: 20000, wait_max: 25000, wait_default: 20000 });
+  expect(caps.search).toEqual({ rev: 3, sv: SEARCH_V, max_q: 1024, limit_default: 2000, limit_max: 20000, senders_max: 64, rule_chars: 1024, wait_max: 25000, wait_default: 20000 });
   // In the scan's tenth pause the same connection cancels it.
   let cancelled;
   st.at.set(10, async () => { cancelled = await sent({ id: "c", op: "cancel", target: "s" }); });

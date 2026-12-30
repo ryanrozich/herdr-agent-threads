@@ -193,8 +193,29 @@ test("a session that grows, or is written again, between two pages: the later pa
   expect(await both(() => writeFileSync(file, Array.from({ length: 16 }, (_, i) => turn(i + 1, "again-")).join("")))).toEqual([0, [7, 14]]);
 });
 
-test("hello says the search answers at a deadline: revision 2", async () => {
+test("hello says the search answers at a deadline: revision 3", async () => {
   const s = server(0);
   const r = JSON.parse(await s.handle({ id: 1, v: 1, op: "hello" }));
-  expect(r.ok.capabilities.search.rev).toBe(2);
+  expect(r.ok.capabilities.search.rev).toBe(3);
 });
+
+// The client's sender rules end a slice by time (markMs -1: after each turn looked at), and the
+// deadline is over by then: the page ends in the middle of the turns the index named.
+for (const minBytes of [Infinity, 1]) {
+  test(`a search with sender rules and a deadline, ${minBytes === 1 ? "with" : "without"} an index: no match is left out or told twice between two pages`, async () => {
+    const file = session(600);
+    const s = server(0, { markMs: -1, searchSlice: 200, searchIndex: { dir: join(temp(), "search"), minBytes } });
+    const senders = [{ prefix: "Ask the {name} team" }];
+    const whole = await pages(s, file, { q: "wombat", senders });
+    const covered = () => { const st = s.searchIndexOf(file); return Boolean(st?.ready && !st.running); };
+    for (const end = Date.now() + 30000; minBytes === 1 && Date.now() < end && !covered();) await new Promise((r) => setTimeout(r, 20));
+    expect(covered()).toBe(minBytes === 1);
+    expect(whole.length).toBe(1);
+    expect(whole[0].matches.map((m) => m.n)).toEqual(every(40, 600).filter((n) => n % 7));
+    s.clock.step = 6000;
+    const cut = await pages(s, file, { q: "wombat", senders, deadline_ms: 5000 });
+    expect(cut.length).toBe(minBytes === 1 ? 13 : 600);
+    expect(cut.slice(0, -1).every((p) => p.partial === true)).toBe(true);
+    expect(found(cut)).toEqual(whole[0].matches);
+  });
+}
