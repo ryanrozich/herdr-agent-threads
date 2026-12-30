@@ -145,3 +145,43 @@ test("down from the newest turn at the end of its reply stays at the end", async
   go("next");
   expect([v.sel, v.follow, at(12)]).toEqual(["0:12", true, was]);
 });
+
+test("two steps down before a draw, the second past the newest turn, still show its question", async () => {
+  const { v, cx, at, go, sim } = await on();
+  go("search:#11");
+  v.action("next", cx);
+  v.action("next", cx);
+  settleList(v, cx, sim);
+  expect([v.sel, atTop(at(12))]).toEqual(["0:12", true]);
+  // From its question on, not following: another step stays there too.
+  v.action("next", cx);
+  settleList(v, cx, sim);
+  expect([v.follow, atTop(at(12))]).toEqual([false, true]);
+});
+
+test("a step down from the newest turn, opened and with its end off screen, does not go to the end", async () => {
+  const { v, cx, go, sim } = await on();
+  v.open.add("0:12");
+  settleList(v, cx, sim);
+  go("search:#11");
+  go("next");
+  const was = sim.last().off;
+  expect([v.sel, v.follow, v.bottomShown]).toEqual(["0:12", true, false]);
+  go("next");
+  expect(sim.last().off).toBe(was);
+});
+
+test("Home at the top of the list already, with another place asked for in the same draw, stays at the top", async () => {
+  const { v, cx, go, at, sim } = await on();
+  go("first");
+  sim.off = 0;
+  v.listOff = 0;
+  const asks = [];
+  const own = v.ownAsk;
+  v.ownAsk = function (i, how) { asks.push([i, how]); return own.call(this, i, how); };
+  v.action("first", cx);
+  draw(v, cx);
+  expect(asks.at(-1)).toEqual([0, "top"]);
+  settleList(v, cx, sim);
+  expect(atTop(at(1))).toBe(true);
+});
