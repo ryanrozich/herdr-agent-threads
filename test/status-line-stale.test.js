@@ -218,6 +218,8 @@ test("a pane told of a changed OpenCode turn it does not hold, and given no new 
   expect(line(v).join(" ")).toMatch(/tokens/);
   s.file = `${join(m.root, "opencode.db")}#${SID}`;
   await grow(62);
+  v.olderCheck(cx);
+  expect(await waitFor(() => !/tokens/.test(line(v).join(" ")))).toBe(true);
   expect(line(v)[0]).toBe("62 turns");
   expect(line(v).join(" ")).toMatch(/context/);
   expect(line(v).join(" ")).not.toMatch(/tokens|cache/);

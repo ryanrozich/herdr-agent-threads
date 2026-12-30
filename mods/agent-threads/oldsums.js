@@ -3,7 +3,7 @@
 // prompts queued after it, and the server makes every turn from the running one on again when one
 // changed (core/turns.js rewindTail), so a read brings those before the ones held too, changed or
 // not. They are not kept, so what each added is not known: the sums are asked for again.
-import { droppedOf, freshSums, staleSums } from "./budget.js";
+import { deadRead, droppedOf, freshSums, staleSums } from "./budget.js";
 import { harnessOfFile } from "./harness.js";
 import { parseSeq } from "./server/protocol.js";
 
@@ -17,20 +17,31 @@ export function restSums(rest, cut) {
   return a && typeof a === "object" && SUMS.every((k) => Number.isFinite(a[k])) ? { context: null, window: null, ...a, any: a.any === true } : null;
 }
 
-// The sessions with such a turn since their sums were last asked for, and those with the question
-// out. Until the answer the sums stand as they were a moment ago.
+// The sessions with such a turn since their sums were last asked for, and the question that is out for
+// a session: the pane that asked (p) and when (at). Until the answer the sums stand as they were a
+// moment ago, and past SLOW they are not known until it comes.
 const MOVED = new WeakSet();
-const OUT = new WeakSet();
+const OUT = new WeakMap();
+const SLOW = 5000;
 export function sumsMoved(s) {
   if (harnessOfFile(s.file) === "opencode") MOVED.add(s);
+}
+// Whether s's sums are to be asked for now. Not while a question is out, but one whose pane has closed
+// may have ended with it, with no end of its own, and one can be lost (as endwin.js busy).
+export function sumsDue(s) {
+  const o = OUT.get(s);
+  return MOVED.has(s) && !(o && !o.p.forgotten && !deadRead(o));
 }
 // Asked by pane p's draws and its timer (endwin.js paneCheck), beside a read and not in it: no read
 // waits for the answer, on a machine that is slow to give it either.
 export function checkSums(s, p, cx) {
-  if (!MOVED.has(s) || OUT.has(s)) return;
-  OUT.add(s);
+  const o = OUT.get(s);
+  if (o && Date.now() - o.at > SLOW) staleSums(s);
+  if (!sumsDue(s)) return;
+  const mine = { p, at: Date.now() };
+  OUT.set(s, mine);
   cx.spawn(async (cx) => {
-    try { await askSums(s, p.endIo(s, cx)); } finally { OUT.delete(s); }
+    try { await askSums(s, p.endIo(s, cx)); } finally { if (OUT.get(s) === mine) OUT.delete(s); }
     if (!p.forgotten && !p.resting) cx.notify();
   });
 }

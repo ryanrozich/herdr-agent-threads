@@ -32,7 +32,8 @@ const isStep = (i) => i % STEP === STEP - 1;
 // What the last call for a session gave, when that was only turns that come again with each read
 // (OpenCode's from the last finished one on, turns.js rewindTail), and the state it left. A call
 // that gives the same again changes nothing: applied, it would give those turns a new version, and
-// every client would be sent them, and read again, for as long as one of them is not finished.
+// every client would be sent them, and read again, for as long as one of them is not finished. The
+// output has to differ when anything did that a client reads for itself: a call's result (its "st").
 const SAID = new WeakMap();
 // A text's length and a hash of it (cyrb53, 53 bits), so the text itself is not kept.
 function sumOf(text) {

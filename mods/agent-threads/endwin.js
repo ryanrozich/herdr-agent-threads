@@ -17,7 +17,7 @@
 import { claimRead, cutHead, deadRead, dropRead, droppedOf, dropLook, forgetSize, freshSums, growHead, measure, openTail, releaseRead, sharers, shiftKey, startOf, sumsBefore, tailNote, tailOf, takeSums } from "./budget.js";
 import { feedAgain, feedReset } from "./ledgerfeed.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
-import { checkSums, restSums, sumsOk } from "./oldsums.js";
+import { checkSums, restSums, sumsDue, sumsOk } from "./oldsums.js";
 import { firstKey, heldBefore } from "./core/held.js";
 import { apply } from "./core/turns.js";
 
@@ -976,14 +976,14 @@ async function reopen(p, s, cx) {
   winOf(s).others = w.others;
   return true;
 }
-// Whether paneCheck has something to do now for a session the pane shows: a page to ask for,
-// turns to let go, or a reach to end or land.
+// Whether paneCheck has something to do now for a session the pane shows: a page or sums to ask
+// for, turns to let go, or a reach to end or land.
 export function paneDue(p) {
   if (p.resting) return false;
   return p.sessions.some((s) => {
     if (!s?.srv || !s.loaded) return false;
     const o = p.endOpts(s);
-    return Boolean(reachDue(p, s) || (droppedOf(s) && olderPlan(p, s, o)) || (!o.all && letGo(s, o.caps, p)));
+    return Boolean(sumsDue(s) || reachDue(p, s) || (droppedOf(s) && olderPlan(p, s, o)) || (!o.all && letGo(s, o.caps, p)));
   });
 }
 // The turn reached for is held (reach). A pin is gone to as its key goes. The places kept

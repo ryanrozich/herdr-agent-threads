@@ -13,7 +13,7 @@ import { apply, newSession, sumsStats, turnSums } from "../mods/agent-threads/co
 import { askSums, checkSums, sumsMoved } from "../mods/agent-threads/oldsums.js";
 import { fromWire } from "../mods/agent-threads/server/protocol.js";
 import { claudeOn, cleanup, endServer, idle, older, paneOn, session, waitFor } from "./endwin-harness.js";
-import { fakeMachine, H, setup } from "./render-harness.js";
+import { fakeMachine, frame, H, setup } from "./render-harness.js";
 
 setup();
 setDefaultTimeout(60000);
@@ -37,13 +37,15 @@ function openCode(n) {
   const said = (id, k, t, finish, tok) => put(id, { role: "assistant", parentID: `u${k}`, modelID: "stub", ...(finish ? { finish } : {}), tokens: { input: tok, output: 0, reasoning: 0, total: tok, cache: { read: 0, write: 0 } }, time: { created: T0 + t, ...(finish ? { completed: T0 + t + 5 } : {}) } }, t);
   const ask = (k) => { put(`u${k}`, { role: "user" }, k * 10000); part(`u${k}`, { type: "text", text: `prompt ${k} ${"x".repeat(3000)}` }); };
   const step = (k) => { said(`a5-${k}`, 5, 50000 + k * 10, "tool-calls", 1000); part(`a5-${k}`, { type: "tool", tool: "bash", callID: `c${k}` }); };
+  // A call of step 1, by its state.
+  const call = (id, status) => db.run("insert or replace into part values (?,?,?,?)", [`q${id}`, "a5-1", SID, JSON.stringify({ type: "tool", tool: "bash", callID: id, state: { status, input: { command: "ls" } } })]);
   const end = (k) => { said(`a5-${k}`, 5, 50000 + k * 10, "stop", 1000); part(`a5-${k}`, { type: "text", text: "done" }); };
   for (let k = 1; k <= n; k++) {
     ask(k);
     if (k < 5) { said(`a${k}`, k, k * 10000 + 10, "stop", 100); part(`a${k}`, { type: "text", text: "ok" }); }
     if (k === 5) step(1);
   }
-  return { path, ask, step, end };
+  return { path, ask, step, end, call };
 }
 // A pane on 30 turns, whose long prompts do not all fit the server's page: turn 5 is not held.
 // The server reads 40 prompts past the last finished turn at most (opencode.sh).
@@ -134,6 +136,17 @@ test("the read ends without waiting for the sums, and the figures stand until th
   expect(says()).toEqual([31, 2, 2400]);
 });
 
+test("a draw asks for the sums, with no timer", async () => {
+  const { oc, v, cx, s, cut, says } = await open();
+  oc.step(2);
+  oc.ask(31);
+  v.read(cx);
+  expect(await waitFor(() => idle(v) && cut + s.turns.length === 31 && v.olderNow())).toBe(true);
+  frame(v, cx);
+  expect(await waitFor(() => { cx.flush(0); return says()[1] === 2; })).toBe(true);
+  expect(v.olderNow()).toBe(false);
+});
+
 // Asking makes the server look at the database too. If that alone made the waiting turns new, the
 // pane would be sent them, ask again, and so on.
 test("with nothing new, no turn comes again and nothing is asked again", async () => {
@@ -165,6 +178,17 @@ test("the server sends a running turn and the ones waiting only when one of them
   expect([c.count, five(c).tools, Boolean(five(c).done)]).toEqual([31, 2, true]);
   // The waiting ones once more, from the turn that ended.
   expect((await pull((await pull(c.cursor)).cursor)).turns).toEqual([]);
+});
+
+test("a call that ends while another one of its message runs is a change, for its result", async () => {
+  const { oc, st } = await open();
+  const pull = async (since) => JSON.parse(await st.srv.handle({ id: 1, v: 1, op: "turns", harness: "opencode", file: `${oc.path}#${SID}`, db: oc.path, oid: SID, since, wait_ms: 15000 })).ok;
+  oc.call("x1", "running");
+  oc.call("x2", "running");
+  const a = await pull((await pull(null)).cursor);
+  expect(a.turns).toEqual([]);
+  oc.call("x1", "completed");
+  expect((await pull(a.cursor)).turns.some((t) => t.n === 5)).toBe(true);
 });
 
 test("without an answer the figures are left out, and the next read brings them back", async () => {
@@ -283,6 +307,26 @@ test("a pane that closed while it asked leaves the question to another one", asy
   expect(sumsBefore(s).tools).toBe(3);
   const b = pane(io({ cursor, rest }));
   checkSums(s, b.p, b.cx);
+  await b.p.asks[0];
+  expect(sumsBefore(s).tools).toBe(9);
+});
+
+test("a question whose pane closed without an end is asked by another pane, and a slow one leaves the figures out", async () => {
+  const s = held();
+  const stuck = pane(io(null, { ask: () => new Promise(() => {}) }));
+  sumsMoved(s);
+  checkSums(s, stuck.p, stuck.cx);
+  sumsMoved(s);
+  const b = pane(io({ cursor, rest }));
+  checkSums(s, b.p, b.cx);
+  expect([b.p.asks.length, sumsBefore(s).tools]).toEqual([0, 3]);
+  const was = Date.now;
+  Date.now = () => was() + 6000;
+  try { checkSums(s, b.p, b.cx); } finally { Date.now = was; }
+  expect([b.p.asks.length, sumsBefore(s)]).toEqual([0, null]);
+  stuck.p.forgotten = true;
+  checkSums(s, b.p, b.cx);
+  expect(b.p.asks.length).toBe(1);
   await b.p.asks[0];
   expect(sumsBefore(s).tools).toBe(9);
 });
