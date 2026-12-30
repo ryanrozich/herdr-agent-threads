@@ -2,8 +2,9 @@
 // from the start, one more wheel event at the list's end while a trim's rows are built, and a draw
 // Herdr stops as it asks for a row. Made-up sessions only.
 import { expect, test } from "bun:test";
-import { measure, sessionBytes, trim } from "../mods/agent-threads/budget.js";
-import { apply } from "../mods/agent-threads/core/turns.js";
+import { claimRead, holdSession, measure, releaseRead, sessionBytes, trim } from "../mods/agent-threads/budget.js";
+import { apply, newSession } from "../mods/agent-threads/core/turns.js";
+import { showTail } from "../mods/agent-threads/endwin.js";
 import { LEDGER_ROW } from "../mods/agent-threads/ledger.js";
 import { frame, H, scripted, setup } from "./render-harness.js";
 
@@ -93,6 +94,9 @@ function readAgain(s, list, during = () => {}) {
   list.settle();
 }
 
+// The pane holds s as the window's, and is the one reading it (budget.js claimRead).
+const hold = (v, s) => expect(holdSession(v.mem, s.id, s.file, () => s)).toBe(s);
+const reads = (v, s) => { hold(v, s); expect(claimRead(v.mem, s, 1)).toBe(true); };
 const topRow = (list) => list.rows[Math.floor(list.off / LEDGER_ROW)]?.key;
 
 for (const split of [false, true]) for (const [how, fresh] of [["Retry", true], ["a replaced file", false]]) {
@@ -103,18 +107,19 @@ for (const split of [false, true]) for (const [how, fresh] of [["Retry", true], 
     move(v, list);
     const was = { top: topRow(list), sel: v.tsel, follow: v.tfollow };
     v.restart(s, fresh);
-    // A file read by its bytes: more to come until the last part.
-    if (!fresh) s.size = turns;
+    // A file read by its bytes: more to come until the last part, and the pane reads it.
+    if (!fresh) reads(v, s);
     list.layout();
     let at = 0;
     for (const n of [10, 30, turns]) {
       add(s, at, n);
       s.version++;
       at = n;
-      if (!fresh) s.offset = n;
+      if (!fresh) Object.assign(s, { offset: n, size: turns });
       if (n === turns) s.loaded = true;
       list.settle();
     }
+    if (!fresh) releaseRead(v.mem, s);
     return { v, s, list, was };
   };
   test(`${how}, an Inspector ${pane}, its reader at the newest turn: the newest turn is in view`, async () => {
@@ -152,6 +157,77 @@ test("a file replaced and read in one go, with no empty list drawn: a reader who
   list.settle();
   expect(topRow(list)).toBe(top);
 }, 20000);
+
+test("a replaced file with more turns than before, in parts: a reader at the newest turn is at its newest", async () => {
+  const { v, s, list } = await inspector();
+  list.settle();
+  v.restart(s);
+  reads(v, s);
+  let at = 0;
+  for (const n of [10, 70, 90]) { add(s, at, n); s.version++; at = n; Object.assign(s, { offset: n, size: 90 }); list.settle(); }
+  expect(list.shows(last(s))).toBe(true);
+}, 20000);
+test("a replaced file in a pane with an older session, a draw before anything of it is read: the selected turn stays selected and in view", async () => {
+  const { v, s, list } = await inspector(true);
+  const s2 = newSession("00000000-0000-4000-8000-00000000000d", "/tmp/threads-demo/two.jsonl");
+  v.sessions.push(s2);
+  add(s2, 0, TURNS);
+  s2.loaded = true;
+  s2.version++;
+  list.settle();
+  v.tsel = "1:20";
+  v.tscrollTo = v.tsel;
+  v.trajMoved();
+  list.settle();
+  v.restart(s2);
+  reads(v, s2);
+  list.settle();
+  add(s2, 0, TURNS);
+  s2.version++;
+  Object.assign(s2, { offset: 9, size: 9 });
+  list.settle();
+  expect([v.tsel, v.tfollow, list.shows(s2.turns[19])]).toEqual(["1:20", false, true]);
+}, 20000);
+test("a last line that is not finished: the place is let go once the read is over, and later turns do not move the list", async () => {
+  const { v, s, list } = await inspector();
+  list.settle();
+  v.restart(s);
+  reads(v, s);
+  add(s, 0, 30);
+  s.version++;
+  Object.assign(s, { offset: 30, size: 31 });
+  list.settle();
+  releaseRead(v.mem, s);
+  list.settle();
+  expect(v.tback).toBeNull();
+  const off = list.off;
+  add(s, 30, 40);
+  s.version++;
+  list.settle();
+  expect(list.off).toBe(off);
+}, 20000);
+// A session on another machine with no server is shown by its end first, numbered from 1 there.
+for (const [who, move, end] of [["wheeled up", (_v, list) => wheelTo(list, 100), false], ["at the newest turn", () => {}, true]]) {
+  test(`a session read again whose end is shown first, its reader ${who}: the list ${end ? "is at the newest turn" : "does not go to the newest turn, nor follow it"}`, async () => {
+    const { v, s, list } = await inspector(true);
+    hold(v, s);
+    list.settle();
+    move(v, list);
+    v.restart(s, true);
+    list.layout();
+    const tail = newSession(s.id, s.file);
+    add(tail, 40, TURNS);
+    showTail(s, tail);
+    Object.assign(s, { loaded: true, version: s.version + 1 });
+    list.settle();
+    const whole = v.shadowOf(s);
+    add(whole, 0, TURNS);
+    v.shadowIn(s, whole);
+    s.loaded = true;
+    list.settle();
+    expect([list.shows(last(s)), v.tfollow !== false]).toEqual([end, end]);
+  }, 20000);
+}
 
 test("a reader who wheels while the session is read again keeps the row they went to", async () => {
   const { v, s, list } = await inspector();

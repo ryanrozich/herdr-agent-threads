@@ -588,7 +588,7 @@ export class TrajViewMethods {
       .on_scroll_wheel((e) => {
         // Not covered(): the opening draws nothing over the Trajectory (timelineView).
         if (this.settingsOpen || this.keysOpen) return;
-        // Down from the list's end, which a trim's build goes back to (keepTop), is no move: a wheel
+        // Down from the list's end, which a kept place goes back to (keepTop, trajPlace), is no move: a wheel
         // runs on for a while after the reader let go of it.
         if (this.tback?.end && Number(e?.delta?.y) < 0) return;
         // A row asked for in a draw Herdr stopped: the reader moved since, so it is not asked again.

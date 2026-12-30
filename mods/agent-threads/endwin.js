@@ -165,6 +165,12 @@ export function startTail(t, at) {
   apply(t, { k: "p", o: "human", t: "", ts: null });
   t.seed = t.version;
 }
+// A row the Trajectory's reader was on before s was read again (main.js trajPlace) goes once a tail
+// is shown: its key has the whole session's number, and the tail's keys move when the whole session
+// comes. The list's end is the end of both, and stays.
+function tailPlaces(s) {
+  for (const p of sharers(s)) if (p.tback?.again === s && !p.tback.end) p.tback = null;
+}
 // The turns of t, read so to the end of the file, shown in s as a server's tail is (openEnd):
 // numbered from 1, with s.endTail, until the whole session takes their place. Whether there are
 // any: the turn from before is shown only when it is all there is.
@@ -180,6 +186,7 @@ export function showTail(s, t) {
   delete s.seed;
   openTail(s, 0);
   s.endTail = { size: t.offset, partial, left: 0 };
+  tailPlaces(s);
   measure(s);
   return true;
 }
@@ -280,6 +287,7 @@ export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
   openTail(s, cut, tail ? null : (r.rest?.first ?? null));
   if (tail) {
     s.endTail = { size: r.tail.size, partial: Boolean(r.tail.partial), left: holes, ...(at ? { at } : {}) };
+    tailPlaces(s);
     s.cursor = null;
   } else {
     delete s.endTail;
@@ -832,7 +840,12 @@ function checkOne(p, s, cx) {
     // A server that does not answer a page before a number after all: the whole session. An
     // older session keeps the turns it holds (nothing reads it again), under the line a trim has.
     // A read of it that is out stops first: its answer is of turns after ones no longer held.
-    if (got === "off" && p.current() === s) { p.restartView(s); p.restart(s, true); }
+    if (got === "off" && p.current() === s) {
+      const at = p.trajPlace();
+      p.restartView(s);
+      p.tback = at;
+      p.restart(s, true);
+    }
     if ((got === "off" || got === "failed") && p.current() === s) p.read(cx);
     if (land && p.sessions.includes(s)) paneLand(p, s, land, cx);
     if (!p.resting) cx.notify();

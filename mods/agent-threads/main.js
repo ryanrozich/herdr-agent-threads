@@ -4140,7 +4140,7 @@ export default class Threads extends View {
     const at = [this, ...others].map((p) => [p, p.trajPlace()]);
     for (const p of others) p.restartView(s);
     this.restartView(s, true);
-    for (const [p, x] of at) if (x) p.tback = { ...x, again: s, n: Math.max(x.n ?? 0, s.turns.length) };
+    for (const [p, x] of at) if (x) p.tback = { ...x, again: s };
     // A server-read session that held only its newest turns (endwin.js): its panes' keys name
     // turns by their place among those. They take the whole session's numbers, which a read
     // from the top gives, and a session opened at its end again moves back (pullEnd: back).
@@ -4337,10 +4337,11 @@ export default class Threads extends View {
     return this.tback ?? (this.ttop == null ? null : { end: this.tend === true, key: this.ttop });
   }
   // Whether the session a kept place waits for is still being read. A file read again after it was
-  // replaced stays marked as loaded, so that goes by its bytes, or by as many turns as it had.
+  // replaced stays marked as loaded: that one is while a pane reads it and has not all its bytes.
   againOn() {
-    const { again: s, n } = this.tback ?? {};
-    return s != null && this.sessions.includes(s) && (!s.loaded || (s.offset < s.size && s.turns.length < n));
+    const s = this.tback?.again;
+    if (!s || !this.sessions.includes(s)) return false;
+    return !s.loaded || ((s.size == null || s.offset < s.size) && readerOf(s) != null);
   }
   // The reader moved the Trajectory's list or its selection: nothing takes them back.
   // tmoves: a count of them, for a scroll's repeat (ledgerList).
