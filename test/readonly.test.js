@@ -309,6 +309,20 @@ test("the one write on another machine is remote.js BOOT, into .cache/agent-thre
   expect(violations(dir, join(root, "install.sh")).some((x) => x.startsWith("main.js") && x.includes("file write"))).toBe(true);
 });
 
+// The scripts go to another machine packed (remote.js UNBOOT). That line only unpacks them into
+// arguments and hands over to BOOT, whose line, checks and writes are the ones above: it has no
+// redirect and no command that changes a file, and BOOT is the only script given to it.
+const REMOTE_UNBOOT = String.raw`export const UNBOOT = 'b=$1 d=$2 h=$3; shift 3; a=$(printf %s "$@" | base64 --decode 2> /dev/null | gzip -dc 2> /dev/null) || exit 4; set -f; IFS=$(printf "\\036"); exec sh -c "$b" sh "$d" "$h" $a';`;
+test("the packed copy of the scripts writes through BOOT alone", () => {
+  const src = readFileSync(join(mod, "remote.js"), "utf8");
+  expect(src.split("\n").filter((l) => l === REMOTE_UNBOOT).length).toBe(1);
+  expect(REMOTE_UNBOOT.replaceAll("2> /dev/null", "").replace("=>", "")).not.toMatch(/>|\b(mkdir|mv|cp|rm|touch|tee|truncate|ln|chmod)\b/);
+  const code = src.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+  expect(code.match(/\bUNBOOT\b/g).length).toBe(2);
+  expect(code).toContain('return ["-c", UNBOOT, "sh", BOOT, dir, hash, ');
+  expect(readFileSync(join(mod, "main.js"), "utf8")).not.toMatch(/\bUNBOOT\b/);
+});
+
 test("the one hc other than get is main.js starting the session server as a terminal, in this exact form", () => {
   const dir = mkdtempSync(join(tmpdir(), "threads-ro-"));
   cpSync(mod, dir, { recursive: true });
