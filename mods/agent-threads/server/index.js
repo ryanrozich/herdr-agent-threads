@@ -26,6 +26,7 @@ import { watchSession, watchFolder } from "./watch.js";
 import { extractChunk } from "./extract.js";
 import { imagePage, imageStore } from "./image.js";
 import { createExports } from "./export.js";
+import { pinsKey, pinsOf, pinsRead } from "./pins.js";
 import { readThinking, seekArgs, thinkArgs, thinkChunks, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
 import { newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
 
@@ -351,7 +352,7 @@ export function restartSession(e) {
   if (e.ledger) e.ledger = null;
 }
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, exportMs, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null } = {}) {
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, exportMs, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null, appHome = null } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
   const sessions = new Map();
   // The version each session let go of had, by file: one asked for again starts above it, so a
@@ -1069,6 +1070,17 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!wire) return JSON.stringify(failure(req.id, "internal", "the turn's steps with thinking alone are over the reply limit", req.v, { retry: "no" }));
     return JSON.stringify(reply(req.id, wire, req.v));
   }
+  // The pins this machine keeps for a session (pins.js). appHome: Herdr's folder, which only a
+  // server for a person is given (daemon.js, serve.js); without it there are none.
+  function pins(req) {
+    let got = null;
+    // The code alone: a fault's own message has the file's whole path.
+    try { got = pinsOf(pinsRead(appHome), pinsKey(req)); } catch (err) { got = { error: `pins.json cannot be read (${err.code ?? "no code"})` }; }
+    if (got.error) return JSON.stringify(failure(req.id, "read_failed", got.error, req.v));
+    const line = JSON.stringify(reply(req.id, { pins: got.pins, version: got.version }, req.v));
+    return Buffer.byteLength(line) + 1 <= CAP ? line : JSON.stringify(failure(req.id, "read_failed", "the session's pins are over the reply limit", req.v));
+  }
+
   // What a subagent did (core/steps.js): its own transcript, read on from where the last request
   // for it ended, as its newest steps and the whole run's counts.
   async function steps(req, signal) {
@@ -1532,6 +1544,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           case "thinking": return thinking(req, signal);
           case "steps": return steps(req, signal);
           case "export": return exports.answer(req, signal);
+          case "pins": return pins(req);
         }
         return JSON.stringify(failure(id, "unknown_op", "unknown op", v));
       })();
