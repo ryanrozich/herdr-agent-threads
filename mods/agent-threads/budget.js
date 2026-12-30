@@ -8,8 +8,8 @@
 // nothing. The same registry lets one read run at a time (takeRead) and lets a new copy of the
 // mod release what the copies it replaces still hold (releaseOlder).
 import { carryIds } from "./core/ids.js";
+import { allHeld, apartOf, setApart, turnBy } from "./core/held.js";
 import { agentBy, hiddenBy, turnSums } from "./core/turns.js";
-import { turnBy } from "./core/held.js";
 import { harnessOfFile } from "./harness.js";
 import { fileKey } from "./remote.js";
 
@@ -86,7 +86,7 @@ export function measure(s, until = Infinity) {
   let text = 0;
   let fixed = s.calls?.size ? s.calls.size * PER_INFO : 0;
   let done = 0;
-  for (const t of s.turns) {
+  for (const t of allHeld(s.turns)) {
     let b = SIZES.get(t);
     if (!b || b[2] !== t.v) {
       if (done++ && until !== Infinity && clock() > until) return null;
@@ -196,7 +196,7 @@ export function fits(more) {
   return windowBytes() + more <= BUDGET;
 }
 // A session read again from the top (main.js restart) starts with no estimate.
-export const forgetSize = (s) => { META.delete(s); };
+export const forgetSize = (s) => { META.delete(s); setApart(s.turns, null); };
 
 // What the loading state says of a session that its turns do not: the file's last write
 // (mtime) and the newest prompt at its end (newest). The session's, not a pane's: the pane that
@@ -239,9 +239,11 @@ export const startOf = (s) => META.get(s)?.start ?? firstTime(s.turns);
 
 // Lets go of the oldest turns until the session is at most bytes at weight w, keeping at least
 // the newest turn; the rest are numbered again from 1, so turns[n - 1] stays the turn numbered
-// n. Returns how many went.
+// n. The turns beside the run go first: they can be asked for again, and the run is what a Chat
+// shows. Returns how many of the run went.
 export function trim(s, bytes, w) {
   const m = meta(s);
+  for (const t of [...(apartOf(s.turns)?.values() ?? [])]) if (weigh(m.text, m.fixed, w) > bytes) dropApart(s, (x) => x === t);
   if (weigh(m.text, m.fixed, w) <= bytes || s.turns.length < 2) return 0;
   let k = 0;
   let text = m.text;
@@ -263,8 +265,9 @@ function callsBy(s) {
   return calls;
 }
 // Lets go of the k oldest turns (trim's part once it has chosen k, and a window that lets go of
-// turns far from the view, endwin.js), keeping at least the newest turn. Returns how many went.
-export function cutHead(s, k) {
+// turns far from the view, endwin.js), keeping at least the newest turn. Those of them in keep
+// (a set of turns) stay, beside the run. Returns how many left the run.
+export function cutHead(s, k, keep = null) {
   const m = meta(s);
   k = Math.min(Math.max(0, Math.floor(k)), s.turns.length - 1);
   if (k < 1) return 0;
@@ -273,15 +276,18 @@ export function cutHead(s, k) {
   let fixed = m.fixed;
   for (let i = 0; i < k; i++) {
     const t = s.turns[i];
+    if (keep?.has(t)) continue;
     const b = SIZES.get(t) ?? [0, 0];
     text -= b[0];
     fixed -= b[1] + (calls.get(t) ?? 0) * PER_INFO;
   }
   cutHidden(s, m, k);
   const went = s.turns.splice(0, k);
+  const stay = keep ? went.filter((t) => keep.has(t)) : [];
   // The first timed turn to go is where the session started, whatever goes later.
   m.start ??= firstTime(went);
   const dropped = new Set(went);
+  for (const t of stay) dropped.delete(t);
   // What the turns that went add to the counts so far (countsBefore), while every one is known.
   // OpenCode's turns past the last settled one come again with the next read (core/turns.js
   // rewindTail), so one of those is not counted here. A session server gives each turn once.
@@ -290,6 +296,8 @@ export function cutHead(s, k) {
   // A repeated prompt keeps its count among the whole session's (core/ids.js), so pins match.
   m.ids = carryIds(went, s.turns, m.ids);
   s.version++;
+  setApart(s.turns, [...(apartOf(s.turns)?.values() ?? []), ...stay]);
+  moveApart(s, -k);
   // A later turn a turn was answered in keeps its number less k (turns.js linkAnswer, closeOpen).
   for (const [i, t] of s.turns.entries()) {
     t.n = i + 1;
@@ -299,17 +307,79 @@ export function cutHead(s, k) {
     const b = SIZES.get(t);
     if (b) b[2] = t.v;
   }
-  if (s.calls) for (const [id, c] of s.calls) if (dropped.has(c.turn)) s.calls.delete(id);
+  letTurns(s, dropped);
   dropAgents(s);
-  s.open = s.open.filter((t) => !dropped.has(t));
-  for (const key of ["updateAt", "guess"]) if (dropped.has(s[key]?.turn)) s[key] = null;
-  if (dropped.has(s.xTurn)) s.xTurn = null;
   if (s.settled) s.settled = Math.max(0, s.settled - k);
   m.gone = [m.gone[0] + m.text - text, m.gone[1] + m.fixed - fixed];
   m.text = text;
   m.fixed = fixed;
   m.dropped += k;
   return k;
+}
+// What else the session has of the turns in went, which it let go of: the calls still waiting for
+// their output, the turns still open, and the turn its last update was of.
+function letTurns(s, went) {
+  if (s.calls) for (const [id, c] of s.calls) if (went.has(c.turn)) s.calls.delete(id);
+  if (s.open) s.open = s.open.filter((t) => !went.has(t));
+  for (const key of ["updateAt", "guess"]) if (went.has(s[key]?.turn)) s[key] = null;
+  if (went.has(s.xTurn)) s.xTurn = null;
+}
+// ---- turns held beside the run (core/held.js) ----
+// Turn t of the session, numbered as in the whole of it, is held beside the run: a pin's, from
+// before the turns held. In place of one of that number. false when the run has its number, or no
+// session does.
+export function putApart(s, t) {
+  const cut = droppedOf(s);
+  if (!(t.n >= 1 && t.n <= cut)) return false;
+  outApart(s, (x) => x.n === t.n - cut);
+  s.version++;
+  moveOne(t, -cut, s.version);
+  setApart(s.turns, [...(apartOf(s.turns)?.values() ?? []), t]);
+  const [x, f] = turnBytes(t);
+  SIZES.set(t, [x, f, t.v]);
+  weighed(s, x, f);
+  return true;
+}
+// Lets go of the turns beside the run that which says. Returns how many went.
+export function dropApart(s, which = () => true) {
+  const n = outApart(s, which);
+  if (n) dropAgents(s);
+  return n;
+}
+// The same for one whose place another copy of it takes, which names its subagents too.
+function outApart(s, which) {
+  const all = [...(apartOf(s.turns)?.values() ?? [])];
+  const went = new Set(all.filter(which));
+  if (!went.size) return 0;
+  const calls = callsBy(s);
+  setApart(s.turns, all.filter((t) => !went.has(t)));
+  for (const t of went) { const b = SIZES.get(t) ?? [0, 0]; weighed(s, -b[0], -b[1] - (calls.get(t) ?? 0) * PER_INFO); }
+  letTurns(s, went);
+  s.version++;
+  return went.size;
+}
+// The session's estimate, and that of what it let go, once text and fixed came to be held (below
+// zero: went).
+function weighed(s, text, fixed) {
+  const m = meta(s);
+  m.text = Math.max(0, m.text + text);
+  m.fixed = Math.max(0, m.fixed + fixed);
+  m.gone = m.dropped ? [Math.max(0, m.gone[0] - text), Math.max(0, m.gone[1] - fixed)] : [0, 0];
+}
+// The turns beside the run once every number moved by k.
+function moveApart(s, k) {
+  const all = apartOf(s.turns);
+  if (!all) return;
+  for (const t of all.values()) moveOne(t, k, s.version);
+  setApart(s.turns, [...all.values()]);
+}
+function moveOne(t, k, v) {
+  t.n += k;
+  t.v = v;
+  // The turns it was answered in can be beside the run too, or not held: the number says which.
+  for (const f of ["answeredIn", "answeredBy"]) if (t[f] != null) t[f] += k;
+  const b = SIZES.get(t);
+  if (b) b[2] = v;
 }
 // The subagent records a trim leaves (turns.js "r", kept by call id in s.agents and by agent id
 // in s.agentIds): the ones a call of a turn still held names, or a session that launches
@@ -326,7 +396,7 @@ function dropAgents(s) {
   if (!s.agents?.size && !s.agentIds?.size) return;
   if (s.agents?.size) {
     const named = new Set();
-    for (const t of s.turns) {
+    for (const t of allHeld(s.turns)) {
       for (const g of Array.isArray(t.wakes) ? [t, ...t.wakes] : [t]) {
         for (const st of g?.steps ?? []) if (st.ids) for (const id of st.ids) if (id) named.add(id);
       }
@@ -354,29 +424,31 @@ function dropAgents(s) {
 // "old:": a row of a turn the pane does not hold, named by the whole session's number
 // (ledgerfeed.js), which no trim moves.
 // k: a number, or a function of a turn's number for turns that do not all move by the same
-// (endwin.js tailShift).
+// (endwin.js tailShift). apart: the turns held beside the run after it (core/held.js apartOf),
+// whose keys stay with their number below 1.
 export const movedBy = (k, n) => (typeof k === "function" ? k(n) : k);
 const NOT_A_TURN = /^(day|hid|pday|pins|tail|empty|div|sess|old):/;
-export function shiftKey(key, si, k) {
+export function shiftKey(key, si, k, apart = null) {
   if (typeof key !== "string" || NOT_A_TURN.test(key)) return key;
-  const m = /(^|:)(\d+):(\d+)(?=:|$)/.exec(key);
+  const m = /(^|:)(\d+):(-?\d+)(?=:|$)/.exec(key);
   if (!m || Number(m[2]) !== si) return key;
   const n = Number(m[3]) - movedBy(k, Number(m[3]));
-  if (n < 1) return null;
+  if (n < 1 && !apart?.has(n)) return null;
   return `${key.slice(0, m.index)}${m[1]}${si}:${n}${key.slice(m.index + m[0].length)}`;
 }
 // A pane's key as another pane holds it, where the two do not hold the same sessions or the
 // same turns of them (a Chat opened in another's stead, dock.js keepLand). to: for each session
 // index the key's pane had, { si, by } (its index in this pane, and how far its turns' numbers
 // moved), or null for a session this pane does not show. A turn's "si:n" in the key is written
-// for this pane; a key of a session not shown, or of a turn before the ones held, is null. A
+// for this pane; a key of a session not shown, or of a turn before the run (one held beside it
+// too), is null. A
 // key with a session's index and no turn's number (NOT_A_TURN) is kept only where nothing
 // moved, and a key with neither stays as it is.
 export function mapKey(key, to) {
   if (typeof key !== "string") return null;
   const same = to.every((x, i) => x && x.si === i && x.by === 0);
   if (NOT_A_TURN.test(key)) return same ? key : null;
-  const m = /(^|:)(\d+):(\d+)(?=:|$)/.exec(key);
+  const m = /(^|:)(\d+):(-?\d+)(?=:|$)/.exec(key);
   if (!m) return key;
   const x = to[Number(m[2])];
   if (!x) return null;
@@ -413,6 +485,7 @@ export function openTail(s, k, start = null) {
   m.ids = null;
   m.counts = null;
   m.hid = null;
+  setApart(s.turns, null);
   if (m.dropped && start != null && Number.isFinite(start)) m.start = start;
   else delete m.start;
 }
@@ -471,12 +544,15 @@ function cutHidden(s, m, k) {
 // put before them and numbered from 1, and the held ones are numbered on from them. The counts
 // carried for a repeated prompt (ids) were of the turns let go as they were then: they go, so a
 // turn that is back is not counted twice (a repeat within one second across the new edge is
-// counted from the turns held). Returns how many came: 0 when there are more than were let go.
+// counted from the turns held). A turn held beside the run that is among them goes, for the one
+// that came. Returns how many came: 0 when there are more than were let go.
 export function growHead(s, older) {
   const k = older.length;
   if (!k || k > droppedOf(s)) return 0;
   const m = meta(s);
+  outApart(s, (t) => t.n + k >= 1);
   s.version++;
+  moveApart(s, k);
   for (const t of s.turns) {
     t.n += k;
     t.v = s.version;
@@ -531,7 +607,7 @@ export const tailNote = (t) => `This session is too large to show in full: showi
 // once out of their array nothing keeps them. A few steps a session, whatever its size: this runs
 // as a new module is evaluated, inside the reload's time.
 export function gut(s) {
-  if (Array.isArray(s.turns)) s.turns.length = 0;
+  if (Array.isArray(s.turns)) { setApart(s.turns, null); s.turns.length = 0; }
   for (const k of ["calls", "agents", "agentIds"]) s[k]?.clear?.();
   ROWS.get(s)?.clear();
   for (const k of Object.keys(s)) delete s[k];

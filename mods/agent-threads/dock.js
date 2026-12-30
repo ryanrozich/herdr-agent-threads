@@ -14,12 +14,17 @@ import { TRAJ_MIN_H, trajectoryExtra } from "./settings.js";
 // shared("threads.dockMove"): terminal -> the move under way, { id, to, mode, phase, at, from,
 // chat, pin, term, before, view }, written by the key that asked for it and carried out by the
 // pane it opened, whose props carry the id (dockTick). before: the panes open when it began,
-// so the new pane knows itself; view: the row and the filters the old pane showed.
+// so the new pane knows itself; view: what the old pane showed (dockView).
 const DOCK_KEY = "threads.dockMove";
 // shared("threads.chatKeep"): terminal -> the Chat's place as it closed for a move (keepState),
 // which the Chat opened in its stead takes when it is at most KEEP_FRESH_MS old.
 const KEEP_KEY = "threads.chatKeep";
 const KEEP_FRESH_MS = 30000;
+// shared("threads.dockView"): terminal -> { at, view }, what the Inspector along the bottom
+// showed as it closed for one at the right of its Chat (dockView). That one is split off by the
+// Chat, as y splits it, so no move names it: it takes the view when it opens within VIEW_MS.
+const VIEW_KEY = "threads.dockView";
+const VIEW_MS = 10000;
 // The move's own resize has landed by then: a change of height after it is the reader's drag.
 const DOCK_SETTLE_MS = 1500;
 // A dragged height is written once it has held still this long.
@@ -63,6 +68,45 @@ export class DockMethods {
     if (this.dockMoving() || this.closing) return true;
     return this.trajDock === "bottom" ? this.dockToRight(cx) : this.dockToBottom(cx, false);
   }
+  // What the new pane shows of this one: the filters, the selected row (auto: the list's follow
+  // selected it), the newest turn seen and whether the list follows it (main.js followTraj).
+  // Without the newest turn, the new pane takes it for one that just came in, and selects it in
+  // place of the row. The keys are this pane's, so its sessions go along (dockSeat).
+  dockView() {
+    return {
+      row: this.tsel ?? null, auto: this.tsel != null && this.tselAuto === this.tsel, newest: this.tnewest ?? null, follow: this.tfollow !== false,
+      filter: { ...this.tfilter }, sessions: this.keySessions(),
+    };
+  }
+  leaveView(view) {
+    const now = Date.now();
+    const map = Object.fromEntries(Object.entries(shared(VIEW_KEY) ?? {}).filter(([k, v]) => k !== this.terminal && now - (v?.at ?? 0) < VIEW_MS));
+    setShared(VIEW_KEY, view ? { ...map, [this.terminal]: { at: now, view } } : map);
+  }
+  // What the pane before this one showed (dockView), from its move or its leaveView.
+  takeView(view) {
+    this.dockSaw = view;
+    if (view.filter) this.tfilter = { ...this.tfilter, ...view.filter };
+    this.dockSeat();
+  }
+  // The row and the newest turn of dockView, as this pane names them, once it knows its sessions.
+  // A row of a session this pane does not show is dropped, and the list goes to its newest turn.
+  // Not over a move the reader made here first.
+  dockSeat() {
+    const k = this.dockSaw;
+    if (!k || !this.sessions.length) return;
+    const mk = this.keyMap(k.sessions);
+    const row = this.tmoved ? null : mk(k.row);
+    if (row != null) {
+      this.tsel = row;
+      this.tscrollTo = row;
+      this.tselAuto = k.auto ? row : null;
+      this.tnewest = mk(k.newest) ?? this.tnewest ?? null;
+      if (!k.follow) this.tfollow = false;
+    }
+    // Last, so a draw Herdr stops in here is done over by the next one.
+    this.dockSaw = null;
+  }
   // The bottom dock: a new Inspector pane split down from the terminal's pane (under the whole
   // tab, or alone under the terminal) or from the Chat's (a tab with another terminal). The new
   // pane does the rest (dockTick). fromChat: y in a Chat whose Inspector was last left at the
@@ -79,7 +123,7 @@ export class DockMethods {
     const plan = {
       id, to: "bottom", mode: m.mode, term: m.term, at: Date.now(), phase: m.mode === "tab" && !fromChat ? "save" : "saved",
       from: fromChat ? null : me.pane, chat: chat?.pane ?? null, pin: pin?.pane ?? null, before: all.map((p) => p.pane),
-      view: fromChat ? null : { row: this.tsel ?? null, filter: { ...this.tfilter } },
+      view: fromChat ? null : this.dockView(),
     };
     this.dockPut(plan);
     // Under the Chat and its column: the column closes first and the Chat opens it again once
@@ -98,7 +142,8 @@ export class DockMethods {
     if (!me) return false;
     const chat = this.mainPane();
     if (chat) {
-      // The selected turn went to the Chat as it was picked (syncSel).
+      // The selected turn went to the Chat as it was picked (syncSel); its step goes along here.
+      this.leaveView(this.dockView());
       this.saveTraj({ dock: "right" }, cx);
       this.askChat({ dock: "right" });
       run("pane.focus", { pane: chat.pane });
@@ -110,7 +155,7 @@ export class DockMethods {
     const m = dockMode(all, this.terminal, null);
     if (!m) return false;
     const id = moveId();
-    this.dockPut({ id, to: "right", mode: "alone", term: m.term, at: Date.now(), phase: "saved", from: me.pane, chat: null, pin: null, before: all.map((p) => p.pane), view: { row: this.tsel ?? null, filter: { ...this.tfilter } } });
+    this.dockPut({ id, to: "right", mode: "alone", term: m.term, at: Date.now(), phase: "saved", from: me.pane, chat: null, pin: null, before: all.map((p) => p.pane), view: this.dockView() });
     run("pane.split", { pane: m.term, direction: "right", mod: MOD, props: this.dockProps({ view: "trajectory", alone: true, move: id }) });
     this.saveTraj({ dock: "right" }, cx);
     return true;
@@ -146,10 +191,7 @@ export class DockMethods {
     this.findSelf(cx);
     const all = panes();
     const self = this.myPane ?? null;
-    if (self && !this.moveSt && plan.view) {
-      if (plan.view.row) { this.tsel = plan.view.row; this.tscrollTo = plan.view.row; }
-      if (plan.view.filter) this.tfilter = { ...this.tfilter, ...plan.view.filter };
-    }
+    if (self && !this.moveSt && plan.view) this.takeView(plan.view);
     const before = new Set(plan.before);
     const made = all.some((p) => p.mod === MOD && p.pane !== self && !before.has(p.pane));
     const px = shared(KEEP_KEY)?.[this.terminal]?.px;
@@ -211,6 +253,14 @@ export class DockMethods {
   // to the bottom once when it was last left there.
   dockOwn(cx) {
     if (!cx?.timer) return;
+    if (!this.viewSought) {
+      const left = this.moveId ? null : shared(VIEW_KEY)?.[this.terminal];
+      if (left?.view && Date.now() - (left.at ?? 0) < VIEW_MS) {
+        this.takeView(left.view);
+        this.after(cx, 0, () => this.leaveView(null));
+      }
+      this.viewSought = true;
+    }
     const d = this.dragH;
     if (d && Date.now() - d.at >= DOCK_STILL_MS) {
       this.dragH = null;
@@ -264,8 +314,23 @@ export class DockMethods {
       topKey: this.topKey ?? null, follow: Boolean(this.follow), pinOpen: Boolean(this.pinnedPaneOpen()),
       // Which session each key's index names, and how many of its oldest turns this pane does
       // not hold: the Chat opened in this one's stead may show fewer sessions, or other turns.
-      sessions: this.sessions.map((s) => ({ id: s.id ?? null, dropped: droppedOf(s) })),
+      sessions: this.keySessions(),
     };
+  }
+  keySessions() { return this.sessions.map((s) => ({ id: s.id ?? null, dropped: droppedOf(s) })); }
+  // A key of a pane that showed these sessions, as this one names the same turn, or null (keepKeys).
+  keyMap(sessions) {
+    const to = sessions.map((was) => {
+      const si = was?.id == null ? -1 : this.sessions.findIndex((s) => s.id === was.id);
+      return si < 0 ? null : { si, by: (was.dropped ?? 0) - droppedOf(this.sessions[si]) };
+    });
+    return (key) => mapKey(key, to);
+  }
+  // Whether a Chat a move opened is still on its newest turn, on its way to the one it had
+  // (keepLand): it sends that turn to nobody (main.js syncSel). Over with the reader's own pick,
+  // and when no read brings the turns within KEEP_FRESH_MS.
+  keepDue() {
+    return Boolean(this.follow && (this.keepPlace || (this.keepBack && Date.now() - (this.keepBack.at ?? 0) < KEEP_FRESH_MS)));
   }
   putKeep() {
     const now = Date.now();
@@ -291,11 +356,7 @@ export class DockMethods {
   // dropped, never read as another session's. A place kept with no sessions is taken as it is.
   keepKeys(k) {
     if (!Array.isArray(k.sessions)) return k;
-    const to = k.sessions.map((was) => {
-      const si = was?.id == null ? -1 : this.sessions.findIndex((s) => s.id === was.id);
-      return si < 0 ? null : { si, by: (was.dropped ?? 0) - droppedOf(this.sessions[si]) };
-    });
-    const mk = (key) => mapKey(key, to);
+    const mk = this.keyMap(k.sessions);
     const out = { ...k, sel: mk(k.sel), topKey: mk(k.topKey) };
     for (const name of KEEP_SETS) out[name] = (Array.isArray(k[name]) ? k[name] : []).map(mk).filter((x) => x != null);
     return out;

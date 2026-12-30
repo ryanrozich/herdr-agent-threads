@@ -63,6 +63,7 @@ What version 2 changes from version 1:
 
 - `open` and the first page of `turns` wait for the read no longer than the deadline. When the read is not done by then the reply is what the server has so far, with `partial: true` beside `loaded: false`. The reply's cursor is where to go on from.
 - `follow` waits no longer than the deadline, and answers `woke: "timeout"`.
+- `search` looks at the session a slice at a time and stops at the first slice that ends past the deadline. The reply holds the matches found by then, with `partial: true`, and `next` to go on from. It always looks at one slice, so a client that sends `next` as `after` gets to the end however short its deadline is. A read of new lines that the deadline cut short makes the reply `partial` too. It answers the error `timeout` only when it still has no answer a second after the deadline. This is revision 3 of the op; revisions 1 and 2 always answered `timeout`.
 - `turn`, `calls`, `detail` and `export` answer the error `timeout`. A `calls` or `detail` script, or an export, still running is ended, with every process it started.
 
 A request with no `deadline_ms` behaves as before.
@@ -140,7 +141,7 @@ Reply:
 | `detail` | `max_min`, `max_max` (revision 2) |
 | `calls` | `max_ids` |
 | `follow` | `wait_max`, `page_min`, `page_max` (revision 2, which has `page`) |
-| `search` | `sv`, `max_q`, `limit_default`, `limit_max`, `wait_max`, `wait_default`; `senders_max`, `rule_chars` (revision 2, which has `senders`) |
+| `search` | `sv`, `max_q`, `limit_default`, `limit_max`, `wait_max`, `wait_default`; `senders_max`, `rule_chars` (revision 2, which has `senders`; revision 3 answers at a deadline, with `partial`) |
 | `senders.check` | `max_max`, `rule_chars`, `wait_max`, `wait_default` |
 | `ledger` | `lv`, `limit_default`, `limit_max`, `max_min`, `max_max`, `wait_max`, `wait_default` |
 | `image` | `max_min`, `max_max` |
@@ -363,10 +364,18 @@ Looks through a session's turns for some words, as the mod's own search does: th
 | `turns` | How many turns the session has. |
 | `next` | The `after` of the next page, or `null` at the end. |
 | `cursor` | The session's cursor when the page's scan started. |
-| `changed` | The session moved on under the scan. Search again with `since` set to `cursor`. |
+| `changed` | The session moved on under the page's scan. See "A session that changes" below. |
 | `loaded`, `missing` | As in `open`. A result with `loaded` false is not of the whole session. |
+| `partial` | `true` when the request had a `deadline_ms` and the answer is not whole. With a `next`, send it as `after` for the rest. With no `next`, every turn read so far was looked at, but the file was not read to its end: search again. Each search reads what is new first, so give that one a longer `deadline_ms` and `wait_ms`, or none: with one shorter than the read, every answer is partial. |
 
 A search with a higher `seq` on the same `stream` ends every older one still running there. The older one answers `cancelled`, and so does a request that arrives with a `seq` under the stream's newest. A `since` from another server run, or from before the session was read again, gets a search of the whole session (`from` 0).
+
+**A session that changes.** A result of several pages can be of several states of the session. `changed` says so for one page. Between two pages the sign is `cursor`: the later page's differs from the first page's. In both cases:
+
+1. Follow `next` to the end first.
+2. Then search again with `since` set to the first page's `cursor`, and take the reply as `from` says.
+
+Do not use the `cursor` of a result you did not follow to its end as `since`. The turns after its last page were never looked at, and that search leaves them out.
 
 ### `cancel`
 
@@ -758,7 +767,7 @@ An error reply has a `code` from this list, a `message` for a person, and `retry
 | `internal` | `later` | A fault in the server. |
 | `bad_token` | `no` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
 | `cancelled` | `no` | The request was ended by `cancel`, or its connection closed, or it was a `search` that a newer search on the same `stream` took the place of. |
-| `timeout` | `later` | The request ran past its `deadline_ms` and has nothing to answer with (`turn`, `calls`, `detail`, `export`). |
+| `timeout` | `later` | The request ran past its `deadline_ms` and has nothing to answer with (`turn`, `calls`, `detail`, `export`, and a `search` still without an answer a second later). |
 
 A transcript that is not there is not an error. The reply says `missing: true`.
 
@@ -775,7 +784,7 @@ These are planned as additions. Until they land a client cannot rely on them:
 - No pushes on a line: over stdio and the Unix socket, `follow` is the only way to wait. Only the WebSocket has `subscribe`.
 - No WebSocket for another machine: it listens on 127.0.0.1 only.
 - `hello` does not say whether the server has a WebSocket, or where.
-- No op yet does long work in bounded steps with a deadline (a search of a session is the first planned): `deadline_ms` bounds a wait or ends a request, and only a read answers what it has so far.
+- Of the ops that do long work, only a read and `search` answer what they have at a deadline. For `turn`, `calls`, `detail`, `export` and the others `deadline_ms` ends the request.
 - Version 2's sessions and turns are still the mod's wire form.
 - Before a large session is read whole, only its last 2 MiB can be paged from the end, and those turns have no real numbers yet.
 - `calls` answers a script's raw output, not fields. `detail` does from revision 2.

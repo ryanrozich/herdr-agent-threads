@@ -8,7 +8,8 @@ import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { H, setup, fakeMachine, draw, frame as drawFrame } from "./render-harness.js";
 import { ID2, claudeOn, cleanup, endServer, ends, idle, older, pageUntil, paneOn, place, promptLine, replyLine, secondPane, session, sleep, tallies, turnLines, waitFor } from "./endwin-harness.js";
-import { cutHead, droppedOf, forgetSize, hiddenBefore, hiddenDue, hiddenMoved, openTail, sessionBytes, setHidden, trim } from "../mods/agent-threads/budget.js";
+import { cutHead, dropApart, droppedOf, forgetSize, hiddenBefore, hiddenDue, hiddenMoved, openTail, putApart, sessionBytes, setHidden, trim } from "../mods/agent-threads/budget.js";
+import { apartOf } from "../mods/agent-threads/core/held.js";
 import { agentBy, apply, hiddenBy, newSession, remarkSenders } from "../mods/agent-threads/core/turns.js";
 import { COUNT_GAP, COUNT_TRIES, OLDER_WAIT, WIN_KEEP, countDue, countOlder, forgetWin, winOf } from "../mods/agent-threads/endwin.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
@@ -109,6 +110,20 @@ test("a session held whole that has to let turns go counts the hidden ones among
   expect([droppedOf(s), look()]).toEqual([0, "32 turns · 8 hidden"]);
   v.trimmedAll(s, cutHead(s, 20));
   expect([droppedOf(s), look()]).toEqual([20, "32 turns · 8 hidden"]);
+}, 60000);
+
+test("turns held apart from the newest ones count once, as the others not held", async () => {
+  const { v, s, look } = await opened(session(40, mail((k) => k % 5 === 0)));
+  // 5, 10 and 12 stay beside the others: two of them hidden, one shown.
+  v.trimmedAll(s, cutHead(s, 20, new Set([5, 10, 12].map((n) => s.turns[n - 1]))));
+  expect([droppedOf(s), [...apartOf(s.turns).keys()]]).toEqual([20, [-15, -10, -8]]);
+  const all = ["32 turns · 8 hidden", false];
+  expect([look(), hiddenDue(s)]).toEqual(all);
+  v.trimmedAll(s, cutHead(s, 5));
+  expect([look(), hiddenDue(s)]).toEqual(all);
+  dropApart(s, (t) => t.n === -20);
+  putApart(s, { ...s.turns[0], n: 15 });
+  expect([look(), hiddenDue(s), apartOf(s.turns).size]).toEqual([...all, 3]);
 }, 60000);
 
 // Turns 20, 40 and 60 are a relay's, with no reply.
