@@ -170,13 +170,13 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { LOOK_LOST, askAnew, askOnce, askOwner, askStep, asking, lookLost, sweepAsks } from "./onceask.js";
-import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, sumsBefore, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, sumsBefore, staleSums, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedList, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
 import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
+import { LOOK_LOST, askAnew, askOnce, askOwner, askStep, asking, lookLost, sweepAsks } from "./onceask.js";
 import { apartOf } from "./core/held.js";
 import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, totalsOf, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
@@ -1998,7 +1998,8 @@ export default class Threads extends View {
       // closed, or moved to another session) before the end: this one goes on from its offset.
       const fc = this.current();
       if (this.readFollowing && !this.reading && fc && !readerOf(fc)) {
-        if (fc.loaded && !(fc.offset < fc.size)) this.readFollowing = false;
+        // One of which only the end is shown (endTail) is not read to its end, whatever its size says.
+        if (fc.loaded && !fc.endTail && !(fc.offset < fc.size)) this.readFollowing = false;
         else { this.read(cx); cx.notify(); }
       }
       this.poll(cx);
@@ -3282,7 +3283,8 @@ export default class Threads extends View {
     // Its view is counted now: past the budget, the copy is trimmed (a Chat on it) or this pane
     // stands back (joined).
     // One a pane holds only above its current session is not read on, and can have grown since.
-    if (s.loaded && sharers(s).some((p) => p !== this && p.current() === s)) { this.readFollowing = false; this.shareSeen = null; this.joined(s); cx.notify(); return; }
+    // Of one with only its end shown yet, the other pane is still to read the rest, and may close first.
+    if (s.loaded && !s.endTail && sharers(s).some((p) => p !== this && p.current() === s)) { this.readFollowing = false; this.shareSeen = null; this.joined(s); cx.notify(); return; }
     this.read(cx);
   }
 
@@ -3864,12 +3866,12 @@ export default class Threads extends View {
         // turn's pieces: another pane joining the session meanwhile can trim it (joined).
         for (const w of r.turns ?? []) {
           // A turn before the ones held changed: its rows from the server are asked for again.
-          if (w.n <= droppedOf(s)) { feedStale(s, w.n); continue; }
+          if (w.n <= droppedOf(s)) { feedStale(s, w.n); staleSums(s); continue; }
           const t = w?.big ? await this.serverTurn(s, addr, w.n, live, (call) => this.heldAsk(io, cx, call)) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
           // Let go of while its pieces came (another pane's trim): its rows from the server too.
-          if (w.n <= cut) { feedStale(s, w.n); continue; }
+          if (w.n <= cut) { feedStale(s, w.n); staleSums(s); continue; }
           t.v += vbase;
           if (cut) {
             t.n -= cut;

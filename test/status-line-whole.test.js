@@ -9,6 +9,7 @@ import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as budget from "../mods/agent-threads/budget.js";
+import { apartOf } from "../mods/agent-threads/core/held.js";
 import { apply, newSession, rewindTail, sessionStats, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
 import { WIN_KEEP, totalsOf } from "../mods/agent-threads/endwin.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
@@ -337,6 +338,32 @@ test("at every width the placeholder gives way before the turns and the context,
   // The narrowest: the context alone, and with none recorded the placeholder goes too.
   expect(text({ ...known, ...none, loading: true }, 10)).toEqual([context]);
   expect(text({ ...known, ...none, context: null, turns: null, loading: true }, 10)).toEqual([]);
+});
+
+test("a turn held beside the run is counted once, as it leaves the run, as it goes, and as the run takes it back", async () => {
+  const s = made(60);
+  const whole = wholeLine(made(60).turns);
+  const says = await lineOf(s);
+  const all = s.turns.slice();
+  // Three of the turns that leave the run stay beside it, as a pin's do.
+  expect(budget.cutHead(s, 40, new Set([all[4], all[24], all[35]]))).toBe(40);
+  expect(apartOf(s.turns).size).toBe(3);
+  expect(says()).toEqual(whole);
+  // One goes, and another comes from the server.
+  expect(budget.dropApart(s, (t) => t === all[24])).toBe(1);
+  expect(says()).toEqual(whole);
+  expect(budget.putApart(s, { ...made(60).turns[14] })).toBe(true);
+  expect(says()).toEqual(whole);
+  // The run takes one back with the turns around it, then lets go of them again.
+  expect(budget.growHead(s, made(60).turns.slice(30, 40))).toBe(10);
+  expect(apartOf(s.turns).size).toBe(2);
+  expect(says()).toEqual(whole);
+  // Over the budget: those beside the run go first, then the run's oldest.
+  expect(budget.trim(s, budget.sessionBytes(s, 1) - 1, 1)).toBe(0);
+  expect(says()).toEqual(whole);
+  cut(s, 10);
+  expect(apartOf(s.turns)).toBeNull();
+  expect(says()).toEqual(whole);
 });
 
 test("the server's sums are those of the turns before the page, for a page from anywhere in the session", async () => {
