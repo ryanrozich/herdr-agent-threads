@@ -243,9 +243,12 @@ test("an old turn whose end the file never gave does not have every draw walk th
   const all = card.read();
   expect(all).toEqual(await cardOf(made(900)).then((c) => c.read()));
   const seen = watched(s, "sender");
+  const summed = watched(s, "tools");
   add(s, 900, 910);
   expect(card.read().turns).toBe(910);
   expect(seen.n).toBeLessThan(300);
+  // By the card's count and by the sum for the status line.
+  expect(summed.n).toBeLessThan(500);
 }, 30000);
 
 test("the model is known from any turn counted, and is no other file's", async () => {
@@ -273,6 +276,8 @@ test("new sender rules while the session is read count its prompts again", async
   v.senders = s.senders;
   v.remark(null);
   v.senders = senders;
+  // Also where a draw came between two slices of it, and the version is the same after.
+  expect(v.opening.v).toBe(null);
   const now = card.read().prompts;
   expect(now).toBeLessThan(before);
   expect(now).toBe(s.turns.filter(budget.isPrompt).length);
@@ -290,6 +295,14 @@ test("the sums the list's first draw needs are made while the card shows, and a 
   expect(card.v.statusStats()).toMatchObject(want);
   expect(card.v.bindingTip()).toContain("tokens");
   expect(seen.n).toBeLessThan(5);
+  // After a trim and as many new turns, the sum is of the turns held now.
+  const c = made(300);
+  const other = await cardOf(c);
+  other.read();
+  cut(c, 200);
+  add(c, 300, 500);
+  expect(c.turns.length).toBeGreaterThan(300);
+  expect(other.v.statusStats()).toMatchObject(sessionStats(c.turns));
   // With nothing summed before: a stop at turn 700 costs one step.
   card.v.statusMemo = null;
   const again = watched(s, "tools", { stop: 700 });

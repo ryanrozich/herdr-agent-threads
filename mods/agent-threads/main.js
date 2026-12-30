@@ -303,6 +303,10 @@ const OPEN_QUIET_MS = 300;
 const OPEN_COUNT_MS = 5;
 // How many turns one step of a count or a sum takes, kept before the next.
 const COUNT_STEP = 64;
+// Whether turn i takes no more calls or tokens, so a count may keep it: it is done, or so far
+// before the last one that only a file which never gave its end leaves it open. Without the
+// second, every draw would walk all the turns after such a turn.
+const turnFixed = (turns, i, last) => turns[i].done || i < last - 200;
 const COUNTED = new WeakMap();
 // The loading state's figures held at their peak (openInfo).
 const OPEN_PEAKS = ["offset", "size", "turns", "prompts", "tools", "tokens"];
@@ -2410,6 +2414,7 @@ export default class Threads extends View {
         } while (i < s.turns.length);
         // A turn marked anew may be a prompt no longer, or one again (countRead).
         COUNTED.delete(s);
+        if (this.opening) this.opening.v = null;
       }
       cx?.notify();
     };
@@ -12705,13 +12710,10 @@ export default class Threads extends View {
     if (k < 1 || k > turns.length || turns[k - 1] !== m.mark) { k = 0; m = { list: turns, at: before, mark: null, counts: countTurns([], gone), model: null }; }
     const last = Math.min(turns.length - 1, s.settled || turns.length);
     const from = now();
-    // An old turn whose end the file never gave is counted with the rest, or every draw would
-    // walk all the turns after it.
-    const fixed = (i) => turns[i].done || i < last - 200;
     const modelOf = (part) => part.findLast((t) => t.model)?.model ?? m.model;
-    while (k < last && fixed(k)) {
+    while (k < last && turnFixed(turns, k, last)) {
       let to = k + 1;
-      while (to < last && to - k < COUNT_STEP && fixed(to)) to++;
+      while (to < last && to - k < COUNT_STEP && turnFixed(turns, to, last)) to++;
       const part = turns.slice(k, to);
       m = { ...m, at: before + to, mark: turns[to - 1], counts: countTurns(part, m.counts), model: modelOf(part) };
       COUNTED.set(s, m);
@@ -15192,7 +15194,7 @@ export default class Threads extends View {
   footSpace() { return (this.prefs.keyHints ? (this.footerH ?? 38) : 0) + (this.statusShown() ? STATUS_H : 0); }
 
   // The sums of the turns the pane holds of s, for the status line and the header's tooltip:
-  // summed again only when the session changes, and then only from the newest done turn on. Each
+  // summed again only when the session changes, and then only from the newest fixed turn on. Each
   // step is kept as it is made: Herdr stops a draw past about 50 ms, less than the sum of a very
   // long session takes, and the next draw goes on from there. ms: the time it may take (the
   // loading state, openInfo, so little is left to sum when the list is first drawn), with null
@@ -15206,13 +15208,14 @@ export default class Threads extends View {
     if (u?.s !== s || u.list !== turns || u.stable > turns.length || (u.stable && turns[u.stable - 1] !== u.mark)) u = { v: null, s, list: turns, stable: 0, mark: null, base: null };
     if (u.v === v) return u;
     const from = now();
+    const last = turns.length - 1;
     let k = u.stable;
-    while (k < turns.length - 1 && turns[k].done) {
+    while (k < last && turnFixed(turns, k, last)) {
       let to = k + 1;
-      while (to < turns.length - 1 && to - k < COUNT_STEP && turns[to].done) to++;
+      while (to < last && to - k < COUNT_STEP && turnFixed(turns, to, last)) to++;
       u = this.statusMemo = { v: null, s, list: turns, stable: to, mark: turns[to - 1], base: turnSums(turns, k, to, u.base) };
       k = to;
-      if (k < turns.length - 1 && now() - from >= ms) return null;
+      if (k < last && now() - from >= ms) return null;
     }
     const sums = turnSums(turns, k, turns.length, u.base);
     return (this.statusMemo = { ...u, v, sums, stats: sumsStats(sums) });
