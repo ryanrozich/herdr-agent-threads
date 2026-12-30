@@ -9763,7 +9763,8 @@ export default class Threads extends View {
         // Past the oldest match held: the next one back, in a turn that loads back (reachFor).
         if (d < 0 && (mk.length ? i === 0 : this.olderMatches() > 0)) {
           const s = this.current();
-          if (this.reachFor(s, olderHit(this.searchView(s, this.filterText())?.set, droppedOf(s)), cx)) return true;
+          const view = this.searchView(s, this.filterText());
+          if (this.reachFor(s, olderHit(view?.set, droppedOf(s), this.prefs.agentTurns ? null : view?.hidden), cx)) return true;
         }
         if (!mk.length) return false;
         const j = i < 0 ? mk.length - 1 : i + d;
@@ -11475,7 +11476,7 @@ export default class Threads extends View {
     // The Pinned view shows every pin, agent message or not, and nothing else: the matches
     // are the pins the search matches.
     const hit = this.view === "pinned" ? this.matchKeys().length : f.hit + this.olderMatches();
-    const hiddenHit = this.view === "pinned" ? 0 : f.hidden;
+    const hiddenHit = this.view === "pinned" ? 0 : f.hidden + this.olderMatches(true);
     const hidden = hiddenHit ? ` · ${hiddenHit} hidden` : "";
     const part = this.searchPart();
     if (!hit) return `No matches${part}${hidden}`;
@@ -11849,12 +11850,15 @@ export default class Threads extends View {
     return true;
   }
   // A search's matches in turns before the ones held of the pane's session, by its server's
-  // result (endwin.js olderHits): 0 with none, or with no result.
-  olderMatches() {
+  // result (endwin.js olderHits): 0 with none, or with no result. While agent messages are
+  // hidden, without the ones the server says are hidden, and those alone with hidden.
+  olderMatches(hidden = false) {
     const s = this.current();
     const q = this.filterText();
     const cut = s && q && this.view !== "pinned" ? droppedOf(s) : 0;
-    return cut ? olderHits(this.searchView(s, q)?.set, cut) : 0;
+    const view = cut ? this.searchView(s, q) : null;
+    const less = this.prefs.agentTurns ? null : view?.hidden;
+    return hidden ? olderHits(less, cut) : olderHits(view?.set, cut, less);
   }
 
   // Sets the filter field's text. "#12" selects turn 12 and scrolls to it; a hidden agent

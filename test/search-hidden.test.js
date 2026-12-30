@@ -1,0 +1,107 @@
+// bun test: the matches of a search in turns the pane does not hold, with agent messages
+// hidden. The server says which matches are agent messages with no reply of their own (hidden,
+// server/protocol.js op search), the search keeps them (search.js), and the count and a step
+// back leave them out as they do for the turns held (main.js olderMatches). The server is the
+// real one, in this process (test/endwin-harness.js).
+import { afterEach, expect, test } from "bun:test";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { setup, fakeMachine, draw } from "./render-harness.js";
+import { claudeOn, cleanup, endServer, idle, older, paneOn, session, waitFor } from "./endwin-harness.js";
+import { droppedOf } from "../mods/agent-threads/budget.js";
+import { olderHit, olderHits } from "../mods/agent-threads/endwin.js";
+import { ServerSearch } from "../mods/agent-threads/search.js";
+import { createServer } from "../mods/agent-threads/server/index.js";
+
+setup();
+afterEach(cleanup);
+
+// A session of n turns, "deploy" in the prompts of these. mail: the ones another agent sent,
+// and quiet: those of them the agent gave no words back to.
+const mailed = (n, hits, mail, quiet) => session(n, {
+  prompt: (k) => { const t = `${hits.includes(k) ? "deploy" : "step"} ${k}.`; return mail.includes(k) ? `<hc from="qa">${t}</hc>` : t; },
+  reply: (k) => (quiet.includes(k) ? " " : `reply ${k}`),
+});
+async function searched(src, st = {}, q = "deploy") {
+  const file = claudeOn(fakeMachine("m1"), src);
+  endServer("m1", st);
+  const { v, cx } = await paneOn("m1/t4");
+  v.width = 600; v.paneW = 628; v.rootH = 700;
+  v.setQuery(q, cx);
+  const says = async (text) => { await waitFor(() => { draw(v, cx); cx.flush(0); v.olderCheck(cx); return v.filterCount() === text && idle(v); }, 5000); return v.filterCount(); };
+  return { v, cx, s: v.current(), st, file, says };
+}
+
+test("matches in hidden agent messages that are not loaded are counted as hidden, not as matches", async () => {
+  // 20, 40 and 60 are agent messages with no reply; 80 is one with a reply, which stays shown.
+  const { v, cx, s, st, says } = await searched(mailed(300, [20, 40, 60, 80, 100, 290], [20, 40, 60, 80], [20, 40, 60]));
+  expect(s.turns.length).toBe(50);
+  expect(await says("1 of 3 · newest first · 3 hidden")).toBe("1 of 3 · newest first · 3 hidden");
+  expect(older(st)).toEqual([]);
+  // Shown, they count.
+  v.prefs = { ...v.prefs, agentTurns: true };
+  expect(await says("1 of 6 · newest first")).toBe("1 of 6 · newest first");
+  v.prefs = { ...v.prefs, agentTurns: false };
+  expect(await says("1 of 3 · newest first · 3 hidden")).toBe("1 of 3 · newest first · 3 hidden");
+}, 60000);
+
+test("a step back passes the hidden ones: it loads to the next match that is shown, and no further", async () => {
+  const { v, cx, s, says } = await searched(mailed(400, [20, 200, 210, 330, 390], [200, 210, 330], [200, 210, 330]));
+  expect(await says("1 of 2 · newest first · 3 hidden")).toBe("1 of 2 · newest first · 3 hidden");
+  v.action("olderMatch", cx);
+  expect(await waitFor(() => { draw(v, cx); cx.flush(0); v.olderCheck(cx); return v.findTurn(v.sel)?.prompt === "deploy 20."; }, 10000)).toBe(true);
+  // The figures are the same with every one of them loaded.
+  expect(droppedOf(s)).toBeLessThan(20);
+  expect(await says("2 of 2 · first mention · 3 hidden")).toBe("2 of 2 · first mention · 3 hidden");
+}, 60000);
+
+test("no step back when every match not loaded is hidden", async () => {
+  const { v, cx, st, says } = await searched(mailed(300, [20, 40, 290], [20, 40], [20, 40]));
+  expect(await says("1 of 1 · only mention · 2 hidden")).toBe("1 of 1 · only mention · 2 hidden");
+  v.action("olderMatch", cx);
+  for (let i = 0; i < 5; i++) { draw(v, cx); cx.flush(0); v.olderCheck(cx); }
+  expect(older(st)).toEqual([]);
+}, 60000);
+
+// The server alone, and the search's client over it, as the pane asks.
+const open = (s) => { const srv = createServer({}); servers.push(srv); let id = 0; return async (op, req) => JSON.parse(await srv.handle(JSON.stringify({ id: ++id, v: 1, op, file: s, harness: "claude", ...req }))).ok ?? null; };
+const servers = [];
+afterEach(() => { for (const s of servers.splice(0)) s.close(); });
+
+test("a hidden message that gets its reply later is no longer hidden, by what changed alone", async () => {
+  const file = mailed(30, [4, 12, 30], [4, 12, 30], [4, 12]);
+  const whole = readFileSync(file, "utf8");
+  // The last turn's reply is not written yet.
+  writeFileSync(file, `${whole.trimEnd().split("\n").slice(0, -1).join("\n")}\n`);
+  const ask = open(file);
+  const search = new ServerSearch({ gap: 0 });
+  const sent = [];
+  const send = async (r) => { sent.push(r); return ask("search", r); };
+  expect(await search.fetch(file, "deploy", "a", send)).toBe(true);
+  expect([...search.view(file, "deploy", "a").set]).toEqual([4, 12, 30]);
+  expect([...search.view(file, "deploy", "a").hidden]).toEqual([4, 12, 30]);
+  appendFileSync(file, `${whole.trimEnd().split("\n").at(-1)}\n`);
+  expect(await search.fetch(file, "deploy", "b", send)).toBe(true);
+  expect(sent.at(-1).since).toBeTruthy();
+  expect([...search.view(file, "deploy", "b").set]).toEqual([4, 12, 30]);
+  expect([...search.view(file, "deploy", "b").hidden]).toEqual([4, 12]);
+});
+
+test("a sender rule set later hides what it matches, and one taken away shows it again", async () => {
+  const file = session(30, { prompt: (k) => (k === 7 ? "[bot] deploy" : k === 20 ? "deploy" : `step ${k}`), reply: (k) => (k === 7 ? " " : `reply ${k}`) });
+  const ask = open(file);
+  const search = new ServerSearch({ gap: 0 });
+  const hidden = async (stamp) => { expect(await search.fetch(file, "deploy", stamp, (r) => ask("search", r))).toBe(true); const v = search.view(file, "deploy", stamp); expect([...v.set]).toEqual([7, 20]); return [...v.hidden]; };
+  expect(await hidden("a")).toEqual([]);
+  await ask("open", { senders: [{ prefix: "[{name}]" }] });
+  expect(await hidden("b")).toEqual([7]);
+  await ask("open", { senders: [] });
+  expect(await hidden("c")).toEqual([]);
+});
+
+test("a server that does not say which are hidden: every match not loaded counts, as before", async () => {
+  const search = new ServerSearch({ gap: 0 });
+  const cursor = { head: "h", offset: 1, seq: "g.1" };
+  await search.fetch("f", "deploy", "a", async () => ({ sv: 1, matches: [{ n: 2, in: "turn" }, { n: 5, in: "turn" }], next: null, turns: 9, loaded: true, changed: false, from: 0, cursor }));
+  const view = search.view("f", "deploy", "a");
+  expect([olderHits(view.set, 4, view.hidden), olderHit(view.set, 9, view.hidden), olderHits(view.hidden, 9)]).toEqual([1, 5, 0]);
+});

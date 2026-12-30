@@ -336,7 +336,7 @@ Looks through a session's turns for some words, as the mod's own search does: th
 | Reply field | Value |
 | --- | --- |
 | `sv`, `q` | The search version, and the words as sent. |
-| `matches` | A list of `{ n, in }`: the turn's number, and where the words are (`turn`, `answer` or `question`). |
+| `matches` | A list of `{ n, in }`: the turn's number, and where the words are (`turn`, `answer` or `question`). A turn that is an agent message with no reply of its own, by the sender rules of the session's last `open`, also has `hidden: true`: the pane does not show it while agent messages are hidden. |
 | `count` | How many matches this page holds. |
 | `from` | How many of the session's oldest turns the search left out. 0 for a search of the whole session. With `since`, keep the earlier matches up to turn `from` and take the reply's for the rest. |
 | `scanned` | The last turn looked at. |

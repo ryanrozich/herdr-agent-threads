@@ -13,7 +13,7 @@ import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { apply, matchPlace, searchHead, newSession, remarkSenders } from "../core/turns.js";
+import { agentReplied, apply, matchPlace, searchHead, newSession, remarkSenders } from "../core/turns.js";
 import { CHUNK, READ_CHUNK, readSession } from "../core/read.js";
 import { turnBy } from "../core/held.js";
 import { ALL_ROWS, agentWritesEnds, filterRows, ledgerItems, ledgerJoin, ledgerTotals, ledgerTurn, readingTurn, sessionHasEnds } from "../core/ledger.js";
@@ -1155,6 +1155,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!live()) return gone();
     const limit = req.limit ?? SEARCH_PAGE;
     const matches = [];
+    // hidden: an agent's message with no reply of its own, which a pane that hides agent
+    // messages does not show (ui.js isShown).
+    const found = (t, n, place) => matches.push({ n, in: place, ...(t.agent && !agentReplied(t, s.turns) ? { hidden: true } : {}) });
     let s = e.s;
     const version = s.version;
     // The state the scan starts from: a later search with it as since looks at what changed.
@@ -1181,7 +1184,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         const t = turnBy(s.turns, c);
         const place = t ? matchPlace(s.turns, t, req.q) : null;
         n = c;
-        if (place) matches.push({ n, in: place });
+        if (place) found(t, n, place);
         if (matches.length >= limit) break;
       }
       if (matches.length >= limit) break;
@@ -1198,7 +1201,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     for (let looked = 0; n < s.turns.length && matches.length < limit; ) {
       const t = s.turns[n++];
       const place = t ? matchPlace(s.turns, t, req.q) : null;
-      if (place) matches.push({ n, in: place });
+      if (place) found(t, n, place);
       if (++looked % searchSlice === 0) {
         await searchPause();
         if (signal?.aborted) return null;
