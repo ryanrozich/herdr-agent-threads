@@ -39,7 +39,7 @@
 //   port) closes no socket, so nothing above would ever end. Two waits are bounded, on the
 //   pane's own one-shot timer (after(ms, fn), main.js after) and the clock (now()):
 //   a request's reply is waited for until REPLY_SLACK_MS after the request's own wait (its
-//   wait_ms, else the server's default) and after the last message read, whichever is later,
+//   deadline_ms or wait_ms, else the server's default) and after the last message read, whichever is later,
 //   and then the socket is dropped as if it had closed (the reconnect schedule runs); one try at
 //   a connection (the server's info, the socket, its hello) is given OPEN_MS, and one that runs
 //   out ends the schedule, since the next would wait as long. A link given no after bounds
@@ -273,7 +273,7 @@ export class WsLink {
       this.pending.set(q.msg.id, q);
       this.out++;
       // When the server's own wait for this request is over.
-      q.due = this.now() + (Number.isInteger(q.msg.wait_ms) ? q.msg.wait_ms : WAIT_DEFAULT);
+      q.due = this.now() + ([q.msg.deadline_ms, q.msg.wait_ms].find(Number.isInteger) ?? WAIT_DEFAULT);
       if (!this.put(q.sock, q.msg)) { this.drop(q.sock, true); return; }
     }
     this.watch();

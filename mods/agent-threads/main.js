@@ -1165,18 +1165,33 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
 }
 
 // The lookup q in one request to the session server where the terminal is (its op locate), or
-// null: no server is in use there, it is from before the op, it gave no answer, or the lookup is
-// one it does not take. The pane then runs the lookup itself. A test pane's claudeHome is not the
-// home that server reads.
+// null: no server is in use there, it is from before the op, it gave no answer the pane can use,
+// or the lookup is one it does not take. The pane then runs the lookup itself, and asks that
+// server for none for LOCATE_AGAIN_MS: the next ones would most often end the same, and cost a
+// call more each. A test pane's claudeHome is not the home that server reads.
+// The request is not rpcOn's: it is sent once, starts no server and forgets no machine, since the
+// lookup goes on without it, and one that hangs ends after LOCATE_CALL_MS (the window's link has
+// a limit of its own, by the deadline).
+const LOCATE_MS = 5000;
+const LOCATE_CALL_MS = 8000;
+const LOCATE_AGAIN_MS = 60000;
 async function askLocate(at, claudeHome, q) {
   const on = at?.on ?? null;
-  if ((claudeHome && !on) || serverRev(on, "locate") < 1) return null;
+  const off = (windowState().locateOff ??= new Map());
+  if ((claudeHome && !on) || serverRev(on, "locate") < 1 || Date.now() < (off.get(on) ?? 0)) return null;
   const ask = locateAsk(q);
   if (!ask) return null;
-  try { return locateAnswer(await rpcOn(on, "locate", { ...ask, deadline_ms: LOCATE_MS }), q); } catch { return null; }
+  const fields = { ...ask, deadline_ms: LOCATE_MS };
+  let ok = null;
+  try {
+    ok = on
+      ? JSON.parse((await exec("sh", [`${at.dir}/core/rpc.sh`, JSON.stringify(rpcReq("locate", fields))], { on, timeout: LOCATE_CALL_MS })).stdout).ok
+      : await rpcOn(null, "locate", fields);
+  } catch { /* no answer */ }
+  const r = locateAnswer(ok, q);
+  if (!r) off.set(on, Date.now() + LOCATE_AGAIN_MS);
+  return r;
 }
-// How long that server may look before the pane does it itself: under Herdr's 30 s for a call.
-const LOCATE_MS = 20000;
 
 // What the lookup (core/locate.js, io) runs and reads, here or on the machine at names. claudeHome
 // is this computer's (a test pane sets it), so it is not used on another.

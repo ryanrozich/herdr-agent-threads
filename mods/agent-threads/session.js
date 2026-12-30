@@ -10,24 +10,27 @@ export { argvSession, candidates, claudePaths, recordSession, sessionLines, slug
 // The request that has a machine's session server run the lookup q (core/locate.js findSession):
 // the op locate's fields, or null for one the op does not take, which the pane then runs itself.
 // An argument the server would refuse, such as a long prompt, goes as an empty one: only options
-// and what they name are read, by their places. Of an agent other than Claude Code with no process
+// and what they name are read, by their places. One that follows an option may be what it names,
+// and OpenCode's title names its session, so those are not left out. Of an agent other than Claude Code with no process
 // to go by the op calls what it finds a guess, which the pane, with its terminal, does not.
 export function locateAsk({ harness, pid, cwd, cwds, argv, title, current, shown, left }) {
   if (harness && harness !== "claude" && !pid) return null;
   // The op takes the first folder for the process's own.
   if (cwds.length && cwds[0] !== cwd) return null;
+  if (argv.some((a, i) => !isText(a) && String(argv[i - 1] ?? "").startsWith("-"))) return null;
+  if (harness === "opencode" && title && !isText(title)) return null;
   const ask = { harness, pid, folders: cwds, argv: argv.map((a) => (isText(a) ? a : "")), title: isText(title) ? title : null, current, shown, left };
   return check({ id: 0, v: V, op: "locate", ...ask }) ? null : ask;
 }
 // That server's answer as findSession gives it, or null when it is none of its answers, or one
 // where the op, which knows less than the pane, is more careful than the pane's own lookup: a
-// Codex session it cannot be sure of, a file the Pi command line names that is not there yet, and
+// guess for want of seeing enough of the machine, a file the Pi command line names that is not there yet, and
 // the id the pane shows in another file. The choices of an agent whose own lookup names none are
 // left without their names.
 export function locateAnswer(ok, { harness, current, shown }) {
   if (!["found", "pending", "none"].includes(ok?.kind) || !Array.isArray(ok.choices) || !Array.isArray(ok.tried)) return null;
   if (ok.kind === "found" && !(ok.id && ok.file)) return null;
-  if (harness === "codex" && ok.guess) return null;
+  if (ok.unsure) return null;
   if (harness === "pi" && ok.kind === "pending" && ok.via === "argv") return null;
   if (ok.kind === "found" && current && ok.id === current && shown && ok.file !== shown) return null;
   const named = harness != null && harness !== "claude" && harness !== "codex";

@@ -139,7 +139,22 @@ test("a server from before the op, or one that answers with an error, leaves the
   H.rpcHook = (_on, req) => (req?.op === "locate" ? { id: req.id, v: 1, error: { code: "timeout", message: "the deadline passed", retry: "later" } } : null);
   expect(await again()).toMatchObject({ kind: "found", file, via: "record" });
   expect([requests("locate").length, lookups().length > 0]).toEqual([1, true]);
+  // It is not asked again for a minute, nor is the machine taken for one with no server.
   H.rpcHook = null;
+  expect(await again()).toMatchObject({ kind: "found", file, via: "record" });
+  expect(requests("locate").length).toBe(0);
+  const minute = () => { const off = windowState().locateOff; expect(off.get("m1") - Date.now()).toBeGreaterThan(50000); off.set("m1", 0); };
+  minute();
+  await again();
+  expect([requests("locate").length, lookups().length]).toEqual([1, 0]);
+  // One that hangs: Herdr ends the one call, which has a limit of its own, and nothing is sent twice.
+  H.rpcHook = (_on, req) => { if (req?.op === "locate") throw new Error("hc exec: timed out"); return null; };
+  expect(await again()).toMatchObject({ kind: "found", file, via: "record" });
+  expect(requests("locate").length).toBe(1);
+  expect(H.log.filter((e) => e[0] === "exec-time" && e[3] === "rpc.sh").map((e) => [e[2], JSON.parse(e[4]).deadline_ms])).toEqual([[8000, 5000]]);
+  expect(windowState().machines.get("m1")?.m?.server).toBe(true);
+  H.rpcHook = null;
+  minute();
   delete windowState().machines.get("m1").m.serverCaps.locate;
   expect(await again()).toMatchObject({ kind: "found", file, via: "record" });
   expect([requests("locate").length, lookups().length > 0]).toEqual([0, true]);
@@ -149,25 +164,28 @@ const Q = { harness: "claude", pid: 1, cwd: CWD, cwds: [CWD], argv: [], title: n
 test("a lookup the op does not take is the pane's own, and an argument it would refuse goes as an empty one", () => {
   expect(locateAsk(Q)).toEqual({ harness: "claude", pid: 1, folders: [CWD], argv: [], title: null, current: null, shown: null, left: null });
   expect(locateAsk({ ...Q, argv: ["claude", "a\nb", "--resume", ID(1), "x".repeat(5000)], title: "a\u001bb" })).toMatchObject({ argv: ["claude", "", "--resume", ID(1), ""], title: null });
+  // What an option names is not left out, nor the title that names OpenCode's session.
+  for (const x of [{ harness: "pi", argv: ["pi", "--session", "/s/a\tb.jsonl"] }, { harness: "opencode", title: "OC | a\u001bb" }]) expect(locateAsk({ ...Q, ...x })).toBe(null);
   for (const x of [{ cwd: null }, { cwds: [CWD, "a\nb"] }, { cwds: Array(9).fill(CWD) }, { argv: Array(257).fill("x") }, { pid: 0 }, { harness: "amp" }, { shown: "a" }]) expect(locateAsk({ ...Q, ...x }), JSON.stringify(x).slice(0, 60)).toBe(null);
 });
 
 test("an answer that is not the op's is none, and a copy is told as the pane's own lookup tells it", () => {
   for (const x of [null, {}, { kind: "found" }, { kind: "found", choices: [], tried: [] }, { kind: "other", choices: [], tried: [] }]) expect(locateAnswer(x, Q)).toBe(null);
-  const ok = { kind: "found", id: ID(2), file: "/s/2.jsonl", via: "record", guess: false, choices: [], watch: null, moved: true, copied: "named", left_id: null, tried: [] };
+  const ok = { kind: "found", id: ID(2), file: "/s/2.jsonl", via: "record", guess: false, unsure: false, choices: [], watch: null, moved: true, copied: "named", left_id: null, tried: [] };
   expect(locateAnswer(ok, { ...Q, current: ID(1) })).toEqual({ kind: "found", id: ID(2), file: "/s/2.jsonl", via: "record", guess: false, choices: [], copyOf: ID(1), copied: "named", tried: [] });
   expect(locateAnswer({ ...ok, moved: false, copied: "left", left_id: ID(1) }, Q)).toMatchObject({ copied: "left", leftId: ID(1) });
 });
 
 test("where the op is more careful than the pane's own lookup, the pane looks itself", () => {
-  const ok = { kind: "found", id: ID(2), file: "/s/2.jsonl", via: "daemon", guess: false, choices: [], watch: null, moved: false, copied: null, left_id: null, tried: [] };
+  const ok = { kind: "found", id: ID(2), file: "/s/2.jsonl", via: "daemon", guess: false, unsure: false, choices: [], watch: null, moved: false, copied: null, left_id: null, tried: [] };
   // No process to go by, for an agent whose session is known by its process.
   for (const harness of ["codex", "pi", "cursor", "opencode", "antigravity"]) expect(locateAsk({ ...Q, harness, pid: null })).toBe(null);
   expect(locateAsk({ ...Q, pid: null })).not.toBe(null);
-  // A Codex session it is not sure of; Claude Code's guess is the pane's own guess too.
-  expect(locateAnswer({ ...ok, guess: true }, { ...Q, harness: "codex" })).toBe(null);
-  expect(locateAnswer(ok, { ...Q, harness: "codex" })?.id).toBe(ID(2));
-  expect(locateAnswer({ ...ok, guess: true }, Q)?.guess).toBe(true);
+  // A guess for want of seeing enough of the machine; any other is the pane's own guess too.
+  for (const harness of ["claude", "codex", "pi", "cursor", "opencode"]) {
+    expect(locateAnswer({ ...ok, guess: true, unsure: true }, { ...Q, harness })).toBe(null);
+    expect(locateAnswer({ ...ok, guess: true, unsure: false }, { ...Q, harness })?.guess).toBe(true);
+  }
   // The file a Pi command line names, not there yet: the pane shows it and waits.
   const pending = { ...ok, kind: "pending", file: null, via: "argv", watch: "/s" };
   expect(locateAnswer(pending, { ...Q, harness: "pi" })).toBe(null);
