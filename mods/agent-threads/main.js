@@ -12197,7 +12197,7 @@ export default class Threads extends View {
     this.sel = key;
     this.follow = key === keys.at(-1);
     if (!this.follow) this.toBottom = false;
-    this.scrollTo = { key, how: "top" };
+    this.scrollTo = { key, how: "head" };
     return true;
   }
   // The keys of the turns the list shows, oldest first. By the turns held, not by the rows:
@@ -12206,7 +12206,8 @@ export default class Threads extends View {
   dayKeys() {
     if (this.filterText() || this.view === "pinned") return this.turnKeys(this.allRows());
     const { agentTurns } = this.prefs;
-    return this.sessions.flatMap((s, si) => s.turns.filter((t, ti) => isShown(t, { agentTurns, live: this.isLive(s, si, ti), turns: s.turns })).map((t) => `${si}:${t.n}`));
+    // A hidden turn a pin went to shows while the reader is on it (pinVisit).
+    return this.sessions.flatMap((s, si) => s.turns.filter((t, ti) => `${si}:${t.n}` === this.pinVisit || isShown(t, { agentTurns, live: this.isLive(s, si, ti), turns: s.turns })).map((t) => `${si}:${t.n}`));
   }
   // key: the first turn held of the day before or after the selected turn's (or of day `of`, which
   // the selected turn is on). from: the session whose turns before the ones held may belong to

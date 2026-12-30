@@ -106,3 +106,16 @@ test("no room for older turns, or none that come: the oldest turn held of the da
   await waitFor(() => older(failing.server).length > 0);
   expect(at(failing.v)).toBe(81);
 }, 60000);
+
+test("hidden agent messages are no turns to stop at, but one a pin went to is where the reader is", async () => {
+  // Days of ten turns; every tenth turn, the first of its day, is an agent's message with no reply.
+  const { v, cx, s } = await on(40, (k) => Math.floor((k - 1) / 10));
+  for (const t of s.turns) if (t.n % 10 === 1) Object.assign(t, { agent: { name: "bot" }, finals: [], after: [] });
+  s.version++;
+  const go = (sel, name, visit = null) => { Object.assign(v, { sel, pinVisit: visit, follow: false, toBottom: false }); const did = v.action(name, cx); return [did, at(v)]; };
+  expect(go("0:35", "prevDay")).toEqual([true, 22]);
+  expect(go("0:25", "nextDay")).toEqual([true, 32]);
+  // Turn 21 is hidden, and shown because a pin went to it.
+  expect(go("0:21", "prevDay", "0:21")).toEqual([true, 12]);
+  expect(go("0:21", "nextDay", "0:21")).toEqual([true, 32]);
+}, 60000);
