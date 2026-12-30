@@ -170,10 +170,11 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, contentOf, countsBefore, countTurns, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedList, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
+import { keepFed, keptAs, renumbered } from "./ledgerkeep.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
 import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
 import { apartOf } from "./core/held.js";
@@ -4132,7 +4133,10 @@ export default class Threads extends View {
   // now take the turns' own (heldKey).
   feedKeys(s, si, k, before) {
     if (before && !(k > 0 && this.fedBy(s))) return;
-    if (!before && k < 0) feedTidy(s);
+    if (!before && k < 0) {
+      if (this.turnLedger && harnessOfFile(s.file) !== "opencode" && (agentWritesEnds(this.agent().key) || this.sessionEnds(s))) this.ledgerKept = (this.ledgerKept ?? 0) + keepFed(this.turnLedger, s, si, -k);
+      feedTidy(s);
+    }
     const cut = droppedOf(s);
     const to = before ? (key) => goneKey(key, si, k, cut - k) : (key) => { const p = oldParts(key); return p && p.si === si ? heldKey(key, cut) : key; };
     for (const f of ["tsel", "tselAuto", "tnewest", "tscrollTo", "ttop"]) if (this[f] != null) this[f] = to(this[f]);
@@ -4498,7 +4502,8 @@ export default class Threads extends View {
   // under its new number, and a key of a turn that went is dropped (budget.js shiftKey).
   shiftKeys(si, k) {
     const s = this.sessions[si];
-    this.sweepLedger(s);
+    // Turns that came (k below 0) leave the rows of the ones held as they are, but for their numbers.
+    if (!(k < 0)) this.sweepLedger(s);
     this.moveKeys((x) => shiftKey(x, si, k, apartOf(s?.turns)));
   }
   // The same walk for any rewrite of a key, sh: the key's new text, or null for a turn that went.
@@ -16113,13 +16118,16 @@ export default class Threads extends View {
       const reading = readingTurn(x, turn);
       const kept = turn.done ? this.turnLedger.get(turn) : null;
       const cut = job.cuts[si];
-      const fresh = kept?.si === si && kept.v === turn.v && kept.ends === ends && kept.cut === cut && (!kept.sub || kept.agentVer === x.agentVer);
-      let out = fresh ? kept.out : null;
+      const same = keptAs(kept, turn, si, ends, x.agentVer);
+      let out = same && kept.cut === cut ? kept.out : null;
       if (!out) {
-        out = ledgerTurn(x, turn, si, going && job.next === last, { ends, reading });
-        if (cut) { out.head.no = turn.n + cut; for (const r of out.steps) r.no = turn.n + cut; }
+        if (same) out = renumbered(kept.out, turn, si, cut);
+        else {
+          out = ledgerTurn(x, turn, si, going && job.next === last, { ends, reading });
+          if (cut) { out.head.no = turn.n + cut; for (const r of out.steps) r.no = turn.n + cut; }
+        }
         if (turn.done && !kept) this.ledgerKept = (this.ledgerKept ?? 0) + 1;
-        if (turn.done) this.turnLedger.set(turn, { si, out, v: turn.v, ends, cut, sub: out.steps.some((r) => r.sub), agentVer: x.agentVer });
+        if (turn.done) this.turnLedger.set(turn, { si, out, v: contentOf(turn), ends, cut, sub: out.steps.some((r) => r.sub), agentVer: x.agentVer });
       }
       job.outs[job.next--] = out;
       if (job.next >= 0 && now() > until) break;
