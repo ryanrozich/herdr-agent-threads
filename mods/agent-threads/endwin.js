@@ -14,7 +14,7 @@
 // what each number moves by, tailShift). guard() is the window's memory guard, true when the
 // read is to stop. done() gives the window's read turn back and tells the other panes on the
 // session. caps: the server's capabilities (hello).
-import { claimRead, cutHead, deadRead, dropRead, droppedOf, dropLook, forgetSize, growHead, measure, openTail, releaseRead, sharers, shiftKey, startOf, sumsBefore, tailNote, tailOf, takeSums } from "./budget.js";
+import { claimRead, cutHead, deadRead, dropRead, droppedOf, dropLook, forgetSize, freshSums, growHead, measure, openTail, releaseRead, sharers, shiftKey, startOf, sumsBefore, tailNote, tailOf, takeSums } from "./budget.js";
 import { feedAgain, feedReset } from "./ledgerfeed.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
 import { firstKey, heldBefore } from "./core/held.js";
@@ -403,6 +403,7 @@ export async function loadOlder(s, io, limit = WIN_PAGE) {
   // The cursor again, after the waits for a large turn: a read may have moved it meanwhile.
   if (!same() || fits(r)) return "moved";
   if (!growHead(s, older)) return "moved";
+  freshSums(s, restSums(r.rest, base));
   // A pane whose top row is the line over the turns (the reader is at the very top) keeps the
   // turn that was first there: kept on that line, it would be at the top of the page that
   // came, and ask for the one before it, and so on to turn 1 with no scroll.

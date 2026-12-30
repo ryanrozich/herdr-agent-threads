@@ -495,7 +495,7 @@ export function openTail(s, k, start = null, sums = null) {
 // turn that is back is not counted twice (a repeat within one second across the new edge is
 // counted from the turns held). A turn held beside the run that is among them goes, for the one
 // that came. The turns that came are taken off the counts of the ones still gone, whose own calls
-// and tokens cannot have changed: only a session's last turn takes more (core/turns.js applyOne).
+// and tokens cannot have changed: only a session's last turn takes more (core/turns.js applyOne; OpenCode: staleSums, freshSums).
 // Returns how many came: 0 when there are more than were let go.
 export function growHead(s, older) {
   const k = older.length;
@@ -556,6 +556,19 @@ export const countsBefore = (s) => { const c = droppedOf(s) ? META.get(s)?.count
 // The sums of the turns before the ones held, whether they were read here or a server gave them
 // (openTail). null when none are gone or these are not known.
 export const sumsBefore = (s) => (droppedOf(s) ? META.get(s)?.counts?.sums ?? null : null);
+// A turn before the ones held changed. In OpenCode a running turn takes more calls and tokens also
+// with a prompt queued after it, so the sums that have it are not right any more: not known, until
+// a page from the server brings them again (freshSums). In the other agents only the last turn does.
+export function staleSums(s) {
+  const m = META.get(s);
+  if (m && harnessOfFile(s.file) === "opencode") m.counts = null;
+}
+// The sums of the turns still gone, as the server gave them with the page that just came
+// (endwin.js loadOlder): they go before what is left of the older ones (growHead).
+export function freshSums(s, sums) {
+  const m = meta(s);
+  if (m.dropped && sums) m.counts = { turns: m.dropped, prompts: m.counts?.prompts ?? null, sums };
+}
 // s goes on with the turns of its copy t (endwin.js renewIn), as many of them gone: the sums t has
 // are s's where s has none.
 export function takeSums(s, t) {
