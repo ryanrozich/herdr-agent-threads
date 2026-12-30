@@ -209,9 +209,11 @@ function answers(sock) {
 // LOCK_YOUNG_MS whose socket does not answer is a dead daemon's, whatever its pid.
 // A young lock with no pid yet is a daemon between its mkdir and its pid write, or one that died
 // there: it is waited on until it names a pid or is no longer young, so the second is taken over
-// within the client's 3 s rather than left to block every start.
+// within the client's 3 s rather than left to block every start. LOCK_ROUNDS: how often it tries,
+// since another start can move a lock away between two of its steps.
+const LOCK_ROUNDS = 6;
 async function takeLock() {
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < LOCK_ROUNDS; i++) {
     if (writePid()) return true;
     const was = lockId();
     let pid = lockOwner();
