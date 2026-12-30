@@ -56,7 +56,7 @@ test("a key that keys.json lacks is said to be unset, with the palette entry tha
   const state = modKeys(listing({ global: { "cmd-shift-t": "mod.open:agent-threads" } }), { name: MOD, mac: true });
   const ins = state.find((k) => k.id === "inspector");
   expect(ins.keys).toEqual([]);
-  expect(ins.row).toBe('Open or close the Inspector: no key is set. Use "Open Inspector" in the command palette');
+  expect(ins.row).toBe('Open or close the Inspector: no keybinding is set. Use "Open Inspector" in the command palette');
 });
 
 test("on a Herdr with no keys() the sheet shows the repo's chord and names the palette entry", () => {
@@ -86,7 +86,7 @@ test("the pane's key sheet and settings card say which keys are unset, read when
   expect(said).toContain("From anywhere in Herdr");
   expect(said).toContain("Open the Chat");
   expect(said).toContain("Super Shift T");
-  expect(said.some((w) => w.includes("no key is set"))).toBe(false);
+  expect(said.some((w) => w.includes("no keybinding is set"))).toBe(false);
   v.action("keys", cx);
   v.action("settings", cx);
   expect(words(frame(v, cx))).not.toContain("not set");

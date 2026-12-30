@@ -127,7 +127,7 @@ test("the settings card: over the list, opens at the top with the keyboard, clos
   draw(v, cx);
 });
 
-test("one page: Messages, Agent messages, Layout, Links and keys and File, in that order, then Reset once", async () => {
+test("one page: Messages, Agent messages, Layout, Links, Keybindings and File, in that order, then Reset once", async () => {
   const { v, cx } = await pane(fixture("--extra", "4", "--agents"));
   v.width = 545; v.paneW = 573; v.rootH = 700;
   v.action("settings", cx);
@@ -140,7 +140,8 @@ test("one page: Messages, Agent messages, Layout, Links and keys and File, in th
     ["Messages", ["Text size", "User message color", "Shorten long messages", "Always show time"]],
     ["Agent messages", ["Show agent messages", "Agent messages on the rail", "Agent message color", "Sender rules"]],
     ["Layout", ["Rail side", "Key hints at the bottom"]],
-    ["Links and keys", ["Link rules", "Quote key"]],
+    ["Links", ["Link rules"]],
+    ["Keybindings", ["Quote key"]],
     ["File", ["Copy path"]],
   ];
   const heads = PAGE.map(([name]) => gs.indexOf(name));

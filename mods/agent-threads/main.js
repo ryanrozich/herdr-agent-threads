@@ -550,8 +550,8 @@ const CARD_SECTIONS = [
   ["Messages", ["textSize", "userColor", "truncate", "time"]],
   ["Agent messages", ["agents", "agentRail", "agentColor", "senderRules"]],
   ["Layout", ["railSide", "keyHints", "statusLine"]],
-  ["Links and keys", ["linkRules", "quoteKey"]],
-  ["Keybindings", ["modKeys"]],
+  ["Links", ["linkRules"]],
+  ["Keybindings", ["modKeys", "quoteKey"]],
   ["File", ["file"]],
   ["Session server", ["serverLocal"]],
 ];
@@ -11798,7 +11798,7 @@ export default class Threads extends View {
   }
 
   // The card is one page (settings-structure-review, order B): Messages, Agent messages,
-  // Layout, Links and keys, Keybindings and File, in that order (CARD_SECTIONS), then Reset once. No tabs, no preview: a change
+  // Layout, Links, Keybindings and File, in that order (CARD_SECTIONS), then Reset once. No tabs, no preview: a change
   // shows in the list behind the card as it is made.
   settingsRows(t, w) {
     const P = this.prefs;
@@ -11834,8 +11834,9 @@ export default class Threads extends View {
       file: () => [this.fileRow(t, w), this.prefsError ? note(this.prefsError, t.blocked) : null],
       serverLocal: () => [sw("th-set-server", "Read this computer's sessions through the server", this.serverLocal === true, "serverLocal")],
     };
-    // The Keybindings section needs Herdr's keys() (keycard.js).
-    return [...CARD_SECTIONS.filter(([name]) => name !== "Keybindings" || this.modKeysKnown()).map(([name, keys]) => () => group(name, keys.map((k) => () => rows[k]()))), () => this.resetRow(t), () => this.memoryRow(t)];
+    // The mod's two keys from anywhere need Herdr's keys() (keycard.js); without it the section has the quote key alone.
+    const shown = (k) => k !== "modKeys" || this.modKeysKnown();
+    return [...CARD_SECTIONS.map(([name, keys]) => () => group(name, keys.filter(shown).map((k) => () => rows[k]()))), () => this.resetRow(t), () => this.memoryRow(t)];
   }
 
   // The card's last row: the mod's name and version (version.js), with the commit install.sh

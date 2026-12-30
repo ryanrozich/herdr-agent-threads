@@ -166,13 +166,19 @@ test("Tab reaches Change, Clear and the open field's controls, and the ring goes
   expect(c.v.cardRing).toBe("th-key-chat");
 });
 
-test("on a Herdr whose mods cannot read the keys the card has no Keybindings section", async () => {
+test("on a Herdr whose mods cannot read the keys the Keybindings section has the Quote key alone", async () => {
   const c = await card(text(CHAT));
-  expect(c.said()).toContain("Keybindings");
+  // With them, the quote key follows the two keys, in the same section.
+  const all = c.said();
+  const at = ["Links", "Link rules", "Keybindings", "Open Chat", "Open Inspector", "Quote key", "File"].map((x) => all.indexOf(x));
+  expect(at).not.toContain(-1);
+  expect(at).toEqual([...at].sort((a, b) => a - b));
   c.v.action("settings", c.cx);
   H.herdrKeys = null;
   c.v.action("settings", c.cx);
-  expect(c.said()).not.toContain("Keybindings");
+  const said = c.said();
+  expect(said.slice(said.indexOf("Keybindings"), said.indexOf("File"))).toEqual(["Keybindings", "Quote key"]);
+  expect(c.said()).not.toContain("Open Chat");
   expect(c.said()).not.toContain("Open Inspector");
   expect(c.ids()).not.toContain("th-key-chat");
 });

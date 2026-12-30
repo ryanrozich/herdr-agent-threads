@@ -166,7 +166,7 @@ function paneKeys(quoteKey, { outline, ledger, call, tabs, inPane, bottom, timel
       [["Tab", "Shift Tab"], "Next or previous control, then ↵ or Space to press it"], [["Esc", ","], "Close it"],
     ]],
     ["View", [
-      [["w"], "Fit the pane to its column"], [["-", "="], "The pane to the right narrower or wider: the Inspector if open, else the Pinned column"], [[","], "Settings"], [["?"], "Show or hide these keys"],
+      [["w"], "Fit the pane to its column"], [["-", "="], "The pane to the right narrower or wider: the Inspector if open, else the Pinned column"], [[","], "Settings"], [["?"], "Show or hide these keybindings"],
     ]],
   ];
 }
@@ -3692,7 +3692,7 @@ export function modKeys(list, { name = MOD, mac = true } = {}) {
     const palette = `"${k.title}" in the command palette`;
     if (keys.length) return { ...k, known, chords, keys, row: k.does };
     if (!known) return { ...k, known, chords, keys: [chordLabel(k.chord, mac)], row: `${k.does}, or ${palette}` };
-    return { ...k, known, chords, keys, row: `${k.does}: no key is set. Use ${palette}` };
+    return { ...k, known, chords, keys, row: `${k.does}: no keybinding is set. Use ${palette}` };
   });
 }
 
