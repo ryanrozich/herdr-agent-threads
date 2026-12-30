@@ -5281,8 +5281,10 @@ export default class Threads extends View {
       this.reshapeDue = false;
       this.shapeInView(status);
       // Only the newest turns changed (a turn came in, the running one grew, the next piece
-      // of a long session was read): the rows before them are kept (keptFrom).
-      const from = this.rowsKey != null && this.baseRows?.length ? this.keptFrom(rest) : null;
+      // of a long session was read): the rows before them are kept (keptFrom). Not when none
+      // changed and a turn is owed, with more open than a splice takes: its own rows would be
+      // among the kept ones each time.
+      const from = this.rowsKey != null && this.baseRows?.length && !(owed && this.asBuilt()) ? this.keptFrom(rest) : null;
       if (from && owed) { this.shapeLeft++; this.otherLeft++; }
       const index = from ? new Map(this.baseIndex) : new Map();
       if (from) for (let i = from.row; i < this.baseRows.length; i++) index.delete(this.baseRows[i].key);
@@ -5718,6 +5720,13 @@ export default class Threads extends View {
   // with its turn's key ("<session>:<number>", "l:" first for an update shown whole).
   turnSets() { return [this.open, this.full, this.lineOpen, this.lineTouched, this.groupOpen, this.groupTouched, this.callOpen, this.callAll]; }
 
+  // The sessions are as they were when the rows were built last.
+  asBuilt() {
+    const b = this.rowBuild;
+    const S = this.sessions;
+    return b != null && S.length === b.sessions.length && S.every((s, i) => s === b.sessions[i] && s.version === b.vers[i] && s.turns.length === b.lens[i]);
+  }
+
   // A turn opened or closed, or a part of one (a group, a call, a whole prompt), and nothing
   // else changed: only that turn's rows are built again and put in place of its old ones.
   // Building every row walks every turn, 12 ms at 2,000 turns on the rig even with each
@@ -5730,9 +5739,7 @@ export default class Threads extends View {
     const cg = this.closedLookNow();
     // A cleared rowsKey asks for every row to be built.
     if (this.rowsKey == null || !b?.sets || b.other !== other || this.view === "pinned" || this.outlined() || !this.baseRows?.length || !this.baseIndex) return false;
-    const S = this.sessions;
-    if (S.length !== b.sessions.length) return false;
-    for (let i = 0; i < S.length; i++) if (S[i] !== b.sessions[i] || S[i].version !== b.vers[i] || S[i].turns.length !== b.lens[i]) return false;
+    if (!this.asBuilt()) return false;
     // The turns whose parts changed. New call details (callVer) change every open turn and
     // the running one.
     const keys = new Set();

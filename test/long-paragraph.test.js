@@ -218,6 +218,7 @@ async function longTurn(n, { slice = 10, tick = 0 } = {}) {
     ask: () => { apply(s, { k: "p", o: "human", t: "One more", ts: ts(at += 20) }); s.version++; },
     // Whether each part of the open reply has its links.
     links: () => v.baseRows.filter((r) => r.kind === "md" && r.key.startsWith(`md:${key(100)}:`)).map((r) => r.links > 0),
+    all: mdChunks(long).map(() => true),
   };
 }
 
@@ -229,28 +230,45 @@ test("a new prompt right after a turn was opened: the turn has all its links all
     expect(p.links()).toContain(false);
     p.ask();
     for (let i = 0; i < 40; i++) p.frame();
-    expect(p.links()).toEqual(p.links().map(() => true));
-    expect(p.links().length).toBeGreaterThan(3);
+    expect(p.links()).toEqual(p.all);
+    expect(p.all.length).toBe(5);
   } finally { p.back(); }
 }, 60000);
 
-test("prompts that come while an open turn is owed its links are in the list at once", async () => {
+test("with many turns open the one owed its links gets them all, and the pane comes to rest", async () => {
+  for (const open of [8, 9, 30]) {
+    const p = await longTurn(300);
+    try {
+      for (let i = 0; i < open; i++) p.v.toggle(p.key(100 + i), p.cx);
+      for (let i = 0; i < 80; i++) p.frame();
+      expect([open, p.links()]).toEqual([open, p.all]);
+      const { baseVer, rowBuild } = p.v;
+      for (let i = 0; i < 5; i++) p.frame();
+      expect([p.v.baseVer === baseVer, p.v.rowBuild === rowBuild, Boolean(p.v.rowJob)]).toEqual([true, true, false]);
+    } finally { p.back(); }
+  }
+}, 60000);
+
+test("prompts that come while an open turn is owed its links are in the list at once, with many turns open too", async () => {
   // Every row takes six slices: built anew for each prompt, they were never done while prompts came.
-  const p = await longTurn(900, { slice: 3, tick: 0.02 });
-  try {
-    p.v.toggle(p.key(100), p.cx);
-    p.frame();
-    const newest = [];
-    for (let i = 0; i < 12; i++) {
-      p.ask();
+  for (const open of [1, 9]) {
+    const p = await longTurn(900, { slice: 3, tick: 0.02 });
+    try {
+      for (let i = 1; i < open; i++) { p.v.toggle(p.key(100 + i), p.cx); p.frame(); }
+      p.v.toggle(p.key(100), p.cx);
       p.frame();
-      newest.push(p.v.baseRows.some((r) => r.turn === p.s.turns.at(-1)));
-    }
-    expect(newest).toEqual(newest.map(() => true));
-    expect(p.links()).toContain(false);
-    for (let i = 0; i < 40; i++) p.frame();
-    expect(p.links()).toEqual(p.links().map(() => true));
-  } finally { p.back(); }
+      const newest = [];
+      for (let i = 0; i < 12; i++) {
+        p.ask();
+        p.frame();
+        newest.push(p.v.baseRows.some((r) => r.turn === p.s.turns.at(-1)));
+      }
+      expect([open, newest]).toEqual([open, newest.map(() => true)]);
+      expect(p.links()).toContain(false);
+      for (let i = 0; i < 80; i++) p.frame();
+      expect([open, p.links()]).toEqual([open, p.all]);
+    } finally { p.back(); }
+  }
 }, 60000);
 
 test("a build of every row that is dropped halfway leaves the open turn owed its links", async () => {
@@ -265,6 +283,6 @@ test("a build of every row that is dropped halfway leaves the open turn owed its
     expect(Boolean(p.v.rowJob)).toBe(true);
     p.v.linksVer--;
     for (let i = 0; i < 20; i++) p.frame();
-    expect(p.links()).toEqual(p.links().map(() => true));
+    expect(p.links()).toEqual(p.all);
   } finally { p.back(); }
 }, 60000);
