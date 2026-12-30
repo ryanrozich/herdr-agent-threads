@@ -457,7 +457,7 @@ export function growHead(s, older) {
 export const isPrompt = (t) => t.sender?.kind === "you" && !t.cmd;
 // The counts of turns read: { turns, prompts, sums (core/turns.js turnSums) }, added onto old,
 // the counts of the turns before them.
-function countTurns(turns, old = null) {
+export function countTurns(turns, old = null) {
   let prompts = old?.prompts ?? 0;
   for (const t of turns) if (isPrompt(t)) prompts++;
   return { turns: (old?.turns ?? 0) + turns.length, prompts, sums: turnSums(turns, 0, turns.length, old?.sums ?? null) };
@@ -621,15 +621,21 @@ export function sweepGhosts(e, now = Date.now()) {
 // dead, and a waiter that stopped asking for QUEUE_STALE leaves the line. A turn whose extractor
 // is still running (holdRead with inCall) is never taken for dead, as after a computer's sleep: the
 // reading pane's own watch (main.js watchRead, EXEC_STALL) lets it go if the call never ends,
-// and a pane that leaves the window lets it go too (leaveWindow).
+// and a pane that leaves the window lets it go too (leaveWindow). The opening
+// again of a session above the current one has no such watch: its turn runs out (deadRead).
 export const LOCK_STALE = 35000;
 export const QUEUE_STALE = 2000;
+// A read that marks its turn and its claim with an object ({ at }: the time of its last sign of
+// life, endwin.js reopen) in place of a pane's read number is dead REOPEN_STALL after that, in
+// a call or not: as long as a pane's own call to another machine has (main.js REMOTE_STALL).
+export const REOPEN_STALL = 150000;
+export const deadRead = (gen, now = Date.now()) => gen?.at != null && now - gen.at > REOPEN_STALL;
 export function takeRead(e, gen, now = Date.now()) {
   const w = windowState();
   // A pane of a registry that was replaced (another layout's, a test's) is not held up.
   if (!w.panes.has(e)) return true;
   if (w.lock?.e === e) { w.lock = { e, gen, at: now }; return true; }
-  if (w.lock && !w.lock.inCall && now - w.lock.at > LOCK_STALE) w.lock = null;
+  if (w.lock && ((!w.lock.inCall && now - w.lock.at > LOCK_STALE) || deadRead(w.lock.gen, now))) w.lock = null;
   let q = w.queue.find((x) => x.e === e);
   if (q) q.at = now;
   else w.queue.push((q = { e, at: now }));
@@ -712,6 +718,8 @@ export function letSession(e, s, empty = true) {
 export const heldElsewhere = (s, e = null) => { const r = SHARE.get(s); return Boolean(r) && liveHolders(r).some((h) => h !== e); };
 // Whether s is the window's (held through holdSession), not a pane's own.
 export const isShared = (s) => SHARE.has(s);
+// Every pane in the window that is live and not emptied.
+export const windowPanes = () => [...windowState().panes].map(deref).filter((p) => p && !p.forgotten);
 // The panes that hold s (live, not emptied), or none for a session not shared.
 export function sharers(s) {
   const r = SHARE.get(s);
@@ -747,10 +755,11 @@ export function releaseRead(e, s, gen = null) {
 }
 // The pane reading s, or null.
 export const readerOf = (s) => { const r = SHARE.get(s); return r && readerAlive(r) ? deref(r.reader.e) : null; };
-// A reader still in the registry, holding the session, and a pane that is there and not emptied.
+// A reader still in the registry, holding the session, and a pane that is there and not emptied,
+// whose read is not dead (deadRead).
 function readerAlive(r) {
   const e = r.reader?.e;
-  if (!e || !windowState().panes.has(e) || !r.holders.has(e)) return false;
+  if (!e || deadRead(r.reader.gen) || !windowState().panes.has(e) || !r.holders.has(e)) return false;
   const p = deref(e);
   return Boolean(p) && !p.forgotten;
 }
