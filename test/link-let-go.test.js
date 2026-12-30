@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { setup, fixture, fakeMachine, localMachine, wsLog, wsSockets, H } from "./render-harness.js";
 import { cleanup, expected, hellos, localPane, msg, newWindow, onReader, onServer, serverCalls, settled, sleep, turnText, turnsOf, waitFor, written } from "./local-harness.js";
 import { claudeOn, session } from "./endwin-harness.js";
-import { claimRead, releaseRead, windowState } from "../mods/agent-threads/budget.js";
+import { claimRead, droppedOf, releaseRead, windowState } from "../mods/agent-threads/budget.js";
 
 setup();
 afterEach(cleanup);
@@ -303,6 +303,25 @@ test("a link in use is not let go: a session held by its end, one still being re
   expect(link()).toBe(now);
   b.v.sessions.shift();
   b.v.wsTend(b.cx);
+  expect(link()).toBeNull();
+}, 60000);
+
+test("the link stays for an earlier session of this computer whose older turns are not loaded yet, with the pane on another machine", async () => {
+  localMachine();
+  const m1 = fakeMachine("m1");
+  const there = claudeOn(m1, session(4));
+  const { v, cx } = localPane(session(200));
+  expect(await waitFor(() => onServer(v) && droppedOf(v.current()) > 0, 30000)).toBe(true);
+  const s = v.current();
+  const mine = link();
+  show(v, cx, there, "m1");
+  expect(await waitFor(() => settled(v) && v.current().on === "m1", 30000)).toBe(true);
+  expect(v.sessions.filter((x) => x === s).length).toBe(1);
+  expect(await waitFor(() => !mine.subs.size && !mine.pending.size && !mine.queue.length)).toBe(true);
+  v.wsTend(cx);
+  expect(link()).toBe(mine);
+  v.sessions = v.sessions.filter((x) => x !== s);
+  v.wsTend(cx);
   expect(link()).toBeNull();
 }, 60000);
 

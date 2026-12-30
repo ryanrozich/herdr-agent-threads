@@ -4008,15 +4008,16 @@ export default class Threads extends View {
   // From the 1 s clock, hidden or not: the server ends after its idle time once nothing is
   // followed, and the link would start it again each time. So a pane whose session no pane on it
   // follows (the one that did closed, or moved on) follows it from here, asked once (wsFollow).
-  // With no pane on a session of this computer, nor one held by its end (its older pages come over
-  // the link), the window lets the link go, as no failure: the next such session opens another.
+  // With no pane on a session of this computer, nor one that is held by its end or has older turns
+  // to load (its pages come over the link), the window lets the link go, as no failure: the next
+  // such session opens another.
   wsTend(cx) {
     const w = windowState();
     const link = w.ws;
     if (!link || link.state === "down") return;
     const s = this.current();
     if (s && !s.on && s.srv && s.loaded && !s.endTail && this.localOn() && !readerOf(s) && !sharers(s).some((p) => p.wsSubbed === s)) this.wsFollow(s, cx);
-    if (link.subs.size || windowPanes().some((p) => p.sessions?.some((x) => !x.on && (x.endTail || x === p.current())))) return;
+    if (link.subs.size || windowPanes().some((p) => p.sessions?.some((x) => !x.on && (x.endTail || (x.srv && droppedOf(x) > 0) || x === p.current())))) return;
     if (link.pending.size || link.queue.length) return;
     w.ws = null;
     link.close();
