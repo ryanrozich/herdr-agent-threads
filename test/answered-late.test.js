@@ -79,3 +79,30 @@ test("a rows build stopped between slices starts over when a turn it built as op
   v.sel = null;
   expect(row(v, 3)).toContain("Answered together with #5");
 });
+
+// A Chat stopped between two slices of a build, past turn A (turn 3), which is still open.
+async function stopped() {
+  const c = await chat([...answered(2, 1), ...abc(1, 4)]);
+  // One turn a slice.
+  c.v.buildMax = () => -1;
+  c.v.rowsKey = null;
+  for (let k = 0; k < 20 && !(c.v.rowJob?.from?.ti >= 3); k++) { draw(c.v, c.cx); c.cx.flush(0); }
+  expect(c.v.rowJob.from.ti).toBeGreaterThanOrEqual(3);
+  return c;
+}
+
+test("a sliced build goes on while an old prompt stays open and the newest turn gains calls", async () => {
+  const { v, s } = await stopped();
+  const job = v.rowJob;
+  apply(s, { k: "u", n: "Bash", id: "call-1", ts: at(4, 2004) });
+  expect(s.turns[2].done).toBe(false);
+  expect(v.jobGoesOn(job)).toBe(true);
+});
+
+test("a sliced build does not go on once the old prompt it built as open is answered", async () => {
+  const { v, s } = await stopped();
+  const job = v.rowJob;
+  for (const e of ends(4)) apply(s, e);
+  expect(s.turns[2].answeredBy).toBe(5);
+  expect(v.jobGoesOn(job)).toBe(false);
+});

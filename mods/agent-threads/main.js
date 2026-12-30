@@ -5215,12 +5215,14 @@ export default class Threads extends View {
 
   // The first turn that can have changed since a build that had n turns, at session version ver,
   // the first of them then still open at index open: what is above a turn that is done and has
-  // its reply stays as it was, but for a turn then open, which a later one can answer. A row
+  // its reply stays as it was, but for a turn then open, which a later one can answer. That one
+  // counts once it has ended: while it is still open, so are the others (they end together; a
+  // new row ends only one with its reply, the newest), and nothing above has changed. A row
   // that started by itself answers no other (linkAnswer), so it says nothing of the prompt above
   // it: that one stays too unless it was answered since (turn.v). Such rows are stepped over,
   // not built again: a loop's ticks after a prompt a limit cut off can be thousands.
   firstChanged(turns, n, ver, open = n) {
-    for (let safe = Math.min(n - 1, open); ; ) {
+    for (let safe = turns[open]?.done ? Math.min(n - 1, open) : n - 1; ; ) {
       while (safe > 0 && !(turns[safe - 1].done && hasReply(turns[safe - 1]))) safe--;
       let i = safe - 1;
       while (i >= 0 && turns[i].self) i--;
