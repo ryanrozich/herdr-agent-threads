@@ -126,7 +126,7 @@ import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, und
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
   rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, isShown, agentReplied, countLabel,
-  focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, linkify, escapeMd,
+  focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, escapeMd,
   quoteText, inReply, atLeast, quoteForeground, canQuote, QUOTE_WAIT, QUOTE_LONG, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, toastStyle, floatStyle, toastTone, TOAST_TONES, over, bubbleStyle, bubbleValue, BUBBLES,
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
   REWRAP_PAUSE_MS, resizing, keySheet, keyColumns, keyColumnH, modKeys, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
@@ -140,6 +140,7 @@ import { TrajViewMethods } from "./trajview.js";
 import { HoldMethods } from "./hold.js";
 import { DockMethods } from "./dock.js";
 import { TabViewMethods } from "./tabview.js";
+import { ReplyLinkMethods } from "./replylinks.js";
 import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergePins, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime, pinName } from "./pins.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
@@ -5304,6 +5305,10 @@ export default class Threads extends View {
       // One slice a frame: rows() is asked for more than once in a draw.
       if (job.frame === this.renders) return;
     } else {
+      // An open turn still owed its links or heights has them made after this build (spliceRows),
+      // also when its rows are kept: with a new prompt right after it was opened, it stayed without
+      // them until it was opened anew. A build that is dropped hands this on to the next.
+      const owed = this.otherLeft > 0 || this.againOpen || Boolean(this.rowJob?.owed);
       this.shapeStart();
       this.shapeLeft = 0;
       this.otherLeft = 0;
@@ -5311,8 +5316,11 @@ export default class Threads extends View {
       this.reshapeDue = false;
       this.shapeInView(status);
       // Only the newest turns changed (a turn came in, the running one grew, the next piece
-      // of a long session was read): the rows before them are kept (keptFrom).
-      const from = this.rowsKey != null && this.baseRows?.length ? this.keptFrom(rest) : null;
+      // of a long session was read): the rows before them are kept (keptFrom). Not when none
+      // changed and a turn is owed, with more open than a splice takes: its own rows would be
+      // among the kept ones each time.
+      const from = this.rowsKey != null && this.baseRows?.length && !(owed && this.asBuilt()) ? this.keptFrom(rest) : null;
+      if (from && owed) { this.shapeLeft++; this.otherLeft++; }
       const index = from ? new Map(this.baseIndex) : new Map();
       if (from) for (let i = from.row; i < this.baseRows.length; i++) index.delete(this.baseRows[i].key);
       job = this.rowJob = {
@@ -5326,6 +5334,7 @@ export default class Threads extends View {
         stale: from ? (this.staleRows ?? []).filter((i) => i < from.row) : [],
         sizes: from ? this.baseSizes.slice(0, from.row) : [],
         index,
+        owed,
       };
     }
     this.buildStale = job.stale;
@@ -5746,6 +5755,13 @@ export default class Threads extends View {
   // with its turn's key ("<session>:<number>", "l:" first for an update shown whole).
   turnSets() { return [this.open, this.full, this.lineOpen, this.lineTouched, this.groupOpen, this.groupTouched, this.callOpen, this.callAll]; }
 
+  // The sessions are as they were when the rows were built last.
+  asBuilt() {
+    const b = this.rowBuild;
+    const S = this.sessions;
+    return b != null && S.length === b.sessions.length && S.every((s, i) => s === b.sessions[i] && s.version === b.vers[i] && s.turns.length === b.lens[i]);
+  }
+
   // A turn opened or closed, or a part of one (a group, a call, a whole prompt), and nothing
   // else changed: only that turn's rows are built again and put in place of its old ones.
   // Building every row walks every turn, 12 ms at 2,000 turns on the rig even with each
@@ -5758,9 +5774,7 @@ export default class Threads extends View {
     const cg = this.closedLookNow();
     // A cleared rowsKey asks for every row to be built.
     if (this.rowsKey == null || !b?.sets || b.other !== other || this.view === "pinned" || this.outlined() || !this.baseRows?.length || !this.baseIndex) return false;
-    const S = this.sessions;
-    if (S.length !== b.sessions.length) return false;
-    for (let i = 0; i < S.length; i++) if (S[i] !== b.sessions[i] || S[i].version !== b.vers[i] || S[i].turns.length !== b.lens[i]) return false;
+    if (!this.asBuilt()) return false;
     // The turns whose parts changed. New call details (callVer) change every open turn and
     // the running one.
     const keys = new Set();
@@ -5774,7 +5788,7 @@ export default class Threads extends View {
     // mark stays until the record below is made: a splice Herdr stopped before it (its stop
     // falls at any call) left nothing to rebuild the open turns. otherLeft is cleared here, so
     // what this rebuild leaves out of time is counted again.
-    const again = this.againOpen;
+    const again = this.againOpen || Boolean(this.rowJob?.owed);
     if (again) this.otherLeft = 0;
     if ((this.callVer ?? 0) !== b.callVer || again) {
       for (const k of this.open) keys.add(k);
@@ -8160,7 +8174,7 @@ export default class Threads extends View {
       // the text as written. A return to a pin lands at the start of its item.
       // A table is an item of its own ("table"), so it can run wider than the reading line.
       const parts = mdChunks(md).flatMap((src) => splitTables(src));
-      cut.push({ seg, i, parts: parts.map(({ text: src, table }) => ({ src, table, lk: plain ? { md: src, links: 0 } : parts.length === 1 && linked?.[i] && src === seg.text ? linked[i] : this.linkOne(src) })) });
+      cut.push({ seg, i, parts: parts.map(({ text: src, table }) => ({ src, table, lk: plain ? { md: src, links: 0 } : parts.length === 1 && linked?.[i] && src === seg.text ? linked[i] : this.linkPart(src) })) });
     });
     return { cut, left };
   }
@@ -8169,7 +8183,7 @@ export default class Threads extends View {
   // another object at each read. One is kept, until its turn runs no more (flushCode). Out of
   // time for this draw (as stepLinks), it is cut with no links, not kept, and cut again later.
   keptCut(key, text) {
-    const ver = `${this.linksVer}|${this.links.length}|${this.repoSig()}|${this.remote.owner ?? ""}`;
+    const ver = this.linksFor();
     const known = this.cutKept;
     if (known?.ver === ver && known.text === text) return known;
     // In the middle of a read the answer can be half there: the cut stays as it was.
@@ -8181,9 +8195,12 @@ export default class Threads extends View {
       return { segs, ...this.cutReply(key, segs, true) };
     }
     const t0 = now();
+    const spent = this.shapeSpent ?? 0;
+    const late = this.otherLeft ?? 0;
     const made = { key, text, ver, segs, ...this.cutReply(key, segs) };
-    this.cutKept = made;
-    this.shapeSpent = (this.shapeSpent ?? 0) + (now() - t0);
+    // Not kept with a part whose links are for the next frame (linkPart).
+    if ((this.otherLeft ?? 0) === late) this.cutKept = made;
+    this.shapeSpent = spent + (now() - t0);
     return made;
   }
 
@@ -9630,58 +9647,6 @@ export default class Threads extends View {
       cx.notify();
     });
   }
-
-  // Link rules on a reply's prose segments, kept per turn until the reply, the rules or the
-  // repo change. The caps (20,000 characters, 25 links) are for the whole reply.
-  linkedSegs(key, segs) {
-    if (!this.links.length) return null;
-    const sig = `${this.linksVer}|${this.repoSig()}|${segs.map((x) => `${x.kind}${x.text.length}`).join(",")}`;
-    const memo = (this.linkMemo ??= new Map());
-    const m = memo.get(key);
-    // The texts too: a running answer can be another text of the same length.
-    if (m?.sig === sig && m.segs.every((x, i) => x.text === segs[i].text)) return m.out;
-    const ctx = this.linkCtx();
-    let chars = 20000;
-    let matches = 25;
-    const out = segs.map((seg) => {
-      if (seg.kind !== "md" || chars <= 0 || matches <= 0) { chars -= seg.text.length; return seg.kind === "md" ? { md: seg.text, links: 0 } : null; }
-      const r = linkify(seg.text, this.links, ctx, { maxChars: chars, maxMatches: matches });
-      chars -= seg.text.length;
-      matches -= r.links;
-      return r;
-    });
-    if (memo.size > 200) memo.clear();
-    memo.set(key, { sig, segs, out });
-    return out;
-  }
-  // An interim text with the link rules applied, kept for the step until the rules or the
-  // repo change. Every rebuild of the rows asks for each step of every open turn, and the
-  // rules run a set of patterns over the text: for hundreds of steps that ran past Herdr's
-  // time for a draw ("This view could not be re-rendered", interrupted). New texts share the
-  // reshaping time (SHAPE_MS): past it a text shows as written, and the next frame links it.
-  // Link rules lengthen the text; past 4,000 characters it stays as written, since Herdr
-  // draws nothing for Markdown over 4,096.
-  stepLinks(st) {
-    const ver = `${this.linksVer}|${this.links.length}|${this.repoSig()}|${this.remote.owner ?? ""}`;
-    this.stepLinked ??= new WeakMap();
-    const known = this.stepLinked.get(st);
-    if (known?.ver === ver) return known.lk;
-    if ((this.shapeSpent ?? 0) > this.shapeMax()) {
-      this.shapeLeft = (this.shapeLeft ?? 0) + 1;
-      this.otherLeft = (this.otherLeft ?? 0) + 1;
-      return { md: st.t, links: 0 };
-    }
-    const t0 = now();
-    const linked = this.linkOne(st.t);
-    const lk = linked.md.length <= 4000 ? { md: linked.md, links: linked.links } : { md: st.t, links: 0 };
-    this.stepLinked.set(st, { ver, lk });
-    this.shapeSpent = (this.shapeSpent ?? 0) + (now() - t0);
-    return lk;
-  }
-  // What link rules fill {repo} and {owner} from: the terminal's origin, with its host.
-  linkCtx() { return { repo: this.remote.repo, owner: this.remote.owner, host: this.remote.host ?? null }; }
-  repoSig() { return this.remote.repo ? `${this.remote.host ?? ""}/${this.remote.repo}` : ""; }
-  linkOne(md) { return this.links.length ? linkify(md, this.links, this.linkCtx()) : { md, links: 0 }; }
 
   // Focuses the terminal this pane reads, by its pane id: pane.focus {terminal} prefers the
   // first layout block that shows the terminal, which can be another pane than the one
@@ -17343,4 +17308,4 @@ export default class Threads extends View {
 // Some of the pane's methods are written in files of their own (docs/develop.md), each in a class that
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
-for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
+for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, ReplyLinkMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
