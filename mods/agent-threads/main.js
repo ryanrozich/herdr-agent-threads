@@ -568,6 +568,8 @@ const BUTTON = { h: 26, px: 9, gap: 5, icon: 13 };
 // image viewer's own switch (i), and quoteKey, links and senders are never reset.
 // The status line's height (statusRow).
 const STATUS_H = 24;
+// How many older turns at a time the day before is looked for in (reachDay).
+const DAY_REACH = 200;
 // The actions by which the reader moves the list or leaves the view (readerMoved): the moving
 // keys (j, k, Home, End, the days, n and Shift n, Enter and the arrows into and out of a
 // turn), the outline, the Pinned view, the Trajectory, the select mode, the Turn card, the
@@ -10210,13 +10212,7 @@ export default class Threads extends View {
         return true;
       case "jump": this.filtering = true; this.setSearchField("#"); this.query = "#"; this.input.focus(); return true;
       case "prevDay": case "nextDay": {
-        const k = this.dayStep(name === "nextDay" ? 1 : -1);
-        if (!k) return false;
-        this.sel = k;
-        this.follow = k === keys[keys.length - 1];
-        if (!this.follow) this.toBottom = false;
-        this.scrollTo = { key: k, how: "top" };
-        return true;
+        return this.goDay(name === "nextDay" ? 1 : -1, cx);
       }
       case "outline": return this.setOutline(!this.outlined());
       case "outline:on": return this.setOutline(true);
@@ -12375,22 +12371,66 @@ export default class Threads extends View {
     if (cx && this.findTurn(key)?.agent && !this.prefs.agentTurns && !this.turnKeys(this.allRows()).includes(key)) this.setAgents(true, cx);
   }
 
-  // The first turn of the day before or after the selected turn's day.
-  dayStep(dir) {
-    const keys = this.turnKeys(this.allRows());
-    if (!keys.length) return null;
+  // Selects and shows the first turn of the day before (-1) or after (1). False with no such day.
+  // of: the day meant, when its older turns just came (endwin.js paneLand).
+  goDay(dir, cx, of = null) {
+    const keys = this.dayKeys();
+    const { key, from } = this.dayStep(keys, dir, of);
+    // The day may start in turns that are not held, or be all in them: they are asked for, and
+    // this is done again once they came. The oldest turn held of it shows meanwhile, and stays
+    // when they cannot come.
+    const loads = Boolean(from) && this.reachDay(from.s, from.day, cx);
+    if (!key) return loads;
+    // Shown already, and it is that day's first. A page that came in the middle of the landing
+    // dropped the rest of it (hold.js keepRow): asked for again.
+    if (key === this.sel && !this.landing()) return true;
+    this.sel = key;
+    this.follow = key === keys.at(-1);
+    if (!this.follow) this.toBottom = false;
+    this.scrollTo = { key, how: "head" };
+    return true;
+  }
+  // Whether the newest landing is still under way: its last ask has not come, or not been drawn.
+  landing() { const l = this.landed; return Boolean(l) && l.n === this.landN && !((this.renders ?? 0) > l.asked); }
+  // The keys of the turns the list shows, oldest first. By the turns held, not by the rows:
+  // those of a page that just came are still being built (rowJob). A search and the Pinned view
+  // show some turns only, so theirs are the rows'.
+  dayKeys() {
+    if (this.filterText() || this.view === "pinned") return this.turnKeys(this.allRows());
+    const { agentTurns } = this.prefs;
+    // A hidden turn a pin went to shows while the reader is on it (pinVisit).
+    return this.sessions.flatMap((s, si) => s.turns.filter((t, ti) => `${si}:${t.n}` === this.pinVisit || isShown(t, { agentTurns, live: this.isLive(s, si, ti), turns: s.turns })).map((t) => `${si}:${t.n}`));
+  }
+  // key: the first turn held of the day before or after the selected turn's (or of day `of`, which
+  // the selected turn is on). from: the session whose turns before the ones held may belong to
+  // the day before ({ s, day }, no day when none of it is held).
+  dayStep(keys, dir, of = null) {
+    if (!keys.length) return {};
     const day = (k) => this.findTurn(k)?.day ?? dayKey(this.findTurn(k)?.ts);
     let i = Math.max(0, keys.indexOf(this.sel));
     const here = day(keys[i]);
     if (dir > 0) {
       while (i < keys.length && day(keys[i]) === here) i++;
-      return keys[i] ?? null;
+      return { key: keys[i] };
     }
-    while (i > 0 && day(keys[i]) === here) i--;
-    const prev = day(keys[i]);
-    if (prev === here) return null;
-    while (i > 0 && day(keys[i - 1]) === prev) i--;
-    return keys[i];
+    let prev = of === here ? of : null;
+    for (; i >= 0; i--) {
+      const d = day(keys[i]);
+      if (prev == null && d !== here) prev = d;
+      if (prev != null && d !== prev) return { key: keys[i + 1] };
+      const si = keys[i].split(":")[0];
+      const s = this.sessions[Number(si)];
+      if (keys[i - 1]?.split(":")[0] !== si && this.dayPages(s)) return { key: prev == null ? null : keys[i], from: { s, day: prev } };
+    }
+    return { key: prev == null ? null : keys[0] };
+  }
+  // Whether the day before is looked for in s's turns before the ones held too: not in a search or
+  // the Pinned view, which show some turns only.
+  dayPages(s) { return !this.filterText() && this.view !== "pinned" && canPage(s, capsOn(s.on)); }
+  // Asks for them, DAY_REACH at a time. With a turn of the day on screen, a window with no room is no news.
+  reachDay(s, day, cx) {
+    if (day != null && !this.endOpts(s).room) return false;
+    return this.reachFor(s, Math.max(1, droppedOf(s) - DAY_REACH + 1), cx, { day: day ?? true });
   }
 
   kbd(t, k) {
@@ -12704,7 +12744,7 @@ export default class Threads extends View {
         let p = st.at == null ? landPlan(slots, i, this.listH, minTop, minTop, this.listH / 4) : null;
         if (!p || p.y < minTop) p = landExact(slots, i, Math.round(Math.max(minTop, st.at ?? minTop)));
         const lift = p.lift ?? 0;
-        this.landed = { key: rows[i]?.key ?? null, ...p };
+        const landed = this.landed = { key: rows[i]?.key ?? null, ...p, n: landN, asked: Infinity };
         first(16, (cx) => { ask(j, "top"); cx.notify(); });
         // The lift goes with the ask, and comes off with any lift left by an older landing, whose
         // own end Herdr stopped before it was asked for (liftN): a newer landing keeps its own.
@@ -12716,6 +12756,7 @@ export default class Threads extends View {
             this.after(cx, 72, (cx) => { if (!(this.landLift > 0) || this.liftN > landN) return; this.landLift = 0; this.fitKey = null; cx.notify(); });
             this.landLift = lift; this.liftN = landN; this.fitKey = null;
           }
+          if (still()) landed.asked = this.renders ?? 0;
           ask(p.j, p.how);
           cx.notify();
         });
