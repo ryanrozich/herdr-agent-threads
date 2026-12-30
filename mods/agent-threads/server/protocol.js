@@ -50,7 +50,7 @@ export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "b
 export const RETRY = { bad_json: "no", bad_request: "no", bad_version: "no", unknown_op: "no", bad_cursor: "restart", read_failed: "later", internal: "later", bad_token: "no", cancelled: "no", timeout: "later" };
 export const HARNESSES = ["claude", "codex", "opencode", "pi", "cursor", "antigravity"];
 // The kinds of push a subscription sends (server/index.js subscribe).
-export const PUSH_KINDS = ["appended", "updated", "replaced", "new", "ended"];
+export const PUSH_KINDS = ["appended", "updated", "replaced", "new", "ended", "matches"];
 // The bounds of the fields that take a number.
 export const MAX_IDS = 20;
 export const WAIT_MAX = 25000;
@@ -179,6 +179,19 @@ function agentProcess(req) {
   return null;
 }
 
+// A search's version and words, as the search op and a subscription's search have them.
+function searchWords(x) {
+  if ("sv" in x && x.sv != null && x.sv !== SEARCH_V) return { code: "bad_version", message: `this server's search is sv ${SEARCH_V}` };
+  if (!isStr(x.q) || !x.q) return bad("q must be a non-empty string");
+  return utf8Length(x.q) > MAX_Q ? bad(`q must be at most ${MAX_Q} bytes`) : null;
+}
+// subscribe's search: { q, sv? }. A key it does not have is refused in both versions.
+function searchShape(x) {
+  if (typeof x !== "object" || Array.isArray(x)) return bad("search must be an object or null");
+  for (const k of Object.keys(x)) if (k !== "q" && k !== "sv") return bad(`search has no key ${JSON.stringify(k).slice(0, 80)}`);
+  return searchWords(x);
+}
+
 // The fields each op takes, beside id, v, op and deadline_ms. Version 2 refuses any other.
 const ADDR = ["file", "harness", "db", "oid"];
 export const FIELDS = {
@@ -198,7 +211,7 @@ export const FIELDS = {
   steps: [...ADDR, "agent"],
   export: [...ADDR, "reasoning", "next", "export", "part", "at", "max"],
   locate: ["harness", "pid", "folders", "argv", "title", "current", "shown", "left"],
-  subscribe: [...ADDR, "cursor", "credits"],
+  subscribe: [...ADDR, "cursor", "credits", "search"],
   unsubscribe: ["sub"],
   ack: ["upto"],
 };
@@ -348,16 +361,16 @@ export function check(req) {
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
       if (req.page != null && !(isInt(req.page) && req.page >= MAX_MIN && req.page <= CAP - PAGE_ROOM)) return bad(`page must be an integer ${MAX_MIN}..${CAP - PAGE_ROOM}`);
       return waitMs(req, true);
-    case "search":
-      if ("sv" in req && req.sv != null && req.sv !== SEARCH_V) return { code: "bad_version", message: `this server's search is sv ${SEARCH_V}` };
-      if (!isStr(req.q) || !req.q) return bad("q must be a non-empty string");
-      if (utf8Length(req.q) > MAX_Q) return bad(`q must be at most ${MAX_Q} bytes`);
+    case "search": {
+      const words = searchWords(req);
+      if (words) return words;
       if (!isStr(req.stream) || !req.stream || utf8Length(req.stream) > MAX_ID) return bad(`stream must be a non-empty string of at most ${MAX_ID} bytes`);
       if (!isInt(req.seq) || req.seq < 0) return bad("seq must be an integer >= 0");
       if ("after" in req && req.after != null && !(isInt(req.after) && req.after >= 0)) return bad("after must be an integer >= 0");
       if ("since" in req && req.since != null && !isCursor(req.since)) return bad("since must be a cursor or null");
       if ("limit" in req && req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= SEARCH_PAGE_MAX)) return bad(`limit must be an integer 1..${SEARCH_PAGE_MAX}`);
       return waitMs(req);
+    }
     case "ledger": {
       if ("lv" in req && req.lv != null && req.lv !== LEDGER_V) return { code: "bad_version", message: `this server's ledger is lv ${LEDGER_V}` };
       const f = req.filter;
@@ -432,7 +445,7 @@ export function capabilities(ws = false) {
     export: { rev: 1, atif: ATIF, max_min: MAX_MIN, max_max: CAP },
     locate: { rev: 1, folders_max: FOLDERS_MAX, args_max: ARGS_MAX, text_max: TEXT_MAX, choices_max: CHOICES_MAX },
   };
-  if (ws) Object.assign(caps, { subscribe: { rev: 1, credits_default: CREDITS, credits_max: CREDITS_MAX }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });
+  if (ws) Object.assign(caps, { subscribe: { rev: 2, credits_default: CREDITS, credits_max: CREDITS_MAX, sv: SEARCH_V, max_q: MAX_Q }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });
   return caps;
 }
 
@@ -451,7 +464,8 @@ export function capsOf(hello) {
 // kind, since, ok } (v the subscribe's) with kind appended or updated (ok: what turns { since } would answer),
 // replaced, new (ok.fresh: transcripts new in the folder) or ended (the file is gone); at most
 // `credits` pushes go out that the client has not acknowledged with ack { upto: seq }, which
-// has no reply; unsubscribe { sub } ends one. The first message on a connection is hello with
+// has no reply; unsubscribe { sub } ends one. With search: { q } the pushes are that search's
+// (kind matches, server/searchpush.js) in place of the session's turns. The first message on a connection is hello with
 // the token (bad_token otherwise).
 export const WS_OPS = ["subscribe", "unsubscribe", "ack"];
 export const CREDITS = 4;
@@ -468,7 +482,7 @@ export function checkWs(req) {
   if (a) return a;
   if (req.cursor != null && !isCursor(req.cursor)) return bad("cursor must be a cursor or null");
   if ("credits" in req && req.credits != null && !(isInt(req.credits) && req.credits >= 1 && req.credits <= CREDITS_MAX)) return bad(`credits must be an integer 1..${CREDITS_MAX}`);
-  return null;
+  return req.search != null ? searchShape(req.search) : null;
 }
 
 // detail names its call in `id`, the request's own id: so detail's call id travels as `call`

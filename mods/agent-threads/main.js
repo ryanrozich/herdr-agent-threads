@@ -110,7 +110,7 @@ import {
 } from "./core/turns.js";
 import { decide, dividerLabel } from "./session.js";
 import { claudePaths, findSession, listMtimes } from "./core/locate.js";
-import { ServerSearch, newSince, turnMatch } from "./search.js";
+import { SEARCH_PAUSE_MS, ServerSearch, newSince, turnMatch } from "./search.js";
 import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, serverSaid, packedArgs, PACK_OPS, REMOTE_FILES, coreDir, bootArgs, packArgs, packedBoot, UNBOOT_NO, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
@@ -213,7 +213,7 @@ const TURN_KEYED_RESET = Object.freeze([
   "ledgerMemo", "selIdMemo", "selSent", "probeWalk", "probeTries", "measDrops", "dayOf", "keptBases", "cachedH",
   "tlModel", "tlJob", "tlKeep", "tlHatch", "fillMemo", "bubbleMemo", "mdMemo", "tableMemo", "outEds",
   "codeInfo", "landed", "diagramOpened", "outputOpened", "drawingRow", "drawError", "lastRange",
-  "stickyShown", "stickyNow", "buildRail", "railMemo", "dayOfRows", "stickRows", "endRows", "endSlots", "staleRows", "buildStale", "hoverPin", "unpinDown", "railHover", "railQuiet", "railHeld",
+  "stickyShown", "stickyNow", "buildRail", "railMemo", "dayOfRows", "stickRows", "endRows", "endSlots", "endOpen", "staleRows", "buildStale", "hoverPin", "unpinDown", "railHover", "railQuiet", "railHeld",
   "dayAbove", "railSeen", "focusedEd", "ledgerShown", "ledgerJob", "tlFails", "shareSeen",
   "find", "found", "matchMemo", "dmsg",
 ]);
@@ -360,6 +360,11 @@ const BUILD_MS = 10;
 // One slice of a search's count (findStep): past this it stops at the next turn and the next
 // frame goes on. A draw has the rows' slice too, and Herdr gives a draw 50 ms.
 const FIND_MS = 4;
+// A session of at most this many turns, all of them held, is searched by the pane itself while
+// typed words wait for its server (searchView), so its list filters as the reader types. 300
+// turns take about 2 ms to look through with replies of 2 KB and 11 ms with 8 KB, one to three
+// slices of FIND_MS for each letter; ten times as many would take a longer walk at each.
+const SEARCH_HERE_MAX = 300;
 // While the pane's width is changing (a drag), the column keeps the width it has and the
 // turns are laid out again once the pane has been still for ui.js REWRAP_PAUSE_MS. A width
 // change reshapes every turn and measures every reply again: at 2,000 turns that is 3.5 to
@@ -515,6 +520,8 @@ const STATUS_H = 24;
 // switch) and "search:" (a search set by command).
 const READER_ACTIONS = new Set(["prev", "next", "first", "latest", "olderMatch", "newerMatch", "open", "jump", "prevDay", "nextDay",
   "outline", "outline:on", "outline:off", "pinned", "trajectory", "select", "legend", "deeper", "shallower", "filter", "escape"]);
+// Enter and the steps: pressed while typed words wait to be asked for, they end the wait (searchNow).
+const SEARCH_STEPS = new Set(["open", "prev", "next", "olderMatch", "newerMatch"]);
 // The edge on the bubble of a message a sender rule matched (the designer's option 2, which
 // the owner chose on 18 Nov): "dashed", a 1 px dashed line (bubbleEdge). "none" leaves the
 // words "matched by rule" and the tag icon to mark it alone (option 1).
@@ -1443,6 +1450,7 @@ export default class Threads extends View {
     this.choosing = false;
     this.width = this.forcedWidth ?? 380;
     this.listH = 0;
+    this.anchorLift = 0;
     this.follow = true;
     this.seen = { turn: null, status: null };
     this.known = new Set();
@@ -1461,7 +1469,7 @@ export default class Threads extends View {
     // them the scroll area's own bar shows while it scrolls.
     this.cardBar = Boolean(gpuiBase.Scrollbar?.vertical) && "mode" in div();
     this.input = InputState.new({ placeholder: "Filter turns, or #12 to jump" });
-    this.input.on("change", (_e, cx) => { if (!this.searchSetting) this.readerMoved(); this.setQuery(this.input.value(), cx); cx.notify(); });
+    this.input.on("change", (_e, cx) => { if (!this.searchSetting) this.readerMoved(); this.setQuery(this.input.value(), cx, !this.searchSetting); cx.notify(); });
     this.quoteInput = InputState.new({ placeholder: "", value: "q" });
     this.quoteInput.on("change", (_e, cx) => { this.quoteTyped(cx); cx.notify(); });
     this.quoteInput.on("focus", (_e, cx) => { this.fieldFocused = "quote"; cx.notify(); });
@@ -1621,6 +1629,8 @@ export default class Threads extends View {
         return;
       }
       this.fastWatch(cx);
+      // Typed words whose timer Herdr refused, or whose wake was lost with a stopped draw.
+      if (this.searchWait && now() - this.searchWait.at >= SEARCH_PAUSE_MS) this.searchNow(cx);
       this.farOut?.pace.tick();
       // This pane left a read to another pane on its session, which has stopped reading it (it
       // closed, or moved to another session) before the end: this one goes on from its offset.
@@ -1770,6 +1780,8 @@ export default class Threads extends View {
     if (this.forgotten) return;
     this.wokeAt = Date.now();
     this.fastWake(cx);
+    // Typed words whose pause ended off screen (searchPause).
+    this.searchNow(cx);
     if (this.current() && !this.reading) this.read(cx);
     if (this.lookDue) { this.lookDue = false; this.lookSoon(cx); }
     this.poll(cx);
@@ -4525,7 +4537,7 @@ export default class Threads extends View {
     // as part of the rows' key it rebuilt every row after each stopped draw.
     const W = this.winPlace();
     const fit = `${key}|${lr?.kind}|${z}|${this.sizesVer ?? 0}|${gap}|${Math.round(this.listH)}|${this.landLift ?? 0}|${this.stayPad ?? 0}|${this.anchorLift ?? 0}|${this.anchorSlot ? `${this.anchorSlot.i}:${this.anchorSlot.h}` : ""}|${W.a}:${W.z}|${this.win.cap.max}|${W.z - W.a + 4 > this.win.cap.max ? (this.capKey ?? "") : ""}`;
-    if (this.fitKey !== fit) {
+    if (!this.rowsWait(fit) && this.fitKey !== fit) {
       let { rows, sizes } = this.windowed(W);
       // The tail is the session's end: none under a window that stops short of it.
       if (this.view !== "pinned" && !this.outlined() && rows.length && W.z === this.baseRows.length) { rows = [...rows, { kind: "tail", key: "tail", h: TAIL }]; sizes = [...sizes, TAIL]; }
@@ -7816,6 +7828,16 @@ export default class Threads extends View {
     this.ownAsk(plan.j, plan.how);
     this.scrollAsk.stay = true;
   }
+  // A card's place in one layout: its last part (j) at the near edge, then its top.
+  landCard(slots, top, j, cx) {
+    const pre = this.slotPre(slots);
+    const off = this.offNow();
+    const plan = anchorPlan(pre, Math.min(pre[top], Math.max(off, pre[j + 1] - this.listH)), off, this.listH);
+    if (!plan) return;
+    if (plan.end) { this.askEnd(); return; }
+    if (plan.lift || plan.slot) { this.anchorLift = plan.lift; this.anchorSlot = plan.slot ?? null; this.fitKey = null; this.after(cx, 0, (cx) => cx.notify()); }
+    this.ownAsk(plan.j, plan.how);
+  }
   // What row 0 is taller by (stayPut), in whole px as the list's heights are.
   setPad(px) { this.stayPad = Math.max(0, Math.round(px)); this.padOff = this.offNow(); this.fitKey = null; }
 
@@ -8171,7 +8193,7 @@ export default class Threads extends View {
     // left under the footer); closing keeps the row in view. Opening waits for the card's
     // parts to be measured (until), as a return to a pin does: worked out from estimates,
     // the view landed and then moved again as the measures came in (issue 131).
-    this.scrollTo = this.open.has(key) ? { key, how: "card", until: Date.now() + 400 } : { key, how: "top" };
+    this.scrollTo = this.open.has(key) ? { key, how: "card", opened: true, until: Date.now() + 400 } : { key, how: "top" };
     cx.notify();
   }
 
@@ -9198,7 +9220,8 @@ export default class Threads extends View {
       if (this.outlined()) { this.leaveOutline(key); return cx.notify(); }
       // An icon under a closed row's message acts on that turn alone: nothing is selected or
       // opened, so nothing in the list moves.
-      const hit = this.open.has(key) ? null : this.closedHit(key);
+      // By the row on screen: a turn just opened stays drawn closed until its heights are in (rowsWait).
+      const hit = this.closedHit(key);
       if (hit === "copy") return this.copyPrompt(key, cx);
       if (hit === "pin") { this.togglePin(key, cx); return cx.notify(); }
       // The selected running card whose message is taller than YOU_MAX: Show all and Show
@@ -9476,6 +9499,13 @@ export default class Threads extends View {
     // The trajectory action while the Trajectory shows leaves it, and leaveTraj counts that.
     if ((READER_ACTIONS.has(name) && !(name === "trajectory" && this.traj)) || /^(go|pick|search):/.test(name)) this.readerMoved();
     if (this.textSel && !["copy", "quote", "keys"].includes(name)) this.textSel = null;
+    // Typed words not asked for yet: asked now. Where the list waits for the server's result
+    // (searchPending), that is all the press does, and the search still goes to its newest match.
+    if (SEARCH_STEPS.has(name) && this.searchNow(cx) && this.searchPending(this.filterText())) {
+      if (name === "open") this.toList();
+      if (this.findLand) this.findLand.moves = this.readerMoves;
+      return true;
+    }
     const keys = this.turnKeys(this.allRows());
     // A selection the list's window left out (it moved on while following, or a block came in
     // the other way) stays selected, and the first key that acts on it brings the window back
@@ -10384,6 +10414,7 @@ export default class Threads extends View {
     // Another pane read more of the session this one shows (followShared): inside the stop
     // watch (renderOpen), and before renderWant, which keeps any jump it asks for.
     this.renderOpen = true;
+    this.waitNow = null;
     // A throw (not a stop, which runs no catch) leaves no stop watch set, as one from frame does.
     try { this.followShared(cx); } catch (err) { this.renderOpen = false; throw err; }
     // Herdr asks for no render after one it stopped: the 120 ms timer asks for the next.
@@ -11396,9 +11427,21 @@ export default class Threads extends View {
     // The server's numbers are the whole session's; the pane's start after the turns it let go of.
     return turnMatch(view?.set ?? null, t, q, () => threadMatches(s.turns, t, q), droppedOf(s), view?.upTo ?? null);
   }
-  // What the server has for a search of this session, or null (search.js view).
+  // What the server has for a search of this session, or null (search.js view): the pane then
+  // searches by itself. Typed words not asked for yet (searchPause) read as a search that is
+  // out and has brought nothing, but for a short session held whole: the pane searches that
+  // one until its server's whole result for it as it is now is in, or its list would be empty
+  // while one types, and lose a match an older result does not have. It goes on so for these
+  // words when the session grows past the limit or is trimmed (searchedHere). Trimmed, an older
+  // result is taken: it has the matches in the turns let go of.
   searchView(s, q) {
-    return this.srvSearch && searchOn(s) ? this.srvSearch.view(s.file, q, searchStamp(s)) : null;
+    if (!this.srvSearch || !searchOn(s)) return null;
+    const view = this.srvSearch.view(s.file, q, searchStamp(s));
+    if (!droppedOf(s) && s.turns.length <= SEARCH_HERE_MAX) this.searchedHere?.add(s);
+    const here = this.searchedHere?.has(s);
+    if (view && !view.pending && (!here || view.upTo == null || droppedOf(s))) return view;
+    if (here) return null;
+    return view ?? (this.searchWait?.q === q ? this.searchWait.view : null);
   }
   // What a count of this session's matches was taken from, beside the session itself: the
   // server's result as it is now (which set, how much of it is in, how many turns it covers),
@@ -11422,6 +11465,8 @@ export default class Threads extends View {
     // The field moved on: a search still reading its pages for other words reads no more.
     if (this.srvSearch) for (const s of this.sessions) this.srvSearch.leave(s.file, q);
     if (!q || !cx) return;
+    // The reader is still typing these words: a read or another pane's asks no sooner.
+    if (this.searchWait?.q === q) return;
     for (const s of this.sessions) {
       if (!searchOn(s)) continue;
       const search = (this.srvSearch ??= new ServerSearch());
@@ -11459,6 +11504,31 @@ export default class Threads extends View {
         if (this.sessions.includes(s) && this.filterText() === q) this.askSearch(cx);
       });
     }
+  }
+
+  // Typed words wait for a pause (SEARCH_PAUSE_MS) before a server is asked, so a word is one
+  // search and not one for each letter; each change starts the pause over. Not when no server
+  // would be asked: no session read through one, or a result in hand. Off screen, the words
+  // wait until the pane wakes (wake). A wait whose timer never comes ends at the 1 s clock.
+  searchPause(cx) {
+    this.searchWait = null;
+    const q = this.filterText();
+    if (!q || !cx?.timer) return;
+    const search = (this.srvSearch ??= new ServerSearch());
+    if (!this.sessions.some((s) => searchOn(s) && search.wants(s.file, q, searchStamp(s)))) return;
+    const wait = (this.searchWait = { q, at: now(), view: { set: new Set(), upTo: null, pending: true } });
+    try {
+      this.after(cx, SEARCH_PAUSE_MS, (cx) => { if (this.searchWait === wait && !this.resting) this.searchNow(cx); });
+    } catch { /* Herdr refused the timer: the 1 s clock asks */ }
+  }
+  // Ends the pause and asks. False when no words wait.
+  searchNow(cx) {
+    if (!this.searchWait) return false;
+    this.searchWait = null;
+    this.askSearch(cx);
+    // Drawn again: a server lost meanwhile is not asked, and the pane searches by itself.
+    cx?.notify();
+    return true;
   }
 
   // The text the list is filtered by: none while the field holds a "#12" jump.
@@ -11639,10 +11709,15 @@ export default class Threads extends View {
   }
 
   // Sets the filter field's text. "#12" selects turn 12 and scrolls to it; a hidden agent
-  // turn turns agent messages on first.
-  setQuery(text, cx) {
+  // turn turns agent messages on first. typed: by the reader, so a server is asked after a
+  // pause (searchPause) and a short session is searched here meanwhile (searchView); any other
+  // text is asked for at once.
+  setQuery(text, cx, typed = false) {
     this.query = text ?? "";
     this.matchTop = null;
+    // The sessions searched here for these words (searchView): none for a text not typed.
+    this.searchedHere = typed ? new WeakSet() : null;
+    if (typed) this.searchPause(cx); else this.searchWait = null;
     this.askSearch(cx);
     const n = jumpTarget(this.query);
     // A search starts at its newest match: the selection moves there unless it is on a match.
@@ -11832,6 +11907,8 @@ export default class Threads extends View {
     }
     let slots = this.slotsMemo;
     const due = this.light ? [] : this.probeDue();
+    // Rows that wait for heights (rowsWait) with none on the way show now.
+    if (this.waitNow && !due.length) { this.waitNow = false; this.endWaitAt = null; rows = this.rows(); slots = this.slotsMemo; }
     // Parts left for later frames (PROBE_MAX): the parts drawn now report their sizes and
     // ask for a frame, but one that never reports would not, so ask here too.
     if (this.probeLeft > 0 && !this.probeNext) {
@@ -11856,6 +11933,8 @@ export default class Threads extends View {
     else if (this.stayDue(rows, slots)) { this.stayPut(rows, slots, cx); rows = this.rows(); slots = this.slotsMemo; }
     this.endRows = rows;
     this.endSlots = slots;
+    this.endAt = this.endLayout();
+    this.endOpen = this.openParts();
     // A list cut anew, or a window moved, since its last layout holds other items at the offset in px it kept,
     // which can be anywhere in them: the end of the session, for a turn after a long open one.
     // So a scroll to come has its row asked for at once, for this frame's layout, whether it is
@@ -11915,7 +11994,7 @@ export default class Threads extends View {
         this.askEnd();
         cx.notify();
       });
-    } else if (this.scrollTo?.until && due.length && Date.now() < this.scrollTo.until) {
+    } else if (this.scrollTo?.until && due.length && (!this.scrollTo.opened || this.waitNow || this.cardWaits(this.scrollTo.key)) && Date.now() < this.scrollTo.until) {
       // A return waits for the card's parts to be measured: estimates can be off by 100 px,
       // and the list keeps its offset in px, so it would land away from the place.
       this.after(cx, 60, (cx) => cx.notify());
@@ -11971,7 +12050,10 @@ export default class Threads extends View {
         while (j + 1 < rows.length && CARD.has(rows[j + 1].kind) && rows[j + 1].kind !== "head") j++;
         // A return to a turn the search hides: its note shows above its head (landTop).
         const top = this.landTop(rows, i, how);
-        first(16, (cx) => { ask(j, "top"); cx.notify(); });
+        // A turn just opened comes in with its heights (rowsWait), so it goes to that place in the
+        // same frame: asked for in two steps after it, the text moved three times.
+        if (st.opened && !st.held && this.listH > 0) { this.landCard(slots, top, j, cx); rows = this.rows(); slots = this.slotsMemo; this.endRows = rows; this.endSlots = slots; }
+        else first(16, (cx) => { ask(j, "top"); cx.notify(); });
         this.after(cx, 48, (cx) => { ask(top, "top"); cx.notify(); });
       } else if (i >= 0 && how === "land") {
         // scroll_to_item only brings an item to the nearest edge, so a place below the view
@@ -15152,7 +15234,6 @@ export default class Threads extends View {
     }
     this.buildSpent = (this.buildSpent ?? 0) + (now() - b0);
     if (job.next >= 0) return m ?? this.ledgerPart(job);
-    this.ledgerJob = null;
     // Each finished turn held has its rows now: more than that are of turns replaced since (a server
     // that sent them again, endwin.js renewIn).
     if (this.ledgerKept > job.all.reduce((n, x) => n + (x.turn.done ? 1 : 0), 0)) this.sweepLedger();
@@ -15170,10 +15251,14 @@ export default class Threads extends View {
     // Rows came in over the ones listed: the reader's place is kept, as after a trim.
     if (m && m.fed !== fed) this.keepTop(this.sessions.indexOf(s));
     this.keepListed();
-    this.ledgerMemo = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, feeding ? olds.map((o, si) => o ?? feedRows(this.sessions[si], si, undefined, true)) : olds), going, partial: false, feeding, left: this.sessions.reduce((n, x) => n + (this.fedNow(x) ? feedLeft(x) : 0), 0), whole: s?.loaded && !feeding ? s.turns : null };
-    this.ledgerMemo.totals = ledgerTotals(this.ledgerMemo.rows);
+    // Kept whole or not at all: Herdr can stop the draw anywhere in here. Kept before its totals, a
+    // list with none stayed until the session changed, and every draw and report failed on it.
+    const L = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, feeding ? olds.map((o, si) => o ?? feedRows(this.sessions[si], si, undefined, true)) : olds), going, partial: false, feeding, left: this.sessions.reduce((n, x) => n + (this.fedNow(x) ? feedLeft(x) : 0), 0), whole: s?.loaded && !feeding ? s.turns : null };
+    L.totals = ledgerTotals(L.rows);
     this.ledgerShown = null;
-    return this.ledgerMemo;
+    this.ledgerJob = null;
+    this.ledgerMemo = L;
+    return L;
   }
   // The keys of rows left out of the list since (for lack of room, ledgerfeed.js) move to the first
   // turn listed: the selected row's, and the place kept. Not one whose turn is on its way (reachRow).

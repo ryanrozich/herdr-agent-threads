@@ -140,6 +140,9 @@ export const WS_STEPS = [
   ["an op the server does not have: unknown_op", req("ws-op-1", "dance")],
   ["version 2 over the WebSocket: a subscribe field it does not have is refused by name", j({ id: "ws-v2-1", v: 2, op: "subscribe", ...addr, cursor: null, credit: 2 })],
   ["cancel over the WebSocket", req("ws-cancel-1", "cancel", { target: "ws-open-1" })],
+  ["subscribe to a search: the reply has its version, then a push of every match", req("ws-sub-4", "subscribe", { ...addr, cursor: null, search: { q: "test" } }), 1],
+  ["subscribe to a search from a cursor of another server run: every match, replaced", req("ws-sub-5", "subscribe", { ...addr, cursor: { head: null, offset: 0, seq: "other.0" }, search: { q: "test" } }), 1],
+  ["subscribe to a search with no words: bad_request", req("ws-sub-6", "subscribe", { ...addr, cursor: null, search: {} })],
 ];
 
 const esc = (s) => j(s).slice(1, -1);
