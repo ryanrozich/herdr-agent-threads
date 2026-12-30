@@ -7,6 +7,8 @@
 // can be, so a notification's row in the same second keeps its id. Plain JavaScript with no
 // Herdr imports.
 
+import { apartOf } from "./held.js";
+
 export const hash = (x) => {
   let h = 2166136261;
   for (let i = 0; i < x.length; i++) { h ^= x.charCodeAt(i); h = Math.imul(h, 16777619); }
@@ -28,10 +30,18 @@ function baseOf(turn) {
   return base;
 }
 
+// The id of a turn held beside its session's run (core/held.js), as it was given with it: its count
+// is among turns that are not held.
+const given = new WeakMap();
+export const giveId = (turn, id) => { if (id) given.set(turn, id); };
+export const givenId = (turn) => given.get(turn) ?? null;
+// Whether id can be this turn's: the same time and prompt, whatever its count.
+export const idFits = (id, turn) => String(id).startsWith(`${baseOf(turn)}|`);
+
 // Every turn of a session under its fingerprint; with ids, only the turns from the seconds
 // those ids name (the count for repeats only ever counts turns from the same second). before:
 // the counts of turns no longer in turns that came first (carryIds), so a repeat keeps its count
-// in the whole session.
+// in the whole session. A turn beside the run is under the id it was given.
 export function turnIds(turns, ids = null, before = null) {
   const only = ids ? new Set(Array.from(ids, (id) => String(id).split("|")[0])) : null;
   const seen = new Map(before ?? []);
@@ -43,10 +53,12 @@ export function turnIds(turns, ids = null, before = null) {
     seen.set(b, k);
     out.set(`${b}|${k}`, t);
   }
+  for (const t of apartOf(turns)?.values() ?? []) { const id = givenId(t); if (id && !out.has(id)) out.set(id, t); }
   return out;
 }
 
 export function turnId(turns, turn, before = null) {
+  if (turn.n < 1 && givenId(turn)) return givenId(turn);
   const b = baseOf(turn);
   const sec = secOf(turn);
   let k = before?.get(b) ?? 0;

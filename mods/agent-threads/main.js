@@ -170,7 +170,7 @@ import("./build.js")
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
 import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
-  holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
+  holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine, takeApart } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedList, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
@@ -3829,12 +3829,13 @@ export default class Threads extends View {
         // turn's pieces: another pane joining the session meanwhile can trim it (joined).
         for (const w of r.turns ?? []) {
           // A turn before the ones held changed: its rows from the server are asked for again.
-          if (w.n <= droppedOf(s)) { feedStale(s, w.n); continue; }
+          // One held beside the run (core/held.js) is taken as it is now.
+          if (w.n <= droppedOf(s)) { feedStale(s, w.n); if (!turnBy(s.turns, w.n - droppedOf(s))) continue; }
           const t = w?.big ? await this.serverTurn(s, addr, w.n, live, (call) => this.heldAsk(io, cx, call)) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
           // Let go of while its pieces came (another pane's trim): its rows from the server too.
-          if (w.n <= cut) { feedStale(s, w.n); continue; }
+          if (w.n <= cut) { feedStale(s, w.n); markTurn(t, s.senders); if (takeApart(s, t)) grew = true; continue; }
           t.v += vbase;
           if (cut) {
             t.n -= cut;
@@ -7927,10 +7928,10 @@ export default class Threads extends View {
     else if (why) { preview = why; tone = "why"; }
     else if (md) preview = " ";
     else if (text) preview = src(q ? flat ?? flattenMd(text.slice(0, PREVIEW_CHARS * 2)) : cut ? flattenMd(text, Math.min(PREVIEW_CHARS, (P.replyLines + 1) * Math.ceil(Math.max(this.width || 0, 120) / 5))) : flattenMd(text));
-    else if (turn.answeredIn) { preview = `Answered in #${this.no(turn, turn.answeredIn)}`; tone = "note"; }
+    else if (turn.answeredIn != null) { preview = `Answered in #${this.no(turn, turn.answeredIn)}`; tone = "note"; }
     else if (turn.errors.length) { preview = turn.errors[turn.errors.length - 1]; tone = "error"; }
-    else if (turn.answeredBy) {
-      const by = this.findTurn(`${this.sessions.findIndex((x) => x.turns.includes(turn))}:${turn.answeredBy}`);
+    else if (turn.answeredBy != null) {
+      const by = this.findTurn(`${this.sessions.findIndex((x) => holds(x, turn))}:${turn.answeredBy}`);
       preview = by?.agent && !this.prefs.agentTurns ? `Answered together with agent message #${this.no(turn, turn.answeredBy)}` : `Answered together with #${this.no(turn, turn.answeredBy)}`;
       tone = "note";
     } else { preview = "No reply"; tone = "note"; }
@@ -7985,7 +7986,7 @@ export default class Threads extends View {
     if (live) tone = "live";
     else if (why) { reply = why; tone = "why"; }
     else if (text) reply = flattenMd(text.slice(0, PREVIEW_CHARS * 2), PREVIEW_CHARS);
-    else if (turn.answeredIn) { reply = `Answered in #${this.no(turn, turn.answeredIn)}`; tone = "note"; }
+    else if (turn.answeredIn != null) { reply = `Answered in #${this.no(turn, turn.answeredIn)}`; tone = "note"; }
     else if (turn.errors.length) { reply = turn.errors[turn.errors.length - 1]; tone = "error"; }
     else { reply = "No reply"; tone = "note"; }
     const sh = pinRowShape({ prompt, reply, width: this.width });
@@ -8172,7 +8173,7 @@ export default class Threads extends View {
   // person's row borrows that reply, so it still shows one and "c" copies it.
   borrowedFrom(turn) {
     const n = turn?.answeredBy ?? turn?.answeredIn;
-    if (!n || hasReply(turn) || this.prefs.agentTurns) return null;
+    if (n == null || hasReply(turn) || this.prefs.agentTurns) return null;
     const s = this.sessions.find((x) => holds(x, turn));
     const by = turnBy(s?.turns, n);
     return by?.agent && reply(by) ? by : null;
@@ -8190,10 +8191,10 @@ export default class Threads extends View {
   goToAnswer(turn) {
     const si = this.sessions.findIndex((x) => holds(x, turn));
     const n = turn.answeredIn ?? turn.answeredBy;
-    if (si < 0 || !n) return;
+    if (si < 0 || n == null) return;
     const key = `${si}:${n}`;
     this.toBottom = false;
-    if (turn.answeredIn) {
+    if (turn.answeredIn != null) {
       this.sel = key;
       this.follow = false;
       this.scrollTo = { key, how: "center", flash: true };
@@ -9313,7 +9314,7 @@ export default class Threads extends View {
     if (!clip.trim() || clip === this.clipAtPress) return null;
     const keys = [...new Set([this.sel, ...this.open, ...this.screenTurns()])].filter(Boolean);
     const key = keys.find((k) => {
-      const turn = /^\d+:\d+$/.test(k) ? this.findTurn(k) : null;
+      const turn = /^\d+:-?\d+$/.test(k) ? this.findTurn(k) : null;
       return turn && (inReply(clip, this.replyText(turn)) || inReply(clip, updatesText(turn)) || inReply(clip, turn.prompt ?? ""));
     });
     return key ? { key, text: clip } : null;
@@ -9687,7 +9688,8 @@ export default class Threads extends View {
     if (!needle) return stay("prompt");
     // A later prompt too long to read whole may show these words again: which row is this
     // turn's cannot be told, so the terminal stays where it is.
-    if (hiddenRepeat(later, needle, turn.prompt)) return stay("unsure");
+    // So may one of the turns between, for a turn held with none of those (core/held.js).
+    if (n < 1 || hiddenRepeat(later, needle, turn.prompt)) return stay("unsure");
     const s = newSearch(needle, laterRepeats(later, needle, turn.prompt), sc.total);
     const job = { s, at: now(), slices: 0 };
     this.termJump = job;
@@ -9871,7 +9873,7 @@ export default class Threads extends View {
     // Collapse closes the turn and lands on its row, as Esc does.
     if (kind === "nr") {
       const turn = this.findTurn(id);
-      if (turn?.answeredIn || turn?.answeredBy) { this.sel = id; this.goToAnswer(turn); return cx.notify(); }
+      if ((turn?.answeredIn ?? turn?.answeredBy) != null) { this.sel = id; this.goToAnswer(turn); return cx.notify(); }
     }
     if (kind === "fold") { if (this.open.has(id)) this.toggle(id, cx); else this.sel = id; return cx.notify(); }
     if (kind === "lt") {
@@ -12150,8 +12152,8 @@ export default class Threads extends View {
     // A session searched by its server is read from the server's result, a lookup, and never kept.
     if (this.searchView(s, q)) return this.turnMatches(s, turn, q);
     const memo = (this.hitMemo ??= new WeakMap());
-    const n = turn.answeredIn ?? turn.answeredBy ?? 0;
-    const st = `${turn.v ?? 0}.${n}.${n ? (turnBy(s.turns, n)?.v ?? 0) : 0}.${turnBy(s.turns, turn.n - 1)?.v ?? 0}.${this.sendersVer ?? 0}`;
+    const n = turn.answeredIn ?? turn.answeredBy;
+    const st = `${turn.v ?? 0}.${n}.${n == null ? 0 : (turnBy(s.turns, n)?.v ?? 0)}.${turnBy(s.turns, turn.n - 1)?.v ?? 0}.${this.sendersVer ?? 0}`;
     const e = memo.get(turn);
     if (e && e.q === q && e.st === st) return e.m;
     const m = threadMatches(s.turns, turn, q);
@@ -13373,7 +13375,7 @@ export default class Threads extends View {
   }
 
   // An error is all this row has: no reply, and none on a later row.
-  failed(turn) { return turn.errors.length > 0 && !turn.answeredIn && !this.replyText(turn); }
+  failed(turn) { return turn.errors.length > 0 && turn.answeredIn == null && !this.replyText(turn); }
 
   statusIcon(t, turn) {
     if (turn.interrupted) return svg(ICON("ban")).size(12).flex_none().text_color(t.blocked);
@@ -14177,9 +14179,9 @@ export default class Threads extends View {
   }
 
   noReplyText(turn) {
-    if (turn.answeredIn) return `Answered in #${this.no(turn, turn.answeredIn)}. This turn itself ended with: ${turn.errors.at(-1)}`;
+    if (turn.answeredIn != null) return `Answered in #${this.no(turn, turn.answeredIn)}. This turn itself ended with: ${turn.errors.at(-1)}`;
     return turn.interrupted ? `No reply · interrupted after ${plural(turn.tools, "tool call")}.`
-      : turn.errors.at(-1) ?? (turn.answeredBy ? `${this.agent().short} answered this together with #${this.no(turn, turn.answeredBy)}. Go to that reply` : "No final reply.");
+      : turn.errors.at(-1) ?? (turn.answeredBy != null ? `${this.agent().short} answered this together with #${this.no(turn, turn.answeredBy)}. Go to that reply` : "No final reply.");
   }
 
   // The list's items for the range on screen. An error thrown here blanks the whole list
@@ -14516,7 +14518,7 @@ export default class Threads extends View {
     if (this.failed(turn)) return d ? `Failed after ${d}` : "Failed";
     // A turn the agent answered together with a later one has no time of its own: the line
     // says where its answer is, not a bare "Worked".
-    if (!d && turn.answeredBy) return `Answered with #${this.no(turn, turn.answeredBy)}`;
+    if (!d && turn.answeredBy != null) return `Answered with #${this.no(turn, turn.answeredBy)}`;
     return d ? `Worked for ${d}` : "Worked";
   }
   toggleLine(key, live = false) {
@@ -14955,7 +14957,7 @@ export default class Threads extends View {
   // the person's own turns only: an agent message names its sender over its bubble.
   mixedAgents(turn) {
     if (turn.agent || !turn.by) return false;
-    const s = this.sessions.find((x) => x.turns.includes(turn));
+    const s = this.sessions.find((x) => holds(x, turn));
     if (!s) return false;
     for (const x of s.turns) if (!x.agent && x.by && x.by !== turn.by) return true;
     return false;
@@ -15375,7 +15377,7 @@ export default class Threads extends View {
       case "noreply":
         // A link: the list's own item click (click, "nr") goes to the answer, since a list
         // item can register no handler of its own.
-        if ((turn.answeredIn || turn.answeredBy) && !probe) {
+        if ((turn.answeredIn ?? turn.answeredBy) != null && !probe) {
           return div().mt(6).text_size(12.5).text_color(t.accent).cursor_pointer().child(this.noReplyText(turn));
         }
         return div().mt(6).text_size(12.5).text_color(t.dim).child(this.noReplyText(turn));
@@ -15808,7 +15810,7 @@ export default class Threads extends View {
     if (key.startsWith("tr:")) { const p = key.split(":"); return `${p[1]}:${p[2]}`; }
     // A row of a turn that is not held (ledgerfeed.js): its heading's key.
     if (isOld(key)) return oldTurn(key);
-    return /^\d+:\d+$/.test(key) ? key : null;
+    return /^\d+:-?\d+$/.test(key) ? key : null;
   }
 
   // The Chat and its Trajectory pane select the same turn: each writes the turn it selected

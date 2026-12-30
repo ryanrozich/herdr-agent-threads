@@ -1175,7 +1175,7 @@ export function matchPlace(turns, turn, q) {
   if (matches(turn, q)) return "turn";
   const needle = q.toLowerCase();
   const n = turn.answeredIn ?? turn.answeredBy;
-  if (n && reply(turnBy(turns, n) ?? { after: [] }).toLowerCase().includes(needle)) return "answer";
+  if (n != null && reply(turnBy(turns, n) ?? { after: [] }).toLowerCase().includes(needle)) return "answer";
   // Work that started by itself answers no other row, and can stand between (linkAnswer).
   if (turn.self) return null;
   for (let i = placeOf(turns, turn.n) - 1; i >= 0 && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--)
@@ -1190,7 +1190,7 @@ export function searchTexts(turns, turn) {
   const out = [turn.prompt, reply(turn)];
   if (turn.sender?.name) out.push(turn.sender.name);
   const n = turn.answeredIn ?? turn.answeredBy;
-  if (n) out.push(reply(turnBy(turns, n) ?? { after: [] }));
+  if (n != null) out.push(reply(turnBy(turns, n) ?? { after: [] }));
   if (turn.self) return out;
   for (let i = placeOf(turns, turn.n) - 1; i >= 0 && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--) out.push(turns[i].prompt);
   return out;
