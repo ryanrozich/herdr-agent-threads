@@ -124,8 +124,20 @@ test("on this computer, once the window's link is up, each lookup is one message
   expect(v.res).toMatchObject({ kind: "found", file, id: ID(1), via: "record", guess: false, pid: PID });
   const sent = wsLog.slice(n).filter((e) => e.kind === "write").map((e) => JSON.parse(e.data)).filter((r) => r.op === "locate");
   expect(sent.length).toBe(1);
-  expect(sent[0]).toMatchObject({ harness: "claude", pid: PID, folders: [CWD], argv: ["claude"] });
+  expect(sent[0]).toMatchObject({ harness: "claude", pid: PID, folders: [CWD], argv: ["claude"], labels: false });
   expect(calls).toEqual([]);
+  // With the link's places taken the pane waits for none of them: it looks itself, this once.
+  const link = windowState().ws;
+  const out = link.out;
+  link.out = 3;
+  const n2 = wsLog.length;
+  v.resolve(cx);
+  await until(() => !v.resolving, "the lookup", 2000);
+  link.out = out;
+  expect(wsLog.slice(n2).filter((e) => e.kind === "write" && JSON.parse(e.data).op === "locate")).toEqual([]);
+  expect(calls).toContain("find");
+  expect(v.res).toMatchObject({ kind: "found", file, via: "record" });
+  expect([...windowState().locateOff]).toEqual([]);
 }, 120000);
 
 test("a server from before the op, or one that answers with an error, leaves the lookup to the pane", async () => {
@@ -153,8 +165,13 @@ test("a server from before the op, or one that answers with an error, leaves the
   expect(requests("locate").length).toBe(1);
   expect(H.log.filter((e) => e[0] === "exec-time" && e[3] === "rpc.sh").map((e) => [e[2], JSON.parse(e[4]).deadline_ms])).toEqual([[8000, 5000]]);
   expect(windowState().machines.get("m1")?.m?.server).toBe(true);
-  H.rpcHook = null;
   minute();
+  // An answer that is no use holds for that process only.
+  H.rpcHook = (_on, req) => (req?.op === "locate" ? { id: req.id, v: 1, ok: { kind: "found", id: ID(1), file, via: "cwd", guess: true, unsure: true, choices: [], watch: null, moved: false, copied: null, left_id: null, tried: [] } } : null);
+  expect(await again()).toMatchObject({ kind: "found", file, via: "record", guess: false });
+  expect([...windowState().locateOff].filter(([, till]) => till > Date.now()).map(([k]) => k)).toEqual([`m1|${PID}`]);
+  windowState().locateOff.clear();
+  H.rpcHook = null;
   delete windowState().machines.get("m1").m.serverCaps.locate;
   expect(await again()).toMatchObject({ kind: "found", file, via: "record" });
   expect([requests("locate").length, lookups().length > 0]).toEqual([0, true]);
@@ -162,10 +179,11 @@ test("a server from before the op, or one that answers with an error, leaves the
 
 const Q = { harness: "claude", pid: 1, cwd: CWD, cwds: [CWD], argv: [], title: null, current: null, shown: null, left: null };
 test("a lookup the op does not take is the pane's own, and an argument it would refuse goes as an empty one", () => {
-  expect(locateAsk(Q)).toEqual({ harness: "claude", pid: 1, folders: [CWD], argv: [], title: null, current: null, shown: null, left: null });
+  expect(locateAsk(Q)).toEqual({ harness: "claude", pid: 1, folders: [CWD], argv: [], title: null, current: null, shown: null, left: null, labels: false });
+  expect(locateAsk({ ...Q, harness: "pi" }).labels).toBe(true);
   expect(locateAsk({ ...Q, argv: ["claude", "a\nb", "--resume", ID(1), "x".repeat(5000)], title: "a\u001bb" })).toMatchObject({ argv: ["claude", "", "--resume", ID(1), ""], title: null });
   // What an option names is not left out, nor the title that names OpenCode's session.
-  for (const x of [{ harness: "pi", argv: ["pi", "--session", "/s/a\tb.jsonl"] }, { harness: "opencode", title: "OC | a\u001bb" }]) expect(locateAsk({ ...Q, ...x })).toBe(null);
+  for (const x of [{ harness: "pi", argv: ["pi", "--session", "/s/a\tb.jsonl"] }, { harness: "pi", argv: ["pi", "--session=/s/a\tb.jsonl"] }, { harness: "opencode", title: "OC | a\u001bb" }]) expect(locateAsk({ ...Q, ...x })).toBe(null);
   for (const x of [{ cwd: null }, { cwds: [CWD, "a\nb"] }, { cwds: Array(9).fill(CWD) }, { argv: Array(257).fill("x") }, { pid: 0 }, { harness: "amp" }, { shown: "a" }]) expect(locateAsk({ ...Q, ...x }), JSON.stringify(x).slice(0, 60)).toBe(null);
 });
 

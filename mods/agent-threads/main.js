@@ -1166,9 +1166,11 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
 
 // The lookup q in one request to the session server where the terminal is (its op locate), or
 // null: no server is in use there, it is from before the op, it gave no answer the pane can use,
-// or the lookup is one it does not take. The pane then runs the lookup itself, and asks that
-// server for none for LOCATE_AGAIN_MS: the next ones would most often end the same, and cost a
-// call more each. A test pane's claudeHome is not the home that server reads.
+// or the lookup is one it does not take. The pane then runs the lookup itself, and for
+// LOCATE_AGAIN_MS asks that server for none when it did not answer, or for none of that process
+// when the answer was no use: the next ones would most often end the same, and cost a call more
+// each. On the window's link it waits for no other request: with those before it still out the pane
+// looks itself. A test pane's claudeHome is not the home that server reads.
 // The request is not rpcOn's: it is sent once, starts no server and forgets no machine, since the
 // lookup goes on without it, and one that hangs ends after LOCATE_CALL_MS (the window's link has
 // a limit of its own, by the deadline).
@@ -1178,7 +1180,9 @@ const LOCATE_AGAIN_MS = 60000;
 async function askLocate(at, claudeHome, q) {
   const on = at?.on ?? null;
   const off = (windowState().locateOff ??= new Map());
-  if ((claudeHome && !on) || serverRev(on, "locate") < 1 || Date.now() < (off.get(on) ?? 0)) return null;
+  const its = `${on ?? ""}|${q.pid ?? ""}`;
+  if ((claudeHome && !on) || serverRev(on, "locate") < 1 || [on, its].some((k) => Date.now() < (off.get(k) ?? 0))) return null;
+  if (!on && windowState().ws?.busy) return null;
   const ask = locateAsk(q);
   if (!ask) return null;
   const fields = { ...ask, deadline_ms: LOCATE_MS };
@@ -1189,7 +1193,7 @@ async function askLocate(at, claudeHome, q) {
       : await rpcOn(null, "locate", fields);
   } catch { /* no answer */ }
   const r = locateAnswer(ok, q);
-  if (!r) off.set(on, Date.now() + LOCATE_AGAIN_MS);
+  if (!r) off.set(ok ? its : on, Date.now() + LOCATE_AGAIN_MS);
   return r;
 }
 
