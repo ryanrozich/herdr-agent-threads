@@ -2,8 +2,10 @@
 // background terminal (core/rpc.sh --daemon). One daemon per mod version (the hash of its
 // core-<hash> folder), held to one by a lock folder with its pid; it serves each connection a
 // reply line per request line, ends what a connection still has out when it closes, and exits
-// after THREADS_SERVER_IDLE_MS (10 minutes) with no request and no follow waiting. Once it
-// listens it starts one long-lived client of its own socket (follow.js), which core/rpc.sh
+// after THREADS_SERVER_IDLE_MS (10 minutes) with no request and no follow waiting. When only
+// subscriptions on the WebSocket are left it asks their clients first, and exits when none answers
+// within ASK_MS. A client that never said it answers keeps it (ws.js someoneThere).
+// Once it listens it starts one long-lived client of its own socket (follow.js), which core/rpc.sh
 // sends requests through; it ends with the daemon, and is started again if it ends before.
 //
 // It writes only in its run folder: the folder itself, the lock and pid, the socket, and the
@@ -25,6 +27,8 @@ import { CAP_BYTES, MIN_BYTES, cacheDir } from "./searchindex.js";
 import { listenWs } from "./ws.js";
 
 export const IDLE_MS = 600000;
+// How long a client has to say it is there (never longer than the idle time).
+export const ASK_MS = 60000;
 const SOCK_MAX = 100;
 // A lock folder younger than this is a daemon starting up (its socket not listening yet), not a
 // dead one.
@@ -252,6 +256,8 @@ async function main() {
   const server = createServer({ hash: HASH, searchIndex, keepBytes: mb("THREADS_SERVER_KEEP_MB", KEEP_BYTES) });
   let inflight = 0;
   let idle = null;
+  let turn = 0;
+  let ws = null;
   let quitting = false;
   let follow = null;
   const quit = (code = 0) => {
@@ -266,8 +272,18 @@ async function main() {
   const arm = () => {
     if (idle) clearTimeout(idle);
     idle = null;
+    turn++;
     // Armed while an index is built too (no request ends when it does), and checked again then.
-    if (inflight === 0) idle = setTimeout(() => { if (inflight === 0 && !server.waiting()) quit(0); else arm(); }, idleMs);
+    if (inflight === 0) idle = setTimeout(idled, idleMs);
+  };
+  // No request for idleMs. A request that comes while the clients are asked starts the time again (arm).
+  const idled = async () => {
+    if (!server.waiting()) { quit(0); return; }
+    const mine = turn;
+    const stay = server.building() || !ws || (await ws.someoneThere(Math.min(ASK_MS, idleMs)));
+    if (mine !== turn) return;
+    if (stay) arm();
+    else quit(0);
   };
   // The long-lived client, one at a time (follow.js): requests from other machines reach the
   // socket through it, with no Node start each. Without it they come one process each, as before.
@@ -332,6 +348,7 @@ async function main() {
   };
   listenWs(server, { track }).then((w) => {
     if (quitting) { w.close(); return; }
+    ws = w;
     wsInfo = { host: w.host, port: w.port, token: w.token, pid: process.pid, gen: server.gen };
     try { writeWs(); } catch (e) { process.stderr.write(`agent-threads: the WebSocket's file: ${e.message}\n`); }
   }, (e) => process.stderr.write(`agent-threads: no WebSocket: ${e.message}\n`));

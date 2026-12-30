@@ -173,7 +173,7 @@ function searchShape(x) {
 // The fields each op takes, beside id, v, op and deadline_ms. Version 2 refuses any other.
 const ADDR = ["file", "harness", "db", "oid"];
 export const FIELDS = {
-  hello: ["hash", "versions", "client", "stats"],
+  hello: ["hash", "versions", "client", "stats", "answers"],
   open: [...ADDR, "wait_ms", "senders"],
   turns: [...ADDR, "since", "next", "max", "wait_ms", "from", "limit", "summary", "after", "before", "fill"],
   turn: [...ADDR, "n", "at", "tv", "max", "turn_id"],
@@ -242,6 +242,7 @@ export function check(req) {
   if (req.op === "hello") {
     if ("client" in req && req.client != null && !isStr(req.client)) return bad("client must be a string");
     if (req.stats != null && typeof req.stats !== "boolean") return bad("stats must be a boolean");
+    if (req.answers != null && typeof req.answers !== "boolean") return bad("answers must be a boolean");
     return "hash" in req && req.hash != null && !isStr(req.hash) ? bad("hash must be a string") : null;
   }
   if (req.op === "cancel") return isId(req.target) ? null : bad("target must be a request's id");
@@ -407,7 +408,7 @@ export function wireTotals(t) {
 // bounds of its fields. ws: the WebSocket's three ops too, which a line does not have.
 export function capabilities(ws = false) {
   const caps = {
-    hello: { rev: 2, max_versions: MAX_VERSIONS },
+    hello: { rev: 3, max_versions: MAX_VERSIONS },
     open: { rev: 2, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, senders_max: SENDERS_MAX, rule_chars: RULE_CHARS },
     turns: { rev: 5, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP, limit_max: LIMIT_MAX, limit_default: LIMIT_DEFAULT },
     turn: { rev: 3, max_min: MAX_MIN, max_max: CAP },
