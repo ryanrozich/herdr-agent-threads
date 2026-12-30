@@ -894,7 +894,7 @@ async function askMachine(on, hi = null) {
   if (!m.hashOk || rewrite().has(on)) {
     said = [];
     // To another machine the scripts go packed, and as they are where they cannot be unpacked.
-    const put = (args) => (askStep(askKey(on), BOOT_MS), exec("sh", args, on ? { on, timeout: BOOT_MS } : undefined).catch((e) => { threw = e; return null; }));
+    const put = (args) => { askStep(askKey(on), BOOT_MS); return exec("sh", args, on ? { on, timeout: BOOT_MS } : undefined).catch((e) => { threw = e; return null; }); };
     const p = on ? await exec("sh", packArgs(core.texts)).catch(() => null) : null;
     const packed = p?.code === 0 ? packedBoot(dir, core.hash, p.stdout) : null;
     let b = packed ? await put(packed) : null;
@@ -926,7 +926,8 @@ async function helloOnce(on, dir, hash) {
   let r = null;
   const t0 = Date.now();
   for (let n = 0; n < (on ? CALL_TRIES : 1) && r?.code !== 0 && !SERVER_WHY[r?.code] && Date.now() - t0 < AGAIN_SPAN_MS; n++)
-    askStep(askKey(on), HELLO_MS), r = await exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], on ? { on, timeout: HELLO_MS } : undefined).catch(() => null);
+    askStep(askKey(on), HELLO_MS);
+    r = await exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], on ? { on, timeout: HELLO_MS } : undefined).catch(() => null);
   return helloSaid(r, hash);
 }
 // What a hello's result says: { h } or { why, code }.
