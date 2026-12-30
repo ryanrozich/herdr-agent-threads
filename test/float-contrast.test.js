@@ -237,7 +237,7 @@ test("the ? sheet keeps the theme's popover fill and text colours, with an edge 
     // The scrim behind it is still the background at 60%.
     expect(box(c, "th-keys-scrim").fill, name).toBe(ui.alpha(t.background, 0.6));
     // The title and each key's words in the foreground, the group names in the theme's muted.
-    expect(inkOf(c, "Keys"), name).toBe(t.foreground);
+    expect(inkOf(c, "Keybindings"), name).toBe(t.foreground);
     const groups = ui.keySheet(v.quoteKey, { outline: true });
     expect(inkOf(c, groups[0][0]), name).toBe(t.muted);
     expect(inkOf(c, groups[0][1][0][1]), name).toBe(t.foreground);
