@@ -316,15 +316,19 @@ const SHAPE_LEARN = 4000;
 // in one draw, and it ran past Herdr's time ("This view could not be re-rendered",
 // interrupted). The rest are measured over the next frames.
 const PROBE_MAX = 16;
-// And only while the draw is expected to end in time (probeRoom): another part is started only
-// if it should be done by PROBE_AIM_MS into the draw. HOST_STOP_MS is about when Herdr stops one.
+// And only while the draw is expected to end in time (probeRoom): a part is started only if it
+// should be done by PROBE_AIM_MS into the draw. HOST_STOP_MS is about when Herdr stops one.
 const PROBE_AIM_MS = 35;
 const HOST_STOP_MS = 50;
-// Draws with parts to measure stopped one after another, whatever stopped them, before the probe
-// rests (probeStopped).
-const PROBE_STOPS = 8;
-// Draws that reshape rows and leave no time for a part, before one is measured all the same.
-const PROBE_WAITS = 60;
+// Draws in a row with no time for a part before parts are measured all the same, up to
+// PROBE_LATE_MS: where every draw is slow, and while rows are reshaped, which ends by itself.
+const PROBE_WAITS = 3;
+const PROBE_WAITS_SHAPING = 60;
+const PROBE_LATE_MS = 45;
+// Stopped draws with parts to measure, whatever stopped them, before the probe rests
+// (probeStopped): one after another, and in all, where PROBE_MAX parts measured make up for one.
+const PROBE_STOPS = 6;
+const PROBE_STOPS_ALL = 16;
 // Rows probeDue looks at in one frame. With every part near the top measured, its walk went
 // on to every row: 45 to 48 ms in one frame at 6,000 turns on the rig, after each rebuild.
 // 300 rows took 7 to 8 ms there; the next frame goes on from there (probeWalk).
@@ -10697,9 +10701,7 @@ export default class Threads extends View {
     let out;
     try { out = this.frame(cx, light); } catch (e) { this.renderOpen = false; this.probing = null; throw e; }
     this.renderOpen = false;
-    // A draw that measured parts and ended: draws are not all being stopped.
-    if (this.probing?.begun) { this.probeStops = 0; this.probeRest = null; }
-    this.probing = null;
+    this.probeEnded();
     const rw = this.rewrap;
     if (rw) {
       rw.ms += now() - this.renderAt;
@@ -13581,15 +13583,18 @@ export default class Threads extends View {
     cx.notify();
   }
 
-  // Whether the probe has time in this draw for its part i. The first goes in any draw that did
-  // not reshape or build rows as well (alone). One that did and has too little time left leaves
-  // it to a draw after, for PROBE_WAITS draws at most. probeCost: what a part is expected to
+  // Whether the probe has time in this draw for its part i. A part a draw was stopped in has a
+  // draw of its own (probeSolo). In a draw that did nothing else (alone) the first part goes
+  // whatever it is expected to take, if the draw is not late already. A draw with no time for one
+  // leaves it to the next, for a few draws (PROBE_WAITS). probeCost: what a part is expected to
   // take, by the dearest of the last ones.
   probeRoom(i) {
     const p = this.probing;
     if (i && (this.probeSolo?.has(p.keys[i]) || this.probeSolo?.has(p.keys[0]))) return false;
-    if (!i && (p.alone || this.probeWaits >= PROBE_WAITS)) return true;
-    return now() - (this.renderAt ?? 0) + (this.probeCost ?? 0) <= PROBE_AIM_MS;
+    const at = now() - (this.renderAt ?? 0);
+    if (!i) p.late = (this.probeWaits ?? 0) >= (p.alone ? PROBE_WAITS : PROBE_WAITS_SHAPING);
+    if (!i && (p.late || (p.alone && at <= PROBE_AIM_MS))) return true;
+    return at + (this.probeCost ?? 0) <= (p.late ? PROBE_LATE_MS : PROBE_AIM_MS);
   }
   // The tries of the parts from i on, given back: their draw did not get to them.
   probeUntry(i) {
@@ -13598,26 +13603,43 @@ export default class Threads extends View {
       if (n > 0) this.probeTries.set(k, n); else this.probeTries?.delete(k);
     }
   }
-  // Herdr stopped a draw that had parts to measure. A part loses a try only when it was the
-  // draw's only one, with no rows reshaped or built: beside others it is not known which of them
-  // was too much. A part a draw was stopped in has a draw of its own from then on (probeSolo).
-  // Something else may be what is stopped each time: after PROBE_STOPS in a row the probe rests,
-  // longer each time, and then goes on in a draw that comes anyway. A draw that measured parts
-  // and ended clears the count.
+  // A draw came to its end: the parts it measured make up for stopped draws before it.
+  probeEnded() {
+    const n = this.probing?.begun ?? 0;
+    this.probing = null;
+    const c = this.probeCuts;
+    if (!n || !c) return;
+    c.row = 0;
+    c.all = Math.max(0, c.all - n / PROBE_MAX);
+    if (!c.all) this.probeCuts = null;
+  }
+  // Herdr stopped a draw that had parts to measure. The probe is taken for the cause when the
+  // stop fell in a part, or after parts that left the draw no time (PROBE_AIM_MS). Then the part
+  // it fell in, or the draw's only one, has a draw of its own from now on, and loses a try if it
+  // had one now: beside others, or rows reshaped or built, it is not known which was too much.
+  // Every other part keeps its tries. Something else may be what is stopped, and parts no draw
+  // can measure may be many, so after some stops (PROBE_STOPS) the probe rests, longer each time,
+  // and then goes on in a draw that comes anyway.
   probeStopped() {
     const p = this.probing;
     if (!p?.keys.length) return;
-    // Stopped in a part, or after the only one: that one. After several, any of them: one a draw.
-    if (p.at || p.begun === 1) (this.probeSolo ??= new Set()).add(p.keys[p.begun - 1]);
-    if (p.begun) this.probeCost = Math.max(this.probeCost ?? 0, p.at ? HOST_STOP_MS - p.at : PROBE_AIM_MS);
-    this.probeUntry(p.begun === 1 && p.alone ? 1 : 0);
+    const only = p.begun === 1;
+    const cause = p.begun > 0 && (p.at > 0 || p.end > PROBE_AIM_MS);
+    if (cause) {
+      if (p.at || only) (this.probeSolo ??= new Set()).add(p.keys[p.begun - 1]);
+      this.probeCost = Math.max(this.probeCost ?? 0, p.at ? HOST_STOP_MS - p.at : PROBE_AIM_MS);
+    }
+    this.probeUntry(cause && only && p.alone ? 1 : 0);
     this.probing = null;
-    this.probeStops = (this.probeStops ?? 0) + 1;
-    const over = this.probeStops - PROBE_STOPS;
-    if (over >= 0) this.probeRest = { base: this.sigBase(), until: now() + Math.min(300000, CUT_MS * 2 ** (over + 1)) };
+    const c = (this.probeCuts ??= { row: 0, all: 0, rests: 0, until: 0, base: null });
+    c.row++;
+    c.all++;
+    if (c.row < PROBE_STOPS && c.all < PROBE_STOPS_ALL) return;
+    c.base = this.sigBase();
+    c.until = now() + Math.min(300000, CUT_MS * 2 ** ++c.rests);
   }
   // At rest, for this layout: another width or text size measures anew.
-  probeResting(base) { return this.probeRest?.base === base && now() < this.probeRest.until; }
+  probeResting(base) { return this.probeCuts?.base === base && now() < this.probeCuts.until; }
 
   // The parts still to measure, each drawn in the probe for at most three frames: a part
   // that never reports keeps its estimate (the debug report says "measured: none").
@@ -13681,7 +13703,7 @@ export default class Threads extends View {
     const out = want.slice(0, PROBE_MAX);
     for (const [, , k] of out) this.probeTries.set(k, (this.probeTries.get(k) ?? 0) + 1);
     // Tries counted ahead of the draw: probe and probeStopped give back those of parts not reached.
-    this.probing = { keys: out.map(([, , k]) => k), begun: 0, at: 0, alone: false };
+    this.probing = { keys: out.map(([, , k]) => k), begun: 0, at: 0, end: 0, alone: false, late: false };
     // Nothing due anywhere: quiet. Otherwise parts wait, or rows are not looked at yet.
     // Rows below left out while a place is held are not done.
     const done = !up && top + clean >= n && top - clean < 0;
@@ -13707,15 +13729,19 @@ export default class Threads extends View {
     if (p) p.alone = (this.shapeSpent ?? 0) + (this.buildSpent ?? 0) < 1;
     const parts = [];
     for (const [r, sig] of due) {
-      if (p && !this.probeRoom(parts.length)) { if (!parts.length) this.probeWaits = (this.probeWaits ?? 0) + 1; this.probeUntry(parts.length); break; }
+      if (p && !this.probeRoom(parts.length)) {
+        if (!parts.length) this.probeWaits = (this.probeWaits ?? 0) + 1;
+        this.probeUntry(parts.length);
+        break;
+      }
       const t0 = now();
       if (p) { p.begun++; p.at = t0 - (this.renderAt ?? 0); }
       const el = v_flex().id(`th-probe-${r.key}-${hash(sig)}`).flex_none().w(this.inner())
         .on_size_change((size, cx) => this.probed(r.key, sig, size, cx));
       parts.push(el.child(this.partContent(t, r, true)));
-      if (p) { p.at = 0; this.probeCost = Math.max(now() - t0, (this.probeCost ?? 0) * 0.8); }
-      this.probeWaits = 0;
+      if (p) { p.at = 0; p.end = now() - (this.renderAt ?? 0); this.probeCost = Math.max(now() - t0, (this.probeCost ?? 0) * 0.8); }
     }
+    if (parts.length) this.probeWaits = 0;
     return box.child(v_flex().w(this.width).children(parts));
   }
 

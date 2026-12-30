@@ -101,7 +101,7 @@ test("a part no draw can measure is given up after three draws of its own, and e
   expect([run.stops >= 3 && run.stops <= 4, run.missing()]).toEqual([true, [bad]]);
 }, 60000);
 
-test("something else that stops every draw: the probe rests after eight, no part has lost its tries for it, and all are measured once draws end again", async () => {
+test("something else that stops every draw: the probe rests after six, no part has lost its tries for it, no draw is asked for meanwhile, and all are measured once draws end again", async () => {
   let broken = true;
   const { v, run } = await unmeasured(300);
   // Stopped once the parts were chosen and before the first was built.
@@ -111,18 +111,102 @@ test("something else that stops every draw: the probe rests after eight, no part
   const stops = run.stops;
   const lost = [...v.probeTries.values()].filter((n) => n >= 3).length;
   broken = false;
-  expect(run.draw()).toBe(true);
-  const resting = run.due;
-  v.probeRest.until = 0;
-  v.probeLeft = 1;
+  v.probeAbove = false;
+  run.draw();
+  // At rest: nothing is measured, nothing waits for a measure, and the pane asks for no draw.
+  const rest = [run.due, v.probeLeft, v.probeAbove, v.partsWaiting(v.baseRows, 0, v.baseRows.length)];
+  const first = v.probeCuts.until;
+  v.probeCuts.until = 0;
+  broken = true;
+  const t0 = performance.now();
+  run.draw();
+  run.draw();
+  const second = v.probeCuts.until - t0 > first - t0;
+  broken = false;
+  v.probeCuts.until = 0;
+  run.draw();
   run.all(400);
-  expect([stops, lost, resting, run.missing()]).toEqual([8, 0, 0, []]);
+  expect([stops, lost, rest, second, run.missing()]).toEqual([6, 0, [0, 0, true, false], true, []]);
 }, 60000);
 
-test("the opening does not wait for parts while the probe rests", async () => {
-  const { v, run } = await unmeasured(60, () => stop());
-  const rows = v.baseRows;
-  const waiting = v.partsWaiting(rows, 0, rows.length);
-  v.probeRest = { base: v.sigBase(), until: performance.timeOrigin + performance.now() + 60000 };
-  expect([waiting, v.partsWaiting(rows, 0, rows.length), run.stops]).toEqual([true, false, 0]);
+test("a rest is for one layout: at another width the parts are measured at once", async () => {
+  let broken = true;
+  const { v, run } = await unmeasured(60);
+  const probe = v.probe;
+  v.probe = function (...a) { if (broken) stop(); return probe.apply(this, a); };
+  run.all(400);
+  broken = false;
+  const base = v.sigBase();
+  const at = [v.probeResting(base), v.probeResting(`${base}x`)];
+  expect(at).toEqual([true, false]);
+}, 60000);
+
+// What stops a draw may have nothing to do with the parts in it. A repair that measured one part a
+// draw after such a stop, or went on for ever, was worse than none.
+for (const where of ["before", "after"]) {
+  test(`every second draw stopped ${where} the probe, by something else: as many stops as draws it takes to measure sixteen parts at a time, and no part lost`, async () => {
+    let n = 0;
+    const { v, run } = await unmeasured(200);
+    const probe = v.probe;
+    v.probe = function (...a) {
+      const odd = n++ % 2 === 0;
+      if (odd && where === "before") stop();
+      const out = probe.apply(this, a);
+      if (odd) stop();
+      return out;
+    };
+    run.all(1000);
+    expect([run.stops <= 16, run.missing()]).toEqual([true, []]);
+  }, 60000);
+}
+
+test("every second draw late before the probe begins: the parts wait for the draws that have time", async () => {
+  let n = 0;
+  const { v, run } = await unmeasured(200, (_k, r) => { wait(1.5); if (performance.now() - r.at > 50) stop(); });
+  const frame = v.frame;
+  v.frame = function (...a) { run.at = performance.now(); if (n++ % 2 === 0) wait(42); return frame.apply(this, a); };
+  run.all(1000);
+  expect([run.stops <= 8, run.missing()]).toEqual([true, []]);
+}, 60000);
+
+test("every draw late before the probe begins: parts are still measured, several at a time", async () => {
+  const { v, run } = await unmeasured(60);
+  const frame = v.frame;
+  v.frame = function (...a) { wait(38); return frame.apply(this, a); };
+  let draws = 0;
+  for (; draws < 200 && v.probeLeft !== 0; draws++) run.draw();
+  expect([draws < 100, run.missing()]).toEqual([true, []]);
+}, 60000);
+
+test("one part in five that no draw can measure: the stops end at a number that does not grow with the parts", async () => {
+  const stops = [];
+  for (const turns of [100, 300]) {
+    const { run } = await unmeasured(turns, (k) => { if (Number(k.split(":").at(-1)) % 5 === 0) stop(); });
+    run.all(1000);
+    stops.push(run.stops);
+  }
+  expect([stops.every((x) => x <= 24), Math.abs(stops[0] - stops[1]) <= 4]).toEqual([true, true]);
+}, 60000);
+
+test("a part stopped in a draw of its own loses a try; stopped in a draw that reshaped rows too, it loses none", async () => {
+  const tries = [];
+  for (const shaped of [0, 20]) {
+    const { v, run } = await unmeasured(60, () => stop());
+    const probe = v.probe;
+    v.probe = function (...a) { this.shapeSpent = shaped; return probe.apply(this, a); };
+    run.draw();
+    v.probeStopped();
+    tries.push([...v.probeTries.values()]);
+  }
+  expect(tries).toEqual([[1], []]);
+}, 60000);
+
+test("draws that reshape rows each time leave no part waiting for ever", async () => {
+  const { v, run } = await unmeasured(20, () => wait(20));
+  const probe = v.probe;
+  v.probe = function (...a) { this.shapeSpent = 20; return probe.apply(this, a); };
+  v.probeCost = 40;
+  let k = 0;
+  for (; k < 100 && !run.built.length; k++) run.draw();
+  expect(k > 1 && k < 100).toBe(true);
 }, 60000);
