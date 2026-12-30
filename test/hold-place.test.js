@@ -6,7 +6,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync } from "node:fs";
 import { H, draw, fakeMachine, openAt, probeFrame, setup, simList } from "./render-harness.js";
-import { CWD, ID, claudeOn, cleanup, endServer, heldRead, idle, paneOn, promptLine, replyLine, session, sleep, turnLines, waitFor } from "./endwin-harness.js";
+import { CWD, ID, claudeOn, cleanup, endServer, heldRead, idle, older, paneOn, promptLine, replyLine, session, sleep, turnLines, waitFor } from "./endwin-harness.js";
 
 setup();
 afterEach(() => { H.listWindow = null; cleanup(); });
@@ -33,6 +33,23 @@ async function chat() {
   const wheels = new Set();
   const wheel = (dy) => { sim.wheel(dy); wheels.add(sim.frames.length); };
   return { v, cx, sim, held, wheel, wheels, few: v.current().turns.length };
+}
+// The same on a session whose first page is held to bytes (endwin.js FAR_FILL): a few of its turns
+// first, the pages before them after held.release(), with no scroll.
+async function chatOfFew() {
+  const m = fakeMachine("m1");
+  claudeOn(m, session(60, { reply: (k) => `${reply(k)} ${"and on ".repeat(1700)}` }));
+  let release;
+  const st = endServer("m1", { gate: new Promise((r) => { release = r; }) });
+  const { v, cx } = await paneOn("m1/t4");
+  v.debug = false;
+  v.listH = LIST_H;
+  const sim = simList(v);
+  const push = sim.frames.push.bind(sim.frames);
+  sim.frames.push = (f) => push({ ...f, keys: f.keys.map((k) => String(k).replace(/(^|:)0:(\d+)(?=:|$)/, (_, a, n) => `${a}${v.current().turns[n - 1]?.prompt}`)) });
+  openAt(v, cx, sim, 650);
+  const wheels = new Set();
+  return { v, cx, sim, st, held: { release }, wheel: (dy) => { sim.wheel(dy); wheels.add(sim.frames.length); }, wheels, few: v.current().turns.length };
 }
 // The rows on screen in a layout: each one's top and bottom, in px from the list's top edge.
 function onScreen(f) {
@@ -85,6 +102,26 @@ for (const [name, act] of [
   await load(c);
   expect(moves(c, from)).toEqual([]);
   expect(c.v.follow).toBe(false);
+}, 60000);
+
+for (const [name, act] of [
+  ["at the newest message", () => {}],
+  ["scrolled up a little", (c) => c.wheel(200)],
+  ["scrolled up further", (c) => c.wheel(900)],
+]) test(`the pages that come after a first page held to bytes move nothing for a reader ${name}`, async () => {
+  const c = await chatOfFew();
+  expect(c.few).toBeGreaterThan(3);
+  expect(c.few).toBeLessThan(12);
+  act(c);
+  // The turns held are measured first: what a row's own measure does to the rows round it is not
+  // what this is about.
+  for (let i = 0; i < 30; i++) { probeFrame(c.v, c.cx); await sleep(5); }
+  const from = c.sim.frames.length;
+  await load(c);
+  expect(c.v.current().turns.length).toBeGreaterThanOrEqual(20);
+  expect(older(c.st).length).toBeGreaterThan(0);
+  expect(moves(c, from)).toEqual([]);
+  expect(c.v.follow).toBe(name === "at the newest message");
 }, 60000);
 
 test("only the reader's own scroll moves the list while older turns come in, up to the oldest held", async () => {
