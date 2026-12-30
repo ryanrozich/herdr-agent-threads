@@ -3,7 +3,7 @@
 // and the next to go on from, on a session with an index and on one without. Following next gives
 // what one search with no deadline gives. The clock is the test's own, moved in the scan's pauses.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
@@ -22,15 +22,15 @@ const temp = () => { const d = mkdtempSync(join(tmpdir(), "threads-srv-deadline-
 const SID = "00000000-0000-4000-8000-000000000435";
 const ts = (i) => new Date(Date.UTC(2026, 10, 2, 9) + i * 1000).toISOString();
 // Turn i: "quokka" in every seventh reply, "wombat" in every fortieth.
+function turn(i, k = "") {
+  const line = { parentUuid: null, cwd: "/w/shop", sessionId: SID, timestamp: ts(i) };
+  const text = i % 7 === 0 ? `The quokka path is covered, step ${i}.` : i % 40 === 0 ? `The wombat path is covered, step ${i}.` : `Done, step ${i}.`;
+  return `${JSON.stringify({ ...line, type: "user", message: { role: "user", content: `Tidy the checkout page, step ${i}.` }, uuid: `${k}u-${i}` })}\n${
+    JSON.stringify({ ...line, type: "assistant", message: { id: `${k}msg_${i}`, model: "stub-1", role: "assistant", type: "message", content: [{ type: "text", text }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 5 } }, uuid: `${k}a-${i}` })}\n`;
+}
 function session(turns) {
-  const out = [];
-  for (let i = 1; i <= turns; i++) {
-    const line = { parentUuid: null, cwd: "/w/shop", sessionId: SID, timestamp: ts(i) };
-    out.push(JSON.stringify({ ...line, type: "user", message: { role: "user", content: `Tidy the checkout page, step ${i}.` }, uuid: `u-${i}` }));
-    out.push(JSON.stringify({ ...line, type: "assistant", message: { id: `msg_${i}`, model: "stub-1", role: "assistant", type: "message", content: [{ type: "text", text: i % 7 === 0 ? `The quokka path is covered, step ${i}.` : i % 40 === 0 ? `The wombat path is covered, step ${i}.` : `Done, step ${i}.` }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 5 } }, uuid: `a-${i}` }));
-  }
   const file = join(temp(), `${SID}.jsonl`);
-  writeFileSync(file, `${out.join("\n")}\n`);
+  writeFileSync(file, Array.from({ length: turns }, (_, i) => turn(i + 1)).join(""));
   return file;
 }
 const every = (k, turns) => Array.from({ length: Math.floor(turns / k) }, (_, i) => (i + 1) * k);
@@ -120,6 +120,9 @@ test("a deadline that is over before the first slice still looks at one slice, s
 test("a deadline the search meets changes nothing, and a page full of matches is no partial one", async () => {
   const file = session(300);
   const s = server(0);
+  // Full at the end of its first slice, with the deadline past: the limit ended it.
+  const late = server(60);
+  expect((await search(late, file, { q: "step 10.", limit: 1, seq: ++id, deadline_ms: 50 })).ok).not.toHaveProperty("partial");
   const plain = await pages(s, file, { limit: 5 });
   const timed = await pages(s, file, { limit: 5, deadline_ms: 60000 });
   const own = ({ matches, count, scanned, next, turns, from }) => ({ matches, count, scanned, next, turns, from });
@@ -135,6 +138,50 @@ test("a deadline that passes while the session is still being read answers what 
   const r = await search(s, session(20), { seq: ++id, deadline_ms: 200 });
   expect(r.error).toBe(undefined);
   expect(r.ok).toMatchObject({ partial: true, loaded: false, matches: [], next: null });
+});
+
+test("lines whose read the deadline cut short, in a session held from before: partial, also on a later page, and a search after the read finds them", async () => {
+  // A stand-in sh that takes a second for each read once the file \"slow\" is there.
+  const bin = temp();
+  writeFileSync(join(bin, "sh"), `#!${Bun.which("sh")}\n[ -e "${bin}/slow" ] && sleep 1\nexec ${Bun.which("sh")} "$@"\n`, { mode: 0o755 });
+  const s = server(0, { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, THREADS_SCRIPT_READ: "1" } });
+  const file = session(20);
+  expect(found(await pages(s, file, {})).map((m) => m.n)).toEqual([7, 14]);
+  writeFileSync(join(bin, "slow"), "");
+  appendFileSync(file, turn(21));
+  const seq = ++id;
+  const cut = await search(s, file, { seq, deadline_ms: 100, limit: 1 });
+  expect(cut.ok).toMatchObject({ partial: true, loaded: true, turns: 20, next: 7 });
+  const end = await search(s, file, { seq, deadline_ms: 100, after: cut.ok.next });
+  expect(end.ok).toMatchObject({ partial: true, loaded: true, turns: 20, next: null });
+  // Searched again as the page says, from the first page's cursor.
+  const more = await search(s, file, { seq: ++id, since: cut.ok.cursor });
+  // from: turn 20 changed as well, it is no longer the newest.
+  expect(more.ok).toMatchObject({ from: 19, turns: 21, next: null });
+  expect(more.ok).not.toHaveProperty("partial");
+  expect(more.ok.matches.map((m) => m.n)).toEqual([21]);
+});
+
+test("a session that grows, or is written again, between two pages: the later page's cursor differs, and since from the first page's cursor brings the result up to date", async () => {
+  const file = session(60);
+  const s = server(60);
+  const both = async (change) => {
+    const seq = ++id;
+    const first = (await search(s, file, { seq, deadline_ms: 50 })).ok;
+    expect(first).toMatchObject({ partial: true, next: 10 });
+    change();
+    // The change is read by a request of another client.
+    JSON.parse(await s.handle({ id: ++id, v: 1, op: "open", file, harness: "claude" }));
+    const got = [first];
+    while (got.at(-1).next != null) got.push((await search(s, file, { seq, deadline_ms: 50, after: got.at(-1).next })).ok);
+    expect(got.at(-1).cursor).not.toEqual(first.cursor);
+    s.clock.step = 0;
+    const [late] = await pages(s, file, { since: first.cursor });
+    s.clock.step = 60;
+    return [late.from, [...found(got).filter((m) => m.n <= late.from), ...late.matches].map((m) => m.n)];
+  };
+  expect(await both(() => appendFileSync(file, turn(61) + turn(62) + turn(63)))).toEqual([59, every(7, 63)]);
+  expect(await both(() => writeFileSync(file, Array.from({ length: 16 }, (_, i) => turn(i + 1, "again-")).join("")))).toEqual([0, [7, 14]]);
 });
 
 test("hello says the search answers at a deadline: revision 2", async () => {

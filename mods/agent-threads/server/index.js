@@ -471,7 +471,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   }
   // Waits for a pull, at most ms, and no longer than the request lives (signal); rejects when
   // the pull failed within that time. The pull itself goes on: it is the session's, not the
-  // request's.
+  // request's. True when it was done in time.
   const pulled = (e, ms, signal = null) => within(pull(e), ms, signal);
   // Waits for a promise, at most ms and no longer than the request lives; rejects when it
   // failed within that time.
@@ -480,7 +480,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     let off = null;
     const timeout = new Promise((r) => { t = later(ms, r); });
     const ended = new Promise((r) => { off = () => r(); signal?.addEventListener("abort", off, { once: true }); });
-    try { await Promise.race([p, timeout, ended]); } finally { cancel(t); signal?.removeEventListener("abort", off); }
+    try { return await Promise.race([p.then(() => true), timeout, ended]) === true; } finally { cancel(t); signal?.removeEventListener("abort", off); }
   }
   // How long a request waits for a read: its wait_ms, and no longer than its deadline.
   const waitOf = (req) => Math.min(req.wait_ms ?? WAIT_DEFAULT, req.deadline_ms ?? DEADLINE_MAX);
@@ -1166,7 +1166,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   async function scan(req, live, gone, signal, end) {
     const e = entryOf(req);
     // The first page reads what is new on disk first, as turns does; a later page goes on from it.
-    if (!e.s.loaded || !req.after) await pulled(e, waitOf(req), signal);
+    const read = (!e.s.loaded || !req.after) && await pulled(e, waitOf(req), signal);
     if (signal?.aborted) return null;
     if (!live()) return gone();
     const limit = req.limit ?? SEARCH_PAGE;
@@ -1227,10 +1227,13 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         late = now() >= end;
       }
     }
-    const cut = late && n < s.turns.length;
+    // What a deadline kept out: turns not looked at, or lines of the file whose read still goes on
+    // (a session held from before is loaded meanwhile, so that alone would not say it).
+    const cut = late && n < s.turns.length && matches.length < limit;
+    const behind = !s.loaded || (!read && e.reading != null);
     // changed: the session moved on while this page was scanned, so its matches can be from
     // two states of it; a search with since set to this page's cursor looks at the difference.
-    return JSON.stringify(reply(req.id, { sv: SEARCH_V, q: req.q, matches, count: matches.length, from, scanned: n, turns: s.turns.length, next: n < s.turns.length ? n : null, cursor, changed: s.version !== version, ...state(e), ...(cut ? { partial: true } : partial(req, e)) }, req.v));
+    return JSON.stringify(reply(req.id, { sv: SEARCH_V, q: req.q, matches, count: matches.length, from, scanned: n, turns: s.turns.length, next: n < s.turns.length ? n : null, cursor, changed: s.version !== version, ...state(e), ...(cut || (req.deadline_ms != null && behind) ? { partial: true } : {}) }, req.v));
   }
 
   // ledger: the Trajectory's rows, totals and filters, made by core/ledger.js as the pane makes
