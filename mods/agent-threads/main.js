@@ -305,6 +305,7 @@ const imgWait = (tries) => IMG_RETRY_MS * 2 ** Math.max(0, (tries ?? 1) - 1);
 // a long transcript several times as fast. A read of new bytes starts at CHUNK again.
 const CHUNK = 2 * 1024 * 1024;
 const READ_CHUNK = 16 * 1024 * 1024;
+const OC_WINDOW = 40; // turns in one call of core/opencode.sh
 const SLICE_MS = 8; // synchronous work before read() yields to the app
 // The opening (openGate): a pane whose list is ready within OPEN_QUIET_MS of its first draw
 // goes straight to it, and paints nothing before; a longer one shows the loading state
@@ -1984,8 +1985,9 @@ export default class Threads extends View {
       // closed, or moved to another session) before the end: this one goes on from its offset.
       const fc = this.current();
       if (this.readFollowing && !this.reading && fc && !readerOf(fc)) {
-        // One of which only the end is shown (endTail) is not read to its end, whatever its size says.
-        if (fc.loaded && !fc.endTail && !(fc.offset < fc.size)) this.readFollowing = false;
+        // One of which only the end is shown (endTail), or whose read did not get to its end
+        // (behind), is not read to its end, whatever its size says.
+        if (fc.loaded && !fc.endTail && !fc.behind && !(fc.offset < fc.size)) this.readFollowing = false;
         else { this.read(cx); cx.notify(); }
       }
       this.poll(cx);
@@ -3250,8 +3252,9 @@ export default class Threads extends View {
     // Its view is counted now: past the budget, the copy is trimmed (a Chat on it) or this pane
     // stands back (joined).
     // One a pane holds only above its current session is not read on, and can have grown since.
-    // Of one with only its end shown yet, the other pane is still to read the rest, and may close first.
-    if (s.loaded && !s.endTail && sharers(s).some((p) => p !== this && p.current() === s)) { this.readFollowing = false; this.shareSeen = null; this.joined(s); cx.notify(); return; }
+    // Of one with only its end shown yet, or read in part (behind), the other pane is still to
+    // read the rest, and may close first.
+    if (s.loaded && !s.endTail && !s.behind && sharers(s).some((p) => p !== this && p.current() === s)) { this.readFollowing = false; this.shareSeen = null; this.joined(s); cx.notify(); return; }
     this.read(cx);
   }
 
@@ -3591,8 +3594,9 @@ export default class Threads extends View {
             if (c.head && !rd.head) rd.head = c.head;
             rd.size = c.size;
             // More of the file is to come after this chunk: no figure is of the whole session until
-            // the read is at its end (endwin.js totalsOf).
-            if (rd === s && rd.offset + chunk < c.size) s.behind = true;
+            // the read is at its end (endwin.js totalsOf). OpenCode's sizes count turns, and a call
+            // reads OC_WINDOW of them at most. Not for a call that found no whole line.
+            if (rd === s && c.used > 0 && rd.offset + (harnessOfFile(s.file) === "opencode" ? OC_WINDOW : chunk) < c.size) s.behind = true;
             // From here until the offset moves, rd holds part of this chunk.
             rd.partial = true;
             if (c.rewind) rewindTail(rd);
