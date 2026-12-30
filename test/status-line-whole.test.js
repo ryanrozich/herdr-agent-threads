@@ -322,6 +322,11 @@ test("at every width the placeholder gives way before the turns and the context,
     // While only the end is read there is room for it at every width a pane has.
     expect(text({ ...known, ...none, turns: null, loading: true }, w)).toEqual([STATUS_LOADING, context]);
   }
+  // A very long session at the width a chat opens at and in a narrow pane: a figure goes whole.
+  const long = { ...known, turns: 12345, tools: 98760, tokens: 2239.8e6, cachePct: 98.8, context: 987654 };
+  expect(text(long, 573)).toEqual(["12,345 turns · 98,760 tool calls", "2.2B tokens · 98.8% cache hit", "988k context"]);
+  expect(text(long, 360)).toEqual(["12,345 turns · 98,760 tool calls", "988k context"]);
+  for (const w of [573, 360]) expect(text({ ...long, ...none, turns: null, loading: true }, w)).toEqual([STATUS_LOADING, "988k context"]);
   expect(text({ ...known, ...none, loading: true }, 900)).toEqual(["3,000 turns", STATUS_LOADING, context]);
   const all = statusWidth(statusGroups({ ...known, ...none, loading: true }, 900));
   expect(text({ ...known, ...none, loading: true }, all - 1)).toEqual(["3,000 turns", context]);
