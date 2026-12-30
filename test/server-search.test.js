@@ -556,7 +556,7 @@ test("a search under way ends with cancel: it answers cancelled, looks at no mor
   const conn = st.srv.connection();
   const sent = async (req) => JSON.parse(await conn.handle({ v: 1, ...req }));
   const caps = (await sent({ id: "h", op: "hello" })).ok.capabilities;
-  expect(caps.search).toEqual({ rev: 1, sv: SEARCH_V, max_q: 1024, limit_default: 2000, limit_max: 20000, wait_max: 25000, wait_default: 20000 });
+  expect(caps.search).toEqual({ rev: 2, sv: SEARCH_V, max_q: 1024, limit_default: 2000, limit_max: 20000, senders_max: 64, rule_chars: 1024, wait_max: 25000, wait_default: 20000 });
   // In the scan's tenth pause the same connection cancels it.
   let cancelled;
   st.at.set(10, async () => { cancelled = await sent({ id: "c", op: "cancel", target: "s" }); });

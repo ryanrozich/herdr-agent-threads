@@ -138,7 +138,7 @@ Reply:
 | `detail` | `max_min`, `max_max` (revision 2) |
 | `calls` | `max_ids` |
 | `follow` | `wait_max`, `page_min`, `page_max` (revision 2, which has `page`) |
-| `search` | `sv`, `max_q`, `limit_default`, `limit_max`, `wait_max`, `wait_default` |
+| `search` | `sv`, `max_q`, `limit_default`, `limit_max`, `wait_max`, `wait_default`; `senders_max`, `rule_chars` (revision 2, which has `senders`) |
 | `senders.check` | `max_max`, `rule_chars`, `wait_max`, `wait_default` |
 | `ledger` | `lv`, `limit_default`, `limit_max`, `max_min`, `max_max`, `wait_max`, `wait_default` |
 | `image` | `max_min`, `max_max` |
@@ -335,13 +335,14 @@ Looks through a session's turns for some words, as the mod's own search does: th
 | `after` | Optional. The `next` of the page before; none for the first page. |
 | `limit` | Optional. The most matches in a page, an integer from 1 to 20,000. 2,000 when not given. |
 | `since` | Optional. The `cursor` of an earlier result's first page. The server then looks only at the turns that changed after it and the ones after them. |
+| `senders` | Optional, revision 2. The client's sender rules, a list (see "Sender rules"; `[]` for none). The reply then says which matches are hidden, by these rules and not the session's. They mark nothing and are kept for no later request, so send them with every page. After a change of them, search again with no `since`. |
 | `sv` | Optional. The search version the client speaks. Any other than the server's is refused with `bad_version`. |
 | `wait_ms` | Optional, as in `open`. |
 
 | Reply field | Value |
 | --- | --- |
 | `sv`, `q` | The search version, and the words as sent. |
-| `matches` | A list of `{ n, in }`: the turn's number, and where the words are (`turn`, `answer` or `question`). A turn that is an agent message with no reply of its own, by the sender rules of the session's last `open`, also has `hidden: true`: the pane does not show it while agent messages are hidden. |
+| `matches` | A list of `{ n, in }`: the turn's number, and where the words are (`turn`, `answer` or `question`). When the request gave `senders`, a turn that is an agent message with no reply of its own by those rules also has `hidden: true`: the pane does not show such a turn while agent messages are hidden. |
 | `count` | How many matches this page holds. |
 | `from` | How many of the session's oldest turns the search left out. 0 for a search of the whole session. With `since`, keep the earlier matches up to turn `from` and take the reply's for the rest. |
 | `scanned` | The last turn looked at. |

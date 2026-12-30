@@ -2372,6 +2372,8 @@ export default class Threads extends View {
       this.sendersSig = ssig; this.senders = rules; this.sendersVer++; this.remark(cx);
       // The server's rows of the turns not held are marked by the rules too: asked for again.
       for (const s of this.sessions ?? []) feedStale(s, 1);
+      // And so is which of a search's matches are hidden.
+      if (this.query) this.askSearch(cx);
     }
   }
 
@@ -3878,6 +3880,14 @@ export default class Threads extends View {
     if (m?.ver === this.senderListVer) return m.list;
     const list = (this.senderList ?? []).map((r) => ({ name: r.name, ...(r.prefix ? { prefix: r.prefix } : {}), ...(r.pattern ? { pattern: r.pattern } : {}), ...(r.on ? {} : { on: false }) }));
     this.feedSendersMemo = { ver: this.senderListVer, list };
+    return list;
+  }
+  // The ones of them that run, for a search (search.js setRules).
+  searchSenders() {
+    const m = this.searchSendersMemo;
+    if (m?.ver === this.senderListVer) return m.list;
+    const list = (this.senderList ?? []).filter((r) => r.rule && r.on).map((r) => (r.prefix ? { prefix: r.prefix } : { pattern: r.pattern }));
+    this.searchSendersMemo = { ver: this.senderListVer, list };
     return list;
   }
   // The sessions whose older rows a pull is due for now.
@@ -11700,6 +11710,7 @@ export default class Threads extends View {
     for (const s of this.sessions) {
       if (!searchOn(s)) continue;
       const search = (this.srvSearch ??= new ServerSearch());
+      search.setRules(this.searchSenders());
       const stamp = searchStamp(s);
       if (!search.wants(s.file, q, stamp)) {
         // Only the gap between asks is in the way, and no search is out to ask after: asked

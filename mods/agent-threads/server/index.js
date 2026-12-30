@@ -13,7 +13,7 @@ import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { agentReplied, apply, matchPlace, searchHead, newSession, remarkSenders } from "../core/turns.js";
+import { apply, hiddenBy, matchPlace, searchHead, newSession, remarkSenders } from "../core/turns.js";
 import { CHUNK, READ_CHUNK, readSession } from "../core/read.js";
 import { turnBy } from "../core/held.js";
 import { ALL_ROWS, agentWritesEnds, filterRows, ledgerItems, ledgerJoin, ledgerTotals, ledgerTurn, readingTurn, sessionHasEnds } from "../core/ledger.js";
@@ -1164,9 +1164,10 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!live()) return gone();
     const limit = req.limit ?? SEARCH_PAGE;
     const matches = [];
-    // hidden: an agent's message with no reply of its own, which a pane that hides agent
-    // messages does not show (ui.js isShown).
-    const found = (t, n, place) => matches.push({ n, in: place, ...(t.agent && !agentReplied(t, s.turns) ? { hidden: true } : {}) });
+    // The request's own sender rules, not the session's: the search only answers by them, so
+    // two clients with rules of their own do not mark the session over each other.
+    const rules = req.senders != null ? parseSenders(req.senders).rules : null;
+    const found = (t, n, place) => matches.push({ n, in: place, ...(rules && hiddenBy(rules, t, s.turns) ? { hidden: true } : {}) });
     let s = e.s;
     const version = s.version;
     // The state the scan starts from: a later search with it as since looks at what changed.

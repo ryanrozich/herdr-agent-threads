@@ -5,13 +5,14 @@
 // view(key, q, stamp) is what the pane draws a search from, or null when the server has
 // nothing for that query (the pane then searches by itself, as it does with no server):
 // { set, hidden, upTo, pending }. set holds the matching turn numbers, the whole session's: a
-// pane that let go of its oldest turns adds how many went to its own turn's number (turnMatch's
-// off). hidden holds the ones of set the server says are agent messages with no reply of their
-// own, which a pane that hides agent messages does not show; an older server says none. For exactly this state of the session, upTo is null. For an older state of it (a live
-// session moves on at each write), upTo is how many turns that result covers: the pane looks
-// at the turns after them by itself, a handful, until the next result is in. pending is true
-// while the first search for the query is out: set is what its pages have brought so far, and
-// the pane says it is still searching instead of walking the session in a draw.
+// pane that let go of its oldest turns adds how many went to its own turn's number
+// (turnMatch's off). hidden holds the ones of set the server says are agent messages with no
+// reply of their own, which a pane that hides agent messages does not show; an older server
+// says none. For exactly this state of the session, upTo is null. For an older state of it (a
+// live session moves on at each write), upTo is how many turns that result covers: the pane
+// looks at the turns after them by itself, a handful, until the next result is in. pending is
+// true while the first search for the query is out: set is what its pages have brought so
+// far, and the pane says it is still searching instead of walking the session in a draw.
 // get(key, q, stamp) is the set for exactly that query and state, or null.
 //
 // fetch(key, q, stamp, send, need) asks the server, page by page, and resolves true once a
@@ -71,6 +72,16 @@ export class ServerSearch {
     if (e.job && e.job.q === q) return { set: e.job.set, hidden: e.job.hidden, upTo: null, pending: true };
     return null;
   }
+  // The pane's sender rules (a settings file's list), sent with each search from here on, by
+  // which the server says which matches are hidden. New ones ask for every result again, whole;
+  // the ones held are drawn from until then.
+  setRules(list) {
+    const sig = JSON.stringify(list);
+    if (sig === this.rulesSig) return;
+    this.rulesSig = sig;
+    this.rules = list;
+    for (const e of this.byKey.values()) Object.assign(e, { stamp: null, cursor: null, job: null, asked: null });
+  }
   // Whether fetch would ask now: no result and no running search for this query and state,
   // and the last one for it not started within the gap.
   wants(key, q, stamp) {
@@ -111,7 +122,7 @@ export class ServerSearch {
         let after = 0, first = null, moved = false, turns = 0, set = null, hidden = null;
         for (let page = 0; ; page++) {
           if (page >= MAX_PAGES) return false;
-          const ok = await send({ q, stream: this.stream, seq: job.seq, after, sv: SEARCH_SV, ...(since && !after ? { since } : {}) });
+          const ok = await send({ q, stream: this.stream, seq: job.seq, after, sv: SEARCH_SV, ...(since && !after ? { since } : {}), ...(this.rules ? { senders: this.rules } : {}) });
           // The session's entry was let go of meanwhile (drop, clear, or pushed out by newer ones): no further page.
           if (this.byKey.get(key) !== e || e.job !== job) return false;
           if (!ok || ok.sv !== SEARCH_SV || !Array.isArray(ok.matches)) return false;
@@ -127,7 +138,7 @@ export class ServerSearch {
             first = ok.cursor ?? null;
           } else if ((ok.cursor?.seq ?? null) !== (first?.seq ?? null)) moved = true;
           if (ok.changed) moved = true;
-          for (const m of ok.matches) if (Number.isInteger(m?.n)) { set.add(m.n); if (m.hidden) hidden.add(m.n); else hidden.delete(m.n); }
+          for (const m of ok.matches) if (Number.isInteger(m?.n)) { set.add(m.n); if (m.hidden) hidden.add(m.n); }
           if (!kept) Object.assign(job, { set, hidden });
           turns = ok.turns;
           if (ok.next == null) break;
