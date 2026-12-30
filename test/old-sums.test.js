@@ -330,3 +330,22 @@ test("a question whose pane closed without an end is asked by another pane, and 
   await b.p.asks[0];
   expect(sumsBefore(s).tools).toBe(9);
 });
+
+test("a question lost on the way is asked again after its time, and its late end leaves the newer one be", async () => {
+  const s = held();
+  let end;
+  const lost = pane(io(null, { ask: () => new Promise((r) => { end = r; }) }));
+  sumsMoved(s);
+  checkSums(s, lost.p, lost.cx);
+  sumsMoved(s);
+  const b = pane(io(null, { ask: () => new Promise(() => {}) }));
+  const was = Date.now;
+  Date.now = () => was() + 151000;
+  try { checkSums(s, b.p, b.cx); } finally { Date.now = was; }
+  expect(b.p.asks.length).toBe(1);
+  end(null);
+  await lost.p.asks[0];
+  sumsMoved(s);
+  checkSums(s, b.p, b.cx);
+  expect(b.p.asks.length).toBe(1);
+});
