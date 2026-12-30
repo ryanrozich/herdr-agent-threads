@@ -203,8 +203,8 @@ case $harness in
     ;;
   antigravity)
     # Antigravity: calls have no ids. "s<step>.<i>" is the planner step's i-th tool call, and
-    # its result is the GENERIC step at <step> + 1 + i, whose text starts with "Created At:" and
-    # "Completed At:" lines (the times; left out of the output). A status is read in any case.
+    # its result is the GENERIC or CODE_ACTION step at <step> + 1 + i, whose text may start with
+    # "Created At:" and "Completed At:" lines (the times; left out of the output). A status is read in any case.
     # A step still RUNNING or PENDING is no result yet: it prints no out line. A step with
     # status ERROR or FAILED failed (err true), and keeps its error when it has no text. Any
     # other status leaves err null: a DONE step does not say whether its command exited 0, so
@@ -223,7 +223,7 @@ case $harness in
              in: ((.args // {}) | if type == "object" then (.CommandLine // .Path // .query // .Query // .Url // .Message // .TaskId // tojson) else . end | tostring | .[0:400])},
             (select($ENV.THREADS_DETAIL == "1") | (.args // {}) | (if type == "object" and (.CommandLine | type) == "string" then .CommandLine elif type == "string" then . else tojson end) | whole($w.id)),
             (select($ENV.THREADS_ARGS == "1") | {id: $w.id, k: "args", args: ((.args // {}) | if type == "object" then . else {value: .} end)})
-        elif $l.type == "GENERIC" and ($l | st | . != "RUNNING" and . != "PENDING") then
+        elif ($l.type == "GENERIC" or $l.type == "CODE_ACTION") and ($l | st | . != "RUNNING" and . != "PENDING") then
           ($results[$l.step_index | tostring] // [])[] | . as $w
           | ($l | st | . == "ERROR" or . == "FAILED") as $failed
           | (($l.content // "") | tostring | split("\n")) as $lines
