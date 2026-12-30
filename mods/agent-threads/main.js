@@ -12546,8 +12546,7 @@ export default class Threads extends View {
       o.v = v;
       // With the turns the memory budget let go of as the session was read (budget.js trim).
       const gone = countsBefore(s);
-      const shown = this.statusStats();
-      const st = gone ? sumsStats(addSums(gone.sums, this.statusMemo.sums)) : shown;
+      const st = this.statusStats();
       const turns = s.turns.length + (gone?.turns ?? 0);
       let prompts = gone?.prompts ?? 0;
       for (const t of s.turns) if (isPrompt(t)) prompts++;
@@ -15028,14 +15027,14 @@ export default class Threads extends View {
       const sums = turnSums(s.turns, k, s.turns.length, base);
       this.statusMemo = { v, s, list: s.turns, stable: k, mark: s.turns[k - 1] ?? null, base, sums, stats: sumsStats(sums) };
     }
-    return { turns: c.shownCur + droppedOf(s), hidden: c.hiddenCur, ...this.statusMemo.stats };
+    // With the turns the memory budget let go of (budget.js trim), while every one of them was
+    // counted; without, the figures are of the turns held, and say so (note).
+    const gone = countsBefore(s);
+    const stats = gone ? sumsStats(addSums(gone.sums, this.statusMemo.sums)) : this.statusMemo.stats;
+    const note = gone ? "" : shownNote(s);
+    return { turns: c.shownCur + droppedOf(s), hidden: c.hiddenCur, ...stats, ...(note ? { note } : {}) };
   }
-  // The totals are of the turns held: a session held in part says so after its tokens.
-  statusGroupsShown() {
-    const note = shownNote(this.current());
-    const groups = statusGroups(this.statusStats(), this.pw());
-    return note ? groups.map((g) => (g.key === "tokens" ? { ...g, text: `${g.text}${note}` } : g)) : groups;
-  }
+  statusGroupsShown() { return statusGroups(this.statusStats(), this.pw()); }
   statusRow(t) {
     const groups = this.statusGroupsShown();
     return h_flex().id("th-status").flex_none().h(STATUS_H).px(12).gap(18).items_center().justify_center().overflow_hidden()

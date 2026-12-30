@@ -190,7 +190,8 @@ export function fitHints(hints, width, gap = 10, pad = 26) {
 // not record (Cursor's tokens) is left out, never shown as 0. In a narrow pane, what gives way
 // first: the cache hit, the hidden count, the tokens; then "tool calls" shortens to "tools",
 // then the tool count goes, then the ring and percent, then the turns. The context count
-// always stays, and without one the turns do.
+// always stays, and without one the turns do. note: what the tool calls and tokens are of, where
+// that is not the whole session, as the turns beside them are (endwin.js shownNote).
 const STATUS = { char: 6.3, icon: 17, gap: 18, pad: 24 };
 const n = (x) => x.toLocaleString();
 const many = (x, w) => `${n(x)} ${w}${x === 1 ? "" : "s"}`;
@@ -208,9 +209,10 @@ export function statusGroups(s, width) {
   const context = s.context != null;
   const on = { turns: true, hidden: s.hidden > 0, tools: s.tools > 0, tokens: s.tokens != null, cache: s.cachePct != null, ring: context && s.contextPct != null };
   let short = false;
+  const note = s.note ?? "";
   const build = () => [
-    { key: "turns", icon: "messages", text: on.turns ? [many(s.turns, "turn"), on.hidden ? `${n(s.hidden)} hidden` : null, on.tools ? many(s.tools, short ? "tool" : "tool call") : null].filter(Boolean).join(" · ") : "" },
-    { key: "tokens", icon: "database", text: [on.tokens ? `${fmtTokens(s.tokens)} tokens` : null, on.tokens && on.cache ? `${fmtPct(s.cachePct)} cache hit` : null].filter(Boolean).join(" · ") },
+    { key: "turns", icon: "messages", text: on.turns ? [many(s.turns, "turn"), on.hidden ? `${n(s.hidden)} hidden` : null, on.tools ? `${many(s.tools, short ? "tool" : "tool call")}${note.replace(/ turns$/, "")}` : null].filter(Boolean).join(" · ") : "" },
+    { key: "tokens", icon: "database", text: [on.tokens ? `${fmtTokens(s.tokens)} tokens` : null, on.tokens && on.cache ? `${fmtPct(s.cachePct)} cache hit` : null].filter(Boolean).join(" · ") + (on.tokens ? note : "") },
     // The tokens in the context window, for every agent that records them. Where the count
     // states the window (Codex), the percent too, behind a ring filled to that share: shown up
     // to 999%, since only a crafted transcript states a window so small that it goes past.
