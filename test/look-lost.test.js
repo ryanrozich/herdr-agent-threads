@@ -254,8 +254,47 @@ test("a new session the pane waits for is still waited for after m1 named no pro
   writeFileSync(record, JSON.stringify({ pid: PID, sessionId: next, cwd: CWD }));
   await lookNow(p, get);
   expect([p.v.res.pendingId, p.v.watchFor]).toEqual([next, next]);
+  // The banner that m1 can't be reached goes: it did answer.
+  p.v.lost = { on: "m1", why: "gone", tries: 3 };
   await lookNow(p, DOWN);
   expect([p.v.res.pendingId, p.v.watchFor, p.v.lost ?? null, p.v.current() === s]).toEqual([next, next, null, true]);
+});
+
+test("one tick of the timer looks once for a session that is waited for, also when m1 named no program", async () => {
+  const { p } = await shown();
+  p.v.res = { ...p.v.res, pendingId: "x", unsure: true };
+  let looks = 0;
+  p.v.resolve = () => { looks++; };
+  later(40000);
+  p.tick(5000);
+  expect(looks).toBe(1);
+});
+
+test("turns that came in after m1 could not be reached are shown while m1 names no program", async () => {
+  machine(() => false);
+  const serve = H.rpcHook;
+  let asked = false;
+  let give;
+  const gate = new Promise((r) => { give = r; });
+  H.rpcHook = async (on, req) => {
+    if (req?.op === "hello") return serve(on, req);
+    asked = true;
+    await gate;
+    return serve(on, req);
+  };
+  const p = open();
+  expect(await waitFor(() => p.v.current() && asked && !p.v.resolving)).toBe(true);
+  // The link drops before the first turn is in, and a lookup finds it so.
+  H.hcWait = Promise.reject(new Error("m1 is not connected"));
+  H.hcWait.catch(() => {});
+  p.v.resolve(p.cx);
+  expect(await waitFor(() => !p.v.resolving)).toBe(true);
+  expect([p.v.res.kind, p.v.res.unreachable]).toEqual(["remote", true]);
+  H.hcWait = null;
+  await lookNow(p, DOWN);
+  give();
+  expect(await waitFor(() => there(p))).toBe(true);
+  expect([p.v.res.unreachable, p.v.res.unsure, p.v.res.ended ?? null]).toEqual([false, true, null]);
 });
 
 test("while m1 names no program a newer session in the same folder does not make the pane's own a guess or an exited one", async () => {
