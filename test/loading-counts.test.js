@@ -101,7 +101,7 @@ test("a session opened at its end counts what it holds, and one that took turns 
 }, 30000);
 
 // OpenCode's last turns come again with each read until they are settled (rewindTail).
-test("OpenCode turns that went before they were settled are not counted twice when they come again", async () => {
+test("OpenCode turns not settled yet stay through a trim, so none is counted twice when they come again", async () => {
   const oc = () => newSession("ses_madeup1", "/made/up/opencode.db#ses_madeup1");
   for (const settled of [4, 0]) {
     const s = oc();
@@ -109,7 +109,7 @@ test("OpenCode turns that went before they were settled are not counted twice wh
     if (settled) apply(s, { k: "settle", id: "a1" });
     add(s, settled, 8);
     cut(s, 2);
-    expect(s.turns.length).toBeLessThan(settled || 8);
+    expect(s.turns.length).toBe(8 - settled);
     rewindTail(s);
     add(s, settled, 8);
     expect(await cardOf(s).then((c) => c.read())).toEqual(await cardOf(add(oc(), 0, 8)).then((c) => c.read()));

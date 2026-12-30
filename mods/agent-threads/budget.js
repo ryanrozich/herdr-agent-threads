@@ -239,14 +239,18 @@ export const startOf = (s) => META.get(s)?.start ?? firstTime(s.turns);
 // Lets go of the oldest turns until the session is at most bytes at weight w, keeping at least
 // the newest turn; the rest are numbered again from 1, so turns[n - 1] stays the turn numbered
 // n. Returns how many went.
+// OpenCode's turns past the last settled one come again with each read by the pane itself (turns.js
+// rewindTail), so one let go would be counted twice: they stay, and a session nearly all unsettled
+// is trimmed less, or not at all. It is asked once a chunk and nothing is built again for a 0.
 export function trim(s, bytes, w) {
   const m = meta(s);
-  if (weigh(m.text, m.fixed, w) <= bytes || s.turns.length < 2) return 0;
+  const most = Math.min(s.turns.length - 1, harnessOfFile(s.file) === "opencode" && !s.srv ? s.settled ?? 0 : Infinity);
+  if (most < 1 || weigh(m.text, m.fixed, w) <= bytes) return 0;
   let k = 0;
   let text = m.text;
   let fixed = m.fixed;
   const calls = callsBy(s);
-  while (k < s.turns.length - 1 && weigh(text, fixed, w) > bytes) {
+  while (k < most && weigh(text, fixed, w) > bytes) {
     const t = s.turns[k++];
     const b = SIZES.get(t) ?? [0, 0];
     text -= b[0];
@@ -281,12 +285,7 @@ export function cutHead(s, k) {
   m.start ??= firstTime(went);
   const dropped = new Set(went);
   // What the turns that went add to the counts so far (countsBefore), while every one is known.
-  // OpenCode's turns past the last settled one come again with the next read (core/turns.js
-  // rewindTail), so one of those is not counted here. A session server gives each turn once.
-  const kept = harnessOfFile(s.file) === "opencode" && !s.srv ? went.slice(0, s.settled ?? 0) : went;
-  if (!m.dropped || m.counts) m.counts = countTurns(kept, m.counts);
-  // Until that read, whose rewind moves the version on, the counts lack that turn (sumsBefore).
-  if (kept.length < went.length) m.short = s.version + 1;
+  if (!m.dropped || m.counts) m.counts = countTurns(went, m.counts);
   // A repeated prompt keeps its count among the whole session's (core/ids.js), so pins match.
   m.ids = carryIds(went, s.turns, m.ids);
   s.version++;
@@ -478,9 +477,8 @@ function lessTurns(old, turns) {
 // a session opened at its end never had its first turns.
 export const countsBefore = (s) => { const c = droppedOf(s) ? META.get(s)?.counts : null; return c && c.prompts != null ? c : null; };
 // The sums of the turns before the ones held, whether they were read here or a server gave them
-// (openTail). null when none are gone or these are not known, or not yet: a trim let go of an
-// OpenCode turn that the next read brings again (cutHead).
-export const sumsBefore = (s) => { const m = droppedOf(s) ? META.get(s) : null; return m?.counts && m.short !== s.version ? m.counts.sums : null; };
+// (openTail). null when none are gone or these are not known.
+export const sumsBefore = (s) => (droppedOf(s) ? META.get(s)?.counts?.sums ?? null : null);
 // s goes on with the turns of its copy t (endwin.js renewIn), as many of them gone: the sums t has
 // are s's where s has none.
 export function takeSums(s, t) {

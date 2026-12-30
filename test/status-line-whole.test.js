@@ -271,7 +271,7 @@ test("a read that fails says nothing is on its way, asks again with pauses, and 
   expect(lineIn(v)).toEqual(await truth(file));
 }, 60000);
 
-test("a turn that a trim let go of and the next read brings again leaves no figure that lacks it", async () => {
+test("a trim lets no turn go that the next read brings again, so the line counts each once", async () => {
   // OpenCode read with no server: the turns past the last settled one come again with each read.
   const s = Object.assign(newSession("ses_madeup1", "/made/up/opencode.db#ses_madeup1"), { loaded: true });
   add(s, 0, 20);
@@ -280,16 +280,20 @@ test("a turn that a trim let go of and the next read brings again leaves no figu
   const says = await lineOf(s);
   const whole = wholeLine(s.turns);
   expect(says()).toEqual(whole);
-  cut(s, 2);
-  expect(budget.droppedOf(s)).toBeGreaterThan(20);
-  expect(says()).toEqual(["23 turns", whole.at(-1)]);
-  // A second trim before that read changes nothing in that.
   cut(s, 1);
-  expect(says()).toEqual(["23 turns", whole.at(-1)]);
+  expect([budget.droppedOf(s), s.turns.length]).toEqual([20, 3]);
+  expect(says()).toEqual(whole);
+  // With nothing left that may go, asking again changes nothing, so no row is built again.
+  const { version } = s;
+  expect([budget.trim(s, 0, 1), budget.trim(s, 0, 1), s.version]).toEqual([0, 0, version]);
   rewindTail(s);
   add(s, 20, 23);
-  expect(says().slice(1)).toEqual(whole.slice(1));
-  expect(says()[0]).toEndWith(" · 23 tool calls");
+  expect(says()).toEqual(whole);
+  expect(s.turns.map((t) => t.n + budget.droppedOf(s))).toEqual([21, 22, 23]);
+  // None settled yet: none goes. Read by a server, each turn comes once, and all but the newest may.
+  const t = add(newSession("ses_madeup2", "/made/up/opencode.db#ses_madeup2"), 0, 5);
+  expect(budget.trim(t, 0, 1)).toBe(0);
+  expect(budget.trim(Object.assign(t, { srv: true }), 0, 1)).toBe(4);
 }, 30000);
 
 test("the hidden count is there only while every turn is held, and the turns are all of them without it", async () => {
