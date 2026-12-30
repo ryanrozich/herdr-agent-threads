@@ -2437,12 +2437,16 @@ export default class Threads extends View {
   setSenders(rules, list, count, cx = null) {
     this.senderCount = count;
     this.senderList = list;
+    const first = this.senderListVer == null;
     this.senderListVer = (this.senderListVer ?? 0) + 1;
     const ssig = JSON.stringify(rules.map((r) => [r.n, r.re.source, r.label]));
-    if (ssig !== (this.sendersSig ?? "[]")) {
+    const changed = ssig !== (this.sendersSig ?? "[]");
+    // The server's rows of the turns not held are marked by the rules too: asked for again. Also
+    // at the first rules read, if none: rows that came before were asked for without any
+    // (feedSenders), so they have the marks another client's rules gave them.
+    if (changed || first) for (const s of this.sessions ?? []) feedStale(s, 1);
+    if (changed) {
       this.sendersSig = ssig; this.senders = rules; this.sendersVer++; this.remark(cx);
-      // The server's rows of the turns not held are marked by the rules too: asked for again.
-      for (const s of this.sessions ?? []) feedStale(s, 1);
       // And so is which of a search's matches are hidden.
       if (this.query) this.askSearch(cx);
     }

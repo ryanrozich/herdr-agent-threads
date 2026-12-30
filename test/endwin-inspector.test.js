@@ -460,3 +460,19 @@ test("with a settings file that is no JSON since the pane opened, the rows of th
   expect(side.feedSenders()).toEqual([{ name: "bot", prefix: "[{name}]" }]);
   expect(side.feedSenders()).toBe(side.feedSenders());
 }, 60000);
+
+test("the first settings read take off the marks another client's sender rules left on rows that came before, also when they have no rule", async () => {
+  const { side, scx, s, st } = await chatAndSide(200);
+  Object.assign(side, { senderList: [], senderListVer: undefined, feedSendersMemo: undefined });
+  expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+  expect(feedOf(s).redo).toBe(0);
+  const at = st.reqs.length;
+  side.applyPrefs("{}");
+  expect(feedOf(s).redo).toBe(1);
+  expect(await checkUntil(side, scx, () => feedReady(s) && !feedOf(s).redo)).toBe(true);
+  expect(st.reqs.slice(at).filter((r) => r.senders != null).map((r) => r.senders)).toEqual([[]]);
+  expect(nos(side)).toEqual(seq(1, 200));
+  // Read again with the same rules: nothing is asked for.
+  side.applyPrefs("{}");
+  expect(feedOf(s).redo).toBe(0);
+}, 60000);
