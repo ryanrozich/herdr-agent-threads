@@ -282,10 +282,15 @@ test("an opening whose answer comes after 150 s is over: it puts nothing in the 
   v.olderWait = [60000];
   v.action("first", cx);
   expect(await ticks(v, cx, () => g.hits === 1)).toBe(true);
+  expect(await waitFor(() => !v.reading)).toBe(true);
+  // As the call that is out set it (heldAsk), whatever a read of the current session did since.
+  v.readWaiting = true;
   winOf(old).again.at = Date.now() - REOPEN_STALL - 1;
   g.release();
   expect(await waitFor(() => winOf(old).again == null)).toBe(true);
   expect([runOf(old), readerOf(old)]).toEqual(["endwin-1", null]);
+  // Nor does it leave its wait for a reply behind in the pane (watchRead).
+  expect([v.reading, v.readWaiting]).toEqual([false, false]);
   expect(prompts(old)).toEqual(range(81, 130));
 });
 
@@ -461,28 +466,6 @@ test("the opening waits for the pane's own read, and does not have a later one t
   v.reading = false;
   v.readWaiting = false;
   expect(v.current()).toBe(now);
-});
-
-test("an opening that failed leaves no wait for a reply behind in its pane", async () => {
-  const { st, v, cx, old } = await above();
-  st.replace();
-  const hook = H.rpcHook;
-  let out = 0;
-  let end;
-  H.rpcHook = (on, req) => {
-    if (out || req.op !== "turns" || req.before != null || !req.file.includes(oldId(old))) return hook(on, req);
-    out++;
-    return new Promise((r) => { end = () => r(failure(req.id, "internal", "made up")); });
-  };
-  v.olderWait = [60000];
-  v.action("first", cx);
-  expect(await ticks(v, cx, () => out === 1)).toBe(true);
-  expect(await waitFor(() => !v.reading)).toBe(true);
-  // As the call that is out set it (heldAsk), whatever a read of the current session did since.
-  v.readWaiting = true;
-  end();
-  expect(await waitFor(() => winOf(old).again == null)).toBe(true);
-  expect(v.readWaiting).toBe(false);
 });
 
 test("a page that comes for one pane ends the stop in the others", async () => {
