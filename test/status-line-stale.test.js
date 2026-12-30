@@ -8,9 +8,9 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { countsBefore, cutHead, droppedOf, freshSums, measure, staleSums, sumsBefore } from "../mods/agent-threads/budget.js";
+import { countsBefore, cutHead, droppedOf, freshSums, measure, staleSums, sumsBefore, takeSums } from "../mods/agent-threads/budget.js";
 import { addSums, apply, newSession, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
-import { loadOlder, openEnd } from "../mods/agent-threads/endwin.js";
+import { loadOlder, openEnd, renewIn } from "../mods/agent-threads/endwin.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { capabilities, fromWire } from "../mods/agent-threads/server/protocol.js";
 import { STATUS_LOADING } from "../mods/agent-threads/ui.js";
@@ -93,8 +93,8 @@ function openCode() {
   user(6);
   return { path, step: () => { said("b5", 5, 50700, "tool-calls", 5000); call("b5", "c2"); } };
 }
-async function openHeld() {
-  const oc = openCode();
+// limit: how many turns the pane holds. sums: whether the server gives those of the turns before a page.
+async function openHeld({ oc = openCode(), limit = 1, sums = true } = {}) {
   const srv = createServer({ hash: "stale" });
   servers.push(srv);
   const io = {
@@ -102,12 +102,13 @@ async function openHeld() {
     async ask(f) {
       const r = JSON.parse(await srv.handle({ id: 1, v: 1, op: "turns", harness: "opencode", file: `${oc.path}#${SID}`, db: oc.path, oid: SID, wait_ms: 15000, ...f }));
       if (r.error) throw Object.assign(new Error(r.error.message), r.error);
+      if (!sums && r.ok.rest) delete r.ok.rest.sums;
       return r.ok;
     },
   };
   const s = Object.assign(newSession(SID, `${oc.path}#${SID}`, "m1"), { srv: true });
-  expect(await openEnd(s, io, 1)).toBe("page");
-  expect([droppedOf(s), s.turns.length]).toEqual([5, 1]);
+  expect(await openEnd(s, io, limit)).toBe("page");
+  expect([droppedOf(s), s.turns.length]).toEqual([6 - limit, limit]);
   const says = () => { const a = sumsBefore(s); const c = a && sumsStats(addSums(a, turnSums(s.turns))); return c && [c.tools, c.tokens]; };
   const truth = async () => { const c = sumsStats(turnSums((await io.ask({ since: null })).turns.map(fromWire))); return [c.tools, c.tokens]; };
   return { oc, io, s, says, truth };
@@ -133,6 +134,31 @@ test("an older page made after an OpenCode turn in it changed leaves the figures
   expect(says()[0]).toBe(2);
 });
 
+// A server from before turns revision 5: the pane read every turn and let the older ones go.
+test("an older page with no sums leaves an OpenCode session's figures out, not wrong", async () => {
+  const { oc, io, s, says, truth } = await openHeld({ limit: 6, sums: false });
+  measure(s);
+  expect(cutHead(s, 5)).toBe(5);
+  expect(says()).toEqual(await truth());
+  oc.step();
+  expect(await loadOlder(s, io, 1)).toBe("came");
+  expect([droppedOf(s), says()]).toEqual([4, null]);
+});
+
+for (const [name, sums] of [["takes the figures the new server gives", true], ["leaves the figures out when the new server gives none", false]]) {
+  test(`a server replaced as an OpenCode turn before the ones held changed: the pane ${name}`, async () => {
+    const { oc, s, says, truth } = await openHeld();
+    const before = says();
+    oc.step();
+    const { s: t } = await openHeld({ oc, sums });
+    renewIn({ sessions: [s], follow: true, current: () => s, trimmedAll: () => {}, restartView: () => {} }, s, t);
+    expect([droppedOf(s), s.turns.length]).toEqual([5, 1]);
+    const now = await truth();
+    expect(now).not.toEqual(before);
+    expect(says()).toEqual(sums ? now : null);
+  });
+}
+
 test("in the other agents a changed turn before the ones held leaves the figures, and a page keeps the count of prompts", () => {
   const made = (file) => {
     const s = newSession("made-up", file);
@@ -148,6 +174,17 @@ test("in the other agents a changed turn before the ones held leaves the figures
   expect([sumsBefore(s).tools, countsBefore(s).prompts, countsBefore(s).turns]).toEqual([9, 3, 3]);
   freshSums(s, null);
   expect(sumsBefore(s).tools).toBe(9);
+  // A server that is replaced: known figures stay, and unknown ones come with the copy's.
+  const copy = made("/made/up/a.jsonl");
+  takeSums(s, copy);
+  expect(sumsBefore(s).tools).toBe(9);
+  // In OpenCode the copy's come, and the count of prompts stays the pane's own.
+  const o = made("/made/up/opencode.db#ses_1");
+  const p = made("/made/up/opencode.db#ses_1");
+  freshSums(p, { ...sumsBefore(p), tools: 7 });
+  expect(sumsBefore(o).tools).toBe(3);
+  takeSums(o, p);
+  expect([sumsBefore(o).tools, countsBefore(o).prompts, countsBefore(o).turns]).toEqual([7, 3, 3]);
 });
 
 // The pane's own read. Its file is given an OpenCode name once it is open, and its requests are sent
