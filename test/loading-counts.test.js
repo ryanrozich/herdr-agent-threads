@@ -302,7 +302,8 @@ test("the sums the list's first draw needs are made while the card shows, and a 
   cut(c, 200);
   add(c, 300, 500);
   expect(c.turns.length).toBeGreaterThan(300);
-  expect(other.v.statusStats()).toMatchObject(sessionStats(c.turns));
+  expect(other.v.heldSums(c).stats).toEqual(sessionStats(c.turns));
+  expect(other.v.statusStats()).toMatchObject(sessionStats(made(500).turns));
   // With nothing summed before: a stop at turn 700 costs one step.
   card.v.statusMemo = null;
   const again = watched(s, "tools", { stop: 700 });
