@@ -375,7 +375,8 @@ async function tailWithout390() {
   const m = fakeMachine("m1");
   const file = claudeOn(m, session(400, { reply: (k) => `reply ${k} ${(k === 390 ? "y" : "x").repeat(k === 390 ? 70000 : 2000)}` }));
   const held = heldRead(256 * 1024);
-  endServer("m1", { opts: held.opts, max: 65536 });
+  // A server from before a page is held to bytes: a newer one sends that turn whole (fill).
+  endServer("m1", { opts: held.opts, max: 65536, rev: 3 });
   const { v } = await paneOn("m1/t4", (x) => x.current()?.loaded && x.current().endTail);
   const { v: w } = await secondPane("m1/t4");
   const s = v.current();
