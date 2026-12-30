@@ -211,7 +211,7 @@ export function feedReady(s, cut = droppedOf(s)) {
 export function feedGroup(s, n) {
   const f = FEEDS.get(s);
   const g = f?.groups[n];
-  return g?.head && !(f.redo && n >= f.redo) && !f.subs.has(n) && !g.steps.some((r) => r.sub) ? g : null;
+  return g?.head && !(f.redo && n >= f.redo) && !(f.late && n >= f.late) && !f.subs.has(n) && !g.steps.some((r) => r.sub) ? g : null;
 }
 // How many of the oldest turns of s are not listed, for lack of room in the window's budget.
 export function feedLeft(s, cut = droppedOf(s)) {

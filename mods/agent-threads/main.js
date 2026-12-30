@@ -4135,7 +4135,7 @@ export default class Threads extends View {
   feedKeys(s, si, k, before) {
     if (before && !(k > 0 && this.fedBy(s))) return;
     if (!before && k < 0) {
-      if (this.turnLedger && harnessOfFile(s.file) !== "opencode" && (agentWritesEnds(this.agent().key) || this.sessionEnds(s))) this.ledgerKept = (this.ledgerKept ?? 0) + keepFed(this.turnLedger, s, si, -k);
+      if (this.traj && this.turnLedger && harnessOfFile(s.file) !== "opencode" && (agentWritesEnds(this.agent().key) || this.sessionEnds(s))) this.ledgerKept = (this.ledgerKept ?? 0) + keepFed(this.turnLedger, s, si, -k);
       feedTidy(s);
     }
     const cut = droppedOf(s);
@@ -4429,6 +4429,8 @@ export default class Threads extends View {
     forgetWin(s);
     forgetSize(s);
     forgetSize(t);
+    // The rows its server gave may be of another file: none is used on for these turns (keepFed).
+    feedReset(s);
     const version = Math.max(s.version, t.version) + 1;
     Object.assign(s, t, { reason: s.reason, version, partial: false, clock: s.clock, senders: s.senders, srv: false, cursor: null });
     delete s.vbase;
@@ -4487,7 +4489,7 @@ export default class Threads extends View {
   // so a turn that goes is in a cycle with them, which QuickJS frees only when it collects, and at
   // the memory guard's budget that comes close to the VM's limit (budget.js BUDGET). So the map is
   // made again with the rows of the turns still held. gone: a session whose rows are all out of
-  // date (a trim or a page renumbered its turns, or it is read again); its rows go too.
+  // date (a trim renumbered its turns, or it is read again); its rows go too.
   sweepLedger(gone = null) {
     const old = this.turnLedger;
     if (!old) return;
@@ -4504,7 +4506,8 @@ export default class Threads extends View {
   shiftKeys(si, k) {
     const s = this.sessions[si];
     // Turns that came (k below 0) leave the rows of the ones held as they are, but for their numbers.
-    if (!(k < 0)) this.sweepLedger(s);
+    // A Chat back from its own Inspector lets them go.
+    if (!(k < 0) || !this.traj) this.sweepLedger(s);
     this.moveKeys((x) => shiftKey(x, si, k, apartOf(s?.turns)));
   }
   // The same walk for any rewrite of a key, sh: the key's new text, or null for a turn that went.

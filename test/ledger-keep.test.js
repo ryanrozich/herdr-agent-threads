@@ -6,7 +6,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { contentOf, droppedOf } from "../mods/agent-threads/budget.js";
+import { contentOf, cutHead, droppedOf } from "../mods/agent-threads/budget.js";
 import { feedGroup, feedOf, feedReady, isOld } from "../mods/agent-threads/ledgerfeed.js";
 import { pageOlder } from "../mods/agent-threads/endwin.js";
 import { claudeOn, cleanup, CWD, endServer, ID, idle, paneOn, promptLine, replyLine, waitFor } from "./endwin-harness.js";
@@ -107,12 +107,17 @@ test("turns let go take their rows along, and the ones that stay get rows of the
   await page(v, cx, s, 70);
   whole(v, cx);
   const want = plain(whole(v, cx).rows);
-  const gone = s.turns[0];
+  const [gone, stays] = [s.turns[0], s.turns.at(-1)];
+  const n = stays.n;
   expect(v.turnLedger.has(gone)).toBe(true);
-  v.shiftKeys(0, 5);
+  const k = cutHead(s, 5);
+  v.trimmedAll(s, k);
+  expect([k > 0, stays.n]).toEqual([true, n - k]);
   expect(v.turnLedger.has(gone)).toBe(false);
-  v.ledgerMemo = null;
-  expect(plain(whole(v, cx).rows)).toEqual(want);
+  // The turns let go are listed from the server again, the others under their numbers now.
+  const rows = plain(whole(v, cx).rows.filter((r) => r.turn));
+  expect(rows).toEqual(plain(anew(v, cx).rows.filter((r) => r.turn)));
+  expect(rows.map((r) => r.text)).toEqual(want.slice(-rows.length).map((r) => r.text));
 });
 
 test("the server's rows are not used on for a turn that may have changed, has a subagent, or is not here", async () => {

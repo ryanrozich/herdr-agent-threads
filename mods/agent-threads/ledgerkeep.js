@@ -24,6 +24,14 @@ export function renumbered(out, turn, si, cut) {
 // Whether rows kept (an entry of a pane's turnLedger) are still those of the turn, but for its number.
 export const keptAs = (kept, turn, si, ends, agentVer) => Boolean(kept) && kept.si === si && kept.v === contentOf(turn) && kept.ends === ends && (!kept.sub || kept.agentVer === agentVer);
 
+// Whether a server's rows g mark turn t as this window does: another client of that server can
+// have given it other sender rules (core/ledger.js: the heading's agent, its message's sender and rule).
+export function marksAs(g, t) {
+  const r = g.steps[0];
+  if (g.head.agent !== Boolean(t.agent)) return false;
+  return r?.notice === true || ((r?.sender ?? null) === ((t.agent && t.sender?.name) || null) && (r?.rule === true) === Boolean(t.agent && t.sender?.rule != null));
+}
+
 // k turns came before the ones held of s, which is session si of a pane: the rows its server gave
 // for them are kept with the turns in ledger (turnLedger), to be numbered when the list is made.
 // Only a finished turn's with no subagent, whose rows can change no more. Returns how many.
@@ -33,7 +41,7 @@ export function keepFed(ledger, s, si, k) {
   for (let i = 0; i < k; i++) {
     const turn = s.turns[i];
     const g = turn?.done && !ledger.has(turn) ? feedGroup(s, cut + turn.n) : null;
-    if (!g) continue;
+    if (!g || !marksAs(g, turn)) continue;
     ledger.set(turn, { si, out: { head: g.head, steps: g.steps }, v: contentOf(turn), ends: true, cut: null, sub: false, agentVer: s.agentVer });
     n++;
   }
