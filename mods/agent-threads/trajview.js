@@ -463,7 +463,7 @@ export class TrajViewMethods {
     const rcols = mark.form === "word" ? { ...cols, markW: mark.w } : cols;
     const at = home();
     // The first draw shows the selected row (the newest heading when none is selected).
-    if (!this.tscrolled && shown.length) { this.tscrolled = true; this.tscrollTo ??= sel; }
+    if (!this.tscrolled && shown.length) { this.tscrollTo ??= sel; this.tscrolled = true; }
     // The list grew since: the newest turns alone until the first build ends, the turns read so
     // far until the read does. At the end of each, once, the selected row is shown again, unless
     // the reader moved the list or the selection meanwhile.
@@ -472,9 +472,9 @@ export class TrajViewMethods {
     const first = !this.tbuilt;
     const readDone = built && !this.unread() && !this.ledgerJob;
     if (built && (!this.tbuilt || (readDone && !this.tread))) {
+      if (!this.tmoved) this.tscrollTo ??= sel;
       this.tbuilt = true;
       if (readDone) this.tread = true;
-      if (!this.tmoved) this.tscrollTo ??= sel;
     }
     // A new turn came in after the newest one this list had (that one is still in the session, so
     // not a pick or a restart), with the reader at the list's newest: the list shows it, selected.
@@ -527,7 +527,6 @@ export class TrajViewMethods {
     }
     if (!this.ledgerShown?.partial) this.tanchor = null;
     if (goTo) {
-      this.tscrollTo = null;
       // Now, and again once the list has its size (a timer asked for in a draw may not run
       // before the list is laid out at a new width).
       if (j >= 0) {
@@ -541,6 +540,8 @@ export class TrajViewMethods {
           cx.notify();
         });
       }
+      // Let go of last: a draw Herdr stops before this asks again.
+      this.tscrollTo = null;
     }
     // Whether this frame draws a detail under the list (trajFrame), for the room they share (noteRoom).
     const under = !right && this.detailOpen() && Boolean(shown[i]);
@@ -578,9 +579,12 @@ export class TrajViewMethods {
         if (takes) this.tlBase = base;
         cx.notify();
       })
-      .on_scroll_wheel(() => {
+      .on_scroll_wheel((e) => {
         // Not covered(): the opening draws nothing over the Trajectory (timelineView).
         if (this.settingsOpen || this.keysOpen) return;
+        // Down from the list's end, which a trim's build goes back to (keepTop), is no move: a wheel
+        // runs on for a while after the reader let go of it.
+        if (this.tback?.end && Number(e?.delta?.y) < 0) return;
         this.trajMoved();
       })
       .child(v_virtual_list("th-traj-list", shown.length, LEDGER_ROW, (j) => shown[j]?.key ?? `gone:${j}`,
