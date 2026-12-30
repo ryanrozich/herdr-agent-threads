@@ -7,6 +7,7 @@ setup();
 
 const LIST_H = 600;
 const TOP_BAND = 32; // shared.js
+const PLACE = TOP_BAND - 1; // where a tall turn lands (main.js landTall)
 const TALL = new Set([1, 40, 50, 60, 100]);
 const words = (i) => Array.from({ length: 40 }, (_, k) => `Line ${k} of the long reply ${i}.`).join("\n\n");
 const turn = (i) => {
@@ -63,10 +64,11 @@ for (const [how, from, to] of [["number", 20, 50], ["number", 80, 50], ["home", 
       const seen = places(v, cx, sim, to);
       expect(v.sel).toBe(`0:${to}`);
       expect(where(sim, to).h).toBeGreaterThan(LIST_H);
-      // On screen in every frame, and under the floating top from the second on.
-      expect(seen[0]).toBeGreaterThanOrEqual(TOP_BAND);
+      // On screen in every frame (going up, the first has it at the list's edge), and under the
+      // floating top from the second on. The first turn is as far down as the list starts.
+      expect(seen[0]).toBeGreaterThanOrEqual(0);
       expect(seen[0]).toBeLessThan(LIST_H / 2);
-      expect([...new Set(seen.slice(1))]).toEqual([TOP_BAND]);
+      expect([...new Set(seen.slice(1))]).toEqual([to === 1 ? TOP_BAND : PLACE]);
     }, 60000);
   }
 }
@@ -84,7 +86,7 @@ test("steps down with a key held show each tall turn's question, and the draw af
     v.command("next", cx);
     draw(v, cx);
     // No timer of the landing has run: the key repeats before.
-    if (n === 50) expect(where(sim, 50).y).toBe(TOP_BAND);
+    if (n === 50) expect(where(sim, 50).y).toBe(PLACE);
   }
   expect(v.sel).toBe("0:51");
   cx.flush(48);
@@ -98,7 +100,7 @@ test("a jump that waited, with its turn held on screen meanwhile, lands on the q
   const { v, cx, sim } = await chat(80);
   go(v, cx, 50);
   v.scrollTo.held = true;
-  expect(places(v, cx, sim, 50).at(-1)).toBe(TOP_BAND);
+  expect(places(v, cx, sim, 50).at(-1)).toBe(PLACE);
 }, 60000);
 
 test("a turn that fits the list but not the room under the floating top is not put under it", async () => {
@@ -106,7 +108,7 @@ test("a turn that fits the list but not the room under the floating top is not p
   go(v, cx, 60);
   const y = places(v, cx, sim, 60).at(-1);
   const { h } = where(sim, 60);
-  expect([h < LIST_H, h > LIST_H - TOP_BAND, y]).toEqual([true, true, TOP_BAND]);
+  expect([h < LIST_H, h > LIST_H - TOP_BAND, y]).toEqual([true, true, PLACE]);
 }, 60000);
 
 test("the line over an agent's message comes along, and counts to the turn's height", async () => {
@@ -117,7 +119,7 @@ test("the line over an agent's message comes along, and counts to the turn's hei
   const line = keys.indexOf("0:40") - 1;
   expect([v.rows()[line].kind, v.rows()[line].turnKey]).toEqual(["afold", "0:40"]);
   const { y, h } = where(sim, 40);
-  expect(y).toBe(TOP_BAND + sizes[line]);
+  expect(y).toBe(PLACE + sizes[line]);
   // It fits without the line, and not with it.
   expect([h <= LIST_H - TOP_BAND, h + sizes[line] > LIST_H - TOP_BAND]).toEqual([true, true]);
 }, 60000);

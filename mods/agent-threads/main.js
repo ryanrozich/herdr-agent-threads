@@ -8332,8 +8332,13 @@ export default class Threads extends View {
     const pre = this.slotPre(slots);
     this.landAt(slots, Math.min(pre[top], Math.max(this.offNow(), pre[j + 1] - this.listH)), cx);
   }
-  // A turn taller than the list (tallTop): its top at the list's, clear of the floating top.
-  landTall(slots, top, cx) { this.landAt(slots, Math.max(0, this.slotPre(slots)[top] - (this.floating() ? TOP_BAND : 0)), cx); }
+  // A turn taller than the list (tallTop): its top at the list's, clear of the floating top but for
+  // 1 px. Row 0, as high as that top, keeps 1 px (anchorPlan): with none to spare the lift would
+  // be one of hundreds of px, and the frame it lasts shows another turn.
+  landTall(slots, top, cx) {
+    const want = this.slotPre(slots)[top] - (this.floating() ? TOP_BAND - 1 : 0);
+    this.landAt(slots, want > 1 ? want : 0, cx);
+  }
   // Whether rows top to i, a turn and what comes along with it (landTop), are taller than the list
   // has room for: centred, its question would be above the top edge. Not known before the list's
   // first layout.
@@ -8345,6 +8350,8 @@ export default class Threads extends View {
   // by when the list goes up.
   landAt(slots, want, cx) {
     const plan = anchorPlan(this.slotPre(slots), want, this.offNow(), this.listH);
+    // At the start already: asked for all the same, in place of an ask this draw made before (held).
+    if (!plan && want < 0.5) this.ownAsk(0, "top");
     if (!plan) return;
     if (plan.end) { this.askEnd(); return; }
     if (plan.lift || plan.slot) { this.anchorLift = plan.lift; this.anchorSlot = plan.slot ?? null; this.fitKey = null; this.after(cx, 0, (cx) => cx.notify()); }
@@ -10056,6 +10063,8 @@ export default class Threads extends View {
         let i = at < 0 ? steps.length : at + d;
         if (at < 0) do i--; while (i > 0 && !stop(steps[i]));
         else while (i >= 0 && i < steps.length && !stop(steps[i])) i += d;
+        // Down from the newest turn, while following: the end stays on screen.
+        if (d > 0 && at >= 0 && i >= steps.length && this.follow) { this.toBottom = true; return true; }
         go(i >= 0 && i < steps.length ? i : at);
         return true;
       }

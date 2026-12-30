@@ -107,3 +107,41 @@ test("pasted images over a tall turn come along to the top", async () => {
   expect(at(5).top).toBeGreaterThanOrEqual(0);
   expect(at(5).top).toBeLessThanOrEqual(150);
 });
+
+test("up from a tall turn to a tall one shows no other turn on the way", async () => {
+  const { v, cx, at, go, sim } = await on();
+  go("search:#6");
+  const n = sim.frames.length;
+  v.action("prev", cx);
+  for (let i = 0; i < 4; i++) { draw(v, cx); expect([i, atTop(at(5))]).toEqual([i, true]); }
+  expect(sim.frames.length).toBe(n + 4);
+});
+
+test("a step that comes before the last one's timers, from a tall turn to one that fits, shows it in its own frame", async () => {
+  const { v, cx, at, go } = await on();
+  go("search:#6");
+  v.action("prev", cx);
+  draw(v, cx);
+  v.action("prev", cx);
+  draw(v, cx);
+  const { top, h } = at(4);
+  expect([v.sel, top >= 0 && top + h <= 600]).toEqual(["0:4", true]);
+});
+
+test("a landing lifted for one frame asks for the next one itself", async () => {
+  const { v, cx, go } = await on();
+  go("search:#8");
+  v.action("search:#5", cx);
+  cx.timers = [];
+  draw(v, cx);
+  expect(Boolean(v.anchorLift || v.anchorSlot)).toBe(true);
+  expect(cx.timers.some((t) => t.ms === 0)).toBe(true);
+});
+
+test("down from the newest turn at the end of its reply stays at the end", async () => {
+  const { v, at, go } = await on();
+  go("latest");
+  const was = at(12);
+  go("next");
+  expect([v.sel, v.follow, at(12)]).toEqual(["0:12", true, was]);
+});
