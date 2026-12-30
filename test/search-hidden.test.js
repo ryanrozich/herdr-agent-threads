@@ -72,14 +72,16 @@ const relayed = () => session(300, {
 });
 const setting = (v, cx, senders) => v.applyPrefs(JSON.stringify({ agentTurns: false, senders }), cx);
 
-test("the pane's sender rules decide which matches not loaded are hidden, and a rule deleted during the search shows them again", async () => {
+test("the pane's sender rules decide which matches not loaded are hidden, and one switched off or deleted during the search shows them again", async () => {
   const { v, cx, st, says } = await searched(relayed());
   expect(await says("1 of 5 · newest first")).toBe("1 of 5 · newest first");
   setting(v, cx, RELAY);
   expect(await says("1 of 2 · newest first · 3 hidden")).toBe("1 of 2 · newest first · 3 hidden");
-  setting(v, cx, []);
-  expect(await says("1 of 5 · newest first")).toBe("1 of 5 · newest first");
   setting(v, cx, [{ ...RELAY[0], on: false }]);
+  expect(await says("1 of 5 · newest first")).toBe("1 of 5 · newest first");
+  setting(v, cx, RELAY);
+  expect(await says("1 of 2 · newest first · 3 hidden")).toBe("1 of 2 · newest first · 3 hidden");
+  setting(v, cx, []);
   expect(await says("1 of 5 · newest first")).toBe("1 of 5 · newest first");
   // Asked for by the change of the rules alone: nothing was loaded for it.
   expect(older(st)).toEqual([]);
