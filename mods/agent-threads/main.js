@@ -135,6 +135,7 @@ import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, pan
 import { chartModel, CHART } from "./chart.js";
 import { BURN } from "./core/burn.js";
 import { maybe, paintKit, ICON, TOP_BAND, CARD_BAR_W, CARD_KEYS, PANE_FRAME, tilde, now } from "./shared.js";
+import { placesAfter } from "./places.js";
 import { CardMethods, CardParts, RULE_FIELDS, SENDER_FIELDS, SENDER_TYPES, fieldTag } from "./card.js";
 import { TrajViewMethods } from "./trajview.js";
 import { HoldMethods } from "./hold.js";
@@ -5782,7 +5783,9 @@ export default class Threads extends View {
     // stops in between leaves them apart, and the next build is of every row (buildStep).
     this.splicePut = null;
     this.splicing = true;
-    const stale = new Set(this.staleRows ?? []);
+    let stale = this.staleRows ?? [];
+    // The newest first (reshapeStale, following): put back in the rows' order.
+    if (stale[0] > stale.at(-1)) stale = stale.slice().reverse();
     let marks = b.marks;
     for (const { k, a, z, r, ti } of runs) {
       const { turn, s, si } = r;
@@ -5809,15 +5812,11 @@ export default class Threads extends View {
       const to = d === 0 ? a + out.length : this.baseRows.length;
       for (let i = a; i < to; i++) this.baseIndex.set(this.baseRows[i].key, i);
       // Rows that wait to be reshaped, and the places a later build can start, move with it.
-      const moved = new Set();
-      for (const i of stale) { if (i < a) moved.add(i); else if (i > z) moved.add(i + d); }
-      for (const i of this.buildStale) moved.add(a + i);
-      stale.clear();
-      for (const i of moved) stale.add(i);
+      stale = placesAfter(stale, a, z, d, this.buildStale);
       if (d) marks = marks.map((m) => (m.row > a || (m.dayRow != null && m.dayRow > a) ? { ...m, row: m.row > a ? m.row + d : m.row, dayRow: m.dayRow != null && m.dayRow > a ? m.dayRow + d : m.dayRow } : m));
     }
     this.rowJob = null;
-    this.staleRows = [...stale].sort((x, y) => x - y);
+    this.staleRows = stale;
     this.buildStale = this.staleRows;
     this.rowBuild = { ...b, rest, marks, sets: now.map((x) => new Set(x)), callVer: this.callVer ?? 0 };
     this.againOpen = false;
