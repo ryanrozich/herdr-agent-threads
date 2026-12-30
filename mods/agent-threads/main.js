@@ -3759,12 +3759,10 @@ export default class Threads extends View {
         // The turns the window's budget let go of (budget.js trim) are not taken back, and
         // the rest keep their numbers less those, as trim gave them. Counted again after a big
         // turn's pieces: another pane joining the session meanwhile can trim it (joined).
-        // Each piece of a large turn is a sign of life of the read (endIo's big).
-        const beating = () => { const on = live(); if (on) beat(); return on; };
         for (const w of r.turns ?? []) {
           // A turn before the ones held changed: its rows from the server are asked for again.
           if (w.n <= droppedOf(s)) { feedStale(s, w.n); continue; }
-          const t = w?.big ? await this.serverTurn(s, addr, w.n, beating) : fromWire(w);
+          const t = w?.big ? await this.serverTurn(s, addr, w.n, live, (call) => this.heldAsk(io, cx, call)) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
           // Let go of while its pieces came (another pane's trim): its rows from the server too.
@@ -3919,11 +3917,11 @@ export default class Threads extends View {
     const addr = serverAddr(s.file);
     const live = io?.live ?? (() => !this.forgotten && this.sessions.includes(s));
     const ask = (f) => rpcOn(s.on, "turns", farAsk(s.on, capsOn(s.on), { ...addr, ...f, wait_ms: SERVER_PULL_MS }), this);
+    const held = io ? (call) => this.heldAsk(io, cx, call) : (call) => call();
     return {
       pane: this, caps: capsOn(s.on), live,
-      ask: io ? (f) => this.heldAsk(io, cx, () => ask(f)) : ask,
-      // Each piece of a large turn is a sign of life of the read.
-      big: (n) => this.serverTurn(s, addr, n, () => { const on = live(); if (on) io?.beat(); return on; }),
+      ask: (f) => held(() => ask(f)),
+      big: (n) => this.serverTurn(s, addr, n, live, held),
       mark: (t) => markTurn(t, s.senders),
       sleep: (ms) => cx.sleep(ms),
       tick: () => { io?.beat(); if (!this.resting) cx.notify(); },
@@ -3936,8 +3934,9 @@ export default class Threads extends View {
       },
     };
   }
-  // One call of a read, which waits for the window's read turn and holds it while the call is
-  // out (budget.js takeRead), as serverPull's own pages do. null when the read stopped.
+  // One call of a read (a page, or a piece of a large turn), which waits for the window's read
+  // turn and holds it while the call is out (budget.js takeRead), as serverPull's own pages do.
+  // null when the read stopped.
   async heldAsk({ gen, live, beat }, cx, call) {
     while (this.mem && !takeRead(this.mem, gen)) {
       this.readWaiting = true;
@@ -4265,13 +4264,14 @@ export default class Threads extends View {
   // that comes back of another version (the server no longer had that text) or from another
   // place starts the turn over from char 0, at most TURN_RESTARTS times. live: whether the read
   // that asked still stands; once it does not (its pane closed, or it was superseded) no further
-  // piece is asked for and the answer is null.
-  async serverTurn(s, addr, n, live = () => true) {
+  // piece is asked for and the answer is null. ask: how each piece is asked for. A read's goes
+  // through heldAsk, as its pages do, so one that is slow to come is not a read that stopped.
+  async serverTurn(s, addr, n, live = () => true, ask = (call) => call()) {
     let json = "";
     let tv = null;
     let restarts = 0;
     for (;;) {
-      const r = await rpcOn(s.on, "turn", { ...addr, n, at: json.length, ...(json && tv != null ? { tv } : {}), ...(s.on && farOk(capsOn(s.on)) ? { max: FAR_MAX } : {}) }, this);
+      const r = await ask(() => rpcOn(s.on, "turn", { ...addr, n, at: json.length, ...(json && tv != null ? { tv } : {}), ...(s.on && farOk(capsOn(s.on)) ? { max: FAR_MAX } : {}) }, this));
       if (!live()) return null;
       if (json && ((r.tv ?? null) !== tv || r.at !== json.length)) {
         if (++restarts > TURN_RESTARTS) throw new Error(`Turn ${n} kept changing while it was read`);
