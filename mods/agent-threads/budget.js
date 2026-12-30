@@ -8,7 +8,8 @@
 // nothing. The same registry lets one read run at a time (takeRead) and lets a new copy of the
 // mod release what the copies it replaces still hold (releaseOlder).
 import { carryIds } from "./core/ids.js";
-import { agentReplied, turnSums } from "./core/turns.js";
+import { agentBy, hiddenBy, turnSums } from "./core/turns.js";
+import { turnBy } from "./core/held.js";
 import { harnessOfFile } from "./harness.js";
 import { fileKey } from "./remote.js";
 
@@ -449,14 +450,22 @@ export function hiddenMoved(s, v) {
 export function takeHidden(s, t) {
   Object.assign(meta(s), { hid: droppedOf(t) === droppedOf(s) ? META.get(t)?.hid ?? null : null, passed: META.get(t)?.passed ?? 0 });
 }
-// The k oldest turns are about to go (cutHead). They are counted by their marks, as main.js counts
-// does while they are held, and as they are here: any later change of a turn not held asks again.
+// The k oldest turns are about to go (cutHead). They are counted as they are here, by the session's
+// rules and not by their marks, which a pass of new rules (main.js remark) may not have reached
+// yet: any later change of a turn not held asks again. So does an agent message among them whose
+// reply can be a person's not held before it, and so not its own (core/turns.js agentReplied):
+// one with none held before it but turns it answers and work that started by itself.
 function cutHidden(s, m, k) {
   const was = m.dropped ? hidOf(s) : { n: 0, stale: false };
   if (!was) { m.hid = null; return; }
+  const rules = s.senders ?? [];
+  const hidden = (t) => hiddenBy(rules, t, s.turns);
   let n = was.n;
-  for (let i = 0; i < k; i++) { const t = s.turns[i]; if (t?.agent && !agentReplied(t, s.turns)) n++; }
-  m.hid = { n, sig: rulesSig(s.senders), v: -1, stale: was.stale };
+  for (let i = 0; i < k; i++) if (s.turns[i] && hidden(s.turns[i])) n++;
+  const first = s.turns.find((t) => !t.self);
+  const open = (t) => t?.n <= k && agentBy(rules, t) && !hidden(t);
+  const stale = was.stale || (m.dropped > 0 && (open(first) || open(turnBy(s.turns, first?.answeredIn ?? first?.answeredBy))));
+  m.hid = { n, sig: rulesSig(s.senders), v: -1, stale };
 }
 // The other way from cutHead(): older, the turns just before the ones held (oldest first), are
 // put before them and numbered from 1, and the held ones are numbered on from them. The counts

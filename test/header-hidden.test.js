@@ -7,12 +7,13 @@
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { H, setup, fakeMachine, draw, frame as drawFrame } from "./render-harness.js";
-import { ID2, claudeOn, cleanup, endServer, ends, idle, older, pageUntil, paneOn, place, promptLine, secondPane, session, sleep, tallies, turnLines, waitFor } from "./endwin-harness.js";
+import { ID2, claudeOn, cleanup, endServer, ends, idle, older, pageUntil, paneOn, place, promptLine, replyLine, secondPane, session, sleep, tallies, turnLines, waitFor } from "./endwin-harness.js";
 import { cutHead, droppedOf, forgetSize, hiddenBefore, hiddenDue, hiddenMoved, openTail, sessionBytes, setHidden, trim } from "../mods/agent-threads/budget.js";
-import { apply, newSession } from "../mods/agent-threads/core/turns.js";
-import { COUNT_GAP, WIN_KEEP, countOlder, winOf } from "../mods/agent-threads/endwin.js";
+import { agentBy, apply, hiddenBy, newSession, remarkSenders } from "../mods/agent-threads/core/turns.js";
+import { COUNT_GAP, COUNT_TRIES, OLDER_WAIT, WIN_KEEP, countDue, countOlder, winOf } from "../mods/agent-threads/endwin.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
-import { parseSeq, seqOf } from "../mods/agent-threads/server/protocol.js";
+import { parseSenders } from "../mods/agent-threads/core/senders.js";
+import { parseSeq } from "../mods/agent-threads/server/protocol.js";
 
 setup();
 afterEach(cleanup);
@@ -63,7 +64,7 @@ test("the Agents button is there when only turns not loaded are agent messages, 
 }, 60000);
 
 test("no figure changes at any page as the older turns load, to the first one", async () => {
-  const { v, cx, s, st, seen, look } = await opened(session(430, mail((k) => k % 5 === 0, (k) => k % 11 === 0 && k % 5 !== 0)));
+  const { v, s, st, seen, look } = await opened(session(430, mail((k) => k % 5 === 0, (k) => k % 11 === 0 && k % 5 !== 0)));
   expect(droppedOf(s)).toBe(380);
   const before = [];
   for (let i = 0; i < 400 && droppedOf(s); i++) {
@@ -82,7 +83,7 @@ test("no figure changes at any page as the older turns load, to the first one", 
 }, 60000);
 
 test("no figure changes when the pane lets turns go, by itself or for room, and nothing is asked for it", async () => {
-  const { v, cx, s, st, seen, look } = await opened(session(700, mail((k) => k % 5 === 0, (k) => k % 7 === 0 && k % 5 !== 0)));
+  const { v, cx, s, st, seen, look } = await opened(session(700, mail((k) => k % 5 === 0, (k) => k % 11 === 0 && k % 5 !== 0)));
   look();
   expect(await pageUntil(v, cx, () => s.turns.length >= 400, () => place(v, "0:1", "0:1"))).toBe(true);
   look();
@@ -337,6 +338,9 @@ test("a number of an older state than a change among the turns not held is not t
   expect([droppedOf(s), hiddenBefore(s), hiddenDue(s)]).toEqual([11, 4, false]);
   hiddenMoved(s, 6);
   expect([hiddenBefore(s), hiddenDue(s)]).toEqual([4, true]);
+  // Nor does one more that goes make it sure.
+  cutHead(s, 1);
+  expect([hiddenBefore(s), hiddenDue(s)]).toEqual([4, true]);
   // Opened at its end again, and started over.
   openTail(s, 12);
   expect([hiddenBefore(s), hiddenDue(s)]).toEqual([null, true]);
@@ -346,20 +350,175 @@ test("a number of an older state than a change among the turns not held is not t
   expect([hiddenBefore(s), hiddenDue(s)]).toEqual([null, true]);
 });
 
-test("a number from another server, or of a state before the one the pane has read to, is not taken", async () => {
+test("a number that is another server's, another file's or of other turns is not taken, and one that is there is asked for again a second later at the soonest", async () => {
   const { v, cx, s, says } = await opened(session(300, mail((k) => k % 5 === 0)));
   expect(await says("240 turns · 60 hidden")).toBe("240 turns · 60 hidden");
   const io = v.endIo(s, cx);
-  const answer = (cursor) => ({ ...io, ask: async () => ({ from: "end", turns: [], rest: { count: 250, hidden: 9 }, cursor }) });
-  const now = parseSeq(s.cursor.seq);
-  const took = async (cursor) => [await countOlder(s, answer(cursor)), hiddenBefore(s)];
-  expect(await took({ ...s.cursor, seq: s.cursor.seq.replace(now.gen, `${now.gen}x`) })).toEqual([false, 50]);
-  // The pane has read on since the answer was made.
-  const made = { ...s.cursor };
-  s.cursor = { ...s.cursor, seq: seqOf(now.gen, now.version + 1) };
-  expect(await took(made)).toEqual([false, 50]);
-  expect(await took({ ...s.cursor })).toEqual([true, 9]);
+  const took = async (cursor, count = 250) => [await countOlder(s, { ...io, ask: async () => ({ from: "end", turns: [], rest: { count, hidden: 9 }, cursor: { ...s.cursor, ...cursor } }) }), hiddenBefore(s)];
+  const { gen } = parseSeq(s.cursor.seq);
+  expect(await took({ seq: s.cursor.seq.replace(gen, `${gen}x`) })).toEqual([false, 50]);
+  expect(await took({ head: "another" })).toEqual([false, 50]);
+  expect(await took({}, 0)).toEqual([false, 50]);
+  expect(await took({})).toEqual([true, 9]);
+  hiddenMoved(s, 1e9);
+  expect([hiddenDue(s), countDue(s, v.endOpts(s))]).toEqual([true, false]);
+  const { tally } = winOf(s);
+  expect(tally.wait - Date.now()).toBeGreaterThan(COUNT_GAP - 500);
+  tally.wait = 0;
+  expect(countDue(s, v.endOpts(s))).toBe(true);
 }, 60000);
+
+test("asks that bring no number have longer pauses and end, but for a machine that is away, until the session moves on or the rules change", async () => {
+  const { v, cx, s, says } = await opened(session(300, mail((k) => k % 5 === 0)));
+  expect(await says("240 turns · 60 hidden")).toBe("240 turns · 60 hidden");
+  hiddenMoved(s, 1e9);
+  const due = () => countDue(s, v.endOpts(s));
+  const io = v.endIo(s, cx);
+  // The pause after one more ask, over at once for the next.
+  const after = async (ask) => { await countOlder(s, { ...io, ask }); const { tally } = winOf(s); const ms = tally.wait - Date.now(); tally.wait = 0; return Math.round(ms / 1000) * 1000; };
+  const away = async () => { throw new Error("no reply line"); };
+  const none = async () => ({ from: "end", turns: [], rest: { count: 0 }, cursor: s.cursor });
+  for (let i = 0; i < 6; i++) { expect(await after(away)).toBe(i ? OLDER_WAIT[1] : OLDER_WAIT[0]); expect(due()).toBe(true); }
+  expect(await after(none)).toBe(OLDER_WAIT[2]);
+  expect(due()).toBe(false);
+  s.cursor = { ...s.cursor, seq: `${s.cursor.seq}1` };
+  expect(due()).toBe(true);
+  expect(await after(none)).toBe(OLDER_WAIT[2]);
+  expect(due()).toBe(false);
+  // A server that got further each time is asked on, a second apart, and one that did not is not.
+  s.cursor = { ...s.cursor, seq: `${s.cursor.seq}1` };
+  const at = (counted) => async () => ({ from: "end", turns: [], rest: { count: 250, counted }, cursor: s.cursor });
+  for (const n of [40, 80, 81, 200]) expect(await after(at(n))).toBe(COUNT_GAP);
+  for (const n of [200, 60, 199]) { expect(due()).toBe(true); expect(await after(at(n))).toBeGreaterThan(0); }
+  expect(due()).toBe(false);
+}, 60000);
+
+test("a count that takes many requests comes, and the figure with it", async () => {
+  const { v, cx, s, st, look, says } = await opened(relayed(), { opts: { markMs: -1, searchBreath: () => sleep(6) } });
+  setting(v, cx, RELAY);
+  expect(await waitFor(() => {
+    look();
+    // The second between two asks is over at once.
+    const y = winOf(s).tally;
+    if (y && !y.out) { expect(y.fails).toBe(0); y.wait = 0; }
+    return hiddenBefore(s) === 3;
+  })).toBe(true);
+  expect(await says("297 turns · 3 hidden")).toBe("297 turns · 3 hidden");
+  expect(tallies(st).length).toBeGreaterThan(1);
+}, 60000);
+
+test("a session above a /clear whose server was replaced is not asked about for ever: a few asks for each change of the rules", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m, relayed());
+  const st = endServer("m1");
+  const { v, cx } = await paneOn("m1/t4");
+  const was = v.current();
+  claudeOn(m, session(200, { id: ID2 }), ID2);
+  v.lookSoon(cx);
+  expect(await waitFor(() => v.sessions.length === 2 && v.current() !== was && Boolean(v.current().loaded) && !v.reading)).toBe(true);
+  st.replace();
+  v.read(cx);
+  await waitFor(() => !v.reading && !v.current().endTail && idle(v));
+  v.olderWait = [5, 5, 5];
+  const asks = () => tallies(st).filter((r) => r.file === was.file).length;
+  for (const [senders, n] of [[RELAY, COUNT_TRIES], [OTHER, 2 * COUNT_TRIES]]) {
+    setting(v, cx, senders);
+    expect(await waitFor(() => { frame(v, cx); return asks() === n && !winOf(was).tally.out && !v.olderNow(); }, 5000)).toBe(true);
+    for (let i = 0; i < 20; i++) { frame(v, cx); await sleep(5); }
+    expect(asks()).toBe(n);
+  }
+}, 60000);
+
+test("an answer to a turn that is not loaded too: letting go of it asks for the number", async () => {
+  // Turn 250 is the person's with no reply, and the reply of the agent's message 251 answers both.
+  const file = session(300);
+  writeFileSync(file, `${turnLines(1, 249)}${promptLine(250, "step")}\n${promptLine(251, '<hc from="qa">step</hc>')}\n${replyLine(251, "both")}\n${turnLines(252, 300)}`);
+  const { v, s, st, says } = await opened(file);
+  expect(droppedOf(s)).toBe(250);
+  // While it is the oldest one held it counts as shown.
+  expect(await says("300 turns")).toBe("300 turns");
+  v.trimmedAll(s, cutHead(s, 10));
+  expect(await says("299 turns · 1 hidden")).toBe("299 turns · 1 hidden");
+  expect(tallies(st).length).toBe(1);
+}, 60000);
+
+test("a count that came for one pane has the other pane on the session drawn again", async () => {
+  const { v, cx, s, st } = await opened(relayed());
+  const two = await secondPane("m1/t4");
+  setting(two.v, two.cx, RELAY);
+  setting(v, cx, RELAY);
+  two.v.shareDue = false;
+  expect(await waitFor(() => { frame(v, cx); return hiddenBefore(s) === 3; })).toBe(true);
+  await waitFor(() => two.v.shareDue, 1000);
+  expect([two.v.shareDue, tallies(st).length]).toEqual([true, 1]);
+}, 60000);
+
+// Sessions of every kind of turn, by chance: a reply that answers the message before it too, a
+// stopped turn, one cut off by a limit, and work that started by itself.
+function mixed(seed) {
+  let x = seed;
+  const rnd = (n) => { x = (x * 48271) % 2147483647; return x % n; };
+  const lines = [];
+  let i = 0;
+  const from = () => ["step", '<hc from="qa">step</hc>', "[bot] step", "(bot) step"][rnd(4)];
+  const say = (text) => lines.push(promptLine(++i, text));
+  const reply = (more = {}) => lines.push(JSON.stringify({ ...JSON.parse(replyLine(i, "done")), ...more }));
+  while (i < 160) {
+    const kind = rnd(8);
+    if (kind === 0) { say("[Request interrupted by user]"); }
+    else if (kind === 1) { i++; lines.push(JSON.stringify({ ...JSON.parse(promptLine(i, [{ type: "text", text: "tick" }])), isMeta: true, promptSource: "system", turnOrigin: "scheduled" })); reply(); }
+    else if (kind === 2) { say(from()); const e = JSON.parse(replyLine(i, "You've hit your limit")); lines.push(JSON.stringify({ ...e, isApiErrorMessage: true, message: { ...e.message, model: "<synthetic>", stop_reason: "stop_sequence" } })); }
+    else { say(from()); if (kind > 4) reply(); }
+  }
+  const file = session(1);
+  writeFileSync(file, `${lines.join("\n")}\n`);
+  return { file, rnd };
+}
+for (const seed of [11, 222, 3333, 44444]) {
+  test(`by chance, from ${seed}: at every page, trim and change of the rules the number is what the whole session has`, async () => {
+    const kinds = new Set();
+    const { file, rnd } = mixed(seed);
+    const { v, cx, s, look } = await opened(file);
+    const sets = [[], RELAY, OTHER, [...RELAY, ...OTHER]];
+    let senders = sets[0];
+    const saw = [];
+    const settle = async () => {
+      const { rules } = parseSenders(senders);
+      expect(await waitFor(() => { const y = winOf(s).tally; if (y) y.wait = 0; look(); return idle(v) && !hiddenDue(s) && s.turns.every((t) => Boolean(t.agent) === agentBy(rules, t)); }, 5000)).toBe(true);
+      saw.push([senders, droppedOf(s), hiddenBefore(s), v.statusStats()]);
+    };
+    await settle();
+    for (let step = 0; step < 14; step++) {
+      const what = rnd(3);
+      if (what === 0) { senders = sets[rnd(4)]; setting(v, cx, senders); }
+      else if (what === 1 && s.turns.length > 30) v.trimmedAll(s, cutHead(s, 1 + rnd(20)));
+      else { const was = droppedOf(s); if (was) await pageUntil(v, cx, () => droppedOf(s) < was, () => place(v, "0:1", "0:1")); }
+      place(v, `0:${s.turns.length}`, `0:${s.turns.length}`);
+      await settle();
+    }
+    expect(await pageUntil(v, cx, () => droppedOf(s) === 0, () => place(v, "0:1", "0:1"))).toBe(true);
+    for (const t of s.turns) kinds.add(t.self ? "self" : t.answeredBy ? "by" : t.answeredIn ? "in" : t.interrupted ? "stopped" : "plain");
+    for (const [list, cut, n, { turns, hidden }] of saw) {
+      const { rules } = parseSenders(list);
+      const all = s.turns.map((t) => hiddenBy(rules, t, s.turns));
+      const sum = (a) => a.filter(Boolean).length;
+      expect([cut, n]).toEqual([cut, sum(all.slice(0, cut))]);
+      // The oldest turn held may answer one that is not held, and then counts as shown.
+      expect([sum(all), sum(all) - 1]).toContain(hidden);
+      expect(turns + hidden).toBe(s.turns.length);
+    }
+    expect([...kinds].sort()).toEqual(["by", "in", "plain", "self", "stopped"]);
+  }, 60000);
+}
+
+test("turns let go of while new rules are still on their way over the marks are counted by the new ones", () => {
+  const s = newSession("s", "/w/s.jsonl");
+  for (let k = 1; k <= 6; k++) apply(s, { k: "p", o: "human", t: `[bot] step ${k}`, ts: null });
+  const { rules } = parseSenders(RELAY);
+  expect(remarkSenders(s, rules, 0, 0)).toBe(1);
+  cutHead(s, 4);
+  expect([hiddenBefore(s), hiddenDue(s)]).toEqual([4, false]);
+});
 
 // The server alone.
 const servers = [];
@@ -479,13 +638,30 @@ test("a count that takes too long is left out and gone on with by the next reque
   await ask({ limit: 1 }, "open");
   let r = null;
   const t0 = performance.now();
-  r = (await ask({ limit: 50, senders: RELAY, wait_ms: 60 })).ok;
+  r = (await ask({ limit: 50, senders: RELAY })).ok;
   expect(performance.now() - t0).toBeLessThan(5000);
   expect(r.turns.length).toBe(50);
   expect(r.rest.count).toBe(250);
   expect("hidden" in r.rest).toBe(false);
   let tries = 1;
-  for (; tries < 60 && r.rest.hidden == null; tries++) r = (await ask({ limit: 50, senders: RELAY })).ok;
-  expect(r.rest.hidden).toBe(3);
+  // Each says how many turns it has seen, more every time.
+  for (let was = 0; tries < 60 && r.rest.hidden == null; tries++) {
+    expect(r.rest.counted).toBeGreaterThan(was);
+    was = r.rest.counted;
+    r = (await ask({ limit: 50, senders: RELAY })).ok;
+  }
+  expect(r.rest).toMatchObject({ count: 250, hidden: 3 });
+  expect("counted" in r.rest).toBe(false);
   expect(tries).toBeGreaterThan(2);
+});
+
+test("a session keeps the counts of the four lists of rules asked with last", async () => {
+  let pauses = 0;
+  const ask = serve(relayed(100), { markMs: -1, searchBreath: async () => { pauses++; } });
+  const cost = async (k) => { pauses = 0; await ask({ limit: 50, senders: [{ prefix: `${k}: {name}` }] }); return pauses > 0; };
+  for (const k of ["a", "b", "c", "d"]) expect(await cost(k)).toBe(true);
+  expect(await cost("a")).toBe(false);
+  expect(await cost("e")).toBe(true);
+  expect(await cost("a")).toBe(false);
+  expect(await cost("b")).toBe(true);
 });

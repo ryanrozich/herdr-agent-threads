@@ -598,7 +598,6 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   }
 
   async function turns(req, signal) {
-    const t0 = performance.now();
     const e = entryOf(req);
     const end = req.from === "end";
     let from = 1;
@@ -609,14 +608,14 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       if (t.version < e.base) return again(req);
       from = t.n;
       version = t.version;
-      if (end) await counted(e, req, from - 1, t0, signal);
+      if (end) await counted(e, req, from - 1);
       if (t.version < e.base) return again(req);
     } else if (end && req.before != null) {
       // The page that ends before turn `before`, by its number (a client that holds the turns
       // from there on asks for the ones before them): of the session read to its end, so the
       // number is the session's own. Not read in time: no turns (notYet), and it is asked again.
       await pulled(e, waitOf(req), signal);
-      await counted(e, req, req.before - 1, t0, signal);
+      await counted(e, req, req.before - 1);
       if (signal?.aborted) return null;
       if (!e.s.loaded && !e.s.missing) return notYet(e, req);
       return endPage(e, req, Math.min(req.before - 1, e.s.turns.length), null);
@@ -624,7 +623,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       const tail = await newest(e, req, signal);
       if (signal?.aborted) return null;
       if (tail) return tailPage(e, req, tail);
-      await counted(e, req, Infinity, t0, signal);
+      await counted(e, req, Infinity);
       if (!e.s.loaded && !e.s.missing) return notYet(e, req);
     } else await pulled(e, waitOf(req), signal);
     if (signal?.aborted) return null;
@@ -645,25 +644,26 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     return c;
   }
   // For a page from the end whose request has rules: counts up to turn n, markMs at a time with
-  // other requests let in between, for COUNT_MS at most and within wait_ms. The page is made after
-  // it, of the session as it is then, and takes its number with no pause (hiddenOf). A count
-  // that did not get there is gone on with by the next request.
-  async function counted(e, req, n, t0, signal) {
+  // other requests let in between, for COUNT_MS at most. The page is made after it, of the
+  // session as it is then, and takes its number with no pause (hiddenOf). A count that did not get
+  // there is gone on with by the next request.
+  async function counted(e, req, n) {
     if (req.senders == null) return;
     const c = countFor(e, req.senders);
-    const until = Math.min(t0 + waitOf(req), performance.now() + COUNT_MS);
+    const until = performance.now() + COUNT_MS;
     while (e.s.loaded && countOn(e.s, c, Math.min(n, e.s.turns.length), performance.now() + markMs) == null) {
       if (performance.now() >= until) return;
       await searchPause();
-      if (signal?.aborted || closed) return;
     }
   }
-  // rest's hidden for a page that starts at turn `first`, or nothing: with no rules, when the
-  // count is not there yet, or when the reply's cursor (v1) is of an older state than the turns.
+  // rest's hidden for a page that starts at turn `first`, or nothing: with no rules, or
+  // when the reply's cursor (v1) is of an older state than the turns. counted instead while the
+  // count is not there yet: how many turns it has seen, so a client knows that it gets further.
   function hiddenOf(e, req, first, v1) {
     if (req.senders == null || e.s.version !== v1) return null;
-    const hidden = countOn(e.s, countFor(e, req.senders), first - 1, performance.now() + markMs);
-    return hidden == null ? null : { hidden };
+    const c = countFor(e, req.senders);
+    const hidden = countOn(e.s, c, first - 1, performance.now() + markMs);
+    return hidden == null ? { counted: c.sums.length - 1 } : { hidden };
   }
   // For turns { from: "end" } with no token, within wait_ms: null once the session is read to
   // its end or the file is gone (the page is made of the session), and null when the wait runs
