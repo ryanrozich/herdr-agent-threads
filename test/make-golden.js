@@ -12,6 +12,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hash } from "../mods/agent-threads/core/ids.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { listenWs } from "../mods/agent-threads/server/ws.js";
 
@@ -29,6 +30,8 @@ const WS_WAIT = 30000;
 const WS_AFTER = 150;
 
 const addr = { file: "$FILE", harness: "claude" };
+// The stable id of the transcript's first turn (core/ids.js).
+const ID1 = `${Date.parse("2026-11-01T09:12:30.000Z") / 1000}|${hash("What does the auth mock warning in the test output mean?")}|1`;
 const j = (x) => JSON.stringify(x);
 const req = (id, op, fields = {}) => j({ id, v: 1, op, ...fields });
 // The steps: [note, request line], the line a string or a function of the replies so far (by
@@ -57,6 +60,8 @@ export const STEPS = [
   ["turn: one turn's JSON as text, from character 0", req("turn-1", "turn", { ...addr, n: 1 })],
   ["turn: a later piece of the same version", (r) => req("turn-2", "turn", { ...addr, n: 1, at: 200, tv: r["turn-1"].ok.tv })],
   ["turn past the last: bad_request", req("turn-3", "turn", { ...addr, n: 99 })],
+  ["turn by its stable id, revision 3: the turn with that id, whatever n says, and the cursor its text is as of", req("turn-4", "turn", { ...addr, n: 99, turn_id: ID1 })],
+  ["turn by an id no turn has: n null", req("turn-5", "turn", { ...addr, turn_id: "0|none|1" })],
   ["calls: the results of a list of calls", req("calls-1", "calls", { ...addr, ids: ["toolu_000002_Read"] })],
   ["calls with no ids: bad_request", req("calls-2", "calls", { ...addr, ids: [] })],
   ["detail: one call in full, named by call", req("detail-1", "detail", { ...addr, call: "toolu_000002_Read" })],

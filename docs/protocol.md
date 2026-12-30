@@ -83,7 +83,7 @@ Every op but `hello`, `cancel`, `unsubscribe` and `ack` names its session with t
 | `harness` | The agent that wrote it: `claude`, `codex`, `opencode`, `pi`, `cursor` or `antigravity`. |
 | `db`, `oid` | For `opencode` only, and needed there: the database's path and the session's id in it. |
 
-The server reads a session the first time it is named and keeps it in memory. The sessions it holds may take about 256 MiB of memory together. Past that it lets go of the one used longest ago first, but never of one used within the last minute, and never of the one used last. When a request that reads the file (`open`, `turns`, `follow`, a first page of `ledger` or `search`) names a session it still holds, it reads on from where the last read ended, so what the file gained since is in the answer. A cursor from before that is answered as replaced (see "Cursors").
+The server reads a session the first time it is named and keeps it in memory. The sessions it holds may take about 256 MiB of memory together. Past that it lets go of the one used longest ago first, but never of one used within the last minute, and never of the one used last. When a request that reads the file (`open`, `turns`, `follow`, a first page of `ledger` or `search`, a `turn` by an id the server does not hold) names a session it still holds, it reads on from where the last read ended, so what the file gained since is in the answer. A cursor from before that is answered as replaced (see "Cursors").
 
 ## Cursors
 
@@ -110,6 +110,7 @@ Says what the server is and what it can do. It is the one op a client may send w
 | `versions` | Optional. Every version the client speaks, a list of 1 to 16 integers. The server picks the highest it also speaks. With `versions`, the request's `v` is not read and may be left out. |
 | `hash` | Optional string: the mod version of the client. The server does not use it. |
 | `client` | Optional string: the client's name. The server does not use it. |
+| `stats` | Optional boolean (revision 2). `true`: the reply has the server's counters, `stats`. A server from before it leaves it out in version 1 and refuses it by name in version 2. |
 
 Reply:
 
@@ -127,6 +128,7 @@ Reply:
 | `capabilities` | One entry for each op this connection can send, by name: `rev`, the op's revision, an integer from 1 that rises when the op gains a field, and the bounds of its fields (the table below). A client uses an op only when it is listed, and keeps its own way of doing the work otherwise. |
 | `codes` | Every error code the server can answer (see "Errors"). |
 | `deadline_max` | The longest `deadline_ms`, 120,000. |
+| `stats` | Only with `stats: true`: counts, sizes in bytes and times in milliseconds since the server started, with no session's id, path or text. `up_ms`: how long it has run. `fresh`: sessions read from nothing to their end, how many (`n`), how many of those it had let go of since their last read (`again`), their time together (`ms`) and the longest (`max_ms`), tries that failed on the way included, and their files' `bytes` (an OpenCode session has no file of its own and adds none). `fresh.failed`: how many such tries failed. `memory`: `open` requests, and `turns` requests for a first page with no `since`, that found the session read already. One whose file was replaced since counts in `fresh` too. `dropped`: sessions let go of for the memory budget, `n` and about their `bytes` in memory. `held`: the sessions it holds now, the same. |
 | `pushes` | The kinds of push this connection can get after `subscribe`: empty on a line, and the six kinds over the WebSocket. |
 
 | Op | Bounds in its `capabilities` entry |
@@ -134,7 +136,7 @@ Reply:
 | `hello` | `max_versions` |
 | `open` | `wait_max`, `wait_default`; `senders_max`, `rule_chars` (revision 2, which has `senders`) |
 | `turns` | `wait_max`, `wait_default`, `max_min`, `max_max`; `limit_max`, `limit_default` (revision 2, which has `from: "end"`; revision 3 has `before`, revision 4 has `fill`); `senders_max`, `rule_chars` (revision 5, which has `senders`) |
-| `turn` | `max_min`, `max_max` (revision 2) |
+| `turn` | `max_min`, `max_max` (revision 2; revision 3 has `turn_id`) |
 | `detail` | `max_min`, `max_max` (revision 2) |
 | `calls` | `max_ids` |
 | `follow` | `wait_max`, `page_min`, `page_max` (revision 2, which has `page`) |
@@ -230,10 +232,11 @@ Answers one turn as text, in pieces that fit a reply.
 
 | Request field | Value |
 | --- | --- |
-| `n` | The turn's number, from 1. |
+| `n` | The turn's number, from 1. Not needed, and not read, with a `turn_id`. |
 | `at` | Optional. The place in the text to start from, 0 when not given. |
 | `tv` | Optional. The `tv` the first piece gave, sent with every later piece. |
 | `max` | Optional. The most bytes one piece's reply takes, 65,536 to 1,048,576 (revision 2; revision 1 ignores it). |
+| `turn_id` | Optional (revision 3). The turn's stable id, a string, which names the turn in place of `n`. |
 
 Reply: `n`, `json` (a piece of the turn's JSON text), `at` (where the piece starts), `of` (the whole text's length) and `tv` (the turn's version this text is of).
 
@@ -242,6 +245,14 @@ Reply: `n`, `json` (a piece of the turn's JSON text), `at` (where the piece star
 Join the pieces until their lengths add up to `of`, then parse the text as one wire-form turn. Every later piece must come back with the same `tv` as the first. When it does not, the server no longer has that version's text: start the turn over from `at` 0.
 
 An `n` past the last turn answers `bad_request`.
+
+A turn's number can change when the agent rewrites its transcript. Its stable id is made from the turn itself: the prompt's time in whole seconds since 1970 (`-` when it has none), a hash of the prompt (`w:` and what started it, for work that started by itself), and which of the turns with the same two it is, from 1, joined by `|`. It is the id a pin is kept under, and `core/ids.js` makes it. It changes only when the prompt or its time does, or when an earlier turn with the same two comes or goes.
+
+With a `turn_id`, once the session was read to its end, a turn the server holds is answered as of its last read of the file, without reading it again: `n` in the reply is the number the turn had then. The reply to the first piece (`at` 0) also has `cursor` (what the text is as of, see "Cursors"), `loaded` and `missing`, as `turns` gives them. `turns` or `follow` from that cursor brings what changed since. Send the same `turn_id` with every later piece.
+
+When the server holds no turn with the id, it first reads what the file gained, for up to 20 seconds. If there is still none, it answers `n: null`, with an empty `json` and `tv: null`, which is not an error. With `loaded: true` the session has no such turn. With `loaded: false` the read was not done in that time: ask again. A later piece can be answered this way too, without `loaded` and `missing`, when the turn went in between: start over from `at` 0.
+
+The revisions before 3 do not have `turn_id`. They answer turn `n` in version 1 and refuse the field with `bad_request` in version 2, so send it only when `capabilities` lists `turn` with `rev` 3 or more.
 
 ### `calls`
 
