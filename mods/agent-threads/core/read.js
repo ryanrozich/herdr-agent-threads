@@ -29,6 +29,25 @@ const RETRY_MIN = 1024 * 1024;
 const STEP = 16;
 const isStep = (i) => i % STEP === STEP - 1;
 
+// What the last call for a session gave, when that was only turns that come again with each read
+// (OpenCode's from the last finished one on, turns.js rewindTail), and the state it left. A call
+// that gives the same again changes nothing: applied, it would give those turns a new version, and
+// every client would be sent them, and read again, for as long as one of them is not finished.
+const SAID = new WeakMap();
+// A text's length and a hash of it (cyrb53, 53 bits), so the text itself is not kept.
+function sumOf(text) {
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    a = Math.imul(a ^ c, 2654435761);
+    b = Math.imul(b ^ c, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return `${text.length}.${4294967296 * (2097151 & b) + (a >>> 0)}`;
+}
+
 // restart(s): starts s over from the top (a replaced file), and gives the session to go on with
 // when that is another one. seen: s was read in full before, so a prompt or an end of turn that
 // turns up now happened now (s.clock, Cursor). now: that time, in ms. event(e): the event to
@@ -41,14 +60,20 @@ export function* readSession(s, { restart, seen = false, now = Date.now, event =
   while (chunk) {
     const ask = { k: "call", s, chunk, grown };
     let c;
+    let said = null;
     try {
-      const lines = (yield ask).split("\n");
+      const text = yield ask;
+      const was = SAID.get(s);
+      if (was) said = sumOf(text);
+      if (was && was.said === said && was.version === s.version) return { s, end: "read" };
+      const lines = text.split("\n");
       chunk = ask.chunk;
       c = newChunk();
       for (let i = 0; i < lines.length; i++) {
         parseLine(c, lines[i]);
         if (isStep(i)) yield { k: "step" };
       }
+      if (c.rewind && !c.used) said ??= sumOf(text);
     } catch (err) {
       // One more try with a quarter of the bytes before the error.
       if (retried) throw err;
@@ -57,7 +82,7 @@ export function* readSession(s, { restart, seen = false, now = Date.now, event =
       continue;
     }
     retried = false;
-    if (c.missing) { s.missing = true; return { s, end: "missing" }; }
+    if (c.missing) { SAID.delete(s); s.missing = true; return { s, end: "missing" }; }
     s.missing = false;
     if (replaced(s, c)) {
       // Transcripts only grow. A shorter file, or one that starts differently, was replaced.
@@ -84,6 +109,7 @@ export function* readSession(s, { restart, seen = false, now = Date.now, event =
     }
     s.offset += c.used;
     s.partial = false;
+    if (c.rewind && !c.used) SAID.set(s, { said, version: s.version });
     if (s.offset < s.size) cap = readCap(cap, c.cut, chunk, CHUNK);
     grown = c.used > 0;
     chunk = nextChunk(s, c.used, chunk, Math.min(cap, chunk * 2));

@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cutHead, droppedOf, measure, sumsBefore } from "../mods/agent-threads/budget.js";
 import { apply, newSession, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
-import { askSums, sumsMoved } from "../mods/agent-threads/oldsums.js";
+import { askSums, checkSums, sumsMoved } from "../mods/agent-threads/oldsums.js";
 import { fromWire } from "../mods/agent-threads/server/protocol.js";
 import { claudeOn, cleanup, endServer, idle, older, paneOn, session, waitFor } from "./endwin-harness.js";
 import { fakeMachine, H, setup } from "./render-harness.js";
@@ -21,7 +21,7 @@ afterEach(cleanup);
 const SID = "ses_000000000000000000000001";
 const T0 = Date.UTC(2026, 10, 2);
 // Prompt 5 runs and the ones after it wait. step(k): the running turn's step k ends, with 1,000
-// tokens and one more call. ask(k): one more prompt waits.
+// tokens and one more call. end(k): its last step does. ask(k): one more prompt waits.
 function openCode(n) {
   const path = join(mkdtempSync(join(tmpdir(), "threads-old-sums-")), "opencode.db");
   const db = new Database(path);
@@ -37,12 +37,13 @@ function openCode(n) {
   const said = (id, k, t, finish, tok) => put(id, { role: "assistant", parentID: `u${k}`, modelID: "stub", ...(finish ? { finish } : {}), tokens: { input: tok, output: 0, reasoning: 0, total: tok, cache: { read: 0, write: 0 } }, time: { created: T0 + t, ...(finish ? { completed: T0 + t + 5 } : {}) } }, t);
   const ask = (k) => { put(`u${k}`, { role: "user" }, k * 10000); part(`u${k}`, { type: "text", text: `prompt ${k} ${"x".repeat(3000)}` }); };
   const step = (k) => { said(`a5-${k}`, 5, 50000 + k * 10, "tool-calls", 1000); part(`a5-${k}`, { type: "tool", tool: "bash", callID: `c${k}` }); };
+  const end = (k) => { said(`a5-${k}`, 5, 50000 + k * 10, "stop", 1000); part(`a5-${k}`, { type: "text", text: "done" }); };
   for (let k = 1; k <= n; k++) {
     ask(k);
     if (k < 5) { said(`a${k}`, k, k * 10000 + 10, "stop", 100); part(`a${k}`, { type: "text", text: "ok" }); }
     if (k === 5) step(1);
   }
-  return { path, ask, step };
+  return { path, ask, step, end };
 }
 // A pane on 30 turns, whose long prompts do not all fit the server's page: turn 5 is not held.
 // The server reads 40 prompts past the last finished turn at most (opencode.sh).
@@ -55,12 +56,19 @@ async function open(st = {}) {
   endServer("m1", st);
   const hook = H.rpcHook;
   const real = (req) => (req.file ? { ...req, harness: "opencode", file: `${oc.path}#${SID}`, db: oc.path, oid: SID } : req);
-  H.rpcHook = async (on, req) => (await st.on?.(req)) ?? hook(on, real(req));
+  H.rpcHook = async (on, req) => {
+    if (!req.summary) return hook(on, real(req));
+    st.open = (st.open ?? 0) + 1;
+    try { return (await st.on?.(req)) ?? await hook(on, real(req)); } finally { st.open--; }
+  };
   const { v, cx } = await paneOn("m1/t4");
   const s = v.current();
   const cut = droppedOf(s);
   expect(cut).toBeGreaterThan(5);
   expect(cut + s.turns.length).toBe(n);
+  // No older page comes by itself: only the question brings sums.
+  const opts = v.endOpts.bind(v);
+  v.endOpts = (x) => ({ ...opts(x), room: false });
   s.file = `${join(m.root, "opencode.db")}#${SID}`;
   const says = () => { const { turns, tools, tokens } = v.statusStats(); return [turns, tools, tokens]; };
   const truth = async () => {
@@ -69,13 +77,23 @@ async function open(st = {}) {
     return [r.count, c.tools, c.tokens];
   };
   let have = n;
+  // The pane draws, and what the draw asks is answered.
+  const drawn = async () => {
+    const asked = () => st.reqs.length + (st.open ?? 0);
+    for (let k = 0; k < 3; k++) {
+      v.olderCheck(cx);
+      let was = -1;
+      await waitFor(() => { const now = asked(); const still = now === was && !st.open; was = now; return still; });
+    }
+  };
   // One more prompt waits, and the pane reads.
   const grow = async () => {
     oc.ask(++have);
     v.read(cx);
     expect(await waitFor(() => idle(v) && droppedOf(s) + s.turns.length === have)).toBe(true);
+    await drawn();
   };
-  return { oc, st, v, cx, s, cut, says, truth, grow };
+  return { oc, st, v, cx, s, cut, says, truth, grow, drawn };
 }
 const sumsAsked = (st) => older(st).filter((r) => r.summary);
 
@@ -85,9 +103,8 @@ test("the figures stay while turns before the ones held come again unchanged", a
   await grow();
   expect(says()).toEqual([31, 1, 1400]);
   expect(says()).toEqual(await truth());
-  // Only small requests: a summary of one turn, never a page of them.
-  expect(older(st).length).toBeGreaterThan(0);
-  for (const q of older(st)) expect([q.before, q.limit, q.summary]).toEqual([cut + 2, 1, true]);
+  // One small request: a summary of one turn.
+  expect(sumsAsked(st).map((q) => [q.before, q.limit])).toEqual([[cut + 2, 1]]);
 });
 
 test("a step of the running turn before the ones held is in the figures after the read", async () => {
@@ -100,18 +117,54 @@ test("a step of the running turn before the ones held is in the figures after th
   }
 });
 
-test("the figures of the read before stand while the new ones are asked for", async () => {
+test("the read ends without waiting for the sums, and the figures stand until they come", async () => {
   let go;
   const gate = new Promise((r) => { go = r; });
-  const { oc, st, v, cx, says } = await open({ on: async (req) => { if (req.summary) await gate; return null; } });
+  const { oc, st, v, cx, s, cut, says, drawn } = await open({ on: async () => { await gate; return null; } });
   oc.step(2);
   oc.ask(31);
   v.read(cx);
-  expect(await waitFor(() => v.reading && st.reqs.filter((r) => r.op === "turns").length > 1)).toBe(true);
-  for (let i = 0; i < 10; i++) { expect(says().slice(1)).toEqual([1, 1400]); await Bun.sleep(20); }
+  expect(await waitFor(() => idle(v) && cut + s.turns.length === 31)).toBe(true);
+  v.olderCheck(cx);
+  expect(await waitFor(() => st.open === 1)).toBe(true);
+  for (let i = 0; i < 5; i++) { v.olderCheck(cx); expect(says()).toEqual([31, 1, 1400]); await Bun.sleep(20); }
+  expect(st.open).toBe(1);
   go();
-  expect(await waitFor(() => idle(v))).toBe(true);
+  await drawn();
   expect(says()).toEqual([31, 2, 2400]);
+});
+
+// Asking makes the server look at the database too. If that alone made the waiting turns new, the
+// pane would be sent them, ask again, and so on.
+test("with nothing new, no turn comes again and nothing is asked again", async () => {
+  const { oc, st, v, cx, says, grow, drawn } = await open();
+  oc.step(2);
+  await grow();
+  await drawn();
+  const n = sumsAsked(st).length;
+  for (let i = 0; i < 5; i++) { v.read(cx); await waitFor(() => idle(v)); await drawn(); }
+  expect(sumsAsked(st).length).toBe(n);
+  expect(says()).toEqual([31, 2, 2400]);
+});
+
+test("the server sends a running turn and the ones waiting only when one of them changed, and wakes no follow", async () => {
+  const { oc, st } = await open();
+  const ask = async (f) => JSON.parse(await st.srv.handle({ id: 1, v: 1, harness: "opencode", file: `${oc.path}#${SID}`, db: oc.path, oid: SID, ...f })).ok;
+  const pull = (since) => ask({ op: "turns", since, wait_ms: 15000 });
+  const a = await pull((await pull(null)).cursor);
+  expect(a.turns).toEqual([]);
+  expect((await ask({ op: "follow", cursor: a.cursor, wait_ms: 300 })).woke).toBe("timeout");
+  oc.step(2);
+  const b = await pull(a.cursor);
+  const five = (x) => x.turns.find((t) => t.n === 5);
+  expect(five(b).tools).toBe(2);
+  // A turn that ends and a prompt that comes are read as before.
+  oc.end(3);
+  oc.ask(31);
+  const c = await pull(b.cursor);
+  expect([c.count, five(c).tools, Boolean(five(c).done)]).toEqual([31, 2, true]);
+  // The waiting ones once more, from the turn that ended.
+  expect((await pull((await pull(c.cursor)).cursor)).turns).toEqual([]);
 });
 
 test("without an answer the figures are left out, and the next read brings them back", async () => {
@@ -165,47 +218,71 @@ const held = (file = "/made/up/opencode.db#ses_1") => {
   for (let i = 0; i < 6; i++) for (const e of [{ k: "p", o: "human", t: `prompt ${i}` }, { k: "u", id: `c${i}`, n: "Read" }]) apply(s, { ...e, ts: new Date(T0 + i * 1000).toISOString() });
   measure(s);
   cutHead(s, 3);
+  s.cursor = cursor;
   return s;
 };
-const last = { cursor: { head: "h", seq: "g1.7" } };
+const cursor = { head: "h", seq: "g1.7" };
 const rest = { count: 3, sums: { tools: 9, input: 1, output: 0, cacheRead: 0, cacheWrite: 0, any: true } };
 const io = (reply, over = {}) => { const x = { caps: { turns: { rev: 5 } }, asked: 0, live: () => true, ask: async () => { x.asked++; return reply; }, ...over }; return x; };
 
-for (const [name, cursor, tools] of [
-  ["the read's own state", { head: "h", seq: "g1.7" }, 9],
-  ["a later state", { head: "h", seq: "g1.8" }, 9],
-  ["another server", { head: "h", seq: "g2.8" }, null],
-  ["another file", { head: "k", seq: "g1.8" }, null],
+for (const [name, seq, head, tools] of [
+  ["the session's own state", "g1.7", "h", 9],
+  ["a later state", "g1.8", "h", 9],
+  ["a state before the session's", "g1.6", "h", null],
+  ["another server", "g2.8", "h", null],
+  ["another file", "g1.8", "k", null],
 ]) {
   test(`an answer from ${name} ${tools ? "gives the figures" : "leaves them out"}`, async () => {
     const s = held();
-    sumsMoved(s);
-    await askSums(s, last, io({ cursor, rest }));
+    await askSums(s, io({ cursor: { head, seq }, rest }));
     expect(sumsBefore(s)?.tools ?? null).toBe(tools);
   });
 }
 
-test("a read that brought no such turn asks nothing, nor does one after the answer", async () => {
+test("an answer from before the session's state is asked for again at once", async () => {
   const s = held();
-  const x = io({ cursor: last.cursor, rest });
-  await askSums(s, last, x);
-  expect([x.asked, sumsBefore(s).tools]).toEqual([0, 3]);
-  sumsMoved(s);
-  await askSums(s, last, x);
-  await askSums(s, last, x);
-  expect([x.asked, sumsBefore(s).tools]).toEqual([1, 9]);
-  // The other agents' older turns take nothing more.
-  const c = held("/made/up/a.jsonl");
-  sumsMoved(c);
-  await askSums(c, last, x);
-  expect([x.asked, sumsBefore(c).tools]).toEqual([1, 3]);
+  const x = io(null);
+  const seqs = ["g1.6", "g1.7"];
+  x.ask = async () => ({ cursor: { head: "h", seq: seqs.shift() }, rest });
+  await askSums(s, x);
+  expect([seqs.length, sumsBefore(s).tools]).toEqual([0, 9]);
 });
 
-test("a read that stopped while it asked leaves the question to the next one", async () => {
+// A pane's part: its draws ask, and run what they start.
+const pane = (x) => { const p = { asks: [], drawn: 0, endIo: () => x, forgotten: false, resting: false }; return { p, cx: { spawn: (f) => { p.asks.push(f({ notify() { p.drawn++; } })); } } }; };
+
+test("only a turn that came asks, once at a time, and only in OpenCode", async () => {
+  const s = held();
+  const x = io({ cursor, rest });
+  const { p, cx } = pane(x);
+  checkSums(s, p, cx);
+  expect([p.asks.length, sumsBefore(s).tools]).toEqual([0, 3]);
+  sumsMoved(s);
+  checkSums(s, p, cx);
+  // Another such turn while the question is out: asked again once the answer is in.
+  sumsMoved(s);
+  checkSums(s, p, cx);
+  expect(p.asks.length).toBe(1);
+  await p.asks[0];
+  checkSums(s, p, cx);
+  await p.asks[1];
+  checkSums(s, p, cx);
+  expect([p.asks.length, x.asked, p.drawn, sumsBefore(s).tools]).toEqual([2, 2, 2, 9]);
+  const c = held("/made/up/a.jsonl");
+  sumsMoved(c);
+  checkSums(c, p, cx);
+  expect(p.asks.length).toBe(2);
+});
+
+test("a pane that closed while it asked leaves the question to another one", async () => {
   const s = held();
   sumsMoved(s);
-  await askSums(s, last, io({ cursor: last.cursor, rest }, { live: () => false }));
+  const a = pane(io({ cursor, rest }, { live: () => false }));
+  checkSums(s, a.p, a.cx);
+  await a.p.asks[0];
   expect(sumsBefore(s).tools).toBe(3);
-  await askSums(s, last, io({ cursor: last.cursor, rest }));
+  const b = pane(io({ cursor, rest }));
+  checkSums(s, b.p, b.cx);
+  await b.p.asks[0];
   expect(sumsBefore(s).tools).toBe(9);
 });

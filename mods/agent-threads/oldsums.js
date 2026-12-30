@@ -1,45 +1,70 @@
-// The tool calls and tokens of an OpenCode session's turns before the ones a pane holds, kept
-// right as those turns change. A running turn takes more also with prompts queued after it, and the
-// server makes every turn from the running one on again at each read (core/turns.js rewindTail), so
-// a read brings those before the ones held too, changed or not. They are not kept, so what each
-// added is not known: the same read asks for the older turns' sums again, once, at its end.
+// The tool calls and tokens of the turns before the ones a pane holds, as a session server gives them
+// (rest.sums), and how they stay right in OpenCode. There a running turn takes more also with
+// prompts queued after it, and the server makes every turn from the running one on again when one
+// changed (core/turns.js rewindTail), so a read brings those before the ones held too, changed or
+// not. They are not kept, so what each added is not known: the sums are asked for again.
 import { droppedOf, freshSums, staleSums } from "./budget.js";
-import { SUMS_REV, restSums } from "./endwin.js";
 import { harnessOfFile } from "./harness.js";
 import { parseSeq } from "./server/protocol.js";
 
-// The sessions whose read brought such a turn. Until it ends, the sums stand as of the read before.
+// The revision of turns whose pages from the end say what the turns before them add up to.
+const SUMS_REV = 5;
+export const sumsOk = (caps) => (caps?.turns?.rev ?? 0) >= SUMS_REV;
+// The sums a page's rest has of the cut turns before it, or null: an older server gives none.
+const SUMS = ["tools", "input", "output", "cacheRead", "cacheWrite"];
+export function restSums(rest, cut) {
+  const a = rest?.count === cut ? rest.sums : null;
+  return a && typeof a === "object" && SUMS.every((k) => Number.isFinite(a[k])) ? { context: null, window: null, ...a, any: a.any === true } : null;
+}
+
+// The sessions with such a turn since their sums were last asked for, and those with the question
+// out. Until the answer the sums stand as they were a moment ago.
 const MOVED = new WeakSet();
+const OUT = new WeakSet();
 export function sumsMoved(s) {
   if (harnessOfFile(s.file) === "opencode") MOVED.add(s);
 }
-// How often the sums are asked for in one read when the turns before the ones held become more or
-// fewer while the request is out (a trim, a page the reader scrolled up for).
+// Asked by pane p's draws and its timer (endwin.js paneCheck), beside a read and not in it: no read
+// waits for the answer, on a machine that is slow to give it either.
+export function checkSums(s, p, cx) {
+  if (!MOVED.has(s) || OUT.has(s)) return;
+  OUT.add(s);
+  cx.spawn(async (cx) => {
+    try { await askSums(s, p.endIo(s, cx)); } finally { OUT.delete(s); }
+    if (!p.forgotten && !p.resting) cx.notify();
+  });
+}
+// How often the sums are asked for at a time, when the turns before the ones held become more or
+// fewer while the request is out (a trim, a page the reader scrolled up for), or a read gets past
+// the state the answer is of.
 const TRIES = 3;
-// Before the read takes the cursor of its last page (last), so a read cut short brings the turns
-// again. The page asked for is the first turn held, as a summary: what it leaves out (rest) is the
-// turns before. Without an answer made from this state or a later one, the sums are not known.
-export async function askSums(s, last, io) {
-  if (!MOVED.has(s)) return;
+// The page asked for is the first turn held, as a summary: what it leaves out (rest) is the turns
+// before. A turn that comes meanwhile marks the session again. Without a good answer the sums are
+// not known. A pane that closed leaves the question to another one on the session.
+export async function askSums(s, io) {
+  MOVED.delete(s);
   let sums = null;
   for (let i = 0; i < TRIES && !sums; i++) {
     const cut = droppedOf(s);
-    if (!cut || !((io.caps?.turns?.rev ?? 0) >= SUMS_REV)) break;
+    if (!cut || !sumsOk(io.caps)) break;
     let r = null;
     try { r = await io.ask({ from: "end", before: cut + 2, limit: 1, summary: true }); } catch { /* not known, below */ }
-    if (!io.live()) return;
+    if (!io.live()) { MOVED.add(s); return; }
+    if (!r) break;
     if (droppedOf(s) !== cut) continue;
-    if (!r || !fits(r.cursor, last.cursor)) break;
-    sums = restSums(r.rest, cut);
+    const at = fits(r.cursor, s.cursor);
+    if (at === "before") continue;
+    sums = at ? restSums(r.rest, cut) : null;
     if (!sums) break;
   }
-  MOVED.delete(s);
   if (sums) freshSums(s, sums);
   else staleSums(s);
 }
-// Whether cursor b is of the same file and server as a, and not from before it.
+// Whether cursor b, of a reply, is of the same file and server as the session's: then "before" when
+// it is of a state before the session's, else "now".
 function fits(b, a) {
   const p = parseSeq(a?.seq);
   const q = parseSeq(b?.seq);
-  return Boolean(p && q && p.gen === q.gen && q.version >= p.version && (b.head ?? null) === (a.head ?? null));
+  if (!p || !q || p.gen !== q.gen || (b.head ?? null) !== (a.head ?? null)) return null;
+  return q.version < p.version ? "before" : "now";
 }
