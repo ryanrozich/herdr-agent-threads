@@ -67,7 +67,7 @@ export function toolCounts(names) {
   return Object.entries(names ?? {}).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([k, n]) => `${k} ${n}`).join(", ");
 }
 
-const NO_TIMES = "This agent's session records no time for its calls";
+const NO_TIMES = "The list has no times for this agent's calls";
 
 // A turn's heading (h): when it started and ended, how long it took, that time split into the
 // time a call was running and the rest, its three longest calls (each row names its list row
@@ -78,7 +78,9 @@ export function turnTiming(h) {
   const calls = steps.filter(isCall);
   const rows = [{ label: "Started", value: h.t0 != null ? clockText(h.t0) : "not recorded" }];
   const blocks = [{ title: "This turn", rows, note: null }];
-  const end = h.total != null && h.t0 != null ? h.t0 + h.total : null;
+  // In a turn with no step times total may be the time it was watched for (Cursor), so its end is
+  // from span, the end less the start, which a row the server sent has too.
+  const end = h.total == null || h.t0 == null ? null : h.t0 + (h.timed ? h.total : h.span ?? h.total);
   // A turn still being read claims no end: its end may be in the part not read.
   if (end != null) rows.push({ label: "Ended", value: `${clockText(end)}${h.interrupted ? ", interrupted" : ""}` });
   else if (h.t0 != null && !h.reading) rows.push({ label: "Ended", value: h.going ? "still running" : h.interrupted ? "interrupted, at no recorded time" : "no end recorded" });
@@ -110,19 +112,29 @@ export function turnTiming(h) {
   return { blocks, none: null };
 }
 
-// What came of a call, as its detail's Result field said it.
-function resultText(r) {
+// Whether the pane's read of a call (detail.js callRead) has the call's result where its row has
+// no time at all: the turn's reader knows such a call by its name alone, so while the turn runs
+// its last call stands as running also once it has ended, and the read settles it.
+export const readSettles = (r, read) => read != null && !read.pending && r.start == null && !r.startQ && r.dur == null;
+
+// What came of a call, for its detail (ledger.js detailOf, and the Timing tab). A call with no
+// recorded time is not called ok for want of one: its outcome is what read says, the call as the
+// pane read it for its detail, and "not recorded" where that says nothing. Blank while it is read.
+export function resultText(r, read = null) {
   if (r.failed) return "failed";
   if (r.reading) return "";
-  if (r.lk === "running") return "Running, no result yet";
-  if (r.lk === "noresult" || r.noResult) return r.interrupted ? "No result: the turn was interrupted" : "No result";
-  return r.durQ ? "not recorded" : "ok";
+  const settled = readSettles(r, read);
+  if (r.lk === "running" && !settled) return "Running, no result yet";
+  if ((r.lk === "noresult" || r.noResult) && !settled) return r.interrupted ? "No result: the turn was interrupted" : "No result";
+  if (!r.durQ && (r.dur != null || r.start != null || r.startQ)) return "ok";
+  return read?.failed ? "failed" : read?.good ? "ok" : read?.pending ? "" : "not recorded";
 }
 
 // One call (r, a step row of heading h): when it started, as a clock time and into its turn,
 // when it ended, how long it took, how long it waited after the step before it ended, and what
-// came of it. The line under them says where the times come from.
-export function callTiming(h, r) {
+// came of it. The line under them says where the times come from. read: as for resultText. In a
+// turn with no step times it can still say how long the call took.
+export function callTiming(h, r, read = null) {
   if (!h || !isCall(r)) return { blocks: [], none: "Nothing recorded" };
   const steps = h.steps ?? [];
   const rows = [{ label: "Turn", value: `${h.n}` }];
@@ -137,8 +149,9 @@ export function callTiming(h, r) {
     if (!(cut && r.dur == null)) rows.push({ label: "Took", value: r.dur != null ? tookText(r.dur) : r.reading ? "" : r.lk === "running" || r.open ? "still running" : "not recorded" });
     const wait = waited(steps, r);
     if (wait != null) rows.push({ label: "Waited", value: wait });
-  }
-  rows.push({ label: "Result", value: resultText(r), ...(r.failed ? { bad: true } : {}) });
+  } else if (read?.ms != null && (!r.open || readSettles(r, read))) rows.push({ label: "Took", value: tookText(read.ms) });
+  const result = resultText(r, read);
+  rows.push({ label: "Result", value: result, ...(result === "failed" ? { bad: true } : {}) });
   if (r.lastAt != null) rows.push({ label: "Last activity", value: clockText(r.lastAt) });
   if (r.sub) rows.push({ label: "Subagent", value: [r.sub.state, r.sub.tokens ? `${fmtTokens(r.sub.tokens)} tok` : null].filter(Boolean).join(" · ") || "no state recorded" });
   const note = !timedTurn ? NO_TIMES
