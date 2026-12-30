@@ -8215,9 +8215,6 @@ export default class Threads extends View {
     if (rows[i - 1]?.kind === "pday") i -= 1;
     return i;
   }
-  // Whether a row h px high does not fit in the list, under what floats over its top. Not known
-  // before the list's first layout.
-  tallRow(h) { return this.listH > 0 && h > this.listH - (this.floating() ? TOP_BAND : 0); }
   // The row a scroll (scrollTo) goes to in the list's rows (rowsMemo), and how: its own key, else the next best
   // (or, a pin's place that may be gone), else its turn's head, which a card's scroll takes.
   scrollRow(st) {
@@ -8333,17 +8330,21 @@ export default class Threads extends View {
   // A card's place in one layout: its last part (j) at the near edge, then its top.
   landCard(slots, top, j, cx) {
     const pre = this.slotPre(slots);
-    const off = this.offNow();
-    const plan = anchorPlan(pre, Math.min(pre[top], Math.max(off, pre[j + 1] - this.listH)), off, this.listH);
-    if (!plan) return;
-    if (plan.end) { this.askEnd(); return; }
-    if (plan.lift || plan.slot) { this.anchorLift = plan.lift; this.anchorSlot = plan.slot ?? null; this.fitKey = null; this.after(cx, 0, (cx) => cx.notify()); }
-    this.ownAsk(plan.j, plan.how);
+    this.landAt(slots, Math.min(pre[top], Math.max(this.offNow(), pre[j + 1] - this.listH)), cx);
   }
-  // A tall turn's place in one layout: its top (row i) just under the floating top.
-  landTall(slots, i, cx) {
+  // A turn taller than the list (tallTop): its top at the list's, clear of the floating top.
+  landTall(slots, top, cx) { this.landAt(slots, Math.max(0, this.slotPre(slots)[top] - (this.floating() ? TOP_BAND : 0)), cx); }
+  // Whether rows top to i, a turn and what comes along with it (landTop), are taller than the list
+  // has room for: centred, its question would be above the top edge. Not known before the list's
+  // first layout.
+  tallTop(slots, top, i) {
     const pre = this.slotPre(slots);
-    const plan = anchorPlan(pre, Math.max(0, pre[i] - (this.floating() ? TOP_BAND : 0)), this.offNow(), this.listH);
+    return this.listH > 0 && pre[i + 1] - pre[top] > this.listH - (this.floating() ? TOP_BAND : 0);
+  }
+  // The list at want px, in this frame's own layout, but for the px anchorPlan's lift puts it off
+  // by when the list goes up.
+  landAt(slots, want, cx) {
+    const plan = anchorPlan(this.slotPre(slots), want, this.offNow(), this.listH);
     if (!plan) return;
     if (plan.end) { this.askEnd(); return; }
     if (plan.lift || plan.slot) { this.anchorLift = plan.lift; this.anchorSlot = plan.slot ?? null; this.fitKey = null; this.after(cx, 0, (cx) => cx.notify()); }
@@ -12589,7 +12590,7 @@ export default class Threads extends View {
           cx.notify();
         });
         if (lift > 0) this.after(cx, 120, (cx) => { if ((this.liftN ?? 0) > landN) return; this.landLift = 0; this.fitKey = null; cx.notify(); });
-      } else if (i >= 0 && how === "center" && this.tallRow(slots[i])) {
+      } else if (i >= 0 && how === "center" && this.tallTop(slots, lead(i), i)) {
         // Centred, a turn taller than the list has its question off the screen: its top goes
         // to the top in this frame, with no step a later key or wheel could fall between.
         // A reader who stepped onto the newest turn reads it from there: following would take them
