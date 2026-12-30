@@ -226,6 +226,22 @@ test("on the way back a first width that comes only as the wait ends is not take
   expect(await wayBack(438, 657, null, undefined, 460)).toMatchObject({ own: false, insp: [459] });
 });
 
+test("a row the reader goes to in the new pane before it knows its session is not undone by the row the move left", async () => {
+  const w = await tab();
+  const heads = w.insp.v.ledgerRows().filter((r) => r.kind === "trh").map((r) => r.key);
+  w.insp.v.tsel = heads[1];
+  const from = H.log.length;
+  press(w, w.insp, "e");
+  const { v, cx } = await w.mount("n1", runs(from, "pane.split")[0].props);
+  const sessions = v.sessions;
+  v.sessions = [];
+  v.dockTick(cx);
+  v.sessions = sessions;
+  Object.assign(v, { tsel: heads[0], tnewest: heads.at(-1), tmoved: true });
+  for (let k = 0; k < 3; k++) frame(v, cx);
+  expect(v.tsel).toBe(heads[0]);
+});
+
 test("a turn picked in the Chat before the new pane knows its session is not undone by the row the move left", async () => {
   const w = await tab({ dock: "bottom" });
   const rows = w.insp.v.ledgerRows();
@@ -255,6 +271,11 @@ test("on the way back a Chat gives no more than it does for any Inspector, and o
   expect(wide.chat.filter((px) => px < 700)).toEqual([]);
   expect(wide.insp.length).toBe(1);
   expect((await wayBack(460, 300)).own).toBe(true);
+  // One kept narrow takes nothing from such a Chat either.
+  expect((await wayBack(463, 300, null, undefined, 220)).own).toBe(true);
+  // A wide Chat gives what it gives to y.
+  const tight = await wayBack(900, 300);
+  expect([tight.own, tight.chat.at(-1) < 900]).toEqual([false, true]);
 });
 
 test("an Inspector that was never widened comes back beside a Chat of 700 px at the width y gives it, and beside one of 460 px at 560 px", async () => {

@@ -6588,7 +6588,7 @@ export default class Threads extends View {
     const want = a.want ? Math.max(a.px, Math.min(a.want, room - keep)) : a.px;
     // A Chat under TRAJ_SPLIT_MIN is not cut in two for one: with no more room, it shows it itself.
     // The probe measures up to a few px less than the row has (its weight beside the terminals').
-    const fit = a.want && a.chat < TRAJ_SPLIT_MIN && want < Math.min(a.want, TRAJ_SPLIT_MIN) - 8 ? null : trajFit(a.chat, want, room, keep);
+    const fit = a.want && a.chat < TRAJ_SPLIT_MIN && room - keep < Math.min(a.want, TRAJ_SPLIT_MIN) - 8 ? null : trajFit(a.chat, want, room, keep);
     if (!fit) {
       // At a px it gives no weight to its neighbour as it closes (Herdr gives a closed pane's
       // weight to the pane before it, the Chat).

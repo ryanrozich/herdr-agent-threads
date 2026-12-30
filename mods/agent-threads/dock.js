@@ -95,16 +95,17 @@ export class DockMethods {
   dockSeat() {
     const k = this.dockSaw;
     if (!k || !this.sessions.length) return;
-    this.dockSaw = null;
-    if (this.tmoved) return;
     const mk = this.keyMap(k.sessions);
-    const row = mk(k.row);
-    if (row == null) return;
-    this.tsel = row;
-    this.tscrollTo = row;
-    this.tselAuto = k.auto ? row : null;
-    this.tnewest = mk(k.newest) ?? this.tnewest ?? null;
-    if (!k.follow) this.tfollow = false;
+    const row = this.tmoved ? null : mk(k.row);
+    if (row != null) {
+      this.tsel = row;
+      this.tscrollTo = row;
+      this.tselAuto = k.auto ? row : null;
+      this.tnewest = mk(k.newest) ?? this.tnewest ?? null;
+      if (!k.follow) this.tfollow = false;
+    }
+    // Last, so a draw Herdr stops in here is done over by the next one.
+    this.dockSaw = null;
   }
   // The bottom dock: a new Inspector pane split down from the terminal's pane (under the whole
   // tab, or alone under the terminal) or from the Chat's (a tab with another terminal). The new
@@ -253,12 +254,12 @@ export class DockMethods {
   dockOwn(cx) {
     if (!cx?.timer) return;
     if (!this.viewSought) {
-      this.viewSought = true;
       const left = this.moveId ? null : shared(VIEW_KEY)?.[this.terminal];
       if (left?.view && Date.now() - (left.at ?? 0) < VIEW_MS) {
         this.takeView(left.view);
         this.after(cx, 0, () => this.leaveView(null));
       }
+      this.viewSought = true;
     }
     const d = this.dragH;
     if (d && Date.now() - d.at >= DOCK_STILL_MS) {
