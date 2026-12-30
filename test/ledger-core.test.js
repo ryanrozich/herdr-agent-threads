@@ -123,6 +123,11 @@ test("turns in, rows out: one session's ledger is a heading and a row per step f
   expect(totals.heads).toEqual(rows.filter((r) => r.kind === "trh"));
   // The same numbers from the rows alone, and nothing kept between two calls.
   expect(ledgerTotals(rows)).toEqual(totals);
+  // Made apart, in two parts, and joined in their order.
+  const heads = rows.filter((r) => r.kind === "trh");
+  const k = Math.ceil(heads.length / 2);
+  expect(k).toBeLessThan(heads.length);
+  expect([heads.slice(0, k), heads.slice(k)].reduce((t, part) => core.joinTotals(t, ledgerTotals(part)), core.newTotals())).toEqual(totals);
   expect(ledgerBuild([s])).toEqual({ rows, totals });
 });
 
