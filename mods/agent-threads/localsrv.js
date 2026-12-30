@@ -9,7 +9,7 @@
 // ~/.cache/agent-threads, and every pane reads with its own reader as it did before the server.
 // The answer is let go after that hour, and at once when the switch is turned on by hand (a
 // person who has just installed Node). No timers and no Herdr imports here.
-import { windowState } from "./budget.js";
+import { windowPanes, windowState } from "./budget.js";
 import { WsLink, BACKOFF } from "./wslink.js";
 
 export const LOCAL_NO_MS = 60 * 60 * 1000;
@@ -134,4 +134,32 @@ export function localLink(cx, owner, { info, mod, shown, backoff }) {
     else if (link.downAt != null && !w.localNo) w.wsFails = (w.wsFails ?? 0) + 1;
   });
   return link;
+}
+
+// The pane that opened the window's link closes (main.js forget). The window's other panes hear of
+// it from timers of their own (endLeft), not from here: what a pane asks Herdr for while another
+// one closes (a read, the next link's server, a timer) counts as the closing one's, and never gets
+// an answer. e in the Inspector closes the Chat to open it anew: its new panes began a link in
+// there that stayed opening for good, and a minute later both said that the read had stopped.
+export function leaveLink(owner) {
+  const w = windowState();
+  const link = w.ws;
+  w.ws = null;
+  if (windowPanes().some((p) => p !== owner)) (w.wsLeft ??= []).push(link);
+  else link.close();
+}
+// How long past its own limit (WsLink.open) a link may still be opening.
+const STUCK_MS = 3000;
+// From each pane's 1 s timer: ends the links left by their panes. A pane that followed its session
+// over one reads on its own next tick (linkLost), so that the link it opens then is its own. And a
+// link still opening long after its limit is let go, since the timer for it went with a pane: its
+// waiters go on with their own reader, and the next read, or Retry, opens another.
+export function endLeft() {
+  const w = windowState();
+  for (const l of w.wsLeft?.splice(0) ?? []) {
+    for (const p of l.subs.keys()) if (!p.forgotten) { p.wsSubbed = null; p.linkLost = true; }
+    l.close();
+  }
+  const l = w.ws;
+  if (l?.state === "opening" && Date.now() - l.openAt > l.openMs + STUCK_MS) { w.ws = null; l.close(); }
 }
