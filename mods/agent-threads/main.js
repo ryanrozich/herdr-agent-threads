@@ -1216,7 +1216,13 @@ async function resolve(address, claudeHome, current = null, shown = null, left =
   const why = getLost(await get);
   if (why != null) return { kind: "remote", on, unreachable: true, why };
   const r = await resolveOn(at, address, claudeHome, current, shown, left);
-  return at.lost ? { kind: "remote", on, unreachable: true, why: at.why ?? null } : { ...r, on };
+  if (at.lost) return { kind: "remote", on, unreachable: true, why: at.why ?? null };
+  // On a link that does not answer, Herdr tells of the terminal and not of the program in it (no
+  // foreground, exit 0). Nothing found then is no answer yet: looked at again (the 5 s timer).
+  return { ...r, on, unsure: r.kind === "none" && noProgram(await get) };
+}
+function noProgram(r) {
+  try { return !JSON.parse(r.stdout).foreground; } catch { return false; }
 }
 // Why hc get gave no answer about a terminal on another machine, or null when it did. That there
 // is no such terminal (not_found), or that hc does not take the command (exit 2), is an answer.
@@ -1955,7 +1961,7 @@ export default class Threads extends View {
       // comes back without a press on Retry.
       // A pane that kept its turns (lostNow) looks again the same way, and reads again when it
       // was the read that got no answer.
-      if ((this.res.unreachable || this.lost) && lostDue(this.lostAt, this.lostSince)) this.resolve(cx);
+      if ((this.res.unreachable || this.res.unsure || this.lost) && lostDue(this.lostAt, this.lostSince)) this.resolve(cx);
       const lostRead = this.current()?.lost;
       if (lostRead && !this.reading && lostDue(lostRead.at, lostRead.since)) { lostRead.at = Date.now(); this.read(cx); }
       this.serverCheck(cx);
@@ -3110,6 +3116,7 @@ export default class Threads extends View {
           // Closed meanwhile (forget): no session is adopted into a pane that is gone.
           if (over()) return;
           this.lookStalls = 0;
+          if (r.unsure) { this.lostAt = Date.now(); if (!this.res?.unsure) this.lostSince = this.lostAt; }
           if (r.unreachable) { r = { ...r, tries: quiet ? ((this.lost ?? this.res).tries ?? 1) + 1 : tries }; this.lostAt = Date.now(); if (!quiet) this.lostSince = this.lostAt; }
           if (gen !== (this.resolveGen ?? 0)) { this.resolveAgain = true; continue; }
           this.adopt(r, cx);

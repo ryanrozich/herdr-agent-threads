@@ -162,6 +162,31 @@ test("a lookup taken for lost that comes back after all changes nothing", async 
   expect([p.v.res === res, p.v.lost ?? null, p.v.resolving]).toEqual([true, null, false]);
 });
 
+test("while Herdr does not say what runs in the terminal, a pane that found nothing looks again by itself", async () => {
+  machine(() => false);
+  const get = H.hcBy["m1/t4"];
+  // The answer of a link that is down: the terminal lives, and no word of its program.
+  H.hcBy = { "m1/t4": JSON.stringify({ address: "m1/t4", state: "live", cwd: "/w/elsewhere" }) };
+  const p = open();
+  expect(await waitFor(() => p.v.res.kind === "none")).toBe(true);
+  H.hcBy = { "m1/t4": get };
+  later(10000);
+  p.tick(5000);
+  expect(await waitFor(() => there(p))).toBe(true);
+});
+
+test("with a program named that has no session, it does not look again by the timer", async () => {
+  machine(() => false);
+  H.hcBy = { "m1/t4": JSON.stringify({ foreground: { name: "zsh", argv: ["zsh"], pid: PID, cwd: "/w/elsewhere" }, cwd: "/w/elsewhere" }) };
+  const p = open();
+  expect(await waitFor(() => p.v.res.kind === "none")).toBe(true);
+  const no = p.v.lookNo;
+  later(10000);
+  p.tick(5000);
+  await settle();
+  expect(p.v.lookNo).toBe(no);
+});
+
 test("Retry looks again at once while the last lookup hangs", async () => {
   machine(() => false);
   const p = open();
