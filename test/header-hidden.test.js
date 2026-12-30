@@ -361,26 +361,26 @@ test("a number that is another server's, another file's or of other turns is not
   expect(await took({}, 0)).toEqual([false, 50]);
   expect(await took({})).toEqual([true, 9]);
   hiddenMoved(s, 1e9);
-  expect([hiddenDue(s), countDue(v, s, v.endOpts(s))]).toEqual([true, false]);
+  expect([hiddenDue(s), countDue(s, v.endOpts(s))]).toEqual([true, false]);
   const { tally } = winOf(s);
   expect(tally.wait - Date.now()).toBeGreaterThan(COUNT_GAP - 500);
   expect(v.olderNow()).toBe(false);
   tally.wait = 0;
-  expect(countDue(v, s, v.endOpts(s))).toBe(true);
+  expect(countDue(s, v.endOpts(s))).toBe(true);
   // The pane's 1 s timer sees it with no draw.
   expect(v.olderNow()).toBe(true);
   // One at a time, and one of a pane that has closed since is not waited for.
   tally.out = v;
-  expect(countDue(v, s, v.endOpts(s))).toBe(false);
+  expect(countDue(s, v.endOpts(s))).toBe(false);
   tally.out = { forgotten: true };
-  expect(countDue(v, s, v.endOpts(s))).toBe(true);
+  expect(countDue(s, v.endOpts(s))).toBe(true);
 }, 60000);
 
 test("asks that bring no number have longer pauses and end, but for a machine that is away, until the session moves on or the rules change", async () => {
   const { v, cx, s, says } = await opened(session(300, mail((k) => k % 5 === 0)));
   expect(await says("240 turns · 60 hidden")).toBe("240 turns · 60 hidden");
   hiddenMoved(s, 1e9);
-  const due = () => countDue(v, s, v.endOpts(s));
+  const due = () => countDue(s, v.endOpts(s));
   const io = v.endIo(s, cx);
   // The pause after one more ask, over at once for the next.
   const after = async (ask) => { await countOlder(s, { ...io, ask }); const { tally } = winOf(s); const ms = tally.wait - Date.now(); tally.wait = 0; return Math.round(ms / 1000) * 1000; };

@@ -460,8 +460,8 @@ export async function pageOlder(s, io, limit, waits = OLDER_WAIT) {
 // COUNT_TRIES answers in a row with neither end it, until the rules change or the session moves
 // on. No answer, or one that says "later", does not count to that end. Another server's or
 // another file's answer has a session above the one a pane reads opened again (checkOne, reopen).
-// o.count: whether pane p has a use for it (main.js endOpts).
-export function countDue(p, s, o) {
+// o.count: whether the pane has a use for it (main.js endOpts).
+export function countDue(s, o) {
   if (!o.count || !countOk(o.caps) || !canPage(s, o.caps) || !hiddenDue(s)) return false;
   const w = WIN.get(s);
   const y = w?.tally;
@@ -955,7 +955,7 @@ function checkOne(p, s, cx) {
     const k = o.all ? 0 : cutHead(s, letGo(s, o.caps, p));
     if (k) { p.trimmedAll(s, k); for (const x of panesOn(s, p)) if (x.mem) x.mem.bytes = x.heldBytes(); }
     // No page to ask for, which would bring the count.
-    if (countDue(p, s, o)) {
+    if (countDue(s, o)) {
       cx.spawn(async (cx) => {
         const got = await countOlder(s, p.endIo(s, cx), p.olderWait);
         const y = WIN.get(s)?.tally;
@@ -1041,7 +1041,7 @@ export function paneDue(p) {
   return p.sessions.some((s) => {
     if (!s?.srv || !s.loaded) return false;
     const o = p.endOpts(s);
-    return Boolean(reachDue(p, s) || (droppedOf(s) && olderPlan(p, s, o)) || (!o.all && letGo(s, o.caps, p)) || countDue(p, s, o));
+    return Boolean(reachDue(p, s) || (droppedOf(s) && olderPlan(p, s, o)) || (!o.all && letGo(s, o.caps, p)) || countDue(s, o));
   });
 }
 // The turn reached for is held (reach). A pin is gone to as its key goes. The places kept
