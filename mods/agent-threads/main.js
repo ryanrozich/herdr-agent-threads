@@ -37,6 +37,12 @@ import { v_flex, h_flex, InputState, Input, VirtualListScrollHandle, v_virtual_l
 import * as gpuiBase from "gpui-base";
 // Popup (the rail card) is new in 0.1.15 too: without it the rail keeps its one-line tooltip.
 const Popup = gpuiBase.Popup?.new ? gpuiBase.Popup : null;
+// The two bars of an overflow_scroll() area, drawn over its edges, for the element around it. They
+// show while it scrolls. id: the area's.
+const scrollBars = (id) => [
+  gpuiBase.Scrollbar?.vertical?.(id).absolute().top(0).bottom(0).right(0).w(12),
+  gpuiBase.Scrollbar?.horizontal?.(id).absolute().left(0).right(0).bottom(0).h(12),
+].filter(Boolean);
 // How long the pointer rests on a line's info icon before its Turn card shows, and how long the
 // card stays after the pointer leaves the icon and the card (time to cross the gap between).
 const HOVER_OPEN_MS = 300;
@@ -123,7 +129,7 @@ import {
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, linkify, escapeMd,
   quoteText, inReply, atLeast, quoteForeground, canQuote, QUOTE_WAIT, QUOTE_LONG, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, toastStyle, floatStyle, toastTone, TOAST_TONES, over, bubbleStyle, bubbleValue, BUBBLES,
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
-  REWRAP_PAUSE_MS, resizing, keySheet, modKeys, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
+  REWRAP_PAUSE_MS, resizing, keySheet, keyColumns, keyColumnH, modKeys, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
 import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, commandName, openerSelf, openerPlan, aloneColumn, TO_CHAT } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
@@ -210,7 +216,7 @@ const TURN_KEYED = Object.freeze([
 const TURN_KEYED_RESET = Object.freeze([
   "capKey", "viewEndKey", "anchor", "rowsKey", "rowBuild", "rowJob", "win", "pinKeys", "pinTurns", "pinMemo", "pinMemoKey",
   "baseRows", "baseIndex", "baseSizes", "rowsMemo", "slotsMemo", "indexedRows", "fitKey", "capSpan", "capLaid", "countsKey", "countsMemo",
-  "ledgerMemo", "selIdMemo", "selSent", "probeWalk", "probeTries", "measDrops", "dayOf", "keptBases", "cachedH",
+  "ledgerMemo", "selIdMemo", "selSent", "probeWalk", "probeTries", "probeSolo", "probing", "measDrops", "dayOf", "keptBases", "cachedH",
   "tlModel", "tlJob", "tlKeep", "tlHatch", "fillMemo", "bubbleMemo", "mdMemo", "tableMemo", "outEds",
   "codeInfo", "landed", "diagramOpened", "outputOpened", "drawingRow", "drawError", "lastRange",
   "stickyShown", "stickyNow", "buildRail", "railMemo", "dayOfRows", "stickRows", "endRows", "endSlots", "endOpen", "staleRows", "buildStale", "hoverPin", "unpinDown", "railHover", "railQuiet", "railHeld",
@@ -330,6 +336,21 @@ const SHAPE_LEARN = 4000;
 // in one draw, and it ran past Herdr's time ("This view could not be re-rendered",
 // interrupted). The rest are measured over the next frames.
 const PROBE_MAX = 16;
+// And only while the draw is expected to end in time (probeRoom): a part is started only if it
+// should be done by PROBE_AIM_MS into the draw. Herdr stops one at about 50. Where the rest of a
+// draw is slow, the parts still get PROBE_LEAST_MS of it, up to PROBE_LATE_MS into it.
+const PROBE_AIM_MS = 35;
+const PROBE_LEAST_MS = 5;
+const PROBE_LATE_MS = 45;
+// Draws in a row with no time for a part, before one is measured all the same: later than that
+// each time, or reshaping rows, which ends by itself.
+const PROBE_WAITS = 3;
+const PROBE_WAITS_SHAPING = 60;
+// Stopped draws with parts to measure before the probe rests (probeStopped): one after another,
+// whatever stopped them, and in all those the probe stopped, where PROBE_MAX parts measured make
+// up for one.
+const PROBE_STOPS = 6;
+const PROBE_STOPS_ALL = 16;
 // Rows probeDue looks at in one frame. With every part near the top measured, its walk went
 // on to every row: 45 to 48 ms in one frame at 6,000 turns on the rig, after each rebuild.
 // 300 rows took 7 to 8 ms there; the next frame goes on from there (probeWalk).
@@ -512,6 +533,16 @@ const NOTE_CH = 7;
 const KEYS_COL = 128;
 const KEYS_COL_NARROW = 92;
 const KEYS_COL_MIN = 520;
+// The sheet's groups stand in two columns in a pane at least this wide. There each column has
+// its 128 px key column and 214 px for a description beside the scrollbar's strip: what a
+// 360 px pane's one column gives it, and room for every description of up to 34 characters
+// (all but four in the Chat's sheet) on one line. A narrower pane keeps the one column.
+const KEYS_TWO_MIN = 780;
+const KEYS_GUTTER = 24;
+// How much narrower a column is taken to be, to count its lines, when the person set an interface
+// font of their own: one of equal widths runs about 7.2 px a character at 12 px, not 6.2, and at
+// 8.2 no line that breaks between words is left out at any width.
+const KEYS_OWN_FONT = 6.2 / 8.2;
 // The card's one page: its sections in order, each with its rows in order (settingsRows draws
 // each row from its key). Moving a row or renaming a section is a change to this list alone.
 const CARD_SECTIONS = [
@@ -4252,8 +4283,10 @@ export default class Threads extends View {
   // keeps its last write and newest prompt until the next look (budget.js oldLook).
   restart(s, fresh = false, same = false) {
     const others = sharers(s).filter((p) => p !== this);
+    const at = [this, ...others].map((p) => [p, p.trajPlace()]);
     for (const p of others) p.restartView(s);
     this.restartView(s, true);
+    for (const [p, x] of at) if (x) p.tback = { ...x, again: s };
     // A server-read session that held only its newest turns (endwin.js): its panes' keys name
     // turns by their place among those. They take the whole session's numbers, which a read
     // from the top gives, and a session opened at its end again moves back (pullEnd: back).
@@ -4444,6 +4477,19 @@ export default class Threads extends View {
     this.tcut = (this.tcut ?? 0) + 1;
     if (!this.tback && this.tend != null) this.tback = { end: this.tend, key: this.ttop };
     if (this.tback) this.tback.key ??= firstKey(this.sessions[si], si);
+  }
+  // Where the Trajectory's reader is, for a session read again (restart): its turns go and come in
+  // again, as a rule under the same numbers. They keep the list's end or the row at the view's top,
+  // as after a trim, but until the session is read (againOn): the rows can come in a part at a time.
+  trajPlace() {
+    return this.tback ?? (this.ttop == null ? null : { end: this.tend === true, key: this.ttop });
+  }
+  // Whether the session a kept place waits for is still being read. A file read again after it was
+  // replaced stays marked as loaded: that one is while a pane reads it and has not all its bytes.
+  againOn() {
+    const s = this.tback?.again;
+    if (!s || !this.sessions.includes(s)) return false;
+    return !s.loaded || ((s.size == null || s.offset < s.size) && readerOf(s) != null);
   }
   // The reader moved the Trajectory's list or its selection: nothing takes them back.
   // tmoves: a count of them, for a scroll's repeat (ledgerList).
@@ -10827,6 +10873,7 @@ export default class Threads extends View {
     if (this.anchorLift || this.anchorSlot) { this.anchorLift = 0; this.anchorSlot = null; this.fitKey = null; }
     if (this.renderOpen) {
       this.renderOpen = false;
+      this.probeStopped();
       this.cutUntil = now() + CUT_MS;
       this.renderCuts = (this.renderCuts ?? 0) + 1;
       // The marks for the next draw are cleared by the timers they asked for, which a stopped
@@ -10870,8 +10917,9 @@ export default class Threads extends View {
     this.shapeFrame = (this.renders ?? 0) + 1;
     this.renderOpen = true;
     let out;
-    try { out = this.frame(cx, light); } catch (e) { this.renderOpen = false; throw e; }
+    try { out = this.frame(cx, light); } catch (e) { this.renderOpen = false; this.probing = null; throw e; }
     this.renderOpen = false;
+    this.probeEnded();
     const rw = this.rewrap;
     if (rw) {
       rw.ms += now() - this.renderAt;
@@ -11775,7 +11823,7 @@ export default class Threads extends View {
 
   // The card's last row: the mod's name and version (version.js), with the commit install.sh
   // found. A plain line, not a control; a copy without a build says the commit is not known,
-  // and its tooltip says why. It takes the room "? keys" leaves and truncates in a narrow card,
+  // and its tooltip says why. It takes the room "? keybindings" leaves and truncates in a narrow card,
   // so otherwise its tooltip is the whole line.
   versionRow(t) {
     const line = versionLine(VERSION, this.build === undefined ? built : this.build);
@@ -12708,6 +12756,7 @@ export default class Threads extends View {
   // Whether a part in rows a..b is still to be measured, by the probe's own test (probeDue).
   partsWaiting(rows, a, b) {
     const base = this.sigBase();
+    if (this.probeResting(base)) return false;
     for (let i = Math.max(0, a); i < b && i < rows.length; i++) {
       const r = rows[i];
       const part = PROBED.has(r.kind) ? r : r.kind === "turn" && r.shape?.md != null ? this.cmdFor(r)
@@ -13807,6 +13856,63 @@ export default class Threads extends View {
     cx.notify();
   }
 
+  // Whether the probe has time in this draw for its part i. A part a draw was stopped in has a
+  // draw of its own (probeSolo). In a draw that did not reshape or build rows (alone) the first
+  // part goes whatever it is expected to take, if the draw is not late already. A draw with no
+  // time for one leaves it to the next, for a few draws (PROBE_WAITS). probeCost: what a part is
+  // expected to take, by the dearest of the last ones.
+  probeRoom(i) {
+    const p = this.probing;
+    if (i && (this.probeSolo?.has(p.keys[i]) || this.probeSolo?.has(p.keys[0]))) return false;
+    const at = now() - (this.renderAt ?? 0);
+    if (!i) p.from = at;
+    if (!i && ((p.alone && at <= PROBE_LATE_MS) || (this.probeWaits ?? 0) >= (p.alone ? PROBE_WAITS : PROBE_WAITS_SHAPING))) return true;
+    return at + (this.probeCost ?? 0) <= Math.min(PROBE_LATE_MS, Math.max(PROBE_AIM_MS, p.from + PROBE_LEAST_MS));
+  }
+  // The tries of the parts from i on, given back: their draw did not get to them.
+  probeUntry(i) {
+    for (const k of this.probing.keys.splice(i)) {
+      const n = (this.probeTries?.get(k) ?? 0) - 1;
+      if (n > 0) this.probeTries.set(k, n); else this.probeTries?.delete(k);
+    }
+  }
+  // A draw came to its end: the parts it measured make up for stopped draws before it.
+  probeEnded() {
+    const n = this.probing?.begun ?? 0;
+    this.probing = null;
+    const c = this.probeCuts;
+    if (!n || !c) return;
+    c.row = 0;
+    c.all = Math.max(0, c.all - n / PROBE_MAX);
+    if (!c.all) this.probeCuts = null;
+  }
+  // Herdr stopped a draw that had parts to measure. The probe is taken for the cause when the
+  // stop fell in a part, or after parts that took a good part of the draw and left it no time
+  // (PROBE_LEAST_MS, PROBE_AIM_MS). Then the part it fell in, or the draw's only one, has a draw
+  // of its own from now on, and loses a try if it had one now: beside others, or rows reshaped or
+  // built, it is not known which was too much.
+  // Every other part keeps its tries. Something else may be what is stopped every time, and parts
+  // no draw can measure may be many, so after some stops (PROBE_STOPS) the probe rests, longer
+  // each time, and then goes on in a draw that comes anyway. A stop now and then by something
+  // else counts for nothing in the end: with an agent writing for hours they would add up.
+  probeStopped() {
+    const p = this.probing;
+    if (!p?.keys.length) return;
+    const only = p.begun === 1;
+    const cause = p.begun > 0 && (p.inPart || (p.end > PROBE_AIM_MS && p.end - p.from > PROBE_LEAST_MS));
+    if (cause && (p.inPart || only)) (this.probeSolo ??= new Set()).add(p.keys[p.begun - 1]);
+    this.probeUntry(cause && only && p.alone ? 1 : 0);
+    this.probing = null;
+    const c = (this.probeCuts ??= { row: 0, all: 0, rests: 0, until: 0, base: null });
+    c.row++;
+    if (cause) c.all++;
+    if (c.row < PROBE_STOPS && c.all < PROBE_STOPS_ALL) return;
+    c.base = this.sigBase();
+    c.until = now() + Math.min(300000, CUT_MS * 2 ** ++c.rests);
+  }
+  // At rest, for this layout: another width or text size measures anew.
+  probeResting(base) { return this.probeCuts?.base === base && now() < this.probeCuts.until; }
+
   // The parts still to measure, each drawn in the probe for at most three frames: a part
   // that never reports keeps its estimate (the debug report says "measured: none").
   // The parts to measure this frame: at most PROBE_MAX, nearest the top of the pane first,
@@ -13818,6 +13924,9 @@ export default class Threads extends View {
     this.probeFor = this.anchor ?? null;
     this.probeTries ??= new Map();
     const base = this.sigBase();
+    this.probing = null;
+    // Resting: as if every part had been tried, so nothing waits for one and no draw is asked for.
+    if (this.probeResting(base)) { this.probeLeft = 0; this.probeAbove = true; return want; }
     // Nothing was due and nothing it depends on changed: every part was measured, or tried.
     const qm = this.probeQuiet;
     if (qm && qm.ver === (this.probeVer ?? 0) && qm.base === base && qm.mv === (this.measVer ?? 0) && qm.broken === (this.mdBroken?.size ?? 0)) { this.probeLeft = 0; return want; }
@@ -13865,6 +13974,8 @@ export default class Threads extends View {
     this.probeWalk = { key: wk, clean };
     const out = want.slice(0, PROBE_MAX);
     for (const [, , k] of out) this.probeTries.set(k, (this.probeTries.get(k) ?? 0) + 1);
+    // Tries counted ahead of the draw: probe and probeStopped give back those of parts not reached.
+    this.probing = { keys: out.map(([, , k]) => k), begun: 0, inPart: false, from: 0, end: 0, alone: false };
     // Nothing due anywhere: quiet. Otherwise parts wait, or rows are not looked at yet.
     // Rows below left out while a place is held are not done.
     const done = !up && top + clean >= n && top - clean < 0;
@@ -13873,7 +13984,7 @@ export default class Threads extends View {
     this.probeQuiet = done ? { ver: this.probeVer ?? 0, base, mv: this.measVer ?? 0, broken: this.mdBroken?.size ?? 0 } : null;
     // Not while a place is held: cleared tries would be tried again, and the hold, which waits
     // for every part above to be measured or tried 3 times, might never end.
-    if (this.probeTries.size > 4000 && !this.anchor) { this.probeTries.clear(); this.probeEpoch = (this.probeEpoch ?? 0) + 1; }
+    if (this.probeTries.size > 4000 && !this.anchor) { this.probeTries.clear(); this.probeSolo = null; this.probeEpoch = (this.probeEpoch ?? 0) + 1; }
     return out.map(([r, sig]) => [r, sig]);
   }
 
@@ -13884,10 +13995,26 @@ export default class Threads extends View {
   probe(t, due) {
     this.hlCur = false;
     const hash = (x) => { let h = 5381; for (let i = 0; i < x.length; i++) h = ((h * 33) ^ x.charCodeAt(i)) >>> 0; return h.toString(36); };
-    return div().absolute().top(0).left(0).w(this.width).h(0).overflow_hidden().opacity(0)
-      .child(v_flex().w(this.width).children(due.map(([r, sig]) => v_flex().id(`th-probe-${r.key}-${hash(sig)}`).flex_none().w(this.inner())
-        .on_size_change((size, cx) => this.probed(r.key, sig, size, cx))
-        .child(this.partContent(t, r, true)))));
+    const box = div().absolute().top(0).left(0).w(this.width).h(0).overflow_hidden().opacity(0);
+    const p = this.probing;
+    // Before the first part: a part's own links count as reshaping too.
+    if (p) p.alone = (this.shapeSpent ?? 0) + (this.buildSpent ?? 0) < 1;
+    const parts = [];
+    for (const [r, sig] of due) {
+      if (p && !this.probeRoom(parts.length)) {
+        if (!parts.length) this.probeWaits = (this.probeWaits ?? 0) + 1;
+        this.probeUntry(parts.length);
+        break;
+      }
+      const t0 = now();
+      if (p) { p.begun++; p.inPart = true; }
+      const el = v_flex().id(`th-probe-${r.key}-${hash(sig)}`).flex_none().w(this.inner())
+        .on_size_change((size, cx) => this.probed(r.key, sig, size, cx));
+      parts.push(el.child(this.partContent(t, r, true)));
+      if (p) { p.inPart = false; p.end = now() - (this.renderAt ?? 0); this.probeCost = Math.max(now() - t0, (this.probeCost ?? 0) * 0.8); }
+    }
+    if (parts.length) this.probeWaits = 0;
+    return box.child(v_flex().w(this.width).children(parts));
   }
 
   // LATEST UPDATE, collapsed: its box shows whole 21 px lines up to LATEST_LINES, and Show
@@ -15289,15 +15416,15 @@ export default class Threads extends View {
   }
 
   // Key hints that apply now, on one row: [key, label]. The most-used keys (move, open,
-  // copy, quote, filter, pin) and "? keys", which opens the sheet with every key; what does
-  // not fit the pane's width gives way from the right, "? keys" last (ui.js fitHints). In
+  // copy, quote, filter, pin) and "? keybindings", which opens the sheet with every key; what does
+  // not fit the pane's width gives way from the right, "? keybindings" last (ui.js fitHints). In
   // Select view: how to select, copy, quote and go back.
   footerHints() {
     if (this.traj) {
       const detail = this.trajShape(false).side !== "none" ? [["↵", "detail"]] : [];
       // A call's detail: its tabs and the viewer.
       if (this.detailOpen() && this.dwant) detail.push(...(this.detailTabs() ? [["[ ]", "tab"]] : []), ["o", "viewer"]);
-      return fitHints([["↑↓", "move"], ...detail, ["f", "next failure"], ["m", "user message"], ["y", "chat"], ["?", "keys"]], this.pw());
+      return fitHints([["↑↓", "move"], ...detail, ["f", "next failure"], ["m", "user message"], ["y", "chat"], ["?", "keybindings"]], this.pw());
     }
     const narrow = this.narrow();
     if (this.selecting) return narrow ? [["⌘C", "copy"], [this.quoteKey, "quote"], ["Esc", "back"]]
@@ -15306,12 +15433,12 @@ export default class Threads extends View {
     const pin = this.quoteKey !== "p";
     const pinHint = pin ? [["p", this.sel && this.isPinned(this.sel) ? "unpin" : "pin"]] : [];
     // The outline: move, open the turn, back to the list, then search and pin.
-    if (this.outlined()) return fitHints([["↑↓", "move"], ["↵", "open"], ["Esc", "list"], ["/", "filter"], ...pinHint, ["?", "keys"]], this.pw());
+    if (this.outlined()) return fitHints([["↑↓", "move"], ["↵", "open"], ["Esc", "list"], ["/", "filter"], ...pinHint, ["?", "keybindings"]], this.pw());
     // The Pinned column has no outline; in the list the outline's hint gives way first.
     const out = this.view === "pinned"
       ? [["↑↓", "next pin"], ["↵", "open"], ["c", "copy"], ...quote, ...(pin ? [["p", "unpin"]] : [])]
       : [["↑↓", "move"], ["↵", "open"], ["c", "copy"], ...quote, ["/", "filter"], ...pinHint, ["→", "work"], ["o", "outline"]];
-    return fitHints([...out, ["?", "keys"]], this.pw());
+    return fitHints([...out, ["?", "keybindings"]], this.pw());
   }
 
   // The room the key hints and the status line take at the pane's foot: none for either while
@@ -16004,6 +16131,8 @@ export default class Threads extends View {
     this.swant = detail ? this.stepsWant(selRow) : null;
     if (!detail) this.dmsg = null;
     const panel = detail ? this.ledgerDetail(t, detail, inks, right, shape.detailW, selRow) : null;
+    // The bars go with the area they were drawn for (callDetail).
+    if (this.dbars !== this.dwant?.area) this.dbars = null;
     // The detail's inner edge, where it is beside the list: a drag moves it (detail-edge.js).
     const edge = panel && right ? edgeStrip(this, t, shape.detailW, div, alpha) : null;
     // The timeline, across the whole pane above the list and the detail. Whether this frame
@@ -16275,15 +16404,21 @@ export default class Threads extends View {
     // the four names fit.
     if (tabs.length > 3 && bodyW < DETAIL_FIGS_MIN) L.result = TAB_NAMES.result;
     const tight = tabs.length > 4 && bodyW < TABS_TIGHT_W;
+    const area = this.dwant.area = `th-traj-detail-scroll:${this.dwant.key}:${tab}`;
     // Input holds the input alone: the call's fields (its turn, start, time and result) are the
     // Timing tab's (core/timing.js callTiming).
     return box.child(head())
       .child(h_flex().id("th-traj-tabs").flex_none().h(32).px(10).gap(tight ? 3 : 6).items_center().border_b(1).border_color(t.border).children(this.tabButtons(t, kind, tabs, tab, L, tight))
         .when(place !== "line" && !sheet, (el) => addButtons(el.child(div().flex_1().min_w(0)), tab)))
       .child(sheet ? this.sheetBody(t, r, tab, inner, inks) : v_flex().id("th-traj-detail-body").flex_1().min_h(0)
-        .child(v_flex().id(`th-traj-detail-scroll:${this.dwant.key}:${tab}`).flex_1().min_h(0).overflow_scrollbar().px(12).py(8).gap(6)
-          .when(Boolean(pg?.handle), (el) => el.track_scroll(pg.handle).on_scroll_wheel(wake))
-          .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out"))))
+        // In Herdr 0.1.21 on Linux an overflow_scrollbar() area scrolls sideways only. This one scrolls
+        // both ways and draws no bar: its bars are elements beside it (scrollBars), from the first
+        // turn of the wheel. Drawn with the area's first frame they warn in Herdr's log.
+        .relative().child(v_flex().id(area).flex_1().min_h(0).overflow_scroll().px(12).py(8).gap(6)
+          .on_scroll_wheel((_e, cx) => { if (pg?.handle) wake(_e, cx); if (this.dbars !== area) { this.dbars = area; cx.notify(); } })
+          .when(Boolean(pg?.handle), (el) => el.track_scroll(pg.handle))
+          .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out")))
+        .children(this.dbars === area ? scrollBars(area) : []))
       .when(place === "line" && !sheet, (el) => el.child(addButtons(h_flex().id("th-traj-detail-buttons").flex_none().h(35).px(12).gap(6).items_center().border_t(1).border_color(t.border), tab)));
   }
 
@@ -16302,7 +16437,7 @@ export default class Threads extends View {
 
   footer(t) {
     const hint = (k, label) => (k === "?"
-      ? h_flex().id("th-keys-hint").cursor_pointer().tooltip("Every key (?)")
+      ? h_flex().id("th-keys-hint").cursor_pointer().tooltip("All keybindings (?)")
         .on_click((_e, cx) => { cx.stop_propagation(); this.action("keys", cx); cx.notify(); })
       : h_flex()).flex_none().gap(4).items_center().child(this.kbd(t, k)).child(div().flex_none().whitespace_nowrap().text_size(11.5).text_color(t.dim).child(label));
     // One row: the hints that fit (footerHints), and a toast sits above them.
@@ -16314,12 +16449,30 @@ export default class Threads extends View {
       .children(this.footerHints().map(([k, label]) => hint(k, label)));
   }
 
-  // The sheet's card: as tall as its keys (a 36 px title, 10 px padding above and below, each
-  // group's 16 px name, 25 px a key row, 6 px gaps inside a group and 12 px between groups),
-  // and no taller than the room between the header and the footer, where its list scrolls.
+  // The px a description has in each of the sheet's two columns: the pane less the sheet's
+  // margins, edges, padding and scrollbar strip (20 + 2 + 24 + 10), the gutter, and each
+  // column's keys and the 8 px beside them. null in a pane too narrow for two.
+  keySheetTextW() {
+    return this.pw() >= KEYS_TWO_MIN ? (this.pw() - 46 - CARD_BAR_W - KEYS_GUTTER) / 2 - KEYS_COL - 8 : null;
+  }
+  // The width its lines are counted at. The card is as tall as the count says, so too few lines
+  // would hide the last keys with no scrollbar; too many leave a little room.
+  keySheetFitW() {
+    const s = settings() ?? {};
+    const font = s.ui_font ?? s.ui_font_family;
+    const w = this.keySheetTextW();
+    return w != null && font && font !== "Geist" ? w * KEYS_OWN_FONT : w;
+  }
+  keySheetCols(groups) {
+    const w = this.keySheetFitW();
+    return w == null ? [groups] : keyColumns(groups, w);
+  }
+  // The sheet's card: as tall as its taller column (ui.js keyColumnH) with a 36 px title and
+  // 10 px padding above and below, and no taller than the room between the header and the
+  // footer, where its list scrolls.
   keySheetWant(groups) {
-    const rows = groups.reduce((n, [, items]) => n + items.length, 0);
-    return 36 + 20 + groups.length * (16 + 6) + rows * 25 + (groups.length - 1) * 12 + 8;
+    const w = this.keySheetFitW() ?? undefined;
+    return 36 + 20 + Math.max(...this.keySheetCols(groups).map((c) => keyColumnH(c, w))) + 8;
   }
   keySheetH(groups) {
     const room = (this.rootH ?? 600) - 46 - this.footSpace() - 6;
@@ -16327,7 +16480,8 @@ export default class Threads extends View {
   }
 
   // ?: every key, grouped (ui.js keySheet), over the list between the header and the footer.
-  // Esc, ?, the close button or a click outside the card closes it.
+  // Esc, ?, the close button or a click outside the card closes it. In a wide pane the groups
+  // stand in two columns that scroll as one (KEYS_TWO_MIN).
   keySheetView(t) {
     const close = (_e, cx) => { cx.stop_propagation(); this.keysOpen = false; cx.notify(); };
     // A whole panel over a scrim: only its edge is the floating one (ui.js floatStyle). The
@@ -16343,11 +16497,14 @@ export default class Threads extends View {
     // Taller than its room: the list scrolls, and where Herdr has Scrollbar and its mode the bar
     // is drawn all the time, in a strip at the right edge, so the sheet shows there is more.
     const bar = this.cardBar && this.keySheetWant(groups) > sheetH;
+    const group = ([name, items]) => v_flex().gap(6)
+      .child(div().text_size(11).font_semibold().text_color(t.muted).child(name))
+      .children(items.map(row));
+    const cols = this.keySheetCols(groups);
     const list = v_flex().id("th-keys-list").flex_1().min_h(0)
       .when(bar, (el) => el.overflow_y_scroll().pr(12 + CARD_BAR_W)).when(!bar, (el) => el.overflow_y_scrollbar().pr(12)).pl(12).py(10).gap(12)
-      .children(groups.map(([group, items]) => v_flex().gap(6)
-        .child(div().text_size(11).font_semibold().text_color(t.muted).child(group))
-        .children(items.map(row))));
+      .children(cols.length < 2 ? groups.map(group) : [h_flex().flex_none().w_full().items_start().gap(KEYS_GUTTER)
+        .children(cols.map((c, i) => v_flex().id(`th-keys-col-${i}`).flex_1().min_w(0).gap(12).children(c.map(group))))]);
     return div().id("th-keys-scrim").absolute().top(0).left(0).right(0).bottom(0).bg(alpha(t.background, 0.6))
       .on_click(close)
       // Nothing under the sheet takes the wheel (covered()).
@@ -16356,7 +16513,7 @@ export default class Threads extends View {
         .rounded(8).border_1().border_color(edge).bg(this.solidFill(t)).shadow_md()
         .on_click((_e, cx) => cx.stop_propagation())
         .child(h_flex().flex_none().h(36).px(12).gap(8).items_center().border_b(1).border_color(t.border)
-          .child(div().flex_1().min_w(0).text_size(13).font_semibold().text_color(t.foreground).child("Keys"))
+          .child(div().flex_1().min_w(0).text_size(13).font_semibold().text_color(t.foreground).child("Keybindings"))
           .child(this.kbd(t, "?"))
           .child(this.iconButton(t, "th-keys-close", "x", "Close (Esc)", close)))
         .child(bar

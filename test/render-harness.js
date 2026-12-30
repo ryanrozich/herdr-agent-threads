@@ -857,9 +857,10 @@ export function unsliced(v) {
   const shapeMax = Object.getPrototypeOf(v).shapeMax;
   v.buildMax = () => WHOLE_SLICE_MS;
   v.shapeMax = function () { return this.light || this.shapeBudget != null ? shapeMax.call(this) : WHOLE_SLICE_MS; };
+  v.probeRoom = () => true;
   return v;
 }
-export function sliced(v) { delete v.buildMax; delete v.shapeMax; return v; }
+export function sliced(v) { delete v.buildMax; delete v.shapeMax; delete v.probeRoom; return v; }
 
 export async function pane(file, { sliced: keep = false } = {}) {
   state = {
