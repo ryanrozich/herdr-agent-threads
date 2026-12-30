@@ -3,12 +3,13 @@
 // sha256 values committed in it), and test/herdr-still.sh takes the still. A real still needs
 // Linux and a display, so these run both scripts with stand-ins on the PATH (curl, uname,
 // sha256sum, tar, timeout, Xvfb and a fake Herdr) and start nothing real.
-import { test, expect, setDefaultTimeout } from "bun:test";
+import { test, expect, afterEach, setDefaultTimeout } from "bun:test";
 import { TEST_LIMIT_MS } from "./limits.js";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SH } from "./dash.js";
 
 setDefaultTimeout(TEST_LIMIT_MS);
 
@@ -20,9 +21,6 @@ const DISPLAY = ["xvfb", "libgl1", "libegl1", "libgl1-mesa-dri", "mesa-vulkan-dr
 const MARK = "install-herdr: Herdr did not install";
 const pin = (k) => new RegExp(`^${k}=(\\S+)$`, "m").exec(install)?.[1];
 
-// The shell Linux runs as sh (dash), where it exists, so a Mac run takes the same paths: dash
-// exits on a failed redirection of a special built-in such as ":", where bash goes on.
-const SH = existsSync("/bin/dash") ? "/bin/dash" : "/bin/sh";
 function stub(dir, name, body) {
   writeFileSync(join(dir, name), `#!${SH}\n${body}\n`);
   chmodSync(join(dir, name), 0o755);
@@ -74,14 +72,17 @@ test("the install pins one release, and every download it makes is checked again
 
 // The setup step's own command, run in a copy of the two scripts, with stand-ins. "__CO__" in
 // an env value is that copy's path and "__D__" the folder around it; pre(co, d) runs first.
+// The step's "sh -c" and the "sh test/herdr-install.sh" inside it run as Linux runs them, under
+// dash where it exists (test/dash.js). The folder is read after it returns, so it goes after
+// the test.
+const stepDirs = [];
+afterEach(() => { for (const d of stepDirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 function runStep(curl, { sums = null, tar = null, env = {}, pre = null } = {}) {
   const d = mkdtempSync(join(tmpdir(), "herdr-step-"));
+  stepDirs.push(d);
   const bin = join(d, "bin");
   const co = join(d, "co");
   mkdirSync(bin);
-  // The step runs as Linux runs it: its "sh -c" and the "sh test/herdr-install.sh" inside it
-  // both under dash, where it exists. A Mac's own sh is bash, which passes what dash refuses.
-  if (SH !== "/bin/sh") symlinkSync(SH, join(bin, "sh"));
   mkdirSync(join(co, "test"), { recursive: true });
   writeFileSync(join(co, "test/herdr-install.sh"), install);
   stub(bin, "uname", 'case $1 in -s) echo Linux ;; -m) echo x86_64 ;; *) echo Linux ;; esac');

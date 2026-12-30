@@ -60,6 +60,8 @@ A second workflow, `.github/workflows/harbor.yml`, runs Harbor's own code (harbo
 
 Each `bun test` run keeps its temp files in one folder, `threads-run-<pid>-*` under `$TMPDIR`, and removes it, along with any process it started that is still alive, when it ends or is stopped (`test/preload.js`, loaded through `bunfig.toml`). It knows a process by its parent or by the folder in its command line, and `test/leftover-check.sh` also by the run's process group or a working folder in its own temp folder; neither reads any process's environment. Tests make temp folders with `mkdtempSync(join(tmpdir(), ...))` as before; they land in the run's folder.
 
+Linux runs the shell scripts under dash, and a Mac's own `sh` is bash, which carries on in places where dash stops. So the preload puts an `sh` that is `/bin/dash` first on the run's `PATH`, and every test that starts `sh` gets it. A test or stand-in that needs a shell by its path takes `SH` from `test/dash.js`. `Bun.spawnSync` without `env` and `Bun.which` do not follow the changed `PATH`. Without `/bin/dash` the run prints one line saying the dash cover is absent, and on Linux it fails.
+
 ```sh
 bunx @biomejs/biome@2.6.4 lint
 sh test/lint-size.sh
