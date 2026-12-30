@@ -182,6 +182,21 @@ test("a text that takes longer than a draw has for texts waits for the build's e
   expect(v.baseRows[v.baseIndex.get(first.key)].shape.blank).toBeFalsy();
 });
 
+test("a long text that is made already shows while the build goes on", async () => {
+  const { v, cx } = await blankAt(200);
+  const [first] = inView(v);
+  first.turn.prompt = "x ".repeat(50000);
+  v.shapeLearn = () => {};
+  v.shapeRate = 40 / 100000;
+  v.shapeBudget = 1e9;
+  v.shapeSpent = 0;
+  v.shape(first.turn);
+  build(v, cx);
+  for (let k = 0; k < 3; k++) { cx.flush(0); draw(v, cx); }
+  expect(v.rowJob).toBeTruthy();
+  expect(blanks(v)).toBe(0);
+});
+
 test("a reader part way down a turn keeps their place while the texts come in", async () => {
   const { v, cx, sim } = await blankAt(200);
   v.follow = false;

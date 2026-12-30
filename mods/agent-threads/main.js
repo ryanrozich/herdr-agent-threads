@@ -7901,8 +7901,9 @@ export default class Threads extends View {
       const i = this.baseIndex.get(key);
       const r = this.baseRows[i];
       if (r?.kind !== "turn" || !r.shape?.blank) continue;
-      // One that takes longer than a draw has for texts is left to the build's end.
-      if (own && this.shapeCost(r.turn, this.replyText(r.turn)) > this.shapeMax()) continue;
+      // One that takes longer than a draw has for texts is left to the build's end, unless it is
+      // made already (shapeInView, in the build's first draw).
+      if (own && !this.keptShape(r.turn) && this.shapeCost(r.turn, this.replyText(r.turn)) > this.shapeMax()) continue;
       const sh = this.shape(r.turn);
       // Out of time, or with images: they are a row of their own over it, which only a build makes.
       if (this.shapeStale || sh.thumbs) continue;
