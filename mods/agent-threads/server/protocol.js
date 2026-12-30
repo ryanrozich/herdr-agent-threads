@@ -42,7 +42,7 @@ import { keepsThinking, PROMPT_HEAD } from "../core/thinking.js";
 import { keepsSteps, subFile, STEPS_MAX } from "../core/steps.js";
 
 export const CAP = 1048576;
-export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image", "thinking", "steps"];
+export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image", "thinking", "steps", "export"];
 export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token", "cancelled", "timeout"];
 // Whether the same request is worth sending again, by code: no, later, or restart (start the
 // pull over, from open or from turns with no next).
@@ -94,6 +94,10 @@ export const LEDGER_LISTS = 4;
 // An image request's page, in bytes of the image before base64 (server/image.js keeps to them).
 export const IMAGE_PAGE_MIN = 3072;
 export const IMAGE_PAGE_MAX = 720000;
+
+// The version of the trajectory form an export is in (core/atif.js ATIF_VERSION, which a client
+// has no use for beside it; test/server-export.test.js compares the two).
+export const ATIF = "ATIF-v1.7";
 
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
@@ -157,8 +161,8 @@ const ADDR = ["file", "harness", "db", "oid"];
 export const FIELDS = {
   hello: ["hash", "versions", "client"],
   open: [...ADDR, "wait_ms", "senders"],
-  turns: [...ADDR, "since", "next", "max", "wait_ms", "from", "limit", "summary", "after", "before"],
-  turn: [...ADDR, "n", "at", "tv"],
+  turns: [...ADDR, "since", "next", "max", "wait_ms", "from", "limit", "summary", "after", "before", "fill"],
+  turn: [...ADDR, "n", "at", "tv", "max"],
   detail: [...ADDR, "call", "tail", "rev", "next", "from", "max"],
   calls: [...ADDR, "ids", "tail"],
   follow: [...ADDR, "cursor", "wait_ms", "page"],
@@ -169,6 +173,7 @@ export const FIELDS = {
   image: [...ADDR, "u", "i", "at", "max"],
   thinking: [...ADDR, "ts", "prompt_head", "n"],
   steps: [...ADDR, "agent"],
+  export: [...ADDR, "reasoning", "next", "export", "part", "at", "max"],
   subscribe: [...ADDR, "cursor", "credits"],
   unsubscribe: ["sub"],
   ack: ["upto"],
@@ -249,12 +254,15 @@ export function check(req) {
       if (req.after != null && (req.from !== "end" || req.next != null)) return bad('after goes with from: "end" and no next');
       if (req.before != null && !(isInt(req.before) && req.before >= 2)) return bad("before must be an integer >= 2");
       if (req.before != null && (req.from !== "end" || req.next != null || req.after != null)) return bad('before goes with from: "end" and no next or after');
+      if (req.fill != null && !(isInt(req.fill) && req.fill >= MAX_MIN && req.fill <= CAP)) return bad(`fill must be an integer ${MAX_MIN}..${CAP}`);
+      if (req.fill != null && req.from !== "end") return bad('fill goes with from: "end"');
       return waitMs(req);
     }
     case "turn":
       if (!isInt(req.n) || req.n < 1) return bad("n must be an integer >= 1");
       if ("at" in req && req.at != null && !(isInt(req.at) && req.at >= 0)) return bad("at must be an integer >= 0");
       if ("tv" in req && req.tv != null && !(isInt(req.tv) && req.tv >= 0)) return bad("tv must be an integer >= 0");
+      if (req.max != null && !(isInt(req.max) && req.max >= MAX_MIN && req.max <= CAP)) return bad(`max must be an integer ${MAX_MIN}..${CAP}`);
       return null;
     case "calls":
       if (!Array.isArray(req.ids) || !req.ids.length || !req.ids.every((x) => isStr(x) && x)) return bad("ids must be a list of call ids");
@@ -297,6 +305,19 @@ export function check(req) {
       if (!keepsSteps(req.harness)) return bad("this agent's subagents have no transcript to read");
       if (!isStr(req.agent) || !/^[0-9A-Za-z_-]{1,80}$/.test(req.agent)) return bad("agent must name the subagent");
       if (!subFile(req.file, req.harness, req.agent)) return bad("file must be a session's .jsonl");
+      return null;
+    case "export":
+      // The export names its session "<db>#<oid>".
+      if (req.harness === "opencode" && req.oid.includes("#")) return bad("oid must have no # in it");
+      if (req.reasoning != null && typeof req.reasoning !== "boolean") return bad("reasoning must be a boolean");
+      if (req.next != null && !isStr(req.next)) return bad("next must be a string or null");
+      // A part is named with the export it is of: a step by its step_id, or a field by its name.
+      if (req.part != null && !(isInt(req.part) && req.part >= 1) && !(isStr(req.part) && req.part)) return bad("part must be a step_id or a field's name");
+      if (req.part != null && !isStr(req.export)) return bad("part needs export, as the page gave it");
+      if (req.part != null && req.next != null) return bad("part and next do not go together");
+      if (req.at != null && !(isInt(req.at) && req.at >= 0)) return bad("at must be an integer >= 0");
+      if (req.part == null && (req.at != null || req.export != null)) return bad("at and export go with part");
+      if (req.max != null && !(isInt(req.max) && req.max >= MAX_MIN && req.max <= CAP)) return bad(`max must be an integer ${MAX_MIN}..${CAP}`);
       return null;
     case "follow":
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
@@ -371,8 +392,8 @@ export function capabilities(ws = false) {
   const caps = {
     hello: { rev: 1, max_versions: MAX_VERSIONS },
     open: { rev: 2, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, senders_max: SENDERS_MAX, rule_chars: RULE_CHARS },
-    turns: { rev: 3, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP, limit_max: LIMIT_MAX, limit_default: LIMIT_DEFAULT },
-    turn: { rev: 1 },
+    turns: { rev: 4, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP, limit_max: LIMIT_MAX, limit_default: LIMIT_DEFAULT },
+    turn: { rev: 2, max_min: MAX_MIN, max_max: CAP },
     detail: { rev: 2, max_min: MAX_MIN, max_max: CAP },
     calls: { rev: 1, max_ids: MAX_IDS },
     follow: { rev: 2, wait_max: WAIT_MAX, page_min: MAX_MIN, page_max: CAP - PAGE_ROOM },
@@ -383,6 +404,7 @@ export function capabilities(ws = false) {
     image: { rev: 1, max_min: IMAGE_PAGE_MIN, max_max: IMAGE_PAGE_MAX },
     thinking: { rev: 1, prompt_chars: PROMPT_HEAD },
     steps: { rev: 1, steps_max: STEPS_MAX },
+    export: { rev: 1, atif: ATIF, max_min: MAX_MIN, max_max: CAP },
   };
   if (ws) Object.assign(caps, { subscribe: { rev: 1, credits_default: CREDITS, credits_max: CREDITS_MAX }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });
   return caps;

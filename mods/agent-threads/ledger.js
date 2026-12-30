@@ -14,6 +14,7 @@
 
 import { fmtClock, fmtTokens, fmtDuration, fmtTime } from "./core/turns.js";
 import { callTime } from "./ui.js";
+import { kindWords } from "./core/words.js";
 import {
   ROW_LANES, laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals, workedAt,
   ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds, stopSign, lastSeen, STOP_QUIET_MS,
@@ -173,7 +174,7 @@ export function compactRow(r, width, inner = width) {
     const p = headParts(r, Infinity);
     tip = [num, r.ts ? fmtTime(r.ts) : "", p.calls, p.failed, p.tokens, p.total].filter(Boolean).join(" · ");
   } else {
-    const label = r.tool ? `${r.tool} ${r.text ?? ""}`.trim() : r.sender ? `${r.sender} · ${r.text ?? ""}` : (r.text ?? "");
+    const label = r.tool ? `${r.tool} ${r.text ?? ""}`.trim() : rowWho(r);
     const sub = r.sub?.state && !r.failed ? [r.sub.state, r.sub.tokens ? `${fmtTokens(r.sub.tokens)} tok` : null] : [];
     tip = [num, label, ...sub, t.start, dur, r.status].filter(Boolean).join(" · ");
   }
@@ -181,6 +182,18 @@ export function compactRow(r, width, inner = width) {
   const room = inner - 2 * COMPACT_PAD - (head ? 0 : 16 + COMPACT_PAD) - num.length * COMPACT_CH;
   return { mode, num, dur: dur && room >= COMPACT_PAD + dur.length * COMPACT_CH ? dur : null, tip };
 }
+
+// ---- a prompt a sender rule marked ----
+// It has the Chat's words for it, "matched by rule" (core/words.js kindWords), and the tag in
+// place of the bot, so it reads apart from a message an agent sent. r.rule is the row's own
+// (core/ledger.js), as a row the session's server made has no turn here.
+export const RULE_WORDS = kindWords({ rule: true });
+export function rowWho(r) {
+  if (!r.sender) return r.text ?? "";
+  return [r.sender, ...(r.rule ? [RULE_WORDS] : []), r.text ?? ""].join(" · ");
+}
+const RULE_LOOK = Object.freeze({ ...LEDGER_KINDS.agent, mark: "tag", label: "Matched by rule" });
+export const rowLook = (r) => (r.rule ? RULE_LOOK : LEDGER_KINDS[r.lk] ?? LEDGER_KINDS.text);
 
 // ---- a row's mark: the kind's icon square, or its word from WIDE_MIN ----
 // Under WIDE_MIN px a row starts with its kind's icon on a MARK_W px tinted square. From WIDE_MIN
@@ -229,8 +242,9 @@ export const DOCK_DETAIL_MAX = 640;
 export const DETAIL_MIN = 240;
 export const LIST_MIN = 340;
 // The width a detail asked to be px wide has beside the list, in a pane w px wide: whole px.
+// The room is rounded down, so a pane of a part of a px takes none of it from the list.
 export function detailFit(w, px) {
-  return Math.round(Math.max(DETAIL_MIN, Math.min(w - LIST_MIN, px)));
+  return Math.max(DETAIL_MIN, Math.min(Math.floor(w - LIST_MIN), Math.round(px)));
 }
 export function trajLayout(width, dock = "right", open = true, kept = null) {
   const w = Number.isFinite(width) ? width : 0;
@@ -476,10 +490,10 @@ export function detailOf(r) {
     if (r.lastAt != null) F.push(["Last activity", fmtTime(r.lastAt)]);
     return { kind: null, tag: "Turn", title: `Turn ${r.no ?? r.n}`, fields: F, text: null, code: false };
   }
-  const k = LEDGER_KINDS[r.lk] ?? LEDGER_KINDS.text;
+  const k = rowLook(r);
   const F = [];
   if (r.lk === "you") F.push(["From", "the user"]);
-  else if (r.lk === "agent") F.push(["From", r.notice ? `the harness · ${r.turn?.self ? "work that started by itself" : "a background task finished"}, nobody typed this` : `${r.sender ?? "an agent"} · another agent, not the user`]);
+  else if (r.lk === "agent") F.push(["From", r.notice ? `the harness · ${r.turn?.self ? "work that started by itself" : "a background task finished"}, nobody typed this` : `${r.sender ?? "an agent"} · ${r.rule ? "matched by rule: typed in the terminal, and a sender rule reads it as an agent's" : "another agent, not the user"}`]);
   else if (r.lk === "context") F.push(["From", "the harness · nobody typed this"]);
   const tn = r.no ?? r.turn?.n;
   if (tn != null) F.push(["Turn", `${tn}`]);
