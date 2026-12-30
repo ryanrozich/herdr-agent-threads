@@ -174,8 +174,8 @@ const ADDR = ["file", "harness", "db", "oid"];
 export const FIELDS = {
   hello: ["hash", "versions", "client"],
   open: [...ADDR, "wait_ms", "senders"],
-  turns: [...ADDR, "since", "next", "max", "wait_ms", "from", "limit", "summary", "after", "before"],
-  turn: [...ADDR, "n", "at", "tv"],
+  turns: [...ADDR, "since", "next", "max", "wait_ms", "from", "limit", "summary", "after", "before", "fill"],
+  turn: [...ADDR, "n", "at", "tv", "max"],
   detail: [...ADDR, "call", "tail", "rev", "next", "from", "max"],
   calls: [...ADDR, "ids", "tail"],
   follow: [...ADDR, "cursor", "wait_ms", "page"],
@@ -267,12 +267,15 @@ export function check(req) {
       if (req.after != null && (req.from !== "end" || req.next != null)) return bad('after goes with from: "end" and no next');
       if (req.before != null && !(isInt(req.before) && req.before >= 2)) return bad("before must be an integer >= 2");
       if (req.before != null && (req.from !== "end" || req.next != null || req.after != null)) return bad('before goes with from: "end" and no next or after');
+      if (req.fill != null && !(isInt(req.fill) && req.fill >= MAX_MIN && req.fill <= CAP)) return bad(`fill must be an integer ${MAX_MIN}..${CAP}`);
+      if (req.fill != null && req.from !== "end") return bad('fill goes with from: "end"');
       return waitMs(req);
     }
     case "turn":
       if (!isInt(req.n) || req.n < 1) return bad("n must be an integer >= 1");
       if ("at" in req && req.at != null && !(isInt(req.at) && req.at >= 0)) return bad("at must be an integer >= 0");
       if ("tv" in req && req.tv != null && !(isInt(req.tv) && req.tv >= 0)) return bad("tv must be an integer >= 0");
+      if (req.max != null && !(isInt(req.max) && req.max >= MAX_MIN && req.max <= CAP)) return bad(`max must be an integer ${MAX_MIN}..${CAP}`);
       return null;
     case "calls":
       if (!Array.isArray(req.ids) || !req.ids.length || !req.ids.every((x) => isStr(x) && x)) return bad("ids must be a list of call ids");
@@ -402,8 +405,8 @@ export function capabilities(ws = false) {
   const caps = {
     hello: { rev: 1, max_versions: MAX_VERSIONS },
     open: { rev: 2, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, senders_max: SENDERS_MAX, rule_chars: RULE_CHARS },
-    turns: { rev: 3, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP, limit_max: LIMIT_MAX, limit_default: LIMIT_DEFAULT },
-    turn: { rev: 1 },
+    turns: { rev: 4, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP, limit_max: LIMIT_MAX, limit_default: LIMIT_DEFAULT },
+    turn: { rev: 2, max_min: MAX_MIN, max_max: CAP },
     detail: { rev: 2, max_min: MAX_MIN, max_max: CAP },
     calls: { rev: 1, max_ids: MAX_IDS },
     follow: { rev: 2, wait_max: WAIT_MAX, page_min: MAX_MIN, page_max: CAP - PAGE_ROOM },

@@ -87,9 +87,9 @@ function slotOf(b, model) {
 // A negative amount (a count given again, lower) takes back what that model holds: from the
 // bucket for t, then the buckets before it, newest first, where the earlier count went, then
 // any after it; never more than the model holds. An amount past BURN.MAX (a corrupt log)
-// counts as BURN.MAX, so no bucket holds Infinity. The totals add the amount itself, not the
-// bucket's float32 change, so they keep the status line's sum when a bucket grows past
-// float32's whole numbers.
+// counts as BURN.MAX, so no bucket holds Infinity. The totals add and take back the amount
+// itself (never below zero), not the bucket's float32 change, so they keep the status line's
+// sum when a bucket grows past float32's whole numbers.
 export function burnTokens(b, t, model, amount) {
   if (!(Number.isFinite(t) && Number.isFinite(amount)) || amount === 0) return;
   const n = Math.max(-BURN.MAX, Math.min(BURN.MAX, amount));
@@ -105,10 +105,10 @@ export function burnTokens(b, t, model, amount) {
       const x = Math.min(need, b.data[k]);
       b.data[k] -= x;
       need -= x;
-      b.tot[slot] -= x;
     };
     for (let j = i; j >= 0 && need > 0; j--) take(j);
     for (let j = i + 1; j < b.n && need > 0; j++) take(j);
+    b.tot[slot] -= Math.min(-n, b.tot[slot]);
   }
   b.ver++;
 }

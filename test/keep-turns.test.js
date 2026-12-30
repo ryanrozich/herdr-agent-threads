@@ -5,7 +5,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { setup, fakeMachine, localMachine, frame, H } from "./render-harness.js";
-import { cleanup, claudeOn, endServer, heldRead, idle, pageUntil, paneOn, place, prompts, pulls, range, secondPane, session, turnLines, waitFor } from "./endwin-harness.js";
+import { cleanup, claudeOn, endServer, heldRead, idle, pageUntil, paneOn, place, prompts, pulls, range, secondPane, session, sleep, turnLines, waitFor } from "./endwin-harness.js";
 import { cleanup as localCleanup, localPane, onServer, servers } from "./local-harness.js";
 import { droppedOf, windowState } from "../mods/agent-threads/budget.js";
 import { winOf } from "../mods/agent-threads/endwin.js";
@@ -139,18 +139,33 @@ test("a server that never has the page in time is read from the top with the old
 test("a re-read that fails keeps the turns under the error banner, and the next read goes on", async () => {
   const { st, v, cx, s } = await shown(130);
   const hook = H.rpcHook;
+  // The follow of the new server has the pane read again as soon as a read has failed, over and
+  // over, so the pane is hardly ever between two reads. The second read is held out: that it came
+  // says the first one ended, and what the pane shows is looked at while it reads.
+  let go;
+  const gate = new Promise((r) => { go = r; });
+  let failed = 0;
+  let out = false;
   st.replace();
-  H.rpcHook = async (on, req) => (req.op === "turns" && req.since == null
-    ? failure(req.id, "internal", "a made-up failure") : hook(on, req));
+  H.rpcHook = async (on, req) => {
+    if (req.op !== "turns" || req.since != null) return hook(on, req);
+    if (failed) { out = true; await gate; }
+    if (req.from !== "end") failed++;
+    return failure(req.id, "internal", "a made-up failure");
+  };
   v.read(cx);
-  expect(await waitFor(() => Boolean(s.error) && !v.reading)).toBe(true);
+  expect(await waitFor(() => out)).toBe(true);
+  expect(v.reading).toBe(true);
+  expect(s.error).toContain("a made-up failure");
   expect(prompts(s)).toEqual(range(81, 130));
   expect(v.bannerTitles()).toContain("Could not read the transcript");
   expect(texts(v, cx)).not.toContain(SIGN);
   H.rpcHook = hook;
   v.read(cx);
+  go();
   expect(await waitFor(() => renewed(v) && !s.error)).toBe(true);
   expect(prompts(s)).toEqual(range(81, 130));
+  expect(v.bannerTitles()).not.toContain("Could not read the transcript");
 }, 60000);
 
 test("a server replaced again while the pane reads the session again is asked once more", async () => {
@@ -356,7 +371,12 @@ for (const more of [0, 2, 570]) {
     expect(winOf(s).by === v).toBe(true);
     expect(await pageUntil(v, cx, () => winOf(s).floor === 0)).toBe(true);
     expect(v.findTurn(v.sel).prompt).toBe("prompt 1");
-    expect(v.scrollTo?.key).toBe("0:1");
+    // The next draw takes the jump's scroll. One of the read's own draws (watch) may have taken it
+    // already: the ask of the list is then still due.
+    frame(v, cx);
+    cx.flush(60);
+    expect(v.rows()[v.scrollAsk?.i]?.key).toBe("0:1");
+    expect(v.scrollAsk.how).toBe("center");
     expect(v.follow).toBe(false);
   }, 60000);
 }
@@ -401,3 +421,39 @@ for (const [how, ends] of [["lands", false], ["is given up", true]]) {
     expect(winOf(s).floor).toBe(0);
   }, 60000);
 }
+
+test("a read on another machine that keeps failing is made again after a second, then after longer, and one that works ends the wait", async () => {
+  const { st, v, cx, s } = await shown(130);
+  const hook = H.rpcHook;
+  const at = [];
+  st.replace();
+  const failing = async (on, req) => {
+    if (req.op !== "turns" || req.since != null) return hook(on, req);
+    at.push(Date.now());
+    return failure(req.id, "internal", "a made-up failure");
+  };
+  H.rpcHook = failing;
+  v.read(cx);
+  // One read makes a few requests, one right after the other: the first of each read.
+  const reads = () => at.filter((t, i) => !i || t - at[i - 1] > 500);
+  expect(await waitFor(() => reads().length >= 3, 15000)).toBe(true);
+  const [one, two, three] = reads();
+  expect(two - one).toBeGreaterThanOrEqual(900);
+  expect(three - two).toBeGreaterThanOrEqual(1900);
+  expect(at.length).toBeLessThan(20);
+  expect(prompts(s)).toEqual(range(81, 130));
+  // Asked for by the reader (Retry), it does not wait for the next round.
+  H.rpcHook = hook;
+  const t = Date.now();
+  v.read(cx);
+  expect(await waitFor(() => renewed(v) && !s.error)).toBe(true);
+  expect(Date.now() - t).toBeLessThan(1500);
+  // The next one that fails starts from a second again.
+  await sleep(300);
+  at.length = 0;
+  st.replace();
+  H.rpcHook = failing;
+  v.read(cx);
+  expect(await waitFor(() => reads().length >= 2, 15000)).toBe(true);
+  expect(reads()[1] - reads()[0]).toBeLessThan(1900);
+}, 60000);
