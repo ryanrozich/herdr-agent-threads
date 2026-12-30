@@ -5020,7 +5020,11 @@ export default class Threads extends View {
       this.reshapeDue = false;
       if (!this.reshapeStale(status)) this.rowsKey = null;
     }
-    if (this.rowsKey !== key || !this.baseRows) this.buildStep(status, key, rest, other);
+    if (this.rowsKey !== key || !this.baseRows) {
+      const goesOn = this.rowJob && this.rowJob.began !== this.renders;
+      this.buildStep(status, key, rest, other);
+      if (goesOn) this.textInView(true);
+    }
     // Only the running turn depends on the selection (one-line row, or the card when
     // selected), and it is always the last item, so moving the selection rebuilds nothing.
     // The running turn's own row: last, or followed by its open steps and its answer so far.
@@ -5263,7 +5267,7 @@ export default class Threads extends View {
       const index = from ? new Map(this.baseIndex) : new Map();
       if (from) for (let i = from.row; i < this.baseRows.length; i++) index.delete(this.baseRows[i].key);
       job = this.rowJob = {
-        key, rest, other, sessions: this.sessions.slice(), vers: this.sessions.map((x) => x.version),
+        key, rest, other, began: this.renders, sessions: this.sessions.slice(), vers: this.sessions.map((x) => x.version),
         // The rows before it, for noteRows when it is done, and how many of them it gives again
         // in their places so far: those it keeps (keptFrom), then each next one that comes out
         // as the same row (a closed turn's rows are kept, closedCached).
@@ -5300,6 +5304,10 @@ export default class Threads extends View {
         f.rows.length = f.row;
         f.railRows.length = f.rail;
         if (job.sizes.length > f.row) job.sizes.length = f.row;
+      } else if (f) {
+        // buildRows takes the kept rows as they are now, and a text can have come into one since
+        // the build began (textInView).
+        job.sizes = this.baseSizes.slice(0, f.row);
       }
       out = this.buildRows(status, job.from, until);
       if (job.from?.before && job.from.dayRow != null && !this.buildInfo.resume) job.sizes[job.from.dayRow] = this.height(out[job.from.dayRow]);
@@ -5470,7 +5478,7 @@ export default class Threads extends View {
     this.shapeLeft = 0;
     this.otherLeft = 0;
     // Not turns the opening's rows do not hold yet (openHeld): they are shaped when taken in.
-    if (!this.opening?.behind) this.shapeInView(status);
+    if (!this.opening?.behind) { this.shapeInView(status); this.textInView(); }
     const left = [];
     // Nearest the newest first when following, where the view is. Once this draw's time is
     // spent the rest wait as they are, without a look at each.
@@ -7879,6 +7887,33 @@ export default class Threads extends View {
       k++;
       this.shape(s.turns[ti]);
     }
+  }
+  // The rows in view that have no text yet (blankShape) get theirs where they are, before any
+  // other. Not those with the text of another width: they change together. own: with a time of
+  // their own, once a draw. A build over many draws (buildStep) spends its one budget in the first,
+  // and a reader who jumped looked at empty rows until its end: 24 s for 2,500 turns on a busy
+  // computer.
+  textInView(own = false) {
+    if (own && this.textAt === this.renders) return;
+    const spent = this.shapeSpent;
+    if (own) { this.textAt = this.renders; this.shapeSpent = 0; }
+    for (const { key } of (this.rowsMemo ?? []).slice(...(this.viewRange ?? [0, 0]))) {
+      const i = this.baseIndex.get(key);
+      const r = this.baseRows[i];
+      if (r?.kind !== "turn" || !r.shape?.blank) continue;
+      // One that takes longer than a draw has for texts is left to the build's end.
+      if (own && this.shapeCost(r.turn, this.replyText(r.turn)) > this.shapeMax()) continue;
+      const sh = this.shape(r.turn);
+      // Out of time, or with images: they are a row of their own over it, which only a build makes.
+      if (this.shapeStale || sh.thumbs) continue;
+      const nr = { ...r, shape: sh };
+      // Its height first, as in reshapeStale.
+      const h = this.height(nr);
+      this.baseRows[i] = nr;
+      this.baseSizes[i] = h;
+      this.fitKey = null;
+    }
+    if (own) this.shapeSpent = spent;
   }
   reshape(turn, live, q, P, why, text) {
     const cmd = commandParts(turn);
