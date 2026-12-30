@@ -3905,14 +3905,15 @@ export default class Threads extends View {
         // turn's pieces: another pane joining the session meanwhile can trim it (joined).
         let other = false;
         for (const w of r.turns ?? []) {
+          passedBy(s, w.n);
           // A turn before the ones held changed: its rows from the server are asked for again.
           // One held beside the run (core/held.js) is taken as it is now.
-          if (w.n <= droppedOf(s)) { feedStale(s, w.n); staleSums(s); passedBy(s, w.n); if (!turnBy(s.turns, w.n - droppedOf(s))) continue; }
+          if (w.n <= droppedOf(s)) { feedStale(s, w.n); staleSums(s); if (!turnBy(s.turns, w.n - droppedOf(s))) continue; }
           const t = w?.big ? await this.serverTurn(s, addr, w.n, live, (call) => this.heldAsk(io, cx, call)) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
           // Let go of while its pieces came (another pane's trim): its rows from the server too.
-          if (w.n <= cut) { feedStale(s, w.n); staleSums(s); passedBy(s, w.n); markTurn(t, s.senders); if (takeApart(s, t)) grew = true; continue; }
+          if (w.n <= cut) { feedStale(s, w.n); staleSums(s); markTurn(t, s.senders); if (takeApart(s, t)) grew = true; continue; }
           t.v += vbase;
           if (cut) {
             t.n -= cut;

@@ -4,7 +4,7 @@
 // session. No Herdr imports and no timers. Tested under bun (test/pins-alone.test.js).
 //
 // w is the session's window (endwin.js winOf), and has here: pinOut, who asks now ({ pane, at, passed }:
-// the time of its last sign of life, and the turns before the ones held that changed since, passed),
+// the time of its last sign of life, and the turns that changed since, passed),
 // and pins, by pin id: { had, at, fails }, at the time from which it may be asked for again. had is
 // true (asked for and held), false (the session has no such turn), "big" (it did not fit the
 // window's budget) or "page" (its id does not find it: the pages before are asked for). It goes
@@ -33,7 +33,8 @@ export function wantPin(w, pins) {
     return !timeless(pin) && at <= Date.now() && (turn ? turn.n < 1 && had == null : (had ?? true) === true);
   })?.pin ?? null;
 }
-// A read of s passed over turn n, which changed and is not held: a text of it on its way may be older.
+// A read of s brought turn n, which changed: a text of it on its way may be older. Also one the run
+// holds now, which can be let go of before that text is here.
 export const passed = (w, n) => { w?.pinOut?.passed.add(n); };
 // Asks for pin and holds it, with the turn that has its answer when that one is not held either.
 // io: endwin.js's, with turn(fields, first) (one whole turn, or null; first is given the reply it
@@ -69,7 +70,7 @@ export async function loadPin(s, w, pin, io) {
     const more = n != null && n <= droppedOf(s) && !turnBy(s.turns, n - droppedOf(s)) ? await io.turn({ n }, () => beat()) : null;
     if (!live()) return 0;
     // What the text is as of. The pane may have read further meanwhile, or be taking in a reply (srvV):
-    // when that passed over a change to this turn, or to its answer's, older text is asked for again.
+    // when that brought a change to this turn, or to its answer's, older text is asked for again.
     // Every later change comes with the pane's reads (main.js serverPull).
     const a = parseSeq(s.cursor.seq);
     const b = parseSeq(r.cursor?.seq);

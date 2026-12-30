@@ -483,11 +483,11 @@ function pinDue(p, s, o) {
   const go = pins.filter((x) => x.pin.id === p.pinGo?.id);
   return wantPin(WIN.get(s), go) ?? wantPin(WIN.get(s), pins);
 }
-// What is known of a pin of s that is not held (pinload.js pinHad), and a count that moves with it.
+// What is known of a pin of s that is not held (pinload.js pins), and a count that moves with it.
 export const pinHad = (s, pin) => WIN.get(s)?.pins?.get(pin.id)?.had;
 // Whether pin comes by itself from the server of caps, and not with the pages before.
 const comesAlone = (s, caps, pin) => pinsById(caps) && !timeless(pin) && pinHad(s, pin) !== "page";
-// A read of s passed over turn n of the whole session (pinload.js passed).
+// A read of s brought turn n of the whole session (pinload.js passed).
 export const passedBy = (s, n) => passed(WIN.get(s), n);
 export const pinSeen = (s) => WIN.get(s)?.pinSeen ?? 0;
 // The reader of Pinned pane p goes to a pin that is on its way by itself: whether it is. They are

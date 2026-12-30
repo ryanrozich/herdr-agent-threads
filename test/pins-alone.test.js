@@ -136,6 +136,25 @@ test("a pin's change reaches it, also one that comes while its text is on the wa
   expect(asked(plain.st)).toEqual([40]);
 });
 
+test("a change read while the pin's turn is in the run counts too, when the turn is let go again before its text is here", async () => {
+  const { src, late } = withCall(400);
+  const w = await chatAndPins(400, {}, src);
+  const real = H.rpcHook;
+  let go;
+  H.rpcHook = async (on, req) => { const r = await real(on, req); if (req.op === "turn" && !go) await new Promise((done) => { go = done; }); return r; };
+  setPins(w, [pinOn(40)]);
+  w.side.v.olderCheck(w.side.cx);
+  await waitFor(() => Boolean(go));
+  while (droppedOf(w.s) >= 40) { place(w.chat.v, "0:1", "0:1"); w.chat.v.olderCheck(w.chat.cx); await sleep(10); await waitFor(() => idle(w.chat.v, w.s)); }
+  late(w.file);
+  await read(w);
+  w.side.v.trimmedAll(w.s, cutHead(w.s, 200));
+  go();
+  await settle(w);
+  expect(steps(w)).toContain("late words");
+  expect(asked(w.st)).toEqual([40, 40]);
+});
+
 for (const changed of [true, false]) test(`a text made before the reply the pane is taking in is ${changed ? "asked for again when that reply changed its turn" : "taken when that reply was about other turns"}`, async () => {
   const w = await chatAndPins(400);
   const real = H.rpcHook;
@@ -425,8 +444,16 @@ test("a pane that closes, and a request that never comes back, do not keep the p
   two.v.pinVer = (two.v.pinVer ?? 0) + 1;
   const real = H.rpcHook;
   let out = 0;
-  // The first two requests stay out.
-  H.rpcHook = async (on, req) => (req.op === "turn" && ++out <= 2 ? new Promise(() => {}) : real(on, req));
+  // The first request stays out, and the second is answered late, with other words.
+  let late;
+  H.rpcHook = async (on, req) => {
+    if (req.op !== "turn" || ++out > 2) return real(on, req);
+    const r = await real(on, req);
+    r.ok.json = JSON.stringify({ ...JSON.parse(r.ok.json), prompt: "old words" });
+    r.ok.of = r.ok.json.length;
+    await new Promise((done) => { late = done; });
+    return r;
+  };
   two.v.olderCheck(two.cx);
   await sleep(20);
   w.side.v.olderCheck(w.side.cx);
@@ -440,6 +467,8 @@ test("a pane that closes, and a request that never comes back, do not keep the p
   await sleep(20);
   expect(out).toBe(2);
   winOf(w.s).pinOut.at -= 600000;
+  await settle(w);
+  late();
   await settle(w);
   expect(shown(w).map((x) => x[1])).toEqual(["prompt 40", "prompt 100"]);
 });
