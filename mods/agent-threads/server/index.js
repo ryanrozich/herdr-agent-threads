@@ -290,7 +290,8 @@ export function summaryOf(t) {
   return { n: t.n, v: t.v, ts: Number.isFinite(t.ts) ? t.ts : null, end: Number.isFinite(t.endTs) ? t.endTs : null, prompt: String(t.prompt ?? "").slice(0, PROMPT_START), size: sizeOf(t), tools: t.tools ?? 0, flags };
 }
 // What a page from the end leaves out, the turns before number `first`: how many, their sizes
-// added up, and the first and last of their times.
+// added up, and the first and last of their times. A time only first seen (tsSeen) is the first
+// only on turn 1 (budget.js startOf).
 function restOf(list, first) {
   let size = 0;
   let start = null;
@@ -299,7 +300,7 @@ function restOf(list, first) {
     const t = list[i];
     if (!t) continue;
     size += sizeOf(t);
-    if (start === null && Number.isFinite(t.ts)) start = t.ts;
+    if (start === null && Number.isFinite(t.ts) && (!t.tsSeen || !i)) start = t.ts;
     const at = Number.isFinite(t.endTs) ? t.endTs : t.ts;
     if (Number.isFinite(at)) last = at;
   }

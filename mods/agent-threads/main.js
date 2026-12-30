@@ -3422,6 +3422,8 @@ export default class Threads extends View {
       try {
         do {
           this.readAgain = false;
+          // A session's first read is watched from its start (WATCHED, at its end).
+          if (s.clock && !WATCHED.has(s)) WATCHED.set(s, Date.now());
           let chunk = CHUNK;
           let cap = READ_CHUNK;
           let retried = false;
@@ -3708,7 +3710,11 @@ export default class Threads extends View {
             if (this.guard(s)) return;
           }
           s.loaded = true;
-          s.lapsed = false;
+          // A gap with no watching counts also when the read ends after it (the computer slept
+          // once its last chunk was in): the pane reads once more, and that read sees nothing
+          // arrive.
+          s.lapsed = Boolean(s.clock) && !s.srv && Date.now() - WATCHED.get(s) > LAPSE_MS;
+          if (s.lapsed) this.readAgain = true;
           WATCHED.set(s, Date.now());
           s.error = null;
           s.lost = null;

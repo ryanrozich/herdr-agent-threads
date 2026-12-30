@@ -3,7 +3,7 @@
 // one of a turn with no time, so pins find it whoever watched it arrive.
 import { test, expect } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setup, pane, H, app } from "./render-harness.js";
@@ -12,6 +12,7 @@ import { createServer } from "../mods/agent-threads/server/index.js";
 import { fromWire } from "../mods/agent-threads/server/protocol.js";
 import { turnIds } from "../mods/agent-threads/core/ids.js";
 import { endShift } from "../mods/agent-threads/endwin.js";
+import { cutHead, startOf } from "../mods/agent-threads/budget.js";
 
 setup();
 
@@ -293,3 +294,84 @@ test("the pane reads at once after its clock stood still, and sees what comes af
     expect(v.current().turns[2].tsSeen).toBe(true);
   });
 });
+
+test("a chat does not start when a later prompt of it was first seen", async () => {
+  const f = paneFile(turn("Old") + turn("Older"));
+  const { v, cx } = await pane(f);
+  expect(startOf(v.current())).toBe(null);
+  appendFileSync(f, turn("New"));
+  await readAgain(v, cx);
+  const s = v.current();
+  expect(s.turns[2].tsSeen).toBe(true);
+  expect(startOf(s)).toBe(null);
+  // Nor after the turns before it were let go, or with it among those.
+  cutHead(s, 2);
+  expect(startOf(s)).toBe(null);
+  appendFileSync(f, turn("Newer"));
+  await readAgain(v, cx);
+  cutHead(s, 1);
+  expect(startOf(s)).toBe(null);
+});
+
+test("a chat starts when its first prompt was first seen, also once that turn is let go", async () => {
+  const f = paneFile("");
+  const { v, cx } = await pane(f);
+  appendFileSync(f, turn("First"));
+  await readAgain(v, cx);
+  const s = v.current();
+  const at = s.turns[0].ts;
+  expect([s.turns[0].tsSeen, startOf(s)]).toEqual([true, at]);
+  appendFileSync(f, turn("Second"));
+  await readAgain(v, cx);
+  cutHead(s, 1);
+  expect(startOf(s)).toBe(at);
+});
+
+test("a server's page from the end does not start the chat at a later prompt's first sight", async () => {
+  const f = cursorFile(turn("Old"));
+  const srv = createServer({ now: () => SEEN });
+  const ask = async (o) => JSON.parse(await srv.handle(JSON.stringify({ id: 1, v: 1, file: f, harness: "cursor", ...o }))).ok;
+  try {
+    const { cursor } = await ask({ op: "turns", since: null, next: null, wait_ms: 20000 });
+    appendFileSync(f, turn("New") + turn("Newest"));
+    await ask({ op: "turns", since: cursor, next: null, wait_ms: 20000 });
+    const page = await ask({ op: "turns", from: "end", limit: 1, wait_ms: 20000 });
+    expect([page.rest.count, page.rest.first]).toEqual([2, null]);
+  } finally { srv.close(); }
+});
+
+// The computer can sleep once a read has applied its last chunk and before the read ends.
+for (const first of [true, false]) {
+  test(`the pane gives no time to a prompt written while the computer slept in ${first ? "a chat's first" : "a later"} read`, async () => {
+    const f = paneFile(turn("Old"));
+    const { v, cx } = await pane(first ? paneFile(turn("Other")) : f);
+    const tick = tickOf(cx);
+    tick();
+    await withClock(async (hourOn) => {
+      if (!first) appendFileSync(f, turn("Before"));
+      const size = statSync(f).size;
+      let slept = false;
+      cx.sleepHook = async () => {
+        if (!slept && v.current().file === f && v.current().offset === size) {
+          slept = true;
+          hourOn();
+          appendFileSync(f, turn("Asleep"));
+        }
+        await new Promise((r) => setTimeout(r, 0));
+      };
+      if (first) v.adopt({ kind: "found", id: f.split("/").at(-2), file: f, live: true }, cx);
+      else v.read(cx);
+      await settled(v);
+      expect(slept).toBe(true);
+      cx.sleepHook = null;
+      tick();
+      await readAgain(v, cx);
+      const turns = v.current().turns;
+      expect([turns.at(-1).prompt, turns.at(-1).ts]).toEqual(["Asleep", null]);
+      if (!first) expect(turns[1].tsSeen).toBe(true);
+      appendFileSync(f, user("Awake"));
+      await readAgain(v, cx);
+      expect(v.current().turns.at(-1).tsSeen).toBe(true);
+    });
+  });
+}
