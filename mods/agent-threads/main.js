@@ -153,7 +153,7 @@ import {
 } from "./ledger.js";
 import { scriptPage, serverPage, msgRows, outWhole } from "./pages.js";
 import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, copyNow, msgOf } from "./pagepane.js";
-import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, TABS_TIGHT_W, sheetTab, tabsExtra, detailButtons, dollarRows, dollarText, bodyState, callHead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
+import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, TABS_TIGHT_W, sheetTab, tabsExtra, detailButtons, dollarRows, dollarText, bodyState, callHead, callRead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import { seekArgs, thinkArgs, thinkingFromWire, PROMPT_HEAD } from "./core/thinking.js";
 import { stepsFromWire } from "./core/steps.js";
 import {
@@ -270,7 +270,7 @@ function callLines(stdout, id) {
     if (!x || x.id !== id) continue;
     c ??= {};
     if (x.k === "in") Object.assign(c, { input: String(x.in ?? ""), inTs: x.ts ?? null });
-    if (x.k === "out") Object.assign(c, { out: String(x.out ?? ""), err: x.err === true, lines: Number(x.lines) || 0, chars: Number.isInteger(x.chars) ? x.chars : null, outTs: x.ts ?? null, ms: Number.isFinite(x.ms) ? x.ms : null });
+    if (x.k === "out") Object.assign(c, { out: String(x.out ?? ""), err: x.err === true, good: x.err === false, lines: Number(x.lines) || 0, chars: Number.isInteger(x.chars) ? x.chars : null, outTs: x.ts ?? null, ms: Number.isFinite(x.ms) ? x.ms : null });
     if (x.k === "whole") Object.assign(c, { whole: String(x.in ?? ""), wholeLen: Number(x.len) || 0 });
   }
   return c;
@@ -6161,7 +6161,7 @@ export default class Threads extends View {
             if (!x || typeof x.id !== "string" || !job.ids.includes(x.id)) continue;
             const c = got.get(x.id) ?? {};
             if (x.k === "in") Object.assign(c, { input: String(x.in ?? ""), inTs: x.ts ?? null });
-            if (x.k === "out") Object.assign(c, { out: String(x.out ?? ""), err: x.err === true, lines: Number(x.lines) || 0, chars: Number.isInteger(x.chars) ? x.chars : null, outTs: x.ts ?? null, ms: Number.isFinite(x.ms) ? x.ms : null });
+            if (x.k === "out") Object.assign(c, { out: String(x.out ?? ""), err: x.err === true, good: x.err === false, lines: Number(x.lines) || 0, chars: Number.isInteger(x.chars) ? x.chars : null, outTs: x.ts ?? null, ms: Number.isFinite(x.ms) ? x.ms : null });
             got.set(x.id, c);
           }
         } catch { ok = false; }
@@ -15646,7 +15646,7 @@ export default class Threads extends View {
       layout: { side: shape.side, detailW: shape.detailW, listW: shape.listW }, detailKept: this.dkeep?.[this.dock()] ?? null,
       listH: this.tlistH != null ? Math.round(this.tlistH) : null, rowsLeft: rowsLeft(this.tlistH),
       rows: shown.length, sel: shown[i]?.key ?? null, fails: this.failCount(L, shown, i), filter: this.tfilter,
-      detail: this.detailOpen() && shown[i] ? detailOf(shown[i]) : null,
+      detail: this.detailOpen() && shown[i] ? detailOf(shown[i], callRead(this.dwant ? this.calls.get(this.dwant.key) : null)) : null,
       call: this.dwant ? this.callReport(shown[i]) : null,
       // The selected row's tabs and the one shown, and what a figures tab says (tabview.js).
       tabs: this.detailOpen() && shown[i] ? this.tabReport(shown[i]) : null,
@@ -16434,10 +16434,11 @@ export default class Threads extends View {
   // the $ line, a slice of at most two lines' characters.
   callDetail(t, d, r, inks, right, width) {
     const mono = this.mono();
+    const c = this.calls.get(this.dwant.key) ?? null;
+    d = detailOf(r, callRead(c)) ?? d;
     const k = d.kind ? LEDGER_KINDS[d.kind] : null;
     const ink = k ? inks[k.ink] ?? t.dim : t.muted;
     const tagInk = d.kind === "failed" ? t.blocked : ink;
-    const c = this.calls.get(this.dwant.key) ?? null;
     const v = c?.view ?? null;
     const open = Boolean(r.open) || r.lk === "running" || r.lk === "noresult";
     const { kind, tabs, tab } = this.rowTabs(r, true);
