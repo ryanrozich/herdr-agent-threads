@@ -3932,7 +3932,7 @@ export default class Threads extends View {
   // The sender rules as the settings file has them, for the server to mark the turns by.
   feedSenders() {
     const m = this.feedSendersMemo;
-    if (m?.ver === this.senderListVer) return m.list;
+    if (m && m.ver === this.senderListVer) return m.list;
     const list = (this.senderList ?? []).map((r) => ({ name: r.name, ...(r.prefix ? { prefix: r.prefix } : {}), ...(r.pattern ? { pattern: r.pattern } : {}), ...(r.on ? {} : { on: false }) }));
     this.feedSendersMemo = { ver: this.senderListVer, list };
     return list;

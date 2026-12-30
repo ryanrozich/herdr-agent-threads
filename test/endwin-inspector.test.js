@@ -440,3 +440,20 @@ test("a Chat back from its own Inspector keeps the rows while there is room, and
   expect(await checkUntil(v, cx, () => feedReady(s))).toBe(true);
   expect(nos(v)).toEqual(seq(1, 700));
 }, 60000);
+
+test("with a settings file that is no JSON since the pane opened, the rows of the turns not held are asked for, and listed", async () => {
+  const { side, scx, s, st } = await chatAndSide(200);
+  // As a pane has them whose settings file never parsed (applyExtras leaves the rules alone), and
+  // as any pane has them until its settings are read.
+  Object.assign(side, { senderList: undefined, senderListVer: undefined, feedSendersMemo: undefined });
+  side.applyPrefs("{ broken");
+  expect(side.senderListVer).toBe(undefined);
+  expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+  expect(nos(side)).toEqual(seq(1, 200));
+  expect(pulls(st).length).toBe(1);
+  // The list is made once for the same rules, and again once a file brings some.
+  expect(side.feedSenders()).toEqual([]);
+  expect(side.feedSenders()).toBe(side.feedSenders());
+  side.setSenders([], [{ name: "bot", prefix: "[{name}]", on: true }], 1);
+  expect(side.feedSenders()).toEqual([{ name: "bot", prefix: "[{name}]" }]);
+}, 60000);
