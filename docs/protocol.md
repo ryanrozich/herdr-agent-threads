@@ -133,7 +133,8 @@ Reply:
 | --- | --- |
 | `hello` | `max_versions` |
 | `open` | `wait_max`, `wait_default`; `senders_max`, `rule_chars` (revision 2, which has `senders`) |
-| `turns` | `wait_max`, `wait_default`, `max_min`, `max_max`; `limit_max`, `limit_default` (revision 2, which has `from: "end"`; revision 3 has `before`) |
+| `turns` | `wait_max`, `wait_default`, `max_min`, `max_max`; `limit_max`, `limit_default` (revision 2, which has `from: "end"`; revision 3 has `before`, revision 4 has `fill`) |
+| `turn` | `max_min`, `max_max` (revision 2) |
 | `detail` | `max_min`, `max_max` (revision 2) |
 | `calls` | `max_ids` |
 | `follow` | `wait_max`, `page_min`, `page_max` (revision 2, which has `page`) |
@@ -184,7 +185,7 @@ A turn too large to fit in one reply beside the header comes as `{ "n": 7, "big"
 
 #### From the newest turn
 
-Five more optional fields page a session from its end. A request without them is answered as above.
+Six more optional fields page a session from its end. A request without them is answered as above.
 
 | Request field | Value |
 | --- | --- |
@@ -193,12 +194,15 @@ Five more optional fields page a session from its end. A request without them is
 | `summary` | `true`: each turn comes as a summary. It works from either end. |
 | `after` | With `from: "end"` and no `next`: the `tail.size` of the tail page the client has (see below). |
 | `before` | With `from: "end"` and no `next` or `after`: a turn's number, an integer of 2 or more. The page ends at the turn before it (revision 3). |
+| `fill` | With `from: "end"`: how many bytes of turns to aim for, 65,536 to 1,048,576 (revision 4). |
 
 The reply has `from: "end"` too. A server from before these fields ignores them and answers from the top, without `from`, so a client can tell which it got.
 
 The turns are the newest `limit`, oldest first, fewer when they would pass the reply's limit in bytes. `next` is a token for the page before them, `null` when the page starts at turn 1. Send it back with `from: "end"`.
 
 A client that holds a session's turns from number `n` on, and no token for the page before them (it let go of older turns it once had, or the token is from before the session was read again), asks with `before: n`. The reply is the page a `next` token would give, of the session as it is now, with its `cursor`: the turns up to `n - 1`, or up to the last turn when the session has fewer. The server waits up to `wait_ms` for the whole session, since a number means nothing before that, and answers no turns with `count: null` when the wait runs out. A server whose `turns` is under revision 3 does not have `before`: on version 1 it ignores the field and answers its newest page, and on version 2 it refuses the request with `bad_request`, as it does any field an op does not have. So a client asks only when hello says revision 3, and checks that the page ends at `n - 1`.
+
+With `fill` the page takes turns from the newest until one more would pass that many bytes. The newest goes whatever its size, so a page always gets somewhere. It is for a client on a slow link, where `max` alone does not serve: a turn over `max` comes as `{ "n", "big": true }`, a few bytes, so a page of large turns would still name all `limit` of them, each to be fetched whole. Under `fill` such a turn counts for its real size. On a tail page (below) `fill` sets `max` aside, since a tail's turn cannot be fetched in pieces. A server under revision 4 ignores `fill` on version 1 and refuses it on version 2, so a client asks only when hello says revision 4.
 
 `rest` is what the page leaves out, the turns before it: `count`, `size` (about the characters of those turns' JSON), and `first` and `last`, the first and last of their times in milliseconds, each `null` when no turn has one.
 
@@ -226,6 +230,7 @@ Answers one turn as text, in pieces that fit a reply.
 | `n` | The turn's number, from 1. |
 | `at` | Optional. The place in the text to start from, 0 when not given. |
 | `tv` | Optional. The `tv` the first piece gave, sent with every later piece. |
+| `max` | Optional. The most bytes one piece's reply takes, 65,536 to 1,048,576 (revision 2; revision 1 ignores it). |
 
 Reply: `n`, `json` (a piece of the turn's JSON text), `at` (where the piece starts), `of` (the whole text's length) and `tv` (the turn's version this text is of).
 

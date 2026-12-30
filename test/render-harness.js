@@ -703,6 +703,16 @@ export function setup() {
         if (r) return "code" in r && !("v" in r) ? r : { code: 0, stdout: `${JSON.stringify(r)}\n`, stderr: "" };
         if (!m.server) return { code: 5, stdout: "", stderr: "no node\n" };
       }
+      // The session server asked along with the machine's hello (core/remote.sh hello <hash>
+      // <request>): rpcHook answers for it, twice as the script asks, once the scripts are there.
+      if (m && rpcHook && args?.[2] === "remote.sh" && args[3] === "hello" && args[5]) {
+        const r = await execRealAsync(cmd, args.slice(0, 5), { env: machineEnv(m), cwd: m.root });
+        if (r.code !== 0 || !r.stdout.includes('"hash_ok":true')) return r;
+        const ask = async () => { const a = await rpcHook(on, JSON.parse(args[5])); return !a ? '{"exit":5}' : "code" in a && !("v" in a) ? (a.code === 0 ? String(a.stdout).trim() : `{"exit":${a.code}}`) : JSON.stringify(a); };
+        const one = await ask();
+        const two = one.startsWith('{"exit"') ? one : await ask();
+        return { ...r, stdout: `${r.stdout}${one}\n${two === one ? "" : `${two}\n`}` };
+      }
       stamp("out");
       const where = m ? { env: machineEnv(m), cwd: opts?.cwd ?? m.root } : undefined;
       try { return m ? await execRealAsync(cmd, args, where) : execReal(cmd, args, where); } finally {
