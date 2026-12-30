@@ -134,7 +134,7 @@ import { HoldMethods } from "./hold.js";
 import { DockMethods } from "./dock.js";
 import { TabViewMethods } from "./tabview.js";
 import { hash } from "./core/ids.js";
-import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergeDirty, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime, pinName } from "./pins.js";
+import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergePins, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime, pinName } from "./pins.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
 import { edgeStrip, edgeMove, edgeUp, edgeDebug } from "./detail-edge.js";
 import { MOD } from "./name.js";
@@ -1815,6 +1815,7 @@ export default class Threads extends View {
     this.remote = { key: null, repo: null, owner: null, why: "not looked up" }; // F3.3
     this.pinStore = parsePins(null).store; // pins.json, read below and watched
     this.pinRaw = null; // the file's text as last read or written
+    this.pinBase = null; // the same, of the last text that parsed: what this pane's edits are edits of
     this.pinsError = null;
     this.pinVer = 0;
     this.pinDirty = new Map(); // session key -> edit number, until a save holds that edit
@@ -2578,13 +2579,21 @@ export default class Threads extends View {
       const { store, error } = parsePins(text);
       this.pinsError = error;
       // A file that does not parse (a hand edit in progress): keep the pins already here.
-      if (!error) { this.pinStore = mergeDirty(store, this.pinStore, this.pinDirty.keys()); this.pinVer++; }
+      if (!error) {
+        // No text (no file, or a read that failed) says nothing about who unpinned what: the
+        // changes not saved yet stay whole. The base is read only when there are any.
+        const base = parsePins(text != null && this.pinDirty.size ? this.pinBase : null).store;
+        this.pinStore = mergePins(base, this.pinStore, store, this.pinDirty.keys());
+        this.pinBase = text;
+        this.pinVer++;
+      }
       cx.notify();
     });
   }
 
-  // Saves the sessions this pane changed over what the file holds now, so two panes keep
-  // each other's pins. A rejected write means another pane just wrote: read and try again.
+  // Saves what this pane changed over what the file holds now (pins.js mergePins), so two panes
+  // keep each other's pins, also of one session. A rejected write means another pane just wrote:
+  // read and try again.
   savePins(cx) {
     this.pinDueAt = null;
     const edits = new Map(this.pinDirty);
@@ -2593,16 +2602,24 @@ export default class Threads extends View {
     const nums = [...this.pinNums].filter(([, x]) => x);
     if (!edits.size && !nums.length) return;
     // The pins as this pane has them, kept for a save that ends after the pane closed (forget
-    // empties its fields): the edits made before the close still reach the file.
+    // empties its fields): the edits made before the close still reach the file. One that had
+    // to wait for another save goes on from what that one left.
     let mine = this.pinStore;
+    let base = this.pinBase;
+    const dirty = this.pinDirty;
+    const waits = this.pinSaving > 0;
     const home = appHome();
-    const chain = (this.pinChain ?? Promise.resolve()).then(async () => {
+    const chain = (this.pinChain ?? Promise.resolve()).then(async (left) => {
       for (let tries = 0; tries < 3; tries++) {
         const before = await readTextFile(pinsPath(home)).catch(() => null);
-        if (!this.forgotten) mine = this.pinStore;
+        if (!this.forgotten) { mine = this.pinStore; base = this.pinBase; } else if (waits && left) ({ mine, base } = left);
         const { store, error } = parsePins(before);
-        if (error) { if (!this.forgotten) { this.pinsError = error; this.pinRaw = before; } return; }
-        const merged = mergeDirty(store, mine, edits.keys());
+        if (error) { if (!this.forgotten) { this.pinsError = error; this.pinRaw = before; } break; }
+        const known = parsePins(before == null ? null : base).store;
+        const merged = mergePins(known, mine, store, edits.keys());
+        // This pane's pins as this save writes them, only of the sessions it writes: a pin made
+        // in another one meanwhile waits for its own save.
+        for (const k of edits.keys()) known.sessions[k] = JSON.parse(JSON.stringify(mine.sessions[k] ?? { pins: [] }));
         for (const [, { k, id, n }] of nums) {
           const pin = merged.sessions[k]?.pins.find((x) => x.id === id);
           if (pin) pin.n ??= n;
@@ -2610,16 +2627,20 @@ export default class Threads extends View {
         const text = pinsText(merged);
         try {
           await savePinsText(home, text, before);
-          if (this.forgotten) return;
-          this.pinRaw = text;
+          // An edit made while the file was read or written goes on top of what was written.
+          mine = mergePins(known, mine, merged, dirty.keys());
+          base = text;
+          for (const [k, n] of edits) if (dirty.get(k) === n) dirty.delete(k);
+          if (this.forgotten) break;
+          this.pinStore = mine;
+          this.pinBase = this.pinRaw = text;
           this.pinsError = null;
-          this.pinStore = mergeDirty(merged, this.pinStore, this.pinDirty.keys());
-          for (const [k, n] of edits) if (this.pinDirty.get(k) === n) this.pinDirty.delete(k);
           for (const [key] of nums) this.pinNums.delete(key);
           this.pinVer++;
-          return;
+          break;
         } catch (e) { if (!this.forgotten) this.pinsError = `Could not save pins.json: ${clean(String(e?.message ?? e))}`; }
       }
+      return { mine, base };
     });
     this.pinChain = chain;
     this.pinSaving = (this.pinSaving ?? 0) + 1;
@@ -2673,7 +2694,14 @@ export default class Threads extends View {
         if (!turn && s.leftFile && s.loaded && !s.endTail && pin.n > dropped) {
           const t = turnBy(s.turns, pin.n - dropped);
           const id = t ? turnId(s.turns, t, idsBefore(s)) : null;
-          if (id && id.split("|")[1] === String(pin.id).split("|")[1]) { turn = t; pin.id = id; this.pinChangedLater(this.sessionKey(s)); }
+          if (id && id.split("|")[1] === String(pin.id).split("|")[1]) {
+            const k = this.sessionKey(s);
+            this.pinChangedLater(k);
+            // Another pane brought it too, and its id was taken there first: one of them stays.
+            if (pins.some((p) => p.id === id)) { this.pinStore.sessions[k].pins = this.pinStore.sessions[k].pins.filter((p) => p !== pin); continue; }
+            turn = t;
+            pin.id = id;
+          }
         }
         const key = turn ? `${si}:${turn.n}` : null;
         // A session shown by its tail does not know its turns' numbers: the pin keeps the one it
@@ -2760,9 +2788,12 @@ export default class Threads extends View {
     if (this.pinnedAll().length >= PIN_LIMIT) { this.say(`Pins are full (${PIN_LIMIT}). Unpin one first.`, "circle-x", cx, 4000); return true; }
     this.pinUndo.pop();
     const rec = (this.pinStore.sessions[u.k] ??= { at: 0, pins: [] });
-    rec.pins.splice(Math.min(u.at, rec.pins.length), 0, u.pin);
-    rec.at = Date.now();
-    this.pinChanged(u.k, cx);
+    // Not a second time when another pane pinned the turn again meanwhile.
+    if (!rec.pins.some((p) => p.id === u.pin.id)) {
+      rec.pins.splice(Math.min(u.at, rec.pins.length), 0, u.pin);
+      rec.at = Date.now();
+      this.pinChanged(u.k, cx);
+    }
     this.say(`Pinned ${pinName(u.pin)} again`, "pin", cx, 2000);
     return true;
   }
