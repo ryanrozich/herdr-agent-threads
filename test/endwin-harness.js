@@ -76,7 +76,7 @@ export function heldRead(span = SPAN) {
 
 const made = [];
 let views = [];
-// The real server for machine `on`. st: rev (hello gives turns as this revision), refuse (every
+// The real server for machine `on`. st: rev and turnRev (hello gives turns, and turn, as this revision), refuse (every
 // request from the end is refused), later (that many first pages answer timeout), failOlder
 // (that many pages before a number answer an error), gate (a promise a page before a number
 // waits on), max (the most bytes one turns reply holds, 65536 at least, whatever the pane asks),
@@ -109,6 +109,7 @@ export function endServer(on, st = {}) {
     if (req.op === "hello" && r.ok) {
       r.ok.hash = req.hash;
       if (st.rev != null && r.ok.capabilities?.turns) r.ok.capabilities.turns.rev = st.rev;
+      if (st.turnRev != null && r.ok.capabilities?.turn) r.ok.capabilities.turn.rev = st.turnRev;
       if (st.noLedger) { delete r.ok.capabilities?.ledger; r.ok.ops = (r.ok.ops ?? []).filter((o) => o !== "ledger"); }
     }
     // A server from before revision 5 of turns does not say what the turns before a page add up to.

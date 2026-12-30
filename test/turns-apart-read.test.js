@@ -255,7 +255,12 @@ test("the pane's own readers of a key and of a link take a number below 1", asyn
   const { v, cx, s } = await withTurn40();
   expect([v.turnOfRow("0:-310"), v.turnOfRow("tr:0:-310:2"), v.turnOfRow("note")]).toEqual(["0:-310", "0:-310", null]);
   const id = v.turnIdAt("0:-310");
-  expect([id, v.keyOfId("0:1", id)]).toEqual([turnId([turnBy(s.turns, -310)], turnBy(s.turns, -310)), "0:-310"]);
+  expect(id).toBe(turnId([turnBy(s.turns, -310)], turnBy(s.turns, -310)));
+  // By its id only the Pinned pane has a key for it: no list of a Chat has that turn.
+  expect(v.keyOfId("0:1", id)).toBe(null);
+  v.pinnedPane = true;
+  expect(v.keyOfId("0:1", id)).toBe("0:-310");
+  v.pinnedPane = false;
   // Two people wrote in the session: a turn of either names its writer.
   s.turns[3].by = "one";
   turnBy(s.turns, -310).by = "two";

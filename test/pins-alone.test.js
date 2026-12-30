@@ -1,0 +1,382 @@
+// bun test: a Pinned pane on a long session asks for each pin from before the turns held by its
+// stable id, and holds that turn with none of the turns between (mods/agent-threads/pinload.js).
+// Before, it brought every turn from its oldest pin on. The real session server answers, on a fake
+// machine (test/endwin-harness.js). Made-up sessions only.
+import { afterEach, expect, test } from "bun:test";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { fakeMachine, frameTree, H, setup } from "./render-harness.js";
+import { claudeOn, cleanup, endServer, ID2, idle, older, paneOn, place, prompts, range, secondPane, session, sleep, turnLines, waitFor } from "./endwin-harness.js";
+import { droppedOf, sessionBytes } from "../mods/agent-threads/budget.js";
+import { apartOf } from "../mods/agent-threads/core/held.js";
+import { letGo, winOf } from "../mods/agent-threads/endwin.js";
+import { parseSenders } from "../mods/agent-threads/core/senders.js";
+import { newPin } from "../mods/agent-threads/pins.js";
+import { parseSeq } from "../mods/agent-threads/server/protocol.js";
+
+setup();
+afterEach(cleanup);
+
+const START = Date.UTC(2026, 10, 1, 9, 0, 0);
+// A pin as if made while its turn was held: its id has the time and prompt of the session's line.
+function pinOn(n, prompt = `prompt ${n}`, more = {}) {
+  const t = { n, ts: START + 2 * n * 1000, prompt, after: [], sender: { kind: "you" } };
+  return { ...newPin([t], t, 1), seen: { len: 1e6, fu: 0 }, ...more };
+}
+function setPins(w, pins, s = w.s) {
+  for (const { v } of [w.chat, w.side].filter(Boolean)) {
+    v.pinStore.sessions[v.sessionKey(s)] = { at: 1, pins };
+    v.pinVer = (v.pinVer ?? 0) + 1;
+  }
+}
+async function chatAndPins(n, st = {}, src = session(n)) {
+  const m = fakeMachine("m1");
+  const file = claudeOn(m, src);
+  endServer("m1", st);
+  const chat = await paneOn("m1/t4");
+  const side = await secondPane("m1/t4", "pinned");
+  const s = chat.v.current();
+  expect([side.v.current() === s, side.v.mem.kind]).toEqual([true, "pinned"]);
+  return { m, st, s, chat, side, file };
+}
+// What the panes ask on their own: some draws' worth of checks of both, until nothing is due.
+async function settle({ s, chat, side }) {
+  let same = 0;
+  for (let i = 0, was = ""; i < 80 && same < 3; i++) {
+    side.v.olderCheck(side.cx);
+    chat.v.olderCheck(chat.cx);
+    await sleep(20);
+    await waitFor(() => idle(chat.v, s) && !winOf(s).pinOut);
+    const now = `${droppedOf(s)} ${[...(apartOf(s.turns)?.keys() ?? [])]} ${side.v.olderNow()}`;
+    same = now === was ? same + 1 : 0;
+    was = now;
+  }
+}
+const asked = (st) => st.reqs.filter((r) => r.op === "turn" && r.turn_id != null && !(r.at > 0)).map((r) => Number(r.turn_id.split("|")[0]) - START / 1000).map((x) => x / 2);
+const shown = (w) => w.side.v.pinnedAll().map((p) => [p.pin.n, p.turn?.prompt ?? null, p.key, p.state]);
+// Reads what the file gained, in the Chat, as a push does.
+async function read({ s, chat }) {
+  const was = s.cursor.seq;
+  chat.v.read(chat.cx);
+  expect(await waitFor(() => s.cursor.seq !== was && !chat.v.reading)).toBe(true);
+}
+// A session of n turns whose turn 40 ran a command with no output yet. late() writes it.
+function withCall(n, extra = {}) {
+  const src = session(n, extra);
+  const lines = readFileSync(src, "utf8").trimEnd().split("\n");
+  const ask = JSON.parse(lines[78]);
+  const say = JSON.parse(lines[79]);
+  lines.splice(79, 0, JSON.stringify({ ...say, message: { ...say.message, id: "msg_call", stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_a", name: "Bash", input: { command: "ls" } }] } }));
+  writeFileSync(src, `${lines.join("\n")}\n`);
+  const late = (file) => appendFileSync(file, `${JSON.stringify({ ...ask, timestamp: new Date(START + 9e6).toISOString(), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_a", content: "late words", is_error: true }] } })}\n`);
+  return { src, late };
+}
+const steps = (w) => JSON.stringify(w.side.v.pinnedAll()[0].turn?.steps);
+
+test("old pins come alone: two requests, no page, and none of the turns between", async () => {
+  const w = await chatAndPins(3000);
+  setPins(w, [pinOn(40), pinOn(900), pinOn(2980)]);
+  expect(shown(w).map((x) => x[3])).toEqual(["loading", "loading", "quiet"]);
+  await settle(w);
+  expect(shown(w)).toEqual([[40, "prompt 40", "0:-2910", "quiet"], [900, "prompt 900", "0:-2050", "quiet"], [2980, "prompt 2980", "0:30", "quiet"]]);
+  expect(asked(w.st)).toEqual([40, 900]);
+  expect(older(w.st)).toEqual([]);
+  expect([w.s.turns.length, apartOf(w.s.turns).size]).toEqual([50, 2]);
+  // Its row is drawn under its number in the session.
+  const text = JSON.stringify(w.side.v.rows().map((r) => [r.kind, r.turn ? w.side.v.no(r.turn) : null]));
+  for (const n of [40, 900, 2980]) expect(text).toContain(`"${n}"`);
+  frameTree(w.side.v, w.side.cx);
+  // The Chat does not list them, and offers to load back to them.
+  expect(w.chat.v.pinnedAll().map((p) => [p.key, p.state])).toEqual([[null, "beyond"], [null, "beyond"], ["0:30", "quiet"]]);
+  await settle(w);
+  expect(asked(w.st).length).toBe(2);
+});
+
+test("an open pin stays open and selected while the Chat loads back past it and lets the turns go", async () => {
+  const w = await chatAndPins(400);
+  setPins(w, [pinOn(340)]);
+  await settle(w);
+  expect(w.side.v.goPin(0, w.side.cx)).toBe(true);
+  const at = () => { const { v } = w.side; return [v.sel, [...v.open], v.findTurn(v.sel)?.prompt, w.s.turns.length, apartOf(w.s.turns)?.size ?? 0]; };
+  expect(at()).toEqual(["0:-10", ["0:-10"], "prompt 340", 50, 1]);
+  place(w.chat.v, "0:1", "0:1");
+  w.chat.v.olderCheck(w.chat.cx);
+  await waitFor(() => w.s.turns.length > 50 && idle(w.chat.v, w.s));
+  expect(at()).toEqual(["0:40", ["0:40"], "prompt 340", 100, 0]);
+  expect(asked(w.st)).toEqual([340]);
+});
+
+test("a pin's change reaches it, also one that comes while its text is on the way", async () => {
+  const { src, late } = withCall(400);
+  const w = await chatAndPins(400, {}, src);
+  let go;
+  const gate = new Promise((r) => { go = r; });
+  const real = H.rpcHook;
+  let hold = true;
+  H.rpcHook = async (on, req) => { const r = await real(on, req); if (hold && req.op === "turn") { hold = false; await gate; } return r; };
+  setPins(w, [pinOn(40)]);
+  w.side.v.olderCheck(w.side.cx);
+  expect(await waitFor(() => !hold)).toBe(true);
+  late(w.file);
+  await read(w);
+  go();
+  await settle(w);
+  // The first text was from before the change, which the pane's read passed over: asked again.
+  expect(asked(w.st)).toEqual([40, 40]);
+  const now = steps(w);
+  expect(now).toBeTruthy();
+  // Without the change its steps are others, and one that comes later is taken from the read itself.
+  cleanup();
+  const plain = await chatAndPins(400, {}, src);
+  setPins(plain, [pinOn(40)]);
+  await settle(plain);
+  expect(steps(plain)).not.toBe(now);
+  late(plain.file);
+  await read(plain);
+  expect(steps(plain)).toBe(now);
+  expect(asked(plain.st)).toEqual([40]);
+});
+
+test("a text made before the reply the pane is taking in is asked for again", async () => {
+  const w = await chatAndPins(400);
+  const real = H.rpcHook;
+  let first = true;
+  H.rpcHook = async (on, req) => {
+    const r = await real(on, req);
+    // A reply of a later state is in, and its cursor is not the pane's yet.
+    if (req.op === "turn" && first) { first = false; w.s.srvV += 5; setTimeout(() => { w.s.srvV -= 5; }, 60); }
+    return r;
+  };
+  setPins(w, [pinOn(40)]);
+  await settle(w);
+  expect(asked(w.st).length).toBeGreaterThan(1);
+  expect(shown(w)[0][1]).toBe("prompt 40");
+});
+
+test("a pin that is gone takes one request, says so, and loads nothing", async () => {
+  const w = await chatAndPins(700);
+  setPins(w, [pinOn(690, "other words", { n: 40 }), pinOn(300, "never sent")]);
+  await settle(w);
+  expect(shown(w).map((x) => x[3])).toEqual(["gone", "gone"]);
+  expect([asked(w.st).length, older(w.st).length, w.s.turns.length]).toEqual([2, 0, 50]);
+  w.side.v.goPin(0, w.side.cx);
+  expect(w.side.v.toast.text).toContain("is no longer in this session");
+  await settle(w);
+  expect([asked(w.st).length, older(w.st).length]).toEqual([2, 0]);
+});
+
+test("a pin whose number is another turn's by now is found by its id", async () => {
+  const w = await chatAndPins(700);
+  setPins(w, [pinOn(300, undefined, { n: 9999 }), pinOn(200, undefined, { n: null })]);
+  await settle(w);
+  expect(shown(w).map((x) => [x[0], x[1]])).toEqual([[200, "prompt 200"], [300, "prompt 300"]]);
+  expect(older(w.st)).toEqual([]);
+});
+
+test("going to a pin that is on its way goes there once it is held, unless its reader moved", async () => {
+  const w = await chatAndPins(700);
+  setPins(w, [pinOn(100), pinOn(300)]);
+  expect(w.side.v.goPin(1, w.side.cx)).toBe(true);
+  await settle(w);
+  // It was asked for first.
+  expect(asked(w.st)).toEqual([300, 100]);
+  expect([w.side.v.sel, [...w.side.v.open]]).toEqual(["0:-350", ["0:-350"]]);
+  setPins(w, [pinOn(100), pinOn(300), pinOn(200)]);
+  w.side.v.goPin(1, w.side.cx);
+  w.side.v.readerMoved();
+  await settle(w);
+  expect(w.side.v.sel).toBe("0:-350");
+  expect(older(w.st)).toEqual([]);
+});
+
+test("a pin the reader takes off, and the pins of a pane that closed, are let go", async () => {
+  const w = await chatAndPins(700);
+  setPins(w, [pinOn(100), pinOn(300)]);
+  await settle(w);
+  w.side.v.goPin(1, w.side.cx);
+  const both = sessionBytes(w.s, 4);
+  setPins(w, [pinOn(100)]);
+  expect(w.side.v.olderNow()).toBe(true);
+  await settle(w);
+  expect([...apartOf(w.s.turns).values()].map((t) => t.prompt)).toEqual(["prompt 100"]);
+  expect([w.side.v.sel, w.side.v.open.size, sessionBytes(w.s, 4) < both]).toEqual([null, 0, true]);
+  // Back again (an undo): asked for again.
+  setPins(w, [pinOn(100), pinOn(300)]);
+  await settle(w);
+  expect(shown(w).map((x) => x[1])).toEqual(["prompt 100", "prompt 300"]);
+  w.side.v.close();
+  w.chat.v.olderCheck(w.chat.cx);
+  expect(apartOf(w.s.turns)).toBe(null);
+  expect(w.s.turns.length).toBe(50);
+});
+
+test("after Retry the open pin is back, open and in place, with no page loaded for it", async () => {
+  const w = await chatAndPins(700);
+  setPins(w, [pinOn(100)]);
+  await settle(w);
+  w.side.v.goPin(0, w.side.cx);
+  Object.assign(w.side.v, { toBottom: false, scrollTo: null, topKey: w.side.v.sel });
+  const before = older(w.st).length;
+  w.chat.v.restart(w.s, true);
+  expect(apartOf(w.s.turns)).toBe(null);
+  w.chat.v.read(w.chat.cx);
+  await waitFor(() => w.s.loaded && idle(w.chat.v, w.s));
+  await settle(w);
+  expect(shown(w)).toEqual([[100, "prompt 100", "0:-550", "quiet"]]);
+  expect([w.side.v.sel, [...w.side.v.open], w.s.turns.length, older(w.st).length]).toEqual(["0:-550", ["0:-550"], 50, before]);
+});
+
+test("a server that was replaced is asked once for each pin, and the open pin stays meanwhile", async () => {
+  const w = await chatAndPins(700);
+  setPins(w, [pinOn(100), pinOn(300)]);
+  await settle(w);
+  w.side.v.goPin(0, w.side.cx);
+  const run = () => parseSeq(w.s.cursor?.seq)?.gen;
+  const was = run();
+  const seen = new Set();
+  const look = () => seen.add(`${w.side.v.sel} ${w.side.v.findTurn(w.side.v.sel)?.prompt}`);
+  w.st.replace();
+  w.chat.v.read(w.chat.cx);
+  expect(await waitFor(() => { look(); return run() !== was && idle(w.chat.v, w.s); })).toBe(true);
+  await settle(w);
+  look();
+  expect([...seen]).toEqual(["0:-550 prompt 100"]);
+  expect(asked(w.st)).toEqual([100, 300, 100, 300]);
+  expect([older(w.st).length, w.s.turns.length]).toEqual([0, 50]);
+});
+
+test("a server replaced after many turns came loads one page of them, not all back to where the old window began", async () => {
+  const w = await chatAndPins(400);
+  setPins(w, [pinOn(100)]);
+  await settle(w);
+  // 700 turns came meanwhile: the window opens at the newest, and the pin needs none before.
+  appendFileSync(w.file, turnLines(401, 1100));
+  const was = older(w.st).length;
+  const gen = () => parseSeq(w.s.cursor?.seq)?.gen;
+  const run = gen();
+  w.st.replace();
+  w.chat.v.read(w.chat.cx);
+  expect(await waitFor(() => gen() !== run && idle(w.chat.v, w.s))).toBe(true);
+  await settle(w);
+  expect(older(w.st).length - was).toBeLessThanOrEqual(1);
+  expect(shown(w)[0].slice(0, 2)).toEqual([100, "prompt 100"]);
+  expect(prompts(w.s).at(-1)).toBe("prompt 1100");
+});
+
+test("the turn that has a pin's answer comes with it, and goes with it", async () => {
+  const w = await chatAndPins(700);
+  const real = H.rpcHook;
+  // The server says turn 100 was answered in turn 103.
+  H.rpcHook = async (on, req) => {
+    const r = await real(on, req);
+    if (req.op !== "turn" || !r.ok?.json || r.ok.n !== 100) return r;
+    const json = JSON.stringify({ ...JSON.parse(r.ok.json), answeredBy: 103 });
+    return { ...r, ok: { ...r.ok, json, of: json.length } };
+  };
+  setPins(w, [pinOn(100)]);
+  await settle(w);
+  expect([...apartOf(w.s.turns).values()].map((t) => [t.prompt, t.answeredBy])).toEqual([["prompt 100", -547], ["prompt 103", null]]);
+  expect(older(w.st).length).toBe(0);
+  setPins(w, []);
+  await settle(w);
+  expect(apartOf(w.s.turns)).toBe(null);
+});
+
+test("sender rules mark a pin that comes, and a pin with no time still brings the turns before", async () => {
+  const w = await chatAndPins(700);
+  w.s.senders = parseSenders([{ prefix: "{name} 100" }]).rules;
+  setPins(w, [pinOn(100)]);
+  await settle(w);
+  expect(w.side.v.pinnedAll()[0].turn.agent).toBe(true);
+  setPins(w, [{ ...pinOn(600), id: `-|${pinOn(600).id.split("|")[1]}|1` }]);
+  await settle(w);
+  expect(asked(w.st)).toEqual([100]);
+  expect(older(w.st).length).toBeGreaterThan(0);
+});
+
+test("a pin of a file the server cannot read, or has not read to its end, is not called gone", async () => {
+  const w = await chatAndPins(700);
+  w.side.v.olderWait = [20, 20];
+  const real = H.rpcHook;
+  const say = [{ loaded: false }, { missing: true }, null];
+  H.rpcHook = async (on, req) => {
+    const r = await real(on, req);
+    const more = req.op === "turn" ? say.shift() : null;
+    return more ? { ...r, ok: { ...r.ok, n: null, json: "", at: 0, of: 0, tv: null, ...more } } : r;
+  };
+  setPins(w, [pinOn(100)]);
+  const states = new Set();
+  expect(await waitFor(() => { w.side.v.olderCheck(w.side.cx); states.add(shown(w)[0][3]); return shown(w)[0][1]; }, 5000)).toBeTruthy();
+  expect([...states]).toEqual(["loading", "quiet"]);
+});
+
+test("a pin that does not fit the window's budget is not asked for again and again", async () => {
+  const w = await chatAndPins(700);
+  setPins(w, [pinOn(100), pinOn(300)]);
+  // The window's guard lets the turns beside the run go first (budget.js trim).
+  const io = w.side.v.endIo.bind(w.side.v);
+  w.side.v.endIo = (s, cx, x) => ({ ...io(s, cx, x), guard: () => { w.side.v.trimTo(s, 1, 4); return false; } });
+  await settle(w);
+  expect(asked(w.st)).toEqual([100, 300]);
+  expect(shown(w).map((x) => x[3])).toEqual(["beyond", "beyond"]);
+});
+
+test("a request that fails is made again after a pause, and the next pin after it", async () => {
+  const w = await chatAndPins(700);
+  w.side.v.olderWait = [30, 30];
+  const real = H.rpcHook;
+  let fail = 2;
+  H.rpcHook = async (on, req) => (req.op === "turn" && fail > 0 && fail-- ? { id: req.id, v: 1, error: { code: "internal", message: "a made-up failure" } } : real(on, req));
+  setPins(w, [pinOn(100)]);
+  expect(await waitFor(() => { w.side.v.olderCheck(w.side.cx); return shown(w)[0][1]; }, 5000)).toBe(true);
+  expect([fail, older(w.st).length]).toEqual([0, 0]);
+});
+
+test("a server that refuses an id after all gets the pages before, as an older one does", async () => {
+  const w = await chatAndPins(700);
+  const real = H.rpcHook;
+  H.rpcHook = async (on, req) => (req.op === "turn" && req.turn_id != null ? { id: req.id, v: 1, error: { code: "bad_request", message: "turn_id is not a field of turn here" } } : real(on, req));
+  setPins(w, [pinOn(500)]);
+  await settle(w);
+  expect(shown(w)[0][1]).toBe("prompt 500");
+  expect([droppedOf(w.s), older(w.st).length]).toEqual([499, 1]);
+});
+
+test("a pin of a session above a /clear comes alone too, also from a server that was replaced", async () => {
+  const w = await chatAndPins(300);
+  claudeOn(w.m, session(300, { id: ID2, prompt: (k) => `later ${k}` }), ID2);
+  for (const { v, cx } of [w.chat, w.side]) {
+    v.lookSoon(cx);
+    expect(await waitFor(() => v.sessions.length === 2 && v.current() !== w.s && Boolean(v.current().loaded) && !v.reading)).toBe(true);
+  }
+  setPins(w, [pinOn(100)]);
+  await settle(w);
+  expect(shown(w)[0]).toEqual([100, "prompt 100", "0:-150", "quiet"]);
+  w.st.replace();
+  setPins(w, [pinOn(100), pinOn(150)]);
+  await settle(w);
+  expect(shown(w).map((x) => x[1])).toEqual(["prompt 100", "prompt 150"]);
+  expect([droppedOf(w.s), droppedOf(w.side.v.current()), older(w.st).length]).toEqual([250, 250, 0]);
+});
+
+test("a jump to a pinned turn's number stays at the pin in the Pinned pane", async () => {
+  const w = await chatAndPins(700);
+  setPins(w, [pinOn(100)]);
+  await settle(w);
+  w.side.v.setQuery("#100", w.side.cx);
+  await settle(w);
+  expect([w.side.v.sel, older(w.st).length]).toEqual(["0:-550", 0]);
+});
+
+test("with an old pin beside the run, the Chat's turns far from the newest still go", async () => {
+  const w = await chatAndPins(700);
+  setPins(w, [pinOn(100)]);
+  await settle(w);
+  const caps = { turns: { rev: 4 }, turn: { rev: 3 } };
+  place(w.chat.v, "0:1", "0:1");
+  while (w.s.turns.length < 300) { place(w.chat.v, "0:1", "0:1"); w.chat.v.olderCheck(w.chat.cx); await sleep(20); await waitFor(() => idle(w.chat.v, w.s)); }
+  place(w.chat.v, null, null, true);
+  expect(letGo(w.s, caps, w.chat.v)).toBe(w.s.turns.length - 200);
+  await settle(w);
+  expect(prompts(w.s)).toEqual(range(501, 700));
+  expect(shown(w)[0].slice(0, 2)).toEqual([100, "prompt 100"]);
+});
