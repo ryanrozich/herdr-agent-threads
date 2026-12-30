@@ -175,7 +175,7 @@ import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBy
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedList, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
 import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
-import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue } from "./endwin.js";
+import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, pagesOn, letGo, endNote, numOf, shownNote, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
@@ -15773,7 +15773,7 @@ export default class Threads extends View {
     // (ledgerfeed.js), and which of those rows are here; "" for a session whose rows are all
     // the pane's own.
     const fed = this.sessions.map((x) => (this.fedNow(x) ? `${droppedOf(x)}.${feedStamp(x)}` : "")).join(",");
-    const key = `${this.sessions.map((x) => `${x.version}.${x.turns.length}.${x.agentVer ?? 0}.${x.loaded ? 1 : 0}`).join(",")}|${going ? 1 : 0}|${fed}`;
+    const key = `${this.sessions.map((x) => `${x.version}.${x.turns.length}.${x.agentVer ?? 0}.${x.loaded ? (x.endTail ? 2 : 1) : 0}`).join(",")}|${going ? 1 : 0}|${fed}`;
     const m = this.ledgerMemo;
     if (m?.key === key && m.sessions === this.sessions && !m.partial) return m;
     this.turnLedger ??= new WeakMap();
@@ -15839,8 +15839,8 @@ export default class Threads extends View {
     // that sent them again, endwin.js renewIn).
     if (this.ledgerKept > job.all.reduce((n, x) => n + (x.turn.done ? 1 : 0), 0)) this.sweepLedger();
     // whole: the turns (their array) of the session the pane is on, when it was read whole; null
-    // while it is not (its end alone too, endwin.js showTail). Made here with the rows, by the key they were built for, which says whether
-    // each session is read; a session started over (restart) has another array. One whose file was
+    // while it is not (its end alone too, endwin.js showTail). Made here with the rows, by the key
+    // they were built for, which says whether each session is read; a session started over (restart) has another array. One whose file was
     // replaced after it was read (read: restart, not fresh; an undo of OpenCode's finished turns too)
     // stays marked read, so its new array counts as whole while it is read again: the turns read so
     // far, at first none (after a clear, the turns before it).
@@ -15851,6 +15851,7 @@ export default class Threads extends View {
     // Kept whole or not at all: Herdr can stop the draw anywhere in here. Kept before its totals, a
     // list with none stayed until the session changed, and every draw and report failed on it.
     const L = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, olds), going, partial: false, feeding, left: this.sessions.reduce((n, x) => n + (this.fedNow(x) ? feedLeft(x) : 0), 0), whole: s?.loaded && !s.endTail && !feeding ? s.turns : null };
+    L.part = L.left > 0 || feeding || this.sessions.some((x) => this.ledgerHas(x) !== "all");
     L.totals = this.ledgerSum(job, olds, L.rows);
     this.ledgerShown = null;
     this.ledgerJob = null;
@@ -16074,24 +16075,35 @@ export default class Threads extends View {
     this.tfilter = toggleFilter(this.tfilter, key);
     this.trajMoved();
   }
-  // Whether the list has a part of the pane's sessions only, so that no figure of it is shown as
-  // the session's: null for all of them, else { turns: how many they have, or null while that is
-  // not known, loading: whether the rest is on its way (ledger.js ledgerStatus) }. Turns left out
-  // for lack of room, or let go of by a pane that reads the file itself, do not come.
+  // Whether L, the list, has a part of the pane's sessions only, so that no figure of it is shown
+  // as the session's: null for all of them, else { turns: how many they have, or null while that is
+  // not known, loading: whether the rest is on its way (ledger.js ledgerStatus) }.
+  // L.part is that of the build L is from: the sessions may be whole by now, and its list is not.
   ledgerCut(L) {
-    const s = this.current();
-    let part = L.partial === true || L.feeding === true;
-    let loading = !(s?.error || s?.missing);
+    let part = L.partial === true || L.part === true || L.sessions !== this.sessions;
+    let loading = !L.left;
     let turns = 0;
-    if (L.left) { part = true; loading = false; }
     for (const x of this.sessions) {
-      const cut = droppedOf(x);
-      turns = x.endTail || turns == null ? null : turns + cut + x.turns.length;
-      if (!x.endTail && (!cut || this.fedNow(x))) continue;
+      const has = this.ledgerHas(x);
+      turns = !x.loaded || x.endTail || turns == null ? null : turns + droppedOf(x) + x.turns.length;
+      if (has === "all") continue;
       part = true;
-      if (!x.endTail && !(canPage(x, capsOn(x.on)) && this.endOpts(x).room)) loading = false;
+      if (has === "some") loading = false;
     }
     return part ? { turns, loading } : null;
+  }
+  // How much of session x the list can have now: "all", "coming" while the rest is on its way, else
+  // "some". The rest does not come with a read that failed, for a session before the pane's own that
+  // was not read to its end (it never is, ledgerHeld), for turns left out for lack of room or let go
+  // of by a pane that reads the file itself, and once its server failed to give it twice in a row or
+  // the pane gave up on its pages.
+  ledgerHas(x) {
+    const end = x.loaded && !x.endTail;
+    const fed = this.fedNow(x);
+    if (end && (!droppedOf(x) || (fed && feedReady(x)))) return "all";
+    if (x.error || x.missing) return "some";
+    if (!end) return x === this.current() ? "coming" : "some";
+    return (fed ? feedOf(x).fails < 2 : pagesOn(this, x, capsOn(x.on)) && this.endOpts(x).room) ? "coming" : "some";
   }
   // The failures counter in the heading: "1 of 2" on a failed call, else "2 failed" ("2+" when
   // some calls' results were not kept); the word alone where the list has a part of the session.
@@ -16444,11 +16456,10 @@ export default class Threads extends View {
 
   // The foot: the Chat's status line, with the Trajectory's numbers (ledger.js ledgerStatus).
   ledgerFoot(t, L, w) {
-    // Until the first build is done, the line is left empty: its counts would be of the
-    // newest turns only. It keeps its height. Until the session is read, it is not drawn
-    // (statusShown).
+    // Until the first build is done its counts would be of the newest turns only: it says that they
+    // are on their way (ledgerCut). Until the session is read, it is not drawn (statusShown).
     // A running turn's time counts to now: the pane draws again each second while it runs (tick).
-    const groups = L.partial ? [] : ledgerStatus(L.totals, w, L.going, Date.now(), this.ledgerCut(L));
+    const groups = ledgerStatus(L.totals, w, L.going, Date.now(), this.ledgerCut(L));
     return h_flex().id("th-status").flex_none().h(STATUS_H).px(12).gap(18).items_center().justify_center().overflow_hidden()
       .children(groups.map((g) => h_flex().id(`th-status-${g.key}`).gap(5).items_center().min_w(0).when(groups.length > 1, (el) => el.flex_none())
         .child(svg(ICON(g.icon)).flex_none().size(12).text_color(g.key === "failed" ? t.blocked : t.dim))

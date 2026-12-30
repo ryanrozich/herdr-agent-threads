@@ -207,6 +207,9 @@ export function fitHints(hints, width, gap = 10, pad = 26) {
   return out;
 }
 
+// In place of the figures of a session that is held in part, while the rest is on its way.
+export const STATUS_LOADING = "Loading totals…";
+
 // The status line at the pane's foot: up to three groups, each an icon and its text, that fit
 // in width px. Turns, the hidden count and tool calls; tokens and the cache hit; the count in
 // the context window, with the percent where the window is stated. A number the session did
@@ -214,8 +217,6 @@ export function fitHints(hints, width, gap = 10, pad = 26) {
 // first: the cache hit, the hidden count, the tokens; then "tool calls" shortens to "tools",
 // then the tool count goes, then the ring and percent, then the turns. The context count
 // always stays, and without one the turns do.
-// In place of the figures of a session that is held in part, while the rest is on its way.
-export const STATUS_LOADING = "Loading totals…";
 const STATUS = { char: 6.3, icon: 17, gap: 18, pad: 24 };
 const n = (x) => x.toLocaleString();
 const many = (x, w) => `${n(x)} ${w}${x === 1 ? "" : "s"}`;

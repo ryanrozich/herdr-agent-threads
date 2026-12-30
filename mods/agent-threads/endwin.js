@@ -486,6 +486,9 @@ const pinSpare = (p, s) => Math.min(...pinsOf(p, s).map((x) => (x.turn && !timel
 export function canPage(s, caps) {
   return Boolean(s?.srv && s.loaded && s.cursor && !s.endTail && droppedOf(s) > 0 && endOk(caps));
 }
+// Whether pane p still gets the pages before the turns held of s: not once it gave up on them
+// (halted).
+export const pagesOn = (p, s, caps) => canPage(s, caps) && !halted(p, WIN.get(s));
 // Pane by reaches back for turn n of the whole session (a jump to its number, the first turn, a
 // pin, a search's older match): the pages before come until it is held, and land says what that
 // pane does then. The reach is that reader's for as long as they do nothing else: a key, a
