@@ -20,6 +20,7 @@ import { ALL_ROWS, agentWritesEnds, filterRows, ledgerItems, ledgerJoin, ledgerT
 import { countSender, parseSenders } from "../core/senders.js";
 import { CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
 import { createSearchIndex, indexable } from "./searchindex.js";
+import { createSearchPush } from "./searchpush.js";
 import { watchSession, watchFolder } from "./watch.js";
 import { extractChunk } from "./extract.js";
 import { imagePage, imageStore } from "./image.js";
@@ -43,6 +44,8 @@ const WATCH_KEEP_MS = 30000;
 // after a quiet time is read at once, and those of a burst together, so a line every few
 // milliseconds does not make a push each.
 export const READ_GAP_MS = 250;
+// How long a search's subscription waits after a fault before it looks again (searchpush.js).
+const SEARCH_RETRY_MS = 1000;
 // The sessions held stay while they take no more than KEEP_BYTES of memory together (heldBytes).
 // Past it the ones unused for ACTIVE_MS go, the one asked for longest ago first; one with a
 // follow out, a read or a marking going stays, and counts as used when that ends. A cursor
@@ -1374,7 +1377,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // everything since the last one taken (so what happened while it had none is one event), or
   // null. Events: new (transcripts new in the folder), replaced (the subscriber's cursor is
   // stale), ended (the file is gone), and appended or updated, whose ok is what turns { since }
-  // answers, as JSON text. close() ends it.
+  // answers, as JSON text. close() ends it. With the request's search the events are that
+  // search's (searchpush.js): matches, replaced and ended. about: what the reply says beside sub.
   function subscribe(req, notify) {
     const e = entryOf(req);
     watchOn(e);
@@ -1382,9 +1386,14 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     sub.check = () => { if (!sub.done && !closed && !e.reading) notify(); };
     e.follows.add(sub);
     pull(e).then(sub.check, sub.check);
+    const matches = req.search == null ? null : createSearchPush({
+      e, q: req.search.q, since: sub.since, gen: GEN, stale: (c) => stale(e, c), index, slice: searchSlice, dense: INDEX_DENSE,
+      pause: searchPause, live: () => !sub.done && !closed, notify: sub.check, retry: (fn) => later(SEARCH_RETRY_MS, fn),
+    });
     const take = () => {
       if (sub.done || e.reading) return null;
       e.used = now();
+      if (matches) return matches();
       const s = e.s;
       if (sub.fresh.length) {
         const fresh = sub.fresh.splice(0);
@@ -1419,7 +1428,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       sweep(e);
       watchDone(e);
     };
-    return { id: sub.id, take, close };
+    return { id: sub.id, about: matches ? { sv: SEARCH_V } : null, take, close };
   }
 
   // The ops that keep their own time: a deadline shortens their wait and they answer what they
