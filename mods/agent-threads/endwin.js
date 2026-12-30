@@ -81,7 +81,8 @@ export function endRetry(e) {
 }
 
 // A session's window state, kept here and not on the session: out (a page before is asked
-// for), fails and wait (the pause after one that failed, until that time), floor (the number
+// for), fails and wait (the pause after one that failed, until that time), errs (how many failed
+// in a row, whatever was reached for between), floor (the number
 // of a turn a pane reaches back for, 0 for none), land (what to do once it is held), by (the
 // pane that reaches, null for a reach that is nobody's) and at (that pane's count of its
 // reader's moves when it reached, main.js readerMoved). others: the pages in a row that were
@@ -90,7 +91,7 @@ export function endRetry(e) {
 const WIN = new WeakMap();
 export function winOf(s) {
   let w = WIN.get(s);
-  if (!w) WIN.set(s, (w = { out: false, fails: 0, wait: 0, floor: 0, land: null, by: null, at: 0, others: 0, halt: null }));
+  if (!w) WIN.set(s, (w = { out: false, fails: 0, errs: 0, wait: 0, floor: 0, land: null, by: null, at: 0, others: 0, halt: null }));
   return w;
 }
 // The session starts over, or is the local reader's again: no window, and no tail. An opening
@@ -425,6 +426,7 @@ export async function pageOlder(s, io, limit, waits = OLDER_WAIT) {
   let pause = 0;
   if (got === "other") w.others++;
   else if (got === "failed" || got === "came") w.others = 0;
+  if (got === "failed") w.errs++; else if (got === "came") w.errs = 0;
   if (got === "failed" || got === "other" || got === "wait") {
     w.fails++;
     pause = got === "wait" ? END_AGAIN_MS : waits[Math.min(w.fails, waits.length) - 1];
@@ -622,15 +624,16 @@ export function letGo(s, caps, pane = null, feed = true) {
 export const letGoNow = (s, k) => cutHead(s, k);
 
 // How many of a search's matches (set: turn numbers of the whole session, search.js) are in
-// turns before the ones held, and the newest of those, or 0.
-export function olderHits(set, cut) {
+// turns before the ones held, and the newest of those, or 0. Not the ones in less (a Set, or
+// null).
+export function olderHits(set, cut, less = null) {
   let n = 0;
-  if (set && cut > 0) for (const x of set) if (x <= cut) n++;
+  if (set && cut > 0) for (const x of set) if (x <= cut && !less?.has(x)) n++;
   return n;
 }
-export function olderHit(set, cut) {
+export function olderHit(set, cut, less = null) {
   let best = 0;
-  if (set && cut > 0) for (const x of set) if (x <= cut && x > best) best = x;
+  if (set && cut > 0) for (const x of set) if (x <= cut && x > best && !less?.has(x)) best = x;
   return best;
 }
 

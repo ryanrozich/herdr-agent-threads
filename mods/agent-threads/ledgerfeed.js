@@ -54,7 +54,8 @@ export function feedOff(caps) { if (caps && typeof caps === "object") OFF.add(ca
 // each place among a pane's sessions that listed them (make: the first has the group's own, the
 // others copies), or null. lo and hi: every turn from lo to hi has its rows here (0 and 0 for none). redo:
 // the lowest turn whose rows may have changed since (0 for none); they stay shown until a pull brings them again. out: a pull is under way.
-// fails and wait: the pause after one that failed. gen: the server run the rows are of. sent:
+// fails and wait: the pause after one that failed or came too early (the server still reads the
+// session). errs: how many failed in a row, those too early left out. gen: the server run the rows are of. sent:
 // the sender rules the server was last given. ver: counts every change, for a pane's memo.
 // bytes: the rows' estimate (budget.js rowBytes), which the window's memory budget counts. cap: the
 // lowest turn whose rows are listed, with the ones before it left out for lack of room (0 for
@@ -67,7 +68,7 @@ const clock = () => globalThis.performance?.now?.() ?? Date.now();
 // the more it holds (16 us with 1,300, 24 us with 2,000; an object takes under 1 us), so a draw
 // that looked up every turn ran past the 50 ms Herdr gives it, and so did each one after it.
 const byTurn = () => Object.create(null);
-const fresh = () => ({ groups: byTurn(), lo: 0, hi: 0, redo: 0, late: 0, out: false, fails: 0, wait: 0, gen: null, sent: null, ver: 0, bytes: 0, cap: 0, capRoom: 0, subs: new Set(), agentVer: null, lists: new Map() });
+const fresh = () => ({ groups: byTurn(), lo: 0, hi: 0, redo: 0, late: 0, out: false, fails: 0, errs: 0, wait: 0, gen: null, sent: null, ver: 0, bytes: 0, cap: 0, capRoom: 0, subs: new Set(), agentVer: null, lists: new Map() });
 export function feedOf(s) {
   let f = FEEDS.get(s);
   if (!f) {
@@ -129,7 +130,7 @@ export function feedAgain(s) {
   const f = FEEDS.get(s);
   if (!f) return;
   if (f.out) f.stop = true;
-  Object.assign(f, { gen: null, sent: null, fails: 0, wait: 0, redo: f.hi ? f.lo : 0 });
+  Object.assign(f, { gen: null, sent: null, fails: 0, errs: 0, wait: 0, redo: f.hi ? f.lo : 0 });
 }
 
 // ---- keys ----
@@ -463,6 +464,7 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
     if (!next && f.hi && f.lo !== (f.cap || 1) && floor === 1) { feedReset(s); f.stop = false; feedOff(io.caps); return "off"; }
     f.redo = 0;
     f.fails = 0;
+    f.errs = 0;
     f.wait = 0;
     f.agentVer ??= agents;
     return "ok";
@@ -472,6 +474,7 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
     if (e?.code === "bad_cursor") { feedReset(s); f.stop = false; return fail("later"); }
     // The server does not take the request (an op or a field it lacks, rules it refuses).
     if (e?.code === "bad_request" || e?.code === "unknown_op" || e?.code === "bad_version" || e?.code === "unsupported") { feedOff(io.caps); return "off"; }
+    f.errs++;
     return fail("failed");
   } finally {
     f.out = false;

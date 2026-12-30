@@ -5,9 +5,9 @@
 // their rows are here, and a server with no ledger op (or one whose ledger fails) has every
 // turn brought as before. The server is the real one, in this process (endwin-harness.js).
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync } from "node:fs";
-import { setup, fakeMachine, draw, frame, handlerAfterId } from "./render-harness.js";
-import { ID2, claudeOn, cleanup, endServer, heldRead, idle, note, older, paneOn, pageUntil, place, prompts, range, secondPane, session, turnLines, waitFor } from "./endwin-harness.js";
+import { appendFileSync, copyFileSync } from "node:fs";
+import { setup, fakeMachine, draw, frame, H, handlerAfterId, pane } from "./render-harness.js";
+import { ID2, claudeOn, cleanup, endServer, heldRead, idle, note, older, paneOn, pageUntil, place, prompts, range, secondPane, session, sleep, turnLines, waitFor } from "./endwin-harness.js";
 import { BUDGET, droppedOf, holdSession, leaveWindow, openTail, rowsOf, shedRows, windowBytes, windowState } from "../mods/agent-threads/budget.js";
 import { WIN_KEEP } from "../mods/agent-threads/endwin.js";
 import { feedOf, feedPull, feedReady } from "../mods/agent-threads/ledgerfeed.js";
@@ -606,3 +606,76 @@ test("a Chat back from its own Inspector keeps the rows while there is room, and
   expect(await checkUntil(v, cx, () => feedReady(s))).toBe(true);
   expect(nos(v)).toEqual(seq(1, 700));
 }, 60000);
+
+test("a transcript replaced by another one: while the pane reads that one from its start, no figure of the part read shows, and the timeline waits", async () => {
+  const f = session(900, { reply: (k) => `reply ${k} ${"x".repeat(9000)}` });
+  const { v, cx } = await pane(f);
+  v.traj = true;
+  wide(v);
+  expect(await waitFor(() => { draw(v, cx); return !v.ledgerJob; })).toBe(true);
+  expect(foot(v, cx)[0]).toBe("900 turns · 1,800 steps");
+  copyFileSync(session(700, { id: ID2, prompt: (k) => `other ${k}`, reply: (k) => `other ${k} ${"y".repeat(9000)}` }), f);
+  v.read(cx);
+  const s = v.current();
+  const part = new Set();
+  expect(await waitFor(() => {
+    const reading = s.offset < s.size && s.turns.length < 700 && s.anew;
+    const seen = JSON.stringify([foot(v, cx), strip(v, cx)]);
+    if (reading) part.add(seen);
+    return !v.reading && !v.ledgerJob && s.turns.length === 700;
+  }, 30000)).toBe(true);
+  expect([...part]).toEqual([JSON.stringify([["Loading totals…"], "waits"])]);
+  expect(foot(v, cx)[0]).toBe("700 turns · 1,400 steps");
+  expect(strip(v, cx)).toBe("shown");
+}, 60000);
+
+test("a server that still reads the session is no failure: the words stay while its rows are asked for again and again", async () => {
+  const { side, scx, s } = await chatAndSide(700);
+  wide(side);
+  const f = feedOf(s);
+  expect(f.hi).toBe(0);
+  const hook = H.rpcHook;
+  H.rpcHook = async (on, req) => {
+    const r = await hook(on, req);
+    if (req.op === "ledger") r.ok.loaded = false;
+    return r;
+  };
+  for (let i = 1; i <= 3; i++) {
+    f.wait = 0;
+    side.olderCheck(scx);
+    expect(await waitFor(() => f.fails === i && !f.out)).toBe(true);
+    expect(foot(side, scx)).toEqual(["700 turns", "Loading totals…"]);
+  }
+}, 60000);
+
+for (const noLedger of [false, true]) {
+  test(`a session before a clear whose older turns fail each time${noLedger ? ", from a server with no ledger op" : ""}: nothing says that they are loading`, async () => {
+    const m = fakeMachine("m1");
+    claudeOn(m, session(700));
+    const st = endServer("m1", { noLedger });
+    const { v, cx } = await paneOn("m1/t4");
+    const was = v.current();
+    claudeOn(m, session(3, { id: ID2, prompt: (k) => `later ${k}` }), ID2);
+    v.lookSoon(cx);
+    expect(await waitFor(() => v.sessions.length === 2 && v.current() !== was && v.current().loaded && !v.reading)).toBe(true);
+    st.failLedger = 1e9;
+    st.failOlder = 1e9;
+    v.command("inspector", cx);
+    wide(v);
+    const real = Date.now;
+    let ahead = 0;
+    Date.now = () => real() + ahead;
+    const seen = [];
+    try {
+      for (let i = 0; i < 20; i++) {
+        v.olderCheck(cx);
+        await sleep(30);
+        ahead += 31000;
+        seen.push(foot(v, cx).join("|"));
+      }
+    } finally { Date.now = real; }
+    expect(droppedOf(was)).toBeGreaterThan(0);
+    // Two tries each for the rows and for the turns, then the number alone.
+    expect(seen.slice(8).every((x) => x === "703 turns")).toBe(true);
+  }, 60000);
+}

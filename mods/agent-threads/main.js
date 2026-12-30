@@ -2443,6 +2443,8 @@ export default class Threads extends View {
       this.sendersSig = ssig; this.senders = rules; this.sendersVer++; this.remark(cx);
       // The server's rows of the turns not held are marked by the rules too: asked for again.
       for (const s of this.sessions ?? []) feedStale(s, 1);
+      // And so is which of a search's matches are hidden.
+      if (this.query) this.askSearch(cx);
     }
   }
 
@@ -2562,6 +2564,8 @@ export default class Threads extends View {
         // An edit made in an editor while the save ran.
         this.readPrefs(cx);
       }
+      // A refused save took the file's sender rules, with no cx to ask a search again by.
+      if (this.query) this.askSearch(cx);
       cx.notify();
     });
     return chain;
@@ -3612,6 +3616,7 @@ export default class Threads extends View {
             if (this.guard(s)) return;
           }
           s.loaded = true;
+          s.anew = false;
           s.error = null;
           s.lost = null;
           this.readStalls = 0;
@@ -4002,6 +4007,14 @@ export default class Threads extends View {
     this.feedSendersMemo = { ver: this.senderListVer, list };
     return list;
   }
+  // The ones of them that run, for a search (search.js setRules).
+  searchSenders() {
+    const m = this.searchSendersMemo;
+    if (m?.ver === this.senderListVer) return m.list;
+    const list = (this.senderList ?? []).filter((r) => r.rule && r.on).map((r) => (r.prefix ? { prefix: r.prefix } : { pattern: r.pattern }));
+    this.searchSendersMemo = { ver: this.senderListVer, list };
+    return list;
+  }
   // The sessions whose older rows a pull is due for now.
   feedDue() {
     if (!this.traj || this.resting) return [];
@@ -4304,6 +4317,8 @@ export default class Threads extends View {
     // above this one (serverPull).
     if (s.srv || s.cursor) Object.assign(s, { cursor: null, vbase: s.version, srvV: 0 });
     if (fresh) { s.loaded = false; s.error = null; s.missing = false; }
+    // Still marked read, but its turns come from the top again: a part until that read ends (ledgerHas).
+    s.anew = true;
     for (const p of [this, ...others]) if (p.mem) p.mem.bytes = p.heldBytes();
   }
   // A copy of session s to read again from the top into, while s keeps its turns (read: back
@@ -10061,7 +10076,8 @@ export default class Threads extends View {
         // Past the oldest match held: the next one back, in a turn that loads back (reachFor).
         if (d < 0 && (mk.length ? i === 0 : this.olderMatches() > 0)) {
           const s = this.current();
-          if (this.reachFor(s, olderHit(this.searchView(s, this.filterText())?.set, droppedOf(s)), cx)) return true;
+          const view = this.searchView(s, this.filterText());
+          if (this.reachFor(s, olderHit(view?.set, droppedOf(s), this.prefs.agentTurns ? null : view?.hidden), cx)) return true;
         }
         if (!mk.length) return false;
         const j = i < 0 ? mk.length - 1 : i + d;
@@ -11760,7 +11776,7 @@ export default class Threads extends View {
     // The Pinned view shows every pin, agent message or not, and nothing else: the matches
     // are the pins the search matches.
     const hit = this.view === "pinned" ? this.matchKeys().length : f.hit + this.olderMatches();
-    const hiddenHit = this.view === "pinned" ? 0 : f.hidden;
+    const hiddenHit = this.view === "pinned" ? 0 : f.hidden + this.olderMatches(true);
     const hidden = hiddenHit ? ` · ${hiddenHit} hidden` : "";
     const part = this.searchPart();
     if (!hit) return `No matches${part}${hidden}`;
@@ -11943,6 +11959,7 @@ export default class Threads extends View {
     for (const s of this.sessions) {
       if (!searchOn(s)) continue;
       const search = (this.srvSearch ??= new ServerSearch());
+      search.setRules(this.searchSenders());
       const stamp = searchStamp(s);
       if (!search.wants(s.file, q, stamp)) {
         // Only the gap between asks is in the way, and no search is out to ask after: asked
@@ -12173,12 +12190,15 @@ export default class Threads extends View {
     return true;
   }
   // A search's matches in turns before the ones held of the pane's session, by its server's
-  // result (endwin.js olderHits): 0 with none, or with no result.
-  olderMatches() {
+  // result (endwin.js olderHits): 0 with none, or with no result. While agent messages are
+  // hidden, without the ones the server says are hidden, and those alone with hidden.
+  olderMatches(hidden = false) {
     const s = this.current();
     const q = this.filterText();
     const cut = s && q && this.view !== "pinned" ? droppedOf(s) : 0;
-    return cut ? olderHits(this.searchView(s, q)?.set, cut) : 0;
+    const view = cut ? this.searchView(s, q) : null;
+    const less = this.prefs.agentTurns ? null : view?.hidden;
+    return hidden ? olderHits(less, cut) : olderHits(view?.set, cut, less);
   }
 
   // Sets the filter field's text. "#12" selects turn 12 and scrolls to it; a hidden agent
@@ -15773,7 +15793,7 @@ export default class Threads extends View {
     // (ledgerfeed.js), and which of those rows are here; "" for a session whose rows are all
     // the pane's own.
     const fed = this.sessions.map((x) => (this.fedNow(x) ? `${droppedOf(x)}.${feedStamp(x)}` : "")).join(",");
-    const key = `${this.sessions.map((x) => `${x.version}.${x.turns.length}.${x.agentVer ?? 0}.${x.loaded ? (x.endTail ? 2 : 1) : 0}`).join(",")}|${going ? 1 : 0}|${fed}`;
+    const key = `${this.sessions.map((x) => `${x.version}.${x.turns.length}.${x.agentVer ?? 0}.${x.loaded ? (x.endTail || x.anew ? 2 : 1) : 0}`).join(",")}|${going ? 1 : 0}|${fed}`;
     const m = this.ledgerMemo;
     if (m?.key === key && m.sessions === this.sessions && !m.partial) return m;
     this.turnLedger ??= new WeakMap();
@@ -15842,8 +15862,8 @@ export default class Threads extends View {
     // while it is not (its end alone too, endwin.js showTail). Made here with the rows, by the key
     // they were built for, which says whether each session is read; a session started over (restart) has another array. One whose file was
     // replaced after it was read (read: restart, not fresh; an undo of OpenCode's finished turns too)
-    // stays marked read, so its new array counts as whole while it is read again: the turns read so
-    // far, at first none (after a clear, the turns before it).
+    // stays marked read, so its new array counts as whole while it is read again; what waits for
+    // the whole session goes by ledgerCut then.
     const feeding = olds.some((o) => o?.ready === false);
     // Rows came in over the ones listed: the reader's place is kept, as after a trim.
     if (m && m.fed !== fed) this.keepTop(this.sessions.indexOf(s));
@@ -16085,7 +16105,7 @@ export default class Threads extends View {
     let turns = 0;
     for (const x of this.sessions) {
       const has = this.ledgerHas(x);
-      turns = !x.loaded || x.endTail || turns == null ? null : turns + droppedOf(x) + x.turns.length;
+      turns = !x.loaded || x.endTail || x.anew || turns == null ? null : turns + droppedOf(x) + x.turns.length;
       if (has === "all") continue;
       part = true;
       if (has === "some") loading = false;
@@ -16098,12 +16118,12 @@ export default class Threads extends View {
   // of by a pane that reads the file itself, and once its server failed to give it twice in a row or
   // the pane gave up on its pages.
   ledgerHas(x) {
-    const end = x.loaded && !x.endTail;
+    const end = x.loaded && !x.endTail && !x.anew;
     const fed = this.fedNow(x);
     if (end && (!droppedOf(x) || (fed && feedReady(x)))) return "all";
     if (x.error || x.missing) return "some";
     if (!end) return x === this.current() ? "coming" : "some";
-    return (fed ? feedOf(x).fails < 2 : pagesOn(this, x, capsOn(x.on)) && this.endOpts(x).room) ? "coming" : "some";
+    return (fed ? feedOf(x).errs < 2 : pagesOn(this, x, capsOn(x.on)) && winOf(x).errs < 2 && this.endOpts(x).room) ? "coming" : "some";
   }
   // The failures counter in the heading: "1 of 2" on a failed call, else "2 failed" ("2+" when
   // some calls' results were not kept); the word alone where the list has a part of the session.
