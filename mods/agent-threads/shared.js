@@ -1,6 +1,7 @@
 // agent-threads: the constants and small helpers that main.js shares with the files that hold some
 // of the pane's methods (card.js and the others the loop at the end of main.js names). Nothing here
 // keeps state.
+import * as gpuiBase from "gpui-base";
 import * as gpuiKit from "gpui-kit";
 import { home } from "herdr";
 import { MOD } from "./name.js";
@@ -22,3 +23,13 @@ export const CARD_KEYS = ["textSize", "railSide", "keyHints", "statusLine", "bub
 export const PANE_FRAME = 2;
 export const tilde = (p) => (p?.startsWith(home()) ? `~${p.slice(home().length)}` : p ?? "");
 export const now = () => globalThis.performance?.now?.() ?? Date.now();
+// Popup (the rail card) is new in 0.1.15 too: without it the rail keeps its one-line tooltip.
+export const Popup = gpuiBase.Popup?.new ? gpuiBase.Popup : null;
+// The turn a list row belongs to, or null (a day band, the spacer, the tail).
+export const rowTurnKey = (r) => (r?.turn && r.si != null ? `${r.si}:${r.turn.n}` : null);
+// The Jump to latest pill's height and its gap over the footer.
+export const PILL_H = 28;
+export const PILL_GAP = 10;
+// The flash on a turn a jump lands on: accent at this strength, shown FLASH.AFTER ms after the
+// jump (once its scroll is done) and faded out over FADE ms.
+export const FLASH = { ALPHA: 0.14, AFTER: 140, FADE: 1200 };
