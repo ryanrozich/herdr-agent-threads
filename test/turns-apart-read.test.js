@@ -4,6 +4,7 @@
 // No pane puts a turn there yet, so the tests do. Made-up sessions only.
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { parseSenders } from "../mods/agent-threads/core/senders.js";
 import { fakeMachine, H, rec, setup, theme } from "./render-harness.js";
 import { claudeOn, cleanup, endServer, paneOn, session, waitFor } from "./endwin-harness.js";
 import { countsBefore, cutHead, dropApart, droppedOf, idsBefore, measure, openTail, putApart, sessionBytes, takeApart } from "../mods/agent-threads/budget.js";
@@ -17,12 +18,13 @@ afterEach(cleanup);
 const PROMPT = Date.UTC(2026, 10, 1, 9, 0, 0);
 // A pane on a session of 400 turns that holds the newest 50, and turn 40 beside them, as its server
 // has it. Turn 40 ran a command whose output is not there yet; late() writes it, as an error.
-async function withTurn40(st = {}, texts = {}) {
-  const src = session(400, texts);
+// parts: that many long texts before its reply.
+async function withTurn40(st = {}, parts = 0) {
+  const src = session(400);
   const lines = readFileSync(src, "utf8").trimEnd().split("\n");
   const ask = JSON.parse(lines[78]);
   const say = JSON.parse(lines[79]);
-  lines.splice(79, 0, JSON.stringify({ ...say, message: { ...say.message, id: "msg_call", stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_a", name: "Bash", input: { command: "ls" } }] } }));
+  lines.splice(79, 0, ...Array.from({ length: parts }, (_, i) => JSON.stringify({ ...say, message: { ...say.message, id: `msg_part${i}`, content: [{ type: "text", text: `part ${i} ${"words ".repeat(16000)}` }] } })), JSON.stringify({ ...say, message: { ...say.message, id: "msg_call", stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_a", name: "Bash", input: { command: "ls" } }] } }));
   writeFileSync(src, `${lines.join("\n")}\n`);
   const file = claudeOn(fakeMachine("m1"), src);
   endServer("m1", st);
@@ -57,13 +59,49 @@ test("a change to a turn beside the run comes with the pane's read", async () =>
 });
 
 test("a change to a large turn beside the run comes too, in its pieces", async () => {
-  const st = { max: 65536 };
-  const { t, late, held } = await withTurn40(st, { reply: (k) => (k === 40 ? "words ".repeat(20000) : `reply ${k}`) });
+  const st = {};
+  // Too large for any reply, a push's too.
+  const { t, late, held } = await withTurn40(st, 6);
   const asked = st.reqs.filter((r) => r.op === "turn").length;
+  const was = JSON.stringify(t.steps);
   await late();
   expect(held()).not.toBe(t);
-  expect(held().prompt).toBe("prompt 40");
-  expect(st.reqs.filter((r) => r.op === "turn").length).toBeGreaterThan(asked);
+  expect([held().prompt, JSON.stringify(held().steps) === was]).toEqual(["prompt 40", false]);
+  expect(st.reqs.filter((r) => r.op === "turn").length).toBeGreaterThan(asked + 1);
+});
+
+test("a page that brings a turn beside the run and then a large one ends on a version nothing was drawn at", async () => {
+  const st = { max: 65536 };
+  const { v, cx, s, held } = await withTurn40(st);
+  const real = H.rpcHook;
+  // The server's next reply: turn 40 changed, and then turn 399, which comes in pieces.
+  const forty = held();
+  const seen = [];
+  H.rpcHook = async (on, req) => {
+    const r = await real(on, req);
+    if (req.op === "turn" && req.n === 399) { seen.push([s.version, held() !== forty]); return r; }
+    if (req.op !== "turns" || !r.ok || seen.length) return r;
+    const version = s.srvV + 1;
+    const one = JSON.parse((await real(on, { ...req, op: "turn", n: 40, since: undefined, wait_ms: undefined, next: undefined, at: 0 })).ok.json);
+    return { ...r, ok: { ...r.ok, session: { ...r.ok.session, version }, turns: [{ ...one, v: version }, { n: 399, big: true }], replaced: false, next: null } };
+  };
+  v.wsTake = () => null;
+  v.read(cx);
+  expect(await waitFor(() => seen.length > 0 && !v.reading)).toBe(true);
+  H.rpcHook = real;
+  expect(seen[0][1]).toBe(true);
+  expect(s.version).toBeGreaterThan(seen[0][0]);
+});
+
+test("new sender rules mark a turn beside the run too, and a changed one that comes", async () => {
+  const { v, s, late, held } = await withTurn40();
+  const was = [held().sender.kind, s.version];
+  v.senders = parseSenders([{ prefix: "{name} 40" }]).rules;
+  v.remark();
+  expect([was[0], held().sender.kind === "you", held().agent]).toEqual(["you", false, true]);
+  expect([held().v, s.version > was[1]]).toEqual([s.version, true]);
+  await late();
+  expect(held().agent).toBe(true);
 });
 
 test("a change to a turn that is not held brings nothing in", async () => {
@@ -111,6 +149,22 @@ test("equal prompts in one second keep their own ids when some of them stay besi
   for (const t of [b, d, s.turns[0]]) expect(all.get(ids.get(t))).toBe(t);
 });
 
+test("an id that a turn beside the run was given is that turn's, also with equal prompts in the run", () => {
+  for (const ts of [PROMPT, null]) {
+    const s = open(101, (n) => (n === 101 || n === 120 ? turn(n, { ts, prompt: "again" }) : turn(n)));
+    const a = turn(99, { ts, prompt: "again" });
+    const id = turnId([a], a);
+    putApart(s, a, id);
+    expect(turnIds(s.turns, [id], idsBefore(s)).get(id)).toBe(a);
+    const all = [a, s.turns[0], s.turns[19]].map((t) => turnId(s.turns, t, idsBefore(s)));
+    expect(all.map((x) => x.split("|")[2])).toEqual(["1", "2", "3"]);
+    for (const [i, t] of [a, s.turns[0], s.turns[19]].entries()) expect(turnIds(s.turns, null, idsBefore(s)).get(all[i])).toBe(t);
+  }
+  const s = open(101);
+  putApart(s, turn(40));
+  expect(turnId(s.turns, turnBy(s.turns, -60))).toEndWith("|1");
+});
+
 test("a turn answered in turn number 0 is answered there", async () => {
   const { v } = await withTurn40();
   const s = open(101);
@@ -125,8 +179,13 @@ test("a turn answered in turn number 0 is answered there", async () => {
   expect(v.noReplyText(q)).toStartWith("Answered in #100.");
   v.prefs = { ...v.prefs, agentTurns: false };
   expect(v.borrowedFrom(q)).toBe(by);
+  const row = JSON.stringify(v.shape(turn(97, { answeredBy: 0 })));
+  expect(row).toContain("Answered together with");
   v.goToAnswer(q);
   expect(v.sel).toBe("1:0");
+  // One whose answer is not held stays where it is.
+  v.goToAnswer(Object.assign(turnBy(s.turns, -1), { answeredIn: -5 }));
+  expect([v.sel, v.open.has("1:-5")]).toEqual(["1:0", false]);
   const both = turn(98, { answeredBy: 100 });
   putApart(s, both);
   expect(v.noReplyText(both)).toContain("answered this together with #100");

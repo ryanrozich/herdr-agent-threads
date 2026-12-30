@@ -47,7 +47,7 @@
 // an agent message too (ruleSender).
 
 import { burnCopy, sessionPrompt, sessionTokens } from "./burn.js";
-import { placeOf, turnBy } from "./held.js";
+import { apartOf, placeOf, turnBy } from "./held.js";
 
 const OWN_ROW = new Set(["human", "peer", "scheduled", "sdk"]);
 
@@ -258,6 +258,8 @@ export function remarkSenders(s, rules, from = 0, until = Infinity) {
   const v = s.version + 1;
   let changed = false;
   let i = from;
+  // The turns beside the run (held.js), a few pins, with the first of them.
+  if (!from) for (const t of apartOf(s.turns)?.values() ?? []) if (markTurn(t, rules)) { t.v = v; changed = true; }
   while (i < s.turns.length) {
     if (markTurn(s.turns[i], rules)) { s.turns[i].v = v; changed = true; }
     i++;

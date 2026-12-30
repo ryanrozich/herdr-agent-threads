@@ -3846,7 +3846,9 @@ export default class Threads extends View {
           s.turns[t.n - 1] = t;
           grew = true;
         }
-        s.version = Math.max(s.version, s.srvV + vbase);
+        // One moved on during the page (a turn beside the run taken, another pane's trim) can be
+        // the version of a draw made while a large turn's pieces came: the page ends on a new one.
+        s.version = Math.max(s.version + (s.version === shown ? 0 : 1), s.srvV + vbase);
         next = r.next ?? null;
         last = r;
         // The window's guard after each page, as slice 1's reader runs it after each chunk: a
@@ -7780,7 +7782,7 @@ export default class Threads extends View {
     const q = this.filterText();
     const P = this.prefs;
     const why = turn.interrupted && !answered(turn) ? `No reply · interrupted after ${plural(turn.tools, "tool call")}` : null;
-    const key = `${Math.round(this.width)}|${P.textSize}|${this.chars()}|${P.truncate ? `${P.promptLines}|${P.replyLines}` : "all"}|${q}|${turn.prompt.length}|${text.length}|${why ? 1 : 0}|${live ? 1 : 0}|${turn.answeredBy}|${turn.answeredIn}|${turn.answeredBy && this.prefs.agentTurns ? 1 : 0}|${turn.images?.length ?? 0}|${turn.agent ? 1 : 0}|${this.sendersVer}`;
+    const key = `${Math.round(this.width)}|${P.textSize}|${this.chars()}|${P.truncate ? `${P.promptLines}|${P.replyLines}` : "all"}|${q}|${turn.prompt.length}|${text.length}|${why ? 1 : 0}|${live ? 1 : 0}|${turn.answeredBy}|${turn.answeredIn}|${turn.answeredBy != null && this.prefs.agentTurns ? 1 : 0}|${turn.images?.length ?? 0}|${turn.agent ? 1 : 0}|${this.sendersVer}`;
     const fast = { key, look, p: turn.prompt.length, t: text.length, live, tools: turn.tools, int: Boolean(turn.interrupted), by: turn.answeredBy, inn: turn.answeredIn, img: turn.images?.length ?? 0, ag: Boolean(turn.agent), sv: this.sendersVer };
     if (e && e.key === key) { e.fast = fast; this.keepShape(e); return e.memo; }
     // Out of time for this draw: the shape it had (a row never shaped yet, as when agent
@@ -8193,6 +8195,7 @@ export default class Threads extends View {
     const n = turn.answeredIn ?? turn.answeredBy;
     if (si < 0 || n == null) return;
     const key = `${si}:${n}`;
+    if (!this.findTurn(key)) return;
     this.toBottom = false;
     if (turn.answeredIn != null) {
       this.sel = key;
