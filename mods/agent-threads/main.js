@@ -212,7 +212,7 @@ const TURN_KEYED_RESET = Object.freeze([
   "ledgerMemo", "selIdMemo", "selSent", "probeWalk", "probeTries", "measDrops", "dayOf", "keptBases", "cachedH",
   "tlModel", "tlJob", "tlKeep", "tlHatch", "fillMemo", "bubbleMemo", "mdMemo", "tableMemo", "outEds",
   "codeInfo", "landed", "diagramOpened", "outputOpened", "drawingRow", "drawError", "lastRange",
-  "stickyShown", "stickyNow", "buildRail", "railMemo", "dayOfRows", "stickRows", "endRows", "endSlots", "staleRows", "buildStale", "hoverPin", "unpinDown", "railHover", "railQuiet", "railHeld",
+  "stickyShown", "stickyNow", "buildRail", "railMemo", "dayOfRows", "stickRows", "endRows", "endSlots", "endOpen", "staleRows", "buildStale", "hoverPin", "unpinDown", "railHover", "railQuiet", "railHeld",
   "dayAbove", "railSeen", "focusedEd", "ledgerShown", "ledgerJob", "tlFails", "shareSeen",
   "find", "found", "matchMemo", "dmsg",
 ]);
@@ -1720,6 +1720,7 @@ export default class Threads extends View {
     this.choosing = false;
     this.width = this.forcedWidth ?? 380;
     this.listH = 0;
+    this.anchorLift = 0;
     this.follow = true;
     this.seen = { turn: null, status: null };
     this.known = new Set();
@@ -4802,7 +4803,7 @@ export default class Threads extends View {
     // as part of the rows' key it rebuilt every row after each stopped draw.
     const W = this.winPlace();
     const fit = `${key}|${lr?.kind}|${z}|${this.sizesVer ?? 0}|${gap}|${Math.round(this.listH)}|${this.landLift ?? 0}|${this.stayPad ?? 0}|${this.anchorLift ?? 0}|${this.anchorSlot ? `${this.anchorSlot.i}:${this.anchorSlot.h}` : ""}|${W.a}:${W.z}|${this.win.cap.max}|${W.z - W.a + 4 > this.win.cap.max ? (this.capKey ?? "") : ""}`;
-    if (this.fitKey !== fit) {
+    if (!this.rowsWait(fit) && this.fitKey !== fit) {
       let { rows, sizes } = this.windowed(W);
       // The tail is the session's end: none under a window that stops short of it.
       if (this.view !== "pinned" && !this.outlined() && rows.length && W.z === this.baseRows.length) { rows = [...rows, { kind: "tail", key: "tail", h: TAIL }]; sizes = [...sizes, TAIL]; }
@@ -8117,6 +8118,16 @@ export default class Threads extends View {
     this.ownAsk(plan.j, plan.how);
     this.scrollAsk.stay = true;
   }
+  // A card's place in one layout: its last part (j) at the near edge, then its top.
+  landCard(slots, top, j, cx) {
+    const pre = this.slotPre(slots);
+    const off = this.offNow();
+    const plan = anchorPlan(pre, Math.min(pre[top], Math.max(off, pre[j + 1] - this.listH)), off, this.listH);
+    if (!plan) return;
+    if (plan.end) { this.askEnd(); return; }
+    if (plan.lift || plan.slot) { this.anchorLift = plan.lift; this.anchorSlot = plan.slot ?? null; this.fitKey = null; this.after(cx, 0, (cx) => cx.notify()); }
+    this.ownAsk(plan.j, plan.how);
+  }
   // What row 0 is taller by (stayPut), in whole px as the list's heights are.
   setPad(px) { this.stayPad = Math.max(0, Math.round(px)); this.padOff = this.offNow(); this.fitKey = null; }
 
@@ -8472,7 +8483,7 @@ export default class Threads extends View {
     // left under the footer); closing keeps the row in view. Opening waits for the card's
     // parts to be measured (until), as a return to a pin does: worked out from estimates,
     // the view landed and then moved again as the measures came in (issue 131).
-    this.scrollTo = this.open.has(key) ? { key, how: "card", until: Date.now() + 400 } : { key, how: "top" };
+    this.scrollTo = this.open.has(key) ? { key, how: "card", opened: true, until: Date.now() + 400 } : { key, how: "top" };
     cx.notify();
   }
 
@@ -9499,7 +9510,8 @@ export default class Threads extends View {
       if (this.outlined()) { this.leaveOutline(key); return cx.notify(); }
       // An icon under a closed row's message acts on that turn alone: nothing is selected or
       // opened, so nothing in the list moves.
-      const hit = this.open.has(key) ? null : this.closedHit(key);
+      // By the row on screen: a turn just opened stays drawn closed until its heights are in (rowsWait).
+      const hit = this.closedHit(key);
       if (hit === "copy") return this.copyPrompt(key, cx);
       if (hit === "pin") { this.togglePin(key, cx); return cx.notify(); }
       // The selected running card whose message is taller than YOU_MAX: Show all and Show
@@ -10685,6 +10697,7 @@ export default class Threads extends View {
     // Another pane read more of the session this one shows (followShared): inside the stop
     // watch (renderOpen), and before renderWant, which keeps any jump it asks for.
     this.renderOpen = true;
+    this.waitNow = null;
     // A throw (not a stop, which runs no catch) leaves no stop watch set, as one from frame does.
     try { this.followShared(cx); } catch (err) { this.renderOpen = false; throw err; }
     // Herdr asks for no render after one it stopped: the 120 ms timer asks for the next.
@@ -12133,6 +12146,8 @@ export default class Threads extends View {
     }
     let slots = this.slotsMemo;
     const due = this.light ? [] : this.probeDue();
+    // Rows that wait for heights (rowsWait) with none on the way show now.
+    if (this.waitNow && !due.length) { this.waitNow = false; this.endWaitAt = null; rows = this.rows(); slots = this.slotsMemo; }
     // Parts left for later frames (PROBE_MAX): the parts drawn now report their sizes and
     // ask for a frame, but one that never reports would not, so ask here too.
     if (this.probeLeft > 0 && !this.probeNext) {
@@ -12157,6 +12172,8 @@ export default class Threads extends View {
     else if (this.stayDue(rows, slots)) { this.stayPut(rows, slots, cx); rows = this.rows(); slots = this.slotsMemo; }
     this.endRows = rows;
     this.endSlots = slots;
+    this.endAt = this.endLayout();
+    this.endOpen = this.openParts();
     // A list cut anew, or a window moved, since its last layout holds other items at the offset in px it kept,
     // which can be anywhere in them: the end of the session, for a turn after a long open one.
     // So a scroll to come has its row asked for at once, for this frame's layout, whether it is
@@ -12216,7 +12233,7 @@ export default class Threads extends View {
         this.askEnd();
         cx.notify();
       });
-    } else if (this.scrollTo?.until && due.length && Date.now() < this.scrollTo.until) {
+    } else if (this.scrollTo?.until && due.length && (!this.scrollTo.opened || this.waitNow || this.cardWaits(this.scrollTo.key)) && Date.now() < this.scrollTo.until) {
       // A return waits for the card's parts to be measured: estimates can be off by 100 px,
       // and the list keeps its offset in px, so it would land away from the place.
       this.after(cx, 60, (cx) => cx.notify());
@@ -12272,7 +12289,10 @@ export default class Threads extends View {
         while (j + 1 < rows.length && CARD.has(rows[j + 1].kind) && rows[j + 1].kind !== "head") j++;
         // A return to a turn the search hides: its note shows above its head (landTop).
         const top = this.landTop(rows, i, how);
-        first(16, (cx) => { ask(j, "top"); cx.notify(); });
+        // A turn just opened comes in with its heights (rowsWait), so it goes to that place in the
+        // same frame: asked for in two steps after it, the text moved three times.
+        if (st.opened && !st.held && this.listH > 0) { this.landCard(slots, top, j, cx); rows = this.rows(); slots = this.slotsMemo; this.endRows = rows; this.endSlots = slots; }
+        else first(16, (cx) => { ask(j, "top"); cx.notify(); });
         this.after(cx, 48, (cx) => { ask(top, "top"); cx.notify(); });
       } else if (i >= 0 && how === "land") {
         // scroll_to_item only brings an item to the nearest edge, so a place below the view
@@ -15453,7 +15473,6 @@ export default class Threads extends View {
     }
     this.buildSpent = (this.buildSpent ?? 0) + (now() - b0);
     if (job.next >= 0) return m ?? this.ledgerPart(job);
-    this.ledgerJob = null;
     // Each finished turn held has its rows now: more than that are of turns replaced since (a server
     // that sent them again, endwin.js renewIn).
     if (this.ledgerKept > job.all.reduce((n, x) => n + (x.turn.done ? 1 : 0), 0)) this.sweepLedger();
@@ -15471,10 +15490,14 @@ export default class Threads extends View {
     // Rows came in over the ones listed: the reader's place is kept, as after a trim.
     if (m && m.fed !== fed) this.keepTop(this.sessions.indexOf(s));
     this.keepListed();
-    this.ledgerMemo = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, feeding ? olds.map((o, si) => o ?? feedRows(this.sessions[si], si, undefined, true)) : olds), going, partial: false, feeding, left: this.sessions.reduce((n, x) => n + (this.fedNow(x) ? feedLeft(x) : 0), 0), whole: s?.loaded && !feeding ? s.turns : null };
-    this.ledgerMemo.totals = ledgerTotals(this.ledgerMemo.rows);
+    // Kept whole or not at all: Herdr can stop the draw anywhere in here. Kept before its totals, a
+    // list with none stayed until the session changed, and every draw and report failed on it.
+    const L = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, feeding ? olds.map((o, si) => o ?? feedRows(this.sessions[si], si, undefined, true)) : olds), going, partial: false, feeding, left: this.sessions.reduce((n, x) => n + (this.fedNow(x) ? feedLeft(x) : 0), 0), whole: s?.loaded && !feeding ? s.turns : null };
+    L.totals = ledgerTotals(L.rows);
     this.ledgerShown = null;
-    return this.ledgerMemo;
+    this.ledgerJob = null;
+    this.ledgerMemo = L;
+    return L;
   }
   // The keys of rows left out of the list since (for lack of room, ledgerfeed.js) move to the first
   // turn listed: the selected row's, and the place kept. Not one whose turn is on its way (reachRow).

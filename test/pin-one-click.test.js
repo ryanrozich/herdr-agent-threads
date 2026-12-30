@@ -76,6 +76,11 @@ function pinInk(v, cx, key) {
   const ink = c.slice(at + 1, at + 4).find((e) => e[0] === "text_color");
   return ink ? ink[1] : null;
 }
+// Draws until turn key is drawn open: a few draws at most.
+function shownOpen(v, cx, key) {
+  for (let k = 0; k < 5 && v.rowIndex(`us:${key}`) < 0; k++) frame(v, cx);
+  expect(v.rowIndex(`us:${key}`)).toBeGreaterThan(-1);
+}
 function point(v, cx, y, off) {
   const c = frame(v, cx);
   const p = { x: 200 * v.zoom(), y: (y - off) * v.zoom() };
@@ -104,8 +109,29 @@ test("the icons take a colour while the pointer is on their message, closed or o
   frame(v, cx);
   handlerAfterId(frame(v, cx), "threads-body", "on_hover")(false, cx);
   expect(pinInk(v, cx, key)).toBe(null);
+  // The turn stays drawn closed for a few draws, until its heights are in (rowsWait): pointed at
+  // there, its icons take the colour, and they keep it as the open turn comes in.
+  point(v, cx, rowAt(v, key).top + 12, 137);
+  expect(pinInk(v, cx, key)).not.toBe(null);
+  shownOpen(v, cx, key);
+  expect(pinInk(v, cx, key)).not.toBe(null);
+  handlerAfterId(frame(v, cx), "threads-body", "on_hover")(false, cx);
+  expect(pinInk(v, cx, key)).toBe(null);
   point(v, cx, rowAt(v, `us:${key}`).top + 8, 137);
   expect(pinInk(v, cx, key)).not.toBe(null);
+}, 30000);
+
+test("a press on the pin of a turn just opened and still drawn closed pins it, and the turn opens", async () => {
+  const { v, cx, keys } = await closed();
+  const key = keys[1];
+  const { r } = rowAt(v, key);
+  const [x, y] = [pinX(v, r), v.stripTop(r) + ROW.META / 2];
+  v.toggle(key, cx);
+  frame(v, cx);
+  expect(rowAt(v, key).r.kind).toBe("turn");
+  click(v, cx, key, x, y, 0);
+  expect([v.isPinnedTurn(r.turn), v.open.has(key)]).toEqual([true, true]);
+  shownOpen(v, cx, key);
 }, 30000);
 
 test("a click on the message, or on the reply below the pin, opens the turn and pins nothing", async () => {
