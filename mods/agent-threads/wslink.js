@@ -97,6 +97,7 @@ export class WsLink {
   start() {
     if (this.state !== "new") return this.ready();
     this.state = "opening";
+    this.openAt = Date.now();
     this.spawn(async () => {
       const ok = await this.open().catch(() => false);
       if (this.state !== "opening") return;

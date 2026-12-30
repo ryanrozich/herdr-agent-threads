@@ -13,7 +13,7 @@ import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { apply, hiddenBy, matchPlace, searchHead, newSession, remarkSenders } from "../core/turns.js";
+import { apply, hiddenBy, matchPlace, searchHead, newSession, remarkSenders, turnSums } from "../core/turns.js";
 import { CHUNK, READ_CHUNK, readSession } from "../core/read.js";
 import { turnBy } from "../core/held.js";
 import { turnIds } from "../core/ids.js";
@@ -290,7 +290,9 @@ export function summaryOf(t) {
   return { n: t.n, v: t.v, ts: Number.isFinite(t.ts) ? t.ts : null, end: Number.isFinite(t.endTs) ? t.endTs : null, prompt: String(t.prompt ?? "").slice(0, PROMPT_START), size: sizeOf(t), tools: t.tools ?? 0, flags };
 }
 // What a page from the end leaves out, the turns before number `first`: how many, their sizes
-// added up, and the first and last of their times. A time only first seen (tsSeen) is the first
+// added up, the first and last of their times, and what they add up to in calls and tokens
+// (core/turns.js turnSums, the one way the mod counts), so a client that holds only the turns
+// after them can say what the whole session does. A time only first seen (tsSeen) is the first
 // only on turn 1 (budget.js startOf).
 function restOf(list, first) {
   let size = 0;
@@ -304,7 +306,7 @@ function restOf(list, first) {
     const at = Number.isFinite(t.endTs) ? t.endTs : t.ts;
     if (Number.isFinite(at)) last = at;
   }
-  return { count: Math.max(0, first - 1), size, first: start, last };
+  return { count: Math.max(0, first - 1), size, first: start, last, sums: turnSums(list.slice(0, Math.max(0, first - 1)).filter(Boolean)) };
 }
 // The page of a list's turns that ends at number `last`, newest first until `limit` turns or
 // the reply is full, given back oldest first. first: the number of its oldest turn (last + 1
