@@ -1,9 +1,9 @@
 // bun test: the probe, which measures parts out of view, inside a draw's time, and what a stopped
 // draw costs the parts it was to measure. Herdr stops a draw at about 50 ms and runs no catch
-// after it. Here the price of a part is a wait put on the test's pane, and the stop an error that
-// leaves the draw open as Herdr does, so the times are the test's own. On the render harness
+// after it. Here the clock is moved by hand (wait), so a busy machine changes nothing, and the stop
+// is an error that leaves the draw open as Herdr does. On the render harness
 // (test/render-harness.js), with made-up turns (scripted).
-import { test, expect } from "bun:test";
+import { afterEach, test, expect } from "bun:test";
 
 import { H, scripted, setup, sliced } from "./render-harness.js";
 
@@ -20,12 +20,18 @@ function events(n) {
   }
   return ev;
 }
-const wait = (ms) => { const end = performance.now() + ms; while (performance.now() < end); };
+// The pane's clock, standing still but for wait, from when a pane is ready (unmeasured).
+const real = performance.now;
+let clock = 0;
+const wait = (ms) => { clock += ms; };
+const byHand = () => { clock = Math.max(clock, real.call(performance)); performance.now = () => clock; };
+afterEach(() => { performance.now = real; });
 
 // A pane whose rows are built and shaped and none of them measured. probed(k) runs as the pane
 // builds the part k in the probe; run.draw draws once, answers the sizes of the parts it laid out
 // when it was not stopped, and runs the timers it set. Stops are counted.
 async function unmeasured(turns, probed = () => {}) {
+  performance.now = real;
   const { v, cx } = await scripted(events(turns));
   v.debug = false;
   v.width = 560; v.rootH = 1100; v.listH = 1000;
@@ -70,6 +76,7 @@ async function unmeasured(turns, probed = () => {}) {
   // The turns whose reply has no measure in the end.
   run.missing = () => v.baseRows.filter((r) => r.kind === "turn" && r.shape?.md != null && !(v.measured(v.cmdFor(r)) > 0)).map((r) => v.cmdFor(r).key);
   v.probeLeft = 1;
+  byHand();
   return { v, run };
 }
 const stop = () => { throw new Error(STOP); };
@@ -239,4 +246,70 @@ test("draws that reshape rows each time leave no part waiting for ever", async (
   let k = 0;
   for (; k < 100 && !run.built.length; k++) run.draw();
   expect(k > 1 && k < 100).toBe(true);
+}, 60000);
+
+// An agent writes for hours, a part at a time, and now and then something else stops a draw. The
+// stops, one here and one there, once added up to a rest, and new replies stayed at rough heights.
+test("a new part every ten seconds with one draw in five stopped by something else: each is measured within a few draws, all day", async () => {
+  const { v, run } = await unmeasured(40);
+  run.all(100);
+  let seed = 7;
+  let broken = false;
+  const probe = v.probe;
+  v.probe = function (...a) { if (broken) stop(); return probe.apply(this, a); };
+  const parts = v.baseRows.filter((r) => r.kind === "turn" && r.shape?.md != null);
+  let late = 0;
+  for (let k = 0; k < 600; k++) {
+    wait(10000);
+    const r = parts[k % parts.length];
+    const key = v.cmdFor(r).key;
+    v.meas.delete(key);
+    v.measVer++;
+    delete r.probeOk;
+    v.probeEpoch = (v.probeEpoch ?? 0) + 1;
+    v.probeTries.clear();
+    v.probeQuiet = null;
+    v.probeLeft = 1;
+    for (let d = 0; d < 12 && run.missing().length; d++) { seed = (seed * 16807) % 2147483647; broken = seed % 5 === 0; run.draw(); }
+    if (run.missing().length) late++;
+  }
+  expect([run.stops > 60, late]).toEqual([true, 0]);
+}, 60000);
+
+test("draws that take 40 ms before the probe begins: cheap parts are measured many at a time, in no more draws than without a clock", async () => {
+  const { v, run } = await unmeasured(200, () => wait(0.3));
+  const frame = v.frame;
+  v.frame = function (...a) { wait(40); return frame.apply(this, a); };
+  let draws = 0;
+  for (; draws < 400 && v.probeLeft !== 0; draws++) run.draw();
+  expect([draws <= 20, run.missing()]).toEqual([true, []]);
+}, 60000);
+
+test("a part that takes a draw past its end, which Herdr stops after the probe, is given up after three draws, and the others are measured", async () => {
+  let dear = null;
+  const { v, run } = await unmeasured(60, (k, r) => { if (dear == null && r.built.length === 3) dear = k; if (k === dear) wait(60); });
+  const probe = v.probe;
+  v.probe = function (...a) { const at = clock; const out = probe.apply(this, a); if (clock - at > 50) stop(); return out; };
+  run.all(300);
+  expect([run.stops >= 3 && run.stops <= 4, run.missing()]).toEqual([true, [dear]]);
+}, 60000);
+
+test("a draw that was late already and is then stopped by something else costs its one part no try", async () => {
+  const { v, run } = await unmeasured(20, () => wait(4));
+  const frame = v.frame;
+  v.frame = function (...a) { wait(42); return frame.apply(this, a); };
+  const probe = v.probe;
+  v.probe = function (...a) { const out = probe.apply(this, a); if (run.stops < 3) stop(); return out; };
+  run.all(200);
+  expect([run.stops, run.missing()]).toEqual([3, []]);
+}, 60000);
+
+test("parts no draw can measure, far apart: each is given up, and the probe never rests for them", async () => {
+  for (const [turns, every] of [[40, 13], [400, 50]]) {
+    const bad = (k) => Number(k.split(":").at(-1)) % every === 0;
+    const { v, run } = await unmeasured(turns, (k) => { if (bad(k)) stop(); });
+    let rests = 0;
+    for (let k = 0; k < 1000 && v.probeLeft !== 0; k++) { run.draw(); if (v.probeCuts?.until) rests++; }
+    expect([rests, run.missing().every(bad), run.missing().length]).toEqual([0, true, Math.floor(turns / every)]);
+  }
 }, 60000);

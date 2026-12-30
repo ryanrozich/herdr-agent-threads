@@ -317,15 +317,18 @@ const SHAPE_LEARN = 4000;
 // interrupted). The rest are measured over the next frames.
 const PROBE_MAX = 16;
 // And only while the draw is expected to end in time (probeRoom): a part is started only if it
-// should be done by PROBE_AIM_MS into the draw. Herdr stops one at about 50.
+// should be done by PROBE_AIM_MS into the draw. Herdr stops one at about 50. Where the rest of a
+// draw is slow, the parts still get PROBE_LEAST_MS of it, up to PROBE_LATE_MS into it.
 const PROBE_AIM_MS = 35;
-// Draws in a row with no time for a part before parts are measured all the same, up to
-// PROBE_LATE_MS: where every draw is slow, and while rows are reshaped, which ends by itself.
+const PROBE_LEAST_MS = 5;
+const PROBE_LATE_MS = 45;
+// Draws in a row with no time for a part, before one is measured all the same: later than that
+// each time, or reshaping rows, which ends by itself.
 const PROBE_WAITS = 3;
 const PROBE_WAITS_SHAPING = 60;
-const PROBE_LATE_MS = 45;
-// Stopped draws with parts to measure, whatever stopped them, before the probe rests
-// (probeStopped): one after another, and in all, where PROBE_MAX parts measured make up for one.
+// Stopped draws with parts to measure before the probe rests (probeStopped): one after another,
+// whatever stopped them, and in all those the probe stopped, where PROBE_MAX parts measured make
+// up for one.
 const PROBE_STOPS = 6;
 const PROBE_STOPS_ALL = 16;
 // Rows probeDue looks at in one frame. With every part near the top measured, its walk went
@@ -13583,17 +13586,17 @@ export default class Threads extends View {
   }
 
   // Whether the probe has time in this draw for its part i. A part a draw was stopped in has a
-  // draw of its own (probeSolo). In a draw that did nothing else (alone) the first part goes
-  // whatever it is expected to take, if the draw is not late already. A draw with no time for one
-  // leaves it to the next, for a few draws (PROBE_WAITS). probeCost: what a part is expected to
-  // take, by the dearest of the last ones.
+  // draw of its own (probeSolo). In a draw that did not reshape or build rows (alone) the first
+  // part goes whatever it is expected to take, if the draw is not late already. A draw with no
+  // time for one leaves it to the next, for a few draws (PROBE_WAITS). probeCost: what a part is
+  // expected to take, by the dearest of the last ones.
   probeRoom(i) {
     const p = this.probing;
     if (i && (this.probeSolo?.has(p.keys[i]) || this.probeSolo?.has(p.keys[0]))) return false;
     const at = now() - (this.renderAt ?? 0);
-    if (!i) p.late = (this.probeWaits ?? 0) >= (p.alone ? PROBE_WAITS : PROBE_WAITS_SHAPING);
-    if (!i && (p.late || (p.alone && at <= PROBE_AIM_MS))) return true;
-    return at + (this.probeCost ?? 0) <= (p.late ? PROBE_LATE_MS : PROBE_AIM_MS);
+    if (!i) p.from = at;
+    if (!i && ((p.alone && at <= PROBE_LATE_MS) || (this.probeWaits ?? 0) >= (p.alone ? PROBE_WAITS : PROBE_WAITS_SHAPING))) return true;
+    return at + (this.probeCost ?? 0) <= Math.min(PROBE_LATE_MS, Math.max(PROBE_AIM_MS, p.from + PROBE_LEAST_MS));
   }
   // The tries of the parts from i on, given back: their draw did not get to them.
   probeUntry(i) {
@@ -13613,23 +13616,25 @@ export default class Threads extends View {
     if (!c.all) this.probeCuts = null;
   }
   // Herdr stopped a draw that had parts to measure. The probe is taken for the cause when the
-  // stop fell in a part, or after parts that left the draw no time (PROBE_AIM_MS). Then the part
-  // it fell in, or the draw's only one, has a draw of its own from now on, and loses a try if it
-  // had one now: beside others, or rows reshaped or built, it is not known which was too much.
-  // Every other part keeps its tries. Something else may be what is stopped, and parts no draw
-  // can measure may be many, so after some stops (PROBE_STOPS) the probe rests, longer each time,
-  // and then goes on in a draw that comes anyway.
+  // stop fell in a part, or after parts that took a good part of the draw and left it no time
+  // (PROBE_LEAST_MS, PROBE_AIM_MS). Then the part it fell in, or the draw's only one, has a draw
+  // of its own from now on, and loses a try if it had one now: beside others, or rows reshaped or
+  // built, it is not known which was too much.
+  // Every other part keeps its tries. Something else may be what is stopped every time, and parts
+  // no draw can measure may be many, so after some stops (PROBE_STOPS) the probe rests, longer
+  // each time, and then goes on in a draw that comes anyway. A stop now and then by something
+  // else counts for nothing in the end: with an agent writing for hours they would add up.
   probeStopped() {
     const p = this.probing;
     if (!p?.keys.length) return;
     const only = p.begun === 1;
-    const cause = p.begun > 0 && (p.at > 0 || p.end > PROBE_AIM_MS);
-    if (cause && (p.at || only)) (this.probeSolo ??= new Set()).add(p.keys[p.begun - 1]);
+    const cause = p.begun > 0 && (p.inPart || (p.end > PROBE_AIM_MS && p.end - p.from > PROBE_LEAST_MS));
+    if (cause && (p.inPart || only)) (this.probeSolo ??= new Set()).add(p.keys[p.begun - 1]);
     this.probeUntry(cause && only && p.alone ? 1 : 0);
     this.probing = null;
     const c = (this.probeCuts ??= { row: 0, all: 0, rests: 0, until: 0, base: null });
     c.row++;
-    c.all++;
+    if (cause) c.all++;
     if (c.row < PROBE_STOPS && c.all < PROBE_STOPS_ALL) return;
     c.base = this.sigBase();
     c.until = now() + Math.min(300000, CUT_MS * 2 ** ++c.rests);
@@ -13699,7 +13704,7 @@ export default class Threads extends View {
     const out = want.slice(0, PROBE_MAX);
     for (const [, , k] of out) this.probeTries.set(k, (this.probeTries.get(k) ?? 0) + 1);
     // Tries counted ahead of the draw: probe and probeStopped give back those of parts not reached.
-    this.probing = { keys: out.map(([, , k]) => k), begun: 0, at: 0, end: 0, alone: false, late: false };
+    this.probing = { keys: out.map(([, , k]) => k), begun: 0, inPart: false, from: 0, end: 0, alone: false };
     // Nothing due anywhere: quiet. Otherwise parts wait, or rows are not looked at yet.
     // Rows below left out while a place is held are not done.
     const done = !up && top + clean >= n && top - clean < 0;
@@ -13731,11 +13736,11 @@ export default class Threads extends View {
         break;
       }
       const t0 = now();
-      if (p) { p.begun++; p.at = t0 - (this.renderAt ?? 0); }
+      if (p) { p.begun++; p.inPart = true; }
       const el = v_flex().id(`th-probe-${r.key}-${hash(sig)}`).flex_none().w(this.inner())
         .on_size_change((size, cx) => this.probed(r.key, sig, size, cx));
       parts.push(el.child(this.partContent(t, r, true)));
-      if (p) { p.at = 0; p.end = now() - (this.renderAt ?? 0); this.probeCost = Math.max(now() - t0, (this.probeCost ?? 0) * 0.8); }
+      if (p) { p.inPart = false; p.end = now() - (this.renderAt ?? 0); this.probeCost = Math.max(now() - t0, (this.probeCost ?? 0) * 0.8); }
     }
     if (parts.length) this.probeWaits = 0;
     return box.child(v_flex().w(this.width).children(parts));
