@@ -25,7 +25,8 @@
 // missing }: matches are turn numbers, oldest first, each with where the text is ("turn",
 // "answer" or "question"); count is matches.length; scanned is the last turn looked at; next
 // is the after of the next page, or null at the end. A page ends at limit matches (SEARCH_PAGE
-// when not given).
+// when not given), or at the request's deadline_ms, with partial true and what was found by then
+// (revision 2; before it a search past its deadline answered the error timeout).
 //
 // A searcher that has a result keeps it up with since, the cursor of that result's first page:
 // the server then looks only at the turns that changed after that cursor and the ones after
@@ -411,7 +412,7 @@ export function capabilities(ws = false) {
     calls: { rev: 1, max_ids: MAX_IDS },
     follow: { rev: 2, wait_max: WAIT_MAX, page_min: MAX_MIN, page_max: CAP - PAGE_ROOM },
     cancel: { rev: 1 },
-    search: { rev: 1, sv: SEARCH_V, max_q: MAX_Q, limit_default: SEARCH_PAGE, limit_max: SEARCH_PAGE_MAX, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
+    search: { rev: 2, sv: SEARCH_V, max_q: MAX_Q, limit_default: SEARCH_PAGE, limit_max: SEARCH_PAGE_MAX, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
     "senders.check": { rev: 1, max_max: CHECK_MAX, rule_chars: RULE_CHARS, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
     ledger: { rev: 1, lv: LEDGER_V, limit_default: LEDGER_PAGE, limit_max: LEDGER_PAGE_MAX, max_min: MAX_MIN, max_max: CAP, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT },
     image: { rev: 1, max_min: IMAGE_PAGE_MIN, max_max: IMAGE_PAGE_MAX },

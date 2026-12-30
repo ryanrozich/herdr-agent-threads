@@ -63,6 +63,7 @@ What version 2 changes from version 1:
 
 - `open` and the first page of `turns` wait for the read no longer than the deadline. When the read is not done by then the reply is what the server has so far, with `partial: true` beside `loaded: false`. The reply's cursor is where to go on from.
 - `follow` waits no longer than the deadline, and answers `woke: "timeout"`.
+- `search` looks at the session a slice at a time and stops at the first slice that ends past the deadline. The reply holds the matches found by then, with `partial: true`, and `next` to go on from. It always looks at one slice, so a client that sends `next` as `after` gets to the end however short its deadline is. It answers the error `timeout` only when it still has no answer a second after the deadline. This is revision 2 of the op; revision 1 always answered `timeout`.
 - `turn`, `calls`, `detail` and `export` answer the error `timeout`. A `calls` or `detail` script, or an export, still running is ended, with every process it started.
 
 A request with no `deadline_ms` behaves as before.
@@ -350,6 +351,7 @@ Looks through a session's turns for some words, as the mod's own search does: th
 | `cursor` | The session's cursor when the page's scan started. |
 | `changed` | The session moved on under the scan. Search again with `since` set to `cursor`. |
 | `loaded`, `missing` | As in `open`. A result with `loaded` false is not of the whole session. |
+| `partial` | `true` when the request had a `deadline_ms` and it cut the page short. With a `next`, send it as `after` for the rest. With `loaded` false and no `next`, every turn read so far was looked at: search again. |
 
 A search with a higher `seq` on the same `stream` ends every older one still running there. The older one answers `cancelled`, and so does a request that arrives with a `seq` under the stream's newest. A `since` from another server run, or from before the session was read again, gets a search of the whole session (`from` 0).
 
@@ -760,7 +762,7 @@ These are planned as additions. Until they land a client cannot rely on them:
 - No pushes on a line: over stdio and the Unix socket, `follow` is the only way to wait. Only the WebSocket has `subscribe`.
 - No WebSocket for another machine: it listens on 127.0.0.1 only.
 - `hello` does not say whether the server has a WebSocket, or where.
-- No op yet does long work in bounded steps with a deadline (a search of a session is the first planned): `deadline_ms` bounds a wait or ends a request, and only a read answers what it has so far.
+- Of the ops that do long work, only a read and `search` answer what they have at a deadline. For `turn`, `calls`, `detail`, `export` and the others `deadline_ms` ends the request.
 - Version 2's sessions and turns are still the mod's wire form.
 - Before a large session is read whole, only its last 2 MiB can be paged from the end, and those turns have no real numbers yet.
 - `calls` answers a script's raw output, not fields. `detail` does from revision 2.
