@@ -894,8 +894,14 @@ test("the hold is for a conversation whose last full re-wrap took over 150 ms, o
   expect(v.widthHeld).toBe(false);
   // The re-wrap at 500, a width not kept, is timed until nothing is left to do.
   expect(v.rewrap?.full).toBe(true);
-  // Until the probe has nothing left (it tries each part three times here, with no sizes).
-  const done = () => { settleRows(v, cx); for (let i = 0; i < 100 && v.rewrap; i++) draw(v, cx); };
+  // Until the probe has nothing left (it tries each part three times here, with no sizes). By a
+  // clock a hundred times slower: on a busy machine these 60 turns took over 150 ms too.
+  const real = performance.now;
+  const done = () => {
+    const t0 = real.call(performance);
+    performance.now = () => t0 + (real.call(performance) - t0) / 100;
+    try { settleRows(v, cx); for (let i = 0; i < 100 && v.rewrap; i++) draw(v, cx); } finally { performance.now = real; }
+  };
   done();
   expect(v.rewrap).toBe(null);
   expect(v.rewrapMs).toBeGreaterThan(0);
