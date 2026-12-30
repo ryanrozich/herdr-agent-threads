@@ -126,7 +126,7 @@ export function resultText(r, read = null) {
   const settled = readSettles(r, read);
   if (r.lk === "running" && !settled) return "Running, no result yet";
   if ((r.lk === "noresult" || r.noResult) && !settled) return r.interrupted ? "No result: the turn was interrupted" : "No result";
-  if (!r.durQ && (r.dur != null || r.start != null || r.startQ)) return "ok";
+  if (!r.unsaid && !r.durQ && (r.dur != null || r.start != null || r.startQ)) return "ok";
   return read?.failed ? "failed" : read?.good ? "ok" : read?.pending ? "" : "not recorded";
 }
 

@@ -22,6 +22,7 @@
   },
   {
    "step_id": 2,
+   "timestamp": "2026-11-01T09:40:02.000Z",
    "source": "agent",
    "model_name": "Gemini 3.5 Flash",
    "reasoning_effort": "Medium",
@@ -30,12 +31,18 @@
     {
      "tool_call_id": "s1.0",
      "function_name": "grep_search",
-     "arguments": {}
+     "arguments": {},
+     "extra": {
+      "started": "2026-11-01T09:40:02.000Z"
+     }
     },
     {
      "tool_call_id": "s3.0",
      "function_name": "view_file",
-     "arguments": {}
+     "arguments": {},
+     "extra": {
+      "started": "2026-11-01T09:40:06.000Z"
+     }
     }
    ],
    "observation": {
@@ -43,13 +50,13 @@
      {
       "source_call_id": "s1.0",
       "extra": {
-       "no_result": true
+       "result_ts": "2026-11-01T09:40:04.000Z"
       }
      },
      {
       "source_call_id": "s3.0",
       "extra": {
-       "no_result": true
+       "result_ts": "2026-11-01T09:40:07.000Z"
       }
      }
     ]
@@ -94,6 +101,7 @@
   },
   {
    "step_id": 5,
+   "timestamp": "2026-11-01T09:41:03.000Z",
    "source": "agent",
    "model_name": "Gemini 3.5 Flash",
    "reasoning_effort": "Medium",
@@ -102,7 +110,10 @@
     {
      "tool_call_id": "s7.0",
      "function_name": "replace_file_content",
-     "arguments": {}
+     "arguments": {},
+     "extra": {
+      "started": "2026-11-01T09:41:03.000Z"
+     }
     }
    ],
    "observation": {
@@ -110,7 +121,7 @@
      {
       "source_call_id": "s7.0",
       "extra": {
-       "no_result": true
+       "result_ts": "2026-11-01T09:41:04.000Z"
       }
      }
     ]

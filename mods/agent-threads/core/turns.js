@@ -498,7 +498,8 @@ function addStep(s, turn, name, id = null, e = null, owner = turn) {
       if (info && ok) {
         s.calls ??= new Map();
         if (s.calls.size >= CALLS_KEEP) s.calls.clear();
-        s.calls.set(id, { info, turn: owner });
+        // r: the name the call's result comes under, where that is not the call's id (Antigravity).
+        s.calls.set(typeof e.r === "string" ? e.r : id, { info, turn: owner });
       }
     }
   }
@@ -826,8 +827,15 @@ function applyOne(s, e) {
       // A call's result: when it was written and whether it failed. Only its own turn changes.
       const c = typeof e.id === "string" ? s.calls?.get(e.id) : null;
       if (!c) return;
-      s.calls.delete(e.id);
+      // Antigravity can write a step again (ERROR, then DONE), and the last one is the result.
+      if (e.at === undefined) s.calls.delete(e.id);
       c.info.rt = ms(e.ts);
+      // at: when the call itself began, where its result says (Antigravity): the call's line is
+      // from before that. A start past the end is no start.
+      if (e.at !== undefined) {
+        c.info.at = ms(e.at) ?? c.info.at;
+        if (c.info.rt != null && c.info.at > c.info.rt) c.info.at = null;
+      }
       c.info.f = typeof e.f === "boolean" ? e.f : null;
       // The first line of its result (Claude Code's and Pi's readers), for the Trajectory's row.
       if (typeof e.o === "string" && e.o) c.info.o = [...e.o].slice(0, 80).join(""); // characters, as extract.jq counts them

@@ -626,11 +626,11 @@ function agyReply(l, emit) {
   const calls = alt(() => get(l, "tool_calls"), () => []);
   const entries = Array.isArray(calls) ? calls.map((v, i) => [i, v]) : isObj(calls) ? Object.entries(calls) : null;
   if (entries === null) throw new JqError(`${type(calls)} has no keys`);
+  const at = get(l, "created_at");
   for (const [key, v] of entries) {
     if (!isObj(v)) continue;
-    emit({ k: "u", n: alt(() => get(v, "name"), () => "tool"), ...(typeof s === "number" ? { id: `s${interp(s)}.${interp(key)}` } : {}) });
+    emit({ k: "u", n: alt(() => get(v, "name"), () => "tool"), ...(typeof s === "number" ? { id: `s${interp(s)}.${interp(key)}`, r: `r${interp(s + 1 + key)}` } : {}), ...(truthy(at) ? { ts: at } : {}) });
   }
-  const at = get(l, "created_at");
   if (alt(() => get(l, "input_tokens"), () => get(l, "output_tokens"), () => get(l, "cache_read_tokens")) !== null) {
     const n = (k) => alt(() => get(l, k), () => 0);
     emit({ k: "m", id: `step-${interp(s)}`, u: { i: n("input_tokens"), o: n("output_tokens"), cr: n("cache_read_tokens"), cc: 0 }, ...(truthy(at) ? { ts: at } : {}) });
@@ -638,10 +638,22 @@ function agyReply(l, emit) {
   if (get(l, "status") === "ERROR") emit({ k: "e", t: cap(tostr(alt(() => get(l, "error"), () => "error"))) });
   if (len(t) > 0 && len(alt(() => get(l, "tool_calls"), () => [])) === 0) emit({ k: "d", ...(truthy(at) ? { ts: at } : {}) });
 }
+const AGY_ISO = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T/;
+function agyResult(l, emit) {
+  const s = get(l, "step_index");
+  const st = upper(tostr(alt(() => get(l, "status"), () => "")));
+  if (typeof s !== "number" || st === "RUNNING" || st === "PENDING") return;
+  const lines = split(slice(tostr(alt(() => get(l, "content"), () => "")), 0, 400), "\n");
+  const body = lines.findIndex((x) => !AGY_HEAD.test(x));
+  const head = body < 0 ? lines : lines.slice(0, body);
+  const times = (k) => head.filter((x) => x.startsWith(k)).map((x) => x.slice(k.length)).filter((x) => AGY_ISO.test(x));
+  emit({ k: "x", id: `r${interp(s)}`, at: times("Created At: ")[0] ?? null, ts: times("Completed At: ").at(-1) ?? get(l, "created_at"), f: st === "ERROR" || st === "FAILED" ? true : null });
+}
 function extractAgy(l, emit) {
   const ty = get(l, "type");
   if (ty === "USER_INPUT" && alt(() => get(l, "source"), () => "USER_EXPLICIT") === "USER_EXPLICIT") { emit({ k: "d" }); agyPrompt(l, emit); }
   else if (ty === "PLANNER_RESPONSE") agyReply(l, emit);
+  else if (ty === "_x" || ty === "GENERIC" || ty === "CODE_ACTION") agyResult(l, emit);
 }
 
 // ---- calls.sh ----
@@ -1025,6 +1037,8 @@ const X_HALF = /(?<!\\)((?:\\\\)*)\\u(?:[dD][89abAB][0-9A-Fa-f]{2}|[0-9A-Fa-f]{0
 const CODEX_OUT = /"type":"(?:function_call_output|custom_tool_call_output)"/;
 const PI_ID = /"toolCallId":"([0-9A-Za-z_.:|-]{1,200})"/;
 const PI_ERR = /"isError":(true|false)/;
+const AGY_TYPE = /"type":"([^"\\]*)"/;
+const AGY_TIMES = /"content":"((?:(?:Created|Completed) At: [0-9T:.Z+-]{1,40}(?:\\n|(?=")))+)/;
 const CODEX_ID = /"call_id":"([0-9A-Za-z_.:|-]{1,200})"/;
 const CODEX_TS = /^\{"timestamp":"([^"\\]{1,40})"/;
 const CODEX_ORD = /^\{"timestamp":"[^"\\]{0,40}","ordinal":(\d+)/;
@@ -1070,6 +1084,16 @@ const BYTES = {
     }
     const err = PI_ERR.exec(l);
     return `{"type":"_x","ts":${ts ? `"${ts[1]}"` : "null"},"ids":["${id[1]}"],"err":${err ? err[1] : "null"}${o}}\n`;
+  },
+  // extract.sh, Antigravity: a tool's step becomes a short "_x" line, its output left out.
+  "pre-agy": () => (l) => {
+    const y = AGY_TYPE.exec(l)?.[1];
+    if (y !== "GENERIC" && y !== "CODE_ACTION") return l;
+    const n = /"step_index":(\d+)/.exec(l);
+    if (!n) return "";
+    const at = /"created_at":"([0-9T:.Z+-]{1,40})"/.exec(l);
+    const h = AGY_TIMES.exec(l);
+    return `{"type":"_x","step_index":${n[1]},"status":"${/"status":"([A-Za-z_]{1,40})"/.exec(l)?.[1] ?? ""}","created_at":${at ? `"${at[1]}"` : "null"},"content":"${h ? h[1] : ""}"}\n`;
   },
   // extract.sh, Codex: a call's output line becomes a short "_x" line, and the lines the
   // reader has no use for are dropped. The first argument keeps reasoning lines when it is

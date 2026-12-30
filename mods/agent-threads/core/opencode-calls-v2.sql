@@ -11,6 +11,7 @@
 -- may be the shell or not, so it leaves err null. A shell call that completed with no exit
 -- code (a signal or a lost process) leaves err null: unknown, not false.
 -- A completed call's text is its content only.
+-- A call starts when it ran (time.ran), else when the model began to write it (time.created).
 -- A time counts when it is a number above 0, and an end only when it is not before the start.
 with want as (select value id from json_each(:ids)),
 c as (
@@ -22,8 +23,8 @@ t as (
   select id, v, json_extract(v,'$.name') tool, json_extract(v,'$.state.status') status,
     (select group_concat(json_extract(t.value,'$.text'), char(10)) from json_each(json_extract(v,'$.state.content')) t
       where json_extract(t.value,'$.type') = 'text') content,
-    case when json_type(v,'$.time.created') in ('integer','real') and json_extract(v,'$.time.created') > 0
-      then json_extract(v,'$.time.created') end t0
+    coalesce(case when json_type(v,'$.time.ran') in ('integer','real') and json_extract(v,'$.time.ran') > 0 then json_extract(v,'$.time.ran') end,
+      case when json_type(v,'$.time.created') in ('integer','real') and json_extract(v,'$.time.created') > 0 then json_extract(v,'$.time.created') end) t0
   from c),
 o as (
   select id, v, status, t0,

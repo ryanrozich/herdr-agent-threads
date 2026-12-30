@@ -178,6 +178,8 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       // launch itself succeeds). A run stopped or killed is not a failure.
       const failed = c.result?.failed === true || c.subagent?.state === "failed";
       const ended = c.end != null;
+      // It ended, and the session does not say how (core/timing.js resultText).
+      if (ended && !c.subagent && c.result?.failed == null) r.unsaid = true;
       const open = Boolean(c.result) && !ended && !reading && (ends || (live && i === lastTool));
       r.lk = failed ? "failed" : c.subagent ? "subagent" : open ? (live ? "running" : "noresult") : "tool";
       // A subagent whose run has no end and no final state yet: unfinished too, drawn at the
