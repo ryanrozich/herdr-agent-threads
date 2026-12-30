@@ -3227,6 +3227,10 @@ export default class Threads extends View {
     if (this.mem) claimRead(this.mem, s, gen);
     // The session this read claimed: a /clear can move the pane on before it ends (watchRead).
     this.readClaim = s;
+    // Its file, kept when a pick lets the claim go. The stops counted are this file's (watchRead).
+    const key = fileKey(s.on, s.file);
+    if (this.readKey !== key) this.readStalls = 0;
+    this.readKey = key;
     const live = () => this.readGen === gen && this.current() === s;
     // A read superseded with events of its chunk applied: the session stays in the pane's sum
     // (heldBytes), so its turns are counted all at once and the pane's total published before
@@ -4462,7 +4466,10 @@ export default class Threads extends View {
     // read applied (followShared). What it saw stays, so with other panes on s new turns are noted.
     if (this.shareSeen?.s === s) this.shareSeen = { ...this.shareSeen, follower: false };
     if (s.partial) this.restart(s, true, true);
-    this.readStalls = (this.readStalls ?? 0) + 1;
+    // A stop counts for the session whose file was read (readKey), and for no other the pane was
+    // moved to meanwhile, by a /clear or a pick.
+    const key = fileKey(s.on, s.file);
+    this.readStalls = (this.readKey ?? key) === key ? (this.readStalls ?? 0) + 1 : 0;
     if (this.readStalls > 1) {
       s.error = "The read stopped before it finished.";
       cx.notify();
