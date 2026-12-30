@@ -186,6 +186,20 @@ test("a trim does not start the counts over", async () => {
   expect(seen.n).toBeLessThan(5);
 }, 30000);
 
+test("OpenCode's turns that come again with a read are all that is counted again", async () => {
+  const oc = () => newSession("ses_madeup1", "/made/up/opencode.db#ses_madeup1");
+  const s = add(oc(), 0, 900);
+  apply(s, { k: "settle", id: "a1" });
+  add(s, 900, 908);
+  const card = await cardOf(s);
+  card.read();
+  const seen = watched(s);
+  rewindTail(s);
+  add(s, 900, 910);
+  expect(card.read()).toEqual(await cardOf(add(oc(), 0, 910)).then((c) => c.read()));
+  expect(seen.n).toBeLessThan(20);
+}, 30000);
+
 test("a long count takes several draws, each a few ms, and the card asks for the next one itself", async () => {
   const s = made(1500);
   const card = await cardOf(s);
