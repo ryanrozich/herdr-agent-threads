@@ -13,7 +13,7 @@ users as (
     lead(seq) over (order by seq) nseq
   from msg where type in ('user','compaction')),
 win as (select * from users where n >= :off and n < :off + :win),
--- Each prompt's messages by the index on (session_id, seq), prompts first (cross join keeps that
+-- Each prompt's messages by an index on the session and seq, prompts first (cross join keeps that
 -- order): with the prompts looked up for every message, a read went through the whole session
 -- several times.
 msgs as (

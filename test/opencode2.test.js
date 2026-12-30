@@ -312,6 +312,8 @@ test("a read of 40 prompts from a long session takes only their messages, not th
   const out = execFileSync("sqlite3", ["-readonly", "-batch", "-noheader", "-cmd", ".stats vmstep", ...bind, o.path], { encoding: "utf8", input: sql });
   expect(out.match(/"t":"prompt \d+"/g)).toEqual(Array.from({ length: 40 }, (_, i) => `"t":"prompt ${300 + i}"`));
   expect(out.match(/"t":"reply \d+"/g)).toEqual(Array.from({ length: 40 }, (_, i) => `"t":"reply ${300 + i}"`));
-  // About 0.2 million; 10 million when each message looked for its prompt.
-  expect(Number(/VM-steps: (\d+)/.exec(out)?.[1])).toBeLessThan(1000000);
+  // About 0.13 million; 0.6 to 10 million, by sqlite3's version, when each message looked for its
+  // prompt. A sqlite3 before 3.37 prints no count.
+  const steps = /VM-steps: (\d+)/.exec(out);
+  if (steps) expect(Number(steps[1])).toBeLessThan(400000);
 });
