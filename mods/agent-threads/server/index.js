@@ -1228,9 +1228,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       }
     }
     // What a deadline kept out: turns not looked at, or lines of the file whose read still goes on
-    // (a session held from before is loaded meanwhile, so that alone would not say it).
+    // or failed since (a session held from before is loaded meanwhile, so that would not say it).
     const cut = late && n < s.turns.length && matches.length < limit;
-    const behind = !s.loaded || (!read && e.reading != null);
+    const behind = !s.loaded || (!read && (e.reading != null || e.failed));
     // changed: the session moved on while this page was scanned, so its matches can be from
     // two states of it; a search with since set to this page's cursor looks at the difference.
     return JSON.stringify(reply(req.id, { sv: SEARCH_V, q: req.q, matches, count: matches.length, from, scanned: n, turns: s.turns.length, next: n < s.turns.length ? n : null, cursor, changed: s.version !== version, ...state(e), ...(cut || (req.deadline_ms != null && behind) ? { partial: true } : {}) }, req.v));

@@ -1,7 +1,8 @@
 // bun test: a search with a deadline (issue 435). The session server's scan looks at the clock
 // after each slice of turns and answers at the deadline with the matches it has, marked partial,
 // and the next to go on from, on a session with an index and on one without. Following next gives
-// what one search with no deadline gives. The clock is the test's own, moved in the scan's pauses.
+// what one search with no deadline gives. The clock is the test's own, moved in the scan's pauses
+// by more than a deadline that is long for the machine's own work: no result hangs on its speed.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -66,14 +67,14 @@ const found = (list) => list.flatMap((p) => p.matches);
 
 test("a search of 3,000 turns that its deadline does not reach the end of answers with the matches so far, partial, and next goes on to all of them", async () => {
   const file = session(3000);
-  const s = server(20);
+  const s = server(2000);
   const whole = await pages(s, file, {});
   expect(whole.length).toBe(1);
   expect("partial" in whole[0]).toBe(false);
   expect(found(whole).map((m) => m.n)).toEqual(EVERY_SEVENTH(3000));
   s.clock.pauses = 0;
-  const cut = await pages(s, file, { deadline_ms: 50 });
-  // Three pauses of 20 ms pass 50 ms, so no page looks at more than four slices of ten.
+  const cut = await pages(s, file, { deadline_ms: 5000 });
+  // Three pauses of 2 s pass 5 s, so no page looks at more than four slices of ten.
   expect(cut.length).toBeGreaterThanOrEqual(75);
   for (const p of cut.slice(0, -1)) expect(p).toMatchObject({ partial: true, loaded: true, next: p.scanned, count: p.matches.length });
   expect(cut[0].scanned).toBeLessThanOrEqual(40);
@@ -95,8 +96,8 @@ test("the same on a session its index answers for", async () => {
   for (const [q, want, min] of [["wombat", rare, 3], ["quokka", EVERY_SEVENTH(1400), 5]]) {
     s.clock.step = 0;
     expect((await pages(s, file, { q })).length).toBe(1);
-    s.clock.step = 60;
-    const cut = await pages(s, file, { q, deadline_ms: 50 });
+    s.clock.step = 6000;
+    const cut = await pages(s, file, { q, deadline_ms: 5000 });
     expect(cut.length).toBeGreaterThanOrEqual(min);
     for (const p of cut.slice(0, -1)) expect(p.partial).toBe(true);
     expect("partial" in cut.at(-1)).toBe(false);
@@ -121,8 +122,8 @@ test("a deadline the search meets changes nothing, and a page full of matches is
   const file = session(300);
   const s = server(0);
   // Full at the end of its first slice, with the deadline past: the limit ended it.
-  const late = server(60);
-  expect((await search(late, file, { q: "step 10.", limit: 1, seq: ++id, deadline_ms: 50 })).ok).not.toHaveProperty("partial");
+  const late = server(6000);
+  expect((await search(late, file, { q: "step 10.", limit: 1, seq: ++id, deadline_ms: 5000 })).ok).not.toHaveProperty("partial");
   const plain = await pages(s, file, { limit: 5 });
   const timed = await pages(s, file, { limit: 5, deadline_ms: 60000 });
   const own = ({ matches, count, scanned, next, turns, from }) => ({ matches, count, scanned, next, turns, from });
@@ -141,9 +142,10 @@ test("a deadline that passes while the session is still being read answers what 
 });
 
 test("lines whose read the deadline cut short, in a session held from before: partial, also on a later page, and a search after the read finds them", async () => {
-  // A stand-in sh that takes a second for each read once the file \"slow\" is there.
+  // A stand-in sh that takes four seconds for each read once the file "slow" is there, and ends
+  // with an error once "broken" is.
   const bin = temp();
-  writeFileSync(join(bin, "sh"), `#!${Bun.which("sh")}\n[ -e "${bin}/slow" ] && sleep 1\nexec ${Bun.which("sh")} "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "sh"), `#!${Bun.which("sh")}\n[ -e "${bin}/slow" ] && sleep 4\n[ -e "${bin}/broken" ] && exit 5\nexec ${Bun.which("sh")} "$@"\n`, { mode: 0o755 });
   const s = server(0, { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, THREADS_SCRIPT_READ: "1" } });
   const file = session(20);
   expect(found(await pages(s, file, {})).map((m) => m.n)).toEqual([7, 14]);
@@ -154,6 +156,13 @@ test("lines whose read the deadline cut short, in a session held from before: pa
   expect(cut.ok).toMatchObject({ partial: true, loaded: true, turns: 20, next: 7 });
   const end = await search(s, file, { seq, deadline_ms: 100, after: cut.ok.next });
   expect(end.ok).toMatchObject({ partial: true, loaded: true, turns: 20, next: null });
+  // The read fails, and its second try at once: the page still says it is not whole.
+  writeFileSync(join(bin, "broken"), "");
+  rmSync(join(bin, "slow"));
+  await new Promise((r) => setTimeout(r, 4500));
+  const failed = await search(s, file, { seq, deadline_ms: 100, after: cut.ok.next });
+  expect(failed.ok).toMatchObject({ partial: true, loaded: true, turns: 20, next: null });
+  rmSync(join(bin, "broken"));
   // Searched again as the page says, from the first page's cursor.
   const more = await search(s, file, { seq: ++id, since: cut.ok.cursor });
   // from: turn 20 changed as well, it is no longer the newest.
@@ -164,20 +173,20 @@ test("lines whose read the deadline cut short, in a session held from before: pa
 
 test("a session that grows, or is written again, between two pages: the later page's cursor differs, and since from the first page's cursor brings the result up to date", async () => {
   const file = session(60);
-  const s = server(60);
+  const s = server(6000);
   const both = async (change) => {
     const seq = ++id;
-    const first = (await search(s, file, { seq, deadline_ms: 50 })).ok;
+    const first = (await search(s, file, { seq, deadline_ms: 5000 })).ok;
     expect(first).toMatchObject({ partial: true, next: 10 });
     change();
     // The change is read by a request of another client.
     JSON.parse(await s.handle({ id: ++id, v: 1, op: "open", file, harness: "claude" }));
     const got = [first];
-    while (got.at(-1).next != null) got.push((await search(s, file, { seq, deadline_ms: 50, after: got.at(-1).next })).ok);
+    while (got.at(-1).next != null) got.push((await search(s, file, { seq, deadline_ms: 5000, after: got.at(-1).next })).ok);
     expect(got.at(-1).cursor).not.toEqual(first.cursor);
     s.clock.step = 0;
     const [late] = await pages(s, file, { since: first.cursor });
-    s.clock.step = 60;
+    s.clock.step = 6000;
     return [late.from, [...found(got).filter((m) => m.n <= late.from), ...late.matches].map((m) => m.n)];
   };
   expect(await both(() => appendFileSync(file, turn(61) + turn(62) + turn(63)))).toEqual([59, every(7, 63)]);

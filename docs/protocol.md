@@ -351,7 +351,7 @@ Looks through a session's turns for some words, as the mod's own search does: th
 | `cursor` | The session's cursor when the page's scan started. |
 | `changed` | The session moved on under the page's scan. See "A session that changes" below. |
 | `loaded`, `missing` | As in `open`. A result with `loaded` false is not of the whole session. |
-| `partial` | `true` when the request had a `deadline_ms` and the answer is not whole because of it. With a `next`, send it as `after` for the rest. With no `next`, every turn read so far was looked at, but the file was still being read: search again. |
+| `partial` | `true` when the request had a `deadline_ms` and the answer is not whole. With a `next`, send it as `after` for the rest. With no `next`, every turn read so far was looked at, but the file was not read to its end: search again. Each search reads what is new first, so give that one a longer `deadline_ms` and `wait_ms`, or none: with one shorter than the read, every answer is partial. |
 
 A search with a higher `seq` on the same `stream` ends every older one still running there. The older one answers `cancelled`, and so does a request that arrives with a `seq` under the stream's newest. A `since` from another server run, or from before the session was read again, gets a search of the whole session (`from` 0).
 
