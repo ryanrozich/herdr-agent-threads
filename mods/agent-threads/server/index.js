@@ -13,7 +13,7 @@ import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { apply, matchPlace, searchHead, newSession, remarkSenders, turnSums } from "../core/turns.js";
+import { apply, hiddenBy, matchPlace, searchHead, newSession, remarkSenders, turnSums } from "../core/turns.js";
 import { CHUNK, READ_CHUNK, readSession } from "../core/read.js";
 import { turnBy } from "../core/held.js";
 import { turnIds } from "../core/ids.js";
@@ -1223,6 +1223,15 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!live()) return gone();
     const limit = req.limit ?? SEARCH_PAGE;
     const matches = [];
+    // The request's own sender rules, not the session's: the search only answers by them, so
+    // two clients with rules of their own do not mark the session over each other.
+    // A rule may take many steps on a prompt, so with any a slice also ends by time (markMs), as
+    // marking a session does.
+    const rules = req.senders != null ? parseSenders(req.senders).rules : null;
+    let until = performance.now() + markMs;
+    const late = () => Boolean(rules?.length) && performance.now() >= until;
+    const breathe = async () => { await searchPause(); until = performance.now() + markMs; };
+    const found = (t, n, place) => matches.push({ n, in: place, ...(rules && hiddenBy(rules, t, s.turns) ? { hidden: true } : {}) });
     let s = e.s;
     const version = s.version;
     // The state the scan starts from: a later search with it as since looks at what changed.
@@ -1245,18 +1254,21 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       const got = index.candidates(e, req.q, n, cover, batch);
       if (!got) break;
       const n0 = n;
+      // The turn a slice ended at by time: the index is asked again from there.
+      let cut = false;
       for (const c of got.list) {
         const t = turnBy(s.turns, c);
         const place = t ? matchPlace(s.turns, t, req.q) : null;
         n = c;
-        if (place) matches.push({ n, in: place });
+        if (place) found(t, n, place);
         if (matches.length >= limit) break;
+        if (late()) { cut = true; break; }
       }
       if (matches.length >= limit) break;
       const dense = got.list.length * INDEX_DENSE >= got.end - n0;
       batch = searchSlice;
-      n = got.end;
-      await searchPause();
+      if (!cut) n = got.end;
+      await breathe();
       if (signal?.aborted) return null;
       if (!live()) return gone();
       e.used = now();
@@ -1266,9 +1278,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     for (let looked = 0; n < s.turns.length && matches.length < limit; ) {
       const t = s.turns[n++];
       const place = t ? matchPlace(s.turns, t, req.q) : null;
-      if (place) matches.push({ n, in: place });
-      if (++looked % searchSlice === 0) {
-        await searchPause();
+      if (place) found(t, n, place);
+      if (++looked % searchSlice === 0 || late()) {
+        await breathe();
         if (signal?.aborted) return null;
         if (!live()) return gone();
         e.used = now();

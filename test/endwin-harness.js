@@ -14,6 +14,7 @@ import { createServer } from "../mods/agent-threads/server/index.js";
 import { failure } from "../mods/agent-threads/server/protocol.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { winOf } from "../mods/agent-threads/endwin.js";
+import { SH } from "./dash.js";
 
 export const ID = "00000000-0000-4000-8000-000000000009";
 // The session a /clear starts in the same folder.
@@ -61,7 +62,7 @@ const SHIM = `#!/bin/sh
 if [ "$3" = "0" ]; then
   while [ -e "$SPAWN_HOLD" ]; do sleep 0.05; done
 fi
-exec /bin/sh "$@"
+exec ${SH} "$@"
 `;
 export function heldRead(span = SPAN) {
   const dir = mkdtempSync(join(tmpdir(), "threads-endwin-held-"));

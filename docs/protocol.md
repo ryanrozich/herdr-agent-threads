@@ -140,7 +140,7 @@ Reply:
 | `detail` | `max_min`, `max_max` (revision 2) |
 | `calls` | `max_ids` |
 | `follow` | `wait_max`, `page_min`, `page_max` (revision 2, which has `page`) |
-| `search` | `sv`, `max_q`, `limit_default`, `limit_max`, `wait_max`, `wait_default` |
+| `search` | `sv`, `max_q`, `limit_default`, `limit_max`, `wait_max`, `wait_default`; `senders_max`, `rule_chars` (revision 2, which has `senders`) |
 | `senders.check` | `max_max`, `rule_chars`, `wait_max`, `wait_default` |
 | `ledger` | `lv`, `limit_default`, `limit_max`, `max_min`, `max_max`, `wait_max`, `wait_default` |
 | `image` | `max_min`, `max_max` |
@@ -346,13 +346,14 @@ Looks through a session's turns for some words, as the mod's own search does: th
 | `after` | Optional. The `next` of the page before; none for the first page. |
 | `limit` | Optional. The most matches in a page, an integer from 1 to 20,000. 2,000 when not given. |
 | `since` | Optional. The `cursor` of an earlier result's first page. The server then looks only at the turns that changed after it and the ones after them. |
+| `senders` | Optional, revision 2. The client's sender rules, a list (see "Sender rules"; `[]` for none). The reply then says which matches are hidden, by these rules and not the session's. They mark nothing and are kept for no later request, so send them with every page. After a change of them, search again with no `since`. |
 | `sv` | Optional. The search version the client speaks. Any other than the server's is refused with `bad_version`. |
 | `wait_ms` | Optional, as in `open`. |
 
 | Reply field | Value |
 | --- | --- |
 | `sv`, `q` | The search version, and the words as sent. |
-| `matches` | A list of `{ n, in }`: the turn's number, and where the words are (`turn`, `answer` or `question`). |
+| `matches` | A list of `{ n, in }`: the turn's number, and where the words are (`turn`, `answer` or `question`). When the request gave `senders`, a turn that is an agent message with no reply of its own by those rules also has `hidden: true`: the pane does not show such a turn while agent messages are hidden. |
 | `count` | How many matches this page holds. |
 | `from` | How many of the session's oldest turns the search left out. 0 for a search of the whole session. With `since`, keep the earlier matches up to turn `from` and take the reply's for the rest. |
 | `scanned` | The last turn looked at. |
@@ -603,11 +604,11 @@ A sender rule marks a prompt typed in the terminal as a message from another age
 | `on` | Optional boolean. `false` keeps the rule from marking. |
 | `example` | Optional. Not used by the server. |
 
-A field of a rule that is `null` is read as not given, as in the settings file. A list of over 64 rules, an entry that is not an object, a text field that is not a string or is over 1,024 characters, or an `on` that is not a boolean answers `bad_request`, and the session's rules stay as they were. A rule of the right form that cannot run (a prefix with no `{name}`, a pattern that could take too long, a rule past the 20th) is left out and named in the reply's `notes`, as the mod's settings card names it. The code that reads the rules is the mod's own (`core/senders.js`), so a prompt is marked the same by both.
+A field of a rule that is `null` is read as not given, as in the settings file. A list of over 64 rules, an entry that is not an object, a text field that is not a string or is over 1,024 characters, or an `on` that is not a boolean answers `bad_request`, and the session's rules stay as they were. A rule of the right form that cannot run (a prefix with no `{name}`, a pattern that could take too long, a rule past the 20th) is left out, and an `open` names it in the reply's `notes`, as the mod's settings card does. The code that reads the rules is the mod's own (`core/senders.js`), so a prompt is marked the same by both.
 
 A turn a rule matches has `sender` set to `{ "kind": "peer", "name": "relay", "rule": 1, "ruleLabel": "Relay" }` (`rule` is the rule's place in the list, from 1) and `agent` set to `true`. A turn no rule matches keeps `{ "kind": "you" }`.
 
-The rules belong to the session, not to the client or its connection: the last `open` that sent `senders` sets them for every client of that session, and they last for the server's run, also after the server let go of the session and read it again. Sending `[]` takes the marks off. When the rules change, each turn whose sender changes takes the session's next version, so a client that holds a cursor gets those turns from `turns`, `follow` or its subscription like any other change. Sending the same list again changes nothing. An `open` waits for the marking and the read together at most `wait_ms`: turns still to be marked when it answers are marked after it, and come as changes too.
+The rules of an `open` belong to the session, not to the client or its connection (those of a `search` only decide that reply's `hidden`): the last `open` that sent `senders` sets them for every client of that session, and they last for the server's run, also after the server let go of the session and read it again. Sending `[]` takes the marks off. When the rules change, each turn whose sender changes takes the session's next version, so a client that holds a cursor gets those turns from `turns`, `follow` or its subscription like any other change. Sending the same list again changes nothing. An `open` waits for the marking and the read together at most `wait_ms`: turns still to be marked when it answers are marked after it, and come as changes too.
 
 A session that no `open` sent `senders` for is not marked, and its replies are what they were before this field existed.
 
@@ -680,7 +681,7 @@ The `ok` of a `matches` or a `replaced` push:
 | --- | --- |
 | `sv` | The search version. |
 | `from` | `null`: the push names what changed since the last one, and what did not fit in it. A number: `matches` is every match after turn `from`. It is 0 for a push of every match, and higher for a client that came back with a cursor, when the turns up to it did not change. |
-| `matches` | A list of `{ n, in }`, as `search` answers, in order. With `from` `null`: the matches the client was not sent yet, and those whose `in` changed. |
+| `matches` | A list of `{ n, in }`, as `search` answers with no `senders` (a push does not say which matches are hidden), in order. With `from` `null`: the matches the client was not sent yet, and those whose `in` changed. |
 | `gone` | The numbers of the turns that no longer match, in order. Empty when `from` is a number. |
 | `count` | How many matches the whole session has. |
 | `turns` | How many turns the session has. |

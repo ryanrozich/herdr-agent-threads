@@ -11,6 +11,7 @@ import { turnSums } from "../mods/agent-threads/core/turns.js";
 import { createServer, TAIL_MIN } from "../mods/agent-threads/server/index.js";
 import { LIMIT_MAX, PROMPT_START, check, fromWire } from "../mods/agent-threads/server/protocol.js";
 import { bigFixture, sleep } from "./server-harness.js";
+import { SH } from "./dash.js";
 
 setDefaultTimeout(TEST_LIMIT_MS);
 
@@ -190,7 +191,7 @@ if [ "$3" = "0" ]; then
   while [ -e "$SPAWN_HOLD" ]; do sleep 0.05; done
   if [ -e "$SPAWN_FAIL" ]; then echo "held read failed" >&2; exit 3; fi
 fi
-exec /bin/sh "$@"
+exec ${SH} "$@"
 `;
 function held() {
   const dir = mkdtempSync(join(tmpdir(), "threads-srv-held-"));
