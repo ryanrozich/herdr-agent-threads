@@ -738,17 +738,26 @@ export function releaseOlder() {
   w.queue = w.queue.filter((q) => q.e.gen === GEN);
   return n;
 }
-// A copy in the same Herdr pane whose timer has not beaten for GHOST_MS: one a reload of the
-// same code replaced (no new module, so releaseOlder does not see it). Herdr cancels a replaced
-// copy's timers, while a live copy's 1 s timer beats; two live copies never share a pane. A
-// replaced copy joined before its replacement, so only an older one is swept: a newer copy
-// whose timer is held up is never emptied by an older one.
+// Whether the copy of entry e has stopped: Herdr cancels a replaced copy's timers, so the task of its
+// 1 s timer (clock) is done. That of a copy that runs is not, even after a call that threw or that Herdr
+// stopped (seen on Herdr 0.1.21), however late its beat is. With no task to ask, a copy has stopped once
+// it has not beaten for GHOST_MS.
 export const GHOST_MS = 10000;
+export const stopped = (e, now = Date.now()) => taskOver(e) ?? now - (e.beat ?? 0) > GHOST_MS;
+// What the task says: true or false, or null with no task to ask.
+function taskOver(e) {
+  try { const over = e.clock?.is_done?.(); return typeof over === "boolean" ? over : null; } catch { return null; }
+}
+// The copies a reload of the same code replaced let go (no new module, so releaseOlder does not see
+// them). Many updates end so: some 0.2 s after the new module's first copies come others of the same
+// module. All that stopped go at once, from whichever pane's timer comes first: the read of one can
+// wait for the link of another (localLink). One with no task to ask goes only from a newer copy in its
+// Herdr pane, so a newer copy whose timer is held up is never emptied by an older one.
 export function sweepGhosts(e, now = Date.now()) {
-  if (!e.pane) return 0;
   let n = 0;
   for (const o of [...windowState().panes]) {
-    if (o === e || o.pane !== e.pane || (o.born ?? 0) >= (e.born ?? 0) || now - o.beat <= GHOST_MS) continue;
+    if (o === e || !stopped(o, now)) continue;
+    if (taskOver(o) == null && !(e.pane && o.pane === e.pane && (o.born ?? 0) < (e.born ?? 0))) continue;
     leaveWindow(o);
     n++;
     try { deref(o)?.forget?.(); } catch (err) { failed(err); }
@@ -883,10 +892,12 @@ export function claimRead(e, s, gen, now = Date.now()) {
   const r = SHARE.get(s);
   if (!r || !e) return true;
   const cur = r.reader;
-  // An older copy in the same Herdr pane whose timer stopped beating is one a reload replaced
-  // (sweepGhosts): Herdr stopped its tasks, so its read is over, swept or not. One still beating
-  // is a live pane (two Chats on one terminal can share a pane id) and keeps its read.
-  const replaced = cur?.e.pane && cur.e.pane === e.pane && (cur.e.born ?? 0) < (e.born ?? 0) && now - (cur.e.beat ?? 0) > GHOST_MS;
+  // An older copy in the same Herdr pane that has not beaten for GHOST_MS is one a reload replaced:
+  // Herdr stopped its tasks, so its read is over, swept or not. One with a task to ask loses its
+  // read to the sweep alone, which closes its link too: taken before that, the read would wait on
+  // the link of a copy that stopped, lose it to the sweep and go on without the server. One that
+  // runs is a live pane (two Chats on one terminal can share a pane id) and keeps its read.
+  const replaced = cur?.e.pane && cur.e.pane === e.pane && (cur.e.born ?? 0) < (e.born ?? 0) && taskOver(cur.e) == null && stopped(cur.e, now);
   if (cur && cur.e !== e && !replaced && readerAlive(r)) return false;
   r.reader = { e, gen };
   return true;
