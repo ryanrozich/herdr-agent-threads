@@ -617,7 +617,7 @@ const idOf = (p) => idOfFile(p);
 // How long a pane followed by this computer's server waits for the push of a change it heard
 // of before it asks for the turns itself (wsAwait).
 const WS_OWED_MS = 500;
-const POLL_MS = 3000; // how often a pane on Codex, OpenCode, Pi, Cursor or Antigravity looks for a new session
+const POLL_MS = 3000; // how often a pane on Codex, OpenCode, Pi, Cursor or Antigravity looks again (lookPolled)
 const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? "" : "s"}`;
 // One stderr line for a banner, with folders cut to the file name.
 const clean = (s) => (s ?? "").trim().split("\n")[0].replace(/\/[^\s:'"]+/g, (p) => p.split("/").pop()).slice(0, 200);
@@ -4746,9 +4746,12 @@ export default class Threads extends View {
 
   // Codex, OpenCode, Pi, Cursor and Antigravity report no status here and name a new session
   // (/new) nowhere the pane is told about, so a pane on one of them looks again every few seconds
-  // while it runs.
+  // while it runs. A pinned pane looks too, to read its file again: the folder watch says nothing
+  // until the agent closes it. Not one on another machine or read through a session server,
+  // which is told of what is written.
   lookPolled() {
-    if (this.pinned || !this.res?.live || !["codex", "opencode", "pi", "cursor", "antigravity"].includes(this.res.harness)) return false;
+    if (!this.res?.live || !["codex", "opencode", "pi", "cursor", "antigravity"].includes(this.res.harness)) return false;
+    if (this.pinned && (this.res.on || this.current()?.srv)) return false;
     const at = Date.now();
     if (at - (this.lastPoll ?? 0) < POLL_MS) return false;
     this.lastPoll = at;
