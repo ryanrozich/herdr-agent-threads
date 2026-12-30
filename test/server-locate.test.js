@@ -75,6 +75,8 @@ test("a folder with three sessions and no process that names one: all three, new
   const g = await find(s, { harness: "claude", pid: PID, folders: [CWD], argv: ["claude"] });
   expect(g).toMatchObject({ kind: "found", id: ID(3), file: files[3], via: "cwd", guess: true });
   expect(g.choices).toEqual(r.choices);
+  // A client that draws no names has none read.
+  expect((await find(s, { folders: [CWD], labels: false })).choices).toEqual(r.choices.map((c) => ({ ...c, label: null })));
 });
 
 test("a claude that has written nothing yet is waited for, and a folder with no session gives none", async () => {
@@ -161,6 +163,7 @@ test("each field out of its limits is refused, by name, before anything runs", a
     ["title", 7], ["title", "a\tb"], ["title", "x".repeat(4097)],
     ["current", 7], ["current", "a\nb"], ["current", "x".repeat(4097)],
     ["shown", "session.jsonl"], ["shown", "-n"], ["shown", "/w/a\rb"], ["left", 7], ["left", "../x"],
+    ["labels", 0], ["labels", "no"],
   ];
   for (const [k, x] of bad) {
     const r = await ask(s, { folders: [CWD], [k]: x });

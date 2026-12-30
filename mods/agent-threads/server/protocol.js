@@ -175,6 +175,7 @@ function agentProcess(req) {
   if (req.folders != null && !(Array.isArray(req.folders) && req.folders.length <= FOLDERS_MAX && req.folders.every(isPath))) return bad(`folders must be at most ${FOLDERS_MAX} absolute paths, each ${text}`);
   if (req.argv != null && !(Array.isArray(req.argv) && req.argv.length <= ARGS_MAX && req.argv.every(isText))) return bad(`argv must be at most ${ARGS_MAX} strings, each ${text}`);
   for (const k of ["title", "current"]) if (req[k] != null && !isText(req[k])) return bad(`${k} must be a string ${text}`);
+  if (req.labels != null && typeof req.labels !== "boolean") return bad("labels must be a boolean or null");
   for (const k of ["shown", "left"]) if (req[k] != null && !isPath(req[k])) return bad(`${k} must be an absolute path ${text}`);
   return null;
 }
@@ -210,7 +211,7 @@ export const FIELDS = {
   thinking: [...ADDR, "ts", "prompt_head", "n"],
   steps: [...ADDR, "agent"],
   export: [...ADDR, "reasoning", "next", "export", "part", "at", "max"],
-  locate: ["harness", "pid", "folders", "argv", "title", "current", "shown", "left"],
+  locate: ["harness", "pid", "folders", "argv", "title", "current", "shown", "left", "labels"],
   subscribe: [...ADDR, "cursor", "credits", "search"],
   unsubscribe: ["sub"],
   ack: ["upto"],
