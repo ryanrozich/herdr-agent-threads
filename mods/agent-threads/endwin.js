@@ -616,7 +616,7 @@ export function turnAt(p, n, caps) {
 export function shownNote(s) {
   if (!s || s.endTail) return s?.endTail ? " so far" : "";
   const t = tailOf(s);
-  return t ? ` in the newest ${num(t.shown)} turns` : "";
+  return t ? ` in the newest ${t.shown === 1 ? "turn" : `${num(t.shown)} turns`}` : "";
 }
 
 // ---- the pane's part (main.js pullEnd, olderCheck, olderNow), kept here for main.js's size ----

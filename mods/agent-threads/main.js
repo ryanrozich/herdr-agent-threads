@@ -15083,10 +15083,11 @@ export default class Threads extends View {
       this.statusMemo = { v, s, list: s.turns, stable: k, mark: s.turns[k - 1] ?? null, base, sums, stats: sumsStats(sums) };
     }
     // With the turns the memory budget let go of (budget.js trim), while every one of them was
-    // counted; without, the figures are of the turns held, and say so (note).
+    // counted; without, the figures are of the turns held, and say so (note), as those of a
+    // session of which only the end is read do.
     const gone = countsBefore(s);
     const stats = gone ? sumsStats(addSums(gone.sums, this.statusMemo.sums)) : this.statusMemo.stats;
-    const note = gone ? "" : shownNote(s);
+    const note = gone && !s.endTail ? "" : shownNote(s);
     return { turns: c.shownCur + droppedOf(s), hidden: c.hiddenCur, ...stats, ...(note ? { note } : {}) };
   }
   statusGroupsShown() { return statusGroups(this.statusStats(), this.pw()); }

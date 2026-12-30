@@ -50,6 +50,13 @@ test("a session opened at its end says which turns its tool calls and tokens are
   // Its end alone, before the numbers are in.
   const t = Object.assign(made(5), { endTail: true });
   expect((await lineOf(t)).texts().slice(0, 2)).toEqual(["5 turns · 5 tool calls so far", expect.stringMatching(/ cache hit so far$/)]);
+  // Also once the memory budget let go of some of that end.
+  const u = Object.assign(made(30), { endTail: true });
+  cut(u, 10);
+  expect((await lineOf(u)).texts().slice(0, 2)).toEqual([expect.stringMatching(/ tool calls so far$/), expect.stringMatching(/ cache hit so far$/)]);
+  const one = made(1);
+  budget.openTail(one, 99);
+  expect((await lineOf(one)).texts()[0]).toBe("100 turns · 1 tool call in the newest turn");
 }, 30000);
 
 test("the words are part of the line's width, and never stand without a figure they are of", () => {
