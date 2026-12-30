@@ -7,7 +7,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync } from "node:fs";
 import { setup, fakeMachine, draw, frame, handlerAfterId } from "./render-harness.js";
-import { claudeOn, cleanup, endServer, idle, note, older, paneOn, pageUntil, place, prompts, range, secondPane, session, turnLines, waitFor } from "./endwin-harness.js";
+import { claudeOn, cleanup, endServer, heldRead, idle, note, older, paneOn, pageUntil, place, prompts, range, secondPane, session, turnLines, waitFor } from "./endwin-harness.js";
 import { BUDGET, droppedOf, holdSession, leaveWindow, openTail, rowsOf, shedRows, windowBytes, windowState } from "../mods/agent-threads/budget.js";
 import { WIN_KEEP } from "../mods/agent-threads/endwin.js";
 import { feedOf, feedPull, feedReady } from "../mods/agent-threads/ledgerfeed.js";
@@ -38,6 +38,8 @@ const nos = (v) => heads(v).map((r) => r.no ?? r.n);
 const seq = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 // A list is built in one go here, however slow the machine: slices have a test of their own.
 const whole = (p) => { p.v.buildMax = () => Infinity; return p; };
+// The status line's words.
+const foot = (v) => v.trajReport().status;
 async function chatAndSide(n, st = {}) {
   const m = fakeMachine("m1");
   const file = claudeOn(m, session(n));
@@ -46,6 +48,29 @@ async function chatAndSide(n, st = {}) {
   const side = whole(await secondPane("m1/t4", "trajectory"));
   return { v, cx, side: side.v, scx: side.cx, s: v.current(), st, file };
 }
+
+test("while only the session's end is read the Inspector gives no figure of it, and its timeline waits for the whole session", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m, session(700, { fat: 200 }));
+  const held = heldRead();
+  endServer("m1", { opts: held.opts });
+  try {
+    await paneOn("m1/t4", (x) => x.current()?.loaded && x.current().endTail);
+    const { v: side, cx: scx } = await secondPane("m1/t4", "trajectory");
+    const s = side.current();
+    expect(s.endTail).toBeTruthy();
+    expect(foot(side)).toEqual(["Loading totals…"]);
+    Object.assign(side, { width: 900, paneW: 900, rootH: 600, tlHidden: false });
+    const waits = () => frame(side, scx).some((e) => e[0] === "child" && e[1] === "The timeline shows once the whole session is read");
+    expect(waits()).toBe(true);
+    held.release();
+    expect(await waitFor(() => !s.endTail && idle(side), 30000)).toBe(true);
+    expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
+    expect(foot(side)[0]).toBe("700 turns · 1,400 steps");
+    frame(side, scx);
+    expect(waits()).toBe(false);
+  } finally { held.release(); }
+}, 90000);
 
 test("a very long session's rows are listed a slice a draw, and the list before stays with its counts waiting until they are whole", async () => {
   const { side, scx, s } = await chatAndSide(700);
@@ -82,6 +107,10 @@ test("a Trajectory beside the Chat lists every turn of a 700-turn session while 
   expect(side.current()).toBe(s);
   // Until the rows come, the list has the held turns' rows and its counts wait.
   expect(side.ledger().feeding).toBe(true);
+  expect(foot(side)).toEqual(["700 turns", "Loading totals…"]);
+  s.error = "made up";
+  expect(foot(side)).toEqual(["700 turns"]);
+  s.error = null;
   expect(side.ledgerHeld(side.ledger())).toBe(true);
   expect(nos(side)).toEqual(seq(651, 700));
   expect(await checkUntil(side, scx, () => feedReady(s))).toBe(true);
@@ -90,6 +119,7 @@ test("a Trajectory beside the Chat lists every turn of a 700-turn session while 
   expect(side.ledgerHeld(L)).toBe(false);
   expect(nos(side)).toEqual(seq(1, 700));
   expect(L.totals.turns).toBe(700);
+  expect(foot(side)[0]).toBe("700 turns · 1,400 steps");
   expect(L.rows.length).toBe(2100);
   expect(L.rows.slice(0, 3).map((r) => [r.key, r.text ?? null])).toEqual([["old:0:1", null], ["old:0:1:0", "prompt 1"], ["old:0:1:1", "reply 1"]]);
   expect(L.rows.at(-1).key).toBe("tr:0:50:1");
@@ -338,12 +368,22 @@ test("a window with little room lists the newest turns that fit and says so, and
   expect(listed).toEqual(seq(701 - listed.length, 700));
   expect(side.ledgerHeld(side.ledger())).toBe(false);
   expect(said(side, scx)).toEqual([`Listing the newest ${listed.length} of 700 turns. The older ones do not fit in the memory the Inspector may use`]);
+  // The figures of the turns listed are not the session's, and the rest does not come: none, in the
+  // status line, the filter buttons and the count of failures.
+  expect(foot(side)).toEqual(["700 turns"]);
+  const L = side.ledger();
+  expect([side.failCount(L, [], -1), side.failCount({ ...L, totals: { ...L.totals, failed: 3 } }, [], -1)]).toEqual([null, "failed"]);
+  Object.assign(side, { width: 1000, paneW: 1000 });
+  const buttons = () => frame(side, scx).filter((e) => e[0] === "child" && typeof e[1] === "string" && /^(Input|Model|Failed only|\d+)$/.test(e[1])).map((e) => e[1]);
+  expect(buttons()).toEqual(["Input", "Model", "Failed only"]);
   // It does not ask over and over for what it has no room for.
   expect(side.feedDue()).toEqual([]);
   other.bytes = 0;
   expect(side.feedDue()).toEqual([s]);
   expect(await checkUntil(side, scx, () => feedReady(s) && nos(side).length === 700)).toBe(true);
   expect(said(side, scx)).toEqual([]);
+  expect(foot(side)[0]).toBe("700 turns · 1,400 steps");
+  expect(buttons().length).toBeGreaterThan(3);
 }, 60000);
 
 test("rows go before any turn does when the window fills, and the reader's row moves to the first turn listed", async () => {
