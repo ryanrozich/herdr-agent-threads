@@ -9,6 +9,9 @@
 # Without the client (its pid must be a follow.js on that box), when it cannot send the request,
 # or when its reply is cut short, server/rpc.js sends it as before.
 # THREADS_FOLLOW=off always sends it that way.
+# With -z after the request, for a slow link, a reply over 2 KB may come packed: "gz:" and the line
+# through gzip and base64. It is plain where that is no shorter, where this machine lacks either
+# tool, and on the old way, so the caller tells by the first characters (a reply starts with "{").
 # XDG_RUNTIME_DIR is left out on both sides, so the run folder is the one under the home (or
 # its /tmp form): on this computer the server runs in a Herdr terminal, which on macOS has an
 # XDG_RUNTIME_DIR the app's own calls do not, and each side would look in another folder.
@@ -21,6 +24,15 @@ node=${THREADS_NODE:-node}
 command -v "$node" > /dev/null 2>&1 || { echo "no node" >&2; exit 5; }
 here=$(dirname "$0")
 [ "$1" = --daemon ] && exec "$node" "$here/../server/daemon.js"
+z=
+[ $# = 2 ] && [ "$2" = -z ] && { z=1; set -- "$1"; }
+say() {
+  p=
+  if [ -n "$z" ] && [ "${#1}" -gt 2048 ] && command -v gzip > /dev/null 2>&1 && command -v base64 > /dev/null 2>&1; then
+    p=$(printf '%s\n' "$1" | gzip -c 2> /dev/null | base64 2> /dev/null | tr -d '\n')
+  fi
+  if [ -n "$p" ] && [ "${#p}" -lt "${#1}" ]; then printf 'gz:%s\n' "$p"; else printf '%s\n' "$1"; fi
+}
 case $# in 1) one=1 ;; *) one= ;; esac
 case $1 in -* | "" | *"
 "*) one= ;; esac
@@ -66,7 +78,7 @@ if [ -n "$one" ] && [ "${THREADS_FOLLOW:-on}" != off ]; then
     # printed: one cut short ends with the "!" above, and the request then goes the old way.
     (
       out=$(head -n 1 <&3)
-      case $out in "{"*"}") printf '%s\n' "$out" ;; *) exit 9 ;; esac
+      case $out in "{"*"}") say "$out" ;; *) exit 9 ;; esac
     ) &
     j=$!
     printf '%s\n' "$n" 1<> "$box/in"
