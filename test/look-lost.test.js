@@ -233,6 +233,16 @@ test("a server's start that an older copy of the mod left in the window is not w
   expect(await waitFor(() => there(p))).toBe(true);
 });
 
+test("a hello to m1's session server that gets lost is asked again before the pane does without that server", async () => {
+  let hellos = 0;
+  machine(() => false);
+  const serve = H.rpcHook;
+  H.rpcHook = (on, req) => (req?.op === "hello" && ++hellos <= 2 ? { code: 255, stdout: "", stderr: "lost" } : serve(on, req));
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  expect(windowState().machines.get("m1").m.server).toBe(true);
+});
+
 test("askOnce: one run for all while it is under way, a slow step gives it more time, and a late answer is nobody's", async () => {
   const w = windowState();
   const owner = {};
