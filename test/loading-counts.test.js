@@ -316,6 +316,45 @@ test("turns let go of as a peer's messages count as prompts when they come back 
   expect(card.read()).toMatchObject({ turns: 30, prompts: 30 });
 }, 30000);
 
+test("prompts among the turns still let go of stay counted when a peer's messages come back as prompts", async () => {
+  const s = newSession("made-up-rule", "/made/up/rule.jsonl");
+  for (let i = 0; i < 30; i++) {
+    const ts = new Date(T0 + i * 60000).toISOString();
+    for (const e of [{ k: "p", o: "human", t: `prompt ${i}` }, { k: "t", t: `reply ${i}` }, { k: "d", ms: 1000 }]) apply(s, { ...e, ts });
+  }
+  budget.measure(s);
+  const first = s.turns.slice(0, 10);
+  const you = first.map((t) => t.sender);
+  // Five of the first ten are a peer's. They go in two steps.
+  for (const i of [1, 3, 5, 6, 9]) first[i].sender = { kind: "peer" };
+  const card = await cardOf(s);
+  expect(budget.cutHead(s, 3)).toBe(3);
+  expect(budget.cutHead(s, 7)).toBe(7);
+  expect(card.read()).toMatchObject({ turns: 30, prompts: 25 });
+  // The rule is taken away, and the turns from 5 on come back: two of the four still gone were counted.
+  first.forEach((t, i) => { t.sender = you[i]; });
+  expect(budget.growHead(s, first.slice(4))).toBe(6);
+  expect(card.read()).toMatchObject({ turns: 30, prompts: 28 });
+  expect(budget.growHead(s, first.slice(1, 4))).toBe(3);
+  expect(card.read()).toMatchObject({ turns: 30, prompts: 30 });
+  // Let go of and brought back between two draws, more of them gone than at the last one.
+  const s2 = newSession("made-up-rule", "/made/up/rule.jsonl");
+  for (let i = 0; i < 30; i++) for (const e of [{ k: "p", o: "human", t: `prompt ${i}` }, { k: "t", t: "reply" }, { k: "d", ms: 1000 }]) apply(s2, { ...e, ts: new Date(T0 + i * 60000).toISOString() });
+  budget.measure(s2);
+  const card2 = await cardOf(s2);
+  const four = s2.turns.slice(0, 4);
+  expect(budget.cutHead(s2, 4)).toBe(4);
+  expect(card2.read()).toMatchObject({ turns: 30, prompts: 30 });
+  for (const t of four.slice(1)) t.sender = { kind: "peer" };
+  expect(budget.growHead(s2, four.slice(1))).toBe(3);
+  expect(budget.cutHead(s2, 6)).toBe(6);
+  expect(card2.read()).toMatchObject({ turns: 30, prompts: 27 });
+  // Let go of again, under today's rules.
+  expect(budget.cutHead(s, 5)).toBe(5);
+  expect(budget.growHead(s, first.slice(0, 6))).toBe(6);
+  expect(card.read()).toMatchObject({ turns: 30, prompts: 30 });
+}, 30000);
+
 // The status line and the header's tooltip sum the turns held for the first draw of the list.
 test("the sums the list's first draw needs are made while the card shows, and a stopped sum goes on", async () => {
   const s = made(900);

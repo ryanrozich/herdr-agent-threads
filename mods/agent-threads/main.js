@@ -13154,19 +13154,20 @@ export default class Threads extends View {
   // known, those the memory budget let go of (budget.js trim, countsBefore). Herdr stops a draw
   // that takes too long wherever it is, so a draw counts for OPEN_COUNT_MS at most, going on from
   // where the one before got to (COUNTED), and each step is kept as it is made. at: how many
-  // turns are in it, the ones let go included, so a trim starts nothing over. gone: how many of
-  // those were let go: with fewer now, some came back, marked by today's sender rules, and may be
-  // prompts where they were none, so the count starts over. more: some are
-  // still to be counted. OpenCode's turns past the last settled one come again (rewindTail), so
+  // turns are in it, the ones let go included, so a trim starts nothing over. asked: which of
+  // those let go were counted as prompts (budget.js cutHead): where the ones gone now do not begin
+  // with them, some came back, marked by today's sender rules, so the count starts over. more:
+  // some are still to be counted. OpenCode's turns past the last settled one come again (rewindTail), so
   // they are counted anew each time, as the newest turn is.
   countRead(s) {
     const gone = countsBefore(s);
     const before = gone?.turns ?? 0;
+    const asked = gone?.asked ?? "";
     const { turns } = s;
     let m = COUNTED.get(s);
     let k = m?.list === turns ? m.at - before : 0;
-    if (k < 1 || k > turns.length || turns[k - 1] !== m.mark || before < m.gone) { k = 0; m = { list: turns, at: before, mark: null, counts: countTurns([], gone), model: null }; }
-    m.gone = before;
+    if (k < 1 || k > turns.length || turns[k - 1] !== m.mark || !asked.startsWith(m.asked)) { k = 0; m = { list: turns, at: before, mark: null, counts: countTurns([], gone), model: null }; }
+    m.asked = asked;
     const last = Math.min(turns.length - 1, s.settled || turns.length);
     const from = now();
     const modelOf = (part) => part.findLast((t) => t.model)?.model ?? m.model;
