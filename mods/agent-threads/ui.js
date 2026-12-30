@@ -2,8 +2,8 @@
 
 import { MOD } from "./name.js";
 import { harnessOf, runsScript } from "./harness.js";
-import { placeOf } from "./core/held.js";
-import { fmtTokens, fmtPct, fmtDuration, fmtTime, shortModel, fmtBytes, hasReply } from "./core/turns.js";
+import { fmtTokens, fmtPct, fmtDuration, fmtTime, shortModel, fmtBytes, agentReplied } from "./core/turns.js";
+export { agentReplied };
 import { PASTE_OPEN, PASTE_CLOSE, pasteEnd, pasteSplit, around, matchRanges, outlineText, flattenMd, noticeTurn, kindWords } from "./core/words.js";
 
 // The words of a row, kept in core/ for the session server, under the names they had here.
@@ -2176,22 +2176,6 @@ export function senderIcon(sender) {
 // to one line over the reply.
 export function isShown(turn, { agentTurns = false, live = false, turns = null } = {}) {
   return !turn.agent || agentTurns || live || (turns != null && agentReplied(turn, turns));
-}
-
-// An agent turn that keeps its reply on screen while agent messages are hidden, its message
-// folded to one line (the owner, 17 Nov: a reply written for the person was hidden because
-// an agent's message had started the turn). Not one with no reply text, and not one whose
-// reply an earlier turn of the person's already shows (main.js borrowedFrom: Claude answered
-// both in one reply). Reads the reply's pieces without joining them, since the counts call
-// this for every turn.
-export function agentReplied(turn, turns) {
-  if (!turn.agent || !(turn.finals?.length || turn.after?.some((x) => /\S/.test(x)))) return false;
-  // Work that started by itself answers no other turn, and can stand between (linkAnswer).
-  if (turn.self) return true;
-  for (let i = placeOf(turns, turn.n) - 1; i >= 0 && turns[i] && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--) {
-    if (!turns[i].agent && !hasReply(turns[i])) return false;
-  }
-  return true;
 }
 
 // The turns shown and how many are hidden, for a list of turns (live: the live turn).
