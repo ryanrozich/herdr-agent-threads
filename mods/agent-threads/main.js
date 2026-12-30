@@ -3781,7 +3781,8 @@ export default class Threads extends View {
       const to = { ...io, of: s, over: false, last: null };
       const got = await this.serverPull(t, cx, to);
       if (to.over) {
-        if (!io.live()) return null;
+        // A session above the current one keeps its turns: nothing reads it again (endwin.js reopen).
+        if (!io.live() || io.older) return null;
         forgetSize(t);
         this.restart(s, true);
         return this.serverPull(s, cx, io);
