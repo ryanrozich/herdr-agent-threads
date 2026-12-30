@@ -666,16 +666,19 @@ for (const noLedger of [false, true]) {
     let ahead = 0;
     Date.now = () => real() + ahead;
     const seen = [];
+    const twice = [];
     try {
       for (let i = 0; i < 20; i++) {
         v.olderCheck(cx);
         await sleep(30);
         ahead += 31000;
+        if (v.fedNow(was) && feedOf(was).errs >= 2) twice.push(foot(v, cx).join("|"));
         seen.push(foot(v, cx).join("|"));
       }
     } finally { Date.now = real; }
     expect(droppedOf(was)).toBeGreaterThan(0);
-    // Two tries each for the rows and for the turns, then the number alone.
+    // Two tries for the rows, two for the turns once the rows are given up, then the number alone.
+    if (!noLedger) expect([...new Set(twice)]).toEqual(["703 turns"]);
     expect(seen.slice(8).every((x) => x === "703 turns")).toBe(true);
   }, 60000);
 }
