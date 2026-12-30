@@ -87,7 +87,8 @@ test("a render Herdr stops after the probe asked for its next draw, with that ti
   const floating = v.floating;
   let stopped = false;
   v.floating = function (...a) { if (!stopped && !this.rowJob && this.probeNext && this.probeLeft > 0) { stopped = true; throw new Error("stopped by Herdr"); } return floating.apply(this, a); };
-  for (let k = 0; k < 400 && !stopped; k++) {
+  // Enough draws for the build on a busy machine too, where one gets less done in its 0.3 ms.
+  for (let k = 0; k < 20000 && !stopped; k++) {
     const n0 = cx.timers.length;
     try { v.render(cx); } catch (e) {
       if (String(e?.message) !== "stopped by Herdr") throw e;
@@ -103,8 +104,13 @@ test("a render Herdr stops after the probe asked for its next draw, with that ti
   let asked = 0;
   cx.notifyHook = () => { asked++; };
   v.render(cx);
-  // The light draws after a stopped one (CUT_MS, 5 s) measure nothing; that time passes.
+  // The light draws after a stopped one (CUT_FIRST_MS, 250 ms) measure nothing, and the next full
+  // draw is asked for at their end; that time passes.
   v.cutUntil = 0;
+  asked = 0;
+  cx.flush(260);
+  expect(asked > 0).toBe(true);
+  v.render(cx);
   // The probe's timer is 16 ms: the timers due within 20 ms run between draws.
   for (let k = 0; k < 2000; k++) {
     asked = 0;
