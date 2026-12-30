@@ -27,7 +27,7 @@ export function viewerTakes(p) {
 // that Herdr stops can lose its timers, and the next one asks again.
 export function takeBack(p, cx) {
   const k = shared(BACK_KEY);
-  if (!k || k.at === p.viewerBackAt || k.pane !== p.me()?.pane || Date.now() - k.at > BACK_MS) return;
+  if (!k || k.at === p.viewerBackAt || Date.now() - k.at > BACK_MS || k.pane !== p.me()?.pane) return;
   p.after(cx, 0, (cx) => {
     if (p.viewerBackAt === k.at) return;
     p.viewerBackAt = k.at;
