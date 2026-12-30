@@ -82,11 +82,12 @@ test("ledger times: the start from the turn's start, the duration, blank for a t
   expect([durText(300), durText(42000), durText(372000), durText(3840000), durText(50)]).toEqual(["0.3s", "42s", "6m 12s", "1h 04m", "<0.1s"]);
 });
 
-test("ledger times: a turn with no step times leaves its cells empty and its heading says 'no times' once", () => {
+test("ledger times: a turn with no step times leaves its cells empty; its heading gives the turn's own time, or says 'no times' once where it has none", () => {
   const t = turn(2, ["Thinking.", [["Read", "a", null, null], ["Bash", "b", null, null]]], { untimed: true });
   const { rows } = turnRows(S, t, 0);
   expect(rows[0].timed).toBe(false);
-  expect(headParts(rows[0]).total).toBe("no times");
+  expect(headParts(rows[0]).total).toBe("1m 00s");
+  expect(headParts({ ...rows[0], total: null }).total).toBe("no times");
   for (const r of rows.slice(1)) expect([r.start, r.dur, r.startQ, r.durQ]).toEqual([null, null, false, false]);
   // Calls of an agent that writes no result times are ordinary calls: the outcome is not recorded.
   expect(rows.filter((r) => r.lk === "tool").length).toBe(2);
