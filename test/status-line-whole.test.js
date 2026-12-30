@@ -507,6 +507,25 @@ for (const [what, change] of [
   await inFull(v, file, seen.at(-1));
 }, 60000);
 
+test("with the status line off, the tooltip sums a session on the way while it is read again", async () => {
+  const { v } = await pane(fixture("--only", "1"));
+  const s = made(900);
+  s.behind = true;
+  v.sessions = [s];
+  v.sel = null;
+  v.prefs = { ...v.prefs, statusLine: false };
+  let read = 0;
+  for (const t of s.turns) { const x = t.tools; Object.defineProperty(t, "tools", { configurable: true, get() { read++; return x; } }); }
+  expect(v.bindingTip()).toContain(STATUS_LOADING);
+  for (let i = 0; i < 20; i++) v.bindingTip();
+  expect(read).toBeGreaterThan(0);
+  s.behind = false;
+  s.version += 1;
+  read = 0;
+  inTip(v, made(900).turns);
+  expect(read).toBeLessThan(5);
+});
+
 test("a read of the rest that fails leaves no figure and no placeholder, and the figures are back once it is read", async () => {
   const file = fileOf(60, FAT);
   const { v, cx } = await pane(file);
