@@ -37,6 +37,12 @@ import { v_flex, h_flex, InputState, Input, VirtualListScrollHandle, v_virtual_l
 import * as gpuiBase from "gpui-base";
 // Popup (the rail card) is new in 0.1.15 too: without it the rail keeps its one-line tooltip.
 const Popup = gpuiBase.Popup?.new ? gpuiBase.Popup : null;
+// The two bars of an overflow_scroll() area, drawn over its edges, for the element around it. They
+// show while it scrolls. id: the area's.
+const scrollBars = (id) => [
+  gpuiBase.Scrollbar?.vertical?.(id).absolute().top(0).bottom(0).right(0).w(12),
+  gpuiBase.Scrollbar?.horizontal?.(id).absolute().left(0).right(0).bottom(0).h(12),
+].filter(Boolean);
 // How long the pointer rests on a line's info icon before its Turn card shows, and how long the
 // card stays after the pointer leaves the icon and the card (time to cross the gap between).
 const HOVER_OPEN_MS = 300;
@@ -16082,6 +16088,8 @@ export default class Threads extends View {
     this.swant = detail ? this.stepsWant(selRow) : null;
     if (!detail) this.dmsg = null;
     const panel = detail ? this.ledgerDetail(t, detail, inks, right, shape.detailW, selRow) : null;
+    // The bars go with the area they were drawn for (callDetail).
+    if (this.dbars !== this.dwant?.area) this.dbars = null;
     // The detail's inner edge, where it is beside the list: a drag moves it (detail-edge.js).
     const edge = panel && right ? edgeStrip(this, t, shape.detailW, div, alpha) : null;
     // The timeline, across the whole pane above the list and the detail. Whether this frame
@@ -16353,15 +16361,21 @@ export default class Threads extends View {
     // the four names fit.
     if (tabs.length > 3 && bodyW < DETAIL_FIGS_MIN) L.result = TAB_NAMES.result;
     const tight = tabs.length > 4 && bodyW < TABS_TIGHT_W;
+    const area = this.dwant.area = `th-traj-detail-scroll:${this.dwant.key}:${tab}`;
     // Input holds the input alone: the call's fields (its turn, start, time and result) are the
     // Timing tab's (core/timing.js callTiming).
     return box.child(head())
       .child(h_flex().id("th-traj-tabs").flex_none().h(32).px(10).gap(tight ? 3 : 6).items_center().border_b(1).border_color(t.border).children(this.tabButtons(t, kind, tabs, tab, L, tight))
         .when(place !== "line" && !sheet, (el) => addButtons(el.child(div().flex_1().min_w(0)), tab)))
       .child(sheet ? this.sheetBody(t, r, tab, inner, inks) : v_flex().id("th-traj-detail-body").flex_1().min_h(0)
-        .child(v_flex().id(`th-traj-detail-scroll:${this.dwant.key}:${tab}`).flex_1().min_h(0).overflow_scrollbar().px(12).py(8).gap(6)
-          .when(Boolean(pg?.handle), (el) => el.track_scroll(pg.handle).on_scroll_wheel(wake))
-          .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out"))))
+        // In Herdr 0.1.21 on Linux an overflow_scrollbar() area scrolls sideways only. This one scrolls
+        // both ways and draws no bar: its bars are elements beside it (scrollBars), from the first
+        // turn of the wheel. Drawn with the area's first frame they warn in Herdr's log.
+        .relative().child(v_flex().id(area).flex_1().min_h(0).overflow_scroll().px(12).py(8).gap(6)
+          .on_scroll_wheel((_e, cx) => { if (pg?.handle) wake(_e, cx); if (this.dbars !== area) { this.dbars = area; cx.notify(); } })
+          .when(Boolean(pg?.handle), (el) => el.track_scroll(pg.handle))
+          .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out")))
+        .children(this.dbars === area ? scrollBars(area) : []))
       .when(place === "line" && !sheet, (el) => el.child(addButtons(h_flex().id("th-traj-detail-buttons").flex_none().h(35).px(12).gap(6).items_center().border_t(1).border_color(t.border), tab)));
   }
 
