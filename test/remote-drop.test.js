@@ -10,6 +10,7 @@ import { setup, fakeMachine, fixture, makeCx, unsliced, Threads, H } from "./ren
 import { fakeServers } from "./server-route.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { BOOT, UNBOOT } from "../mods/agent-threads/remote.js";
+import { SH } from "./dash.js";
 
 setup();
 
@@ -157,7 +158,7 @@ test("m1 takes many seconds to answer its hello: the read waits for it, and the 
   const bin = join(fakeMachine("tools").root, "bin");
   const go = join(bin, "go");
   mkdirSync(bin);
-  writeFileSync(join(bin, "sh"), `#!/bin/sh\nPATH='${process.env.PATH}'; export PATH\nwhile [ ! -e '${go}' ]; do sleep 0.05; done\nexec /bin/sh "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "sh"), `#!/bin/sh\nPATH='${process.env.PATH}'; export PATH\nwhile [ ! -e '${go}' ]; do sleep 0.05; done\nexec ${SH} "$@"\n`, { mode: 0o755 });
   m.bin = bin;
   H.machines.m1 = m;
   v.read(cx);

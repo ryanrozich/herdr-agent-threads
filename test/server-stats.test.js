@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TEST_LIMIT_MS } from "./limits.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
+import { SH } from "./dash.js";
 
 setDefaultTimeout(TEST_LIMIT_MS);
 
@@ -155,7 +156,7 @@ test("a read of the file that replaced a session's, failed half way, is counted,
   const bin = join(dir, "bin");
   mkdirSync(bin);
   const left = join(bin, "left");
-  writeFileSync(join(bin, "sh"), `#!${Bun.which("sh")}\nif [ -f ${left} ]; then [ -s ${left} ] || exit 5; : > ${left}; fi\nexec ${Bun.which("sh")} "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "sh"), `#!${Bun.which("sh")}\nif [ -f ${left} ]; then [ -s ${left} ] || exit 5; : > ${left}; fi\nexec ${SH} "$@"\n`, { mode: 0o755 });
   const s = server({ env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, THREADS_SCRIPT_READ: "1" } });
   const at = session();
   await opened(s, at, 30);

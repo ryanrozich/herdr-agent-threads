@@ -259,7 +259,7 @@ test("the file: its path with Copy path, which says Copied in its own place with
   expect(v.action("openSettingsFile", cx)).toBe(false);
 });
 
-test("the card's foot: the mod's name and version as a plain line, with the commit when install.sh found one, then ? keys; not a control", async () => {
+test("the card's foot: the mod's name and version as a plain line, with the commit when install.sh found one, then ? keybindings; not a control", async () => {
   const { v, cx } = await pane(fixture("--extra", "2"));
   const { VERSION } = await import("../mods/agent-threads/version.js");
   v.action("settings", cx);
@@ -278,7 +278,7 @@ test("the card's foot: the mod's name and version as a plain line, with the comm
   expect(strsOf(own(cardOf(v), "th-set-version"))[0]).toBe(`Agent Threads ${VERSION}, commit: abc1234, with local changes`);
   // A narrow card cuts the line short, so its tooltip is the whole line, with the count.
   expect(tooltips(v, cx)).toContain(`Agent Threads ${VERSION}, commit: abc1234, with local changes, 3 commits after the ${VERSION} release`);
-  // It is the card's last row: in the foot under the scroll, after Reset, before "? keys",
+  // It is the card's last row: in the foot under the scroll, after Reset, before "? keybindings",
   // and it truncates rather than pushing the keys out at a narrow card.
   const c = cardOf(v);
   const ids = c.filter((e) => e[0] === "id").map((e) => e[1]);
@@ -367,7 +367,7 @@ test("the quote key field: a free letter becomes the key and is written; a taken
   delete recordFiles[v.prefsPath()];
 });
 
-test("key hints at the bottom are off by default; the switch brings the row back, and ? keys sits at the card's foot", async () => {
+test("key hints at the bottom are off by default; the switch brings the row back, and ? keybindings sits at the card's foot", async () => {
   const { v, cx } = await pane(fixture("--extra", "3"));
   expect(v.prefs.keyHints).toBe(false);
   expect(idsIn(frame(v, cx))).not.toContain("th-footer");
