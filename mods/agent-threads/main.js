@@ -124,7 +124,7 @@ import {
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
   REWRAP_PAUSE_MS, resizing, keySheet, modKeys, fitHints, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
 } from "./ui.js";
-import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, commandName, openerSelf, openerPlan, aloneColumn, TO_CHAT } from "./ui.js";
+import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, commandName, openerSelf, openerPlan, aloneColumn, TO_CHAT, IN_PALETTE } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
 import { BURN } from "./core/burn.js";
 import { maybe, paintKit, ICON, TOP_BAND, CARD_BAR_W, CARD_KEYS, PANE_FRAME, tilde, now } from "./shared.js";
@@ -1747,6 +1747,8 @@ export default class Threads extends View {
     this.cardBar = Boolean(gpuiBase.Scrollbar?.vertical) && "mode" in div();
     this.input = InputState.new({ placeholder: "Filter turns, or #12 to jump" });
     this.input.on("change", (_e, cx) => { if (!this.searchSetting) this.readerMoved(); this.setQuery(this.input.value(), cx, !this.searchSetting); cx.notify(); });
+    this.input.on("focus", () => { this.searchFocused = true; });
+    this.input.on("blur", () => { this.searchFocused = false; });
     this.quoteInput = InputState.new({ placeholder: "", value: "q" });
     this.quoteInput.on("change", (_e, cx) => { this.quoteTyped(cx); cx.notify(); });
     this.quoteInput.on("focus", (_e, cx) => { this.fieldFocused = "quote"; cx.notify(); });
@@ -10197,6 +10199,12 @@ export default class Threads extends View {
   // "trajectory", go to the Chat from there as before.
   command(asked, cx) {
     const name = commandName(asked);
+    // Herdr's command palette closes with the keyboard on nothing when it was opened over a mod's
+    // pane: the pane shows as focused, and no key reached it until a click. One of its own fields
+    // keeps the keyboard (a chord bound in keys.json, pressed while typing), and so does the image
+    // viewer over it, whose commands the palette does not list.
+    const held = this.fieldFocused || this.editorFocused || this.searchFocused;
+    if (IN_PALETTE.has(name) && this.me()?.focused && !held && this.panelFocused() === false) (this.filtering ? this.input : this.h).focus();
     this.openWait = null;
     if (String(asked) === "inspector" && this.trajPane && this.me()?.focused && this.closeInspector(cx)) {
       if (this.debug) this.lastCommand = { n: (this.lastCommand?.n ?? 0) + 1, name: "inspector", acted: true };
