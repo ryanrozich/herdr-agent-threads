@@ -5744,8 +5744,8 @@ test("the opening: a read started over part way never shows less than was shown 
   await until(() => v.current().offset > 0 && v.current().turns.length > 3, "the first chunks");
   const s = v.current();
   // busy() has no tool counts in its status figures: 7 before, as a session with tools would.
-  const stats = v.statusStats.bind(v);
-  v.statusStats = () => ({ ...stats(), tools: 7 });
+  const stats = v.countRead.bind(v);
+  v.countRead = (x) => { const c = stats(x); return { ...c, sums: { ...c.sums, tools: 7 } }; };
   const was = v.openInfo(s);
   const shown = openLines(was);
   expect(was.turns).toBeGreaterThan(3);
@@ -5756,7 +5756,7 @@ test("the opening: a read started over part way never shows less than was shown 
   v.restart(s);
   s.offset = 1;
   s.version++;
-  v.statusStats = () => ({ ...stats(), tools: 0 });
+  v.countRead = (x) => { const c = stats(x); return { ...c, sums: { ...c.sums, tools: 0 } }; };
   const now = v.openInfo(s);
   for (const k of ["offset", "size", "pct", "turns", "prompts", "tools", "tokens"]) expect(now[k]).toBe(was[k]);
   expect(openLines(now).slice(1, 3)).toEqual(shown.slice(1, 3));
@@ -5828,8 +5828,8 @@ test("the opening: a new session on the list with the same version and turn coun
   go((v) => v.current()?.offset > 0 && v.current().turns.length > 3);
   await until(() => v.current().offset > 0 && v.current().turns.length > 3, "the first chunks");
   const first = v.current();
-  const stats = v.statusStats.bind(v);
-  v.statusStats = () => ({ ...stats(), tools: 7, tokens: 7000 });
+  const stats = v.countRead.bind(v);
+  v.countRead = (x) => { const c = stats(x); return { ...c, sums: { ...c.sums, any: true, tools: 7, input: 7000, cacheWrite: 0, output: 0 } }; };
   const was = v.openInfo(first);
   expect([was.tools, was.tokens]).toEqual([7, 7000]);
   // A /clear part way: a new session whose version, turn count and read state match the
@@ -5842,7 +5842,7 @@ test("the opening: a new session on the list with the same version and turn coun
   n.size = first.size;
   v.sessions.push(n);
   expect(v.current()).toBe(n);
-  v.statusStats = () => ({ ...stats(), tools: 3, tokens: 300 });
+  v.countRead = (x) => { const c = stats(x); return { ...c, sums: { ...c.sums, any: true, tools: 3, input: 300, cacheWrite: 0, output: 0 } }; };
   const now = v.openInfo(n);
   expect([now.tools, now.tokens, now.model]).toEqual([3, 300, "made-up-model-b"]);
   go(() => false);
