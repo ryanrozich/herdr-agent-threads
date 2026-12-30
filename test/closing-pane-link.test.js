@@ -9,6 +9,7 @@ import { appendFileSync } from "node:fs";
 import { setup, fixture, localMachine } from "./render-harness.js";
 import { cleanup, expected, localPane, onServer, settled, sleep, turnText, turnsOf, waitFor } from "./local-harness.js";
 import { windowState } from "../mods/agent-threads/budget.js";
+import { WsLink } from "../mods/agent-threads/wslink.js";
 
 setup();
 afterEach(cleanup);
@@ -86,7 +87,9 @@ test("a link that stays opening past its limit is let go: what waits for it goes
   // A link whose timer and server's answer went with a closed pane, as before the change.
   second(b);
   windowState().ws?.close();
-  const dead = { state: "opening", openAt: Date.now(), openMs: 15000, subs: new Map(), pending: new Map(), queue: [], waiters: [], ready() { return new Promise((r) => this.waiters.push(r)); }, close() { this.state = "down"; for (const w of this.waiters.splice(0)) w(false); }, unsubscribe() {}, cancel() {}, rest() {} };
+  const never = () => new Promise(() => {});
+  const dead = new WsLink({ info: never, connect: never, sleep: never, spawn: (fn) => fn(), after: () => {} });
+  dead.start();
   windowState().ws = dead;
   b.v.wsSubbed = null;
   let up = null;
@@ -94,7 +97,12 @@ test("a link that stays opening past its limit is let go: what waits for it goes
   second(b);
   await sleep(50);
   expect([link() === dead, up]).toEqual([true, null]);
-  dead.openAt -= 18500;
+  // Its own limit is 15 s, and 3 s are left to it on top.
+  dead.openAt -= 17000;
+  second(b);
+  await sleep(50);
+  expect([link() === dead, up]).toEqual([true, null]);
+  dead.openAt -= 1500;
   second(b);
   await sleep(50);
   expect([link() === dead, up]).toEqual([false, false]);
