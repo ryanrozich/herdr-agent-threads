@@ -88,7 +88,7 @@ test("hello naming versions 1 and 2 answers the version picked, each op with its
   // On a line there are no pushes; the WebSocket's hello lists its three ops and the kinds.
   expect(r?.ok?.pushes).toEqual([]);
   const ws = capabilities(true);
-  for (const op of WS_OPS) expect(ws[op]?.rev).toBe(1);
+  for (const op of WS_OPS) expect(ws[op]?.rev).toBe(op === "subscribe" ? 2 : 1);
   expect(ws.subscribe.credits_max).toBe(6);
 });
 
@@ -342,7 +342,7 @@ test("over the WebSocket, cancel's reply comes first and the ended follow answer
   const c = await (await wsOn(server)).open();
   // The connection is the WebSocket's own: its hello lists cancel beside the three WebSocket ops.
   expect(c.hello?.ok?.capabilities?.cancel).toEqual({ rev: 1 });
-  expect(c.hello?.ok?.capabilities?.subscribe?.rev).toBe(1);
+  expect(c.hello?.ok?.capabilities?.subscribe?.rev).toBe(2);
   expect(c.hello?.ok?.pushes?.length).toBeGreaterThan(0);
   c.send({ id: 1, v: 1, op: "open", ...addr });
   const cursor = (await c.next())?.ok?.cursor;
