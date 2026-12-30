@@ -4,10 +4,10 @@ import { MOD } from "./name.js";
 import { harnessOf, runsScript } from "./harness.js";
 import { fmtCount, fmtTokens, fmtPct, fmtDuration, fmtTime, shortModel, fmtBytes, agentReplied } from "./core/turns.js";
 export { agentReplied };
-import { PASTE_OPEN, PASTE_CLOSE, pasteEnd, pasteSplit, around, matchRanges, outlineText, flattenMd, noticeTurn, kindWords } from "./core/words.js";
+import { PASTE_OPEN, PASTE_CLOSE, pasteEnd, pasteSplit, around, matchRanges, outlineText, flattenMd, noticeTurn, kindWords, messageOf } from "./core/words.js";
 
 // The words of a row, kept in core/ for the session server, under the names they had here.
-export { around, outlineText, flattenMd, noticeTurn, kindWords };
+export { around, outlineText, flattenMd, noticeTurn, kindWords, messageOf };
 
 // The panel action for a key press, or null. Chords with cmd, ctrl, alt or fn belong to
 // Herdr and the system (cmd-c, cmd-shift-t, ctrl-tab), so they are never taken.

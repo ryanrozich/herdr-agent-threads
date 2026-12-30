@@ -8,7 +8,7 @@
 
 import { trajectory } from "./trajectory.js";
 import { reply, stats, fmtTokens } from "./turns.js";
-import { outlineText, flattenMd, noticeTurn, kindWords } from "./words.js";
+import { outlineText, flattenMd, noticeTurn, kindWords, messageOf } from "./words.js";
 
 // Each kind of row (a row's lk) and its lane, which the filters and the counts go by: "input",
 // "model", "tools", or null for none. What each kind looks like is ../ledger.js LEDGER_KINDS.
@@ -148,7 +148,7 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       // what the Chat's quiet line says ("Background task finished", "Goal"), never the text.
       const notice = noticeTurn(turn);
       r.lk = turn.agent ? "agent" : "you";
-      r.text = notice ? kindWords(turn.sender) : outlineText(c.text) || " ";
+      r.text = notice ? kindWords(turn.sender) : outlineText(turn.headless ? messageOf(turn) : c.text) || " ";
       r.sender = turn.agent && !notice ? turn.sender?.name ?? null : null;
       if (notice) r.notice = true;
       // A prompt typed in the terminal that a sender rule marked (core/turns.js ruleSender): no

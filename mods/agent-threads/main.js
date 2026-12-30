@@ -125,7 +125,7 @@ import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, loc
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
-  rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, isShown, agentReplied, countLabel,
+  rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, messageOf, isShown, agentReplied, countLabel,
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, linkify, escapeMd,
   quoteText, inReply, atLeast, quoteForeground, canQuote, QUOTE_WAIT, QUOTE_LONG, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, toastStyle, floatStyle, toastTone, TOAST_TONES, over, bubbleStyle, bubbleValue, BUBBLES,
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
@@ -5699,7 +5699,7 @@ export default class Threads extends View {
         const live = ti === liveTi;
         // The outline: one row per turn, under the same day bands, the same search and the
         // same agents toggle. It keeps the turn's key, so the selection carries over.
-        if (outline) { out.push({ kind: "line", key, turn, s, si, last, running: live, numW, text: outlineText(noticeTurn(turn) ? kindWords(turn.sender) : turn.prompt, q) }); continue; }
+        if (outline) { out.push({ kind: "line", key, turn, s, si, last, running: live, numW, text: outlineText(noticeTurn(turn) ? kindWords(turn.sender) : messageOf(turn), q) }); continue; }
         // An open turn's steps check the slice's time too (stepRows): one with 400 steps ran a
         // slice far past its end. A turn they stop is dropped and built again first in the next
         // slice, where it is not stopped (the slice's first turn), so every slice gains a turn.
@@ -7975,7 +7975,7 @@ export default class Threads extends View {
       tone = "note";
     } else { preview = "No reply"; tone = "note"; }
     const sh = rowShape({
-      prompt: src(turn.prompt), reply: preview || " ", width: this.width, agent: turn.agent,
+      prompt: src(messageOf(turn)), reply: preview || " ", width: this.width, agent: turn.agent,
       cmd: cmd && { name: cmd.name, args: src(cmd.args) },
       promptLines, replyLines: tone === "reply" ? replyLines : 1,
       // While filtering, the row shows the text around the first match, as one run.
@@ -8019,7 +8019,7 @@ export default class Threads extends View {
     const kept = this.pinShapes.get(turn);
     if (kept?.key === key) return kept.sh;
     const cmd = commandParts(turn);
-    const prompt = cmd ? `${cmd.name} ${cmd.args}`.trim() : pinPromptText(noticeTurn(turn) ? kindWords(turn.sender) : turn.prompt.slice(0, PREVIEW_CHARS));
+    const prompt = cmd ? `${cmd.name} ${cmd.args}`.trim() : pinPromptText(noticeTurn(turn) ? kindWords(turn.sender) : messageOf(turn).slice(0, PREVIEW_CHARS));
     let reply = "";
     let tone = "reply";
     if (live) tone = "live";
@@ -10559,7 +10559,7 @@ export default class Threads extends View {
   // prompt, the caption's parts, the reply as Markdown with the link rules applied (and its
   // source for Copy reply), the stats, and the bubble's colours.
   viewerTurn(turn) {
-    const { style, theme: bt } = this.bubbleLook(theme(), turn.agent);
+    const { style, theme: bt } = this.lookOf(theme(), turn);
     const text = this.replyText(turn) ?? "";
     const md = text.length > FULL_REPLY_CHARS ? cutMd(text, FULL_REPLY_CHARS) : text;
     const prompt = String(this.youSource(turn) ?? "").replace(/\s+$/, "");
@@ -13831,7 +13831,7 @@ export default class Threads extends View {
   // or the prompt.
   youSource(turn) {
     const c = commandParts(turn);
-    return c ? c.args : turn.prompt;
+    return c ? c.args : messageOf(turn);
   }
 
   // The YOU block's text: the whole prompt with Show all, else each quote run cut to 2
@@ -13864,7 +13864,7 @@ export default class Threads extends View {
     // TextView draws Markdown in the theme's text colour, whatever its parent sets, which
     // does not read on a coloured bubble. There the message is plain text in the bubble's
     // ink, quotes behind their bar, as for a filter match.
-    const plain = hl || (r.turn.agent ? this.prefs.agentBubbleColor : this.prefs.bubbleColor) !== "plain";
+    const plain = hl || r.turn.headless || (r.turn.agent ? this.prefs.agentBubbleColor : this.prefs.bubbleColor) !== "plain";
     // An agent's bubble is at least as wide as the line inside it ("FROM BUILD-BOT ·
     // MATCHED BY RULE", 11.5 px capitals, about 7.5 px each, after an 11 px icon and a 5 px
     // gap), up to the bubble's limit.
@@ -14558,6 +14558,7 @@ export default class Threads extends View {
   // The text of the strip under a bubble: "#7 · 9:12 AM" on the selected turn, the time alone
   // under every other bubble with alwaysShowTime, else nothing.
   stripText(turn, sel, time = fmtTime(turn.ts)) {
+    if (turn.headless) return "";
     if (sel) return [`#${this.no(turn)}`, time].filter(Boolean).join(" · ");
     return this.prefs.alwaysShowTime ? time : "";
   }
@@ -14720,9 +14721,9 @@ export default class Threads extends View {
   // left), as wide as its widest line (ui.js rowShape bubbleW).
   bubble(t, turn, kids, w) {
     const agent = turn.agent;
-    const { style } = this.bubbleLook(t, agent);
+    const { style, theme } = this.lookOf(t, turn);
     const inset = this.edgeInset(turn, style);
-    const box = this.bubbleEdge(this.readFont(v_flex().flex_none().w(w).max_w_full().px(ROW.BUBBLE_PX - inset).py(ROW.BUBBLE_PY - inset).min_w(0)).bg(style.fill).text_color(this.bubbleLook(t, agent).theme.foreground), t, turn, style)
+    const box = this.bubbleEdge(this.readFont(v_flex().flex_none().w(w).max_w_full().px(ROW.BUBBLE_PX - inset).py(ROW.BUBBLE_PY - inset).min_w(0)).bg(style.fill).text_color(theme.foreground), t, turn, style)
       .when(!agent, (el) => el.rounded_tl(14).rounded_tr(14).rounded_bl(14).rounded_br(4))
       .when(agent, (el) => el.rounded_tl(4).rounded_tr(14).rounded_bl(14).rounded_br(14))
       .children(kids);
@@ -14764,6 +14765,13 @@ export default class Threads extends View {
       this.bubbleMemo.set(k, look);
     }
     return look;
+  }
+
+  // The look of a turn's bubble. While its message is still being read (core/words.js messageOf),
+  // dim words with no fill stand where the bubble will be, in its room.
+  lookOf(t, turn) {
+    if (!turn.headless) return this.bubbleLook(t, turn.agent);
+    return { style: { ...this.bubbleLook(t, false).style, fill: CLEAR, outline: false }, theme: { ...t, foreground: t.dim }, under: t.background };
   }
 
   // "Show more" under a message or reply that was cut: Enter or a click opens the turn.
@@ -14841,7 +14849,7 @@ export default class Threads extends View {
     const sh = r.shape;
     const tone = sh.tone;
     const color = tone === "reply" ? t.foreground : tone === "why" || tone === "error" ? t.blocked : t.dim;
-    const bt = this.bubbleLook(t, turn.agent).theme;
+    const { theme: bt, under } = this.lookOf(t, turn);
     // Split: the meta line and tiles are the wtop item over it (closedRows).
     // Folded (foldState): the sender is the line over it, and the message is left out.
     return this.rowFrame(t, sel, focusedPanel, false, [
@@ -14849,7 +14857,7 @@ export default class Threads extends View {
       ...(r.fold === "folded" ? [] : [this.youGroup(t, turn, key, sel, [
         ...(sh.thumbs && !r.split ? [this.thumbStrip(t, turn, key)] : []),
         this.bubble(t, turn, [
-          this.promptBlock(bt, this.bubbleLook(t, turn.agent).under, turn, sh, sel, key),
+          this.promptBlock(bt, under, turn, sh, sel, key),
           ...(sh.pMore ? [this.moreLine(bt)] : []),
         ], sh.bubbleW),
       ])]),
@@ -14874,7 +14882,7 @@ export default class Threads extends View {
   // workingRow's order), or null for a row that draws none.
   stripTop(r) {
     const sh = r.shape;
-    if (!sh || r.compact || r.fold === "folded" || (r.kind !== "turn" && r.kind !== "wrow") || noticeTurn(r.turn)) return null;
+    if (!sh || r.compact || r.fold === "folded" || (r.kind !== "turn" && r.kind !== "wrow") || noticeTurn(r.turn) || r.turn.headless) return null;
     // The selected running turn draws its whole message, of no height known here (workingItem).
     if (r.kind === "wrow" && this.sel === r.key) return null;
     const cut = r.split || r.fold;
@@ -15216,12 +15224,12 @@ export default class Threads extends View {
     const sh = r.shape;
     const tokens = this.showTokens(stats(turn)) && stats(turn).tokens > 0 ? `${fmtTokens(stats(turn).tokens)}${this.narrow() ? "" : " tokens"}` : null;
     const none = answered(turn) ? null : "no reply yet";
-    const bt = this.bubbleLook(t, turn.agent).theme;
+    const { theme: bt, under } = this.lookOf(t, turn);
     // A task notification's turn: its quiet line, and no bubble (noticeCut).
     if (noticeTurn(turn)) return this.rowFrame(t, sel, focusedPanel, true, [this.quietLine(t, turn), this.liveLine(t, turn), this.statsLine(t, [tokens, none].filter(Boolean).join(" · "))], ROW.PAD_T);
     return this.rowFrame(t, sel, focusedPanel, true, [
       ...(!r.split && turn.agent ? [this.senderLine(t, turn)] : []),
-      this.youGroup(t, turn, key, sel, [this.bubble(t, turn, [this.promptBlock(bt, this.bubbleLook(t, turn.agent).under, turn, sh, false, key), ...(sh.pMore ? [this.moreLine(bt)] : [])], sh.bubbleW)]),
+      this.youGroup(t, turn, key, sel, [this.bubble(t, turn, [this.promptBlock(bt, under, turn, sh, false, key), ...(sh.pMore ? [this.moreLine(bt)] : [])], sh.bubbleW)]),
       this.liveLine(t, turn),
       this.statsLine(t, [tokens, none].filter(Boolean).join(" · ")),
     ], r.split ? ROW.GAP : ROW.PAD_T);
@@ -15442,7 +15450,7 @@ export default class Threads extends View {
         return div();
       case "you": {
         const y = this.youMd(r);
-        const { style, theme: bt, under } = this.bubbleLook(t, turn.agent);
+        const { style, theme: bt, under } = this.lookOf(t, turn);
         const c = { text: y.text, more: y.more };
         // A prompt taller than YOU_MAX shows its first YOU_MAX px, cut, and Show all; the
         // bubble is one list item, so a press on it opens the rest (click, "you"). Nothing in
