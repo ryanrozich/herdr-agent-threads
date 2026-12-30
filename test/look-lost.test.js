@@ -3,7 +3,7 @@
 // settles. The window's other panes asked the same question once for all, and stood at "Finding…" for
 // good (onceask.js). Their 1 s timer, run here by hand, has them ask again.
 import { test, expect, afterEach, setDefaultTimeout } from "bun:test";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setup, fakeMachine, fixture, makeCx, unsliced, Threads, H } from "./render-harness.js";
 import { fakeServers } from "./server-route.js";
@@ -187,6 +187,153 @@ test("with a program named that has no session, it does not look again by the ti
   p.tick(5000);
   await settle();
   expect(p.v.lookNo).toBe(no);
+});
+
+// m1's locate.sh from now on: held until the file go is there. began: there once it was started.
+function holdLocate() {
+  const { dir } = windowState().machines.get("m1").m;
+  const [held, began, go] = ["locate-held.sh", "began", "go"].map((f) => join(dir, f));
+  renameSync(join(dir, "locate.sh"), held);
+  writeFileSync(join(dir, "locate.sh"), `: > "${began}"; until [ -e "${go}" ]; do sleep 0.02; done; exec sh "${held}" "$@"\n`);
+  return { began, go };
+}
+
+test("a lookup that goes on slowly, each step within its time, is not taken for lost", async () => {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  // Herdr answers about the terminal after 25 s, and the command that finds the session takes as long.
+  let answer;
+  H.hcWait = new Promise((r) => { answer = r; });
+  p.v.resolve(p.cx);
+  await settle();
+  const no = p.v.lookNo;
+  const { began, go } = holdLocate();
+  later(25000);
+  p.tick();
+  answer();
+  expect(await waitFor(() => existsSync(began))).toBe(true);
+  later(25000);
+  p.tick();
+  await settle();
+  expect([p.v.lookNo, p.v.resolving, p.v.lost ?? null]).toEqual([no, true, null]);
+  writeFileSync(go, "");
+  expect(await waitFor(() => !p.v.resolving)).toBe(true);
+  expect([p.v.lookNo, p.v.res.kind]).toEqual([no, "found"]);
+});
+
+test("a server's start on a slow link, each step within its time, is not taken for lost", async () => {
+  let began = 0;
+  let up;
+  machine(() => false);
+  fake.down = 7;
+  // The terminal with the server starts after 25 s, and its hello takes another 25 s.
+  H.hcRunHook = () => { began++; return new Promise((r) => { up = () => { fake.down = 0; r(STARTED); }; }); };
+  const p = open();
+  expect(await waitFor(() => began === 1)).toBe(true);
+  later(25000);
+  p.tick();
+  const serve = H.rpcHook;
+  let said;
+  let hellos = 0;
+  H.rpcHook = (...a) => (hellos++ ? serve(...a) : new Promise((r) => { said = () => r(serve(...a)); }));
+  up();
+  expect(await waitFor(() => hellos === 1)).toBe(true);
+  later(25000);
+  p.tick();
+  await settle();
+  said();
+  expect(await waitFor(() => there(p))).toBe(true);
+  expect([began, p.v.lookNo, windowState().machines.get("m1").m.server]).toEqual([1, 1, true]);
+});
+
+test("a lookup that comes back after Retry does not take the tries Retry asked for", async () => {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  let answer;
+  let refuse;
+  H.hcWait = new Promise((r) => { answer = r; });
+  p.v.resolve(p.cx);
+  await settle();
+  // The link is gone for Retry's own lookup, and the one before it answers first.
+  H.hcWait = new Promise((_, no) => { refuse = no; });
+  H.hcWait.catch(() => {});
+  p.v.lost = { on: "m1", why: "gone", tries: 5 };
+  p.v.lostAsked = true;
+  p.v.lookAnew(p.cx);
+  await settle();
+  const calls = H.log.length;
+  answer();
+  expect(await waitFor(() => H.log.length > calls)).toBe(true);
+  await settle();
+  await settle();
+  refuse(new Error("m1 is not connected"));
+  expect(await waitFor(() => !p.v.resolving)).toBe(true);
+  expect(p.v.lost.tries).toBe(3);
+});
+
+test("the steps of an older lookup are no sign of the one that took its place", async () => {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  let answer;
+  H.hcWait = new Promise((r) => { answer = r; });
+  p.v.resolve(p.cx);
+  await settle();
+  H.hcWait = NEVER;
+  p.v.lookAnew(p.cx);
+  await settle();
+  const no = p.v.lookNo;
+  later(LOOK_STALL_MS + 1000);
+  const { log } = H;
+  const calls = log.length;
+  answer();
+  expect(await waitFor(() => log.length > calls)).toBe(true);
+  await settle();
+  p.tick();
+  expect(p.v.lookNo).toBeGreaterThan(no);
+});
+
+test("the read of a session's record is a step of a slow lookup too", async () => {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  // The command finds no record, after 25 s, and the read of the record itself takes as long.
+  const record = join(box.root, ".claude/sessions", `${PID}.json`);
+  rmSync(record);
+  let reads = 0;
+  const slow = () => { reads++; later(25000); p.tick(); return JSON.stringify({ pid: PID, sessionId: ID, cwd: CWD }); };
+  H.remoteFiles = { m1: Object.defineProperty({}, record, { get: slow, enumerable: true }) };
+  const { began, go } = holdLocate();
+  p.v.resolve(p.cx);
+  const no = p.v.lookNo;
+  expect(await waitFor(() => existsSync(began))).toBe(true);
+  later(25000);
+  p.tick();
+  writeFileSync(go, "");
+  expect(await waitFor(() => !p.v.resolving)).toBe(true);
+  expect([reads, p.v.lookNo, p.v.res.kind]).toEqual([1, no, "found"]);
+});
+
+test("a lookup whose commands all run out of time says so after 45 s, not after the last of them", async () => {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  // From now on each command on m1 fails after Herdr's 30 s. A new pane has nothing to show meanwhile.
+  let q = null;
+  const said = [];
+  const { root } = box;
+  Object.defineProperty(box, "root", { get() {
+    if (!q || said.length >= 2) return root;
+    later(31000);
+    q.tick();
+    said.push(q.v.res.unreachable ?? false);
+    throw new Error("it took longer than 30 s");
+  } });
+  q = open();
+  expect(await waitFor(() => said.length === 2)).toBe(true);
+  expect(said).toEqual([false, true]);
 });
 
 // What Herdr answers of m1/t4 while m1 does not get to answer for its terminals, with a shell at its
