@@ -16,8 +16,10 @@
 //
 // The WebSocket itself is written here (RFC 6455, text frames, no extensions), since Node has
 // no server for it built in: the handshake, masked frames from the client, fragments, ping, and
-// close. A message over WS_MAX (gpui-kit's own limit) closes the connection. Nothing here
-// writes a file.
+// close. A message over WS_MAX (gpui-kit's own limit) closes the connection. Any process on this
+// computer can open one, so what one may cost before its hello is bounded: HELLO_MAX bytes after
+// the handshake, HELLO_MS from there to the hello and twice that from the connect, and
+// HELLO_CONNS such connections at once. Nothing here writes a file.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer as httpServer } from "node:http";
 import { CREDITS, WS_OPS, checkWs, failure, idOf, reply, versionOf } from "./protocol.js";
@@ -27,6 +29,14 @@ export const WS_MAX = 8 * 1024 * 1024;
 export const HOST = "127.0.0.1";
 // How long a connection may go without a good hello.
 const HELLO_MS = 5000;
+// What a connection may send up to its hello, that one included: the bytes of every frame,
+// fragments and pings too. A frame that would pass it is refused by the length it announces.
+export const HELLO_MAX = 4096;
+// How many connections without a good hello stay open at once (one that sent no handshake yet, or
+// plain HTTP, counts too). A new one past that closes the oldest, the one likeliest never to say
+// it. Far more than the windows a person opens at once, since a link refused at its first try is
+// not tried again for minutes (localsrv.js), and still 256 KiB of messages at most.
+export const HELLO_CONNS = 64;
 
 // A frame from the server: final, unmasked.
 function frame(op, payload) {
@@ -39,14 +49,17 @@ function frame(op, payload) {
 }
 
 // Reads the client's frames from socket (after head, what came with the handshake): each whole
-// text message to onText; close, a bad frame or one too large to onEnd(code).
-function readFrames(socket, head, onText, onEnd, onPing) {
+// text message to onText; close, a bad frame or one too large to onEnd(code). gate: the
+// connection's { left, over }: the bytes it may still send before its hello (Infinity after it),
+// and whether it has ended. What comes after the end is let go unread.
+function readFrames(socket, head, gate, onText, onEnd, onPing) {
   let buf = head?.length ? Buffer.from(head) : Buffer.alloc(0);
   let parts = [];
   let partLen = 0;
   let open = false;
   const parse = () => {
     for (;;) {
+      if (gate.over) { buf = Buffer.alloc(0); parts = []; return; }
       if (buf.length < 2) return;
       const fin = (buf[0] & 0x80) !== 0;
       const op = buf[0] & 0x0f;
@@ -56,19 +69,20 @@ function readFrames(socket, head, onText, onEnd, onPing) {
       if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); at = 4; }
       else if (len === 127) {
         if (buf.length < 10) return;
-        if (buf.readUInt32BE(2) !== 0) { onEnd(1009); return; }
+        if (buf.readUInt32BE(2) !== 0) { onEnd(1009); continue; }
         len = buf.readUInt32BE(6);
         at = 10;
       }
       // A client's frames are masked (RFC 6455 5.1).
-      if (!masked) { onEnd(1002); return; }
-      if (len > WS_MAX || partLen + len > WS_MAX) { onEnd(1009); return; }
+      if (!masked) { onEnd(1002); continue; }
+      if (len > WS_MAX || partLen + len > WS_MAX || at + 4 + len > gate.left) { onEnd(1009); continue; }
       if (buf.length < at + 4 + len) return;
       const mask = buf.subarray(at, at + 4);
       const data = Buffer.from(buf.subarray(at + 4, at + 4 + len));
       for (let i = 0; i < data.length; i++) data[i] ^= mask[i & 3];
       buf = buf.subarray(at + 4 + len);
-      if (op === 0x8) { onEnd(1000); return; }
+      gate.left -= at + 4 + len;
+      if (op === 0x8) { onEnd(1000); continue; }
       if (op === 0x9) { onPing(data); continue; }
       if (op === 0xa) continue;
       if (op === 0x1 || op === 0x2 || (op === 0x0 && open)) {
@@ -85,17 +99,18 @@ function readFrames(socket, head, onText, onEnd, onPing) {
         continue;
       }
       onEnd(1002);
-      return;
     }
   };
-  socket.on("data", (d) => { buf = buf.length ? Buffer.concat([buf, d]) : d; parse(); });
+  socket.on("data", (d) => { if (gate.over) return; buf = buf.length ? Buffer.concat([buf, d]) : d; parse(); });
   parse();
 }
 
-// One connection: hello first, then requests, subscriptions and their pushes.
-function serveConn(socket, head, server, tokenOk, track) {
+// One connection: hello first, then requests, subscriptions and their pushes. known(): its hello
+// was good.
+function serveConn(socket, head, server, tokenOk, track, known) {
   let authed = false;
   let ended = false;
+  const gate = { left: HELLO_MAX, over: false };
   const subs = new Map();
   // The connection's own requests (index.js connection): cancel ends one of them, and the
   // connection's end all of them.
@@ -108,6 +123,7 @@ function serveConn(socket, head, server, tokenOk, track) {
   const end = (code = 1000) => {
     if (ended) return;
     ended = true;
+    gate.over = true;
     clearTimeout(helloTimer);
     const held = subs.size > 0;
     for (const s of subs.values()) s.close();
@@ -155,7 +171,9 @@ function serveConn(socket, head, server, tokenOk, track) {
         return;
       }
       authed = true;
+      gate.left = Number.POSITIVE_INFINITY;
       clearTimeout(helloTimer);
+      known();
     }
     if (!req) { write(JSON.stringify(failure(null, "bad_json", "the message is not JSON"))); return; }
     if (WS_OPS.includes(req.op)) {
@@ -182,14 +200,14 @@ function serveConn(socket, head, server, tokenOk, track) {
       // Its pushes carry the version the subscribe was sent in.
       sub.v = req.v;
       subs.set(sub.id, sub);
-      write(JSON.stringify(reply(req.id, { sub: sub.id, credits }, req.v)));
+      write(JSON.stringify(reply(req.id, { sub: sub.id, credits, ...sub.about }, req.v)));
       flush();
       return;
     }
     const { token: _token, ...rest } = req;
     track(requests.handle(rest).then(write));
   };
-  readFrames(socket, head, onText, end, (data) => { if (!ended) socket.write(frame(0xa, data)); });
+  readFrames(socket, head, gate, onText, end, (data) => { if (!ended) socket.write(frame(0xa, data)); });
 }
 
 // Listens on HOST, on a port the system picks. track(promise): each request while it runs (the
@@ -202,6 +220,20 @@ export function listenWs(server, { token = randomBytes(24).toString("hex"), trac
     return got.length === want.length && timingSafeEqual(got, want);
   };
   const http = httpServer((_req, res) => { res.writeHead(426, { "Content-Type": "text/plain" }); res.end("WebSocket only\n"); });
+  // The connections without a good hello, oldest first.
+  const strangers = new Set();
+  http.on("connection", (socket) => {
+    strangers.add(socket);
+    // One that never asks for the WebSocket, or was refused it and stays: serveConn's own wait for
+    // the hello starts at the handshake.
+    const wait = setTimeout(() => { if (strangers.has(socket)) socket.destroy(); }, 2 * HELLO_MS);
+    wait.unref?.();
+    socket.once("close", () => { clearTimeout(wait); strangers.delete(socket); });
+    if (strangers.size <= HELLO_CONNS) return;
+    const [oldest] = strangers;
+    strangers.delete(oldest);
+    oldest.destroy();
+  });
   http.on("upgrade", (req, socket, head) => {
     socket.on("error", () => {});
     const key = req.headers["sec-websocket-key"];
@@ -212,7 +244,7 @@ export function listenWs(server, { token = randomBytes(24).toString("hex"), trac
     const accept = createHash("sha1").update(key + GUID).digest("base64");
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     socket.setNoDelay(true);
-    serveConn(socket, head, server, tokenOk, track);
+    serveConn(socket, head, server, tokenOk, track, () => strangers.delete(socket));
   });
   return new Promise((resolve, reject) => {
     http.once("error", reject);

@@ -50,6 +50,16 @@ export function recordSession(text) {
   }
 }
 
+// What locate.sh session printed: { text (the record), id, file, copy }, or null when there is no
+// record there. id is the script's own reading of the record, and file and copy its answers for
+// that id, so they stand only where the record read as JSON names the same one.
+export function sessionLines(out) {
+  if (typeof out !== "string") return null;
+  const [id, file, copy, ...rest] = out.split("\n");
+  const text = rest.join("\n");
+  return text.trim() ? { text, id: recordSession(text) === id ? id : null, file: file || null, copy: copy || null } : null;
+}
+
 // What to do with a lookup result, given the session the pane shows now.
 //   r: { id, file } (file null when the id's transcript is not on disk yet), or null.
 //   cur: { id, file, guess } or null.
@@ -65,7 +75,9 @@ export function decide(r, cur) {
 }
 
 // The divider above a session that followed another in the same pane.
+// reason "back": the terminal went back to a session shown before, whose own start is not now.
 export function dividerLabel(s) {
+  if (s.reason === "back") return s.startedAt ? `Back to session · started ${fmtTime(s.startedAt)}` : "Back to session";
   if (s.clearAt) return `New session · /clear at ${fmtTime(s.clearAt)}`;
   return s.startedAt ? `New session · ${fmtTime(s.startedAt)}` : "New session";
 }

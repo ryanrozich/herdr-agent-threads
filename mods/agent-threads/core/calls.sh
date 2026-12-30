@@ -3,8 +3,10 @@
 # Usage: calls.sh [--tail] [--detail] [--page <in|out>:<from>:<max>] <transcript> <harness> <call id>...
 # Prints one JSON line per part found, by call id: {"id","k":"in","ts","in"} for the call (its
 # command, file, pattern or query, at most 400 characters) and {"id","k":"out","ts","err",
-# "out","lines"} for its result (at most 24 KB of text, and its whole line count). The panel
-# keeps these in memory only: nothing is written here, and nothing is saved.
+# "out","lines"} for its result (at most 24 KB of text, and its whole line count). A result of
+# 24,576 characters or more also has its whole length in characters as "chars", so a reader can
+# tell one that was cut from one that is exactly that long. The panel keeps these in memory only:
+# nothing is written here, and nothing is saved.
 # --tail reads only the transcript's last 4 MB, for the newest call of a group still running.
 # --detail (the Trajectory's detail) also prints each call's whole input as {"id","k":"whole",
 # "in","len"}: a shell call's command, a string input as it is, else the input as compact JSON,
@@ -22,6 +24,7 @@
 # With THREADS_ARGS=1 (the ATIF export, core/atif.js) it also prints each call's whole input
 # as {"id","k":"args","args"}: an object, a JSON value that is not one as {"value"}, a Codex
 # custom tool's text as {"input"}, or {"id","k":"args","unread":true} when it is not JSON.
+# OpenCode's input that is not an object is unread too, and a missing or null one prints no line.
 # Claude also carries a non-null original input as "raw" for Harbor's raw_arguments.
 # With THREADS_LINE_MAX=<bytes> (the ATIF export) a Claude Code, Codex or Pi line longer than that
 # is skipped, as the export's own reader skips it.
@@ -87,10 +90,10 @@ pick_ids() {
 # paged detail (THREADS_WHOLE=2) the whole of it.
 # The whole input for --detail: its text cut at 16,384 characters, and its whole length.
 # With --page, the part asked for is that page of it (page), and a result's line also says how
-# many characters the whole result has (outmore).
+# many characters the whole result has (outmore); so does one that fills the panel's 24 KB.
 whole='def page: ($ENV.THREADS_FROM | tonumber) as $f | .[$f:$f + ($ENV.THREADS_MAX | tonumber)];
 def whole($id): tostring as $w | {id: $id, k: "whole", in: (if $ENV.THREADS_PART == "in" then ($w | page) else $w[0:16384] end), len: ($w | length)};
-def outmore: if $ENV.THREADS_PART == "out" then {chars: length} else {} end;'
+def outmore: if $ENV.THREADS_PART == "out" or (($ENV.THREADS_WHOLE // "") as $w | $w != "1" and $w != "2" and 24576 <= length) then {chars: length} else {} end;'
 outcap='def outcap: if $ENV.THREADS_PART == "out" then page elif $ENV.THREADS_WHOLE == "2" then . elif $ENV.THREADS_WHOLE == "1" then (if length <= 4194304 then . else .[0:4194304] + "\n\n… (cut at 4,194,304 characters of \(length))" end) else .[0:24576] end;'
 case $harness in
   claude)
@@ -200,8 +203,8 @@ case $harness in
     ;;
   antigravity)
     # Antigravity: calls have no ids. "s<step>.<i>" is the planner step's i-th tool call, and
-    # its result is the GENERIC step at <step> + 1 + i, whose text starts with "Created At:" and
-    # "Completed At:" lines (the times; left out of the output). A status is read in any case.
+    # its result is the GENERIC or CODE_ACTION step at <step> + 1 + i, whose text may start with
+    # "Created At:" and "Completed At:" lines (the times; left out of the output). A status is read in any case.
     # A step still RUNNING or PENDING is no result yet: it prints no out line. A step with
     # status ERROR or FAILED failed (err true), and keeps its error when it has no text. Any
     # other status leaves err null: a DONE step does not say whether its command exited 0, so
@@ -220,7 +223,7 @@ case $harness in
              in: ((.args // {}) | if type == "object" then (.CommandLine // .Path // .query // .Query // .Url // .Message // .TaskId // tojson) else . end | tostring | .[0:400])},
             (select($ENV.THREADS_DETAIL == "1") | (.args // {}) | (if type == "object" and (.CommandLine | type) == "string" then .CommandLine elif type == "string" then . else tojson end) | whole($w.id)),
             (select($ENV.THREADS_ARGS == "1") | {id: $w.id, k: "args", args: ((.args // {}) | if type == "object" then . else {value: .} end)})
-        elif $l.type == "GENERIC" and ($l | st | . != "RUNNING" and . != "PENDING") then
+        elif ($l.type == "GENERIC" or $l.type == "CODE_ACTION") and ($l | st | . != "RUNNING" and . != "PENDING") then
           ($results[$l.step_index | tostring] // [])[] | . as $w
           | ($l | st | . == "ERROR" or . == "FAILED") as $failed
           | (($l.content // "") | tostring | split("\n")) as $lines

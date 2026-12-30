@@ -363,7 +363,12 @@ function utf8Len(s) {
   }
   return n;
 }
-const FENCE = /^\s*(`{3,}|~{3,})/;
+// A fence line at any indentation, as one in a list item is: its indent and its marks. A
+// backtick after backtick marks makes the line inline code, not a fence.
+const FENCE = /^(\s*)(`{3,}(?=[^`]*$)|~{3,})/;
+// Whether a line closes the fence `open` (a FENCE match): the same character, at least as many,
+// nothing after but space, and at most 3 columns further in than the opening line.
+const endsFence = (line, open) => closesFence(dropIndent(line, indentOf(open[1])), open[2]);
 // Pieces joined by sep into runs of at most max UTF-8 bytes (a longer piece alone). Each run's
 // length is kept as it grows: measuring the whole run again for every piece made a reply with
 // long tables cost more than Herdr's time for a draw.
@@ -374,12 +379,11 @@ function packed(pieces, sep, max) {
   let len = 0;
   for (const p of pieces) {
     const pLen = utf8Len(p);
-    if (!len) { chunk = [p]; len = pLen; }
+    if (!chunk.length) { chunk = [p]; len = pLen; }
     else if (len + sepLen + pLen > max) { out.push(chunk.join(sep)); chunk = [p]; len = pLen; }
     else { chunk.push(p); len += sepLen + pLen; }
   }
-  const last = chunk.join(sep);
-  if (last) out.push(last);
+  if (chunk.length) out.push(chunk.join(sep));
   return out;
 }
 // A Markdown table: lines that start with "|", the second of them a rule (TABLE_RULE).
@@ -435,9 +439,9 @@ export function mdChunks(md, max = MD_MAX) {
   let cur = [];
   let fence = null;
   for (const line of text.split("\n")) {
-    const f = line.match(FENCE);
-    if (f) { if (!fence) fence = f[1][0]; else if (f[1][0] === fence) fence = null; }
-    else if (!fence && !line.trim()) { if (cur.length) blocks.push(cur.join("\n")); cur = []; continue; }
+    if (fence) { if (endsFence(line, fence)) fence = null; }
+    else if (!line.trim()) { if (cur.length) blocks.push(cur.join("\n")); cur = []; continue; }
+    else fence = FENCE.exec(line);
     cur.push(line);
   }
   if (cur.length) blocks.push(cur.join("\n"));
@@ -459,7 +463,7 @@ function splitBlock(b, max) {
   let head;
   let foot = "";
   for (let i = 0; i < ls.length && at < 0; i++) {
-    if (PIPE_ROW.test(ls[i]) && i + 1 < ls.length && TABLE_RULE.test(ls[i + 1]) && ls[i + 1].includes("-")) {
+    if (PIPE_ROW.test(ls[i]) && i + 1 < ls.length && TABLE_RULE.test(ls[i + 1]) && ls[i + 1].includes("|")) {
       at = i;
       end = i + 2;
       while (end < ls.length && PIPE_ROW.test(ls[end])) end++;
@@ -468,7 +472,7 @@ function splitBlock(b, max) {
     const f = ls[i].match(FENCE);
     if (f) {
       let j = i + 1;
-      while (j < ls.length && ls[j].match(FENCE)?.[1][0] !== f[1][0]) j++;
+      while (j < ls.length && !endsFence(ls[j], f)) j++;
       if (j >= ls.length) return null;
       at = i;
       end = j + 1;
@@ -497,8 +501,8 @@ function wordsIn(ls, room) { return ls.flatMap((l) => (utf8Len(l) <= room ? [l] 
 export function escapeDollars(md) {
   let fence = null;
   return String(md ?? "").split("\n").map((line) => {
-    const f = line.match(FENCE);
-    if (f) { if (!fence) fence = f[1][0]; else if (f[1][0] === fence) fence = null; return line; }
+    if (fence) { if (endsFence(line, fence)) fence = null; return line; }
+    fence = FENCE.exec(line);
     if (fence || !line.includes("$")) return line;
     return line.split(/(`+[^`]*`+)/).map((part, i) => (i % 2 ? part : part.replace(/\\?\$/g, (m) => (m === "$" ? "\\$" : m)))).join("");
   }).join("\n");
@@ -712,9 +716,9 @@ export function replyBlocks(md) {
     cur = [];
   };
   for (const line of String(md ?? "").split("\n")) {
-    const f = line.match(FENCE);
-    if (f) { if (!fence) fence = f[1][0]; else if (f[1][0] === fence) fence = null; }
-    else if (!fence && !line.trim()) { flush(); continue; }
+    if (fence) { if (endsFence(line, fence)) fence = null; }
+    else if (!line.trim()) { flush(); continue; }
+    else fence = FENCE.exec(line);
     cur.push(line);
   }
   flush();
@@ -2316,8 +2320,10 @@ export function outLines(out, all = true, lines = 0) {
   const list = String(out ?? "").replace(/\r\n?/g, "\n").replace(/\n+$/, "").split("\n");
   if (list.length === 1 && list[0] === "") return { lines: [], total: 0, cut: false };
   const total = Math.max(list.length, Number(lines) || 0);
-  const shown = list.slice(0, all ? OUT.MAX : OUT.SHOW).map((l) => l.replace(/\t/g, "    ").slice(0, OUT.CHARS));
-  return { lines: shown, total, cut: total > shown.length };
+  const long = list.slice(0, all ? OUT.MAX : OUT.SHOW).map((l) => l.replace(/\t/g, "    "));
+  const shown = long.map((l) => l.slice(0, OUT.CHARS));
+  // clipped: a line is longer than the box keeps, so the rest of it is in the viewer only.
+  return { lines: shown, total, cut: total > shown.length, clipped: long.some((l) => l.length > OUT.CHARS) };
 }
 // The output box's height: its lines, or one line saying there are none, inside its padding
 // and 1 px border, 2 px above and below, and the Show all row when lines are left out or all
@@ -2765,6 +2771,8 @@ export function anchorPlan(pre, want, off, H) {
     if (pre[k] >= off) return { j: k, how: "top", lift: 0, slot: { i: k, h: Math.round(want + H - pre[k]) } };
     return { j: k, how: "center", lift: 0, slot: { i: k, h: Math.round(2 * (want - pre[k]) + H) } };
   }
+  // The start of the list: row 0's top at the top edge is that place, with nothing off.
+  if (want < 0.5) return { j: 0, how: "top", lift: 0 };
   const short = 1 - pre[1];
   let best = null;
   const take = (j, how, lift) => {
@@ -3511,12 +3519,17 @@ export function openCounts(o) {
   return [done.length ? `So far: ${done.join(" · ")}` : "", tokens];
 }
 // The newest prompt a person typed, by the rule that gives a turn the prompt bubble: their own
-// sender, not a command line, with text. Plain text, its whitespace collapsed. Null when none.
+// sender, not a command line, with text. Plain text, its whitespace collapsed, and no more of it
+// than NEWEST_MAX characters: the card shows two lines, and what a look found is kept as long as
+// its session (budget.js lookOf). Null when none.
+export const NEWEST_MAX = 2000;
 export function newestPrompt(turns) {
   for (let i = (turns?.length ?? 0) - 1; i >= 0; i--) {
     const t = turns[i];
     if (t?.sender?.kind !== "you" || t.cmd) continue;
-    const text = String(t.prompt ?? "").replace(/\s+/g, " ").trim();
+    const text = String(t.prompt ?? "").trimStart().slice(0, 4 * NEWEST_MAX).replace(/\s+/g, " ").slice(0, NEWEST_MAX)
+      // Never half a character at the cut.
+      .replace(/[\uD800-\uDBFF]$/, "").trimEnd();
     if (text) return { text, ts: t.ts ?? null };
   }
   return null;

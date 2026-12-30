@@ -42,14 +42,14 @@ import { keepsThinking, PROMPT_HEAD } from "../core/thinking.js";
 import { keepsSteps, subFile, STEPS_MAX } from "../core/steps.js";
 
 export const CAP = 1048576;
-export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image", "thinking", "steps"];
+export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image", "thinking", "steps", "export"];
 export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token", "cancelled", "timeout"];
 // Whether the same request is worth sending again, by code: no, later, or restart (start the
 // pull over, from open or from turns with no next).
 export const RETRY = { bad_json: "no", bad_request: "no", bad_version: "no", unknown_op: "no", bad_cursor: "restart", read_failed: "later", internal: "later", bad_token: "no", cancelled: "no", timeout: "later" };
 export const HARNESSES = ["claude", "codex", "opencode", "pi", "cursor", "antigravity"];
 // The kinds of push a subscription sends (server/index.js subscribe).
-export const PUSH_KINDS = ["appended", "updated", "replaced", "new", "ended"];
+export const PUSH_KINDS = ["appended", "updated", "replaced", "new", "ended", "matches"];
 // The bounds of the fields that take a number.
 export const MAX_IDS = 20;
 export const WAIT_MAX = 25000;
@@ -94,6 +94,10 @@ export const LEDGER_LISTS = 4;
 // An image request's page, in bytes of the image before base64 (server/image.js keeps to them).
 export const IMAGE_PAGE_MIN = 3072;
 export const IMAGE_PAGE_MAX = 720000;
+
+// The version of the trajectory form an export is in (core/atif.js ATIF_VERSION, which a client
+// has no use for beside it; test/server-export.test.js compares the two).
+export const ATIF = "ATIF-v1.7";
 
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
@@ -152,13 +156,26 @@ function sendersShape(list) {
   return null;
 }
 
+// A search's version and words, as the search op and a subscription's search have them.
+function searchWords(x) {
+  if ("sv" in x && x.sv != null && x.sv !== SEARCH_V) return { code: "bad_version", message: `this server's search is sv ${SEARCH_V}` };
+  if (!isStr(x.q) || !x.q) return bad("q must be a non-empty string");
+  return utf8Length(x.q) > MAX_Q ? bad(`q must be at most ${MAX_Q} bytes`) : null;
+}
+// subscribe's search: { q, sv? }. A key it does not have is refused in both versions.
+function searchShape(x) {
+  if (typeof x !== "object" || Array.isArray(x)) return bad("search must be an object or null");
+  for (const k of Object.keys(x)) if (k !== "q" && k !== "sv") return bad(`search has no key ${JSON.stringify(k).slice(0, 80)}`);
+  return searchWords(x);
+}
+
 // The fields each op takes, beside id, v, op and deadline_ms. Version 2 refuses any other.
 const ADDR = ["file", "harness", "db", "oid"];
 export const FIELDS = {
-  hello: ["hash", "versions", "client"],
+  hello: ["hash", "versions", "client", "stats"],
   open: [...ADDR, "wait_ms", "senders"],
-  turns: [...ADDR, "since", "next", "max", "wait_ms", "from", "limit", "summary", "after", "before"],
-  turn: [...ADDR, "n", "at", "tv"],
+  turns: [...ADDR, "since", "next", "max", "wait_ms", "from", "limit", "summary", "after", "before", "fill"],
+  turn: [...ADDR, "n", "at", "tv", "max"],
   detail: [...ADDR, "call", "tail", "rev", "next", "from", "max"],
   calls: [...ADDR, "ids", "tail"],
   follow: [...ADDR, "cursor", "wait_ms", "page"],
@@ -169,7 +186,8 @@ export const FIELDS = {
   image: [...ADDR, "u", "i", "at", "max"],
   thinking: [...ADDR, "ts", "prompt_head", "n"],
   steps: [...ADDR, "agent"],
-  subscribe: [...ADDR, "cursor", "credits"],
+  export: [...ADDR, "reasoning", "next", "export", "part", "at", "max"],
+  subscribe: [...ADDR, "cursor", "credits", "search"],
   unsubscribe: ["sub"],
   ack: ["upto"],
 };
@@ -222,6 +240,7 @@ export function check(req) {
   if (extra) return extra;
   if (req.op === "hello") {
     if ("client" in req && req.client != null && !isStr(req.client)) return bad("client must be a string");
+    if (req.stats != null && typeof req.stats !== "boolean") return bad("stats must be a boolean");
     return "hash" in req && req.hash != null && !isStr(req.hash) ? bad("hash must be a string") : null;
   }
   if (req.op === "cancel") return isId(req.target) ? null : bad("target must be a request's id");
@@ -249,12 +268,15 @@ export function check(req) {
       if (req.after != null && (req.from !== "end" || req.next != null)) return bad('after goes with from: "end" and no next');
       if (req.before != null && !(isInt(req.before) && req.before >= 2)) return bad("before must be an integer >= 2");
       if (req.before != null && (req.from !== "end" || req.next != null || req.after != null)) return bad('before goes with from: "end" and no next or after');
+      if (req.fill != null && !(isInt(req.fill) && req.fill >= MAX_MIN && req.fill <= CAP)) return bad(`fill must be an integer ${MAX_MIN}..${CAP}`);
+      if (req.fill != null && req.from !== "end") return bad('fill goes with from: "end"');
       return waitMs(req);
     }
     case "turn":
       if (!isInt(req.n) || req.n < 1) return bad("n must be an integer >= 1");
       if ("at" in req && req.at != null && !(isInt(req.at) && req.at >= 0)) return bad("at must be an integer >= 0");
       if ("tv" in req && req.tv != null && !(isInt(req.tv) && req.tv >= 0)) return bad("tv must be an integer >= 0");
+      if (req.max != null && !(isInt(req.max) && req.max >= MAX_MIN && req.max <= CAP)) return bad(`max must be an integer ${MAX_MIN}..${CAP}`);
       return null;
     case "calls":
       if (!Array.isArray(req.ids) || !req.ids.length || !req.ids.every((x) => isStr(x) && x)) return bad("ids must be a list of call ids");
@@ -298,20 +320,33 @@ export function check(req) {
       if (!isStr(req.agent) || !/^[0-9A-Za-z_-]{1,80}$/.test(req.agent)) return bad("agent must name the subagent");
       if (!subFile(req.file, req.harness, req.agent)) return bad("file must be a session's .jsonl");
       return null;
+    case "export":
+      // The export names its session "<db>#<oid>".
+      if (req.harness === "opencode" && req.oid.includes("#")) return bad("oid must have no # in it");
+      if (req.reasoning != null && typeof req.reasoning !== "boolean") return bad("reasoning must be a boolean");
+      if (req.next != null && !isStr(req.next)) return bad("next must be a string or null");
+      // A part is named with the export it is of: a step by its step_id, or a field by its name.
+      if (req.part != null && !(isInt(req.part) && req.part >= 1) && !(isStr(req.part) && req.part)) return bad("part must be a step_id or a field's name");
+      if (req.part != null && !isStr(req.export)) return bad("part needs export, as the page gave it");
+      if (req.part != null && req.next != null) return bad("part and next do not go together");
+      if (req.at != null && !(isInt(req.at) && req.at >= 0)) return bad("at must be an integer >= 0");
+      if (req.part == null && (req.at != null || req.export != null)) return bad("at and export go with part");
+      if (req.max != null && !(isInt(req.max) && req.max >= MAX_MIN && req.max <= CAP)) return bad(`max must be an integer ${MAX_MIN}..${CAP}`);
+      return null;
     case "follow":
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
       if (req.page != null && !(isInt(req.page) && req.page >= MAX_MIN && req.page <= CAP - PAGE_ROOM)) return bad(`page must be an integer ${MAX_MIN}..${CAP - PAGE_ROOM}`);
       return waitMs(req, true);
-    case "search":
-      if ("sv" in req && req.sv != null && req.sv !== SEARCH_V) return { code: "bad_version", message: `this server's search is sv ${SEARCH_V}` };
-      if (!isStr(req.q) || !req.q) return bad("q must be a non-empty string");
-      if (utf8Length(req.q) > MAX_Q) return bad(`q must be at most ${MAX_Q} bytes`);
+    case "search": {
+      const words = searchWords(req);
+      if (words) return words;
       if (!isStr(req.stream) || !req.stream || utf8Length(req.stream) > MAX_ID) return bad(`stream must be a non-empty string of at most ${MAX_ID} bytes`);
       if (!isInt(req.seq) || req.seq < 0) return bad("seq must be an integer >= 0");
       if ("after" in req && req.after != null && !(isInt(req.after) && req.after >= 0)) return bad("after must be an integer >= 0");
       if ("since" in req && req.since != null && !isCursor(req.since)) return bad("since must be a cursor or null");
       if ("limit" in req && req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= SEARCH_PAGE_MAX)) return bad(`limit must be an integer 1..${SEARCH_PAGE_MAX}`);
       return waitMs(req);
+    }
     case "ledger": {
       if ("lv" in req && req.lv != null && req.lv !== LEDGER_V) return { code: "bad_version", message: `this server's ledger is lv ${LEDGER_V}` };
       const f = req.filter;
@@ -369,10 +404,10 @@ export function wireTotals(t) {
 // bounds of its fields. ws: the WebSocket's three ops too, which a line does not have.
 export function capabilities(ws = false) {
   const caps = {
-    hello: { rev: 1, max_versions: MAX_VERSIONS },
+    hello: { rev: 2, max_versions: MAX_VERSIONS },
     open: { rev: 2, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, senders_max: SENDERS_MAX, rule_chars: RULE_CHARS },
-    turns: { rev: 3, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP, limit_max: LIMIT_MAX, limit_default: LIMIT_DEFAULT },
-    turn: { rev: 1 },
+    turns: { rev: 4, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP, limit_max: LIMIT_MAX, limit_default: LIMIT_DEFAULT },
+    turn: { rev: 2, max_min: MAX_MIN, max_max: CAP },
     detail: { rev: 2, max_min: MAX_MIN, max_max: CAP },
     calls: { rev: 1, max_ids: MAX_IDS },
     follow: { rev: 2, wait_max: WAIT_MAX, page_min: MAX_MIN, page_max: CAP - PAGE_ROOM },
@@ -383,8 +418,9 @@ export function capabilities(ws = false) {
     image: { rev: 1, max_min: IMAGE_PAGE_MIN, max_max: IMAGE_PAGE_MAX },
     thinking: { rev: 1, prompt_chars: PROMPT_HEAD },
     steps: { rev: 1, steps_max: STEPS_MAX },
+    export: { rev: 1, atif: ATIF, max_min: MAX_MIN, max_max: CAP },
   };
-  if (ws) Object.assign(caps, { subscribe: { rev: 1, credits_default: CREDITS, credits_max: CREDITS_MAX }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });
+  if (ws) Object.assign(caps, { subscribe: { rev: 2, credits_default: CREDITS, credits_max: CREDITS_MAX, sv: SEARCH_V, max_q: MAX_Q }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });
   return caps;
 }
 
@@ -403,7 +439,8 @@ export function capsOf(hello) {
 // kind, since, ok } (v the subscribe's) with kind appended or updated (ok: what turns { since } would answer),
 // replaced, new (ok.fresh: transcripts new in the folder) or ended (the file is gone); at most
 // `credits` pushes go out that the client has not acknowledged with ack { upto: seq }, which
-// has no reply; unsubscribe { sub } ends one. The first message on a connection is hello with
+// has no reply; unsubscribe { sub } ends one. With search: { q } the pushes are that search's
+// (kind matches, server/searchpush.js) in place of the session's turns. The first message on a connection is hello with
 // the token (bad_token otherwise).
 export const WS_OPS = ["subscribe", "unsubscribe", "ack"];
 export const CREDITS = 4;
@@ -420,7 +457,7 @@ export function checkWs(req) {
   if (a) return a;
   if (req.cursor != null && !isCursor(req.cursor)) return bad("cursor must be a cursor or null");
   if ("credits" in req && req.credits != null && !(isInt(req.credits) && req.credits >= 1 && req.credits <= CREDITS_MAX)) return bad(`credits must be an integer 1..${CREDITS_MAX}`);
-  return null;
+  return req.search != null ? searchShape(req.search) : null;
 }
 
 // detail names its call in `id`, the request's own id: so detail's call id travels as `call`

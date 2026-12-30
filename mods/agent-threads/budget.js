@@ -8,6 +8,8 @@
 // nothing. The same registry lets one read run at a time (takeRead) and lets a new copy of the
 // mod release what the copies it replaces still hold (releaseOlder).
 import { carryIds } from "./core/ids.js";
+import { turnSums } from "./core/turns.js";
+import { harnessOfFile } from "./harness.js";
 import { fileKey } from "./remote.js";
 
 const MiB = 1024 * 1024;
@@ -198,22 +200,36 @@ export const forgetSize = (s) => { META.delete(s); };
 // What the loading state says of a session that its turns do not: the file's last write
 // (mtime) and the newest prompt at its end (newest). The session's, not a pane's: the pane that
 // reads it looks once, for every pane on it (main.js openPeek). by: the read that looked: one that
-// was cut short (its pane closed) or failed is taken up by the next read, not by the same one. A
-// look that came in is not made again, so it is as old as its read's first chunk until the read
-// ends (openStat, newestPrompt). Weak, and nothing in it holds the session.
+// was cut short (its pane closed) or failed is taken up by the next read. While the read goes on
+// a look is made again (next), so a card that comes up late in a long read is not as old as the
+// read's first chunk: LOOK_EVERY ms after the last, and never sooner than ten times what reading
+// the file's end took, so on a slow connection the session itself is what is read. A read has one
+// such read of the end out at a time (out: whose has not answered); one that never answers holds
+// up its own read's looks, not the next read's. Weak, and nothing in it holds the session.
+export const LOOK_EVERY = 10000;
 const LOOKS = new WeakMap();
 export const lookOf = (s) => LOOKS.get(s) ?? null;
 export function openLook(s, by) {
   let k = LOOKS.get(s);
-  if (!k) LOOKS.set(s, (k = { by: null, peeked: false, mtime: null, newest: null }));
-  if (by) k.by = by;
+  if (!k) LOOKS.set(s, (k = { by: null, out: null, next: 0, peeked: false, mtime: null, newest: null }));
+  if (by) { Object.assign(k, { by, again: false }); lookRest(k, 0); }
   return k;
 }
+// The look k answered, or came to nothing, after ms.
+export function lookRest(k, ms) { k.next = clock() + Math.max(LOOK_EVERY, 10 * ms); }
 export const dropLook = (s) => { LOOKS.delete(s); };
-// Whether the read `by` is to look at s: nobody has, or an earlier read's look came to nothing.
+// The same file is read from the top again: what was found of it stays until the next look, which
+// is due at once.
+export function oldLook(s) {
+  const k = LOOKS.get(s);
+  if (k) k.again = true;
+}
+// Whether the read `by` is to look at s: nobody has, an earlier read's look came to nothing, or
+// the last one is old.
 export function lookDue(s, by) {
   const k = LOOKS.get(s);
-  return !k || (k.by !== by && !(k.peeked && k.mtime != null));
+  if (!k || k.again || (k.by !== by && !(k.peeked && k.mtime != null))) return true;
+  return k.out !== by && clock() >= k.next;
 }
 // When the session started, in ms: its first timed turn's time, also once a trim let it go. A time
 // that could not be read is NaN (turns.js), which is no time.
@@ -264,6 +280,11 @@ export function cutHead(s, k) {
   // The first timed turn to go is where the session started, whatever goes later.
   m.start ??= firstTime(went);
   const dropped = new Set(went);
+  // What the turns that went add to the counts so far (countsBefore), while every one is known.
+  // OpenCode's turns past the last settled one come again with the next read (core/turns.js
+  // rewindTail), so one of those is not counted here. A session server gives each turn once.
+  const kept = harnessOfFile(s.file) === "opencode" && !s.srv ? went.slice(0, s.settled ?? 0) : went;
+  if (!m.dropped || m.counts) m.counts = countTurns(kept, m.counts);
   // A repeated prompt keeps its count among the whole session's (core/ids.js), so pins match.
   m.ids = carryIds(went, s.turns, m.ids);
   s.version++;
@@ -361,6 +382,17 @@ export function mapKey(key, to) {
   if (n < 1) return null;
   return `${key.slice(0, m.index)}${m[1]}${x.si}:${n}${key.slice(m.index + m[0].length)}`;
 }
+// A pane's key after its list of sessions was put in another order (hold.js lastAgain): at gives a
+// session's new index for its old one, or null for one that went. Turns keep their numbers, so a
+// key with only its session's index ("tail:1", "sess:1", "day:0:...", "old:0:5") moves too. The
+// Pinned view's own rows are numbered by pin, not by session.
+export function seatKey(key, at) {
+  if (typeof key !== "string" || /^(pday|pins):/.test(key)) return key;
+  const m = /(^|:)(\d+)(?=:|$)/.exec(key);
+  if (!m) return key;
+  const si = at(Number(m[2]));
+  return si == null ? null : `${key.slice(0, m.index)}${m[1]}${si}${key.slice(m.index + m[0].length)}`;
+}
 // { shown, of } for a session trim() cut, else null; and the line the list shows over it.
 export function tailOf(s) {
   const d = META.get(s)?.dropped ?? 0;
@@ -377,6 +409,7 @@ export function openTail(s, k, start = null) {
   m.dropped = Math.max(0, Math.floor(k) || 0);
   m.gone = [0, 0];
   m.ids = null;
+  m.counts = null;
   if (m.dropped && start != null && Number.isFinite(start)) m.start = start;
   else delete m.start;
 }
@@ -416,9 +449,23 @@ export function growHead(s, older) {
   m.fixed += fixed;
   m.gone = m.dropped ? [Math.max(0, m.gone[0] - text), Math.max(0, m.gone[1] - fixed)] : [0, 0];
   m.ids = null;
+  m.counts = null;
   if (!m.dropped) delete m.start;
   return k;
 }
+// Whether a turn is one of the prompts the loading card counts: a person typed it.
+export const isPrompt = (t) => t.sender?.kind === "you" && !t.cmd;
+// The counts of turns read: { turns, prompts, sums (core/turns.js turnSums) }, added onto old,
+// the counts of the turns before them.
+function countTurns(turns, old = null) {
+  let prompts = old?.prompts ?? 0;
+  for (const t of turns) if (isPrompt(t)) prompts++;
+  return { turns: (old?.turns ?? 0) + turns.length, prompts, sums: turnSums(turns, 0, turns.length, old?.sums ?? null) };
+}
+// Those of the turns the session let go of, or null when none went or not all of them are known:
+// a session opened at its end never had its first turns, and one that took turns back (growHead)
+// starts from what it holds.
+export const countsBefore = (s) => (droppedOf(s) ? META.get(s)?.counts ?? null : null);
 // The fingerprint counts of the turns trim() let go (core/ids.js carryIds), or null.
 export const idsBefore = (s) => META.get(s)?.ids ?? null;
 export const tailNote = (t) => `This session is too large to show in full: showing the newest ${t.shown.toLocaleString()} of ${t.of.toLocaleString()} turns`;

@@ -11,6 +11,8 @@
 //
 // A turn's number can change when the way rows are built changes, so a pin keeps a
 // fingerprint: the prompt's time in seconds, a hash of its text, and a count for repeats.
+// n is the number in the whole session, or null in a pin made while only the session's tail
+// was read (main.js pinnedAll fills it in).
 
 import { reply, firstLine } from "./core/turns.js";
 import { turnIds, turnId } from "./core/ids.js";
@@ -50,14 +52,38 @@ export function pinsText(store, now = Date.now()) {
   return `${JSON.stringify({ version: 1, sessions: Object.fromEntries(kept) }, null, 1)}\n`;
 }
 
-// What another pane saved, with this pane's unsaved sessions on top.
-export function mergeDirty(fresh, ours, dirty) {
+// What the file holds now, with what this pane did to the pins of its unsaved sessions on top:
+// pin by pin, since another pane can have pinned, unpinned or read on in the same session. base
+// is the file as this pane last knew it, so what differs from it in ours is this pane's doing.
+export function mergePins(base, ours, fresh, dirty) {
   const sessions = { ...fresh.sessions };
   for (const k of dirty) {
-    if (ours.sessions[k]) sessions[k] = ours.sessions[k];
+    const rec = mergeSession(base.sessions[k], ours.sessions[k], fresh.sessions[k]);
+    if (rec) sessions[k] = rec;
     else delete sessions[k];
   }
   return { version: 1, sessions };
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function mergeSession(was, mine, now) {
+  // Nobody else changed them: this pane's, in its order.
+  if (same(was?.pins ?? [], now?.pins ?? [])) return mine;
+  const byId = (rec) => new Map((rec?.pins ?? []).map((p) => [p.id, p]));
+  const [old, own, there] = [byId(was), byId(mine), byId(now)];
+  // Unpinned on either side is unpinned; what either side added stays.
+  const pins = [...there.values()].filter((p) => own.has(p.id) || !old.has(p.id)).map((p) => (own.has(p.id) ? mergePin(old.get(p.id), own.get(p.id), p) : p));
+  for (const p of own.values()) if (!there.has(p.id) && !old.has(p.id)) pins.push(p);
+  return { at: Math.max(mine?.at || 0, now?.at || 0), pins };
+}
+// The pin as the file has it, with the fields this pane changed.
+function mergePin(was, mine, now) {
+  const out = { ...now };
+  for (const f of new Set([...Object.keys(was ?? {}), ...Object.keys(mine)])) {
+    if (same(was?.[f], mine[f])) continue;
+    if (f in mine) out[f] = mine[f];
+    else delete out[f];
+  }
+  return out;
 }
 
 // When a pin's turn was asked, for the Pinned view's time order: the turn's own time, or the
@@ -79,6 +105,10 @@ export function seenOf(turn) { return { len: reply(turn).length, fu: turn.follow
 export function newPin(turns, turn, now = Date.now(), before = null) {
   return { id: turnId(turns, turn, before), n: turn.n, text: firstLine(turn.prompt ?? "").slice(0, PIN_TEXT), at: now, seen: seenOf(turn) };
 }
+
+// The pin's turn as a sentence names it: its number in the whole session, or words for a pin
+// made while the session's numbers were not known yet (n is null until they are).
+export const pinName = (pin, words = "this turn") => (pin.n == null ? words : `#${pin.n}`);
 
 // gone: the session is fully read and the turn is not in it. loading: not read yet. beyond:
 // read, but the session keeps only its newest turns (budget.js trim let go of the first

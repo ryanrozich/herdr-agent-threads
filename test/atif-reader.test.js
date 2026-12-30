@@ -141,8 +141,8 @@ test("an OpenCode session longer than one read is exported whole, and not at all
   const env = standIn("sqlite3", `"$REAL" "$@"; r=$?\ncase "$*" in *":win"*) mv "${path}" "${path}.gone" ;; esac\nexit $r`);
   const gone = run(`${path}#ses_1`, "opencode", env);
   expect(gone.t).toBe(null);
-  expect(gone.code).toBe(1);
-  expect(gone.err).toContain("no turns");
+  expect(gone.code).toBe(3);
+  expect(gone.err).toContain("no transcript");
 }, 30000);
 
 // extract.sh reads a Cursor line of any length (the pane shows it whole). The export has a

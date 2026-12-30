@@ -108,9 +108,10 @@ export function coreHash(texts) {
 // ok says whether sessions can be read there: jq is the one tool that is required, and Node 18
 // or later does in its place (core/lines.sh then runs the jq programs under Node).
 const names = (x) => (Array.isArray(x) ? x.filter((n) => typeof n === "string" && /^[A-Za-z0-9_.+-]+$/.test(n)) : []);
+// Its first line: the lines after are the session server's (serverSaid).
 export function parseHello(stdout) {
   let j;
-  try { j = JSON.parse(String(stdout ?? "")); } catch { return null; }
+  try { j = JSON.parse(String(stdout ?? "").trim().split("\n")[0]); } catch { return null; }
   if (!j || typeof j !== "object" || Array.isArray(j)) return null;
   if (typeof j.home !== "string" || !j.home.startsWith("/")) return null;
   const home = j.home.replace(/\/+$/, "") || "/";
@@ -123,16 +124,16 @@ export function parseHello(stdout) {
 // folder), and the session server, whose .js run there under Node: server/ and the core/ files
 // it imports (core/turns.js, its core/held.js, core/read.js, core/burn.js and core/senders.js for
 // a session, core/ledger.js with its core/trajectory.js, core/words.js and core/ids.js for the
-// ledger op, and core/thinking.js and core/steps.js with its core/timing.js for the thinking and
-// steps ops; the mod's other core/*.js run here only).
+// ledger op, core/thinking.js and core/steps.js with its core/timing.js for the thinking and
+// steps ops, and core/atif.js for the export op; the mod's other core/*.js run here only).
 // test/remote-hello.test.js checks the list against the folders.
 export const REMOTE_FILES = [
   "locate.sh", "image.sh",
-  "core/burn.js", "core/calls.sh", "core/ends.pl", "core/extract-agy.jq", "core/extract-codex.jq", "core/extract-cursor.jq",
+  "core/atif.js", "core/burn.js", "core/calls.sh", "core/ends.pl", "core/extract-agy.jq", "core/extract-codex.jq", "core/extract-cursor.jq",
   "core/extract-pi.jq", "core/extract.jq", "core/extract.sh", "core/held.js", "core/ids.js", "core/ledger.js", "core/lines.pl", "core/lines.sh",
   "core/opencode-calls-v2.sql", "core/opencode-calls.sql", "core/opencode-read-v2.sql", "core/opencode-read.sql",
   "core/opencode.sh", "core/read.js", "core/remote.sh", "core/rpc.sh", "core/senders.js", "core/steps.js", "core/thinking.js", "core/timing.js", "core/trajectory.js", "core/turns.js", "core/words.js",
-  "server/daemon.js", "server/extract.js", "server/follow.js", "server/image.js", "server/index.js", "server/nojq.js", "server/protocol.js", "server/rpc.js", "server/searchindex.js", "server/serve.js", "server/watch.js", "server/ws.js",
+  "server/daemon.js", "server/export.js", "server/exportrun.js", "server/extract.js", "server/follow.js", "server/image.js", "server/index.js", "server/nojq.js", "server/protocol.js", "server/rpc.js", "server/searchindex.js", "server/searchpush.js", "server/serve.js", "server/watch.js", "server/ws.js",
 ];
 
 // Where the scripts for hash are kept on a machine whose home is home.
@@ -148,6 +149,23 @@ export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[!0-9a-f]*) exit 2 ;; 
 
 // The exec arguments that put texts ([name, text] pairs) in dir.
 export const bootArgs = (dir, hash, texts) => ["-c", BOOT, "sh", dir, hash, ...texts.flat()];
+// The same with the texts packed, for a slow link: sh -c UNBOOT sh <BOOT> <dir> <hash> <part> ...,
+// the parts one stream, in base64, of every name and text, each ended by the character 036, which
+// none has. One stream, since unpacking each text by itself runs four programs for each: a second
+// or more on a busy machine. UNBOOT splits it into BOOT's own arguments and hands over to BOOT, so
+// every check of the folder and of each name, and every write, is BOOT's and unchanged. It writes
+// nothing itself, and exits 4, before BOOT starts, when the stream does not unpack whole (a
+// machine without the tools): the texts are then sent as they are.
+export const UNBOOT = 'b=$1 d=$2 h=$3; shift 3; a=$(printf %s "$@" | base64 --decode 2> /dev/null | gzip -dc 2> /dev/null) || exit 4; set -f; IFS=$(printf "\\036"); exec sh -c "$b" sh "$d" "$h" $a';
+export const UNBOOT_NO = 4;
+// Packs the texts on this computer; packedBoot makes the arguments of what that printed, in parts
+// under the 128 KB Linux takes in one argument, or null when it is not base64.
+export const packArgs = (texts) => ["-c", 'printf "%s\\036" "$@" | gzip -9c | base64 | tr -d "\\n"', "sh", ...texts.flat()];
+export function packedBoot(dir, hash, stdout) {
+  const all = String(stdout ?? "").trim();
+  if (!/^[A-Za-z0-9+/=]+$/.test(all)) return null;
+  return ["-c", UNBOOT, "sh", BOOT, dir, hash, ...all.match(/.{1,65536}/g)];
+}
 
 // The mod's session server on a machine (server/, run through core/rpc.sh), protocol version 1
 // (the server also speaks 2, for other clients; the mod stays on 1).
@@ -168,6 +186,25 @@ export function parseServerHello(stdout, hash) {
   if (ok.hash !== hash) return { ok: false, why: "hash" };
   return { ok: true, gen: typeof ok.gen === "string" ? ok.gen : null, node: typeof ok.node === "string" ? ok.node : null, pid: Number.isInteger(ok.pid) ? ok.pid : null, caps: capsOf(ok) };
 }
+
+// What the session server said to the hello that went along with the machine's own (core/remote.sh
+// hello <hash> <request>): a list of one answer or two (a second only when it differs), each a
+// reply line, or the exit code core/rpc.sh ended with, as { code, stdout }. Empty when it was not
+// asked: the scripts were not in place.
+export function serverSaid(stdout) {
+  return String(stdout ?? "").trim().split("\n").slice(1, 3).map((l) => {
+    const code = /^\{"exit":(\d+)\}$/.exec(l)?.[1];
+    return code != null ? { code: Number(code), stdout: "" } : { code: 0, stdout: l };
+  });
+}
+
+// A reply core/rpc.sh packed (its -z): what this computer unpacks it with, in arguments of
+// imageArgs' size, or null for a plain one. Every reply line starts with "{".
+export const UNPACK = 'printf %s "$@" | base64 --decode | gunzip';
+export const packedArgs = (stdout) => (String(stdout ?? "").startsWith("gz:") ? ["-c", UNPACK, "sh", ...imageArgs(String(stdout).slice(3).trim())] : null);
+// The ops whose replies are asked for packed: not an image's, which is packed already, nor the
+// short ones.
+export const PACK_OPS = new Set(["turns", "follow", "turn", "calls", "detail", "search", "ledger", "thinking", "steps"]);
 
 // ---- pasted images of a session on another machine ----
 // The machine's session server gives each image in pages (op image, server/image.js); each page

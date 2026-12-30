@@ -620,7 +620,7 @@ function agyPrompt(l, emit) {
   emit({ k: "p", o: "human", t: cap(t), ...(truthy(at) ? { ts: at } : {}) });
 }
 function agyReply(l, emit) {
-  const t = alt(() => get(l, "content"), () => "");
+  const t = get(l, "status") === "PENDING" ? "" : alt(() => get(l, "content"), () => "");
   if (len(t) > 0) emit({ k: "t", t: cap(t) });
   const s = get(l, "step_index");
   const calls = alt(() => get(l, "tool_calls"), () => []);
@@ -636,7 +636,7 @@ function agyReply(l, emit) {
     emit({ k: "m", id: `step-${interp(s)}`, u: { i: n("input_tokens"), o: n("output_tokens"), cr: n("cache_read_tokens"), cc: 0 }, ...(truthy(at) ? { ts: at } : {}) });
   }
   if (get(l, "status") === "ERROR") emit({ k: "e", t: cap(tostr(alt(() => get(l, "error"), () => "error"))) });
-  if (len(alt(() => get(l, "content"), () => "")) > 0 && len(alt(() => get(l, "tool_calls"), () => [])) === 0) emit({ k: "d", ...(truthy(at) ? { ts: at } : {}) });
+  if (len(t) > 0 && len(alt(() => get(l, "tool_calls"), () => [])) === 0) emit({ k: "d", ...(truthy(at) ? { ts: at } : {}) });
 }
 function extractAgy(l, emit) {
   const ty = get(l, "type");
@@ -647,7 +647,7 @@ function extractAgy(l, emit) {
 // ---- calls.sh ----
 
 // calls.sh --page: the part asked for is one page of it, and a result's line says how many
-// characters the whole result has.
+// characters the whole result has. So does one that fills the 24 KB the panel reads.
 function page(s, env) {
   const f = Number(env.THREADS_FROM);
   return slice(s, f, f + Number(env.THREADS_MAX));
@@ -656,7 +656,7 @@ function whole(id, x, env) {
   const w = tostr(x);
   return { id, k: "whole", in: env.THREADS_PART === "in" ? page(w, env) : slice(w, 0, 16384), len: len(w) };
 }
-const outmore = (s, env) => (env.THREADS_PART === "out" ? { chars: len(s) } : {});
+const outmore = (s, env) => (env.THREADS_PART === "out" || (env.THREADS_WHOLE !== "1" && env.THREADS_WHOLE !== "2" && len(s) >= 24576) ? { chars: len(s) } : {});
 function outcap(s, env) {
   if (env.THREADS_PART === "out") return page(s, env);
   if (env.THREADS_WHOLE === "2") return s;
@@ -813,7 +813,7 @@ function callsAgy(l, emit, named, env, state) {
       if (env.THREADS_DETAIL === "1") emit(whole(w.id, isObj(a) && typeof get(a, "CommandLine") === "string" ? a.CommandLine : typeof a === "string" ? a : tojson(a), env));
       if (env.THREADS_ARGS === "1") emit({ id: w.id, k: "args", args: isObj(a) ? a : { value: a } });
     }
-  } else if (l.type === "GENERIC" && st !== "RUNNING" && st !== "PENDING") {
+  } else if ((l.type === "GENERIC" || l.type === "CODE_ACTION") && st !== "RUNNING" && st !== "PENDING") {
     for (const w of alt(() => (has(results, key) ? results[key] : null), () => [])) {
       const failed = st === "ERROR" || st === "FAILED";
       const lines = split(tostr(alt(() => get(l, "content"), () => "")), "\n");
