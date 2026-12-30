@@ -121,6 +121,47 @@ test("a lookup with no sign of life is made again by itself", async () => {
   expect(p.v.current()).toBe(shown);
 });
 
+test("the pane whose question was late looks again on its next tick, also when another pane has asked again before it", async () => {
+  let dead = true;
+  let asked = 0;
+  machine(() => { asked++; return dead; });
+  const p = open();
+  expect(await waitFor(() => asked === 1)).toBe(true);
+  const other = open();
+  await settle();
+  later(ASK_MS + 20000);
+  other.tick();
+  expect(await waitFor(() => asked === 2 && !p.v.resolving)).toBe(true);
+  // Herdr has ended p's lookup with its question: nothing of it runs to its end.
+  p.v.resolving = true;
+  p.v.lookAt = Date.now();
+  const no = p.v.lookNo;
+  p.tick();
+  expect([p.v.lookNo > no, p.v.res.unreachable, asked]).toEqual([true, true, 2]);
+  dead = false;
+});
+
+test("a lookup taken for lost that comes back after all changes nothing", async () => {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  // It hangs where Herdr is asked of the terminal, and answers that nothing runs there.
+  let answer;
+  H.hcWait = new Promise((r) => { answer = r; });
+  p.v.resolve(p.cx);
+  await settle();
+  expect(p.v.resolving).toBe(true);
+  H.hcWait = null;
+  later(LOOK_STALL_MS + 1000);
+  p.tick();
+  expect(await waitFor(() => !p.v.resolving)).toBe(true);
+  const res = p.v.res;
+  H.hcBy = { "m1/t4": "{}" };
+  answer();
+  await settle();
+  expect([p.v.res === res, p.v.lost ?? null, p.v.resolving]).toEqual([true, null, false]);
+});
+
 test("Retry looks again at once while the last lookup hangs", async () => {
   machine(() => false);
   const p = open();

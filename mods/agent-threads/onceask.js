@@ -62,12 +62,13 @@ export const LOOK_STALL_MS = 45000;
 const LOOK_STALL_MAX_MS = 360000;
 export const LOOK_LOST = "Herdr gave no answer to the lookup";
 // Whether v's lookup, begun or last heard of at v.lookAt, is lost. One that waits for a question under
-// way is as good as that question, which has a limit of its own.
+// way is as good as that question, which has a limit of its own. The pane whose question was late has lost
+// its lookup with it, also when another pane has asked again meanwhile.
 export function lookLost(v, key) {
   const late = Boolean(v.mem?.askLate);
   if (late) v.mem.askLate = false;
   if (!v.resolving) return false;
-  if (current(key)) { v.lookAt = Date.now(); return false; }
+  if (!late && current(key)) { v.lookAt = Date.now(); return false; }
   if (!late && Date.now() - (v.lookAt ?? 0) < Math.min(LOOK_STALL_MAX_MS, LOOK_STALL_MS * 2 ** (v.lookStalls ?? 0))) return false;
   v.lookStalls = (v.lookStalls ?? 0) + 1;
   return true;
