@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { apply, hiddenBy, matchPlace, searchHead, newSession, remarkSenders } from "../core/turns.js";
 import { CHUNK, READ_CHUNK, readSession } from "../core/read.js";
 import { turnBy } from "../core/held.js";
+import { turnIds } from "../core/ids.js";
 import { ALL_ROWS, agentWritesEnds, filterRows, ledgerItems, ledgerJoin, ledgerTotals, ledgerTurn, readingTurn, sessionHasEnds } from "../core/ledger.js";
 import { countSender, parseSenders } from "../core/senders.js";
 import { CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
@@ -360,6 +361,16 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // for the server's run, so a session let go of and named again is marked as it was.
   const senders = new Map();
   const timers = new Set();
+  // What hello answers with stats: counts, sizes and times since the server started, of no
+  // session by name. fresh: sessions read from nothing to their end (again: ones let go of
+  // since their last read), with their files' bytes. memory: requests for a session that found
+  // it read (had).
+  const born = now();
+  const fresh = { n: 0, again: 0, ms: 0, max_ms: 0, bytes: 0, failed: 0 };
+  const dropped = { n: 0, bytes: 0 };
+  let memory = 0;
+  const had = (e) => Boolean(e.s.loaded && !e.s.missing);
+  const stats = () => ({ up_ms: now() - born, fresh, memory, dropped, held: { n: sessions.size, bytes: [...sessions.values()].reduce((n, e) => n + heldBytes(e), 0) } });
   let closed = false;
   let subs = 0;
   let images = null;
@@ -396,7 +407,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!e) {
       const s = freshSession(req.file, req.harness, senders.get(req.file)?.rules ?? null);
       s.version = retired.has(req.file) ? retired.get(req.file) + 1 : 0;
-      e = { file: req.file, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0, tail: null, failed: false, marking: 0 };
+      e = { file: req.file, back: retired.has(req.file), spent: 0, done: null, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0, tail: null, failed: false, marking: 0 };
       sessions.set(req.file, e);
     }
     e.used = now();
@@ -418,7 +429,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     let next = null;
     for (const e of free) {
       const unused = t - e.used;
-      if (bytes > keepBytes && unused >= active) { bytes -= heldBytes(e); forget(e); }
+      if (bytes > keepBytes && unused >= active) { const held = heldBytes(e); bytes -= held; dropped.n++; dropped.bytes += held; forget(e); }
       else if (bytes > keepBytes) next ??= active - unused;
       else if (unused >= keepMs) index.forget(e);
     }
@@ -443,10 +454,26 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   function pull(e) {
     if (e.reading) { e.again = true; return e.reading; }
     e.reading = (async () => {
+      let t = 0;
       try {
         do {
           e.again = false;
+          t = now();
           await readTo(e, { now, restart: restartSession, onChunk: () => { e.failed = false; wake(e); } });
+          // From nothing: this file was not read to its end before (done: the base it then had).
+          // Its time is that of the tries that failed on the way too (spent).
+          if (e.done !== e.base && had(e)) {
+            e.done = e.base;
+            const ms = e.spent + now() - t;
+            e.spent = 0;
+            fresh.n++;
+            if (e.back) fresh.again++;
+            e.back = false;
+            fresh.ms += ms;
+            fresh.max_ms = Math.max(fresh.max_ms, ms);
+            // An OpenCode session is rows of a database, and its size a count of them.
+            if (e.harness !== "opencode") fresh.bytes += e.s.size ?? e.s.offset;
+          }
           // Read to its end: the tail has nothing the session lacks (tailOf).
           e.failed = false;
           if (e.s.loaded) e.tail = null;
@@ -454,6 +481,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       } catch (err) {
         // Kept until a read gets somewhere again, for a request the tail would answer (newest).
         e.failed = true;
+        if (e.done !== e.base) { fresh.failed++; e.spent += now() - t; }
         throw err;
       } finally {
         e.reading = null;
@@ -539,6 +567,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
 
   async function open(req, signal) {
     const e = entryOf(req);
+    if (had(e)) memory++;
     const ms = waitOf(req);
     const start = now();
     let marked = null;
@@ -576,6 +605,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
 
   async function turns(req, signal) {
     const e = entryOf(req);
+    // The first page only: the ones after it, and what is new since a cursor, are of the same
+    // look at the session.
+    if (had(e) && req.next == null && req.before == null && req.since == null) memory++;
     const end = req.from === "end";
     let from = 1;
     let version = null;
@@ -741,17 +773,39 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     return line;
   }
 
+  // The turn numbered n, or the one whose stable id (core/ids.js) is turn_id, whatever n says: a
+  // number can be of another turn by now. The first piece by id has the cursor its text is as of,
+  // so a client that has read further since knows to ask again. Of a session read to its end, an
+  // id among the turns held is answered from them; one that is not, only after what the file
+  // gained is read, and with loaded false when that read was not done in time, so "no such turn"
+  // is never said too early.
   async function turn(req, signal) {
     const e = entryOf(req);
-    if (!e.s.loaded && !e.reading) await pulled(e, WAIT_DEFAULT, signal);
+    const byId = () => turnIds(e.s.turns, [req.turn_id]).get(req.turn_id)?.n ?? null;
+    let n = req.n;
+    // Whether this request's own read was done in time. Not e.reading: on a session that is
+    // watched and grows, the next read is out as soon as this one ends.
+    let read = true;
+    if (req.turn_id != null) {
+      n = e.s.loaded ? byId() : null;
+      if (n == null) {
+        read = false;
+        await within(pull(e).then(() => { read = true; }), WAIT_DEFAULT, signal);
+        n = byId();
+      }
+    } else if (!e.s.loaded && !e.reading) await pulled(e, WAIT_DEFAULT, signal);
     if (signal?.aborted) return null;
     const s = e.s;
-    if (req.n > s.turns.length) return JSON.stringify(failure(req.id, "bad_request", `turn ${req.n} is past the last, ${s.turns.length}`, req.v));
+    const more = req.turn_id != null && !(req.at > 0) ? { cursor: cursorOf(s, GEN), ...state(e), ...(n == null && !read ? { loaded: false } : {}) } : {};
+    if (n == null) return JSON.stringify(reply(req.id, { n: null, json: "", at: 0, of: 0, tv: null, ...more }, req.v));
+    if (n > s.turns.length) return JSON.stringify(failure(req.id, "bad_request", `turn ${n} is past the last, ${s.turns.length}`, req.v));
     // A later piece (at past 0, with the tv the first piece gave) is cut from the text that piece
     // was, kept in e.snaps, even when the turn changed since; the first piece, or one whose text
     // is no longer kept, from the turn as it is now, with its version as tv.
-    const t = turnBy(s.turns, req.n);
-    const key = (v) => `${req.n}.${v}`;
+    const t = turnBy(s.turns, n);
+    // Kept under the id where that is how it is asked for: its number can be another turn's by the
+    // next piece, and two turns can have one version (sender rules mark many at once).
+    const key = (v) => `${req.turn_id ?? n}.${v}`;
     const old = (req.at ?? 0) > 0 && req.tv != null ? e.snaps.get(key(req.tv)) : undefined;
     const tv = old === undefined ? t.v : req.tv;
     const all = old ?? JSON.stringify(toWire(t));
@@ -763,7 +817,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     }
     const at = Math.min(req.at ?? 0, all.length);
     const max = req.max ?? CAP;
-    const room = max - 1 - Buffer.byteLength(JSON.stringify(reply(req.id, { n: req.n, json: "", at, of: all.length, tv }, req.v)));
+    const room = max - 1 - Buffer.byteLength(JSON.stringify(reply(req.id, { n, json: "", at, of: all.length, tv, ...more }, req.v)));
     // As many chars as fit once escaped; never half a surrogate pair.
     let len = Math.min(all.length - at, room);
     let line = "";
@@ -772,7 +826,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         const c = all.charCodeAt(at + len - 1);
         if (c >= 0xd800 && c <= 0xdbff) len--;
       }
-      line = JSON.stringify(reply(req.id, { n: req.n, json: all.slice(at, at + len), at, of: all.length, tv }, req.v));
+      line = JSON.stringify(reply(req.id, { n, json: all.slice(at, at + len), at, of: all.length, tv, ...more }, req.v));
       const size = Buffer.byteLength(line) + 1;
       if (size <= max || len <= 1) break;
       len = Math.max(1, Math.floor(len * (max - 1024) / size));
@@ -1458,7 +1512,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         return JSON.stringify(failure(id, code, message, v, more));
       }
       if (req.op === "hello") {
-        return JSON.stringify(reply(id, { server: "agent-threads", v, hash, gen: GEN, node: process.versions.node, pid: process.pid, cap: CAP, ops: OPS, methods: { search: SEARCH_V, ledger: LEDGER_V }, versions: VERSIONS, capabilities: capabilities(ws), codes: CODES, deadline_max: DEADLINE_MAX, pushes: ws ? PUSH_KINDS : [] }, v));
+        return JSON.stringify(reply(id, { server: "agent-threads", v, hash, gen: GEN, node: process.versions.node, pid: process.pid, cap: CAP, ops: OPS, methods: { search: SEARCH_V, ledger: LEDGER_V }, versions: VERSIONS, capabilities: capabilities(ws), codes: CODES, deadline_max: DEADLINE_MAX, pushes: ws ? PUSH_KINDS : [], ...(req.stats ? { stats: stats() } : {}) }, v));
       }
       if (req.op === "cancel") {
         const list = flights.get(req.target);

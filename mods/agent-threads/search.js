@@ -27,8 +27,9 @@
 // running one's place: its higher seq ends the older scan on the server, and the older fetch
 // resolves false. A fetch for the same query and a newer state waits for the running one
 // (wants is false), and the caller asks again after it (wait says how long until then).
-// leave(key, q) ends a running search for any other query, as when the field goes back to
-// words whose result is kept, or is cleared.
+// leave(key, q) ends a running search for any other query, as when the reader types on (the
+// next words are asked for after a pause, SEARCH_PAUSE_MS), when the field goes back to words
+// whose result is kept, or when it is cleared.
 // drop(key) lets go of a session's result and ends its running search (the session started
 // over: its turn numbers are another transcript's), and clear() does so for every session (the
 // pane closed).
@@ -41,6 +42,11 @@ const MAX_PAGES = 1000;
 const MAX_ROUNDS = 6;
 // How long a session's search is not asked again after one that failed or that just started, in ms.
 const GAP_MS = 1000;
+// How long the typing in the search field pauses before a server is asked, in ms: longer than
+// the gap between two letters of a quick, even hand. At 60 words a minute (5 letters a second)
+// the mean gap is already this long, so an ordinary uneven hand still asks for some half words,
+// each ended by the next letter. A longer pause would hold up every search's result by as much.
+export const SEARCH_PAUSE_MS = 200;
 // The sessions whose results are kept; past it the oldest is let go.
 const KEEP = 8;
 
@@ -169,8 +175,9 @@ export class ServerSearch {
   // Ends a running search for another query (the field moved on, or was cleared): it asks for
   // no further page and keeps no result, and what is kept for the session stays.
   leave(key, q) {
+    // It may be asked again at once: it brought no result, and going back to it is no write.
     const e = this.byKey.get(key);
-    if (e?.job && e.job.q !== q) e.job = null;
+    if (e?.job && e.job.q !== q) Object.assign(e, { job: null, asked: null });
   }
   drop(key) { this.byKey.delete(key); }
   clear() { this.byKey.clear(); }
