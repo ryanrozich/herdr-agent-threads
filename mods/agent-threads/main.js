@@ -2452,12 +2452,16 @@ export default class Threads extends View {
   setSenders(rules, list, count, cx = null) {
     this.senderCount = count;
     this.senderList = list;
+    const first = this.senderListVer == null;
     this.senderListVer = (this.senderListVer ?? 0) + 1;
     const ssig = JSON.stringify(rules.map((r) => [r.n, r.re.source, r.label]));
-    if (ssig !== (this.sendersSig ?? "[]")) {
+    const changed = ssig !== (this.sendersSig ?? "[]");
+    // The server's rows of the turns not held are marked by the rules too: asked for again. Also
+    // at the first rules read, if none: rows that came before were asked for without any
+    // (feedSenders), so they have the marks another client's rules gave them.
+    if (changed || first) for (const s of this.sessions ?? []) feedStale(s, 1);
+    if (changed) {
       this.sendersSig = ssig; this.senders = rules; this.sendersVer++; this.remark(cx);
-      // The server's rows of the turns not held are marked by the rules too: asked for again.
-      for (const s of this.sessions ?? []) feedStale(s, 1);
       // And so is which of a search's matches are hidden.
       if (this.query) this.askSearch(cx);
     }
@@ -4062,8 +4066,11 @@ export default class Threads extends View {
     const caps = capsOn(s.on);
     return droppedOf(s) + (this.olderAll(s) || sideOn(s, this) ? 0 : letGo(s, caps, this, false));
   }
-  // The sender rules as the settings file has them, for the server to mark the turns by.
+  // The sender rules as the settings file has them, for the server to mark the turns by. Null
+  // before any were read (also with a file that does not parse since the pane opened): none are
+  // sent then, and the session keeps those another client gave it.
   feedSenders() {
+    if (this.senderListVer == null) return null;
     const m = this.feedSendersMemo;
     if (m?.ver === this.senderListVer) return m.list;
     const list = (this.senderList ?? []).map((r) => ({ name: r.name, ...(r.prefix ? { prefix: r.prefix } : {}), ...(r.pattern ? { pattern: r.pattern } : {}), ...(r.on ? {} : { on: false }) }));
@@ -4073,7 +4080,8 @@ export default class Threads extends View {
   // The ones of them that run, for a search (search.js setRules).
   searchSenders() {
     const m = this.searchSendersMemo;
-    if (m?.ver === this.senderListVer) return m.list;
+    // With no m and no rules read yet both sides are undefined.
+    if (m && m.ver === this.senderListVer) return m.list;
     const list = (this.senderList ?? []).filter((r) => r.rule && r.on).map((r) => (r.prefix ? { prefix: r.prefix } : { pattern: r.pattern }));
     this.searchSendersMemo = { ver: this.senderListVer, list };
     return list;
