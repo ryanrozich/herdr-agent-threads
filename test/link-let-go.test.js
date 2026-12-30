@@ -156,9 +156,10 @@ test("a start one link has asked for goes on for the link that joined it, after 
   const gate = new Promise((r) => { free = r; });
   H.hcRunHook = async (on) => { if (on == null) await gate; return null; };
   await offWhen(v, cx, () => localStarts().length === 1);
-  const starts = windowState().serverStarts;
+  // The window's questions under way (onceask.js): this computer's start is looked up to be joined.
+  const { by } = windowState().asks;
   let joined = 0;
-  starts.get = (on) => { joined++; return Map.prototype.get.call(starts, on); };
+  by.get = (key) => { if (key === "start ") joined++; return Map.prototype.get.call(by, key); };
   const first = hellos();
   v.action("serverLocal", cx);
   expect(await waitFor(() => hellos() === first + 1)).toBe(true);
@@ -325,20 +326,14 @@ test("the link stays for an earlier session of this computer whose older turns a
   expect(link()).toBeNull();
 }, 60000);
 
-test("a start the build before a mod update has out is joined, not a throw", async () => {
+// Nothing tells whether that build's start still runs: one that had ended with its pane held every
+// pane at "Finding…" for good. One that does run costs nothing: Herdr refuses a second terminal of
+// the same name, and the one there is waited for (startServer).
+test("a start the build before a mod update has out is not waited for: the pane starts the server itself", async () => {
   localMachine();
-  let free = null;
   // As that build kept it: the bare promise of what its start gives.
-  const starts = new Map([[null, new Promise((r) => { free = r; })]]);
-  let looks = 0;
-  starts.get = (on) => { looks++; return Map.prototype.get.call(starts, on); };
+  const starts = new Map([[null, new Promise(() => {})]]);
   const { v } = localPane(fixture("--only", "3"), () => { windowState().serverStarts = starts; });
-  expect(await waitFor(() => looks > 0)).toBe(true);
-  await sleep(300);
-  // The lookup waits for that start, and starts none of its own.
-  expect(link().state).toBe("opening");
-  expect(localStarts()).toEqual([]);
-  free(false);
-  expect(await waitFor(() => onReader(v), 30000)).toBe(true);
-  expect(localStarts()).toEqual([]);
+  expect(await waitFor(() => onServer(v), 30000)).toBe(true);
+  expect(localStarts().length).toBe(1);
 }, 60000);
