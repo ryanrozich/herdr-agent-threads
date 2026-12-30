@@ -3843,7 +3843,8 @@ export default class Threads extends View {
     return {
       pane: this, caps: capsOn(s.on), live,
       ask: io ? (f) => this.heldAsk(io, cx, () => ask(f)) : ask,
-      big: (n) => this.serverTurn(s, addr, n, live),
+      // Each piece of a large turn is a sign of life of the read.
+      big: (n) => this.serverTurn(s, addr, n, () => { const on = live(); if (on) io?.beat(); return on; }),
       mark: (t) => markTurn(t, s.senders),
       sleep: (ms) => cx.sleep(ms),
       tick: () => { io?.beat(); if (!this.resting) cx.notify(); },
@@ -4608,7 +4609,7 @@ export default class Threads extends View {
               else { this.read(cx); cx.notify(); }
               await cx.sleep(250);
               // Whichever pane of the window reads it: a follow from the old cursor brings the same turns.
-              while ((this.reading || readerOf(s)?.reading || catching(s)) && !this.forgotten && this.current() === s) await cx.sleep(50);
+              while ((this.reading || readerOf(s)?.reading || (catching(s) && readerOf(s))) && !this.forgotten && this.current() === s) await cx.sleep(50);
               // A read that failed is made again after 1 s, then twice as long each time: the cursor
               // is still the old one, so the next follow answers at once. Any read that works, or
               // that is asked for meanwhile (Retry), ends the wait.

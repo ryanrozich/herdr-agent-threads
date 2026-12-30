@@ -93,8 +93,11 @@ export function winOf(s) {
   if (!w) WIN.set(s, (w = { out: false, fails: 0, wait: 0, floor: 0, land: null, by: null, at: 0, others: 0, halt: null }));
   return w;
 }
-// The session starts over, or is the local reader's again: no window, and no tail.
+// The session starts over, or is the local reader's again: no window, and no tail. An opening
+// that is out (reopen) is over with it, so the next read of s, in any pane, does not wait for it.
 export function forgetWin(s) {
+  const by = WIN.get(s)?.again;
+  if (by?.pane?.mem) letRead(s, by);
   WIN.delete(s);
   if (s) delete s.endTail;
 }
@@ -483,7 +486,7 @@ export function canPage(s, caps) {
 export function reach(s, n, land = null, by = null) {
   const cut = droppedOf(s);
   if (!Number.isInteger(n) || n < 1 || n > cut) return false;
-  Object.assign(winOf(s), { floor: n, land, by, at: by ? movesOf(by) : 0, fails: 0, wait: 0 });
+  Object.assign(winOf(s), { floor: n, land, by, at: by ? movesOf(by) : 0, fails: 0, wait: 0, others: 0 });
   return true;
 }
 // The reach ends: nothing is reached for, but the places of other panes that waited for it
@@ -904,6 +907,8 @@ function checkOne(p, s, cx) {
     if (!p.forgotten && !p.resting) cx.notify();
   });
 }
+// Lets go of the claim on s and of the window's read turn that the opening by holds.
+function letRead(s, by) { dropRead(by.pane.mem, by); releaseRead(by.pane.mem, s, by); }
 // Opens s, a session above the one pane p reads, again from its server, which is another one than
 // the turns it holds came from (or the file at its path is): into a copy that takes its place
 // once it is read, as the current session's own read does (main.js renew), so every pane on s
@@ -930,16 +935,18 @@ async function reopen(p, s, cx) {
   } catch {
     // As a page that failed: asked for again after the pause.
   } finally {
-    if (p.mem) { dropRead(p.mem, by); releaseRead(p.mem, s, by); }
+    if (p.mem) letRead(s, by);
     if (!p.reading) p.readWaiting = false;
     caughtUp(s, by);
     p.tellSharers(s);
   }
-  if (WIN.get(s) === w) return false;
+  // Its copy is not in s, so a window that is another one by now is another read's; or the
+  // window's guard cut s right after it.
+  if (WIN.get(s) === w || got == null) return false;
   // The count goes on in the new window: a page that comes ends it, and a server that is another
   // one in every reply does not have s opened again for ever.
   winOf(s).others = w.others;
-  return got != null;
+  return true;
 }
 // Whether paneCheck has something to do now for a session the pane shows: a page to ask for,
 // turns to let go, or a reach to end or land.

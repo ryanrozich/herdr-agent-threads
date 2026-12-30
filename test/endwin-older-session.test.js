@@ -2,7 +2,7 @@
 // whose file is another one. Nothing reads such a session, so the page before that finds it out
 // has it opened again (reopen), with every pane's turns, place and reach kept. One whose pages go
 // on being another server's stops being asked for after OTHER_TRIES until a reader asks again.
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setup, fakeMachine, makeCx, unsliced, H, Threads } from "./render-harness.js";
@@ -14,8 +14,16 @@ import { TEST_LIMIT_MS } from "./limits.js";
 
 setup();
 setDefaultTimeout(TEST_LIMIT_MS);
+// The clock, moved on by later(ms) for waits no test can sit through.
+const real = Date.now;
+let clock = null;
+function later(ms) {
+  const was = clock?.ahead ?? 0;
+  clock ??= spyOn(Date, "now").mockImplementation(() => real() + clock.ahead);
+  clock.ahead = was + ms;
+}
 const more = [];
-afterEach(() => { for (const v of more.splice(0)) v.close(); cleanup(); });
+afterEach(() => { clock?.mockRestore(); clock = null; for (const v of more.splice(0)) v.close(); cleanup(); });
 const runOf = (s) => parseSeq(s.cursor?.seq)?.gen;
 const free = (v, s) => idle(v, s) && !catching(s);
 
@@ -304,6 +312,88 @@ test("a pane that says it is updating is told when another pane's opening ends w
   release();
   expect(await waitFor(() => !catching(old))).toBe(true);
   expect([b.v.catchingUp(), b.v.shareDue]).toEqual([false, true]);
+});
+
+test("Home gets to the first turn though the server was replaced twice before, each time as the reader went away", async () => {
+  const { st, v, cx, old } = await above(300);
+  for (let i = 0; i < 2; i++) {
+    st.replace();
+    const g = held(oldId(old));
+    place(v, "0:2", "0:3");
+    v.readerMoved();
+    expect(await ticks(v, cx, () => g.hits === 1)).toBe(true);
+    place(v, "0:30", "0:31");
+    v.readerMoved();
+    g.release();
+    expect(await waitFor(() => free(v, old))).toBe(true);
+  }
+  expect(winOf(old).others).toBe(2);
+  st.replace();
+  v.action("first", cx);
+  expect(await ticks(v, cx, () => droppedOf(old) === 0 && free(v, old))).toBe(true);
+  expect(v.findTurn(v.sel).prompt).toBe("prompt 1");
+});
+
+test("Retry in another pane while the session is opened again reads it at once", async () => {
+  const { m, st, v, cx, old } = await above();
+  const b = await onOlder(m, oldId(old));
+  const g = held(oldId(old));
+  st.replace();
+  v.action("first", cx);
+  expect(await ticks(v, cx, () => g.hits === 1)).toBe(true);
+  expect(readerOf(old)).toBe(v);
+  b.v.retryRead(b.cx);
+  expect(await waitFor(() => old.loaded && old.turns.length >= 50 && !b.v.reading, 5000)).toBe(true);
+  // The opening is still out, and what it brings is dropped.
+  const turns = old.turns.slice();
+  g.release();
+  await sleep(200);
+  expect(old.turns.every((t, i) => t === turns[i])).toBe(true);
+});
+
+test("an opening that was dead when its answer came leaves the count of the one after it alone", async () => {
+  const { st, v, cx, old } = await above();
+  const g = held(oldId(old));
+  st.replace();
+  v.action("first", cx);
+  expect(await ticks(v, cx, () => g.hits === 1)).toBe(true);
+  // The computer slept an hour: another opening does the work.
+  later(3600e3);
+  expect(await ticks(v, cx, () => droppedOf(old) === 0 && free(v, old))).toBe(true);
+  expect(winOf(old).others).toBe(0);
+  g.release();
+  await sleep(200);
+  expect([winOf(old).others, prompts(old).length]).toEqual([0, 130]);
+});
+
+test("a large turn that comes in many slow pieces does not have its opening taken for dead", async () => {
+  const { st, v, cx, old, file } = await above();
+  st.max = 65536;
+  appendFileSync(file, turnLines(131, 132, { reply: () => "z".repeat(600000) }));
+  const hook = H.rpcHook;
+  let pieces = 0;
+  H.rpcHook = async (on, req) => {
+    const r = await hook(on, req.op === "turn" ? { ...req, max: 65536 } : req);
+    if (req.op === "turn") { pieces++; later(60000); }
+    return r;
+  };
+  st.replace();
+  v.action("first", cx);
+  expect(await ticks(v, cx, () => runOf(old) === "endwin-2" && free(v, old))).toBe(true);
+  expect(pieces).toBeGreaterThan(3);
+  expect(ends(st).filter((r) => r.before == null && r.file === older(st)[0].file).length).toBe(2);
+});
+
+test("a mark that a stopped read left on the session does not end another pane's follow", async () => {
+  const { m, v, old, file } = await above();
+  const b = await onOlder(m, oldId(old));
+  expect(b.v.current()).toBe(old);
+  winOf(old).again = {};
+  for (const k of [131, 132]) {
+    appendFileSync(file, turnLines(k, k));
+    expect(await waitFor(() => old.turns.at(-1).prompt === `prompt ${k}`)).toBe(true);
+  }
+  expect(v.forgotten).not.toBe(true);
 });
 
 test("the window's read turn of an opening that stopped in a call goes to the next pane after 150 s", async () => {
