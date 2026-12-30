@@ -1,0 +1,277 @@
+// bun test: a pane's lookup of a session on machine m1 whose answer never comes. Herdr ends a pane's
+// work without a word when the pane closes, or when it ran too long, so what it waited for never
+// settles. The window's other panes asked the same question once for all, and stood at "Finding…" for
+// good (onceask.js). Their 1 s timer, run here by hand, has them ask again.
+import { test, expect, afterEach, setDefaultTimeout } from "bun:test";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setup, fakeMachine, fixture, makeCx, unsliced, Threads, H } from "./render-harness.js";
+import { fakeServers } from "./server-route.js";
+import { TEST_LIMIT_MS } from "./limits.js";
+import { slug } from "../mods/agent-threads/session.js";
+import { windowState } from "../mods/agent-threads/budget.js";
+import { ASK_MS, LOOK_STALL_MS, askAnew, askOnce, askStep, asking, sweepAsks } from "../mods/agent-threads/onceask.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
+setup();
+const ID = "00000000-0000-4000-8000-000000000029";
+const CWD = "/w/shop";
+const PID = 99999995;
+const NEVER = new Promise(() => {});
+const STARTED = { code: 0, stdout: `${JSON.stringify({ address: "m1/s1", state: "live" })}\n`, stderr: "" };
+const realNow = Date.now;
+let views = [];
+let fake = null;
+afterEach(() => {
+  Date.now = realNow;
+  for (const v of views) { try { v.close(); } catch { /* closed already */ } }
+  views = [];
+  fake?.close();
+  fake = null;
+});
+const later = (ms) => { const at = Date.now() + ms - realNow(); Date.now = () => realNow() + at; };
+async function waitFor(f, n = 400) {
+  for (let i = 0; i < n; i++) { if (f()) return true; await new Promise((r) => setTimeout(r, 25)); }
+  return false;
+}
+// Machine m1 with one Claude Code session. hang(args): whether that call to m1 never answers.
+function machine(hang) {
+  const m = fakeMachine("m1");
+  const dir = join(m.root, ".claude/projects", slug(CWD));
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(join(m.root, ".claude/sessions"), { recursive: true });
+  copyFileSync(fixture("--only", "3"), join(dir, `${ID}.jsonl`));
+  writeFileSync(join(m.root, ".claude/sessions", `${PID}.json`), JSON.stringify({ pid: PID, sessionId: ID, cwd: CWD }));
+  fake = fakeServers();
+  const serve = fake.hook("m1");
+  H.rpcHook = (...a) => (hang(a) ? NEVER : serve(...a));
+  H.state = {
+    terminals: [{ address: "m1/t4", status: "idle", name: "claude" }],
+    panes: [{ pane: "a0", tab: "A", terminal: "m1/t4", program: { key: "claude", name: "Claude Code" } }, { pane: "p0", tab: "A", terminal: null, mod: "agent-threads" }],
+    props: { terminal: "m1/t4", debug: true }, shared: {},
+  };
+  H.hcBy = { "m1/t4": JSON.stringify({ foreground: { name: "claude", argv: ["claude"], pid: PID, cwd: CWD }, cwd: CWD }) };
+}
+function open() {
+  const v = unsliced(new Threads());
+  views.push(v);
+  const cx = makeCx();
+  v.init(H.state.props, cx);
+  return { v, cx, tick: (ms = 1000) => { for (const e of cx.everies) if (e.ms === ms) e.fn(cx); } };
+}
+const there = (p) => p.v.res?.kind === "found" && Boolean(p.v.current()?.loaded);
+const settle = () => new Promise((r) => setTimeout(r, 300));
+
+test("the pane that asked m1 closes before the answer: the one opened after it finds the session, and the one that waited too", async () => {
+  let dead = true;
+  let asked = 0;
+  machine(() => { asked++; return dead; });
+  const first = open();
+  expect(await waitFor(() => asked === 1)).toBe(true);
+  const waits = open();
+  await settle();
+  expect(waits.v.res.kind).toBe("resolving");
+  // Herdr ends the first one's work with it: its call never answers.
+  dead = false;
+  first.v.close();
+  const next = open();
+  for (const p of [waits, next]) p.tick();
+  expect(await waitFor(() => there(waits) && there(next))).toBe(true);
+});
+
+test("a question a pane's own work ended with is asked again once it is late, and the panes that wait go on", async () => {
+  let dead = true;
+  let asked = 0;
+  machine(() => { asked++; return dead; });
+  const p = open();
+  expect(await waitFor(() => asked === 1)).toBe(true);
+  const other = open();
+  await settle();
+  p.tick();
+  other.tick();
+  await settle();
+  expect(asked).toBe(1);
+  dead = false;
+  later(ASK_MS + 20000);
+  p.tick();
+  other.tick();
+  // The other one says so, and its 5 s timer looks again.
+  expect(await waitFor(() => other.v.res.kind !== "resolving")).toBe(true);
+  expect([other.v.res.unreachable ?? false, other.v.resolving]).toEqual([true, false]);
+  later(10000);
+  other.tick(5000);
+  expect(await waitFor(() => there(p) && there(other))).toBe(true);
+});
+
+test("a lookup with no sign of life is made again by itself", async () => {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  // The next lookup hangs in a step after the machine's answer.
+  const shown = p.v.current();
+  p.v.resolving = true;
+  p.v.lookAt = Date.now();
+  p.tick();
+  await settle();
+  expect(p.v.resolving).toBe(true);
+  later(LOOK_STALL_MS + 1000);
+  p.tick();
+  expect(await waitFor(() => !p.v.resolving)).toBe(true);
+  expect(p.v.res.kind).toBe("found");
+  expect(p.v.current()).toBe(shown);
+});
+
+test("the pane whose question was late looks again on its next tick, also when another pane has asked again before it", async () => {
+  let dead = true;
+  let asked = 0;
+  machine(() => { asked++; return dead; });
+  const p = open();
+  expect(await waitFor(() => asked === 1)).toBe(true);
+  const other = open();
+  await settle();
+  later(ASK_MS + 20000);
+  other.tick();
+  expect(await waitFor(() => asked === 2 && !p.v.resolving)).toBe(true);
+  // Herdr has ended p's lookup with its question: nothing of it runs to its end.
+  p.v.resolving = true;
+  p.v.lookAt = Date.now();
+  const no = p.v.lookNo;
+  p.tick();
+  expect([p.v.lookNo > no, p.v.res.unreachable, asked]).toEqual([true, true, 2]);
+  dead = false;
+});
+
+test("a lookup taken for lost that comes back after all changes nothing", async () => {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  // It hangs where Herdr is asked of the terminal, and answers that nothing runs there.
+  let answer;
+  H.hcWait = new Promise((r) => { answer = r; });
+  p.v.resolve(p.cx);
+  await settle();
+  expect(p.v.resolving).toBe(true);
+  H.hcWait = null;
+  later(LOOK_STALL_MS + 1000);
+  p.tick();
+  expect(await waitFor(() => !p.v.resolving)).toBe(true);
+  const res = p.v.res;
+  H.hcBy = { "m1/t4": "{}" };
+  answer();
+  await settle();
+  expect([p.v.res === res, p.v.lost ?? null, p.v.resolving]).toEqual([true, null, false]);
+});
+
+test("while Herdr does not say what runs in the terminal, a pane that found nothing looks again by itself", async () => {
+  machine(() => false);
+  const get = H.hcBy["m1/t4"];
+  // The answer of a link that is down: the terminal lives, and no word of its program.
+  H.hcBy = { "m1/t4": JSON.stringify({ address: "m1/t4", state: "live", cwd: "/w/elsewhere" }) };
+  const p = open();
+  expect(await waitFor(() => p.v.res.kind === "none")).toBe(true);
+  H.hcBy = { "m1/t4": get };
+  later(10000);
+  p.tick(5000);
+  expect(await waitFor(() => there(p))).toBe(true);
+});
+
+test("with a program named that has no session, it does not look again by the timer", async () => {
+  machine(() => false);
+  H.hcBy = { "m1/t4": JSON.stringify({ foreground: { name: "zsh", argv: ["zsh"], pid: PID, cwd: "/w/elsewhere" }, cwd: "/w/elsewhere" }) };
+  const p = open();
+  expect(await waitFor(() => p.v.res.kind === "none")).toBe(true);
+  const no = p.v.lookNo;
+  later(10000);
+  p.tick(5000);
+  await settle();
+  expect(p.v.lookNo).toBe(no);
+});
+
+test("Retry looks again at once while the last lookup hangs", async () => {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  p.v.resolving = true;
+  p.v.lookAt = Date.now();
+  p.v.lost = { on: "m1", why: "gone", tries: 3 };
+  p.v.lookAnew(p.cx);
+  expect(await waitFor(() => !p.v.resolving && !p.v.lost)).toBe(true);
+});
+
+test("what an older copy of the mod left under way in the window is not waited for", async () => {
+  machine(() => false);
+  windowState().machines = new Map([["m1", { ask: NEVER, at: Date.now() }]]);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+});
+
+test("the pane that has m1's session server started closes meanwhile: the panes after it start it anew", async () => {
+  let begun = 0;
+  let dead = true;
+  machine(() => false);
+  fake.down = 7;
+  H.hcRunHook = () => { begun++; if (dead) return NEVER; fake.down = 0; return STARTED; };
+  const first = open();
+  expect(await waitFor(() => begun === 1)).toBe(true);
+  const waits = open();
+  await settle();
+  expect([waits.v.res.kind, begun]).toEqual(["resolving", 1]);
+  dead = false;
+  first.v.close();
+  const next = open();
+  for (const p of [waits, next]) p.tick();
+  expect(await waitFor(() => there(waits) && there(next))).toBe(true);
+  expect(windowState().machines.get("m1").m.server).toBe(true);
+});
+
+test("a server's start that an older copy of the mod left in the window is not waited for", async () => {
+  machine(() => false);
+  fake.down = 7;
+  H.hcRunHook = () => { fake.down = 0; return STARTED; };
+  windowState().serverStarts = new Map([["m1", NEVER]]);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+});
+
+test("a hello to m1's session server that gets lost is asked again before the pane does without that server", async () => {
+  let hellos = 0;
+  machine(() => false);
+  const serve = H.rpcHook;
+  H.rpcHook = (on, req) => (req?.op === "hello" && ++hellos <= 2 ? { code: 255, stdout: "", stderr: "lost" } : serve(on, req));
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  expect(windowState().machines.get("m1").m.server).toBe(true);
+});
+
+test("askOnce: one run for all while it is under way, a slow step gives it more time, and a late answer is nobody's", async () => {
+  const w = windowState();
+  const owner = {};
+  w.panes.add(owner);
+  const ends = [];
+  let runs = 0;
+  const start = () => { runs++; return new Promise((r) => ends.push(r)); };
+  const a = askOnce("k", start, { owner, lost: "lost" });
+  expect(askOnce("k", start)).toBe(a);
+  expect(asking(a)).toBe(true);
+  askStep("k", 180000);
+  later(ASK_MS + 1000);
+  sweepAsks();
+  expect(asking(a)).toBe(true);
+  later(180000);
+  expect(asking(a)).toBe(false);
+  const b = askOnce("k", start, { owner });
+  expect([b === a, runs]).toEqual([false, 2]);
+  sweepAsks();
+  expect(await a).toBe("lost");
+  // The first run's answer comes after all: the second is still the one under way.
+  ends[0]("old");
+  await settle();
+  expect(askOnce("k", start)).toBe(b);
+  // Set aside (Retry), it still answers those who wait, or is taken for lost.
+  askAnew("k");
+  const c = askOnce("k", start, { owner });
+  expect(c === b).toBe(false);
+  w.panes.delete(owner);
+  sweepAsks();
+  expect([await b, await c, runs]).toEqual([null, null, 3]);
+});
