@@ -1169,9 +1169,12 @@ export const chunkIn = (v) => v.current()?.offset > 0 && v.opening?.peek === v.c
 export async function openingPane(file, holdAt = () => true) {
   let hold = holdAt;
   const waiting = [];
+  // The first read can end before paneWith returns: until then every step waits.
+  let pane = null;
   const { v, cx } = await paneWith(file, (cx) => {
-    cx.sleepHook = () => (hold(v) ? new Promise((r) => waiting.push(r)) : new Promise((r) => setTimeout(r, 0)));
+    cx.sleepHook = () => (!pane || hold(pane) ? new Promise((r) => waiting.push(r)) : new Promise((r) => setTimeout(r, 0)));
   }, 0);
+  pane = v;
   await until(() => v.current() && v.reading, "the read");
   draw(v, cx);
   const go = (f) => { hold = f; for (const r of waiting.splice(0)) r(); };
