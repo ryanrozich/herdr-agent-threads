@@ -52,14 +52,38 @@ export function pinsText(store, now = Date.now()) {
   return `${JSON.stringify({ version: 1, sessions: Object.fromEntries(kept) }, null, 1)}\n`;
 }
 
-// What another pane saved, with this pane's unsaved sessions on top.
-export function mergeDirty(fresh, ours, dirty) {
+// What the file holds now, with what this pane did to the pins of its unsaved sessions on top:
+// pin by pin, since another pane can have pinned, unpinned or read on in the same session. base
+// is the file as this pane last knew it, so what differs from it in ours is this pane's doing.
+export function mergePins(base, ours, fresh, dirty) {
   const sessions = { ...fresh.sessions };
   for (const k of dirty) {
-    if (ours.sessions[k]) sessions[k] = ours.sessions[k];
+    const rec = mergeSession(base.sessions[k], ours.sessions[k], fresh.sessions[k]);
+    if (rec) sessions[k] = rec;
     else delete sessions[k];
   }
   return { version: 1, sessions };
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function mergeSession(was, mine, now) {
+  // Nobody else changed them: this pane's, in its order.
+  if (same(was?.pins ?? [], now?.pins ?? [])) return mine;
+  const byId = (rec) => new Map((rec?.pins ?? []).map((p) => [p.id, p]));
+  const [old, own, there] = [byId(was), byId(mine), byId(now)];
+  // Unpinned on either side is unpinned; what either side added stays.
+  const pins = [...there.values()].filter((p) => own.has(p.id) || !old.has(p.id)).map((p) => (own.has(p.id) ? mergePin(old.get(p.id), own.get(p.id), p) : p));
+  for (const p of own.values()) if (!there.has(p.id) && !old.has(p.id)) pins.push(p);
+  return { at: Math.max(mine?.at || 0, now?.at || 0), pins };
+}
+// The pin as the file has it, with the fields this pane changed.
+function mergePin(was, mine, now) {
+  const out = { ...now };
+  for (const f of new Set([...Object.keys(was ?? {}), ...Object.keys(mine)])) {
+    if (same(was?.[f], mine[f])) continue;
+    if (f in mine) out[f] = mine[f];
+    else delete out[f];
+  }
+  return out;
 }
 
 // When a pin's turn was asked, for the Pinned view's time order: the turn's own time, or the
