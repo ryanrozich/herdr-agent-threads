@@ -430,6 +430,9 @@ const ROOM_WEIGHT = 1000;
 const ROOM_FIRST = 400;
 const ROOM_STILL = 200;
 const ROOM_WAIT = 1500;
+// On the way back from the bottom of the tab the Chat and the new pane are drawn anew together,
+// and the width it was split at held for 170 ms on the rig: the first width must hold this long.
+const ROOM_BACK = 600;
 // How long the Trajectory pane's width stays held (threads.trajWidth) after the probe ends: the
 // fitted width's resize, and the pane measuring it.
 const TRAJ_W_HOLD = 1500;
@@ -6462,8 +6465,8 @@ export default class Threads extends View {
     const at = Date.now();
     const w = shared(WIDTH_KEY)?.[a.made];
     const late = at - a.probeAt > ROOM_WAIT;
-    if (Number.isFinite(w) && a.seen?.w !== w) a.seen = { w, at };
-    const still = a.seen && at - a.seen.at >= ROOM_STILL && at - a.probeAt >= ROOM_FIRST;
+    if (Number.isFinite(w) && a.seen?.w !== w) a.seen = { w, at, hold: a.want && !a.seen ? ROOM_BACK : ROOM_STILL };
+    const still = a.seen && at - a.seen.at >= a.seen.hold && at - a.probeAt >= ROOM_FIRST;
     if (!still && !late) {
       if (cx?.timer && !this.roomTimer) { this.roomTimer = true; this.after(cx, 50, (cx) => { this.roomTimer = false; this.settleSplit(cx); }); }
       return;
@@ -6477,7 +6480,13 @@ export default class Threads extends View {
     // Not measured in time: the width asked for, as before.
     if (!a.seen) { run("layout.resize", { id: a.made, px: a.px }); return; }
     const me = this.me();
-    const fit = trajFit(a.chat, a.want ?? a.px, a.seen.w + PANE_FRAME, this.trajKeep(me, a.made));
+    const room = a.seen.w + PANE_FRAME;
+    const keep = this.trajKeep(me, a.made);
+    // Back from the bottom of the tab (openTraj): the width it had, as far as the terminals have
+    // it to give. The Chat gives no more for it than for any other Inspector.
+    const want = a.want ? Math.max(a.px, Math.min(a.want, room - keep)) : a.px;
+    // A Chat under TRAJ_SPLIT_MIN is not cut in two for one: with no more room, it shows it itself.
+    const fit = a.want && a.chat < TRAJ_SPLIT_MIN && want < Math.min(a.want, TRAJ_SPLIT_MIN) ? null : trajFit(a.chat, want, room, keep);
     if (!fit) {
       // At a px it gives no weight to its neighbour as it closes (Herdr gives a closed pane's
       // weight to the pane before it, the Chat).
@@ -15340,9 +15349,10 @@ export default class Threads extends View {
     // Last left along the bottom: it opens there (dock.js).
     if (cx && !this.splitAsk && this.dockOpen(cx)) return true;
     const me = this.me();
-    // Back from the bottom of the tab (dock.js) a Chat of any width gets it at its right: the
-    // terminals gave the room, and give it again (settleTraj's fit has the last word).
-    const aside = this.dockAsk === "right";
+    // Back from the bottom of the tab (dock.js) a Chat of any width gets it at its right again, on
+    // the room of the terminals beside it (settleTraj). Not one under its column: nothing is
+    // measured there.
+    const aside = this.dockAsk === "right" && !this.stacked();
     if (!me || (this.pw() < TRAJ_SPLIT_MIN && !aside)) { this.enterTraj(); return true; }
     if (this.splitAsk) return true;
     // The kept width, or TRAJ_COL, held to what the Chat can give (its 240 px floor). The
@@ -15484,9 +15494,9 @@ export default class Threads extends View {
         return false;
       }
     }
-    // A Chat opened by a dock move sends nothing until it is back on the turn it had (keepLand):
-    // before that it is on its newest, and the Inspector would leave its row for that turn.
-    if (!this.trajPane && (this.keepBack || this.keepPlace)) return false;
+    // A Chat a dock move opened is on its newest turn first: sent, it would take the Inspector off
+    // its row.
+    if (!this.trajPane && this.keepDue()) return false;
     const mine = this.trajPane ? this.turnOfRow(this.tsel) : this.sel;
     // Sent again when another turn comes in under the same number (its id), and not before the
     // turn is read: an entry with no id is left by the other pane.
@@ -15861,6 +15871,7 @@ export default class Threads extends View {
   trajFrame(cx) {
     const t = theme();
     if (this.refusedNow()) return v_flex().id("threads-root").track_focus(this.h).on_key_down((e, cx) => this.key(e, cx)).size_full().bg(t.background).text_color(t.foreground).text_size(13).child(this.refusedView(t));
+    if (this.dockSaw) this.dockSeat();
     // The column beside the Trajectory's pane, kept for its close (shareWidth).
     if (this.trajPane) { const col = this.pinnedPaneOpen(); if (col) this.colId = col.pane; }
     const w = this.pw();

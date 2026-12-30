@@ -53,6 +53,24 @@ test("the step selected in the Inspector is selected in the pane along the botto
   expect([bottom.v.trajDock, bottom.v.tsel]).toEqual(["bottom", step]);
 });
 
+test("a pane along the bottom that does not know its session yet selects the row once it does", async () => {
+  const w = await tab();
+  const row = w.insp.v.ledgerRows().filter((r) => r.kind === "trh").at(-2).key;
+  w.insp.v.tsel = row;
+  const from = H.log.length;
+  press(w, w.insp, "e");
+  const bottom = await w.mount("n1", runs(from, "pane.split")[0].props);
+  const { v, cx } = bottom;
+  w.as(bottom);
+  const sessions = v.sessions;
+  v.sessions = [];
+  v.dockTick(cx);
+  expect(v.tsel ?? null).toBe(null);
+  v.sessions = sessions;
+  for (let k = 0; k < 3; k++) frame(v, cx);
+  expect(v.tsel).toBe(row);
+});
+
 test("a turn that comes in after the move is selected in a list that followed, and not in one whose reader had left its newest", async () => {
   for (const left of [false, true]) {
     const w = await tab();
@@ -77,7 +95,7 @@ test("a Chat opened again by the move does not send its newest turn to the Inspe
   const keys = v.turnKeys(v.rows());
   for (const wait of ["keepBack", "keepPlace"]) {
     delete H.state.shared["threads.turnSel"];
-    Object.assign(v, { sel: keys.at(-1), selSent: null, [wait]: { sessions: [] } });
+    Object.assign(v, { sel: keys.at(-1), selSent: null, [wait]: { at: Date.now(), sessions: [] } });
     w.as(w.chat);
     v.syncSel();
     expect([wait, sent()]).toEqual([wait, null]);
@@ -88,8 +106,64 @@ test("a Chat opened again by the move does not send its newest turn to the Inspe
   }
 });
 
-test("e along the bottom brings the Inspector back to the right of a Chat of 460 px, at the width it was widened to", async () => {
-  const w = await tab({ width: 460, dock: "bottom" });
+test("a Chat opened again by the move sends the turn its reader picks while it still waits for its place, and its newest when that never comes", async () => {
+  const w = await tab();
+  const { v } = w.chat;
+  const sent = () => H.state.shared["threads.turnSel"]?.t4?.key ?? null;
+  const keys = v.turnKeys(v.rows());
+  w.as(w.chat);
+  delete H.state.shared["threads.turnSel"];
+  Object.assign(v, { sel: keys[0], follow: false, selSent: null, keepBack: { at: Date.now(), sessions: [] } });
+  v.syncSel();
+  expect(sent()).toBe(keys[0]);
+  Object.assign(v, { sel: keys.at(-1), follow: true, keepBack: { at: Date.now() - 31000, sessions: [] } });
+  v.syncSel();
+  expect(sent()).toBe(keys.at(-1));
+});
+
+test("a row the list's follow selected is still the follow's in the pane along the bottom, so a Chat that follows goes on following", async () => {
+  for (const auto of [true, false]) {
+    const w = await tab();
+    const row = w.insp.v.ledgerRows().filter((r) => r.kind === "trh").at(-2).key;
+    Object.assign(w.insp.v, { tsel: row, tselAuto: auto ? row : null });
+    delete H.state.shared["threads.turnSel"];
+    const from = H.log.length;
+    press(w, w.insp, "e");
+    const bottom = await w.mount("n1", runs(from, "pane.split")[0].props);
+    w.as(bottom);
+    bottom.cx.flush(200);
+    frame(bottom.v, bottom.cx);
+    bottom.v.trajOpen = true;
+    bottom.v.syncSel();
+    expect([bottom.v.tsel, H.state.shared["threads.turnSel"].t4.auto ?? false]).toEqual([row, auto]);
+  }
+});
+
+test("a row of a session the new pane does not show is dropped for its newest turn, and one of a session under another number is found", async () => {
+  for (const gone of [true, false]) {
+    const w = await tab();
+    const { v } = w.insp;
+    const heads = v.ledgerRows().filter((r) => r.kind === "trh").map((r) => r.key);
+    const id = v.sessions[0].id;
+    // As after a /clear: the old pane had another session above, or the selected row's own is that one.
+    v.keySessions = () => [{ id: "before-clear", dropped: 0 }, { id, dropped: 0 }];
+    const own = heads[1];
+    Object.assign(v, { tsel: gone ? own : own.replace(/^0:/, "1:"), tnewest: heads.at(-1).replace(/^0:/, "1:"), tfollow: false });
+    const from = H.log.length;
+    press(w, w.insp, "e");
+    const bottom = await w.mount("n1", runs(from, "pane.split")[0].props);
+    w.as(bottom);
+    bottom.cx.flush(200);
+    for (let k = 0; k < 3; k++) frame(bottom.v, bottom.cx);
+    expect([gone, bottom.v.tsel]).toEqual([gone, gone ? heads.at(-1) : own]);
+  }
+});
+
+// e in the Inspector along the bottom, with a Chat of width px and a kept width of 960 px; room:
+// what the new pane measures at the Chat's right. The px the two panes got, and where it shows.
+// first: a width it measures before that, for 300 ms, as the split left it.
+async function wayBack(width, room, first = null) {
+  const w = await tab({ width, dock: "bottom" });
   const { chat, insp } = w;
   H.state.shared["threads.trajWidth"] = { px: 960 };
   let from = H.log.length;
@@ -100,20 +174,70 @@ test("e along the bottom brings the Inspector back to the right of a Chat of 460
   w.turn(chat);
   w.as(chat);
   chat.cx.flush(200);
-  expect(chat.v.traj).toBeFalsy();
   expect(runs(from, "pane.split")).toMatchObject([{ pane: "p2", direction: "right", props: { view: "trajectory" } }]);
-  // The new pane is there, and the row's room is measured: 1,500 px beside the Chat.
   H.state.panes.push({ pane: "n1", tab: "A", terminal: null, mod: MOD });
   from = H.log.length;
   w.as(chat);
   chat.v.poll(chat.cx);
-  H.state.shared["threads.width"] = { ...H.state.shared["threads.width"], n1: 1500 };
   const real = Date.now;
   try {
-    for (const ms of [500, 1000]) { Date.now = () => real() + ms; chat.v.poll(chat.cx); }
+    for (const ms of [first ? 100 : 400, 420, 800, 1200]) {
+      Date.now = () => real() + ms;
+      H.state.shared["threads.width"] = { ...H.state.shared["threads.width"], n1: first && ms < 500 ? first : room };
+      chat.v.poll(chat.cx);
+    }
   } finally { Date.now = real; }
-  expect(runs(from, "layout.resize").filter((r) => r.id === "n1" && r.px)).toEqual([{ id: "n1", px: 960 }]);
-  expect(runs(from, "layout.resize").filter((r) => r.id === "p2" && r.px < 460)).toEqual([]);
+  const px = (id) => runs(from, "layout.resize").filter((r) => r.id === id && r.px).map((r) => r.px);
+  return { own: Boolean(chat.v.traj), insp: px("n1"), chat: px("p2") };
+}
+
+test("e along the bottom brings the Inspector back to the right of a Chat of 460 px, at the width it was widened to", async () => {
+  const got = await wayBack(460, 1500);
+  expect([got.own, got.insp]).toEqual([false, [960]]);
+  expect(got.chat.filter((px) => px < 460)).toEqual([]);
+});
+
+test("on the way back the width the new pane was split at, measured first, is not taken for the room beside the Chat", async () => {
+  expect(await wayBack(460, 1157, 385)).toMatchObject({ own: false, insp: [959] });
+});
+
+test("the pane at the right of the Chat selects the step the one along the bottom had, with its filters, and only the one that opens then", async () => {
+  const w = await tab({ dock: "bottom" });
+  const rows = w.insp.v.ledgerRows();
+  const newest = rows.filter((r) => r.kind === "trh").at(-1).key;
+  const step = rows.find((r) => r.tool && w.insp.v.turnOfRow(r.key) !== newest).key;
+  Object.assign(w.insp.v, { tsel: step, tfollow: false });
+  w.insp.v.tfilter = { ...w.insp.v.tfilter, user: true };
+  press(w, w.insp, "e");
+  const { dock: _d, ...props } = w.insp.props;
+  const seen = [];
+  for (const id of ["n1", "n2"]) {
+    const side = await w.mount(id, props);
+    w.turn(side);
+    for (let k = 0; k < 3; k++) frame(side.v, side.cx);
+    seen.push([side.v.tsel, side.v.tfilter.user ?? false]);
+  }
+  expect(seen).toEqual([[step, true], [newest, false]]);
+});
+
+test("on the way back a Chat gives no more than it does for any Inspector, and one of 460 px with no room beside it shows it in its own pane", async () => {
+  const wide = await wayBack(700, 700);
+  expect(wide.own).toBe(false);
+  expect(wide.chat.filter((px) => px < 700)).toEqual([]);
+  expect(wide.insp.length).toBe(1);
+  expect((await wayBack(460, 300)).own).toBe(true);
+});
+
+test("a Chat of 460 px with its Pinned column under it shows the Inspector in its own pane", async () => {
+  const w = await tab({ width: 460, dock: "bottom" });
+  w.chat.v.stacked = () => true;
+  const from = H.log.length;
+  press(w, w.insp, "e");
+  H.state.panes = H.state.panes.filter((p) => p.pane !== "p3");
+  w.insp.v.close();
+  w.turn(w.chat);
+  w.chat.cx.flush(200);
+  expect([w.chat.v.traj, runs(from, "pane.split").length]).toEqual([true, 0]);
 });
 
 test("y in a Chat of 460 px still shows the Inspector in the Chat's own pane", async () => {
