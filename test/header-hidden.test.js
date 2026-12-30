@@ -10,7 +10,7 @@ import { H, setup, fakeMachine, draw, frame as drawFrame } from "./render-harnes
 import { ID2, claudeOn, cleanup, endServer, ends, idle, older, pageUntil, paneOn, place, promptLine, replyLine, secondPane, session, sleep, tallies, turnLines, waitFor } from "./endwin-harness.js";
 import { cutHead, droppedOf, forgetSize, hiddenBefore, hiddenDue, hiddenMoved, openTail, sessionBytes, setHidden, trim } from "../mods/agent-threads/budget.js";
 import { agentBy, apply, hiddenBy, newSession, remarkSenders } from "../mods/agent-threads/core/turns.js";
-import { COUNT_GAP, OLDER_WAIT, OTHER_TRIES, WIN_KEEP, countDue, countOlder, winOf } from "../mods/agent-threads/endwin.js";
+import { COUNT_GAP, COUNT_TRIES, OLDER_WAIT, OTHER_TRIES, WIN_KEEP, countDue, countOlder, winOf } from "../mods/agent-threads/endwin.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { parseSenders } from "../mods/agent-threads/core/senders.js";
 import { parseSeq } from "../mods/agent-threads/server/protocol.js";
@@ -434,7 +434,17 @@ test("a session above a /clear whose server was replaced: a changed rule has it 
   v.read(cx);
   expect(await says("200 turns")).toBe("200 turns");
   expect(droppedOf(was)).toBe(250);
+  // The page it is opened again with takes a while: nothing is asked meanwhile.
+  v.olderWait = [5, 5, 5];
+  const real = H.rpcHook;
+  let go = null;
+  const wait = new Promise((r) => { go = r; });
+  H.rpcHook = async (on, req) => { if (req.file === was.file && !req.summary) await wait; return real(on, req); };
   setting(v, cx, RELAY);
+  expect(await waitFor(() => { look(); return Boolean(winOf(was).again); })).toBe(true);
+  for (let i = 0; i < 20; i++) { look(); await sleep(5); }
+  expect([asks(), v.headerText()]).toEqual([1, "200 turns"]);
+  go();
   expect(await says("200 turns · 3 hidden")).toBe("200 turns · 3 hidden");
   expect(droppedOf(was)).toBe(250);
   const n = asks();
@@ -446,13 +456,16 @@ test("a session above a /clear whose server was replaced: a changed rule has it 
   expect(asks()).toBe(n + 1);
 }, 60000);
 
-test("a session above a /clear whose every answer is of another server is not asked about for ever: a few asks for each change of the rules", async () => {
+test("a session above a /clear whose every count is another server's is not asked about for ever: a few asks for each change of the rules", async () => {
   const { v, cx, was, asks } = await clearedOn();
   const real = H.rpcHook;
   let run = 0;
   H.rpcHook = async (on, req) => {
     const r = await real(on, req);
-    if (req.file === was.file && r?.ok?.cursor) r.ok.cursor.seq = `run-${++run}.${parseSeq(r.ok.cursor.seq).version}`;
+    if (req.file !== was.file || !r?.ok?.rest) return r;
+    // The page it is opened again with comes, with no number.
+    delete r.ok.rest.hidden;
+    if (req.summary) r.ok.cursor.seq = `run-${++run}.${parseSeq(r.ok.cursor.seq).version}`;
     return r;
   };
   v.olderWait = [5, 5, 5];
@@ -466,6 +479,17 @@ test("a session above a /clear whose every answer is of another server is not as
     for (let i = 0; i < 20; i++) { frame(v, cx); await sleep(5); }
     expect([asks(), v.olderNow()]).toEqual([n, false]);
   }
+}, 60000);
+
+test("the pane's own session is not opened again for a count that is another server's: its read finds that out", async () => {
+  const { v, cx, s, st, look } = await opened(relayed());
+  const real = H.rpcHook;
+  H.rpcHook = async (on, req) => { const r = await real(on, req); if (req.summary) r.ok.cursor.seq = "another.1"; return r; };
+  v.olderWait = [5, 5, 5];
+  setting(v, cx, RELAY);
+  expect(await waitFor(() => { look(); return tallies(st).length === COUNT_TRIES && !winOf(s).tally.out; }, 5000)).toBe(true);
+  for (let i = 0; i < 20; i++) { look(); await sleep(5); }
+  expect([ends(st).length, look()]).toEqual([1 + COUNT_TRIES, "300 turns"]);
 }, 60000);
 
 test("an answer to a turn that is not loaded too: letting go of it asks for the number", async () => {

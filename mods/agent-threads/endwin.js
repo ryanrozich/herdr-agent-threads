@@ -466,12 +466,11 @@ export function countDue(p, s, o) {
   if (!o.count || !countOk(o.caps) || !canPage(s, o.caps) || !hiddenDue(s)) return false;
   const w = WIN.get(s);
   const y = w?.tally;
-  if (busy(w)) return false;
-  if (!y) return !halted(p, w);
   // An ask that went with its pane has no end.
-  if (y.out && !y.out.forgotten) return false;
-  if (y.sig !== rulesSig(s.senders)) return true;
-  return !halted(p, w) && Date.now() >= y.wait && (y.fails < COUNT_TRIES || y.seq !== s.cursor.seq);
+  if (busy(w) || (y?.out && !y.out.forgotten)) return false;
+  if (y && y.sig !== rulesSig(s.senders)) return true;
+  if (halted(p, w)) return false;
+  return !y || (Date.now() >= y.wait && (y.fails < COUNT_TRIES || y.seq !== s.cursor.seq));
 }
 // Whether the count came, or "other": it is another server's or another file's.
 export async function countOlder(s, io, waits = OLDER_WAIT) {
@@ -488,7 +487,6 @@ export async function countOlder(s, io, waits = OLDER_WAIT) {
   const got = takeCount(s, r, c);
   const other = Boolean(r?.cursor && s.cursor) && otherOf(s, r);
   if (other) w.others++;
-  else if (got) Object.assign(w, { others: 0, halt: null });
   const counted = r?.rest?.counted ?? 0;
   y.fails = got || counted > y.counted ? 0 : Math.min(y.fails + 1, most);
   Object.assign(y, { out: null, counted: got ? 0 : Math.max(y.counted, counted), wait: Date.now() + (y.fails ? waits[Math.min(y.fails, waits.length) - 1] : COUNT_GAP) });
