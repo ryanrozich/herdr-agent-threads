@@ -8,8 +8,10 @@ import { resultText } from "./core/timing.js";
 export const SUM_INPUT = 6;
 export const SUM_OUTPUT = 10;
 
-// The start of a text of total lines in `rows` rows of cols characters: { text, left, cut }. left: how
-// many whole lines come after it. cut: whether anything is left out, the end of a long line too.
+// The start of a text (its own lines, not the detail's folded rows) in `rows` rows of cols characters:
+// { text, left, cut }. left: how many whole lines come after it, or null where that is not known.
+// cut: whether anything is left out, the end of a long line too. total: the lines the whole text has,
+// null where only its start is held and nobody counted the rest.
 export function peek(text, cols, rows, total = 0) {
   const src = String(text ?? "").trimEnd();
   // No more than this can show, so a long text costs a draw no more than a short one.
@@ -22,8 +24,8 @@ export function peek(text, cols, rows, total = 0) {
     out.push(part ? `${lines[i].slice(0, cols * room - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : lines[i]);
     room -= need;
   }
-  const left = Math.max(0, (total || src.split("\n").length) - out.length);
-  return { text: out.join("\n").trimEnd(), left, cut: part || left > 0 };
+  const left = total == null ? null : Math.max(0, (total || src.split("\n").length) - out.length);
+  return { text: out.join("\n").trimEnd(), left, cut: part || left !== 0 };
 }
 
 // The row of the message a call belongs to: the last text the model wrote before it in its turn,
@@ -48,19 +50,25 @@ export function summaryOf({ r, c, steps, timing, tabs, cols, schema = null, open
   const result = resultText(r, read);
   const failed = result === "failed";
   if (result) rows.push({ label: "Result", value: result, bad: failed });
-  const part = (tab, cut, n) => {
-    const say = bodyState(c, tab, { open, held });
+  // has: the start of its text, as the pane has it. total: its whole line count, null where not known.
+  const part = (tab, has, total, n) => {
+    let say = bodyState(c, tab, { open, held });
+    // The Result line has said that the turn was interrupted, so no result is to come.
+    if (r.interrupted && say === "No result yet") say = "No result";
+    if (tab === "input" && !say && !has) say = "No input";
     // Until the read lands the row's own text, the start of the input, stands for it.
-    const text = say ? (tab === "input" && r.text ? String(r.text) : null) : cut?.text ?? (tab === "input" ? String(c?.whole ?? c?.input ?? "") : "");
-    const p = text ? peek(text, cols, n, cut?.total ?? 0) : { text: null, left: 0, cut: false };
-    return { tab, count: say ? 0 : cut?.total ?? 0, ...p, say, bad: tab === "result" && failed };
+    const text = say ? (tab === "input" && r.text ? String(r.text) : null) : has;
+    const p = text ? peek(text, cols, n, say ? 0 : total) : { text: null, left: 0, cut: false };
+    if (!say && tab === "input" && v?.summary) say = "The summary only";
+    return { tab, count: say && !has ? 0 : total ?? 0, ...p, say, bad: tab === "result" && failed };
   };
-  const input = part("input", v?.input, SUM_INPUT);
-  const output = part("result", v?.result, SUM_OUTPUT);
+  // Of an input past what the first read brings only the start's lines are counted.
+  const input = part("input", String(c?.whole ?? c?.input ?? ""), v?.inputOf != null ? null : v?.input?.total ?? 0, SUM_INPUT);
+  const output = part("result", String(c?.out ?? ""), v?.result?.total ?? 0, SUM_OUTPUT);
   const parts = failed ? [output, input] : [input, output];
   if (tabs.includes("steps")) parts.push({ tab: "steps", say: callState({ sub: r.sub }) ?? "Open the tab to read what the subagent did" });
   if (tabs.includes("schema") && schema) parts.push({ tab: "schema", rows: [["Tool", schema.name], ["Does", schema.line], ["Takes", (schema.takes ?? []).join(", ")]].filter((x) => x[1]).map(([label, value]) => ({ label, value })) });
   const times = ["Started", "Took", "Waited"].filter((k) => facts.get(k)).map((k) => ({ label: k, value: facts.get(k) }));
-  if (tabs.includes("timing")) parts.push({ tab: "timing", rows: times, say: times.length ? null : "The list has no times for this call" });
+  if (tabs.includes("timing")) parts.push({ tab: "timing", rows: times, say: times.length ? null : output.say === "Reading…" ? "Reading…" : "The list has no times for this call" });
   return { rows, parts };
 }

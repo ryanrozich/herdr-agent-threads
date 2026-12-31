@@ -115,7 +115,7 @@ export class TabViewMethods {
   // listed, so the pane says so and nothing moves.
   pickRow(key, cx) {
     if (!this.ledgerRows().some((r) => r.key === key)) {
-      this.say("That call is not in the list: a filter leaves it out", "info", cx, 4000);
+      this.say("That row is not in the list: a filter leaves it out", "info", cx, 4000);
       return false;
     }
     this.tsel = key;
@@ -141,11 +141,12 @@ export class TabViewMethods {
         .child(labels[key]);
     });
   }
-  // The tabs line of a call's detail bodyW px wide: { row, menu }. Names that do not fit are in a
+  // The tabs line of a call's detail bodyW px wide and h px tall: { row, menu, full }. Names that do not fit are in a
   // menu at its end (detail.js tabFit); the tab shown is always on the line. more: the px the
   // detail's own buttons take there. menu: what the detail draws over its body while the menu is
-  // open (this.dmore, the key of the row it was opened on), else null.
-  tabsLine(t, r, kind, tabs, tab, labels, bodyW, more = 0) {
+  // open (this.dmore, the key of the row it was opened on), else null. full: the names take
+  // all the room the line has, so the detail's buttons need no space before them.
+  tabsLine(t, r, kind, tabs, tab, labels, bodyW, h, more = 0) {
     // The line count goes from Output's name before any name goes from the line.
     const on = tabs.indexOf(tab);
     let names = labels;
@@ -160,14 +161,16 @@ export class TabViewMethods {
         .when(open, (b) => b.bg(t.raised)).hover((s) => s.bg(t.hover)).tooltip(`More tabs: ${fit.rest.map((i) => names[tabs[i]]).join(", ")}`)
         .on_click((_e, cx) => { cx.stop_propagation(); this.dmore = open ? null : r.key; cx.notify(); })
         .child(svg(ICON("chevron-down")).size(12).text_color(open ? t.foreground : t.dim))));
+    // Under the line, or as high as it must be to fit in a short detail.
+    const top = Math.max(2, Math.min(64, h - 12 - 28 * fit.rest.length));
     const menu = open && div().id("th-traj-tab-catch").absolute().top(0).left(0).right(0).bottom(0)
       .on_click((_e, cx) => { cx.stop_propagation(); this.dmore = null; cx.notify(); })
-      .child(v_flex().id("th-traj-tab-menu").absolute().top(64).right(8).p(4).gap(2).rounded(6).bg(t.raised).border_1().border_color(t.border)
+      .child(v_flex().id("th-traj-tab-menu").absolute().top(top).right(8).p(4).gap(2).rounded(6).bg(t.raised).border_1().border_color(t.border)
         .children(fit.rest.map((i) => h_flex().id(`th-traj-tab-${tabs[i]}`).h(26).px(10).items_center().rounded(4).cursor_pointer()
           .text_size(12).text_color(t.foreground).hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { cx.stop_propagation(); this.pickTab(kind, tabs[i]); cx.notify(); })
           .child(names[tabs[i]]))));
-    return { row, menu: menu || null };
+    return { row, menu: menu || null, full: fit.rest.length > 0 };
   }
   // A sheet's lines for a body `inner` px wide: each block's title, its rows (the label, then
   // the value; a number is set at the right of its column, in the pane's monospace font, so a

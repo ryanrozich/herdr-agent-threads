@@ -1,7 +1,7 @@
 // bun test: the Summary tab of a call in the Inspector's detail (summary.js, sumtab.js), and the tabs line that
 // puts the names that do not fit in a menu (detail.js tabFit, tabview.js tabsLine). Made-up calls.
 import { test, expect } from "bun:test";
-import { frame, frameTree, scripted, setup } from "./render-harness.js";
+import { frame, frameTree, scripted, setup, theme } from "./render-harness.js";
 import { callView, rowTabs, tabFit, TAB_NAMES } from "../mods/agent-threads/detail.js";
 import { clockText } from "../mods/agent-threads/core/timing.js";
 import { messageOf, peek, summaryOf, SUM_INPUT, SUM_OUTPUT } from "../mods/agent-threads/summary.js";
@@ -19,7 +19,8 @@ const read = (over = {}) => {
 };
 
 // Two calls after a text, the second failed, the detail open on call n with Summary picked.
-async function pane(n = 0, { width = 960, entry = read(), failed = false } = {}) {
+// short: a detail so low that its buttons are on the tabs line.
+async function pane(n = 0, { width = 960, entry = read(), failed = false, short = false } = {}) {
   const { v, cx } = await scripted([
     { k: "p", o: "human", t: "Run the checks", ts: at(0) }, { k: "t", t: "Running them now.", ts: at(1) },
     { k: "u", n: "Bash", id: "toolu_0", in: "bun test", ts: at(2) }, { k: "x", id: "toolu_0", ts: at(5), f: false },
@@ -28,7 +29,7 @@ async function pane(n = 0, { width = 960, entry = read(), failed = false } = {})
   ]);
   v.debug = false;
   v.res = { ...v.res, cwd: "/work/demo" };
-  Object.assign(v, { width, paneW: width, rootH: 720, tlistH: 526 });
+  Object.assign(v, { width, paneW: width, rootH: short ? 400 : 720, tlistH: short ? 165 : 526 });
   v.enterTraj();
   Object.assign(v, { tdetail: true, dtab: "summary" });
   v.tsel = v.ledgerRows().filter((r) => r.tool)[n].key;
@@ -69,6 +70,18 @@ test("Summary reads nothing of its own: a call not read yet shows the row's word
   const { v, cx, draw, body } = await pane(0, { entry: null });
   const b = body();
   expect(b.slice(b.indexOf("Input"), b.indexOf("Timing"))).toEqual(["Input", "bun test", "Reading…", "Output", "Reading…"]);
+  // A read that waits for another call's is a read under way, and a call that runs has no result yet.
+  const part = (x) => { const w = body(); return w.slice(w.indexOf(x) + 1, w.indexOf(x) + 2); };
+  v.calls.set(v.dwant.key, read({ out: null, lines: 0 }));
+  expect(part("Output")).toEqual(["No result yet"]);
+  v.dheld = v.dwant.key;
+  expect(part("Output")).toEqual(["Reading…"]);
+  v.dheld = null;
+  v.calls.set(v.dwant.key, read({ st: "seen", out: null, lines: 0 }));
+  expect(part("Output")).toEqual(["Could not read this call"]);
+  const rows = v.ledgerRows;
+  v.ledgerRows = function (...a) { const x = rows.apply(this, a); x.find((r) => r.tool).open = true; return x; };
+  expect(part("Output")).toEqual(["No result yet"]);
   // A result longer than its first read has pages on Output, and none are asked for here.
   let asked = 0;
   v.pageRead = async () => { asked++; return null; };
@@ -113,6 +126,68 @@ test("Summary has a part for Steps and for Schema only on a call that has the ta
   expect(of(all, { name: "Bash", line: "Runs a command", takes: ["command"] })).toEqual(["input", "result", "steps", "schema", "timing"]);
 });
 
+// What the tab says of one call, as data. over: over the call's entry; row: over its list row.
+const said = (over = {}, { row = {}, cols = 40, open, held, entry } = {}) => {
+  const c = entry === null ? null : read(over);
+  const { rows, parts } = summaryOf({ r: { key: "c", lk: "tool", text: "bun test", ...row }, c, steps: [], timing: null, tabs: rowTabs("call", {}), cols, open, held });
+  return { rows, input: parts.find((p) => p.tab === "input"), output: parts.find((p) => p.tab === "result"), timing: parts.find((p) => p.tab === "timing") };
+};
+
+test("a long line cut short always says so, and the lines left are the text's own, not the detail's folded rows", () => {
+  const long = "x".repeat(20000);
+  for (let cols = 20; cols <= 160; cols++) {
+    const { output, input } = said({ out: long, lines: 1, whole: "y".repeat(9000) }, { cols });
+    expect([cols, output.cut, output.left, output.count, output.text.length]).toEqual([cols, true, 0, 1, cols * SUM_OUTPUT]);
+    expect([cols, input.cut, input.left, input.text.length]).toEqual([cols, true, 0, cols * SUM_INPUT]);
+  }
+  // Five lines, the first of 2,000 characters: part of it shows, and four more lines are left.
+  const { output } = said({ out: `${"x".repeat(2000)}\nb\nc\nd\ne`, lines: 5 }, { cols: 100 });
+  expect([output.left, output.count, output.cut]).toEqual([4, 5, true]);
+  // More lines than the read brought: the reader's count goes.
+  expect(said({ out: lines(300), lines: 5000 }).output).toMatchObject({ left: 5000 - SUM_OUTPUT, count: 5000 });
+});
+
+test("an input of which only the start is held claims no count of lines, and an agent's summary of one says that it is that", () => {
+  const { input } = said({ whole: lines(400), wholeLen: 40000 });
+  expect([input.left, input.count, input.cut, input.say]).toEqual([null, 0, true, null]);
+  expect(said({ whole: null, input: "bun test --all" }).input).toMatchObject({ text: "bun test --all", say: "The summary only" });
+  expect(said().input.say).toBe(null);
+});
+
+test("what is not there is said for what it is: reading, running, failed to read, interrupted, empty", () => {
+  expect(said({}, { entry: null })).toMatchObject({ input: { text: "bun test", say: "Reading…" }, output: { text: null, say: "Reading…" }, timing: { say: "Reading…" } });
+  // Its read waits for another call's.
+  expect(said({ out: null, whole: null, input: null }, { held: true }).output.say).toBe("Reading…");
+  expect(said({ out: null }, { open: true }).output.say).toBe("No result yet");
+  expect(said({ st: "err", out: null }).output.say).toBe("Could not read this call");
+  const stopped = said({ out: null }, { open: true, row: { lk: "noresult", interrupted: true } });
+  expect([stopped.rows[0].value, stopped.output.say]).toEqual(["No result: the turn was interrupted", "No result"]);
+  expect(said({ out: "", lines: 0 }).output).toMatchObject({ text: null, say: "No output" });
+  expect(said({ whole: "", input: "" }, { row: { text: "" } }).input).toMatchObject({ text: null, say: "No input" });
+  expect(said().timing.say).toBe("The list has no times for this call");
+});
+
+test("a failed call's result and output are marked, and a subagent's part says its state", () => {
+  const bad = said({ err: true }, { row: { failed: true } });
+  expect([bad.rows.at(-1).bad, bad.output.bad, bad.input.bad]).toEqual([true, true, false]);
+  const good = said();
+  expect([good.rows.at(-1).bad, good.output.bad]).toEqual([false, false]);
+  const steps = (sub) => summaryOf({ r: { key: "c", lk: "subagent", text: "", sub }, c: null, steps: [], timing: null, tabs: ["steps"], cols: 40 }).parts.at(-1).say;
+  expect([steps({ state: "completed", tokens: null }), steps({ state: null })]).toEqual(["Subagent completed", "Open the tab to read what the subagent did"]);
+});
+
+test("a wider detail shows more of a long line, and a failed output is drawn with the bar in the failed colour", async () => {
+  const entry = read({ out: "x".repeat(20000), lines: 1, err: true });
+  const text = async (width) => (await pane(1, { width, entry, failed: true })).body().find((x) => x.startsWith("xxx")).length;
+  expect(await text(800)).toBeGreaterThan(await text(500));
+  // The bar is the one thing Summary fills with that colour over what the pane does on Timing.
+  const { v, draw } = await pane(1, { entry, failed: true });
+  const fills = () => draw().filter((e) => e[0] === "bg" && e[1] === theme.blocked).length;
+  const own = fills();
+  v.dtab = "timing";
+  expect(own - fills()).toBe(1);
+});
+
 const seven = rowTabs("call", { steps: true, schema: true, thinking: true });
 const names = seven.map((k) => TAB_NAMES[k]);
 test("seven tabs keep one line at every width: the last names go to a menu, and the open tab never does", () => {
@@ -128,10 +203,58 @@ test("seven tabs keep one line at every width: the last names go to a menu, and 
   expect(tabFit(names, 600).rest).toEqual([]);
 });
 
-test("the menu opens from its button, a press on a name picks that tab, and a press beside it or a move to another row closes it", async () => {
-  const { v, cx, draw, body } = await pane();
+// The pane with all seven tabs on its call.
+const withSeven = (v) => {
   const real = v.rowTabs;
   v.rowTabs = function (...a) { const x = real.apply(this, a); return x.kind === "call" ? { ...x, tabs: seven, tab: seven.includes(this.dtab) ? this.dtab : "result" } : x; };
+};
+
+test("in a short detail with a menu the names have all the room Copy and Viewer leave, and the menu fits in the detail", async () => {
+  const { v, cx, draw } = await pane(0, { short: true });
+  withSeven(v);
+  v.dtab = "result";
+  let c = draw();
+  const line = c.slice(idx(c, "th-traj-tabs"), idx(c, "th-traj-detail-body"));
+  expect([has(line, "th-traj-tab-more"), has(line, "th-traj-detail-copy"), has(line, "th-traj-tab-result")]).toEqual([true, true, true]);
+  // One part of the line grows: the names. A space before the buttons would take half their room.
+  expect(line.filter((e) => e[0] === "flex_1").length).toBe(1);
+  // The buttons' room is kept free of names: one name fewer than the same line without them.
+  const shown = (l) => seven.filter((k) => has(l, `th-traj-tab-${k}`)).length;
+  v.dtab = "timing";
+  c = draw();
+  expect(shown(line)).toBeLessThan(shown(c.slice(idx(c, "th-traj-tabs"), idx(c, "th-traj-detail-body"))));
+  // Lower still: the menu goes up as far as it must.
+  v.tlistH = 110;
+  const places = () => draw().filter((e) => e[0] === "relative").length;
+  const before = places();
+  press(c, "th-traj-tab-more", cx);
+  // The menu is placed in the detail, which is then the one relative element more.
+  expect(places() - before).toBe(1);
+  c = draw();
+  const menu = c.slice(idx(c, "th-traj-tab-menu"));
+  const rest = menu.filter((e) => e[0] === "id" && String(e[1]).startsWith("th-traj-tab-")).length - 1;
+  expect(menu.find((e) => e[0] === "top")[1] + rest * 28 + 8).toBeLessThanOrEqual(110);
+});
+
+test("Esc closes the menu first and then the detail, and a detail opened again has no menu open", async () => {
+  const { v, cx, draw } = await pane();
+  withSeven(v);
+  press(draw(), "th-traj-tab-more", cx);
+  expect(has(draw(), "th-traj-tab-menu")).toBe(true);
+  expect(v.ledgerAction("escape", cx)).toBe(true);
+  expect([v.detailOpen(), has(draw(), "th-traj-tab-menu")]).toEqual([true, false]);
+  press(draw(), "th-traj-tab-more", cx);
+  press(draw(), "th-traj-detail-close", cx);
+  expect(v.detailOpen()).toBe(false);
+  v.toggleDetail(v.tsel);
+  expect([v.detailOpen(), has(draw(), "th-traj-tab-menu")]).toEqual([true, false]);
+  expect(v.ledgerAction("escape", cx)).toBe(true);
+  expect(v.detailOpen()).toBe(false);
+});
+
+test("the menu opens from its button, a press on a name picks that tab, and a press beside it or a move to another row closes it", async () => {
+  const { v, cx, draw, body } = await pane();
+  withSeven(v);
   let c = draw();
   expect([has(c, "th-traj-tab-more"), has(c, "th-traj-tab-menu"), has(c, "th-traj-tab-thinking")]).toEqual([true, false, false]);
   press(c, "th-traj-tab-more", cx);

@@ -42,7 +42,7 @@ export function summaryLines(pane, t, r, inner) {
       .child(v_flex().flex_1().min_w(0).px(8).py(5)
         .child(div().id(`th-traj-sum-${p.tab}-text`).text_size(12).font_family(mono).text_color(t.foreground).child(p.text))));
     if (p.cut) out.push(press(`th-traj-sum-${p.tab}-more`, `Open ${name}`, goTo(p.tab)).self_start().px(4)
-      .child(div().text_size(11.5).text_color(t.muted).child(p.left ? `${num(p.left)} more line${p.left === 1 ? "" : "s"}` : "Show the rest")));
+      .child(div().text_size(11.5).text_color(t.muted).child(p.left ? `${num(p.left)} more line${p.left === 1 ? "" : "s"}` : p.left == null ? "Show more" : "Show the rest")));
     if (p.say) out.push(div().id(`th-traj-sum-${p.tab}-say`).w(inner).text_size(11.5).text_color(t.dim).child(p.say));
     for (const [i, x] of (p.rows ?? []).entries()) out.push(line(x, `th-traj-sum-${p.tab}-${i}`));
   }

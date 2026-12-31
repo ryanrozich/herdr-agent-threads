@@ -105,7 +105,7 @@ test("a press on a longest call that a filter leaves out of the list says so and
   const c = frame(v, cx);
   const was = v.tsel;
   press(c, "th-traj-sheet-row-1-0", cx);
-  expect([v.tsel, v.toast?.text]).toEqual([was, "That call is not in the list: a filter leaves it out"]);
+  expect([v.tsel, v.toast?.text]).toEqual([was, "That row is not in the list: a filter leaves it out"]);
 });
 
 test("a call has a Timing tab with its turn, start, end, time, wait and result, and Input has the input alone", async () => {

@@ -16383,7 +16383,7 @@ export default class Threads extends View {
       case "dock": return this.dockMove(cx);
       case "escape":
         if (this.keysOpen || this.settingsOpen) return this.action("escape", cx);
-        if (this.detailOpen()) { this.tdetail = false; return true; }
+        if (this.detailOpen()) { if (this.dmore) this.dmore = null; else this.tdetail = false; return true; }
         if (this.traj && !this.trajPane) { this.leaveTraj(); return true; }
         return false;
       // The few of the Chat's actions the Trajectory means. Any other (a bound pin, copy, the
@@ -16403,6 +16403,7 @@ export default class Threads extends View {
     const side = this.trajShape(false).side;
     if (side === "none") return false;
     this.tdetail = !this.detailOpen();
+    this.dmore = null;
     if (this.tdetail && key && side === "under") this.tscrollTo = key;
     return true;
   }
@@ -16744,7 +16745,7 @@ export default class Threads extends View {
       .child(div().id("th-traj-detail-title").flex_1().min_w(0).truncate().text_size(12.5).font_semibold().when(d.code, (el) => el.font_family(mono))
         .when(titleCut(d.title, d.tag, figs, bodyW), (el) => el.tooltip(d.title)).child(d.title))
       .children(figs.map((x, j) => div().id(`th-traj-detail-fig-${j}`).flex_none().text_size(11.5).text_color(t.dim).child(x)))
-      .child(this.iconButton(t, "th-traj-detail-close", "x", "Close the detail (Esc)", (_e, cx) => { this.tdetail = false; cx.notify(); }));
+      .child(this.iconButton(t, "th-traj-detail-close", "x", "Close the detail (Esc)", (_e, cx) => { this.tdetail = false; this.dmore = null; cx.notify(); }));
     const box = v_flex().id("th-traj-detail").flex_none().min_h(0).bg(t.background)
       .when(right, (el) => el.w(width ?? 300).h_full().border_l(1).border_color(t.border))
       .when(!right, (el) => el.w_full().h(h).border_t(1).border_color(t.border));
@@ -16754,8 +16755,8 @@ export default class Threads extends View {
     // Input holds the input alone: the call's fields (its turn, start, time and result) are the
     // Timing tab's (core/timing.js callTiming).
     return box.child(head())
-      .child((line = this.tabsLine(t, r, kind, tabs, tab, L, bodyW, sheet ? 0 : BUTTONS_W[place])).row
-        .when(place !== "line" && !sheet, (el) => addButtons(el.child(div().flex_1().min_w(0)), tab)))
+      .child((line = this.tabsLine(t, r, kind, tabs, tab, L, bodyW, h, sheet ? 0 : BUTTONS_W[place])).row
+        .when(place !== "line" && !sheet, (el) => addButtons(line.full ? el : el.child(div().flex_1().min_w(0)), tab)))
       .child(sheet ? this.sheetBody(t, r, tab, inner, inks) : v_flex().id("th-traj-detail-body").flex_1().min_h(0)
         // In Herdr 0.1.21 on Linux an overflow_scrollbar() area scrolls sideways only. This one scrolls
         // both ways and draws no bar: its bars are elements beside it (scrollBars), from the first
