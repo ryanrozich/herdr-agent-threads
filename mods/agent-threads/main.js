@@ -4067,7 +4067,7 @@ export default class Threads extends View {
     return {
       pane: this, caps: capsOn(s.on), live,
       ask: (f) => held(() => ask(f)),
-      big: (n) => this.serverTurn(s, addr, n, live, held),
+      big: (n, on = live) => this.serverTurn(s, addr, n, on, held),
       mark: (t) => markTurn(t, s.senders),
       sleep: (ms) => cx.sleep(ms),
       tick: () => { io?.beat(); if (!this.resting) cx.notify(); },
@@ -4181,7 +4181,7 @@ export default class Threads extends View {
       const addr = serverAddr(s.file);
       const caps = capsOn(s.on);
       const io = {
-        caps, far: Boolean(s.on), senders: this.feedSenders(), room: () => (this.mem ? makeRoom(s) : Infinity),
+        pane: this, caps, far: Boolean(s.on), senders: this.feedSenders(), room: () => (this.mem ? makeRoom(s) : Infinity),
         ask: (op, f) => rpcOn(s.on, op, { ...addr, ...f }, this),
         live: () => !this.forgotten && this.sessions.includes(s),
         sleep: (ms) => cx.sleep(ms),
