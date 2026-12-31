@@ -131,11 +131,11 @@ export function localLink(cx, owner, { info, mod, shown, backoff }) {
     return typeof m?.WebSocket?.connect === "function" ? m.WebSocket : null;
   };
   const link = new WsLink({
-    info: async () => {
+    info: () => ownTurn(cx, () => link.state !== "down", async () => {
       if (await ws()) return info();
       setLocalNo("no websocket");
       return null;
-    },
+    }),
     connect: async (url) => (await ws()).connect(url),
     sleep: (ms) => cx.sleep(ms),
     spawn: (fn) => cx.spawn(() => fn()),
@@ -178,6 +178,20 @@ export function leaveLink(owner) {
 export function linkTurn(pane, again) {
   if (!pane.linkHeld) return null;
   return new Promise((resolve) => { (pane.linkWaits ??= []).push(() => resolve(again())); });
+}
+// What ask() gives, gone on with in a timer of this pane's own (cx) while on() holds, else null. The
+// panes share an answer that takes long (the mod's scripts, a server's start), and what waits for one
+// goes on inside the timer of the pane that asked first. In Herdr 0.1.23 a Chat's link opened there,
+// after an update with a pane on another machine beside it, read each push at once and had none drawn.
+const OWN_MS = 50;
+async function ownTurn(cx, on, ask) {
+  let end = null;
+  ask().then((v) => { end = () => v; }, (e) => { end = () => { throw e; }; });
+  while (!end) {
+    if (!on()) return null;
+    await cx.sleep(OWN_MS);
+  }
+  return end();
 }
 // How long past its own limit (WsLink.open) a link may still be opening.
 const STUCK_MS = 3000;
