@@ -12,6 +12,7 @@ import { DOCK_HEAD, dockFresh, dockMode, dockSize, dockSplit, dockStep } from ".
 import { TRAJ_MIN_H, trajectoryExtra } from "./settings.js";
 import { takeSession } from "./takeover.js";
 import { anchorOf, placeOver, placeStep } from "./place.js";
+import { noteSent, seatSide, sideDue, takeSide, viewOf } from "./placeside.js";
 
 // shared("threads.dockMove"): terminal -> the move under way, { id, to, mode, phase, at, from,
 // chat, pin, term, before, view, asked }, written by the key that asked for it and carried out by the
@@ -81,6 +82,8 @@ export class DockMethods {
       filter: { ...this.tfilter }, sessions: this.keySessions(),
     };
   }
+  // The same over an update (place.js). The pane's own, as the turns it does not hold are counted by its build.
+  sideView(now) { return viewOf(this, now); }
   leaveView(view) {
     const now = Date.now();
     const map = Object.fromEntries(Object.entries(shared(VIEW_KEY) ?? {}).filter(([k, v]) => k !== this.terminal && now - (v?.at ?? 0) < VIEW_MS));
@@ -94,9 +97,13 @@ export class DockMethods {
   }
   // The row and the newest turn of dockView, as this pane names them, once it knows its sessions.
   // A row of a session this pane does not show is dropped, and the list goes to its newest turn.
-  // Not over a move the reader made here first.
+  // Not over a move the reader made here first. true: it waits for the session of a place kept over an update.
   dockSeat() {
     const k = this.dockSaw;
+    if (k?.over) {
+      const e = shared("threads.turnSel")?.[this.terminal];
+      return seatSide(this, e?.pane === "chat" && !e.auto ? e.at : 0);
+    }
     if (!k || !this.sessions.length) return;
     const mk = this.keyMap(k.sessions);
     const row = this.tmoved ? null : mk(k.row);
@@ -341,6 +348,7 @@ export class DockMethods {
   // (keepLand): it sends that turn to nobody (main.js syncSel). Over with the reader's own pick,
   // and when no read brings the turns within KEEP_FRESH_MS.
   keepDue() {
+    if (this.trajPane) return sideDue(this);
     return Boolean(this.follow && (this.keepPlace || (this.keepBack && Date.now() - (this.keepBack.at ?? 0) < KEEP_FRESH_MS)));
   }
   putKeep() {
@@ -353,6 +361,10 @@ export class DockMethods {
   // A new Chat for a terminal whose Chat a move just closed (main.js start): its column comes
   // back, or stays closed, as it was, and its place is taken once its session is read (keepLand).
   restoreKeep() {
+    // A pane a move opened keeps the move's id after it. While the move runs its own word holds (dockTick).
+    const moving = this.moveId && this.dockPlan()?.id === this.moveId;
+    const side = this.trajPane && this.terminal && !moving ? placeOver(this.terminal, Date.now(), true) : null;
+    if (side) takeSide(this, side);
     if (this.sideKey() || !this.terminal) return;
     // Closed for a move, or replaced by an update (place.js): what was kept last.
     const [moved, over] = [shared(KEEP_KEY)?.[this.terminal], placeOver(this.terminal)];
@@ -411,10 +423,12 @@ export class DockMethods {
   }
   keepAt(place) {
     this.readerMoved();
-    this.keepWent = place.was ? { was: place.was, moves: this.readerMoves, at: Date.now() } : null;
+    this.keepWent = place.was ? { was: place.was, moves: this.readerMoves, at: Date.now(), landN: this.landN ?? 0, sel: place.sel } : null;
     this.openWait = null;
     this.sel = place.sel;
     this.follow = false;
+    // An Inspector that kept its own place is not sent this one's.
+    if (place.was?.over && placeOver(this.terminal, place.was.at, true)?.row) noteSent(this, this.sel, false);
     this.toBottom = false;
     this.openHold = false;
     this.scrollTo = place.scrollTo;

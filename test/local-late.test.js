@@ -21,6 +21,11 @@ const link = () => windowState().ws ?? null;
 const localStarts = () => H.terminalStarts.filter((s) => s.on == null).length;
 // The pane's one-shot timers run by the clock, as in Herdr.
 const clocked = (_v, cx) => { cx.timer.after = (ms, fn) => { setTimeout(() => fn(cx), ms).unref?.(); }; };
+// Its 1 s timer too, until it closes.
+const ticking = (v, cx) => {
+  clocked(v, cx);
+  cx.timer.every = (ms, fn) => { const t = setInterval(() => (v.forgotten ? clearInterval(t) : fn(cx)), ms); t.unref?.(); return { is_done: () => false, cancel() { clearInterval(t); } }; };
+};
 // A PATH whose node waits s seconds before it runs the server, and runs anything else at once.
 function lateNode(s) {
   const bin = mkdtempSync(join(tmpdir(), "threads-latenode-"));
@@ -63,6 +68,18 @@ test("a session already read by the pane itself goes over with no new turn in it
   expect(least).toBe(all);
   expect([localStarts(), windowState().wsFails ?? 0]).toEqual([1, 0]);
   expect(turnsOf(v.current())).toEqual(expected(file));
+}, 60000);
+
+test("the pane that asks once more closes meanwhile: another pane asks, and goes over", async () => {
+  localMachine({ idleMs: 60000, path: lateNode(7) });
+  const a = localPane(fixture("--only", "3"), ticking);
+  const b = localPane(fixture("--only", "6"), ticking);
+  expect(await waitFor(() => windowState().wsLate === "asked" && link()?.state === "opening")).toBe(true);
+  const [stays, goes] = link().owner === a.v ? [b.v, a.v] : [a.v, b.v];
+  expect([onReader(stays), onReader(goes)]).toEqual([true, true]);
+  goes.close();
+  expect(await waitFor(() => onServer(stays))).toBe(true);
+  expect([windowState().wsLate, windowState().wsFails ?? 0, servers().length]).toEqual([null, 0, 1]);
 }, 60000);
 
 test("a server that never answers is asked once more, then not for the 10 minutes", async () => {

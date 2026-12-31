@@ -43,7 +43,8 @@ async function above(n = 130) {
 }
 // As the pane's draws and its 1 s timer do, until `until` holds or ms are over.
 async function ticks(v, cx, until, ms = 15000) {
-  for (const end = Date.now() + ms; Date.now() < end && !until();) { v.olderCheck(cx); await sleep(20); }
+  // By the real clock: a test moves the other one on (later).
+  for (const end = real() + ms; real() < end && !until();) { v.olderCheck(cx); await sleep(20); }
   return until();
 }
 // Every reply about the session with this id is of a server that started just now.

@@ -12,6 +12,7 @@
 import { windowPanes, windowState } from "./budget.js";
 import { REMOTE_FILES } from "./remote.js";
 import { WsLink, BACKOFF } from "./wslink.js";
+import { ownTurn } from "./ownpane.js";
 
 export const LOCAL_NO_MS = 60 * 60 * 1000;
 
@@ -152,9 +153,12 @@ export function localLink(cx, owner, { info, mod, shown, backoff }) {
     const m = await Promise.resolve().then(mod).catch(() => null);
     return typeof m?.WebSocket?.connect === "function" ? m.WebSocket : null;
   };
+  // info's own steps go on past the link's limit while the window has one: a server that starts slowly is
+  // there for the next link.
+  const step = (ask) => ownTurn(cx, () => w.ws != null, ask);
   const link = new WsLink({
     info: () => ownTurn(cx, () => link.state !== "down", async () => {
-      if (await ws()) return info();
+      if (await ws()) return info(step);
       setLocalNo("no websocket");
       return null;
     }),
@@ -188,6 +192,7 @@ export function leaveLink(owner) {
   const w = windowState();
   const link = w.ws;
   w.ws = null;
+  if (w.wsLate) w.wsLate = "due"; // the one more try ends with this pane: another pane's to make
   // It follows nothing for this pane when it connects again before it is let go.
   link.subs.delete(owner);
   if (windowPanes().some((p) => p !== owner)) (w.wsLeft ??= []).push(link);
@@ -201,21 +206,6 @@ export function leaveLink(owner) {
 export function linkTurn(pane, again) {
   if (!pane.linkHeld) return null;
   return new Promise((resolve) => { (pane.linkWaits ??= []).push(() => resolve(again())); });
-}
-// What ask() gives, gone on with in the timer of the pane that calls this, while on() holds, else null.
-// What waits for an answer goes on inside the timer it came in, and that is another pane's when the
-// panes share the question (the mod's scripts, a server's start), or when it comes over the window's
-// link, which one of them opened. Herdr gives what is begun in there to that pane, draws too. So the
-// sleeps begin before the answer is there. Called inside another pane's timer, it stays in that one.
-const OWN_MS = 50;
-export async function ownTurn(cx, on, ask) {
-  let end = null;
-  ask().then((v) => { end = () => v; }, (e) => { end = () => { throw e; }; });
-  while (!end) {
-    if (!on()) return null;
-    await cx.sleep(OWN_MS);
-  }
-  return end();
 }
 // How long past its own limit (WsLink.open) a link may still be opening.
 const STUCK_MS = 3000;
