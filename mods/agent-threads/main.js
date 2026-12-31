@@ -8719,6 +8719,8 @@ export default class Threads extends View {
     this.latestDue = null;
     if (!this.follow || this.sel !== due.sel) return;
     const keys = this.turnKeys(this.baseRows);
+    // A search's rows, without the turn followed: the search selects its own match (landFind).
+    if (this.filterText() && !keys.includes(due.sel)) return;
     if (keys.length) { this.sel = keys[keys.length - 1]; this.toBottom = true; }
     if (this.selAuto === due.sel) this.selAuto = this.sel;
   }

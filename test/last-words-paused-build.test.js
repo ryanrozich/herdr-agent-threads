@@ -108,3 +108,24 @@ for (const key of [false, true]) {
     expect([v.follow, v.sel]).toEqual([true, "0:120"]);
   });
 }
+
+// The search's rows are built before its match is selected: the newest of them was taken for the
+// newest turn, the Chat went on following, and the next turn took the reader from the match.
+for (const paused of [false, true]) {
+  test(`a search ${paused ? "while the rows wait to be sized" : "right after a build that ended behind"} ends the following, so a later turn leaves the reader at the match`, async () => {
+    const { v, cx, add } = await waiting(true);
+    Object.assign(v, { follow: true, sel: "0:119", scrollTo: null });
+    await add(`${promptLine(120, "prompt 120")}\n${replyLine(120, "reply 120")}\n`);
+    expect(v.latestDue).toEqual({ sel: "0:119" });
+    v.buildMax = () => 1000;
+    if (!paused) { cx.flush(0); draw(v, cx); }
+    v.setQuery("prompt 7", cx);
+    for (let i = 0; i < 4; i++) { cx.flush(0); draw(v, cx); }
+    expect([v.follow, v.sel]).toEqual([false, "0:79"]);
+    v.setQuery("", cx);
+    for (let i = 0; i < 4; i++) { cx.flush(0); draw(v, cx); }
+    await add(`${promptLine(121, "another one")}\n${replyLine(121, "reply 121")}\n`);
+    for (let i = 0; i < 4; i++) { cx.flush(0); draw(v, cx); }
+    expect([v.follow, v.sel]).toEqual([false, "0:79"]);
+  });
+}
