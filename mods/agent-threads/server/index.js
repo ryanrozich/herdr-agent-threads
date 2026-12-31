@@ -175,11 +175,20 @@ function readArgs(e, offset, chunk) {
   return [script("extract.sh"), e.file, String(offset), String(chunk), e.harness];
 }
 
+// Whether nothing watched e since `since`: no watch on its file, and longer ago than one is
+// kept (WATCH_KEEP_MS). What is read then was not seen arriving (core/read.js lapsed).
+const unwatched = (e, since, at) => !e.watch && since != null && at - since > WATCH_KEEP_MS;
+
 // Reads e's session from its offset to the end (core/read.js). No budget and no pauses: the
 // session is whole between two awaits. onChunk runs after each applied chunk.
 export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}) {
   const s = e.s;
-  const read = readSession(s, { now, seen: e.watched === true, lapsed: e.lapsed === true, restart: () => { restart(e); } });
+  // As main.js does: asked as each chunk is in, and once more at the end, for a computer that
+  // slept or a read that took long. From the last read's end, or from this one's start when a
+  // gap is known already (e.lapsed).
+  const since = e.lapsed === true || e.readAt == null ? now() : e.readAt;
+  const lapsed = () => { if (unwatched(e, since, now())) e.lapsed = true; return e.lapsed === true; };
+  const read = readSession(s, { now, seen: e.watched === true, lapsed, restart: () => { restart(e); } });
   try {
     let r = read.next();
     while (!r.done) {
@@ -203,7 +212,8 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}
   // From here on what turns up is seen as it happens, also in a file written again from the top
   // (restartSession: not loaded, but watched), as the pane has it.
   e.watched = true;
-  e.lapsed = false;
+  // Still set: the file is read once more, and that read sees nothing arrive (pull).
+  e.lapsed = unwatched(e, since, now());
   e.readAt = now();
   s.error = null;
 }
@@ -457,10 +467,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     retired.set(e.file, e.s.version);
   }
 
-  // With no watch on the file, and none since the last read for as long as one is kept
-  // (WATCH_KEEP_MS), nothing saw what the next read brings arrive (core/read.js lapsed).
+  // A gap since the last read, noted before a follow puts a watch on the file.
   function lapse(e) {
-    if (!e.watch && e.readAt != null && now() - e.readAt > WATCH_KEEP_MS) e.lapsed = true;
+    if (unwatched(e, e.readAt, now())) e.lapsed = true;
   }
 
   // Reads what is new, once at a time: a pull asked for while one runs runs again after it.
@@ -491,7 +500,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           // Read to its end: the tail has nothing the session lacks (tailOf).
           e.failed = false;
           if (e.s.loaded) e.tail = null;
-        } while (e.again && !closed);
+        } while ((e.again || (e.lapsed && e.s.clock)) && !closed);
       } catch (err) {
         // Kept until a read gets somewhere again, for a request the tail would answer (newest).
         e.failed = true;

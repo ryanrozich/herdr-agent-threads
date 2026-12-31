@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setup, pane, H, app } from "./render-harness.js";
 import { modDir } from "./server-harness.js";
-import { createServer } from "../mods/agent-threads/server/index.js";
+import { createServer, readTo, restartSession } from "../mods/agent-threads/server/index.js";
+import { newSession } from "../mods/agent-threads/core/turns.js";
 import { fromWire } from "../mods/agent-threads/server/protocol.js";
 import { turnIds } from "../mods/agent-threads/core/ids.js";
 import { endShift } from "../mods/agent-threads/endwin.js";
@@ -46,7 +47,9 @@ function onCursor(file, start = SEEN - 5000) {
     write();
     expect((await woke).ok.woke).toBe("change");
   };
-  return { at, turns, follow, close: () => srv.close() };
+  // A read the clock moves on during: the server has started it when turns() gives control back.
+  const slow = (ms) => { const r = turns(); at.ms += ms; return r; };
+  return { at, turns, follow, slow, close: () => srv.close() };
 }
 const times = (list) => list.map((t) => t.ts);
 const ids = (list) => [...turnIds(list).keys()];
@@ -111,6 +114,55 @@ test("a followed session is watched however long nothing happens", async () => {
     await s.follow(() => appendFileSync(f, user("An hour on")));
     expect((await s.turns())[2].ts).toBe(s.at.ms);
   } finally { s.close(); }
+});
+
+// Nothing watched the file: the time since the last read counts to the end of this one.
+for (const [idle, took, seen] of [[1000, 5000, true], [31000, 0, false], [1000, 40000, false], [29000, 5000, false]]) {
+  test(`a read of ${took / 1000} s, ${idle / 1000} s after the last one, gives its prompt ${seen ? "a" : "no"} time`, async () => {
+    const f = cursorFile(turn("Old"));
+    const s = onCursor(f);
+    try {
+      await s.turns();
+      s.at.ms += idle;
+      appendFileSync(f, user("New"));
+      const start = s.at.ms;
+      const list = await s.slow(took);
+      // The time is the one the prompt was read at, after the clock moved.
+      expect(times(list)).toEqual([null, seen ? start + took : null]);
+      // What comes after a long read is seen again.
+      appendFileSync(f, user("Next"));
+      expect((await s.turns())[2].ts).toBe(s.at.ms);
+    } finally { s.close(); }
+  });
+}
+
+test("a followed session's prompt keeps its time however long the read takes", async () => {
+  const f = cursorFile(turn("Old"));
+  const s = onCursor(f);
+  try {
+    await s.turns();
+    await s.follow(() => appendFileSync(f, turn("First")));
+    await s.turns();
+    appendFileSync(f, user("Slow"));
+    expect((await s.slow(40000))[2].ts).toBe(s.at.ms);
+  } finally { s.close(); }
+});
+
+// The computer can sleep once a read has applied its last chunk and before the read ends.
+test("a server's read that ends long after its last chunk is followed by one that sees nothing arrive", async () => {
+  const f = cursorFile(turn("Old"));
+  const at = { ms: SEEN };
+  const e = { s: Object.assign(newSession(f, f), { clock: {} }), file: f, harness: "cursor", env: process.env, runMs: 20000 };
+  const read = (onChunk = null) => readTo(e, { now: () => at.ms, restart: restartSession, onChunk });
+  await read();
+  appendFileSync(f, turn("Before"));
+  await read(() => { at.ms += HOUR; appendFileSync(f, turn("Asleep")); });
+  expect(e.lapsed).toBe(true);
+  await read();
+  expect(e.lapsed).toBe(false);
+  appendFileSync(f, user("Awake"));
+  await read();
+  expect(times(e.s.turns)).toEqual([null, SEEN, null, at.ms]);
 });
 
 test("a watched and an unwatched prompt have the same id, also after the file is written again", async () => {
