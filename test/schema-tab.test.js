@@ -85,13 +85,13 @@ const tabs = (c) => words(c.slice(idx(c, "th-traj-tabs"), idx(c, "th-traj-detail
 const press = (c, id, cx) => c.slice(idx(c, id)).find((e) => e[0] === "on_click")[1]({ stop_propagation() {} }, cx);
 
 test("a call has a Schema tab once the session is known to keep definitions, asked once, and none in a session without", async () => {
-  const { v, asked, call, tick } = await pane();
+  const { v, asked, row, call, tick } = await pane();
   expect(tabs(call("t1"))).not.toContain("Schema");
   // Passed by at once: nothing is asked.
   await tick(false);
   expect(asked).toEqual([]);
   let c = await tick();
-  expect(tabs(c).slice(0, 4)).toEqual(["Input", "Output", "Schema", "Timing"]);
+  expect([tabs(c).includes("Schema"), v.rowTabs(row("t1")).tabs]).toEqual([true, ["summary", "input", "result", "schema", "timing", "thinking"]]);
   c = call("t2");
   await tick();
   expect([tabs(c).includes("Schema"), asked]).toEqual([true, ["has"]]);
@@ -159,6 +159,19 @@ test("a read that failed says so, is not tried again by itself, and Retry reads 
   press(c, "th-traj-schema-retry", cx);
   c = await tick();
   expect([body(c)[0], asked]).toEqual(["Bash", ["has", "t1"]]);
+});
+
+test("Summary names the tool with what the Schema tab has read, and reads nothing itself", async () => {
+  const { v, cx, asked, call, tick } = await pane();
+  call("t1");
+  v.dtab = "summary";
+  await tick();
+  expect([body(frame(v, cx)).includes("Runs a command."), asked]).toEqual([false, ["has"]]);
+  v.dtab = "schema";
+  frame(v, cx);
+  await tick();
+  v.dtab = "summary";
+  expect([body(frame(v, cx)).includes("Runs a command."), asked]).toEqual([true, ["has", "t1"]]);
 });
 
 test("a session without definitions is looked at again only once it has grown, and only what it grew by; a restart starts over", async () => {
