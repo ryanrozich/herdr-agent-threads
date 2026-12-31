@@ -11,7 +11,8 @@
 // loop tick or scheduled line with no prompt of its own) is a row too (turn.self), with no
 // prompt and a sender that says what started it. It is made once the work does something
 // (s.pendingSelf until then), so one that does nothing leaves no row. A task notification that
-// lands while such a row works keeps its own row, as it has with no row open.
+// lands while such a row works keeps its own row, as it has with no row open. What Claude Code does
+// after a compaction at the start of a file, before any prompt, is such a row too.
 //
 // A slash command line (/usage, /clear, a skill) waits as s.pendingCmd. Local commands
 // never start a model turn, so they never become rows; a skill or custom command does,
@@ -627,10 +628,11 @@ function openRow(s, e) {
 }
 
 // Work that starts by itself (s.pendingSelf) becomes a row once it does something.
-function openSelf(s) {
-  const { o, ts } = s.pendingSelf;
+function openSelf(s, e) {
+  const { o, ts = e.ts, kept = [] } = s.pendingSelf;
   if (s.startedAt === null && ts) s.startedAt = Date.parse(ts);
   openRow(s, { o, ts, t: "", self: true });
+  for (const k of kept) applyOne(s, k);
 }
 // Whether no row is open but such rows. A row that opens then ends them first (endSelf): what
 // comes next is the new row's.
@@ -742,10 +744,23 @@ function applyOne(s, e) {
   // of its own for the model, is not what the model is working on, so it never takes a row.
   if (s.pendingCmd && !s.pendingSelf && !s.open.length && !s.followActive && (e.k === "t" || e.k === "h" || e.k === "u" || e.k === "m" || e.k === "e")) promote(s);
   if (s.pendingCmd && e.k !== "c" && e.k !== "title" && e.k !== "an" && e.k !== "r" && e.k !== "n" && e.k !== "x" && e.k !== "y") s.pendingCmd = null;
+  // The work after a compaction (case "c") is a row once it says or calls something. Thinking, a count
+  // and an error before that are kept for it, and it starts with the first count of them (only some
+  // reads have the thinking). An end with none of them is that of the turn before the compaction, so
+  // the work can still come; one after them is their own, and what comes later is other work.
+  if (s.pendingSelf?.kept && (e.k === "m" || e.k === "h" || e.k === "e")) {
+    if (e.k === "m") s.pendingSelf.ts ??= e.ts;
+    s.pendingSelf.kept.push(e);
+    return;
+  }
+  if (s.pendingSelf?.kept && (e.k === "d" || e.k === "s")) {
+    if (s.pendingSelf.kept.length) s.pendingSelf = null;
+    return;
+  }
   if (s.pendingSelf) {
     const above = s.turns[s.turns.length - 1];
     // A count the row above already has is not work: Codex writes its last one again.
-    if ((e.k === "t" && e.t) || e.k === "h" || e.k === "u" || e.k === "e" || (e.k === "m" && !(above && e.id in above.usage))) openSelf(s);
+    if ((e.k === "t" && e.t) || e.k === "h" || e.k === "u" || e.k === "e" || (e.k === "m" && !(above && e.id in above.usage))) openSelf(s, e);
     // A prompt takes the work (a command line does not yet, but /compact, whose count is its
     // own), and a stop ends it. An end with nothing done leaves no row, and its time is not the
     // row above's. A turn_duration that comes
@@ -977,6 +992,9 @@ function applyOne(s, e) {
     }
     case "c":
       if (cur) cur.compactions++;
+      // The file begins with it: Claude Code goes on in a new file in the middle of a turn, whose
+      // prompt is in the file before. What it does until the next prompt is a row of its own.
+      else if (!s.pendingCmd) s.pendingSelf ??= { o: "compacted", kept: [] };
       return;
     case "x": {
       // A call's result: when it was written and whether it failed. Only its own turn changes.
