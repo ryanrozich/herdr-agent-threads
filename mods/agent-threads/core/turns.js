@@ -46,7 +46,7 @@
 // prompt is the message without its wrapper tags. A typed prompt a sender rule matches is
 // an agent message too (ruleSender).
 
-import { ended, runsOn } from "./again.js";
+import { ended, runsOn, waits } from "./again.js";
 import { burnCopy, sessionPrompt, sessionTokens } from "./burn.js";
 import { apartOf, placeOf, turnBy } from "./held.js";
 import { hash } from "./ids.js";
@@ -644,7 +644,7 @@ function applyOne(s, e) {
   // Work that starts by itself: no row yet (openSelf). A waiting command line gets it only by
   // its own "b", above. While a row is open or a background update runs it is part of that.
   if (e.k === "w") {
-    if (!s.open.length && !s.followActive && typeof e.o === "string") s.pendingSelf = { o: e.o, ts: e.ts ?? null };
+    if (!s.open.length && !s.followActive && !waits(s) && typeof e.o === "string") s.pendingSelf = { o: e.o, ts: e.ts ?? null };
     return;
   }
   // Only between turns: a command line logged during a turn (a local /usage), with no text

@@ -567,6 +567,7 @@ function extractPi(l, emit, named) {
     const ids = get(l, "ids");
     piResult(Array.isArray(ids) ? ids[0] : undefined, get(l, "ts"), get(l, "err"), get(l, "o"), get(l, "ms"), emit);
   } else if (ty === "context_edit" && typeof get(l, "targetId") === "string" && l.replacement === null) emit({ k: "again", id: l.targetId });
+  else if (ty === "custom_message") emit({ k: "w", o: "extension", ts: get(l, "timestamp") });
   else if (ty === "compaction") emit({ k: "c", ts: get(l, "timestamp") });
   else if (ty === "session_info" && typeof get(l, "name") === "string" && len(l.name) > 0) emit({ k: "title", t: l.name });
   else if (ty === "model_change") emit({ k: "ctx", m: alt(() => get(l, "modelId"), () => null), e: null });

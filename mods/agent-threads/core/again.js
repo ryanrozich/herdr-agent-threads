@@ -25,6 +25,9 @@ export function ended(s, turn, e) {
   else MISS.set(s, { turn, id: e.er, cut: Boolean(e.len), long: Boolean(e.len) || TOO_LONG.test(turn.errors.at(-1) ?? ""), out: false, on: false, fresh: false });
 }
 
+// Whether the session was shortened so that its newest turn can be tried again.
+export const waits = (s) => { const m = MISS.get(s); return Boolean(m?.short) && m.turn === s.turns[s.turns.length - 1]; };
+
 // Before each event: whether the turn that ended on such a response runs on.
 export function runsOn(s, e) {
   const m = MISS.get(s);
@@ -50,7 +53,14 @@ export function runsOn(s, e) {
     case "again":
       if (e.id !== m.id) return;
       m.out = true;
+      // An extension's message can stand between the failed response and this line.
+      s.pendingSelf = null;
       if (!m.long) go();
+      return;
+    // Pi shortened the session to try again. An extension's message about it starts nothing of its
+    // own (waits): the next work is this turn's.
+    case "c":
+      if (m.long && m.out) { m.short = true; s.pendingSelf = null; }
       return;
     // Stopped while Pi waited, which it writes nowhere: the turn failed when its response did.
     case "p":
