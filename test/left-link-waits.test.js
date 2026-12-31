@@ -7,6 +7,7 @@ import { afterEach, expect, test } from "bun:test";
 import { setup, fixture, localMachine, H } from "./render-harness.js";
 import { cleanup, expected, localPane, onReader, onServer, sleep, turnsOf, waitFor } from "./local-harness.js";
 import { windowState } from "../mods/agent-threads/budget.js";
+import { upOrNext } from "../mods/agent-threads/localsrv.js";
 
 setup();
 afterEach(cleanup);
@@ -75,3 +76,33 @@ test("the session server is turned off while a pane waits: it reads by itself, a
   expect(await ticks(() => onReader(b.v), [b])).toBe(true);
   expect([link(), own.every((f) => f === b.file), own.length > 0, turnsOf(b.v.current())]).toEqual([null, true, true, expected(b.file)]);
 }, 60000);
+
+test("the left link's own start gives up before any other pane's timer ends that link: no failure, and nobody reads by itself", async () => {
+  localMachine();
+  own.length = 0;
+  H.extractHook = async (args) => { own.push(args[1]); return null; };
+  // Herdr says it started the terminal, and nothing runs in it, until the first pane has closed.
+  let gone = false;
+  H.hcRunHook = (on) => (on == null && !gone ? { code: 0, stdout: "{}\n", stderr: "" } : null);
+  const a = localPane(fixture("--only", "3"));
+  expect(await waitFor(() => H.terminalStarts.length === 1, 5000)).toBe(true);
+  const l = link();
+  const file = fixture("--only", "6");
+  const b = localPane(file);
+  expect(await waitFor(() => b.v.reading && b.v.readWaiting, 5000)).toBe(true);
+  gone = true;
+  a.v.close();
+  // No timer of the other pane runs: the link is down all the same.
+  expect(await waitFor(() => l.state === "down", 3000)).toBe(true);
+  await sleep(100);
+  expect([own, windowState().wsFails ?? 0, windowState().wsDownAt ?? null]).toEqual([[], 0, null]);
+  // It asks in its own timer.
+  expect([link(), b.v.linkWaits.length]).toEqual([null, 1]);
+  expect(await ticks(() => onServer(b.v), [b])).toBe(true);
+  expect([own, turnsOf(b.v.current())]).toEqual([[], expected(file)]);
+}, 60000);
+
+test("a left link that comes up after all is not the window's any more: the next one is asked for", async () => {
+  const says = (up, left) => upOrNext({ left, ready: () => Promise.resolve(up) }, () => "next");
+  expect(await Promise.all([says(true), says(false), says(true, true), says(false, true)])).toEqual([true, false, "next", "next"]);
+});
