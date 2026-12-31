@@ -160,15 +160,21 @@ while :; do
     if [ "$harness" = cursor ]; then
       tail -c +$((pre + 1)) "$tmp" | head -c "$used" | lines | jqp extract-cursor -c -f "$here/extract-cursor.jq" > "$out"
     elif [ "$harness" = pi ]; then
-      # Tool results and system prompts (with every tool's schema) are most of a Pi file. A
-      # quote inside a string is escaped, so these patterns only match a message's own role.
+      # Tool results and system prompts (with every tool's schema) are most of a Pi file. A call's
+      # arguments, a result's details and a compaction can hold a "role" or an "isError" of their
+      # own, so a line goes by its message's role, read from the line's start in the order Pi
+      # writes it. A line in another order goes to jq whole, which reads it the same.
       # A toolResult line becomes a short "_x" line, as Claude Code's does below: its time, its
-      # call's id, isError (null when it has none) and the first 600 characters of its text as
-      # written, so jq never parses a result's text. extract-pi.jq reads a whole toolResult
-      # line the same way when neither perl nor Node made it short.
+      # call's id, isError, how long the call ran, and the first 600 characters of its text as
+      # written, so jq never parses a result's text. isError and durationMs are the message's own
+      # when they stand where Pi ends a message: before its time, with only nestedCalls after it.
       head -c "$used" "$tmp" \
-        | LC_ALL=C grep -E -v '"role":"(system|bashExecution)"' \
-        | if [ -z "$threads_perl" ]; then prefilter pre-pi; else LC_ALL=C perl -ne 'if (index($_, q("role":"toolResult")) < 0) { print; next }
+        | LC_ALL=C grep -E -v '^\{"type":"message",("(id|parentId|timestamp)":(null|"[^"]*"),)*"message":\{"role":"(system|bashExecution)"' \
+        | if [ -z "$threads_perl" ]; then prefilter pre-pi; else LC_ALL=C perl -ne 'if (!/^\{"type":"message",(?:"(?:id|parentId|timestamp)":(?:null|"[^"]*"),)*"message":\{"role":"toolResult"/) { print; next }
+            my ($i, $err, $ms) = (length $_);
+            while (!defined $err && 0 < ($i = rindex($_, q("isError":), $i - 1))) {
+              ($err, $ms) = ($1, $2) if substr($_, $i, 200) =~ /^"isError":(true|false)(?:,"durationMs":(\d{1,15}(?:\.\d{1,20})?))?,"timestamp":\d{1,20}(?:,"nestedCalls":\{"calls":|\}\}[\r\n]*\z)/ }
+            if (!defined $err) { print; next }
             my ($id) = /"toolCallId":"([0-9A-Za-z_.:|-]{1,200})"/; next unless defined $id;
             my ($ts) = /"timestamp":"(\d{4}-\d\d-\d\dT[0-9:.]{1,20}Z?)"/;
             my $o = "";
@@ -176,7 +182,7 @@ while :; do
               my $t = $1;
               if (substr($_, $+[1], 1) ne q(")) { $t =~ s/[\xC0-\xFF][\x80-\xBF]*\z//; 1 while $t =~ s/(?<!\\)((?:\\\\)*)\\u(?:[dD][89abAB][0-9A-Fa-f]{2}|[0-9A-Fa-f]{0,3})\z/$1/ }
               $o = qq(,"o":"$t") }
-            printf qq({"type":"_x","ts":%s,"ids":["%s"],"err":%s%s}\n), defined $ts ? qq("$ts") : "null", $id, /"isError":(true|false)/ ? $1 : "null", $o'; fi \
+            printf qq({"type":"_x","ts":%s,"ids":["%s"],"err":%s%s%s}\n), defined $ts ? qq("$ts") : "null", $id, $err, defined $ms ? qq(,"ms":$ms) : "", $o'; fi \
         | lines | jqp extract-pi -c --arg reasoning "$reasoning" -f "$here/extract-pi.jq" > "$out"
     elif [ "$harness" = antigravity ]; then
       # Tool output (GENERIC steps) is most of an Antigravity file. A quote inside a string is

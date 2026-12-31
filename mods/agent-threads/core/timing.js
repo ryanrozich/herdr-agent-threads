@@ -134,7 +134,7 @@ export function resultText(r, read = null) {
 // when it ended, how long it took, how long it waited after the step before it ended, and what
 // came of it. The line under them says where the times come from. read: as for resultText. In a
 // turn with no step times it can still say how long the call took.
-export function callTiming(h, r, read = null) {
+export function callTiming(h, r, read = null, pi = false) {
   if (!h || !isCall(r)) return { blocks: [], none: "Nothing recorded" };
   const steps = h.steps ?? [];
   const rows = [{ label: "Turn", value: `${h.n}` }];
@@ -156,6 +156,7 @@ export function callTiming(h, r, read = null) {
   if (r.sub) rows.push({ label: "Subagent", value: [r.sub.state, r.sub.tokens ? `${fmtTokens(r.sub.tokens)} tok` : null].filter(Boolean).join(" · ") || "no state recorded" });
   const note = !timedTurn ? NO_TIMES
     : r.sub && r.dur != null ? "The start is the session's own time stamp. Took is the subagent's own figure for how long it ran."
+    : pi ? "The times are the session's own time stamps, and for calls Pi made at once its own figure for how long each ran."
     : "The times are the session's own time stamps: when the call's line and its result's line were written.";
   return { blocks: [{ title: "This call", rows, note }], none: null };
 }
