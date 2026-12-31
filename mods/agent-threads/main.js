@@ -35,6 +35,11 @@ import { v_flex, h_flex, InputState, Input, VirtualListScrollHandle, v_virtual_l
 // panel) is new in Herdr 0.1.15. A named import of it stops the mod loading on 0.1.14, so it
 // is read from the module's namespace, and the viewer works without it.
 import * as gpuiBase from "gpui-base";
+// Not watching a session for longer than this, the pane did not see a new Cursor prompt arrive
+// (watching): as long as the server keeps a watch no one asks after (server/index.js
+// WATCH_KEEP_MS).
+const LAPSE_MS = 30000;
+const WATCHED = new WeakMap(); // when a pane last watched each session
 // The two bars of an overflow_scroll() area, drawn over its edges, for the element around it. They
 // show while it scrolls. id: the area's.
 const scrollBars = (id) => [
@@ -2005,6 +2010,7 @@ export default class Threads extends View {
         if (this.pinDueAt != null && Date.now() >= this.pinDueAt) this.savePins(cx);
         return;
       }
+      this.watching(cx);
       this.fastWatch(cx);
       // The pane that had opened the link this session is followed over has closed (endLeft).
       if (this.linkLost) { this.linkLost = false; const s = this.current(); if (s?.srv && !s.on) { this.read(cx); cx.notify(); } }
@@ -2140,6 +2146,21 @@ export default class Threads extends View {
     if (this.fast && now() - (this.fastBeat ?? 0) > FAST_DEAD_MS) this.fastStop();
     if (!this.fast && this.fastBusy()) this.fastWake(cx);
     this.cutPoke(cx);
+  }
+
+  // The pane is on screen and watching its current session (Cursor's clock): not while a read is
+  // out or its machine gives no answer. WATCHED has when it last was. After longer than LAPSE_MS
+  // with none (another session shown, off screen, the computer asleep), what the next read brings
+  // was not seen arriving (s.lapsed), and that read is made now.
+  watching(cx) {
+    const s = this.current();
+    if (!s?.clock || !s.loaded || this.reading || this.lost || s.lost || s.error) return;
+    const at = Date.now();
+    const away = at - WATCHED.get(s) > LAPSE_MS;
+    WATCHED.set(s, at);
+    if (!away) return;
+    s.lapsed = true;
+    this.read(cx);
   }
 
   // Whether the window is off screen now, and the change when it moved: resting tells the
@@ -3479,6 +3500,8 @@ export default class Threads extends View {
       try {
         do {
           this.readAgain = false;
+          // A session's first read is watched from its start (WATCHED, at its end).
+          if (s.clock && !WATCHED.has(s)) WATCHED.set(s, Date.now());
           let chunk = CHUNK;
           let cap = READ_CHUNK;
           let retried = false;
@@ -3681,7 +3704,8 @@ export default class Threads extends View {
             // Once read in full, a prompt or end of turn that turns up was seen as it happened.
             if (rd.clock && rd.loaded) {
               const at = Date.now();
-              for (const e of c.events) if (e.k === "p" || e.k === "d" || e.k === "i") e.at = at;
+              if (at - WATCHED.get(s) > LAPSE_MS) s.lapsed = true;
+              for (const e of c.events) if ((e.k === "p" && !s.lapsed) || e.k === "d" || e.k === "i") e.at = at;
             }
             if (!(await sliced(c.events, (e) => apply(rd, e), cx))) { counted(); return; }
             if (c.events.length && rd !== tail) grew = true;
@@ -3772,6 +3796,12 @@ export default class Threads extends View {
           s.anew = short && (!s.loaded || Boolean(s.anew));
           s.loaded = true;
           if (!s.missing) s.behind = false;
+          // A gap with no watching counts also when the read ends after it (the computer slept
+          // once its last chunk was in): the pane reads once more, and that read sees nothing
+          // arrive.
+          s.lapsed = Boolean(s.clock) && !s.srv && Date.now() - WATCHED.get(s) > LAPSE_MS;
+          if (s.lapsed) this.readAgain = true;
+          WATCHED.set(s, Date.now());
           s.error = null;
           s.lost = null;
           this.readStalls = 0;
