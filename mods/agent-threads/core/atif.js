@@ -3,7 +3,7 @@
 // reader built (turns.js) folded by trajectory.js, and nothing else: no second read of the
 // transcript. Plain JavaScript with no Herdr imports. Nothing in the panel uses it (the
 // session server's export op does, server/export.js); run
-//   bun core/atif.js <transcript> [agent]
+//   bun core/atif.js [--no-reasoning] [--inline-helpers] <transcript> [agent]
 // to print one (agent: claude, codex, pi, cursor, antigravity, or opencode with
 // "<database>#<session id>"; claude when left out).
 //
@@ -39,7 +39,8 @@
 //   be a link. One it cannot
 //   find, or will not read, is marked
 //   (extra.subagent_transcript "not found"). The totals then count the subagents too, as
-//   Harbor's do.
+//   Harbor's do. With --inline-helpers their steps are in the main list instead, as Harbor's
+//   Claude converter writes them (inlineHelpers).
 // - From the panel's reader, calls counted but not named (past STEP_CALLS) are a count,
 //   extra.calls_not_listed. The command line's reader (keepWakes) names every call.
 // - A background update after the reply is an agent step with extra.kind
@@ -58,7 +59,7 @@
 // Times are ISO 8601 where the transcript gives one, else left out, never made up.
 
 import { trajectories } from "./trajectory.js";
-import { STEP_TEXT } from "./turns.js";
+import { sizeOnly, STEP_TEXT } from "./turns.js";
 
 export const ATIF_VERSION = "ATIF-v1.7";
 
@@ -93,7 +94,7 @@ function clean(o) {
 function turnMetrics(turn) {
   let input = 0, output = 0, read = 0, write = 0, n = 0;
   for (const u of Object.values(turn.usage ?? {})) {
-    input += u.i ?? 0; output += u.o ?? 0; read += u.cr ?? 0; write += u.cc ?? 0; n++;
+    input += u.i ?? 0; output += u.o ?? 0; read += u.cr ?? 0; write += u.cc ?? 0; if (!sizeOnly(u)) n++;
   }
   if (!n) return null;
   return {
@@ -222,6 +223,16 @@ function turnSteps(turn, tr, next, results, helperId, claudeSteps) {
   return steps;
 }
 
+// The notes' sentences on reasoning, for a step list and the blocks withheld with no step
+// after them to carry the mark (heldOut). where: said of those blocks' place.
+function reasoningNotes(steps, heldOut, where = "") {
+  const held = steps.filter((st) => st.extra?.reasoning_withheld).length;
+  return (steps.some((step) => step.reasoning_content) ? "Model thinking is kept as reasoning_content. " : "") + (held ? `${held} step${held === 1 ? " has" : "s have"} model reasoning that is not in this file (only a signature, redacted or encrypted, or cut with a step past the step limit), counted in extra.reasoning_withheld. ` : "") + (heldOut ? `${heldOut} more reasoning block${heldOut === 1 ? "" : "s"} with no step after ${heldOut === 1 ? "it" : "them"}${where} ${heldOut === 1 ? "was" : "were"} left out the same way. ` : "");
+}
+// heldOut as reasoningNotes wrote it, and where the notes go on after its sentences.
+const HELD_OUT = /(\d+) more reasoning blocks? with no step after/;
+const WRITTEN_BY = "Written by agent-threads";
+
 // The whole session as one trajectory. agent: the harness name (claude, codex, ...). Returns
 // null when the session has no turn (ATIF needs a step).
 export function atif(s, { agent = "claude", version = "unknown", results = null, id = undefined, trajectoryId = undefined, children = [], helperId = undefined } = {}) {
@@ -229,7 +240,6 @@ export function atif(s, { agent = "claude", version = "unknown", results = null,
   const steps = [];
   s.turns.forEach((turn, i) => { steps.push(...turnSteps(turn, trs[i], steps.length + 1, results, helperId, agent === "claude")); });
   if (!steps.length) return null;
-  const held = steps.filter((st) => st.extra?.reasoning_withheld).length;
   // Withheld reasoning with no step after it to carry the mark (a turn that is only that).
   const heldOut = trs.reduce((n, tr) => n + (tr.heldOut ?? 0), 0);
   let prompt = 0, completion = 0, cached = 0, any = false;
@@ -254,7 +264,7 @@ export function atif(s, { agent = "claude", version = "unknown", results = null,
     trajectory_id: trajectoryId ?? (subs.length ? (id === undefined ? s.id ?? undefined : id ?? undefined) : undefined),
     agent: clean({ name: AGENT_NAMES[agent] ?? agent, version, model_name: model ?? undefined, extra: { reader: "agent-threads" } }),
     steps,
-    notes: (steps.some((step) => step.reasoning_content) ? "Model thinking is kept as reasoning_content. " : "") + (held ? `${held} step${held === 1 ? " has" : "s have"} model reasoning that is not in this file (only a signature, redacted or encrypted, or cut with a step past the step limit), counted in extra.reasoning_withheld. ` : "") + (heldOut ? `${heldOut} more reasoning block${heldOut === 1 ? "" : "s"} with no step after ${heldOut === 1 ? "it" : "them"} ${heldOut === 1 ? "was" : "were"} left out the same way. ` : "") + (results
+    notes: reasoningNotes(steps, heldOut) + (results
       ? "Written by agent-threads from the transcript. Tool arguments and each result's whole text (cut only past 4,194,304 characters, with a marker) are read from the transcript; a call's input summary is in tool_call.extra.input. Token counts are per turn, on its last agent step. Results are whole, so this file is as sensitive as the transcript: whatever a tool printed, a secret included, is in it."
       : "Written by agent-threads from the transcript. Tool arguments are not kept: a call's input is a summary of up to 120 characters in tool_call.extra.input. Token counts are per turn, on its last agent step."),
     final_metrics: clean({
@@ -268,7 +278,53 @@ export function atif(s, { agent = "claude", version = "unknown", results = null,
   });
 }
 
-// ---- the command line: bun core/atif.js [--no-reasoning] <transcript> [agent] ----
+// The trajectory with every helper's steps in its own step list (--inline-helpers), as Harbor's
+// Claude converter writes them, for Harbor's tools that read only that list. Each helper step
+// has extra.is_sidechain true and its helper's extra.agent_id and keeps its own time. The
+// steps are in time order and numbered anew, and each session's own stay in the order they
+// were in: a step with no time, or an earlier one, goes by the time before it (a helper's
+// first, by its caller's). A transcript no call names is inlined too, and its hint stays in
+// extra under its id. The totals are those of the steps, and the notes' sentences on reasoning
+// are written anew for them. Changes t and returns it; one with no helpers is left as it was.
+export function inlineHelpers(t) {
+  const unnamed = t.extra?.subagents_no_call_names ?? [];
+  if (!t.subagent_trajectories && !unnamed.length) return t;
+  const all = [];
+  let heldOut = 0;
+  const add = (tr, helper, since) => {
+    let at = since;
+    heldOut += Number(HELD_OUT.exec(tr.notes ?? "")?.[1] ?? 0);
+    const calledAt = new Map();
+    for (const st of tr.steps) {
+      if (st.timestamp) at = Math.max(at, Date.parse(st.timestamp));
+      for (const r of st.observation?.results ?? []) {
+        for (const ref of r.subagent_trajectory_ref ?? []) calledAt.set(ref.trajectory_id, at);
+        delete r.subagent_trajectory_ref;
+      }
+      if (helper) st.extra = { ...st.extra, agent_id: helper, is_sidechain: true };
+      all.push({ st, at });
+    }
+    for (const c of tr.subagent_trajectories ?? []) add(c, c.trajectory_id, calledAt.get(c.trajectory_id) ?? since);
+  };
+  add(t, undefined, -Infinity);
+  for (const u of unnamed) add(u.trajectory, u.trajectory.trajectory_id, -Infinity);
+  all.sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? -1 : 1));
+  t.steps = all.map(({ st }, i) => Object.assign(st, { step_id: i + 1 }));
+  if (t.notes) t.notes = reasoningNotes(t.steps, heldOut, " in its own session") + t.notes.slice(t.notes.indexOf(WRITTEN_BY));
+  delete t.subagent_trajectories;
+  if (unnamed.length) t.extra.subagents_no_call_names = unnamed.map((u) => ({ hint: u.hint, trajectory_id: u.trajectory.trajectory_id }));
+  const counted = t.steps.filter((st) => st.metrics);
+  const total = (k) => (counted.length ? counted.reduce((a, st) => a + st.metrics[k], 0) : undefined);
+  t.final_metrics = clean({
+    total_prompt_tokens: total("prompt_tokens"),
+    total_completion_tokens: total("completion_tokens"),
+    total_cached_tokens: total("cached_tokens"),
+    total_steps: t.steps.length,
+  });
+  return t;
+}
+
+// ---- the command line: bun core/atif.js [--no-reasoning] [--inline-helpers] <transcript> [agent] ----
 // Reads the transcript the way the panel does (extract.sh, or opencode.sh), takes each call's
 // whole result text (up to 4,194,304 characters, then a marker with its whole length) and
 // whole input from calls.sh (THREADS_WHOLE=1, THREADS_ARGS=1), keeps
@@ -295,9 +351,10 @@ export async function main(argv, print = (t) => process.stdout.write(`${JSON.str
   // it out, and the file is then what it was before reasoning was read. Pi's is read for the
   // Thinking tab only: the export leaves it out.
   const reasoning = !argv.includes("--no-reasoning");
-  const [file, agent = "claude"] = argv.filter((a) => a !== "--no-reasoning");
+  const inline = argv.includes("--inline-helpers");
+  const [file, agent = "claude"] = argv.filter((a) => a !== "--no-reasoning" && a !== "--inline-helpers");
   if (!file || !AGENT_NAMES[agent]) {
-    console.error("usage: bun core/atif.js [--no-reasoning] <transcript> [claude|codex|opencode|pi|cursor|antigravity]");
+    console.error("usage: bun core/atif.js [--no-reasoning] [--inline-helpers] <transcript> [claude|codex|opencode|pi|cursor|antigravity]");
     return 2;
   }
   const cp = await import("node:child_process");
@@ -705,13 +762,16 @@ const LINE_MAX = Number(process.env.THREADS_LINE_MAX) > 0 ? Number(process.env.T
     }
     if (unnamed.length) {
       t.extra = { ...(t.extra ?? {}), subagents_no_call_names: unnamed };
-      t.notes = `${t.notes} ${unnamed.length} subagent ${unnamed.length === 1 ? "transcript" : "transcripts"} in the session's subagents folder that no call names ${unnamed.length === 1 ? "is" : "are"} in extra.subagents_no_call_names, attached to no call and not counted in final_metrics.`;
+      const where = inline
+        ? `${unnamed.length === 1 ? "has its" : "have their"} steps inline, listed in extra.subagents_no_call_names, attached to no call and counted in final_metrics`
+        : `${unnamed.length === 1 ? "is" : "are"} in extra.subagents_no_call_names, attached to no call and not counted in final_metrics`;
+      t.notes = `${t.notes} ${unnamed.length} subagent ${unnamed.length === 1 ? "transcript" : "transcripts"} in the session's subagents folder that no call names ${where}.`;
     }
     if (left) t.notes = `${t.notes} ${left} more that no call names ${left === 1 ? "is" : "are"} left out: at most ${UNNAMED_MAX} are written.`;
   }
   if (unread) t.notes = `${t.notes} The inputs and results of ${unread} ${unread === 1 ? "call" : "calls"} could not be read, so they are missing.`;
   if (skipped.size) t.notes = `${t.notes} ${skipped.size} transcript ${skipped.size === 1 ? "line was" : "lines were"} skipped for being longer than ${LINE_MAX} bytes, so what ${skipped.size === 1 ? "it held is" : "they held is"} missing.`;
-  print(t);
+  print(inline ? inlineHelpers(t) : t);
   return 0;
 }
 

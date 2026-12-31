@@ -119,12 +119,12 @@ import {
 } from "./core/turns.js";
 import { claudePaths, slug, argvSession, recordSession, sessionLines, decide, dividerLabel, candidates } from "./session.js";
 import { SEARCH_PAUSE_MS, ServerSearch, newSince, turnMatch } from "./search.js";
-import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, serverSaid, packedArgs, PACK_OPS, REMOTE_FILES, coreDir, bootArgs, packArgs, packedBoot, UNBOOT_NO, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
+import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, serverSaid, packedArgs, PACK_OPS, REMOTE_FILES, coreDir, hashOfDir, bootArgs, packArgs, packedBoot, UNBOOT_NO, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
 import { windowPanes } from "./budget.js";
-import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, endLeft, leaveLink } from "./localsrv.js";
+import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, endLeft, linkTurn, leaveLink } from "./localsrv.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
@@ -179,6 +179,8 @@ import { isDiagram, drawDiagram } from "./diagram.js";
 import { BUDGET, stopped, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, sumsBefore, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine, takeApart } from "./budget.js";
 import { sumsMoved } from "./oldsums.js";
+import { oldLaid } from "./oldlist.js";
+import { fillWaits, jumpBlanks, jumpWaits, openEnough } from "./textwait.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedList, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { keepFed, keptAs, renumbered } from "./ledgerkeep.js";
@@ -189,6 +191,7 @@ import { landingAt, landingDue, landingSeen } from "./landdue.js";
 import { hiddenBefore, hiddenMoved, rulesSig } from "./budget.js";
 import { countOk } from "./endwin.js";
 import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
+import { askBeside, machinesDue } from "./newscripts.js";
 import { LOOK_LOST, askAnew, askOnce, askOwner, askStep, asking, lookLost, sweepAsks } from "./onceask.js";
 import { askAgain, askEarly } from "./early.js";
 import { apartOf } from "./core/held.js";
@@ -196,6 +199,7 @@ import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, pagesOn, l
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
+machinesDue();
 // The rows the debug report gives a detail string for, at most (report()).
 const DETAIL_ROWS = 400;
 // How often a read waiting for the window's turn (budget.js takeRead) asks again.
@@ -226,7 +230,7 @@ const TURN_KEYED = Object.freeze([
   ["outlineBack", ["sel", "top"]], ["flash", ["key"], { lazy: true }], ["railGrow", ["key"], { lazy: true }], ["selEditor", ["key"]],
   ["latestDue", ["sel"], { lazy: true, keep: true }], ["trajFrom", ["turn"], { lazy: true, keep: true }],
   ["findLand", ["sel"], { lazy: true, keep: true }], ["matchTop", ["key"], { lazy: true }], ["landLate", ["key"], { lazy: true }],
-  ["landDue", ["row", "key", "or", "head"], { lazy: true }],
+  ["landDue", ["row", "key", "or", "head"], { lazy: true }], ["tfit", ["key"], { lazy: true }],
   ["renderWant", { scrollTo: ["key", "or", "head"] }, { lazy: true }],
 ]);
 // Fields keyed by turn that a trim does not move: it starts them over (guard, dropAnchor,
@@ -767,7 +771,7 @@ function paths(claudeHome, at = null) {
 // too long without a break, and all of them in one go came to that on a busy computer, where the
 // pane then said "Reading" for good. Panes that ask at once share one read.
 let coreTexts = null;
-let coreRun = sharedRun(10000);
+const coreRun = sharedRun(10000);
 async function readCore() {
   return coreTexts ?? coreRun(async () => {
     const by = new Map();
@@ -884,7 +888,7 @@ function forgetMachine(on, m = null) {
 }
 // The question machineOf asks once for the window (onceask.js), and a server's start (startServer).
 const askKey = (on) => `machine ${on ?? ""}`;
-const startKey = (on) => `start ${on ?? ""}`;
+const startKey = (on, hash) => `start ${on ?? ""} ${hash}`;
 // The machines whose scripts a call found missing: their next look writes them all again.
 const rewrite = () => (windowState().rewrite ??= new Set());
 // How long Herdr lets the copy of the scripts to a machine run: half a megabyte where it cannot
@@ -998,9 +1002,7 @@ async function serverAgain(on) {
   if (!serverDue(on)) return false;
   const m = machines().get(on).m;
   serverOffs().set(on, { n: serverOffs().get(on)?.n ?? 0, at: Date.now() + MACHINE_MS });
-  const core = await readCore();
-  if (!core) return false;
-  const got = await helloServer(on, m.dir, core.hash);
+  const got = await helloServer(on, m.dir, hashOfDir(m.dir));
   if (machines().get(on)?.m !== m) return false;
   Object.assign(m, got);
   return got.server;
@@ -1018,14 +1020,14 @@ const SERVER_START_FAR_MS = 10000;
 // the name is taken. One that has just ended stays listed a moment longer: once the list drops
 // it, the server is started. Gives what the ask gave ({ h }) once one answers, within SERVER_START_MS (on another
 // machine SERVER_START_FAR_MS: each hello crosses the network); false when the start fails or
-// nothing answers in time. One start per machine at a time in a window. A Herdr
+// nothing answers in time. One start per machine and version at a time in a window. A Herdr
 // mod has no setTimeout, so the hellos themselves (each one an exec) pace the wait. A hello that
 // could not run at all ends at once, so a short sleep on this computer paces those: without it a
 // dropped link gets hundreds of calls in the 10 s. ask: what asks whether it answers (wsOnce on
 // this computer).
 function startServer(on, dir, hash, ask = helloOnce) {
   askStep(askKey(on));
-  return askOnce(startKey(on), () => startServerNow(on, dir, hash, ask).catch(() => false), { owner: askOwner(askKey(on)) ?? (on ? null : windowState().ws?.owner?.mem ?? null), lost: false });
+  return askOnce(startKey(on, hash), () => startServerNow(on, dir, hash, ask).catch(() => false), { owner: askOwner(askKey(on)) ?? (on ? null : windowState().ws?.owner?.mem ?? null), lost: false });
 }
 // On this computer only the window's link asks for a server, so a start ends, with no terminal run,
 // once the window has none (the switch turned off). One opened meanwhile joins it.
@@ -1040,7 +1042,7 @@ async function startServerNow(on, dir, hash, ask) {
       ran = true;
       if (!(await runServer(on, dir, hash))) return false;
     }
-    askStep(startKey(on));
+    askStep(startKey(on, hash));
     const h = await ask(on, dir, hash);
     if (h.h || (h.why !== "no answer" && h.code !== 7)) return h.h ? h : false;
     if (on && h.code == null) await exec("sh", ["-c", "sleep 0.5"]).catch(() => null);
@@ -1096,8 +1098,7 @@ async function rpcOn(on, op, fields, owner = null, ms = null) {
   let r = await send();
   // No server running there any more (its idle time ran out, or its terminal was ended): one
   // is started again as a terminal and the request sent once more.
-  const hash = r?.code === 7 && at.m?.server ? (await readCore())?.hash : null;
-  if (hash && (await startServer(on, at.dir, hash))) r = await send();
+  if (r?.code === 7 && at.m?.server && (await startServer(on, at.dir, hashOfDir(at.dir)))) r = await send();
   let j = lineOf(r);
   if (!j && !SERVER_WHY[r?.code] && r?.code !== 127) j = lineOf((r = await send()));
   if (!j) {
@@ -1179,8 +1180,12 @@ function serverAddr(file) {
 async function machineOf(on, said = null, owner = null) {
   const map = machines();
   const was = map.get(on);
-  if (was && Date.now() - was.at < MACHINE_MS && (was.m || asking(was.ask))) return was.m ?? was.ask;
-  const ask = askOnce(askKey(on), () => askMachine(on, said), { owner });
+  const askNow = () => askOnce(askKey(on), () => askMachine(on, said), { owner });
+  if (was && Date.now() - was.at < MACHINE_MS && (was.m || asking(was.ask))) {
+    if (was.due != null) askBeside(on, was, readCore, askNow).catch(() => null);
+    return was.m ?? was.ask;
+  }
+  const ask = askNow();
   map.set(on, { ask, at: Date.now() });
   const m = await ask;
   const rec = map.get(on);
@@ -2000,9 +2005,10 @@ export default class Threads extends View {
     this.mem.clock = cx.timer.every(1000, (cx) => hostScope(() => {
       if (this.forgotten) return;
       // This copy is alive; the copies a reload replaced let go (budget.js sweepGhosts), unless
-      // this timer itself was held up (a sleep). A read of the scripts that one of them began
-      // ended with it: the next to need them begins its own.
-      if (this.mem) { const at = Date.now(); if ((this.lastTick == null || at - this.lastTick <= TICK_GAP) && sweepGhosts(this.mem, at)) coreRun = sharedRun(10000); this.mem.beat = at; pruneWindow(); }
+      // this timer itself was held up (a sleep). A read of the scripts that one of them began, or a
+      // pane that closed, ended with it: it is made again.
+      if (this.mem) { const at = Date.now(); if ((this.lastTick == null || at - this.lastTick <= TICK_GAP) && sweepGhosts(this.mem, at)) coreRun.left = true; this.mem.beat = at; pruneWindow(); }
+      if (coreRun.left) coreRun.again();
       this.watchRead(cx);
       this.lookWatch(cx);
       this.wsTend(cx);
@@ -2404,6 +2410,7 @@ export default class Threads extends View {
   // failed keeps running this code: it draws a note (render) and its timers do nothing.
   forget() {
     if (this.forgotten) return;
+    coreRun.left = true;
     // The sessions first: they are what the memory is, whatever the calls below do. One another
     // pane still holds stays whole for it (leaveWindow lets go of this pane's hold; the last
     // holder empties it).
@@ -4299,7 +4306,7 @@ export default class Threads extends View {
   localOn() { return this.serverLocal === true && !localNo(); }
   // Whether this computer's link is up, opened for the window first if need be (localLink).
   // Never when localOn is false: no link is opened, and no server started here.
-  wsUp(cx) { return this.localOn() ? localLink(cx, this, { info: localWsInfo, mod: wsModule, shown: windowShown, backoff: this.wsBackoff }).ready() : Promise.resolve(false); }
+  wsUp(cx) { return linkTurn(this, () => this.wsUp(cx)) ?? (this.localOn() ? localLink(cx, this, { info: localWsInfo, mod: wsModule, shown: windowShown, backoff: this.wsBackoff }).ready() : Promise.resolve(false)); }
   // The switch turned off: this pane no longer follows through the link, and once no pane
   // does, the window lets it go. Left open, a link with nothing to follow would see the server
   // end after its idle time, and reconnecting would start the server here again, switch off.
@@ -4330,7 +4337,7 @@ export default class Threads extends View {
   // Before that, a link its pane has left, or that will never open, is let go (localsrv.js endLeft).
   wsTend(cx) {
     const w = windowState();
-    endLeft();
+    endLeft(this);
     const link = w.ws;
     if (!link || link.state === "down") return;
     const s = this.current();
@@ -5650,6 +5657,7 @@ export default class Threads extends View {
     this.otherLeft = 0;
     // Not turns the opening's rows do not hold yet (openHeld): they are shaped when taken in.
     if (!this.opening?.behind) { this.shapeInView(status); this.textInView(); }
+    const hold = fillWaits(this);
     const left = [];
     // Nearest the newest first when following, where the view is. Once this draw's time is
     // spent the rest wait as they are, without a look at each.
@@ -5658,7 +5666,7 @@ export default class Threads extends View {
     const cg = order.length ? this.closedLookNow() : null;
     for (let k = 0; k < order.length; k++) {
       const i = order[k];
-      if ((this.shapeSpent ?? 0) > this.shapeMax()) { this.shapeLeft += order.length - k; for (; k < order.length; k++) left.push(order[k]); break; }
+      if (hold || (this.shapeSpent ?? 0) > this.shapeMax()) { this.shapeLeft += order.length - k; for (; k < order.length; k++) left.push(order[k]); break; }
       const r = this.baseRows[i];
       if (r?.kind !== "turn" || !r.turn) continue;
       const sh = this.shape(r.turn);
@@ -8120,7 +8128,7 @@ export default class Threads extends View {
     if (own && this.textAt === this.renders) return;
     const spent = this.shapeSpent;
     if (own) { this.textAt = this.renders; this.shapeSpent = 0; }
-    for (const { key } of (this.rowsMemo ?? []).slice(...(this.viewRange ?? [0, 0]))) {
+    for (const { key } of jumpBlanks(this).concat((this.rowsMemo ?? []).slice(...(this.viewRange ?? [0, 0])))) {
       const i = this.baseIndex.get(key);
       const r = this.baseRows[i];
       if (r?.kind !== "turn" || !r.shape?.blank) continue;
@@ -9018,7 +9026,7 @@ export default class Threads extends View {
     const w = this.openWait;
     if (w && w.key !== key) { this.openWait = null; if (this.mayOpen(w)) this.toggle(w.key, cx); }
     this.sel = key;
-    this.follow = false;
+    this.follow = this.toBottom = false;
     const gen = (this.openGen = (this.openGen ?? 0) + 1);
     this.openWait = { key, gen, filtering: Boolean(this.filtering) };
     this.after(cx, OPEN_WAIT_MS, (cx) => {
@@ -9048,7 +9056,7 @@ export default class Threads extends View {
       this.makeCode(key);
     }
     this.sel = key;
-    this.follow = false;
+    this.follow = this.toBottom = false;
     // Opening shows the whole card when it fits (seen drawn: its chips and buttons were
     // left under the footer); closing keeps the row in view. Opening waits for the card's
     // parts to be measured (until), as a return to a pin does: worked out from estimates,
@@ -9459,12 +9467,13 @@ export default class Threads extends View {
   // notice for what could not be done.
   say(text, icon, cx, ms = 2000, tone = null) {
     const at = Date.now() + Math.random();
-    this.toast = { text, icon, at, tone: tone ?? toastTone(icon) };
     this.after(cx, ms, (cx) => {
       if (this.copied?.at === at) this.copied = null;
       if (this.toast?.at === at) this.toast = null;
       cx.notify();
     });
+    // Shown only once its end is asked for: a draw stopped at the ask leaves no toast.
+    this.toast = { text, icon, at, tone: tone ?? toastTone(icon) };
     cx.notify();
     return at;
   }
@@ -12865,7 +12874,7 @@ export default class Threads extends View {
     // A turn the rows do not hold yet, while they are built, is waited for as long as that takes:
     // a long session's took 13 s on a busy computer, and a jump taken before found no row to go to.
     const rowDue = Boolean(this.rowJob && this.scrollTo && !this.toBottom && this.scrollRow(this.scrollTo).i < 0);
-    if ((this.toBottom || this.scrollTo) && (unsettled || partsDue) && (bottomHeld || rowDue || Date.now() - this.scrollWait < SCROLL_WAIT_MS)) {
+    if ((this.toBottom || this.scrollTo) && (unsettled || partsDue) && (bottomHeld || rowDue || (jumpWaits(this) ?? Date.now() - this.scrollWait < SCROLL_WAIT_MS))) {
       // A return's wait for the probe (until, below) starts once the rows are reshaped.
       if (this.scrollTo?.until) this.scrollTo.until = Math.max(this.scrollTo.until, Date.now() + 400);
       // To the end in this frame, every frame while they settle: rows reshaped above the view
@@ -13040,6 +13049,7 @@ export default class Threads extends View {
     // nothing while a band is at the top), so the list does not move when the day appears.
     // The floating top shows a pill over the list instead, only while scrolling (floatTop).
     const strip = !this.floating() && this.hasDayStrip(rows);
+    this.listNew = slots; // oldLaid
     const body = v_flex().id("threads-body").flex_1().min_h(0).relative()
       .on_mouse_move((e, cx) => {
         if (this.covered()) return;
@@ -13143,8 +13153,9 @@ export default class Threads extends View {
   openTick(cx) {
     const o = this.opening;
     if (o.tick) return;
-    o.tick = true;
+    // Marked only once asked for: a draw stopped at the ask leaves the next one to ask.
     this.after(cx, Math.max(0, OPEN_QUIET_MS - (Date.now() - o.at)) + 10, (cx) => { o.tick = false; cx.notify(); });
+    o.tick = true;
   }
   // The list, built and shaped, drawn at its end under the loading state until what it shows is
   // measured (openReady); then shown in the same frame, nothing on screen left to move.
@@ -13152,12 +13163,12 @@ export default class Threads extends View {
     const o = this.opening;
     // A place kept from the Chat this one stands in for (dock.js keepLand): once the list is
     // measured at its end it goes there under the loading state, and shows in the next frame.
-    if (o.placed) { this.openFinish(false); return body; }
-    const ready = this.openReady(rows) && !this.openLate();
+    if (o.placed && !jumpBlanks(this).length) { this.openFinish(false); return body; }
+    const ready = !o.placed && this.openReady(rows) && !this.openLate();
     const place = ready ? this.keepPlace : null;
     if (ready && !place) { this.openFinish(); return body; }
     this.openDrew = true;
-    if (place) { this.keepPlace = null; o.placed = true; this.keepAt(place); } else {
+    if (place) { this.keepPlace = null; o.placed = true; this.keepAt(place); } else if (!o.placed) {
       this.follow = true;
       if (!this.bottomShown) this.toBottom = true;
     }
@@ -13201,12 +13212,13 @@ export default class Threads extends View {
     o.status = undefined;
     return true;
   }
-  // Ready to show: every row built and shaped, and the list last drawn with them at its end
+  // Ready to show: every row built and shaped (openEnough), and the list last drawn with them at its end
   // with every part in view measured (or tried three times, as the probe gives up). A short
   // session waits for the same, under the background alone (the rig showed its first rows
   // move twice in 25 ms when they were shown as soon as they were built).
   openReady(rows) {
-    if (this.rowJob || this.staleRows?.length || this.shapeLeft > 0 || !rows.length) return false;
+    if (this.rowJob || !rows.length) return false;
+    if ((this.staleRows?.length || this.shapeLeft > 0) && !openEnough(this, rows)) return false;
     const n = Number(String(this.lastRange ?? "").split("/")[1]);
     if (n !== rows.length || !this.bottomShown || !this.viewRange) return false;
     return !this.partsWaiting(rows, this.viewRange[0], this.viewRange[1]);
@@ -14537,7 +14549,7 @@ export default class Threads extends View {
   listRows(t, rows, slots, range, focusedPanel, dim, cx) {
     // gpui also asks for item 0 alone, to measure the list's width. That is not the top of
     // the pane, and taking it as the top would move a pin's place to the first row.
-    if (!(range.start === 0 && range.end === 1 && rows.length > 1)) {
+    if (!(range.start === 0 && range.end === 1 && rows.length > 1) && !oldLaid(this, slots, range)) {
       this.trackOff(slots, range);
       this.noteStay(rows, slots, range);
       this.topKey = rows[range.start]?.key ?? null;
@@ -14671,9 +14683,10 @@ export default class Threads extends View {
   publishDrawError(cx) {
     const d = this.drawError;
     if (!d || d.sent) return;
-    d.sent = true;
-    try { setShared("threads.drawError", { ...d, count: this.drawErrors, terminal: this.terminal ?? null }); } catch { /* the toast still says it */ }
+    try { setShared("threads.drawError", { ...d, sent: true, count: this.drawErrors, terminal: this.terminal ?? null }); } catch { /* the toast still says it */ }
     this.say("Part of a turn could not be drawn. The details are saved for the owner.", "circle-x", cx, 5000);
+    // Last: a draw stopped before the toast's end was asked for says it again.
+    d.sent = true;
   }
 
   item(t, r, focusedPanel, size) {

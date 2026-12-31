@@ -30,6 +30,17 @@ q() { sqlite3 -readonly -batch -noheader -cmd ".timeout 3000" "$@"; }
 sql_str() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"; }
 # Whether a database has OpenCode 2.x's tables.
 v2() { [ "$(q "$1" "select count(*) from sqlite_master where type='table' and name in ('session_v2','session_message');")" = 2 ]; }
+# From 2.4 2.x keeps a reply's parts in rows of their own, session_part. An older database can be
+# without the table: this prints the sqlite3 command that has an empty one instead, outside the
+# database. A look that fails (a locked database) is no answer: with the empty one the turns would
+# be read, and settled, with nothing in them.
+parts() {
+  case $(q "$1" "select count(*) from sqlite_master where type='table' and name='session_part';") in
+  1) ;;
+  0) echo "create temp table session_part (message_id text, session_id text, ordinal integer, type text, data text);" ;;
+  *) return 1 ;;
+  esac
+}
 
 case "$cmd" in
 db)
@@ -85,9 +96,10 @@ read)
   prev=0
   [ "$off" -eq 0 ] || prev=$((off - 1))
   # anchor: the last settled prompt. An undone turn can be replaced without changing the count.
-  sql=opencode-read.sql
+  sql=opencode-read.sql none=
   if v2 "$db"; then
     sql=opencode-read-v2.sql
+    none=$(parts "$db") || exit 3
     q "$db" "select json_object('k', 'file', 'size', count(*), 'head', coalesce(min(id), ''),
         'anchor', (select id from session_message where session_id='$sid' and type in ('user','compaction')
           order by seq limit 1 offset $prev))
@@ -103,7 +115,7 @@ read)
   here=$(dirname "$0")
   while :; do
     ev=$(sqlite3 -readonly -batch -noheader -cmd ".timeout 3000" -cmd ".parameter set :sid '$sid'" \
-      -cmd ".parameter set :off $off" -cmd ".parameter set :win $win" -cmd ".parameter set :think $think" "$db" < "$here/$sql")
+      -cmd ".parameter set :off $off" -cmd ".parameter set :win $win" -cmd ".parameter set :think $think" -cmd "$none" "$db" < "$here/$sql")
     [ "$(printf '%s\n' "$ev" | wc -c | tr -d ' ')" -gt "$limit" ] && [ "$win" -gt 1 ] || break
     win=$((win / 2))
   done
@@ -130,7 +142,7 @@ bytes | has)
   [ -f "$db" ] || { echo "no database" >&2; exit 3; }
   # A look that fails (a locked database) is no answer, where v2 above takes it for 1.x: a 0 here
   # lets go of a session's index.
-  have=$(q "$db" "select name from sqlite_master where type='table' and name in ('session_v2','session_message','message');") || exit 3
+  have=$(q "$db" "select name from sqlite_master where type='table' and name in ('session_v2','session_message','session_part','message');") || exit 3
   have=" $(printf '%s' "$have" | tr '\n' ' ') "
   if [ "$cmd" = has ]; then
     # In either layout: a session 2.x has not copied yet is only in 1.x's tables.
@@ -145,6 +157,7 @@ bytes | has)
   # In the layout read goes by, so a session 2.x has not copied yet has 0 bytes, as it has no turns.
   tables="message part"
   case $have in *" session_v2 "*) case $have in *" session_message "*) tables=session_message ;; esac ;; esac
+  case $tables$have in "session_message "*" session_part "*) tables="session_message session_part" ;; esac
   # $1: the length of a row's data.
   total() {
     sum=0
@@ -181,13 +194,14 @@ calls)
   # THREADS_ARGS=1 (the ATIF export): each call's whole input as well.
   args=0
   [ "${THREADS_ARGS:-}" = 1 ] && args=1
-  sql=opencode-calls.sql
+  sql=opencode-calls.sql none=
   if v2 "$db" && [ "$(q "$db" "select count(*) from (select 1 from session_message where session_id='$sid' limit 1);")" = 1 ]; then
     sql=opencode-calls-v2.sql
+    none=$(parts "$db") || exit 3
   fi
   sqlite3 -readonly -batch -noheader -cmd ".timeout 3000" -cmd ".parameter set :sid '$sid'" \
     -cmd ".parameter set :ids '[$ids]'" -cmd ".parameter set :cap $cap" -cmd ".parameter set :mark $mark" \
-    -cmd ".parameter set :off $off" -cmd ".parameter set :page $page" -cmd ".parameter set :args $args" "$db" < "$here/$sql" ;;
+    -cmd ".parameter set :off $off" -cmd ".parameter set :page $page" -cmd ".parameter set :args $args" -cmd "$none" "$db" < "$here/$sql" ;;
 *)
   echo "usage: opencode.sh db|sessions|peers|read|seek|calls|bytes|has ..." >&2
   exit 2 ;;
