@@ -4,6 +4,7 @@
 import { test, expect } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { gating } from "./harbor-guard.js";
 
 const root = join(import.meta.dir, "..");
 const read = (p) => readFileSync(join(root, p), "utf8");
@@ -13,6 +14,7 @@ const report = read("test/harbor/report.py");
 const PIN = "110c71b32c268e1d113c3856869202842f8e37a6";
 
 test("harbor: the job never gates a merge: a workflow of its own, one job named harbor, and the queue still asks only for check", () => {
+  expect(gating(job, read(".mergify.yml"))).toEqual([]);
   const jobs = job.slice(job.indexOf("\njobs:\n"));
   expect([...jobs.matchAll(/^ {2}([a-z][\w-]*):$/gm)].map((m) => m[1])).toEqual(["harbor"]);
   expect(job).not.toMatch(/^\s+needs:/m);
