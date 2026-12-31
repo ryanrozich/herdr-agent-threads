@@ -1430,6 +1430,7 @@ async function resolveOpenCode(at, { argv, pid, cwd, cwds, cmd, title }, current
   const attach = opencodeAttach(argv);
   const tried = [program];
   if (attach) {
+    who.attached = true;
     const dir = attach.dir ?? (attach.local ? await script("server-dir", String(attach.port)) : null);
     tried.push({ what: "Folder of the OpenCode server", detail: dir ? tilde(dir) : attach.local ? "server not found" : `${attach.url} is on another machine`, ok: Boolean(dir) });
     if (dir) cwds = [dir, dir.replace(/^\/private(?=\/(tmp|var|etc)\/)/, ""), ...cwds];
@@ -17076,4 +17077,4 @@ export default class Threads extends View {
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
 for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, AgentViewMethods, ReplyLinkMethods, RailMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
-agentHooks(Threads.prototype, { capsOn, rpcOn, serverAddr, serverOn });
+agentHooks(Threads.prototype, { capsOn, rpcOn, serverAddr, serverOn, ageOf: async (on, pid) => etimeMs(await locate(on ? await atOf(on) : null, "etime", `${pid}`)) });

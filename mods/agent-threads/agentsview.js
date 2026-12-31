@@ -88,6 +88,21 @@ export class AgentViewMethods {
   // agents that fails leaves the server and the machine as they are (rpcOn), and none is asked
   // while the server is off.
   agentsIo(s) { return { caps: s.on && !io.serverOn(s.on) ? null : io.capsOn(s.on), ask: (f) => io.rpcOn(s.on, "agents", { ...io.serverAddr(s.file), ...f }, this) }; }
+  // How long the program that does the session's work has run, in ms: an agent that wrote last
+  // before it began was cut off (docs/protocol.md, age). null where the terminal only shows what
+  // another process runs, or that is not known. When a program began is asked for once.
+  async agentsAge(s, a) {
+    const res = this.agentIn ? this.agentIn.was.res : this.res;
+    const own = { claude: res?.via === "record", codex: res?.via === "open file", opencode: !res?.attached }[harnessOfFile(s.file)];
+    if (!own || !res?.pid || res.file !== s.file || !(io.capsOn(s.on)?.agents?.rev >= 4)) return null;
+    if (a.pid !== res.pid) {
+      const pid = res.pid;
+      const age = await io.ageOf(s.on, pid);
+      if (age == null) return null;
+      Object.assign(a, { pid, began: Date.now() - age });
+    }
+    return Math.max(0, Date.now() - a.began);
+  }
   agentsAsk(s) { return this.agentsCan(s) && listOk(this.agentsIo(s).caps, harnessOfFile(s.file)); }
   // Whether an agent with no end on disk is at work: as long as the session's agent runs in its
   // terminal, as for the marks in the Chat (agentWorks). Not by its turn: a background agent goes
@@ -150,8 +165,10 @@ export class AgentViewMethods {
       let lost = false;
       try {
         const { ask } = this.agentsIo(s);
-        const all = await ask({});
-        const one = flow && mine() ? await ask({ run: flow }) : null;
+        const age = await this.agentsAge(s, a).catch(() => null);
+        const old = age == null ? {} : { age };
+        const all = await ask(old);
+        const one = flow && mine() ? await ask({ run: flow, ...old }) : null;
         if (!mine()) return;
         Object.assign(a, { all, got: Date.now(), one: one && { run: flow, reply: one }, err: null });
       } catch (e) {
