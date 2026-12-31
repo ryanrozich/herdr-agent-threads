@@ -143,6 +143,7 @@ import { CardMethods, CardParts, RULE_FIELDS, SENDER_FIELDS, SENDER_TYPES, field
 import { TrajViewMethods } from "./trajview.js";
 import { HoldMethods } from "./hold.js";
 import { DockMethods } from "./dock.js";
+import { keysAway } from "./sideclose.js";
 import { TabViewMethods } from "./tabview.js";
 import { RailMethods } from "./rail.js";
 import { READ_TURN_MS, ReadTurnMethods } from "./readturn.js";
@@ -6455,12 +6456,13 @@ export default class Threads extends View {
 
   // v: the Pinned column beside this pane, from PIN_SPLIT_MIN (480 px) wide; narrower, the
   // switch in this pane, with a toast that says why. In the Pinned pane, v goes back to the
-  // main pane. auto: opened by a pin or by Threads opening with pins, so no switch when there
+  // main pane, or to the terminal once that has closed. auto: opened by a pin or by Threads opening with pins, so no switch when there
   // is no room, and the keyboard stays in this pane.
   openPinned(cx, auto = false) {
     if (this.pinnedPane) {
       const main = this.mainPane();
       if (main) run("pane.focus", { pane: main.pane });
+      else if (!this.dockMoving()) this.focusTerminal(cx);
       return true;
     }
     // An ask past its time ends at the press (splitBusy), before anything below reads it.
@@ -7607,7 +7609,8 @@ export default class Threads extends View {
   autoPinned(cx) {
     if (this.pinnedPane || this.trajPane) {
       // The column goes with its Threads pane: once the main pane has been seen, its closing
-      // closes the column, so opening Threads again brings both back together. A dock
+      // closes the column, so opening Threads again brings both back together; once the
+      // keyboard is on neither side pane (keysAway). A dock
       // move closes the Chat and opens it again, so no side pane closes itself here while one
       // is under way.
       const main = this.mainPane();
@@ -7615,7 +7618,7 @@ export default class Threads extends View {
       // The Inspector opened with no Chat is not that Chat's: it stays when the Chat closes.
       if (this.alone) return;
       if (main) this.mainSeen = true;
-      else if (this.mainSeen && !this.closing) {
+      else if (this.mainSeen && !this.closing && keysAway(this)) {
         const me = this.me();
         if (me) { this.closing = true; run("pane.close", { pane: me.pane }); }
       }
