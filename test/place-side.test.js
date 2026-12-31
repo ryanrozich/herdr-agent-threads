@@ -256,12 +256,12 @@ test("a turn picked in the Chat while it waits goes over it", async () => {
 // The list of the next pane gets only what cut says of its rows, until it is let go.
 function cutList(Build, cut) {
   const { ledgerList } = Build.prototype;
-  const on = { cut, draws: 0 };
+  const on = { cut, draws: 0, partial: true };
   Build.prototype.ledgerList = function (t, all, i, ...rest) {
     if (!on.cut) return ledgerList.call(this, t, all, i, ...rest);
     on.draws++;
     const was = this.ledgerShown, part = on.cut(all);
-    this.ledgerShown = { ...was, shown: part, partial: true };
+    this.ledgerShown = { ...was, shown: part, partial: on.partial };
     try { return ledgerList.call(this, t, part, part.length - 1, ...rest); } finally { this.ledgerShown = was; }
   };
   return on;
@@ -281,6 +281,25 @@ test.each([["no rows yet", () => []], ["only its newest rows yet", (all) => all.
   expect(await until(() => list.length > 0)).toBe(true);
   await until(() => false, 200);
   expect([seen(now).row, new Set(list)]).toEqual([row, new Set([mid])]);
+});
+
+test("a whole list with the picked row but not the one that was in its middle goes to the picked row", async () => {
+  world(session(60));
+  const was = await openSide(await build());
+  const row = pick(was, 100);
+  scroll(was, 30);
+  const { turn } = rows(was)[40];
+  const mid = named(was, rows(was)[40].key);
+  const Build = await build();
+  const on = cutList(Build, () => []);
+  const now = side(Build);
+  expect(await until(() => now.v.viewWent && on.draws > 3)).toBe(true);
+  const list = asks(now);
+  // Its turn was undone.
+  Object.assign(on, { partial: false, cut: (all) => all.filter((r) => r.turn?.prompt !== turn.prompt) });
+  expect(await until(() => list.length > 0)).toBe(true);
+  expect([list[0], seen(now).row]).toEqual([row, row]);
+  expect(row).not.toBe(mid);
 });
 
 test("replaced after a while with no rows yet, it hands on the scroll it was given", async () => {

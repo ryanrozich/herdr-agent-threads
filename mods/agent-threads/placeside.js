@@ -112,9 +112,12 @@ export function seatSide(p, picked, now = Date.now()) {
 export function landSide(p, rows) {
   const went = p.viewWent;
   if (!went || went.landed || !rows.length) return;
-  const key = ownKey(p, went.was.mid) ?? ownKey(p, went.was.row);
+  const mid = ownKey(p, went.was.mid);
+  const listed = (key) => (key != null && p.ledgerAt(rows, key) >= 0 ? key : null);
+  // The row in the middle can be gone for good, its turn undone: then the one they had picked.
+  const key = listed(mid) ?? (mid == null || !p.ledgerShown?.partial ? listed(ownKey(p, went.was.row)) : null);
   const gone = went.moves !== moves(p) || !same(wholeKey(p, p.tsel), went.was.row);
-  if (!gone && p.ledgerAt(rows, key) >= 0) p.tscrollTo = key;
+  if (!gone && key != null) p.tscrollTo = key;
   else if (!gone && p.ledgerShown?.partial) return;
   went.landed = true;
 }
