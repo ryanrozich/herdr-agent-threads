@@ -120,7 +120,7 @@ import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, pars
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
 import { windowPanes } from "./budget.js";
 import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, endLeft, leaveLink } from "./localsrv.js";
-import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
+import { HARNESS, NO_WHOLE, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
   rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, isShown, agentReplied, countLabel,
@@ -155,7 +155,7 @@ import {
 } from "./ledger.js";
 import { scriptPage, serverPage, msgRows, outWhole } from "./pages.js";
 import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, copyNow, msgOf } from "./pagepane.js";
-import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, TABS_TIGHT_W, sheetTab, tabsExtra, detailButtons, dollarRows, dollarText, bodyState, callHead, callRead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
+import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, BUTTONS_W, sheetTab, tabsExtra, detailButtons, dollarRows, dollarText, bodyState, callHead, callRead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import { seekArgs, thinkArgs, thinkingFromWire, PROMPT_HEAD } from "./core/thinking.js";
 import { stepsFromWire } from "./core/steps.js";
 import {
@@ -246,8 +246,6 @@ const CALLS_READ = new Set(["claude", "codex", "pi", "opencode", "antigravity"])
 const DETAIL_SETTLE_MS = 150;
 const DETAIL_WAIT_MS = 10000;
 const DETAIL_LOST_MS = 120000;
-// calls.sh --detail prints no whole input for these: their Input tab shows the summary.
-const NO_WHOLE = new Set(["opencode"]);
 // Whether all is known of a call's whole input (its cache entry c): read, or not there. A tail
 // read that found none settles nothing, as the input can be before the file's last part: one read
 // of the whole file is due (miss "due"), and once it is made there is no second one (false).
@@ -4638,6 +4636,7 @@ export default class Threads extends View {
     this.tmoved = true;
     this.tfollow = false;
     this.tmoves = (this.tmoves ?? 0) + 1;
+    this.dmore = null;
     this.tback = null;
     this.tend = null;
     this.tatEnd = false;
@@ -16392,7 +16391,7 @@ export default class Threads extends View {
       case "dock": return this.dockMove(cx);
       case "escape":
         if (this.keysOpen || this.settingsOpen) return this.action("escape", cx);
-        if (this.detailOpen()) { this.tdetail = false; return true; }
+        if (this.detailOpen()) { if (this.dmore) this.dmore = null; else this.tdetail = false; return true; }
         if (this.traj && !this.trajPane) { this.leaveTraj(); return true; }
         return false;
       // The few of the Chat's actions the Trajectory means. Any other (a bound pin, copy, the
@@ -16412,6 +16411,7 @@ export default class Threads extends View {
     const side = this.trajShape(false).side;
     if (side === "none") return false;
     this.tdetail = !this.detailOpen();
+    this.dmore = null;
     if (this.tdetail && key && side === "under") this.tscrollTo = key;
     return true;
   }
@@ -16755,21 +16755,18 @@ export default class Threads extends View {
       .child(div().id("th-traj-detail-title").flex_1().min_w(0).truncate().text_size(12.5).font_semibold().when(d.code, (el) => el.font_family(mono))
         .when(titleCut(d.title, d.tag, figs, bodyW), (el) => el.tooltip(d.title)).child(d.title))
       .children(figs.map((x, j) => div().id(`th-traj-detail-fig-${j}`).flex_none().text_size(11.5).text_color(t.dim).child(x)))
-      .child(this.iconButton(t, "th-traj-detail-close", "x", "Close the detail (Esc)", (_e, cx) => { this.tdetail = false; cx.notify(); }));
+      .child(this.iconButton(t, "th-traj-detail-close", "x", "Close the detail (Esc)", (_e, cx) => { this.tdetail = false; this.dmore = null; cx.notify(); }));
     const box = v_flex().id("th-traj-detail").flex_none().min_h(0).bg(t.background)
       .when(right, (el) => el.w(width ?? 300).h_full().border_l(1).border_color(t.border))
       .when(!right, (el) => el.w_full().h(h).border_t(1).border_color(t.border));
     const L = { ...TAB_NAMES, ...tabLabels(v) };
-    // With four tabs, a detail under DETAIL_FIGS_MIN leaves the line count out of Output, so
-    // the four names fit.
-    if (tabs.length > 3 && bodyW < DETAIL_FIGS_MIN) L.result = TAB_NAMES.result;
-    const tight = tabs.length > 4 && bodyW < TABS_TIGHT_W;
+    let line;
     const area = this.dwant.area = `th-traj-detail-scroll:${this.dwant.key}:${tab}`;
     // Input holds the input alone: the call's fields (its turn, start, time and result) are the
     // Timing tab's (core/timing.js callTiming).
     return box.child(head())
-      .child(h_flex().id("th-traj-tabs").flex_none().h(32).px(10).gap(tight ? 3 : 6).items_center().border_b(1).border_color(t.border).children(this.tabButtons(t, kind, tabs, tab, L, tight))
-        .when(place !== "line" && !sheet, (el) => addButtons(el.child(div().flex_1().min_w(0)), tab)))
+      .child((line = this.tabsLine(t, r, kind, tabs, tab, L, bodyW, h, sheet ? 0 : BUTTONS_W[place])).row
+        .when(place !== "line" && !sheet, (el) => addButtons(line.full ? el : el.child(div().flex_1().min_w(0)), tab)))
       .child(sheet ? this.sheetBody(t, r, tab, inner, inks) : v_flex().id("th-traj-detail-body").flex_1().min_h(0)
         // In Herdr 0.1.21 on Linux an overflow_scrollbar() area scrolls sideways only. This one scrolls
         // both ways and draws no bar: its bars are elements beside it (scrollBars), from the first
@@ -16779,7 +16776,8 @@ export default class Threads extends View {
           .when(Boolean(pg?.handle), (el) => el.track_scroll(pg.handle))
           .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out")))
         .children(this.dbars === area ? scrollBars(area) : []))
-      .when(place === "line" && !sheet, (el) => el.child(addButtons(h_flex().id("th-traj-detail-buttons").flex_none().h(35).px(12).gap(6).items_center().border_t(1).border_color(t.border), tab)));
+      .when(place === "line" && !sheet, (el) => el.child(addButtons(h_flex().id("th-traj-detail-buttons").flex_none().h(35).px(12).gap(6).items_center().border_t(1).border_color(t.border), tab)))
+      .when(Boolean(line?.menu), (el) => el.relative().child(line.menu));
   }
 
   // The foot: the Chat's status line, with the Trajectory's numbers (ledger.js ledgerStatus).

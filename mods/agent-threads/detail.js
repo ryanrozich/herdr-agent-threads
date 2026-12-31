@@ -210,11 +210,12 @@ export function tabKind(r, read = false) {
 // one a kind opens on (a call opens on its output).
 export const TAB_FIRST = Object.freeze({ turn: "turn", model: "message", call: "result" });
 // The tabs' words, but for Output's, which counts its lines (tabLabels).
-export const TAB_NAMES = Object.freeze({ turn: "Turn", message: "Message", input: "Input", result: "Output", usage: "Usage", timing: "Timing", thinking: "Thinking", steps: "Steps", schema: "Schema" });
+export const TAB_NAMES = Object.freeze({ turn: "Turn", message: "Message", input: "Input", result: "Output", usage: "Usage", timing: "Timing", thinking: "Thinking", steps: "Steps", summary: "Summary", schema: "Schema" });
 // A kind's tabs in order. has.usage: the row's session has token counts; without them (Cursor
 // records none) there is no Usage tab. A call has no tokens of its own in any session file,
 // so a call has none either. Timing is on a heading and on a call: a text the model wrote keeps
 // its start on its row and has no Timing tab.
+// Summary, first on a call, is the start of its other tabs on one page (summary.js).
 // has.steps: the call started a subagent whose own transcript the session names (core/steps.js
 // keepsSteps); then it has Steps, after Output.
 // has.schema: the session keeps its tools' definitions (core/toolschema.sh); then a call has
@@ -224,15 +225,32 @@ export const TAB_NAMES = Object.freeze({ turn: "Turn", message: "Message", input
 export function rowTabs(kind, has = {}) {
   if (kind === "turn") return ["turn", ...(has.usage ? ["usage"] : []), "timing"];
   if (kind === "model") return ["message", ...(has.usage ? ["usage"] : []), ...(has.thinking ? ["thinking"] : [])];
-  if (kind === "call") return [...DETAIL_TABS, ...(has.steps ? ["steps"] : []), ...(has.schema ? ["schema"] : []), "timing", ...(has.thinking ? ["thinking"] : [])];
+  if (kind === "call") return ["summary", ...DETAIL_TABS, ...(has.steps ? ["steps"] : []), ...(has.schema ? ["schema"] : []), "timing", ...(has.thinking ? ["thinking"] : [])];
   return [];
 }
-// With five tabs, a detail under this many px draws them closer and a little smaller, so the
-// five names fit in 300 px.
-export const TABS_TIGHT_W = 360;
+// How a tabs line of a detail w px wide draws the names in labels, one row always: { size, px, gap,
+// shown, rest }. shown and rest are places in labels: those with a button on the line, and those in
+// the menu at its end. The usual look where all fit, by their characters at 0.56 of the size; then
+// closer and a little smaller; then the first that fit, the tab at place on always one of them.
+// more: the px the detail's own buttons take at the line's end.
+const TAB_LOOKS = [{ size: 12, px: 8, gap: 6 }, { size: 11.5, px: 5, gap: 3 }];
+export const TAB_MENU_W = 24;
+export function tabFit(labels, w, on = 0, more = 0) {
+  const all = labels.map((_, i) => i);
+  const need = (at, k) => at.reduce((n, i) => n + String(labels[i]).length * k.size * 0.56 + 2 * k.px + k.gap, 0);
+  const room = w - 20 - more;
+  const look = TAB_LOOKS.find((k) => need(all, k) <= room);
+  if (look) return { ...look, shown: all, rest: [] };
+  const k = TAB_LOOKS[1];
+  const take = (n) => (on < n ? all.slice(0, n) : [...all.slice(0, n - 1), on]);
+  let n = labels.length - 1;
+  while (n > 1 && need(take(n), k) > room - TAB_MENU_W) n--;
+  const shown = take(n);
+  return { ...k, shown, rest: all.filter((i) => !shown.includes(i)) };
+}
 // Whether a tab is one tabview.js draws whole (a sheet of figures from core/usage.js or
 // core/timing.js, the step's thinking, or the tool's definition), not a text of the row's own.
-export const sheetTab = (tab) => tab === "usage" || tab === "timing" || tab === "thinking" || tab === "steps" || tab === "schema";
+export const sheetTab = (tab) => tab === "usage" || tab === "timing" || tab === "thinking" || tab === "steps" || tab === "summary" || tab === "schema";
 // How many characters of a step's thinking the tab draws at first; Show more takes four times
 // as many.
 export const THINK_PAGE = 24000;
@@ -264,6 +282,10 @@ export function detailButtons(h, w, extra = 0) {
   if (h - DETAIL_CHROME_H - DETAIL_PAD_H >= DETAIL_BODY_MIN * DETAIL_LINE_H) return "line";
   return w >= DETAIL_WORDS_MIN + extra ? "words" : "icons";
 }
+
+// The px Copy and Viewer take on the tabs line, by where the detail has them: their words
+// ("Copying…" the wider), or two icons.
+export const BUTTONS_W = Object.freeze({ line: 0, words: 148, icons: 60 });
 
 // How many lines the Output tab's "$" line may take: two, or one where the body under the tabs
 // (the detail's height less its heading, tabs and padding, and its button line where it has one)
