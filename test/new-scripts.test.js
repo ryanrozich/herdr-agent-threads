@@ -16,6 +16,9 @@ const realNow = Date.now;
 const T = "m1/t4";
 let fake = null;
 let shown = [];
+const ticks = new Map();
+// A pane's 1 s timer.
+const tick = (v) => { const cx = ticks.get(v); for (const e of cx.everies) if (e.ms === 1000) e.fn(cx); };
 afterEach(() => { Date.now = realNow; for (const v of shown) v.close(); shown = []; fake?.close(); fake = null; });
 const later = (ms) => { const more = Date.now() + ms - realNow(); Date.now = () => realNow() + more; };
 async function until(f) {
@@ -56,7 +59,9 @@ async function open(Build) {
   const v = unsliced(new Build());
   shown.push(v);
   v.waitMs = 1000;
-  v.init(H.state.props, makeCx());
+  const cx = makeCx();
+  ticks.set(v, cx);
+  v.init(H.state.props, cx);
   expect(await until(() => v.current()?.loaded && v.current().turns.length === 3 && !v.reading)).toBe(true);
   return v;
 }
@@ -144,6 +149,30 @@ test("panes that open at once ask the machine once, and one that closes with the
   expect([asked, folder()]).toEqual([1, old]);
   for (const v of three) v.close();
   await open(Build);
+  expect(await until(() => folder() !== old)).toBe(true);
+}, 60000);
+
+test("a question lost with its pane does not hold back the answer to the one asked after it", async () => {
+  const on = there();
+  await open(await build());
+  const old = folder();
+  let answer;
+  const held = new Promise((r) => { answer = r; });
+  let asked = 0;
+  on.hello = async (req) => { if (++asked === 1) await new Promise(() => {}); await held; return on.serve(req); };
+  const Build = await build("B");
+  const two = [await open(Build), await open(Build)];
+  expect(await until(() => asked === 1)).toBe(true);
+  const { owner } = windowState().asks.by.get("machine m1");
+  const [asks, shares] = two[0].mem === owner ? two : two.toReversed();
+  asks.close();
+  await open(Build);
+  expect(await until(() => asked === 2)).toBe(true);
+  // The pane that shared the first question gets its lost answer.
+  tick(shares);
+  const was = windowState().machines.get("m1");
+  expect(await until(() => was.due > 0)).toBe(true);
+  answer();
   expect(await until(() => folder() !== old)).toBe(true);
 }, 60000);
 

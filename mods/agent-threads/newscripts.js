@@ -21,18 +21,22 @@ export function machinesDue() {
 }
 
 // Asks machine on beside the use of what is known of it (was), once it is due. core: reads the mod's
-// scripts, with their hash. ask: asks the machine, once for the window; null when that was lost. It is
-// asked again AGAIN_MS later then, twice as long each time in a row, and so it is when its new server does not run and the old one does. An answer
-// that gives no scripts to use leaves the old ones in use.
+// scripts, with their hash. ask: asks the machine, once for the window; null when that was lost. A lost
+// question is asked again AGAIN_MS later, then after twice as long each time. So is one whose answer has
+// no server that runs while the old one does. An answer with no scripts to use leaves the old ones in use.
 export async function askBeside(on, was, core, ask) {
-  if (was.by !== LOAD || !(was.due <= Date.now())) return;
+  const { due } = was;
+  if (was.by !== LOAD || !(due <= Date.now())) return;
   const hash = (await core())?.hash;
   if (!hash) return;
   const m = was.m.dir?.endsWith(`-${hash}`) ? was.m : await ask();
   const w = windowState();
-  // The first of those who shared the question takes its answer.
-  if (w.machines?.get(on) !== was || was.by !== LOAD || !(was.due <= Date.now())) return;
-  if (!m || (m.ready && was.m.server && !m.server)) { was.due = Date.now() + was.wait; was.wait *= 2; return; }
+  if (w.machines?.get(on) !== was || was.by !== LOAD || was.due == null) return;
+  if (!m || (m.ready && was.m.server && !m.server)) {
+    // Panes that shared the question count it once.
+    if (was.due === due) { was.due = Date.now() + was.wait; was.wait *= 2; }
+    return;
+  }
   delete was.due;
   if (!m.ready || m === was.m) return;
   Object.assign(was, { m, at: Date.now() });
