@@ -137,7 +137,7 @@ import {
 import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, commandName, openerSelf, openerPlan, aloneColumn, TO_CHAT, IN_PALETTE } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
 import { BURN } from "./core/burn.js";
-import { maybe, paintKit, ICON, TOP_BAND, CARD_BAR_W, CARD_KEYS, PANE_FRAME, tilde, now, Popup, rowTurnKey, PILL_H, PILL_GAP, FLASH } from "./shared.js";
+import { AGENTS_KEY, maybe, paintKit, ICON, TOP_BAND, CARD_BAR_W, CARD_KEYS, PANE_FRAME, tilde, now, Popup, rowTurnKey, PILL_H, PILL_GAP, FLASH } from "./shared.js";
 import { inOrder, placesAfter } from "./places.js";
 import { CardMethods, CardParts, RULE_FIELDS, SENDER_FIELDS, SENDER_TYPES, fieldTag } from "./card.js";
 import { TrajViewMethods } from "./trajview.js";
@@ -3021,7 +3021,7 @@ export default class Threads extends View {
   }
 
   pinnedResult() {
-    if (this.terminal && !this.term()) return { kind: "gone" };
+    if (this.terminal && !this.term() && !this.agentIn) return { kind: "gone" };
     const harness = harnessOfFile(this.pinned);
     const r = { kind: "found", id: idOf(this.pinned), file: this.pinned, via: this.pinnedVia, harness, claude: harness === "claude", live: this.agentLive(), over: this.agentIn, pid: null, guess: false, tried: [] };
     return this.pinnedOn ? { ...r, on: this.pinnedOn } : r;
@@ -10375,7 +10375,7 @@ export default class Threads extends View {
         // A closed pane takes no command, and waits for none again (forget).
         if (this.forgotten) return;
         const sideIds = new Set([PIN_MAP_KEY, TRAJ_MAP_KEY].flatMap((k) => Object.values(shared(k) ?? {})).map((v) => v.pane));
-        if (commandTaker({ panes: panes(), me: this.me(), byTerminal: shared(MAP_KEY), trajByTerminal: shared(TRAJ_MAP_KEY), pinnedByTerminal: shared(PIN_MAP_KEY), sideIds, side: Boolean(this.sideKey()), name: c })) this.command(c, cx);
+        if (commandTaker({ panes: panes(), me: this.me(), byTerminal: shared(MAP_KEY), trajByTerminal: shared(TRAJ_MAP_KEY), pinnedByTerminal: shared(PIN_MAP_KEY), sideIds, side: Boolean(this.sideKey()), name: c, agents: shared(AGENTS_KEY) })) this.command(c, cx);
       }
     });
   }

@@ -11,13 +11,10 @@ import { run, setShared, shared, theme } from "herdr";
 import { addrOf, agentPath, LISTED, listOk, readOk } from "./agentaddr.js";
 import { agentCount, agentGroups, agentPanel, agentStands } from "./agentlist.js";
 import { harnessOfFile } from "./harness.js";
-import { TOP_BAND } from "./shared.js";
-import { droppedOf, letSession } from "./budget.js";
+import { AGENTS_KEY, TOP_BAND } from "./shared.js";
+import { droppedOf, letSession, sharedBytes } from "./budget.js";
 import { parseSettings } from "./settings.js";
 
-// shared(AGENTS_KEY)[terminal]: { at, own } while the list has the Inspector's place, for the Chat and
-// the pane beside it. own: the pane was opened for the list, and closes with it.
-const AGENTS_KEY = "threads.agentsByTerminal";
 // How long after a reply the next is asked for, in ms: while the list is open or an agent writes,
 // and else. A large session's reply costs its server up to 0.15 s, so no more often than SHARE
 // times what the last one took, and at the latest after AGENTS_LAST_MS.
@@ -40,7 +37,7 @@ const OPEN_MS = 8000;
 export function agentsDue(a, { now, shown, version, far = false }) {
   if (a.busy) return now - a.busy > LOST_MS;
   const fresh = (x) => x.state === "open" && a.all.now - x.at < FRESH_MS;
-  const soon = shown || (!far && (version !== a.version || a.all?.agents.some(fresh) || a.all?.runs.some(fresh)));
+  const soon = shown || (!far && (version !== a.version || a.all?.agents.some(fresh) || a.all?.runs?.some(fresh)));
   return now - a.at >= Math.max(soon ? AGENTS_AGAIN_MS : AGENTS_IDLE_MS, Math.min(AGENTS_LAST_MS, SHARE * (a.took ?? 0)));
 }
 
@@ -50,7 +47,7 @@ const OPENED = ["open", "full", "lineOpen", "lineTouched", "groupOpen", "groupTo
 const KEPT = ["pinned", "pinnedOn", "pinnedVia", "sessions", "res", "lost", "sel", "follow", "tsel", "tfollow", "trajFrom", "outline", "outlineBack", ...OPENED];
 // The mod's names for what an agent's chat has no use for: pins are the session's, and so is the
 // Inspector.
-const NOT_IN_AGENT = /^(pin|undoUnpin|unpinSel|pinned|trajectory|go:.*|agents(:.*)?)$/;
+const NOT_IN_AGENT = /^(pin|undoUnpin|unpinSel|pinned|trajectory|go:.*|agents(Quiet|:.*)?|agentRail)$/;
 // Every prompt in an agent's chat is from another agent, which the Chat folds or hides by the
 // person's settings: here they are the conversation.
 const IN_CHAT = { agentTurns: true, agentRail: true };
@@ -64,17 +61,28 @@ const IN_LIST = new Set(["trajectory", "focus", "terminal", "narrower", "wider"]
 // got: what this file asks a server with, which is main.js's own.
 export function agentHooks(P, got) {
   io = got;
-  const { frame, floatTop, action, ledgerAction, togglePin, setPrefs } = P;
+  const { frame, floatTop, action, ledgerAction, togglePin, setPrefs, openTraj, heldBytes } = P;
   P.frame = function (cx, light) { return this.agentsFrame(cx) ?? frame.call(this, cx, light); };
   P.floatTop = function (t, focused) { return this.agentIn ? this.agentTop(t) : floatTop.call(this, t, focused); };
   P.action = function (name, cx) {
     if (!this.agentIn || !NOT_IN_AGENT.test(name)) return action.call(this, name, cx);
-    this.say(name.startsWith("agents") ? "Every message is shown in an agent's chat" : NO_PINS, "info", cx);
+    this.say(name.startsWith("agent") ? "Every message is shown in an agent's chat" : NO_PINS, "info", cx);
     return true;
   };
   // A press where the pin button would be under a message, which is not drawn in an agent.
   P.togglePin = function (key, cx) { return this.agentIn ? true : togglePin.call(this, key, cx); };
   P.setPrefs = function (values) { return setPrefs.call(this, this.agentIn ? { ...values, ...IN_CHAT } : values); };
+  // The memory guard counts what is held for the way back from an agent too.
+  P.heldBytes = function (except = null) {
+    let n = heldBytes.call(this, except);
+    for (const s of this.agentIn?.was.sessions ?? []) if (s !== except) n += sharedBytes(s, this.paneWeight());
+    return n;
+  };
+  // The list was left another way than by its own (y, a command): the Inspector opens as itself.
+  P.openTraj = function (cx) {
+    if (this.agentsWant() && !this.trajPane && !this.traj && !this.splitAsk && !this.trajPaneOpen()) this.agentsSet(null);
+    return openTraj.call(this, cx);
+  };
   P.ledgerAction = function (name, cx) {
     if (this.agentIn || !this.agentsHere() || IN_LIST.has(name)) return ledgerAction.call(this, name, cx);
     return name === "escape" && this.agentsOut(cx);
@@ -314,6 +322,16 @@ export class AgentViewMethods {
     cx.notify();
   }
 
+  // The pane goes to other sessions: what it keeps by their versions and counts alone is made again,
+  // as in main.js moveOn, and a card about a turn closes.
+  agentsAnew() {
+    this.rowsKey = null;
+    this.pinMemoKey = null;
+    this.ledgerMemo = null;
+    this.ledgerShown = null;
+    this.ledgerJob = null;
+    this.detailsOpen = false;
+  }
   // One agent's session in this pane, and back to the list.
   agentOpen(agent, cx) {
     // The second press of a double click, before the list is drawn away: what is kept for the way
@@ -335,6 +353,11 @@ export class AgentViewMethods {
     this.traj = false;
     this.agentStood();
     this.setPrefs(this.prefs);
+    this.agentsAnew();
+    const want = this.agentsWant();
+    if (want) this.agentsSet({ ...want, agent: true });
+    // The session's machine, also after a lookup that found none (pick).
+    this.res = { ...this.res, on: s.on ?? null, found: null };
     this.pick({ path }, cx);
   }
   agentBack(cx) {
@@ -350,6 +373,9 @@ export class AgentViewMethods {
     this.pick({ path: o.was.pinned }, cx);
     for (const s of this.sessions) if (this.mem && !o.was.sessions.includes(s)) letSession(this.mem, s, false);
     Object.assign(this, o.was);
+    this.agentsAnew();
+    const want = this.agentsWant();
+    if (want) this.agentsSet({ ...want, agent: false });
     // Where the search that was open in the agent wanted to go (clearSearch).
     this.scrollTo = null;
     // Another pane on the session can have read older turns meanwhile, or let some go: the keys

@@ -16,6 +16,10 @@ export const ICON = (n) => `mods/${MOD}/${n}.svg`;
 // The floating top: the band the state and the icons sit in over the top of the list, and the
 // gap the list leaves above its first row so nothing starts under them.
 export const TOP_BAND = 32;
+// shared(AGENTS_KEY)[terminal]: { at, own, agent } while the list of a session's agents has the
+// Inspector's place, for the Chat and the pane beside it (agentsview.js). own: the pane was opened
+// for the list, and closes with it. agent: one agent is open there.
+export const AGENTS_KEY = "threads.agentsByTerminal";
 // The strip at the card's right edge that holds its always-drawn scrollbar.
 export const CARD_BAR_W = 10;
 export const CARD_KEYS = ["textSize", "railSide", "keyHints", "statusLine", "bubbleColor", "agentBubbleColor", "agentTurns", "agentRail", "truncate", "promptLines", "replyLines", "alwaysShowTime"];
