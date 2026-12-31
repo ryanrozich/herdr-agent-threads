@@ -116,7 +116,7 @@ function wordsOf(node, rd, depth = 0) {
     return words.has("any") ? "any" : [...words].join(" or ");
   }
   if (isObj(n.properties)) return "object";
-  if (list(n.enum).length) return [...new Set(n.enum.map(kindOf))].join(" or ");
+  if (list(n.enum).length) return !spend(rd, n.enum.length) ? "any" : [...new Set(n.enum.map(kindOf))].join(" or ");
   return Object.hasOwn(n, "const") ? kindOf(n.const) : "any";
 }
 export const typeOf = (node, root = node) => wordsOf(node, reader(root));
@@ -170,6 +170,8 @@ function valuesOf(n, rd, depth = 0) {
   const ways = choices(n, rd).filter((x) => !isNull(x)).map((x) => valuesOf(x, rd, depth + 1));
   return ways.length && ways.every(Boolean) ? [...new Set(ways.flat())] : null;
 }
+// Whether an object's names are held to some form. A name is a string, so that type holds nothing.
+const namesHeld = (n) => isObj(n.propertyNames) && Object.keys(n.propertyNames).some((k) => !["type", "title", "description", "$schema"].includes(k));
 const named = (values) => `${values.slice(0, VALUES_MAX).map(short).join(", ")}${values.length > VALUES_MAX ? ` and ${num(values.length - VALUES_MAX)} more` : ""}`;
 // What else holds for a value, in one line: its allowed values, its default, its limits.
 function limits(part0, rd) {
@@ -179,7 +181,7 @@ function limits(part0, rd) {
   // A list whose items are held to some values.
   const item = !own && isObj(n.items) && [n.type ?? "array"].flat().every((x) => x === "array" || x === "null") ? soleWay(part(n.items, rd), rd) : null;
   const some = own ?? (item ? valuesOf(item, rd) : null);
-  const orNull = some && choices(own ? part0 : (part(n.items, rd) ?? {}), rd).some(isNull) ? " or null" : "";
+  const orNull = some && choices(own ? part0 : (part(n.items, rd) ?? {}), rd).some(isNull) && !some.includes(null) ? " or null" : "";
   if (some?.length === 1) out.push(`${own ? "Always" : "Each"} ${short(some[0])}${orNull}`);
   else if (some) out.push(`${own ? "One of" : "Each one of"} ${named(some)}${orNull}`);
   if (Object.hasOwn(n, "default")) out.push(`Default ${typeof n.default === "number" ? figure(n.default) : short(n.default)}`);
@@ -205,7 +207,7 @@ function limits(part0, rd) {
   if (isObj(n.additionalProperties) && !isObj(n.properties)) {
     const of = wordsOf(n.additionalProperties, rd);
     const few = isObj(n.propertyNames) ? valuesOf(part(n.propertyNames, rd) ?? {}, rd) : null;
-    out.push(`${few ? `Names ${named(few)}` : n.propertyNames || n.patternProperties ? "Names of a set form" : "Any names"}${of === "any" ? "" : `, each with ${of}`}`);
+    out.push(`${few ? `Names ${named(few)}` : namesHeld(n) ? "Names of a set form" : "Any names"}${of === "any" || n.patternProperties ? "" : `, each with ${of}`}`);
   }
   return out.join(" · ");
 }
@@ -219,10 +221,12 @@ export function paramRows(schema) {
   const params = [];
   let more = 0;
   let deep = false;
-  const walk = (f, depth, path) => {
+  // owed: places kept for the parameters that still come after the one these stand under.
+  const walk = (f, depth, path, owed) => {
     // A name that is required and nowhere described is listed too.
-    for (const [name, raw] of [...f.props, ...(f.props.size ? [...f.need].filter((k) => !f.props.has(k)).map((k) => [k, {}]) : [])]) {
-      if (params.length >= PARAMS_MAX) { more++; continue; }
+    const all = [...f.props, ...(f.props.size ? [...f.need].filter((k) => !f.props.has(k)).map((k) => [k, {}]) : [])];
+    for (const [i, [name, raw]] of all.entries()) {
+      if (params.length >= PARAMS_MAX - owed) { more++; continue; }
       const p = part(raw, rd) ?? {};
       const text = typeof p.description === "string" ? p.description.trim() : "";
       const head = headOf(text, PARAM_TEXT);
@@ -231,13 +235,13 @@ export function paramRows(schema) {
       // A schema that holds itself is listed once.
       if (!own?.props.size || own.from.every((x) => path.includes(x))) continue;
       if (depth >= DEPTH_MAX) deep = true;
-      else walk(own, depth + 1, [...path, ...own.from]);
+      else walk(own, depth + 1, [...path, ...own.from], owed + all.length - i - 1);
     }
   };
   const top = fieldsOf(schema, rd);
-  if (top) walk(top, 0, top.from);
+  if (top) walk(top, 0, top.from, 0);
   const o = part(schema, rd) ?? {};
-  return { params, more, deep, over: rd.cut, open: params.length ? null : isObj(o.patternProperties) || o.propertyNames ? "form" : o.additionalProperties === true || isObj(o.additionalProperties) ? "any" : null };
+  return { params, more, deep, over: rd.cut, open: params.length ? null : namesHeld(o) ? "form" : o.additionalProperties === true || isObj(o.additionalProperties) ? "any" : isObj(o.patternProperties) ? "form" : null };
 }
 // A Codex custom tool takes one text, not parameters: how that text is written.
 function formatOf(f) {
@@ -269,7 +273,7 @@ export function schemaView(e, on = null) {
   if (v.after) lines.push("Written to the session after this call");
   if (v.cut) lines.push("Only the start of the description was read");
   if (v.big) lines.push("The definition is too large to show");
-  if (v.more) lines.push(`Only the first ${num(PARAMS_MAX)} parameters are listed`);
+  if (v.more) lines.push(`Only ${num(PARAMS_MAX)} of the parameters are listed`);
   if (v.deep) lines.push("Some parameters stand too deep to list");
   if (v.over) lines.push("This definition is too large to list in full");
   const none = v.params.length || v.format || v.big ? null : v.open === "any" ? "Any name is allowed" : v.open ? "Names of a set form are allowed" : "None listed";

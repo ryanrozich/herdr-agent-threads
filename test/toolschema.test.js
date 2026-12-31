@@ -324,6 +324,27 @@ test("parameters: null beside a fixed value, a map with set names, and types and
   ]);
 });
 
+test("parameters: a map that takes any name says so, though the schema says that a name is a string", () => {
+  const S = { type: "string" };
+  const map = (more) => ({ type: "object", additionalProperties: S, ...more });
+  expect(rowsOf({ a: map({ propertyNames: S }), b: map({ propertyNames: {} }), c: map({ patternProperties: { "^x-": {} } }), n: { anyOf: [{ enum: ["a", null] }, { type: "null" }] } }).map((r) => r[2])).toEqual(["Any names, each with string", "Any names, each with string", "Any names", 'One of "a", null']);
+  expect([map({ propertyNames: S }), map({ propertyNames: { pattern: "^x" } }), map({ patternProperties: { "^x-": {} } }), { type: "object", patternProperties: { "^x-": {} }, additionalProperties: false }].map((s) => paramRows(s).open)).toEqual(["any", "form", "any", "form"]);
+});
+
+test("parameters: many under one of the tool's own do not push out its later ones", () => {
+  const S = { type: "string" };
+  const ids = [0, 1, 2, 3, 4, 5];
+  const Base = { type: "object", properties: { id: S } };
+  const $defs = { Base, ...Object.fromEntries(ids.map((i) => [`T${i}`, { allOf: [{ $ref: "#/$defs/Base" }, { type: "object", properties: Object.fromEntries(ids.map((k) => [`to${k}`, { $ref: `#/$defs/T${k}` }])) }] }])) };
+  const got = paramRows({ $defs, type: "object", properties: { a: { $ref: "#/$defs/T0" }, last: S } });
+  expect([got.params.length, got.params.at(-1).name, got.params.filter((p) => !p.depth).length, got.more > 0]).toEqual([PARAMS_MAX, "last", 2, true]);
+  // An enum of very many numbers, referred to over and over, ends too.
+  const E = { enum: Array.from({ length: 100000 }, (_, i) => i) };
+  const t = performance.now();
+  paramRows({ type: "object", $defs: { E }, properties: Object.fromEntries(Array.from({ length: 190 }, (_, i) => [`p${i}`, { anyOf: Array(30).fill({ $ref: "#/$defs/E" }) }])) });
+  expect(performance.now() - t).toBeLessThan(1500);
+});
+
 test("parameters: a way that lists nothing still counts for what is required, and a required name nowhere described is listed", () => {
   const need = (s) => paramRows(s).params.map((p) => [p.name, p.need]);
   const a = { type: "object", required: ["a"], properties: { a: { type: "string" } } };
