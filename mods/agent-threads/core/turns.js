@@ -777,6 +777,13 @@ function applyOne(s, e) {
     case "m": {
       if (!cur) return;
       const was = cur.usage[e.id];
+      // c: the context's size after a compaction, stated with the last count's id again
+      // (Codex). It is no response: the count keeps its tokens, and only the size is new.
+      if (e.c > 0) {
+        cur.usage[e.id] = { ...(was ?? { i: 0, o: 0, cr: 0, cc: 0 }), c: e.c, ...(e.w > 0 ? { w: e.w } : {}) };
+        cur.usageLast = e.id;
+        return;
+      }
       // w: the context window the agent stated with this count (Codex only), kept beside it.
       cur.usage[e.id] = e.w > 0 ? { ...e.u, w: e.w } : e.u;
       cur.usageLast = e.id;
@@ -790,7 +797,9 @@ function applyOne(s, e) {
       return;
     }
     case "e":
-      if (cur && e.t) cur.errors.push(e.t);
+      // d: the error the turn's end states, which can have been told before it. With no row open
+      // it is the end of work without a prompt (a compaction typed by hand), not the row above's.
+      if (cur && e.t && !(e.d && (!s.open.length || cur.errors.includes(e.t)))) cur.errors.push(e.t);
       return;
     case "r": {
       // A launch result: a subagent started in the background, or one that ran in the
@@ -1049,6 +1058,11 @@ export function sessionStats(turns) {
 // A count's tokens as the stats count them: new input, cache writes and output.
 const freshTokens = (u) => (u?.i ?? 0) + (u?.cc ?? 0) + (u?.o ?? 0);
 
+// The context's size at a count: its whole prompt, or the size stated after a compaction (c).
+export const contextOf = (u) => u.c ?? (u.i ?? 0) + (u.cr ?? 0) + (u.cc ?? 0);
+// A compaction before a turn's first response leaves a count that is only that size (sizeOnly).
+export const sizeOnly = (u) => u.c > 0 && !u.i && !u.o && !u.cr && !u.cc;
+
 // sessionStats in two steps, so the pane sums the done turns once and only the newest again:
 // turnSums adds turns from..to onto a copy of base, and sumsStats turns the sums into stats.
 export function turnSums(turns, from = 0, to = turns.length, base = null) {
@@ -1062,7 +1076,7 @@ export function turnSums(turns, from = 0, to = turns.length, base = null) {
       a.output += u.o ?? 0;
       a.cacheRead += u.cr ?? 0;
       a.cacheWrite += u.cc ?? 0;
-      a.context = (u.i ?? 0) + (u.cr ?? 0) + (u.cc ?? 0);
+      a.context = contextOf(u);
       // The window stated with the same count, or none: never one from an earlier count.
       a.window = u.w > 0 ? u.w : null;
     }
@@ -1070,7 +1084,7 @@ export function turnSums(turns, from = 0, to = turns.length, base = null) {
     // the keys, so the last value is not always the newest.
     const last = t.usage?.[t.usageLast];
     if (last) {
-      a.context = (last.i ?? 0) + (last.cr ?? 0) + (last.cc ?? 0);
+      a.context = contextOf(last);
       a.window = last.w > 0 ? last.w : null;
     }
   }

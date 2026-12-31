@@ -59,7 +59,7 @@
 // Times are ISO 8601 where the transcript gives one, else left out, never made up.
 
 import { trajectories } from "./trajectory.js";
-import { STEP_TEXT } from "./turns.js";
+import { sizeOnly, STEP_TEXT } from "./turns.js";
 
 export const ATIF_VERSION = "ATIF-v1.7";
 
@@ -94,7 +94,7 @@ function clean(o) {
 function turnMetrics(turn) {
   let input = 0, output = 0, read = 0, write = 0, n = 0;
   for (const u of Object.values(turn.usage ?? {})) {
-    input += u.i ?? 0; output += u.o ?? 0; read += u.cr ?? 0; write += u.cc ?? 0; n++;
+    input += u.i ?? 0; output += u.o ?? 0; read += u.cr ?? 0; write += u.cc ?? 0; if (!sizeOnly(u)) n++;
   }
   if (!n) return null;
   return {
