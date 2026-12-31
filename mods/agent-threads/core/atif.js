@@ -223,6 +223,16 @@ function turnSteps(turn, tr, next, results, helperId, claudeSteps) {
   return steps;
 }
 
+// The notes' sentences on reasoning, for a step list and the blocks withheld with no step
+// after them to carry the mark (heldOut). where: said of those blocks' place.
+function reasoningNotes(steps, heldOut, where = "") {
+  const held = steps.filter((st) => st.extra?.reasoning_withheld).length;
+  return (steps.some((step) => step.reasoning_content) ? "Model thinking is kept as reasoning_content. " : "") + (held ? `${held} step${held === 1 ? " has" : "s have"} model reasoning that is not in this file (only a signature, redacted or encrypted, or cut with a step past the step limit), counted in extra.reasoning_withheld. ` : "") + (heldOut ? `${heldOut} more reasoning block${heldOut === 1 ? "" : "s"} with no step after ${heldOut === 1 ? "it" : "them"}${where} ${heldOut === 1 ? "was" : "were"} left out the same way. ` : "");
+}
+// heldOut as reasoningNotes wrote it, and where the notes go on after its sentences.
+const HELD_OUT = /(\d+) more reasoning blocks? with no step after/;
+const WRITTEN_BY = "Written by agent-threads";
+
 // The whole session as one trajectory. agent: the harness name (claude, codex, ...). Returns
 // null when the session has no turn (ATIF needs a step).
 export function atif(s, { agent = "claude", version = "unknown", results = null, id = undefined, trajectoryId = undefined, children = [], helperId = undefined } = {}) {
@@ -230,7 +240,6 @@ export function atif(s, { agent = "claude", version = "unknown", results = null,
   const steps = [];
   s.turns.forEach((turn, i) => { steps.push(...turnSteps(turn, trs[i], steps.length + 1, results, helperId, agent === "claude")); });
   if (!steps.length) return null;
-  const held = steps.filter((st) => st.extra?.reasoning_withheld).length;
   // Withheld reasoning with no step after it to carry the mark (a turn that is only that).
   const heldOut = trs.reduce((n, tr) => n + (tr.heldOut ?? 0), 0);
   let prompt = 0, completion = 0, cached = 0, any = false;
@@ -255,7 +264,7 @@ export function atif(s, { agent = "claude", version = "unknown", results = null,
     trajectory_id: trajectoryId ?? (subs.length ? (id === undefined ? s.id ?? undefined : id ?? undefined) : undefined),
     agent: clean({ name: AGENT_NAMES[agent] ?? agent, version, model_name: model ?? undefined, extra: { reader: "agent-threads" } }),
     steps,
-    notes: (steps.some((step) => step.reasoning_content) ? "Model thinking is kept as reasoning_content. " : "") + (held ? `${held} step${held === 1 ? " has" : "s have"} model reasoning that is not in this file (only a signature, redacted or encrypted, or cut with a step past the step limit), counted in extra.reasoning_withheld. ` : "") + (heldOut ? `${heldOut} more reasoning block${heldOut === 1 ? "" : "s"} with no step after ${heldOut === 1 ? "it" : "them"} ${heldOut === 1 ? "was" : "were"} left out the same way. ` : "") + (results
+    notes: reasoningNotes(steps, heldOut) + (results
       ? "Written by agent-threads from the transcript. Tool arguments and each result's whole text (cut only past 4,194,304 characters, with a marker) are read from the transcript; a call's input summary is in tool_call.extra.input. Token counts are per turn, on its last agent step. Results are whole, so this file is as sensitive as the transcript: whatever a tool printed, a secret included, is in it."
       : "Written by agent-threads from the transcript. Tool arguments are not kept: a call's input is a summary of up to 120 characters in tool_call.extra.input. Token counts are per turn, on its last agent step."),
     final_metrics: clean({
@@ -275,14 +284,16 @@ export function atif(s, { agent = "claude", version = "unknown", results = null,
 // steps are in time order and numbered anew, and each session's own stay in the order they
 // were in: a step with no time, or an earlier one, goes by the time before it (a helper's
 // first, by its caller's). A transcript no call names is inlined too, and its hint stays in
-// extra under its id. The totals are those of the steps. Changes t and returns it; one with
-// no helpers is left as it was.
+// extra under its id. The totals are those of the steps, and the notes' sentences on reasoning
+// are written anew for them. Changes t and returns it; one with no helpers is left as it was.
 export function inlineHelpers(t) {
   const unnamed = t.extra?.subagents_no_call_names ?? [];
   if (!t.subagent_trajectories && !unnamed.length) return t;
   const all = [];
+  let heldOut = 0;
   const add = (tr, helper, since) => {
     let at = since;
+    heldOut += Number(HELD_OUT.exec(tr.notes ?? "")?.[1] ?? 0);
     const calledAt = new Map();
     for (const st of tr.steps) {
       if (st.timestamp) at = Math.max(at, Date.parse(st.timestamp));
@@ -299,6 +310,7 @@ export function inlineHelpers(t) {
   for (const u of unnamed) add(u.trajectory, u.trajectory.trajectory_id, -Infinity);
   all.sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? -1 : 1));
   t.steps = all.map(({ st }, i) => Object.assign(st, { step_id: i + 1 }));
+  if (t.notes) t.notes = reasoningNotes(t.steps, heldOut, " in its own session") + t.notes.slice(t.notes.indexOf(WRITTEN_BY));
   delete t.subagent_trajectories;
   if (unnamed.length) t.extra.subagents_no_call_names = unnamed.map((u) => ({ hint: u.hint, trajectory_id: u.trajectory.trajectory_id }));
   const counted = t.steps.filter((st) => st.metrics);

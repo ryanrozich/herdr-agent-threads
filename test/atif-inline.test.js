@@ -100,3 +100,60 @@ test("inline: a helper's own helper is marked with its own id, and no session's 
     [5, "child untimed", "child"], [6, "child call", "child"], [7, "grand", "grand"], [8, "child end", "child"], [9, "end", undefined],
   ]);
 });
+
+// A session with one Agent call, its helper's transcript beside it. Each argument is a list of
+// model replies' content blocks: the main session's before the call, then the helper's.
+function thinkingSession(main, helper) {
+  const file = join(mkdtempSync(join(tmpdir(), "threads-inline-")), "claude.jsonl");
+  const sid = "00000000-0000-4000-8000-000000000043";
+  const agentId = "a00000000000000aa";
+  const at = (sec) => new Date(Date.UTC(2026, 10, 1, 9, 0, sec)).toISOString();
+  const user = (sec, content, more) => ({ type: "user", sessionId: sid, timestamp: at(sec), message: { role: "user", content }, ...more });
+  const said = (sec, id, content, more) => ({ type: "assistant", sessionId: sid, timestamp: at(sec), message: { id, role: "assistant", model: "claude-sonnet-5-5", content, stop_reason: content.some((c) => c.type === "tool_use") ? "tool_use" : "end_turn" }, ...more });
+  const call = { type: "tool_use", id: "toolu_agent", name: "Agent", input: { prompt: "Look around." } };
+  writeFileSync(file, jsonl([
+    user(0, "Start."),
+    said(1, "msg_main", [...main, call]),
+    user(20, [{ type: "tool_result", tool_use_id: "toolu_agent", content: "Done." }], { toolUseResult: { status: "async_launched", isAsync: true, agentId } }),
+  ]));
+  const subs = join(file.replace(/\.jsonl$/, ""), "subagents");
+  mkdirSync(subs, { recursive: true });
+  const side = { isSidechain: true, agentId };
+  writeFileSync(join(subs, `agent-${agentId}.jsonl`), jsonl([
+    user(2, "Look around.", side),
+    ...helper.flatMap((content, i) => [
+      said(3 + 2 * i, `msg_helper_${i}`, content, side),
+      ...content.filter((c) => c.type === "tool_use").map((c) => user(4 + 2 * i, [{ type: "tool_result", tool_use_id: c.id, content: "ok" }], side)),
+    ]),
+  ]));
+  return file;
+}
+
+const signed = { type: "thinking", thinking: "", signature: "sig-opaque" };
+const text = (t) => ({ type: "text", text: t });
+const grep = { type: "tool_use", id: "toolu_grep", name: "Grep", input: { pattern: "range" } };
+const withheld = (n) => `${n} step${n === 1 ? " has" : "s have"} model reasoning that is not in this file`;
+
+test("inline: the notes count the withheld reasoning of every step in the list, once", () => {
+  const file = thinkingSession([signed], [[signed, text("One."), grep], [signed, text("Two.")]]);
+  const nested = run(file);
+  expect(nested.notes).toContain(withheld(1));
+  expect(nested.subagent_trajectories[0].notes).toContain(withheld(2));
+  const t = run("--inline-helpers", file);
+  expect(t.steps.filter((s) => s.extra.reasoning_withheld)).toHaveLength(3);
+  expect(t.notes.match(/model reasoning that is not in this file/g)).toHaveLength(1);
+  expect(t.notes).toContain(withheld(3));
+});
+
+test("inline: the notes say what only a helper has: its reasoning, withheld steps and blocks with no step", () => {
+  const thought = { type: "thinking", thinking: "Helper thought.", signature: "sig" };
+  const only = run("--inline-helpers", thinkingSession([], [[thought, text("One."), grep], [signed, text("Two.")]]));
+  expect(only.notes).toStartWith("Model thinking is kept as reasoning_content. ");
+  expect(only.notes).toContain(withheld(1));
+  // A helper whose turn is only withheld reasoning has no step to carry the mark.
+  const file = thinkingSession([], [[signed]]);
+  const more = "1 more reasoning block with no step after it";
+  expect(run(file).subagent_trajectories[0].notes).toContain(more);
+  const t = run("--inline-helpers", file);
+  expect(t.notes).toStartWith(`${more} in its own session was left out the same way. Written by agent-threads`);
+});
