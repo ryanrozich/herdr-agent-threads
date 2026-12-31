@@ -3,8 +3,10 @@
 // an earlier program ended. The session is on another machine, whose server is test/server-route.js's.
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { etimeMs } from "../mods/agent-threads/harness.js";
 import { capabilities } from "../mods/agent-threads/server/protocol.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { newWindow } from "./local-harness.js";
@@ -13,6 +15,7 @@ import { fakeServers } from "./server-route.js";
 
 setup();
 
+const LOCATE = join(import.meta.dir, "../mods/agent-threads/locate.sh");
 const ID = "00000000-0000-4000-8000-000000000624";
 const CWD = "/w/shop";
 // A program that is there, so that its age can be asked for: this one.
@@ -69,10 +72,10 @@ async function pane(caps = {}, argv = ["claude"], files = () => {}) {
   expect([v.current()?.srv, v.agentsIo(v.current()).caps?.agents?.rev > 0]).toEqual([true, true]);
   // Asks now, and gives the question.
   const next = async () => { const n = asked.length; if (v.agv) v.agv.at = 0; v.agentsTick(cx); expect(await waitFor(() => asked.length > n && !v.agv.busy)).toBe(true); return asked.at(-1); };
-  return { v, cx, asked, next, ps: () => H.log.filter((x) => x[0] === "exec-on" && x.includes("etime")).length };
+  return { v, cx, asked, next, ps: () => H.log.filter((x) => x[0] === "exec-on" && x.includes("age") && x.some((y) => String(y).endsWith("/locate.sh"))).length };
 }
 
-test("the question says how long the terminal's program has run, which is asked for once a program", async () => {
+test("the question says how long the terminal's program has run, which is not asked for each time", async () => {
   const { v, next, ps } = await pane();
   const up = () => process.uptime() * 1000;
   const n = ps();
@@ -83,11 +86,27 @@ test("the question says how long the terminal's program has run, which is asked 
   const later = (await next()).age;
   expect(later - age).toBeGreaterThan(1000);
   expect(ps() - n).toBe(1);
-  // Another program in the terminal: asked for again. One that is not there has no age.
+  // Another program in the terminal: asked for again. Where none is there, there is no age.
   v.res = { ...v.res, pid: 1 };
   expect((await next()).age).toBeGreaterThan(later);
-  v.res = { ...v.res, pid: 99999993 };
+  expect(ps() - n).toBe(2);
+  v.res = { ...v.res, pid: 99999993, root: "/w" };
   expect("age" in await next()).toBe(false);
+});
+
+test("another program in the terminal is a reason to ask at once, and only once", async () => {
+  const { v, cx, asked, next } = await pane();
+  await next();
+  const n = asked.length;
+  v.agentsTick(cx);
+  await new Promise((r) => setTimeout(r, 200));
+  expect(asked.length).toBe(n);
+  v.res = { ...v.res, pid: 1 };
+  v.agentsTick(cx);
+  expect(await waitFor(() => asked.length > n && !v.agv.busy)).toBe(true);
+  v.agentsTick(cx);
+  await new Promise((r) => setTimeout(r, 200));
+  expect(asked.length).toBe(n + 1);
 });
 
 test("while one agent is open the age is that of its session's program", async () => {
@@ -112,16 +131,92 @@ test("no age where the terminal only shows what another process runs, nor for a 
   expect("age" in await old.next()).toBe(false);
 });
 
-test("of the other agents: Codex by the file its own process has open, OpenCode unless it is attached to a server", async () => {
+test("of two programs on one session the older one counts", async () => {
+  const { v, next } = await pane();
+  // Process 1 is older than any. First it is on a session of its own, then on this one.
+  const file = join(v.res.root, "sessions/1.json");
+  writeFileSync(file, JSON.stringify({ pid: 1, sessionId: ID.replace("624", "625"), cwd: CWD }));
+  expect(Math.abs((await next()).age - process.uptime() * 1000)).toBeLessThan(5000);
+  writeFileSync(file, JSON.stringify({ pid: 1, sessionId: ID, cwd: CWD }));
+  v.agv.aged -= 300000;
+  expect((await next()).age).toBeGreaterThan(process.uptime() * 1000 + 5000);
+});
+
+test("a slow answer makes the program no younger, and one that fails leaves the machine as it was", async () => {
+  const { v } = await pane();
+  const s = v.current();
+  const real = Date.now;
+  let gone = 0;
+  Date.now = () => real() + gone;
+  try {
+    const a = {};
+    const asked = v.agentsAge(s, a);
+    // The answer comes 20 s later.
+    gone = 20000;
+    expect(await asked).toBeGreaterThan(process.uptime() * 1000 + 15000);
+  } finally { Date.now = real; }
+  // The link drops for one question: the machine is not greeted anew after it.
+  const m = H.machines.m1;
+  const n = H.log.length;
+  delete H.machines.m1;
+  try { expect(await v.agentsAge(s, {}).catch(() => "threw")).toBe("threw"); } finally { H.machines.m1 = m; }
+  expect(await v.agentsAge(s, {})).toBeGreaterThan(0);
+  expect(H.log.slice(n).filter((x) => x[0] === "exec-on" && x.includes("hello"))).toEqual([]);
+});
+
+const spawned = [];
+afterEach(() => { for (const p of spawned.splice(0)) p.kill(); });
+const etime = async (...args) => { const p = Bun.spawn(["sh", LOCATE, "age", ...args.map(String)], { stdout: "pipe", stderr: "ignore" }); const out = await new Response(p.stdout).text(); return (await p.exited) === 0 ? etimeMs(out) : null; };
+
+test("of the other agents: Codex by who has the session's file open, OpenCode unless another runs in the folder", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "threads-age-")));
+  const file = join(dir, `rollout-2026-12-31T10-00-00-${ID}.jsonl`);
+  writeFileSync(file, "");
+  expect(await etime("codex", PID, file)).toBe(null);
+  const fd = openSync(file, "a");
+  try { expect(Math.abs(await etime("codex", PID, file) - process.uptime() * 1000)).toBeLessThan(5000); } finally { closeSync(fd); }
+  expect(await etime("opencode", PID, dir)).toBeGreaterThan(0);
+  symlinkSync(Bun.which("sleep"), join(dir, "opencode"));
+  const other = Bun.spawn([join(dir, "opencode"), "60"], { cwd: dir });
+  spawned.push(other);
+  await waitFor(() => Bun.spawnSync(["ps", "-o", "comm=", "-p", String(other.pid)]).stdout.toString().includes("opencode"));
+  // It is a child of this process, so it is asked for one that is not its parent.
+  expect(await etime("opencode", 1, dir)).toBe(null);
+  expect(await etime("opencode", PID, dir)).toBeGreaterThan(0);
+  expect(await etime("opencode", 1, "/w/elsewhere")).toBeGreaterThan(0);
+  for (const bad of [["claude", PID, dir, ""], ["claude", PID, dir, "a.*"], ["claude", "1 2", dir, ID], ["pi", PID, dir]]) expect(await etime(...bad)).toBe(null);
+});
+
+test("the longest of the times is taken, whatever form ps gives it in", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "threads-age-"));
+  const longest = (...times) => {
+    writeFileSync(join(dir, "ps"), `#!/bin/sh\nprintf '%s\\n' ${times.map((t) => `'  ${t}'`).join(" ")}\n`, { mode: 0o755 });
+    return Bun.spawnSync(["sh", LOCATE, "age", "claude", "7", "/w/none", ID], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } }).stdout.toString().trim();
+  };
+  expect(longest("05:00", "23:59:59", "59:59")).toBe("23:59:59");
+  expect(longest("23:59:59", "1-00:00:01", "05:00")).toBe("1-00:00:01");
+  expect(longest("3-01:00:00", "2-23:00:00")).toBe("3-01:00:00");
+  expect(longest("2-23:00:00", "3-01:00:00")).toBe("3-01:00:00");
+  expect(longest("59:58", "01:00:00")).toBe("01:00:00");
+});
+
+test("the pane asks for each by what it is on, and not where it only shows what another process runs, or guesses", async () => {
   const { v } = await pane();
   const { on, file } = v.current();
-  const age = (path, res) => v.agentsAge.call({ agentIn: null, res: { pid: PID, file: path, ...res } }, { on, file: path }, {});
+  const asked = async (path, res) => {
+    const n = H.log.length;
+    await v.agentsAge.call(Object.assign(Object.create(v), { agentIn: null, res: { pid: PID, file: path, cwd: CWD, ...res } }), { on, file: path }, {});
+    const x = H.log.slice(n).find((y) => y[0] === "exec-on" && y.includes("age"));
+    return x ? x.slice(x.indexOf("age") + 1) : null;
+  };
   const codex = file.replace(".claude/projects", ".codex/sessions/2026/12/31").replace(/[^/]*$/, `rollout-2026-12-31T10-00-00-${ID}.jsonl`);
-  expect(await age(codex, { via: "open file" })).toBeGreaterThan(0);
-  expect(await age(codex, { via: "daemon" })).toBe(null);
+  expect(await asked(codex, { via: "open file" })).toEqual(["codex", `${PID}`, codex]);
+  expect(await asked(codex, { via: "daemon" })).toBe(null);
+  expect(await asked(codex, { via: "argv" })).toBe(null);
   const open = "/w/opencode.db#ses_1";
-  expect(await age(open, { via: "folder" })).toBeGreaterThan(0);
-  expect(await age(open, { via: "folder", attached: true })).toBe(null);
+  expect(await asked(open, { via: "folder" })).toEqual(["opencode", `${PID}`, CWD]);
+  expect(await asked(open, { via: "folder", attached: true })).toBe(null);
+  expect(await asked(open, { via: "folder", guess: true })).toBe(null);
 });
 
 // A session as OpenCode 1.x keeps it, which works in the terminal's own program.

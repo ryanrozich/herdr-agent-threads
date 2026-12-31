@@ -1289,7 +1289,7 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
   if (harness === "cursor") return resolveCursor(at, { argv, pid, cwd, cwds, cmd }, current);
   if (harness === "opencode") return resolveOpenCode(at, { argv, pid, cwd, cwds, cmd, title: info.title ?? pane?.title ?? term.title }, current);
   if (harness === "antigravity") return resolveAntigravity(at, { argv, pid, cwd, cmd });
-  const who = { claude, live, pid, cwd };
+  const who = { claude, live, pid, cwd, root: P.root };
   tried.program = { what: "Program in pane", detail: `${claude ? `claude${version ? ` ${version}` : ""}` : cmd || "?"}${pid ? ` · pid ${pid}` : ""}`, ok: claude };
   const fromArgv = argvSession(argv);
   tried.argv = {
@@ -17077,4 +17077,4 @@ export default class Threads extends View {
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
 for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, AgentViewMethods, ReplyLinkMethods, RailMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
-agentHooks(Threads.prototype, { capsOn, rpcOn, serverAddr, serverOn, ageOf: async (on, pid) => etimeMs(await locate(on ? await atOf(on) : null, "etime", `${pid}`)) });
+agentHooks(Threads.prototype, { capsOn, rpcOn, serverAddr, serverOn, ageOf: async (on, ...a) => { const b = ["age", ...a], r = await (on ? shOn(await atOf(on), "locate.sh", b, null, 1, true) : runSh(null, "locate.sh", b)); return r.code ? null : etimeMs(r.stdout); } });
