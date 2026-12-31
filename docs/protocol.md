@@ -12,7 +12,7 @@ Version 2 is for a client that is not the mod. Today it is version 1 with two st
 
 To change the protocol: change the code, run `bun test/make-golden.js` to write the file again, read the diff, and change this page to match. The requests are the `STEPS` and `WS_STEPS` lists in `test/make-golden.js`, read against the short made-up transcript `test/fixtures/protocol/session.jsonl`.
 
-In the file a line starting `# ` is a note, `> ` is a request line, `< ` is its reply line and `! ` is a push that followed it. A line starting `= ` opens a WebSocket connection: the requests before the first one were sent as lines, and those after it as WebSocket messages. Three values differ by machine and are written as names: `$FILE` (the transcript's path), `$NODE` and `$PID` (in hello's reply). The server in the file has the run id `golden`, the hash `golden` and the WebSocket token `golden-token`.
+In the file a line starting `# ` is a note, `> ` is a request line, `< ` is its reply line and `! ` is a push that followed it. A line starting `= ` opens a WebSocket connection: the requests before the first one were sent as lines, and those after it as WebSocket messages. Four values differ by machine or run and are written as names: `$FILE` (the transcript's path), `$NODE` and `$PID` (in hello's reply) and `$NOW` (the clock in the reply of `agents`). The server in the file has the run id `golden`, the hash `golden` and the WebSocket token `golden-token`.
 
 ## Messages
 
@@ -653,9 +653,11 @@ Reply:
 
 | Field | Value |
 | --- | --- |
+| `now` | The server's clock, in milliseconds: how long ago a time in this reply was is counted from it, not from the client's clock. |
 | `agents` | The agents, newest first. A workflow run's are not among them. A reply that would be over the limit in bytes has fewer. |
 | `count` | How many there are in all. |
-| `runs` | The workflow runs, newest first: `{ "run", "name", "state", "count", "done", "failed", "at" }`. `name` is `null` until the run has ended. `state` is `open`, `done`, `failed` or `stopped`; `count` is the run's agents, `done` and `failed` how many of them ended so. |
+| `states` | How many of all of them stand how: `{ "open", "done", "failed", "stopped" }`. |
+| `runs` | The workflow runs, newest first: `{ "run", "name", "state", "count", "states", "started", "at" }`. `name` is `null` when the files do not say it. `state` is `open`, `done`, `failed` or `stopped`; `count` is the run's agents and `states` how they stand, `started` when its first agent began (`null` when not known) and `at` when the last one wrote. |
 | `run_count` | How many runs there are in all. |
 
 An agent:
@@ -669,7 +671,8 @@ An agent:
 | `model`, `effort` | As its newest reply names them. `effort` is `null` when not known. |
 | `up` | The id of the agent that started it, or `null` when the session did. |
 | `call` | The id of the call that started it, or `null`. |
-| `state` | `done`, `failed` (its last message is an error of the API, or its run says so) or `open`: nothing on disk says it ended. An `open` agent is at work only while the session is; in a session that has ended it was cut off. A teammate is `done` after each turn, and `open` again once it is written to. |
+| `state` | `done`, `failed` (its last message is an error of the API or a refusal, or its run says so), `stopped` (a person stopped it, or its run ended before it did) or `open`: nothing on disk says it ended. An `open` agent is at work only while the session is; in a session that has ended it was cut off. A teammate is `done` after each turn, and `open` again once it is written to. |
+| `started` | When its transcript begins, in milliseconds, or `null` when not known: a fork whose transcript begins with a copy of its caller's has none. |
 | `at` | When its last message was written, in milliseconds. |
 | `last` | What it said last, `{ "kind": "text", "name": null, "text" }`, or the call it made after that, `{ "kind": "call", "name", "text" }`: the first line, at most 200 characters. `null` when it has done nothing yet. |
 

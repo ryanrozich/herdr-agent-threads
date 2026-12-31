@@ -7,8 +7,9 @@
 // message that has no reply), "! " a push that followed it, and "= " the start of a WebSocket
 // connection: the requests before the first "= " go to the server as lines (stdio and the Unix
 // socket carry the same), those after it go over the server's WebSocket (server/ws.js), each
-// "= " on a connection of its own. Three values differ by machine and are written as names:
-// $FILE (the transcript's path, in requests and replies), $NODE and $PID (hello's node and pid).
+// "= " on a connection of its own. Four values differ by machine and are written as names:
+// $FILE (the transcript's path, in requests and replies), $NODE and $PID (hello's node and pid),
+// and $NOW (the server's clock in the reply of agents).
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -164,7 +165,8 @@ export const toWireLine = (line, file = TRANSCRIPT) => line.split("$FILE").join(
 export function toGoldenLine(line, file = TRANSCRIPT) {
   return line.split(esc(file)).join("$FILE")
     .replace(`"node":${j(process.versions.node)}`, '"node":"$NODE"')
-    .replace(`"pid":${process.pid},`, '"pid":"$PID",');
+    .replace(`"pid":${process.pid},`, '"pid":"$PID",')
+    .replace(/"now":\d+,/, '"now":"$NOW",');
 }
 
 // A WebSocket client (Bun's) on the port: next(ms) is its next message as text, or null when
