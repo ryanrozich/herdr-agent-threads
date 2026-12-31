@@ -16255,8 +16255,9 @@ export default class Threads extends View {
     this.keepListed();
     // Kept whole or not at all: Herdr can stop the draw anywhere in here. Kept before its totals, a
     // list with none stayed until the session changed, and every draw and report failed on it.
-    const L = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, olds), going, partial: false, feeding, left: this.sessions.reduce((n, x) => n + (this.fedNow(x) ? feedLeft(x) : 0), 0), whole: s?.loaded && !feeding ? s.turns : null };
-    L.totals = this.ledgerSum(job, olds, L.rows);
+    const heads = [];
+    const L = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, olds, heads), going, partial: false, feeding, left: this.sessions.reduce((n, x) => n + (this.fedNow(x) ? feedLeft(x) : 0), 0), whole: s?.loaded && !feeding ? s.turns : null };
+    L.totals = this.ledgerSum(job, olds, heads);
     this.ledgerShown = null;
     this.ledgerJob = null;
     this.ledgerMemo = L;
@@ -16280,8 +16281,9 @@ export default class Threads extends View {
   // no cycle).
   // olds: for each session, the rows of its turns before the ones held (ledger), listed ahead
   // of the held turns' rows, or null. Taken over whole (concat), which the engine does at once.
-  ledgerJoin(job, from, olds = null) {
-    if (from > 0 || !olds?.some((o) => o?.rows.length)) return ledgerJoin(job.all, job.outs, from);
+  // heads: takes the headings listed, when no olds have rows (ledgerSum counts from them).
+  ledgerJoin(job, from, olds = null, heads = null) {
+    if (from > 0 || !olds?.some((o) => o?.rows.length)) return ledgerJoin(job.all, job.outs, from, heads);
     let rows = [];
     let at = -1;
     for (let i = 0; i < job.all.length; i++) {
@@ -16294,13 +16296,15 @@ export default class Threads extends View {
       }
       const o = job.outs[i];
       rows.push(o.head);
+      heads?.push(o.head);
       for (const r of o.steps) rows.push(r);
     }
     return rows;
   }
-  // The numbers of the rows ledgerJoin made: the ones not held have theirs with them.
-  ledgerSum(job, olds, rows) {
-    if (!olds.some((o) => o?.rows.length)) return ledgerTotals(rows);
+  // The numbers of the rows ledgerJoin made, from the headings alone: they hold their turns'
+  // numbers (core/ledger.js addTotals). The turns not held have theirs with their rows.
+  ledgerSum(job, olds, heads) {
+    if (!olds.some((o) => o?.rows.length)) return ledgerTotals(heads);
     const t = newTotals();
     let at = -1;
     job.all.forEach(({ si }, i) => {
@@ -16312,8 +16316,9 @@ export default class Threads extends View {
   // Before the first build is done: the newest turns its first slice built, kept until it is.
   ledgerPart(job) {
     if (job.part) return job.part;
-    const rows = this.ledgerJoin(job, job.next + 1);
-    job.part = { key: null, sessions: job.sessions, rows, totals: ledgerTotals(rows), going: job.going, partial: true };
+    const heads = [];
+    const rows = this.ledgerJoin(job, job.next + 1, null, heads);
+    job.part = { key: null, sessions: job.sessions, rows, totals: ledgerTotals(heads), going: job.going, partial: true };
     this.ledgerShown = null;
     return job.part;
   }
