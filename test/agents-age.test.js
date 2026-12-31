@@ -11,6 +11,7 @@ import { capabilities } from "../mods/agent-threads/server/protocol.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { newWindow } from "./local-harness.js";
 import { fakeMachine, fixture, H, makeCx, setup, Threads, unsliced } from "./render-harness.js";
+import { procTools } from "./proc-tools.js";
 import { fakeServers } from "./server-route.js";
 
 setup();
@@ -229,29 +230,36 @@ test("a slow answer makes the program no younger, and one that fails leaves the 
 });
 
 const spawned = [];
-afterEach(() => { for (const p of spawned.splice(0)) p.kill(); });
-const etime = async (...args) => { const p = Bun.spawn(["sh", LOCATE, "age", ...args.map(String)], { stdout: "pipe", stderr: "ignore" }); const out = await new Response(p.stdout).text(); return (await p.exited) === 0 ? etimeMs(out) : null; };
+afterEach(() => { for (const p of spawned.splice(0)) p.kill(); tools = null; });
+let tools = null;
+const etime = async (...args) => { const p = Bun.spawn(["sh", LOCATE, "age", ...args.map(String)], { env: { ...process.env, PATH: tools?.path ?? process.env.PATH }, stdout: "pipe", stderr: "ignore" }); const out = await new Response(p.stdout).text(); return (await p.exited) === 0 ? etimeMs(out) : null; };
 
 test("of the other agents: Codex by who has the session's file open, OpenCode unless another runs", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "threads-age-")));
   const file = join(dir, `rollout-2026-12-31T10-00-00-${ID}.jsonl`);
   writeFileSync(file, "");
+  tools = procTools();
   expect(await etime("codex", PID, file)).toBe(null);
   const fd = openSync(file, "a");
+  tools.add(PID, { files: [file] });
   try { expect(Math.abs(await etime("codex", PID, file) - process.uptime() * 1000)).toBeLessThan(5000); } finally { closeSync(fd); }
+  tools = procTools();
   // An older program has it open too, and then only that one.
   // A shell under its name: some sleep programs run under none but their own.
   symlinkSync(Bun.which("sh"), join(dir, "codex"));
   const older = Bun.spawn(["sh", "-c", 'exec 3>>"$1"; exec "$2" -c "read x"', "sh", file, join(dir, "codex")], { stdin: "pipe" });
   spawned.push(older);
+  tools.add(older, { name: "codex", files: [file] });
   await new Promise((r) => setTimeout(r, 3000));
   const own = Bun.spawn(["sh", "-c", 'exec 3>>"$1"; exec sleep 60', "sh", file]);
   spawned.push(own);
+  tools.add(own, { name: "sleep", files: [file] });
   await waitFor(() => Bun.spawnSync(["ps", "-o", "comm=", "-p", String(own.pid)]).stdout.toString().includes("sleep"));
   expect(await etime("codex", own.pid, file)).toBeGreaterThan(2000);
   symlinkSync(Bun.which("sh"), join(dir, "opencode"));
   const other = Bun.spawn([join(dir, "opencode"), "-c", "read x"], { cwd: dir, stdin: "pipe" });
   spawned.push(other);
+  tools.add(other, { name: "opencode" });
   await waitFor(() => Bun.spawnSync(["ps", "-o", "comm=", "-p", String(other.pid)]).stdout.toString().includes("opencode"));
   // It is a child of this process, so it is asked for one that is not its parent.
   expect(await etime("opencode", 1)).toBe(null);
@@ -260,6 +268,72 @@ test("of the other agents: Codex by who has the session's file open, OpenCode un
   const alone = (pid) => Bun.spawnSync(["sh", LOCATE, "age", "opencode", `${pid}`], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } }).exitCode;
   expect([alone(PID), alone(other.pid)]).toEqual([0, 1]);
   for (const bad of [["claude", PID, dir, ""], ["claude", PID, dir, "a.*"], ["claude", "1 2", dir, ID], ["pi", PID, dir]]) expect(await etime(...bad)).toBe(null);
+});
+
+test("a launcher's program is the one that has the file open, and one that ended counts no more", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "threads-age-")));
+  const file = join(dir, `rollout-2026-12-31T10-00-00-${ID}.jsonl`);
+  writeFileSync(file, "");
+  tools = procTools();
+  // The launcher starts the program, says its number and waits for it.
+  const launcher = Bun.spawn(["sh", "-c", '(exec 3>>"$1"; exec sleep 60) & echo $!; wait', "sh", file], { stdout: "pipe" });
+  spawned.push(launcher);
+  const first = async (p) => Number(new TextDecoder().decode((await p.stdout.getReader().read()).value).trim());
+  const child = await first(launcher);
+  spawned.push({ kill: () => process.kill(child) });
+  tools.add(launcher, { name: "sh" });
+  tools.add(child, { parent: launcher.pid, name: "sleep", files: [file] });
+  await waitFor(() => Bun.spawnSync(["ps", "-o", "comm=", "-p", String(child)]).stdout.toString().includes("sleep"));
+  expect(await etime("codex", launcher.pid, file)).toBeGreaterThanOrEqual(0);
+  // A record names a program that ended, whose parent never asks what became of it.
+  const parent = Bun.spawn(["sh", "-c", "sleep 0 & echo $!; exec sleep 60"], { stdout: "pipe" });
+  spawned.push(parent);
+  const ended = await first(parent);
+  expect(await waitFor(() => Bun.spawnSync(["ps", "-o", "stat=", "-p", String(ended)]).stdout.toString().startsWith("Z"))).toBe(true);
+  mkdirSync(join(dir, "sessions"));
+  writeFileSync(join(dir, `sessions/${ended}.json`), JSON.stringify({ pid: ended, sessionId: ID }));
+  expect(await etime("claude", 99999993, dir, ID)).toBe(null);
+  expect(await etime("claude", PID, dir, ID)).toBeGreaterThanOrEqual(0);
+});
+
+test("where it cannot be told whether another OpenCode runs, there is no age", () => {
+  const dir = mkdtempSync(join(tmpdir(), "threads-age-"));
+  const age = (code) => {
+    writeFileSync(join(dir, "pgrep"), `#!/bin/sh\nexit ${code}\n`, { mode: 0o755 });
+    return Bun.spawnSync(["sh", LOCATE, "age", "opencode", `${PID}`], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } }).exitCode;
+  };
+  expect([1, 2, 3, 127].map(age)).toEqual([0, 1, 1, 1]);
+});
+
+test("a slow lookup of the age puts off no question, and the count keeps up with an open list", async () => {
+  const { v, cx, on, asked } = await pane();
+  const real = Date.now;
+  let more = 0;
+  Date.now = () => real() + more;
+  try {
+    const { agentsAge } = v;
+    v.agentsAge = async function (s, a, look) { if (look) more += 20000; return agentsAge.call(this, s, a, look); };
+    on.reply = () => { more += 100; return reply("open"); };
+    v.agv = null;
+    v.agentsTick(cx);
+    expect(await waitFor(() => v.agv?.all && !v.agv.busy)).toBe(true);
+    expect(v.agv.took).toBeGreaterThanOrEqual(200);
+    expect(v.agv.took).toBeLessThan(15000);
+    // Nobody is at work, and the last answer is 3 s old: the next one can wait, but not with the list open.
+    on.reply = () => reply("done");
+    v.agv.at = 0;
+    v.agentsTick(cx);
+    expect(await waitFor(() => v.agv.all.states.done && !v.agv.busy)).toBe(true);
+    v.agv.took = 0;
+    more += 3000;
+    const n = asked.length;
+    v.agentsTick(cx);
+    expect([asked.length - n, v.agv.busy]).toEqual([0, 0]);
+    v.agentsSet({ at: Date.now(), own: false });
+    v.agentsTick(cx);
+    expect(v.agv.busy).toBeGreaterThan(0);
+    expect(await waitFor(() => !v.agv.busy)).toBe(true);
+  } finally { Date.now = real; v.agentsSet(null); }
 });
 
 test("the longest of the times is taken, whatever form ps gives it in", async () => {
