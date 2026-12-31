@@ -144,6 +144,7 @@ import { HoldMethods } from "./hold.js";
 import { DockMethods } from "./dock.js";
 import { TabViewMethods } from "./tabview.js";
 import { RailMethods } from "./rail.js";
+import { READ_TURN_MS, ReadTurnMethods } from "./readturn.js";
 import { ReplyLinkMethods } from "./replylinks.js";
 import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergePins, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime, pinName } from "./pins.js";
@@ -176,7 +177,7 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, stopped, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, sumsBefore, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, stopped, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, sumsBefore, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, dropCall, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine, takeApart } from "./budget.js";
 import { sumsMoved } from "./oldsums.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
@@ -198,8 +199,6 @@ import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, pagesOn, l
 releaseOlder();
 // The rows the debug report gives a detail string for, at most (report()).
 const DETAIL_ROWS = 400;
-// How often a read waiting for the window's turn (budget.js takeRead) asks again.
-const READ_TURN_MS = 40;
 // Every field of a pane that keeps a turn's key ("si:n", or a row or part key that holds one),
 // which a trim moves with its turn (shiftKeys): "key", a key; "set", a Set of keys; "map", a Map
 // by key; "editors", the code editors by key (one of a turn that went is let go); "rail", the
@@ -3881,15 +3880,6 @@ export default class Threads extends View {
       let last = null;
       let again = false;
       do {
-        // One read at a time in the window (budget.js), held while the call is out.
-        while (this.mem && !takeRead(this.mem, gen)) {
-          this.readWaiting = true;
-          beat();
-          await cx.sleep(READ_TURN_MS);
-          if (!live()) return null;
-        }
-        this.readWaiting = true;
-        if (this.mem) holdRead(this.mem, gen, Date.now(), true);
         let r;
         if (!io.of && !this.wsPush) this.catchLate(s, cx, gen, readId);
         // A push this computer's server sent, or the page a follow brought (wsTake), stands for
@@ -3898,7 +3888,10 @@ export default class Threads extends View {
         try {
           r = first ? this.wsTake(s) : null;
           if (!r) {
-            const asked = rpcOn(s.on, "turns", farAsk(s.on, capsOn(s.on), { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }), this);
+            // The window's read turn is not held while the call is out: the reply waits for it.
+            const place = await this.callTurn(s.on, io, cx);
+            if (!place) return null;
+            const asked = rpcOn(s.on, "turns", farAsk(s.on, capsOn(s.on), { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }), this).finally(() => dropCall(place));
             r = await (first && s.on && s.cursor ? this.orPushed(s, asked) : asked);
           }
         } catch (e) {
@@ -3908,7 +3901,7 @@ export default class Threads extends View {
           if (e?.code === "cancelled" && !live()) return null;
           if (e?.code !== "bad_cursor" || !next || ++rounds > ROUND_RESTARTS) throw e;
           r = null;
-        } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
+        }
         if (!live()) return null;
         // The push held nothing the pane lacks: no page, and nothing asked of the server.
         if (r === SAME) {
@@ -3918,8 +3911,7 @@ export default class Threads extends View {
           return grew;
         }
         if (!r) { again = true; break; }
-        this.readWaiting = false;
-        beat();
+        if (!(await this.readTurn(io, cx))) return null;
         page++;
         // The file was replaced, or the server is another one: it sends every turn again.
         if (r.replaced && page === 1 && s.cursor) {
@@ -3953,7 +3945,7 @@ export default class Threads extends View {
           // A turn before the ones held changed: its rows from the server are asked for again.
           // One held beside the run (core/held.js) is taken as it is now.
           if (w.n <= droppedOf(s)) { feedStale(s, w.n); sumsMoved(s); if (!turnBy(s.turns, w.n - droppedOf(s))) continue; }
-          const t = w?.big ? await this.serverTurn(s, addr, w.n, live, (call) => this.heldAsk(io, cx, call)) : fromWire(w);
+          const t = w?.big ? await this.serverTurn(s, addr, w.n, live, (call) => this.heldAsk(io, cx, call, s.on)) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
           // Let go of while its pieces came (another pane's trim): its rows from the server too.
@@ -4108,13 +4100,13 @@ export default class Threads extends View {
   // goes on from its cursor. null: the read stopped. "tail": a tail is shown. true: the page is
   // in. false: the whole pull.
   pullEnd(s, cx, io) { return paneOpen(this, s, capsOn(s.on), () => this.endIo(s, cx, io)); }
-  // What endwin.js needs of this pane for session s. io: a read's (serverPull), which holds the
-  // window's read turn while a request is out; none for a page before, asked outside a read.
+  // What endwin.js needs of this pane for session s. io: a read's (serverPull), whose replies wait
+  // for the window's read turn (heldAsk); none for a page before, asked outside a read.
   endIo(s, cx, io = null) {
     const addr = serverAddr(s.file);
     const live = io?.live ?? (() => !this.forgotten && this.sessions.includes(s));
     const ask = (f) => rpcOn(s.on, "turns", farAsk(s.on, capsOn(s.on), { ...addr, ...f, wait_ms: SERVER_PULL_MS }), this);
-    const held = io ? (call) => this.heldAsk(io, cx, call) : (call) => call();
+    const held = io ? (call) => this.heldAsk(io, cx, call, s.on) : (call) => call();
     return {
       pane: this, caps: capsOn(s.on), live,
       ask: (f) => held(() => ask(f)),
@@ -4131,25 +4123,6 @@ export default class Threads extends View {
         this.tellSharers(s);
       },
     };
-  }
-  // One call of a read (a page, or a piece of a large turn), which waits for the window's read
-  // turn and holds it while the call is out (budget.js takeRead), as serverPull's own pages do.
-  // null when the read stopped.
-  async heldAsk({ gen, live, beat }, cx, call) {
-    while (this.mem && !takeRead(this.mem, gen)) {
-      this.readWaiting = true;
-      beat();
-      await cx.sleep(READ_TURN_MS);
-      if (!live()) return null;
-    }
-    this.readWaiting = true;
-    if (this.mem) holdRead(this.mem, gen, Date.now(), true);
-    let r;
-    try { r = await call(); } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
-    if (!live()) return null;
-    this.readWaiting = false;
-    beat();
-    return r;
   }
   // Whether this pane wants every turn before the ones held of s, wherever its reader is: it
   // shows its Trajectory, with no rows from the session's server (fedBy). Or it searches, and s
@@ -17193,4 +17166,4 @@ export default class Threads extends View {
 // Some of the pane's methods are written in files of their own (docs/develop.md), each in a class that
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
-for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, ReplyLinkMethods, RailMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
+for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, ReplyLinkMethods, RailMethods, ReadTurnMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
