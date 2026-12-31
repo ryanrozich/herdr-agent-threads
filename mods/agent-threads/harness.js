@@ -3,6 +3,11 @@
 // file. OpenCode keeps every session in one SQLite database, so its "file" is
 // "<database>#<session id>".
 
+import { AGY_FILE, PI_FILE, idOfFile } from "./core/ids.js";
+
+// The session server names a session by its file too, so the id is read in core/ids.js.
+export { idOfFile };
+
 export const HARNESS = {
   claude: { key: "claude", name: "Claude Code", short: "Claude", cmd: "claude" },
   codex: { key: "codex", name: "Codex", short: "Codex", cmd: "codex" },
@@ -76,13 +81,8 @@ export function unreadOf(fg, pane) {
 
 const CURSOR_SCRIPT = /\/cursor-agent\/versions\/[^/]+\/index\.js$/;
 
-// Pi names a session file "<start time>_<id>.jsonl", the time with "-" for ":" and ".".
-const PI_FILE = /\/(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z)_([^/]+)\.jsonl$/;
 // Cursor writes a chat to <data>/projects/<folder>/agent-transcripts/<id>/<id>.jsonl.
 const CURSOR_FILE = /\/agent-transcripts\/([^/]+)\/\1\.jsonl$/;
-// Antigravity's CLI writes a conversation to <data>/brain/<id>/.system_generated/logs/
-// transcript_full.jsonl (transcript.jsonl beside it cuts long fields).
-const AGY_FILE = /\/brain\/([0-9A-Za-z_-]+)\/\.system_generated\/logs\/transcript(?:_full)?\.jsonl$/;
 
 export function harnessOfFile(file) {
   const f = file ?? "";
@@ -124,21 +124,6 @@ export function piArgv(argv) {
   if (!named) return { id: null, path: null, cont };
   if (named.endsWith(".jsonl")) return { id: idOfFile(named), path: named, cont: false };
   return { id: /^[0-9A-Za-z_-]+$/.test(named) ? named : null, path: null, cont: false };
-}
-
-// A session's id from its file: a Claude Code file is named for it, a Codex file ends with it
-// (rollout-<time>-<id>.jsonl), a Pi file with it (<time>_<id>.jsonl), and an OpenCode "file"
-// carries it after the "#".
-export function idOfFile(file) {
-  const f = file ?? "";
-  if (f.includes(".db#")) return f.slice(f.lastIndexOf("#") + 1);
-  const pi = PI_FILE.exec(f);
-  if (pi) return pi[2];
-  const other = AGY_FILE.exec(f);
-  if (other) return other[1];
-  const name = f.split("/").pop().replace(/\.jsonl$/, "");
-  const m = /^rollout-.*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(name);
-  return m ? m[1] : name;
 }
 
 // The folder Cursor keeps a working directory's transcripts in, under its data folder: every
