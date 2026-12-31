@@ -110,6 +110,24 @@ test("a database whose sessions do not say busy and idle: by their messages", as
   o.db.close();
 });
 
+// Whose the prompts of a session are.
+async function from(path, oid) {
+  const r = (await server.handle(JSON.stringify({ id: "t", v: 2, file: path, db: path, oid, harness: "opencode", op: "turns" })).then(JSON.parse)).ok;
+  return r.turns.map((t) => [t.prompt, t.sender.kind, t.sender.name ?? null]);
+}
+test("what the session that started it asks is the main agent's, and a person's own prompt stays theirs", async () => {
+  const o = two();
+  o.add("ses_a", "ses_main", "Look", 1);
+  o.add("ses_b", "ses_a", "Look deeper", 1);
+  o.row("ses_main", "user", 1, { text: "Add up the cart" });
+  o.row("ses_a", "user", 2, { text: "Find the rules" });
+  o.row("ses_b", "user", 3, { text: "Read one of them" });
+  expect(await from(o.path, "ses_main")).toEqual([["Add up the cart", "you", null]]);
+  expect(await from(o.path, "ses_a")).toEqual([["Find the rules", "peer", "main"]]);
+  expect(await from(o.path, "ses_b")).toEqual([["Read one of them", "peer", null]]);
+  o.db.close();
+});
+
 test("how each version of 2.x says that a helper has ended", async () => {
   const o = two();
   const stop = { finish: "stop", time: { created: T0, completed: T0 + 1000 } };
@@ -213,6 +231,8 @@ test("OpenCode 1.x: the agent is taken from the title, and the state from the la
   msg("ses_e", 2, reply());
   msg("ses_e", 3, { role: "user" }, [text("Once more")]);
   add("ses_f", "ses_main", "Not begun", 4);
+  msg("ses_main", 0, { role: "user" }, [text("Round it")]);
+  expect([await from(path, "ses_main"), await from(path, "ses_a")]).toEqual([[["Round it", "you", null]], [["Find them", "peer", "main"]]]);
   const r = await ask(path);
   expect(r.agents.map((a) => [a.id, a.name, a.type, a.state])).toEqual([
     ["ses_a", "Find the tax rules", "explore", "done"],
