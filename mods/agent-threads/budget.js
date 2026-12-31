@@ -237,6 +237,12 @@ export function lookDue(s, by) {
 const firstTime = (turns) => turns.find((t) => Number.isFinite(t.ts))?.ts ?? null;
 export const startOf = (s) => META.get(s)?.start ?? firstTime(s.turns);
 
+// Turns that only got a new number (growHead gives every turn held one): the version that gave it,
+// and the one the turn's content has had since before.
+const MOVED = new WeakMap();
+// The version of a turn's content: t.v, but for a turn that only got a new number since.
+export const contentOf = (t) => { const m = MOVED.get(t); return m && m.v === t.v ? m.was : t.v; };
+
 // Lets go of the oldest turns until the session is at most bytes at weight w, keeping at least
 // the newest turn; the rest are numbered again from 1, so turns[n - 1] stays the turn numbered
 // n. The turns beside the run go first: they can be asked for again, and the run is what a Chat
@@ -506,6 +512,7 @@ export function growHead(s, older) {
   moveApart(s, k);
   for (const t of s.turns) {
     t.n += k;
+    MOVED.set(t, { v: s.version, was: contentOf(t) });
     t.v = s.version;
     if (t.answeredIn) t.answeredIn += k;
     if (t.answeredBy) t.answeredBy += k;

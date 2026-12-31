@@ -224,7 +224,8 @@ function serveConn(socket, head, server, tokenOk, track, known, conns) {
 }
 
 // Listens on HOST, on a port the system picks. track(promise): each request while it runs (the
-// daemon does not idle out meanwhile).
+// daemon does not idle out meanwhile). close: its connections end too, so none is answered by a
+// server that is closing.
 export function listenWs(server, { token = randomBytes(24).toString("hex"), track = (p) => p } = {}) {
   const want = Buffer.from(token, "utf8");
   const tokenOk = (t) => {
@@ -248,7 +249,10 @@ export function listenWs(server, { token = randomBytes(24).toString("hex"), trac
     const late = setTimeout(() => setImmediate(() => done(false)), ms);
     for (const c of held) { c.heard = heard; c.ask(); }
   });
+  const sockets = new Set();
   http.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
     strangers.add(socket);
     // One that never asks for the WebSocket, or was refused it and stays: serveConn's own wait for
     // the hello starts at the handshake.
@@ -276,7 +280,7 @@ export function listenWs(server, { token = randomBytes(24).toString("hex"), trac
     http.once("error", reject);
     http.listen(0, HOST, () => {
       const { port } = http.address();
-      resolve({ host: HOST, port, token, someoneThere, close: () => http.close() });
+      resolve({ host: HOST, port, token, someoneThere, close: () => { http.close(); for (const socket of sockets) socket.destroy(); } });
     });
   });
 }
