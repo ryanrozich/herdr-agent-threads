@@ -284,13 +284,18 @@ export class RailMethods {
   // The flash on a turn a jump landed on: a tint of accent over its items (FLASH.ALPHA), drawn
   // at full strength once the scroll is done, then faded out by Herdr itself (transition on
   // opacity, FLASH.FADE ms), then dropped. No rows change and no timer redraws the fade.
+  // Herdr can stop the draw at any of the three asks, so the last step is asked first: a tint
+  // that is on always has its timers. In a late frame a later step may run first, and then the
+  // tint is not turned on.
   flashTurn(key, cx) {
     if (!key) return;
     const n = (this.flashN ?? 0) + 1;
+    let later = false;
+    this.after(cx, FLASH.AFTER + 40 + FLASH.FADE + 60, (cx) => { later = true; if (this.flashN === n) { this.flash = null; if (this.railGrow?.key === key && !this.railGrow.on) this.railGrow = null; cx.notify(); } });
+    // Not before the first ask: stopped there, an earlier flash's timers still end it.
     this.flashN = n;
-    this.after(cx, FLASH.AFTER, (cx) => { if (this.flashN === n) { this.flash = { key, on: true, n }; cx.notify(); } });
-    this.after(cx, FLASH.AFTER + 40, (cx) => { if (this.flashN === n && this.flash) { this.flash = { ...this.flash, on: false }; this.railGrowEnd(key); cx.notify(); } });
-    this.after(cx, FLASH.AFTER + 40 + FLASH.FADE + 60, (cx) => { if (this.flashN === n) { this.flash = null; if (this.railGrow?.key === key && !this.railGrow.on) this.railGrow = null; cx.notify(); } });
+    this.after(cx, FLASH.AFTER + 40, (cx) => { later = true; if (this.flashN === n && this.flash) { this.flash = { ...this.flash, on: false }; this.railGrowEnd(key); cx.notify(); } });
+    this.after(cx, FLASH.AFTER, (cx) => { if (this.flashN === n && !later) { this.flash = { key, on: true, n }; cx.notify(); } });
   }
   // The owner's experiment, 17 Nov: "If you clicked it, the line would briefly extend, then
   // flash, and they would all fade out together so you see which one you clicked on." A
