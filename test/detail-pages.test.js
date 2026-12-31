@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fixture, frame, frameTree, ownOf, overlays, pane, scripted, setup, fakeMachine, makeCx, unsliced, Threads, H } from "./render-harness.js";
+import { MSG_MD, tabMd } from "./thinking-words.js";
 import { fakeServers } from "./server-route.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { capabilities } from "../mods/agent-threads/server/protocol.js";
@@ -842,7 +843,11 @@ async function messagePane() {
   v.tdetail = true;
   frame(v, cx);
   const row = (lk) => v.ledgerRows().find((r) => r.lk === lk);
-  const text = () => frameTree(v, cx)("th-traj-detail-text")?.[0] ?? null;
+  // The model's words are Markdown views (tabview.js modelText), its lines ended by two spaces.
+  const text = () => {
+    const md = tabMd(frame(v, cx), MSG_MD);
+    return md.length ? md.join("\n").replace(/ {2}$/gm, "") : frameTree(v, cx)("th-traj-detail-text")?.[0] ?? null;
+  };
   return { v, cx, s, row, text };
 }
 
@@ -855,7 +860,7 @@ test("a message row's detail shows the whole message: its first part, then all o
     expect(whole.length).toBeGreaterThan(MSG_PAGE);
     expect([lk, whole.startsWith(first), first.length > MSG_PAGE * (2 / 3), first.length <= MSG_PAGE]).toEqual([lk, true, true, true]);
     expect(words(c.slice(idx(c, "th-traj-detail-more")))[0]).toBe(`Showing the first ${first.length.toLocaleString("en-US")} of ${whole.length.toLocaleString("en-US")} characters`);
-    for (let i = 0; i < 5 && has(c, "th-traj-detail-all"); i++) { press(c, "th-traj-detail-all", cx); c = frame(v, cx); }
+    for (let i = 0; i < 5 && has(c, "th-traj-detail-all"); i++) { press(c, "th-traj-detail-all", cx); do c = frame(v, cx); while (v.dthinkN?.job); }
     expect([lk, text() === whole, has(c, "th-traj-detail-more")]).toEqual([lk, true, false]);
   }
   // Another row starts at its own first part, in a scroll area of its own.
@@ -884,6 +889,6 @@ test("a note between calls shows what the reader kept of it, and says so when th
   frame(short.v, short.cx);
   short.v.tsel = short.v.ledgerRows().find((r) => r.lk === "text").key;
   c = frame(short.v, short.cx);
-  expect(frameTree(short.v, short.cx)("th-traj-detail-text")).toEqual(["Looking at the cart."]);
+  expect(tabMd(frame(short.v, short.cx), MSG_MD)).toEqual(["Looking at the cart.  "]);
   expect(words(c)).not.toContain("Threads keeps the first 3,400 characters of a note between calls");
 });
