@@ -105,14 +105,14 @@ test("a press on a longest call that a filter leaves out of the list says so and
   const c = frame(v, cx);
   const was = v.tsel;
   press(c, "th-traj-sheet-row-1-0", cx);
-  expect([v.tsel, v.toast?.text]).toEqual([was, "That call is not in the list: a filter leaves it out"]);
+  expect([v.tsel, v.toast?.text]).toEqual([was, "That row is not in the list: a filter leaves it out"]);
 });
 
 test("a call has a Timing tab with its turn, start, end, time, wait and result, and Input has the input alone", async () => {
   for (const p of PLACES) {
     const { v, cx, calls, read } = await pane(p);
     let c = read(calls()[0]);
-    expect([p[0], tabs(c).slice(0, 1), tabs(c).includes("Timing")]).toEqual([p[0], ["Input"], true]);
+    expect([p[0], tabs(c).slice(0, 1), tabs(c).includes("Timing")]).toEqual([p[0], ["Summary"], true]);
     press(c, "th-traj-tab-timing", cx);
     c = frame(v, cx);
     const want = [

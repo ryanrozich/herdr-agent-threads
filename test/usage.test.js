@@ -178,7 +178,7 @@ test("a session with no token counts has no Usage tab, and one with counts has i
   expect(turnSheet(cursor, cursor.turns[0])).toEqual({ blocks: [], none: "This agent's session records no token counts" });
   const tabsOf = (s, agent) => ledgerBuild([s], { agent }).rows.map((r) => [r.kind === "trh" ? "head" : r.lk, rowTabs(tabKind(r, Boolean(r.call)), { usage: sessionCounted(s) })]);
   expect(tabsOf(cursor, "cursor")).toEqual([["head", ["turn", "timing"]], ["you", []], ["text", ["message"]], ["tool", []], ["reply", ["message"]]]);
-  expect(tabsOf(eight(1), "claude")).toEqual([["head", ["turn", "usage", "timing"]], ["you", []], ["text", ["message", "usage"]], ["tool", ["input", "result", "timing"]], ["reply", ["message", "usage"]]]);
+  expect(tabsOf(eight(1), "claude")).toEqual([["head", ["turn", "usage", "timing"]], ["you", []], ["text", ["message", "usage"]], ["tool", ["summary", "input", "result", "timing"]], ["reply", ["message", "usage"]]]);
 });
 
 test("a turn with no count in a session that has some says so, and the session block still shows", () => {
@@ -193,7 +193,7 @@ test("a turn with no count in a session that has some says so, and the session b
 });
 
 test("the tab shown is the one picked for that kind of row where the row has it, and [ and ] go round its tabs", () => {
-  expect(TAB_FIRST).toEqual({ turn: "turn", model: "message", call: "result" });
+  expect(TAB_FIRST).toEqual({ turn: "turn", model: "message", call: "summary" });
   expect(tabNow(["turn", "usage"], "usage", "turn")).toBe("usage");
   // A pick this row does not have: the kind's opening tab.
   expect(tabNow(["turn"], "usage", "turn")).toBe("turn");
