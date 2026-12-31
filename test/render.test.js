@@ -5581,6 +5581,8 @@ test("the opening: the loading state's tokens are the status line's, and the new
   await settle(v);
   const { newestPrompt } = await import("../mods/agent-threads/ui.js");
   expect(early).toEqual(newestPrompt(s.turns));
+  // The count takes 5 ms a draw (OPEN_COUNT_MS): on a busy machine one draw is not all of it.
+  await until(() => v.openInfo(s) && v.opening.v, "the whole count");
   const info = v.openInfo(s);
   expect(info.tokens).toBe(v.statusStats().tokens);
   expect(info.tokens).toBeGreaterThan(0);
