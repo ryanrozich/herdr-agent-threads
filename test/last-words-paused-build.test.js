@@ -95,3 +95,16 @@ test("the End key goes to a turn that came right after a build that ended behind
   expect(v.rows().filter((r) => r.kind === "turn").at(-1).key).toBe("0:120");
   expect(v.sel).toBe("0:120");
 });
+
+for (const key of [false, true]) {
+  test(`a turn that comes while the rows wait to be sized is selected in a Chat that follows${key ? ", after the End key" : ""}`, async () => {
+    const { v, cx, add } = await waiting(true);
+    Object.assign(v, { follow: true, sel: "0:119", scrollTo: null });
+    await add(`${promptLine(120, "prompt 120")}\n${replyLine(120, "reply 120")}\n`);
+    if (key) v.key(keyEv("end"), cx);
+    v.buildMax = () => 1000;
+    for (let i = 0; i < 4; i++) { cx.flush(0); draw(v, cx); }
+    expect(v.rows().filter((r) => r.kind === "turn").at(-1).key).toBe("0:120");
+    expect([v.follow, v.sel]).toEqual([true, "0:120"]);
+  });
+}

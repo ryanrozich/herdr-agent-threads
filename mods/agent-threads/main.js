@@ -5309,7 +5309,8 @@ export default class Threads extends View {
     // The selection is on a turn the list no longer shows: agent turns were hidden, or a
     // hidden agent turn that showed while it was live has finished.
     if (this.reselect || this.selHidden()) this.reselectVisible();
-    this.latestAfterBuild();
+    // Behind: the newest turn can be one that the next build brings.
+    if (this.behind == null) this.latestAfterBuild();
     // The change is noted last: a draw Herdr stopped in the note leaves the rows recorded and
     // the steps above done, and the window's memos, finding no note, count afresh. Noted before
     // the record, a stop there left the rows under no key, and the next build was of every row.
