@@ -2457,9 +2457,10 @@ export default class Threads extends View {
     const q = this.filterText();
     if (!was || was === q || !was.includes(q)) return;
     // A jump still to come is where the reader is going: it lands in the new rows. Not one to an
-    // older match, which they do not have.
-    const to = this.scrollTo?.key;
-    if (this.scrollTo && (q || !apartKey(to))) return;
+    // older match, which they do not have. One that keeps the place (keepRow) is no such jump.
+    const st = this.scrollTo;
+    const to = st?.key;
+    if (st && (q || st.keep || st.own || !apartKey(to))) return;
     const from = this.searchFrom;
     const key = to ?? this.placeTurn() ?? (q ? from?.at : from?.key);
     if (!key) return;
@@ -12606,7 +12607,7 @@ export default class Threads extends View {
     if (this.openHold && !(this.probeLeft > 0)) this.openHold = false;
     // A turn the rows do not hold yet, while they are built, is waited for as long as that takes:
     // a long session's took 13 s on a busy computer, and a jump taken before found no row to go to.
-    const rowDue = Boolean(this.rowJob && this.scrollTo && !this.toBottom && this.scrollRow(this.scrollTo).i < 0);
+    const rowDue = Boolean(this.rowJob && this.scrollTo && !this.toBottom && (this.scrollRow(this.scrollTo).i < 0 || this.hitsStay()));
     if ((this.toBottom || this.scrollTo) && (unsettled || partsDue) && (bottomHeld || rowDue || (jumpWaits(this) ?? Date.now() - this.scrollWait < SCROLL_WAIT_MS))) {
       // A return's wait for the probe (until, below) starts once the rows are reshaped.
       if (this.scrollTo?.until) this.scrollTo.until = Math.max(this.scrollTo.until, Date.now() + 400);

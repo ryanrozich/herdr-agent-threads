@@ -3,10 +3,12 @@
 // end of main.js copies each method of HitViewMethods onto the pane's class, so `this` is the
 // pane. The pane's own field for it is hitLast: the last result a search had, while it is on.
 import { droppedOf } from "./budget.js";
+import { apartOf } from "./core/held.js";
 import { idFits } from "./core/ids.js";
 import { canPage, hitGo, olderHit, olderHits, reach } from "./endwin.js";
 import { oldKey, oldParts } from "./ledgerfeed.js";
 import { apartKey, hitsHeld } from "./olderhits.js";
+import { answerOf } from "./pinload.js";
 import { isShown } from "./ui.js";
 
 export class HitViewMethods {
@@ -30,14 +32,22 @@ export class HitViewMethods {
   hitsNow(s = this.current()) { const v = s && this.query ? this.hitView(s) : null; return v ? hitsHeld(s, v) : []; }
   // The older matches in the rows on screen. Rows are built over several draws, anew when a page comes, and the
   // old ones show until then: with these turns gone they had holes, for seconds after a search was closed.
+  // Not while nothing draws them (the Trajectory in the Chat's place, a pane out of sight): no new rows come then.
   hitsDrawn(s) {
+    const apart = this.traj || this.resting ? null : apartOf(s.turns);
     const out = new Set();
-    for (const r of this.baseRows ?? []) {
+    for (const r of apart ? this.baseRows ?? [] : []) {
       if (r.s && r.s !== s) continue;
       if (r.turn?.n > 0) break;
-      if (r.turn) out.add(r.turn);
+      if (r.turn) out.add(r.turn).add(apart.get(answerOf(r.turn)));
     }
-    return [...out];
+    return [...out].filter(Boolean);
+  }
+  // Whether the rows on screen are still those of a search closed since. A jump waits for the new ones, also to a turn
+  // that these have: taken here, it was spent, and the new rows stayed at their top.
+  hitsStay() {
+    const st = this.scrollTo;
+    return Boolean(st && !st.keep && !st.own && !this.filterText() && this.baseRows?.some((r) => r.kind === "hidden"));
   }
   // For the key of the list's rows: a build goes on over its slices with the same ones.
   hitsKey() { const hits = this.hitsNow(); return `${hits.length}.${hits[0]?.n ?? ""}`; }

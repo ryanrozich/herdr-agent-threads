@@ -3,14 +3,14 @@
 // older matches were let go at once, so those rows lost them: three lines "turns hidden" and no match
 // between them. Made-up sessions only.
 import { afterEach, expect, test } from "bun:test";
-import { draw, fakeMachine, setup } from "./render-harness.js";
+import { draw, fakeMachine, H, openAt, probeFrame, setup, simList } from "./render-harness.js";
 import { claudeOn, cleanup, endServer, idle, paneOn, session, sleep, waitFor } from "./endwin-harness.js";
 import { droppedOf } from "../mods/agent-threads/budget.js";
 import { apartOf } from "../mods/agent-threads/core/held.js";
 import { winOf } from "../mods/agent-threads/endwin.js";
 
 setup();
-afterEach(cleanup);
+afterEach(() => { H.listWindow = null; cleanup(); });
 
 const list = (v) => (v.baseRows ?? []).map((r) => (r.turn ? `#${v.no(r.turn)}` : r.kind === "hidden" ? r.n : null)).filter((x) => x != null);
 async function drawn(v, cx, until, n = 300) {
@@ -75,4 +75,61 @@ test("a search closed before the step to an older match has landed still goes ba
   expect(v.no(v.findTurn(v.sel ?? "0:0"))).toBe("40");
   expect(v.follow).toBe(false);
   expect(droppedOf(s)).toBeLessThan(40);
+}, 60000);
+
+test("with the new rows long in coming, the list still goes to the match", async () => {
+  const at = [40, 900, 2965, 2980];
+  const m = fakeMachine("m1");
+  claudeOn(m, session(3000, { reply: (k) => `reply ${k}${at.includes(k) ? " with a quokka" : ""}\n\nmore of it\n\nand its end` }));
+  endServer("m1", {});
+  const { v, cx } = await paneOn("m1/t4");
+  Object.assign(v, { debug: false, listH: 600 });
+  const sim = simList(v);
+  openAt(v, cx, sim, 650);
+  const s = v.current();
+  const frames = async (until, n = 1500) => {
+    let ok = 0;
+    for (let i = 0; i < n && ok < 12; i++) {
+      // Any wait for the rows to settle is over at once.
+      if (v.scrollWait) v.scrollWait = 1;
+      probeFrame(v, cx); v.olderCheck(cx); await sleep(3);
+      ok = until() ? ok + 1 : 0;
+    }
+    expect(ok).toBe(12);
+  };
+  const quiet = () => !v.rowJob && v.probeLeft === 0 && idle(v, s) && !winOf(s).pinOut && !v.olderNow();
+  v.setQuery("quokka", cx);
+  await frames(quiet);
+  v.action("olderMatch", cx);
+  v.action("olderMatch", cx);
+  await frames(quiet);
+  expect(v.no(v.findTurn(v.sel))).toBe("900");
+  // No build ends until the turns around the match are held, and for some draws after that.
+  const build = v.buildStep;
+  v.buildStep = function (...a) { if (!this.rowJob) { this.buildMax = () => 0; build.apply(this, a); } };
+  v.setQuery("", cx);
+  await frames(() => droppedOf(s) < 900 && list(v).includes(859));
+  delete v.buildStep;
+  delete v.buildMax;
+  await frames(quiet);
+  expect(v.no(v.findTurn(v.sel))).toBe("900");
+  expect(Math.abs(Number(v.no(v.findTurn(v.topKey))) - 900)).toBeLessThan(6);
+}, 90000);
+
+test("a search closed while the list only keeps its place stays on the turn selected", async () => {
+  const { v, cx, s } = await searched();
+  const sel = v.sel;
+  expect(v.no(v.findTurn(sel))).toBe("2980");
+  // As a page of another pane on the session leaves it, with the first match at the top (hold.js keepRow).
+  v.scrollTo = { key: `0:${40 - droppedOf(s)}`, how: "top", keep: true };
+  v.setQuery("", cx);
+  await drawn(v, cx, () => !list(v).includes(859) && !apartOf(s.turns) && !v.rowJob && idle(v, s));
+  expect(v.sel).toBe(sel);
+  expect(droppedOf(s)).toBe(2950);
+}, 60000);
+
+test("the Trajectory in the Chat's place does not hold the matches of a search it closed", async () => {
+  const { v, cx, s } = await searched();
+  v.enterTraj();
+  await drawn(v, cx, () => !apartOf(s.turns));
 }, 60000);
