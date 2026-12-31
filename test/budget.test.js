@@ -775,9 +775,8 @@ test("every field of a pane that holds a turn's key, walked through Maps, Sets, 
   v.setGroup("0:58:1", true);
   v.toggleCall("0:58:1:0");
   v.togglePin("0:57", cx);
-  const due = cx.timers.length;
   v.flashTurn("0:57", cx);
-  cx.timers[due].fn(cx);
+  cx.timers.at(-1).fn(cx); // the one that turns the tint on, asked for last
   v.railGrowStart("0:56", cx);
   v.rows();
   v.render(cx);

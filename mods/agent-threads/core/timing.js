@@ -127,7 +127,7 @@ export function resultText(r, read = null) {
   const settled = readSettles(r, read);
   if (r.lk === "running" && !settled) return "Running, no result yet";
   if ((r.lk === "noresult" || r.noResult) && !settled) return r.interrupted ? "No result: the turn was interrupted" : "No result";
-  if (!r.unsaid && !r.durQ && (r.dur != null || r.start != null || r.startQ)) return "ok";
+  if (!r.unsaid && (!r.durQ || r.sub?.bg) && (r.dur != null || r.start != null || r.startQ)) return "ok";
   return read?.failed ? "failed" : read?.good ? "ok" : read?.pending ? "" : "not recorded";
 }
 
@@ -151,10 +151,10 @@ export function callTiming(h, r, read = null, agent = null) {
     // A subagent's time is its own figure for its run, which may not be the time from the
     // call's line to its result's, so no end is worked out from it.
     if (at != null && r.dur != null && !r.sub) rows.push({ label: "Ended", value: clockText(at + r.dur) });
-    if (!(cut && r.dur == null)) rows.push({ label: "Took", value: r.dur != null ? tookText(r.dur) : r.reading ? "" : r.lk === "running" || r.open ? "still running" : "not recorded" });
+    if (!(cut && r.dur == null)) rows.push({ label: "Took", value: r.dur != null ? tookText(r.dur) : r.reading ? "" : r.lk === "running" || r.open || r.sub?.state === "running" ? "still running" : "not recorded" });
     const wait = waited(steps, r);
     if (wait != null) rows.push({ label: "Waited", value: wait });
-  } else if (read?.ms != null && (!r.open || readSettles(r, read))) rows.push({ label: "Took", value: tookText(read.ms) });
+  } else if (read?.ms != null && !r.sub?.bg && (!r.open || readSettles(r, read))) rows.push({ label: "Took", value: tookText(read.ms) });
   const result = resultText(r, read);
   rows.push({ label: "Result", value: result, ...(result === "failed" ? { bad: true } : {}) });
   if (r.lastAt != null) rows.push({ label: "Last activity", value: clockText(r.lastAt) });
@@ -163,6 +163,7 @@ export function callTiming(h, r, read = null, agent = null) {
     : KEEP_TIMES.has(agent) ? (r.sub && r.dur != null ? "The start is the session's own time stamp. Took is the time until the subagent's call came back."
       : "The times are the session's own: when the call began and when it ended.")
     : r.sub && r.dur != null ? "The start is the session's own time stamp. Took is the subagent's own figure for how long it ran."
+    : agent === "pi" ? "The times are the session's own time stamps, and for calls Pi made at once its own figure for how long each ran."
     : "The times are the session's own time stamps: when the call's line and its result's line were written.";
   return { blocks: [{ title: "This call", rows, note }], none: null };
 }

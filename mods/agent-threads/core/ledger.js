@@ -193,7 +193,7 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
         // span: from the call's line to its result's, where both have a time. A subagent's
         // dur is its own figure for its run when it gave one, which is not that stretch: one
         // launched in the background comes back at once and runs on (core/timing.js).
-        r.sub = { state: c.subagent.state ?? null, tokens: c.subagent.tokens ?? null, span: c.start != null && c.end != null ? c.end - c.start : null };
+        r.sub = { state: c.subagent.state ?? null, tokens: c.subagent.tokens ?? null, span: c.start != null && c.end != null ? c.end - c.start : null, ...(c.subagent.bg ? { bg: true } : {}) };
       }
       r.status = STATUS[r.lk] ?? null;
       if (failed && r.sub?.tokens) r.status = `failed · ${fmtTokens(r.sub.tokens)} tok`;
@@ -202,7 +202,9 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       // in the foreground that got no result and no state at all (its agent was killed while it
       // ran): its row is unfinished (subOpen) and says so, as a direct call's does.
       const subNone = subOpen && c.subagent.state == null;
-      if (r.sub && !failed && !live && !reading && (r.sub.state === "running" || r.sub.state === "async_launched" || subNone)) {
+      // One in the background with no state is over (core/turns.js runsOver), in a running turn too.
+      const lost = Boolean(c.subagent?.bg) && c.subagent.state == null;
+      if (r.sub && !failed && !reading && (lost || (!live && (r.sub.state === "running" || r.sub.state === "async_launched" || subNone)))) {
         r.sub = { ...r.sub, state: null };
         r.status = "no result";
         r.noResult = true;
@@ -212,7 +214,8 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       if (reading && !ended && !failed) r.reading = true;
       if (c.start != null && t0 != null) r.start = c.start - t0;
       else r.startQ = true;
-      const ms = c.subagent?.ms ?? (c.start != null && c.end != null ? c.end - c.start : null);
+      // One started in the background came back at once: with no figure of its run, its time is not known.
+      const ms = c.subagent?.ms ?? (c.start != null && !c.subagent?.bg && c.end != null ? c.end - c.start : null);
       if (Number.isFinite(ms)) r.dur = ms;
       else if (!r.open && !r.reading && (r.lk === "tool" || r.lk === "subagent" || r.lk === "failed")) r.durQ = true;
     } else if (c.kind === "more") {

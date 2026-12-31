@@ -106,6 +106,26 @@ test("OpenCode 2.x: the same, and a call starts when it ran, not when the model 
   expect(out.find((x) => x.k === "out").ms).toBe(250);
 });
 
+// A shell command the person typed after "!" is a call too, by a row of its own. One that still runs
+// has no times: a read cannot come back to it once another turn came after it, and it would have a
+// start without an end for good.
+test("OpenCode 2.x: a typed shell command has its times and its outcome once it has ended", () => {
+  const row = (id, seq, status, exit) => [id, SID, "shell", seq, T0 + seq * 1000, JSON.stringify({ command: "SECRET-ARGS", status, ...(exit == null ? {} : { exit }),
+    time: { created: T0 + seq * 1000, ...(status === "running" ? {} : { completed: T0 + seq * 1000 + 250 }) } })];
+  const shell = (...ends) => {
+    const path = db2([]);
+    const db = new Database(path);
+    db.run("delete from session_message");
+    ends.forEach(([status, exit], i) => db.run("insert into session_message values (?, ?, ?, ?, ?, ?)", row(`msg_s${i}`, i + 1, status, exit)));
+    db.close();
+    const s = readOpenCode(path);
+    return s.turns.map((t, i) => ledgerTurn(s, t, i, i === s.turns.length - 1, {}).head.steps.filter((r) => r.tool).map((r) => [r.start, r.dur, r.lk, resultText(r)])[0]);
+  };
+  expect(shell(["exited", 0], ["exited", 2], ["running"])).toEqual([[0, 250, "tool", "ok"], [0, 250, "failed", "failed"], [null, null, "running", "Running, no result yet"]]);
+  // It ran on while another turn came: nothing is said of its times.
+  expect(shell(["running"], ["exited", 0])[0].slice(0, 2)).toEqual([null, null]);
+});
+
 // A finished call with no time to use: its end is missing or before its start (the clock was set
 // back), or its start is.
 const ODD = [
@@ -152,7 +172,7 @@ test("the Timing tab says whose times it shows", () => {
   for (const agent of ["opencode", "antigravity"]) expect(note(bash, agent)).toBe("The times are the session's own: when the call began and when it ended.");
   expect(note(task, "opencode")).toBe("The start is the session's own time stamp. Took is the time until the subagent's call came back.");
   // The other agents' words are as they were.
-  for (const agent of ["claude", "codex", "pi", "cursor", null]) {
+  for (const agent of ["claude", "codex", "cursor", null]) {
     expect(note(bash, agent)).toBe("The times are the session's own time stamps: when the call's line and its result's line were written.");
     expect(note(task, agent)).toBe("The start is the session's own time stamp. Took is the subagent's own figure for how long it ran.");
   }

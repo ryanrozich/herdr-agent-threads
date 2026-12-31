@@ -32,9 +32,10 @@ import { turnIds } from "./ids.js";
 const at = (ms) => (Number.isFinite(ms) ? ms : null);
 
 // The reader keeps each subagent's record under its call's id (s.agents) and under its own
-// agent id (s.agentIds), and the record holds only the call's id: the agent id is the key.
+// agent id (s.agentIds), which the record of a call has too (of).
 const AGENT_OF = new WeakMap();
 function agentId(s, a) {
+  if (a.of) return a.of;
   let m = AGENT_OF.get(s.agentIds);
   if (!m) { m = new Map([...(s.agentIds ?? new Map())].map(([k, v]) => [v, k])); if (s.agentIds) AGENT_OF.set(s.agentIds, m); }
   return m.get(a) ?? null;
@@ -81,7 +82,7 @@ export function trajectory(s, turn, id = null) {
         result: id ? { call: id, end, failed: info?.f ?? null, ...(info?.done ? { done: true } : {}), ...(info?.o ? { out: info.o } : {}) } : null, start: at(info?.at), end };
       if (st.agent) {
         const a = id ? s.agents?.get(id) : null;
-        cell.subagent = { agent: a ? agentId(s, a) : null, state: a?.st ?? null, tokens: a?.tok ?? null, ms: a?.ms ?? null, steps: null };
+        cell.subagent = { agent: a ? agentId(s, a) : null, state: a?.st ?? null, tokens: a?.tok ?? null, ms: a?.ms ?? null, ...(a?.bg && a.ms == null ? { bg: true } : {}), steps: null };
       }
       step.cells.push(cell);
     });
