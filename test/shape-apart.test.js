@@ -220,3 +220,27 @@ test("a reader who follows gets them the same way, with the end on screen in eve
   expect(p.draws()).toBeLessThan(n / 40);
   expect(off.filter((d) => Math.abs(d) > 1)).toEqual([]);
 }, 60000);
+
+test("a share that Herdr stops leaves the draws after it their own time", async () => {
+  const p = await farBack(38);
+  const { v, cx } = p;
+  expect(p.until(() => v.apart === true, 5000)).toBe(true);
+  const own = [];
+  const { reshape } = v;
+  let stops = 1;
+  v.reshape = function (...a) {
+    if (p.inDraw()) own.push(v.shapeMax());
+    else if (stops-- > 0) throw new Error("stopped");
+    return reshape.apply(this, a);
+  };
+  // Not caught in the share, as a stop is not.
+  expect(() => p.until(() => false, 1000)).toThrow("stopped");
+  // The draw after it, with rows to shape itself.
+  v.reshapeDue = true;
+  cx.notify();
+  p.reset();
+  expect(p.until(() => p.draws() > 0, 1000)).toBe(true);
+  expect([own.length > 0, Math.max(...own)]).toEqual([true, 2]);
+  // And the shapes go on.
+  expect(p.until(() => !left(v), 60000)).toBe(true);
+}, 60000);

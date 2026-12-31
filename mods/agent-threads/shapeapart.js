@@ -29,18 +29,22 @@ const bareInView = (p) => (p.rowsMemo ?? []).slice(...(p.viewRange ?? [0, 0])).s
 // One timer's share. True when it was taken here, and the next timer is asked for or a draw is; false
 // when the next draw is to do it, as ever. again: asks for the next timer, after some ms.
 export function shapeApart(p, cx, again) {
-  const status = p.openStatus();
+  const no = () => { p.apartAt = null; p.apart = false; return false; };
+  if (!canApart(p)) return no();
   // Only rows of what is asked for now, as in a draw (rows): with a setting changed since, the old ones
   // would be kept as if they were the new (closedCached), such as agent messages that were hidden.
-  if (!canApart(p) || p.rowsKey !== p.rowsAsk(status).key) { p.apartAt = null; p.apart = false; return false; }
+  const status = p.openStatus();
+  if (p.rowsKey !== p.rowsAsk(status).key) return no();
   p.apartAt ??= Date.now();
   // They come first (shapeInView), and their draw at once.
   const bare = bareInView(p);
+  // Read by shapeMax outside a draw only: Herdr can stop a script with no finally run, and what was
+  // left here would then be the time of every draw.
+  p.apartMs = APART_MS;
   p.shapeSpent = 0;
-  const was = p.shapeBudget;
-  p.shapeBudget = APART_MS;
   // What the rows are made of changed (pasted images): the next draw builds them all.
-  try { if (!p.reshapeStale(status)) p.rowsKey = null; } finally { p.shapeBudget = was; }
+  if (!p.reshapeStale(status)) p.rowsKey = null;
+  p.apartMs = null;
   p.apart = p.rowsKey != null && p.staleRows?.length > 0;
   if (p.apart && !bare && Date.now() - p.apartAt < APART_DRAW_MS) again(APART_GAP_MS);
   else { p.apartAt = null; cx.notify(); }

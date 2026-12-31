@@ -11039,6 +11039,7 @@ export default class Threads extends View {
   shapeMax() {
     if (this.light) return -1;
     if (this.shapeBudget != null) return this.shapeBudget;
+    if (this.apartMs != null && !this.renderOpen) return this.apartMs;
     return Math.max(SHAPE_MIN_MS, Math.min(SHAPE_MS, this.frameRoom() / 2));
   }
   askAnew() {
