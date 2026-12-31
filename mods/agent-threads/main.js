@@ -182,6 +182,7 @@ import { BUDGET, stopped, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionByt
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine, takeApart } from "./budget.js";
 import { sumsMoved } from "./oldsums.js";
 import { oldLaid } from "./oldlist.js";
+import { apartDraw, apartFirst, shapeApart } from "./shapeapart.js";
 import { fillWaits, jumpBlanks, jumpWaits, openEnough } from "./textwait.js";
 import { heightsNew, stillHere } from "./stepstill.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
@@ -11099,15 +11100,17 @@ export default class Threads extends View {
       this.after(cx, 0, (cx) => { this.findNext = false; cx.notify(); });
     }
     if ((this.shapeLeft > 0 || this.staleRows?.length) && !this.shapeNext) {
-      this.shapeNext = true;
-      this.after(cx, this.light ? Math.max(0, this.cutUntil - now()) : 0, (cx) => {
+      const goOn = (cx) => {
         this.shapeNext = false;
+        if (shapeApart(this, cx, (ms) => { this.shapeNext = true; this.after(cx, ms, goOn); })) return;
         // Closed rows are reshaped where they are; interim texts and estimates left out of
         // time are in open turns, which a rebuild brings back.
         // Only the open and running turns are built again (spliceRows), or every row if not.
         if (this.otherLeft) { this.againOpen = true; this.rowsKey = this.rowsKey == null ? null : "again"; } else this.reshapeDue = true;
         cx.notify();
-      });
+      };
+      this.shapeNext = true;
+      this.after(cx, this.light ? Math.max(0, this.cutUntil - now()) : 0, goOn);
     }
     const t = theme();
     const focusedPanel = this.h.is_focused() || this.input && this.filtering;
@@ -12567,7 +12570,7 @@ export default class Threads extends View {
     // ask for a frame, but one that never reports would not, so ask here too.
     if (this.probeLeft > 0 && !this.probeNext && !this.light) {
       this.probeNext = true;
-      this.after(cx, 16, (cx) => { this.probeNext = false; cx.notify(); });
+      this.after(cx, apartDraw(this), (cx) => { this.probeNext = false; cx.notify(); });
     }
     this.flushCode(cx);
     this.flushImages(cx);
@@ -14116,7 +14119,7 @@ export default class Threads extends View {
     if (qm && qm.ver === (this.probeVer ?? 0) && qm.base === base && qm.mv === (this.measVer ?? 0) && qm.broken === (this.mdBroken?.size ?? 0)) { this.probeLeft = 0; return want; }
     // Rows being built for a new layout: the ones shown now are about to go. The walk waits
     // for the new ones (a draw that builds rows has no time for it as well).
-    if (this.rowJob && this.baseRows?.length) { this.probeLeft = 1; return want; }
+    if ((this.rowJob && this.baseRows?.length) || apartFirst(this)) { this.probeLeft = 1; return want; }
     const rows = this.baseRows ?? [];
     const n = rows.length;
     // A closed turn's reply block found measured in this layout, pane width and rail, with no
