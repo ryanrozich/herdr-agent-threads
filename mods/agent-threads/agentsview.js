@@ -146,11 +146,13 @@ export class AgentViewMethods {
     // One with no agents of its own has no list. With no word from its server just now (it starts
     // again, the machine is asked anew) what is known stays.
     if (!this.agentsCan(s)) { this.agv = null; return; }
+    const key = `${s.on ?? ""}|${s.file}`;
+    // Another session's list goes at once, also where no server can say what this one's is.
+    if (this.agv && this.agv.key !== key) this.agv = null;
     if (!this.agentsAsk(s)) return;
     const here = this.agentsHere();
     if (this.trajPane && !here) return;
-    const key = `${s.on ?? ""}|${s.file}`;
-    if (this.agv?.key !== key) this.agv = { key, at: 0, more: {}, run: this.agentIn?.run ?? null };
+    if (!this.agv) this.agv = { key, at: 0, more: {}, run: this.agentIn?.run ?? null };
     const a = this.agv;
     const version = this.current()?.version;
     if (!agentsDue(a, { now: Date.now(), shown: here, version, far: Boolean(s.on) })) return;

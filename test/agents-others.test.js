@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { reply } from "../mods/agent-threads/core/turns.js";
 import { TEST_LIMIT_MS } from "./limits.js";
-import { click, has, lines, open, shows, until, words } from "./agents-harness.js";
+import { click, has, lines, open, session, shows, until, words } from "./agents-harness.js";
 import { frame, setup } from "./render-harness.js";
 import { cleanup, settled } from "./local-harness.js";
 
@@ -25,9 +25,9 @@ function codex() {
   const dir = join(mkdtempSync(join(tmpdir(), "threads-agents-codex-")), ".codex/sessions", String(day.getUTCFullYear()), String(day.getUTCMonth() + 1).padStart(2, "0"), String(day.getUTCDate()).padStart(2, "0"));
   mkdirSync(dir, { recursive: true });
   const line = (s, type, payload) => ({ timestamp: new Date(T0 + s * 1000).toISOString(), ordinal: s, type, payload });
-  const put = (n, up, name, l) => {
+  const put = (n, up, name, l, more = {}) => {
     const file = join(dir, `rollout-2026-12-31T10-00-0${n}-${uuid(n)}.jsonl`);
-    writeFileSync(file, lines(line(0, "session_meta", { id: uuid(n), ...(up ? { parent_thread_id: uuid(up) } : {}), timestamp: new Date(T0).toISOString(), cwd: "/w/shop", originator: "codex-tui",
+    writeFileSync(file, lines(line(0, "session_meta", { id: uuid(n), ...(up ? { parent_thread_id: uuid(up) } : {}), timestamp: new Date(T0).toISOString(), cwd: "/w/shop", originator: "codex-tui", ...more,
       source: up ? { subagent: { thread_spawn: { parent_thread_id: uuid(up), depth: 1, agent_path: `/root/${name}` } } } : "cli" }), line(1, "turn_context", { model: "gpt-5.5-codex", effort: "low" }), ...l));
     return file;
   };
@@ -36,8 +36,11 @@ function codex() {
   const says = (s, text) => line(s, "response_item", { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text }] });
   const over = (s) => line(s, "event_msg", { type: "task_complete", turn_id: "t1", duration_ms: 1000 });
   const file = put(1, null, null, [asked(2, "Add up the cart"), says(3, "The cart is added up."), over(4)]);
-  const agent = put(2, 1, "tax_rules", [told(2, "Find the tax rules"), says(3, "Two rules were found."), over(4)]);
-  return { file, agent, id: uuid(2), name: "tax_rules", more: () => appendFileSync(agent, lines(told(5, "Count them again"), says(6, "Still two of them."), over(7))) };
+  // The one it opens begins with a copy of the session's own talk, as Codex writes it. The other one
+  // was written in last, and is the list's first.
+  const agent = put(2, 1, "tax_rules", [asked(2, "Add up the cart"), says(3, "The cart is added up."), over(4), told(5, "Find the tax rules"), says(6, "Two rules were found."), over(7)], { subagent_history_start_ordinal: 5 });
+  put(3, 1, "map_it", [told(20, "Map the shop"), says(21, "It is mapped."), over(22)]);
+  return { file, agent, id: uuid(2), name: "tax_rules", from: "root", other: uuid(3), more: () => appendFileSync(agent, lines(told(8, "Count them again"), says(9, "Still two of them."), over(10))) };
 }
 
 function opencode() {
@@ -47,7 +50,7 @@ function opencode() {
   db.run("pragma journal_mode = wal");
   db.run("create table session_v2 (id text primary key, project_id text, parent_id text, directory text, title text, time_created integer, time_updated integer, time_archived integer, time_busy integer, time_idle integer, idle_outcome text, agent text, model text)");
   db.run("create table session_message (id text primary key, session_id text, type text, seq integer, time_created integer, time_updated integer, data text)");
-  const add = (id, up, title) => db.run("insert into session_v2 values (?, 'prj', ?, '/w/shop', ?, ?, ?, null, ?, ?, 'succeeded', 'explore', null)", [id, up, title, T0, T0 + 4000, T0, T0 + 4000]);
+  const add = (id, up, title, end = 4000) => db.run("insert into session_v2 values (?, 'prj', ?, '/w/shop', ?, ?, ?, null, ?, ?, 'succeeded', 'explore', null)", [id, up, title, T0, T0 + end, T0, T0 + end]);
   let seq = 0;
   const row = (sid, type, s, data) => { seq++; db.run("insert into session_message values (?, ?, ?, ?, ?, ?, ?)", [`msg_${seq}`, sid, type, seq, T0 + s * 1000, T0 + s * 1000, JSON.stringify({ time: { created: T0 + s * 1000 }, ...data })]); };
   const turn = (sid, s, ask, text) => {
@@ -56,10 +59,12 @@ function opencode() {
     row(sid, "idle", s + 2, { outcome: "succeeded" });
   };
   add("ses_main0001", null, "Cart");
+  add("ses_agent002", "ses_main0001", "Map the shop", 22000);
   add("ses_agent001", "ses_main0001", "Find the tax rules");
   turn("ses_main0001", 0, "Add up the cart", "The cart is added up.");
+  turn("ses_agent002", 1, "Map it", "It is mapped.");
   turn("ses_agent001", 1, "Find the rules", "Two rules were found.");
-  return { file: `${path}#ses_main0001`, agent: `${path}#ses_agent001`, id: "ses_agent001", name: "Find the tax rules", more: () => turn("ses_agent001", 5, "Count them again", "Still two of them.") };
+  return { file: `${path}#ses_main0001`, agent: `${path}#ses_agent001`, id: "ses_agent001", name: "Find the tax rules", from: "main", other: "ses_agent002", more: () => turn("ses_agent001", 5, "Count them again", "Still two of them.") };
 }
 
 for (const [name, make] of [["Codex", codex], ["OpenCode", opencode]]) {
@@ -68,7 +73,8 @@ for (const [name, make] of [["Codex", codex], ["OpenCode", opencode]]) {
     const p = await open(S.file);
     const { v, cx } = p;
     expect(all(v)).toContain("The cart is added up.");
-    expect(v.agv.all.agents.map((a) => [a.id, a.name, a.state])).toEqual([[S.id, S.name, "done"]]);
+    expect(v.agv.all.agents.map((a) => a.id)).toEqual([S.other, S.id]);
+    expect(v.agv.all.agents.filter((a) => a.id === S.id).map((a) => [a.name, a.state])).toEqual([[S.name, "done"]]);
     const session = v.current();
     click(p, "th-agents-count");
     let c = frame(v, cx);
@@ -76,7 +82,9 @@ for (const [name, make] of [["Codex", codex], ["OpenCode", opencode]]) {
     expect(words(c)).toContain(S.name);
     click(p, `th-agent-a:${S.id}`);
     await shows(p, S.agent);
-    expect([all(v).includes("Two rules were found."), all(v).includes("The cart is added up.")]).toEqual([true, false]);
+    expect([all(v).includes("Two rules were found."), all(v).includes("The cart is added up."), all(v).includes("It is mapped.")]).toEqual([true, false, false]);
+    // What it was asked is the agent's that started it, and no person's.
+    expect(v.current().turns.map((t) => [t.sender.kind, t.sender.name])).toEqual([["peer", S.from]]);
     c = frame(v, cx);
     expect(has(c, "th-agent-back")).toBe(true);
     expect(words(c)).toContain("Done");
@@ -87,5 +95,27 @@ for (const [name, make] of [["Codex", codex], ["OpenCode", opencode]]) {
     await shows(p, S.file);
     expect(v.current() === session).toBe(true);
     expect(has(frame(v, cx), `th-agent-a:${S.id}`)).toBe(true);
+  });
+}
+
+for (const [name, make] of [["Codex", codex], ["OpenCode", opencode]]) {
+  test(`a server that lists only Claude Code's sessions: no agents over a ${name} session, and none of the session before`, async () => {
+    const p = await open(session().file);
+    const { v, cx } = p;
+    const count = () => has(frame(v, cx), "th-agents-count");
+    expect(count()).toBe(true);
+    // As the server before this one says it.
+    const { ws } = globalThis.__agentThreadsWindow;
+    const { harnesses, ...old } = ws.caps.agents;
+    expect(harnesses).toContain(make === codex ? "codex" : "opencode");
+    ws.caps.agents = { ...old, rev: 2 };
+    const S = make();
+    v.pick({ path: S.file }, cx);
+    await shows(p, S.file);
+    await until(p, () => !count(), "the count of the session before to go", 6);
+    // Nothing is asked for it, and none of it opens.
+    expect([v.agv, v.agentsAsk(v.current())]).toEqual([null, false]);
+    v.agentOpen(S.id, cx);
+    expect(v.agentIn ?? null).toBe(null);
   });
 }

@@ -207,11 +207,17 @@ while :; do
       # ignores the same lines if one gets through. A call's output line becomes a short "_x"
       # line: its time, its call id, and whether the start or end of the output says it failed
       # (an exit code other than 0, success false, the failure lines calls.sh reads).
-      # A subagent's rollout starts with a copy of its parent's history. The ATIF export reads
-      # one from its own first line on (THREADS_FROM_ORDINAL, session_meta's
-      # subagent_history_start_ordinal), as Harbor does; the panel never sets it.
-      # A subagent's thread names it in session_meta, near the start of the first line.
-      nick=$(head -c 4096 "$file" | LC_ALL=C grep -m 1 -o '"agent_nickname":"[^"\\]*"' | head -n 1 | cut -d '"' -f 4) || nick=""
+      # A subagent's rollout can start with a copy of its parent's history. It is read from its
+      # own first line on, which session_meta, the file's first line, names
+      # (subagent_history_start_ordinal), unless the caller names one (THREADS_FROM_ORDINAL, the
+      # ATIF export). The agent's name is on that line too.
+      # A quote inside a string is escaped, so the patterns only match a key.
+      own=$(head -c 1048576 "$file" | head -n 1 | LC_ALL=C grep -o -E '"agent_nickname":"[^"\\]*"|"subagent_history_start_ordinal":[0-9]+') || own=""
+      nick=$(printf '%s\n' "$own" | sed -n 's/^"agent_nickname":"\(.*\)"$/\1/p' | head -n 1)
+      if [ -z "${THREADS_FROM_ORDINAL+set}" ]; then
+        THREADS_FROM_ORDINAL=$(printf '%s\n' "$own" | sed -n 's/^"subagent_history_start_ordinal"://p' | head -n 1)
+        export THREADS_FROM_ORDINAL
+      fi
       { [ -z "$nick" ] || jqp an -cn --arg t "$nick" '{k: "an", t: $t[0:80]}'
       head -c "$used" "$tmp" \
         | if [ -z "$threads_perl" ]; then prefilter pre-codex "$reasoning"; else LC_ALL=C perl -ne 'BEGIN { $keep = shift @ARGV; $from = $ENV{THREADS_FROM_ORDINAL}; $from = undef unless defined $from && $from =~ /^\d+$/ }
