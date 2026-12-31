@@ -151,6 +151,11 @@ test("the steps under the whole tab: nothing closes before the Chat kept its pla
   out = dockStep(plan, chatSt, { alive: new Set(["p1", "n1"]), self: "n1", now: 1400 + DOCK_RETRY_MS });
   expect(out.cmds).toEqual([["chat", "p1"]]);
   expect(dockStep(plan, out.st, { alive: new Set(["p1", "n1"]), self: "n1", now: 1400 + 3 * DOCK_RETRY_MS }).cmds).toEqual([]);
+  // The mod was loaded again after the ask: the pane begins the move anew, and asks for no second Chat.
+  const again = new Set(["p1", "n1", "n2"]);
+  out = dockStep({ ...plan, phase: "saved" }, null, { alive: again, self: "n1", made: true, now: 1500 });
+  expect(out).toEqual({ st: { stage: "gone", at: 1500 }, cmds: [], done: false });
+  expect(dockStep(plan, out.st, { alive: again, self: "n1", made: true, now: 1550 })).toEqual({ st: { stage: "chat", at: 1550, tries: 1 }, cmds: [], done: false });
   // Registered and open: its width back, then this pane's height and the keyboard.
   out = dockStep(plan, chatSt, { alive: new Set(["p1", "n1", "n2"]), self: "n1", chat: "n2", made: true, now: 1600 });
   expect(out).toEqual({ st: { stage: "size", at: 1600 }, cmds: [["resize", "n2", { px: 702 }]], done: false });

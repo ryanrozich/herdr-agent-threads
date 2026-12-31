@@ -331,7 +331,8 @@ export function dockStep(plan, st, { alive, self = null, chat = null, made = fal
     }
     case "gone":
       if ([plan.from, plan.pin, plan.chat].some(has)) return wait;
-      return { st: { stage: "chat", at: now, tries: 1 }, cmds: [["chat", plan.term]], done: false };
+      // made: asked for already, by this pane before the mod was loaded again in the middle of the move.
+      return { st: { stage: "chat", at: now, tries: 1 }, cmds: made ? [] : [["chat", plan.term]], done: false };
     case "chat":
       if (chat && chat !== plan.chat && chat !== self && has(chat)) return { st: { stage: "size", at: now }, cmds: plan.chatPx ? [["resize", chat, { px: plan.chatPx }]] : [], done: false };
       if (!made && st.tries < 2 && now - st.at >= DOCK_RETRY_MS && has(plan.term)) return { st: { ...st, at: now, tries: st.tries + 1 }, cmds: [["chat", plan.term]], done: false };
