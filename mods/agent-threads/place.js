@@ -12,6 +12,9 @@ import { TALL_TOP, TOP_BAND } from "./shared.js";
 // How long a place waits for the copy that takes it. Longer, a Chat opened anew would go there.
 const OVER_FRESH_MS = 10000;
 const places = () => (windowState().places ??= new Map());
+// The Inspector of a terminal has a place of its own beside its Chat's.
+const sideOf = (terminal) => `${terminal}|side`;
+const fresh = (key, now) => (places().get(key) ?? []).filter((x) => now - x.at < OVER_FRESH_MS);
 
 // How long after it went there, and after its scroll was taken, a place is still on its way.
 const LANDING_MS = 3000;
@@ -31,18 +34,22 @@ function waiting(p, now) {
 // An update replaces pane p. One that has not come to its place yet (it was replaced itself, while it
 // opened) hands that place on, from now on; one from a dock move without its height, which was another pane's. One whose turns have no numbers yet has none to give.
 export function keepOver(p, now = Date.now()) {
-  if (!p?.terminal || p.forgotten || p.sideKey?.()) return;
+  if (!p?.terminal || p.forgotten || p.pinnedPane) return;
+  if (p.trajPane) { const view = p.sideView?.(now); if (view || p.tmoves) put(sideOf(p.terminal), p, view && { ...view, over: true }, now); return; }
   const own = p.sessions?.length && p.sessions.every((s) => s.loaded && !s.endTail);
   const given = waiting(p, now), k = given ?? (own ? p.keepState() : null);
   if (!k && !p.readerMoves) return;
+  put(p.terminal, p, k ? { ...k, over: true, anchor: given && !given.over ? null : k.anchor } : null, now);
+}
+function put(key, p, k, now) {
   const pane = p.mem?.pane ?? k?.pane ?? null;
-  const rest = (places().get(p.terminal) ?? []).filter((x) => now - x.at < OVER_FRESH_MS && x.pane !== pane);
-  places().set(p.terminal, k ? [...rest, { ...k, pane, at: now, over: true, anchor: given && !given.over ? null : k.anchor }] : rest);
+  const rest = fresh(key, now).filter((x) => x.pane !== pane);
+  places().set(key, k ? [...rest, { ...k, pane, at: now }] : rest);
 }
 // The place for the new Chat of a terminal. A new copy does not know its pane yet: with two Chats on the
 // terminal none is taken, or one of them would go to the other's.
-export function placeOver(terminal, now = Date.now()) {
-  const all = (places().get(terminal) ?? []).filter((x) => now - x.at < OVER_FRESH_MS);
+export function placeOver(terminal, now = Date.now(), side = false) {
+  const all = fresh(side ? sideOf(terminal) : terminal, now);
   return new Set(all.map((x) => x.pane).filter(Boolean)).size > 1 ? null : all.at(-1) ?? null;
 }
 
