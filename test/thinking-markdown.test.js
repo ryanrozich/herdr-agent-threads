@@ -229,7 +229,9 @@ test("the 120 ms timer asks for the draws a long text still needs, once each, an
   cx.notify = () => { asked++; };
   try {
     draw();
-    // Five pieces left, each of them all a draw has time for.
+    // Five pieces left, each of them all a draw has time for. A fast machine had the text's own
+    // pieces done in the first draw, so what a draw goes on from is set too.
+    v.dthinkN.was = [];
     v.dthinkN.job = (function* five() {
       for (let k = 0; k < 5; k++) { const t0 = performance.now(); while (performance.now() - t0 < 8); yield `Part ${k}.`; }
     })();
