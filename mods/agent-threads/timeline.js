@@ -208,9 +208,8 @@ export function liveRoom(ms) {
   return r;
 }
 // A turn's length on the clock, ms: from its start to its end, or, not running and with no end,
-// to its last recorded event. None where its start is only when the pane first saw the prompt
-// (h.seen, Cursor): the few turns seen while they ran would be the whole strip, beside every
-// turn that has no time. The list still says how long such a turn took.
+// to its last recorded event. None where that is only what the pane saw (h.seen, Cursor): the few
+// turns seen while they ran would be the whole strip, beside every turn that has no length. The list still says how long such a turn took.
 const wallOf = (h) => {
   const w = h.seen ? 0 : h.total ?? h.span ?? 0;
   return Number.isFinite(w) && w > 0 ? w : 0;

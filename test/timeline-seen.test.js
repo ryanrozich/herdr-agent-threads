@@ -1,6 +1,7 @@
-// The Inspector's timeline of a Cursor session: a turn whose time is only when the pane saw its
-// prompt come and its answer end has no length there, so it is as wide as the turns that have no
-// time. Its heading in the list still says how long it took. Made-up sessions only.
+// The Inspector's timeline of a Cursor session: the agent writes no end of a turn, and a prompt's
+// time not always, so a turn's length is only what the pane saw. It has none there, and is as wide
+// as the turns nobody watched. Its heading in the list still says how long it took. Made-up
+// sessions only.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { apply, newSession } from "../mods/agent-threads/core/turns.js";
 import { headParts, ledgerBuild } from "../mods/agent-threads/ledger.js";
@@ -11,14 +12,16 @@ setDefaultTimeout(TEST_LIMIT_MS);
 
 const T = Date.UTC(2026, 10, 5, 18, 43);
 // The headings of a session. turns: { at: when the pane saw the prompt, ts: the time the agent
-// wrote, took: ms to its end, or null for the turn still running }.
+// wrote, took: ms to its end, or null for the turn still running }. As their readers have it:
+// Cursor's gives a prompt its time and an end none, Claude Code's gives both.
 function heads(harness, turns) {
   const s = newSession(harness, "/w/chat.jsonl");
   if (harness === "cursor") s.clock = {};
   turns.forEach(({ at = null, ts = null, took = 4000 }, i) => {
     apply(s, { k: "p", o: "human", t: `Count shelf ${i}`, ...(ts != null ? { ts: new Date(ts).toISOString() } : {}), ...(at != null ? { at } : {}) });
-    apply(s, { k: "t", t: `Shelf ${i} has 12 boxes.`, ...(ts != null && took != null ? { ts: new Date(ts + took).toISOString() } : {}) });
-    if (took != null) apply(s, { k: "d", ...(at != null ? { at: at + took } : {}), ...(ts != null ? { ts: new Date(ts + took).toISOString() } : {}) });
+    const end = harness !== "cursor" && ts != null && took != null ? { ts: new Date(ts + took).toISOString() } : {};
+    apply(s, { k: "t", t: `Shelf ${i} has 12 boxes.`, ...end });
+    if (took != null) apply(s, { k: "d", ...(at != null ? { at: at + took } : {}), ...end });
   });
   const hs = ledgerBuild([s]).totals.heads;
   return turns.at(-1).took === null ? [...hs.slice(0, -1), { ...hs.at(-1), going: true }] : hs;
@@ -50,14 +53,23 @@ test("a running turn only first seen takes no room of its own, and nothing moves
   expect(widths(at(heads("cursor", [...before, { at: T + 60000, took: 840000 }]), T + 900000, later))).toEqual(widths(M));
 });
 
-test("a time the agent wrote is drawn as before, in a Cursor session too", () => {
-  const own = [{ ts: T, took: 4000 }, { ts: T + 60000, took: 40000 }];
-  for (const harness of ["cursor", "claude"]) {
-    const M = at(heads(harness, own));
-    const [a, b] = widths(M);
-    expect([harness, b > 5 * a, M.L.ticks.length > 0, M.L.labels.at(-1).total]).toEqual([harness, true, true, "40s"]);
+test("the same where the prompts carry their own time: only the end is what the pane saw", () => {
+  const MIN = 60000;
+  const old = [{ ts: T }, { ts: T + MIN }, { ts: T + 2 * MIN }, { ts: T + 3 * MIN }];
+  const seen = { ts: T + 5 * MIN, at: T + 5 * MIN + 20000 };
+  const ended = heads("cursor", [...old, seen]);
+  expect(headParts(ended.at(-1)).total).toBe("4s");
+  const M = at(ended);
+  expect([new Set(widths(M)).size, M.L.ticks]).toEqual([1, []]);
+  // Running, whether the pane saw its prompt come or was opened after it.
+  for (const last of [{ ...seen, took: null }, { ts: seen.ts, took: null }]) {
+    const R = at(heads("cursor", [...old, last]), T + 9 * MIN);
+    expect([R.geo.live, R.grow, new Set(widths(R)).size]).toEqual([-1, [], 1]);
   }
-  // Beside one with its own time, a turn only seen is held at the least width.
-  const [seen, wrote] = widths(at(heads("cursor", [{ at: T, took: 500000 }, { ts: T + 600000, took: 4000 }])));
-  expect(wrote).toBeGreaterThan(5 * seen);
+});
+
+test("a turn whose end the agent wrote is as wide as it took", () => {
+  const M = at(heads("claude", [{ ts: T, took: 4000 }, { ts: T + 60000, took: 40000 }]));
+  const [a, b] = widths(M);
+  expect([b > 5 * a, M.L.ticks.length > 0, M.L.labels.at(-1).total]).toEqual([true, true, "40s"]);
 });
