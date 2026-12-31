@@ -57,7 +57,7 @@ export function newSession(id, file, on = null) {
     ...(on ? { on } : {}),
     id, file, offset: 0, size: null, head: null, title: null, agentName: null, turns: [], seg: null, startedAt: null,
     open: [], pendingCmd: null, pendingSelf: null, clearAt: null, followActive: false, followSince: null, version: 0,
-    ctx: null, settled: 0, anchor: null, clock: null, since: null, guess: null,
+    ctx: null, settled: 0, anchor: null, clock: null, since: null, from: null, guess: null,
     // Subagents (Claude Code): each one's state by its call's id and by its agent id, from its
     // launch result ("r") and its task notification ("n"): running, completed, failed,
     // stopped or killed, with the notification's time and tokens.
@@ -508,10 +508,22 @@ function addStep(s, turn, name, id = null, e = null, owner = turn) {
   g.count++;
 }
 
-// A model turn starts: an "s" estimates its time from here.
+// A model turn starts: an "s" estimates its time from here. s.from: where the time a "d" gives can
+// have begun at the earliest, which is the first row still open (its prompt is answered together
+// with this one), else here.
 function startModelTurn(s, e) {
   s.since = e.ts ? Date.parse(e.ts) : null;
+  if (!s.open.length) s.from = s.since;
   s.guess = null;
+}
+
+// The time a "d" gives, or the time there was for it when it gives more. Claude Code's
+// turn_duration sometimes counts from many turns before (seen in 2.1.333 to 2.1.358: 1 in 100 of
+// them, by hours). DURATION_SLACK: it also has the moments before its prompt's line was written.
+const DURATION_SLACK = 2000;
+function turnTime(s, given, end) {
+  const room = end && s.from != null ? Math.max(0, end - s.from) : null;
+  return room != null && given > room + DURATION_SLACK ? room : given;
 }
 
 // A row ended by what came after it, at its own last activity.
@@ -791,8 +803,9 @@ function applyOne(s, e) {
       // Pi records no turn time: the turn ran from its prompt to its last stop.
       if (e.ms != null) {
         if (s.guess?.turn === cur) cur.durationMs -= s.guess.ms;
-        cur.durationMs += e.ms;
+        cur.durationMs += turnTime(s, e.ms, end);
         s.since = null;
+        s.from = null;
         s.guess = null;
       } else if (end && cur.ts) cur.durationMs = Math.max(cur.durationMs, end - cur.ts);
       closeOpen(s, cur, end, e);
