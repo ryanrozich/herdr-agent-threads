@@ -16,6 +16,9 @@ export function takeSession(v, cx) {
   if (!from) return;
   // A transcript its reader picked by hand stays picked.
   if (from.pinnedVia === "picked" && from.pinned) for (const k of ["pinned", "pinnedOn", "pinnedVia"]) v[k] = from[k];
+  // Its sender rules too, until this pane has read its settings: adopt gives the shared session this
+  // pane's, and with none its new turns were marked without any, in every pane on it.
+  if (v.senderListVer == null) { v.senders = from.senders; v.sendersSig = from.sendersSig; }
   const { pendingId: _p, ...res } = from.res;
   // One still being read comes too: that pane reads on, or this one once it has closed.
   v.adopt({ ...res, live: !res.ended }, cx);

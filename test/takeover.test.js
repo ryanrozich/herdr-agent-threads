@@ -2,15 +2,16 @@
 // dock move it was written for is in dock-chat-keeps.test.js. The session is on machine m1, whose
 // answers are held back, so nothing a pane shows here came from a lookup of its own.
 import { test, expect, afterEach, setDefaultTimeout } from "bun:test";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fakeMachine, fixture, H, makeCx, setup, Threads, unsliced } from "./render-harness.js";
+import { app, fakeMachine, fixture, H, makeCx, setup, Threads, unsliced } from "./render-harness.js";
 import { fakeServers } from "./server-route.js";
 import { TEST_LIMIT_MS } from "./limits.js";
 import { slug } from "../mods/agent-threads/session.js";
 
 setDefaultTimeout(TEST_LIMIT_MS);
 setup();
+const { settingsPath } = await import("../mods/agent-threads/settings.js");
 const ID = "00000000-0000-4000-8000-000000000041";
 const OTHER = "00000000-0000-4000-8000-000000000042";
 const CWD = "/w/shop";
@@ -171,4 +172,31 @@ test("a pane a dock move opened has the session before it closes the Chat, also 
   expect(H.log.slice(from).filter(([k, n]) => k === "run" && n === "pane.close").map((e) => e[2])).toEqual([{ pane: "p2" }]);
   expect(v.current()).toBe(a.v.current());
   w.release();
+});
+
+test("the sender rules of the session stay while the new pane has not read its settings, and after it closed", async () => {
+  H.recordFiles[settingsPath(app)] = JSON.stringify({ senders: [{ prefix: "[{name}]" }] });
+  const w = machine();
+  const a = open();
+  expect(await waitFor(() => quiet(a) && a.v.prefsLoaded)).toBe(true);
+  // A message from another agent comes, and a reads it.
+  const relayed = async (n) => {
+    const turns = a.v.current().turns.length;
+    const e = { type: "user", message: { role: "user", content: `[relay] job ${n}` }, uuid: `00000000-0000-4000-9000-0000000009${n}`, parentUuid: null, isSidechain: false, userType: "external", cwd: CWD, sessionId: ID, timestamp: `2026-11-02T10:00:${n}.000Z` };
+    appendFileSync(join(w.dir, `${ID}.jsonl`), `${JSON.stringify(e)}\n`);
+    a.v.read(a.cx);
+    expect(await waitFor(() => a.v.current().turns.length > turns && !a.v.reading)).toBe(true);
+    return a.v.current().turns.at(-1).sender;
+  };
+  expect(await relayed(11)).toMatchObject({ kind: "peer", name: "relay" });
+  let go;
+  H.settingsWait = new Promise((r) => { go = r; });
+  const b = open();
+  await beat();
+  expect(b.v.current()).toBe(a.v.current());
+  expect(await relayed(12)).toMatchObject({ kind: "peer", name: "relay" });
+  b.v.close();
+  H.settingsWait = null;
+  go();
+  expect(await relayed(13)).toMatchObject({ kind: "peer", name: "relay" });
 });
