@@ -187,7 +187,9 @@ import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, fee
 import { keepFed, keptAs, renumbered } from "./ledgerkeep.js";
 import { contentOf } from "./budget.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
-import { landingAt, landingDue, landingSeen } from "./landdue.js";
+import { cutPlace, landingAt, landingDue, landingSeen } from "./landdue.js";
+import { MeasuredMethods } from "./measured.js";
+import { ShapeCutMethods } from "./shapecut.js";
 // The hidden agent messages among the turns not held.
 import { hiddenBefore, hiddenMoved, rulesSig } from "./budget.js";
 import { countOk } from "./endwin.js";
@@ -4343,6 +4345,8 @@ export default class Threads extends View {
     this.dropAnchor();
     this.stay = null;
     this.stayPad = 0;
+    // A landing's later asks name a turn by the number it had.
+    this.landN = (this.landN ?? 0) + 1;
     this.win.reset();
     this.capKey = null;
     this.viewEndKey = null;
@@ -4923,7 +4927,7 @@ export default class Threads extends View {
       const goesOn = this.rowJob && this.rowJob.began !== this.renders;
       this.buildStep(status, key, rest, other);
       if (goesOn) this.textInView(true);
-    }
+    } else if (this.rowJob && this.renderOpen) this.dropBuild();
     // Only the running turn depends on the selection (one-line row, or the card when
     // selected), and it is always the last item, so moving the selection rebuilds nothing.
     // The running turn's own row: last, or followed by its open steps and its answer so far.
@@ -7739,7 +7743,7 @@ export default class Threads extends View {
     const cost = this.shapeCost(turn, text);
     if (spent > this.shapeMax() || (spent > 0 && spent + cost > this.shapeMax())) { this.shapeLeft = (this.shapeLeft ?? 0) + 1; this.shapeStale = true; return e?.memo ?? this.blankShape(); }
     const t0 = now();
-    const sh = this.reshape(turn, live, q, P, why, text);
+    const sh = this.shapeWhole(turn, live, q, P, why, text);
     this.shapeLearn(turn, text, now() - t0);
     const n = e ?? { key: null, memo: null, fast: null, kept: null };
     n.key = key;
@@ -8242,6 +8246,7 @@ export default class Threads extends View {
   trackOff(slots, range) {
     const ask = this.scrollAsk;
     this.scrollAsk = null;
+    if (this.landLate?.done) this.landLate = null;
     const pos = scrollPos(this.scroll);
     this.listPos = pos;
     // With the read, the height is Herdr's too (view): the list is laid out at a new height, its
@@ -8428,6 +8433,7 @@ export default class Threads extends View {
     const lift = Math.ceil(this.landLift ?? 0);
     const want = Math.max(0, Math.min(pre[i] - late.y, pre[slots.length] - this.listH) - lift);
     this.takePlan(anchorPlan(pre, want, this.offNow(), this.listH) ?? anchorPlan(pre, want, want - 1, this.listH), cx);
+    if (late.stay && this.scrollAsk) this.scrollAsk.stay = true;
   }
   takePlan(plan, cx) {
     if (!plan) return;
@@ -10989,7 +10995,7 @@ export default class Threads extends View {
     let out;
     try { out = this.frame(cx, light); } catch (e) { this.renderOpen = false; this.probing = null; throw e; }
     this.renderOpen = false;
-    if (this.landLate?.done) this.landLate = null;
+    if (this.landLate?.done && !this.scrollAsk) this.landLate = null;
     if (this.cutWait && now() - this.cutCalm >= CUT_MS) {
       this.cutCalm = now();
       this.cutWait = this.cutWait > CUT_FIRST_MS ? this.cutWait / 2 : 0;
@@ -12760,7 +12766,7 @@ export default class Threads extends View {
       }
     }
     // A landing left to this draw (landLate), unless the reader has wheeled or a newer scroll
-    // has come since. It is let go once a draw ends (renderIn): one Herdr stops lands it again.
+    // has come since. It is let go once a layout has it (trackOff): a draw before that lands it again.
     const late = this.landLate;
     if (late && (this.wheelN ?? 0) === late.wheels && this.landN === late.landN && !this.scrollTo && !this.toBottom) {
       this.landLateDraw(slots, late, cx);
@@ -14018,51 +14024,6 @@ export default class Threads extends View {
     }
   }
 
-  // A probe entry reported its size: keep it, and update only that part's list size.
-  probed(key, sig, size, cx) {
-    const h = Math.ceil(size.height / this.zoom() - 1e-6);
-    if (!(h > 0)) return;
-    this.meas ??= new Map();
-    // A reply block with text that measured no taller than its gap: Herdr drew nothing, so it
-    // is drawn again as plain text (partContent), and measured again.
-    const part = key.startsWith("md:") ? this.baseRows?.[this.baseIndex?.get(key)] : null;
-    if (part?.kind === "md" && part.key === key && !this.mdBroken?.has(key) && h <= (part.gap ?? 6) + 2 && (part.src ?? part.md ?? "").trim()) {
-      (this.mdBroken ??= new Set()).add(key);
-      this.meas.delete(key);
-      this.measVer = (this.measVer ?? 0) + 1;
-      cx.notify();
-      return;
-    }
-    if (this.measOf(key, sig) === h) return;
-    // Every closed row's reply block is measured: a cap under the turns a long session has
-    // made the probe measure the same parts again and again.
-    // PR 81 (kept rows' sizes) and PR 83 (the probe's walk) each start over when measures go.
-    if (this.meas.size > 20000) { this.meas.clear(); this.measEpoch = (this.measEpoch ?? 0) + 1; this.probeEpoch = (this.probeEpoch ?? 0) + 1; }
-    this.measPut(key, sig, h);
-    this.measVer = (this.measVer ?? 0) + 1;
-    const rowKey = key.startsWith("cmd:") ? key.slice(4) : key.startsWith("wyou:") ? key.slice(5) : key;
-    const i = this.baseIndex?.get(rowKey);
-    const r = i != null ? this.baseRows[i] : null;
-    if (r?.key === rowKey) {
-      this.baseSizes[i] = this.height(r);
-      this.sizesVer = (this.sizesVer ?? 0) + 1;
-      // The turn's kept rows (closedCached) have the old size: built again next time.
-      // A row kept for this layout gets the new size too, so a drag back to this width builds
-      // it from what was kept. Measured at another layout (a width the pane has just left),
-      // the turn's rows kept for that one are built again next time (closedSig's count).
-      const base = sig.split("|", 5).join("|");
-      const kept = r.turn && r.si != null ? this.keptBases?.get(base) : null;
-      if (kept) {
-        const tk = `${r.si}:${r.turn.n}`;
-        const e = kept.rows.get(tk);
-        const j = e?.sizes && base === this.sigBase() ? e.rows.indexOf(r) : -1;
-        if (j >= 0) e.sizes[j] = this.baseSizes[i];
-        else kept.meas.set(tk, (kept.meas.get(tk) ?? 0) + 1);
-      }
-    }
-    cx.notify();
-  }
-
   // Whether the probe has time in this draw for its part i. A part a draw was stopped in has a
   // draw of its own (probeSolo). In a draw that did not reshape or build rows (alone) the first
   // part goes whatever it is expected to take, if the draw is not late already. A draw with no
@@ -14380,7 +14341,7 @@ export default class Threads extends View {
     // A jump asked for since goes first, and one not laid out yet is asked for again.
     if (this.scrollTo || (this.scrollTo = landingDue(this))) return;
     if (this.bottomShown) this.toBottom = true;
-    else if (this.topKey != null) this.scrollTo = { key: this.topKey, how: "top", own: true };
+    else if (this.topKey != null && !(this.landLate = cutPlace(this))) this.scrollTo = { key: this.topKey, how: "top", own: true };
   }
 
   // Kept for render(), which publishes it: the drawing pass may not notify or write state.
@@ -16935,4 +16896,4 @@ export default class Threads extends View {
 // Some of the pane's methods are written in files of their own (docs/develop.md), each in a class that
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
-for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, ReplyLinkMethods, RailMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
+for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, ReplyLinkMethods, RailMethods, MeasuredMethods, ShapeCutMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
