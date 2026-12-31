@@ -99,7 +99,7 @@ test("a press on a tab shows it, and the tab picked stays for the next heading, 
   // A text the model wrote has its own pick: it opens on Message, with the row's fields and words.
   c = sel(2, "text");
   expect(tabs(c)).toEqual(["Message", "Usage", "Thinking"]);
-  expect(tabMd(c, MSG_MD)).toEqual(["Looking at 2."]);
+  expect(tabMd(c, MSG_MD)).toEqual(["Looking at 2.  "]);
   expect(v.trajReport().tabs).toMatchObject({ kind: "model", list: ["message", "usage", "thinking"], tab: "message" });
   press(c, "th-traj-tab-usage", cx);
   c = frame(v, cx);
@@ -145,7 +145,7 @@ test("a session with no token counts has no Usage tab: a heading opens on Turn b
   c = sel(2, "text");
   expect(tabs(c)).toEqual(["Message", "Thinking"]);
   expect(v.trajReport().tabs).toMatchObject({ kind: "model", list: ["message", "thinking"], tab: "message" });
-  expect(tabMd(c, MSG_MD)).toEqual(["Looking at 2."]);
+  expect(tabMd(c, MSG_MD)).toEqual(["Looking at 2.  "]);
 });
 
 test("in a detail 300 px wide the numbers are in a column of their own, at its right, in the pane's monospace font", async () => {
