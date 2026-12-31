@@ -38,6 +38,13 @@ function read(lines) {
   }
   return s;
 }
+// The same from events, as an extractor gives them.
+const from = (...events) => { const s = newSession("s", "f"); for (const e of events) apply(s, e); return s; };
+const C = { k: "c", ts: at(60) };
+const count = (id, sec) => ({ k: "m", id, m: "claude-opus-4-1", ts: at(sec), u: { i: 10, o: 5, cr: 0, cc: 0 } });
+const call = (id, sec) => ({ k: "u", n: "Bash", id, ts: at(sec), in: "ls shelf" });
+const ask = (t, sec) => ({ k: "p", o: "human", t, ts: at(sec) });
+const seen = (s) => s.turns.map((t) => [t.self ? t.sender.kind : t.prompt, t.ts, Object.keys(t.usage), t.tools]);
 const rows = (s, i = 0) => ledgerTurn(s, s.turns[i], 0).steps.map((r) => [r.lk, r.lk === "tool" ? r.call : r.text, r.start]);
 
 test("work that goes on after a compaction at the start of the file is a turn of its own", () => {
@@ -74,4 +81,33 @@ test("a compaction with no work after it makes no turn, and one inside a turn st
 test("a skill's own turn stays the skill's when a compaction comes before its first step", () => {
   const s = read([prompt(1, "<command-message>tidy</command-message>\n<command-name>/tidy</command-name>"), ...compacted(60), tool(61, "m1", "toolu_1"), text(63, "m2", "Tidy.")]);
   expect(s.turns.map((t) => [Boolean(t.self), t.prompt.startsWith("/tidy"), reply(t)])).toEqual([[false, true, "Tidy."]]);
+});
+
+test("the turn starts with the first line of its work, and keeps every count before it", () => {
+  expect(seen(from(C, call("toolu_1", 61)))).toEqual([["compacted", Date.parse(at(61)), [], 1]]);
+  expect(seen(from(C, count("m1", 61), count("m2", 63), call("toolu_1", 65)))).toEqual([["compacted", Date.parse(at(61)), ["m1", "m2"], 1]]);
+  // Compacted twice before the first work.
+  expect(seen(from(C, count("m1", 61), { ...C, ts: at(62) }, call("toolu_1", 65)))).toEqual([["compacted", Date.parse(at(61)), ["m1"], 1]]);
+});
+
+test("an error or thinking alone makes no turn, and an error before the work is the turn's", () => {
+  const none = { k: "e", t: "No response requested." };
+  expect(seen(from(C, none, { k: "s", ts: at(61) }, ask("Count the cups", 62)))).toEqual([["Count the cups", Date.parse(at(62)), [], 0]]);
+  // Thinking is read for the export only, which numbers the turns as the pane does.
+  expect(seen(from(C, { k: "h", t: "Hm.", ts: at(61) }, count("m1", 61), ask("Count the cups", 62)))).toEqual([["Count the cups", Date.parse(at(62)), [], 0]]);
+  expect(from(C, none, call("toolu_1", 65)).turns.map((t) => t.errors)).toEqual([["No response requested."]]);
+});
+
+test("an end right after the compaction leaves the work its turn, and a stop does not", () => {
+  for (const end of [{ k: "s", ts: at(61) }, { k: "d", ms: 9000, ts: at(61) }]) {
+    const s = from(C, end, call("toolu_1", 65));
+    expect([seen(s), s.turns[0]?.durationMs]).toEqual([[["compacted", Date.parse(at(65)), [], 1]], 0]);
+  }
+  expect(from(C, { k: "i", ts: at(61) }, call("toolu_1", 65)).turns).toEqual([]);
+});
+
+test("a compaction leaves work that already waits its own name, and between turns it starts none", () => {
+  expect(seen(from({ k: "w", o: "goal", ts: at(1) }, C, call("toolu_1", 65)))).toEqual([["goal", Date.parse(at(1)), [], 1]]);
+  const s = from(ask("Count the cups", 1), { k: "t", t: "31.", ts: at(2) }, { k: "d", ms: 1000, ts: at(3) }, C, count("m2", 61));
+  expect([s.turns.length, s.pendingSelf]).toEqual([1, null]);
 });

@@ -558,10 +558,10 @@ function openRow(s, e) {
 
 // Work that starts by itself (s.pendingSelf) becomes a row once it does something.
 function openSelf(s, e) {
-  const { o, ts = e.ts, counts = [] } = s.pendingSelf;
+  const { o, ts = e.ts, kept = [] } = s.pendingSelf;
   if (s.startedAt === null && ts) s.startedAt = Date.parse(ts);
   openRow(s, { o, ts, t: "", self: true });
-  for (const m of counts) applyOne(s, m);
+  for (const k of kept) applyOne(s, k);
 }
 // Whether no row is open but such rows. A row that opens then ends them first (endSelf): what
 // comes next is the new row's.
@@ -651,13 +651,15 @@ function applyOne(s, e) {
   // of its own for the model, is not what the model is working on, so it never takes a row.
   if (s.pendingCmd && !s.pendingSelf && !s.open.length && !s.followActive && (e.k === "t" || e.k === "h" || e.k === "u" || e.k === "m" || e.k === "e")) promote(s);
   if (s.pendingCmd && e.k !== "c" && e.k !== "title" && e.k !== "an" && e.k !== "r" && e.k !== "n" && e.k !== "x") s.pendingCmd = null;
-  // Work after a compaction (case "c") starts with its first line, and a count alone is none: Claude
-  // Code's thinking has a line of its own, and its count is the row's once there is one.
-  if (s.pendingSelf?.counts && e.k === "m") {
+  // The work after a compaction (case "c") is a row once it says or calls something. Thinking, a count
+  // and an error before that are kept for it, and it starts with the first of them. An end is that of
+  // the turn before the compaction, so the work can still come.
+  if (s.pendingSelf?.kept && (e.k === "m" || e.k === "h" || e.k === "e")) {
     s.pendingSelf.ts ??= e.ts;
-    s.pendingSelf.counts.push(e);
+    s.pendingSelf.kept.push(e);
     return;
   }
+  if (s.pendingSelf?.kept && (e.k === "d" || e.k === "s")) return;
   if (s.pendingSelf) {
     const above = s.turns[s.turns.length - 1];
     // A count the row above already has is not work: Codex writes its last one again.
@@ -851,7 +853,7 @@ function applyOne(s, e) {
       if (cur) cur.compactions++;
       // The file begins with it: Claude Code goes on in a new file in the middle of a turn, whose
       // prompt is in the file before. What it does until the next prompt is a row of its own.
-      else if (!s.pendingCmd) s.pendingSelf = { o: "compacted", counts: [] };
+      else if (!s.pendingCmd) s.pendingSelf ??= { o: "compacted", kept: [] };
       return;
     case "x": {
       // A call's result: when it was written and whether it failed. Only its own turn changes.
