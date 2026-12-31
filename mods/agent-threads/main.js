@@ -125,7 +125,7 @@ import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, pars
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
 import { windowPanes } from "./budget.js";
-import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, sameArgs, sameSaid, endLeft, linkTurn, leaveLink } from "./localsrv.js";
+import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, sameArgs, sameSaid, endLeft, linkTurn, leaveLink, ownTurn } from "./localsrv.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, quotePaste, MARKS, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
@@ -1753,6 +1753,7 @@ export default class Threads extends View {
     // still runs (budget.js stopped).
     this.mem.clock = cx.timer.every(1000, (cx) => hostScope(() => {
       if (this.forgotten) return;
+      this.ownCx = cx; // a timer's cx redraws its own pane, wherever it is used
       // This copy is alive; the copies a reload replaced let go (budget.js sweepGhosts), unless
       // this timer itself was held up (a sleep). A read of the scripts that one of them began, or a
       // pane that closed, ended with it: it is made again.
@@ -2919,7 +2920,7 @@ export default class Threads extends View {
           // pick() bumps the generation: a lookup that started before it is dropped and
           // the loop runs again for the picked file.
           const gen = this.resolveGen ?? 0;
-          const look = () => { this.lookAt = Date.now(); const c = this.taken ? null : this.current(); return resolve(this.terminal, this.claudeHome, c?.id ?? null, c?.file ?? null, c?.leftFile ?? null, this.mem, () => { if (!over()) this.lookAt = Date.now(); }); };
+          const look = () => ownTurn(cx, () => !over(), () => { this.lookAt = Date.now(); const c = this.taken ? null : this.current(); return resolve(this.terminal, this.claudeHome, c?.id ?? null, c?.file ?? null, c?.leftFile ?? null, this.mem, () => { if (!over()) this.lookAt = Date.now(); }); });
           // The span of the tries is counted from before the first (LOST_SPAN_MS).
           const t0 = Date.now();
           let r = this.pinned ? this.pinnedResult() : await look();
@@ -3266,7 +3267,9 @@ export default class Threads extends View {
     // the copy was begun (remark marks s's own turns only). Whoever waits asks live() and compares
     // the rules again after it, with no wait between that and showing the copy.
     const marked = (t, cx) => { const rules = (t.senders = s.senders); return sliced(t.turns, (x) => markTurn(x, rules), cx); };
-    cx.spawn(async (cx) => {
+    cx.spawn(async (its) => {
+      // A push comes in the timer of the pane that opened the link, and its cx then redraws that pane.
+      const cx = this.ownCx ?? its;
       try {
         do {
           this.readAgain = false;

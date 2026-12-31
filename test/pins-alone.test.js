@@ -211,6 +211,25 @@ test("the list says that a pin is gone once the server said so, with nothing els
   expect(lines().filter(Boolean)).toEqual(["1 · #300 is no longer in this session. Click to unpin it."]);
 });
 
+test("a second Pinned pane on the session says that a pin is gone too, when the first one asked", async () => {
+  const w = await chatAndPins(700);
+  const two = await secondPane("m1/t4", "pinned");
+  setPins(w, [pinOn(300, "never sent")]);
+  setPins({ s: w.s, side: two }, [pinOn(300, "never sent")]);
+  const lines = () => two.v.rows().map((r) => r.text);
+  expect(lines()).toEqual(["1 · #300 · reading this session…"]);
+  two.v.shareDue = false;
+  let draws = 0;
+  two.cx.notify = () => { draws++; };
+  w.side.v.olderCheck(w.side.cx);
+  expect(await waitFor(() => shown(w)[0][3] === "gone")).toBe(true);
+  expect([asked(w.st).length, draws]).toEqual([1, 0]);
+  // Its own clock asks for the draw: nobody has to touch it.
+  for (const e of two.cx.everies) await e.fn(two.cx);
+  expect(draws).toBeGreaterThan(0);
+  expect(lines()).toEqual(["1 · #300 is no longer in this session. Click to unpin it."]);
+});
+
 test("a pin whose number is another turn's by now is found by its id", async () => {
   const w = await chatAndPins(700);
   setPins(w, [pinOn(300, undefined, { n: 9999 }), pinOn(200, undefined, { n: null })]);
