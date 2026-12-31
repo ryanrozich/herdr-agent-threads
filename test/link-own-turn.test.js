@@ -1,7 +1,7 @@
 // bun test: a pane opens the window's link, and goes on after its lookup, in a timer of its own. An answer
 // the panes share (the mod's scripts after an update) comes inside the timer of the pane that asked first,
 // and one over the link in that of the pane that opened it. Herdr counts what is begun in there for that
-// pane: a Chat's new turns were then read at once and drawn half a second later, or not at all.
+// pane, and draws that one: a Chat read each new turn at once, and showed it with its next own draw.
 import { afterEach, expect, test } from "bun:test";
 import { fakeMachine, H, makeCx, setup, Threads, unsliced } from "./render-harness.js";
 import { claude, CWD, ID, record } from "./locate-homes.js";
@@ -13,18 +13,19 @@ setup();
 afterEach(() => { windowState().ws?.close(); windowState().ws = null; windowState().wsFails = 0; windowState().wsDownAt = null; });
 
 // Whose timer runs. What waits for a promise goes on in the timer that settles it, before the next one.
+// As in Herdr, a sleep belongs to the pane whose timer it was begun in, whatever cx it was asked of.
 let turn = null;
 const inTurn = async (who, fn) => { await sleep(0); turn = who; fn(); await new Promise((r) => queueMicrotask(r)); };
-// A pane's cx: its sleeps end in timers of its own, when the test runs them.
-function paneCx(who) {
-  const cx = { waits: [], sleep: () => new Promise((r) => cx.waits.push(r)), spawn: (fn) => fn(cx) };
-  cx.tick = () => inTurn(who, () => { for (const r of cx.waits.splice(0)) r(); });
+// tick: every sleep that is out ends.
+function paneCx() {
+  const cx = { waits: [], sleep: () => new Promise((r) => cx.waits.push([turn, r])), spawn: (fn) => fn(cx) };
+  cx.tick = async () => { for (const [who, r] of cx.waits.splice(0)) await inTurn(who, r); };
   return cx;
 }
 // The link of pane "chat" with an answer the test gives. seen: whose timer each step of it was begun in.
 function opening() {
   const seen = [];
-  const cx = paneCx("chat");
+  const cx = paneCx();
   let answer;
   const shared = new Promise((yes, no) => { answer = { yes, no }; });
   const sock = { write: () => new Promise(() => {}), read: () => { seen.push(["read", turn]); return new Promise(() => {}); }, close() {} };
@@ -66,7 +67,7 @@ test("an answer that failed takes the link down, and one that never comes is wai
   expect([b.cx.waits.length, b.seen]).toEqual([0, []]);
 });
 
-test("a pane takes up the session its lookup found in a timer of its own", async () => {
+test("a pane takes up the session its lookup found after a sleep, not where the answer came in", async () => {
   const m = fakeMachine("m1");
   claude(m.root, 1);
   record(m.root, 99999442, 1);

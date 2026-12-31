@@ -179,11 +179,11 @@ export function linkTurn(pane, again) {
   if (!pane.linkHeld) return null;
   return new Promise((resolve) => { (pane.linkWaits ??= []).push(() => resolve(again())); });
 }
-// What ask() gives, gone on with in a timer of this pane's own (cx) while on() holds, else null. What
-// waits for an answer goes on inside the timer it came in, and that is another pane's when the panes
-// share the question (the mod's scripts, a server's start), or when it comes over the window's link,
-// which one of them opened. In Herdr 0.1.23 a Chat that went on in there read each new turn at once,
-// and the draw it asked for never came.
+// What ask() gives, gone on with in the timer of the pane that calls this, while on() holds, else null.
+// What waits for an answer goes on inside the timer it came in, and that is another pane's when the
+// panes share the question (the mod's scripts, a server's start), or when it comes over the window's
+// link, which one of them opened. Herdr gives what is begun in there to that pane, draws too. So the
+// sleeps begin before the answer is there. Called inside another pane's timer, it stays in that one.
 const OWN_MS = 50;
 export async function ownTurn(cx, on, ask) {
   let end = null;
