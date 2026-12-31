@@ -156,8 +156,9 @@ test("y from 480 px splits the Trajectory pane off the Chat, kept in its own map
   H.log = [];
   w.key(keyEv("y"), cx2);
   expect(log).toEqual([["run", "pane.focus", { pane: "p2" }]]);
-  // The Chat closes: the Trajectory pane closes with it.
+  // The Chat closes, with the keyboard on the terminal: the Trajectory pane closes with it.
   H.log = [];
+  H.focusNow = { pane: "p1", terminal: "t4" };
   state.panes = state.panes.filter((p) => p.pane !== "p2");
   w.poll(cx2);
   expect(log.filter(([, n]) => n === "pane.close")).toEqual([["run", "pane.close", { pane: "p3" }]]);

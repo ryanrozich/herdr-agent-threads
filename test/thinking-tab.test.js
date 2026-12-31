@@ -111,13 +111,13 @@ test("a text's Thinking tab shows the thinking that came before it, in order, in
   }
 });
 
-test("a call the model made straight after thinking has Input, Output, Timing and Thinking, and under 340 px Output leaves out its count", async () => {
-  // [place, whether the detail is under 340 px]: 300 px on the right, the pane's width under the list.
-  for (const [p, narrow] of [[PLACES[1], true], [PLACES[2], true], [["under", 339, false, "right"], true], [["under", 340, false, "right"], false], [PLACES[3], false]]) {
+test("a call the model made straight after thinking has Summary, Input, Output, Timing and Thinking, and at 300 px Output leaves out its count", async () => {
+  // [place, whether the detail is 300 px wide]: so on the right, the pane's width under the list.
+  for (const [p, narrow] of [[PLACES[1], true], [PLACES[2], true], [["under", 339, false, "right"], false], [["under", 340, false, "right"], false], [PLACES[3], false]]) {
     const { v, cx, rows, read, call } = await pane(p);
     const bash = rows().find((r) => r.tool === "Bash");
     let c = call(bash);
-    expect([p[0], p[1], tabs(c).slice(0, 4)]).toEqual([p[0], p[1], ["Input", narrow ? "Output" : "Output 1", "Timing", "Thinking"]]);
+    expect([p[0], p[1], tabs(c).slice(0, 5)]).toEqual([p[0], p[1], ["Summary", "Input", narrow ? "Output" : "Output 1", "Timing", "Thinking"]]);
     press(c, "th-traj-tab-thinking", cx);
     frame(v, cx);
     c = await read();
@@ -154,10 +154,10 @@ test("a step whose summary is missing in a turn that has others is told apart, a
   let c = await read();
   expect([body(c)[0], has(c, "th-traj-think-empty-fix"), has(c, "th-traj-think-text")]).toEqual(["No summary for this step", false, false]);
   // The Read came straight after its step's text, so what the model thought there is the
-  // text's: the call has no Thinking tab, and a pick of it made on another call shows Output.
+  // text's: the call has no Thinking tab, and a pick of it made on another call shows Summary.
   v.dtab = "thinking";
   c = call(rows().find((x) => x.tool === "Read"));
-  expect([tabs(c), v.twant, v.trajReport().tabs.tab]).toEqual([["Input", "Output 1", "Timing"], null, "result"]);
+  expect([tabs(c), v.twant, v.trajReport().tabs.tab]).toEqual([["Summary", "Input", "Output 1", "Timing"], null, "summary"]);
 });
 
 test("no thinking is read until the tab is picked, one read serves every row of the turn, and another turn is read on its own", async () => {
