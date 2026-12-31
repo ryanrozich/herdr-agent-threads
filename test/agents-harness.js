@@ -52,9 +52,9 @@ export async function open(file, prep = null) {
 export const shows = (p, file) => until(p, () => settled(p.v) && p.v.current().file === file, file.split("/").pop());
 export const has = (c, id) => c.some(([n, x]) => n === "id" && x === id);
 export const words = (c) => c.filter(([n, x]) => n === "child" && typeof x === "string").map(([, x]) => x);
-// A click on the element with that id: its own handler, set before the next id.
-export const click = (p, id) => {
-  const c = frame(p.v, p.cx);
+// A click on the element with that id: its own handler, set before the next id. c: what is on the
+// screen, when it was drawn before.
+export const click = (p, id, c = frame(p.v, p.cx)) => {
   const i = c.findIndex(([n, x]) => n === "id" && x === id);
   const at = c.findIndex(([n], j) => j > i && (n === "id" || n === "on_click"));
   if (i < 0 || c[at]?.[0] !== "on_click") throw new Error(`nothing to click: ${id}`);

@@ -125,6 +125,11 @@ test("what the session that started it asks is the main agent's, and a person's 
   expect(await from(o.path, "ses_main")).toEqual([["Add up the cart", "you", null]]);
   expect(await from(o.path, "ses_a")).toEqual([["Find the rules", "peer", "main"]]);
   expect(await from(o.path, "ses_b")).toEqual([["Read one of them", "peer", null]]);
+  // A person who opened the agent's session writes there too. 2.x says which are the agent's.
+  const again = "You are a subagent spawned by another session.\nAnd once more";
+  o.row("ses_a", "user", 4, { text: "Leave out the old ones" });
+  o.row("ses_a", "user", 5, { text: again });
+  expect(await from(o.path, "ses_a")).toEqual([["Find the rules", "peer", "main"], ["Leave out the old ones", "you", null], [again, "peer", "main"]]);
   o.db.close();
 });
 
@@ -233,6 +238,9 @@ test("OpenCode 1.x: the agent is taken from the title, and the state from the la
   add("ses_f", "ses_main", "Not begun", 4);
   msg("ses_main", 0, { role: "user" }, [text("Round it")]);
   expect([await from(path, "ses_main"), await from(path, "ses_a")]).toEqual([[["Round it", "you", null]], [["Find them", "peer", "main"]]]);
+  expect(await from(path, "ses_e")).toEqual([["Once more", "peer", "main"]]);
+  msg("ses_e", 4, { role: "user" }, [text("Mine")]);
+  expect(await from(path, "ses_e")).toEqual([["Once more", "peer", "main"], ["Mine", "you", null]]);
   const r = await ask(path);
   expect(r.agents.map((a) => [a.id, a.name, a.type, a.state])).toEqual([
     ["ses_a", "Find the tax rules", "explore", "done"],
