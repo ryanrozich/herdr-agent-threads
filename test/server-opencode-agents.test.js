@@ -160,7 +160,9 @@ test("a row that is not JSON is passed over, and a title that begins like a new 
   o.db.run("update session_message set data = '{broken' where id = ?", [id]);
   o.db.run("insert into session_part values (?, 'ses_a', 5, 'text', '{broken')", [id]);
   o.db.run("update session_v2 set model = 'glm' where id = 'ses_a'");
-  expect((await ask(o.path)).agents.map((a) => [a.name, a.state, a.last?.text])).toEqual([["New session cookie rules", "done", "Here."]]);
+  o.add("ses_b", "ses_main", "Not begun", 1);
+  o.db.run("update session_v2 set model = 'glm' where id = 'ses_b'");
+  expect((await ask(o.path)).agents.map((a) => [a.name, a.state, a.model, a.last?.text])).toEqual([["New session cookie rules", "done", "glm-5.3", "Here."], ["Not begun", "open", null, undefined]]);
   o.db.close();
 });
 
