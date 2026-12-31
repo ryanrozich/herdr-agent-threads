@@ -113,6 +113,7 @@ test("with the new rows long in coming, the list still goes to the match", async
   delete v.buildMax;
   await frames(quiet);
   expect(v.no(v.findTurn(v.sel))).toBe("900");
+  expect(v.topKey).toMatch(/^\d+:-?\d+$/);
   expect(Math.abs(Number(v.no(v.findTurn(v.topKey))) - 900)).toBeLessThan(6);
 }, 90000);
 
