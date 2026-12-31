@@ -3,7 +3,7 @@
 // older matches were let go at once, so those rows lost them: three lines "turns hidden" and no match
 // between them. Made-up sessions only.
 import { afterEach, expect, test } from "bun:test";
-import { draw, fakeMachine, H, openAt, probeFrame, setup, simList } from "./render-harness.js";
+import { draw, fakeMachine, H, openAt, keyEv, probeFrame, setup, simList } from "./render-harness.js";
 import { claudeOn, cleanup, endServer, idle, paneOn, session, sleep } from "./endwin-harness.js";
 import { droppedOf } from "../mods/agent-threads/budget.js";
 import { apartOf } from "../mods/agent-threads/core/held.js";
@@ -133,4 +133,18 @@ test("the Trajectory in the Chat's place does not hold the matches of a search i
   const { v, cx, s } = await searched();
   v.enterTraj();
   await drawn(v, cx, () => !apartOf(s.turns));
+}, 60000);
+
+test("while the turns load back to a pinned match of a closed search none is selected, and the pin key makes no second pin", async () => {
+  const { v, cx, s } = await searched();
+  v.action("olderMatch", cx);
+  const pins = () => v.pinsIn(s).map((p) => p.n);
+  v.key(keyEv("p"), cx);
+  expect([v.no(v.findTurn(v.sel)), pins()]).toEqual(["900", [900]]);
+  v.setQuery("", cx);
+  expect([v.sel, v.follow, droppedOf(s)]).toEqual([null, false, 2950]);
+  v.key(keyEv("p"), cx);
+  expect(pins()).toEqual([900]);
+  await drawn(v, cx, () => droppedOf(s) < 900 && !apartOf(s.turns) && idle(v, s));
+  expect([v.no(v.findTurn(v.sel ?? "0:0")), pins(), v.follow]).toEqual(["900", [900], false]);
 }, 60000);

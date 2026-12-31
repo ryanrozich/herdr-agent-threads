@@ -99,7 +99,8 @@ export class HitViewMethods {
     return this.reachFor(s, olderHit(view?.set, droppedOf(s) + (listed ? listed.n - 1 : 0), this.prefs.agentTurns ? null : view?.hidden), cx);
   }
 
-  // Loads back to the turn of key, one of the turns before the ones held, and selects it. When none can
+  // Loads back to the turn of key, one of the turns before the ones held. It is selected once it has come
+  // (endwin.js paneLand), and until then none is: no row has it, and it may never come. When none can
   // come (no room, or a server that does not page) the reader is at the oldest turn held that the
   // pane shows, the nearest to it. Whether the turns load.
   goBackTo(key) {
@@ -109,13 +110,12 @@ export class HitViewMethods {
     const comes = Boolean(room && canPage(s, caps) && reach(s, n + droppedOf(s), null, this));
     const near = comes ? null : s?.turns.find((t) => this.showsHit(s, t));
     if (!comes && !near) { this.jumpLatest(true); return false; }
-    Object.assign(this, { sel: comes ? key : `${si}:${near.n}`, follow: false, toBottom: false });
+    Object.assign(this, { sel: comes ? null : `${si}:${near.n}`, follow: false, toBottom: false });
     if (near) this.scrollTo = { key: this.sel, how: "center" };
     return comes;
   }
   // The Trajectory left (leaveTraj) on turn k: whether that is one not held (yet), and the Chat goes
-  // back to it. With no way there it stays at the turn it has. A Chat with none (its turn went, and no row has
-  // it) has none selected until that one has come (endwin.js paneLand): it may never.
+  // back to it. With no way there it stays at the turn it has, if it has one.
   leftOld(k) {
     const old = oldParts(k);
     if (!old) return false;
@@ -123,9 +123,7 @@ export class HitViewMethods {
     const stays = was && this.findTurn(was);
     const { scrollTo, follow, toBottom } = this;
     this.openWait = null;
-    const comes = this.goBackTo(`${old.si}:${old.n - droppedOf(this.sessions[old.si])}`);
-    if (!comes && stays) Object.assign(this, { sel: was, scrollTo, follow, toBottom });
-    else if (comes && !stays) this.sel = null;
+    if (!this.goBackTo(`${old.si}:${old.n - droppedOf(this.sessions[old.si])}`) && stays) Object.assign(this, { sel: was, scrollTo, follow, toBottom });
     return true;
   }
   // The Inspector's key for the Chat's turn key: a turn held beside the run has the row the server gives.
