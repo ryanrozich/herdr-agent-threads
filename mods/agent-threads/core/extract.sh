@@ -72,8 +72,14 @@ if [ "$side" = 1 ]; then
   if [ -L "$file" ] || [ "$(cd -P "$side_dir" 2>/dev/null && pwd -P)" != "$(cd -P "$side_up" 2>/dev/null && pwd -P)/$side_in" ]; then
     echo '{"k":"missing"}'; exit 0
   fi
-  if [ "${5:-}" = agent ] && [ "$offset" -le 0 ] && grep -q '"isFork": *true' "${file%.jsonl}.meta.json" 2>/dev/null; then
-    echo "only the session server can read a forked agent" >&2; exit 1
+  side_meta=${file%.jsonl}.meta.json
+  if [ "${5:-}" = agent ] && [ "$offset" -le 0 ] && [ -e "$side_meta" ]; then
+    # One that is not whole yet does not say whether it is a fork.
+    case $(tr -d ' \t\r\n' < "$side_meta" 2>/dev/null) in
+    *'"isFork":true'*) echo "only the session server can read a forked agent" >&2; exit 1 ;;
+    '{'*'}') ;;
+    *) echo "the agent's meta.json is not whole or not readable" >&2; exit 1 ;;
+    esac
   fi
 fi
 # A fifth argument "seek" with a time as the sixth (a line's own "timestamp", as written) reads

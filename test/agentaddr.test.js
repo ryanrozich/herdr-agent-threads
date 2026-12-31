@@ -46,6 +46,18 @@ test("with no server the pane's own reader reads an agent, also a run's, but no 
   const fork = put("a3", null, { isFork: true });
   for (const offset of [0, -200]) expect([read(fork, offset).status, read(fork, offset).stdout]).toEqual([1, ""]);
   expect(read(fork, line(1, "user").length + 1).stdout).toContain("Text 2");
+  // However it is written, and while it is not written whole.
+  for (const [i, meta] of ['{"isFork" : true}', '{\n  "isFork":\n  true\n}\n', "", '{"agentType":"fork","isFo', "[]"].entries()) {
+    const file = put(`b${i}`, null, {});
+    writeFileSync(file.replace(/jsonl$/, "meta.json"), meta);
+    expect([meta, read(file).status, read(file).stdout]).toEqual([meta, 1, ""]);
+  }
+  const bare = put("b9", null, {});
+  rmSync(bare.replace(/jsonl$/, "meta.json"));
+  expect(read(bare).stdout).toContain("Text 1");
+  // A run's folder that is a link is not followed.
+  symlinkSync(dirname(agentFile(session, "a2", "wf_1")), dirname(agentFile(session, "a2", "wf_2")));
+  expect(read(agentFile(session, "a2", "wf_2")).stdout.trim()).toBe('{"k":"missing"}');
   const link = agentFile(session, "a4", null);
   symlinkSync(fork, link);
   expect(read(link).stdout.trim()).toBe('{"k":"missing"}');
