@@ -54,6 +54,9 @@ async function update() {
 const open = (Build) => VIEWS.map((view) => {
   const v = unsliced(new Build());
   const cx = makeCx();
+  // Each build here installs its keys once more, which is right. keyBinds counts for the whole run,
+  // and render.test.js reads it, so what these builds install is not written there.
+  cx.bind_keys = (list) => list.length;
   cx.timer.after = (ms, fn) => { cx.timers.push({ ms, fn, at: Date.now() + ms }); };
   const p = { v, cx, beatAt: Date.now(), over: false };
   const { every } = cx.timer;
