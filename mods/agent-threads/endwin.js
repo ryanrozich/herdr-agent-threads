@@ -24,6 +24,7 @@ import { firstKey, heldBefore } from "./core/held.js";
 import { hiddenDue, rulesSig, setHidden, takeHidden } from "./budget.js";
 import { apply } from "./core/turns.js";
 import { ownTs } from "./core/ids.js";
+import { keepText } from "./textkeep.js";
 
 // How many turns a page holds, how many when the pane reaches for a turn far back or wants every
 // turn (a Trajectory with no rows from the server: the server's most), how many turns the
@@ -322,6 +323,7 @@ export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
     s.version = Math.max(s.version, s.srvV + (s.vbase ?? 0));
   }
   for (const t of fresh) io.mark(t);
+  keepText(s, old, fresh);
   s.turns.length = 0;
   for (const t of fresh) s.turns.push(t);
   s.open = [];

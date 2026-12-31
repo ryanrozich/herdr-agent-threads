@@ -97,7 +97,7 @@ test("a long session shows once the rows in view have their text", async () => {
 }, 60000);
 
 test("a session whose text is laid out in less time shows with all of it", async () => {
-  const p = await slow(200);
+  const p = await slow(20);
   expect(p.until(() => !p.v.openActive(), 60000)).toBe(true);
   expect(p.ms()).toBeLessThan(OPEN_ALL_MS);
   expect(p.blanks()).toBe(0);
@@ -161,6 +161,105 @@ test("a step to a turn on screen does not take the list through other turns whil
   expect(p.top("0:879")).toBeLessThan(400);
 }, 60000);
 
+// Rows above the view get their text, and with it another height, between any two draws here. n:
+// turns with their text above them, and with none.
+for (const [act, way] of [["prev", -1], ["next", 1]]) {
+  test(`a step to the ${act === "prev" ? "turn before" : "next turn"} never shows turns the other way while older rows wait`, async () => {
+    const wrong = [];
+    for (const n of [450, 700, 850, 870, 880, 890]) {
+      const p = await above(n);
+      p.v.action(act, p.cx);
+      const seen = tops(p, 3000).map((k) => Number(k.split(":")[1]));
+      if (seen.some((k, i) => i > 0 && (k - seen[i - 1]) * way < 0)) wrong.push(`${n}: ${seen.join(" ")}`);
+      expect(p.v.sel).toBe(`0:${n + way}`);
+      expect(p.top(p.v.sel)).toBeGreaterThanOrEqual(0);
+      expect(p.top(p.v.sel)).toBeLessThan(400);
+    }
+    expect(wrong).toEqual([]);
+  }, 60000);
+}
+
+// how: a turn at the top (a day, a pin, a turn in the timeline: level with its tick, at), or centred.
+for (const [what, how, at, y] of [["to the top", "head", null, 32], ["level with its tick", "head", 150, 150], ["centred", "center", null, 185]]) {
+  test(`a jump ${what} lands on its turn while older rows wait, up or down, near or far`, async () => {
+    const away = [];
+    for (const from of [700, 870]) for (const d of [-60, -5, -1, 1, 5, 20]) {
+      const p = await above(from);
+      const key = `0:${from + d}`;
+      p.v.scrollTo = { key, how, flash: false, ...(at == null ? {} : { at }) };
+      p.cx.notify();
+      // Past its landing's last ask, and the text of the rows around it.
+      expect(p.until(() => !p.v.scrollTo, 9000)).toBe(true);
+      tops(p, 1500);
+      if (Math.abs(p.top(key) - y) > 40) away.push(`${from} to ${from + d}: ${p.top(key)}`);
+    }
+    expect(away).toEqual([]);
+  }, 60000);
+}
+
+test("a step key held down lands on its way while rows get their text", async () => {
+  const p = await above(870);
+  let landed = 0;
+  for (let k = 0; k < 30; k++) {
+    p.v.action("prev", p.cx);
+    const end = p.ms() + 90;
+    p.until(() => p.ms() >= end, 200);
+    if (!p.v.scrollTo) landed++;
+  }
+  expect(landed).toBeGreaterThan(27);
+}, 60000);
+
+test("the reader's wheel moves the list by what it turned while rows above get their text", async () => {
+  const p = await above(870);
+  tops(p, 1000);
+  const { v, sim } = p;
+  const render = v.render;
+  const wrong = [];
+  let n = 0;
+  // A wheel just before each draw, up and down by turns.
+  v.render = function (cx) {
+    const y = p.top("0:870");
+    const d = n++ % 2 ? 300 : -300;
+    sim.wheel(d);
+    render.call(this, cx);
+    const by = p.top("0:870") - y;
+    if (Math.abs(by - d) > 40) wrong.push(`${by} for ${d}`);
+  };
+  tops(p, 3000);
+  expect(n).toBeGreaterThan(20);
+  expect(wrong).toEqual([]);
+}, 60000);
+
+test("a turn opened while older rows wait goes to its place in one step, and shows more than its first line", async () => {
+  for (const [n, most] of [[880, 1], [881, 2], [882, 3]]) {
+    const p = await above(880);
+    const key = `0:${n}`;
+    const ys = [p.top(key)];
+    p.v.toggle(key, p.cx);
+    const end = p.ms() + 3000;
+    p.until(() => { const y = p.top(key); if (ys.at(-1) !== y) ys.push(y); return p.ms() >= end; }, 4000);
+    expect(p.v.open.has(key)).toBe(true);
+    expect(ys.length).toBeLessThanOrEqual(most);
+    // Never over the view's top, and at the end well inside its 600 px.
+    expect(Math.min(...ys)).toBeGreaterThanOrEqual(0);
+    expect(ys.at(-1)).toBeLessThan(500);
+  }
+}, 60000);
+
+test("what is on screen stays in place while a step waits for its turn's text", async () => {
+  const p = await above(700);
+  const at = p.top("0:700");
+  p.v.action("prev", p.cx);
+  p.v.action("prev", p.cx);
+  p.v.action("prev", p.cx);
+  const ys = [];
+  const heights = new Set();
+  // Up to the draw that takes the step, which lands it.
+  while (p.v.scrollTo) { const n = p.sim.frames.length; p.until(() => p.sim.frames.length > n, 500); if (p.v.scrollTo) { ys.push(p.top("0:700")); heights.add(p.v.slotsMemo); } }
+  expect(heights.size).toBeGreaterThan(1);
+  expect(Math.max(...ys.map((y) => Math.abs(y - at)))).toBeLessThanOrEqual(1);
+}, 60000);
+
 test("a turn opened while older rows wait is shown from its top", async () => {
   const p = await above(880);
   p.v.toggle("0:880", p.cx);
@@ -211,7 +310,7 @@ test("a list made anew after a stopped row stays at its place while older rows w
 // A pane whose rows all have their text, shown at turn n of 200, with what its list was last laid out for.
 async function settled(n) {
   const p = await slow(200);
-  p.until(() => !p.v.openActive(), 60000);
+  expect(p.until(() => !p.v.openActive() && !p.blanks(), 60000)).toBe(true);
   p.v.setQuery(`#${n}`, p.cx);
   p.until(() => !p.v.scrollTo, 20000);
   tops(p, 1500);

@@ -182,6 +182,7 @@ import { BUDGET, stopped, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionByt
 import { sumsMoved } from "./oldsums.js";
 import { oldLaid } from "./oldlist.js";
 import { fillWaits, jumpBlanks, jumpWaits, openEnough } from "./textwait.js";
+import { heightsNew, stillHere } from "./stepstill.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedList, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { keepFed, keptAs, renumbered } from "./ledgerkeep.js";
@@ -12571,6 +12572,7 @@ export default class Threads extends View {
     else if (this.follow && rows.length && !this.scrollTo && this.view !== "pinned" && !this.outlined() && (rows !== this.endRows || slots !== this.endSlots)) this.askEnd();
     // And a reader anywhere else: what is on screen stays where it is.
     else if (this.stayDue(rows, slots)) { this.stayPut(rows, slots, cx); rows = this.rows(); slots = this.slotsMemo; }
+    const moved = this.scrollTo && heightsNew(this, this.endRows, this.endSlots);
     this.endRows = rows;
     this.endSlots = slots;
     this.endAt = this.endLayout();
@@ -12765,6 +12767,7 @@ export default class Threads extends View {
         if (top !== i) this.after(cx, 48, (cx) => { ask(top, how); cx.notify(); });
       }
     }
+    if (moved && !this.toBottom) { stillHere(this, cx); rows = this.endRows = this.rows(); slots = this.endSlots = this.slotsMemo; }
     // A landing left to this draw (landLate), unless the reader has wheeled or a newer scroll
     // has come since. It is let go once a layout has it (trackOff): a draw before that lands it again.
     const late = this.landLate;
