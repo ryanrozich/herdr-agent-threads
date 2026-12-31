@@ -21,9 +21,12 @@ const FIRST_WIDTH = 1500;
 // The column's second look: next to no width is certain once it stays so at a weight that would
 // take a terminal's room, whose own weight may be in the hundreds after a drag.
 const LOOK_WEIGHT = 1000;
-const LOOK_MS = 200;
-// The narrowest side pane w leaves.
+const LOOK_MS = 400;
+// How long after the column is sized a key pressed meanwhile is done: the panes have their widths.
+const NEXT_MS = 150;
+// The narrowest side pane w leaves, and the widest Pinned column (main.js resizeColumn).
 const SIDE_MIN = 200;
+const PIN_MAX = 640;
 
 // The split, then the px the target's Chat keeps through it (null: none). Both go in one turn of
 // the script, so nothing is drawn between them.
@@ -38,7 +41,7 @@ export const noRest = (w) => Number.isFinite(w) && w <= NO_ROOM;
 // terminal shares the row. a.stack: one under the other, so no px at all.
 export function settleColumn(t, a, cx) {
   // Closed meanwhile: the ask ends, and the Chat, at a px until now, is weighed again.
-  if (!panes().some((p) => p.pane === a.made)) { t.splitAsk = null; t.weighAt = Date.now() + 500; return; }
+  if (!panes().some((p) => p.pane === a.made)) { t.weighAt = Date.now() + 500; ended(t, a, cx); return; }
   const me = t.me();
   if (a.back) { run("pane.focus", { pane: a.back }); a.back = null; }
   const now = Date.now();
@@ -55,7 +58,7 @@ export function settleColumn(t, a, cx) {
       return;
     }
   }
-  t.splitAsk = null;
+  ended(t, a, cx);
   if (a.stack) return;
   if (me && noRest(w)) {
     run("layout.resize", { id: a.made, px: a.want });
@@ -71,6 +74,20 @@ export function settleColumn(t, a, cx) {
   if (r && me) t.rowPlan = { probe: a.made, t: a.px, S: r.S, Rr: r.T + (r.m - r.chat), held: { [me.pane]: r.chat, [r.trajPane]: r.traj }, at: now };
 }
 
+// A key (t[name]) that sizes or splits the row, pressed while the column waits for its width: done
+// once the column has it. False when no column waits.
+export function later(t, name) {
+  const a = t.splitAsk;
+  if (!a || a.map) return false;
+  const dock = t.dockAsk;
+  (a.next ??= []).push((cx) => { t.dockAsk = dock; try { t[name](cx); } finally { t.dockAsk = null; } });
+  return true;
+}
+function ended(t, a, cx) {
+  t.splitAsk = null;
+  if (a.next && cx?.timer) t.after(cx, NEXT_MS, (cx) => { for (const f of a.next) f(cx); });
+}
+
 // The Chat takes the rest of the row by weight, whatever the window does, beside the side pane id.
 export function fillRow(t, chat, id, cx) {
   run("layout.resize", { id: chat, weight: 1 });
@@ -81,13 +98,20 @@ const record = (t) => shared(ALONE_KEY)?.[t.terminal];
 export const aloneIn = (t, id) => Boolean(record(t)?.ids.includes(id));
 export const fillsRow = (t, chat) => record(t)?.chat === chat;
 
-// w in such a row: the Chat gets its reading width from the side pane beside it. False elsewhere.
+// w in such a row: the Chat gets its reading width from the side pane beside it, as far as that one
+// goes. That width is not one the reader chose for the side pane (not: main.js shareWidth). False
+// elsewhere.
 export function fitAlone(t, chat, px, cx) {
-  const side = (t.trajRightOpen() ?? t.pinnedPaneOpen())?.pane;
+  const traj = t.trajRightOpen();
+  const side = (traj ?? t.pinnedPaneOpen())?.pane;
   const w = shared(WIDTH_KEY) ?? {};
   if (!fillsRow(t, chat) || !aloneIn(t, side) || !(w[chat] + w[side] > 0)) return false;
-  run("layout.resize", { id: side, px: Math.max(SIDE_MIN, Math.round(w[chat] + w[side]) + 2 * PANE_FRAME - px) });
-  t.say(`Threads at the reading width, ${px} px`, "fold-horizontal", cx);
+  const both = Math.round(w[chat] + w[side]) + 2 * PANE_FRAME;
+  const to = Math.min(traj ? Infinity : PIN_MAX, Math.max(SIDE_MIN, both - px));
+  const key = traj ? "threads.trajWidth" : "threads.pinWidth";
+  setShared(key, { ...(shared(key) ?? {}), not: to });
+  run("layout.resize", { id: side, px: to });
+  t.say(both - to === px ? `Threads at the reading width, ${px} px` : `Threads at ${both - to} px: the pane beside it goes no further`, "fold-horizontal", cx);
   return true;
 }
 

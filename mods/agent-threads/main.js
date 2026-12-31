@@ -29,7 +29,7 @@
 //   (an absolute path, tests and demos only) reads sessions from another folder than
 //   ~/.claude. props().debug shows render timings in the header.
 
-import { aloneIn, fillRow, fillsRow, fitAlone, leftAlone, noRest, settleColumn, splitKeep } from "./alone.js";
+import { aloneIn, fillRow, fillsRow, fitAlone, later, leftAlone, noRest, settleColumn, splitKeep } from "./alone.js";
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, VirtualListScrollHandle, v_virtual_list, TextView, Editor, EditorState } from "gpui-base";
 // ScrollHandle (a plain scroll area's position, which j and k move in the image viewer's
@@ -6744,7 +6744,7 @@ export default class Threads extends View {
     const kept = shared(wKey) ?? {};
     if (now - this.firstSizeAt < 1500 || now < (kept.hold ?? 0)) return;
     const px = Math.round(this.paneW) + PANE_FRAME;
-    if (kept.px !== px) setShared(wKey, { px });
+    if (kept.px !== px && !(Math.abs(px - kept.not) < 2)) setShared(wKey, { px });
   }
   keptPinWidth() {
     const px = shared(PIN_W_KEY)?.px;
@@ -11395,6 +11395,7 @@ export default class Threads extends View {
     const main = this.pinnedPane ? this.mainPane() : this.me();
     if (!main) return false;
     if (this.stacked()) { this.say("w sets widths of panes side by side: these are one under the other", "fold-horizontal", cx); return true; }
+    if (later(this, "fitToReading")) return true;
     const px = this.readingPx();
     if (fitAlone(this, main.pane, px, cx)) return true;
     // w sets the Chat's px: the row on weights goes to px for the Trajectory's life.
@@ -15788,7 +15789,7 @@ export default class Threads extends View {
     // measured there.
     const aside = this.dockAsk === "right" && !this.stacked();
     if (!me || (this.pw() < TRAJ_SPLIT_MIN && !aside)) { this.enterTraj(); return true; }
-    if (this.splitAsk) return true;
+    if (this.splitAsk) { later(this, "openTraj"); return true; }
     // The kept width, or TRAJ_COL, held to what the Chat can give (its 240 px floor). The
     // Chat at that px first, and both stay at px while the Trajectory is open (pinPx). An open
     // Pinned column goes back to px too: the Trajectory's room probe needs both at px.

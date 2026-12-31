@@ -272,3 +272,74 @@ test("the Inspector moved to the bottom of the tab leaves such a row though its 
   expect(sent().filter((x) => x[1] === "p2")).toEqual([]);
   expect(state.shared["threads.sideAlone"]).toEqual({});
 });
+
+test("y or w pressed while the column waits is done once the column has its width", async () => {
+  for (const [name, says] of [["openTraj", ["split", "p2"]], ["fitToReading", ["resize", "p3", 597]]]) {
+    const { v, cx, come, settle, tick } = await chat();
+    v.openPinned(cx);
+    come("p3");
+    v.settleSplit(cx);
+    H.log = [];
+    v[name](cx);
+    expect(sent()).toEqual([]);
+    settle("p3", 0);
+    measured("p2", 1057);
+    measured("p3", 438);
+    H.log = [];
+    tick(200);
+    cx.flush(200);
+    expect(sent()[0]).toEqual(says);
+  }
+});
+
+test("the width w leaves the side pane is not kept as one the reader chose, and has the column's limit", async () => {
+  for (const [w2, px, words] of [[1057, 597, /reading width, 902 px/], [2157, 640, /goes no further/]]) {
+    const { v, cx, tick } = await column(0);
+    state.shared["threads.pinnedByTerminal"] = { t4: { pane: "p3" } };
+    state.shared["threads.pinWidth"] = { px: 440 };
+    measured("p2", w2);
+    measured("p3", 438);
+    H.log = [];
+    v.fitToReading(cx);
+    const to = sent()[0][2];
+    expect(to).toBe(px);
+    expect(v.toast.text).toMatch(words);
+    const props = state.props;
+    state.props = { ...props, view: "pinned" };
+    const p = new Threads();
+    p.init(state.props, makeCx());
+    await settle(p);
+    state.props = props;
+    p.firstSizeAt = 1;
+    tick(5000);
+    const kept = (paneW) => { p.paneW = paneW; p.shareWidth(); return state.shared["threads.pinWidth"].px; };
+    expect(kept(to - 2)).toBe(440);
+    // One the reader drags is.
+    expect(kept(500)).toBe(502);
+  }
+});
+
+test("w beside a terminal goes the usual way", async () => {
+  const { v, cx } = await column(300);
+  state.shared["threads.pinnedByTerminal"] = { t4: { pane: "p3" } };
+  measured("p2", 1057);
+  measured("p3", 438);
+  H.log = [];
+  v.fitToReading(cx);
+  expect(sent()[0].slice(0, 2)).toEqual(["resize", "p2"]);
+});
+
+// Herdr takes up to 300 ms to apply a weight, more on a busy computer.
+test("the second look waits 0.4 s for the width a terminal leaves", async () => {
+  const { v, cx, come, tick } = await chat();
+  v.openPinned(cx);
+  come("p3");
+  measured("p3", 0);
+  v.settleSplit(cx);
+  tick(350);
+  v.settleSplit(cx);
+  expect(sent().length).toBe(3);
+  measured("p3", 410);
+  v.settleSplit(cx);
+  expect(sent().slice(3)).toEqual([["resize", "p3", 440]]);
+});
