@@ -614,8 +614,9 @@ test("= while the Inspector is measured waits for its width, in the Chat and in 
   state.shared["threads.trajByTerminal"] = { t4: { pane: "p3" } };
   const steps = () => sent().filter((x) => x[1] === "p3" && typeof x[2] === "number").map((x) => x[2]);
   v.resizeColumn(40, cx);
-  const own = Object.assign(Object.create(v), { trajPane: true, splitAsk: null, sized: null, firstSizeAt: Date.now(), me: () => state.panes.find((p) => p.pane === "p3"), mainPane: () => state.panes.find((p) => p.pane === "p2") });
+  // A pane of its own, with a clock of its own: its timers run on that one (ownCx).
   const its = makeCx();
+  const own = Object.assign(Object.create(v), { trajPane: true, splitAsk: null, sized: null, firstSizeAt: Date.now(), ownCx: its, me: () => state.panes.find((p) => p.pane === "p3"), mainPane: () => state.panes.find((p) => p.pane === "p2") });
   own.resizeColumn(40, its);
   runs(50);
   its.flush(50, 1);
