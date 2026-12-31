@@ -1,0 +1,220 @@
+// agent-threads: the list of a session's agents, and the count of them at the top of the Chat.
+// Both are made from the session server's reply to `agents` (docs/protocol.md) in two steps:
+// agentGroups works out what is said, as data, and agentCount and agentPanel draw it. Nothing
+// here asks the server, keeps state or reads a clock: the pane hands in the reply, whether the
+// session is at work, the time and what a click does.
+import { div, svg } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { ICON } from "./shared.js";
+import { alpha, ratio } from "./ui.js";
+import { fmtCount } from "./core/turns.js";
+
+// The groups, in the order they are listed, with their titles. How many rows of each show at
+// first: work and faults are what a reader looks for, and of the rest the newest are enough.
+export const AGENT_GROUPS = [["working", "Working", 20], ["failed", "Failed", 20], ["stopped", "Stopped", 4], ["done", "Done", 4]];
+// How many rows more a press of "Show more" brings: a session can have over a thousand agents.
+export const AGENT_MORE = 50;
+// An agent stands under the one that started it, set in by this much, twice at most: past that
+// a name has no room at 300 px.
+const AGENT_IN = 20;
+const AGENT_DEPTH = 2;
+
+const count = (n) => (Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
+const agents = (n, plus = "") => `${fmtCount(n)}${plus} agent${n === 1 ? "" : "s"}`;
+
+// How long ago, in one part: "now", "40s", "3m", "5h", "2d". "" when the time is not known.
+export function agoText(at, now) {
+  if (!Number.isFinite(at) || !Number.isFinite(now)) return "";
+  const s = Math.floor((now - at) / 1000);
+  if (s < 1) return "now";
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  return s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
+}
+
+// Where an agent or a run is listed. The server's `open` says only that nothing on disk ends
+// it: it is at work while its session is, and was cut off in one that no longer runs.
+export function agentStands(state, works) {
+  if (state === "done" || state === "failed") return state;
+  return state === "open" && works ? "working" : "stopped";
+}
+
+// The line under a name: what the agent said last, or the call it made after that.
+function saidLast(a, stands) {
+  const l = a.last;
+  if (!l) return stands === "working" ? "Starting" : "";
+  // A tool of an MCP server is named by its own last part.
+  return l.kind === "call" ? [String(l.name ?? "").replace(/^mcp__.*__/, ""), l.text].filter(Boolean).join(" ") : l.text ?? "";
+}
+
+const agentRow = (a, works, now) => {
+  const stands = agentStands(a.state, works);
+  return { key: `a:${a.id}`, open: { agent: a.id }, name: a.name || a.id, tag: a.kind === "teammate" ? "teammate" : "", stands, said: saidLast(a, stands), bad: stands === "failed" ? "all" : null, ago: agoText(a.at, now), at: a.at ?? 0, up: a.up ?? null, color: a.color ?? null, depth: 0 };
+};
+
+// How many stand where, from the server's counts by state.
+function standing(states, works) {
+  const n = { working: 0, failed: count(states?.failed), stopped: count(states?.stopped), done: count(states?.done) };
+  n[agentStands("open", works)] += count(states?.open);
+  return n;
+}
+
+// A run is one row: how many of its agents are done, and how many failed.
+const runRow = (r, works, now) => {
+  const n = count(r.count);
+  const failed = count(r.states?.failed);
+  return { key: `r:${r.run}`, open: { run: r.run }, run: true, name: r.name || "Workflow", tag: agents(n), stands: agentStands(r.state, works), said: `${fmtCount(count(r.states?.done))} of ${fmtCount(n)} done`, bad: failed ? `${fmtCount(failed)} failed` : null, ago: agoText(r.at, now), at: r.at ?? 0, up: null, color: null, depth: 0 };
+};
+
+// The rows of one group, newest first, each followed by the agents it started that are in the
+// same group. One whose starter is elsewhere, or that comes round to itself, is a row of its own.
+function nested(rows) {
+  const ids = new Set(rows.filter((r) => !r.run).map((r) => r.open.agent));
+  const under = new Map();
+  const top = [];
+  for (const r of rows) {
+    if (r.up == null || r.up === r.open.agent || !ids.has(r.up)) top.push(r);
+    else if (under.has(r.up)) under.get(r.up).push(r);
+    else under.set(r.up, [r]);
+  }
+  const out = [];
+  const seen = new Set();
+  const add = (from) => {
+    const todo = [[from, 0]];
+    while (todo.length) {
+      const [r, depth] = todo.pop();
+      if (seen.has(r.key)) continue;
+      seen.add(r.key);
+      out.push({ ...r, depth: Math.min(depth, AGENT_DEPTH) });
+      const kids = r.run ? [] : under.get(r.open.agent) ?? [];
+      for (let i = kids.length - 1; i >= 0; i--) todo.push([kids[i], depth + 1]);
+    }
+  };
+  for (const r of top) add(r);
+  for (const r of rows) add(r);
+  return out;
+}
+
+// What the count and the list say of a reply to `agents`:
+// { total, working, failed, stopped, done, part, groups: [{ stands, title, count, rows, left, unlisted, inside }] }.
+// works: whether the session (or the run, for a run's own agents) is at work. now: the time on
+// the machine the session is on, which is the reply's `now` and what has passed since.
+// more: how often "Show more" was pressed, by group.
+// The numbers are of agents, those inside a run counted one by one, and of all of them, also of
+// those the reply does not list. part: it lists fewer runs than there are, so the agents of the
+// others are in no number. left: a group's rows that are not shown yet. unlisted: how many of
+// its agents the reply left out, which no press can show. inside: how many of its agents are in
+// runs that stand in another group, so that the head's number and the rows under it agree.
+export function agentGroups(reply, { works = false, now = reply?.now ?? Date.now(), more = {} } = {}) {
+  const list = Array.isArray(reply?.agents) ? reply.agents : [];
+  const runs = Array.isArray(reply?.runs) ? reply.runs : [];
+  const own = standing(reply?.states, works);
+  const n = { ...own };
+  let total = count(reply?.count);
+  const inside = { working: 0, failed: 0, stopped: 0, done: 0 };
+  for (const r of runs) {
+    total += count(r.count);
+    // An open run is at work with its session; the agents of one that has ended are not.
+    for (const [k, x] of Object.entries(standing(r.states, works && r.state === "open"))) {
+      n[k] += x;
+      if (k !== agentStands(r.state, works)) inside[k] += x;
+    }
+  }
+  // Newest first across agents and runs; the server's order holds between equals.
+  const rows = [...list.map((a) => agentRow(a, works, now)), ...runs.map((r) => runRow(r, works, now))].sort((a, b) => b.at - a.at);
+  const groups = [];
+  for (const [stands, title, first] of AGENT_GROUPS) {
+    const all = nested(rows.filter((r) => r.stands === stands));
+    const unlisted = Math.max(0, own[stands] - all.filter((r) => !r.run).length);
+    // A run with a failed agent can itself be done, and its row far down: Failed says so.
+    if (!all.length && !unlisted && !(stands === "failed" && inside.failed)) continue;
+    const show = first + AGENT_MORE * count(more[stands]);
+    groups.push({ stands, title, count: n[stands], rows: all.slice(0, show), left: Math.max(0, all.length - show), unlisted, inside: inside[stands] });
+  }
+  return { total, ...n, part: count(reply?.run_count) > runs.length, groups };
+}
+
+// The words of the count: "22 agents · 4 working · 1 failed", and "22 agents · 4" where there is
+// no room. A "+" follows the total when there are more runs than were listed.
+export function countWords(sum, narrow = false) {
+  const out = [[agents(sum.total, sum.part ? "+" : ""), false]];
+  if (sum.working) out.push([narrow ? fmtCount(sum.working) : `${fmtCount(sum.working)} working`, false]);
+  if (sum.failed && !narrow) out.push([`${fmtCount(sum.failed)} failed`, true]);
+  return out;
+}
+
+// A teammate's colour by the name Claude Code gives it, in the theme's own colours. Another
+// agent keeps one by its id; red is left out of those, since red says failed here.
+const BY_NAME = { red: "ansi1", green: "ansi2", yellow: "ansi3", orange: "ansi3", blue: "ansi4", purple: "ansi5", pink: "ansi5", cyan: "ansi6" };
+const BY_ID = ["ansi2", "ansi3", "ansi4", "ansi5", "ansi6"];
+export function agentInk(t, r) {
+  let h = 0;
+  for (let i = 0; i < r.key.length; i++) h = (h * 31 + r.key.charCodeAt(i)) >>> 0;
+  const name = Object.hasOwn(BY_NAME, r.color ?? "") ? BY_NAME[r.color] : BY_ID[h % BY_ID.length];
+  const bg = t[name] ?? t.muted;
+  return { bg, fg: (ratio(t.background, bg) ?? 0) >= (ratio(t.foreground, bg) ?? 0) ? t.background : t.foreground };
+}
+
+function agentTile(t, r) {
+  const box = div().size(18).mt(1).flex_none().rounded(5).flex().items_center().justify_center();
+  if (r.run) return box.bg(t.raised).child(svg(ICON("list")).size(11).text_color(t.muted));
+  const ink = agentInk(t, r);
+  return box.bg(ink.bg).text_color(ink.fg).text_size(10.5).font_semibold().child(([...r.name.trim()][0] ?? "?").toUpperCase());
+}
+
+function agentLine(t, r, act) {
+  return h_flex().id(`th-agent-${r.key}`).flex_none().ml(r.depth * AGENT_IN).px(6).py(5).gap(8).items_start().min_w(0).rounded(6)
+    .cursor_pointer().hover((s) => s.bg(t.hover))
+    .on_click((_e, cx) => { cx.stop_propagation(); act.open?.(r.open, cx); })
+    .child(agentTile(t, r))
+    .child(v_flex().flex_1().min_w(0).gap(1)
+      .child(h_flex().gap(6).items_center().min_w(0)
+        .child(h_flex().flex_1().min_w(0).gap(6).items_center()
+          .child(div().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground).child(r.name))
+          .when(Boolean(r.tag), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(r.tag))))
+        .when(Boolean(r.ago), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(r.ago))))
+      .when(Boolean(r.said || r.bad), (el) => el.child(h_flex().min_w(0).text_size(12).text_color(r.bad === "all" ? t.blocked : t.muted)
+        .child(div().min_w(0).truncate().child(r.said || "Failed"))
+        .when(Boolean(r.bad) && r.bad !== "all", (x) => x.child(div().flex_none().text_color(t.blocked).child(`\u00a0· ${r.bad}`))))));
+}
+
+// The count at the top of the Chat. null for a session without agents, which looks as it did.
+// on: the list or an agent is open. toggle(cx): what a click does.
+export function agentCount(t, sum, { narrow = false, on = false, toggle } = {}) {
+  if (!sum?.total) return null;
+  return h_flex().id("th-agents-count").flex_none().h(22).px(8).items_center().rounded(6).border_1().border_color(t.border)
+    .bg(on ? t.selected : t.raised).cursor_pointer().hover((s) => s.bg(t.hover)).text_size(11.5).text_color(t.foreground)
+    .on_click((_e, cx) => { cx.stop_propagation(); toggle?.(cx); })
+    .children(countWords(sum, narrow).map(([text, bad], i) => div().when(bad, (el) => el.text_color(t.blocked)).child(i ? `\u00a0· ${text}` : text)));
+}
+
+// The list with its head, as wide as it is given. sum: agentGroups' answer, or null before the
+// first reply; note: a line in place of the list (why it could not be read).
+// narrow: it stands in the Chat's place, so the way out is an arrow back at the left.
+// act: open({ agent } or { run }, cx), more(group, cx), close(cx).
+export function agentPanel(t, sum, { title = "Agents", narrow = false, note = null, scroll = null, act = {} } = {}) {
+  const out = (id, icon, tip) => div().id(id).flex_none().size(24).flex().items_center().justify_center().rounded(5).cursor_pointer()
+    .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip)
+    .on_click((_e, cx) => { cx.stop_propagation(); act.close?.(cx); })
+    .child(svg(ICON(icon)).size(14));
+  const say = note ?? (!sum ? "Reading the agents" : sum.total ? null : "No agents in this session");
+  const body = v_flex().id("th-agents-list").flex_1().min_h(0).px(6).pb(10).overflow_y_scrollbar().when(Boolean(scroll), (el) => el.track_scroll(scroll));
+  return v_flex().size_full().min_w(0).min_h(0).bg(t.background)
+    .child(h_flex().flex_none().h(38).px(narrow ? 8 : 12).gap(6).items_center().border_b_1().border_color(t.border)
+      .when(narrow, (el) => el.child(out("th-agents-back", "chevron-left", "Back to the chat")))
+      .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground).child(title))
+      .when(!narrow, (el) => el.child(out("th-agents-close", "x", "Close"))))
+    .child(say != null
+      ? body.child(div().px(6).pt(12).text_size(12.5).text_color(t.muted).child(say))
+      : body.children(sum.groups.map((g) => v_flex().flex_none().pt(8)
+        .child(div().px(6).py(4).text_size(11.5).text_color(t.dim).child(`${g.title} · ${fmtCount(g.count)}`))
+        .children(g.rows.map((r) => agentLine(t, r, act)))
+        .when(g.left > 0, (el) => el.child(h_flex().child(div().id(`th-agents-more-${g.stands}`).ml(6).mt(4).h(24).px(8).flex().items_center().rounded(6)
+          .bg(t.raised).cursor_pointer().hover((s) => s.bg(alpha(t.foreground, 0.16))).text_size(11.5).text_color(t.foreground)
+          .on_click((_e, cx) => { cx.stop_propagation(); act.more?.(g.stands, cx); })
+          .child(`Show ${Math.min(AGENT_MORE, g.left)} more`))))
+        .children([
+          g.left === 0 && g.unlisted > 0 ? `${fmtCount(g.unlisted)} older ${g.unlisted === 1 ? "one is" : "ones are"} not listed` : null,
+          g.inside > 0 ? `${fmtCount(g.inside)} in workflow runs` : null,
+        ].filter(Boolean).map((x) => div().px(6).py(4).text_size(11.5).text_color(t.dim).child(x))))));
+}
