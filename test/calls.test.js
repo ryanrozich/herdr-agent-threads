@@ -149,12 +149,12 @@ test("a result of tool names lists them, and one of an image says so", () => {
     result("toolu_1", [{ type: "tool_reference", tool_name: "WebFetch" }, { type: "tool_reference", tool_name: "mcp__stock__list" }]),
     result("toolu_2", [image]),
     result("toolu_3", [{ type: "text", text: "The shelf" }, image, image]),
-    result("toolu_4", [{ type: "tool_reference" }, { type: "other", text: "no" }, null, 3]),
+    result("toolu_4", [{ type: "tool_reference" }, { type: "tool_reference", tool_name: 7 }, { type: "tool_reference", tool_name: "Read" }, { type: "other", text: "no" }, null, 3]),
     result("toolu_5", []),
   ].map((l) => `${JSON.stringify(l)}\n`).join(""));
   const out = (env) => spawnSync("sh", [script, file, "claude", "toolu_1", "toolu_2", "toolu_3", "toolu_4", "toolu_5"], { encoding: "utf8", env: { ...process.env, ...env } }).stdout
     .split("\n").filter(Boolean).map((l) => JSON.parse(l)).map((l) => [l.id, l.out, l.lines]);
-  const want = [["toolu_1", "WebFetch\nmcp__stock__list", 2], ["toolu_2", "[Image]", 1], ["toolu_3", "The shelf\n[Image]\n[Image]", 3], ["toolu_4", "", 0], ["toolu_5", "", 0]];
+  const want = [["toolu_1", "WebFetch\nmcp__stock__list", 2], ["toolu_2", "[Image]", 1], ["toolu_3", "The shelf\n[Image]\n[Image]", 3], ["toolu_4", "Read", 1], ["toolu_5", "", 0]];
   expect(out({})).toEqual(want);
   // The same without jq (server/nojq.js).
   expect(out({ THREADS_NOJQ: "1" })).toEqual(want);
