@@ -156,8 +156,9 @@ export class AgentViewMethods {
     if (this.agentIn && !want) this.agentBack(cx);
     // Its pane was closed another way: the Inspector opens as itself the next time.
     if (want && !this.trajPane && !this.traj && !this.agentIn && !this.trajPaneOpen() && Date.now() - want.at > OPEN_MS) this.agentsSet(null);
-    // And one whose Chat is gone, which would have done that.
-    if (want && this.trajPane && !this.agentIn && !this.mainPane() && Date.now() - want.at > OPEN_MS) this.agentsSet(null);
+    // And one whose Chat is gone, which would have done that. Not in the pane whose own Chat closed:
+    // it stays for the next close key as it is, and goes too (sideclose.js).
+    if (want && this.trajPane && !this.agentIn && !this.mainSeen && !this.mainPane() && Date.now() - want.at > OPEN_MS) this.agentsSet(null);
     // One with no agents of its own has no list. With no word from its server just now (it starts
     // again, the machine is asked anew) what is known stays.
     const gone = () => { if (this.agv) { this.agv = null; cx.notify(); } };

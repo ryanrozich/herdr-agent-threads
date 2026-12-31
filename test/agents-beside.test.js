@@ -3,7 +3,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { TEST_LIMIT_MS } from "./limits.js";
-import { click, open, session, shows, until } from "./agents-harness.js";
+import { click, has, open, session, shows, until } from "./agents-harness.js";
 import { frame, H, setup } from "./render-harness.js";
 import { cleanup, localPane, settled, sleep, turnText } from "./local-harness.js";
 
@@ -68,4 +68,29 @@ test("no turn of an agent goes while its reader is back in it, beside the Chat a
   v.follow = false;
   expect(letGo(s, caps, v)).toBe(0);
   s.turns = was;
+});
+
+test("the Chat closed by its key leaves the list of agents to read, until its pane goes too", async () => {
+  const S = session();
+  const mod = "agent-threads";
+  const { v, cx } = await open(S.file, () => {
+    H.state.props.view = "trajectory";
+    H.state.panes = [{ pane: "p1", tab: "A", terminal: "t4" }, { pane: "p2", tab: "A", terminal: null, mod }, { pane: "p3", tab: "A", terminal: null, mod }];
+    H.state.shared["threads.byTerminal"] = { t4: { pane: "p2" } };
+    H.state.shared["threads.trajByTerminal"] = { t4: { pane: "p3" } };
+    H.state.shared["threads.agentsByTerminal"] = { t4: { at: Date.now() - 60000, own: true } };
+    H.focusNow = { pane: "p2", terminal: null };
+  });
+  const tick = async () => { for (const e of cx.everies.filter((x) => x.ms === 1000)) e.fn(cx); cx.flush(200, 2); await sleep(20); return frame(v, cx); };
+  expect(has(await tick(), "th-agents-list")).toBe(true);
+  // Herdr's close: the keyboard goes to the pane beside it, which stays for the next press (sideclose.js).
+  H.state.panes = H.state.panes.filter((x) => x.pane !== "p2");
+  H.focusNow = { pane: "p3", terminal: null };
+  const closed = () => H.log.filter(([k, n]) => k === "run" && n === "pane.close").length;
+  const n = closed();
+  for (let i = 0; i < 3; i++) { const c = await tick(); expect([has(c, "th-agents-list"), has(c, "th-traj-heading")]).toEqual([true, false]); }
+  expect(closed()).toBe(n);
+  H.focusNow = { pane: "p1", terminal: "t4" };
+  await tick();
+  expect(closed()).toBe(n + 1);
 });
