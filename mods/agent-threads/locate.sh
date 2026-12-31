@@ -394,15 +394,18 @@ age)
     all=$(printf '%s\n' "$2" $(pgrep -P "$2" 2>/dev/null) $(pgrep -x codex 2>/dev/null) | sort -u | tr '\n' ',')
     pids=$(lsof -p "${all%,}" -Fn 2>/dev/null | FILE=$3 awk '/^p/ { p = substr($0, 2) } $0 == "n" ENVIRON["FILE"] { printf "%s%s", c, p; c = "," }') ;;
   opencode)
-    for p in $(pgrep -x opencode 2>/dev/null || true); do
+    # 1 says that none runs. Anything else, that it could not be told.
+    others=$(pgrep -x opencode 2>/dev/null) || [ $? -eq 1 ] || exit 1
+    for p in $others; do
       [ "$p" = "$2" ] || [ "$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')" = "$2" ] || exit 1
     done ;;
   *) exit 1 ;;
   esac
   [ -n "$pids" ] || exit 1
-  ps -o etime= -p "$pids" 2>/dev/null | awk '
+  # A record can name a program that ended and that nobody has taken note of yet (stat Z).
+  ps -o etime= -o stat= -p "$pids" 2>/dev/null | awk '
     # A day as 60 hours: only which is longest is asked.
-    { n = split($1, a, /[-:]/); s = 0
+    $2 !~ /^Z/ { n = split($1, a, /[-:]/); s = 0
       for (i = 1; i <= n; i++) s = s * 60 + a[i]
       if (best <= s) { best = s; t = $1 } }
     END { if (t == "") exit 1; print t }' ;;

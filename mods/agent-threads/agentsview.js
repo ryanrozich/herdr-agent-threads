@@ -173,7 +173,8 @@ export class AgentViewMethods {
     // Another program is there: what the one before it left behind is asked for at once.
     if (a.by !== this.agentsRes()?.pid) a.at = 0;
     const version = this.current()?.version;
-    if (!agentsDue(a, { now: Date.now(), shown: here, version, far: Boolean(s.on) })) return;
+    // The count above the Chat keeps up with the list that is open beside it.
+    if (!agentsDue(a, { now: Date.now(), shown: here || Boolean(want), version, far: Boolean(s.on) })) return;
     this.agentsRead(cx, s, a, version);
   }
   agentsRead(cx, s, a, version) {
@@ -184,8 +185,11 @@ export class AgentViewMethods {
     const mine = () => !this.forgotten && this.agv === a && a.busy === began;
     cx.spawn(async (cx) => {
       let lost = false;
+      let took = 0;
       try {
-        const { ask } = this.agentsIo(s);
+        const { ask: put } = this.agentsIo(s);
+        // Only the server's own time counts for when to ask again, not the lookup of the age.
+        const ask = async (f) => { const from = Date.now(); const got = await put(f); took += Date.now() - from; return got; };
         // Made anew for each question: it grows while one is on its way.
         const old = async (look) => { const age = await this.agentsAge(s, a, look); return age == null ? {} : { age }; };
         const first = await old(false);
@@ -207,7 +211,7 @@ export class AgentViewMethods {
       }
       if (!mine()) return;
       // Another machine that gave no reply is asked again after the longest wait.
-      Object.assign(a, { busy: 0, at: Date.now(), took: lost ? AGENTS_LAST_MS : Date.now() - began, version });
+      Object.assign(a, { busy: 0, at: Date.now(), took: lost ? AGENTS_LAST_MS : took, version });
       // Another run, or none, was asked for meanwhile.
       if (a.run !== flow) { a.at = 0; this.agentsTick(cx); }
       // An open agent that ended has no running turn any more (pinnedResult).
