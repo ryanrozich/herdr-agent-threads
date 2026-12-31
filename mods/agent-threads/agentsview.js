@@ -13,6 +13,7 @@ import { agentCount, agentGroups, agentPanel, agentStands } from "./agentlist.js
 import { harnessOfFile } from "./harness.js";
 import { AGENTS_KEY, TOP_BAND } from "./shared.js";
 import { droppedOf, letSession, sharedBytes } from "./budget.js";
+import { own } from "./ownpane.js";
 import { parseSettings } from "./settings.js";
 
 // How long after a reply the next is asked for, in ms: while the list is open or an agent writes,
@@ -186,7 +187,8 @@ export class AgentViewMethods {
     a.by = this.agentsRes()?.pid;
     const flow = a.run;
     const mine = () => !this.forgotten && this.agv === a && a.busy === began;
-    cx.spawn(async (cx) => {
+    cx.spawn(async (its) => {
+      const cx = own(this, its);
       let lost = false;
       let took = 0;
       try {
