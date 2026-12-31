@@ -166,3 +166,20 @@ test("askEarly: the second ask's failure says nothing, the first one's is the fa
   await nap(5);
   expect(seen).toEqual(["c first", "a first", "b first"]);
 });
+
+test("askEarly: a second ask that ends with an exit code waits for the first one's answer, and is the answer when that never comes", async () => {
+  const seen = [];
+  const make = () => { const ends = []; askEarly(() => new Promise((yes, no) => ends.push({ yes, no }))).then((x) => seen.push(x), (e) => seen.push(e.message)); return ends; };
+  const [slow, lost, dead] = [make(), make(), make()];
+  askAgain(Date.now() + EARLY_MS);
+  slow[1].yes({ code: 1, stderr: "m1 is not connected" });
+  lost[1].yes({ code: 5 });
+  dead[1].no(new Error("the second"));
+  await nap(5);
+  expect(seen).toEqual([]);
+  slow[0].yes({ code: 0, stdout: "here" });
+  lost[0].no(new Error("it took longer than 30 s"));
+  dead[0].no(new Error("the first"));
+  await nap(5);
+  expect(seen).toEqual([{ code: 0, stdout: "here" }, { code: 5 }, "the first"]);
+});

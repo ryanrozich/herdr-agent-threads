@@ -786,9 +786,9 @@ async function shOn(at, name, args, ms = null, tries = 1, keep = false) {
   let r;
   for (const t0 = Date.now(); !r; tries--) {
     if (!at.lost) at.sign?.();
-    const run = () => exec("sh", [`${at.dir}/${name}`, ...args], ms && at.on ? { on: at.on, timeout: ms } : onOpt(at.on));
+    const ask = () => exec("sh", [`${at.dir}/${name}`, ...args], ms && at.on ? { on: at.on, timeout: ms } : onOpt(at.on));
     // A lookup's (sign) on another machine is asked a second time beside the first (early.js).
-    try { r = await (at.on && at.sign ? askEarly(run) : run()); }
+    try { r = await (at.on && at.sign ? askEarly(ask) : ask()); }
     catch (e) {
       if (tries > 1 && Date.now() - t0 < AGAIN_SPAN_MS) continue;
       at.lost = true; at.why = errLine(e);
