@@ -195,7 +195,7 @@ test("in the other agents a changed turn before the ones held leaves the figures
 
 // The pane's own read. Its file is given an OpenCode name once it is open, and its requests are sent
 // for the real one, so that a turn it does not hold can come changed.
-test("a pane told of a changed OpenCode turn it does not hold leaves the figures out, and keeps the turns and the context", async () => {
+test("a pane told of a changed OpenCode turn it does not hold, and given no new sums, leaves the figures out, and keeps the turns and the context", async () => {
   const m = fakeMachine("m1");
   const file = claudeOn(m, fileOf(60));
   endServer("m1");
@@ -211,6 +211,8 @@ test("a pane told of a changed OpenCode turn it does not hold leaves the figures
     delete real.db;
     delete real.oid;
     const r = await hook(on, real);
+    // The older turns' sums, asked for again as such a turn came (oldsums.js): none.
+    if (req.summary && r?.ok?.rest) delete r.ok.rest.sums;
     // A read's own reply, or the page a follow brings, whichever the pane takes.
     const page = r?.ok?.turns ?? r?.ok?.page?.turns;
     if (req.from == null && page?.length) { sent++; page.unshift({ n: 5, v: page.at(-1).v, prompt: "prompt 5", blocks: [] }); }
@@ -222,6 +224,8 @@ test("a pane told of a changed OpenCode turn it does not hold leaves the figures
   expect(line(v).join(" ")).toMatch(/tokens/);
   s.file = `${join(m.root, "opencode.db")}#${SID}`;
   await grow(62);
+  v.olderCheck(cx);
+  expect(await waitFor(() => !/tokens/.test(line(v).join(" ")))).toBe(true);
   expect(line(v)[0]).toBe("62 turns");
   expect(line(v).join(" ")).toMatch(/context/);
   expect(line(v).join(" ")).not.toMatch(/tokens|cache/);

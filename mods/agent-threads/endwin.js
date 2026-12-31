@@ -17,6 +17,7 @@
 import { claimRead, cutHead, deadRead, dropRead, droppedOf, dropLook, forgetSize, freshSums, growHead, measure, openTail, releaseRead, sharers, shiftKey, startOf, sumsBefore, tailNote, tailOf, takeSums } from "./budget.js";
 import { feedAgain, feedReset } from "./ledgerfeed.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
+import { checkSums, restSums, sumsDue, sumsOk } from "./oldsums.js";
 import { firstKey, heldBefore } from "./core/held.js";
 import { apply } from "./core/turns.js";
 
@@ -55,10 +56,6 @@ export const FAR_PAGES = 4;
 export const FAR_TURNS = 20;
 export const FAR_REV = 4;
 export const farOk = (caps) => (caps?.turns?.rev ?? 0) >= FAR_REV;
-// The revision of turns whose pages from the end say what the turns before them add up to
-// (rest.sums).
-export const SUMS_REV = 5;
-const sumsOk = (caps) => (caps?.turns?.rev ?? 0) >= SUMS_REV;
 // A turns request (f) for a session on machine on, held to those bytes.
 export function farAsk(on, caps, f) {
   if (!on || !farOk(caps)) return f;
@@ -324,12 +321,6 @@ export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
   io.done();
   if (tail) io.tick();
   return tail ? "tail" : "page";
-}
-// The sums a page's rest has of the cut turns before it, or null: an older server gives none.
-const SUMS = ["tools", "input", "output", "cacheRead", "cacheWrite"];
-function restSums(rest, cut) {
-  const a = rest?.count === cut ? rest.sums : null;
-  return a && typeof a === "object" && SUMS.every((k) => Number.isFinite(a[k])) ? { context: null, window: null, ...a, any: a.any === true } : null;
 }
 // openEnd, asked again while the server has nothing to show yet or says to ask later, END_TRIES
 // times at most. null: the read stopped. "tail" or "page": as openEnd. false: the whole pull.
@@ -901,6 +892,7 @@ function checkOne(p, s, cx) {
   if (w?.floor && !stands(s, w)) unreach(s);
   const held = landed(s, p);
   if (held) { paneLand(p, s, held, cx); cx.notify(); }
+  checkSums(s, p, cx);
   const o = p.endOpts(s);
   const plan = droppedOf(s) ? olderPlan(p, s, o) : null;
   if (plan?.stop) {
@@ -985,14 +977,14 @@ async function reopen(p, s, cx) {
   winOf(s).others = w.others;
   return true;
 }
-// Whether paneCheck has something to do now for a session the pane shows: a page to ask for,
-// turns to let go, or a reach to end or land.
+// Whether paneCheck has something to do now for a session the pane shows: a page or sums to ask
+// for, turns to let go, or a reach to end or land.
 export function paneDue(p) {
   if (p.resting) return false;
   return p.sessions.some((s) => {
     if (!s?.srv || !s.loaded) return false;
     const o = p.endOpts(s);
-    return Boolean(reachDue(p, s) || (droppedOf(s) && olderPlan(p, s, o)) || (!o.all && letGo(s, o.caps, p)));
+    return Boolean(sumsDue(s) || reachDue(p, s) || (droppedOf(s) && olderPlan(p, s, o)) || (!o.all && letGo(s, o.caps, p)));
   });
 }
 // The turn reached for is held (reach). A pin is gone to as its key goes. The places kept
