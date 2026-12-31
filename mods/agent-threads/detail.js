@@ -208,7 +208,7 @@ export function tabKind(r, read = false) {
 }
 // Each kind's first tab, the one that shows what the detail showed before it had tabs, and the
 // one a kind opens on (a call opens on its output).
-export const TAB_FIRST = Object.freeze({ turn: "turn", model: "message", call: "result" });
+export const TAB_FIRST = Object.freeze({ turn: "turn", model: "message", call: "summary" });
 // The tabs' words, but for Output's, which counts its lines (tabLabels).
 export const TAB_NAMES = Object.freeze({ turn: "Turn", message: "Message", input: "Input", result: "Output", usage: "Usage", timing: "Timing", thinking: "Thinking", steps: "Steps", summary: "Summary", schema: "Schema" });
 // A kind's tabs in order. has.usage: the row's session has token counts; without them (Cursor
