@@ -60,7 +60,7 @@ harness=$2
 shift 2
 [ $# -gt 0 ] || exit 0
 for id in "$@"; do
-  case $id in "" | *[!0-9A-Za-z_.:\|-]*) echo "bad call id" >&2; exit 2 ;; esac
+  case $id in "" | *[!0-9A-Za-z_.:\|+/=-]*) echo "bad call id" >&2; exit 2 ;; esac
 done
 # OpenCode: the session is "<database>#<session id>", and opencode.sh reads it with SQL.
 if [ "$harness" = opencode ]; then

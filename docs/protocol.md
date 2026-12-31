@@ -307,7 +307,7 @@ That is revision 1 of `detail`, and what a request with no `rev` gets. It holds 
 | Request field | Value |
 | --- | --- |
 | `rev` | `2`. |
-| `call` | The call's id. Needed: revision 2 never reads the request's `id` for it. An id with a character no call id has (a space, a slash) answers `bad_request`, and so does an agent whose calls are not read (`cursor`). |
+| `call` | The call's id. Needed: revision 2 never reads the request's `id` for it. An id with a character no call id has (a space, a quote) answers `bad_request`, and so does an agent whose calls are not read (`cursor`). |
 | `tail` | Optional boolean, as in `calls`. |
 | `next` | Optional. `null` or left out for the first page, else the `next` of the page before. |
 | `from` | Optional. `"end"` answers the last page on its own: the end of the output, as many bytes as fit. `"start"`, or left out, is the first page. Not sent with a `next`. |

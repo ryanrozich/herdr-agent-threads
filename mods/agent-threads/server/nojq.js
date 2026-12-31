@@ -1139,7 +1139,7 @@ const X_ID = /"tool_use_id":"([0-9A-Za-z_.:|-]{1,200})"/g;
 const X_TS = /"timestamp":"(\d{4}-\d\d-\d\dT[0-9:.]{1,20}Z?)"/;
 const X_TEXT = /"content":(?:"|\[\{"type":"text","text":")((?:[^"\\]|\\[^\n]){0,600})/;
 const X_HALF = /(?<!\\)((?:\\\\)*)\\u(?:[dD][89abAB][0-9A-Fa-f]{2}|[0-9A-Fa-f]{0,3})$/;
-const PI_ID = /"toolCallId":"([0-9A-Za-z_.:|-]{1,200})"/;
+const PI_ID = /"toolCallId":"([0-9A-Za-z_.:|+/=-]{1,1000})"/;
 const PI_RESULT = /^\{"type":"message",(?:"(?:id|parentId|timestamp)":(?:null|"[^"]*"),)*"message":\{"role":"toolResult"/;
 const PI_ERR = /^"isError":(true|false)(?:,"durationMs":(\d{1,15}(?:\.\d{1,20})?))?,"timestamp":\d{1,20}(?:(,"nestedCalls":\{"calls":)|\}\}[\r\n]*$)/;
 const AGY_TYPE = /"type":"([^"\\]*)"/;

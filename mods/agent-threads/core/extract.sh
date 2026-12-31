@@ -199,7 +199,7 @@ while :; do
             my $i = rindex($_, q("isError":));
             my ($err, $ms, $nest) = substr($_, $i, 200) =~ /^"isError":(true|false)(?:,"durationMs":(\d{1,15}(?:\.\d{1,20})?))?,"timestamp":\d{1,20}(?:(,"nestedCalls":\{"calls":)|\}\}[\r\n]*\z)/;
             if (!defined $err || (defined $nest && index($_, q("isError":)) != $i)) { print; next }
-            my ($id) = /"toolCallId":"([0-9A-Za-z_.:|-]{1,200})"/; next unless defined $id;
+            my ($id) = /"toolCallId":"([0-9A-Za-z_.:|+\/=-]{1,1000})"/; next unless defined $id;
             my ($ts) = /"timestamp":"(\d{4}-\d\d-\d\dT[0-9:.]{1,20}Z?)"/;
             my $o = "";
             if (/"content":(?:"|\[\{"type":"text","text":")((?:[^"\\]|\\.){0,600})/) {
