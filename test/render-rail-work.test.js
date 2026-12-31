@@ -494,6 +494,8 @@ test("a turn with hundreds of interim texts opens within Herdr's time: links and
   expect(due.length).toBe(16);
   expect(v.probeLeft).toBeGreaterThan(0);
   expect(due.every(([r]) => Math.abs(v.baseIndex.get(r.key) - top) <= 32)).toBe(true);
+  // The timer asked for before went with the list above.
+  v.probeNext = false;
   cx.timers = [];
   v.render(cx);
   expect(cx.timers.some((x) => x.ms === 16)).toBe(true);
