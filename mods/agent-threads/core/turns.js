@@ -780,7 +780,15 @@ function applyOne(s, e) {
       const a = s.agentIds.get(e.a) ?? { st: null, ms: null, tok: null };
       a.id = e.id;
       a.m = typeof e.m === "string" ? e.m : null;
+      // The end read before it was of another call's run.
+      if (a.by && a.by !== e.id) Object.assign(a, { st: null, ms: null, tok: null, by: undefined });
       if (!a.st && typeof e.st === "string") a.st = e.st === "async_launched" ? "running" : e.st;
+      // Started in the background, its call comes back at once (bg). Run in the foreground, the result
+      // is the run's end, with its own time and tokens.
+      if (e.st === "async_launched") a.bg = true;
+      else if (typeof e.st === "string") a.by ??= e.id;
+      if (Number.isFinite(e.ms)) a.ms ??= e.ms;
+      if (Number.isFinite(e.tok)) a.tok ??= e.tok;
       s.agents.set(e.id, a);
       s.agentIds.set(e.a, a);
       return;
@@ -794,9 +802,15 @@ function applyOne(s, e) {
         a = { st: null, ms: null, tok: null, id: null, m: null };
         s.agentIds.set(e.a, a);
       }
-      a.st = String(e.st);
-      if (Number.isFinite(e.ms)) a.ms = e.ms;
-      if (Number.isFinite(e.tok)) a.tok = e.tok;
+      // A subagent written to again runs again, and each run ends with a notification: the call that
+      // started it keeps its own run's end. c: the call whose run ended, null where Claude Code names
+      // none (then the first end is the call's); left out by agents that have no such mark.
+      if (e.c === undefined || !a.id || (e.c ?? (a.by === undefined ? a.id : null)) === a.id) {
+        a.st = String(e.st);
+        if (Number.isFinite(e.ms)) a.ms = e.ms;
+        if (Number.isFinite(e.tok)) a.tok = e.tok;
+        if (e.c !== undefined) a.by = e.c ?? a.id;
+      }
       // For the prompt line that carries it, next ("p"): a launched subagent's notification.
       s.noteAt = a.id ? s.version : null;
       return;

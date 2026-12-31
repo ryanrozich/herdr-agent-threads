@@ -516,7 +516,7 @@ export function detailOf(r, read = null) {
   // "No result" once.
   const cut = !settled && (r.lk === "noresult" || r.noResult || (r.open && r.lastAt != null) || r.interrupted);
   if ((call || r.lk === "reply") && !(cut && r.dur == null)) {
-    const took = r.dur != null ? durText(r.dur) : read?.ms != null && (settled || !r.open) ? durText(read.ms) : r.reading || read?.pending ? "" : !settled && (r.lk === "running" || r.open) ? "still running" : "not recorded";
+    const took = r.dur != null ? durText(r.dur) : read?.ms != null && !r.sub?.bg && (settled || !r.open) ? durText(read.ms) : r.reading || read?.pending ? "" : !settled && (r.lk === "running" || r.open) ? "still running" : "not recorded";
     F.push(["Took", took]);
   }
   if (call) {

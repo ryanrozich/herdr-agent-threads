@@ -172,7 +172,8 @@ function launch(l, c, emit) {
   if (isObj(r) && typeof get(r, "agentId") === "string" && typeof get(r, "status") === "string" && r.status !== "teammate_spawned") {
     const ids = each(c).filter((b) => isObj(b) && b.type === "tool_result").map((b) => get(b, "tool_use_id"));
     const id = alt(() => (ids.length ? ids[0] : null), () => null);
-    if (typeof id === "string") emit({ k: "r", id, a: slice(r.agentId, 0, 80), m: alt(() => get(r, "resolvedModel"), () => null), st: slice(r.status, 0, 40) });
+    if (typeof id === "string") emit({ k: "r", id, a: slice(r.agentId, 0, 80), m: alt(() => get(r, "resolvedModel"), () => null), st: slice(r.status, 0, 40),
+      ...(typeof r.totalDurationMs === "number" ? { ms: r.totalDurationMs } : {}), ...(typeof r.totalTokens === "number" ? { tok: r.totalTokens } : {}) });
   }
 }
 function brief(x) {
@@ -240,7 +241,8 @@ function numOrNull(s) { return alt(() => opt(() => tonumber(s)), () => null); }
 function notice(t, emit) {
   const a = tag(t, "task-id");
   const st = tag(t, "status");
-  if (a !== "" && st !== "") emit({ k: "n", a: slice(a, 0, 80), st: slice(st, 0, 40), ms: numOrNull(tag(t, "duration_ms")), tok: numOrNull(tag(t, "subagent_tokens")) });
+  const c = tag(t, "tool-use-id");
+  if (a !== "" && st !== "") emit({ k: "n", a: slice(a, 0, 80), st: slice(st, 0, 40), ms: numOrNull(tag(t, "duration_ms")), tok: numOrNull(tag(t, "subagent_tokens")), c: c === "" ? null : slice(c, 0, 200) });
 }
 const CMD_START = re("^\\s*<command-(name|message|args)>");
 function userEvent(l, emit, env) {

@@ -96,7 +96,7 @@ test("a subagent's call has a Steps tab after Output, in every place, that lists
     expect([p[0], body(c)[0]]).toEqual([p[0], "Reading…"]);
     c = await read();
     const b = body(c);
-    expect([p[0], b[0]]).toEqual([p[0], "15 steps, 12 calls · 1 failed · 4m 59s"]);
+    expect([p[0], b[0]]).toEqual([p[0], "15 steps, 12 calls · 1 failed · 12.3k tok · 4m 10s"]);
     // Oldest first: the first text, then the first call with its name, its first words and its time.
     expect([p[0], b.slice(1, 6)]).toEqual([p[0], ["Text", "Reading the module.", "Read", "src/calendar/part1.ts", "2.0s"]]);
     expect([p[0], c.filter((e) => e[0] === "id" && /^th-traj-step-\d+$/.test(e[1])).length]).toEqual([p[0], 15]);
@@ -175,7 +175,7 @@ test("in a session nothing is at work in, a subagent last seen running is read o
   v.dtab = "steps";
   call(agent());
   const c = await read();
-  expect([body(c)[0], step(c, 6).words, v.trajReport().tabs.steps.live]).toEqual(["7 steps, 5 calls · no failures · 1.0s", ["Read", "src/calendar/part5.ts", "no result"], false]);
+  expect([body(c)[0], step(c, 6).words, v.trajReport().tabs.steps.live]).toEqual(["7 steps, 5 calls · no failures", ["Read", "src/calendar/part5.ts", "no result"], false]);
   const reads = v.stepsReads;
   for (let k = 0; k < 4; k++) { v.dsteps.at -= 20000; v.swant.at -= 20000; cx.everies.find((x) => x.ms === 120).fn(cx); }
   expect([v.stepsReads - reads, v.stepsBusy()]).toEqual([0, false]);
@@ -198,7 +198,7 @@ test("a read that fails says so, is not tried again while the tab stays, and is 
   frame(v, cx);
   call(agent());
   c = await read();
-  expect(body(c)[0]).toBe("15 steps, 12 calls · 1 failed · 4m 59s");
+  expect(body(c)[0]).toBe("15 steps, 12 calls · 1 failed · 12.3k tok · 4m 10s");
 });
 
 test("a read that began before the reader came back to the tab is read again, however late it ended", async () => {
@@ -229,7 +229,7 @@ test("a session that came from a session server, whose subagent records are copi
   v.dtab = "steps";
   call(agent());
   const c = await read();
-  expect([body(c)[0], v.trajReport().tabs.steps.file]).toEqual(["15 steps, 12 calls · 1 failed · 4m 59s", subPath(file)]);
+  expect([body(c)[0], v.trajReport().tabs.steps.file]).toEqual(["15 steps, 12 calls · 1 failed · 12.3k tok · 4m 10s", subPath(file)]);
 });
 
 test("a long run says how many of its steps are shown, and a transcript that is not on disk says so", async () => {
@@ -237,7 +237,7 @@ test("a long run says how many of its steps are shown, and a transcript that is 
   long.v.dtab = "steps";
   long.call(long.agent());
   let c = await long.read();
-  expect(body(c).slice(0, 2)).toEqual(["900 steps, 897 calls · no failures · 4m 59s", "Showing 200 of 900 steps"]);
+  expect(body(c).slice(0, 2)).toEqual(["900 steps, 897 calls · no failures · 12.3k tok · 4m 10s", "Showing 200 of 900 steps"]);
   expect(c.filter((e) => e[0] === "id" && /^th-traj-step-\d+$/.test(e[1])).length).toBe(200);
   const gone = await pane(PLACES[1], writeSession(dir, "gone", { sub: null }));
   gone.v.dtab = "steps";

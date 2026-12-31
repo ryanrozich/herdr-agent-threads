@@ -80,7 +80,7 @@ export function trajectory(s, turn, id = null) {
         result: id ? { call: id, end, failed: info?.f ?? null, ...(info?.o ? { out: info.o } : {}) } : null, start: at(info?.at), end };
       if (st.agent) {
         const a = id ? s.agents?.get(id) : null;
-        cell.subagent = { agent: a ? agentId(s, a) : null, state: a?.st ?? null, tokens: a?.tok ?? null, ms: a?.ms ?? null, steps: null };
+        cell.subagent = { agent: a ? agentId(s, a) : null, state: a?.st ?? null, tokens: a?.tok ?? null, ms: a?.ms ?? null, ...(a?.bg && a.ms == null ? { bg: true } : {}), steps: null };
       }
       step.cells.push(cell);
     });
