@@ -79,19 +79,34 @@ export function hasher() {
   };
   return { add, hex: () => hi.toString(16).padStart(8, "0") + lo.toString(16).padStart(8, "0") };
 }
-// One run of a job for all who ask while it is under way: share(start) gives the run's promise.
-// A run Herdr stopped never settles, and no catch or finally of it runs, so one older than ms is
-// taken for lost and the next to ask starts another.
+// One run of a job for all who ask while it is under way: share(start) gives its answer. A run ends
+// without a word when the pane that began it closes, or when Herdr stopped it: it never settles, and
+// no catch or finally of it runs. So the job is started anew, for those who wait too, by the next to
+// ask once the run is older than ms, and by share.again(), from a pane's 1 s timer after another one
+// closed (share.left). Never from the closing pane: what is asked of Herdr meanwhile ends with it.
 export function sharedRun(ms, now = Date.now) {
   let cur = null;
-  return (start) => {
-    if (cur && now() - cur.at < ms) return cur.run;
-    const mine = (cur = { at: now(), run: null });
-    const done = () => { if (cur === mine) cur = null; };
-    mine.run = start();
-    mine.run.then(done, done);
-    return mine.run;
+  const go = (c, start) => {
+    const n = (c.n = (c.n ?? 0) + 1);
+    Object.assign(c, { at: now(), start });
+    const over = (say) => (v) => { if (cur === c) cur = null; say(v); };
+    // A run that failed says so only when no newer one is out.
+    start().then(over(c.yes), (e) => { if (c.n === n) over(c.no)(e); });
   };
+  const share = (start) => {
+    if (!cur) {
+      const c = (cur = {});
+      c.ans = new Promise((yes, no) => Object.assign(c, { yes, no }));
+      go(c, start);
+      return c.ans;
+    }
+    const { ans } = cur;
+    if (now() - cur.at >= ms) go(cur, start);
+    return ans;
+  };
+  share.left = false;
+  share.again = () => { share.left = false; if (cur) go(cur, cur.start); };
+  return share;
 }
 // The order the names are hashed in, whatever order they come in.
 export const hashOrder = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
@@ -122,22 +137,26 @@ export function parseHello(stdout) {
 // The files the mod runs on a machine, by their path in the mod's folder: locate.sh, every
 // script in core/, image.sh (not run there yet, but kept in the hash so a later part needs no new
 // folder), and the session server, whose .js run there under Node: server/ and the core/ files
-// it imports (core/turns.js, its core/held.js, core/read.js, core/burn.js and core/senders.js for
+// it imports (core/turns.js, its core/held.js, core/again.js, core/together.js, core/read.js, core/burn.js and core/senders.js for
 // a session, core/ledger.js with its core/trajectory.js, core/words.js and core/ids.js for the
 // ledger op, core/thinking.js and core/steps.js with its core/timing.js for the thinking and
-// steps ops, core/atif.js for the export op, and core/pinfile.js for the pins op; the mod's other core/*.js run here only).
+// steps ops, core/atif.js for the export op, core/pinfile.js for the pins op, and core/locate.js
+// for the locate op; the mod's other core/*.js run here only).
 // test/remote-hello.test.js checks the list against the folders.
 export const REMOTE_FILES = [
   "locate.sh", "image.sh",
-  "core/atif.js", "core/burn.js", "core/calls.sh", "core/ends.pl", "core/extract-agy.jq", "core/extract-codex.jq", "core/extract-cursor.jq",
-  "core/extract-pi.jq", "core/extract.jq", "core/extract.sh", "core/held.js", "core/ids.js", "core/ledger.js", "core/lines.pl", "core/lines.sh",
+  "core/again.js", "core/atif.js", "core/burn.js", "core/calls.sh", "core/ends.pl", "core/extract-agy.jq", "core/extract-codex.jq", "core/extract-cursor.jq",
+  "core/extract-pi.jq", "core/extract.jq", "core/extract.sh", "core/held.js", "core/ids.js", "core/ledger.js", "core/lines.pl", "core/lines.sh", "core/locate.js",
   "core/opencode-calls-v2.sql", "core/opencode-calls.sql", "core/opencode-read-v2.sql", "core/opencode-read.sql",
-  "core/opencode.sh", "core/pinfile.js", "core/read.js", "core/remote.sh", "core/rpc.sh", "core/senders.js", "core/steps.js", "core/thinking.js", "core/timing.js", "core/trajectory.js", "core/turns.js", "core/words.js",
-  "server/daemon.js", "server/export.js", "server/exportrun.js", "server/extract.js", "server/follow.js", "server/image.js", "server/index.js", "server/nojq.js", "server/pins.js", "server/protocol.js", "server/rpc.js", "server/searchindex.js", "server/searchpush.js", "server/serve.js", "server/watch.js", "server/ws.js",
+  "core/opencode.sh", "core/pinfile.js", "core/read.js", "core/remote.sh", "core/rpc.sh", "core/senders.js", "core/steps.js", "core/thinking.js", "core/timing.js", "core/together.js", "core/trajectory.js", "core/turns.js", "core/words.js",
+  "server/agents-codex.js", "server/agents-opencode.js", "server/agents.js", "server/daemon.js", "server/export.js", "server/exportrun.js", "server/extract.js", "server/follow.js", "server/image.js", "server/index.js", "server/nojq.js", "server/pins.js", "server/protocol.js", "server/rpc.js", "server/searchindex.js", "server/searchpush.js", "server/serve.js", "server/watch.js", "server/ws.js",
 ];
 
 // Where the scripts for hash are kept on a machine whose home is home.
 export const coreDir = (home, hash) => `${home === "/" ? "" : home}/.cache/agent-threads/core-${hash}`;
+// The hash of the scripts in such a folder. After an update that can be the version before's (main.js
+// machineOf): a server run from it goes by this hash, and answers to no other.
+export const hashOfDir = (dir) => String(dir).split("/core-").at(-1);
 
 // Puts the scripts on a machine, in one exec with no input: sh -c BOOT sh <dir> <hash> <name>
 // <text> .... It writes only inside <dir>, which must be <home>/.cache/agent-threads/core-<hash>

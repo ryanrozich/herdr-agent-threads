@@ -8,11 +8,11 @@ Version 2 is for a client that is not the mod. Today it is version 1 with two st
 
 ## The golden file
 
-`test/fixtures/protocol/v1.golden` holds real request lines and the reply line each one got, for every op and for every error a request alone can cause (all but `read_failed` and `internal`, and `cancelled` and `timeout`, which need a request still in flight), first as lines and then over the WebSocket. `test/server-golden.test.js` sends the requests again and fails when a reply or a push differs, so a change to what the file covers shows as a diff of that file. The same test checks that this page has a section for every op and a row for every error code.
+`test/fixtures/protocol/v1.golden` holds real request lines and the reply line each one got, for every op and for every error a request alone can cause (all but `internal`, and `cancelled` and `timeout`, which need a request still in flight), first as lines and then over the WebSocket. `test/server-golden.test.js` sends the requests again and fails when a reply or a push differs, so a change to what the file covers shows as a diff of that file. The same test checks that this page has a section for every op and a row for every error code.
 
 To change the protocol: change the code, run `bun test/make-golden.js` to write the file again, read the diff, and change this page to match. The requests are the `STEPS` and `WS_STEPS` lists in `test/make-golden.js`, read against the short made-up transcript `test/fixtures/protocol/session.jsonl`.
 
-In the file a line starting `# ` is a note, `> ` is a request line, `< ` is its reply line and `! ` is a push that followed it. A line starting `= ` opens a WebSocket connection: the requests before the first one were sent as lines, and those after it as WebSocket messages. Three values differ by machine and are written as names: `$FILE` (the transcript's path), `$NODE` and `$PID` (in hello's reply). The server in the file has the run id `golden`, the hash `golden` and the WebSocket token `golden-token`.
+In the file a line starting `# ` is a note, `> ` is a request line, `< ` is its reply line and `! ` is a push that followed it. A line starting `= ` opens a WebSocket connection: the requests before the first one were sent as lines, and those after it as WebSocket messages. Four values differ by machine or run and are written as names: `$FILE` (the transcript's path), `$NODE` and `$PID` (in hello's reply) and `$NOW` (the clock in the reply of `agents`). The server in the file has the run id `golden`, the hash `golden` and the WebSocket token `golden-token`.
 
 ## Messages
 
@@ -86,6 +86,21 @@ Every op but `hello`, `cancel`, `unsubscribe` and `ack` names its session with t
 
 The server reads a session the first time it is named and keeps it in memory. The sessions it holds may take about 256 MiB of memory together. Past that it lets go of the one used longest ago first, but never of one used within the last minute, and never of the one used last. When a request that reads the file (`open`, `turns`, `follow`, a first page of `ledger` or `search`, a `turn` by an id the server does not hold) names a session it still holds, it reads on from where the last read ended, so what the file gained since is in the answer. A cursor from before that is answered as replaced (see "Cursors").
 
+### One of a session's agents
+
+`open`, `turns`, `turn`, `calls`, `detail`, `follow`, `search`, `ledger`, `image` and `thinking`, and over the WebSocket `subscribe` (the ops in `reads` of the `agents` entry in `capabilities`, revision 2), can read one of a Claude Code session's subagents or teammates as a session of its own. The request names the session as always and adds:
+
+| Field | Value |
+| --- | --- |
+| `agent` | The agent's id, as `agents` gives it. `null` or left out: the session itself. |
+| `run` | For an agent of a workflow run: the run's name. |
+
+The reply is what the op answers for any session, with cursors and tokens that are that agent's own. The first prompt, and any other one another agent sent, has the sender `peer`, with the name of the agent that started it (`main` for the session itself). In a teammate's session a prompt that a person typed to it has the sender `you`. What Claude Code puts around such a message for the model is left out, and an agent of a workflow run has the request to the run and its own task as one prompt. The header (`session`) names the agent in `agentRead`, which a session's own header does not have. A transcript that is not there, or is a link, answers `read_failed`.
+
+Whether the agent has ended is the `state` that `agents` gives, not its last turn's `done`: an agent of a workflow run mostly ends on a structured answer, with no closing text, and its last turn stays not done.
+
+A server from before revision 2 ignores `agent` in version 1 and answers for the session itself, so a client asks for the capability first.
+
 ## Cursors
 
 A cursor says how far a client has read:
@@ -150,6 +165,8 @@ Reply:
 | `steps` | `steps_max` |
 | `export` | `atif` (the version of the trajectory form, `ATIF-v1.7`), `max_min`, `max_max` |
 | `pins` | `limit` (the most pins a session has in the pane, 7) |
+| `locate` | `folders_max`, `args_max`, `text_max`, `choices_max` |
+| `agents` | `harnesses` (revision 3: whose sessions it lists the agents of; before that `claude` alone); `limit_default` and `limit_max` (how many agents, and how many runs, a reply lists: 200, and 500 at most); `reads` (revision 2: the ops that take `agent`, see "One of a session's agents") |
 | `subscribe` | `credits_default`, `credits_max`; `sv`, `max_q` (revision 2, which has `search`) |
 
 A server from before `capabilities` answers the fields above it only. A client that finds no `capabilities` treats every op in `ops` as revision 1, and sends neither `cancel` nor `deadline_ms`.
@@ -470,7 +487,7 @@ A step (`tr`) also has:
 | `call` | For a call: its id, for `calls` and `detail`. |
 | `out` | For a call: the first line of its result, when the reader kept one. |
 | `by` | For a `text` or a `reply`: the model response that wrote it. A string is that response's id, the key of its count in the turn's `usage` (which may not hold it: a response with no count); a number is its place among the turn's token counts (the values of `usage`, in order), for an agent whose session does not name a text's response. Left out when the session does not say. |
-| `sub` | For a subagent call: `{ "state", "tokens", "span" }`. `span` is the time in ms from the call's line to its result's, or `null` when either has no time; the row's `dur` is the subagent's own figure for its run where it gave one, which can be longer. A row from a server before `span` has none. |
+| `sub` | For a subagent call: `{ "state", "tokens", "span" }`. `span` is the time in ms from the call's line to its result's, or `null` when either has no time; the row's `dur` is the subagent's own figure for its run where it gave one, which can be longer. A row from a server before `span` has none. `"bg": true` (left out otherwise) marks one started in the background with no figure of its run: its `dur` is `null`, and the time from its call to its result is not its run's. |
 | `sender` | For a prompt from another agent, or one a sender rule marked: the sender's name, else `null`. |
 | `rule` | `true` for a prompt typed in the terminal that a sender rule marked as an agent's. A row from a server before this field has none. |
 | `notice` | `true` for a turn that started by itself (a task notification, a goal). |
@@ -629,6 +646,79 @@ A pin:
 | `seen` | How much of the turn the person had seen: `len`, the reply's length, and `fu`, its follow-ups. A longer reply is new to them. |
 | `anchor` | Where in the turn they were reading, in the pane's own names: `[part, place]`, or `["head"]` for the turn's heading. `place` may be `null`. Left out when the pane has no place for it, and then it is the turn's top. |
 
+### `locate`
+
+Answers which session an agent process is in, for a client that knows the process and not its transcript: the lookup a pane runs for its own terminal (`core/locate.js` `findSession`). The client says what it knows of the process, and the server looks at the processes and the agents' folders of its own machine and user. It opens no session (send `open` with what it found), writes nothing, and reads no process's environment.
+
+| Request field | Value |
+| --- | --- |
+| `harness` | Optional. The agent that runs: one of the `harness` values above. `null` when none does: the folder's Claude Code sessions are then only choices. |
+| `pid` | Optional. The process, an integer from 1 to 2,147,483,647. Without one, or with one that is gone, the session can still be named: by Claude Code's record of that `pid`, which stays after a process that was killed, by `argv`, or by `title`. When none of them names it, the folder's newest is a `guess`, with the `choices`. The same goes for a machine that does not tell how long the process has run, or which other agents run in the folder (no `ps`, `pgrep` or `lsof`). Codex is found by the files its processes hold open, so without `ps` or `lsof` a Codex session that `argv` does not name is `pending`. |
+| `folders` | Optional. The folder it runs in, then every other spelling of it (`/tmp/x` beside `/private/tmp/x`): at most 8 absolute paths. |
+| `argv` | Optional. Its command line, at most 256 strings. |
+| `title` | Optional. The terminal's title, which names OpenCode's session. |
+| `current`, `shown`, `left` | Optional, for a client that shows a session of this process already: its `id`, its file (an absolute path), and the file the client left for it when it came to it as a copy. |
+| `labels` | Optional boolean. With `false`, the choices of Claude Code and Codex have no `label`: the server reads the start of each file for one, which a client that draws no names can save. |
+
+Every text is at most 4,096 characters with no control character (hello's `text_max`; `folders_max` and `args_max` are the two counts). Anything else answers `bad_request`. Of `argv` only options and what they name are read, so a client puts an empty string in the place of an argument that breaks these rules, such as a long prompt.
+
+Reply, with every field always there and `null` where it says nothing:
+
+| Field | Value |
+| --- | --- |
+| `kind` | `found`; `pending` (the agent runs and has not written its session yet: watch `watch`, or ask again); `none`. |
+| `file`, `id` | The session, when found. A `pending` one can have its `id` already, as when the file `pi --session <path>` names is not there yet. An OpenCode file is `<database>#<session id>`: `open` takes the two halves as `db` and `oid`. |
+| `via` | What named it: `record` (Claude Code's own record of the process), `argv`, `attach` (a `claude --bg` session), `open file`, `daemon` (a file Codex's daemon holds), `title`, `folder` (the only agent there), `cwd` (the newest in the folder). |
+| `guess` | Whether another session could be the one. |
+| `unsure` | Whether it is a `guess` only because the server could not tell how long the process has run, or which other agents run in the folder. A client that sees more of the machine can look for itself then. |
+| `choices` | The sessions it could be, newest first, 20 at most (hello's `choices_max`): `{ "id", "file", "mtime", "size", "label" }`. `mtime` is the last write in milliseconds since 1970, `size` is in bytes or `null`, and `label` is the first 100 characters of the session's title or first prompt, or `null` when it has neither or they could not be read. For Claude Code and Codex only the first 256 KiB of the file are looked at. Empty when nothing is in doubt. |
+| `watch` | For `pending`: the folder its file will be written in. |
+| `moved`, `copied`, `left_id` | Claude Code goes on in a copy of a session under a new id after a login to another account. The session of the id in `current` is never a copy, however `shown` is spelled. `moved`: what was found is `shown`, gone on in a copy (or back in `left`). `copied` says how it was seen: `named` (the record names the copy), `left` (it still names the session that was left, `left_id`) or `back`. |
+| `tried` | What was looked at, in order, for a person: `{ "what", "detail", "ok" }`. With `at`, a time in milliseconds that ends the detail, for the client to write in its own clock. |
+
+`deadline_ms` and `cancel` end the scripts it runs. A script that ran too long, was killed, could not start or failed answers `read_failed`, never `none`. Only a `label` is left out instead.
+
+### `agents`
+
+Answers a session's subagents and teammates, and its workflow runs, from the files Claude Code keeps beside the transcript (`<session>/subagents`). For the `harnesses` of its entry in `capabilities`; any other `harness` answers `bad_request`. It asks nothing of the session the server holds, reads only the end of each agent's transcript, and reads a file again only once it has changed. A link in place of a transcript or of one of the folders is left out.
+
+Codex writes each subagent as a session of its own, a rollout file in the same day folders whose first line names the thread that started it. So for `codex` an agent has `file`, and is read as any session, by that file and with no `agent`. The list has the subagents of its subagents too, and no `runs`. Reviews and compactions, which Codex runs in threads of their own, are not among them, and neither are a subagent that was archived when its session was not (or the other way round) and one whose file Codex has compressed (`.jsonl.zst`). One taken back to an earlier point days after anything else of the session was written is listed with its older file.
+
+An OpenCode subagent is a session of its own too, in the same database, with the one that started it as its parent. For `opencode` an agent is read by its `id` as the `oid` and with no `agent`; the list again has the subagents of its subagents and no `runs`.
+
+| Request field | Value |
+| --- | --- |
+| `run` | Optional, for `claude` only. A workflow run's name, as `runs` gives it: the reply then has that run's agents and no `runs`. Letters, digits, `-` and `_`, at most 80. |
+| `limit` | Optional. How many agents and how many runs to list, the newest by the last write to their transcripts, from 1 to 500. 200 when not given. |
+
+Reply:
+
+| Field | Value |
+| --- | --- |
+| `now` | The server's clock, in milliseconds: how long ago a time in this reply was is counted from it, not from the client's clock. |
+| `agents` | The agents, newest first. A workflow run's are not among them. A reply that would be over the limit in bytes has fewer. |
+| `count` | How many there are in all. |
+| `states` | How many of all of them stand how: `{ "open", "done", "failed", "stopped" }`. |
+| `runs` | The workflow runs, newest first: `{ "run", "name", "state", "count", "states", "started", "at" }`. `name` is `null` when the files do not say it. `state` is `open`, `done`, `failed` or `stopped`; `count` is the run's agents and `states` how they stand, `started` when its first agent began (`null` when not known) and `at` when the last one wrote. |
+| `run_count` | How many runs there are in all. |
+
+An agent:
+
+| Field | Value |
+| --- | --- |
+| `id` | Its id. The ops in `reads` take it as `agent`, and so does `steps` for one that is not in a run. For `codex` its thread's id, which no op takes, and for `opencode` its session's, which the other ops take as `oid` with the same `db`. |
+| `file` | Only for `codex` (revision 3): its own transcript, an absolute path, which the other ops take as `file`. |
+| `kind` | `subagent`, `teammate` or `workflow` (an agent of a run). |
+| `name` | A teammate's name, a workflow agent's label, or what a subagent was started for. Its type, then its id, where the files have none. For `codex` the name its task was given, or its nickname, and for `opencode` its session's title. |
+| `type`, `color` | The agent type it was started as, and a teammate's colour by name. `null` when not known. |
+| `model`, `effort` | As its newest reply names them. `effort` is `null` when not known. |
+| `up` | The id of the agent that started it, or `null` when the session did. |
+| `call` | The id of the call that started it, or `null`. |
+| `state` | `done`, `failed` (its last message is an error of the API or a refusal, or its run says so), `stopped` (a person stopped it, or its run ended before it did) or `open`: nothing on disk says it ended. An `open` agent is at work only while the session is; in a session that has ended it was cut off. A teammate is `done` after each turn, and `open` again once it is written to. |
+| `started` | When its transcript begins, in milliseconds, or `null` when not known: a fork whose transcript begins with a copy of its caller's has none. |
+| `at` | When its last message was written, in milliseconds. |
+| `last` | What it said last, `{ "kind": "text", "name": null, "text" }`, or the call it made after that, `{ "kind": "call", "name", "text" }`: the first line, at most 200 characters. For one that failed it is the reason, when its file or database has one. `null` when it has done nothing yet. |
+
 ## Sender rules
 
 A sender rule marks a prompt typed in the terminal as a message from another agent, and names the sender. A client sends its rules as the list the mod keeps under `senders` in its settings file:
@@ -703,8 +793,9 @@ A push follows whenever the session is past the subscription's cursor (with `sea
 | `new` | Other transcripts appeared in the session's folder. | `fresh` (their paths) and `cursor`. |
 | `ended` | The transcript went away. | `cursor` and `missing: true`. With `search`, `cursor` is the subscription's own, and may be `null`. |
 | `matches` | Only for a subscription with `search`: its matches, or what changed in them. | See "A search's pushes". |
+| `failed` | Only for a subscription to one of a session's agents, forked from another, whose transcript is gone or cannot be read: which turns are the agent's own is not known. Sent once; the server keeps trying, and the turns come when it can read them. Not sent with `search`: such a subscription has no push until then. | `code` and `message`, as in an error reply. |
 
-After an `appended`, `updated`, `replaced` or `matches` push the subscription's cursor is the push's `ok.cursor`. `new` and `ended` leave it where it was. When an `appended` or `updated` push has a `next` that is not `null`, its turns did not all fit: pull the rest with `turns`, sending the push's `since` and that `next`.
+After an `appended`, `updated`, `replaced` or `matches` push the subscription's cursor is the push's `ok.cursor`. `new`, `ended` and `failed` leave it where it was. When an `appended` or `updated` push has a `next` that is not `null`, its turns did not all fit: pull the rest with `turns`, sending the push's `since` and that `next`.
 
 The server sends a push only while the connection has credit, that is while fewer than `credits` pushes are unacknowledged. What changes meanwhile is not queued one push per change: the next push, once there is credit, carries everything since the subscription's cursor.
 
@@ -804,7 +895,7 @@ An error reply has a `code` from this list, a `message` for a person, and `retry
 | `bad_version` | `no` | `v`, or every version in hello's `versions`, is not one the server speaks. The error's `versions` field lists those it has. For `ledger`: `lv` is not the server's ledger version. |
 | `unknown_op` | `no` | The server has no such op. |
 | `bad_cursor` | `restart` | A `next` token of `turns` or `ledger` from another server run, or from before the session was read again, or of a `detail` result or an `export` the server no longer keeps. Start the pull over. |
-| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `pins`: the pins file cannot be read or does not parse, and nothing is guessed from it, or the session's pins are over the reply limit. For `image`: the prompt's line or its images were not found, and `retry` is `no`. For `export`: it is too large for the server, and `retry` is `no`. |
+| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. With `agent`: that agent's transcript is not there. For `pins`: the pins file cannot be read or does not parse, and nothing is guessed from it, or the session's pins are over the reply limit. For `image`: the prompt's line or its images were not found, and `retry` is `no`. For `export`: it is too large for the server, and `retry` is `no`. |
 | `internal` | `later` | A fault in the server. |
 | `bad_token` | `no` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
 | `cancelled` | `no` | The request was ended by `cancel`, or its connection closed, or it was a `search` that a newer search on the same `stream` took the place of. |

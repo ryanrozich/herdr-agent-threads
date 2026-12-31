@@ -147,7 +147,7 @@ export function serve(env = {}) {
   let buf = "";
   let seq = 0;
   try {
-    proc = spawn("node", [join(serverDir, "serve.js")], { env: { ...process.env, HOME: home, ...env }, stdio: ["pipe", "pipe", "pipe"] });
+    proc = spawn("node", [join(serverDir, "serve.js")], { env: { ...ownEnv(home), ...env }, stdio: ["pipe", "pipe", "pipe"] });
     proc.on("error", () => {});
     proc.stdin.on("error", () => {});
     proc.stdout.setEncoding("utf8");
@@ -234,13 +234,13 @@ export function bigFixture(mb, mode = "real") {
   return out;
 }
 
+// This run's environment with a HOME of its own, and none of this computer's XDG folders: the
+// person's OpenCode sessions are under XDG_DATA_HOME, their search index under XDG_CACHE_HOME.
+export const ownEnv = (home) => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("XDG_"))), HOME: home });
+
 // The environment of a daemon in its own HOME: no XDG_RUNTIME_DIR, so the socket goes under the
 // HOME (or /tmp when that path is too long), and a short idle time.
-export function daemonEnv(home, idleMs = 2000) {
-  const env = { ...process.env, HOME: home, THREADS_SERVER_IDLE_MS: String(idleMs) };
-  delete env.XDG_RUNTIME_DIR;
-  return env;
-}
+export const daemonEnv = (home, idleMs = 2000) => ({ ...ownEnv(home), THREADS_SERVER_IDLE_MS: String(idleMs) });
 
 // The daemon as the mod starts it on a machine, a terminal's program: `sh core/rpc.sh --daemon`,
 // in the foreground of the process returned (sh hands over to node, so its pid is the daemon's).

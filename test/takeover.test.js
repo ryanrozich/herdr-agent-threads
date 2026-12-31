@@ -2,12 +2,15 @@
 // dock move it was written for is in dock-chat-keeps.test.js. The session is on machine m1, whose
 // answers are held back, so nothing a pane shows here came from a lookup of its own.
 import { test, expect, afterEach, setDefaultTimeout } from "bun:test";
-import { appendFileSync, copyFileSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { app, fakeMachine, fixture, H, makeCx, setup, Threads, unsliced } from "./render-harness.js";
 import { fakeServers } from "./server-route.js";
 import { TEST_LIMIT_MS } from "./limits.js";
 import { slug } from "../mods/agent-threads/session.js";
+import { piFolder } from "../mods/agent-threads/harness.js";
 
 setDefaultTimeout(TEST_LIMIT_MS);
 setup();
@@ -72,7 +75,7 @@ test("a session still being read is taken too, and the new pane reads on once th
   const w = machine();
   let asked = false;
   // The lookup is answered, the read of the turns is not.
-  H.rpcHook = async (on, req) => { if (req?.op !== "hello" && w.held) { asked = true; await w.held; } return w.serve(on, req); };
+  H.rpcHook = async (on, req) => { if (!["hello", "locate"].includes(req?.op) && w.held) { asked = true; await w.held; } return w.serve(on, req); };
   w.hold();
   H.hcWait = null;
   const a = open();
@@ -108,6 +111,53 @@ test("a pane a person opens shows what its own lookup finds, a guess too, and on
   expect(b.v.res.tried.find((x) => x.what === "Live session record").ok).toBe(false);
   // The other pane and its session are as they were.
   expect([a.v.sessions.map((s) => s.id), a.v.current().loaded, a.v.current().turns.length > 3]).toEqual([[ID], true, true]);
+});
+
+test("two terminals of an agent in one folder: the pane a person opens is not kept on the session the other pane shows", async () => {
+  // With two Pi terminals in a folder a lookup stays on the session its pane shows. A pane that took
+  // its session from another has not found it, so its lookup starts from none.
+  const bin = join(mkdtempSync(join(tmpdir(), "threads-two-pi-")), "bin");
+  mkdirSync(bin);
+  // Another Pi process in the folder, as pgrep and lsof tell it, and this one an hour old.
+  const real = execFileSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).trim();
+  for (const [name, does] of [["pgrep", "echo 4000001"], ["lsof", `echo 'n${CWD}'`], ["ps", `case "$*" in *etime*) echo 01:00:00 ;; *) exec ${real} "$@" ;; esac`]]) {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${does}\n`);
+    chmodSync(join(bin, name), 0o755);
+  }
+  const m = fakeMachine("m1", { path: `${bin}:${process.env.PATH}` });
+  const dir = piFolder(join(m.root, ".pi/agent/sessions"), CWD);
+  mkdirSync(dir, { recursive: true });
+  const session = (id, day) => {
+    const ts = `2026-11-${day}T10:00:00.000Z`;
+    writeFileSync(join(dir, `${ts.replace(/[:.]/g, "-")}_${id}.jsonl`), [
+      { type: "session", version: 3, id, timestamp: ts, cwd: CWD },
+      { type: "message", id: "a1", parentId: null, timestamp: ts, message: { role: "user", content: "Sort the shelf" } },
+    ].map((x) => `${JSON.stringify(x)}\n`).join(""));
+  };
+  session(ID, "20");
+  H.state = {
+    terminals: [{ address: "m1/t4", status: "idle", name: "pi" }],
+    panes: [{ pane: "p1", tab: "A", terminal: "m1/t4", program: { key: "pi", name: "Pi" } }, { pane: "p2", tab: "A", terminal: null, mod: "agent-threads" }, { pane: "p3", tab: "A", terminal: null, mod: "agent-threads" }],
+    props: { ...PROPS }, shared: {},
+  };
+  H.hcBy = { "m1/t4": JSON.stringify({ foreground: { name: "pi", argv: ["pi"], pid: PID, cwd: CWD }, cwd: CWD }) };
+  const a = open();
+  expect(await waitFor(() => quiet(a))).toBe(true);
+  const at = Date.now() / 1000;
+  utimesSync(join(dir, `2026-11-20T10-00-00-000Z_${ID}.jsonl`), at - 600, at - 600);
+  session(OTHER, "21");
+  a.v.resolve(a.cx);
+  expect(await waitFor(() => quiet(a))).toBe(true);
+  expect([a.v.current().id, a.v.res.guess]).toEqual([ID, true]);
+  const b = open();
+  expect(b.v.current()?.id).toBe(ID);
+  expect(await waitFor(() => quiet(b) && b.v.res.guess && !b.v.taken)).toBe(true);
+  expect(b.v.sessions.map((s) => s.id)).toEqual([OTHER]);
+  // From here on the pane has a session of its own and stays on it.
+  utimesSync(join(dir, `2026-11-20T10-00-00-000Z_${ID}.jsonl`), at + 5, at + 5);
+  b.v.resolve(b.cx);
+  expect(await waitFor(() => quiet(b))).toBe(true);
+  expect(b.v.current().id).toBe(OTHER);
 });
 
 test("a Chat a person opens soon after a move goes by its own lookup; the one the move opens keeps the session of the one that closed", async () => {

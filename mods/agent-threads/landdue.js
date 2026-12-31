@@ -32,3 +32,19 @@ export function landingDue(p, moved = false) {
   if (over) return null;
   return (moved && /\d:-?\d/.test(row)) || p.rowIndex(row) >= 0 ? st : null;
 }
+
+// Where the reader is in the list as Herdr last laid it out, for the list made again after a row's
+// drawing was stopped (rowCut): the top of the first turn's row, y px from the list's top edge,
+// landed in the next draw's own layout (landLate). With only that row's top asked for, a reader
+// deep in a tall part of an open reply was taken up to where the part starts. Null where no place is
+// noted (the pins, the outline): there it is the row's top. A wheel since that layout moved the
+// list, and the place with it. stay: it is the place kept for the reader (main.js stayDue), so older
+// turns that come in before that draw is laid out move with it still.
+// A landing left to that draw already goes there still, unless the wheel or a newer scroll ended it.
+export function cutPlace(p) {
+  const late = p.landLate;
+  if (late && late.wheels === (p.wheelN ?? 0) && late.landN === p.landN) return late;
+  const s = p.stay;
+  if (!s || p.rowIndex(s.head) < 0) return null;
+  return { key: s.head, y: s.headY - (p.offNow() - s.off), wheels: p.wheelN ?? 0, landN: p.landN, stay: true };
+}
