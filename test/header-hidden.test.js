@@ -133,17 +133,19 @@ test("a session held whole that has to let turns go counts the hidden ones among
 }, 60000);
 
 test("turns held apart from the newest ones count once, as the others not held", async () => {
-  const { v, s, look } = await opened(session(40, mail((k) => k % 5 === 0)));
+  const { v, cx, s } = await opened(session(40, mail((k) => k % 5 === 0)));
+  // Drawn, without the pane's own check after it: that lets go of a turn held apart with no pin on it.
+  const now = () => { draw(v, cx); return v.headerText(); };
   // 5, 10 and 12 stay beside the others: two of them hidden, one shown.
   v.trimmedAll(s, cutHead(s, 20, new Set([5, 10, 12].map((n) => s.turns[n - 1]))));
   expect([droppedOf(s), [...apartOf(s.turns).keys()]]).toEqual([20, [-15, -10, -8]]);
   const all = ["32 turns · 8 hidden", false];
-  expect([look(), hiddenDue(s)]).toEqual(all);
+  expect([now(), hiddenDue(s)]).toEqual(all);
   v.trimmedAll(s, cutHead(s, 5));
-  expect([look(), hiddenDue(s)]).toEqual(all);
+  expect([now(), hiddenDue(s)]).toEqual(all);
   dropApart(s, (t) => t.n === -20);
   putApart(s, { ...s.turns[0], n: 15 });
-  expect([look(), hiddenDue(s), apartOf(s.turns).size]).toEqual([...all, 3]);
+  expect([now(), hiddenDue(s), apartOf(s.turns).size]).toEqual([...all, 3]);
 }, 60000);
 
 // Turns 20, 40 and 60 are a relay's, with no reply.
