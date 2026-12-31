@@ -130,6 +130,13 @@ test("what the session that started it asks is the main agent's, and a person's 
   o.row("ses_a", "user", 4, { text: "Leave out the old ones" });
   o.row("ses_a", "user", 5, { text: again });
   expect(await from(o.path, "ses_a")).toEqual([["Find the rules", "peer", "main"], ["Leave out the old ones", "you", null], [again, "peer", "main"]]);
+  // A note of OpenCode's own before the agent's first prompt is none, and a command typed there is a person's.
+  o.add("ses_c", "ses_main", "Count", 1);
+  o.row("ses_c", "synthetic", 2, { text: "A note." });
+  o.row("ses_c", "user", 3, { text: "Count them" });
+  o.row("ses_c", "idle", 4, { outcome: "succeeded" });
+  o.row("ses_c", "shell", 5, { command: "ls", status: "exited" });
+  expect(await from(o.path, "ses_c")).toEqual([["Count them", "peer", "main"], ["!ls", "you", null]]);
   o.db.close();
 });
 
