@@ -150,7 +150,9 @@ export class TrajViewMethods {
     // Once a session is read, the ledger gives the rows it had (the transcript's before a pick, the
     // session's before a clear, the turns read so far) until the whole one's are built, over draws
     // of their own: the strip waits for those too. A session that grows keeps its turns' array.
-    this.tlWait = this.ledgerHeld(L) || L.whole !== (this.current()?.turns ?? null);
+    // And for the turns before the ones held of any of them, while they come (ledgerCut); where they
+    // do not come it is of the turns listed.
+    this.tlWait = this.ledgerHeld(L) || L.whole !== (this.current()?.turns ?? null) || this.ledgerCut(L)?.loading === true;
     if (this.tlWait) {
       // A build left from before is of the turns before the read, and would ask for a draw in
       // every frame of it (trajFrame) while nothing takes its steps. It is begun again after.
