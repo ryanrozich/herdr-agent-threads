@@ -12582,7 +12582,7 @@ export default class Threads extends View {
     else if (this.follow && rows.length && !this.scrollTo && this.view !== "pinned" && !this.outlined() && (rows !== this.endRows || slots !== this.endSlots)) this.askEnd();
     // And a reader anywhere else: what is on screen stays where it is.
     else if (this.stayDue(rows, slots)) { this.stayPut(rows, slots, cx); rows = this.rows(); slots = this.slotsMemo; }
-    const moved = this.scrollTo && heightsNew(this, this.endRows, this.endSlots);
+    const moved = this.scrollTo && heightsNew(this);
     this.endRows = rows;
     this.endSlots = slots;
     this.endAt = this.endLayout();
