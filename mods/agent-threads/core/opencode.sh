@@ -170,7 +170,7 @@ agents)
   # A look that fails (a locked database) is no answer.
   have=$(q "$db" "select name from sqlite_master where type='table' and name in ('session_v2','session_message','session_part','session','message');") || exit 3
   have=" $(printf '%s' "$have" | tr '\n' ' ') "
-  s=
+  s= wrote=0
   case $have in *" message "*) case $have in *" session "*) s=session ;; esac ;; esac
   case $have in *" session_message "*) case $have in *" session_v2 "*) s=session_v2 ;; esac ;; esac
   [ -n "$s" ] || exit 0
@@ -213,8 +213,17 @@ agents)
         when json_extract(data,'\$.error.name') = 'MessageAbortedError' then 'stopped' when json_extract(data,'\$.error.name') is not null then 'failed'
         when json_extract(data,'\$.time.completed') is not null and coalesce(json_extract(data,'\$.finish'), 'tool-calls') <> 'tool-calls' then 'done' else 'open' end
       from message where session_id = s.id and json_valid(data) order by time_created desc, id desc limit 1), 'open')"
+    # Its row's time moves with a prompt, and not with what is written after that: a message and its
+    # parts have times of their own. The newest message's are asked for, by its index and theirs.
+    newest="from message where session_id = s.id order by time_created desc, id desc limit 1"
+    for k in message part; do
+      timed=$(q "$db" "select count(*) from pragma_table_info('$k') where name = 'time_updated';") || exit 3
+      [ "$timed" = 1 ] || continue
+      if [ $k = message ]; then wrote="$wrote, coalesce((select time_updated $newest), 0)"
+      else wrote="$wrote, coalesce((select max(time_updated) from part where message_id = (select id $newest)), 0)"; fi
+    done
     # Nothing is replaced where there is nothing to look for.
-    state="replace($state, case when s.time_updated < $cut then 'open' else '' end, 'stopped')"
+    state="replace($state, case when max(s.time_updated, $wrote) < $cut then 'open' else '' end, 'stopped')"
     model=$(said modelID) effort=$(said variant) agent="coalesce(k.agent, $(said agent))"
     items="select m.n, p.id o, p.data v from (select id, row_number() over (order by time_created, id) n from message where session_id = k.id and $role = 'assistant' order by n desc limit 3) m join part p on p.message_id = m.id where json_valid(p.data)"
     name="json_extract(v,'\$.tool')"
@@ -223,7 +232,7 @@ agents)
   kids="with recursive kin(id) as (select id from $s where parent_id = '$sid'
         union select s.id from $s s join kin on s.parent_id = kin.id),
       k as (select s.id, s.parent_id up, s.title, $(col agent) agent, $(col model) model, s.time_created t0,
-        max(s.time_updated, coalesce($(col time_idle), 0), coalesce($(col time_busy), 0)) t, $state state
+        max(s.time_updated, coalesce($(col time_idle), 0), coalesce($(col time_busy), 0), $wrote) t, $state state
       from kin join $s s on s.id = kin.id where s.id <> '$sid' order by t desc, s.id limit"
   # Both at one moment.
   q "$db" "begin;
