@@ -3,7 +3,7 @@
 // keyboard goes to the pane beside it. A side pane that closed itself then left the next close key
 // to the terminal, whose program Herdr ends without asking. Made-up sessions only.
 import { expect, test } from "bun:test";
-import { fixture, H, makeCx, pane, settle, setup, Threads, unsliced } from "./render-harness.js";
+import { fixture, H, keyEv, makeCx, pane, settle, setup, Threads, unsliced } from "./render-harness.js";
 
 setup();
 
@@ -32,7 +32,6 @@ async function world(...views) {
   w.close = (id) => {
     const i = w.open().indexOf(id);
     H.state.panes = H.state.panes.filter((p) => p.pane !== id);
-    for (const m of Object.values(MAPS)) if (H.state.shared[m]?.t4?.pane === id) H.state.shared[m] = {};
     if (H.focusNow?.pane === id) w.keys(w.open()[Math.min(i, w.open().length - 1)]);
   };
   // Ctrl+Shift+X: the pane with the keyboard closes.
@@ -92,11 +91,34 @@ test("the Chat closed while the keyboard is on the terminal takes its side panes
   expect(w.ticks()).toEqual(["p3", "p4"]);
 });
 
-test("a moment in which Herdr names no pane is no reason to go", async () => {
+for (const [says, focus] of [["no pane", () => null], ["a terminal in a window over the panes", () => ({ pane: null, terminal: "t9" })], ["the pane that just closed", (id) => ({ pane: id, terminal: null })]]) {
+  test(`while Herdr still names ${says}, no side pane goes`, async () => {
+    const w = await world("trajectory", "pinned");
+    for (const next of ["p3", "p4"]) {
+      const id = w.closeKey();
+      const now = H.focusNow;
+      expect(now.pane).toBe(next);
+      // The first look after the close comes before the keyboard has moved.
+      H.focusNow = focus(id);
+      expect(w.ticks()).toEqual([]);
+      H.focusNow = now;
+      expect(w.ticks()).toEqual([]);
+    }
+    w.keys("p1");
+    expect(w.ticks()).toEqual(["p4"]);
+  });
+}
+
+test("v in a Pinned column whose Chat closed goes to the terminal, and the column goes", async () => {
   const w = await world("pinned");
   w.closeKey();
   expect(w.ticks()).toEqual([]);
-  for (const none of [null, { pane: null, terminal: "t9" }]) { H.focusNow = none; expect(w.ticks()).toEqual([]); }
+  const [col] = w.side;
+  H.state.props = col.props;
+  const at = H.log.length;
+  col.v.key(keyEv("v"), col.cx);
+  col.cx.flush(50);
+  expect(H.log.slice(at).filter(([k, n]) => k === "run" && n === "pane.focus").map((x) => x[2].pane ?? x[2].terminal)).toEqual(["p1"]);
   w.keys("p1");
   expect(w.ticks()).toEqual(["p3"]);
 });

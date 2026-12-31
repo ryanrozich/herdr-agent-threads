@@ -511,6 +511,7 @@ test("the Inspector the Chat split off still closes with its Chat", async () => 
   chatOpens();
   v.poll(cx);
   chatCloses();
+  H.focusNow = { pane: "p1", terminal: "t4" };
   v.poll(cx);
   expect(runs("pane.close")).toEqual([{ pane: "p9" }]);
 });

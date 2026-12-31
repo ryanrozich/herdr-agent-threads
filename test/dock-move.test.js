@@ -341,6 +341,7 @@ test("a side pane does not close itself for its Chat's absence while a move is u
   insp.v.autoPinned(insp.cx);
   expect(runs({ from }, "pane.close")).toEqual([]);
   H.state.shared[MOVES] = {};
+  H.focusNow = { pane: "p1", terminal: "t4" };
   insp.v.autoPinned(insp.cx);
   expect(runs({ from }, "pane.close")).toEqual([{ pane: "p3" }]);
 });
