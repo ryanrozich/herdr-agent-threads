@@ -139,11 +139,16 @@ held as (
   from msgs m, json_each(m.data,'$.content') c where m.type = 'assistant'
   union all
   -- A shell command is a call, by its row's id (opencode-calls-v2.sql). Its times and outcome show only
-  -- when it ended before what comes after it (done, above).
-  select n, seq, id, data, 0, case when json_extract(data,'$.status') <> 'running' and (nt is null or json_extract(data,'$.time.completed') <= nt)
-      then json_object('type', 'tool', 'name', 'shell', 'id', id, 'time', json_extract(data,'$.time'), 'state', json_object('status', 'completed', 'metadata', json_object('exit', json_extract(data,'$.exit'))))
-    else json_object('type', 'tool', 'name', 'shell', 'id', id, 'state', json_object('status', json_extract(data,'$.status'))) end
-  from win where type = 'shell'),
+  -- when it ended before its turn did (over: the row after it, or the end of the turn it was typed in).
+  -- One that ran on is over for the reader, which cannot come back to it, with no time and no outcome.
+  select n, seq, id, data, 0, json_patch(json_object('type', 'tool', 'name', 'shell', 'id', id), case
+    when status <> 'running' and ended is not null and ended <= coalesce(over, ended)
+      then json_object('time', json_extract(data,'$.time'), 'state', json_object('status', 'completed', 'metadata', json_object('exit', json_extract(data,'$.exit'))))
+    else json_object('state', json_object('status', case when over is null then status else 'completed' end)) end)
+  from (select w.n, w.seq, w.id, w.data, json_extract(w.data,'$.status') status, json_extract(w.data,'$.time.completed') ended,
+    case when w.nt is null and not exists (select 1 from done d where d.un = w.n and d.how = 'go') then null
+      else min(coalesce(w.nt, 9e18), coalesce((select d.at from done d where d.un = w.n and d.how = 'go'), 9e18)) end over
+    from win w where w.type = 'shell')),
 items as (
   select un, seq, id, ord, json_extract(v,'$.type') ty, v,
     json_extract(data,'$.finish') not in ('tool-calls','unknown','length') and json_extract(data,'$.error') is null ans

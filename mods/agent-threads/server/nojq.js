@@ -660,6 +660,7 @@ function agyReply(l, emit) {
   const at = get(l, "created_at");
   for (const [key, v] of entries) {
     if (!isObj(v)) continue;
+    if (typeof s === "number" && typeof key === "string") throw new JqError("number and string cannot be added");
     emit({ k: "u", n: alt(() => get(v, "name"), () => "tool"), ...(typeof s === "number" ? { id: `s${interp(s)}.${interp(key)}`, r: `r${interp(s + 1 + key)}` } : {}), ...(truthy(at) ? { ts: at } : {}) });
   }
   if (alt(() => get(l, "input_tokens"), () => get(l, "output_tokens"), () => get(l, "cache_read_tokens")) !== null) {

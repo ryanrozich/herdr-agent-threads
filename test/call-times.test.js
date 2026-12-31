@@ -122,8 +122,8 @@ test("OpenCode 2.x: a typed shell command has its times and its outcome once it 
     return s.turns.map((t, i) => ledgerTurn(s, t, i, i === s.turns.length - 1, {}).head.steps.filter((r) => r.tool).map((r) => [r.start, r.dur, r.lk, resultText(r)])[0]);
   };
   expect(shell(["exited", 0], ["exited", 2], ["running"])).toEqual([[0, 250, "tool", "ok"], [0, 250, "failed", "failed"], [null, null, "running", "Running, no result yet"]]);
-  // It ran on while another turn came: nothing is said of its times.
-  expect(shell(["running"], ["exited", 0])[0].slice(0, 2)).toEqual([null, null]);
+  // It ran on while another turn came: no times, and its own read says what came of it.
+  expect(shell(["running"], ["exited", 0])[0]).toEqual([null, null, "tool", "not recorded"]);
 });
 
 // A finished call with no time to use: its end is missing or before its start (the clock was set
