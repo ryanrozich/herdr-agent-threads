@@ -12,6 +12,7 @@
 #   opencode.sh calls <db> <session> <call id>...   those calls' input and output, as calls.sh prints them
 #   opencode.sh bytes <db> <session>                how many bytes the session's own messages and parts take
 #   opencode.sh has <db> <session>                  1 when the session has a message in either layout, else 0
+#   opencode.sh agents <db> <session> [max]         the sessions it started and those started, a line each (see there)
 # OpenCode 2.x keeps sessions in session_v2 and session_message, and 1.x in session, message and
 # part. The tables decide which: 2.x copies 1.x sessions into its own tables and stops writing
 # the old ones. 1.19 already has an empty session_message, so it takes both.
@@ -154,6 +155,69 @@ bytes | has)
   # octet_length takes a text's length without reading the text. sqlite3 has it from 3.43; an
   # older one reads each of the session's rows for it.
   total "octet_length(data)" 2>/dev/null || total "length(cast(data as blob))" ;;
+agents)
+  # The sessions this one started, and those they started: first how many there are in each
+  # state, then the newest <max> of them, a line each, with what each did last. By the index on
+  # parent_id, so the other sessions are not read.
+  db=$1 sid=$2 max=${3:-200}
+  case $sid in "" | *[!0-9A-Za-z_-]*) echo "bad session id" >&2; exit 2 ;; esac
+  case $max in "" | *[!0-9]*) echo "bad limit" >&2; exit 2 ;; esac
+  [ -f "$db" ] || exit 0
+  # A look that fails (a locked database) is no answer.
+  have=$(q "$db" "select name from sqlite_master where type='table' and name in ('session_v2','session_message','session_part','session','message');") || exit 3
+  have=" $(printf '%s' "$have" | tr '\n' ' ') "
+  s=
+  case $have in *" message "*) case $have in *" session "*) s=session ;; esac ;; esac
+  case $have in *" session_message "*) case $have in *" session_v2 "*) s=session_v2 ;; esac ;; esac
+  [ -n "$s" ] || exit 0
+  cols=" $(q "$db" "select name from pragma_table_info('$s');" | tr '\n' ' ') "
+  # A column an older version's table does not have is null.
+  col() { case $cols in *" $1 "*) printf 's.%s' "$1" ;; *) printf null ;; esac; }
+  # The first line, and the words, of a text or of a call's input.
+  words="substr(ltrim(json_extract(v,'\$.text'), char(9,10,13,32)), 1, 4096)"
+  input="coalesce($(for k in description command filePath path pattern query url prompt; do printf "json_extract(v,'\$.state.input.%s')," "$k"; done)null)"
+  if [ "$s" = session_v2 ]; then
+    parts=
+    case $have in *" session_part "*) parts="union all select m.seq, p.ordinal, p.data from session_message m join session_part p on p.message_id = m.id where m.id in (select id from session_message where session_id = k.id and type = 'assistant' order by seq desc limit 3)" ;; esac
+    newest="(select type from session_message where session_id = s.id and type in ('user','assistant','idle') order by seq desc limit 1)"
+    ended="coalesce($(col idle_outcome), (select json_extract(data,'\$.outcome') from session_message where session_id = s.id and type = 'idle' order by seq desc limit 1), 'succeeded')"
+    # Busy while its last start is newer than its last end; by its messages where neither is kept.
+    state="case when coalesce($(col time_idle), -1) < $(col time_busy) or ($(col time_busy) is null and coalesce($newest, '') <> 'idle') then 'open'
+      else case $ended when 'interrupted' then 'stopped' when 'failed' then 'failed' else 'done' end end"
+    said="(select json_extract(data,'\$.%s') from session_message where session_id = k.id and type = 'assistant' order by seq desc limit 1)"
+    model="coalesce($(printf "$said" model.id), json_extract(k.model,'\$.id'))"
+    effort="nullif(coalesce($(printf "$said" model.variant), json_extract(k.model,'\$.variant')), 'default')"
+    agent="coalesce(k.agent, $(printf "$said" agent))"
+    items="select m.seq n, c.key o, c.value v from (select seq, data from session_message where session_id = k.id and type = 'assistant' order by seq desc limit 3) m, json_each(m.data,'\$.content') c $parts"
+    name="json_extract(v,'\$.name')"
+  else
+    # 1.x: the last message ended the run, or it goes on.
+    newest="(select case when json_extract(data,'\$.role') <> 'assistant' then 'open'
+        when json_extract(data,'\$.error.name') = 'MessageAbortedError' then 'stopped' when json_extract(data,'\$.error.name') is not null then 'failed'
+        when json_extract(data,'\$.time.completed') is not null and coalesce(json_extract(data,'\$.finish'), 'tool-calls') <> 'tool-calls' then 'done' else 'open' end
+      from message where session_id = s.id order by time_created desc, id desc limit 1)"
+    state="coalesce($newest, 'open')"
+    said="(select json_extract(data,'\$.%s') from message where session_id = k.id and json_extract(data,'\$.role') = 'assistant' order by time_created desc, id desc limit 1)"
+    model=$(printf "$said" modelID) effort=$(printf "$said" variant) agent="coalesce(k.agent, $(printf "$said" agent))"
+    items="select m.n, p.id o, p.data v from (select id, row_number() over (order by time_created, id) n from message where session_id = k.id and json_extract(data,'\$.role') = 'assistant' order by n desc limit 3) m join part p on p.message_id = m.id"
+    name="json_extract(v,'\$.tool')"
+  fi
+  kids="with recursive kin(id) as (select id from $s where parent_id = '$sid'
+        union select s.id from $s s join kin on s.parent_id = kin.id),
+      k as (select s.id, s.parent_id up, s.title, $(col agent) agent, $(col model) model, s.time_created t0,
+        max(s.time_updated, coalesce($(col time_idle), 0), coalesce($(col time_busy), 0)) t, $state state
+      from kin join $s s on s.id = kin.id where s.id <> '$sid' order by t desc, s.id limit"
+  q "$db" "$kids -1)
+    select json_object('count', count(*), 'open', coalesce(sum(state = 'open'), 0), 'done', coalesce(sum(state = 'done'), 0),
+      'failed', coalesce(sum(state = 'failed'), 0), 'stopped', coalesce(sum(state = 'stopped'), 0)) from k;
+    $kids $max)
+    select json_object('id', id, 'up', nullif(up, '$sid'), 'title', substr(title, 1, 1000), 'agent', $agent, 'model', $model, 'effort', $effort,
+      'state', state, 'started', t0, 'at', t, 'last', json((select case json_extract(v,'\$.type')
+          when 'text' then json_object('kind', 'text', 'text', $words)
+          else json_object('kind', 'call', 'name', $name, 'text', substr($input, 1, 4096)) end
+        from ($items) where json_extract(v,'\$.type') = 'tool' or (json_extract(v,'\$.type') = 'text' and $words <> '')
+        order by n desc, o desc limit 1)))
+    from k order by t desc, id;" ;;
 calls)
   # Level 3: the tool calls with these ids, from 2.x's session_message table when it has the
   # session, else from 1.x's part table (2.x copies 1.x sessions, and 1.19 has both tables).
@@ -189,6 +253,6 @@ calls)
     -cmd ".parameter set :ids '[$ids]'" -cmd ".parameter set :cap $cap" -cmd ".parameter set :mark $mark" \
     -cmd ".parameter set :off $off" -cmd ".parameter set :page $page" -cmd ".parameter set :args $args" "$db" < "$here/$sql" ;;
 *)
-  echo "usage: opencode.sh db|sessions|peers|read|seek|calls|bytes|has ..." >&2
+  echo "usage: opencode.sh db|sessions|peers|read|seek|calls|bytes|has|agents ..." >&2
   exit 2 ;;
 esac

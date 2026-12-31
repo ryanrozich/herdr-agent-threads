@@ -102,7 +102,7 @@ export const IMAGE_PAGE_MAX = 720000;
 export const AGENTS_DEFAULT = 200;
 export const AGENTS_MAX = 500;
 // Whose sessions it can list the agents of.
-export const AGENTS_OF = ["claude", "codex"];
+export const AGENTS_OF = ["claude", "codex", "opencode"];
 // The ops that read one of those agents' own transcript as a session, when a request names the
 // session as always and, beside it, the agent (and the run it belongs to). Over the WebSocket
 // subscribe does too.
@@ -369,7 +369,7 @@ export function check(req) {
       return onName(req);
     case "agents":
       if (!AGENTS_OF.includes(req.harness)) return bad("this agent's subagents have no transcript to read");
-      if (!req.file.endsWith(".jsonl")) return bad("file must be a session's .jsonl");
+      if (req.harness !== "opencode" && !req.file.endsWith(".jsonl")) return bad("file must be a session's .jsonl");
       if (req.run != null && !(isStr(req.run) && AGENT_ID.test(req.run))) return bad("run must name a workflow run");
       if (req.run != null && !keepsSteps(req.harness)) return bad("this agent has no workflow runs");
       return req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= AGENTS_MAX) ? bad(`limit must be an integer 1..${AGENTS_MAX}`) : null;

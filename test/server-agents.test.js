@@ -245,5 +245,5 @@ test("the request's fields are checked, and hello names the op and its bounds", 
   for (const run of ["", "../x", "a/b", 3]) expect(why({ run })).toContain("run");
   for (const limit of [0, AGENTS_MAX + 1, 1.5, "3"]) expect(why({ limit })).toContain("limit");
   expect(why({ agent: "a1" })).toContain("unknown field");
-  expect(capabilities().agents).toEqual({ rev: 3, harnesses: ["claude", "codex"], limit_default: AGENTS_DEFAULT, limit_max: AGENTS_MAX, reads: AGENT_READS });
+  expect(capabilities().agents).toEqual({ rev: 3, harnesses: ["claude", "codex", "opencode"], limit_default: AGENTS_DEFAULT, limit_max: AGENTS_MAX, reads: AGENT_READS });
 });

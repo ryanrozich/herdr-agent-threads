@@ -646,6 +646,8 @@ Answers a session's subagents and teammates, and its workflow runs, from the fil
 
 Codex writes each subagent as a session of its own, a rollout file in the same day folders whose first line names the thread that started it. So for `codex` an agent has `file`, and is read as any session, by that file and with no `agent`. The list has the subagents of its subagents too, and no `runs`. Reviews and compactions, which Codex runs in threads of their own, are not among them, and neither are a subagent that was archived when its session was not (or the other way round) and one whose file Codex has compressed (`.jsonl.zst`). One taken back to an earlier point days after anything else of the session was written is listed with its older file.
 
+An OpenCode subagent is a session of its own too, in the same database, with the one that started it as its parent. For `opencode` an agent is read by its `id` as the `oid` and with no `agent`; the list again has the subagents of its subagents and no `runs`.
+
 | Request field | Value |
 | --- | --- |
 | `run` | Optional, for `claude` only. A workflow run's name, as `runs` gives it: the reply then has that run's agents and no `runs`. Letters, digits, `-` and `_`, at most 80. |
@@ -666,10 +668,10 @@ An agent:
 
 | Field | Value |
 | --- | --- |
-| `id` | Its id. The ops in `reads` take it as `agent`, and so does `steps` for one that is not in a run. For `codex` its thread's id, which no op takes. |
+| `id` | Its id. The ops in `reads` take it as `agent`, and so does `steps` for one that is not in a run. For `codex` its thread's id, which no op takes, and for `opencode` its session's, which the other ops take as `oid` with the same `db`. |
 | `file` | Only for `codex` (revision 3): its own transcript, an absolute path, which the other ops take as `file`. |
 | `kind` | `subagent`, `teammate` or `workflow` (an agent of a run). |
-| `name` | A teammate's name, a workflow agent's label, or what a subagent was started for. Its type, then its id, where the files have none. For `codex` the name its task was given, or its nickname. |
+| `name` | A teammate's name, a workflow agent's label, or what a subagent was started for. Its type, then its id, where the files have none. For `codex` the name its task was given, or its nickname, and for `opencode` its session's title. |
 | `type`, `color` | The agent type it was started as, and a teammate's colour by name. `null` when not known. |
 | `model`, `effort` | As its newest reply names them. `effort` is `null` when not known. |
 | `up` | The id of the agent that started it, or `null` when the session did. |
