@@ -354,7 +354,7 @@ test("the Chat goes to that item at that height, by its turn's number in the new
 const seen = (p) => ({ sessions: p.v.sessions.length, si: p.v.sel ? Number(p.v.sel.split(":")[0]) : null, turn: turnAt(p, p.v.sel), follow: Boolean(p.v.follow) });
 // The terminal goes on in another session, as after a /clear.
 async function cleared(p) {
-  p.v.pinned = session(7, { id: "0a1b2c3d-0000-4000-8000-0000000000b7" });
+  p.v.pinned = session(7, { id: "00000000-0000-4000-8000-0000000000b7" });
   p.v.resolve(p.cx);
   expect(await until(() => p.v.sessions.length === 2 && p.v.sessions.every((s) => s.loaded) && !p.v.openActive())).toBe(true);
 }
