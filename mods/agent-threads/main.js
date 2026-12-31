@@ -15886,7 +15886,7 @@ export default class Threads extends View {
     if (!this.trajPane) this.trajOpen = Boolean(this.trajPaneOpen());
     if (!this.trajPane && !this.trajOpen) return false;
     // The row a dock move left goes first: a turn picked in the Chat since then is taken over it.
-    if (this.dockSaw) this.dockSeat();
+    if (this.dockSaw && this.dockSeat()) return false;
     const map = shared(SEL_KEY) ?? {};
     const e = map[this.terminal];
     const from = this.trajPane ? "chat" : "trajectory";
@@ -15931,7 +15931,7 @@ export default class Threads extends View {
     }
     // A Chat a dock move opened is on its newest turn first: sent, it would take the Inspector off
     // its row.
-    if (!this.trajPane && this.keepDue()) return false;
+    if (this.keepDue()) return false;
     const mine = this.trajPane ? this.turnOfRow(this.tsel) : this.sel;
     // Sent again when another turn comes in under the same number (its id), and not before the
     // turn is read: an entry with no id is left by the other pane.
