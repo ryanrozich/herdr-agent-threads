@@ -53,13 +53,15 @@ test("two wait, and the next link's pane closes too: the last one asks in its ow
   const { a, rest: [b, c] } = await waiting(2);
   a.v.close();
   second(b);
-  await sleep(50);
+  // Held open before anything else can run: up within the first wait, nobody would wait for it any more.
+  for (let i = 0; i < 20 && !link(); i++) await null;
   const next = link();
+  next.settle = () => {};
+  await sleep(50);
   expect([next.owner === b.v, c.v.linkWaits.length, next.waiters.length]).toEqual([true, 1, 2]);
   second(c);
   await sleep(50);
   expect([link() === next, c.v.linkWaits.length, next.waiters.length]).toEqual([true, 0, 3]);
-  next.settle = () => {};
   b.v.close();
   second(c);
   await sleep(50);
