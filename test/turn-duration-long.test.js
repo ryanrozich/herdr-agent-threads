@@ -66,6 +66,15 @@ test("a background wake-up's time is added to its turn, from the first line that
   expect(mins(session(...first, wake(at(35), "task-notification"), text(at(40)), took(at(40), 10)))).toEqual([2, 10]);
 });
 
+test("a Stop hook sends Claude back, or a notice comes into a scheduled tick's work: a time from where that work began is right", () => {
+  const back = [ask(at(0)), { ...text(at(4)), a: 1 }, stop(at(4)), call(at(5)), call(at(8))];
+  expect(mins(session(...back, ask(at(9), "And the taxes"), text(at(20)), stop(at(20)), took(at(20), 20)))).toEqual([4, 20]);
+  expect(mins(session(...back, ask(at(9), "And the taxes"), text(at(20)), stop(at(20)), took(at(20), 240)))).toEqual([4, 20]);
+  const tick = [ask(at(0)), text(at(1)), took(at(1), 1), { k: "w", o: "scheduled", ts: at(10) }, call(at(11)), text(at(19)), wake(at(20), "task-notification"), text(at(25)), stop(at(25))];
+  expect(mins(session(...tick, took(at(25), 15))).at(-1)).toBe(15);
+  expect(mins(session(...tick, took(at(25), 240))).at(-1)).toBe(15);
+});
+
 test("a second line with no prompt between counts from the first", () => {
   expect(mins(session(ask(at(0)), text(at(5)), stop(at(5)), took(at(5), 5), text(at(7)), stop(at(7)), took(at(7), 240)))).toEqual([7]);
 });
@@ -80,5 +89,10 @@ test("a session read from its end, whose first row has no time: the next prompt'
 });
 
 test("lines with no time are taken as given", () => {
+  expect(mins(session(ask(at(0)), text(at(5)), took(undefined, 240)))).toEqual([240]);
   expect(mins(session({ k: "p", o: "human", t: "Check the cart totals" }, text(undefined), { k: "d", ms: 240 * MIN, c: 1 }))).toEqual([240]);
+});
+
+test("a line stamped before its prompt gives no time below nothing", () => {
+  expect(mins(session(ask(at(5)), text(at(5)), took(at(4), 240)))).toEqual([0]);
 });

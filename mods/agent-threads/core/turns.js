@@ -57,7 +57,7 @@ export function newSession(id, file, on = null) {
     ...(on ? { on } : {}),
     id, file, offset: 0, size: null, head: null, title: null, agentName: null, turns: [], seg: null, startedAt: null,
     open: [], pendingCmd: null, pendingSelf: null, clearAt: null, followActive: false, followSince: null, version: 0,
-    ctx: null, settled: 0, anchor: null, clock: null, since: null, from: null, guess: null,
+    ctx: null, settled: 0, anchor: null, clock: null, since: null, from: null, back: false, guess: null,
     // Subagents (Claude Code): each one's state by its call's id and by its agent id, from its
     // launch result ("r") and its task notification ("n"): running, completed, failed,
     // stopped or killed, with the notification's time and tokens.
@@ -510,7 +510,11 @@ function addStep(s, turn, name, id = null, e = null, owner = turn) {
 
 // A model turn starts: an "s" estimates its time from here. s.from: the earliest that the time a
 // "d" gives can have begun. That is here, or where the work began that this comes into (going).
+// s.back: work goes on though its row has ended (a Stop hook sent Claude back, or a notice ended
+// the row of a scheduled tick).
+const goingOn = (s) => s.open.length > 0 || s.followActive || s.back;
 function startModelTurn(s, e, going) {
+  s.back = false;
   s.since = e.ts ? Date.parse(e.ts) : null;
   if (!going || s.from == null) s.from = s.since;
   s.guess = null;
@@ -534,7 +538,7 @@ function endRow(t) {
 function openRow(s, e) {
   // Later events go to the new row, so an open row with its reply has nothing more to come.
   const above = s.turns[s.turns.length - 1];
-  const going = s.open.length > 0 || s.followActive;
+  const going = goingOn(s);
   if (above) foldNote(above);
   s.open = s.open.filter((t) => {
     if (!hasReply(t)) return true;
@@ -591,6 +595,7 @@ function linkAnswer(s, cur) {
 
 // Every open row is done: the shared end of "d" and "s".
 function closeOpen(s, cur, end, e) {
+  s.back = false;
   foldNote(cur);
   for (const t of s.open) {
     t.done = true;
@@ -679,7 +684,7 @@ function applyOne(s, e) {
       // One that lands while only work that started by itself is open keeps its own row too.
       const note = e.o === "task-notification" && onlySelf(s);
       if (OWN_ROW.has(e.o) || !cur || note) {
-        if (note) endSelf(s);
+        if (note) { s.back = goingOn(s); endSelf(s); }
         const row = openRow(s, e);
         clockStart(s, row, e);
         // The loading chart counts each prompt a person typed, by the rule "So far" counts
@@ -695,7 +700,7 @@ function applyOne(s, e) {
         cur.latestParts = [];
         s.updateAt = null;
         s.seg = "follow";
-        const going = s.followActive;
+        const going = goingOn(s);
         s.followActive = true;
         // This wake-up's own clock and tool count, apart from the prompt's.
         s.followSince = e.ts ? Date.parse(e.ts) : null;
@@ -738,6 +743,7 @@ function applyOne(s, e) {
       return;
     case "u":
       if (!cur) return;
+      if (!goingOn(s)) s.back = true;
       // A background wake-up's tool calls are counted apart from the prompt's own.
       // toolNames counts the prompt's own calls by name, so its kinds add up to tools.
       if (s.seg === "follow") { cur.followTools++; cur.wakeTools++; } else { cur.tools++; cur.toolNames[e.n] = (cur.toolNames[e.n] ?? 0) + 1; }
@@ -827,6 +833,7 @@ function applyOne(s, e) {
       return;
     }
     case "i": {
+      s.back = false;
       if (cur) foldNote(cur);
       if (!s.open.length) { s.followActive = false; return; }
       const last = s.open[s.open.length - 1];
