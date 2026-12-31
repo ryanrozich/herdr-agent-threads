@@ -267,11 +267,12 @@ export class RailMethods {
         .child(div().min_w(0).truncate().text_color(f.dim).child(c.rest))
         .child(div().flex_1())
         // The pin: accent when pinned; a press pins or unpins the card's turn, as p does.
-        .child(div().id("th-rail-card-pin").flex_none().size(15).flex().items_center().justify_center().rounded(3).cursor_pointer()
+        // Not in one of the session's agents (agentsview.js).
+        .when(!this.agentIn, (el) => el.child(div().id("th-rail-card-pin").flex_none().size(15).flex().items_center().justify_center().rounded(3).cursor_pointer()
           .text_color(c.pinned ? f.accent : f.dim).hover((s) => s.bg(f.hover).text_color(c.pinned ? f.accent : f.ink))
           .tooltip(`${c.pinned ? "Unpin" : "Pin"} #${this.no(k.turns[0].turn)} (p)`)
           .on_click((_e, cx) => { cx.stop_propagation(); this.readerMoved(); this.togglePin(k.key, cx); cx.notify(); })
-          .child(svg(ICON("pin")).size(11))))
+          .child(svg(ICON("pin")).size(11)))))
       // An agent message, sent or matched by a sender rule: its icon and label, as in the list.
       .when(Boolean(c.who), (el) => el.child(h_flex().h(15).gap(5).items_center().min_w(0).text_size(11).line_height("15px")
         .child(svg(ICON(c.icon)).size(11).flex_none().text_color(f.label))

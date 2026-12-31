@@ -548,12 +548,14 @@ export function sideOn(s, pane = null) {
 // a Chat showing it) whose rows for the turns not held do not come from the session's server
 // (main.js fedBy, ledgerfeed.js).
 function everyTurn(p, s) {
-  if (pinsOnly(p) || (!p.traj && !(p.mem && p.mem.kind !== "chat"))) return false;
+  if (pinsOnly(p) || (!p.traj && !beside(p))) return false;
   return !p.fedBy?.(s);
 }
 // A Pinned pane looks at its pinned turns. Each comes by itself (pinload.js), or on an older server
 // the turns from the oldest of them on are held.
 const pinsOnly = (p) => p.mem?.kind === "pinned";
+// Whether p is a side pane, but for one that shows an agent of its session: that is a Chat (agentsview.js).
+const beside = (p) => Boolean(p.mem && p.mem.kind !== "chat" && !p.agentIn);
 const pinsOf = (p, s) => (pinsOnly(p) ? p.pinnedAll().filter((x) => x.s === s) : []);
 // Whether the turns before are on their way to Pinned pane p, for a pin of s it does not hold:
 // that pin is still looked for, not gone.
@@ -802,7 +804,7 @@ export function letGo(s, caps, pane = null, feed = true) {
     // whether the turns would go (feed false).
     if (p.traj && (p.fedKeeps?.(s, extra) || (feed && p.fedFor?.(s, extra) === false))) return 0;
     // A Trajectory in its own pane has no Chat list to be at the end of.
-    if (p.mem && p.mem.kind !== "chat") continue;
+    if (beside(p)) continue;
     if (p.current() !== s || !p.follow || p.bottomShown === false || p.query || p.view === "pinned") return 0;
   }
   return extra;

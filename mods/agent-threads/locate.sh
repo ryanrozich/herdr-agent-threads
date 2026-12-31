@@ -44,6 +44,13 @@
 #   locate.sh agy-dir                                the folder Antigravity's CLI keeps its data in
 #   locate.sh agy-open <pid>                         the conversation folder an agy process has open
 #   locate.sh etime <pid>                            how long a process has run (ps -o etime)
+#   locate.sh age <harness> <pid> [<where> [id]]    how long the oldest program that works on a session
+#                                                    has run, as etime prints it: pid's own, or that of
+#                                                    another one on the same session. claude: its home
+#                                                    and the session's id. codex: the session's file.
+#                                                    opencode: neither, and nothing when another
+#                                                    opencode runs, since none says on which session
+#                                                    it is
 # Exits 1 when nothing is found. Reads only; writes nothing. On a machine without jq the few
 # lookups that read JSON run their jq programs under Node (jqp and nojq, core/lines.sh).
 set -u
@@ -380,9 +387,38 @@ agy-open)
     if [ -f "$f" ]; then t=$(date -r "$f" +%s); else t=$(date -r "$d" +%s); fi
     printf '%s %s\n' "$t" "$d"
   done | sort -rn | head -n 1 | cut -d ' ' -f 2- ;;
+age)
+  case $2 in "" | *[!0-9]*) exit 1 ;; esac
+  pids=$2
+  case $1 in
+  claude)
+    case ${4:-} in "" | *[!0-9A-Za-z_-]*) exit 1 ;; esac
+    own=$2
+    pids=$(LC_ALL=C grep -l "\"sessionId\" *: *\"$4\"" "$3"/sessions/*.json 2>/dev/null | sed -n 's/.*\/\([0-9]\{1,\}\)\.json$/\1/p' | tr '\n' ',')$own ;;
+  codex)
+    # Its own children too: a launcher runs the real program as a child.
+    # shellcheck disable=SC2046 # the pids are meant to split
+    all=$(printf '%s\n' "$2" $(pgrep -P "$2" 2>/dev/null) $(pgrep -x codex 2>/dev/null) | sort -u | tr '\n' ',')
+    pids=$(lsof -p "${all%,}" -Fn 2>/dev/null | FILE=$3 awk '/^p/ { p = substr($0, 2) } $0 == "n" ENVIRON["FILE"] { printf "%s%s", c, p; c = "," }') ;;
+  opencode)
+    # 1 says that none runs. Anything else, that it could not be told.
+    others=$(pgrep -x opencode 2>/dev/null) || [ $? -eq 1 ] || exit 1
+    for p in $others; do
+      [ "$p" = "$2" ] || [ "$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')" = "$2" ] || exit 1
+    done ;;
+  *) exit 1 ;;
+  esac
+  [ -n "$pids" ] || exit 1
+  # A record can name a program that ended and that nobody has taken note of yet (stat Z).
+  ps -o etime= -o stat= -p "$pids" 2>/dev/null | awk '
+    # A day as 60 hours: only which is longest is asked.
+    $2 !~ /^Z/ { n = split($1, a, /[-:]/); s = 0
+      for (i = 1; i <= n; i++) s = s * 60 + a[i]
+      if (best <= s) { best = s; t = $1 } }
+    END { if (t == "") exit 1; print t }' ;;
 etime)
   ps -o etime= -p "$1" 2>/dev/null ;;
 *)
-  echo "usage: locate.sh find|folder|list|names|held|codex-dir|codex-open|codex-find|codex-daemons|codex-held|codex-meta|mtimes|codex-peers|claude-bg|pi-dir|pi-peers|pi-calls|pi-label|cursor-dir|cursor-open|cursor-find|cursor-list|cursor-peers|cursor-label|agy-dir|agy-open|etime ..." >&2
+  echo "usage: locate.sh find|folder|list|names|held|codex-dir|codex-open|codex-find|codex-daemons|codex-held|codex-meta|mtimes|codex-peers|claude-bg|pi-dir|pi-peers|pi-calls|pi-label|cursor-dir|cursor-open|cursor-find|cursor-list|cursor-peers|cursor-label|agy-dir|agy-open|age|etime ..." >&2
   exit 2 ;;
 esac

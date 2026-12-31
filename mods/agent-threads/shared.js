@@ -18,6 +18,10 @@ export const ICON = (n) => `mods/${MOD}/${n}.svg`;
 export const TOP_BAND = 32;
 // Where a jump puts the top of a turn taller than the list (main.js landTall).
 export const TALL_TOP = TOP_BAND - 1;
+// shared(AGENTS_KEY)[terminal]: { at, own, agent } while the list of a session's agents has the
+// Inspector's place, for the Chat and the pane beside it (agentsview.js). own: the pane was opened
+// for the list, and closes with it. agent: one agent is open there.
+export const AGENTS_KEY = "threads.agentsByTerminal";
 // The strip at the card's right edge that holds its always-drawn scrollbar.
 export const CARD_BAR_W = 10;
 export const CARD_KEYS = ["textSize", "railSide", "keyHints", "statusLine", "bubbleColor", "agentBubbleColor", "agentTurns", "agentRail", "truncate", "promptLines", "replyLines", "alwaysShowTime"];
