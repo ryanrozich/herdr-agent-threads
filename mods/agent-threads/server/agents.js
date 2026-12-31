@@ -16,16 +16,16 @@ const HEAD = 64 * 1024;
 const FIRST_MAX = 256 * 1024;
 const META_MAX = 256 * 1024;
 const RUN_MAX = 16 * 1024 * 1024;
-const AT_ONCE = 16;
+export const AT_ONCE = 16;
 // How many files' parts are kept, the oldest let go of first.
 const KEEP = 16384;
 const WORDS = 200;
 const ID = /^[0-9A-Za-z_-]{1,80}$/;
 
-const str = (x, max = WORDS) => (typeof x === "string" && x.trim() ? x.trim().slice(0, max) : null);
-const line1 = (x) => { const t = typeof x === "string" ? x.slice(0, 4096).trim() : ""; return t ? t.split("\n")[0].replace(/\s+/g, " ").slice(0, WORDS) : null; };
-const parse = (t) => { try { const j = JSON.parse(t); return j && typeof j === "object" && !Array.isArray(j) ? j : null; } catch { return null; } };
-const stat = async (path) => { try { const s = await lstat(path); return s.isFile() ? s : null; } catch { return null; } };
+export const str = (x, max = WORDS) => (typeof x === "string" && x.trim() ? x.trim().slice(0, max) : null);
+export const line1 = (x) => { const t = typeof x === "string" ? x.slice(0, 4096).trim() : ""; return t ? t.split("\n")[0].replace(/\s+/g, " ").slice(0, WORDS) : null; };
+export const parse = (t) => { try { const j = JSON.parse(t); return j && typeof j === "object" && !Array.isArray(j) ? j : null; } catch { return null; } };
+export const stat = async (path) => { try { const s = await lstat(path); return s.isFile() ? s : null; } catch { return null; } };
 const names = async (dir) => { try { return await readdir(dir); } catch { return []; } };
 
 // A folder that is really there under its parent, and no link: a transcript is read only where
@@ -37,7 +37,7 @@ async function real(parent, name) {
   } catch { return null; }
 }
 
-async function part(path, from, length) {
+export async function part(path, from, length) {
   let f = null;
   try {
     f = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -98,7 +98,7 @@ export function startOf(text, fork = false) {
 }
 
 const STATES = ["open", "done", "failed", "stopped"];
-const statesOf = (agents) => Object.fromEntries(STATES.map((s) => [s, agents.filter((a) => a.state === s).length]));
+export const statesOf = (agents) => Object.fromEntries(STATES.map((s) => [s, agents.filter((a) => a.state === s).length]));
 
 // createAgents(): list(file, { run, limit }) answers the op, and find(file, { agent, run }) says
 // where one agent's transcript is and how it is read. Its reads are kept between calls.

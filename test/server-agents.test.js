@@ -238,10 +238,11 @@ test("the request's fields are checked, and hello names the op and its bounds", 
   const why = (x) => check({ id: 1, v: 2, op: "agents", file: "/w/s.jsonl", harness: "claude", ...x })?.message ?? null;
   expect(why({})).toBe(null);
   expect(why({ run: "wf_1", limit: AGENTS_MAX })).toBe(null);
-  expect(why({ harness: "codex" })).toContain("no transcript");
+  expect(why({ harness: "codex" })).toBe(null);
+  expect(why({ harness: "pi" })).toContain("no transcript");
   expect(why({ file: "/w/s.txt" })).toContain(".jsonl");
   for (const run of ["", "../x", "a/b", 3]) expect(why({ run })).toContain("run");
   for (const limit of [0, AGENTS_MAX + 1, 1.5, "3"]) expect(why({ limit })).toContain("limit");
   expect(why({ agent: "a1" })).toContain("unknown field");
-  expect(capabilities().agents).toEqual({ rev: 2, limit_default: AGENTS_DEFAULT, limit_max: AGENTS_MAX, reads: AGENT_READS });
+  expect(capabilities().agents).toEqual({ rev: 3, harnesses: ["claude", "codex"], limit_default: AGENTS_DEFAULT, limit_max: AGENTS_MAX, reads: AGENT_READS });
 });
