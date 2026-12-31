@@ -138,10 +138,11 @@ held as (
   select m.un, m.seq, m.id, m.data, 100000 + c.key, c.value
   from msgs m, json_each(m.data,'$.content') c where m.type = 'assistant'
   union all
-  -- A shell command is a call, by its row's id (opencode-calls-v2.sql). Its times are given once it has
-  -- ended: a read cannot come back to one that ran on past its turn, which would then have a start alone.
-  select n, seq, id, data, 0, case json_extract(data,'$.status') when 'running' then json_object('type', 'tool', 'name', 'shell', 'id', id, 'state', json_object('status', 'running'))
-    else json_object('type', 'tool', 'name', 'shell', 'id', id, 'time', json_extract(data,'$.time'), 'state', json_object('status', 'completed', 'metadata', json_object('exit', json_extract(data,'$.exit')))) end
+  -- A shell command is a call, by its row's id (opencode-calls-v2.sql). Its times and outcome show only
+  -- when it ended before what comes after it (done, above).
+  select n, seq, id, data, 0, case when json_extract(data,'$.status') <> 'running' and (nt is null or json_extract(data,'$.time.completed') <= nt)
+      then json_object('type', 'tool', 'name', 'shell', 'id', id, 'time', json_extract(data,'$.time'), 'state', json_object('status', 'completed', 'metadata', json_object('exit', json_extract(data,'$.exit'))))
+    else json_object('type', 'tool', 'name', 'shell', 'id', id, 'state', json_object('status', json_extract(data,'$.status'))) end
   from win where type = 'shell'),
 items as (
   select un, seq, id, ord, json_extract(v,'$.type') ty, v,
