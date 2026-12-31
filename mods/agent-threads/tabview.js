@@ -340,6 +340,7 @@ export class TabViewMethods {
     // Pieces of the shown text not made yet: another draw makes more. Asked for once, so a hidden
     // window, which draws nothing, keeps no timer going.
     if (w && this.traj && this.dthinkN?.job && !this.dthinkN.asked) { this.dthinkN.asked = true; cx.notify(); }
+    if (!this.traj) this.dthinkN = null;
     // Out of the Inspector, or on to another turn: what was read is let go (a read still
     // running ends at its next chunk, its answer for no one).
     if (this.dthink && (!this.traj || (w && (w.key !== this.dthink.key || w.prompt !== this.dthink.prompt)))) { this.dthink = null; this.thinkTok = (this.thinkTok ?? 0) + 1; }

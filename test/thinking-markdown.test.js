@@ -243,6 +243,10 @@ test("the 120 ms timer asks for the draws a long text still needs, once each, an
     asked = 0;
     v.thinkTick(cx);
     expect([v.dthinkN.job, asked, v.thinkBusy()]).toEqual([null, 0, false]);
+    // Out of the Inspector the text is let go.
+    v.traj = false;
+    v.thinkTick(cx);
+    expect([v.dthinkN, v.dthink]).toEqual([null, null]);
   } finally { cx.notify = notify; }
 });
 
