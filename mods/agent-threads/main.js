@@ -8749,6 +8749,9 @@ export default class Threads extends View {
   // frames (a long session, a slow machine) those are the rows before them, or none yet, and the
   // build's end selects the newest (latestAfterBuild).
   selectNewest() {
+    // An Inspector shows no Chat: its newest turn is named with no row of a Chat built for it.
+    const t = this.trajPane ? this.current()?.turns.at(-1) : null;
+    if (t) { this.sel = `${this.sessions.length - 1}:${t.n}`; return; }
     const keys = this.turnKeys(this.allRows());
     if (keys.length) this.sel = keys[keys.length - 1];
     if (this.rowJob) this.latestDue = { sel: this.sel };
@@ -16284,8 +16287,10 @@ export default class Threads extends View {
   // A row's place in the list by its key, looked for from where the last one was found: every
   // draw and key asks, and from the top it read every row of a long session (rowNear).
   ledgerAt(shown, key) {
-    const i = rowNear(shown, key, this.tselAt);
-    if (i >= 0) this.tselAt = i;
+    // As far from the end as before, where rows came in over it.
+    const at = shown.length - (this.tselLeft ?? 0);
+    const i = at < shown.length && shown[at]?.key === key ? at : rowNear(shown, key, this.tselAt);
+    if (i >= 0) { this.tselAt = i; this.tselLeft = shown.length - i; }
     return i;
   }
   // The selected row, as shown: the one selected, or its turn's heading when the filter hides
