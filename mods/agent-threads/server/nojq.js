@@ -702,7 +702,8 @@ const contentArray = (l) => { const c = opt(() => get(l, "message", "content"));
 function callsClaude(l, emit, named, env) {
   if (!(get(l, "type") === "assistant" || l.type === "user")) return;
   const want = wantOf(named);
-  const text = (x) => (typeof x === "string" ? x : Array.isArray(x) ? join(x.filter((b) => isObj(b) && b.type === "text").map((b) => get(b, "text")), "\n") : "");
+  const part = (b) => (b.type === "text" ? [get(b, "text")] : b.type === "tool_reference" && typeof get(b, "tool_name") === "string" ? [b.tool_name] : b.type === "image" ? ["[Image]"] : []);
+  const text = (x) => (typeof x === "string" ? x : Array.isArray(x) ? join(x.filter(isObj).flatMap(part), "\n") : "");
   for (const b of contentArray(l)) {
     if (!isObj(b)) continue;
     if (b.type === "tool_use" && inWant(want, get(b, "id"))) {
