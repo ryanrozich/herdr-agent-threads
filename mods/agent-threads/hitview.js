@@ -119,7 +119,7 @@ export class HitViewMethods {
     const old = oldParts(k);
     if (!old) return false;
     const was = this.sel;
-    const stays = this.findTurn(was);
+    const stays = was && this.findTurn(was); // none is selected when its turn went (no row for it)
     const { scrollTo, follow, toBottom } = this;
     this.openWait = null;
     if (!this.goBackTo(`${old.si}:${old.n - droppedOf(this.sessions[old.si])}`) && stays) Object.assign(this, { sel: was, scrollTo, follow, toBottom });
