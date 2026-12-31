@@ -26,13 +26,16 @@ export class KeyCardMethods {
   // Whether the section has the mod's two keys: only when Herdr's keys() says what is bound (readModKeys).
   modKeysKnown() { return this.modKeys?.[0]?.known === true; }
 
-  // Read as the card opens: whether keys.json can be changed here at all.
+  // Read as the card opens: whether keys.json can be changed here at all. Only the newest read
+  // counts: a slow one from an earlier opening says nothing about the file now.
   readKeysFile(cx) {
     this.keysUnread = false;
+    const mine = {};
+    this.keysRead = mine;
     if (!cx || !this.modKeysKnown()) return;
     cx.spawn(async (cx) => {
       const text = await readTextFile(keysPath(appHome())).catch(() => null);
-      if (this.forgotten) return;
+      if (this.forgotten || this.keysRead !== mine) return;
       this.keysUnread = !readKeys(text);
       if (this.keysUnread) this.closeKeyEdit();
       cx.notify();
@@ -83,13 +86,20 @@ export class KeyCardMethods {
   }
   // Writes one change to keys.json. The file is read just before, and Herdr refuses the write when
   // it changed since, so an edit made meanwhile is never lost: the change is then worked out again
-  // on the new text, once.
+  // on the new text, once. A change pressed while another is under way waits for it and is then
+  // made too, so no press is lost.
   changeModKey(id, chord, cx, agreed = null) {
-    if (this.keyBusy) return;
-    this.keyBusy = true;
-    if (this.keyEdit) this.keyEdit.busy = true;
+    const before = this.keyWrite;
+    let done;
+    this.keyWrite = new Promise((r) => { done = r; });
+    // The field it came from. A press on Clear has closed any field, and has none.
+    const from = this.keyEdit;
+    if (from) from.busy = true;
     this.keyFault = null;
     cx.spawn(async (cx) => {
+      await before;
+      // What went wrong with the change before it on this key no longer matters.
+      if (this.keyFault?.id === id) this.keyFault = null;
       let plan = null;
       let error = null;
       for (let tries = 0; tries < 2; tries++) {
@@ -100,11 +110,11 @@ export class KeyCardMethods {
         if (plan.text == null || plan.text === text) break;
         try { await saveKeysText(appHome(), plan.text, text); break; } catch (e) { error = e; }
       }
-      this.keyBusy = false;
+      done();
       if (this.forgotten) return;
       const fault = error ? `keys.json could not be changed: ${error?.message ?? error}` : plan.fault ?? null;
-      // The field it came from, unless it was closed or opened on the other key meanwhile.
-      const e = this.keyEdit?.id === id ? this.keyEdit : null;
+      // That field, unless it was closed meanwhile. One opened since, on this key too, is not it.
+      const e = this.keyEdit === from ? from : null;
       if (e) e.busy = false;
       if (fault) { if (e) Object.assign(e, { fault, ask: null }); else this.keyFault = { id, fault }; }
       else if (plan.text == null) { if (e) Object.assign(e, { fault: null, ask: { chord, does: plan.ask, why: plan.why, token: plan.token } }); }

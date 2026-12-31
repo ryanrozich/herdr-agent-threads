@@ -18,7 +18,9 @@ const isObj = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
 
 // Herdr's names for the modifiers, in the order a chord is written here, and other names for them.
 const MODS = ["ctrl", "cmd", "alt", "shift", "fn"];
+// No prototype, so that a word such as "constructor" finds nothing here.
 const SAME = {
+  __proto__: null,
   control: "ctrl", command: "cmd", super: "cmd", win: "cmd", windows: "cmd", meta: "cmd", option: "alt", opt: "alt", function: "fn",
   esc: "escape", return: "enter", del: "delete", pgup: "pageup", pgdn: "pagedown", spacebar: "space",
 };
@@ -28,7 +30,7 @@ const BY_FN = new Set(["home", "end", "pageup", "pagedown", "up", "down", "left"
 const isFn = (k) => /^f([1-9]|[12]\d|3[0-5])$/.test(k);
 
 // The characters Shift gives on a US keyboard, and the key each is on.
-const SHIFTED = { "~": "`", "!": "1", "@": "2", "#": "3", $: "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0", _: "-", "+": "=", "{": "[", "}": "]", "|": "\\", ":": ";", '"': "'", "<": ",", ">": ".", "?": "/" };
+const SHIFTED = { __proto__: null, "~": "`", "!": "1", "@": "2", "#": "3", $: "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0", _: "-", "+": "=", "{": "[", "}": "]", "|": "\\", ":": ";", '"': "'", "<": ",", ">": ".", "?": "/" };
 // One chord as Herdr matches it, to compare two: its modifiers in one order and by one name (a
 // file may say super, win or secondary), a capital letter as Shift with the letter, and shifted
 // punctuation by its key ("cmd-}" and "cmd-shift-]" are one press on a Mac's US keyboard).

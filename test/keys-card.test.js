@@ -9,14 +9,18 @@ setup();
 
 const PATH = `${app}/keys.json`;
 const repo = JSON.parse(readFileSync(join(root, "keys.json"), "utf8"));
-const file = () => H.recordFiles[PATH] ?? null;
+// Past any holdRead, which is for the mod's own reads.
+let under = null;
+const file = () => (under ?? H.recordFiles)[PATH] ?? null;
 // keys() as Herdr answers it, from the file as it is then; its own shipped keys, which are not the
 // person's, when it cannot read the file.
 const SHIPPED = [{ section: "global", keys: "cmd-t", action: "tab.new" }];
 const herdr = () => {
   try { return Object.entries(JSON.parse(file())).flatMap(([section, keys]) => Object.entries(keys).map(([k, a]) => ({ section, keys: k, action: typeof a === "string" ? a : JSON.stringify(a) }))); } catch { return SHIPPED; }
 };
-const settle = async (cx) => { for (let i = 0; i < 4; i++) { const p = cx.pending; cx.pending = []; await Promise.all(p); } };
+// While a read is held (holdRead) its work cannot finish, so what is under way is given time instead.
+let held = 0;
+const settle = async (cx) => { if (held) { await new Promise((r) => setTimeout(r)); return; } for (let i = 0; i < 4; i++) { const p = cx.pending; cx.pending = []; await Promise.all(p); } };
 // The card open on a keys.json with this text.
 async function card(text, os = "macos") {
   const { v, cx } = await pane(fixture("--only", "2"));
@@ -42,6 +46,18 @@ async function card(text, os = "macos") {
     type: (s) => { v.keyInput.set_value(s); v.keyInput.handlers.change({}, cx); },
     enter: async () => { v.keyInput.handlers.submit({}, cx); await settle(cx); },
   };
+}
+// The next read of keys.json waits until the function given back is called, and then says `as`, or
+// what the file has by then.
+function holdRead(as = null) {
+  const files = H.recordFiles;
+  under = files;
+  let go;
+  let first = true;
+  const wait = new Promise((r) => { go = r; });
+  H.recordFiles = new Proxy(files, { get(o, k) { if (k !== PATH || !first) return o[k]; first = false; H.recordFiles = files; under = null; return wait.then(() => as ?? o[k]); } });
+  held++;
+  return async (cx) => { held--; go(); await settle(cx); };
 }
 const text = (o) => `${JSON.stringify(o, null, 2)}\n`;
 const CHAT = { global: { "cmd-t": "tab.new", "cmd-shift-t": "mod.open:agent-threads" } };
@@ -306,7 +322,76 @@ test("an error while the change is worked out is said under the field, which goe
   } finally { JSON.stringify = stringify; }
   expect(c.said().some((w) => w.startsWith("keys.json could not be changed: made up"))).toBe(true);
   expect(file()).toBe(text(CHAT));
-  expect(c.v.keyBusy).toBe(false);
+  expect(c.v.keyEdit.busy).toBe(false);
   await c.enter();
   expect(JSON.parse(file()).global["cmd-alt-i"]).toBeTruthy();
+});
+
+test("a slow read from an earlier opening of the card does not count over a newer one", async () => {
+  const c = await card(text(CHAT));
+  c.v.action("settings", c.cx);
+  const release = holdRead("{ half an edit");
+  c.v.action("settings", c.cx);
+  c.v.action("settings", c.cx);
+  c.v.action("settings", c.cx);
+  await settle(c.cx);
+  await c.press("th-key-chat");
+  c.type("ctrl-shift-y");
+  await release(c.cx);
+  expect(c.v.keysUnread).toBe(false);
+  expect(c.ids()).toContain("th-key-field");
+  expect(c.v.keyInput.value()).toBe("ctrl-shift-y");
+});
+
+test("Clear pressed while a save is under way is done after it", async () => {
+  const c = await card(text(CHAT));
+  await c.press("th-key-chat");
+  c.type("ctrl-shift-y");
+  const release = holdRead();
+  await c.press("th-key-save");
+  await c.press("th-key-chat-clear");
+  expect(file()).toBe(text(CHAT));
+  await release(c.cx);
+  expect(JSON.parse(file())).toEqual({ global: { "cmd-t": "tab.new" } });
+  expect(c.said().filter((w) => w === "not set").length).toBe(2);
+});
+
+test("the other key saved while a save is under way is saved after it, and both are set", async () => {
+  const c = await card(text(CHAT));
+  await c.press("th-key-chat");
+  c.type("ctrl-shift-y");
+  const release = holdRead();
+  await c.press("th-key-save");
+  await c.press("th-key-inspector");
+  c.type("cmd-alt-i");
+  await c.press("th-key-save");
+  await release(c.cx);
+  expect(JSON.parse(file()).global).toEqual({ "cmd-t": "tab.new", "ctrl-shift-y": "mod.open:agent-threads", "cmd-alt-i": repo.global["cmd-alt-i"] });
+  expect(c.ids()).not.toContain("th-key-field");
+});
+
+test("a save that ends does not close a field opened again on the same key, and what is typed there stays", async () => {
+  const c = await card(text(CHAT));
+  await c.press("th-key-chat");
+  c.type("ctrl-shift-y");
+  const release = holdRead();
+  await c.press("th-key-save");
+  await c.press("th-key-cancel");
+  await c.press("th-key-chat");
+  c.type("ctrl-shift-z");
+  await release(c.cx);
+  expect(JSON.parse(file()).global["ctrl-shift-y"]).toBe("mod.open:agent-threads");
+  expect(c.ids()).toContain("th-key-field");
+  expect(c.v.keyInput.value()).toBe("ctrl-shift-z");
+  await c.enter();
+  expect(JSON.parse(file()).global).toEqual({ "cmd-t": "tab.new", "ctrl-shift-z": "mod.open:agent-threads" });
+});
+
+test("a word every object has, typed as a key, is named as no key", async () => {
+  const c = await card(text(CHAT));
+  await c.press("th-key-chat");
+  c.type("ctrl-constructor");
+  await c.enter();
+  expect(c.said()).toContain('There is no key named "constructor".');
+  expect(file()).toBe(text(CHAT));
 });

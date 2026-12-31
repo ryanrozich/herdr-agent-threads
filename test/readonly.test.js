@@ -11,7 +11,7 @@
 // RECIPE.md, or a write under the Claude home.
 import { test, expect, setDefaultTimeout } from "bun:test";
 import { TEST_LIMIT_MS } from "./limits.js";
-import { readFileSync, readdirSync, mkdtempSync, cpSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, mkdtempSync, cpSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
@@ -173,11 +173,12 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
       // writeTextFile only in settings.js, and only to the settings file, pins.json and, for a key
       // the person sets on the settings card, Herdr's keys.json (KEYS_WRITE, one line).
       if (/\bwriteTextFile\b/.test(line) && !name.endsWith(".sh")) {
-        const allowed = name === "settings.js" && (/^import \{ writeTextFile \} from "herdr";$/.test(line.trim()) || /^return writeTextFile\((settingsPath|pinsPath)\(appHome\), /.test(line.trim()) || line === KEYS_WRITE);
+        const allowed = rel === "settings.js" && (/^import \{ writeTextFile \} from "herdr";$/.test(line.trim()) || /^return writeTextFile\((settingsPath|pinsPath)\(appHome\), /.test(line.trim()) || line === KEYS_WRITE);
 
         if (!allowed) out.push(`${at} file write`);
       }
-      if (/\bsaveKeysText\b/.test(line) && !/^(import \{[^}]*\} from "\.\/settings\.js";|export function saveKeysText\(appHome, text, expected\) \{)$/.test(line) && !allowed(rel, raw, KEYS_SAVE)) out.push(`${at} keys.json save`);
+      // Imported under its own name only: a save by another name would pass this check.
+      if (/\bsaveKeysText\b/.test(line) && !/^(import \{(?![^}]*\bsaveKeysText\b\S*\s+as\b)[^}]*\} from "\.\/settings\.js";|export function saveKeysText\(appHome, text, expected\) \{)$/.test(line) && !allowed(rel, raw, KEYS_SAVE)) out.push(`${at} keys.json save`);
       // layout.resize sizes the Pinned pane that v splits off; it touches no terminal.
       // pane.rename names the mod's own pane (Herdr 0.1.17); it touches no terminal either.
       if (name.endsWith(".js") && /run\(\s*["'`](?!(pane\.(split|focus|close|rename)|layout\.resize)["'`])[^"'`]+["'`]/.test(line)
@@ -266,6 +267,15 @@ test("the check catches a second paste, a submit in the quote, a quote command a
   expect(inject(`${src}\nexec("open", [file]);\n`).some((x) => x.includes("open other than the README link"))).toBe(true);
   // keys.json saved from anywhere but the one press.
   expect(inject(`${src}\nsaveKeysText(appHome(), "{}", null);\n`).some((x) => x.includes("keys.json save"))).toBe(true);
+  for (const names of ["saveKeysText as save", "keysPath, saveKeysText as save", '"saveKeysText" as save']) {
+    expect([names, inject(`${src}\nimport { ${names} } from "./settings.js";\nsave(appHome(), "{}", null);\n`).some((x) => x.includes("keys.json save"))]).toEqual([names, true]);
+  }
+  // Its write line, in a settings.js that is not the mod's own.
+  const other = join(dir, "core", "settings.js");
+  writeFileSync(other, `${KEYS_WRITE}\n`);
+  expect(inject(src)).toContain("settings.js:1 file write");
+  rmSync(other);
+  expect(inject(src)).toEqual([]);
   // A quote command in RECIPE.md.
   writeFileSync(main, src);
   const recipe = join(dir, "RECIPE.md");

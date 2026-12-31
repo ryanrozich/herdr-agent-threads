@@ -176,6 +176,9 @@ test("a chord is read however it is typed, and a wrong one is named", () => {
   for (const mac of [true, false]) for (const [typed, chord] of [["Fn F6", "f6"], ["cmd-fn-left", "cmd-left"], ["fn-ctrl-pgup", "ctrl-pageup"]]) expect([typed, parseChord(typed, mac)]).toEqual([typed, { chord }]);
   expect(parseChord("cmd-fn-i")).toEqual({ chord: "cmd-fn-i" });
   expect(parseChord("cmd-fn-i", false).fault).toContain("Fn on a Mac only");
+  // Words every object has are no key's name either.
+  for (const w of ["constructor", "__proto__", "valueof"]) expect(parseChord(`ctrl-${w}`)).toEqual({ fault: `There is no key named "${w}".` });
+  expect(parseChord("constructor-i").fault).toContain('"constructor" is not Cmd');
   expect(parseChord("shift-f6")).toEqual({ chord: "shift-f6" });
   expect(parseChord("ctrl-shift-pgup")).toEqual({ chord: "ctrl-shift-pageup" });
   for (const [s, word] of [["", "Type a key"], ["cmd-", "Add the key itself"], ["cmd + ", "Add the key itself"], ["cmd + alt +", "Add the key itself"], ["cmd-alt", "Add the key itself"], ["i", "Add Cmd, Ctrl or Alt"], ["shift-i", "Add Cmd, Ctrl or Alt"], ["cmd-banana", 'no key named "banana"'], ["ctrl-k ctrl-s", '"k" is not'], ["hyper-i", '"hyper" is not'], ["f99", 'no key named "f99"']]) {
