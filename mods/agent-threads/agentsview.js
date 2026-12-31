@@ -130,10 +130,11 @@ export class AgentViewMethods {
     if (want && this.trajPane && !this.agentIn && !this.mainPane() && Date.now() - want.at > OPEN_MS) this.agentsSet(null);
     // One with no agents of its own has no list. With no word from its server just now (it starts
     // again, the machine is asked anew) what is known stays.
-    if (!this.agentsCan(s)) { this.agv = null; return; }
+    const gone = () => { if (this.agv) { this.agv = null; cx.notify(); } };
+    if (!this.agentsCan(s)) { gone(); return; }
     const key = `${s.on ?? ""}|${s.file}`;
     // Another session's list goes at once, also where no server can say what this one's is.
-    if (this.agv && this.agv.key !== key) this.agv = null;
+    if (this.agv?.key !== key) gone();
     if (!this.agentsAsk(s)) return;
     const here = this.agentsHere();
     if (this.trajPane && !here) return;
@@ -269,6 +270,8 @@ export class AgentViewMethods {
   }
   // A run's own agents in place of the list, or (null) back.
   agentsRun(flow, cx) {
+    // A row still drawn from a list that went.
+    if (!this.agv) return;
     // A question on its way is answered first (agentsRead), so quick clicks send no more of them.
     Object.assign(this.agv, { run: flow, more: {}, at: 0, took: 0 });
     this.agentsTick(cx);
@@ -292,7 +295,7 @@ export class AgentViewMethods {
     this.outline = false;
     this.outlineBack = null;
     // Back in the list, the row the reader came from is marked.
-    this.agv.picked = `a:${agent}`;
+    if (this.agv) this.agv.picked = `a:${agent}`;
     this.traj = false;
     this.agentStood();
     this.setPrefs(this.prefs);

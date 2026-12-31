@@ -10,7 +10,7 @@ import { reply } from "../mods/agent-threads/core/turns.js";
 import { TEST_LIMIT_MS } from "./limits.js";
 import { click, has, lines, open, session, shows, until, words } from "./agents-harness.js";
 import { frame, setup } from "./render-harness.js";
-import { cleanup, settled } from "./local-harness.js";
+import { cleanup, settled, sleep } from "./local-harness.js";
 
 setDefaultTimeout(TEST_LIMIT_MS);
 setup();
@@ -104,6 +104,8 @@ for (const [name, make] of [["Codex", codex], ["OpenCode", opencode]]) {
     const { v, cx } = p;
     const count = () => has(frame(v, cx), "th-agents-count");
     expect(count()).toBe(true);
+    click(p, "th-agents-count");
+    const drawn = frame(v, cx);
     // As the server before this one says it.
     const { ws } = globalThis.__agentThreadsWindow;
     const { harnesses, ...old } = ws.caps.agents;
@@ -111,8 +113,16 @@ for (const [name, make] of [["Codex", codex], ["OpenCode", opencode]]) {
     ws.caps.agents = { ...old, rev: 2 };
     const S = make();
     v.pick({ path: S.file }, cx);
-    await shows(p, S.file);
-    await until(p, () => !count(), "the count of the session before to go", 6);
+    for (let i = 0; i < 100 && !(settled(v) && v.current()?.file === S.file); i++) { cx.flush(200, 2); await sleep(100); }
+    // It is drawn again without the old list, and a row still on the screen does nothing.
+    let draws = 0;
+    const { notify } = cx;
+    cx.notify = (...x) => { draws++; return notify.apply(cx, x); };
+    v.agentsTick(cx);
+    cx.notify = notify;
+    expect([v.agv, draws]).toEqual([null, 1]);
+    click(p, "th-agent-r:wf_1", drawn);
+    expect(count()).toBe(false);
     // Nothing is asked for it, and none of it opens.
     expect([v.agv, v.agentsAsk(v.current())]).toEqual([null, false]);
     v.agentOpen(S.id, cx);
