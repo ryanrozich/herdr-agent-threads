@@ -48,6 +48,7 @@
 
 import { burnCopy, sessionPrompt, sessionTokens } from "./burn.js";
 import { apartOf, placeOf, turnBy } from "./held.js";
+import { hash } from "./ids.js";
 
 const OWN_ROW = new Set(["human", "peer", "scheduled", "sdk"]);
 
@@ -58,6 +59,8 @@ export function newSession(id, file, on = null) {
     id, file, offset: 0, size: null, head: null, title: null, agentName: null, turns: [], seg: null, startedAt: null,
     open: [], pendingCmd: null, pendingSelf: null, clearAt: null, followActive: false, followSince: null, version: 0,
     ctx: null, settled: 0, anchor: null, clock: null, since: null, guess: null,
+    // How many prompts of each text this read has had, for their keys in clock (clockStart).
+    clockSeen: null,
     // Subagents (Claude Code): each one's state by its call's id and by its agent id, from its
     // launch result ("r") and its task notification ("n"): running, completed, failed,
     // stopped or killed, with the notification's time and tokens.
@@ -80,14 +83,27 @@ export function newSession(id, file, on = null) {
 const AGENT_KEEP = 2000;
 
 // Cursor records no turn times. The pane gives a prompt and an end of turn it sees arrive the
-// time it saw them ("at", in ms): s.clock (an object, set by the panel) keeps them by turn
-// number, so a turn's time is only what the pane watched. A turn first read from the file
-// keeps a null start, and a file read again from the top keeps the times it had.
+// time it saw them ("at", in ms): s.clock (an object, set by the panel) keeps them, so a turn's
+// time is only what the pane watched. A turn first read from the file keeps a null start, and a
+// file read again from the top keeps the times it had. A time belongs to a prompt, not to a
+// place in the file, which can hold another prompt once it is written again: the key is the
+// prompt's hash and how many of that text came up to it. A prompt Cursor gave no time shows
+// its start as its time, marked as only seen (tsSeen, ids.js).
+const CLOCK = new WeakMap(); // each turn's entry in its s.clock
 function clockStart(s, turn, e) {
-  if (s.clock && !(turn.n in s.clock)) s.clock[turn.n] = { start: typeof e.at === "number" ? e.at : null, end: null };
+  if (!s.clock) return;
+  const h = hash(turn.prompt);
+  s.clockSeen ??= new Map();
+  const k = (s.clockSeen.get(h) ?? 0) + 1;
+  s.clockSeen.set(h, k);
+  const c = (s.clock[`${h}|${k}`] ??= { start: typeof e.at === "number" ? e.at : null, end: null });
+  CLOCK.set(turn, c);
+  if (turn.ts || c.start == null) return;
+  turn.ts = c.start;
+  turn.tsSeen = true;
 }
-function clockEnd(s, turn, e) {
-  const c = s.clock?.[turn.n];
+function clockEnd(turn, e) {
+  const c = CLOCK.get(turn);
   if (!c || c.start == null) return;
   if (c.end == null && typeof e.at === "number") c.end = e.at;
   if (c.end != null) { turn.durationMs = Math.max(0, c.end - c.start); turn.endTs = c.end; }
@@ -588,7 +604,7 @@ function closeOpen(s, cur, end, e) {
     // has no prompt to answer.
     if (t !== cur && !t.self && !hasReply(t) && !t.skipped) t.answeredBy = cur.n;
   }
-  if (s.clock) for (const t of s.open) clockEnd(s, t, e);
+  if (s.clock) for (const t of s.open) clockEnd(t, e);
   s.open = [];
   s.followActive = false;
   linkAnswer(s, cur);
@@ -816,7 +832,7 @@ function applyOne(s, e) {
       if (!s.open.length) { s.followActive = false; return; }
       const last = s.open[s.open.length - 1];
       for (const t of s.open) t.done = true;
-      if (s.clock) for (const t of s.open) clockEnd(s, t, e);
+      if (s.clock) for (const t of s.open) clockEnd(t, e);
       last.interrupted = true;
       s.open = [];
       s.followActive = false;
