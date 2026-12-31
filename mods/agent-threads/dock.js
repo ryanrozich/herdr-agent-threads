@@ -10,6 +10,7 @@ import { PANE_FRAME } from "./shared.js";
 import { droppedOf, mapKey } from "./budget.js";
 import { DOCK_HEAD, dockFresh, dockMode, dockSize, dockSplit, dockStep } from "./ledger.js";
 import { TRAJ_MIN_H, trajectoryExtra } from "./settings.js";
+import { takeSession } from "./takeover.js";
 
 // shared("threads.dockMove"): terminal -> the move under way, { id, to, mode, phase, at, from,
 // chat, pin, term, before, view }, written by the key that asked for it and carried out by the
@@ -215,6 +216,8 @@ export class DockMethods {
     }
     if (out.cmds.length || out.done) cx.notify();
   }
+  // The session this pane starts with (takeover.js), for a move and for the first lookup of any pane.
+  takeSession(cx) { takeSession(this, cx); }
   dockEnd(now) {
     this.moveDone = true;
     this.dockSetAt = now;
