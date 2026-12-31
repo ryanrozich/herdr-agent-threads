@@ -121,12 +121,17 @@ export function startedLate() {
 // then, and once the link is up the pane goes over to the server. A first read still going on starts
 // over, as with Retry (the server gives the newest turns first); one that has ended keeps its turns.
 export function lateServer(pane, s, cx) {
-  if (windowState().wsLate !== "due" || !pane.localOn()) return;
-  pane.after(cx, WS_LATE_MS + 100, async (cx) => {
-    if (pane.current() !== s || !pane.localOn() || !(await pane.wsUp(cx)) || pane.current() !== s || s.srv) return;
-    if (s.loaded) pane.read(cx);
-    else pane.retryRead(cx);
-  });
+  if (windowState().wsLate === "due" && pane.localOn()) pane.after(cx, WS_LATE_MS + 100, (cx) => goOver(pane, s, cx));
+}
+// The pane goes over with session s once the link is up. Down again because the pane that asked closed
+// meanwhile (leaveLink: due once more), it asks once more itself.
+async function goOver(pane, s, cx) {
+  if (pane.current() !== s || !pane.localOn()) return;
+  const up = await pane.wsUp(cx);
+  if (pane.forgotten || pane.current() !== s || s.srv) return;
+  if (!up) lateServer(pane, s, cx);
+  else if (s.loaded) pane.read(cx);
+  else pane.retryRead(cx);
 }
 const NO_LINK = { request: () => Promise.reject(Object.assign(new Error("No connection to this computer's session server"), { lost: true })), up: false, ready: () => Promise.resolve(false) };
 export const localLinkOf = () => windowState().ws ?? NO_LINK;

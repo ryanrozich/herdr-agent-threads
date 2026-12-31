@@ -70,16 +70,23 @@ test("a session already read by the pane itself goes over with no new turn in it
   expect(turnsOf(v.current())).toEqual(expected(file));
 }, 60000);
 
-test("the pane that asks once more closes meanwhile: another pane asks, and goes over", async () => {
+test("the pane that asks once more closes meanwhile: another pane, in the middle of its own read, asks and goes over", async () => {
   localMachine({ idleMs: 60000, path: lateNode(7) });
+  // Each pane's own reader is held at its first chunk until the test ends.
+  let free = null;
+  const held = new Promise((r) => { free = r; });
+  H.extractHook = async () => { await held; return null; };
   const a = localPane(fixture("--only", "3"), ticking);
   const b = localPane(fixture("--only", "6"), ticking);
-  expect(await waitFor(() => windowState().wsLate === "asked" && link()?.state === "opening")).toBe(true);
-  const [stays, goes] = link().owner === a.v ? [b.v, a.v] : [a.v, b.v];
-  expect([onReader(stays), onReader(goes)]).toEqual([true, true]);
-  goes.close();
-  expect(await waitFor(() => onServer(stays))).toBe(true);
-  expect([windowState().wsLate, windowState().wsFails ?? 0, servers().length]).toEqual([null, 0, 1]);
+  try {
+    // Both wait for the link that asks once more, and nothing else makes the one that stays ask again.
+    expect(await waitFor(() => windowState().wsLate === "asked" && link()?.state === "opening" && link().waiters.length > 1)).toBe(true);
+    const [stays, goes] = link().owner === a.v ? [b.v, a.v] : [a.v, b.v];
+    expect([stays.reading, stays.current().loaded ?? false]).toEqual([true, false]);
+    goes.close();
+    expect(await waitFor(() => onServer(stays))).toBe(true);
+    expect([windowState().wsLate, windowState().wsFails ?? 0, servers().length]).toEqual([null, 0, 1]);
+  } finally { free(); }
 }, 60000);
 
 test("a server that never answers is asked once more, then not for the 10 minutes", async () => {
