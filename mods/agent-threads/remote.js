@@ -148,7 +148,7 @@ export const REMOTE_FILES = [
   "core/again.js", "core/atif.js", "core/burn.js", "core/calls.sh", "core/ends.pl", "core/extract-agy.jq", "core/extract-codex.jq", "core/extract-cursor.jq",
   "core/extract-pi.jq", "core/extract.jq", "core/extract.sh", "core/held.js", "core/ids.js", "core/ledger.js", "core/lines.pl", "core/lines.sh", "core/locate.js",
   "core/opencode-calls-v2.sql", "core/opencode-calls.sql", "core/opencode-read-v2.sql", "core/opencode-read.sql",
-  "core/opencode.sh", "core/pinfile.js", "core/read.js", "core/remote.sh", "core/rpc.sh", "core/senders.js", "core/steps.js", "core/thinking.js", "core/timing.js", "core/together.js", "core/trajectory.js", "core/turns.js", "core/words.js",
+  "core/opencode.sh", "core/pinfile.js", "core/read.js", "core/remote.sh", "core/rpc.sh", "core/senders.js", "core/steps.js", "core/thinking.js", "core/timing.js", "core/together.js", "core/toolschema.pl", "core/toolschema.sh", "core/trajectory.js", "core/turns.js", "core/words.js",
   "server/agents-codex.js", "server/agents-opencode.js", "server/agents.js", "server/daemon.js", "server/export.js", "server/exportrun.js", "server/extract.js", "server/follow.js", "server/image.js", "server/index.js", "server/nojq.js", "server/pins.js", "server/protocol.js", "server/rpc.js", "server/searchindex.js", "server/searchpush.js", "server/serve.js", "server/watch.js", "server/ws.js",
 ];
 
