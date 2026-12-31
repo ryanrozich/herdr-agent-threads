@@ -8,7 +8,7 @@
 
 import { trajectory } from "./trajectory.js";
 import { reply, stats, fmtTokens } from "./turns.js";
-import { outlineText, flattenMd, noticeTurn, kindWords } from "./words.js";
+import { outlineText, flattenMd, noticeTurn, kindWords, messageOf } from "./words.js";
 
 // Each kind of row (a row's lk) and its lane, which the filters and the counts go by: "input",
 // "model", "tools", or null for none. What each kind looks like is ../ledger.js LEDGER_KINDS.
@@ -148,7 +148,7 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       // what the Chat's quiet line says ("Background task finished", "Goal"), never the text.
       const notice = noticeTurn(turn);
       r.lk = turn.agent ? "agent" : "you";
-      r.text = notice ? kindWords(turn.sender) : outlineText(c.text) || " ";
+      r.text = notice ? kindWords(turn.sender) : outlineText(turn.headless ? messageOf(turn) : c.text) || " ";
       r.sender = turn.agent && !notice ? turn.sender?.name ?? null : null;
       if (notice) r.notice = true;
       // A prompt typed in the terminal that a sender rule marked (core/turns.js ruleSender): no
@@ -355,14 +355,16 @@ export function ledgerItems(sessions) {
   return all;
 }
 // The rows of the turns from the i-th on (all: ledgerItems; outs: each one's ledgerTurn), with a
-// divider before each session after the first: the heading, then its steps.
-export function ledgerJoin(all, outs, from = 0) {
+// divider before each session after the first: the heading, then its steps. heads: an array
+// that takes the headings listed, in order, for totals that need no pass over every row.
+export function ledgerJoin(all, outs, from = 0, heads = null) {
   const rows = [];
   for (let i = from; i < all.length; i++) {
     const { x, si, turn } = all[i];
     if (si > 0 && turn === x.turns[0]) rows.push({ kind: "sess", key: `sess:${si}`, si, ts: turn.ts ?? null });
     const o = outs[i];
     rows.push(o.head);
+    heads?.push(o.head);
     for (const r of o.steps) rows.push(r);
   }
   return rows;

@@ -16,7 +16,7 @@ In the file a line starting `# ` is a note, `> ` is a request line, `< ` is its 
 
 ## Messages
 
-One JSON message per line, UTF-8, ended by a newline. The server writes one reply line for each request line. Over the WebSocket each message is one text message with no newline, and the server also sends pushes (see "The WebSocket"). Replies come as each finishes, not in the order asked, so match them by `id`.
+One JSON message per line, UTF-8, ended by a newline. The server writes one reply line for each request line. Over the WebSocket each message is one text message with no newline, and the server also sends pushes and a question of its own (see "The WebSocket"). Replies come as each finishes, not in the order asked, so match them by `id`.
 
 A request:
 
@@ -38,7 +38,7 @@ A reply is one of:
 { "id": "q1", "v": 1, "error": { "code": "bad_request", "message": "n must be an integer >= 1", "retry": "no" } }
 ```
 
-A reply's `id` is `null` when the request line was not JSON, or had no `id`, or one over 256 bytes. A push is not a reply: it has no `id` and no `ok` of a request, and is told apart by its `push` field.
+A reply's `id` is `null` when the request line was not JSON, or had no `id`, or one over 256 bytes. A push is not a reply: it has no `id` and no `ok` of a request, and is told apart by its `push` field. Neither is the server's question whether the client is there, which has an `ask` field.
 
 No reply line is over 1,048,576 UTF-8 bytes (1 MiB), its newline included. What does not fit is paged (`turns`, `ledger`, `export`), cut in pieces (`turn`, a part of an `export`) or left for another request (`calls`).
 
@@ -80,7 +80,7 @@ Every op but `hello`, `cancel`, `unsubscribe` and `ack` names its session with t
 
 | Field | Value |
 | --- | --- |
-| `file` | The transcript's absolute path. It is also the key the server holds the session by. |
+| `file` | The transcript's absolute path. The server holds a session by its file and its harness, and one of OpenCode by `db` and `oid` too: one path named as two agents' is two sessions. |
 | `harness` | The agent that wrote it: `claude`, `codex`, `opencode`, `pi`, `cursor` or `antigravity`. |
 | `db`, `oid` | For `opencode` only, and needed there: the database's path and the session's id in it. |
 
@@ -112,6 +112,7 @@ Says what the server is and what it can do. It is the one op a client may send w
 | `hash` | Optional string: the mod version of the client. The server does not use it. |
 | `client` | Optional string: the client's name. The server does not use it. |
 | `stats` | Optional boolean (revision 2). `true`: the reply has the server's counters, `stats`. A server from before it leaves it out in version 1 and refuses it by name in version 2. |
+| `answers` | Optional boolean (revision 3), for the WebSocket. `true`: the client answers when the server asks whether it is still there (see "Whether the client is there"). It counts in a connection's first `hello`. A server from before it ignores it in version 1 and refuses it by name in version 2. |
 
 Reply:
 
@@ -129,14 +130,14 @@ Reply:
 | `capabilities` | One entry for each op this connection can send, by name: `rev`, the op's revision, an integer from 1 that rises when the op gains a field, and the bounds of its fields (the table below). A client uses an op only when it is listed, and keeps its own way of doing the work otherwise. |
 | `codes` | Every error code the server can answer (see "Errors"). |
 | `deadline_max` | The longest `deadline_ms`, 120,000. |
-| `stats` | Only with `stats: true`: counts, sizes in bytes and times in milliseconds since the server started, with no session's id, path or text. `up_ms`: how long it has run. `fresh`: sessions read from nothing to their end, how many (`n`), how many of those it had let go of since their last read (`again`), their time together (`ms`) and the longest (`max_ms`), tries that failed on the way included, and their files' `bytes` (an OpenCode session has no file of its own and adds none). `fresh.failed`: how many such tries failed. `memory`: `open` requests, and `turns` requests for a first page with no `since`, that found the session read already. One whose file was replaced since counts in `fresh` too. `dropped`: sessions let go of for the memory budget, `n` and about their `bytes` in memory. `held`: the sessions it holds now, the same. |
+| `stats` | Only with `stats: true`: counts, sizes in bytes and times in milliseconds since the server started, with no session's id, path or text. `up_ms`: how long it has run. `fresh`: sessions read from nothing to their end, how many (`n`), how many of those it had let go of since their last read (`again`), their time together (`ms`) and the longest (`max_ms`), tries that failed on the way and the wait behind other sessions' first reads included, and their files' `bytes` (an OpenCode session has no file of its own and adds none). `fresh.failed`: how many such tries failed. `memory`: `open` requests, and `turns` requests for a first page with no `since`, that found the session read already. One whose file was replaced since counts in `fresh` too. `dropped`: sessions let go of for the memory budget, `n` and about their `bytes` in memory. `held`: the sessions it holds now, the same. |
 | `pushes` | The kinds of push this connection can get after `subscribe`: empty on a line, and the six kinds over the WebSocket. |
 
 | Op | Bounds in its `capabilities` entry |
 | --- | --- |
 | `hello` | `max_versions` |
 | `open` | `wait_max`, `wait_default`; `senders_max`, `rule_chars` (revision 2, which has `senders`) |
-| `turns` | `wait_max`, `wait_default`, `max_min`, `max_max`; `limit_max`, `limit_default` (revision 2, which has `from: "end"`; revision 3 has `before`, revision 4 has `fill`); `senders_max`, `rule_chars` (revision 5, which has `senders`) |
+| `turns` | `wait_max`, `wait_default`, `max_min`, `max_max`; `limit_max`, `limit_default` (revision 2, which has `from: "end"`; revision 3 has `before`, revision 4 has `fill`, revision 5 has `rest.sums` in the reply); `senders_max`, `rule_chars` (revision 6, which has `senders`) |
 | `turn` | `max_min`, `max_max` (revision 2; revision 3 has `turn_id`) |
 | `detail` | `max_min`, `max_max` (revision 2) |
 | `calls` | `max_ids` |
@@ -148,6 +149,7 @@ Reply:
 | `thinking` | `prompt_chars` |
 | `steps` | `steps_max` |
 | `export` | `atif` (the version of the trajectory form, `ATIF-v1.7`), `max_min`, `max_max` |
+| `pins` | `limit` (the most pins a session has in the pane, 7) |
 | `subscribe` | `credits_default`, `credits_max`; `sv`, `max_q` (revision 2, which has `search`) |
 
 A server from before `capabilities` answers the fields above it only. A client that finds no `capabilities` treats every op in `ops` as revision 1, and sends neither `cancel` nor `deadline_ms`.
@@ -198,7 +200,7 @@ Seven more optional fields page a session from its end. A request without them i
 | `after` | With `from: "end"` and no `next`: the `tail.size` of the tail page the client has (see below). |
 | `before` | With `from: "end"` and no `next` or `after`: a turn's number, an integer of 2 or more. The page ends at the turn before it (revision 3). |
 | `fill` | With `from: "end"`: how many bytes of turns to aim for, 65,536 to 1,048,576 (revision 4). |
-| `senders` | With `from: "end"`: the client's sender rules, a list (see "Sender rules"; `[]` for none). `rest` then says how many of the turns it leaves out are hidden by these rules, not the session's (revision 5). They mark nothing and are kept for no later request, so send them with every page. |
+| `senders` | With `from: "end"`: the client's sender rules, a list (see "Sender rules"; `[]` for none). `rest` then says how many of the turns it leaves out are hidden by these rules, not the session's (revision 6). They mark nothing and are kept for no later request, so send them with every page. |
 
 The reply has `from: "end"` too. A server from before these fields ignores them and answers from the top, without `from`, so a client can tell which it got.
 
@@ -208,9 +210,9 @@ A client that holds a session's turns from number `n` on, and no token for the p
 
 With `fill` the page takes turns from the newest until one more would pass that many bytes. The newest goes whatever its size, so a page always gets somewhere. It is for a client on a slow link, where `max` alone does not serve: a turn over `max` comes as `{ "n", "big": true }`, a few bytes, so a page of large turns would still name all `limit` of them, each to be fetched whole. Under `fill` such a turn counts for its real size. On a tail page (below) `fill` sets `max` aside, since a tail's turn cannot be fetched in pieces. A server under revision 4 ignores `fill` on version 1 and refuses it on version 2, so a client asks only when hello says revision 4.
 
-`rest` is what the page leaves out, the turns before it: `count`, `size` (about the characters of those turns' JSON), and `first` and `last`, the first and last of their times in milliseconds, each `null` when no turn has one.
+`rest` is what the page leaves out, the turns before it: `count`, `size` (about the characters of those turns' JSON), and `first` and `last`, the first and last of their times in milliseconds, each `null` when no turn has one. From revision 5 it also has `sums`, what those turns add up to, so a client that holds only the newest turns can say what the whole session does with no other request: `tools` (tool calls), `input`, `output`, `cacheRead` and `cacheWrite` (tokens), `any` (whether any of the turns records tokens), and `context` and `window` (the tokens in the context window at the newest count among them, and the window that count states, each `null` when there is none). Add the client's own turns to them. The sums stay true as the session grows, since only a session's last turn takes more calls or tokens and the newest page always holds that one. OpenCode is the exception: a running turn takes more also with a prompt queued after it. When a reply brings a turn from before the ones a client holds, the sums may no longer be right. A client that holds the turns from number `n` on asks for them again with `from: "end"`, `before: n + 1`, `limit: 1` and `summary: true`: a page of turn `n` alone, whose `rest.sums` are those of the turns before it. They count when that page's `cursor` is of the same server and file as the client's and not from before it. Without that answer it leaves the figures out until a page gives it new `sums`. Turns fetched later with `before` are taken off them, or the sums of that page's own `rest` take their place. An older server gives no `sums`, and a tail page (below) has none.
 
-When the request gave `senders`, `rest` also has `hidden`: how many of those turns are agent messages with no reply of their own by the rules sent, which the pane does not show while agent messages are hidden. It is the number for the session at the reply's `cursor`. The turns are counted for at most half a second, whatever `wait_ms` is, with other requests let in between. The count is kept, so a later page needs none of it again but for the turns that changed. When it is not done in time, `rest` has `counted` instead, how many of the session's turns are counted so far: ask again, and the count goes on from there. When the session changed since the first page of a `next` token, `rest` has neither. A client with the turns from number `n` on that wants the number alone asks for the page of that one turn as a summary, `before: n + 1`, `limit: 1`, `summary: true`. A server under revision 5 ignores `senders` on version 1 and refuses it on version 2, so a client asks only when hello says revision 5.
+When the request gave `senders`, `rest` also has `hidden`: how many of those turns are agent messages with no reply of their own by the rules sent, which the pane does not show while agent messages are hidden. It is the number for the session at the reply's `cursor`. The turns are counted for at most half a second, whatever `wait_ms` is, with other requests let in between. The count is kept, so a later page needs none of it again but for the turns that changed. When it is not done in time, `rest` has `counted` instead, how many of the session's turns are counted so far: ask again, and the count goes on from there. When the session changed since the first page of a `next` token, `rest` has neither. A client with the turns from number `n` on that wants the number alone asks for the page of that one turn as a summary, `before: n + 1`, `limit: 1`, `summary: true`. A server under revision 6 ignores `senders` on version 1 and refuses it on version 2, so a client asks only when hello says revision 6.
 
 A summary is `{ n, v, ts, end, prompt, size, tools, flags }`: the turn's number and version, its start and end times, the first 200 characters of its prompt, about the characters of its JSON, how many tool calls it made, and which of `agent`, `cmd`, `done`, `interrupted`, `self` and `errors` it has. It holds no reply text and no steps.
 
@@ -600,6 +602,32 @@ Every page and part of one export is of the session as it was at the first page.
 
 An export of over 268,435,456 characters answers `read_failed` with `retry` `no`: write that one with `core/atif.js`. When the calls' inputs and results could not be read, the export comes without them, and its `notes` say how many calls that is.
 
+### `pins`
+
+Answers the pins this machine keeps for a session: the mod's own, from `data/agent-threads/pins.json` in Herdr's folder (`HERDR_APP_HOME`, or `~/.config/herdr-app`). That is the folder the server was started with: a user's daemon is one for every Herdr of theirs with the same version of the mod, so with a second Herdr in a folder of its own it answers from the folder of the one that started it. The file is read again for each request, so the reply has what a pane saved a moment ago. It asks nothing of the session the server holds, and the transcript need not be there.
+
+| Request field | Value |
+| --- | --- |
+| `on` | Optional. For a session on another machine whose pins are kept here: that machine's name, as the mod knows it, at most 256 bytes. `file` is then the path there. |
+
+Reply:
+
+| Field | Value |
+| --- | --- |
+| `pins` | The session's pins, in the order they were pinned, an empty list when it has none. |
+| `version` | What the list is, as a string. The same pins have the same version, and any change gives another. |
+
+A pin:
+
+| Field | Value |
+| --- | --- |
+| `id` | The turn it is on: the prompt's time in seconds, a hash of its text and a count for repeats, with `\|` between. A turn that began by itself has `w:` and its kind in place of the hash, and one with no time has `-` for the seconds. An `export` gives each turn's as `extra.turn_id`. A turn's number can change, its id does not. |
+| `n` | The turn's number, as a pane last saw it. |
+| `text` | The first line of the prompt, at most 80 characters. |
+| `at` | When it was pinned, in milliseconds. |
+| `seen` | How much of the turn the person had seen: `len`, the reply's length, and `fu`, its follow-ups. A longer reply is new to them. |
+| `anchor` | Where in the turn they were reading, in the pane's own names: `[part, place]`, or `["head"]` for the turn's heading. `place` may be `null`. Left out when the pane has no place for it, and then it is the turn's top. |
+
 ## Sender rules
 
 A sender rule marks a prompt typed in the terminal as a message from another agent, and names the sender. A client sends its rules as the list the mod keeps under `senders` in its settings file:
@@ -731,6 +759,18 @@ Reply: `sub`. A number the connection does not hold answers the same.
 
 A connection's subscriptions end when it closes, and so does every request it had in flight. A subscription's pushes carry the `v` its `subscribe` was sent in.
 
+### Whether the client is there
+
+The server ends after 10 minutes with no request, but not while it builds a search index, nor while a client that holds a subscription is there. A connection can stay open when the program behind it is gone: Herdr keeps the socket of a pane whose code was replaced. So when only subscriptions are left after those 10 minutes, and each of their connections said `answers: true` in its first `hello`, the server sends each of them
+
+```json
+{ "v": 1, "ask": "there" }
+```
+
+It is no reply and no push: it has neither an `id` nor a `push`, and its `v` is 1 also for a client that speaks version 2. Any message is an answer. The mod sends `{ "v": 1, "op": "ack", "upto": 0 }`, which acknowledges nothing and has no reply. One answer, a new request or a new subscription keeps the server for 10 minutes more. With none of them in 60 seconds it ends, as it does with no connection.
+
+A client that did not say `answers: true` is never asked, and its subscription keeps the server for as long as it is connected.
+
 ## The wire form
 
 A header and a turn are the mod's own objects (`newSession` and the turns `apply` builds in `core/turns.js`), written as JSON. JSON cannot hold some of their parts, so those are encoded as an object with one marker key:
@@ -763,7 +803,7 @@ An error reply has a `code` from this list, a `message` for a person, and `retry
 | `bad_version` | `no` | `v`, or every version in hello's `versions`, is not one the server speaks. The error's `versions` field lists those it has. For `ledger`: `lv` is not the server's ledger version. |
 | `unknown_op` | `no` | The server has no such op. |
 | `bad_cursor` | `restart` | A `next` token of `turns` or `ledger` from another server run, or from before the session was read again, or of a `detail` result or an `export` the server no longer keeps. Start the pull over. |
-| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `image`: the prompt's line or its images were not found, and `retry` is `no`. For `export`: it is too large for the server, and `retry` is `no`. |
+| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `pins`: the pins file cannot be read or does not parse, and nothing is guessed from it, or the session's pins are over the reply limit. For `image`: the prompt's line or its images were not found, and `retry` is `no`. For `export`: it is too large for the server, and `retry` is `no`. |
 | `internal` | `later` | A fault in the server. |
 | `bad_token` | `no` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
 | `cancelled` | `no` | The request was ended by `cancel`, or its connection closed, or it was a `search` that a newer search on the same `stream` took the place of. |

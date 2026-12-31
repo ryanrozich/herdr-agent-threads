@@ -173,15 +173,24 @@ function coldBuild(heads, now = T0) {
   return s;
 }
 
-test("timeline from nothing, the heads change while the build runs: another session, an event, a new turn, working off or an emptied session; the first strip shown is of the heads of that draw", () => {
+test("timeline from nothing, the heads change while the build runs: another session, an event, a new turn, working off or an emptied session; the first strip shown is of the heads of that draw, or of those before it while an event or a new turn is placed", () => {
   const a = doneTurns(400);
   const last = a.at(-1);
   const longer = [...a.slice(0, -1), { ...last, total: 90000, span: 90000, steps: [...last.steps.slice(0, -1), row(last.key, 3, "reply", 10000, 90000)] }];
   const other = doneTurns(120).map((h) => ({ ...h, t0: h.t0 + 86400000, total: h.total + 5000 * (h.n % 7) }));
-  for (const [what, heads] of [["another session", other], ["an event", longer], ["a new turn", doneTurns(401)], ["emptied", []]]) {
+  for (const [what, heads] of [["another session", other], ["emptied", []]]) {
     const s = drawn(coldBuild(a), heads);
     expect([what, s.wait, s.J, s.M?.heads === heads]).toEqual([what, false, null, true]);
     expect([what, s.M.geo.turns.length]).toEqual([what, heads.length]);
+    sameStrip(s.M, whole(heads));
+  }
+  // An event that makes the last turn longer, or a new turn: every turn is placed again, over draws
+  // of its own, with the strip that was built shown.
+  for (const [what, heads] of [["an event", longer], ["a new turn", doneTurns(401)]]) {
+    let s = drawn(coldBuild(a), heads);
+    expect([what, s.wait, s.M?.heads === a, s.J?.heads === heads]).toEqual([what, false, true, true]);
+    s = drawn(s, heads);
+    expect([what, s.J, s.M.heads === heads]).toEqual([what, null, true]);
     sameStrip(s.M, whole(heads));
   }
   // Working off: that draw shows the heads no longer running, and the strip ends as theirs whole.
@@ -1646,9 +1655,14 @@ test("timeline number room: drawn in the pane, every number's digits end inside 
     for (const cw of NUM_WIDTHS) {
       b.paneW = b.width = cw + TL.TL_GUT + 12;
       for (const ti of numPicks(n)) {
-        H.rec = [];
-        b.timelineView(theme, { totals: { heads }, sessions: b.sessions, whole: b.current()?.turns ?? null, partial: false }, ti == null ? [] : [{ key: heads[ti].key }], ti == null ? -1 : 0, trajInks(theme, true));
-        const c = H.rec;
+        let c = null;
+        let draws = 0;
+        do {
+          expect(++draws).toBeLessThan(500);
+          H.rec = [];
+          b.timelineView(theme, { totals: { heads }, sessions: b.sessions, whole: b.current()?.turns ?? null, partial: false }, ti == null ? [] : [{ key: heads[ti].key }], ti == null ? -1 : 0, trajInks(theme, true));
+          c = H.rec;
+        } while (b.tlJob);
         H.rec = null;
         expect([b.tlModel.heads === heads, b.tlModel.L.cw]).toEqual([true, cw]);
         const nums = numbersDrawn(c);
@@ -1677,7 +1691,7 @@ test("timeline number room: drawn in the pane, every number's digits end inside 
 // little on and far on (the running turn's room steps), a turn added, a clear (no turns) and
 // another session picked, in a build or out of one.
 // What holds: nothing throws; a draw waits only with no strip; a strip shown is of that draw's
-// heads, with their places; the press and the numbers answer; every build ends. The ended strip
+// heads, or past TL_BUILD_BARS of the session's before while the build runs, with their places; the press and the numbers answer; every build ends. The ended strip
 // with no running turn is a whole build's, field for field (but for the copies the next event is
 // laid out from). With one, its places end under 3
 // TL_SLACK px from a whole build's, and the spans, marks, ticks, breaks and growing bars on them
@@ -1686,7 +1700,7 @@ test("timeline number room: drawn in the pane, every number's digits end inside 
 // subagents and more than one call at a time.
 const FUZZ_SEED = 299;
 const FUZZ_RUNS = 320;
-test("timeline seeded fuzz: 320 made-up sessions, the empty and the one-turn one among them, over working on and off, events, turns added, clears, picks, widths and the clock, from nothing or not: every draw shows its own heads, no draw throws, every build ends, as a whole build's strip", () => {
+test("timeline seeded fuzz: 320 made-up sessions, the empty and the one-turn one among them, over working on and off, events, turns added, clears, picks, widths and the clock, from nothing or not: every draw shows its own heads or those before while they are placed, no draw throws, every build ends, as a whole build's strip", () => {
   let seed = FUZZ_SEED;
   const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
   const ri = (n) => Math.floor(rnd() * n);
@@ -1708,7 +1722,7 @@ test("timeline seeded fuzz: 320 made-up sessions, the empty and the one-turn one
     return { ...base, span, going, steps: [row(key, 0, "you", 0, null), row(key, 1, "tool", Math.min(span, 1000), Math.min(span, 1500000)), row(key, 2, "reply", Math.min(span, 10000), span)] };
   };
   const wrong = [];
-  const seen = { cold: 0, waits: 0, over: 0, add: 0, clear: 0, pick: 0, clearIn: 0, pickIn: 0, whole: 0, kept: 0 };
+  const seen = { cold: 0, waits: 0, over: 0, add: 0, clear: 0, pick: 0, clearIn: 0, pickIn: 0, whole: 0, kept: 0, before: 0 };
   const least = { empty: 99, one: 99 };
   for (let run = 0; run < FUZZ_RUNS && wrong.length < 5; run++) {
     const how = run % 8 === 0 ? "empty" : run % 8 === 1 ? "one" : "some";
@@ -1743,7 +1757,11 @@ test("timeline seeded fuzz: 320 made-up sessions, the empty and the one-turn one
       if (J) seen.over++;
       for (const lane of [...TL.TL_LANES, null]) for (const x of [0, M.cw / 3, M.cw - 1]) TL.timelineHit(M.L, M.heads, x, lane, now, lane ? 8 : null);
       TL.tlNumbers(M.L, M.heads, heads.length ? ri(heads.length) : undefined);
-      if (M.heads !== heads || M.geo.turns.length !== heads.length || M.L.turns !== M.geo.turns || !M.geo.turns.every((x, i) => x.key === heads[i].key)) say("a strip of other heads");
+      // Those of before only in a session past TL_BUILD_BARS, with a build going, and of this session.
+      const long = heads.reduce((sum, h) => sum + h.steps.length, 0) > TL.TL_BUILD_BARS;
+      if (M.heads !== heads && !(J && long && M.heads[0]?.t0 === heads[0]?.t0)) say("a strip of other heads");
+      if (M.heads !== heads) seen.before++;
+      if (M.geo.turns.length !== M.heads.length || M.L.turns !== M.geo.turns || !M.geo.turns.every((x, i) => x.key === M.heads[i].key)) say("a strip whose places are not its heads'");
     };
     try {
       if (cold) seen.cold++;
@@ -1818,3 +1836,77 @@ test("timeline seeded fuzz: 320 made-up sessions, the empty and the one-turn one
   expect(Object.entries(floor).filter(([k, v]) => seen[k] < v).map(([k, v]) => `${k} ${seen[k]} under ${v}`)).toEqual([]);
   expect([least.empty >= 2 && least.empty < 99, least.one >= 2 && least.one < 99]).toEqual([true, true]);
 }, 60000);
+
+// ---- turns that change by more than the last one, in a long session ----
+// Finished turns whose steps count each look at them, so a draw's work can be told.
+const looks = { n: 0 };
+const counting = (heads) => heads.map((h) => {
+  const steps = h.steps;
+  return Object.defineProperty({ ...h }, "steps", { enumerable: true, configurable: true, get() { looks.n += steps.length; return steps; } });
+});
+const counted = (n, from = 0) => counting(doneTurns(n).slice(from));
+// The looks at steps in one draw with a clock that ends its build soon: a few passes over
+// TL_BUILD_BARS rows (4,100 at most). All 12,000 rows of 3,000 turns placed in one draw take about
+// twice this limit.
+const MOST = 6 * TL.TL_BUILD_BARS;
+function draw3000(s, heads, c, cw = CW) {
+  looks.n = 0;
+  const d = drawn(s, heads, c, cw);
+  return { ...d, n: looks.n };
+}
+
+test("timeline in a long session: ten new turns in a row, rows sent again and another width are placed over several draws, none too long for Herdr, with the strip as it was meanwhile", () => {
+  const c = slowClock();
+  let heads = counted(3000);
+  const first = whole(heads);
+  let s = { M: first, J: null };
+  // One new turn: the strip stays, and the build begins.
+  heads = [...heads, ...counted(3001, 3000)];
+  s = draw3000(s, heads, c);
+  expect([s.M === first, s.J?.heads === heads, s.wait]).toEqual([true, true, false]);
+  let most = s.n;
+  let ends = 0;
+  // Nine more, each before the build for the last has ended, or after.
+  for (let k = 1; k < 10; k++) {
+    for (let j = 0; j < (k % 3 ? 4 : 200) && s.J; j++) { const was = s.M; s = draw3000(s, heads, c); most = Math.max(most, s.n); if (s.M !== was) ends++; }
+    heads = [...heads, ...counted(3001 + k, 3000 + k)];
+    s = draw3000(s, heads, c);
+    most = Math.max(most, s.n);
+  }
+  for (let j = 0; j < 500 && s.J; j++) { s = draw3000(s, heads, c); most = Math.max(most, s.n); }
+  expect([s.J, s.M.heads === heads, s.M.geo.turns.length, ends > 0]).toEqual([null, true, 3010, true]);
+  sameStrip(s.M, whole(heads));
+  // Every row again as new objects (the server's rows asked for a second time).
+  const again = counting(heads);
+  const kept = s.M;
+  s = draw3000(s, again, c);
+  expect([s.M === kept, s.J?.heads === again, s.n > 0]).toEqual([true, true, true]);
+  most = Math.max(most, s.n);
+  for (let j = 0; j < 500 && s.J; j++) { s = draw3000(s, again, c); most = Math.max(most, s.n); }
+  expect(s.M.heads === again).toBe(true);
+  // Another width: the strip at its own until the build ends.
+  s = draw3000(s, again, c, 1143);
+  expect([s.M.cw, s.J?.cw, s.n > 0]).toEqual([CW, 1143, true]);
+  most = Math.max(most, s.n);
+  for (let j = 0; j < 500 && s.J; j++) { s = draw3000(s, again, c, 1143); most = Math.max(most, s.n); }
+  expect([s.J, s.M.cw]).toEqual([null, 1143]);
+  expect(most).toBeLessThan(MOST);
+});
+
+test("timeline in a long session: another session's strip is not shown while its own is placed", () => {
+  const c = slowClock();
+  const other = doneTurns(3000).map((h) => ({ ...h, t0: h.t0 + 86400000 }));
+  const was = whole(doneTurns(3000));
+  // Nor is an emptied session's, nor one still being placed, from a strip or from nothing.
+  const building = drawn({ M: was, J: null }, doneTurns(3001), c);
+  expect(building.J).not.toBe(null);
+  let s = null;
+  for (const st of [{ M: whole([]), J: null }, building, drawn({ M: null, J: null }, doneTurns(3000), c), { M: was, J: null }]) {
+    s = drawn(st, other, c);
+    // From nothing the build begun for the other session ends first, unseen.
+    for (let j = 0; j < 500 && s.J && s.J.heads !== other; j++) { expect([s.M, s.wait]).toEqual([null, true]); s = drawn(s, other, c); }
+    expect([s.M, s.wait, s.J?.heads === other]).toEqual([null, true, true]);
+  }
+  for (let j = 0; j < 500 && s.J; j++) s = drawn(s, other, c);
+  expect(s.M.heads === other).toBe(true);
+});

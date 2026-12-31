@@ -13,9 +13,13 @@ users as (
     lead(seq) over (order by seq) nseq
   from msg where type in ('user','compaction')),
 win as (select * from users where n >= :off and n < :off + :win),
+-- Each prompt's messages by an index on the session and seq, prompts first (cross join keeps that
+-- order): with the prompts looked up for every message, a read went through the whole session
+-- several times.
 msgs as (
-  select m.id, m.seq, m.t mt, m.type, m.data, u.n un, u.t ut, u.id uid
-  from msg m join win u on m.seq > u.seq and (u.nseq is null or m.seq < u.nseq)
+  select m.id, m.seq, m.time_created mt, m.type, m.data, u.n un, u.t ut, u.id uid
+  from win u cross join session_message m
+    on m.session_id=:sid and m.seq > u.seq and m.seq < coalesce(u.nseq, 9e18)
   where m.type in ('assistant','idle')),
 last as (
   select un, data, row_number() over (partition by un order by seq desc) r
@@ -59,11 +63,12 @@ ev as (
   from win w
   union all
   -- A reply's text and tool calls, in order. A text is marked (a) as the answer when its message
-  -- finished with no call to make and no error; one cut at the length limit is not.
+  -- finished with no call to make and no error; one cut at the length limit is not. A call's
+  -- status is there so that the read differs once a call ends (core/read.js).
   select x.un, x.seq, 1, printf('%06d', x.ord), x.id,
     case when x.ty = 'text' and x.ans then json_object('k','t','a',1,'t', substr(json_extract(x.v,'$.text'), 1, 200000))
       when x.ty = 'text' then json_object('k','t','t', substr(json_extract(x.v,'$.text'), 1, 200000))
-      else json_object('k','u','n', json_extract(x.v,'$.name'), 'id', json_extract(x.v,'$.id')) end, null, ''
+      else json_object('k','u','n', json_extract(x.v,'$.name'), 'id', json_extract(x.v,'$.id'), 'st', json_extract(x.v,'$.state.status')) end, null, ''
   from items x
   where x.ty = 'tool' or (x.ty = 'text' and length(json_extract(x.v,'$.text')) > 0)
   union all

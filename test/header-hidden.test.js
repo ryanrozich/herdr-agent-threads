@@ -12,6 +12,7 @@ import { cutHead, dropApart, droppedOf, forgetSize, hiddenBefore, hiddenDue, hid
 import { apartOf } from "../mods/agent-threads/core/held.js";
 import { agentBy, apply, hiddenBy, newSession, remarkSenders } from "../mods/agent-threads/core/turns.js";
 import { COUNT_GAP, COUNT_TRIES, OLDER_WAIT, WIN_KEEP, countDue, countOlder, forgetWin, winOf } from "../mods/agent-threads/endwin.js";
+import { ASK_LOST_MS, goOut } from "../mods/agent-threads/oneout.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { parseSenders } from "../mods/agent-threads/core/senders.js";
 import { parseSeq } from "../mods/agent-threads/server/protocol.js";
@@ -56,6 +57,25 @@ test("the header's turn figure leaves out the hidden agent messages that are not
   expect(agentsButton(v)).toBe("Show agent messages (1 folded, 402 hidden) (a)");
   // It came with the page: nothing was asked for it.
   expect(ends(st).length).toBe(1);
+}, 60000);
+
+test("the header and the status line give the same figures at every draw, also while the totals are on their way", async () => {
+  const st = {};
+  claudeOn(fakeMachine("m1"), session(300, mail((k) => k % 10 === 0)));
+  endServer("m1", st);
+  // The first answers with neither the hidden count nor the totals, as a server that is still counting.
+  const real = H.rpcHook;
+  let slow = true;
+  H.rpcHook = async (on, req) => { const r = await real(on, req); if (slow && r?.ok?.rest) { delete r.ok.rest.hidden; delete r.ok.rest.sums; } return r; };
+  const { v, cx } = await paneOn("m1/t4");
+  v.olderWait = [300];
+  const { look } = reading(v, cx);
+  const pairs = new Set();
+  const both = () => { const text = look(); const [turns, hidden] = figures(v); pairs.add(`${text} | ${turns} turns${hidden ? ` · ${hidden} hidden` : ""}`); return text; };
+  for (let i = 0; i < 5; i++) both();
+  slow = false;
+  await waitFor(() => both() === "270 turns · 30 hidden", 5000);
+  expect([...pairs]).toEqual(["300 turns | 300 turns", "270 turns · 30 hidden | 270 turns · 30 hidden"]);
 }, 60000);
 
 test("the Agents button is there when only turns not loaded are agent messages, as it is with them loaded", async () => {
@@ -225,11 +245,12 @@ test("two panes on one session with rules of their own do not ask in turn", asyn
   expect(n).toBe(2);
 }, 60000);
 
-test("a server from before it: every turn not loaded counts as shown, as before, and the requests are as before", async () => {
-  const { v, cx, s, st, says } = await opened(session(300, mail((k) => k % 10 === 0)), { rev: 4 });
-  expect(await says("295 turns · 5 hidden")).toBe("295 turns · 5 hidden");
+for (const rev of [4, 5]) test(`a server from before it (turns revision ${rev}): every turn counts and no hidden count is given, and the requests are as before`, async () => {
+  const { v, cx, s, st, says } = await opened(session(300, mail((k) => k % 10 === 0)), { rev });
+  expect(await says("300 turns")).toBe("300 turns");
   expect(await pageUntil(v, cx, () => droppedOf(s) < 250, () => place(v, "0:1", "0:1"))).toBe(true);
-  expect(v.headerText()).toBe("290 turns · 10 hidden");
+  expect(v.headerText()).toBe("300 turns");
+  expect(figures(v)).toEqual([300, 0]);
   expect(st.reqs.some((r) => r.op === "turns" && "senders" in r)).toBe(false);
   expect(tallies(st)).toEqual([]);
 }, 60000);
@@ -248,7 +269,7 @@ test("a server that gives no number is not asked again at every draw", async () 
   // The pause after one that brought none: longer than the test, and over() ends it.
   v.olderWait = [600000];
   const over = () => { winOf(v.current()).tally.wait = 0; };
-  for (let i = 0; i < 30; i++) { expect(look()).toBe("295 turns · 5 hidden"); await sleep(5); }
+  for (let i = 0; i < 30; i++) { expect(look()).toBe("300 turns"); await sleep(5); }
   expect(tallies(st).length).toBe(1);
   deaf = false;
   over();
@@ -258,7 +279,7 @@ test("a server that gives no number is not asked again at every draw", async () 
   deaf = true;
   expect(await pageUntil(v, cx, () => droppedOf(v.current()) < 250, () => place(v, "0:1", "0:1"))).toBe(true);
   place(v, "0:80", "0:80");
-  expect(look()).toBe("290 turns · 10 hidden");
+  expect(look()).toBe("300 turns");
   deaf = false;
   expect(await says("270 turns · 30 hidden")).toBe("270 turns · 30 hidden");
 }, 60000);
@@ -385,9 +406,9 @@ test("a number that is another server's, another file's or of other turns is not
   // The pane's 1 s timer sees it with no draw.
   expect(v.olderNow()).toBe(true);
   // One at a time, and one of a pane that has closed since is not waited for.
-  tally.out = v;
+  goOut(tally, { pane: v, live: () => true }, []);
   expect(countDue(s, v.endOpts(s))).toBe(false);
-  tally.out = { forgotten: true };
+  goOut(tally, { pane: { forgotten: true }, live: () => true }, []);
   expect(countDue(s, v.endOpts(s))).toBe(true);
 }, 60000);
 
@@ -565,6 +586,46 @@ test("a pane that closes while its count is out: the other pane on the session a
     cleanup();
     setup();
   }
+}, 60000);
+
+test("a count whose answer never comes is asked for again once it is taken for lost, and the late answer is nobody's", async () => {
+  const st = {};
+  claudeOn(fakeMachine("m1"), session(300, mail((k) => k % 10 === 0)));
+  endServer("m1", st);
+  const real = H.rpcHook;
+  // The page of the opening brings no count, and the first request for it alone has no answer.
+  let go = null;
+  let n = 0;
+  H.rpcHook = async (on, req) => {
+    const r = await real(on, req);
+    if (!req.summary || !req.senders) { if (r?.ok?.rest) delete r.ok.rest.hidden; return r; }
+    if (++n === 1) await new Promise((done) => { go = done; });
+    return r;
+  };
+  const { v, cx } = await paneOn("m1/t4");
+  const { look, says } = reading(v, cx);
+  expect(await waitFor(() => { look(); return go !== null; })).toBe(true);
+  for (let i = 0; i < 10; i++) { expect(look()).toBe("300 turns"); await sleep(5); }
+  expect(n).toBe(1);
+  const clock = Date.now;
+  try {
+    Date.now = () => clock() + ASK_LOST_MS + 1000;
+    expect(await says("270 turns · 30 hidden")).toBe("270 turns · 30 hidden");
+    expect(n).toBe(2);
+    go();
+    await sleep(20);
+    expect(look()).toBe("270 turns · 30 hidden");
+    expect(n).toBe(2);
+    // One asked by rules that were taken back meanwhile: its answer does not take the number away.
+    n = 0;
+    setting(v, cx, RELAY);
+    expect(await waitFor(() => { look(); return n === 1; })).toBe(true);
+    setting(v, cx, []);
+    expect(look()).toBe("270 turns · 30 hidden");
+    go();
+    for (let i = 0; i < 10; i++) { await sleep(5); expect(look()).toBe("270 turns · 30 hidden"); }
+    expect(n).toBe(1);
+  } finally { Date.now = clock; }
 }, 60000);
 
 test("a count whose window is gone when the answer comes is nobody's", async () => {

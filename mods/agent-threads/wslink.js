@@ -10,7 +10,8 @@
 //   awaited: a request is sent, and its reply is matched by id when the reader reads it.
 // - The ninth message that comes with no read waiting closes the connection, so one reader loop
 //   always has a read waiting, at most IN_FLIGHT requests are out at once, and the server sends
-//   at most CREDITS pushes before an ack (each push is acknowledged as soon as it is read).
+//   at most CREDITS pushes before an ack (each push is acknowledged as soon as it is read) and
+//   one question whether anyone is there.
 // - Nothing reconnects by itself. A connection that drops is opened again after BACKOFF (250 ms,
 //   1 s, 2 s, 5 s, 10 s), with the server started again if it is gone, and every subscription is
 //   sent again with its pane's cursor, so nothing written meanwhile is lost. Once the schedule
@@ -35,6 +36,10 @@
 //   leaves its file, and another process can have its port since. That one still sees the hello,
 //   with the token in it, since only an answer to hello says who is there; the token is the ended
 //   daemon's, a new one makes its own, so it opens nothing.
+// - A pane whose code no longer runs leaves its socket open, and its subscription would keep the
+//   server for good. So hello says that this end answers, and the server's question whether anyone
+//   is there, which it asks when nothing else keeps it, is answered as it is read, also while the
+//   window rests. The answer is an ack of nothing, which has no reply.
 // - A server that is there and says nothing (its process stopped, or another program on its
 //   port) closes no socket, so nothing above would ever end. Two waits are bounded, on the
 //   pane's own one-shot timer (after(ms, fn), main.js after) and the clock (now()):
@@ -97,6 +102,7 @@ export class WsLink {
   start() {
     if (this.state !== "new") return this.ready();
     this.state = "opening";
+    this.openAt = Date.now();
     this.spawn(async () => {
       const ok = await this.open().catch(() => false);
       if (this.state !== "opening") return;
@@ -155,7 +161,7 @@ export class WsLink {
     if (this.state === "down") { try { sock.close(); } catch { /* closed */ } return false; }
     this.sock = sock;
     this.spawn(() => this.reader(sock));
-    const h = await this.request("hello", { token: info.token }).catch(() => null);
+    const h = await this.request("hello", { token: info.token, answers: true }).catch(() => null);
     if (h?.v === V && h.pid === info.pid && h.gen === info.gen && this.sock === sock) {
       this.caps = capsOf(h);
       return true;
@@ -179,6 +185,7 @@ export class WsLink {
     let m = null;
     try { m = JSON.parse(typeof text === "string" ? text : String(text)); } catch { return; }
     if (!m || typeof m !== "object") return;
+    if (m.ask != null) { this.put(sock, { v: V, op: "ack", upto: 0 }); return; }
     if (m.push != null) {
       if (this.resting) {
         if (this.heldSock !== sock) { this.held = []; this.heldSock = sock; }

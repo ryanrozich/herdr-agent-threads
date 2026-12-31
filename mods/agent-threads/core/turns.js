@@ -47,7 +47,8 @@
 // an agent message too (ruleSender).
 
 import { burnCopy, sessionPrompt, sessionTokens } from "./burn.js";
-import { placeOf, turnBy } from "./held.js";
+import { apartOf, placeOf, turnBy } from "./held.js";
+import { hash } from "./ids.js";
 
 const OWN_ROW = new Set(["human", "peer", "scheduled", "sdk"]);
 
@@ -58,6 +59,8 @@ export function newSession(id, file, on = null) {
     id, file, offset: 0, size: null, head: null, title: null, agentName: null, turns: [], seg: null, startedAt: null,
     open: [], pendingCmd: null, pendingSelf: null, clearAt: null, followActive: false, followSince: null, version: 0,
     ctx: null, settled: 0, anchor: null, clock: null, since: null, guess: null,
+    // How many prompts of each text this read has had, for their keys in clock (clockStart).
+    clockSeen: null,
     // Subagents (Claude Code): each one's state by its call's id and by its agent id, from its
     // launch result ("r") and its task notification ("n"): running, completed, failed,
     // stopped or killed, with the notification's time and tokens.
@@ -80,14 +83,27 @@ export function newSession(id, file, on = null) {
 const AGENT_KEEP = 2000;
 
 // Cursor records no turn times. The pane gives a prompt and an end of turn it sees arrive the
-// time it saw them ("at", in ms): s.clock (an object, set by the panel) keeps them by turn
-// number, so a turn's time is only what the pane watched. A turn first read from the file
-// keeps a null start, and a file read again from the top keeps the times it had.
+// time it saw them ("at", in ms): s.clock (an object, set by the panel) keeps them, so a turn's
+// time is only what the pane watched. A turn first read from the file keeps a null start, and a
+// file read again from the top keeps the times it had. A time belongs to a prompt, not to a
+// place in the file, which can hold another prompt once it is written again: the key is the
+// prompt's hash and how many of that text came up to it. A prompt Cursor gave no time shows
+// its start as its time, marked as only seen (tsSeen, ids.js).
+const CLOCK = new WeakMap(); // each turn's entry in its s.clock
 function clockStart(s, turn, e) {
-  if (s.clock && !(turn.n in s.clock)) s.clock[turn.n] = { start: typeof e.at === "number" ? e.at : null, end: null };
+  if (!s.clock) return;
+  const h = hash(turn.prompt);
+  s.clockSeen ??= new Map();
+  const k = (s.clockSeen.get(h) ?? 0) + 1;
+  s.clockSeen.set(h, k);
+  const c = (s.clock[`${h}|${k}`] ??= { start: typeof e.at === "number" ? e.at : null, end: null });
+  CLOCK.set(turn, c);
+  if (turn.ts || c.start == null) return;
+  turn.ts = c.start;
+  turn.tsSeen = true;
 }
-function clockEnd(s, turn, e) {
-  const c = s.clock?.[turn.n];
+function clockEnd(turn, e) {
+  const c = CLOCK.get(turn);
   if (!c || c.start == null) return;
   if (c.end == null && typeof e.at === "number") c.end = e.at;
   if (c.end != null) { turn.durationMs = Math.max(0, c.end - c.start); turn.endTs = c.end; }
@@ -159,9 +175,9 @@ function peerMsgs(t) {
 }
 // What a teammate's hand-off carries. When a teammate ends its turn, Claude Code sends the
 // session that started it a record, not plain text: {"type":"idle_notification","from":…,
-// "timestamp":…,"idleReason":…, …,"result":"<the reply>"}. Gives the reply. The name "result" is
-// not confirmed on a real session, so with none the reply is the record's last field, when that
-// is text and not one of the notice's own (NOTICE). Any other text, JSON or not, and a
+// "timestamp":…,"idleReason":…, …,"result":"<the reply>"}. Gives the reply. The name is
+// "result" in real sessions (2.1.333 to 2.1.348). Should another version rename it, the reply is
+// the record's last field, when that is text and not one of the notice's own (NOTICE). Any other text, JSON or not, and a
 // notice with no reply, is given back as it is.
 const NOTICE = new Set(["type", "from", "timestamp", "idleReason", "summary", "completedTaskId", "completedStatus", "failureReason"]);
 function handoff(text) {
@@ -258,6 +274,8 @@ export function remarkSenders(s, rules, from = 0, until = Infinity) {
   const v = s.version + 1;
   let changed = false;
   let i = from;
+  // The turns beside the run (held.js), a few pins, with the first of them.
+  if (!from) for (const t of apartOf(s.turns)?.values() ?? []) if (markTurn(t, rules)) { t.v = v; changed = true; }
   while (i < s.turns.length) {
     if (markTurn(s.turns[i], rules)) { s.turns[i].v = v; changed = true; }
     i++;
@@ -341,9 +359,10 @@ function newTurn(s, e) {
 // Steps (turn.steps): the text said since the last call becomes an interim text step, and the
 // call joins the group of calls in a row, or starts one. Herdr draws nothing for Markdown
 // over 4,096 characters, so a text step keeps STEP_TEXT; a group keeps its first STEP_CALLS
-// names and counts the rest. Past STEP_MAX steps, later text is dropped (counted) and
-// calls join the last group, so a turn of thousands of calls stays small. STEP_TEXT is under
-// ui.js MD_MAX, the size the reply's Markdown blocks are cut to. A "final" step (takeFinal) is
+// names and counts the rest (the ATIF export's reader, keepWakes, names them all). Past
+// STEP_MAX steps, later text is dropped (counted) and calls join the last group, so a turn of
+// thousands of calls stays small. STEP_TEXT is under ui.js MD_MAX, the size the reply's
+// Markdown blocks are cut to. A "final" step (takeFinal) is
 // a marked answer in its place: whole, and kept past STEP_MAX.
 //
 // Times: a text step's at is when its first text was written. A group with a call that has an
@@ -482,7 +501,7 @@ function addStep(s, turn, name, id = null, e = null, owner = turn) {
   // (g.count, which goes on past the calls the group names).
   if ((!text || held > withheld) && reason) (g.rc ??= {})[g.count] = reason;
   if (Math.min(withheld, held)) (g.hc ??= {})[g.count] = Math.min(withheld, held);
-  if (g.calls.length < STEP_CALLS) {
+  if (s.keepWakes || g.calls.length < STEP_CALLS) {
     g.calls.push(String(name ?? "tool"));
     // The call's id in the transcript, for calls.sh to find its input and output on demand.
     // A group gets ids only once a call has one, so agents that record none carry no list.
@@ -585,7 +604,7 @@ function closeOpen(s, cur, end, e) {
     // has no prompt to answer.
     if (t !== cur && !t.self && !hasReply(t) && !t.skipped) t.answeredBy = cur.n;
   }
-  if (s.clock) for (const t of s.open) clockEnd(s, t, e);
+  if (s.clock) for (const t of s.open) clockEnd(t, e);
   s.open = [];
   s.followActive = false;
   linkAnswer(s, cur);
@@ -813,7 +832,7 @@ function applyOne(s, e) {
       if (!s.open.length) { s.followActive = false; return; }
       const last = s.open[s.open.length - 1];
       for (const t of s.open) t.done = true;
-      if (s.clock) for (const t of s.open) clockEnd(s, t, e);
+      if (s.clock) for (const t of s.open) clockEnd(t, e);
       last.interrupted = true;
       s.open = [];
       s.followActive = false;
@@ -1025,11 +1044,19 @@ export function turnSums(turns, from = 0, to = turns.length, base = null) {
   }
   return a;
 }
+const ADDED = ["tools", "input", "output", "cacheRead", "cacheWrite"];
 // The sums of older turns and of the turns after them, as one: the context and its window are the
 // newer turns' where they have a count.
 export function addSums(old, a) {
   const out = { ...(a.any ? a : { ...a, context: old.context, window: old.window }), any: old.any || a.any };
-  for (const k of ["tools", "input", "output", "cacheRead", "cacheWrite"]) out[k] = old[k] + a[k];
+  for (const k of ADDED) out[k] = old[k] + a[k];
+  return out;
+}
+// The other way: old without the turns a is of, which were its newest. The context stays old's: it
+// shows only while no newer turn has a count, and the turns taken off are newer.
+export function lessSums(old, a) {
+  const out = { ...old };
+  for (const k of ADDED) out[k] = old[k] - a[k];
   return out;
 }
 export function sumsStats(a) {
@@ -1075,7 +1102,8 @@ export function fmtTokens(n) {
   if (n < 1000) return String(n);
   if (n < 100000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
   if (n < 1000000) return `${Math.round(n / 1000)}k`;
-  return `${(n / 1000000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (n < 999950000) return `${(n / 1000000).toFixed(1).replace(/\.0$/, "")}M`;
+  return `${(n / 1000000000).toFixed(1).replace(/\.0$/, "")}B`;
 }
 
 export function fmtDuration(ms) {
@@ -1174,7 +1202,7 @@ export function matchPlace(turns, turn, q) {
   if (matches(turn, q)) return "turn";
   const needle = q.toLowerCase();
   const n = turn.answeredIn ?? turn.answeredBy;
-  if (n && reply(turnBy(turns, n) ?? { after: [] }).toLowerCase().includes(needle)) return "answer";
+  if (n != null && reply(turnBy(turns, n) ?? { after: [] }).toLowerCase().includes(needle)) return "answer";
   // Work that started by itself answers no other row, and can stand between (linkAnswer).
   if (turn.self) return null;
   for (let i = placeOf(turns, turn.n) - 1; i >= 0 && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--)
@@ -1189,7 +1217,7 @@ export function searchTexts(turns, turn) {
   const out = [turn.prompt, reply(turn)];
   if (turn.sender?.name) out.push(turn.sender.name);
   const n = turn.answeredIn ?? turn.answeredBy;
-  if (n) out.push(reply(turnBy(turns, n) ?? { after: [] }));
+  if (n != null) out.push(reply(turnBy(turns, n) ?? { after: [] }));
   if (turn.self) return out;
   for (let i = placeOf(turns, turn.n) - 1; i >= 0 && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--) out.push(turns[i].prompt);
   return out;

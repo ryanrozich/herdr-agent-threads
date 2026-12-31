@@ -19,6 +19,8 @@ import { listenWs } from "../mods/agent-threads/server/ws.js";
 const here = dirname(fileURLToPath(import.meta.url));
 export const GOLDEN = join(here, "fixtures/protocol/v1.golden");
 export const TRANSCRIPT = join(here, "fixtures/protocol/session.jsonl");
+// Herdr's folder as the server is given it, with a pins file of the mod's.
+export const APP_HOME = join(here, "fixtures/protocol/herdr");
 // The server's run id and the mod's hash, fixed so cursors and next tokens are the same each run.
 export const GEN = "golden";
 export const HASH = "golden";
@@ -111,6 +113,10 @@ export const STEPS = [
   ["export with a next token of another server run: bad_cursor", req("export-3", "export", { ...addr, next: "other.1.5" })],
   ["export: a part of an export the server does not keep, since its first page was all of it: bad_cursor", (r) => req("export-4", "export", { ...addr, export: r["export-1"].ok.export, part: 1 })],
   ["export: a part with no export named: bad_request", req("export-5", "export", { ...addr, part: 1 })],
+  ["pins: the session's pins and their version", req("pins-1", "pins", { ...addr })],
+  ["pins of the session of the same name on another machine", req("pins-2", "pins", { ...addr, on: "mini" })],
+  ["pins of a session that has none: an empty list, which has a version too", req("pins-3", "pins", { ...addr, harness: "codex" })],
+  ["pins with an on that names nothing: bad_request", req("pins-4", "pins", { ...addr, on: "" })],
   ["a line that is not JSON: bad_json, with a null id", "{not json"],
   ["a request with no id: bad_request, with a null id", j({ v: 1, op: "hello" })],
   ["a version the server does not speak: bad_version", j({ id: "v-1", v: 9, op: "hello" })],
@@ -194,7 +200,7 @@ export async function run(steps = null) {
   ];
   const replies = {};
   const out = [];
-  let server = createServer({ hash: HASH, gen: GEN });
+  let server = createServer({ hash: HASH, gen: GEN, appHome: APP_HOME });
   let ws = null;
   let client = null;
   // A message the connection's steps did not account for goes on its last step as one more
@@ -210,7 +216,7 @@ export async function run(steps = null) {
       if (st.conn) {
         if (!onWs) {
           server.close();
-          server = createServer({ hash: HASH, gen: GEN });
+          server = createServer({ hash: HASH, gen: GEN, appHome: APP_HOME });
           ws = await listenWs(server, { token: TOKEN });
           onWs = true;
         }
