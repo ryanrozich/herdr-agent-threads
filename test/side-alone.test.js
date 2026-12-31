@@ -278,7 +278,7 @@ const waiting = async () => {
   t.v.openPinned(t.cx);
   t.come("p3");
   t.v.settleSplit(t.cx);
-  t.runs = (ms) => { for (let i = 0; i < ms; i += 50) { t.tick(50); t.cx.flush(50); } };
+  t.runs = (ms) => { for (let i = 0; i < ms; i += 50) { t.tick(50); t.cx.flush(50, 1); } };
   return t;
 };
 
