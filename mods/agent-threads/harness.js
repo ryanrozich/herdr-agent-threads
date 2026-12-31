@@ -367,3 +367,6 @@ export function quotePaste(key, text) {
   const folds = (body.match(/\n/g)?.length ?? 0) + 1 >= 3 || body.length > 150;
   return folds ? `${text}\u200b` : text;
 }
+
+// calls.sh --detail prints no whole input for these: their Input tab shows the summary.
+export const NO_WHOLE = new Set(["opencode"]);

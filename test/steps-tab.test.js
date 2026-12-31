@@ -90,7 +90,7 @@ test("a subagent's call has a Steps tab after Output, in every place, that lists
     const { v, cx, call, read, agent } = await pane(p, file);
     let c = call(agent());
     // The call follows a text, so it has no Thinking tab.
-    expect([p[0], tabs(c).slice(0, 4)]).toEqual([p[0], ["Input", tabs(c)[1], "Steps", "Timing"]]);
+    expect([p[0], tabs(c).slice(0, 5)]).toEqual([p[0], ["Summary", "Input", tabs(c)[2], "Steps", "Timing"]]);
     press(c, "th-traj-tab-steps", cx);
     c = frame(v, cx);
     expect([p[0], body(c)[0]]).toEqual([p[0], "Reading…"]);
@@ -246,8 +246,8 @@ test("a long run says how many of its steps are shown, and a transcript that is 
   expect([body(c)[0], has(c, "th-traj-step-0"), gone.v.trajReport().tabs.steps.missing]).toEqual(["This subagent's transcript is not on disk", false, true]);
 });
 
-test("with five tabs in a 300 px detail the names are drawn closer and smaller, and from 360 px as the others are", async () => {
-  // A subagent's call with no text before it has Thinking too: five tabs.
+test("with six tabs in a 300 px detail Thinking is in the menu; wider all are drawn, closer and smaller until they fit as the others are", async () => {
+  // A subagent's call with no text before it has Thinking too: six tabs.
   const { write, at } = await import("./steps-lines.js");
   const file = write(join(dir, "five.jsonl"), [
     { type: "user", timestamp: at(0), sessionId: "s", message: { role: "user", content: "Review it" } },
@@ -255,11 +255,11 @@ test("with five tabs in a 300 px detail the names are drawn closer and smaller, 
     { type: "user", timestamp: at(50), sessionId: "s", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_agent", content: "Fine.\nagentId: a0000000000000042" }] }, toolUseResult: { status: "completed", agentId: "a0000000000000042", totalDurationMs: 40000, totalTokens: 900 } },
     { type: "assistant", timestamp: at(51), sessionId: "s", message: { id: "m2", role: "assistant", model: "model-a", content: [{ type: "text", text: "Done." }], stop_reason: "end_turn" } },
   ]);
-  // [place, drawn closer, Output without its count (under 340 px)]: 300 px on the right first.
-  for (const [p, tight, bare] of [[PLACES[1], true, true], [["under", 359, false, "right"], true, false], [["under", 360, false, "right"], false, false]]) {
+  // [place, drawn closer, Output without its count, Thinking in the menu]: 300 px on the right first.
+  for (const [p, tight, bare, menu] of [[PLACES[1], true, true, true], [["under", 360, false, "right"], true, false, false], [["under", 460, false, "right"], false, false, false]]) {
     const { call, agent } = await pane(p, file);
     const c = call(agent());
-    expect([p[1], tabs(c).slice(0, 5)]).toEqual([p[1], ["Input", bare ? "Output" : "Output 1", "Steps", "Timing", "Thinking"]]);
+    expect([p[1], tabs(c).slice(0, menu ? 5 : 6), has(c, "th-traj-tab-more")]).toEqual([p[1], ["Summary", "Input", bare ? "Output" : "Output 1", "Steps", "Timing", ...(menu ? [] : ["Thinking"])], menu]);
     const line = c.slice(idx(c, "th-traj-tab-input"), idx(c, "th-traj-tab-result"));
     expect([p[1], line.find((e) => e[0] === "px")[1], line.find((e) => e[0] === "text_size")[1]]).toEqual([p[1], tight ? 5 : 8, tight ? 11.5 : 12]);
   }

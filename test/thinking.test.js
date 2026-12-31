@@ -267,9 +267,9 @@ test("thinking is read for Claude Code, Codex, OpenCode and Pi, and every agent 
   expect(["claude", "codex", "pi", "opencode", "antigravity", "cursor"].map(keepsThinking)).toEqual([true, true, true, true, false, false]);
   expect(["claude", "codex", "pi", "opencode", "antigravity", "cursor"].every(showsThinking)).toBe(true);
   expect(rowTabs("model", { usage: true, thinking: true })).toEqual(["message", "usage", "thinking"]);
-  expect(rowTabs("call", { thinking: true })).toEqual(["input", "result", "timing", "thinking"]);
+  expect(rowTabs("call", { thinking: true })).toEqual(["summary", "input", "result", "timing", "thinking"]);
   expect(rowTabs("turn", { usage: true, thinking: true })).toEqual(["turn", "usage", "timing"]);
-  expect([rowTabs("model", {}), rowTabs("call", {})]).toEqual([["message"], ["input", "result", "timing"]]);
+  expect([rowTabs("model", {}), rowTabs("call", {})]).toEqual([["message"], ["summary", "input", "result", "timing"]]);
   expect(turnThinking(null)).toEqual(new Map());
 });
 

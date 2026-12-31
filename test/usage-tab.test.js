@@ -112,9 +112,9 @@ test("a press on a tab shows it, and the tab picked stays for the next heading, 
   c = sel(2, "tool");
   v.calls.set(v.dwant.key, { st: "ok", input: "bun test", whole: "bun test", wholeLen: 8, out: "ok", lines: 1, err: false, view: callView({ st: "ok", input: "bun test", whole: "bun test", wholeLen: 8, out: "ok", lines: 1 }, true) });
   c = frame(v, cx);
-  expect(tabs(c)).toEqual(["Input", "Output 1", "Timing"]);
+  expect(tabs(c)).toEqual(["Summary", "Input", "Output 1", "Timing"]);
   expect(v.trajReport().call.tab).toBe("result");
-  expect(v.trajReport().tabs).toMatchObject({ kind: "call", list: ["input", "result", "timing"], tab: "result", sheet: null });
+  expect(v.trajReport().tabs).toMatchObject({ kind: "call", list: ["summary", "input", "result", "timing"], tab: "result", sheet: null });
   // [ and ] on the call go round its own tabs, and leave the other kinds' picks alone.
   expect(v.ledgerAction("ltabPrev", cx)).toBe(true);
   expect([v.dtab, v.dtabs]).toEqual(["input", { turn: "usage", model: "usage" }]);
