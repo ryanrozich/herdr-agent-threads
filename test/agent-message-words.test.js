@@ -23,6 +23,11 @@ const said = (text, name) => { const r = senderOf("peer", text, name); return [r
 test("the notice before an agent's reply is left out, in a hand-off's record and in a plain message", () => {
   expect(said(mate(record(`${READ}\n\n${SAID}`)))).toEqual(["helper-a", SAID]);
   expect(said(mate(`${READ}\n\n${SAID}`))).toEqual(["helper-a", SAID]);
+  // Often with no empty line between, or with the lines set in.
+  expect(said(mate(record(`${READ}\n${SAID}`)))).toEqual(["helper-a", SAID]);
+  expect(said(mate(READ.replace("\n", "\n  ") + `\n  ${SAID}`))).toEqual(["helper-a", SAID]);
+  // Two agents in one prompt, each with its own notice.
+  expect(said(`${mate(record(`${READ}\n${SAID}`))}\n<teammate-message teammate_id="helper-b">${READ}\n\nDone.</teammate-message>`)).toEqual(["helper-a +1", `${SAID}\n\nDone.`]);
 });
 
 test("a message from another session shows without its tags, the notice at its end and the rules after it", () => {

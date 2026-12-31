@@ -174,17 +174,16 @@ function peerMsgs(t) {
   return out;
 }
 // Claude Code's notice for the model, on a message that may repeat an artifact other people wrote:
-// this tag, a line break and one sentence. It stands before an agent's reply, with an empty line
-// between, or after the message another session sent. unnoticed gives the message without it. The
+// this tag, a line break and one sentence. It stands before an agent's reply, with or without an
+// empty line between, or after the message another session sent. unnoticed gives the message without it. The
 // same tag anywhere else, or with other words after it, is the agent's own text and stays.
 const RELAY = "<artifact-content-authored-by-others/>\n";
 const relayLine = (l) => l.includes("Artifact content written by people other than you");
 function unnoticed(text) {
   let t = text;
   if (t.startsWith(RELAY)) {
-    const end = t.indexOf("\n\n", RELAY.length);
-    const line = end < 0 ? "\n" : t.slice(RELAY.length, end);
-    if (!line.includes("\n") && relayLine(line)) t = t.slice(end).trim();
+    const end = t.indexOf("\n", RELAY.length);
+    if (end > 0 && relayLine(t.slice(RELAY.length, end))) t = t.slice(end).trim();
   }
   const at = t.lastIndexOf(`\n${RELAY}`);
   const line = at < 0 ? "\n" : t.slice(at + 1 + RELAY.length);
