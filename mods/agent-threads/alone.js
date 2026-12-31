@@ -22,8 +22,9 @@ const FIRST_WIDTH = 1500;
 // take a terminal's room, whose own weight may be in the hundreds after a drag.
 const LOOK_WEIGHT = 1000;
 const LOOK_MS = 400;
-// How long after the column is sized a key pressed meanwhile is done: the panes have their widths.
-const NEXT_MS = 150;
+// How often, and for how long at most, a key pressed meanwhile waits for the widths just sent.
+const KEY_LOOK = 50;
+const KEY_WAIT = 1000;
 // The narrowest side pane w leaves, and the widest Pinned column (main.js resizeColumn).
 const SIDE_MIN = 200;
 const PIN_MAX = 640;
@@ -54,10 +55,16 @@ export function settleColumn(t, a, cx) {
       wait = now - a.lookAt < LOOK_MS;
     }
     if (wait) {
-      if (cx?.timer && !t.columnTimer) { t.columnTimer = true; t.after(cx, 30, (cx) => { t.columnTimer = false; t.settleSplit(cx); }); }
+      if (cx?.timer && !t.columnTimer) { t.columnTimer = true; t.after(cx, 30, (cx) => {
+        t.columnTimer = false;
+        // Ended by a press with no timer of its own (splitBusy).
+        if (t.splitAsk !== a) keptKeys(t, a, cx);
+        else t.settleSplit(cx);
+      }); }
       return;
     }
   }
+  a.sent = me && noRest(w) ? a.want : a.px;
   ended(t, a, cx);
   if (a.stack) return;
   if (me && noRest(w)) {
@@ -75,17 +82,41 @@ export function settleColumn(t, a, cx) {
 }
 
 // A key (t[name]) that sizes or splits the row, pressed while the column waits for its width: done
-// once the column has it. False when no column waits.
+// once the column has it, once for each key. False when no column waits.
 export function later(t, name) {
   const a = t.splitAsk;
-  if (!a || a.map) return false;
-  const dock = t.dockAsk;
-  (a.next ??= []).push((cx) => { t.dockAsk = dock; try { t[name](cx); } finally { t.dockAsk = null; } });
+  if (!a?.made || a.map) return false;
+  (t.keptKeys ??= new Map()).set(name, t.dockAsk);
   return true;
 }
 function ended(t, a, cx) {
   t.splitAsk = null;
-  if (a.next && cx?.timer) t.after(cx, NEXT_MS, (cx) => { for (const f of a.next) f(cx); });
+  keptKeys(t, a, cx);
+}
+// The keys kept meanwhile, once the panes report the widths they were sent (a.sent, the column's)
+// and the Chat holds still. With the column gone the Chat may be alone in its column, where w's px
+// would be a height: w is dropped then.
+function keptKeys(t, a, cx) {
+  if (!t.keptKeys || !cx?.timer) return;
+  const from = Date.now();
+  let was = null;
+  const look = (cx) => {
+    const w = shared(WIDTH_KEY) ?? {};
+    const gone = !panes().some((p) => p.pane === a.made);
+    const chat = w[t.me()?.pane];
+    const still = chat === was && (gone || a.stack || Math.abs(w[a.made] + PANE_FRAME - a.sent) <= 2);
+    was = chat;
+    if ((t.splitAsk || !still) && Date.now() - from < KEY_WAIT) { t.after(cx, KEY_LOOK, look); return; }
+    const keys = t.keptKeys ?? [];
+    t.keptKeys = null;
+    for (const [name, dock] of keys) {
+      if (gone && name === "fitToReading") continue;
+      t.dockAsk = dock;
+      try { t[name](cx); } finally { t.dockAsk = null; }
+    }
+    cx.notify();
+  };
+  t.after(cx, KEY_LOOK, look);
 }
 
 // The Chat takes the rest of the row by weight, whatever the window does, beside the side pane id.

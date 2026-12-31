@@ -273,23 +273,59 @@ test("the Inspector moved to the bottom of the tab leaves such a row though its 
   expect(state.shared["threads.sideAlone"]).toEqual({});
 });
 
-test("y or w pressed while the column waits is done once the column has its width", async () => {
+const waiting = async () => {
+  const t = await chat();
+  t.v.openPinned(t.cx);
+  t.come("p3");
+  t.v.settleSplit(t.cx);
+  t.runs = (ms) => { for (let i = 0; i < ms; i += 50) { t.tick(50); t.cx.flush(50); } };
+  return t;
+};
+
+test("y or w pressed while the column waits is done once both panes report the widths they were sent", async () => {
   for (const [name, says] of [["openTraj", ["split", "p2"]], ["fitToReading", ["resize", "p3", 597]]]) {
-    const { v, cx, come, settle, tick } = await chat();
-    v.openPinned(cx);
-    come("p3");
-    v.settleSplit(cx);
-    H.log = [];
+    const { v, cx, settle, runs } = await waiting();
     v[name](cx);
-    expect(sent()).toEqual([]);
+    v[name](cx);
     settle("p3", 0);
-    measured("p2", 1057);
-    measured("p3", 438);
     H.log = [];
-    tick(200);
-    cx.flush(200);
+    runs(500);
+    // Not yet: the column still reports the width it had.
+    expect(sent()).toEqual([]);
+    // Nor while the Chat's width still changes.
+    measured("p3", 438);
+    for (const w of [1300, 1200, 1100]) { measured("p2", w); runs(50); }
+    expect(sent()).toEqual([]);
+    measured("p2", 1057);
+    let drawn = 0;
+    cx.notify = () => { drawn++; };
+    runs(150);
     expect(sent()[0]).toEqual(says);
+    expect(sent().filter((x) => x[0] === says[0] && x[1] === says[1]).length).toBe(1);
+    expect(drawn).toBeGreaterThan(0);
   }
+});
+
+test("a key kept for a width that never comes is done after a second", async () => {
+  const { v, cx, settle, runs } = await waiting();
+  v.openTraj(cx);
+  settle("p3", 0);
+  H.log = [];
+  runs(1200);
+  expect(sent()[0]).toEqual(["split", "p2"]);
+});
+
+test("a key kept is not lost when another press ends the wait", async () => {
+  const { v, cx, runs } = await waiting();
+  v.fitToReading(cx);
+  measured("p3", 300);
+  // As y's press does it: no timer to hand.
+  v.splitBusy(null);
+  expect(v.splitAsk).toBe(null);
+  measured("p3", 438);
+  H.log = [];
+  runs(400);
+  expect(sent()).toContainEqual(["resize", "p2", v.readingPx()]);
 });
 
 test("the width w leaves the side pane is not kept as one the reader chose, and has the column's limit", async () => {
@@ -342,4 +378,25 @@ test("the second look waits 0.4 s for the width a terminal leaves", async () => 
   measured("p3", 410);
   v.settleSplit(cx);
   expect(sent().slice(3)).toEqual([["resize", "p3", 440]]);
+});
+
+test("with the column closed before its width came, y still opens the Inspector, and w sends the Chat no px", async () => {
+  for (const [name, split] of [["openTraj", true], ["fitToReading", false]]) {
+    const { v, cx, gone, runs } = await waiting();
+    v[name](cx);
+    gone("p3");
+    v.settleSplit(cx);
+    H.log = [];
+    runs(300);
+    expect(sent().some((x) => x[0] === "split")).toBe(split);
+    if (!split) expect(sent().filter((x) => typeof x[2] === "number")).toEqual([]);
+  }
+});
+
+test("w pressed before the split has made its pane acts at once", async () => {
+  const { v, cx } = await chat();
+  v.openPinned(cx);
+  H.log = [];
+  v.fitToReading(cx);
+  expect(sent()[0]).toEqual(["resize", "p2", v.readingPx()]);
 });
