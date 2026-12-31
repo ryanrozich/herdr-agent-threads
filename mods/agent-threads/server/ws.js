@@ -1,6 +1,6 @@
 // agent-threads session server: its WebSocket, for the mod on this computer (a Herdr mod has
 // gpui-kit's WebSocket client, and no Unix socket). listenWs(server) listens on 127.0.0.1 only,
-// on a port the system picks, and resolves to { host, port, token, close }; daemon.js writes the
+// on a port the system picks, and resolves to { host, port, token, someoneThere, close }; daemon.js writes the
 // port and token to a 0600 file in its lock folder, which `core/rpc.sh --ws` prints for the mod.
 //
 // One JSON message per WebSocket text message, as protocol.js has them. The first message on a
@@ -14,6 +14,11 @@
 // too busy to read for a while. What changes meanwhile waits in the session, and goes as one
 // push once there is credit (index.js subscribe).
 //
+// A client's program can be gone with its connection still open: Herdr keeps the socket of a pane
+// whose code was replaced by a version that does not know it. So a client says in its hello that it
+// answers, and one that did and holds a subscription is asked whether it is there when nothing else
+// keeps the daemon (someoneThere). Any message is an answer.
+//
 // The WebSocket itself is written here (RFC 6455, text frames, no extensions), since Node has
 // no server for it built in: the handshake, masked frames from the client, fragments, ping, and
 // close. A message over WS_MAX (gpui-kit's own limit) closes the connection. Any process on this
@@ -22,7 +27,7 @@
 // HELLO_CONNS such connections at once. Nothing here writes a file.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer as httpServer } from "node:http";
-import { CREDITS, WS_OPS, checkWs, failure, idOf, reply, versionOf } from "./protocol.js";
+import { CREDITS, V, WS_OPS, checkWs, failure, idOf, reply, versionOf } from "./protocol.js";
 
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 export const WS_MAX = 8 * 1024 * 1024;
@@ -106,8 +111,8 @@ function readFrames(socket, head, gate, onText, onEnd, onPing) {
 }
 
 // One connection: hello first, then requests, subscriptions and their pushes. known(): its hello
-// was good.
-function serveConn(socket, head, server, tokenOk, track, known) {
+// was good. conns: the open connections, this one with them until it ends.
+function serveConn(socket, head, server, tokenOk, track, known, conns) {
   let authed = false;
   let ended = false;
   const gate = { left: HELLO_MAX, over: false };
@@ -120,10 +125,14 @@ function serveConn(socket, head, server, tokenOk, track, known) {
   let credits = CREDITS;
   let flushing = false;
   const write = (text) => { if (!ended) socket.write(frame(0x1, Buffer.from(text, "utf8"))); };
+  // For someoneThere. heard: called at the client's next message.
+  const conn = { answers: false, heard: null, follows: () => subs.size > 0, ask: () => write(`{"v":${V},"ask":"there"}`) };
+  conns.add(conn);
   const end = (code = 1000) => {
     if (ended) return;
     ended = true;
     gate.over = true;
+    conns.delete(conn);
     clearTimeout(helloTimer);
     const held = subs.size > 0;
     for (const s of subs.values()) s.close();
@@ -162,6 +171,7 @@ function serveConn(socket, head, server, tokenOk, track, known) {
   };
   const onText = (text) => {
     if (ended) return;
+    conn.heard?.();
     let req = null;
     try { req = JSON.parse(text); } catch { req = null; }
     if (!authed) {
@@ -171,6 +181,7 @@ function serveConn(socket, head, server, tokenOk, track, known) {
         return;
       }
       authed = true;
+      conn.answers = req.answers === true;
       gate.left = Number.POSITIVE_INFINITY;
       clearTimeout(helloTimer);
       known();
@@ -202,6 +213,8 @@ function serveConn(socket, head, server, tokenOk, track, known) {
       subs.set(sub.id, sub);
       write(JSON.stringify(reply(req.id, { sub: sub.id, credits, ...sub.about }, req.v)));
       flush();
+      // The daemon's idle time starts again: it may be asking the clients that were here before.
+      track(Promise.resolve());
       return;
     }
     const { token: _token, ...rest } = req;
@@ -211,7 +224,8 @@ function serveConn(socket, head, server, tokenOk, track, known) {
 }
 
 // Listens on HOST, on a port the system picks. track(promise): each request while it runs (the
-// daemon does not idle out meanwhile).
+// daemon does not idle out meanwhile). close: its connections end too, so none is answered by a
+// server that is closing.
 export function listenWs(server, { token = randomBytes(24).toString("hex"), track = (p) => p } = {}) {
   const want = Buffer.from(token, "utf8");
   const tokenOk = (t) => {
@@ -222,7 +236,23 @@ export function listenWs(server, { token = randomBytes(24).toString("hex"), trac
   const http = httpServer((_req, res) => { res.writeHead(426, { "Content-Type": "text/plain" }); res.end("WebSocket only\n"); });
   // The connections without a good hello, oldest first.
   const strangers = new Set();
+  const conns = new Set();
+  // Whether anyone is there of the connections that hold a subscription: each is asked, and the first
+  // message from one of them says so. None in ms says no. When any of them did not say it answers,
+  // that one is taken to be there and nobody is asked.
+  const someoneThere = (ms) => new Promise((resolve) => {
+    const held = [...conns].filter((c) => c.follows());
+    if (!held.length || held.some((c) => !c.answers)) { resolve(true); return; }
+    const done = (yes) => { clearTimeout(late); for (const c of held) if (c.heard === heard) c.heard = null; resolve(yes); };
+    const heard = () => done(true);
+    // After a process that stood still the timer runs before what came meanwhile is read: that first.
+    const late = setTimeout(() => setImmediate(() => done(false)), ms);
+    for (const c of held) { c.heard = heard; c.ask(); }
+  });
+  const sockets = new Set();
   http.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
     strangers.add(socket);
     // One that never asks for the WebSocket, or was refused it and stays: serveConn's own wait for
     // the hello starts at the handshake.
@@ -244,13 +274,13 @@ export function listenWs(server, { token = randomBytes(24).toString("hex"), trac
     const accept = createHash("sha1").update(key + GUID).digest("base64");
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     socket.setNoDelay(true);
-    serveConn(socket, head, server, tokenOk, track, () => strangers.delete(socket));
+    serveConn(socket, head, server, tokenOk, track, () => strangers.delete(socket), conns);
   });
   return new Promise((resolve, reject) => {
     http.once("error", reject);
     http.listen(0, HOST, () => {
       const { port } = http.address();
-      resolve({ host: HOST, port, token, close: () => http.close() });
+      resolve({ host: HOST, port, token, someoneThere, close: () => { http.close(); for (const socket of sockets) socket.destroy(); } });
     });
   });
 }

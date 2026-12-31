@@ -7,9 +7,9 @@
 // old one), and past BUDGET a session keeps only its newest turns (trim) or a side pane reads
 // nothing. The same registry lets one read run at a time (takeRead) and lets a new copy of the
 // mod release what the copies it replaces still hold (releaseOlder).
-import { carryIds } from "./core/ids.js";
-import { allHeld, apartOf, setApart } from "./core/held.js";
-import { turnSums } from "./core/turns.js";
+import { carryIds, givenId, giveId, idFits, turnId } from "./core/ids.js";
+import { allHeld, apartOf, setApart, turnBy } from "./core/held.js";
+import { agentBy, hiddenBy, lessSums, turnSums } from "./core/turns.js";
 import { harnessOfFile } from "./harness.js";
 import { fileKey } from "./remote.js";
 
@@ -233,23 +233,35 @@ export function lookDue(s, by) {
   return k.out !== by && clock() >= k.next;
 }
 // When the session started, in ms: its first timed turn's time, also once a trim let it go. A time
-// that could not be read is NaN (turns.js), which is no time.
-const firstTime = (turns) => turns.find((t) => Number.isFinite(t.ts))?.ts ?? null;
-export const startOf = (s) => META.get(s)?.start ?? firstTime(s.turns);
+// that could not be read is NaN (turns.js), which is no time. A time only first seen (tsSeen,
+// turns.js clockStart) is when the session started only on the session's own first turn. atStart:
+// turns[0] is that turn, none before it having been let go.
+const firstTime = (turns, atStart) => turns.find((t, i) => Number.isFinite(t.ts) && (!t.tsSeen || (atStart && !i)))?.ts ?? null;
+export const startOf = (s) => META.get(s)?.start ?? firstTime(s.turns, !droppedOf(s));
+
+// Turns that only got a new number (growHead gives every turn held one): the version that gave it,
+// and the one the turn's content has had since before.
+const MOVED = new WeakMap();
+// The version of a turn's content: t.v, but for a turn that only got a new number since.
+export const contentOf = (t) => { const m = MOVED.get(t); return m && m.v === t.v ? m.was : t.v; };
 
 // Lets go of the oldest turns until the session is at most bytes at weight w, keeping at least
 // the newest turn; the rest are numbered again from 1, so turns[n - 1] stays the turn numbered
 // n. The turns beside the run go first: they can be asked for again, and the run is what a Chat
 // shows. Returns how many of the run went.
+// OpenCode's turns past the last settled one come again with each read by the pane itself (turns.js
+// rewindTail), so one let go would be counted twice: they stay, and a session nearly all unsettled
+// is trimmed less, or not at all. It is asked once a chunk and nothing is built again for a 0.
 export function trim(s, bytes, w) {
   const m = meta(s);
   for (const t of [...(apartOf(s.turns)?.values() ?? [])]) if (weigh(m.text, m.fixed, w) > bytes) dropApart(s, (x) => x === t);
-  if (weigh(m.text, m.fixed, w) <= bytes || s.turns.length < 2) return 0;
+  const most = Math.min(s.turns.length - 1, harnessOfFile(s.file) === "opencode" && !s.srv ? s.settled ?? 0 : Infinity);
+  if (most < 1 || weigh(m.text, m.fixed, w) <= bytes) return 0;
   let k = 0;
   let text = m.text;
   let fixed = m.fixed;
   const calls = callsBy(s);
-  while (k < s.turns.length - 1 && weigh(text, fixed, w) > bytes) {
+  while (k < most && weigh(text, fixed, w) > bytes) {
     const t = s.turns[k++];
     const b = SIZES.get(t) ?? [0, 0];
     text -= b[0];
@@ -281,17 +293,17 @@ export function cutHead(s, k, keep = null) {
     text -= b[0];
     fixed -= b[1] + (calls.get(t) ?? 0) * PER_INFO;
   }
+  const stay = keep ? s.turns.slice(0, k).filter((t) => keep.has(t)) : [];
+  for (const t of stay) giveId(t, turnId(s.turns, t, m.ids));
+  cutHidden(s, m, k);
   const went = s.turns.splice(0, k);
-  const stay = keep ? went.filter((t) => keep.has(t)) : [];
   // The first timed turn to go is where the session started, whatever goes later.
-  m.start ??= firstTime(went);
+  m.start ??= firstTime(went, !m.dropped);
   const dropped = new Set(went);
   for (const t of stay) dropped.delete(t);
   // What the turns that went add to the counts so far (countsBefore), while every one is known.
-  // OpenCode's turns past the last settled one come again with the next read (core/turns.js
-  // rewindTail), so one of those is not counted here. A session server gives each turn once.
-  const kept = harnessOfFile(s.file) === "opencode" && !s.srv ? went.slice(0, s.settled ?? 0) : went;
-  if (!m.dropped || m.counts) m.counts = countTurns(kept, m.counts);
+  // asked: a character for each of them, oldest first, "1" where it was counted as a prompt (lessTurns).
+  if (!m.dropped || m.counts) m.counts = { ...countTurns(went, m.counts), asked: (m.counts?.asked ?? "") + went.map((t) => (isPrompt(t) ? "1" : "0")).join("") };
   // A repeated prompt keeps its count among the whole session's (core/ids.js), so pins match.
   m.ids = carryIds(went, s.turns, m.ids);
   s.version++;
@@ -327,16 +339,29 @@ function letTurns(s, went) {
 // Turn t of the session, numbered as in the whole of it, is held beside the run: a pin's, from
 // before the turns held. In place of one of that number. false when the run has its number, or no
 // session does.
-export function putApart(s, t) {
+// id: its stable id (core/ids.js), which the run cannot tell.
+export function putApart(s, t, id = null) {
   const cut = droppedOf(s);
   if (!(t.n >= 1 && t.n <= cut)) return false;
   outApart(s, (x) => x.n === t.n - cut);
   s.version++;
   moveOne(t, -cut, s.version);
+  giveId(t, id);
   setApart(s.turns, [...(apartOf(s.turns)?.values() ?? []), t]);
   const [x, f] = turnBytes(t);
   SIZES.set(t, [x, f, t.v]);
   weighed(s, x, f);
+  return true;
+}
+// Turn t of the session as it is now, numbered as in the whole of it, in place of the one of that
+// number beside the run. One with another time or prompt is another turn (an agent wrote the
+// session again): the one held goes. Whether one was held.
+export function takeApart(s, t) {
+  const old = turnBy(s.turns, t.n - droppedOf(s));
+  if (!old || old.n > 0) return false;
+  const id = givenId(old);
+  if (id && !idFits(id, t)) dropApart(s, (x) => x === old);
+  else putApart(s, t, id);
   return true;
 }
 // Lets go of the turns beside the run that which says. Returns how many went.
@@ -476,73 +501,174 @@ export function tailOf(s) {
 export const droppedOf = (s) => META.get(s)?.dropped ?? 0;
 // A session opened at its end (endwin.js openEnd): the k turns before the ones it holds were
 // never here, and count as let go, so turns[n - 1] is turn n + k of the whole session. start:
-// when the session started (its first timed turn is not held).
-export function openTail(s, k, start = null) {
+// when the session started (its first timed turn is not held). sums: those turns' (core/turns.js
+// turnSums), where the server gave them.
+export function openTail(s, k, start = null, sums = null) {
   const m = meta(s);
   m.dropped = Math.max(0, Math.floor(k) || 0);
   m.gone = [0, 0];
   m.ids = null;
-  m.counts = null;
+  m.counts = m.dropped && sums ? { turns: m.dropped, prompts: null, sums } : null;
+  m.hid = null;
   setApart(s.turns, null);
   if (m.dropped && start != null && Number.isFinite(start)) m.start = start;
   else delete m.start;
+}
+// ---- the hidden agent messages among the turns not held ----
+// How many of the turns not held (droppedOf) are agent messages with no reply of their own, which
+// a pane that hides agent messages does not count as shown: m.hid, { n, sig, v, stale }. The
+// session's server says it with each page from the end (endwin.js), and the turns that go from here
+// are counted as they go. sig: the sender rules it is by. One by other rules than the session's
+// turns are marked by (s.senders) is no number, so new rules forget it, and two panes on one
+// session with rules of their own do not ask in turn. v: the server's version of the session it is
+// of. stale: a turn among them changed since, so it is asked for again and stands until then.
+const RULE_SIGS = new WeakMap();
+export function rulesSig(rules) {
+  if (!rules?.length) return "[]";
+  let sig = RULE_SIGS.get(rules);
+  if (!sig) RULE_SIGS.set(rules, (sig = JSON.stringify(rules.map((r) => [r.re.source, Boolean(r.named)]))));
+  return sig;
+}
+const hidOf = (s) => { const h = META.get(s)?.hid; return h && h.sig === rulesSig(s.senders) ? h : null; };
+// 0 for a session held whole, null when it is not known.
+export const hiddenBefore = (s) => (droppedOf(s) ? hidOf(s)?.n ?? null : 0);
+export const hiddenDue = (s) => droppedOf(s) > 0 && (hidOf(s)?.stale ?? true);
+export function setHidden(s, n, sig, v) {
+  const m = meta(s);
+  m.hid = { n, sig, v, stale: v < (m.passed ?? 0) };
+}
+// A turn not held changed, at the server's version v.
+export function hiddenMoved(s, v) {
+  const m = meta(s);
+  m.passed = Math.max(m.passed ?? 0, v);
+  if (m.hid && !(v <= m.hid.v)) m.hid.stale = true;
+}
+// The copy t of session s took its place (endwin.js renewIn), read from another server: its number
+// is s's now, when both leave out as many turns.
+export function takeHidden(s, t) {
+  Object.assign(meta(s), { hid: droppedOf(t) === droppedOf(s) ? META.get(t)?.hid ?? null : null, passed: META.get(t)?.passed ?? 0 });
+}
+// The k oldest turns are about to go (cutHead). They are counted as they are here, by the session's
+// rules and not by their marks, which a pass of new rules (main.js remark) may not have reached
+// yet: any later change of a turn not held asks again. So does an agent message among them whose
+// reply can be a person's not held before it, and so not its own (core/turns.js agentReplied):
+// one with none held before it but turns it answers and work that started by itself.
+function cutHidden(s, m, k) {
+  const was = m.dropped ? hidOf(s) : { n: 0, stale: false };
+  if (!was) { m.hid = null; return; }
+  const rules = s.senders ?? [];
+  const hidden = (t) => hiddenBy(rules, t, s.turns);
+  let n = was.n;
+  for (let i = 0; i < k; i++) if (s.turns[i] && hidden(s.turns[i])) n++;
+  const first = s.turns.find((t) => !t.self);
+  const open = (t) => t?.n <= k && agentBy(rules, t) && !hidden(t);
+  const stale = was.stale || (m.dropped > 0 && (open(first) || open(turnBy(s.turns, first?.answeredIn ?? first?.answeredBy))));
+  m.hid = { n, sig: rulesSig(s.senders), v: -1, stale };
 }
 // The other way from cutHead(): older, the turns just before the ones held (oldest first), are
 // put before them and numbered from 1, and the held ones are numbered on from them. The counts
 // carried for a repeated prompt (ids) were of the turns let go as they were then: they go, so a
 // turn that is back is not counted twice (a repeat within one second across the new edge is
 // counted from the turns held). A turn held beside the run that is among them goes, for the one
-// that came. Returns how many came: 0 when there are more than were let go.
+// that came. The turns that came are taken off the counts of the ones still gone, whose own calls
+// and tokens cannot have changed: only a session's last turn takes more (core/turns.js applyOne; OpenCode: staleSums, freshSums).
+// Returns how many came: 0 when there are more than were let go.
 export function growHead(s, older) {
   const k = older.length;
   if (!k || k > droppedOf(s)) return 0;
   const m = meta(s);
-  outApart(s, (t) => t.n + k >= 1);
-  s.version++;
-  moveApart(s, k);
-  for (const t of s.turns) {
-    t.n += k;
-    t.v = s.version;
-    if (t.answeredIn) t.answeredIn += k;
-    if (t.answeredBy) t.answeredBy += k;
-    const b = SIZES.get(t);
-    if (b) b[2] = t.v;
-  }
+  // Herdr may stop this in the middle, and the page is asked for again then. So the turns that come
+  // are measured first, a held turn takes its number from its place (one that has it already is not
+  // moved twice), and the count of the turns gone changes together with the list.
+  const v = s.version + 2;
   let text = 0;
   let fixed = 0;
   for (let i = 0; i < k; i++) {
     const t = older[i];
     t.n = i + 1;
-    t.v = s.version;
+    t.v = v;
     const [x, f] = turnBytes(t);
     SIZES.set(t, [x, f, t.v]);
     text += x;
     fixed += f;
   }
+  outApart(s, (t) => t.n + k >= 1);
+  s.version = v;
+  for (let i = 0; i < s.turns.length; i++) {
+    const t = s.turns[i];
+    const n = i + 1 + k;
+    const to = { n, v };
+    for (const f of ["answeredIn", "answeredBy"]) if (t[f]) to[f] = t[f] + n - t.n;
+    MOVED.set(t, { v, was: contentOf(t) });
+    Object.assign(t, to);
+    const b = SIZES.get(t);
+    if (b) b[2] = v;
+  }
+  moveApart(s, k);
   s.turns.unshift(...older);
-  if (s.settled) s.settled += k;
   m.dropped -= k;
+  if (s.settled) s.settled += k;
   m.text += text;
   m.fixed += fixed;
   m.gone = m.dropped ? [Math.max(0, m.gone[0] - text), Math.max(0, m.gone[1] - fixed)] : [0, 0];
   m.ids = null;
-  m.counts = null;
+  if (m.counts) m.counts = m.dropped ? lessTurns(m.counts, older) : null;
+  m.hid = null;
   if (!m.dropped) delete m.start;
   return k;
 }
 // Whether a turn is one of the prompts the loading card counts: a person typed it.
 export const isPrompt = (t) => t.sender?.kind === "you" && !t.cmd;
 // The counts of turns read: { turns, prompts, sums (core/turns.js turnSums) }, added onto old,
-// the counts of the turns before them.
+// the counts of the turns before them. prompts is null where those are a server's, which gives
+// the sums alone (openTail).
 export function countTurns(turns, old = null) {
-  let prompts = old?.prompts ?? 0;
-  for (const t of turns) if (isPrompt(t)) prompts++;
+  let prompts = old ? old.prompts : 0;
+  if (prompts != null) for (const t of turns) if (isPrompt(t)) prompts++;
   return { turns: (old?.turns ?? 0) + turns.length, prompts, sums: turnSums(turns, 0, turns.length, old?.sums ?? null) };
 }
+// old without the turns that came back, its newest. Of the prompts those go that were counted as the
+// turns went (asked): sender rules may have changed since, so what the turns are now does not say it.
+function lessTurns(old, turns) {
+  const c = countTurns(turns);
+  const left = { turns: old.turns - c.turns, prompts: null, sums: lessSums(old.sums, c.sums) };
+  if (old.prompts == null) return left;
+  const back = old.asked.slice(left.turns);
+  return { ...left, prompts: old.prompts - (back.split("1").length - 1), asked: old.asked.slice(0, left.turns) };
+}
 // Those of the turns the session let go of, or null when none went or not all of them are known:
-// a session opened at its end never had its first turns, and one that took turns back (growHead)
-// starts from what it holds.
-export const countsBefore = (s) => (droppedOf(s) ? META.get(s)?.counts ?? null : null);
+// a session opened at its end never had its first turns.
+export const countsBefore = (s) => { const c = droppedOf(s) ? META.get(s)?.counts : null; return c && c.prompts != null ? c : null; };
+// The sums of the turns before the ones held, whether they were read here or a server gave them
+// (openTail). null when none are gone or these are not known.
+export const sumsBefore = (s) => (droppedOf(s) ? META.get(s)?.counts?.sums ?? null : null);
+// A turn before the ones held changed. In OpenCode a running turn takes more calls and tokens also
+// with a prompt queued after it, so the sums that have it are not right any more: not known, until
+// a page from the server brings them again (freshSums). In the other agents only the last turn does.
+export function staleSums(s) {
+  const m = META.get(s);
+  if (m && harnessOfFile(s.file) === "opencode") m.counts = null;
+}
+// The sums of the turns still gone, as the server gave them with the page that just came
+// (endwin.js loadOlder): they go before what is left of the older ones (growHead). A server from
+// before turns revision 5 gives none: an OpenCode turn of the page may have changed since it was
+// added up, so what is left of those is not known either.
+export function freshSums(s, sums) {
+  const m = meta(s);
+  if (!sums) staleSums(s);
+  else if (m.dropped) m.counts = { prompts: null, ...m.counts, turns: m.dropped, sums };
+}
+// s goes on with the turns of its copy t (endwin.js renewIn), as many of them gone: the sums t has
+// are s's where s has none. In OpenCode always, or none: one of those turns may have changed while
+// the server was away (staleSums).
+export function takeSums(s, t) {
+  const m = meta(s);
+  const was = m.counts;
+  staleSums(s);
+  if (!droppedOf(s) || droppedOf(s) !== droppedOf(t)) return;
+  m.counts ??= META.get(t)?.counts ?? null;
+  if (m.counts && was?.prompts != null) m.counts = { ...m.counts, prompts: was.prompts, asked: was.asked };
+}
 // The fingerprint counts of the turns trim() let go (core/ids.js carryIds), or null.
 export const idsBefore = (s) => META.get(s)?.ids ?? null;
 export const tailNote = (t) => `This session is too large to show in full: showing the newest ${t.shown.toLocaleString()} of ${t.of.toLocaleString()} turns`;
@@ -673,17 +799,26 @@ export function releaseOlder() {
   w.queue = w.queue.filter((q) => q.e.gen === GEN);
   return n;
 }
-// A copy in the same Herdr pane whose timer has not beaten for GHOST_MS: one a reload of the
-// same code replaced (no new module, so releaseOlder does not see it). Herdr cancels a replaced
-// copy's timers, while a live copy's 1 s timer beats; two live copies never share a pane. A
-// replaced copy joined before its replacement, so only an older one is swept: a newer copy
-// whose timer is held up is never emptied by an older one.
+// Whether the copy of entry e has stopped: Herdr cancels a replaced copy's timers, so the task of its
+// 1 s timer (clock) is done. That of a copy that runs is not, even after a call that threw or that Herdr
+// stopped (seen on Herdr 0.1.21), however late its beat is. With no task to ask, a copy has stopped once
+// it has not beaten for GHOST_MS.
 export const GHOST_MS = 10000;
+export const stopped = (e, now = Date.now()) => taskOver(e) ?? now - (e.beat ?? 0) > GHOST_MS;
+// What the task says: true or false, or null with no task to ask.
+function taskOver(e) {
+  try { const over = e.clock?.is_done?.(); return typeof over === "boolean" ? over : null; } catch { return null; }
+}
+// The copies a reload of the same code replaced let go (no new module, so releaseOlder does not see
+// them). Many updates end so: some 0.2 s after the new module's first copies come others of the same
+// module. All that stopped go at once, from whichever pane's timer comes first: the read of one can
+// wait for the link of another (localLink). One with no task to ask goes only from a newer copy in its
+// Herdr pane, so a newer copy whose timer is held up is never emptied by an older one.
 export function sweepGhosts(e, now = Date.now()) {
-  if (!e.pane) return 0;
   let n = 0;
   for (const o of [...windowState().panes]) {
-    if (o === e || o.pane !== e.pane || (o.born ?? 0) >= (e.born ?? 0) || now - o.beat <= GHOST_MS) continue;
+    if (o === e || !stopped(o, now)) continue;
+    if (taskOver(o) == null && !(e.pane && o.pane === e.pane && (o.born ?? 0) < (e.born ?? 0))) continue;
     leaveWindow(o);
     n++;
     try { deref(o)?.forget?.(); } catch (err) { failed(err); }
@@ -818,10 +953,12 @@ export function claimRead(e, s, gen, now = Date.now()) {
   const r = SHARE.get(s);
   if (!r || !e) return true;
   const cur = r.reader;
-  // An older copy in the same Herdr pane whose timer stopped beating is one a reload replaced
-  // (sweepGhosts): Herdr stopped its tasks, so its read is over, swept or not. One still beating
-  // is a live pane (two Chats on one terminal can share a pane id) and keeps its read.
-  const replaced = cur?.e.pane && cur.e.pane === e.pane && (cur.e.born ?? 0) < (e.born ?? 0) && now - (cur.e.beat ?? 0) > GHOST_MS;
+  // An older copy in the same Herdr pane that has not beaten for GHOST_MS is one a reload replaced:
+  // Herdr stopped its tasks, so its read is over, swept or not. One with a task to ask loses its
+  // read to the sweep alone, which closes its link too: taken before that, the read would wait on
+  // the link of a copy that stopped, lose it to the sweep and go on without the server. One that
+  // runs is a live pane (two Chats on one terminal can share a pane id) and keeps its read.
+  const replaced = cur?.e.pane && cur.e.pane === e.pane && (cur.e.born ?? 0) < (e.born ?? 0) && taskOver(cur.e) == null && stopped(cur.e, now);
   if (cur && cur.e !== e && !replaced && readerAlive(r)) return false;
   r.reader = { e, gen };
   return true;

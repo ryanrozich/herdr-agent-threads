@@ -40,7 +40,8 @@
 //   find, or will not read, is marked
 //   (extra.subagent_transcript "not found"). The totals then count the subagents too, as
 //   Harbor's do.
-// - Calls counted but not named (past STEP_CALLS) are a count, extra.calls_not_listed.
+// - From the panel's reader, calls counted but not named (past STEP_CALLS) are a count,
+//   extra.calls_not_listed. The command line's reader (keepWakes) names every call.
 // - A background update after the reply is an agent step with extra.kind
 //   "background_update". From the command line, each wake-up's texts and calls are steps of
 //   their own; from the panel's reader, each wake-up's last text, in order. Background

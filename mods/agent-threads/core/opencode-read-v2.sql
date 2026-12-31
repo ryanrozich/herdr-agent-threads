@@ -71,7 +71,8 @@ ev as (
   from win w
   union all
   -- A reply's text and tool calls, in order. A text is marked (a) as the answer when its message
-  -- finished with no call to make and no error; one cut at the length limit is not.
+  -- finished with no call to make and no error; one cut at the length limit is not. A call's
+  -- status is there so that the read differs once a call ends (core/read.js).
   select x.un, x.seq, 1, printf('%06d', x.ord), x.id,
     case when x.ty = 'text' and x.ans then json_object('k','t','a',1,'t', substr(json_extract(x.v,'$.text'), 1, 200000))
       when x.ty = 'text' then json_object('k','t','t', substr(json_extract(x.v,'$.text'), 1, 200000))
@@ -80,7 +81,7 @@ ev as (
   where x.ty = 'text' and length(json_extract(x.v,'$.text')) > 0
   union all
   select c.un, c.seq, 1, printf('%06d', c.ord), c.id,
-    json_object('k','u','n', json_extract(c.v,'$.name'), 'id', json_extract(c.v,'$.id'),
+    json_object('k','u','n', json_extract(c.v,'$.name'), 'id', json_extract(c.v,'$.id'), 'st', c.status,
       'ts', case when c.t0 is null then null else strftime('%Y-%m-%dT%H:%M:%fZ', c.t0 / 1000.0, 'unixepoch') end), null, ''
   from calls c
   union all

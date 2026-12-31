@@ -5,15 +5,15 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createServer } from "./index.js";
 import { hashOf } from "./daemon.js";
+import { appHomeOf } from "./pins.js";
 
 export function serveStdio({ input = process.stdin, output = process.stdout, hash = hashOf(import.meta.url) } = {}) {
-  const server = createServer({ hash });
+  const server = createServer({ hash, appHome: appHomeOf() });
   let pending = 0;
   let ended = false;
   const done = () => {
     if (!ended || pending) return;
-    server.close();
-    output.write("", () => process.exit(0));
+    Promise.resolve(server.close()).then(() => output.write("", () => process.exit(0)));
   };
   const rl = createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
   rl.on("line", (line) => {
@@ -26,7 +26,10 @@ export function serveStdio({ input = process.stdin, output = process.stdout, has
     });
   });
   rl.on("close", () => { ended = true; done(); });
-  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => { server.close(); process.exit(1); });
+  const quit = () => { Promise.resolve(server.close({ mute: true })).then(() => process.exit(1)); };
+  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, quit);
+  // Nobody reads the replies any more.
+  output.on("error", quit);
   return server;
 }
 

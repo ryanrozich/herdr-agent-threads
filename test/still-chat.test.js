@@ -307,7 +307,8 @@ async function inspector() {
     const i = calls.findIndex((c) => c[0] === "id" && c[1] === "th-traj-listbox");
     calls.slice(i + 1, i + 16).find((c) => c[0] === "on_scroll_wheel").at(-1)({ delta: { x: 0, y: -px } }, cx);
   };
-  L.until = (done) => waitFor(() => { v.olderCheck(cx); calls = draw(v, cx); cx.flush(120, 2); return done(); }, 20000);
+  // One older turn's rows a draw (buildMax): the whole list takes about 700 draws, 16 s at best.
+  L.until = (done) => waitFor(() => { v.olderCheck(cx); calls = draw(v, cx); cx.flush(120, 2); return done(); }, 60000);
   expect(await L.until(() => !v.ledgerJob && v.ledgerMemo && L.tops.at(-1)?.n === 60)).toBe(true);
   return L;
 }
@@ -327,4 +328,4 @@ for (const moved of [false, true]) test(`the Inspector's list keeps ${moved ? "t
   expect(waiting(L).length).toBeGreaterThan(0);
   const good = (x) => (moved ? x.top === top : x.newest);
   expect([...waiting(L), L.tops.at(-1)].filter((x) => !good(x)).slice(0, 3)).toEqual([]);
-}, 60000);
+}, 120000);

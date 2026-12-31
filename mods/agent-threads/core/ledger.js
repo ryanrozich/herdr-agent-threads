@@ -8,7 +8,7 @@
 
 import { trajectory } from "./trajectory.js";
 import { reply, stats, fmtTokens } from "./turns.js";
-import { outlineText, flattenMd, noticeTurn, kindWords } from "./words.js";
+import { outlineText, flattenMd, noticeTurn, kindWords, messageOf } from "./words.js";
 
 // Each kind of row (a row's lk) and its lane, which the filters and the counts go by: "input",
 // "model", "tools", or null for none. What each kind looks like is ../ledger.js LEDGER_KINDS.
@@ -148,7 +148,7 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       // what the Chat's quiet line says ("Background task finished", "Goal"), never the text.
       const notice = noticeTurn(turn);
       r.lk = turn.agent ? "agent" : "you";
-      r.text = notice ? kindWords(turn.sender) : outlineText(c.text) || " ";
+      r.text = notice ? kindWords(turn.sender) : outlineText(turn.headless ? messageOf(turn) : c.text) || " ";
       r.sender = turn.agent && !notice ? turn.sender?.name ?? null : null;
       if (notice) r.notice = true;
       // A prompt typed in the terminal that a sender rule marked (core/turns.js ruleSender): no
@@ -278,6 +278,9 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
     // Its texts dropped past STEP_MAX when these rows were made (main.js tlSame).
     dropped: turn.stepsDropped ?? 0,
     t0, span, cnt, steps: rows,
+    // Its start is only when the pane first saw the prompt (Cursor, core/turns.js clockStart): no
+    // part of the session's time worked, which other turns have none of (workedOf).
+    ...(turn.tsSeen ? { seen: true } : {}),
     // The keys of its failed calls and of the user's messages, for the session's lists.
     failKeys: rows.filter((r) => r.failed).map((r) => r.key), userKeys: rows.filter((r) => r.lk === "you").map((r) => r.key),
   };
@@ -296,6 +299,8 @@ export function ledgerTotals(rows) {
 export function newTotals() {
   return { turns: 0, steps: 0, calls: 0, failed: 0, fails: [], partial: [], users: [], heads: [], input: 0, model: 0, tools: 0, user: 0, agent: 0, tokens: 0, worked: 0 };
 }
+// The time a heading's turn puts into the session's time worked.
+const workedOf = (r) => (r.seen ? 0 : r.total ?? r.span ?? 0);
 // One row into the session's numbers: a heading brings its whole turn's (its counts and keys,
 // made with its rows), so a build adds one object a turn, and a step row adds nothing.
 export function addTotals(t, r) {
@@ -304,7 +309,7 @@ export function addTotals(t, r) {
   t.turns++;
   t.calls += r.calls;
   t.tokens += r.tokens ?? 0;
-  t.worked += r.total ?? r.span ?? 0;
+  t.worked += workedOf(r);
   t.heads.push(r);
   if (r.partial) t.partial.push(r.key);
   t.steps += c.steps ?? 0;
@@ -325,7 +330,7 @@ export function dropLast(t) {
   t.turns--;
   t.calls -= r.calls;
   t.tokens -= r.tokens ?? 0;
-  t.worked -= r.total ?? r.span ?? 0;
+  t.worked -= workedOf(r);
   if (r.partial) t.partial.pop();
   for (const k of ["steps", "input", "model", "tools", "user", "agent", "failed"]) t[k] -= c[k] ?? 0;
   t.fails.length -= r.failKeys?.length ?? 0;
@@ -343,8 +348,8 @@ export function joinTotals(t, o) {
 // totals' own figure.
 export function workedAt(t, going = false, now = null) {
   const h = going && Number.isFinite(now) ? t.heads?.[t.heads.length - 1] : null;
-  if (!h?.going || h.t0 == null) return t.worked;
-  const kept = h.total ?? h.span ?? 0;
+  if (!h?.going || h.t0 == null || h.seen) return t.worked;
+  const kept = workedOf(h);
   return t.worked - kept + Math.max(kept, now - h.t0);
 }
 
@@ -357,14 +362,16 @@ export function ledgerItems(sessions) {
   return all;
 }
 // The rows of the turns from the i-th on (all: ledgerItems; outs: each one's ledgerTurn), with a
-// divider before each session after the first: the heading, then its steps.
-export function ledgerJoin(all, outs, from = 0) {
+// divider before each session after the first: the heading, then its steps. heads: an array
+// that takes the headings listed, in order, for totals that need no pass over every row.
+export function ledgerJoin(all, outs, from = 0, heads = null) {
   const rows = [];
   for (let i = from; i < all.length; i++) {
     const { x, si, turn } = all[i];
     if (si > 0 && turn === x.turns[0]) rows.push({ kind: "sess", key: `sess:${si}`, si, ts: turn.ts ?? null });
     const o = outs[i];
     rows.push(o.head);
+    heads?.push(o.head);
     for (const r of o.steps) rows.push(r);
   }
   return rows;

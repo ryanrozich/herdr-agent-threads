@@ -19,6 +19,8 @@ import { listenWs } from "../mods/agent-threads/server/ws.js";
 const here = dirname(fileURLToPath(import.meta.url));
 export const GOLDEN = join(here, "fixtures/protocol/v1.golden");
 export const TRANSCRIPT = join(here, "fixtures/protocol/session.jsonl");
+// Herdr's folder as the server is given it, with a pins file of the mod's.
+export const APP_HOME = join(here, "fixtures/protocol/herdr");
 // The server's run id and the mod's hash, fixed so cursors and next tokens are the same each run.
 export const GEN = "golden";
 export const HASH = "golden";
@@ -51,6 +53,8 @@ export const STEPS = [
   ["turns from the end with that token: the page before", (r) => req("turns-7", "turns", { ...addr, from: "end", limit: 1, next: r["turns-6"].ok.next })],
   ["turns from the end before a turn's number: the page that ends just before it", req("turns-10", "turns", { ...addr, from: "end", limit: 1, before: 2 })],
   ["turns from the end held to a fill of bytes: as many turns as come under it", req("turns-12", "turns", { ...addr, from: "end", limit: 50, fill: 65536 })],
+  ["turns from the end with a client's sender rules: how many of the turns left out they hide", req("turns-14", "turns", { ...addr, from: "end", limit: 1, summary: true, senders: [{ prefix: "[{name}] " }] })],
+  ["sender rules with no from: bad_request", req("turns-15", "turns", { ...addr, senders: [] })],
   ["a fill with no from: bad_request", req("turns-13", "turns", { ...addr, fill: 65536 })],
   ["turns before a number with no from: bad_request", req("turns-11", "turns", { ...addr, before: 2 })],
   ["turns as summaries: no reply text and no steps", req("turns-8", "turns", { ...addr, since: null, next: null, summary: true })],
@@ -109,6 +113,10 @@ export const STEPS = [
   ["export with a next token of another server run: bad_cursor", req("export-3", "export", { ...addr, next: "other.1.5" })],
   ["export: a part of an export the server does not keep, since its first page was all of it: bad_cursor", (r) => req("export-4", "export", { ...addr, export: r["export-1"].ok.export, part: 1 })],
   ["export: a part with no export named: bad_request", req("export-5", "export", { ...addr, part: 1 })],
+  ["pins: the session's pins and their version", req("pins-1", "pins", { ...addr })],
+  ["pins of the session of the same name on another machine", req("pins-2", "pins", { ...addr, on: "mini" })],
+  ["pins of a session that has none: an empty list, which has a version too", req("pins-3", "pins", { ...addr, harness: "codex" })],
+  ["pins with an on that names nothing: bad_request", req("pins-4", "pins", { ...addr, on: "" })],
   ["a line that is not JSON: bad_json, with a null id", "{not json"],
   ["a request with no id: bad_request, with a null id", j({ v: 1, op: "hello" })],
   ["a version the server does not speak: bad_version", j({ id: "v-1", v: 9, op: "hello" })],
@@ -192,7 +200,7 @@ export async function run(steps = null) {
   ];
   const replies = {};
   const out = [];
-  let server = createServer({ hash: HASH, gen: GEN });
+  let server = createServer({ hash: HASH, gen: GEN, appHome: APP_HOME });
   let ws = null;
   let client = null;
   // A message the connection's steps did not account for goes on its last step as one more
@@ -208,7 +216,7 @@ export async function run(steps = null) {
       if (st.conn) {
         if (!onWs) {
           server.close();
-          server = createServer({ hash: HASH, gen: GEN });
+          server = createServer({ hash: HASH, gen: GEN, appHome: APP_HOME });
           ws = await listenWs(server, { token: TOKEN });
           onWs = true;
         }

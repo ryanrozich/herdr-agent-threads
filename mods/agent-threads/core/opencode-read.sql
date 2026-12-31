@@ -57,12 +57,13 @@ ev as (
   from msgs m where m.role = 'user'
   union all
   -- A reply's text and tool calls, in order. A text is marked (a) as the answer when its message
-  -- finished with no call to make and no error; one cut at the length limit is not.
+  -- finished with no call to make and no error; one cut at the length limit is not. A call's
+  -- status is there so that the read differs once a call ends (core/read.js).
   select m.un, m.ut, m.uid, 1, m.mt, m.id, x.id,
     case when x.ty = 'text' and json_extract(m.data,'$.finish') not in ('tool-calls','unknown','length')
       and json_extract(m.data,'$.error') is null then json_object('k','t','a',1,'t', substr(json_extract(x.data,'$.text'), 1, 200000))
       when x.ty = 'text' then json_object('k','t','t', substr(json_extract(x.data,'$.text'), 1, 200000))
-      else json_object('k','u','n', json_extract(x.data,'$.tool'), 'id', json_extract(x.data,'$.callID'),
+      else json_object('k','u','n', json_extract(x.data,'$.tool'), 'id', json_extract(x.data,'$.callID'), 'st', json_extract(x.data,'$.state.status'),
         'ts', case when c.t0 is null then null else strftime('%Y-%m-%dT%H:%M:%fZ', c.t0 / 1000.0, 'unixepoch') end) end, null, 0
   from msgs m join parts x on x.message_id = m.id left join calls c on c.id = x.id
   where m.role = 'assistant' and x.ty in ('text','tool')

@@ -7,6 +7,7 @@ import { v_flex, h_flex, v_virtual_list } from "gpui-base";
 import { home } from "herdr";
 import { fmtTokens, fmtTime } from "./core/turns.js";
 import { turnBy } from "./core/held.js";
+import { NO_TIMES } from "./core/timing.js";
 import { detailUnder } from "./ledger.js";
 import { alpha, toolKind } from "./ui.js";
 import { LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN, SUB_ALPHA, filterButtons, slantPoints, BAR_W, BAR_H, BAR_SLANT, rowsLeft } from "./ledger.js";
@@ -149,7 +150,9 @@ export class TrajViewMethods {
     // Once a session is read, the ledger gives the rows it had (the transcript's before a pick, the
     // session's before a clear, the turns read so far) until the whole one's are built, over draws
     // of their own: the strip waits for those too. A session that grows keeps its turns' array.
-    this.tlWait = this.ledgerHeld(L) || L.whole !== (this.current()?.turns ?? null);
+    // And for the turns before the ones held of any of them, while they come (ledgerCut); where they
+    // do not come it is of the turns listed.
+    this.tlWait = this.ledgerHeld(L) || L.whole !== (this.current()?.turns ?? null) || this.ledgerCut(L)?.loading === true;
     if (this.tlWait) {
       // A build left from before is of the turns before the read, and would ask for a draw in
       // every frame of it (trajFrame) while nothing takes its steps. It is begun again after.
@@ -175,6 +178,8 @@ export class TrajViewMethods {
     this.tlJob = D.J;
     if (D.wait) {
       this.tlWait = true;
+      // A strip of another session is let go of, or the next draw would begin its build again.
+      this.tlModel = null;
       return waiting("Laying out the timeline…");
     }
     const M = D.M;
@@ -223,6 +228,14 @@ export class TrajViewMethods {
         kids.push(div().id("th-tl-sel").absolute().left(b.x0 - 2).w(b.x1 - b.x0 + 4).top(TL_LANES.indexOf(lane) * TL_LANE + (b.track ? 8 : 2) - 2)
           .h((b.track ? 6 : 12) + 4).rounded(2).border_1().border_color(t.foreground));
       }
+    }
+    // No bar at all, though there are calls: they have no times (Cursor).
+    // One dim line says so, in the Model lane, over the hatching. Not before the first call: a turn
+    // with only its prompt has no bar yet, whatever the agent.
+    const bare = !T.spans.size && !M.grow.length && M.heads.some((h) => h.cnt?.tools);
+    if (bare) {
+      kids.push(h_flex().id("th-tl-none").absolute().top(TL_LANE).left(0).h(TL_LANE).bg(t.background)
+        .child(h_flex().h_full().px(5).items_center().bg(alpha(t.foreground, 0.025)).text_size(12).text_color(t.dim).child(NO_TIMES)));
     }
     const band = seen
       ? div().id("th-tl-band").absolute().top(TL_PT).left(Math.max(0, tb.x)).w(Math.max(2, Math.min(cw, tb.x + tb.w) - Math.max(0, tb.x)))
@@ -496,22 +509,28 @@ export class TrajViewMethods {
     // else is. Kept until that list is laid out, so a draw Herdr stops asks again. A row asked for
     // and shown before then is where the reader is. "center" is the one ask that lands a row at the
     // same place from above it and from below: the row half a view under the reader's brings theirs
-    // to the top (less than a row past it).
+    // to the top (less than a row past it); the first row is asked for itself, so its top is not cut.
     // After a restart (trajPlace) not before its session is read and the rows of all it brought are
     // built; a row that did not come back leaves the reader at the end.
+    const toTop = (at) => (at ? Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)) : 0);
+    // A row asked for is the reader's place too, until a layout has shown it: a page of older turns
+    // can come before that (a draw Herdr stopped), or before the row is built. Dropped, it left the
+    // list where the next page found it. mid: at the view's middle, as it was asked for.
+    if (goTo && (j >= 0 || (this.ledgerShown?.partial && !this.tback?.again))) this.tback = { end: false, key: goTo, mid: true };
+    const spot = (at) => (this.tback.mid ? at : toTop(at));
     const again = this.tback?.again != null;
     const back = j >= 0 || (!this.ledgerShown?.partial && !(again && (!shown.length || this.ledgerJob || this.againOn()))) ? this.tback : null;
     if (back && j < 0) {
       let at = back.end ? shown.length - 1 : place(back.key, shown);
       if (at < 0 && again) at = shown.length - 1;
-      if (at >= 0) this.tAsk(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
+      if (at >= 0) this.tAsk(spot(at), "center");
     }
     // Until then it is asked for too, each time rows come in over the ones built, once its row is
     // among them: the rows of the older turns can be long on their way from another machine.
     const wait = back ? null : this.tback;
     if (wait && !goTo && this.tbackN !== shown.length) {
       const at = wait.end ? shown.length - 1 : place(wait.key, shown);
-      if (at >= 0) this.tAsk(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
+      if (at >= 0) this.tAsk(spot(at), "center");
     }
     this.tbackN = wait ? shown.length : null;
     // The first build puts older turns in over the rows built so far, and Herdr keeps the list's

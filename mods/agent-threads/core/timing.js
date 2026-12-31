@@ -67,7 +67,7 @@ export function toolCounts(names) {
   return Object.entries(names ?? {}).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([k, n]) => `${k} ${n}`).join(", ");
 }
 
-const NO_TIMES = "The list has no times for this agent's calls";
+export const NO_TIMES = "The list has no times for this agent's calls";
 
 // A turn's heading (h): when it started and ended, how long it took, that time split into the
 // time a call was running and the rest, its three longest calls (each row names its list row
