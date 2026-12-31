@@ -77,10 +77,12 @@ export function codexTail(lines, from = null) {
 // The model and effort of the last turn that whole lines, as bytes, name: { model, effort }, or null
 // when they name none of the agent's own. Those before its place from are its parent's.
 function lastContext(b, from) {
-  for (let at = b.lastIndexOf(CONTEXT); at >= 0; at = at > 0 ? b.lastIndexOf(CONTEXT, at - 1) : -1) {
+  // Each line once, however often it has the word.
+  for (let at = b.lastIndexOf(CONTEXT), start; at >= 0; at = start > 0 ? b.lastIndexOf(CONTEXT, start - 1) : -1) {
+    start = b.lastIndexOf(10, at) + 1;
     const end = b.indexOf(10, at);
     if (end < 0) continue;
-    const l = parse(b.toString("utf8", b.lastIndexOf(10, at) + 1, end));
+    const l = parse(b.toString("utf8", start, end));
     if (l?.type !== "turn_context" || !str(l.payload?.model)) continue;
     if (from != null && Number.isInteger(l.ordinal) && l.ordinal < from) return { model: null, effort: null };
     return { model: str(l.payload.model, 80), effort: str(l.payload.effort, 40) };
