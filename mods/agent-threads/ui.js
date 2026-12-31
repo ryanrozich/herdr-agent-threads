@@ -1290,7 +1290,7 @@ export function rowShape({ prompt, reply, cmd, width, promptLines, replyLines, a
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const QUOTE_LINE = /^ {0,3}>/;
 // A pasted block's wrapper (PASTE_OPEN, PASTE_CLOSE, pasteEnd, pasteSplit): core/words.js.
-function closesFence(line, fence) {
+export function closesFence(line, fence) {
   const m = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
   return Boolean(m) && m[1][0] === fence[0] && m[1].length >= fence.length;
 }
@@ -1700,20 +1700,20 @@ export function linkPieces(text, rules, ctx = {}, budget = { chars: 20000, match
 
 // Columns of leading whitespace (a tab to the next multiple of 4), and a line with up to
 // n columns of it removed.
-function indentOf(s) {
+export function indentOf(s) {
   let n = 0;
   for (const ch of s) { if (ch === " ") n++; else if (ch === "\t") n += 4 - (n % 4); else break; }
   return n;
 }
-function dropIndent(s, n) {
+export function dropIndent(s, n) {
   let col = 0;
   let i = 0;
   while (i < s.length && col < n && (s[i] === " " || s[i] === "\t")) { col += s[i] === "\t" ? 4 - (col % 4) : 1; i++; }
   return s.slice(i);
 }
 const QUOTE_MARKS = /^(?: {0,3}>[ \t]?)*/;
-const LIST_ITEM = /^([-*+]|\d{1,9}[.)])([ \t]+|$)/;
-const RULE_LINE = /^([-*_])([ \t]*\1){2,}[ \t]*$/;
+export const LIST_ITEM = /^([-*+]|\d{1,9}[.)])([ \t]+|$)/;
+export const RULE_LINE = /^([-*_])([ \t]*\1){2,}[ \t]*$/;
 
 // Link-rule matches in a reply's Markdown made into [text](url), only in plain text: never
 // inside fenced code (also in a blockquote or a list item), indented code, inline code
