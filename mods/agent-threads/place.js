@@ -6,6 +6,7 @@
 // nothing to the ones that go.
 import { droppedOf, windowState } from "./budget.js";
 import { leaveReach, reachPlace } from "./endwin.js";
+import { landingDue } from "./landdue.js";
 import { TALL_TOP, TOP_BAND } from "./shared.js";
 
 // How long a place waits for the copy that takes it. Longer, a Chat opened anew would go there.
@@ -19,9 +20,12 @@ function waiting(p, now) {
   const moves = p.readerMoves ?? 0;
   if (p.keepBack) return p.keepFrom == null || p.keepFrom.moves === moves ? p.keepBack : null;
   if (p.keepPlace) return p.keepPlace.was ?? null;
-  // Its list can still be laid out at its end, so what it shows is not its place yet.
+  // Its list can still be laid out at its end, so what it shows is not its place yet. In a long session
+  // that lasts: its scroll waits for the text of the rows it lands on, seconds after a stopped draw.
   const went = p.keepWent;
-  return went && went.moves === moves && now - went.at < LANDING_MS ? went.was : null;
+  if (!went || went.moves !== moves) return null;
+  const to = p.scrollTo ?? landingDue(p);
+  return now - went.at < LANDING_MS || (to && to.key === went.to?.key) ? went.was : null;
 }
 // An update replaces pane p. One that has not come to its place yet (it was replaced itself, while it
 // opened) hands that place on, from now on; one from a dock move without its height, which was another pane's. One whose turns have no numbers yet has none to give.
