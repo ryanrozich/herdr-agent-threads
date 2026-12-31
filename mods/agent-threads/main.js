@@ -124,7 +124,7 @@ import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, pars
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
 import { windowPanes } from "./budget.js";
-import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, endLeft, leaveLink } from "./localsrv.js";
+import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, endLeft, linkTurn, leaveLink } from "./localsrv.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
@@ -4299,7 +4299,7 @@ export default class Threads extends View {
   localOn() { return this.serverLocal === true && !localNo(); }
   // Whether this computer's link is up, opened for the window first if need be (localLink).
   // Never when localOn is false: no link is opened, and no server started here.
-  wsUp(cx) { return this.localOn() ? localLink(cx, this, { info: localWsInfo, mod: wsModule, shown: windowShown, backoff: this.wsBackoff }).ready() : Promise.resolve(false); }
+  wsUp(cx) { return linkTurn(this, () => this.wsUp(cx)) ?? (this.localOn() ? localLink(cx, this, { info: localWsInfo, mod: wsModule, shown: windowShown, backoff: this.wsBackoff }).ready() : Promise.resolve(false)); }
   // The switch turned off: this pane no longer follows through the link, and once no pane
   // does, the window lets it go. Left open, a link with nothing to follow would see the server
   // end after its idle time, and reconnecting would start the server here again, switch off.
@@ -4330,7 +4330,7 @@ export default class Threads extends View {
   // Before that, a link its pane has left, or that will never open, is let go (localsrv.js endLeft).
   wsTend(cx) {
     const w = windowState();
-    endLeft();
+    endLeft(this);
     const link = w.ws;
     if (!link || link.state === "down") return;
     const s = this.current();
