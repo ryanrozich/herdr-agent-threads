@@ -138,6 +138,7 @@ import { TrajViewMethods } from "./trajview.js";
 import { HoldMethods } from "./hold.js";
 import { DockMethods } from "./dock.js";
 import { TabViewMethods } from "./tabview.js";
+import { JsonViewMethods } from "./jsonview.js";
 import { RailMethods } from "./rail.js";
 import { ReplyLinkMethods } from "./replylinks.js";
 import { hash } from "./core/ids.js";
@@ -153,7 +154,7 @@ import {
   BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds, startCol, stopSign, lastSeen, STOP_QUIET_MS, rowNear,
 } from "./ledger.js";
 import { scriptPage, serverPage, msgRows, outWhole } from "./pages.js";
-import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, copyNow, msgOf } from "./pagepane.js";
+import { tabOf, pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, copyNow, msgOf } from "./pagepane.js";
 import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, BUTTONS_W, sheetTab, tabsExtra, detailButtons, dollarRows, dollarText, bodyState, callHead, callRead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import { seekArgs, thinkArgs, thinkingFromWire, PROMPT_HEAD } from "./core/thinking.js";
 import { stepsFromWire } from "./core/steps.js";
@@ -2070,7 +2071,7 @@ export default class Threads extends View {
     const c = this.calls.get(w.key);
     if (!c || c.st === "wait") return true;
     // Its pages too (pagepane.js).
-    return !detailSettled(c, w.file, s.version) || !c.view || pageBusy(this);
+    return !detailSettled(c, w.file, s.version) || !c.view || this.jsonBusy() || (!this.jsonNow(tabOf(this)) && pageBusy(this));
   }
   // Something happened in the pane: the 120 ms timer runs from now, for FAST_IDLE_MS at least.
   fastWake(cx) {
@@ -2371,7 +2372,7 @@ export default class Threads extends View {
         if (this.swant) link?.cancel(this.swant);
       }
     } catch { /* no link */ }
-    try { this.dropKept(); this.dropCode(); this.endSelect(); dropPages(this); } catch { /* half-made pane */ }
+    try { this.dropKept(); this.dropCode(); this.endSelect(); dropPages(this); this.jsonDrop(); } catch { /* half-made pane */ }
     for (const k of Object.keys(this)) delete this[k];
     this.forgotten = true;
   }
@@ -6310,6 +6311,7 @@ export default class Threads extends View {
     const w = this.dwant;
     // The pages read of another call, or of one whose detail is gone, are let go.
     if (this.dpage && (!this.traj || this.dpage.key !== w?.key)) dropPages(this);
+    if (this.djson && (!this.traj || this.djson.key !== w?.key)) this.jsonDrop();
     // Back in the Chat (leaveTraj), the want stays, so pruneCalls keeps its entry for the way
     // back, but nothing is read for a detail no one sees.
     if (!this.traj || !w || now() - w.at < DETAIL_SETTLE_MS) return;
@@ -6321,7 +6323,9 @@ export default class Threads extends View {
       const seen = c.view ? c : { ...c, view: callView(c, w.shell) };
       if (seen !== c) { this.calls.set(w.key, seen); cx.notify(); }
       if (this.dheld) { this.dheld = null; cx.notify(); }
-      pageTick(this, cx, w, seen, () => gpuiBase.ScrollHandle?.new?.() ?? null);
+      const handle = () => gpuiBase.ScrollHandle?.new?.() ?? null;
+      // A text that is JSON has rows of its own (jsonview.js) and needs no pages.
+      if (!this.jsonTick(cx, w, seen, handle)) pageTick(this, cx, w, seen, handle);
       return;
     }
     // What the Chat read of the call shows while its own read waits or runs.
@@ -15838,7 +15842,7 @@ export default class Threads extends View {
     // tab: the one shown, which is Output where the pick is a tab this call does not have.
     return { id: w.id, st: c?.st ?? null, tabs: this.detailTabs(), tab: (r ? this.rowTabs(r, true).tab : null) ?? this.dtab ?? "result", labels: tabLabels(v),
       input: v?.input ? { shown: v.input.shown, total: v.input.total, cut: v.input.cut, summary: v.summary, of: v.inputOf } : null,
-      result: v?.result ? { shown: v.result.shown, total: v.result.total, cut: v.result.cut } : null, page: pageReport(this) };
+      result: v?.result ? { shown: v.result.shown, total: v.result.total, cut: v.result.cut } : null, page: pageReport(this), json: this.jsonReport() };
   }
   // y or the Trajectory button in the Chat: the Trajectory pane beside it, split off to the
   // right from TRAJ_SPLIT_MIN px wide, or focused when it is open already. Narrower, the
@@ -16670,7 +16674,9 @@ export default class Threads extends View {
     // The tab's text in pages (pagepane.js), once it has them: [the rows drawn, between two
     // spaces as tall as the rows left out; the line that says what is shown, or null]. The rows
     // are measured, so the spaces fit at any zoom and the widest row keeps the sideways scroll.
+    const js = this.jsonNow(tab);
     const pg = pageNow(this);
+    const handle = js ? js.handle : pg?.handle;
     const wake = (_e, cx) => { if (cx?.timer) this.fastWake(cx); };
     const paged = (pre) => {
       const P = pg.pager;
@@ -16694,6 +16700,7 @@ export default class Threads extends View {
       const st = bodyState(c, "input", { open, held });
       if (st && early) return [textBox(`${pre}-text`, early), dim(`${pre}-state`, st)];
       if (st) return [dim(`${pre}-state`, st)];
+      if (js) return [this.jsonBox(t, js, inner, pre)];
       if (pg) return paged(pre).filter(Boolean);
       return [textBox(`${pre}-text`, v?.input?.text ?? String(c?.whole ?? c?.input ?? "")),
         v?.summary ? dim(`${pre}-summary`, `The summary only: ${c?.miss === "due" || (c?.whole === undefined && !NO_WHOLE.has(harnessOfFile(this.dwant?.file))) ? "the whole input is being read" : typeof c?.miss === "number" ? "the whole input could not be read" : "Threads does not read this agent's whole input"}`) : null].filter(Boolean);
@@ -16707,7 +16714,7 @@ export default class Threads extends View {
       if (cmd) out.push(div().id(`${pre}-dollar`).w(inner).text_size(12).font_family(mono).text_color(t.dim).child(dollarText(cmd, bodyW, dollarRows(h))));
       // An interrupted call with no result: its state line has said so, and no result is to come.
       const over = r.interrupted && st === "No result yet";
-      const [rows, note] = !st && pg ? paged(pre) : [];
+      const [rows, note] = st ? [] : js ? [this.jsonBox(t, js, inner - (c?.err === true ? 10 : 0), pre)] : pg ? paged(pre) : [];
       if (st && !over) out.push(dim(`${pre}-state`, st));
       else if (!st) out.push(h_flex().id(`${pre}-box`).flex_none().self_start().gap(8).items_start()
         .when(c?.err === true, (el) => el.child(div().flex_none().w(2).h_full().bg(t.blocked)))
@@ -16760,8 +16767,8 @@ export default class Threads extends View {
         // both ways and draws no bar: its bars are elements beside it (scrollBars), from the first
         // turn of the wheel. Drawn with the area's first frame they warn in Herdr's log.
         .relative().child(v_flex().id(area).flex_1().min_h(0).overflow_scroll().px(12).py(8).gap(6)
-          .on_scroll_wheel((_e, cx) => { if (pg?.handle) wake(_e, cx); if (this.dbars !== area) { this.dbars = area; cx.notify(); } })
-          .when(Boolean(pg?.handle), (el) => el.track_scroll(pg.handle))
+          .on_scroll_wheel((_e, cx) => { if (handle) wake(_e, cx); if (this.dbars !== area) { this.dbars = area; cx.notify(); } })
+          .when(Boolean(handle), (el) => el.track_scroll(handle))
           .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out")))
         .children(this.dbars === area ? scrollBars(area) : []))
       .when(place === "line" && !sheet, (el) => el.child(addButtons(h_flex().id("th-traj-detail-buttons").flex_none().h(35).px(12).gap(6).items_center().border_t(1).border_color(t.border), tab)))
@@ -16948,4 +16955,4 @@ export default class Threads extends View {
 // Some of the pane's methods are written in files of their own (docs/develop.md), each in a class that
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
-for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, ReplyLinkMethods, RailMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
+for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, JsonViewMethods, ReplyLinkMethods, RailMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));

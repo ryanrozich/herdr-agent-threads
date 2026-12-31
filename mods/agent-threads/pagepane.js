@@ -13,7 +13,7 @@ import { rowWhole } from "./core/ledger.js";
 // of figures, Thinking), where no page is read. The frame notes the tab shown on the want
 // (main.js trajFrame, with the pick it was found for); with none noted for the pick as it is
 // now, it is the tab picked.
-const tabOf = (pane) => {
+export const tabOf = (pane) => {
   const w = pane.dwant;
   const t = (w?.tab && w.tabFor === pane.dtab ? w.tab : pane.dtab) ?? "result";
   return t === "input" || t === "result" ? t : null;
