@@ -138,6 +138,9 @@ export const REMOTE_FILES = [
 
 // Where the scripts for hash are kept on a machine whose home is home.
 export const coreDir = (home, hash) => `${home === "/" ? "" : home}/.cache/agent-threads/core-${hash}`;
+// The hash of the scripts in such a folder. After an update that can be the version before's (main.js
+// machineOf): a server run from it goes by this hash, and answers to no other.
+export const hashOfDir = (dir) => String(dir).split("/core-").at(-1);
 
 // Puts the scripts on a machine, in one exec with no input: sh -c BOOT sh <dir> <hash> <name>
 // <text> .... It writes only inside <dir>, which must be <home>/.cache/agent-threads/core-<hash>
