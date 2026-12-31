@@ -5,7 +5,7 @@ import { H, handlerAfterId, setup, theme } from "./render-harness.js";
 
 setup();
 
-const { AGENT_MORE, agentCount, agentGroups, agentInk, agentPanel, agentStands, agoText, countWords } = await import("../mods/agent-threads/agentlist.js");
+const { AGENT_MORE, agentCount, agentGroups, agentInk, agentItems, agentPanel, agentStands, agoText, countWords } = await import("../mods/agent-threads/agentlist.js");
 const { ratio } = await import("../mods/agent-threads/ui.js");
 
 const NOW = 1_800_000_000_000;
@@ -31,7 +31,7 @@ test("working comes first, then failed, stopped and done, each with its newest f
   expect([sum.total, sum.working, sum.failed, sum.stopped, sum.done]).toEqual([6, 2, 1, 1, 2]);
 });
 
-test("an open agent is working only while its session is; after that it was stopped", () => {
+test("an open agent is working only while its session runs; after that it was stopped", () => {
   expect([agentStands("open", true), agentStands("open", false)]).toEqual(["working", "stopped"]);
   expect(["done", "failed", "stopped"].map((s) => agentStands(s, true))).toEqual(["done", "failed", "stopped"]);
   const sum = agentGroups(reply([agent("a", "open", 5)], [run("r", "open", 3, { open: 2, done: 1 })]), { works: false });
@@ -43,7 +43,7 @@ test("a run is one row, and its agents are counted one by one where they stand",
   const sum = agentGroups(reply([agent("a", "done", 60)], [run("r", "open", 5, { open: 3, done: 4, failed: 2 })]), { works: true });
   expect([sum.total, sum.working, sum.failed, sum.done]).toEqual([10, 3, 2, 5]);
   const [r] = group(sum, "working").rows;
-  expect([r.open, r.name, r.tag, r.said, r.bad]).toEqual([{ run: "r" }, "Run r", "9 agents", "4 of 9 done", "2 failed"]);
+  expect([r.open, r.name, r.tag, r.said, r.bad]).toEqual([{ run: "r" }, "Run r", "workflow, 9 agents", "4 of 9 done", "2 failed"]);
   // A run that has ended has nobody at work, whatever its files leave open.
   expect(agentGroups(reply([], [run("e", "stopped", 5, { open: 2, done: 1 })]), { works: true }).working).toBe(0);
 });
@@ -52,25 +52,40 @@ test("a group's head says how many of its agents are inside runs listed elsewher
   const sum = agentGroups(reply([agent("a", "failed", 60)], [run("r", "done", 5, { done: 7, failed: 2 })]));
   expect(sum.groups.map((g) => [g.stands, g.count, ids(g), g.inside])).toEqual([["failed", 3, ["a"], 2], ["done", 7, ["r"], 0]]);
   expect(words(() => agentPanel(theme, sum))).toContain("2 in workflow runs");
+  // "other" where the group shows a run of its own.
+  expect(words(() => agentPanel(theme, agentGroups(reply([], [run("r", "done", 5, { done: 7 }), run("q", "failed", 6, { done: 2, failed: 1 })]))))).toContain("2 in other workflow runs");
   // With no failed agent of its own the group is there still, and leads with nothing else.
   expect(agentGroups(reply([], [run("r", "done", 5, { done: 7, failed: 2 })])).groups.map((g) => [g.stands, g.rows.length, g.inside])).toEqual([["failed", 0, 2], ["done", 1, 0]]);
+  expect(agentItems(agentGroups(reply([], [run("r", "done", 5, { done: 7, stopped: 1 })]))).slice(0, 2)).toEqual([{ head: "Stopped · 1" }, { note: "1 in workflow runs" }]);
   expect(agentGroups(reply([], [run("r", "open", 5, { open: 1, done: 7 })]), { works: true }).groups.map((g) => g.stands)).toEqual(["working"]);
 });
 
 test("a run with no name on disk, and an agent with none, still have one", () => {
   const sum = agentGroups(reply([agent("a1", "done", 9, { name: null })], [run("r", "done", 5, { done: 1 }, { name: null })]));
-  expect(group(sum, "done").rows.map((r) => [r.name, r.tag])).toEqual([["Workflow", "1 agent"], ["a1", ""]]);
+  expect(group(sum, "done").rows.map((r) => [r.name, r.tag])).toEqual([["Workflow", "workflow, 1 agent"], ["a1", ""]]);
 });
 
 test("an agent stands under the one that started it when both are in the same group", () => {
   const sum = agentGroups(reply([agent("kid", "open", 1, { up: "boss" }), agent("other", "open", 5), agent("boss", "open", 30), agent("grandkid", "open", 2, { up: "kid" }), agent("deep", "open", 3, { up: "grandkid" }), agent("gone", "done", 4, { up: "boss" })]), { works: true });
-  expect(group(sum, "working").rows.map((r) => [r.key, r.depth])).toEqual([["a:other", 0], ["a:boss", 0], ["a:kid", 1], ["a:grandkid", 2], ["a:deep", 2]]);
+  expect(group(sum, "working").rows.map((r) => [r.key, r.depth])).toEqual([["a:boss", 0], ["a:kid", 1], ["a:grandkid", 2], ["a:deep", 2], ["a:other", 0]]);
   expect(group(sum, "done").rows.map((r) => [r.key, r.depth])).toEqual([["a:gone", 0]]);
 });
 
 test("agents that name each other as starter, or themselves, are each listed once", () => {
   const sum = agentGroups(reply([agent("a", "done", 1, { up: "b" }), agent("b", "done", 2, { up: "a" }), agent("c", "done", 3, { up: "c" })]));
   expect(ids(group(sum, "done")).sort()).toEqual(["a", "b", "c"]);
+});
+
+test("a starter stands where the newest agent it started does", () => {
+  const busy = Array.from({ length: 25 }, (_, i) => agent(`b${i}`, "open", i + 10));
+  const rows = group(agentGroups(reply([agent("fresh", "open", 1, { up: "boss" }), ...busy, agent("older", "open", 50, { up: "boss" }), agent("boss", "open", 900)]), { works: true }), "working").rows;
+  expect(rows.slice(0, 4).map((r) => r.key)).toEqual(["a:boss", "a:fresh", "a:older", "a:b0"]);
+});
+
+test("a run that failed with no failed agent says so, and its head has no zero", () => {
+  const sum = agentGroups(reply([], [run("r", "failed", 5, { done: 2 })]));
+  expect(agentItems(sum).map((x) => x.head ?? x.row.key)).toEqual(["Failed", "r:r"]);
+  expect([sum.groups[0].rows[0].said, sum.groups[0].rows[0].bad]).toEqual(["2 of 2 done", "failed"]);
 });
 
 test("done shows four, and each press of Show more brings the next ones", () => {
@@ -100,6 +115,7 @@ test("the numbers are of all agents, also when the reply lists fewer", () => {
 test("more runs than were listed put a plus on the total", () => {
   const sum = agentGroups(reply([], [run("r", "done", 1, { done: 9 })], { run_count: 700 }));
   expect(countWords(sum)).toEqual([["9+ agents", false]]);
+  expect(agentItems(sum).at(-1)).toEqual({ note: "699 older workflow runs are not listed" });
 });
 
 test("the count says who works and who failed, and at 300 px only how many work", () => {
@@ -150,6 +166,32 @@ test("a click opens the agent or the run, shows more, and closes", () => {
   const { c } = calls(() => agentCount(theme, agentGroups(reply(done)), { toggle: () => got.push("count") }));
   handlerAfterId(c, "th-agents-count", "on_click")?.({}, cx) ?? c.find(([n]) => n === "on_click")[1]({}, cx);
   expect(got.filter((x) => x === "count").length).toBeGreaterThan(0);
+});
+
+test("a run's own list goes back to the list at both widths, and names an empty one", () => {
+  const cx = { stop_propagation() {} };
+  for (const narrow of [false, true]) {
+    const got = [];
+    const { c } = calls(() => agentPanel(theme, agentGroups(reply([])), { title: "Review", narrow, back: "Back to the list", empty: "No agents in this run", act: { back: () => got.push("back"), close: () => got.push("close") } }));
+    expect(texts(c)).toEqual(["Review", "No agents in this run"]);
+    expect(c.some(([n, x]) => n === "tooltip" && x === "Back to the list")).toBe(true);
+    c.slice(c.findIndex(([n, x]) => n === "id" && x === "th-agents-back")).find(([n]) => n === "on_click")[1]({}, cx);
+    expect(got).toEqual(["back"]);
+    expect(c.some(([n, x]) => n === "id" && x === "th-agents-close")).toBe(!narrow);
+  }
+});
+
+test("the picked row alone is marked, and a run's tag is short at 300 px", () => {
+  const sum = agentGroups(reply([agent("a", "done", 1), agent("b", "done", 2)], [run("r", "done", 3, { done: 9 })]));
+  const marks = (picked) => calls(() => agentPanel(theme, sum, { picked })).c.filter(([n, x]) => n === "bg" && x === theme.selected).length;
+  expect([marks("a:b"), marks("r:r"), marks(null)]).toEqual([1, 1, 0]);
+  expect(words(() => agentPanel(theme, sum))).toContain("workflow, 9 agents");
+  expect(words(() => agentPanel(theme, sum, { narrow: true }))).toContain("9 agents");
+});
+
+test("the count tells all of it when the pointer rests on it, also at 300 px", () => {
+  const { c } = calls(() => agentCount(theme, agentGroups(reply([agent("a", "open", 1), agent("b", "failed", 2)]), { works: true }), { narrow: true }));
+  expect(c.find(([n]) => n === "tooltip")[1]).toBe("2 agents · 1 working · 1 failed");
 });
 
 test("a tile's letter reads on its colour, and an agent without a colour is never red", () => {
