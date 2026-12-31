@@ -243,6 +243,7 @@ const TURN_KEYED = Object.freeze([
   ["landDue", ["row", "key", "or", "head"], { lazy: true }], ["tfit", ["key"], { lazy: true }],
   ["renderWant", { scrollTo: ["key", "or", "head"] }, { lazy: true }],
   ["keepPlace", ["sel"], { lazy: true }], ["keepPlace", { scrollTo: ["key", "or"] }, { lazy: true }],
+  ["keepWent", ["sel"], { lazy: true }],
 ]);
 // Fields keyed by turn that a trim does not move: it starts them over (guard, dropAnchor,
 // dropBuilt), or they are built again from the rows (the trim starts a new build; the rows on
@@ -12766,8 +12767,11 @@ export default class Threads extends View {
         const late = (cx) => {
           const none = drawn === this.renders;
           drawn = this.renders;
-          if (none && still()) { this.landLate = { key, y: p.y, wheels, landN }; cx.notify(); }
+          if (none) again(cx);
         };
+        // The draw that takes the lift off lands the place too, by the heights it has: rows above
+        // that got theirs under the lift moved it, and nothing made up for that (stayDue).
+        const again = (cx) => { if (still()) { this.landLate = { key, y: p.y, wheels, landN }; cx.notify(); } };
         first(16, (cx) => { late(cx); ask(j, "top"); cx.notify(); });
         // The lift goes with the ask, and comes off with any lift left by an older landing, whose
         // own end Herdr stopped before it was asked for (liftN): a newer landing keeps its own.
@@ -12778,14 +12782,14 @@ export default class Threads extends View {
           late(cx);
           landing = true;
           if (lift > 0 && still()) {
-            this.after(cx, 72, (cx) => { if (!(this.landLift > 0) || this.liftN > landN) return; this.landLift = 0; this.fitKey = null; cx.notify(); });
+            this.after(cx, 72, (cx) => { if (!(this.landLift > 0) || this.liftN > landN) return; again(cx); this.landLift = 0; this.fitKey = null; cx.notify(); });
             this.landLift = lift; this.liftN = landN; this.fitKey = null;
           }
           if (still()) landed.asked = this.renders ?? 0;
           ask(p.j, p.how);
           cx.notify();
         });
-        if (lift > 0) this.after(cx, 120, (cx) => { if ((this.liftN ?? 0) > landN) return; if (landing) late(cx); this.landLift = 0; this.fitKey = null; cx.notify(); });
+        if (lift > 0) this.after(cx, 120, (cx) => { if ((this.liftN ?? 0) > landN) return; if (landing) again(cx); this.landLift = 0; this.fitKey = null; cx.notify(); });
       } else if (i >= 0 && how === "center" && this.tallTop(slots, lead(i), i)) {
         // Centred, a turn taller than the list has its question off the screen: its top goes
         // to the top in this frame, with no step a later key or wheel could fall between.
