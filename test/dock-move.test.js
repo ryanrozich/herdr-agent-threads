@@ -266,12 +266,13 @@ test("e moves the Inspector under the whole tab: a pane split down from the term
   expect(runs({ from }, "pane.close")).toEqual([{ pane: "p3" }, { pane: "p2" }]);
   expect(w.herdr()).toEqual([]);
   expect(paneIds()).toEqual(["p1", made.id]);
-  // Gone: the Chat again, split right from the terminal, with a Chat's props.
+  // Gone: the Chat again, split right from the terminal, with a Chat's props and the mark that it
+  // stands in for the one that closed (takeover.js).
   w.as(bottom);
   bottom.cx.flush(200);
   const [again] = w.herdr();
   expect({ from: again.from, direction: again.direction }).toEqual({ from: "p1", direction: "right" });
-  expect(again.props).toEqual({ terminal: "t4", transcript: w.base.transcript, debug: true });
+  expect(again.props).toEqual({ terminal: "t4", transcript: w.base.transcript, debug: true, stead: true });
   // It is not over until that Chat is registered.
   w.as(bottom);
   bottom.cx.flush(200);
