@@ -5,7 +5,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BUSY_MS, BUSY_TRIES, FULL_GAP_MS, FULL_MS, askFree, busySaid, busyState, isBusy, whenFree } from "../mods/agent-threads/busy.js";
+import { BUSY_MS, BUSY_TRIES, FULL_GAP_MS, FULL_MS, askFree, busySaid, busyState, followsOf, isBusy, whenFree } from "../mods/agent-threads/busy.js";
 import { windowState } from "../mods/agent-threads/budget.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { setup, draw, fakeMachine, makeCx, unsliced, theme, Threads, H } from "./render-harness.js";
@@ -173,18 +173,19 @@ test("a pane whose follow is refused for 5 seconds says nothing of it and shows 
 
 test("a session says that its machine is busy only while its own follow is refused, or its read is and no follow runs", async () => {
   const s = { on: "m1", loaded: true, error: null };
+  const f = followsOf(s);
   const now = Date.now();
   const word = (at = now) => busyState(s, at)?.word ?? null;
-  s.full = { since: now - FULL_MS, at: now, why: SAID };
+  f.full = { since: now - FULL_MS, at: now, why: SAID };
   expect(busyState(s, now)).toEqual({ word: CARD[0], who: "m1", tone: "dim", tip: CARD.join(". ") });
   // Not refused any more: the follow runs.
   expect(word(now + FULL_GAP_MS)).toBe(null);
-  s.full = { since: now - FULL_MS + 1, at: now, why: SAID };
+  f.full = { since: now - FULL_MS + 1, at: now, why: SAID };
   expect(word()).toBe(null);
   // A read beside a follow that runs, and one with none.
-  s.full = null; s.error = SAID; s.goes = 1;
+  f.full = null; s.error = SAID; f.goes = 1;
   expect(word()).toBe(null);
-  s.goes = 0;
+  f.goes = 0;
   expect(word()).toBe(CARD[0]);
   s.error = "extract.sh exit 3";
   expect(word()).toBe(null);
@@ -193,12 +194,13 @@ test("a session says that its machine is busy only while its own follow is refus
   const pane = { current: () => s, resting: true };
   const tick = (at) => { askFree(pane, { notify: () => { drawn++; } }, at); return drawn; };
   s.error = null;
-  s.full = { since: now, at: now + FULL_MS, why: SAID };
+  f.full = { since: now, at: now + FULL_MS, why: SAID };
   expect([tick(now + FULL_MS - 1), tick(now + FULL_MS), tick(now + FULL_MS + 1), tick(now + FULL_MS + FULL_GAP_MS), tick(now + FULL_MS + FULL_GAP_MS + 1)]).toEqual([0, 1, 1, 2, 2]);
   // What a follow leaves on its session: refused, then let in, then answered.
   let room = false, end;
-  const of = {};
-  const p = whenFree(async () => { if (!room) throw new Error(SAID); return new Promise((r) => { end = r; }); }, of);
+  const key = {};
+  const of = followsOf(key);
+  const p = whenFree(async () => { if (!room) throw new Error(SAID); return new Promise((r) => { end = r; }); }, key);
   await sleep(0);
   expect([of.goes, of.full.since, of.full.why]).toEqual([0, of.full.at, SAID]);
   const { since } = of.full;
@@ -219,7 +221,8 @@ test("a narrow pane cuts the machine's name and never the words after it", async
   expect(await waitFor(loaded(v), 15000)).toBe(true);
   const s = v.current();
   s.on = "a-build-machine-with-a-long-name";
-  s.full = { since: Date.now() - FULL_MS, at: Date.now(), why: SAID };
+  const f = followsOf(s);
+  f.full = { since: Date.now() - FULL_MS, at: Date.now(), why: SAID };
   H.rec = [];
   v.floatState(theme);
   const calls = H.rec;

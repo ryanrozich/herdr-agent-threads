@@ -205,7 +205,7 @@ import { askBeside, machinesDue } from "./newscripts.js";
 import { LOOK_LOST, askAnew, askOnce, askOwner, askStep, asking, lookLost, sweepAsks } from "./onceask.js";
 import { askAgain, askEarly } from "./early.js";
 import { askLocate } from "./locateask.js";
-import { askFree, busyError, busySaid, busyState, noRoom, noteBusy, quietBusy, whenFree } from "./busy.js";
+import { askFree, busyError, busySaid, busyState, noRoom, noteBusy, quietBusy, readFree, whenFree } from "./busy.js";
 import { apartOf } from "./core/held.js";
 import { keepRead, sameRead } from "./sameread.js";
 import { keepOver } from "./place.js";
@@ -3584,7 +3584,8 @@ export default class Threads extends View {
           s.lapsed = Boolean(s.clock) && !s.srv && Date.now() - WATCHED.get(s) > LAPSE_MS;
           if (s.lapsed) this.readAgain = true;
           WATCHED.set(s, Date.now());
-          s.error = s.full = s.lost = null;
+          s.error = s.lost = null;
+          readFree(s);
           this.readStalls = 0;
           if (this.lookWanted(s)) this.openStat(s, cx);
           // Following the newest turn (nothing moved the selection away): keep it on the newest.

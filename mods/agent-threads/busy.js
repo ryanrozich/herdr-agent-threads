@@ -43,28 +43,39 @@ const waits = () => (windowState().busy ??= new Set());
 export const FULL_MS = 10000;
 export const FULL_GAP_MS = 5000;
 
+// The follows of session s: since when they are refused (full), and how many run there now (goes). Beside
+// the session, which holds what was read and is the same in every pane that reads it.
+export function followsOf(s) {
+  const all = (windowState().follows ??= new WeakMap());
+  if (!all.has(s)) all.set(s, { full: null, goes: 0 });
+  return all.get(s);
+}
+// A read of s got through: the turns shown are the newest.
+export const readFree = (s) => { followsOf(s).full = null; };
+
 // What ask() gives, a command on another machine, made again while that machine refuses it. of: the session
-// the command follows, which keeps since when it is refused (full) and how many run there now (goes).
+// the command follows (followsOf).
 export function whenFree(ask, of = null) {
   return new Promise((yes, no) => {
     let tries = 0;
+    const f = of && followsOf(of);
     const go = async () => {
       tries++;
-      if (of) of.goes = (of.goes ?? 0) + 1;
+      if (f) f.goes++;
       try {
         const r = await ask();
-        if (of) of.full = null;
+        if (f) f.full = null;
         yes(r);
       } catch (e) {
-        if (of && isBusy(e)) of.full = { since: refused(of) ? of.full.since : Date.now(), at: Date.now(), why: words(e) };
+        if (f && isBusy(e)) f.full = { since: refused(f) ? f.full.since : Date.now(), at: Date.now(), why: words(e) };
         if (isBusy(e) && tries < BUSY_TRIES) waits().add({ go, at: Date.now() });
         else no(busyError(e) ?? e);
-      } finally { if (of) of.goes--; }
+      } finally { if (f) f.goes--; }
     };
     go();
   });
 }
-const refused = (s, now = Date.now()) => Boolean(s.full) && now - s.full.at < FULL_GAP_MS;
+const refused = (f, now = Date.now()) => Boolean(f.full) && now - f.full.at < FULL_GAP_MS;
 // Whether that refusal is what ended the last read of s, whose turns are shown. The Chat has no banner for
 // it, which would push the turns: it says so in the state's place (busyState), and only where the turns
 // shown may be behind, not while a follow brings the new ones.
@@ -73,8 +84,9 @@ export const quietBusy = (s) => Boolean(s?.loaded && isBusy(s.error));
 // from a full machine: its follow is refused, or the read is and no follow runs. The machine's name is
 // apart (who): a narrow pane cuts that, and never "is busy". null otherwise.
 export function busyState(s, now = Date.now()) {
-  const no = refused(s, now);
-  const said = busySaid(s.on, no && now - s.full.since >= FULL_MS ? s.full.why : quietBusy(s) && (no || !s.goes) ? s.error : null);
+  const f = followsOf(s);
+  const no = refused(f, now);
+  const said = busySaid(s.on, no && now - f.full.since >= FULL_MS ? f.full.why : quietBusy(s) && (no || !f.goes) ? s.error : null);
   return said && { word: said[0], who: said[0].slice(0, -" is busy".length), tone: "dim", tip: said.join(". ") };
 }
 // On pane v's 1 s timer. Its session's read that ended with the refusal is made again too, since nothing

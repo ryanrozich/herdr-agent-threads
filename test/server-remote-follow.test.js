@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { setup, fakeMachine, fixture, makeCx, unsliced, Threads, H } from "./render-harness.js";
 import { fakeServers } from "./server-route.js";
 import { slug } from "../mods/agent-threads/session.js";
+import { followsOf } from "../mods/agent-threads/busy.js";
 
 setup();
 
@@ -104,8 +105,8 @@ test("a session keeps that a full machine refused its follow, and that the one b
   const fake = serve("m1");
   const { v } = await paneOn("m1/t4");
   expect(await waitFor(() => fake.held === 1)).toBe(true);
-  const s = v.current();
-  expect([s.goes, s.full ?? null]).toEqual([1, null]);
+  const s = followsOf(v.current());
+  expect([s.goes, s.full]).toEqual([1, null]);
   m.full = true;
   fake.wake("timeout");
   expect(await waitFor(() => Boolean(s.full))).toBe(true);
