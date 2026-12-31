@@ -11,7 +11,8 @@
 //   final: true: the reply is each of these, then the last group's message.
 // - A tool cell names its tool, its call id and its input in up to 120 characters. Its result
 //   is joined by that id: { call, end, failed }, with no text, since results stay on disk and
-//   are read when shown (calls.sh). failed is null when the result does not say.
+//   are read when shown (calls.sh). failed is null when the result does not say. done: true on
+//   one that ended with no time for its end.
 // - A subagent call's cell carries its run: its agent id, its state, tokens and time, from
 //   the launch result and the notification the reader already keeps (s.agents). Its own
 //   steps live in its own transcript, so they are null here.
@@ -77,7 +78,7 @@ export function trajectory(s, turn, id = null) {
       const info = st.info?.[i] ?? null;
       const end = at(info?.rt);
       const cell = { kind: "tool", tool: name, call: id, input: info?.in ?? null,
-        result: id ? { call: id, end, failed: info?.f ?? null, ...(info?.o ? { out: info.o } : {}) } : null, start: at(info?.at), end };
+        result: id ? { call: id, end, failed: info?.f ?? null, ...(info?.done ? { done: true } : {}), ...(info?.o ? { out: info.o } : {}) } : null, start: at(info?.at), end };
       if (st.agent) {
         const a = id ? s.agents?.get(id) : null;
         cell.subagent = { agent: a ? agentId(s, a) : null, state: a?.st ?? null, tokens: a?.tok ?? null, ms: a?.ms ?? null, steps: null };

@@ -60,13 +60,15 @@ def reply:
 # A tool's step. Its text may start with "Created At:" and "Completed At:" lines, the call's own
 # start and end; without an end its step's time stands in. One still RUNNING or PENDING is no
 # result yet.
-def iso: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T");
+# A line with more after the time is output.
+def time_line: test("^(Created|Completed) At: [0-9T:.Z+-]{1,40}$");
+def iso: test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T");
 def result:
   (.status // "" | tostring | ascii_upcase) as $st
   | if (.step_index | type) != "number" or $st == "RUNNING" or $st == "PENDING" then empty
     else
       ((.content // "") | tostring | .[0:400] | split("\n")) as $lines
-      | ([$lines | to_entries[] | select(.value | test("^(Created|Completed) At: ") | not) | .key] | first // ($lines | length)) as $body
+      | ([$lines | to_entries[] | select(.value | time_line | not) | .key] | first // ($lines | length)) as $body
       | $lines[:$body] as $head
       | {k: "x", id: "r\(.step_index)",
          at: ([$head[] | select(startswith("Created At: ")) | .[12:] | select(iso)] | first),

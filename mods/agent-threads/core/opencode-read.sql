@@ -71,8 +71,9 @@ ev as (
     and (x.ty <> 'text' or (coalesce(json_extract(x.data,'$.synthetic'),0) = 0 and length(json_extract(x.data,'$.text')) > 0))
   union all
   -- A finished call's end, and whether it failed (null when the session does not say), after its call.
+  -- done: it ended, also where its end time is missing or before its start.
   select m.un, m.ut, m.uid, 1, m.mt, m.id, c.id || 'x',
-    json_object('k','x','id', json_extract(c.data,'$.callID'),
+    json_object('k','x','done',1,'id', json_extract(c.data,'$.callID'),
       'ts', case when c.t1 >= coalesce(c.t0, 0) then strftime('%Y-%m-%dT%H:%M:%fZ', c.t1 / 1000.0, 'unixepoch') end,
       'f', json(case when c.status = 'error' then 'true'
       when coalesce(json_extract(c.data,'$.tool'), '') = '' and json_type(c.data,'$.state.metadata.exit') in ('integer','real') then 'null'

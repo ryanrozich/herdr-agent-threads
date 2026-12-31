@@ -71,10 +71,11 @@ function firstLine(text) {
   return flattenMd(line.slice(0, 800), 200).trim().slice(0, 200);
 }
 
-// Whether a session's calls carry result times: any call in it with one. An agent that always
+// Whether a session's calls carry result times: any call in it with one, or with a result that
+// says the call ended (info.done). An agent that always
 // writes them counts too (agentWritesEnds), so its first turn killed mid-call is not misread.
 export function sessionHasEnds(s) {
-  for (const t of s?.turns ?? []) for (const st of t.steps ?? []) for (const x of st.info ?? []) if (x?.rt != null) return true;
+  for (const t of s?.turns ?? []) for (const st of t.steps ?? []) for (const x of st.info ?? []) if (x?.rt != null || x?.done) return true;
   return false;
 }
 // Whether an agent, by its key, writes a result time for every call that ended: Claude Code
@@ -177,7 +178,7 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       // A failed call: its result says so, or, for a subagent, its run ended failed (the
       // launch itself succeeds). A run stopped or killed is not a failure.
       const failed = c.result?.failed === true || c.subagent?.state === "failed";
-      const ended = c.end != null;
+      const ended = c.end != null || c.result?.done === true;
       // It ended, and the session does not say how (core/timing.js resultText).
       if (ended && !c.subagent && c.result?.failed == null) r.unsaid = true;
       const open = Boolean(c.result) && !ended && !reading && (ends || (live && i === lastTool));

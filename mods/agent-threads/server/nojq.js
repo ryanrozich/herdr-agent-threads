@@ -639,12 +639,13 @@ function agyReply(l, emit) {
   if (len(t) > 0 && len(alt(() => get(l, "tool_calls"), () => [])) === 0) emit({ k: "d", ...(truthy(at) ? { ts: at } : {}) });
 }
 const AGY_ISO = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T/;
+const AGY_TIME = new RegExp(`^(Created|Completed) At: [0-9T:.Z+-]{1,40}${END}`, "u");
 function agyResult(l, emit) {
   const s = get(l, "step_index");
   const st = upper(tostr(alt(() => get(l, "status"), () => "")));
   if (typeof s !== "number" || st === "RUNNING" || st === "PENDING") return;
   const lines = split(slice(tostr(alt(() => get(l, "content"), () => "")), 0, 400), "\n");
-  const body = lines.findIndex((x) => !AGY_HEAD.test(x));
+  const body = lines.findIndex((x) => !AGY_TIME.test(x));
   const head = body < 0 ? lines : lines.slice(0, body);
   const times = (k) => head.filter((x) => x.startsWith(k)).map((x) => x.slice(k.length)).filter((x) => AGY_ISO.test(x));
   emit({ k: "x", id: `r${interp(s)}`, at: times("Created At: ")[0] ?? null, ts: times("Completed At: ").at(-1) ?? get(l, "created_at"), f: st === "ERROR" || st === "FAILED" ? true : null });

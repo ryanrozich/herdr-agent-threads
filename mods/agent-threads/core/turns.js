@@ -115,7 +115,8 @@ const ms = (ts) => {
   return Number.isFinite(n) ? n : null;
 };
 
-// How many calls wait for a result at most: past it the waiting list starts again.
+// How many calls wait for a result at most: past it the oldest goes. (Antigravity's stay on the list
+// once they have one, so it fills in a long session.)
 const CALLS_KEEP = 5000;
 
 // A tag's attribute value, or null: attr('<hc from="t7 review">', "from") is "t7 review".
@@ -369,6 +370,8 @@ function newTurn(s, e) {
 // input summary or a time keeps a record per call (info, beside ids): in, the input in up to
 // 120 characters; at, when the call was made; rt, when its result was written; f, whether it
 // failed (null when the result does not say). A result ("x") fills rt and f by the call's id.
+// done: it ended, at no time the session has (OpenCode and Antigravity, whose calls keep a record
+// with no time too, since their result can still say they failed).
 export const STEP_TEXT = 3400;
 export const STEP_CALLS = 200;
 export const STEP_MAX = 300;
@@ -510,15 +513,20 @@ function addStep(s, turn, name, id = null, e = null, owner = turn) {
     if (g.ids) g.ids.push(ok ? id : null);
     const input = typeof e?.in === "string" && e.in ? e.in.slice(0, 120) : null;
     const at = ms(e?.ts);
-    if ((input || at != null) && !g.info) g.info = g.calls.slice(0, -1).map(() => null);
+    // With no time either, where its result can still say that it ended and failed: OpenCode's
+    // calls carry a status (st), Antigravity's their result's name (r).
+    const keep = input || at != null || (ok && (typeof e?.r === "string" || e?.st !== undefined));
+    if (keep && !g.info) g.info = g.calls.slice(0, -1).map(() => null);
     if (g.info) {
-      const info = input || at != null ? { in: input, at, rt: null, f: null } : null;
+      const info = keep ? { in: input, at, rt: null, f: null } : null;
       g.info.push(info);
       if (info && ok) {
         s.calls ??= new Map();
-        if (s.calls.size >= CALLS_KEEP) s.calls.clear();
         // r: the name the call's result comes under, where that is not the call's id (Antigravity).
-        s.calls.set(typeof e.r === "string" ? e.r : id, { info, turn: owner });
+        const under = typeof e.r === "string" ? e.r : id;
+        s.calls.delete(under); // set again, it is the newest
+        if (s.calls.size >= CALLS_KEEP) s.calls.delete(s.calls.keys().next().value);
+        s.calls.set(under, { info, turn: owner });
       }
     }
   }
@@ -855,6 +863,8 @@ function applyOne(s, e) {
         c.info.at = ms(e.at) ?? c.info.at;
         if (c.info.rt != null && c.info.at > c.info.rt) c.info.at = null;
       }
+      if (c.info.rt == null && (e.done || e.at !== undefined)) c.info.done = true;
+      else if (c.info.done) delete c.info.done;
       c.info.f = typeof e.f === "boolean" ? e.f : null;
       // The first line of its result (Claude Code's and Pi's readers), for the Trajectory's row.
       if (typeof e.o === "string" && e.o) c.info.o = [...e.o].slice(0, 80).join(""); // characters, as extract.jq counts them
