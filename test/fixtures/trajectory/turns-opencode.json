@@ -1,7 +1,7 @@
 [
  {
   "n": 1,
-  "v": 9,
+  "v": 11,
   "ts": 1793524200000,
   "origin": "human",
   "prompt": "Rename useCart to useBasket everywhere",
@@ -31,6 +31,20 @@
     "ids": [
      "call_000001",
      "call_000002"
+    ],
+    "info": [
+     {
+      "in": null,
+      "at": 1793524200200,
+      "rt": 1793524201400,
+      "f": false
+     },
+     {
+      "in": null,
+      "at": 1793524201500,
+      "rt": 1793524202300,
+      "f": false
+     }
     ]
    }
   ],
@@ -65,7 +79,7 @@
  },
  {
   "n": 2,
-  "v": 13,
+  "v": 16,
   "ts": 1793524295000,
   "origin": "human",
   "prompt": "Update the README example too",
@@ -92,6 +106,14 @@
     "count": 1,
     "ids": [
      "call_000003"
+    ],
+    "info": [
+     {
+      "in": null,
+      "at": 1793524295200,
+      "rt": 1793524296000,
+      "f": false
+     }
     ]
    }
   ],

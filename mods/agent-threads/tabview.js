@@ -100,7 +100,7 @@ export class TabViewMethods {
       // session's own number.
       const h = this.headOf(r);
       const hn = h ? { ...h, n: h.old ? h.n : h.n + dropped } : null;
-      sheet = r.kind === "trh" ? turnTiming(hn) : callTiming(hn, r, read, harnessOfFile(s.file ?? "") === "pi");
+      sheet = r.kind === "trh" ? turnTiming(hn) : callTiming(hn, r, read, harnessOfFile(s.file ?? ""));
     } else sheet = r.kind === "trh" ? turnSheet(s, turn, { dropped }) : stepSheet(s, turn, r.by ?? null, { dropped });
     this.dsheet = { k, r, sheet };
     return sheet;

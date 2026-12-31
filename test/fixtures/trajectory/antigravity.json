@@ -27,11 +27,11 @@
       "input": null,
       "result": {
        "call": "s1.0",
-       "end": null,
+       "end": 1793526004000,
        "failed": null
       },
-      "start": null,
-      "end": null
+      "start": 1793526002000,
+      "end": 1793526004000
      },
      {
       "kind": "tool",
@@ -40,11 +40,11 @@
       "input": null,
       "result": {
        "call": "s3.0",
-       "end": null,
+       "end": 1793526007000,
        "failed": null
       },
-      "start": null,
-      "end": null
+      "start": 1793526006000,
+      "end": 1793526007000
      }
     ]
    },
@@ -90,11 +90,11 @@
       "input": null,
       "result": {
        "call": "s7.0",
-       "end": null,
+       "end": 1793526064000,
        "failed": null
       },
-      "start": null,
-      "end": null
+      "start": 1793526063000,
+      "end": 1793526064000
      }
     ]
    },

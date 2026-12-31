@@ -138,9 +138,18 @@ held as (
   select m.un, m.seq, m.id, m.data, 100000 + c.key, c.value
   from msgs m, json_each(m.data,'$.content') c where m.type = 'assistant'
   union all
-  -- A shell command is a call, by its row's id (opencode-calls-v2.sql).
-  select n, seq, id, data, 0, json_object('type', 'tool', 'name', 'shell', 'id', id, 'state', json_object('status', json_extract(data,'$.status')))
-  from win where type = 'shell'),
+  -- A shell command is a call, by its row's id (opencode-calls-v2.sql). Its times and outcome show only
+  -- when it ended before its turn did (over: the row after it, or the end of the turn it was typed in).
+  -- One that ran on is over for the reader, which cannot come back to it, with no time and no outcome.
+  -- So is one that ended with no end time.
+  select n, seq, id, data, 0, json_patch(json_object('type', 'tool', 'name', 'shell', 'id', id), case
+    when status <> 'running' and ended is not null and ended <= coalesce(over, ended)
+      then json_object('time', json_extract(data,'$.time'), 'state', json_object('status', 'completed', 'metadata', json_object('exit', json_extract(data,'$.exit'))))
+    else json_object('state', json_object('status', case when over is null and status = 'running' then status else 'completed' end)) end)
+  from (select w.n, w.seq, w.id, w.data, json_extract(w.data,'$.status') status, json_extract(w.data,'$.time.completed') ended,
+    case when w.nt is null and not exists (select 1 from done d where d.un = w.n and d.how = 'go') then null
+      else min(coalesce(w.nt, 9e18), coalesce((select d.at from done d where d.un = w.n and d.how = 'go'), 9e18)) end over
+    from win w where w.type = 'shell')),
 items as (
   select un, seq, id, ord, json_extract(v,'$.type') ty, v,
     json_extract(data,'$.finish') not in ('tool-calls','unknown','length') and json_extract(data,'$.error') is null ans
@@ -150,6 +159,14 @@ thoughts as (
   select un, seq, id, ord, json_extract(v,'$.time.completed') ended,
     trim(replace(coalesce(json_extract(v,'$.text'), ''), '[REDACTED]', ''), char(9,10,13,32)) t
   from items where ty = 'reasoning'),
+-- Each call's times and outcome, as opencode-calls-v2.sql reads them: it starts when it ran, else
+-- when it was made. A time counts when it is a number above 0, an end only when not before the start.
+calls as (
+  select un, seq, id, ord, v, json_extract(v,'$.state.status') status,
+    coalesce(case when json_type(v,'$.time.ran') in ('integer','real') and json_extract(v,'$.time.ran') > 0 then json_extract(v,'$.time.ran') end,
+      case when json_type(v,'$.time.created') in ('integer','real') and json_extract(v,'$.time.created') > 0 then json_extract(v,'$.time.created') end) t0,
+    case when json_type(v,'$.time.completed') in ('integer','real') and json_extract(v,'$.time.completed') > 0 then json_extract(v,'$.time.completed') end t1
+  from items where ty = 'tool'),
 ev as (
   -- The prompt: its typed text and the image types. Image data stays in the database. A skill has its
   -- name, since its text is not the person's, and a shell command its line. A line of OpenCode's own
@@ -175,9 +192,26 @@ ev as (
   select x.un, x.seq, 1, printf('%06d', x.ord), x.id,
     case when x.ty = 'text' and x.ans then json_object('k','t','a',1,'t', substr(json_extract(x.v,'$.text'), 1, 200000))
       when x.ty = 'text' then json_object('k','t','t', substr(json_extract(x.v,'$.text'), 1, 200000))
-      else json_object('k','u','n', json_extract(x.v,'$.name'), 'id', json_extract(x.v,'$.id'), 'st', json_extract(x.v,'$.state.status')) end, null, ''
+      end, null, ''
   from items x
-  where x.ty = 'tool' or (x.ty = 'text' and length(json_extract(x.v,'$.text')) > 0)
+  where x.ty = 'text' and length(json_extract(x.v,'$.text')) > 0
+  union all
+  select c.un, c.seq, 1, printf('%06d', c.ord), c.id,
+    json_object('k','u','n', json_extract(c.v,'$.name'), 'id', json_extract(c.v,'$.id'), 'st', c.status,
+      'ts', case when c.t0 is null then null else strftime('%Y-%m-%dT%H:%M:%fZ', c.t0 / 1000.0, 'unixepoch') end), null, ''
+  from calls c
+  union all
+  -- A finished call's end, and whether it failed (null when the session does not say), after its call.
+  -- done: it ended, also where its end time is missing or before its start.
+  select c.un, c.seq, 1, printf('%06d', c.ord) || 'x', c.id,
+    json_object('k','x','done',1,'id', json_extract(c.v,'$.id'),
+      'ts', case when c.t1 >= coalesce(c.t0, 0) then strftime('%Y-%m-%dT%H:%M:%fZ', c.t1 / 1000.0, 'unixepoch') end,
+      'f', json(case when c.status = 'error' then 'true'
+      when coalesce(json_extract(c.v,'$.name'), '') = '' and json_type(c.v,'$.state.metadata.exit') in ('integer','real') then 'null'
+      when coalesce(json_extract(c.v,'$.name'), '') not in ('bash','shell') then 'false'
+      when json_type(c.v,'$.state.metadata.exit') in ('integer','real') then case when json_extract(c.v,'$.state.metadata.exit') <> 0 then 'true' else 'false' end
+      else 'null' end)), null, ''
+  from calls c where c.status in ('completed','error')
   union all
   -- The model's reasoning, only when asked for (:think, for the Inspector's Thinking tab): its
   -- text without the mark a provider leaves for what it hid, or w for a finished block with none.

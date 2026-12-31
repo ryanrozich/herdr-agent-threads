@@ -22,6 +22,7 @@
   },
   {
    "step_id": 2,
+   "timestamp": "2026-11-01T09:10:00.200Z",
    "source": "agent",
    "model_name": "glm-5.3",
    "message": "",
@@ -29,12 +30,18 @@
     {
      "tool_call_id": "call_000001",
      "function_name": "grep",
-     "arguments": {}
+     "arguments": {},
+     "extra": {
+      "started": "2026-11-01T09:10:00.200Z"
+     }
     },
     {
      "tool_call_id": "call_000002",
      "function_name": "edit",
-     "arguments": {}
+     "arguments": {},
+     "extra": {
+      "started": "2026-11-01T09:10:01.500Z"
+     }
     }
    ],
    "observation": {
@@ -42,13 +49,15 @@
      {
       "source_call_id": "call_000001",
       "extra": {
-       "no_result": true
+       "result_ts": "2026-11-01T09:10:01.400Z",
+       "tool_result_is_error": false
       }
      },
      {
       "source_call_id": "call_000002",
       "extra": {
-       "no_result": true
+       "result_ts": "2026-11-01T09:10:02.300Z",
+       "tool_result_is_error": false
       }
      }
     ]
@@ -92,6 +101,7 @@
   },
   {
    "step_id": 5,
+   "timestamp": "2026-11-01T09:11:35.200Z",
    "source": "agent",
    "model_name": "glm-5.3",
    "message": "",
@@ -99,7 +109,10 @@
     {
      "tool_call_id": "call_000003",
      "function_name": "edit",
-     "arguments": {}
+     "arguments": {},
+     "extra": {
+      "started": "2026-11-01T09:11:35.200Z"
+     }
     }
    ],
    "observation": {
@@ -107,7 +120,8 @@
      {
       "source_call_id": "call_000003",
       "extra": {
-       "no_result": true
+       "result_ts": "2026-11-01T09:11:36.000Z",
+       "tool_result_is_error": false
       }
      }
     ]

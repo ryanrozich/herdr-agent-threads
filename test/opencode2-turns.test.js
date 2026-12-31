@@ -348,6 +348,18 @@ test("a prompt with a file that is no picture and no text makes no row, and its 
   expect(s.turns.map((t) => [t.prompt, t.tools, reply(t)])).toEqual([["First", 1, "One.\n\nRead it."]]);
 });
 
+test("a shell command typed in a turn and still running at its end is over with the turn, in a later read too", () => {
+  const o = store();
+  let id;
+  const { s } = follow(o, [
+    () => { o.prompt(0, "First"); o.reply(100, 500, [{ id: "call_1", command: "ls" }]); id = o.shell(600, "sleep 60"); },
+    () => { o.reply(700, 1000, ["Done."]); o.idle(1010); },
+    () => o.set(id, 60000, { status: "exited", exit: 2 }),
+    () => { o.prompt(70000, "Second"); o.reply(70100, 71000, ["Yes."]); o.idle(71010); },
+  ]);
+  expect(s.turns.map((t) => t.tools)).toEqual([2, 0]);
+});
+
 test("a shell command that still runs when the next prompt comes is over for the reader, and one typed beside an answer is not stopped with it", () => {
   const o = store();
   let id;
